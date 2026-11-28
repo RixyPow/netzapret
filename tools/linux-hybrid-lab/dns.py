@@ -1,6 +1,7 @@
 """Локальный DNS для проверки пути UDP в лабораторной сети."""
 
 import socket
+import struct
 import sys
 
 ADDRESS = "198.51.100.1"
@@ -25,8 +26,17 @@ def query(server):
         sock.connect((server, 53))
         sock.sendall(header + QUESTION)
         reply = sock.recv(512)
-        if reply[:8] != b"\x19\x60\x81\x80\x00\x01\x00\x01" or not reply.endswith(ANSWER):
-            raise SystemExit("Unexpected DNS reply")
+        if len(reply) < 12 + len(QUESTION) + len(ANSWER):
+            raise SystemExit("Truncated DNS reply")
+
+        transaction, flags, questions, answers, authority, additional = struct.unpack("!6H", reply[:12])
+        if (transaction != 0x1960 or flags & 0x800F != 0x8000
+                or (questions, answers, authority, additional) != (1, 1, 0, 0)):
+            raise SystemExit("Unexpected DNS response header")
+
+        record_type, record_class, _, size = struct.unpack("!HHIH", reply[-14:-4])
+        if (record_type, record_class, size) != (1, 1, 4) or reply[-4:] != socket.inet_aton(ADDRESS):
+            raise SystemExit("Unexpected DNS answer")
         print("lab.example A " + ADDRESS)
 
 

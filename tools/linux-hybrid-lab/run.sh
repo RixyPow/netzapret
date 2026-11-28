@@ -12,6 +12,12 @@ lab=$(realpath "$(dirname "$0")")
 artifacts=$(mktemp -d -- "$(realpath "$3")/netzapret-hybrid.XXXXXX")
 echo "Artifacts: $artifacts"
 
+repo=$(realpath "$lab/../..")
+(
+    cd "$repo"
+    dotnet run --project "$lab/Config/Config.csproj" --configuration Release -- "$artifacts/client.json"
+)
+
 unshare --user --map-root-user --net --pid --fork --kill-child=SIGKILL --mount-proc \
     bash -s -- "$sing_box" "$zapret" "$artifacts" "$lab" <<'LAB'
 set -Eeuo pipefail
@@ -107,18 +113,6 @@ cat > "$artifacts/peer.json" <<'JSON'
   "outbounds": [{"type":"direct"}]
 }
 JSON
-cat > "$artifacts/client.json" <<'JSON'
-{
-  "log": {"level": "debug"},
-  "inbounds": [{
-    "type":"tun", "interface_name":"nz-lab", "address":["172.19.0.1/30","fdfe:dcba:9876::1/126"],
-    "auto_route":true, "iproute2_table_index":4122, "iproute2_rule_index":14122,
-    "route_address":["198.51.100.1/32","2001:db8:2::1/128"], "stack":"system"
-  }],
-  "outbounds": [{"type":"socks","tag":"vpn","server":"192.0.2.1","server_port":1080}],
-  "route":{"auto_detect_interface":true, "final":"vpn"}
-}
-JSON
 
 peer_run "$sing_box" run -c "$artifacts/peer.json" > "$artifacts/peer.log" 2>&1 &
 gateway=$!
@@ -190,7 +184,8 @@ grep -F '198.51.100.1:8080' "$artifacts/peer.log"
 grep -F '[2001:db8:2::1]:8080' "$artifacts/peer.log"
 echo 'DNS via TUN'
 python3 "$lab/dns.py" query 198.51.100.1
-grep -F 'outbound/socks[vpn]' "$artifacts/client.log" | grep -F '198.51.100.1:53'
+grep -F 'hijack-dns' "$artifacts/client.log"
+grep -F 'inbound packet connection to 198.51.100.1:53' "$artifacts/peer.log"
 nft list table inet nz_lab > "$artifacts/nft-during.txt"
 diff -u "$artifacts/nft-before-tunnel.txt" "$artifacts/nft-during.txt"
 

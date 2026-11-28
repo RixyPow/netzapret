@@ -1,0 +1,42 @@
+using NetZapret.Core.Rules;
+using NetZapret.Proxy;
+using NetZapret.Subscriptions;
+
+if (args is not [var output])
+{
+    Console.Error.WriteLine("Usage: Config OUTPUT_JSON");
+    return 2;
+}
+
+var ruleSet = RuleSetLoader.Load("""
+    rules:
+      - match: ip
+        value: "198.51.100.1/32"
+        mode: proxy
+      - match: ip
+        value: "2001:db8:2::1/128"
+        mode: proxy
+    default:
+      mode: direct
+    """).RuleSet;
+
+if (!ProxyUriParser.TryParse("socks5://192.0.2.1:1080#lab", out var proxy, out var error) || proxy is null)
+    throw new InvalidOperationException(error);
+var options = new SingBoxOptions
+{
+    TunInterfaceName = "nz-lab",
+    LinuxTun = new LinuxTunRouting(4122, 14122),
+    Scope = TunnelScope.ProxyOnly,
+    DnsServer = "198.51.100.1",
+    DnsServerType = "udp",
+    DnsThroughTunnel = true,
+    DnsServerAddresses = ["198.51.100.1/32"],
+    DesyncAddresses = ["192.0.2.1/32", "2001:db8:1::1/128"],
+    LatencyTestUrl = "http://192.0.2.9:8080/probe.txt",
+    LogLevel = "debug",
+    HealthInbound = false,
+};
+
+var config = new SingBoxConfigCompiler().Compile(ruleSet, [proxy], options);
+SingBoxConfigCompiler.WriteToFile(output, config.Json);
+return 0;
