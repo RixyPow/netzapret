@@ -56,12 +56,16 @@ internal static class SingBoxCheck
 
     private static string? Find()
     {
+        if (Environment.GetEnvironmentVariable("NETZAPRET_TEST_SING_BOX") is { Length: > 0 } path)
+            return Path.GetFullPath(path);
+
+        var executable = OperatingSystem.IsWindows() ? "sing-box.exe" : "sing-box";
         for (var directory = new DirectoryInfo(AppContext.BaseDirectory); directory is not null; directory = directory.Parent)
         {
             var tools = Path.Combine(directory.FullName, "tools");
 
             if (Directory.Exists(tools)
-                && Directory.EnumerateFiles(tools, "sing-box.exe", SearchOption.AllDirectories).FirstOrDefault() is { } found)
+                && Directory.EnumerateFiles(tools, executable, SearchOption.AllDirectories).FirstOrDefault() is { } found)
             {
                 return found;
             }

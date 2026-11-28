@@ -847,10 +847,10 @@ nz catalog         # снимок рабочих записей каталога
 Нужна, только если вы собираетесь менять код — для работы достаточно архива
 из релизов.
 
-**1. .NET SDK 8 или новее.**
+**1. .NET SDK 10 (линейка 10.0.4xx).**
 
 ```bash
-winget install Microsoft.DotNet.SDK.8
+winget install Microsoft.DotNet.SDK.10
 ```
 
 **2. sing-box extended** — для VPN. Скачать сборку `windows-amd64` с

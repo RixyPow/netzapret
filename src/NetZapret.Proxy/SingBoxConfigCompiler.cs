@@ -11,8 +11,14 @@ using NetZapret.Subscriptions;
 
 namespace NetZapret.Proxy;
 
+/// <summary>Выделенные службой номера таблицы и блока правил Linux.</summary>
+public sealed record LinuxTunRouting(int TableIndex, int RuleIndex);
+
 public sealed class SingBoxOptions
 {
+    /// <summary>Параметры Linux TUN для управления маршрутами и их очистки.</summary>
+    public LinuxTunRouting? LinuxTun { get; init; }
+
     public string TunInterfaceName { get; init; } = "netzapret0";
 
     /// <summary>Адрес TUN-интерфейса.</summary>
@@ -1618,13 +1624,21 @@ public sealed class SingBoxConfigCompiler
             // IPv6. Запрет DNS мимо туннеля, если понадобится, — своим фильтром
             // с исключениями, как KillSwitch.
             ["strict_route"] = false,
-            ["stack"] = "gvisor",
+            ["stack"] = options.LinuxTun is null ? "gvisor" : "system",
 
             // Адаптеру TUN — только DNS по IPv4 (TunDnsAddress). Без ключа
             // sing-tun ставит ему и IPv6-адрес DNS, а Java берёт DNS со всех
             // адаптеров, IPv6 вперёд, и наш TUN в этом списке первый.
             ["dns_address"] = new JsonArray { TunDnsAddress(options.TunAddress) },
         };
+
+        if (options.LinuxTun is { } linux)
+        {
+            // Выборочный маршрут должен оставлять исходное соединение десинку.
+            // Служба использует эту же таблицу и блок правил при очистке.
+            tun["iproute2_table_index"] = linux.TableIndex;
+            tun["iproute2_rule_index"] = linux.RuleIndex;
+        }
 
         if (options.Scope == TunnelScope.ProxyOnly)
         {

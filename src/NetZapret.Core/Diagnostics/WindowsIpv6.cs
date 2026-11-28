@@ -34,6 +34,9 @@ public static class WindowsIpv6
     /// <summary>Выключен ли IPv6 для адаптеров вроде нашего TUN.</summary>
     public static bool Disabled()
     {
+        if (!OperatingSystem.IsWindows())
+            return false;
+
         try
         {
             using var key = Registry.LocalMachine.OpenSubKey(Key);

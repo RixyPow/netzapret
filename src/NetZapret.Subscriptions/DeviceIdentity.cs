@@ -18,7 +18,8 @@ namespace NetZapret.Subscriptions;
 /// <para>
 /// Номер обязан быть постоянным: меняйся он между запусками, панель
 /// считала бы каждый запуск новым устройством и упёрлась бы в лимит.
-/// Берётся из <c>MachineGuid</c> Windows — он живёт до переустановки
+/// Берётся из <c>MachineGuid</c> Windows или <c>/etc/machine-id</c> Linux.
+/// Он живёт до переустановки
 /// системы, — но не сам, а его отпечаток с солью программы: панели незачем
 /// знать настоящий идентификатор машины, и по отпечатку его не восстановить.
 /// Реестр только читается.
@@ -35,12 +36,14 @@ public static class DeviceIdentity
     public static IReadOnlyList<KeyValuePair<string, string>> Headers() =>
     [
         new("x-hwid", Id),
-        new("x-device-os", "Windows"),
+        new("x-device-os", DeviceOs),
         new("x-ver-os", Environment.OSVersion.Version.ToString()),
         new("x-device-model", Model()),
     ];
 
-    /// <summary>Отпечаток из идентификатора Windows; запасной — из имени машины.</summary>
+    private static string DeviceOs => OperatingSystem.IsLinux() ? "Linux" : "Windows";
+
+    /// <summary>Отпечаток из системного идентификатора; запасной — из имени машины.</summary>
     internal static string FromSeed(string seed) =>
         Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes("NetZapret HWID:" + seed)))[..32]
             .ToLowerInvariant();
@@ -49,7 +52,10 @@ public static class DeviceIdentity
     {
         // Без MachineGuid (урезанная система, запрет на чтение) — имя машины:
         // тоже постоянное, и тоже уходит только отпечатком.
-        var seed = Read(@"SOFTWARE\Microsoft\Cryptography", "MachineGuid") ?? Environment.MachineName;
+        if (OperatingSystem.IsLinux())
+            return FromSeed("linux:" + (ReadLinuxMachineId() ?? Environment.MachineName));
+
+        var seed = ReadWindowsRegistry(@"SOFTWARE\Microsoft\Cryptography", "MachineGuid") ?? Environment.MachineName;
 
         return FromSeed(seed);
     }
@@ -57,7 +63,10 @@ public static class DeviceIdentity
     /// <summary>Модель компьютера из описания BIOS; неизвестна — «Windows PC».</summary>
     private static string Model()
     {
-        var model = Read(@"HARDWARE\DESCRIPTION\System\BIOS", "SystemProductName")?.Trim();
+        if (OperatingSystem.IsLinux())
+            return "Linux PC";
+
+        var model = ReadWindowsRegistry(@"HARDWARE\DESCRIPTION\System\BIOS", "SystemProductName")?.Trim();
 
         // Заголовок HTTP — только печатные ASCII: модель с чем-то иным
         // уронила бы весь запрос подписки, а не одно поле.
@@ -66,8 +75,30 @@ public static class DeviceIdentity
             : model;
     }
 
-    private static string? Read(string key, string name)
+    private static string? ReadLinuxMachineId()
     {
+        try
+        {
+            var value = File.ReadAllText("/etc/machine-id").Trim();
+            return Guid.TryParseExact(value, "N", out var id) && id != Guid.Empty
+                ? id.ToString("N")
+                : null;
+        }
+        catch (IOException)
+        {
+            return null;
+        }
+        catch (UnauthorizedAccessException)
+        {
+            return null;
+        }
+    }
+
+    private static string? ReadWindowsRegistry(string key, string name)
+    {
+        if (!OperatingSystem.IsWindows())
+            return null;
+
         try
         {
             using var hive = RegistryKey.OpenBaseKey(RegistryHive.LocalMachine, RegistryView.Registry64);

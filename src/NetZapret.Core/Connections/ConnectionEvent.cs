@@ -26,14 +26,17 @@ public sealed record ConnectionEvent
     public ushort RemotePort { get; init; }
 
     /// <summary>
-    /// Полный путь к исполняемому файлу в DOS-нотации (C:\...), если удалось
-    /// преобразовать NT-путь из WFP appId.
+    /// Полный путь к исполняемому файлу в формате исходной ОС, если известен.
     /// </summary>
     public string? ExecutablePath { get; init; }
 
     /// <summary>Имя файла без каталога, в нижнем регистре.</summary>
     public string? ExecutableName =>
-        ExecutablePath is null ? null : Path.GetFileName(ExecutablePath).ToLowerInvariant();
+        ExecutablePath is { } path ? ExecutableFileName(path).ToLowerInvariant() : null;
+
+    private static string ExecutableFileName(string path) => path.StartsWith('/')
+        ? path[(path.LastIndexOf('/') + 1)..]
+        : Path.GetFileName(path.Replace('\\', '/'));
 
     /// <summary>
     /// PID процесса-владельца. WFP в CLASSIFY_ALLOW его не отдаёт, поэтому

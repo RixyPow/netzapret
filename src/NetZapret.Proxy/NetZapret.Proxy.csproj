@@ -1,5 +1,10 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
+  <PropertyGroup>
+    <TargetFramework />
+    <TargetFrameworks>net8.0-windows;net10.0</TargetFrameworks>
+  </PropertyGroup>
+
   <ItemGroup>
     <ProjectReference Include="..\NetZapret.Core\NetZapret.Core.csproj" />
     <ProjectReference Include="..\NetZapret.Subscriptions\NetZapret.Subscriptions.csproj" />
