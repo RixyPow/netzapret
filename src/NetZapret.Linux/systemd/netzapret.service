@@ -1,0 +1,26 @@
+[Unit]
+Description=NetZapret Linux engines
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=exec
+ExecStart=/usr/libexec/netzapret/netzapret-linux run /etc/netzapret/service.json /run/netzapret
+ExecStopPost=/usr/libexec/netzapret/netzapret-linux cleanup /run/netzapret
+KillMode=mixed
+TimeoutStopSec=30s
+RuntimeDirectory=netzapret
+RuntimeDirectoryMode=0700
+RuntimeDirectoryPreserve=yes
+StateDirectory=netzapret
+StateDirectoryMode=0700
+WorkingDirectory=/var/lib/netzapret
+Restart=on-failure
+RestartSec=3s
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+
+[Install]
+WantedBy=multi-user.target

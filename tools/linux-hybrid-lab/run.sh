@@ -13,18 +13,24 @@ artifacts=$(mktemp -d -- "$(realpath "$3")/netzapret-hybrid.XXXXXX")
 echo "Artifacts: $artifacts"
 
 repo=$(realpath "$lab/../..")
+dotnet=$(realpath "$(command -v dotnet)")
+service_project="$repo/src/NetZapret.Linux/NetZapret.Linux.csproj"
+service_dll="$repo/src/NetZapret.Linux/bin/Release/net10.0/netzapret-linux.dll"
 (
     cd "$repo"
-    dotnet run --project "$lab/Config/Config.csproj" --configuration Release -- "$artifacts/client.json"
+    "$dotnet" run --project "$lab/Config/Config.csproj" --configuration Release -- "$artifacts/client.json"
+    "$dotnet" build "$service_project" --configuration Release -warnaserror > "$artifacts/build.log"
 )
 
 unshare --user --map-root-user --net --pid --fork --kill-child=SIGKILL --mount-proc \
-    bash -s -- "$sing_box" "$zapret" "$artifacts" "$lab" <<'LAB'
+    bash -s -- "$sing_box" "$zapret" "$artifacts" "$lab" "$dotnet" "$service_dll" <<'LAB'
 set -Eeuo pipefail
 sing_box=$1
 zapret=$2
 artifacts=$3
 lab=$4
+dotnet=$5
+service_dll=$6
 
 peer=
 gateway=
@@ -32,9 +38,12 @@ http=
 dns=
 desync=
 vpn=
+service=
+queue_holder=
+monitor=
 cleanup() {
     local pid
-    for pid in "$vpn" "$desync" "$dns" "$http" "$gateway" "$peer"; do
+    for pid in "$service" "$vpn" "$desync" "$queue_holder" "$monitor" "$dns" "$http" "$gateway" "$peer"; do
         if [[ -n $pid ]]; then kill -KILL "$pid" 2>/dev/null || true; fi
     done
     wait 2>/dev/null || true
@@ -53,12 +62,14 @@ ip link set lo up
 ip link add lab-client type veth peer name lab-peer netns "$peer"
 ip addr add 192.0.2.2/24 dev lab-client
 ip addr add 2001:db8:1::2/64 dev lab-client nodad
+ip link set lab-client addrgenmode none
 ip link set lab-client up
 peer_run ip link set lo up
 peer_run ip addr add 192.0.2.1/24 dev lab-peer
 peer_run ip addr add 192.0.2.9/24 dev lab-peer
 peer_run ip addr add 2001:db8:1::1/64 dev lab-peer nodad
 peer_run ip addr add 2001:db8:1::9/64 dev lab-peer nodad
+peer_run ip link set lab-peer addrgenmode none
 peer_run ip link set lab-peer up
 peer_run ip addr add 198.51.100.1/32 dev lo
 peer_run ip addr add 2001:db8:2::1/128 dev lo nodad
@@ -79,29 +90,6 @@ snapshot() {
     nft list ruleset
     ip -br link show
 }
-wait_for_tun() {
-    for attempt in {1..30}; do
-        if ip link show nz-lab >/dev/null 2>&1; then return; fi
-        kill -0 "$vpn"
-        sleep .1
-    done
-    echo "TUN interface did not appear" >&2
-    return 1
-}
-
-restore_lab_routes() {
-    local family priority
-    if ip link show nz-lab >/dev/null 2>&1; then ip link delete nz-lab; fi
-    # This block is reserved in this fresh lab namespace. A system service
-    # must verify ownership and collisions before using any rule range.
-    for family in -4 -6; do
-        for ((priority=14122; priority<=14132; ++priority)); do
-            while ip "$family" rule delete priority "$priority" 2>/dev/null; do :; done
-        done
-        ip "$family" route flush table 4122 2>/dev/null || true
-    done
-}
-
 snapshot > "$artifacts/before.txt"
 sha256sum /etc/resolv.conf > "$artifacts/resolver.before"
 mkdir "$artifacts/www"
@@ -131,39 +119,72 @@ done
 fetch http://192.0.2.1:8080/probe.txt >/dev/null
 fetch 'http://[2001:db8:1::1]:8080/probe.txt' >/dev/null
 
-"$zapret/binaries/linux-x86_64/nfqws2" --qnum=220 --debug \
-    --lua-init="@$zapret/lua/zapret-lib.lua" --lua-init="@$zapret/lua/zapret-antidpi.lua" \
-    --filter-tcp=8080 --filter-l7=http --payload=http_req --lua-desync=multisplit:pos=method+1 \
-    > "$artifacts/nfqws2.log" 2>&1 &
-desync=$!
-for attempt in {1..20}; do
-    if grep -q 'setting copy_packet mode' "$artifacts/nfqws2.log"; then break; fi
-    kill -0 "$desync"
-    sleep .1
-done
-grep -q 'setting copy_packet mode' "$artifacts/nfqws2.log"
+python3 - "$sing_box" "$zapret" "$artifacts" <<'PY_PLAN'
+import json
+import sys
+from pathlib import Path
 
-nft -f - <<'NFT'
-table inet nz_lab {
-    chain capture {
-        type filter hook postrouting priority mangle; policy accept;
-        oifname "lab-client" meta mark & 0x40000000 == 0 ip daddr 192.0.2.1 tcp dport 8080 counter queue num 220 bypass
-        oifname "lab-client" meta mark & 0x40000000 == 0 ip6 daddr 2001:db8:1::1 tcp dport 8080 counter queue num 220 bypass
-    }
+sing_box, zapret, directory = sys.argv[1:]
+root = Path(directory)
+plan = {
+    "Tunnel": {"Executable": sing_box, "ConfigFile": str(root / "client.json")},
+    "Capture": {
+        "Executable": zapret + "/binaries/linux-x86_64/nfqws2",
+        "Arguments": [
+            "--debug",
+            "--lua-init=@" + zapret + "/lua/zapret-lib.lua",
+            "--lua-init=@" + zapret + "/lua/zapret-antidpi.lua",
+            "--filter-tcp=8080", "--filter-l7=http", "--payload=http_req",
+            "--lua-desync=multisplit:pos=method+1",
+        ],
+        "OutputInterface": "lab-client",
+        "Queue": 220,
+        "Destinations": ["192.0.2.1", "2001:db8:1::1"],
+        "TcpPorts": [8080],
+    },
 }
-NFT
+(root / "service.json").write_text(json.dumps(plan))
+(root / "tunnel-only.json").write_text(json.dumps({"Tunnel": plan["Tunnel"]}))
+(root / "desync-only.json").write_text(json.dumps({"Capture": plan["Capture"]}))
+PY_PLAN
 
-"$sing_box" check -c "$artifacts/client.json"
-"$sing_box" run -c "$artifacts/client.json" > "$artifacts/client.log" 2>&1 &
-vpn=$!
-wait_for_tun
+state="$artifacts/service-state"
+plan="$artifacts/service.json"
+capture_table=netzapret_capture
 
+start_service() {
+    service_log="$artifacts/$1.log"
+    "$dotnet" "$service_dll" run "${2:-$plan}" "$state" > "$service_log" 2>&1 &
+    service=$!
+    for attempt in {1..100}; do
+        if grep -qF 'NetZapret ready' "$service_log"; then
+            read -r vpn desync < <(sed -nE 's/^NetZapret ready \(sing-box PID ([0-9]+|-), nfqws2 PID ([0-9]+|-)\)\.$/\1 \2/p' "$service_log")
+            if [[ $vpn == - ]]; then vpn=; fi
+            if [[ $desync == - ]]; then desync=; fi
+            return
+        fi
+        if ! kill -0 "$service" 2>/dev/null; then break; fi
+        sleep .1
+    done
+    cat "$service_log" >&2
+    echo "Service failed to start" >&2
+    return 1
+}
+
+verify_clean() {
+    snapshot > "$artifacts/$1.txt"
+    diff -u "$artifacts/before.txt" "$artifacts/$1.txt"
+    sha256sum --check "$artifacts/resolver.before"
+    fetch http://192.0.2.9:8080/probe.txt >/dev/null
+}
+
+start_service service
 echo 'Direct IPv4'
 fetch http://192.0.2.9:8080/probe.txt
 echo 'Direct IPv6'
 fetch 'http://[2001:db8:1::9]:8080/probe.txt'
-test "$(nft list table inet nz_lab | grep -c 'counter packets 0 bytes 0')" -eq 2
-split_parts() { grep -c 'multisplit: sending part 1' "$artifacts/nfqws2.log" || true; }
+test "$(nft list table inet "$capture_table" | grep -c 'counter packets 0 bytes 0')" -eq 2
+split_parts() { grep -c 'multisplit: sending part 1' "$service_log" || true; }
 check_split() {
     local before
     before=$(split_parts)
@@ -175,7 +196,7 @@ echo 'Desync IPv4'
 check_split http://192.0.2.1:8080/probe.txt
 echo 'Desync IPv6'
 check_split 'http://[2001:db8:1::1]:8080/probe.txt'
-nft list table inet nz_lab > "$artifacts/nft-before-tunnel.txt"
+nft list table inet "$capture_table" > "$artifacts/nft-before-tunnel.txt"
 echo 'Tunnel IPv4'
 fetch http://198.51.100.1:8080/probe.txt
 echo 'Tunnel IPv6'
@@ -184,51 +205,162 @@ grep -F '198.51.100.1:8080' "$artifacts/peer.log"
 grep -F '[2001:db8:2::1]:8080' "$artifacts/peer.log"
 echo 'DNS via TUN'
 python3 "$lab/dns.py" query 198.51.100.1
-grep -F 'hijack-dns' "$artifacts/client.log"
+grep -F 'hijack-dns' "$service_log"
 grep -F 'inbound packet connection to 198.51.100.1:53' "$artifacts/peer.log"
-nft list table inet nz_lab > "$artifacts/nft-during.txt"
+nft list table inet "$capture_table" > "$artifacts/nft-during.txt"
 diff -u "$artifacts/nft-before-tunnel.txt" "$artifacts/nft-during.txt"
 
-echo 'Graceful shutdown'
-kill -TERM "$vpn"
-wait "$vpn"
+echo 'Graceful service shutdown'
+kill -TERM "$service"
+wait "$service"
+service=
 vpn=
-if ip link show nz-lab >/dev/null 2>&1; then
-    ip -d link show nz-lab > "$artifacts/tun-after-term.txt"
-fi
-kill -TERM "$desync"
-wait "$desync"
 desync=
-nft delete table inet nz_lab
-snapshot > "$artifacts/after.txt"
-if diff -u "$artifacts/before.txt" "$artifacts/after.txt" > "$artifacts/term.diff"; then
-    echo 'No residual routes or rules after SIGTERM'
-else
-    echo 'Residual state after SIGTERM recorded in term.diff'
-fi
-restore_lab_routes
-snapshot > "$artifacts/after-cleanup.txt"
-diff -u "$artifacts/before.txt" "$artifacts/after-cleanup.txt"
-sha256sum --check "$artifacts/resolver.before"
+verify_clean after-graceful
 
-echo 'Forced sing-box stop'
-"$sing_box" run -c "$artifacts/client.json" > "$artifacts/crash.log" 2>&1 &
-vpn=$!
-wait_for_tun
-fetch http://198.51.100.1:8080/probe.txt
-kill -KILL "$vpn"
-wait "$vpn" 2>/dev/null || true
-vpn=
-snapshot > "$artifacts/after-crash.txt"
-if diff -u "$artifacts/before.txt" "$artifacts/after-crash.txt" > "$artifacts/crash.diff"; then
-    echo 'No residual routes or rules after SIGKILL'
-else
-    echo 'Residual state after SIGKILL recorded in crash.diff'
+echo 'Overlapping policy rule survives an orderly stop'
+start_service service-live-overlap
+ip -4 rule add pref 14122 from 203.0.113.53 lookup main
+kill -TERM "$service"
+if wait "$service"; then
+    echo "Service accepted a foreign rule during cleanup" >&2
+    exit 1
 fi
-restore_lab_routes
-snapshot > "$artifacts/after-crash-cleanup.txt"
-diff -u "$artifacts/before.txt" "$artifacts/after-crash-cleanup.txt"
-sha256sum --check "$artifacts/resolver.before"
-fetch http://192.0.2.9:8080/probe.txt
-echo 'Clean network baseline restored after both stops'
+service=
+vpn=
+desync=
+ip -4 rule show pref 14122 | grep -F '203.0.113.53'
+ip -4 rule delete pref 14122 from 203.0.113.53 lookup main
+"$dotnet" "$service_dll" cleanup "$state"
+verify_clean after-live-overlap
+
+echo 'Unexpected engine exit'
+start_service service-engine-crash
+kill -KILL "$vpn"
+if wait "$service"; then
+    echo "Service reported success after the engine was killed" >&2
+    exit 1
+fi
+grep -F 'sing-box завершился' "$service_log"
+service=
+vpn=
+desync=
+verify_clean after-engine-crash
+
+echo 'Forced stop of service and children'
+start_service service-crash
+kill -KILL "$service" "$vpn" "$desync"
+wait "$service" 2>/dev/null || true
+service=
+vpn=
+desync=
+snapshot > "$artifacts/before-external-cleanup.txt"
+
+if unshare --net "$dotnet" "$service_dll" cleanup "$state" > "$artifacts/wrong-namespace.log" 2>&1; then
+    echo "Cleanup accepted a foreign network namespace" >&2
+    exit 1
+fi
+test -f "$state/nft-owner"
+test -f "$state/route-lease.json"
+snapshot > "$artifacts/after-wrong-namespace.txt"
+diff -u "$artifacts/before-external-cleanup.txt" "$artifacts/after-wrong-namespace.txt"
+
+# A new owner must not be deleted merely because its rule overlaps the old lease.
+ip -4 rule add pref 14122 from 203.0.113.53 lookup main
+if "$dotnet" "$service_dll" cleanup "$state" > "$artifacts/overlap.log" 2>&1; then
+    echo "Cleanup accepted a foreign overlapping rule" >&2
+    exit 1
+fi
+ip -4 rule show pref 14122 | grep -F '203.0.113.53'
+ip -4 rule delete pref 14122 from 203.0.113.53 lookup main
+
+"$dotnet" "$service_dll" cleanup "$state"
+"$dotnet" "$service_dll" cleanup "$state"
+verify_clean after-external-cleanup
+
+echo 'Replacement nftables table is preserved on cleanup'
+start_service service-replacement
+nft delete table inet "$capture_table"
+nft 'create table inet netzapret_capture { comment "replacement"; }'
+kill -TERM "$service"
+if wait "$service"; then
+    echo "Cleanup accepted a replacement nftables table" >&2
+    exit 1
+fi
+service=
+vpn=
+desync=
+nft list table inet "$capture_table" | grep -F 'comment "replacement"'
+nft delete table inet "$capture_table"
+"$dotnet" "$service_dll" cleanup "$state"
+verify_clean after-replacement
+
+echo 'Occupied packet queue is rejected without installing rules'
+"$zapret/binaries/linux-x86_64/nfqws2" --qnum=220 --pidfile="$artifacts/queue-holder.pid" > "$artifacts/queue-holder.log" 2>&1 &
+queue_holder=$!
+for attempt in {1..60}; do
+    if [[ -s "$artifacts/queue-holder.pid" ]]; then break; fi
+    kill -0 "$queue_holder"
+    sleep .05
+done
+test -s "$artifacts/queue-holder.pid"
+stdbuf -oL nft monitor tables > "$artifacts/occupied-queue-nft.log" 2>&1 &
+monitor=$!
+# The marker pair also ensures the nftables listener is active before the launch.
+for attempt in {1..40}; do
+    nft add table inet lab_monitor
+    nft delete table inet lab_monitor
+    if grep -qF 'lab_monitor' "$artifacts/occupied-queue-nft.log"; then break; fi
+    sleep .05
+done
+grep -qF 'lab_monitor' "$artifacts/occupied-queue-nft.log"
+if "$dotnet" "$service_dll" run "$plan" "$state" > "$artifacts/occupied-queue.log" 2>&1; then
+    echo "Service accepted an occupied queue" >&2
+    exit 1
+fi
+kill -TERM "$monitor"
+wait "$monitor" 2>/dev/null || true
+monitor=
+kill -0 "$queue_holder"
+kill -TERM "$queue_holder"
+wait "$queue_holder"
+queue_holder=
+if grep -qF "$capture_table" "$artifacts/occupied-queue-nft.log"; then
+    echo "The service installed nftables rules while another process owned NFQUEUE" >&2
+    exit 1
+fi
+verify_clean after-occupied-queue
+
+echo 'Tunnel-only mode'
+start_service service-tunnel-only "$artifacts/tunnel-only.json"
+test -n "$vpn" && test -z "$desync"
+fetch http://198.51.100.1:8080/probe.txt
+kill -TERM "$service"
+wait "$service"
+service=
+vpn=
+verify_clean after-tunnel-only
+
+echo 'Desync-only mode'
+start_service service-desync-only "$artifacts/desync-only.json"
+test -z "$vpn" && test -n "$desync"
+check_split http://192.0.2.1:8080/probe.txt
+kill -TERM "$service"
+wait "$service"
+service=
+desync=
+verify_clean after-desync-only
+
+echo 'Occupied nftables table is preserved'
+nft 'create table inet netzapret_capture { comment "foreign"; }'
+snapshot > "$artifacts/foreign-before.txt"
+if "$dotnet" "$service_dll" run "$plan" "$state" > "$artifacts/foreign.log" 2>&1; then
+    echo "Service accepted an existing nftables table" >&2
+    exit 1
+fi
+snapshot > "$artifacts/foreign-after.txt"
+diff -u "$artifacts/foreign-before.txt" "$artifacts/foreign-after.txt"
+nft delete table inet "$capture_table"
+
+echo 'All Linux service scenarios restored the expected network state'
 LAB
