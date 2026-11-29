@@ -1,3 +1,4 @@
+using System.Net;
 using System.Net.Sockets;
 using NetZapret.Core.Rules;
 using NetZapret.Proxy;
@@ -72,12 +73,51 @@ public sealed class EnginePortsTests
                 SingBoxOptions.DefaultHealthPort,
                 configPath: path,
                 probe: p => p == SingBoxOptions.DefaultHealthPort ? SocketError.AddressAlreadyInUse : null,
-                allocate: () => 45124);
+                allocate: () => 45124,
+                engineRunning: true);
 
             Assert.Equal(SingBoxOptions.DefaultHealthPort, picked);
         }
         finally
         {
+            if (File.Exists(path))
+                File.Delete(path);
+        }
+    }
+
+    /// <summary>
+    /// Issue #85 (повторная проверка 27.11): движок остановлен, старый singbox.json лежит на диске,
+    /// а порт занял чужой процесс (TcpListener на 127.0.0.1 или 0.0.0.0) — порт обязан сдвинуться.
+    /// </summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void AddressAlreadyInUse_when_engine_is_stopped_picks_another_port_despite_old_config(bool loopbackOnly)
+    {
+        var path = Path.Combine(Path.GetTempPath(), $"nz-ports-{Guid.NewGuid():N}.json");
+        var holder = new TcpListener(loopbackOnly ? IPAddress.Loopback : IPAddress.Any, 0);
+        holder.Start();
+
+        try
+        {
+            int busyPort = ((IPEndPoint)holder.LocalEndpoint).Port;
+            var engine = RuleSetLoader.Load("mode: selective\nrules: []");
+            var oldJson = new SingBoxConfigCompiler().Compile(engine.RuleSet, [Vless], new SingBoxOptions
+            {
+                HealthInbound = true,
+                HealthPort = busyPort,
+                Keys = EngineKeys.Generate(),
+            }).Json;
+            File.WriteAllText(path, oldJson);
+
+            int picked = EnginePorts.Pick(busyPort, configPath: path, engineRunning: false);
+
+            Assert.NotEqual(busyPort, picked);
+            Assert.InRange(picked, 1, 65535);
+        }
+        finally
+        {
+            holder.Stop();
             if (File.Exists(path))
                 File.Delete(path);
         }

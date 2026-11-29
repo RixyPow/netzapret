@@ -1,4 +1,5 @@
 using System.Net;
+using System.Net.NetworkInformation;
 using System.Net.Sockets;
 using System.Text.Json;
 
@@ -107,17 +108,20 @@ public static class EnginePorts
     /// программой, берёт свободный порт у ОС.
     /// </summary>
     /// <remarks>
-    /// При пересборке конфига до перезапуска наш же <c>sing-box</c> ещё держит свой порт
-    /// (<see cref="SocketError.AddressAlreadyInUse"/>). Если этот порт записан в текущем
-    /// конфиге, оставляем его — старый движок отпустит порт перед стартом нового.
-    /// А при <see cref="SocketError.AccessDenied"/> (Hyper-V / WinNAT) всегда уходим на другой.
+    /// При пересборке конфига при ещё работающем нашем <c>sing-box</c> порт занят им же
+    /// (<see cref="SocketError.AddressAlreadyInUse"/>). Если <paramref name="engineRunning"/>
+    /// истинно и порт записан в текущем конфиге, оставляем его — старый движок отпустит порт
+    /// перед стартом нового. Когда движок остановлен, старый <c>singbox.json</c> на диске
+    /// не маскирует чужой процесс, занявший порт (Issue #85, 27.11), и при
+    /// <see cref="SocketError.AccessDenied"/> (Hyper-V / WinNAT) всегда уходим на другой.
     /// </remarks>
     public static int Pick(
         int preferred,
         string? configPath = null,
         IReadOnlyCollection<int>? avoid = null,
         Func<int, SocketError?>? probe = null,
-        Func<int>? allocate = null)
+        Func<int>? allocate = null,
+        bool engineRunning = false)
     {
         var check = probe ?? ProbeLoopback;
         var blocked = avoid is { Count: > 0 } ? new HashSet<int>(avoid) : null;
@@ -129,7 +133,7 @@ public static class EnginePorts
             if (error is null)
                 return preferred;
 
-            if (error == SocketError.AddressAlreadyInUse && HeldByConfig(preferred, configPath))
+            if (error == SocketError.AddressAlreadyInUse && engineRunning && HeldByConfig(preferred, configPath))
                 return preferred;
         }
 
@@ -161,9 +165,27 @@ public static class EnginePorts
 
     private static SocketError? ProbeLoopback(int port)
     {
+        // На Windows TcpListener на 127.0.0.1 может не заметить чужого слушателя на
+        // 0.0.0.0:port (замер 29.11), поэтому сначала смотрим таблицу активных портов.
         try
         {
-            var listener = new TcpListener(IPAddress.Loopback, port);
+            foreach (var endpoint in IPGlobalProperties.GetIPGlobalProperties().GetActiveTcpListeners())
+            {
+                if (endpoint.Port == port
+                    && (endpoint.Address.Equals(IPAddress.Loopback) || endpoint.Address.Equals(IPAddress.Any)))
+                {
+                    return SocketError.AddressAlreadyInUse;
+                }
+            }
+        }
+        catch (NetworkInformationException)
+        {
+            // Таблица недоступна — проверит пробная привязка ниже.
+        }
+
+        try
+        {
+            var listener = new TcpListener(IPAddress.Loopback, port) { ExclusiveAddressUse = true };
             listener.Start();
             listener.Stop();
             return null;
@@ -178,7 +200,7 @@ public static class EnginePorts
     {
         try
         {
-            var listener = new TcpListener(IPAddress.Loopback, 0);
+            var listener = new TcpListener(IPAddress.Loopback, 0) { ExclusiveAddressUse = true };
             listener.Start();
             int port = ((IPEndPoint)listener.LocalEndpoint).Port;
             listener.Stop();

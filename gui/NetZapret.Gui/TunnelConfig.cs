@@ -223,8 +223,11 @@ internal static class TunnelConfig
                 settings.TelegramProxyPort,
                 TgWsProxy.SocksPort(settings.TelegramProxySocksPort, settings.TelegramProxyPort),
             ];
-            int clashPort = EnginePorts.Pick(TunnelStatus.DefaultClashPort, settings.ProxyConfigPath, busyPorts);
-            int healthPort = EnginePorts.Pick(SingBoxOptions.DefaultHealthPort, settings.ProxyConfigPath, [.. busyPorts, clashPort]);
+            bool singBoxRunning = SingBoxRunning();
+            int clashPort = EnginePorts.Pick(TunnelStatus.DefaultClashPort, settings.ProxyConfigPath, busyPorts,
+                engineRunning: singBoxRunning);
+            int healthPort = EnginePorts.Pick(SingBoxOptions.DefaultHealthPort, settings.ProxyConfigPath,
+                [.. busyPorts, clashPort], engineRunning: singBoxRunning);
 
             if (clashPort != TunnelStatus.DefaultClashPort || healthPort != SingBoxOptions.DefaultHealthPort)
             {
@@ -389,7 +392,7 @@ internal static class TunnelConfig
 
             var addresses = AddressOverrides.Merge(new Dictionary<string, string>(), AddressOverrides.Load());
             int clashPort = EnginePorts.Pick(TunnelStatus.DefaultClashPort, settings.ProxyConfigPath,
-                [settings.LocalProxyPort, settings.TelegramProxyPort]);
+                [settings.LocalProxyPort, settings.TelegramProxyPort], engineRunning: SingBoxRunning());
             var result = DnsEngine.Compile(settings, resolvers, addresses, EngineKeys.Generate(),
                 routerDns.Interface?.Name, $"127.0.0.1:{clashPort}");
 
@@ -404,6 +407,33 @@ internal static class TunnelConfig
         {
             return new BuildOutcome(false, "DNS через движок не поднят: " + ex.GetBaseException().Message);
         }
+    }
+
+    /// <summary>Жив ли сейчас наш процесс sing-box (туннель или движок только ради DNS).</summary>
+    private static bool SingBoxRunning()
+    {
+        var state = SupervisorState.Load(SupervisorState.DefaultPath);
+        if (state is null || !state.IsSupervisorAlive())
+            return false;
+
+        foreach (var service in state.Services)
+        {
+            if (service.Name is not ("sing-box" or "DNS") || service.ProcessId is not { } pid)
+                continue;
+
+            try
+            {
+                using var process = System.Diagnostics.Process.GetProcessById(pid);
+                if (!process.HasExited)
+                    return true;
+            }
+            catch (Exception)
+            {
+                // Процесс уже ушёл.
+            }
+        }
+
+        return false;
     }
 
     /// <summary>Правила так, как их увидят движки, — общим кодом с nz.</summary>
