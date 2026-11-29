@@ -32,3 +32,10 @@ internal interface IServiceInstaller
 
     Task InstallAsync(string profile, CancellationToken token);
 }
+
+internal interface IServiceProfileUpdater
+{
+    bool CanUpdateProfile { get; }
+
+    Task ApplyProfileAsync(string profile, CancellationToken token);
+}

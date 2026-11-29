@@ -1,7 +1,38 @@
 <Application xmlns="https://github.com/avaloniaui"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-             x:Class="NetZapret.Desktop.App"
-             RequestedThemeVariant="Dark">
+             x:Class="NetZapret.Desktop.App" RequestedThemeVariant="Dark">
+  <Application.Resources>
+    <ResourceDictionary>
+      <ResourceDictionary.ThemeDictionaries>
+        <ResourceDictionary x:Key="Dark">
+          <SolidColorBrush x:Key="NzBackdrop" Color="#0D1117" />
+          <SolidColorBrush x:Key="NzSurface" Color="#161B22" />
+          <SolidColorBrush x:Key="NzRaised" Color="#1C2128" />
+          <SolidColorBrush x:Key="NzBorder" Color="#30363D" />
+          <SolidColorBrush x:Key="NzText" Color="#E6EDF3" />
+          <SolidColorBrush x:Key="NzMuted" Color="#8B949E" />
+          <SolidColorBrush x:Key="NzAccent" Color="#3FB950" />
+          <SolidColorBrush x:Key="NzAccentFill" Color="#2EA043" />
+          <SolidColorBrush x:Key="NzOnAccent" Color="#06110A" />
+          <SolidColorBrush x:Key="NzDanger" Color="#F85149" />
+          <SolidColorBrush x:Key="NzWarn" Color="#D29922" />
+        </ResourceDictionary>
+        <ResourceDictionary x:Key="Light">
+          <SolidColorBrush x:Key="NzBackdrop" Color="#F6F8FA" />
+          <SolidColorBrush x:Key="NzSurface" Color="#FFFFFF" />
+          <SolidColorBrush x:Key="NzRaised" Color="#F0F3F6" />
+          <SolidColorBrush x:Key="NzBorder" Color="#D0D7DE" />
+          <SolidColorBrush x:Key="NzText" Color="#1F2328" />
+          <SolidColorBrush x:Key="NzMuted" Color="#636C76" />
+          <SolidColorBrush x:Key="NzAccent" Color="#1A7F37" />
+          <SolidColorBrush x:Key="NzAccentFill" Color="#1A7F37" />
+          <SolidColorBrush x:Key="NzOnAccent" Color="#FFFFFF" />
+          <SolidColorBrush x:Key="NzDanger" Color="#CF222E" />
+          <SolidColorBrush x:Key="NzWarn" Color="#8A5C00" />
+        </ResourceDictionary>
+      </ResourceDictionary.ThemeDictionaries>
+    </ResourceDictionary>
+  </Application.Resources>
   <Application.Styles>
     <FluentTheme />
   </Application.Styles>

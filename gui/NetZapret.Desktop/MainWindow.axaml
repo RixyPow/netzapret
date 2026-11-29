@@ -3,59 +3,109 @@
         xmlns:local="using:NetZapret.Desktop"
         x:Class="NetZapret.Desktop.MainWindow"
         x:DataType="local:DashboardViewModel"
-        Title="NetZapret"
-        Width="760" Height="540" MinWidth="500" MinHeight="420"
+        Title="NetZapret" Icon="avares://NetZapret.Desktop/Assets/app.ico"
+        Width="1080" Height="740" MinWidth="675" MinHeight="465"
         WindowStartupLocation="CenterScreen"
-        Background="#101719" Foreground="#ECF4F1">
-  <Window.Resources>
-    <SolidColorBrush x:Key="Muted" Color="#A9BDB7" />
-    <SolidColorBrush x:Key="Panel" Color="#172326" />
-    <SolidColorBrush x:Key="PanelBorder" Color="#314744" />
-    <SolidColorBrush x:Key="Accent" Color="#73D6B1" />
-  </Window.Resources>
+        Background="{DynamicResource NzBackdrop}" Foreground="{DynamicResource NzText}">
   <Window.Styles>
     <Style Selector="TextBlock.secondary">
-      <Setter Property="Foreground" Value="{StaticResource Muted}" />
+      <Setter Property="Foreground" Value="{DynamicResource NzMuted}" />
       <Setter Property="TextWrapping" Value="Wrap" />
     </Style>
     <Style Selector="Border.panel">
-      <Setter Property="Background" Value="{StaticResource Panel}" />
-      <Setter Property="BorderBrush" Value="{StaticResource PanelBorder}" />
+      <Setter Property="Background" Value="{DynamicResource NzSurface}" />
+      <Setter Property="BorderBrush" Value="{DynamicResource NzBorder}" />
       <Setter Property="BorderThickness" Value="1" />
-      <Setter Property="CornerRadius" Value="16" />
+      <Setter Property="CornerRadius" Value="12" />
     </Style>
     <Style Selector="Button.action">
-      <Setter Property="Padding" Value="19,9" />
-      <Setter Property="MinWidth" Value="106" />
+      <Setter Property="Padding" Value="16,9" />
+      <Setter Property="MinWidth" Value="98" />
       <Setter Property="HorizontalContentAlignment" Value="Center" />
       <Setter Property="CornerRadius" Value="8" />
     </Style>
     <Style Selector="Button.start:enabled">
-      <Setter Property="Background" Value="{StaticResource Accent}" />
-      <Setter Property="Foreground" Value="#102820" />
+      <Setter Property="Background" Value="{DynamicResource NzAccentFill}" />
+      <Setter Property="Foreground" Value="{DynamicResource NzOnAccent}" />
     </Style>
-    <Style Selector="Button.start:pointerover /template/ ContentPresenter">
-      <Setter Property="Background" Value="#9DE9CC" />
-      <Setter Property="Foreground" Value="#102820" />
+    <Style Selector="Button.start:enabled:pointerover /template/ ContentPresenter">
+      <Setter Property="Background" Value="{DynamicResource NzAccent}" />
+      <Setter Property="Foreground" Value="{DynamicResource NzOnAccent}" />
+    </Style>
+    <Style Selector="ListBox.rail">
+      <Setter Property="Background" Value="Transparent" />
+      <Setter Property="BorderThickness" Value="0" />
+    </Style>
+    <Style Selector="ListBox.rail ListBoxItem">
+      <Setter Property="Margin" Value="0,1" />
+      <Setter Property="Padding" Value="11,8" />
+      <Setter Property="MinHeight" Value="40" />
+    </Style>
+    <Style Selector="ListBox.rail ListBoxItem:selected /template/ ContentPresenter">
+      <Setter Property="Background" Value="{DynamicResource NzRaised}" />
+      <Setter Property="Foreground" Value="{DynamicResource NzAccent}" />
+      <Setter Property="CornerRadius" Value="8" />
     </Style>
   </Window.Styles>
 
-  <ScrollViewer HorizontalScrollBarVisibility="Disabled">
-    <StackPanel Margin="28,24" Spacing="18" MaxWidth="840">
-      <StackPanel Spacing="2">
-        <TextBlock Text="NetZapret" FontSize="29" FontWeight="SemiBold" />
-        <TextBlock Classes="secondary" Text="{Binding PlatformName}" FontSize="13" />
-      </StackPanel>
+  <Grid ColumnDefinitions="228,*">
+    <Border Background="{DynamicResource NzSurface}" BorderBrush="{DynamicResource NzBorder}"
+            BorderThickness="0,0,1,0">
+      <ScrollViewer HorizontalScrollBarVisibility="Disabled">
+        <StackPanel Margin="12,20" Spacing="16">
+          <Grid ColumnDefinitions="Auto,*" ColumnSpacing="11" Margin="6,0,0,2">
+            <Viewbox Width="36" Height="36">
+              <Canvas Width="256" Height="256">
+                <Path Fill="{DynamicResource NzAccentFill}" Data="M255.99,27.63v121.74c-84.22-.01-137.17-69.9-159.78-99.75l-.55-.72c-5.41-7.15-14.76-10.02-23.25-7.17-8.51,2.86-14.23,10.81-14.23,19.79v123.71H0V27.63C0,12.37,12.37,0,27.62,0h200.75c15.25,0,27.62,12.37,27.62,27.63Z" />
+                <Path Fill="{DynamicResource NzBackdrop}" Data="M255.99,149.37v30.14c-81.42,0-137.42-54.66-167.67-91.15v127.01H0v-30.14h58.18V61.52c0-8.98,5.72-16.93,14.23-19.79,8.49-2.85,17.84.02,23.25,7.17l.55.72c22.61,29.85,75.56,99.74,159.78,99.75Z" />
+                <Path Fill="{DynamicResource NzText}" Data="M255.99,179.51v48.86c0,15.26-12.37,27.63-27.62,27.63H27.62c-15.25,0-27.62-12.37-27.62-27.63v-13h88.32v-127.01c30.25,36.49,86.25,91.15,167.67,91.15Z" />
+              </Canvas>
+            </Viewbox>
+            <StackPanel Grid.Column="1" VerticalAlignment="Center">
+              <TextBlock Text="NetZapret" FontSize="19" FontWeight="SemiBold" />
+              <TextBlock Classes="secondary" Text="{Binding PlatformName}" FontSize="11" />
+            </StackPanel>
+          </Grid>
+          <ListBox x:Name="Sidebar" Classes="rail" SelectionChanged="Navigate" AutomationProperties.Name="Разделы NetZapret">
+            <ListBoxItem x:Name="HomeNavigation" Tag="home">Главная</ListBoxItem>
+            <ListBoxItem x:Name="VpnNavigation" Tag="vpn">VPN</ListBoxItem>
+            <ListBoxItem x:Name="DesyncNavigation" Tag="desync">Десинк</ListBoxItem>
+            <ListBoxItem x:Name="RoutesNavigation" Tag="routes">Маршруты</ListBoxItem>
+            <ListBoxItem x:Name="DnsNavigation" Tag="dns">DNS</ListBoxItem>
+            <ListBoxItem x:Name="CheckNavigation" Tag="check">Проверка блокировок</ListBoxItem>
+            <ListBoxItem x:Name="SpeedNavigation" Tag="speed">Замер скорости</ListBoxItem>
+            <ListBoxItem x:Name="DiagnosticsNavigation" Tag="diagnostics">Диагностика</ListBoxItem>
+            <ListBoxItem x:Name="LookNavigation" Tag="look">Оформление</ListBoxItem>
+          </ListBox>
+          <Button x:Name="OriginalButton" Content="Классическое окно…" Click="OpenOriginal"
+                  IsVisible="False" HorizontalAlignment="Stretch" />
+        </StackPanel>
+      </ScrollViewer>
+    </Border>
 
-      <TabControl x:Name="MainTabs">
-        <TabItem Header="Движки">
-          <StackPanel Spacing="18" Margin="0,12,0,0">
+    <ScrollViewer Grid.Column="1" x:Name="Contents" HorizontalScrollBarVisibility="Disabled">
+      <StackPanel Margin="26,24" Spacing="17" MaxWidth="1150">
+        <TextBlock x:Name="PageTitle" Text="Главная" FontSize="29" FontWeight="SemiBold" />
+        <StackPanel x:Name="HomePage" Spacing="16">
+          <Border x:Name="WindowsModePanel" IsVisible="False" Classes="panel" Padding="20,14">
+            <StackPanel Spacing="8">
+              <TextBlock Text="Режим работы Windows" FontSize="16" FontWeight="SemiBold" />
+              <WrapPanel ItemSpacing="8" LineSpacing="6" IsEnabled="{Binding CanEditWindowsMode}">
+                <ComboBox x:Name="WindowsMode" MinWidth="145">
+                  <ComboBoxItem Content="Туннель" />
+                  <ComboBoxItem Content="Десинк" />
+                  <ComboBoxItem Content="Гибрид" />
+                </ComboBox>
+                <Button Content="Сохранить режим" Click="SaveWindowsMode" />
+              </WrapPanel>
+            </StackPanel>
+          </Border>
             <Border Classes="panel" Padding="24,22">
               <StackPanel Spacing="14">
                 <Grid ColumnDefinitions="Auto,*" ColumnSpacing="10">
                   <Panel Width="12" Height="12" VerticalAlignment="Center">
-                    <Ellipse Fill="#536964" />
-                    <Ellipse Fill="{StaticResource Accent}" IsVisible="{Binding IsRunning}" />
+                    <Ellipse Fill="{DynamicResource NzBorder}" />
+                    <Ellipse Fill="{DynamicResource NzAccent}" IsVisible="{Binding IsRunning}" />
                   </Panel>
                   <TextBlock x:Name="StateTitleLabel" Grid.Column="1" Text="{Binding StateTitle}"
                              FontSize="25" FontWeight="SemiBold" TextWrapping="Wrap" />
@@ -63,11 +113,13 @@
                 <TextBlock Classes="secondary" Text="{Binding StateDetail}" IsVisible="{Binding HasStateDetail}" FontSize="14" />
                 <Button x:Name="InstallServiceButton" Classes="action start" Content="Установить службу…" HorizontalAlignment="Left"
                         IsVisible="{Binding ShowServiceSetup}" IsEnabled="{Binding CanInstallService}" Click="InstallService" />
-                <StackPanel Orientation="Horizontal" Spacing="10" Margin="0,6,0,0">
+                <Button Classes="action" Content="Применить профиль…" HorizontalAlignment="Left"
+                        IsVisible="{Binding ShowProfileUpdate}" IsEnabled="{Binding CanUpdateProfile}" Click="ApplyProfile" />
+                <WrapPanel ItemSpacing="8" LineSpacing="6" Margin="0,6,0,0">
                   <Button x:Name="StartButton" Classes="action start" Content="Запустить" Command="{Binding StartCommand}" />
                   <Button x:Name="StopButton" Classes="action" Content="Остановить" Command="{Binding StopCommand}" />
                   <Button Classes="action" Content="Обновить" Command="{Binding RefreshCommand}" />
-                </StackPanel>
+                </WrapPanel>
               </StackPanel>
             </Border>
 
@@ -88,16 +140,26 @@
               </Border>
             </Grid>
 
-            <Border x:Name="ActionErrorPanel" Background="#372729" BorderBrush="#765256" BorderThickness="1"
+            <Border x:Name="ActionErrorPanel" Background="{DynamicResource NzSurface}" BorderBrush="{DynamicResource NzDanger}" BorderThickness="1"
                     CornerRadius="12" Padding="16,12" IsVisible="{Binding HasActionError}">
-              <TextBlock Text="{Binding ActionError}" Foreground="#FFD0D0" TextWrapping="Wrap" />
+              <TextBlock Text="{Binding ActionError}" Foreground="{DynamicResource NzDanger}" TextWrapping="Wrap" />
             </Border>
+        </StackPanel>
+
+        <local:ProfileView x:Name="ProfileEditor" IsVisible="False" />
+        <local:DiagnosticsView x:Name="DiagnosticsPage" IsVisible="False" />
+        <local:SpeedView x:Name="SpeedPage" IsVisible="False" />
+
+        <Border x:Name="LookPage" Classes="panel" Padding="20" IsVisible="False">
+          <StackPanel Spacing="10">
+            <TextBlock Text="Тема оформления" FontSize="17" FontWeight="SemiBold" />
+            <StackPanel Orientation="Horizontal" Spacing="18">
+              <RadioButton x:Name="UseDarkTheme" GroupName="AppTheme" IsChecked="True" Content="Тёмная" Click="ChangeTheme" />
+              <RadioButton x:Name="UseLightTheme" GroupName="AppTheme" Content="Светлая" Click="ChangeTheme" />
+            </StackPanel>
           </StackPanel>
-        </TabItem>
-        <TabItem Header="Профиль">
-          <local:ProfileView x:Name="ProfileEditor" />
-        </TabItem>
-      </TabControl>
-    </StackPanel>
-  </ScrollViewer>
+        </Border>
+      </StackPanel>
+    </ScrollViewer>
+  </Grid>
 </Window>

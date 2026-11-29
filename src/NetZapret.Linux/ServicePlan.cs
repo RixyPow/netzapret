@@ -11,6 +11,9 @@ internal sealed class ServicePlan
 
     public CapturePlan? Capture { get; init; }
 
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
+    public bool ManageSystemDns { get; init; }
+
     public static ServicePlan Read(string path)
     {
         var options = new JsonSerializerOptions { UnmappedMemberHandling = System.Text.Json.Serialization.JsonUnmappedMemberHandling.Disallow, RespectNullableAnnotations = true };
@@ -18,6 +21,9 @@ internal sealed class ServicePlan
 
         if (plan is null || (plan.Tunnel is null && plan.Capture is null))
             throw new ArgumentException("Укажите Tunnel, Capture или оба движка.");
+
+        if (plan.ManageSystemDns && plan.Tunnel is null)
+            throw new ArgumentException("Изменение системного DNS требует туннеля.");
 
         return plan;
     }

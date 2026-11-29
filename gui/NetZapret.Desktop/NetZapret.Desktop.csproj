@@ -10,6 +10,8 @@
     <ProjectReference Include="../../src/NetZapret.Core/NetZapret.Core.csproj" />
     <ProjectReference Include="../../src/NetZapret.Proxy/NetZapret.Proxy.csproj" />
     <ProjectReference Include="../../src/NetZapret.Subscriptions/NetZapret.Subscriptions.csproj" />
+    <Compile Include="../../src/NetZapret.Supervisor/LogSecrets.cs" Link="LogSecrets.cs" />
+    <AvaloniaResource Include="../NetZapret.Gui/Assets/app.ico" Link="Assets/app.ico" />
     <InternalsVisibleTo Include="NetZapret.Desktop.Tests" />
   </ItemGroup>
 </Project>

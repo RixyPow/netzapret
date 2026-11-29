@@ -6,6 +6,7 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <ProjectReference Include="../NetZapret.Core/NetZapret.Core.csproj" />
     <InternalsVisibleTo Include="NetZapret.Portable.Tests" />
   </ItemGroup>
 </Project>

@@ -1,5 +1,6 @@
 using System.ComponentModel;
 using System.Runtime.CompilerServices;
+using System.Text.Json;
 using NetZapret.Core.Rules;
 
 namespace NetZapret.Desktop;
@@ -7,12 +8,20 @@ namespace NetZapret.Desktop;
 internal sealed class ProfileEditorViewModel : INotifyPropertyChanged
 {
     private const int InlineVpnLimit = 4096;
+    private static readonly JsonSerializerOptions ManagedJson = new(JsonSerializerDefaults.Web) { WriteIndented = true };
 
     private string _rulesYaml = "mode: vpn\ndefault: { mode: proxy }\nrules: []\n";
     private string _vpnInput = "";
     private string? _importedVpn;
     private bool _busy;
     private string _status = "";
+    private string _selectedMode = ProfileCompiler.VpnMode;
+    private string _selectedDns = "Google";
+    private bool _useWarp;
+    private bool _dnsThroughTunnel;
+    private bool _manageSystemDns;
+    private string _outputInterface = "";
+    private string _desyncDomains = "";
 
     public event PropertyChangedEventHandler? PropertyChanged;
 
@@ -52,6 +61,67 @@ internal sealed class ProfileEditorViewModel : INotifyPropertyChanged
 
     public bool HasImportedVpn => _importedVpn is not null;
 
+    public string[] ModeChoices { get; } = [ProfileCompiler.VpnMode, ProfileCompiler.DesyncMode, ProfileCompiler.HybridMode];
+
+    public string SelectedMode
+    {
+        get => _selectedMode;
+        set
+        {
+            if (ModeChoices.Contains(value) && Set(ref _selectedMode, value))
+            {
+                Notify(nameof(UsesVpn));
+                Notify(nameof(UsesDesync));
+            }
+        }
+    }
+
+    public bool UsesVpn => SelectedMode is ProfileCompiler.VpnMode or ProfileCompiler.HybridMode;
+
+    public bool UsesDesync => SelectedMode is ProfileCompiler.DesyncMode or ProfileCompiler.HybridMode;
+
+    public bool UseWarp
+    {
+        get => _useWarp;
+        set => Set(ref _useWarp, value);
+    }
+
+    public string[] DnsChoices => ProfileCompiler.DnsChoices;
+
+    public string SelectedDns
+    {
+        get => _selectedDns;
+        set
+        {
+            if (DnsChoices.Contains(value))
+                Set(ref _selectedDns, value);
+        }
+    }
+
+    public bool DnsThroughTunnel
+    {
+        get => _dnsThroughTunnel;
+        set => Set(ref _dnsThroughTunnel, value);
+    }
+
+    public bool ManageSystemDns
+    {
+        get => _manageSystemDns;
+        set => Set(ref _manageSystemDns, value);
+    }
+
+    public string OutputInterface
+    {
+        get => _outputInterface;
+        set => Set(ref _outputInterface, value ?? "");
+    }
+
+    public string DesyncDomains
+    {
+        get => _desyncDomains;
+        set => Set(ref _desyncDomains, value ?? "");
+    }
+
     public bool CanEdit => !_busy;
 
     public bool IsError { get; private set; }
@@ -74,12 +144,13 @@ internal sealed class ProfileEditorViewModel : INotifyPropertyChanged
         var profile = await Task.Run(() => ProfileFiles.OpenAsync(path, token), token);
         RulesYaml = profile.RulesYaml;
         VpnSource = profile.VpnSource;
+        LoadLinuxOptions(profile.LinuxOptions ?? new LinuxProfileOptions());
         return "Профиль открыт.";
     });
 
     public Task SaveProfileAsync(string path, CancellationToken token = default) => WorkAsync(async () =>
     {
-        var profile = new ProfileDocument(RulesYaml, VpnSource);
+        var profile = new ProfileDocument(RulesYaml, VpnSource, LinuxOptions());
         await Task.Run(() => ProfileFiles.SaveAsync(path, profile, token), token);
         return "Профиль сохранён.";
     });
@@ -119,9 +190,10 @@ internal sealed class ProfileEditorViewModel : INotifyPropertyChanged
     public Task ExportLinuxAsync(string path, CancellationToken token = default) => WorkAsync(async () =>
     {
         var profile = new ProfileDocument(RulesYaml, VpnSource);
+        var options = LinuxOptions();
         var compiled = await Task.Run(async () =>
         {
-            var result = await ProfileCompiler.CompileLinuxAsync(profile.RulesYaml, profile.VpnSource, token);
+            var result = await ProfileCompiler.CompileLinuxAsync(profile.RulesYaml, profile.VpnSource, options, token);
             await ProfileFiles.WriteTextAsync(path, result.Json, token);
             return result;
         }, token);
@@ -130,7 +202,35 @@ internal sealed class ProfileEditorViewModel : INotifyPropertyChanged
             + (compiled.SkippedCount == 0 ? "" : $" Пропущено — {compiled.SkippedCount}.");
     });
 
+    public Task ExportManagedLinuxAsync(string path, CancellationToken token = default) => WorkAsync(async () =>
+    {
+        var yaml = RulesYaml;
+        var source = VpnSource;
+        var options = LinuxOptions() with { ManageSystemDns = UsesVpn && ManageSystemDns };
+        await Task.Run(async () =>
+        {
+            var profile = await ProfileCompiler.CompileManagedLinuxAsync(yaml, source, options, token);
+            await ProfileFiles.WriteTextAsync(path, JsonSerializer.Serialize(profile, ManagedJson), token);
+        }, token);
+
+        return "Профиль Linux готов к применению.";
+    });
+
     public void ShowError(string text) => SetStatus(text, error: true);
+
+    private LinuxProfileOptions LinuxOptions() => new(SelectedMode, UseWarp, SelectedDns, DnsThroughTunnel,
+        OutputInterface, DesyncDomains, ManageSystemDns);
+
+    private void LoadLinuxOptions(LinuxProfileOptions options)
+    {
+        SelectedMode = ModeChoices.Contains(options.Mode) ? options.Mode : ProfileCompiler.VpnMode;
+        SelectedDns = DnsChoices.Contains(options.Dns) ? options.Dns : "Google";
+        UseWarp = options.UseWarp;
+        DnsThroughTunnel = options.DnsThroughTunnel;
+        ManageSystemDns = options.ManageSystemDns;
+        OutputInterface = options.OutputInterface;
+        DesyncDomains = options.DesyncDomains;
+    }
 
     private void SetVpnSource(string text, bool inline)
     {
@@ -183,4 +283,14 @@ internal sealed class ProfileEditorViewModel : INotifyPropertyChanged
 
     private void Notify([CallerMemberName] string? property = null) =>
         PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(property));
+
+    private bool Set<T>(ref T field, T value, [CallerMemberName] string? property = null)
+    {
+        if (EqualityComparer<T>.Default.Equals(field, value))
+            return false;
+
+        field = value;
+        Notify(property);
+        return true;
+    }
 }

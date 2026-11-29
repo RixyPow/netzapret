@@ -33,6 +33,13 @@ internal static class LinuxService
             await Command.RunAsync(tunnelConfig.Executable, ["check", "-c", tunnelConfig.ConfigFile], token,
                 workingDirectory: Path.GetDirectoryName(tunnelConfig.ConfigFile));
 
+        if (plan.ManageSystemDns)
+        {
+            TunnelDns.CheckProfile(plan.Tunnel!.ConfigFile);
+            await TunnelDns.CheckAvailabilityAsync(token);
+        }
+
+        int? dnsLink = null;
         LinuxProcess? tunnel = null;
         LinuxProcess? desync = null;
 
@@ -56,6 +63,13 @@ internal static class LinuxService
                     Path.GetDirectoryName(tunnelPlan.ConfigFile));
                 await WaitForRoutingAsync(tunnel, routing!, token);
                 await route.RecordAsync(token);
+                if (plan.ManageSystemDns)
+                {
+                    await TunnelDns.CheckAvailabilityAsync(token);
+                    dnsLink = await route.OwnedInterfaceIndexAsync(token)
+                        ?? throw new IOException("Интерфейс TUN исчез до подключения системного DNS.");
+                    await TunnelDns.ConfigureAsync(dnsLink.Value, token);
+                }
             }
 
             if (desync is not null && plan.Capture is { } capturePlanToApply)
@@ -82,6 +96,19 @@ internal static class LinuxService
             // CleanupCoreAsync retries so a failed detach is reported with the final state.
             try { await nft.CleanupAsync(CancellationToken.None); }
             catch (Exception error) { Console.Error.WriteLine($"Отключение NFQUEUE: {error.Message}"); }
+
+            if (dnsLink is { } index)
+            {
+                try
+                {
+                    if (await route!.OwnedInterfaceIndexAsync(CancellationToken.None) == index)
+                        await TunnelDns.RevertAsync(index, CancellationToken.None);
+                }
+                catch (Exception error)
+                {
+                    Console.Error.WriteLine($"Системный DNS: {error.Message}");
+                }
+            }
 
             // sing-box's native shutdown can remove overlapping foreign policy rules.
             // Stop it without that teardown and use only the journal-based cleanup below.

@@ -1,5 +1,6 @@
 using System.Net;
 using System.Text;
+using NetZapret.Core;
 using NetZapret.Core.Rules;
 using NetZapret.Proxy;
 using NetZapret.Subscriptions;
@@ -8,19 +9,124 @@ namespace NetZapret.Desktop;
 
 internal sealed record CompiledProfile(string Json, int ServerCount, int SkippedCount);
 
+internal sealed record LinuxProfileOptions(
+    string Mode = ProfileCompiler.VpnMode,
+    bool UseWarp = false,
+    string Dns = "Google",
+    bool DnsThroughTunnel = false,
+    string OutputInterface = "",
+    string DesyncDomains = "",
+    bool ManageSystemDns = false);
+
 internal static class ProfileCompiler
 {
+    internal const string VpnMode = "Туннель";
+    internal const string DesyncMode = "Десинк";
+    internal const string HybridMode = "Гибрид";
+
+    private static readonly DnsProvider[] DnsPresets = DnsSurvey.Providers
+        .Where(provider => provider.Choosable && provider.Name is "Google" or "Cloudflare" or "Yandex" or "Quad9" or "AdGuard")
+        .ToArray();
+
+    internal static string[] DnsChoices { get; } = DnsPresets.Select(provider => provider.Name).ToArray();
+
     internal static int ValidateRules(string yaml) => RuleSetLoader.Load(yaml, strict: true).RuleSet.Rules.Count;
 
-    internal static async Task<CompiledProfile> CompileLinuxAsync(string yaml, string source, CancellationToken token)
+    internal static Task<CompiledProfile> CompileLinuxAsync(string yaml, string source, CancellationToken token) =>
+        CompileLinuxAsync(yaml, source, new LinuxProfileOptions(), token);
+
+    internal static async Task<CompiledProfile> CompileLinuxAsync(
+        string yaml, string source, LinuxProfileOptions profile, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
 
         var rules = RuleSetLoader.Load(yaml, strict: true).RuleSet;
         ValidateLinuxSupport(rules);
+        return await CompileTunnelAsync(rules, source, profile with { ManageSystemDns = false }, TunnelScope.Everything, token);
+    }
 
-        var (servers, skipped, panel) = await ReadServersAsync(source, token);
-        var available = servers.Where(server => server.IsUsableOutbound && !server.IsSelfRegistering).ToArray();
+    internal static async Task<ManagedLinuxProfile> CompileManagedLinuxAsync(
+        string yaml, string source, LinuxProfileOptions profile, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        if (profile.Mode is not (VpnMode or DesyncMode or HybridMode))
+            throw new RuleConfigurationException("Выберите режим работы Linux-профиля.");
+
+        if (profile.ManageSystemDns && profile.Mode == DesyncMode)
+            throw new RuleConfigurationException("Настройка системного DNS требует режима «Туннель» или «Гибрид».");
+
+        var rules = profile.Mode == DesyncMode && string.IsNullOrWhiteSpace(yaml)
+            ? RuleSet.Empty
+            : RuleSetLoader.Load(yaml, strict: true).RuleSet;
+
+        if (!IsAutomaticServer(rules.DefaultServer))
+            throw new RuleConfigurationException("Выбор сервера по умолчанию должен быть автоматическим.");
+
+        if (profile.Mode == VpnMode)
+        {
+            rules = rules with
+            {
+                Operating = rules.Operating == OperatingMode.ProxyStrict ? OperatingMode.ProxyStrict : OperatingMode.ProxyAll,
+                DefaultMode = RoutingMode.Proxy,
+            };
+            ValidateLinuxSupport(rules);
+            var compiled = await CompileTunnelAsync(rules, source, profile, TunnelScope.Everything, token);
+            return new ManagedLinuxProfile { SingBox = compiled.Json, ManageSystemDns = profile.ManageSystemDns };
+        }
+
+        ValidateRuleFeatures(rules);
+        var outputInterface = profile.OutputInterface.Trim();
+        if (outputInterface.Length is < 1 or > 15 || outputInterface[0] == '-' || outputInterface is "." or ".."
+            || outputInterface.Any(character => !char.IsAsciiLetterOrDigit(character) && character is not ('_' or '-' or '.')))
+        {
+            throw new RuleConfigurationException("Укажите имя сетевого интерфейса для десинка, например eth0 или enp3s0.");
+        }
+
+        var domains = CollectDesyncDomains(rules, profile.DesyncDomains);
+        string? tunnel = null;
+
+        if (profile.Mode == HybridMode)
+        {
+            if (!profile.ManageSystemDns && rules.Rules.Any(rule => rule.Mode == RoutingMode.Proxy && rule.Match == MatchKind.Domain))
+            {
+                throw new RuleConfigurationException(
+                    "VPN по доменным именам в гибридном режиме требует настройки системного DNS. Используйте правила VPN по IP или режим «Туннель».");
+            }
+
+            if (!rules.Rules.Any(rule => rule.Mode == RoutingMode.Proxy))
+                throw new RuleConfigurationException("Добавьте хотя бы один маршрут VPN в гибридный профиль.");
+
+            rules = rules with
+            {
+                Operating = OperatingMode.Selective,
+                DefaultMode = RoutingMode.Direct,
+                Rules = rules.Rules.Where(rule => rule.Mode != RoutingMode.Desync).ToArray(),
+            };
+            tunnel = (await CompileTunnelAsync(rules, source, profile, TunnelScope.ProxyOnly, token)).Json;
+        }
+        else if (rules.Rules.Any(rule => rule.Mode == RoutingMode.Proxy))
+        {
+            throw new RuleConfigurationException("Для маршрутов VPN выберите «Гибрид» или «Туннель».");
+        }
+
+        return new ManagedLinuxProfile
+        {
+            SingBox = tunnel,
+            OutputInterface = outputInterface,
+            DesyncDomains = domains,
+            ManageSystemDns = profile.ManageSystemDns,
+        };
+    }
+
+    private static async Task<CompiledProfile> CompileTunnelAsync(
+        RuleSet rules, string source, LinuxProfileOptions profile, TunnelScope scope, CancellationToken token)
+    {
+        var provider = DnsPresets.FirstOrDefault(provider => provider.Name == profile.Dns)
+            ?? throw new RuleConfigurationException("Выберите доступный DNS-сервер.");
+        var (servers, skipped, panel) = profile.UseWarp
+            ? (Warp.Exits(), 0, null)
+            : await ReadServersAsync(source, token);
+        var available = servers.Where(server => server.IsUsableOutbound && server.IsSelfRegistering == profile.UseWarp).ToArray();
 
         if (available.Length == 0)
             throw new InvalidOperationException("Нет доступных серверов для VPN. Проверьте ключи или подписку.");
@@ -30,9 +136,17 @@ internal static class ProfileCompiler
         {
             TunInterfaceName = "netzapret0",
             LinuxTun = new LinuxTunRouting(4122, 14122),
-            Scope = TunnelScope.Everything,
+            Scope = scope,
             Keys = EngineKeys.Generate(),
             PanelHosts = SubscriptionHosts.From([panel]),
+            DnsServer = provider.TlsAddress!,
+            DnsServerName = provider.TlsName,
+            DnsServerPath = provider.DohPath,
+            DnsThroughTunnel = profile.DnsThroughTunnel,
+            BootstrapThroughDirectDns = profile.ManageSystemDns,
+            DnsServerAddresses = profile.ManageSystemDns ? ["172.19.0.2/32"] : [],
+            CachePath = "/var/lib/netzapret/engine-cache.db",
+            CreateCacheDirectory = false,
         };
 
         if (rules.Operating == OperatingMode.ProxyAll)
@@ -66,15 +180,87 @@ internal static class ProfileCompiler
         if (rules.Operating == OperatingMode.ProxyStrict && rules.Rules.Count > 0)
             throw new RuleConfigurationException("В режиме vpn_only маршруты не действуют. Для маршрутов укажите mode: vpn.");
 
+        ValidateRuleFeatures(rules);
+        if (rules.Rules.Any(rule => rule.Mode == RoutingMode.Desync))
+            throw new RuleConfigurationException("Для правил десинка выберите «Десинк» или «Гибрид» и сохраните управляемый профиль.");
+    }
+
+    private static void ValidateRuleFeatures(RuleSet rules)
+    {
         if (rules.CaptureEntries.Count > 0 || rules.Rules.Any(rule =>
             rule.Match is not (MatchKind.Domain or MatchKind.Ip)
-            || rule.Mode is not (RoutingMode.Direct or RoutingMode.Proxy)
             || rule.Recipe is not null || rule.Special != RouteSpecial.None || rule.Pin is not null
             || rule.PinHosts.Count != 0 || !IsAutomaticServer(rule.Server)))
         {
-            throw new RuleConfigurationException("Экспорт sing-box поддерживает домены и IP, режимы direct и proxy с автоматическим выбором VPN. Списки, пины, захват, правила приложений и десинк задаются в исходном профиле.");
+            throw new RuleConfigurationException("Linux-профиль поддерживает правила доменов и IP с автоматическим выбором VPN. Внешние списки, пины, захват, правила приложений и отдельные рецепты пока не поддерживаются.");
         }
     }
+
+    private static string[] CollectDesyncDomains(RuleSet rules, string userDomains)
+    {
+        var requested = userDomains.Split(['\r', '\n', ',', ' '], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+            .Select(value => ParseHost(value, exactByDefault: false))
+            .ToList();
+
+        foreach (var rule in rules.Rules.Where(rule => rule.Mode == RoutingMode.Desync))
+        {
+            if (rule.Match != MatchKind.Domain)
+                throw new RuleConfigurationException("Десинк в управляемом Linux-профиле поддерживает только домены.");
+
+            requested.Add(ParseHost(rule.Value, exactByDefault: true));
+        }
+
+        if (requested.Count == 0)
+            throw new RuleConfigurationException("Укажите хотя бы один домен для десинка.");
+
+        // Для одного имени движок zapret2 сохраняет только первую запись.
+        var unique = requested.GroupBy(host => host.Name)
+            .Select(group => new HostName(group.Key, group.All(host => host.Exact)))
+            .ToArray();
+        if (unique.Length > 4096)
+            throw new RuleConfigurationException("Профиль десинка поддерживает до 4096 доменов.");
+
+        var otherDomains = rules.Rules
+            .Where(rule => rule.Match == MatchKind.Domain && rule.Mode != RoutingMode.Desync)
+            .Select(rule => ParseHost(rule.Value, exactByDefault: true));
+        if (otherDomains.Any(other => unique.Any(desync => Overlaps(other, desync))))
+            throw new RuleConfigurationException("Домены из списка десинка пересекаются с маршрутами VPN или прямого подключения.");
+
+        return unique.Select(host => host.Exact ? "^" + host.Name : host.Name).ToArray();
+    }
+
+    private static bool Overlaps(HostName left, HostName right) => left.Name == right.Name
+        || (!left.Exact && right.Name.EndsWith("." + left.Name, StringComparison.Ordinal))
+        || (!right.Exact && left.Name.EndsWith("." + right.Name, StringComparison.Ordinal));
+
+    private static HostName ParseHost(string value, bool exactByDefault)
+    {
+        var name = value.Trim().ToLowerInvariant();
+        bool exact = exactByDefault;
+        if (name.StartsWith("*.", StringComparison.Ordinal))
+        {
+            name = name[2..];
+            exact = false;
+        }
+        else if (name.StartsWith('^') && !exactByDefault)
+        {
+            name = name[1..];
+            exact = true;
+        }
+
+        if (name.Length is < 3 or > 253 || !name.Contains('.')
+            || Uri.CheckHostName(name) != UriHostNameType.Dns
+            || name.Split('.').Any(label => label.Length is < 1 or > 63
+                || label[0] == '-' || label[^1] == '-'
+                || label.Any(character => !char.IsAsciiLetterOrDigit(character) && character != '-')))
+        {
+            throw new RuleConfigurationException("Десинк и прямые исключения Linux используют доменные имена или зоны вида *.example.org.");
+        }
+
+        return new HostName(name, exact);
+    }
+
+    private sealed record HostName(string Name, bool Exact);
 
     private static bool IsAutomaticServer(string? server) =>
         server is null || server.Equals("auto", StringComparison.OrdinalIgnoreCase);

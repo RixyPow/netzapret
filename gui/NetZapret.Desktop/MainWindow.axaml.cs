@@ -1,7 +1,9 @@
 using Avalonia.Controls;
 using Avalonia.Interactivity;
 using Avalonia.Platform.Storage;
+using Avalonia.Styling;
 using Avalonia.Threading;
+using NetZapret.Core.Rules;
 
 namespace NetZapret.Desktop;
 
@@ -9,11 +11,14 @@ public sealed partial class MainWindow : Window
 {
     private readonly CancellationTokenSource _closed = new();
     private readonly DispatcherTimer _refreshTimer = new() { Interval = TimeSpan.FromSeconds(2) };
+    private readonly WindowsEngineController? _windows;
 
     public MainWindow()
     {
         InitializeComponent();
         ProfileEditor.Lifetime = _closed.Token;
+        SpeedPage.Lifetime = _closed.Token;
+        Sidebar.SelectedIndex = 0;
         _refreshTimer.Tick += Refresh;
         Opened += Open;
         Closed += (_, _) =>
@@ -26,12 +31,60 @@ public sealed partial class MainWindow : Window
 
     internal MainWindow(IEngineController controller) : this()
     {
+        _windows = controller as WindowsEngineController;
+        OriginalButton.IsVisible = _windows is not null;
+        WindowsModePanel.IsVisible = _windows is not null;
+        DiagnosticsPage.Configure(controller, _windows?.Installation, _closed.Token);
         DataContext = new DashboardViewModel(controller, _closed.Token);
     }
 
-    private async void InstallService(object? sender, RoutedEventArgs args)
+    private void Navigate(object? sender, SelectionChangedEventArgs args)
     {
-        if (DataContext is not DashboardViewModel { CanInstallService: true } model)
+        if (sender is not ListBox { SelectedItem: ListBoxItem { Tag: string section, Content: string title } })
+            return;
+
+        PageTitle.Text = title;
+        HomePage.IsVisible = section == "home";
+        ProfileEditor.IsVisible = section is "vpn" or "desync" or "routes" or "dns";
+        DiagnosticsPage.IsVisible = section is "check" or "diagnostics";
+        LookPage.IsVisible = section == "look";
+        SpeedPage.IsVisible = section == "speed";
+
+        if (ProfileEditor.IsVisible)
+            ProfileEditor.ShowSection(section);
+
+        if (section == "check")
+            DiagnosticsPage.ShowCheck();
+        else if (section == "diagnostics")
+            DiagnosticsPage.ShowDiagnostics();
+
+        Contents.Offset = default;
+    }
+
+    private void ChangeTheme(object? sender, RoutedEventArgs args) =>
+        RequestedThemeVariant = UseLightTheme.IsChecked == true ? ThemeVariant.Light : ThemeVariant.Dark;
+
+    private async void OpenOriginal(object? sender, RoutedEventArgs args)
+    {
+        if (_windows is null)
+            return;
+
+        try { await _windows.OpenOriginalAsync(_closed.Token); }
+        catch (Exception) when (!_closed.IsCancellationRequested)
+        {
+            Sidebar.SelectedIndex = 0;
+            (DataContext as DashboardViewModel)?.ReportActionError("Не удалось открыть классическое окно NetZapret.");
+        }
+        catch (OperationCanceledException) { }
+    }
+
+    private async void InstallService(object? sender, RoutedEventArgs args) => await PickSystemProfileAsync(update: false);
+
+    private async void ApplyProfile(object? sender, RoutedEventArgs args) => await PickSystemProfileAsync(update: true);
+
+    private async Task PickSystemProfileAsync(bool update)
+    {
+        if (DataContext is not DashboardViewModel model || !(update ? model.CanUpdateProfile : model.CanInstallService))
             return;
 
         _refreshTimer.Stop();
@@ -40,21 +93,23 @@ public sealed partial class MainWindow : Window
         {
             var files = await StorageProvider.OpenFilePickerAsync(new FilePickerOpenOptions
             {
-                Title = "Выбрать экспортированный sing-box.json",
-                FileTypeFilter = [new FilePickerFileType("Конфигурация sing-box") { Patterns = ["*.json"] }],
+                Title = update ? "Выбрать новый Linux-профиль" : "Выбрать профиль для установки службы",
+                FileTypeFilter = [new FilePickerFileType("Профиль NetZapret или sing-box") { Patterns = ["*.json"] }],
             });
             using var file = files.FirstOrDefault();
             if (file is null || _closed.IsCancellationRequested)
                 return;
 
-            if (file.TryGetLocalPath() is { } path)
-                await model.InstallServiceAsync(path);
+            if (file.TryGetLocalPath() is not { } path)
+                model.ReportActionError("Выберите локальный файл профиля.");
+            else if (update)
+                await model.UpdateProfileAsync(path);
             else
-                model.ReportActionError("Выберите локальный файл sing-box.json.");
+                await model.InstallServiceAsync(path);
         }
         catch (Exception)
         {
-            model.ReportActionError("Не удалось открыть диалог установки службы.");
+            model.ReportActionError("Не удалось открыть диалог профиля службы.");
         }
         finally
         {
@@ -63,10 +118,40 @@ public sealed partial class MainWindow : Window
         }
     }
 
-    private void Open(object? sender, EventArgs args)
+    private async void SaveWindowsMode(object? sender, RoutedEventArgs args)
+    {
+        if (DataContext is not DashboardViewModel model || WindowsMode.SelectedIndex < 0)
+            return;
+
+        var mode = WindowsMode.SelectedIndex switch
+        {
+            0 => OperatingMode.ProxyAll,
+            1 => OperatingMode.DesyncOnly,
+            _ => OperatingMode.Selective,
+        };
+        await model.SaveWindowsModeAsync(mode);
+    }
+
+    private async void Open(object? sender, EventArgs args)
     {
         _refreshTimer.Start();
         Refresh(sender, args);
+
+        if (_windows is null)
+            return;
+
+        try
+        {
+            var mode = await _windows.ReadModeAsync(_closed.Token);
+            WindowsMode.SelectedIndex = mode switch
+            {
+                OperatingMode.ProxyAll or OperatingMode.ProxyStrict => 0,
+                OperatingMode.DesyncOnly => 1,
+                OperatingMode.Selective => 2,
+                _ => -1,
+            };
+        }
+        catch (OperationCanceledException) { }
     }
 
     private async void Refresh(object? sender, EventArgs args)

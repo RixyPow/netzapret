@@ -7,20 +7,27 @@ trap 'rm -rf -- "$work"' EXIT
 
 bundle="$work/linux-x64"
 mkdir -p -- "$bundle/systemd" "$bundle/service" "$bundle/engines/sing-box" "$bundle/engines/zapret2/lua"
-cp -- "$here/install.sh" "$here/netzapret.service" "$bundle/systemd/"
+cp -- "$here/install.sh" "$here/apply-profile.sh" "$here/netzapret.service" "$bundle/systemd/"
 printf '{"Tunnel":{"Executable":"/usr/libexec/netzapret/sing-box","ConfigFile":"/etc/netzapret/sing-box.json"}}\n' > "$bundle/systemd/service.example.json"
 cat > "$bundle/service/netzapret-linux" <<'EOF'
 #!/usr/bin/env bash
 set -euo pipefail
-[[ $# -eq 3 && $1 == validate-tunnel ]]
-[[ $2 == /* && $3 == /* ]]
-"$2" check -c "$3"
+if [[ $1 == capabilities ]]; then
+    printf "managed-profile-dns-v1\n"
+    exit 0
+fi
+[[ $# -eq 6 && $1 == prepare-profile ]]
+[[ $2 == /* && $3 == /* && $4 == /* && $5 == /* && $6 == /* ]]
+"$6/sing-box" check -c "$2"
+install -m 0600 "$2" "$5/sing-box.json"
+printf '{"Tunnel":{"Executable":"%s/sing-box","ConfigFile":"%s/sing-box.json"}}\n' "$3" "$4" > "$5/service.json"
+chmod 0600 "$5/service.json"
 EOF
 cat > "$bundle/engines/sing-box/sing-box" <<'EOF'
 #!/usr/bin/env bash
 set -euo pipefail
 [[ $# -eq 3 && $1 == check && $2 == -c ]]
-grep -qx '"good-profile"' "$3"
+grep -Exq '"(good|changed)-profile"' "$3"
 if [[ -n ${NETZAPRET_TEST_COLLISION-} ]]; then
     mkdir -p -- "$NETZAPRET_TEST_COLLISION/etc/netzapret"
     printf '%s\n' late-marker > "$NETZAPRET_TEST_COLLISION/etc/netzapret/service.json"
@@ -53,7 +60,8 @@ if run_install "$work/bad" "$work/bad.json"; then
     echo "Invalid profile accepted" >&2
     exit 1
 fi
-[[ ! -e "$work/bad/etc" && ! -e "$work/bad/usr" ]]
+[[ ! -e "$work/bad/etc" && ! -e "$work/bad/usr/libexec/netzapret" ]]
+[[ -z $(find "$work/bad/usr/libexec" -mindepth 1 -print -quit) ]]
 
 mkdir -p -- "$work/existing/etc/netzapret"
 printf '%s\n' marker > "$work/existing/etc/netzapret/service.json"
@@ -79,5 +87,36 @@ if run_install "$work/escape" "$work/profile with space.json"; then
     exit 1
 fi
 [[ ! -e "$work/unrelated/libexec" ]]
+
+printf '%s\n' '"changed-profile"' > "$work/changed.json"
+initial_plan=$(cat "$work/ok/etc/netzapret/service.json")
+if bash "$bundle/systemd/apply-profile.sh" --destdir "$work/ok" "$work/bad.json"; then
+    echo "Invalid replacement profile accepted" >&2
+    exit 1
+fi
+[[ $(cat "$work/ok/etc/netzapret/service.json") == "$initial_plan" ]]
+[[ -z $(find "$work/ok/etc/netzapret" -maxdepth 1 -name 'managed.*' -print -quit) ]]
+
+bash "$bundle/systemd/apply-profile.sh" --destdir "$work/ok" "$work/changed.json"
+[[ $(stat -c '%a' "$work/ok/etc/netzapret/service.json") == 600 ]]
+cmp -- "$work/profile with space.json" "$work/ok/etc/netzapret/sing-box.json"
+replacement=$(find "$work/ok/etc/netzapret" -mindepth 1 -maxdepth 1 -type d -name 'managed.*' -print -quit)
+[[ $(stat -c '%a' "$replacement") == 700 ]]
+[[ $(stat -c '%a' "$replacement/sing-box.json") == 600 ]]
+cmp -- "$work/changed.json" "$replacement/sing-box.json"
+grep -Fq "/etc/netzapret/${replacement##*/}/sing-box.json" "$work/ok/etc/netzapret/service.json"
+
+mkdir -- "$work/ok/etc/netzapret/managed.foreign"
+printf 'untouched\n' > "$work/ok/etc/netzapret/managed.foreign/unrelated.txt"
+bash "$bundle/systemd/apply-profile.sh" --destdir "$work/ok" "$work/profile with space.json"
+[[ ! -e $replacement ]]
+grep -qx untouched "$work/ok/etc/netzapret/managed.foreign/unrelated.txt"
+
+cat > "$work/ok/usr/libexec/netzapret/netzapret-linux" <<'EOF'
+#!/usr/bin/env bash
+exit 2
+EOF
+bash "$bundle/systemd/apply-profile.sh" --destdir "$work/ok" "$work/changed.json"
+grep -Fq '/managed.' "$work/ok/etc/netzapret/service.json"
 
 echo "Linux installer smoke tests passed."

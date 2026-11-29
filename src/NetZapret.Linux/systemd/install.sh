@@ -31,10 +31,9 @@ service="$bundle/service"
 sing_box="$bundle/engines/sing-box/sing-box"
 zapret="$bundle/engines/zapret2"
 unit="$bundle/systemd/netzapret.service"
-plan="$bundle/systemd/service.example.json"
 
 [[ -x $service/netzapret-linux && -x $sing_box && -x $zapret/nfqws2 &&
-    -d $zapret/lua && -r $unit && -r $plan ]] || fail "Не хватает файлов в комплекте NetZapret для Linux."
+    -d $zapret/lua && -r $unit ]] || fail "Не хватает файлов в комплекте NetZapret для Linux."
 
 lib_dir="$root/usr/libexec/netzapret"
 config_dir="$root/etc/netzapret"
@@ -89,19 +88,16 @@ trap 'exit 143' TERM
 # profile during installation cannot bypass validation.
 profile_stage=$(mktemp -d -- /tmp/netzapret-install.XXXXXX)
 staging+=("$profile_stage")
-install -m 0600 -- "$profile" "$profile_stage/sing-box.json"
-if ! "$service/netzapret-linux" validate-tunnel "$sing_box" "$profile_stage/sing-box.json" >/dev/null 2>&1; then
-    fail "Профиль не прошёл проверку. Экспортируйте Linux-конфиг из вкладки «Профиль»."
-fi
+install -m 0600 -- /dev/null "$profile_stage/profile.json"
+head -c 33554433 -- "$profile" > "$profile_stage/profile.json"
 
-mkdir -p -- "$(dirname -- "$lib_dir")" "$(dirname -- "$config_dir")" "$(dirname -- "$unit_path")"
-lib_stage=$(mktemp -d -- "$(dirname -- "$lib_dir")/.netzapret.XXXXXX")
+# Stage executable files on the intended executable filesystem.
+lib_parent=$(dirname -- "$lib_dir")
+mkdir -p -- "$lib_parent"
+lib_stage=$(mktemp -d -- "$lib_parent/.netzapret-runtime.XXXXXX")
 staging+=("$lib_stage")
-config_stage=$(mktemp -d -- "$(dirname -- "$config_dir")/.netzapret.XXXXXX")
+config_stage=$(mktemp -d -- /tmp/netzapret-config.XXXXXX)
 staging+=("$config_stage")
-unit_stage=$(mktemp -d -- "$(dirname -- "$unit_path")/.netzapret.XXXXXX")
-staging+=("$unit_stage")
-
 cp -RP -- "$service/." "$lib_stage/"
 cp -RP -- "$zapret/lua" "$lib_stage/"
 if [[ -d $zapret/fake ]]; then
@@ -111,10 +107,20 @@ install -m 0755 -- "$sing_box" "$zapret/nfqws2" "$lib_stage/"
 if [[ -n $(find "$lib_stage" ! -type d ! -type f -print -quit) ]]; then
     fail "Комплект содержит неподдерживаемый тип файла."
 fi
+if ! "$lib_stage/netzapret-linux" prepare-profile "$profile_stage/profile.json" \
+    /usr/libexec/netzapret /etc/netzapret "$config_stage" "$lib_stage" >/dev/null 2>&1; then
+    fail "Профиль не прошёл проверку. Выберите профиль Linux или конфигурацию sing-box."
+fi
+
+mkdir -p -- "$(dirname -- "$lib_dir")" "$(dirname -- "$config_dir")" "$(dirname -- "$unit_path")"
+config_commit=$(mktemp -d -- "$(dirname -- "$config_dir")/.netzapret.XXXXXX")
+staging+=("$config_commit")
+unit_stage=$(mktemp -d -- "$(dirname -- "$unit_path")/.netzapret.XXXXXX")
+staging+=("$unit_stage")
+
+cp -RP -- "$config_stage/." "$config_commit/"
 find "$lib_stage" -type d -exec chmod 0755 -- {} +
 find "$lib_stage" -type f -exec chmod a-s,go-w -- {} +
-install -m 0600 -- "$profile_stage/sing-box.json" "$config_stage/sing-box.json"
-install -m 0600 -- "$plan" "$config_stage/service.json"
 install -m 0644 -- "$unit" "$unit_stage/netzapret.service"
 
 publish() {
@@ -127,7 +133,7 @@ publish() {
 }
 
 publish "$lib_stage" "$lib_dir"
-publish "$config_stage" "$config_dir"
+publish "$config_commit" "$config_dir"
 publish "$unit_stage/netzapret.service" "$unit_path"
 
 if [[ -z $root ]]; then

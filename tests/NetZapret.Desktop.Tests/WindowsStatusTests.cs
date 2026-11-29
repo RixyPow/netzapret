@@ -1,4 +1,6 @@
 using NetZapret.Desktop;
+using NetZapret.Core;
+using NetZapret.Core.Rules;
 using Xunit;
 
 namespace NetZapret.Desktop.Tests;
@@ -64,6 +66,18 @@ public sealed class WindowsStatusTests
 
         Assert.False(dashboard.StartCommand.CanExecute(null));
         Assert.True(dashboard.StopCommand.CanExecute(null));
+    }
+
+    [Fact]
+    public void SavingModePreservesExistingSubscriptionsAndPreset()
+    {
+        var old = AppSettings.Fresh with { SubscriptionUrl = "https://vpn.example.test/list", PresetName = "Sample" };
+        var updated = WindowsEngineController.ApplyMode(old, OperatingMode.DesyncOnly);
+
+        Assert.True(updated.Engines.Desync);
+        Assert.False(updated.Engines.Tunnel);
+        Assert.Equal(old.SubscriptionUrl, updated.SubscriptionUrl);
+        Assert.Equal(old.PresetName, updated.PresetName);
     }
 
     private sealed class SnapshotController(EngineStatus status) : IEngineController

@@ -3,14 +3,18 @@ using System.Diagnostics;
 
 namespace NetZapret.Desktop;
 
-internal sealed class LinuxEngineController : IEngineController, IServiceInstaller
+internal sealed class LinuxEngineController : IEngineController, IServiceInstaller, IServiceProfileUpdater
 {
     private const string Unit = "netzapret.service";
     private static readonly string Installer = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "systemd", "install.sh"));
 
     public string PlatformName => "Linux · systemd";
 
+    private static readonly string ProfileUpdater = Path.Combine(Path.GetDirectoryName(Installer)!, "apply-profile.sh");
+
     public bool CanInstall => File.Exists(Installer);
+
+    public bool CanUpdateProfile => File.Exists(ProfileUpdater);
 
     public async Task<EngineStatus> ReadAsync(CancellationToken token)
     {
@@ -36,23 +40,29 @@ internal sealed class LinuxEngineController : IEngineController, IServiceInstall
 
     public Task StopAsync(CancellationToken token) => ChangeAsync("stop", token);
 
-    public async Task InstallAsync(string profile, CancellationToken token)
+    public Task InstallAsync(string profile, CancellationToken token) =>
+        UpdateSystemProfileAsync(Installer, profile, token);
+
+    public Task ApplyProfileAsync(string profile, CancellationToken token) =>
+        UpdateSystemProfileAsync(ProfileUpdater, profile, token);
+
+    private static async Task UpdateSystemProfileAsync(string script, string profile, CancellationToken token)
     {
-        if (!CanInstall)
-            throw new FileNotFoundException("В Linux-комплекте нет установщика службы.");
+        if (!File.Exists(script))
+            throw new FileNotFoundException("В Linux-комплекте нет нужного установочного сценария.");
 
         try
         {
-            var result = await RunCommandAsync("pkexec", ["/usr/bin/bash", Installer, Path.GetFullPath(profile)],
+            var result = await RunCommandAsync("pkexec", ["/usr/bin/bash", script, Path.GetFullPath(profile)],
                 TimeSpan.FromMinutes(3), token, terminateOnCancellation: false);
             if (result.Code == 126)
-                throw new InvalidOperationException("Установка отменена.");
+                throw new InvalidOperationException("Действие отменено.");
             if (result.Code != 0)
-                throw new InvalidOperationException(CommandError(result, "Установщик"));
+                throw new InvalidOperationException(CommandError(result, "Настройка службы"));
         }
         catch (Win32Exception)
         {
-            throw new InvalidOperationException("Установку можно запустить из терминала командой sudo bash systemd/install.sh с путём к профилю.");
+            throw new InvalidOperationException("Для настройки службы требуется pkexec или запуск сценария через sudo.");
         }
     }
 
@@ -70,7 +80,7 @@ internal sealed class LinuxEngineController : IEngineController, IServiceInstall
             return new(EnginePhase.Unknown, "systemd не вернул состояние службы.", "—", "—");
 
         if (loaded == "not-found")
-            return new(EnginePhase.SetupRequired, "Соберите Linux-конфиг во вкладке «Профиль» и выберите его при установке службы.", "—", "—");
+            return new(EnginePhase.SetupRequired, "Сохраните Linux-профиль в разделе VPN или «Десинк», затем выберите его при установке службы.", "—", "—");
 
         if (loaded != "loaded")
             return new(EnginePhase.Unavailable, $"Служба недоступна в systemd ({loaded}).", "—", "—");

@@ -53,8 +53,18 @@ internal static class Program
                     workingDirectory: Path.GetDirectoryName(profile));
                 return 0;
 
+            case ["capabilities"]:
+                Console.WriteLine("managed-profile-dns-v1");
+                return 0;
+
+            case ["prepare-profile", var profile, var engineRoot, var configRoot, var output, .. var validation]
+                when validation.Length <= 1:
+                await ManagedProfilePreparation.PrepareAsync(profile, engineRoot, configRoot, output,
+                    validation.FirstOrDefault() ?? engineRoot, CancellationToken.None);
+                return 0;
+
             default:
-                Console.Error.WriteLine("Usage: netzapret-linux run CONFIG STATE_DIRECTORY | cleanup STATE_DIRECTORY | validate-tunnel SING_BOX PROFILE");
+                Console.Error.WriteLine("Usage: netzapret-linux run CONFIG STATE_DIRECTORY | cleanup STATE_DIRECTORY | validate-tunnel SING_BOX PROFILE | prepare-profile PROFILE ENGINE_ROOT CONFIG_ROOT OUTPUT [VALIDATION_ENGINE_ROOT]");
                 return 2;
         }
     }

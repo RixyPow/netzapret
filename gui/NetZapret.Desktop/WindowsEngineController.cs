@@ -2,6 +2,8 @@ using System.ComponentModel;
 using System.Diagnostics;
 using System.Globalization;
 using System.Text.Json;
+using NetZapret.Core;
+using NetZapret.Core.Rules;
 
 namespace NetZapret.Desktop;
 
@@ -17,6 +19,53 @@ internal sealed class WindowsEngineController(string installation) : IEngineCont
     private readonly string _lockPath = Path.Combine(installation, "runtime", "supervisor.lock");
 
     public string PlatformName => "Windows";
+
+    internal string Installation => installation;
+
+    public Task OpenOriginalAsync(CancellationToken token)
+    {
+        if (!OperatingSystem.IsWindows())
+            throw new PlatformNotSupportedException();
+
+        return Task.Run(() =>
+        {
+            if (!File.Exists(_executable))
+                throw new FileNotFoundException("В папке установки нет NetZapret.exe.");
+
+            using var process = Process.Start(new ProcessStartInfo(_executable)
+            {
+                WorkingDirectory = installation,
+                UseShellExecute = true,
+            });
+        }, token);
+    }
+
+    private string SettingsPath => Path.Combine(installation, AppSettings.DefaultPath);
+
+    public Task<OperatingMode?> ReadModeAsync(CancellationToken token) => Task.Run<OperatingMode?>(() =>
+    {
+        var settings = AppSettings.TryLoad(SettingsPath, out var result);
+        return result == AppSettings.ReadResult.Unreadable ? null : settings.Engines.Mode;
+    }, token);
+
+    public Task SaveModeAsync(OperatingMode mode, CancellationToken token) => Task.Run(async () =>
+    {
+        if (!File.Exists(_executable))
+            throw new FileNotFoundException("В папке установки нет NetZapret.exe.");
+
+        if ((await ReadAsync(token)).Phase != EnginePhase.Stopped)
+            throw new InvalidOperationException("Остановите Windows-движки перед изменением режима.");
+
+        var settings = AppSettings.TryLoad(SettingsPath, out var result);
+        if (result == AppSettings.ReadResult.Unreadable)
+            throw new IOException("Не удалось прочитать текущие настройки NetZapret.");
+
+        token.ThrowIfCancellationRequested();
+        ApplyMode(settings, mode).Save(SettingsPath);
+    }, token);
+
+    internal static AppSettings ApplyMode(AppSettings settings, OperatingMode mode) =>
+        settings.With(EngineChoice.FromMode(mode));
 
     public async Task<EngineStatus> ReadAsync(CancellationToken token)
     {

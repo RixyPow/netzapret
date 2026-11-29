@@ -1,3 +1,4 @@
+using System.Net.NetworkInformation;
 using Avalonia.Controls;
 using Avalonia.Interactivity;
 using Avalonia.Platform.Storage;
@@ -18,7 +19,32 @@ public sealed partial class ProfileView : UserControl
     {
         InitializeComponent();
         DataContext = _model;
+        if (OperatingSystem.IsLinux())
+            Interfaces.ItemsSource = NetworkInterface.GetAllNetworkInterfaces()
+                .Where(adapter => adapter.OperationalStatus == OperationalStatus.Up
+                    && adapter.NetworkInterfaceType != NetworkInterfaceType.Loopback)
+                .Select(adapter => adapter.Name).OrderBy(name => name, StringComparer.Ordinal).ToArray();
+        else
+            Interfaces.IsVisible = false;
     }
+
+    internal void ShowSection(string section)
+    {
+        VpnPanel.IsVisible = section == "vpn";
+        DesyncPanel.IsVisible = section == "desync";
+        RoutesPanel.IsVisible = section == "routes";
+        DnsPanel.IsVisible = section == "dns";
+    }
+
+    private void SelectInterface(object? sender, SelectionChangedEventArgs args)
+    {
+        if (Interfaces.SelectedItem is string name)
+            _model.OutputInterface = name;
+    }
+
+    private async void ExportManagedLinux(object? sender, RoutedEventArgs args) =>
+        await PickSaveAsync("Сохранить Linux-профиль", "profile.nzlinux.json", "json", Json,
+            path => _model.ExportManagedLinuxAsync(path, Lifetime));
 
     private async void OpenProfile(object? sender, RoutedEventArgs args) =>
         await PickOpenAsync("Открыть профиль", Profiles, path =>

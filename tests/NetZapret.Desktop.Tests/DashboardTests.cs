@@ -86,12 +86,32 @@ public sealed class DashboardTests
         Assert.False(dashboard.StartCommand.CanExecute(null));
     }
 
-    internal sealed class SetupController : IEngineController, IServiceInstaller
+    [Fact]
+    public async Task CanApplyAProfileOnlyAfterInstallationAndWhileStopped()
+    {
+        var controller = new SetupController();
+        var dashboard = new DashboardViewModel(controller);
+
+        await dashboard.RefreshAsync();
+        Assert.False(dashboard.ShowProfileUpdate);
+        await dashboard.InstallServiceAsync("/home/test/initial.json");
+        Assert.True(dashboard.CanUpdateProfile);
+
+        await dashboard.UpdateProfileAsync("/home/test/changed.json");
+
+        Assert.Equal("/home/test/changed.json", controller.UpdatedProfile);
+        Assert.Equal(EnginePhase.Stopped, dashboard.State.Phase);
+        Assert.True(dashboard.StartCommand.CanExecute(null));
+    }
+
+    internal sealed class SetupController : IEngineController, IServiceInstaller, IServiceProfileUpdater
     {
         public string PlatformName => "Linux";
         public bool CanInstall => true;
+        public bool CanUpdateProfile => true;
         public bool RejectInstall { get; init; }
         public string? InstalledProfile { get; private set; }
+        public string? UpdatedProfile { get; private set; }
 
         public Task<EngineStatus> ReadAsync(CancellationToken token) => Task.FromResult(
             InstalledProfile is null
@@ -104,6 +124,12 @@ public sealed class DashboardTests
                 throw new InvalidOperationException("Установка отменена.");
 
             InstalledProfile = profile;
+            return Task.CompletedTask;
+        }
+
+        public Task ApplyProfileAsync(string profile, CancellationToken token)
+        {
+            UpdatedProfile = profile;
             return Task.CompletedTask;
         }
 

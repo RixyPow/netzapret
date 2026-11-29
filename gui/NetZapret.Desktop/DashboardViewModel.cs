@@ -1,5 +1,6 @@
 using System.ComponentModel;
 using System.Windows.Input;
+using NetZapret.Core.Rules;
 
 namespace NetZapret.Desktop;
 
@@ -58,6 +59,22 @@ internal sealed class DashboardViewModel : INotifyPropertyChanged
         ActionError = message;
         Notify();
     }
+
+    public bool ShowProfileUpdate => State.Phase is EnginePhase.Stopped or EnginePhase.Failed
+        && _controller is IServiceProfileUpdater { CanUpdateProfile: true };
+
+    public bool CanUpdateProfile => ShowProfileUpdate && !_busy;
+
+    public Task UpdateProfileAsync(string profile) => CanUpdateProfile && _controller is IServiceProfileUpdater updater
+        ? UpdateAsync(token => updater.ApplyProfileAsync(profile, token), "Применение профиля")
+        : Task.CompletedTask;
+
+    public bool CanEditWindowsMode => !_busy && State.Phase == EnginePhase.Stopped;
+
+    public Task SaveWindowsModeAsync(OperatingMode mode) =>
+        CanEditWindowsMode && _controller is WindowsEngineController windows
+            ? UpdateAsync(token => windows.SaveModeAsync(mode, token), "Сохранение режима")
+            : Task.CompletedTask;
 
     public string ActionError { get; private set; } = "";
 

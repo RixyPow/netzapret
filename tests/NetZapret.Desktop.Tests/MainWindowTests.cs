@@ -89,9 +89,9 @@ public sealed class MainWindowTests
 
         try
         {
-            var tabs = window.FindControl<TabControl>("MainTabs")!;
-            Click(window, (TabItem)tabs.Items[1]!);
-            Assert.Equal(1, tabs.SelectedIndex);
+            var rail = window.FindControl<ListBox>("Sidebar")!;
+            Click(window, window.FindControl<ListBoxItem>("RoutesNavigation")!);
+            Assert.Equal(3, rail.SelectedIndex);
 
             var editor = window.FindControl<ProfileView>("ProfileEditor")!;
             var routes = editor.FindControl<TextBox>("RoutesField")!;

@@ -5,49 +5,84 @@
              x:DataType="local:ProfileEditorViewModel">
   <UserControl.Styles>
     <Style Selector="TextBlock.profile-error">
-      <Setter Property="Foreground" Value="#FFD0D0" />
+      <Setter Property="Foreground" Value="{DynamicResource NzDanger}" />
     </Style>
   </UserControl.Styles>
-  <StackPanel Spacing="14" Margin="0,12,0,0">
-    <WrapPanel IsEnabled="{Binding CanEdit}">
-      <Button Margin="0,0,8,6" Content="Открыть профиль…" Click="OpenProfile" />
-      <Button Margin="0,0,8,6" Content="Сохранить профиль…" Click="SaveProfile" />
-    </WrapPanel>
+  <StackPanel Spacing="14">
     <Border Classes="panel" Padding="18" IsEnabled="{Binding CanEdit}">
-      <StackPanel Spacing="10">
-        <TextBlock Text="VPN-источник" FontSize="17" FontWeight="SemiBold" />
-        <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
-          <TextBox x:Name="VpnSourceField" Text="{Binding VpnInput, Mode=TwoWay}" PasswordChar="●" MaxLength="4096"
-                   PlaceholderText="Ключ или ссылка подписки" />
-          <ToggleButton Grid.Column="1" Content="Показать"
-                        IsChecked="{Binding #VpnSourceField.RevealPassword, Mode=TwoWay}" />
-        </Grid>
-        <WrapPanel>
-          <Button Margin="0,0,8,4" Content="Загрузить VPN-файл…" Click="ImportVpn" />
-          <Button Margin="0,0,8,4" Content="Убрать загруженный источник" Click="ClearVpn"
-                  IsVisible="{Binding HasImportedVpn}" />
+      <StackPanel Spacing="8">
+        <TextBlock Text="Режим Linux-профиля" FontSize="17" FontWeight="SemiBold" />
+        <WrapPanel ItemSpacing="10" LineSpacing="6">
+          <ComboBox ItemsSource="{Binding ModeChoices}" SelectedItem="{Binding SelectedMode, Mode=TwoWay}"
+                    MinWidth="145" AutomationProperties.Name="Режим Linux-профиля" />
+          <Button Content="Открыть черновик…" Click="OpenProfile" />
+          <Button Content="Сохранить черновик…" Click="SaveProfile" />
         </WrapPanel>
       </StackPanel>
     </Border>
 
-    <Border Classes="panel" Padding="18" IsEnabled="{Binding CanEdit}">
-      <StackPanel Spacing="10">
-        <TextBlock Text="Маршруты YAML" FontSize="17" FontWeight="SemiBold" />
-        <TextBox x:Name="RoutesField" Text="{Binding RulesYaml, Mode=TwoWay}" FontFamily="monospace"
-                 Height="160" AcceptsReturn="True" TextWrapping="Wrap"
-                 ScrollViewer.VerticalScrollBarVisibility="Auto" />
-        <WrapPanel>
-          <Button Margin="0,0,8,6" Content="Загрузить правила…" Click="ImportRules" />
-          <Button x:Name="CheckRulesButton" Margin="0,0,8,6" Content="Проверить правила" Click="CheckRules" />
-          <Button Margin="0,0,8,6" Content="Выгрузить YAML…" Click="ExportRules" />
+    <Border x:Name="VpnPanel" Classes="panel" Padding="18" IsEnabled="{Binding CanEdit}">
+      <StackPanel Spacing="12">
+        <TextBlock Text="Подписки и ключи" FontSize="17" FontWeight="SemiBold" />
+        <CheckBox Content="Cloudflare WARP" IsChecked="{Binding UseWarp, Mode=TwoWay}" />
+        <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
+          <TextBox x:Name="VpnSourceField" Text="{Binding VpnInput, Mode=TwoWay}" PasswordChar="●" MaxLength="4096"
+                   PlaceholderText="Ключ или ссылка подписки" AutomationProperties.Name="VPN-ключ или подписка" />
+          <ToggleButton Grid.Column="1" Content="Показать"
+                        IsChecked="{Binding #VpnSourceField.RevealPassword, Mode=TwoWay}" />
+        </Grid>
+        <WrapPanel ItemSpacing="8" LineSpacing="6">
+          <Button Content="Загрузить VPN-файл…" Click="ImportVpn" />
+          <Button Content="Убрать загруженный источник" Click="ClearVpn" IsVisible="{Binding HasImportedVpn}" />
+          <Button Content="Выгрузить sing-box.json…" Click="ExportLinux" />
         </WrapPanel>
+      </StackPanel>
+    </Border>
+
+    <Border x:Name="DesyncPanel" IsVisible="False" Classes="panel" Padding="18" IsEnabled="{Binding CanEdit}">
+      <StackPanel Spacing="9">
+        <TextBlock Text="Пресет Zapret 2" FontSize="17" FontWeight="SemiBold" />
+        <TextBlock Classes="secondary" Text="Разбиение TLS для выбранных доменов. Десинк можно использовать без VPN." />
+        <TextBlock Text="Исходящий сетевой интерфейс" />
+        <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
+          <TextBox Text="{Binding OutputInterface, Mode=TwoWay}" AutomationProperties.Name="Имя сетевого интерфейса" />
+          <ComboBox x:Name="Interfaces" SelectionChanged="SelectInterface" PlaceholderText="Интерфейсы" MinWidth="145" />
+        </Grid>
+        <TextBlock Text="Домены для десинка" />
+        <TextBox Text="{Binding DesyncDomains, Mode=TwoWay}" PlaceholderText="По одному домену на строку"
+                 Height="125" AcceptsReturn="True" TextWrapping="Wrap"
+                 ScrollViewer.VerticalScrollBarVisibility="Auto" />
+      </StackPanel>
+    </Border>
+
+    <Border x:Name="RoutesPanel" IsVisible="False" Classes="panel" Padding="18" IsEnabled="{Binding CanEdit}">
+      <StackPanel Spacing="10">
+        <TextBlock Text="Правила маршрутизации" FontSize="17" FontWeight="SemiBold" />
+        <TextBox x:Name="RoutesField" Text="{Binding RulesYaml, Mode=TwoWay}" FontFamily="monospace"
+                 Height="216" AcceptsReturn="True" TextWrapping="Wrap"
+                 ScrollViewer.VerticalScrollBarVisibility="Auto" />
+        <WrapPanel ItemSpacing="8" LineSpacing="6">
+          <Button Content="Загрузить правила…" Click="ImportRules" />
+          <Button x:Name="CheckRulesButton" Content="Проверить правила" Click="CheckRules" />
+          <Button Content="Выгрузить YAML…" Click="ExportRules" />
+        </WrapPanel>
+      </StackPanel>
+    </Border>
+
+    <Border x:Name="DnsPanel" IsVisible="False" Classes="panel" Padding="18" IsEnabled="{Binding CanEdit}">
+      <StackPanel Spacing="10">
+        <TextBlock Text="Резолвер sing-box" FontSize="17" FontWeight="SemiBold" />
+        <ComboBox ItemsSource="{Binding DnsChoices}" SelectedItem="{Binding SelectedDns, Mode=TwoWay}"
+                  MinWidth="220" HorizontalAlignment="Left" AutomationProperties.Name="Резолвер DNS" />
+        <CheckBox Content="Отправлять DNS-запросы через VPN" IsChecked="{Binding DnsThroughTunnel, Mode=TwoWay}" />
+        <CheckBox Content="Использовать TUN для системного DNS" IsChecked="{Binding ManageSystemDns, Mode=TwoWay}" />
+        <TextBlock Classes="secondary" Text="Системный DNS в Linux требует systemd-resolved." />
       </StackPanel>
     </Border>
 
     <StackPanel Spacing="7">
-      <Button HorizontalAlignment="Left" Content="Собрать Linux-конфиг…" Click="ExportLinux"
+      <Button Classes="action start" HorizontalAlignment="Left" Content="Сохранить Linux-профиль…" Click="ExportManagedLinux"
               IsEnabled="{Binding CanEdit}" />
-      <TextBlock Classes="secondary" Text="Для Linux-экспорта доступны маршруты по доменам и IP в полном туннеле." />
       <TextBlock x:Name="ProfileStatus" Text="{Binding Status}" TextWrapping="Wrap" IsVisible="{Binding HasStatus}"
                  Classes.profile-error="{Binding IsError}" />
     </StackPanel>

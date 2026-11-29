@@ -80,6 +80,22 @@ public sealed class RouteLease
         _preflightPassed = false;
     }
 
+    internal async Task<int?> OwnedInterfaceIndexAsync(CancellationToken token)
+    {
+        if (!HasJournal)
+            return null;
+
+        var journal = JsonSerializer.Deserialize<Journal>(await File.ReadAllTextAsync(_journalPath, token));
+        if (journal is null || journal.InterfaceName != _interfaceName
+            || journal.BootId != NetworkScope.BootId() || journal.NetworkNamespace != NetworkScope.Namespace())
+            return null;
+
+        var link = await FindLinkAsync(token);
+        return link is { IsTun: true, Alias: not null } && link.Index == journal.LinkIndex && link.Alias == journal.LinkAlias
+            ? link.Index
+            : null;
+    }
+
     public async Task CleanupAsync(CancellationToken token)
     {
         _preflightPassed = false;
