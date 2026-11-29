@@ -11,6 +11,7 @@ public sealed partial class MainWindow : Window
     public MainWindow()
     {
         InitializeComponent();
+        ProfileEditor.Lifetime = _closed.Token;
         _refreshTimer.Tick += Refresh;
         Opened += Open;
         Closed += (_, _) =>

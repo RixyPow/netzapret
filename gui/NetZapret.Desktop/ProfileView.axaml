@@ -1,0 +1,55 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:local="using:NetZapret.Desktop"
+             x:Class="NetZapret.Desktop.ProfileView"
+             x:DataType="local:ProfileEditorViewModel">
+  <UserControl.Styles>
+    <Style Selector="TextBlock.profile-error">
+      <Setter Property="Foreground" Value="#FFD0D0" />
+    </Style>
+  </UserControl.Styles>
+  <StackPanel Spacing="14" Margin="0,12,0,0">
+    <WrapPanel IsEnabled="{Binding CanEdit}">
+      <Button Margin="0,0,8,6" Content="Открыть профиль…" Click="OpenProfile" />
+      <Button Margin="0,0,8,6" Content="Сохранить профиль…" Click="SaveProfile" />
+    </WrapPanel>
+    <Border Classes="panel" Padding="18" IsEnabled="{Binding CanEdit}">
+      <StackPanel Spacing="10">
+        <TextBlock Text="VPN-источник" FontSize="17" FontWeight="SemiBold" />
+        <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
+          <TextBox x:Name="VpnSourceField" Text="{Binding VpnInput, Mode=TwoWay}" PasswordChar="●" MaxLength="4096"
+                   PlaceholderText="Ключ или ссылка подписки" />
+          <ToggleButton Grid.Column="1" Content="Показать"
+                        IsChecked="{Binding #VpnSourceField.RevealPassword, Mode=TwoWay}" />
+        </Grid>
+        <WrapPanel>
+          <Button Margin="0,0,8,4" Content="Загрузить VPN-файл…" Click="ImportVpn" />
+          <Button Margin="0,0,8,4" Content="Убрать загруженный источник" Click="ClearVpn"
+                  IsVisible="{Binding HasImportedVpn}" />
+        </WrapPanel>
+      </StackPanel>
+    </Border>
+
+    <Border Classes="panel" Padding="18" IsEnabled="{Binding CanEdit}">
+      <StackPanel Spacing="10">
+        <TextBlock Text="Маршруты YAML" FontSize="17" FontWeight="SemiBold" />
+        <TextBox x:Name="RoutesField" Text="{Binding RulesYaml, Mode=TwoWay}" FontFamily="monospace"
+                 Height="160" AcceptsReturn="True" TextWrapping="Wrap"
+                 ScrollViewer.VerticalScrollBarVisibility="Auto" />
+        <WrapPanel>
+          <Button Margin="0,0,8,6" Content="Загрузить правила…" Click="ImportRules" />
+          <Button x:Name="CheckRulesButton" Margin="0,0,8,6" Content="Проверить правила" Click="CheckRules" />
+          <Button Margin="0,0,8,6" Content="Выгрузить YAML…" Click="ExportRules" />
+        </WrapPanel>
+      </StackPanel>
+    </Border>
+
+    <StackPanel Spacing="7">
+      <Button HorizontalAlignment="Left" Content="Собрать Linux-конфиг…" Click="ExportLinux"
+              IsEnabled="{Binding CanEdit}" />
+      <TextBlock Classes="secondary" Text="Для Linux-экспорта доступны маршруты по доменам и IP в полном туннеле." />
+      <TextBlock x:Name="ProfileStatus" Text="{Binding Status}" TextWrapping="Wrap" IsVisible="{Binding HasStatus}"
+                 Classes.profile-error="{Binding IsError}" />
+    </StackPanel>
+  </StackPanel>
+</UserControl>

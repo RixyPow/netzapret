@@ -8,6 +8,8 @@
     <PackageReference Include="Avalonia.Desktop" Version="12.2.0" />
     <PackageReference Include="Avalonia.Themes.Fluent" Version="12.2.0" />
     <ProjectReference Include="../../src/NetZapret.Core/NetZapret.Core.csproj" />
+    <ProjectReference Include="../../src/NetZapret.Proxy/NetZapret.Proxy.csproj" />
+    <ProjectReference Include="../../src/NetZapret.Subscriptions/NetZapret.Subscriptions.csproj" />
     <InternalsVisibleTo Include="NetZapret.Desktop.Tests" />
   </ItemGroup>
 </Project>

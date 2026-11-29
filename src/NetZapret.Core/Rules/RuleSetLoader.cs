@@ -176,9 +176,12 @@ public static class RuleSetLoader
 
     private static IReadOnlyList<RoutingRule> ParseRules(string yaml) => ParseFile(yaml).Rules;
 
-    public static RuleEngine Load(string yaml)
+    public static RuleEngine Load(string yaml) => Load(yaml, strict: false);
+
+    /// <summary>Проверяет документ, включая имена и повторение полей при строгой загрузке.</summary>
+    public static RuleEngine Load(string yaml, bool strict)
     {
-        var parsed = ParseFile(yaml);
+        var parsed = ParseFile(yaml, strict);
 
         var engine = RuleEngine.Build(
             parsed.Rules,
@@ -196,11 +199,10 @@ public static class RuleSetLoader
         OperatingMode Operating,
         IReadOnlyList<string> Capture);
 
-    private static ParsedFile ParseFile(string yaml)
+    private static ParsedFile ParseFile(string yaml, bool strict = false)
     {
-        var deserializer = new DeserializerBuilder()
-            .WithNamingConvention(UnderscoredNamingConvention.Instance)
-            .IgnoreUnmatchedProperties()
+        var builder = new DeserializerBuilder().WithNamingConvention(UnderscoredNamingConvention.Instance);
+        var deserializer = (strict ? builder.WithDuplicateKeyChecking() : builder.IgnoreUnmatchedProperties())
             .Build();
 
         RuleFileDto? dto;
@@ -223,7 +225,7 @@ public static class RuleSetLoader
         {
             var raw = rawRules[i];
 
-            if (string.IsNullOrWhiteSpace(raw.Value))
+            if (raw is null || string.IsNullOrWhiteSpace(raw.Value))
                 throw new RuleConfigurationException($"Правило #{i}: не задано поле 'value'.");
 
             var match = ParseMatchKind(raw.Match, i);
@@ -265,9 +267,11 @@ public static class RuleSetLoader
 
         var defaultServer = string.IsNullOrWhiteSpace(dto.Default?.Server) ? null : dto.Default!.Server!.Trim();
 
-        var capture = (dto.Capture ?? [])
-            .Select(entry => Relocate(entry.Trim()))
-            .ToList();
+        var captureEntries = dto.Capture ?? [];
+        if (captureEntries.Any(entry => entry is null || (strict && string.IsNullOrWhiteSpace(entry))))
+            throw new RuleConfigurationException("Секция 'capture' содержит пустую запись.");
+
+        var capture = captureEntries.Select(entry => Relocate(entry.Trim())).ToList();
 
         return new ParsedFile(rules, defaultMode, defaultServer, operating, capture);
     }

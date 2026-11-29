@@ -105,6 +105,7 @@ public sealed class SubscriptionClient : IDisposable
 
             using (direct)
             {
+                direct.MaxResponseContentBufferSize = _http.MaxResponseContentBufferSize;
                 foreach (var (name, value) in DeviceIdentity.Headers())
                     direct.DefaultRequestHeaders.TryAddWithoutValidation(name, value);
 

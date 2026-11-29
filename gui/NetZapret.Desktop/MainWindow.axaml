@@ -4,7 +4,7 @@
         x:Class="NetZapret.Desktop.MainWindow"
         x:DataType="local:DashboardViewModel"
         Title="NetZapret"
-        Width="760" Height="467" MinWidth="500" MinHeight="420"
+        Width="760" Height="540" MinWidth="500" MinHeight="420"
         WindowStartupLocation="CenterScreen"
         Background="#101719" Foreground="#ECF4F1">
   <Window.Resources>
@@ -42,54 +42,60 @@
 
   <ScrollViewer HorizontalScrollBarVisibility="Disabled">
     <StackPanel Margin="28,24" Spacing="18" MaxWidth="840">
-      <Grid ColumnDefinitions="*,Auto">
-        <StackPanel Spacing="2">
-          <TextBlock Text="NetZapret" FontSize="29" FontWeight="SemiBold" />
-          <TextBlock Classes="secondary" Text="{Binding PlatformName}" FontSize="13" />
-        </StackPanel>
-        <Button Grid.Column="1" Classes="action" Content="Обновить"
-                VerticalAlignment="Center" Command="{Binding RefreshCommand}" />
-      </Grid>
+      <StackPanel Spacing="2">
+        <TextBlock Text="NetZapret" FontSize="29" FontWeight="SemiBold" />
+        <TextBlock Classes="secondary" Text="{Binding PlatformName}" FontSize="13" />
+      </StackPanel>
 
-      <Border Classes="panel" Padding="24,22">
-        <StackPanel Spacing="14">
-          <Grid ColumnDefinitions="Auto,*" ColumnSpacing="10">
-            <Panel Width="12" Height="12" VerticalAlignment="Center">
-              <Ellipse Fill="#536964" />
-              <Ellipse Fill="{StaticResource Accent}" IsVisible="{Binding IsRunning}" />
-            </Panel>
-            <TextBlock x:Name="StateTitleLabel" Grid.Column="1" Text="{Binding StateTitle}"
-                       FontSize="25" FontWeight="SemiBold" TextWrapping="Wrap" />
-          </Grid>
-          <TextBlock Classes="secondary" Text="{Binding StateDetail}" IsVisible="{Binding HasStateDetail}" FontSize="14" />
-          <StackPanel Orientation="Horizontal" Spacing="10" Margin="0,6,0,0">
-            <Button x:Name="StartButton" Classes="action start" Content="Запустить" Command="{Binding StartCommand}" />
-            <Button x:Name="StopButton" Classes="action" Content="Остановить" Command="{Binding StopCommand}" />
-          </StackPanel>
-        </StackPanel>
-      </Border>
+      <TabControl x:Name="MainTabs">
+        <TabItem Header="Движки">
+          <StackPanel Spacing="18" Margin="0,12,0,0">
+            <Border Classes="panel" Padding="24,22">
+              <StackPanel Spacing="14">
+                <Grid ColumnDefinitions="Auto,*" ColumnSpacing="10">
+                  <Panel Width="12" Height="12" VerticalAlignment="Center">
+                    <Ellipse Fill="#536964" />
+                    <Ellipse Fill="{StaticResource Accent}" IsVisible="{Binding IsRunning}" />
+                  </Panel>
+                  <TextBlock x:Name="StateTitleLabel" Grid.Column="1" Text="{Binding StateTitle}"
+                             FontSize="25" FontWeight="SemiBold" TextWrapping="Wrap" />
+                </Grid>
+                <TextBlock Classes="secondary" Text="{Binding StateDetail}" IsVisible="{Binding HasStateDetail}" FontSize="14" />
+                <StackPanel Orientation="Horizontal" Spacing="10" Margin="0,6,0,0">
+                  <Button x:Name="StartButton" Classes="action start" Content="Запустить" Command="{Binding StartCommand}" />
+                  <Button x:Name="StopButton" Classes="action" Content="Остановить" Command="{Binding StopCommand}" />
+                  <Button Classes="action" Content="Обновить" Command="{Binding RefreshCommand}" />
+                </StackPanel>
+              </StackPanel>
+            </Border>
 
-      <Grid ColumnDefinitions="*,*" ColumnSpacing="12">
-        <Border Classes="panel" Padding="20,16">
-          <StackPanel Spacing="6">
-            <TextBlock Text="VPN-туннель" Classes="secondary" FontSize="13" />
-            <TextBlock x:Name="TunnelLabel" Text="{Binding State.Tunnel}" TextWrapping="Wrap"
-                       FontSize="17" FontWeight="SemiBold" />
-          </StackPanel>
-        </Border>
-        <Border Grid.Column="1" Classes="panel" Padding="20,16">
-          <StackPanel Spacing="6">
-            <TextBlock Text="Десинк" Classes="secondary" FontSize="13" />
-            <TextBlock x:Name="DesyncLabel" Text="{Binding State.Desync}" TextWrapping="Wrap"
-                       FontSize="17" FontWeight="SemiBold" />
-          </StackPanel>
-        </Border>
-      </Grid>
+            <Grid ColumnDefinitions="*,*" ColumnSpacing="12">
+              <Border Classes="panel" Padding="20,16">
+                <StackPanel Spacing="6">
+                  <TextBlock Text="VPN-туннель" Classes="secondary" FontSize="13" />
+                  <TextBlock x:Name="TunnelLabel" Text="{Binding State.Tunnel}" TextWrapping="Wrap"
+                             FontSize="17" FontWeight="SemiBold" />
+                </StackPanel>
+              </Border>
+              <Border Grid.Column="1" Classes="panel" Padding="20,16">
+                <StackPanel Spacing="6">
+                  <TextBlock Text="Десинк" Classes="secondary" FontSize="13" />
+                  <TextBlock x:Name="DesyncLabel" Text="{Binding State.Desync}" TextWrapping="Wrap"
+                             FontSize="17" FontWeight="SemiBold" />
+                </StackPanel>
+              </Border>
+            </Grid>
 
-      <Border x:Name="ActionErrorPanel" Background="#372729" BorderBrush="#765256" BorderThickness="1"
-              CornerRadius="12" Padding="16,12" IsVisible="{Binding HasActionError}">
-        <TextBlock Text="{Binding ActionError}" Foreground="#FFD0D0" TextWrapping="Wrap" />
-      </Border>
+            <Border x:Name="ActionErrorPanel" Background="#372729" BorderBrush="#765256" BorderThickness="1"
+                    CornerRadius="12" Padding="16,12" IsVisible="{Binding HasActionError}">
+              <TextBlock Text="{Binding ActionError}" Foreground="#FFD0D0" TextWrapping="Wrap" />
+            </Border>
+          </StackPanel>
+        </TabItem>
+        <TabItem Header="Профиль">
+          <local:ProfileView x:Name="ProfileEditor" />
+        </TabItem>
+      </TabControl>
     </StackPanel>
   </ScrollViewer>
 </Window>

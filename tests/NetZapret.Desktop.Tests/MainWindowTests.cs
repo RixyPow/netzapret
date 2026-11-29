@@ -64,10 +64,61 @@ public sealed class MainWindowTests
         }
     }
 
-    private static void Click(Window window, Button button)
+    [AvaloniaFact]
+    public async Task ProfileTabOpensWithMaskedVpnAndValidatesEditedRules()
+    {
+        var window = new MainWindow(new DashboardTests.TestController()) { Height = 830 };
+        window.Show();
+
+        try
+        {
+            var tabs = window.FindControl<TabControl>("MainTabs")!;
+            Click(window, (TabItem)tabs.Items[1]!);
+            Assert.Equal(1, tabs.SelectedIndex);
+
+            var editor = window.FindControl<ProfileView>("ProfileEditor")!;
+            var routes = editor.FindControl<TextBox>("RoutesField")!;
+            var vpn = editor.FindControl<TextBox>("VpnSourceField")!;
+            var check = editor.FindControl<Button>("CheckRulesButton")!;
+            var status = editor.FindControl<TextBlock>("ProfileStatus")!;
+
+            Assert.False(vpn.RevealPassword);
+            Assert.Equal('●', vpn.PasswordChar);
+            routes.Focus();
+            routes.SelectAll();
+            window.KeyTextInput("rules: [");
+            Click(window, check);
+            await WaitForTextAsync(status, "YAML");
+
+            routes.Focus();
+            routes.SelectAll();
+            window.KeyTextInput("mode: vpn");
+            Click(window, check);
+            await WaitForTextAsync(status, "Активных правил — 0");
+
+            using var frame = window.CaptureRenderedFrame();
+            Assert.NotNull(frame);
+            if (Environment.GetEnvironmentVariable("NETZAPRET_TEST_PROFILE_FRAME") is { Length: > 0 } path)
+                frame.Save(path, PngBitmapEncoderOptions.Default);
+        }
+        finally
+        {
+            window.Close();
+        }
+    }
+
+    private static async Task WaitForTextAsync(TextBlock status, string expected)
+    {
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        deadline.CancelAfter(TimeSpan.FromSeconds(3));
+        while (status.Text?.Contains(expected, StringComparison.Ordinal) != true)
+            await Task.Delay(10, deadline.Token);
+    }
+
+    private static void Click(Window window, Control control)
     {
         window.UpdateLayout();
-        var center = button.TranslatePoint(new Point(button.Bounds.Width / 2, button.Bounds.Height / 2), window);
+        var center = control.TranslatePoint(new Point(control.Bounds.Width / 2, control.Bounds.Height / 2), window);
         Assert.True(center.HasValue);
         window.MouseDown(center.Value, MouseButton.Left, RawInputModifiers.None);
         window.MouseUp(center.Value, MouseButton.Left, RawInputModifiers.None);

@@ -9,5 +9,6 @@
     <PackageReference Include="xunit.runner.visualstudio" Version="3.1.5" PrivateAssets="all" />
     <PackageReference Include="Avalonia.Headless.XUnit" Version="12.2.0" />
     <ProjectReference Include="../../gui/NetZapret.Desktop/NetZapret.Desktop.csproj" />
+    <Compile Include="../NetZapret.Core.Tests/SingBoxCheck.cs" Link="SingBoxCheck.cs" />
   </ItemGroup>
 </Project>
