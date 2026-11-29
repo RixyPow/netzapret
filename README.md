@@ -56,6 +56,10 @@ VPN берёт то, что закрыто по стране, — а NetZapret �
 
 <img width="1919" height="1018" alt="image" src="https://github.com/user-attachments/assets/ee204566-b41f-4f93-9728-da5405aece5f" />
 
+## Общее окно для Windows и Linux
+
+Экран запуска, остановки и состояния движков доступен в [NetZapret Desktop](gui/NetZapret.Desktop/README.md). Linux-версия использует [службу systemd](src/NetZapret.Linux/README.md).
+
 ## Установка
 
 1. Скачать архив со страницы [релизов](https://github.com/RixyPow/netzapret/releases/latest).

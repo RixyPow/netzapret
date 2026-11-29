@@ -4,7 +4,9 @@ Wants=network-online.target
 After=network-online.target
 
 [Service]
-Type=exec
+Type=notify
+NotifyAccess=main
+TimeoutStartSec=60s
 ExecStart=/usr/libexec/netzapret/netzapret-linux run /etc/netzapret/service.json /run/netzapret
 ExecStopPost=/usr/libexec/netzapret/netzapret-linux cleanup /run/netzapret
 KillMode=mixed

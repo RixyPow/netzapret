@@ -1,0 +1,52 @@
+using NetZapret.Desktop;
+using Xunit;
+
+namespace NetZapret.Desktop.Tests;
+
+public sealed class LinuxStatusTests
+{
+    [Fact]
+    public void ShowsOnlyTheEnginesDeclaredByTheReadyService()
+    {
+        var status = LinuxEngineController.ParseStatus("""
+            LoadState=loaded
+            ActiveState=active
+            StatusText=netzapret: tunnel=1 desync=0
+            """);
+
+        Assert.Equal(EnginePhase.Running, status.Phase);
+        Assert.Equal("Работает", status.Tunnel);
+        Assert.Equal("Выключен", status.Desync);
+    }
+
+    [Fact]
+    public void StartingServiceDoesNotUseAnOldReadyMessage()
+    {
+        var status = LinuxEngineController.ParseStatus("""
+            LoadState=loaded
+            ActiveState=activating
+            StatusText=netzapret: tunnel=1 desync=1
+            """);
+
+        Assert.Equal(EnginePhase.Starting, status.Phase);
+        Assert.Equal("—", status.Tunnel);
+        Assert.Equal("—", status.Desync);
+    }
+
+    [Fact]
+    public void UninstalledServiceIsUnavailable()
+    {
+        var status = LinuxEngineController.ParseStatus("LoadState=not-found\nActiveState=inactive");
+
+        Assert.Equal(EnginePhase.Unavailable, status.Phase);
+    }
+
+    [Fact]
+    public void InactiveServiceShowsBothEnginesStopped()
+    {
+        var status = LinuxEngineController.ParseStatus("LoadState=loaded\nActiveState=inactive");
+        Assert.Equal(EnginePhase.Stopped, status.Phase);
+        Assert.Equal("Выключен", status.Tunnel);
+        Assert.Equal("Выключен", status.Desync);
+    }
+}

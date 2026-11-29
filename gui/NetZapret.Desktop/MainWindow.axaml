@@ -1,0 +1,95 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:local="using:NetZapret.Desktop"
+        x:Class="NetZapret.Desktop.MainWindow"
+        x:DataType="local:DashboardViewModel"
+        Title="NetZapret"
+        Width="760" Height="467" MinWidth="500" MinHeight="420"
+        WindowStartupLocation="CenterScreen"
+        Background="#101719" Foreground="#ECF4F1">
+  <Window.Resources>
+    <SolidColorBrush x:Key="Muted" Color="#A9BDB7" />
+    <SolidColorBrush x:Key="Panel" Color="#172326" />
+    <SolidColorBrush x:Key="PanelBorder" Color="#314744" />
+    <SolidColorBrush x:Key="Accent" Color="#73D6B1" />
+  </Window.Resources>
+  <Window.Styles>
+    <Style Selector="TextBlock.secondary">
+      <Setter Property="Foreground" Value="{StaticResource Muted}" />
+      <Setter Property="TextWrapping" Value="Wrap" />
+    </Style>
+    <Style Selector="Border.panel">
+      <Setter Property="Background" Value="{StaticResource Panel}" />
+      <Setter Property="BorderBrush" Value="{StaticResource PanelBorder}" />
+      <Setter Property="BorderThickness" Value="1" />
+      <Setter Property="CornerRadius" Value="16" />
+    </Style>
+    <Style Selector="Button.action">
+      <Setter Property="Padding" Value="19,9" />
+      <Setter Property="MinWidth" Value="106" />
+      <Setter Property="HorizontalContentAlignment" Value="Center" />
+      <Setter Property="CornerRadius" Value="8" />
+    </Style>
+    <Style Selector="Button.start:enabled">
+      <Setter Property="Background" Value="{StaticResource Accent}" />
+      <Setter Property="Foreground" Value="#102820" />
+    </Style>
+    <Style Selector="Button.start:pointerover /template/ ContentPresenter">
+      <Setter Property="Background" Value="#9DE9CC" />
+      <Setter Property="Foreground" Value="#102820" />
+    </Style>
+  </Window.Styles>
+
+  <ScrollViewer HorizontalScrollBarVisibility="Disabled">
+    <StackPanel Margin="28,24" Spacing="18" MaxWidth="840">
+      <Grid ColumnDefinitions="*,Auto">
+        <StackPanel Spacing="2">
+          <TextBlock Text="NetZapret" FontSize="29" FontWeight="SemiBold" />
+          <TextBlock Classes="secondary" Text="{Binding PlatformName}" FontSize="13" />
+        </StackPanel>
+        <Button Grid.Column="1" Classes="action" Content="Обновить"
+                VerticalAlignment="Center" Command="{Binding RefreshCommand}" />
+      </Grid>
+
+      <Border Classes="panel" Padding="24,22">
+        <StackPanel Spacing="14">
+          <Grid ColumnDefinitions="Auto,*" ColumnSpacing="10">
+            <Panel Width="12" Height="12" VerticalAlignment="Center">
+              <Ellipse Fill="#536964" />
+              <Ellipse Fill="{StaticResource Accent}" IsVisible="{Binding IsRunning}" />
+            </Panel>
+            <TextBlock x:Name="StateTitleLabel" Grid.Column="1" Text="{Binding StateTitle}"
+                       FontSize="25" FontWeight="SemiBold" TextWrapping="Wrap" />
+          </Grid>
+          <TextBlock Classes="secondary" Text="{Binding StateDetail}" IsVisible="{Binding HasStateDetail}" FontSize="14" />
+          <StackPanel Orientation="Horizontal" Spacing="10" Margin="0,6,0,0">
+            <Button x:Name="StartButton" Classes="action start" Content="Запустить" Command="{Binding StartCommand}" />
+            <Button x:Name="StopButton" Classes="action" Content="Остановить" Command="{Binding StopCommand}" />
+          </StackPanel>
+        </StackPanel>
+      </Border>
+
+      <Grid ColumnDefinitions="*,*" ColumnSpacing="12">
+        <Border Classes="panel" Padding="20,16">
+          <StackPanel Spacing="6">
+            <TextBlock Text="VPN-туннель" Classes="secondary" FontSize="13" />
+            <TextBlock x:Name="TunnelLabel" Text="{Binding State.Tunnel}" TextWrapping="Wrap"
+                       FontSize="17" FontWeight="SemiBold" />
+          </StackPanel>
+        </Border>
+        <Border Grid.Column="1" Classes="panel" Padding="20,16">
+          <StackPanel Spacing="6">
+            <TextBlock Text="Десинк" Classes="secondary" FontSize="13" />
+            <TextBlock x:Name="DesyncLabel" Text="{Binding State.Desync}" TextWrapping="Wrap"
+                       FontSize="17" FontWeight="SemiBold" />
+          </StackPanel>
+        </Border>
+      </Grid>
+
+      <Border x:Name="ActionErrorPanel" Background="#372729" BorderBrush="#765256" BorderThickness="1"
+              CornerRadius="12" Padding="16,12" IsVisible="{Binding HasActionError}">
+        <TextBlock Text="{Binding ActionError}" Foreground="#FFD0D0" TextWrapping="Wrap" />
+      </Border>
+    </StackPanel>
+  </ScrollViewer>
+</Window>

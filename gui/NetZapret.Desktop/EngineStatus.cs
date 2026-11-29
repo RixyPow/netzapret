@@ -1,0 +1,26 @@
+namespace NetZapret.Desktop;
+
+internal enum EnginePhase
+{
+    Unavailable,
+    Unknown,
+    Stopped,
+    Starting,
+    Running,
+    Degraded,
+    Stopping,
+    Failed,
+}
+
+internal sealed record EngineStatus(EnginePhase Phase, string Detail, string Tunnel, string Desync);
+
+internal interface IEngineController
+{
+    string PlatformName { get; }
+
+    Task<EngineStatus> ReadAsync(CancellationToken token);
+
+    Task StartAsync(CancellationToken token);
+
+    Task StopAsync(CancellationToken token);
+}

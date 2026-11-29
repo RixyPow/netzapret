@@ -67,6 +67,11 @@ internal static class LinuxService
             }
 
             token.ThrowIfCancellationRequested();
+            if (tunnel?.HasExited == true || desync?.HasExited == true)
+                await WatchAsync(tunnel, desync, token);
+
+            await SystemdNotify.ReadyAsync(Environment.GetEnvironmentVariable("NOTIFY_SOCKET"),
+                tunnel is not null, desync is not null, token);
             Console.WriteLine($"NetZapret ready (sing-box PID {tunnel?.Id.ToString() ?? "-"}, nfqws2 PID {desync?.Id.ToString() ?? "-"}).");
 
             await WatchAsync(tunnel, desync, token);
