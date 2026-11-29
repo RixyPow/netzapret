@@ -33,6 +33,7 @@ internal sealed class DashboardViewModel : INotifyPropertyChanged
         EnginePhase.Starting => "Запуск движков",
         EnginePhase.Stopping => "Остановка движков",
         EnginePhase.Unavailable => "Служба недоступна",
+        EnginePhase.SetupRequired => "Служба не установлена",
         EnginePhase.Failed => "Ошибка службы",
         _ => "Состояние неизвестно",
     };
@@ -42,6 +43,21 @@ internal sealed class DashboardViewModel : INotifyPropertyChanged
     public bool HasStateDetail => StateDetail.Length > 0;
 
     public bool IsRunning => _operation is null && State.Phase == EnginePhase.Running;
+
+    public bool ShowServiceSetup => State.Phase == EnginePhase.SetupRequired
+        && _controller is IServiceInstaller { CanInstall: true };
+
+    public bool CanInstallService => ShowServiceSetup && !_busy;
+
+    public Task InstallServiceAsync(string profile) => CanInstallService && _controller is IServiceInstaller installer
+        ? UpdateAsync(token => installer.InstallAsync(profile, token), "Установка службы")
+        : Task.CompletedTask;
+
+    public void ReportActionError(string message)
+    {
+        ActionError = message;
+        Notify();
+    }
 
     public string ActionError { get; private set; } = "";
 

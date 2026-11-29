@@ -61,6 +61,8 @@
                              FontSize="25" FontWeight="SemiBold" TextWrapping="Wrap" />
                 </Grid>
                 <TextBlock Classes="secondary" Text="{Binding StateDetail}" IsVisible="{Binding HasStateDetail}" FontSize="14" />
+                <Button x:Name="InstallServiceButton" Classes="action start" Content="Установить службу…" HorizontalAlignment="Left"
+                        IsVisible="{Binding ShowServiceSetup}" IsEnabled="{Binding CanInstallService}" Click="InstallService" />
                 <StackPanel Orientation="Horizontal" Spacing="10" Margin="0,6,0,0">
                   <Button x:Name="StartButton" Classes="action start" Content="Запустить" Command="{Binding StartCommand}" />
                   <Button x:Name="StopButton" Classes="action" Content="Остановить" Command="{Binding StopCommand}" />

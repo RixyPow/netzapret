@@ -57,6 +57,60 @@ public sealed class DashboardTests
         Assert.Equal(EnginePhase.Running, view.State.Phase);
     }
 
+    [Fact]
+    public async Task InstallingLinuxServiceEnablesStartAfterConfirmation()
+    {
+        var controller = new SetupController();
+        var dashboard = new DashboardViewModel(controller);
+        await dashboard.RefreshAsync();
+        Assert.True(dashboard.ShowServiceSetup);
+        Assert.False(dashboard.StartCommand.CanExecute(null));
+
+        await dashboard.InstallServiceAsync("/home/test/sing-box.json");
+
+        Assert.Equal("/home/test/sing-box.json", controller.InstalledProfile);
+        Assert.False(dashboard.ShowServiceSetup);
+        Assert.True(dashboard.StartCommand.CanExecute(null));
+    }
+
+    [Fact]
+    public async Task RejectedInstallationDoesNotEnableStart()
+    {
+        var dashboard = new DashboardViewModel(new SetupController { RejectInstall = true });
+        await dashboard.RefreshAsync();
+
+        await dashboard.InstallServiceAsync("/home/test/sing-box.json");
+
+        Assert.Equal("Установка отменена.", dashboard.ActionError);
+        Assert.True(dashboard.ShowServiceSetup);
+        Assert.False(dashboard.StartCommand.CanExecute(null));
+    }
+
+    internal sealed class SetupController : IEngineController, IServiceInstaller
+    {
+        public string PlatformName => "Linux";
+        public bool CanInstall => true;
+        public bool RejectInstall { get; init; }
+        public string? InstalledProfile { get; private set; }
+
+        public Task<EngineStatus> ReadAsync(CancellationToken token) => Task.FromResult(
+            InstalledProfile is null
+                ? new EngineStatus(EnginePhase.SetupRequired, "Служба не установлена.", "—", "—")
+                : new EngineStatus(EnginePhase.Stopped, "Движки остановлены.", "Выключен", "Выключен"));
+
+        public Task InstallAsync(string profile, CancellationToken token)
+        {
+            if (RejectInstall)
+                throw new InvalidOperationException("Установка отменена.");
+
+            InstalledProfile = profile;
+            return Task.CompletedTask;
+        }
+
+        public Task StartAsync(CancellationToken token) => Task.CompletedTask;
+        public Task StopAsync(CancellationToken token) => Task.CompletedTask;
+    }
+
     internal sealed class TestController : IEngineController
     {
         public string PlatformName => "Linux · systemd";

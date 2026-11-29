@@ -22,6 +22,23 @@ public static class HeadlessAppBuilder
 public sealed class MainWindowTests
 {
     [AvaloniaFact]
+    public void MissingLinuxServiceOffersSetupAndKeepsStartDisabled()
+    {
+        var window = new MainWindow(new DashboardTests.SetupController());
+        window.Show();
+
+        try
+        {
+            Assert.True(window.FindControl<Button>("InstallServiceButton")!.IsVisible);
+            Assert.False(window.FindControl<Button>("StartButton")!.IsEffectivelyEnabled);
+        }
+        finally
+        {
+            window.Close();
+        }
+    }
+
+    [AvaloniaFact]
     public async Task WindowButtonsSynchronizeWithEngineState()
     {
         var window = new MainWindow(new DashboardTests.TestController());

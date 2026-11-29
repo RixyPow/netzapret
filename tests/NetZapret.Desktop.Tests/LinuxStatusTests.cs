@@ -34,11 +34,11 @@ public sealed class LinuxStatusTests
     }
 
     [Fact]
-    public void UninstalledServiceIsUnavailable()
+    public void UninstalledServiceRequiresSetup()
     {
         var status = LinuxEngineController.ParseStatus("LoadState=not-found\nActiveState=inactive");
 
-        Assert.Equal(EnginePhase.Unavailable, status.Phase);
+        Assert.Equal(EnginePhase.SetupRequired, status.Phase);
     }
 
     [Fact]

@@ -3,11 +3,14 @@ using System.Diagnostics;
 
 namespace NetZapret.Desktop;
 
-internal sealed class LinuxEngineController : IEngineController
+internal sealed class LinuxEngineController : IEngineController, IServiceInstaller
 {
     private const string Unit = "netzapret.service";
+    private static readonly string Installer = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "systemd", "install.sh"));
 
     public string PlatformName => "Linux · systemd";
+
+    public bool CanInstall => File.Exists(Installer);
 
     public async Task<EngineStatus> ReadAsync(CancellationToken token)
     {
@@ -16,7 +19,10 @@ internal sealed class LinuxEngineController : IEngineController
             var command = await RunAsync(["show", "--all", "--property=LoadState,ActiveState,StatusText,Result", Unit],
                 TimeSpan.FromSeconds(5), token);
             var state = ParseStatus(command.Output);
-            return command.Code == 0 || state.Phase == EnginePhase.Unavailable
+            if (state.Phase == EnginePhase.SetupRequired && !CanInstall)
+                return state with { Detail = "Служба netzapret.service не установлена. Откройте полный Linux-комплект для установки." };
+
+            return command.Code == 0 || state.Phase is EnginePhase.Unavailable or EnginePhase.SetupRequired
                 ? state
                 : new EngineStatus(EnginePhase.Unavailable, CommandError(command), "—", "—");
         }
@@ -29,6 +35,26 @@ internal sealed class LinuxEngineController : IEngineController
     public Task StartAsync(CancellationToken token) => ChangeAsync("start", token);
 
     public Task StopAsync(CancellationToken token) => ChangeAsync("stop", token);
+
+    public async Task InstallAsync(string profile, CancellationToken token)
+    {
+        if (!CanInstall)
+            throw new FileNotFoundException("В Linux-комплекте нет установщика службы.");
+
+        try
+        {
+            var result = await RunCommandAsync("pkexec", ["/usr/bin/bash", Installer, Path.GetFullPath(profile)],
+                TimeSpan.FromMinutes(3), token, terminateOnCancellation: false);
+            if (result.Code == 126)
+                throw new InvalidOperationException("Установка отменена.");
+            if (result.Code != 0)
+                throw new InvalidOperationException(CommandError(result, "Установщик"));
+        }
+        catch (Win32Exception)
+        {
+            throw new InvalidOperationException("Установку можно запустить из терминала командой sudo bash systemd/install.sh с путём к профилю.");
+        }
+    }
 
     internal static EngineStatus ParseStatus(string output)
     {
@@ -43,9 +69,11 @@ internal sealed class LinuxEngineController : IEngineController
         if (!values.TryGetValue("LoadState", out var loaded))
             return new(EnginePhase.Unknown, "systemd не вернул состояние службы.", "—", "—");
 
+        if (loaded == "not-found")
+            return new(EnginePhase.SetupRequired, "Соберите Linux-конфиг во вкладке «Профиль» и выберите его при установке службы.", "—", "—");
+
         if (loaded != "loaded")
-            return new(EnginePhase.Unavailable,
-                loaded == "not-found" ? "Служба netzapret.service не установлена." : $"Служба недоступна в systemd ({loaded}).", "—", "—");
+            return new(EnginePhase.Unavailable, $"Служба недоступна в systemd ({loaded}).", "—", "—");
 
         return values.GetValueOrDefault("ActiveState") switch
         {
@@ -81,24 +109,27 @@ internal sealed class LinuxEngineController : IEngineController
             throw new InvalidOperationException(CommandError(result));
     }
 
-    private static string CommandError(SystemctlResult result) =>
-        string.IsNullOrWhiteSpace(result.Error) ? $"systemctl завершился с кодом {result.Code}." : result.Error.Trim();
+    private static string CommandError(SystemctlResult result, string command = "systemctl") =>
+        string.IsNullOrWhiteSpace(result.Error) ? $"{command} завершился с кодом {result.Code}." : result.Error.Trim();
 
-    private static async Task<SystemctlResult> RunAsync(string[] arguments, TimeSpan timeout, CancellationToken token)
+    private static Task<SystemctlResult> RunAsync(string[] arguments, TimeSpan timeout, CancellationToken token) =>
+        RunCommandAsync("systemctl", ["--no-pager", .. arguments], timeout, token);
+
+    private static async Task<SystemctlResult> RunCommandAsync(string executable, string[] arguments, TimeSpan timeout,
+        CancellationToken token, bool terminateOnCancellation = true)
     {
         token.ThrowIfCancellationRequested();
-        var start = new ProcessStartInfo("systemctl")
+        var start = new ProcessStartInfo(executable)
         {
             UseShellExecute = false,
             RedirectStandardOutput = true,
             RedirectStandardError = true,
             CreateNoWindow = true,
         };
-        start.ArgumentList.Add("--no-pager");
         foreach (var argument in arguments)
             start.ArgumentList.Add(argument);
 
-        using var process = Process.Start(start) ?? throw new IOException("Не удалось запустить systemctl.");
+        using var process = Process.Start(start) ?? throw new IOException($"Не удалось запустить {executable}.");
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token);
         deadline.CancelAfter(timeout);
         var output = process.StandardOutput.ReadToEndAsync(deadline.Token);
@@ -110,11 +141,14 @@ internal sealed class LinuxEngineController : IEngineController
         }
         catch (OperationCanceledException)
         {
-            try { if (!process.HasExited) process.Kill(); }
-            catch (InvalidOperationException) when (process.HasExited) { }
-            await process.WaitForExitAsync(CancellationToken.None);
+            if (terminateOnCancellation)
+            {
+                try { if (!process.HasExited) process.Kill(); }
+                catch (InvalidOperationException) when (process.HasExited) { }
+                await process.WaitForExitAsync(CancellationToken.None);
+            }
             token.ThrowIfCancellationRequested();
-            throw new TimeoutException("systemd не ответил вовремя. Состояние службы будет проверено повторно.");
+            throw new TimeoutException($"{executable} не ответил вовремя. Состояние службы будет проверено повторно.");
         }
     }
 

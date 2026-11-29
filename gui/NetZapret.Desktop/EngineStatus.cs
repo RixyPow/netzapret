@@ -3,6 +3,7 @@ namespace NetZapret.Desktop;
 internal enum EnginePhase
 {
     Unavailable,
+    SetupRequired,
     Unknown,
     Stopped,
     Starting,
@@ -23,4 +24,11 @@ internal interface IEngineController
     Task StartAsync(CancellationToken token);
 
     Task StopAsync(CancellationToken token);
+}
+
+internal interface IServiceInstaller
+{
+    bool CanInstall { get; }
+
+    Task InstallAsync(string profile, CancellationToken token);
 }

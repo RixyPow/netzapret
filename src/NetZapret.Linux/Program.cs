@@ -46,8 +46,15 @@ internal static class Program
                 await LinuxService.CleanupAsync(state);
                 return 0;
 
+            case ["validate-tunnel", var engine, var profile]:
+                var tunnel = new TunnelPlan { Executable = engine, ConfigFile = profile };
+                tunnel.ReadRouting();
+                await Command.RunAsync(engine, ["check", "-c", profile], CancellationToken.None,
+                    workingDirectory: Path.GetDirectoryName(profile));
+                return 0;
+
             default:
-                Console.Error.WriteLine("Usage: netzapret-linux run CONFIG STATE_DIRECTORY | cleanup STATE_DIRECTORY");
+                Console.Error.WriteLine("Usage: netzapret-linux run CONFIG STATE_DIRECTORY | cleanup STATE_DIRECTORY | validate-tunnel SING_BOX PROFILE");
                 return 2;
         }
     }
