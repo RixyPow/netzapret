@@ -61,10 +61,10 @@ internal static class ProfileFiles
     internal static Task<string> ReadTextAsync(string path, CancellationToken token) =>
         ReadAsync(path, MaxTextBytes, token);
 
-    internal static Task WriteTextAsync(string path, string contents, CancellationToken token)
+    internal static Task WriteTextAsync(string path, string contents, CancellationToken token, bool overwrite = true)
     {
         token.ThrowIfCancellationRequested();
-        return WriteAsync(path, Utf8.GetBytes(contents), token);
+        return WriteAsync(path, Utf8.GetBytes(contents), token, overwrite);
     }
 
     private static async Task<string> ReadAsync(string path, int limit, CancellationToken token)
@@ -104,7 +104,7 @@ internal static class ProfileFiles
         }
     }
 
-    private static async Task WriteAsync(string path, ReadOnlyMemory<byte> contents, CancellationToken token)
+    private static async Task WriteAsync(string path, ReadOnlyMemory<byte> contents, CancellationToken token, bool overwrite = true)
     {
         token.ThrowIfCancellationRequested();
         var destination = Path.GetFullPath(path);
@@ -133,10 +133,10 @@ internal static class ProfileFiles
             }
 
             token.ThrowIfCancellationRequested();
-            if (OperatingSystem.IsWindows() && File.Exists(destination))
+            if (overwrite && OperatingSystem.IsWindows() && File.Exists(destination))
                 File.Replace(temporary, destination, destinationBackupFileName: null);
             else
-                File.Move(temporary, destination, overwrite: !OperatingSystem.IsWindows());
+                File.Move(temporary, destination, overwrite: overwrite && !OperatingSystem.IsWindows());
         }
         finally
         {

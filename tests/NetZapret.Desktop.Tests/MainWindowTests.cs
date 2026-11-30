@@ -22,6 +22,33 @@ public static class HeadlessAppBuilder
 public sealed class MainWindowTests
 {
     [AvaloniaFact]
+    public void SidebarOpensTheLocalTools()
+    {
+        var window = new MainWindow(new DashboardTests.TestController());
+        window.Show();
+        try
+        {
+            var rail = window.FindControl<ListBox>("Sidebar")!;
+            var telegram = window.FindControl<TelegramProxyView>("TelegramPage")!;
+            var observation = window.FindControl<ObservationView>("ObservationPage")!;
+
+            rail.SelectedItem = window.FindControl<ListBoxItem>("TelegramNavigation");
+            Assert.True(telegram.IsVisible);
+            Assert.False(telegram.FindControl<Button>("CopyButton")!.IsEffectivelyEnabled);
+            Assert.False(observation.IsVisible);
+
+            rail.SelectedItem = window.FindControl<ListBoxItem>("ObservationNavigation");
+            Assert.True(observation.IsVisible);
+            Assert.StartsWith("Всего соединений", observation.FindControl<TextBlock>("Status")!.Text);
+            Assert.False(telegram.IsVisible);
+        }
+        finally
+        {
+            window.Close();
+        }
+    }
+
+    [AvaloniaFact]
     public void MissingLinuxServiceOffersSetupAndKeepsStartDisabled()
     {
         var window = new MainWindow(new DashboardTests.SetupController());

@@ -1,0 +1,21 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             x:Class="NetZapret.Desktop.TelegramProxyView">
+  <Border Classes="panel" Padding="20">
+    <StackPanel Spacing="12">
+      <TextBlock Classes="secondary" TextWrapping="Wrap"
+                 Text="Локальный MTProto-прокси для Telegram. Принимает подключения на 127.0.0.1 и работает, пока открыто окно NetZapret." />
+      <StackPanel Spacing="5" HorizontalAlignment="Left">
+        <TextBlock Text="Порт" />
+        <NumericUpDown x:Name="Port" Minimum="1024" Maximum="65535" Value="1443" FormatString="0"
+                       ClipValueToMinMax="True" MinWidth="130" AutomationProperties.Name="Порт прокси" />
+      </StackPanel>
+      <WrapPanel ItemSpacing="8" LineSpacing="6">
+        <Button x:Name="StartButton" Classes="action start" Content="Запустить прокси" Click="Start" />
+        <Button x:Name="StopButton" Classes="action" Content="Остановить" IsEnabled="False" Click="Stop" />
+        <Button x:Name="CopyButton" Content="Скопировать ссылку для Telegram" IsEnabled="False" Click="Copy" />
+      </WrapPanel>
+      <TextBlock x:Name="Status" TextWrapping="Wrap" Text="Прокси остановлен." />
+    </StackPanel>
+  </Border>
+</UserControl>

@@ -72,8 +72,10 @@
             <ListBoxItem x:Name="DesyncNavigation" Tag="desync">Десинк</ListBoxItem>
             <ListBoxItem x:Name="RoutesNavigation" Tag="routes">Маршруты</ListBoxItem>
             <ListBoxItem x:Name="DnsNavigation" Tag="dns">DNS</ListBoxItem>
+            <ListBoxItem x:Name="TelegramNavigation" Tag="telegram">TG Proxy</ListBoxItem>
             <ListBoxItem x:Name="CheckNavigation" Tag="check">Проверка блокировок</ListBoxItem>
             <ListBoxItem x:Name="SpeedNavigation" Tag="speed">Замер скорости</ListBoxItem>
+            <ListBoxItem x:Name="ObservationNavigation" Tag="observation">Наблюдение</ListBoxItem>
             <ListBoxItem x:Name="DiagnosticsNavigation" Tag="diagnostics">Диагностика</ListBoxItem>
             <ListBoxItem x:Name="LookNavigation" Tag="look">Оформление</ListBoxItem>
           </ListBox>
@@ -149,6 +151,8 @@
         <local:ProfileView x:Name="ProfileEditor" IsVisible="False" />
         <local:DiagnosticsView x:Name="DiagnosticsPage" IsVisible="False" />
         <local:SpeedView x:Name="SpeedPage" IsVisible="False" />
+        <local:TelegramProxyView x:Name="TelegramPage" IsVisible="False" />
+        <local:ObservationView x:Name="ObservationPage" IsVisible="False" />
 
         <Border x:Name="LookPage" Classes="panel" Padding="20" IsVisible="False">
           <StackPanel Spacing="10">

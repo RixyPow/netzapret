@@ -25,7 +25,8 @@ public sealed partial class MainWindow : Window
         {
             _refreshTimer.Stop();
             _closed.Cancel();
-            _closed.Dispose();
+            try { TelegramPage.Close(); }
+            finally { _closed.Dispose(); }
         };
     }
 
@@ -35,6 +36,7 @@ public sealed partial class MainWindow : Window
         OriginalButton.IsVisible = _windows is not null;
         WindowsModePanel.IsVisible = _windows is not null;
         DiagnosticsPage.Configure(controller, _windows?.Installation, _closed.Token);
+        TelegramPage.Configure(_windows?.Installation, _closed.Token);
         DataContext = new DashboardViewModel(controller, _closed.Token);
     }
 
@@ -49,6 +51,11 @@ public sealed partial class MainWindow : Window
         DiagnosticsPage.IsVisible = section is "check" or "diagnostics";
         LookPage.IsVisible = section == "look";
         SpeedPage.IsVisible = section == "speed";
+        TelegramPage.IsVisible = section == "telegram";
+        ObservationPage.IsVisible = section == "observation";
+
+        if (ObservationPage.IsVisible)
+            ObservationPage.Refresh();
 
         if (ProfileEditor.IsVisible)
             ProfileEditor.ShowSection(section);
@@ -156,6 +163,7 @@ public sealed partial class MainWindow : Window
 
     private async void Refresh(object? sender, EventArgs args)
     {
+        TelegramPage.RefreshStatus();
         if (DataContext is DashboardViewModel model)
             await model.RefreshAsync();
     }
