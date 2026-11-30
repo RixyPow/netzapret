@@ -113,8 +113,6 @@
                              FontSize="25" FontWeight="SemiBold" TextWrapping="Wrap" />
                 </Grid>
                 <TextBlock Classes="secondary" Text="{Binding StateDetail}" IsVisible="{Binding HasStateDetail}" FontSize="14" />
-                <Button x:Name="InstallServiceButton" Classes="action start" Content="Установить службу…" HorizontalAlignment="Left"
-                        IsVisible="{Binding ShowServiceSetup}" IsEnabled="{Binding CanInstallService}" Click="InstallService" />
                 <Button Classes="action" Content="Применить профиль…" HorizontalAlignment="Left"
                         IsVisible="{Binding ShowProfileUpdate}" IsEnabled="{Binding CanUpdateProfile}" Click="ApplyProfile" />
                 <WrapPanel ItemSpacing="8" LineSpacing="6" Margin="0,6,0,0">

@@ -71,7 +71,12 @@ internal static class ProfileCompiler
             };
             ValidateLinuxSupport(rules);
             var compiled = await CompileTunnelAsync(rules, source, profile, TunnelScope.Everything, token);
-            return new ManagedLinuxProfile { SingBox = compiled.Json, ManageSystemDns = profile.ManageSystemDns };
+            return new ManagedLinuxProfile
+            {
+                SingBox = compiled.Json,
+                ManageSystemDns = profile.ManageSystemDns,
+                StrictTunnel = rules.Operating == OperatingMode.ProxyStrict,
+            };
         }
 
         ValidateRuleFeatures(rules);
@@ -126,6 +131,9 @@ internal static class ProfileCompiler
         var (servers, skipped, panel) = profile.UseWarp
             ? (Warp.Exits(), 0, null)
             : await ReadServersAsync(source, token);
+        if (servers.Any(server => server.AllowInsecure))
+            throw new InvalidOperationException("VPN-источник отключает проверку TLS. Уберите эту настройку или используйте доверенный профиль.");
+
         var available = servers.Where(server => server.IsUsableOutbound && server.IsSelfRegistering == profile.UseWarp).ToArray();
 
         if (available.Length == 0)
@@ -142,8 +150,8 @@ internal static class ProfileCompiler
             DnsServer = provider.TlsAddress!,
             DnsServerName = provider.TlsName,
             DnsServerPath = provider.DohPath,
-            DnsThroughTunnel = profile.DnsThroughTunnel,
-            BootstrapThroughDirectDns = profile.ManageSystemDns,
+            DnsThroughTunnel = profile.DnsThroughTunnel || rules.Operating == OperatingMode.ProxyStrict,
+            BootstrapThroughDirectDns = profile.ManageSystemDns || rules.Operating == OperatingMode.ProxyStrict,
             DnsServerAddresses = profile.ManageSystemDns ? ["172.19.0.2/32"] : [],
             CachePath = "/var/lib/netzapret/engine-cache.db",
             CreateCacheDirectory = false,
@@ -291,11 +299,18 @@ internal static class ProfileCompiler
 
             if (found.SubscriptionUrl is { } url)
             {
-                var info = await DownloadAsync(new Uri(url), token);
+                var uri = new Uri(url);
+                if (uri.Scheme != Uri.UriSchemeHttps)
+                    throw new InsecureSubscriptionException();
+                var info = await DownloadAsync(uri, token);
                 return (info.Servers, info.Errors.Count, url);
             }
 
             return ([], 0, null);
+        }
+        catch (InsecureSubscriptionException)
+        {
+            throw new InvalidOperationException("Подписки должны загружаться по HTTPS.");
         }
         catch (Exception ex) when (ex is HttpRequestException or OperationCanceledException
             or IOException or ArgumentException or FormatException or InvalidOperationException)
@@ -305,6 +320,8 @@ internal static class ProfileCompiler
             throw new InvalidOperationException("Не удалось прочитать VPN-источник. Проверьте его формат или доступность подписки.");
         }
     }
+
+    private sealed class InsecureSubscriptionException : Exception;
 
     private static async Task<SubscriptionInfo> DownloadAsync(Uri uri, CancellationToken token)
     {

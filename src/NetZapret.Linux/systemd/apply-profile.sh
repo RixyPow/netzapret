@@ -14,6 +14,10 @@ fail() {
     exit 1
 }
 
+if [[ -n ${PKEXEC_UID-} && ( $# -ne 1 || ${1-} != --stdin ) ]]; then
+    fail "Для запуска через pkexec профиль передаётся через стандартный ввод."
+fi
+
 root=
 if [[ ${1-} == --destdir ]]; then
     [[ $# -eq 3 && -d $2 ]] || usage
@@ -21,11 +25,14 @@ if [[ ${1-} == --destdir ]]; then
     [[ $root != / ]] || fail "Каталог --destdir должен находиться вне корня системы."
     shift 2
 fi
-[[ $# -eq 1 && $1 != --* ]] || usage
+[[ $# -eq 1 && ( $1 == --stdin || $1 != --* ) ]] || usage
 [[ -n $root || $EUID -eq 0 ]] || fail "Для изменения профиля требуются права администратора."
 
-profile=$(realpath -e -- "$1") || fail "Файл профиля не найден."
-[[ -f $profile && -r $profile ]] || fail "Выберите читаемый файл профиля."
+profile=
+if [[ $1 != --stdin ]]; then
+    profile=$(realpath -e -- "$1") || fail "Файл профиля не найден."
+    [[ -f $profile && -r $profile ]] || fail "Выберите читаемый файл профиля."
+fi
 
 production_engine=/usr/libexec/netzapret
 config_dir="$root/etc/netzapret"
@@ -62,15 +69,11 @@ flock --nonblock "$lock_fd" || fail "Уже выполняется обновл�
 # its files still work when preparation or the final state check fails.
 source_dir=$(mktemp -d -- /tmp/netzapret-apply.XXXXXX)
 prepared_dir=
-validator_stage=
 committed=0
 cleanup() {
     local status=$?
     if (( ! committed )) && [[ -n $prepared_dir ]]; then
         rm -rf -- "$prepared_dir"
-    fi
-    if [[ -n $validator_stage ]]; then
-        rm -rf -- "$validator_stage"
     fi
     rm -rf -- "$source_dir"
     return "$status"
@@ -79,30 +82,19 @@ trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 install -m 0600 -- /dev/null "$source_dir/profile.json"
-head -c 33554433 -- "$profile" > "$source_dir/profile.json"
+if [[ -n $profile ]]; then
+    head -c 33554433 -- "$profile" > "$source_dir/profile.json"
+else
+    head -c 33554433 > "$source_dir/profile.json"
+fi
 prepared_dir=$(mktemp -d -- "$config_dir/managed.XXXXXX")
 runtime_dir="/etc/netzapret/${prepared_dir##*/}"
 validator="$engine_dir/netzapret-linux"
-modern=0
-if [[ $("$validator" capabilities 2>/dev/null || true) == managed-profile-dns-v1 ]]; then
-    modern=1
-else
-    # Older services can still read the plan when the optional DNS field is absent.
-    bundle=$(cd -- "$(dirname -- "$0")/.." && pwd -P)
-    [[ -x $bundle/service/netzapret-linux ]] || fail "Для обработки профиля нужен полный новый Linux-комплект."
-    validator_stage=$(mktemp -d -- "$(dirname -- "$engine_dir")/.netzapret-validator.XXXXXX")
-    cp -RP -- "$bundle/service/." "$validator_stage/"
-    if [[ -n $(find "$validator_stage" ! -type d ! -type f -print -quit) ]]; then
-        fail "Комплект содержит неподдерживаемый тип файла."
-    fi
-    validator="$validator_stage/netzapret-linux"
-fi
+[[ $("$validator" capabilities 2>/dev/null || true) == managed-profile-safe-v1 ]] ||
+    fail "Обновите системный комплект NetZapret для безопасного импорта профиля."
 if ! "$validator" prepare-profile "$source_dir/profile.json" \
     "$production_engine" "$runtime_dir" "$prepared_dir" "$engine_dir" >/dev/null 2>&1; then
     fail "Профиль не прошёл проверку. Существующая конфигурация сохранена."
-fi
-if (( ! modern )) && grep -Fq '"ManageSystemDns":true' "$prepared_dir/service.json"; then
-    fail "Установленная служба не поддерживает системный DNS. Сохраните профиль с выключенным системным DNS или установите новую версию службы."
 fi
 printf 'NetZapret managed profile v1\n' > "$prepared_dir/.netzapret-generated"
 require_stopped

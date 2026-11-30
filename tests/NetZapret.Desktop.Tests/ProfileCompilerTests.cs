@@ -88,38 +88,27 @@ public sealed class ProfileCompilerTests
     }
 
     [Fact]
-    public async Task HttpSubscriptionIsDownloadedAndCompiled()
+    public async Task HttpSubscriptionIsRejectedWithoutConnecting()
     {
         using var listener = new TcpListener(IPAddress.Loopback, 0);
         listener.Start();
-        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(5));
-        var serve = RespondAsync();
         var port = ((IPEndPoint)listener.LocalEndpoint).Port;
+        var error = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            ProfileCompiler.CompileLinuxAsync(VpnMode, $"http://127.0.0.1:{port}/subscription",
+                TestContext.Current.CancellationToken));
 
-        try
-        {
-            var profile = await ProfileCompiler.CompileLinuxAsync(VpnMode,
-                $"http://127.0.0.1:{port}/subscription", deadline.Token);
+        Assert.Contains("HTTPS", error.Message);
+        Assert.False(listener.Pending());
+    }
 
-            Assert.Equal(1, profile.ServerCount);
-            Assert.Contains("vpn.example.test", profile.Json);
-        }
-        finally
-        {
-            deadline.Cancel();
-            await serve;
-        }
+    [Fact]
+    public async Task InsecureTlsEndpointCannotEnterTheLinuxProfile()
+    {
+        const string key = "vless://00000000-0000-4000-8000-000000000001@vpn.example.test:443?security=tls&allowInsecure=1";
+        var error = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            ProfileCompiler.CompileLinuxAsync(VpnMode, key, TestContext.Current.CancellationToken));
 
-        async Task RespondAsync()
-        {
-            using var connection = await listener.AcceptTcpClientAsync(deadline.Token);
-            await using var stream = connection.GetStream();
-            using var reader = new StreamReader(stream, leaveOpen: true);
-            while (await reader.ReadLineAsync(deadline.Token) is { Length: > 0 }) { }
-
-            var response = $"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: {Key.Length}\r\nConnection: close\r\n\r\n{Key}";
-            await stream.WriteAsync(Encoding.ASCII.GetBytes(response), deadline.Token);
-        }
+        Assert.Contains("TLS", error.Message);
     }
 
     [Theory]

@@ -15,4 +15,6 @@ public sealed record ManagedLinuxProfile
     public string[] DesyncDomains { get; init; } = [];
 
     public bool ManageSystemDns { get; init; }
+
+    public bool StrictTunnel { get; init; }
 }

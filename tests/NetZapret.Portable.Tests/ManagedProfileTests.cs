@@ -89,6 +89,27 @@ public sealed class ManagedProfileTests
         Assert.Empty(Directory.EnumerateFileSystemEntries(fixture.Output));
     }
 
+    [Theory]
+    [InlineData("""{"log":{"output":"/tmp/example.log"}}""")]
+    [InlineData("""{"experimental":{"clash_api":{"external_controller":"127.0.0.1:9090"}}}""")]
+    [InlineData("""{"route":{"rule_set":[{"type":"local","tag":"test","path":"example.json"}]}}""")]
+    [InlineData("""{"outbounds":[{"type":"vless","tls":{"enabled":true,"insecure":true}}]}""")]
+    public async Task UnmanagedFeaturesAreRejectedBeforeEngineValidation(string additions)
+    {
+        if (!OperatingSystem.IsLinux())
+            return;
+
+        using var fixture = new Fixture();
+        var config = System.Text.Json.Nodes.JsonNode.Parse(additions)!.AsObject();
+        config["inbounds"] = System.Text.Json.Nodes.JsonNode.Parse("""
+            [{"type":"tun","interface_name":"netzapret0","auto_route":true,"iproute2_table_index":4122,
+              "iproute2_rule_index":14122,"address":["172.19.0.1/30"]}]
+            """);
+        var preparation = fixture.PrepareAsync(config.ToJsonString());
+        await Assert.ThrowsAsync<InvalidDataException>(() => preparation);
+        Assert.Empty(Directory.EnumerateFileSystemEntries(fixture.Output));
+    }
+
     private sealed class Fixture : IDisposable
     {
         private readonly DirectoryInfo _directory = Directory.CreateTempSubdirectory("nz-managed-profile-");

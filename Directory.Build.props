@@ -47,7 +47,7 @@
     <Company>RixyPow</Company>
     <Copyright>Copyright (c) 2026 RixyPow. MIT License.</Copyright>
     <PackageLicenseExpression>MIT</PackageLicenseExpression>
-    <RepositoryUrl>https://github.com/RixyPow/netzapret</RepositoryUrl>
+    <RepositoryUrl>https://github.com/HikariRisser/netzapret</RepositoryUrl>
 
     <!--
       Ноль в старшем разряде намеренно: единица означала бы обещание, что формат

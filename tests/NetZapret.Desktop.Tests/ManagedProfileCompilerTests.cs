@@ -10,6 +10,16 @@ public sealed class ManagedProfileCompilerTests
     private const string Key = "socks5://user:synthetic-password@vpn.example.test:1080#test";
 
     [Fact]
+    public async Task FullStrictProfileRequestsSystemTrafficGuard()
+    {
+        var profile = await ProfileCompiler.CompileManagedLinuxAsync("mode: vpn_only",
+            "socks5://user:synthetic@vpn.example.test:1080", new LinuxProfileOptions(),
+            TestContext.Current.CancellationToken);
+
+        Assert.True(profile.StrictTunnel);
+    }
+
+    [Fact]
     public async Task DesyncAloneDoesNotRequireVpnCredentials()
     {
         var profile = await ProfileCompiler.CompileManagedLinuxAsync("", "",

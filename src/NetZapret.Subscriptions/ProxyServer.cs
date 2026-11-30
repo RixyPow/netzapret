@@ -419,7 +419,7 @@ public sealed record ProxyServer
     /// в восьми местах, и забытое в одном из них означало бы разделитель
     /// в конфиге при чистом списке на экране.
     /// </remarks>
-    public bool IsUsableOutbound => IsSupportedBySingBox && HasDialableAddress;
+    public bool IsUsableOutbound => IsSupportedBySingBox && HasDialableAddress && !AllowInsecure;
 
     /// <summary>
     /// Почему сервер не идёт в конфиг — словами; годится — <c>null</c>.
@@ -431,7 +431,8 @@ public sealed record ProxyServer
     /// Ни ключа, ни шифра пароля здесь нет: шифр — название, а не секрет.
     /// </remarks>
     public string? Unusable =>
-        !HasDialableAddress ? "адреса нет — разделитель или заглушка"
+        AllowInsecure ? "отключена проверка сертификата TLS"
+        : !HasDialableAddress ? "адреса нет — разделитель или заглушка"
         : Protocol == ProxyProtocol.Shadowsocks && ShadowsocksMethods.ForSingBox(Method) is null ? $"незнакомый шифр Shadowsocks «{Method}»"
         : Protocol == ProxyProtocol.Vless && VlessFlows.ForSingBox(Flow) is null ? $"незнакомый flow «{Flow}»"
         : Protocol == ProxyProtocol.Vless && VlessEncryption.ForSingBox(Encryption) is null ? "шифрование VLESS в виде, которого движок не разбирает"

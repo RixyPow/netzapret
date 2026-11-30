@@ -650,7 +650,8 @@ public sealed class SingBoxConfigCompiler
             ["certificate"] = Certificates(),
             ["dns"] = BuildDns(options, tags.Count > 0, ruleSet),
             ["inbounds"] = BuildInbounds(options, CollectProxyAddresses(ruleSet)),
-            ["outbounds"] = BuildOutbounds(usable, tags, options, PoolsInUse(ruleSet, options)),
+            ["outbounds"] = BuildOutbounds(usable, tags, options, PoolsInUse(ruleSet, options),
+                strictLinux: options.LinuxTun is not null && ruleSet.Operating == OperatingMode.ProxyStrict),
             ["route"] = BuildRoute(ruleSet, tags, options),
             ["experimental"] = new JsonObject
             {
@@ -731,7 +732,7 @@ public sealed class SingBoxConfigCompiler
     /// Цена: корни, поставленные в Windows руками, движок больше не знает.
     /// Это корпоративный перехват и проверка HTTPS антивирусом, если она
     /// перехватывает и сам sing-box, — тогда его DoH и серверы с настоящим
-    /// TLS не пройдут проверку. Серверы REALITY и с <c>insecure</c> сертификат
+    /// TLS не пройдут проверку. Серверы REALITY сертификат
     /// так не проверяют и не заденутся. Вживую не проверено (19.10).
     /// </para>
     /// </remarks>
@@ -1717,7 +1718,8 @@ public sealed class SingBoxConfigCompiler
         IReadOnlyList<ProxyServer> servers,
         IReadOnlyDictionary<ProxyServer, string> tags,
         SingBoxOptions options,
-        IReadOnlyList<ServerPool> pools)
+        IReadOnlyList<ServerPool> pools,
+        bool strictLinux)
     {
         var outbounds = new JsonArray
         {
@@ -1818,7 +1820,8 @@ public sealed class SingBoxConfigCompiler
         // Последним в списке — чтобы в чужих панелях управления он стоял
         // после серверов, а не перед ними: умолчание задаётся ниже явно
         // и от порядка не зависит.
-        selectorMembers.Add("direct");
+        if (!strictLinux)
+            selectorMembers.Add("direct");
 
         // Закреплённый сервер должен существовать: тег из настроек мог остаться
         // от прежней подписки, а ссылка на отсутствующий outbound не даст
@@ -2223,9 +2226,6 @@ public sealed class SingBoxConfigCompiler
 
         if (!string.IsNullOrEmpty(server.Sni))
             block["server_name"] = server.Sni;
-
-        if (server.AllowInsecure)
-            block["insecure"] = true;
 
         // ALPN по умолчанию у протоколов на QUIC: серверы TUIC ждут h3,
         // Hysteria первой версии — «hysteria», и без него рукопожатие
@@ -2767,7 +2767,8 @@ public sealed class SingBoxConfigCompiler
             });
         }
 
-        rules.Add(new JsonObject { ["ip_is_private"] = true, ["outbound"] = "direct" });
+        if (options.LinuxTun is null || ruleSet.Operating != OperatingMode.ProxyStrict)
+            rules.Add(new JsonObject { ["ip_is_private"] = true, ["outbound"] = "direct" });
 
         // Локальный прокси — в туннель мимо правил маршрутов, но после домашней
         // сети строкой выше: роутер и сетевой диск через прокси открываются как

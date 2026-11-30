@@ -49,14 +49,14 @@ public sealed class MainWindowTests
     }
 
     [AvaloniaFact]
-    public void MissingLinuxServiceOffersSetupAndKeepsStartDisabled()
+    public void MissingLinuxServiceDoesNotElevateThePortableApplication()
     {
         var window = new MainWindow(new DashboardTests.SetupController());
         window.Show();
 
         try
         {
-            Assert.True(window.FindControl<Button>("InstallServiceButton")!.IsVisible);
+            Assert.Null(window.FindControl<Button>("InstallServiceButton"));
             Assert.False(window.FindControl<Button>("StartButton")!.IsEffectivelyEnabled);
         }
         finally

@@ -3,7 +3,7 @@
 ## Куда сообщать
 
 **Не открывайте публичный issue.** Воспользуйтесь
-[приватным сообщением об уязвимости](https://github.com/RixyPow/netzapret/security/advisories/new)
+[приватным сообщением об уязвимости](https://github.com/HikariRisser/netzapret/security/advisories/new)
 — это встроенная страница GitHub, её видим только мы с вами, и адрес почты
 для неё не нужен.
 

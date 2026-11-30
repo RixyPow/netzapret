@@ -42,6 +42,10 @@ internal static class Program
                 }
                 return 0;
 
+            case ["unlock", var state]:
+                await LinuxService.UnlockAsync(state);
+                return 0;
+
             case ["cleanup", var state]:
                 await LinuxService.CleanupAsync(state);
                 return 0;
@@ -54,7 +58,7 @@ internal static class Program
                 return 0;
 
             case ["capabilities"]:
-                Console.WriteLine("managed-profile-dns-v1");
+                Console.WriteLine("managed-profile-safe-v1");
                 return 0;
 
             case ["prepare-profile", var profile, var engineRoot, var configRoot, var output, .. var validation]
@@ -64,7 +68,7 @@ internal static class Program
                 return 0;
 
             default:
-                Console.Error.WriteLine("Usage: netzapret-linux run CONFIG STATE_DIRECTORY | cleanup STATE_DIRECTORY | validate-tunnel SING_BOX PROFILE | prepare-profile PROFILE ENGINE_ROOT CONFIG_ROOT OUTPUT [VALIDATION_ENGINE_ROOT]");
+                Console.Error.WriteLine("Usage: netzapret-linux run CONFIG STATE_DIRECTORY | cleanup STATE_DIRECTORY | unlock STATE_DIRECTORY | validate-tunnel SING_BOX PROFILE | prepare-profile PROFILE ENGINE_ROOT CONFIG_ROOT OUTPUT [VALIDATION_ENGINE_ROOT]");
                 return 2;
         }
     }

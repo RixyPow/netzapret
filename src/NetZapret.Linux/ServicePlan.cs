@@ -14,6 +14,9 @@ internal sealed class ServicePlan
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
     public bool ManageSystemDns { get; init; }
 
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
+    public bool StrictTunnel { get; init; }
+
     public static ServicePlan Read(string path)
     {
         var options = new JsonSerializerOptions { UnmappedMemberHandling = System.Text.Json.Serialization.JsonUnmappedMemberHandling.Disallow, RespectNullableAnnotations = true };
@@ -21,6 +24,9 @@ internal sealed class ServicePlan
 
         if (plan is null || (plan.Tunnel is null && plan.Capture is null))
             throw new ArgumentException("Укажите Tunnel, Capture или оба движка.");
+
+        if (plan.StrictTunnel && (plan.Tunnel is null || plan.Capture is not null))
+            throw new ArgumentException("Строгий туннель требует VPN без десинка.");
 
         if (plan.ManageSystemDns && plan.Tunnel is null)
             throw new ArgumentException("Изменение системного DNS требует туннеля.");

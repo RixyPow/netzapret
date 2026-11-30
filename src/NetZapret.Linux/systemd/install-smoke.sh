@@ -13,7 +13,7 @@ cat > "$bundle/service/netzapret-linux" <<'EOF'
 #!/usr/bin/env bash
 set -euo pipefail
 if [[ $1 == capabilities ]]; then
-    printf "managed-profile-dns-v1\n"
+    printf "managed-profile-safe-v1\n"
     exit 0
 fi
 [[ $# -eq 6 && $1 == prepare-profile ]]
@@ -44,7 +44,7 @@ run_install() {
 
 mkdir -- "$work/ok"
 run_install "$work/ok" "$work/profile with space.json"
-for executable in netzapret-linux sing-box nfqws2; do
+for executable in netzapret-linux sing-box nfqws2 apply-profile.sh; do
     [[ -x "$work/ok/usr/libexec/netzapret/$executable" ]]
 done
 [[ -f "$work/ok/usr/libexec/netzapret/lua/smoke.lua" ]]
@@ -108,7 +108,7 @@ grep -Fq "/etc/netzapret/${replacement##*/}/sing-box.json" "$work/ok/etc/netzapr
 
 mkdir -- "$work/ok/etc/netzapret/managed.foreign"
 printf 'untouched\n' > "$work/ok/etc/netzapret/managed.foreign/unrelated.txt"
-bash "$bundle/systemd/apply-profile.sh" --destdir "$work/ok" "$work/profile with space.json"
+"$work/ok/usr/libexec/netzapret/apply-profile.sh" --destdir "$work/ok" --stdin < "$work/profile with space.json"
 [[ ! -e $replacement ]]
 grep -qx untouched "$work/ok/etc/netzapret/managed.foreign/unrelated.txt"
 
@@ -116,7 +116,11 @@ cat > "$work/ok/usr/libexec/netzapret/netzapret-linux" <<'EOF'
 #!/usr/bin/env bash
 exit 2
 EOF
-bash "$bundle/systemd/apply-profile.sh" --destdir "$work/ok" "$work/changed.json"
-grep -Fq '/managed.' "$work/ok/etc/netzapret/service.json"
+retained_plan=$(cat "$work/ok/etc/netzapret/service.json")
+if bash "$bundle/systemd/apply-profile.sh" --destdir "$work/ok" "$work/changed.json"; then
+    echo "An obsolete validator was accepted" >&2
+    exit 1
+fi
+[[ $(cat "$work/ok/etc/netzapret/service.json") == "$retained_plan" ]]
 
 echo "Linux installer smoke tests passed."

@@ -21,6 +21,7 @@
     <Compile Include="../NetZapret.Core.Tests/ProxyUriParserTests.cs" Link="ProxyUriParserTests.cs" />
     <Compile Include="../NetZapret.Core.Tests/RuleEngineTests.cs" Link="RuleEngineTests.cs" />
     <Compile Include="../NetZapret.Core.Tests/SpeedTestTests.cs" Link="SpeedTestTests.cs" />
+    <Compile Include="../NetZapret.Core.Tests/UpdateDigestTests.cs" Link="UpdateDigestTests.cs" />
     <Compile Include="../NetZapret.Core.Tests/SingBoxCheck.cs" Link="SingBoxCheck.cs" />
   </ItemGroup>
 </Project>

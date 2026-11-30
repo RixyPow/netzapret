@@ -1,9 +1,11 @@
 # NetZapret
 
-[![Скачиваний](https://img.shields.io/github/downloads/RixyPow/netzapret/total?label=%D1%81%D0%BA%D0%B0%D1%87%D0%B8%D0%B2%D0%B0%D0%BD%D0%B8%D0%B9)](https://github.com/RixyPow/netzapret/releases)
-[![Скачиваний последней версии](https://img.shields.io/github/downloads/RixyPow/netzapret/latest/total?label=%D0%BF%D0%BE%D1%81%D0%BB%D0%B5%D0%B4%D0%BD%D0%B5%D0%B9%20%D0%B2%D0%B5%D1%80%D1%81%D0%B8%D0%B8)](https://github.com/RixyPow/netzapret/releases/latest)
-[![Последний выпуск](https://img.shields.io/github/v/release/RixyPow/netzapret?label=%D0%B2%D1%8B%D0%BF%D1%83%D1%81%D0%BA)](https://github.com/RixyPow/netzapret/releases/latest)
-[![Звёзды](https://img.shields.io/github/stars/RixyPow/netzapret?label=%D0%B7%D0%B2%D1%91%D0%B7%D0%B4&style=flat)](https://github.com/RixyPow/netzapret/stargazers)<br>
+Кроссплатформенный форк [исходного NetZapret](https://github.com/RixyPow/netzapret).
+
+[![Скачиваний](https://img.shields.io/github/downloads/HikariRisser/netzapret/total?label=%D1%81%D0%BA%D0%B0%D1%87%D0%B8%D0%B2%D0%B0%D0%BD%D0%B8%D0%B9)](https://github.com/HikariRisser/netzapret/releases)
+[![Скачиваний последней версии](https://img.shields.io/github/downloads/HikariRisser/netzapret/latest/total?label=%D0%BF%D0%BE%D1%81%D0%BB%D0%B5%D0%B4%D0%BD%D0%B5%D0%B9%20%D0%B2%D0%B5%D1%80%D1%81%D0%B8%D0%B8)](https://github.com/HikariRisser/netzapret/releases/latest)
+[![Последний выпуск](https://img.shields.io/github/v/release/HikariRisser/netzapret?label=%D0%B2%D1%8B%D0%BF%D1%83%D1%81%D0%BA)](https://github.com/HikariRisser/netzapret/releases/latest)
+[![Звёзды](https://img.shields.io/github/stars/HikariRisser/netzapret?label=%D0%B7%D0%B2%D1%91%D0%B7%D0%B4&style=flat)](https://github.com/HikariRisser/netzapret/stargazers)<br>
 [![Телеграм-канал](https://img.shields.io/badge/%D1%82%D0%B5%D0%BB%D0%B5%D0%B3%D1%80%D0%B0%D0%BC-%D0%BA%D0%B0%D0%BD%D0%B0%D0%BB-26A5E4?logo=telegram&logoColor=white)](https://t.me/netzapret23)
 [![Поддержать](https://img.shields.io/badge/%D0%BF%D0%BE%D0%B4%D0%B4%D0%B5%D1%80%D0%B6%D0%B0%D1%82%D1%8C-Tribute-26A5E4)](https://t.me/tribute/app?startapp=g6vq)
 [![VirusTotal](https://img.shields.io/badge/VirusTotal-1.2.0-394EFF?logo=virustotal&logoColor=white)](https://www.virustotal.com/gui/file/b9f5c473912b50ddc46e6e2558de4bd87a733e43607d1b7c5509f820ef3c0c46?nocache=1)
@@ -12,7 +14,7 @@
 VPN берёт то, что закрыто по стране, — а NetZapret решает, что куда, для каждого
 сайта и сервиса.
 
-### [⬇ Скачать последнюю версию](https://github.com/RixyPow/netzapret/releases/latest)
+### [⬇ Скачать последнюю версию](https://github.com/HikariRisser/netzapret/releases/latest)
 
 Архив для Windows 10 и 11: распаковать и запустить `NetZapret.exe`, больше
 ничего ставить не нужно.
@@ -30,8 +32,8 @@ VPN берёт то, что закрыто по стране, — а NetZapret �
 ## О программе
 
 Автор — [RixyPow](https://github.com/RixyPow). Идеи и отчёты об ошибках
-приносят участники [обсуждений](https://github.com/RixyPow/netzapret/discussions)
-и [issues](https://github.com/RixyPow/netzapret/issues) — туда же с новыми.
+приносят участники [обсуждений](https://github.com/HikariRisser/netzapret/discussions)
+и [issues](https://github.com/HikariRisser/netzapret/issues) — туда же с новыми.
 Новости — в [телеграм-канале](https://t.me/netzapret23).
 
 Что едет в архиве, кроме самой программы:
@@ -62,7 +64,7 @@ VPN берёт то, что закрыто по стране, — а NetZapret �
 
 ## Установка
 
-1. Скачать архив со страницы [релизов](https://github.com/RixyPow/netzapret/releases/latest).
+1. Скачать архив со страницы [релизов](https://github.com/HikariRisser/netzapret/releases/latest).
 2. Распаковать в обычную папку, например `C:\Program Files\NetZapret`.
 3. Запустить `NetZapret.exe`.
 

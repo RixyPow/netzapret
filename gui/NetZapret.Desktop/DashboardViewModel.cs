@@ -45,15 +45,6 @@ internal sealed class DashboardViewModel : INotifyPropertyChanged
 
     public bool IsRunning => _operation is null && State.Phase == EnginePhase.Running;
 
-    public bool ShowServiceSetup => State.Phase == EnginePhase.SetupRequired
-        && _controller is IServiceInstaller { CanInstall: true };
-
-    public bool CanInstallService => ShowServiceSetup && !_busy;
-
-    public Task InstallServiceAsync(string profile) => CanInstallService && _controller is IServiceInstaller installer
-        ? UpdateAsync(token => installer.InstallAsync(profile, token), "Установка службы")
-        : Task.CompletedTask;
-
     public void ReportActionError(string message)
     {
         ActionError = message;

@@ -27,6 +27,22 @@ fi
 profile=$(realpath -e -- "$1") || fail "Файл профиля не найден."
 [[ -f $profile && -r $profile ]] || fail "Выберите читаемый файл профиля."
 bundle=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)
+if [[ -z $root ]]; then
+    # The administrator must place the verified distribution in a protected
+    # directory before starting the installer. All following reads stay there.
+    trusted=$bundle
+    while :; do
+        read -r owner mode < <(stat -c '%u %a' -- "$trusted")
+        [[ $owner == 0 ]] && (( (8#$mode & 022) == 0 )) ||
+            fail "Для установки требуется проверенный комплект в каталоге, доступном на запись только root."
+        [[ $trusted != / ]] || break
+        trusted=$(dirname -- "$trusted")
+    done
+    [[ -z $(find "$bundle" -mindepth 1 \
+        \( ! -uid 0 -o -perm /022 -o \( ! -type d ! -type f \) \) -print -quit) ]] ||
+        fail "Комплект должен принадлежать root и содержать только закрытые от записи файлы и каталоги."
+fi
+
 service="$bundle/service"
 sing_box="$bundle/engines/sing-box/sing-box"
 zapret="$bundle/engines/zapret2"
@@ -99,6 +115,7 @@ staging+=("$lib_stage")
 config_stage=$(mktemp -d -- /tmp/netzapret-config.XXXXXX)
 staging+=("$config_stage")
 cp -RP -- "$service/." "$lib_stage/"
+install -m 0755 -- "$bundle/systemd/apply-profile.sh" "$lib_stage/apply-profile.sh"
 cp -RP -- "$zapret/lua" "$lib_stage/"
 if [[ -d $zapret/fake ]]; then
     cp -RP -- "$zapret/fake" "$lib_stage/"

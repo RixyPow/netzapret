@@ -19,25 +19,9 @@ internal static class LinuxService
 
         var routing = plan.Tunnel?.ReadRouting();
         var route = routing is null ? null : Lease(state, routing);
+        var guard = TunnelGuard.Lease(state);
         if (routing is not null && plan.Capture?.OutputInterface == routing.Interface)
             throw new ArgumentException("Интерфейс NFQUEUE должен отличаться от TUN.");
-
-        if (plan.Capture is { } capture)
-        {
-            capture.BuildBatch(Guid.Empty);
-            await Command.RunAsync("ip", ["link", "show", "dev", capture.OutputInterface], token);
-            await nft.EnsureFreeAsync(token);
-        }
-
-        if (plan.Tunnel is { } tunnelConfig)
-            await Command.RunAsync(tunnelConfig.Executable, ["check", "-c", tunnelConfig.ConfigFile], token,
-                workingDirectory: Path.GetDirectoryName(tunnelConfig.ConfigFile));
-
-        if (plan.ManageSystemDns)
-        {
-            TunnelDns.CheckProfile(plan.Tunnel!.ConfigFile);
-            await TunnelDns.CheckAvailabilityAsync(token);
-        }
 
         int? dnsLink = null;
         LinuxProcess? tunnel = null;
@@ -45,6 +29,33 @@ internal static class LinuxService
 
         try
         {
+            if (plan.StrictTunnel)
+            {
+                TunnelGuard.CheckSocketMark(plan.Tunnel!.ConfigFile);
+                await guard.EnsureAppliedAsync(key => TunnelGuard.BuildBatch(routing!.Interface, key), token);
+            }
+            else
+            {
+                await guard.CleanupAsync(token);
+            }
+
+            if (plan.Capture is { } capture)
+            {
+                capture.BuildBatch(Guid.Empty);
+                await Command.RunAsync("ip", ["link", "show", "dev", capture.OutputInterface], token);
+                await nft.EnsureFreeAsync(token);
+            }
+
+            if (plan.Tunnel is { } tunnelConfig)
+                await Command.RunAsync(tunnelConfig.Executable, ["check", "-c", tunnelConfig.ConfigFile], token,
+                    workingDirectory: Path.GetDirectoryName(tunnelConfig.ConfigFile));
+
+            if (plan.ManageSystemDns)
+            {
+                TunnelDns.CheckProfile(plan.Tunnel!.ConfigFile);
+                await TunnelDns.CheckAvailabilityAsync(token);
+            }
+
             if (plan.Capture is { } capturePlan)
             {
                 var readyFile = Path.Combine(state, CaptureReadyFile);
@@ -123,7 +134,15 @@ internal static class LinuxService
             }
 
             await CleanupCoreAsync(state, nft);
+            if (plan.StrictTunnel && token.IsCancellationRequested)
+                await guard.CleanupAsync(CancellationToken.None);
         }
+    }
+
+    public static async Task UnlockAsync(string state)
+    {
+        using var stateLock = OpenState(state);
+        await TunnelGuard.Lease(state).CleanupAsync(CancellationToken.None);
     }
 
     public static async Task CleanupAsync(string state)

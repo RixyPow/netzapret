@@ -39,6 +39,10 @@ internal static class ManagedProfilePreparation
         if (settings.ManageSystemDns && settings.SingBox is null)
             throw new ArgumentException("Изменение системного DNS требует туннеля.");
 
+        if (settings.StrictTunnel && (settings.SingBox is null || settings.OutputInterface is not null
+            || settings.DesyncDomains.Length > 0))
+            throw new ArgumentException("Строгий туннель требует VPN без десинка.");
+
         var domains = settings.DesyncDomains.Select(NormalizeDomain).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
 
         if (domains.Length > 4096)
@@ -52,6 +56,9 @@ internal static class ManagedProfilePreparation
         {
             if (settings.SingBox is { } config)
             {
+                ManagedTunnelPolicy.Validate(config);
+                if (settings.StrictTunnel)
+                    config = TunnelGuard.SetSocketMark(config);
                 var candidate = Path.Combine(output, "sing-box.json");
                 await WritePrivateAsync(candidate, config, token);
                 stagedTunnel = candidate;
@@ -96,7 +103,13 @@ internal static class ManagedProfilePreparation
             if (capture is not null)
                 await WritePrivateAsync(Path.Combine(output, "desync.hosts"), string.Join('\n', domains) + '\n', token);
 
-            var plan = new ServicePlan { Tunnel = tunnel, Capture = capture, ManageSystemDns = settings.ManageSystemDns };
+            var plan = new ServicePlan
+            {
+                Tunnel = tunnel,
+                Capture = capture,
+                ManageSystemDns = settings.ManageSystemDns,
+                StrictTunnel = settings.StrictTunnel,
+            };
             await WritePrivateAsync(Path.Combine(output, "service.json"), JsonSerializer.Serialize(plan), token);
         }
         catch

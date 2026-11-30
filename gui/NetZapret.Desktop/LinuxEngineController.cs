@@ -3,16 +3,12 @@ using System.Diagnostics;
 
 namespace NetZapret.Desktop;
 
-internal sealed class LinuxEngineController : IEngineController, IServiceInstaller, IServiceProfileUpdater
+internal sealed class LinuxEngineController : IEngineController, IServiceProfileUpdater
 {
     private const string Unit = "netzapret.service";
-    private static readonly string Installer = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "systemd", "install.sh"));
+    private const string ProfileUpdater = "/usr/libexec/netzapret/apply-profile.sh";
 
     public string PlatformName => "Linux · systemd";
-
-    private static readonly string ProfileUpdater = Path.Combine(Path.GetDirectoryName(Installer)!, "apply-profile.sh");
-
-    public bool CanInstall => File.Exists(Installer);
 
     public bool CanUpdateProfile => File.Exists(ProfileUpdater);
 
@@ -23,9 +19,6 @@ internal sealed class LinuxEngineController : IEngineController, IServiceInstall
             var command = await RunAsync(["show", "--all", "--property=LoadState,ActiveState,StatusText,Result", Unit],
                 TimeSpan.FromSeconds(5), token);
             var state = ParseStatus(command.Output);
-            if (state.Phase == EnginePhase.SetupRequired && !CanInstall)
-                return state with { Detail = "Служба netzapret.service не установлена. Откройте полный Linux-комплект для установки." };
-
             return command.Code == 0 || state.Phase is EnginePhase.Unavailable or EnginePhase.SetupRequired
                 ? state
                 : new EngineStatus(EnginePhase.Unavailable, CommandError(command), "—", "—");
@@ -40,21 +33,19 @@ internal sealed class LinuxEngineController : IEngineController, IServiceInstall
 
     public Task StopAsync(CancellationToken token) => ChangeAsync("stop", token);
 
-    public Task InstallAsync(string profile, CancellationToken token) =>
-        UpdateSystemProfileAsync(Installer, profile, token);
-
-    public Task ApplyProfileAsync(string profile, CancellationToken token) =>
-        UpdateSystemProfileAsync(ProfileUpdater, profile, token);
-
-    private static async Task UpdateSystemProfileAsync(string script, string profile, CancellationToken token)
+    public async Task ApplyProfileAsync(string profile, CancellationToken token)
     {
-        if (!File.Exists(script))
-            throw new FileNotFoundException("В Linux-комплекте нет нужного установочного сценария.");
+        if (!CanUpdateProfile)
+            throw new FileNotFoundException("В системной установке отсутствует помощник обновления профиля.");
+
+        await using var source = File.OpenRead(profile);
+        if (source.Length > 32 * 1024 * 1024)
+            throw new IOException("Размер профиля превышает 32 МБ.");
 
         try
         {
-            var result = await RunCommandAsync("pkexec", ["/usr/bin/bash", script, Path.GetFullPath(profile)],
-                TimeSpan.FromMinutes(3), token, terminateOnCancellation: false);
+            var result = await RunCommandAsync("/usr/bin/pkexec", [ProfileUpdater, "--stdin"],
+                TimeSpan.FromMinutes(3), token, terminateOnCancellation: false, input: source);
             if (result.Code == 126)
                 throw new InvalidOperationException("Действие отменено.");
             if (result.Code != 0)
@@ -80,7 +71,7 @@ internal sealed class LinuxEngineController : IEngineController, IServiceInstall
             return new(EnginePhase.Unknown, "systemd не вернул состояние службы.", "—", "—");
 
         if (loaded == "not-found")
-            return new(EnginePhase.SetupRequired, "Сохраните Linux-профиль в разделе VPN или «Десинк», затем выберите его при установке службы.", "—", "—");
+            return new(EnginePhase.SetupRequired, "Установите службу по инструкции из доверенного системного комплекта.", "—", "—");
 
         if (loaded != "loaded")
             return new(EnginePhase.Unavailable, $"Служба недоступна в systemd ({loaded}).", "—", "—");
@@ -126,7 +117,7 @@ internal sealed class LinuxEngineController : IEngineController, IServiceInstall
         RunCommandAsync("systemctl", ["--no-pager", .. arguments], timeout, token);
 
     private static async Task<SystemctlResult> RunCommandAsync(string executable, string[] arguments, TimeSpan timeout,
-        CancellationToken token, bool terminateOnCancellation = true)
+        CancellationToken token, bool terminateOnCancellation = true, Stream? input = null)
     {
         token.ThrowIfCancellationRequested();
         var start = new ProcessStartInfo(executable)
@@ -134,6 +125,7 @@ internal sealed class LinuxEngineController : IEngineController, IServiceInstall
             UseShellExecute = false,
             RedirectStandardOutput = true,
             RedirectStandardError = true,
+            RedirectStandardInput = input is not null,
             CreateNoWindow = true,
         };
         foreach (var argument in arguments)
@@ -146,6 +138,12 @@ internal sealed class LinuxEngineController : IEngineController, IServiceInstall
         var error = process.StandardError.ReadToEndAsync(deadline.Token);
         try
         {
+            if (input is not null)
+            {
+                try { await input.CopyToAsync(process.StandardInput.BaseStream, deadline.Token); }
+                catch (IOException) { /* The helper may reject the request and close stdin early. */ }
+                finally { process.StandardInput.Close(); }
+            }
             await process.WaitForExitAsync(deadline.Token);
             return new SystemctlResult(process.ExitCode, await output, await error);
         }

@@ -85,13 +85,9 @@ public sealed partial class MainWindow : Window
         catch (OperationCanceledException) { }
     }
 
-    private async void InstallService(object? sender, RoutedEventArgs args) => await PickSystemProfileAsync(update: false);
-
-    private async void ApplyProfile(object? sender, RoutedEventArgs args) => await PickSystemProfileAsync(update: true);
-
-    private async Task PickSystemProfileAsync(bool update)
+    private async void ApplyProfile(object? sender, RoutedEventArgs args)
     {
-        if (DataContext is not DashboardViewModel model || !(update ? model.CanUpdateProfile : model.CanInstallService))
+        if (DataContext is not DashboardViewModel { CanUpdateProfile: true } model)
             return;
 
         _refreshTimer.Stop();
@@ -100,7 +96,7 @@ public sealed partial class MainWindow : Window
         {
             var files = await StorageProvider.OpenFilePickerAsync(new FilePickerOpenOptions
             {
-                Title = update ? "Выбрать новый Linux-профиль" : "Выбрать профиль для установки службы",
+                Title = "Выбрать новый Linux-профиль",
                 FileTypeFilter = [new FilePickerFileType("Профиль NetZapret или sing-box") { Patterns = ["*.json"] }],
             });
             using var file = files.FirstOrDefault();
@@ -109,10 +105,8 @@ public sealed partial class MainWindow : Window
 
             if (file.TryGetLocalPath() is not { } path)
                 model.ReportActionError("Выберите локальный файл профиля.");
-            else if (update)
-                await model.UpdateProfileAsync(path);
             else
-                await model.InstallServiceAsync(path);
+                await model.UpdateProfileAsync(path);
         }
         catch (Exception)
         {

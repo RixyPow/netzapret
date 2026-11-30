@@ -26,13 +26,6 @@ internal interface IEngineController
     Task StopAsync(CancellationToken token);
 }
 
-internal interface IServiceInstaller
-{
-    bool CanInstall { get; }
-
-    Task InstallAsync(string profile, CancellationToken token);
-}
-
 internal interface IServiceProfileUpdater
 {
     bool CanUpdateProfile { get; }

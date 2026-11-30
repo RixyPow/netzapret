@@ -18,7 +18,7 @@ service_project="$repo/src/NetZapret.Linux/NetZapret.Linux.csproj"
 service_dll="$repo/src/NetZapret.Linux/bin/Release/net10.0/netzapret-linux.dll"
 (
     cd "$repo"
-    "$dotnet" run --project "$lab/Config/Config.csproj" --configuration Release -- "$artifacts/client.json"
+    "$dotnet" run --project "$lab/Config/Config.csproj" --configuration Release -- "$artifacts/client.json" "$artifacts/strict-client.json"
     "$dotnet" build "$service_project" --configuration Release -warnaserror > "$artifacts/build.log"
 )
 
@@ -350,6 +350,58 @@ wait "$service"
 service=
 desync=
 verify_clean after-desync-only
+
+echo 'Strict tunnel blocks direct IPv4 and IPv6 across a crash'
+python3 - "$artifacts" <<'PY_GUARD'
+import json
+import sys
+from pathlib import Path
+
+root = Path(sys.argv[1])
+(root / "guard-profile.json").write_text(json.dumps({
+    "linuxProfileVersion": 1, "strictTunnel": True,
+    "singBox": (root / "strict-client.json").read_text(), "desyncDomains": []
+}))
+PY_GUARD
+guard_dir="$artifacts/strict"
+mkdir -m 0700 "$guard_dir"
+"$dotnet" "$service_dll" prepare-profile "$artifacts/guard-profile.json" "$(dirname "$sing_box")" "$guard_dir" "$guard_dir"
+guard_plan="$guard_dir/service.json"
+guard_table=netzapret_tunnel_guard
+start_service service-guard "$guard_plan"
+fetch http://198.51.100.1:8080/probe.txt
+fetch 'http://[2001:db8:2::1]:8080/probe.txt'
+must_block_direct() {
+    local url
+    for url in http://192.0.2.9:8080/probe.txt 'http://[2001:db8:1::9]:8080/probe.txt'; do
+        if curl --noproxy '*' --max-time 1 --silent --fail "$url" >/dev/null; then
+            echo "Unmarked traffic escaped the strict tunnel" >&2
+            exit 1
+        fi
+    done
+}
+must_block_direct
+kill -KILL "$vpn"
+if wait "$service"; then
+    echo "Unexpected success after sing-box crash" >&2
+    exit 1
+fi
+vpn=
+service=
+"$dotnet" "$service_dll" cleanup "$state"
+nft list table inet "$guard_table" > "$artifacts/guard-after-crash.txt"
+must_block_direct
+start_service service-guard-restart "$guard_plan"
+fetch http://198.51.100.1:8080/probe.txt
+kill -TERM "$service"
+wait "$service"
+service=
+vpn=
+if nft list table inet "$guard_table" >/dev/null 2>&1; then
+    echo "Strict tunnel guard remains after deliberate stop" >&2
+    exit 1
+fi
+verify_clean after-guard-stop
 
 echo 'Occupied nftables table is preserved'
 nft 'create table inet netzapret_capture { comment "foreign"; }'

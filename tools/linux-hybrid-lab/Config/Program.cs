@@ -2,9 +2,9 @@ using NetZapret.Core.Rules;
 using NetZapret.Proxy;
 using NetZapret.Subscriptions;
 
-if (args is not [var output])
+if (args is not [var output, var strictOutput])
 {
-    Console.Error.WriteLine("Usage: Config OUTPUT_JSON");
+    Console.Error.WriteLine("Usage: Config OUTPUT_JSON STRICT_OUTPUT_JSON");
     return 2;
 }
 
@@ -30,13 +30,18 @@ var options = new SingBoxOptions
     DnsServer = "198.51.100.1",
     DnsServerType = "udp",
     DnsThroughTunnel = true,
-    DnsServerAddresses = ["198.51.100.1/32"],
+    DnsServerAddresses = ["198.51.100.1/32", "2001:db8:2::1/128"],
     DesyncAddresses = ["192.0.2.1/32", "2001:db8:1::1/128"],
     LatencyTestUrl = "http://192.0.2.9:8080/probe.txt",
     LogLevel = "debug",
     HealthInbound = false,
+    Keys = EngineKeys.Generate(),
+    BootstrapThroughDirectDns = true,
 };
 
 var config = new SingBoxConfigCompiler().Compile(ruleSet, [proxy], options);
 SingBoxConfigCompiler.WriteToFile(output, config.Json);
+var strictConfig = new SingBoxConfigCompiler().Compile(ruleSet with { Operating = OperatingMode.ProxyStrict },
+    [proxy], options);
+SingBoxConfigCompiler.WriteToFile(strictOutput, strictConfig.Json);
 return 0;

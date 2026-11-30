@@ -5,7 +5,7 @@
 ## Сообщить о поломке
 
 Самое полезное, что можно сделать. Откройте
-[issue](https://github.com/RixyPow/netzapret/issues/new/choose) и выберите
+[issue](https://github.com/HikariRisser/netzapret/issues/new/choose) и выберите
 шаблон:
 
 - **«Сервис не работает»** — если что-то не открывается;
@@ -19,7 +19,7 @@
 и содержимое `runtime\` — там ключи серверов. Подробнее — в
 [SECURITY.md](SECURITY.md).
 
-Вопросы и идеи — в [обсуждениях](https://github.com/RixyPow/netzapret/discussions).
+Вопросы и идеи — в [обсуждениях](https://github.com/HikariRisser/netzapret/discussions).
 
 ## Прислать тему оформления
 

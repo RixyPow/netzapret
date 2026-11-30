@@ -71,6 +71,7 @@ public class ProxyUriParserTests
         Assert.Equal("hidden", server.ObfsPassword);
         Assert.Equal("s3cret", server.Credential);
         Assert.True(server.AllowInsecure);
+        Assert.False(server.IsUsableOutbound);
     }
 
     /// <remarks>Написание параметра у поставщиков подписок расходится.</remarks>
