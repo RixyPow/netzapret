@@ -108,11 +108,29 @@ public sealed class RealityRefusalTests : IDisposable
         const string certMismatch =
             "+0500 2026-11-27 17:23:12 ERROR [3714143645 206ms] connection: open connection to www.gstatic.com:80 "
             + "using outbound/vless[probe-out]: x509: certificate is valid for www.microsoft.com, not cdn-fra1.xecox.com";
+        const string selfSigned =
+            "+0300 2026-12-03 00:50:24 ERROR [4220464667 6ms] connection: open connection to 127.0.0.1:28080 "
+            + "using outbound/vless[probe-out]: x509: certificate signed by unknown authority";
 
         Assert.True(RealityRefusal.LooksLikeMlkemRefusal(Raw));
         Assert.True(RealityRefusal.LooksLikeMlkemRefusal(certMismatch));
+        Assert.True(RealityRefusal.LooksLikeMlkemRefusal(selfSigned));
         Assert.True(RealityRefusal.LooksLikeMlkemRefusal(["info: started", certMismatch]));
         Assert.False(RealityRefusal.LooksLikeMlkemRefusal("dial tcp 1.2.3.4:443: i/o timeout"));
+
+        // ReadLogTail обязан читать лог, пока другой процесс держит его открытым на запись.
+        var openLog = Path.Combine(Path.GetTempPath(), $"netzapret-open-{Guid.NewGuid():N}.log");
+        _files.Add(openLog);
+        using (var writer = new FileStream(openLog, FileMode.Create, FileAccess.Write, FileShare.ReadWrite | FileShare.Delete))
+        using (var sw = new StreamWriter(writer) { AutoFlush = true })
+        {
+            sw.WriteLine("line 1");
+            sw.WriteLine(certMismatch);
+
+            var tail = ProxyProbe.ReadLogTail(openLog, 5);
+            Assert.Equal(2, tail.Count);
+            Assert.True(RealityRefusal.LooksLikeMlkemRefusal(tail));
+        }
 
         var autoOpts = new ProbeOptions { RealityMlkem = false, RealityMlkemAuto = true };
         var certFail = new ProbeResult { ServerTag = "DE", Success = false, LogTail = [certMismatch] };

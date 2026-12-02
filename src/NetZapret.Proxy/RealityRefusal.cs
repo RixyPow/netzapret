@@ -33,10 +33,11 @@ public static class RealityRefusal
     public const string Marker = "reality verification failed";
 
     /// <summary>
-    /// Ошибка проверки сертификата маскировки, когда сервер REALITY увёл клиента на
-    /// чужой сайт маскировки (в т. ч. Xray 26.9.8+ при отказе ClientHello без ML-KEM).
+    /// Ошибка проверки сертификата, когда сервер REALITY увёл клиента на сайт маскировки
+    /// (в т. ч. Xray 26.9.8+ при отказе ClientHello без ML-KEM): при удачной проверке REALITY
+    /// цепочка X.509 не проверяется вовсе, любая ошибка <c>x509: certificate</c> — это отказ.
     /// </summary>
-    public const string CertMismatchMarker = "x509: certificate is valid for";
+    public const string CertMismatchMarker = "x509: certificate";
 
     /// <summary>Что сказать человеку.</summary>
     public const string Explanation =

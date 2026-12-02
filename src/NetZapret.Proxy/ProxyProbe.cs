@@ -373,97 +373,111 @@ public sealed class ProxyProbe
         SingBoxConfigCompiler.WriteToFile(configPath, json);
 
         var stopwatch = Stopwatch.StartNew();
-        await using var runner = new SingBoxRunner(_singBoxPath, configPath);
+        ProbeResult? succeeded = null;
+        string? failureError = null;
 
-        // finally ставится сразу после записи конфига: раньше при раннем отказе
-        // StartAsync временный json с открытыми UUID и паролями оставался на диске.
-        try
+        await using (var runner = new SingBoxRunner(_singBoxPath, configPath))
         {
-            bool ready;
-
+            // finally ставится сразу после записи конфига: раньше при раннем отказе
+            // StartAsync временный json с открытыми UUID и паролями оставался на диске.
             try
             {
-                ready = await runner.StartAsync(options.ListenPort, options.StartupTimeout, cancellationToken).ConfigureAwait(false);
+                bool ready;
+
+                try
+                {
+                    ready = await runner.StartAsync(options.ListenPort, options.StartupTimeout, cancellationToken).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException) when (!outer.IsCancellationRequested)
+                {
+                    stopwatch.Stop();
+                    failureError = "превышен бюджет времени при запуске";
+                    ready = false;
+                }
+
+                if (failureError is null && !ready)
+                {
+                    stopwatch.Stop();
+                    failureError = runner.ExitCode is { } code
+                        ? $"sing-box завершился с кодом {code}, инбаунд не поднялся"
+                        : "инбаунд не начал принимать соединения за отведённое время";
+                }
+                else if (failureError is null)
+                {
+                    using var handler = new HttpClientHandler
+                    {
+                        // Инбаунд mixed обслуживает и SOCKS, и HTTP CONNECT. С 27.09
+                        // через SOCKS5: с паролем HTTP-путь у .NET 8 рвётся (см. EngineKeys.Proxy).
+                        Proxy = keys.Proxy(options.ListenPort),
+                        UseProxy = true,
+                    };
+
+                    using var http = new HttpClient(handler) { Timeout = options.RequestTimeout };
+
+                    var (latency, error) = await MeasureAsync(http, options.ConnectivityUrls, cancellationToken).ConfigureAwait(false);
+
+                    if (latency is null)
+                    {
+                        stopwatch.Stop();
+                        failureError = budget.IsCancellationRequested && !outer.IsCancellationRequested
+                            ? "превышен бюджет времени"
+                            : error ?? "трафик через сервер не пошёл";
+                    }
+                    else
+                    {
+                        // Внешний адрес — сведения сверх необходимого. Его недоступность
+                        // сервер не порочит: службы определения адреса бывают перекрыты,
+                        // и раньше именно это выдавалось за неисправность сервера.
+                        var ip = options.LookupExternalIp
+                            ? (await TryServicesAsync(http, options.IpServices, cancellationToken).ConfigureAwait(false)).Ip
+                            : null;
+
+                        stopwatch.Stop();
+
+                        succeeded = new ProbeResult
+                        {
+                            ServerTag = server.Tag,
+                            Success = true,
+                            ExternalIp = ip,
+                            Latency = latency,
+                            Elapsed = stopwatch.Elapsed,
+                            LogPath = options.KeepArtifacts ? logPath : null,
+                        };
+                    }
+                }
             }
             catch (OperationCanceledException) when (!outer.IsCancellationRequested)
             {
+                // Исчерпанный бюджет — обычный отрицательный результат, а не сбой.
+                // Без этого отмена уходила наружу и роняла Task.WhenAll: первый же
+                // сервер, упёршийся в таймаут, обрывал проверку остальных, и
+                // из четырнадцати серверов до отчёта доходило восемь.
                 stopwatch.Stop();
-                return Failure(server, stopwatch.Elapsed, logPath, "превышен бюджет времени при запуске");
+                failureError = "превышен бюджет времени";
             }
-
-            if (!ready)
+            finally
             {
-                stopwatch.Stop();
-                return Failure(server, stopwatch.Elapsed, logPath,
-                    runner.ExitCode is { } code
-                        ? $"sing-box завершился с кодом {code}, инбаунд не поднялся"
-                        : "инбаунд не начал принимать соединения за отведённое время");
+                await runner.StopAsync(TimeSpan.FromSeconds(5), CancellationToken.None).ConfigureAwait(false);
+
+                // Конфиг содержит учётные данные и больше не нужен — удаляем
+                // сразу, не дожидаясь следующего запуска.
+                if (!options.KeepArtifacts)
+                    Delete(configPath);
             }
+        }
 
-            using var handler = new HttpClientHandler
-            {
-                // Инбаунд mixed обслуживает и SOCKS, и HTTP CONNECT. С 27.09
-                // через SOCKS5: с паролем HTTP-путь у .NET 8 рвётся (см. EngineKeys.Proxy).
-                Proxy = keys.Proxy(options.ListenPort),
-                UseProxy = true,
-            };
-
-            using var http = new HttpClient(handler) { Timeout = options.RequestTimeout };
-
-            var (latency, error) = await MeasureAsync(http, options.ConnectivityUrls, cancellationToken).ConfigureAwait(false);
-
-            if (latency is null)
-            {
-                stopwatch.Stop();
-
-                return Failure(server, stopwatch.Elapsed, logPath,
-                    budget.IsCancellationRequested && !outer.IsCancellationRequested
-                        ? "превышен бюджет времени"
-                        : error ?? "трафик через сервер не пошёл");
-            }
-
-            // Внешний адрес — сведения сверх необходимого. Его недоступность
-            // сервер не порочит: службы определения адреса бывают перекрыты,
-            // и раньше именно это выдавалось за неисправность сервера.
-            var ip = options.LookupExternalIp
-                ? (await TryServicesAsync(http, options.IpServices, cancellationToken).ConfigureAwait(false)).Ip
-                : null;
-
-            stopwatch.Stop();
-
-            // Лог удачной проверки не нужен: разбирают только неудачи,
-            // а лишние файлы мешают найти нужный.
+        // Журнал читаем и удаляем только после остановки sing-box: пока процесс
+        // жив, на Windows файл открыт им на запись, и File.ReadLines возвращал
+        // пустой LogTail (03.12, живой прогон против Xray 26.11.9).
+        if (succeeded is not null)
+        {
             if (!options.KeepArtifacts)
                 Delete(logPath);
 
-            return new ProbeResult
-            {
-                ServerTag = server.Tag,
-                Success = true,
-                ExternalIp = ip,
-                Latency = latency,
-                Elapsed = stopwatch.Elapsed,
-                LogPath = options.KeepArtifacts ? logPath : null,
-            };
+            return succeeded;
         }
-        catch (OperationCanceledException) when (!outer.IsCancellationRequested)
-        {
-            // Исчерпанный бюджет — обычный отрицательный результат, а не сбой.
-            // Без этого отмена уходила наружу и роняла Task.WhenAll: первый же
-            // сервер, упёршийся в таймаут, обрывал проверку остальных, и
-            // из четырнадцати серверов до отчёта доходило восемь.
-            stopwatch.Stop();
-            return Failure(server, stopwatch.Elapsed, logPath, "превышен бюджет времени");
-        }
-        finally
-        {
-            await runner.StopAsync(TimeSpan.FromSeconds(5), CancellationToken.None).ConfigureAwait(false);
 
-            // Конфиг содержит учётные данные и больше не нужен — удаляем
-            // сразу, не дожидаясь следующего запуска.
-            if (!options.KeepArtifacts)
-                Delete(configPath);
-        }
+        return Failure(server, stopwatch.Elapsed, logPath, failureError ?? "трафик через сервер не пошёл");
     }
 
     /// <summary>
@@ -588,13 +602,26 @@ public sealed class ProxyProbe
         LogTail = ReadLogTail(logPath, 15),
     };
 
-    private static IReadOnlyList<string> ReadLogTail(string logPath, int lines)
+    internal static IReadOnlyList<string> ReadLogTail(string logPath, int lines)
     {
         try
         {
-            return File.Exists(logPath)
-                ? File.ReadLines(logPath).TakeLast(lines).ToList()
-                : Array.Empty<string>();
+            if (!File.Exists(logPath))
+                return Array.Empty<string>();
+
+            using var stream = new FileStream(logPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            using var reader = new StreamReader(stream);
+            var tail = new Queue<string>(lines + 1);
+
+            while (reader.ReadLine() is { } line)
+            {
+                if (tail.Count == lines)
+                    tail.Dequeue();
+
+                tail.Enqueue(line);
+            }
+
+            return tail.ToList();
         }
         catch (IOException)
         {
