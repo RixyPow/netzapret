@@ -349,7 +349,7 @@ internal sealed class ModRuntime
 
         if (_loaded.TryGetValue(modId, out var loaded) && loaded.Active)
         {
-            hadEngineHooks = loaded.SingBoxHooks.Count > 0 || loaded.WinwsHooks.Count > 0 || loaded.SupervisorServices.Count > 0;
+            hadEngineHooks = loaded.SingBoxHooks.Count > 0 || loaded.SupervisorServices.Count > 0;
 
             try
             {
@@ -581,39 +581,6 @@ internal sealed class ModRuntime
         return current;
     }
 
-    /// <summary>
-    /// Прогоняет аргументы <c>winws2</c> через хуки активных модов в текущем процессе.
-    /// </summary>
-    public void ApplyWinwsHooks(IList<string> arguments, string presetName, string zapretRoot)
-    {
-        foreach (var (modId, loaded) in _loaded)
-        {
-            if (!loaded.Active || loaded.WinwsHooks.Count == 0)
-                continue;
-
-            foreach (var hook in loaded.WinwsHooks)
-            {
-                var backup = arguments.ToList();
-
-                try
-                {
-                    var ctx = new WinwsHookContext(arguments, presetName, zapretRoot, msg => loaded.Context?.Log(msg));
-                    hook(ctx);
-                }
-                catch (Exception ex)
-                {
-                    arguments.Clear();
-                    foreach (var a in backup)
-                        arguments.Add(a);
-
-                    var text = LogSecrets.Scrub(ex.GetBaseException().Message);
-                    _log($"ошибка хука winws2 мода «{modId}» (откачено): {text}");
-                    RecordRuntimeError(modId, "winws2: " + text);
-                }
-            }
-        }
-    }
-
     /// <summary>Выполняет все проверки «Диагностики», зарегистрированные активными модами.</summary>
     public IReadOnlyList<DoctorSection> RunDoctorChecks()
     {
@@ -786,7 +753,7 @@ internal sealed class ModRuntime
             return true;
 
         return _loaded.TryGetValue(mod.Id, out var loaded)
-            && (loaded.SingBoxHooks.Count > 0 || loaded.WinwsHooks.Count > 0 || loaded.SupervisorServices.Count > 0);
+            && (loaded.SingBoxHooks.Count > 0 || loaded.SupervisorServices.Count > 0);
     }
 
     private void SyncZapretAssetsQuiet()
@@ -988,8 +955,6 @@ internal sealed class ModRuntime
 
         public List<Action<SingBoxHookContext>> SingBoxHooks { get; } = [];
 
-        public List<Action<WinwsHookContext>> WinwsHooks { get; } = [];
-
         public List<StagedModService> SupervisorServices { get; } = [];
 
         public void ClearRegistrations()
@@ -1001,7 +966,6 @@ internal sealed class ModRuntime
             SearchTasks.Clear();
             DoctorChecks.Clear();
             SingBoxHooks.Clear();
-            WinwsHooks.Clear();
             SupervisorServices.Clear();
         }
     }
@@ -1148,12 +1112,6 @@ internal sealed class ModRuntime
         {
             if (hook is not null)
                 _loaded.SingBoxHooks.Add(hook);
-        }
-
-        public void RegisterWinwsHook(Action<WinwsHookContext> hook)
-        {
-            if (hook is not null)
-                _loaded.WinwsHooks.Add(hook);
         }
 
         public void RegisterSupervisorService(ModProcessServiceSpec service)

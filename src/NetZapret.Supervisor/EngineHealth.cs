@@ -35,17 +35,19 @@ public static class EngineHealth
         && Bypass(state).All(s => s.Health == ServiceHealth.Healthy);
 
     /// <summary>
-    /// Службы, без которых обхода нет, — всё, кроме прокси Telegram.
+    /// Службы, без которых обхода нет, — всё, кроме прокси Telegram и служб модов.
     /// </summary>
     /// <remarks>
-    /// Прокси Telegram (TgWsProxyService) — довесок: не поднялся он (скажем,
-    /// порт 1443 занят чужим tg-ws-proxy) — десинк и туннель от этого не хуже.
-    /// Считай его наравне с ними, и автозапуск, ждущий <see cref="Running"/>,
-    /// снимал бы и поднимал все движки по кругу из-за одного Telegram.
-    /// В жалобах (<see cref="Complaint"/>) он виден, как прежде.
+    /// Прокси Telegram (TgWsProxyService) и внешние службы сторонних модов (<c>mod:*</c>) —
+    /// довески: не поднялись они — десинк и туннель от этого не хуже.
+    /// Считай их наравне с основными движками, и автозапуск, ждущий <see cref="Running"/>,
+    /// снимал бы и поднимал все движки по кругу из-за сбойного мода или занятого порта Telegram.
+    /// В жалобах (<see cref="Complaint"/>) и файле состояния они видны, как прежде.
     /// </remarks>
     public static IEnumerable<ServiceState> Bypass(SupervisorState state) =>
-        state.Services.Where(s => !string.Equals(s.Name, TgWsProxyService.ServiceName, StringComparison.Ordinal));
+        state.Services.Where(s =>
+            !string.Equals(s.Name, TgWsProxyService.ServiceName, StringComparison.Ordinal)
+            && !s.Name.StartsWith("mod:", StringComparison.Ordinal));
 
     /// <summary>
     /// Движки подняты — пусть даже наружу не доходит.

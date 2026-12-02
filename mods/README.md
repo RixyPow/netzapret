@@ -94,10 +94,10 @@
 - **Хук `sing-box` (`RegisterSingBoxHook`).** Позволяет изменять JSON-дерево
   `runtime\singbox.json` перед записью. При исключении изменения мода
   откатываются, сборка конфига продолжается.
-- **Хук `winws2` (`RegisterWinwsHook` / `ISupervisorMod.ConfigureWinws`).**
-  Позволяет изменять аргументы командной строки `winws2` перед запуском.
-  Чтобы правки работали и при перезапуске движков из трея/автозапуска,
-  реализуйте `ISupervisorMod` и укажите `"runInSupervisor": true`.
+- **Хук `winws2` (`ISupervisorMod.ConfigureWinws`).** Позволяет изменять
+  аргументы командной строки `winws2.exe` перед запуском десинка внутри
+  фонового супервизора (`--supervisor`). Чтобы хук подключался, реализуйте
+  `ISupervisorMod` и укажите `"runInSupervisor": true` в `mod.json`.
 - **Фоновые службы в супервизоре.** Декларативный запуск внешнего процесса
   (`RegisterSupervisorService` → `ModProcessServiceSpec`) или полная реализация
   `ISupervisorMod` (`CreateServices`, `RunBackgroundAsync`). Процессы

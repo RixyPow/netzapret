@@ -71,7 +71,10 @@ public static class ThemeLoader
     public static string DefaultRoot => Path.GetFullPath("themes");
 
     /// <summary>Все темы из папки: встроенные первыми, затем по имени (плюс темы включённых модов).</summary>
-    public static IReadOnlyList<ThemeLoad> LoadAll(string? root = null)
+    public static IReadOnlyList<ThemeLoad> LoadAll(string? root = null) =>
+        LoadAll(root, includeMods: root is null, modsDirectory: null, modsStatePath: null);
+
+    internal static IReadOnlyList<ThemeLoad> LoadAll(string? root, bool includeMods, string? modsDirectory, string? modsStatePath)
     {
         var folder = root ?? DefaultRoot;
         var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -91,11 +94,13 @@ public static class ThemeLoader
         }
 
         // Темы из включённых модов подхватываются только для рабочей установки (не при явном root в тестах).
-        if (root is null)
+        // Вторым аргументом передаём именно folder (корень тем программы), чтобы темы модов
+        // с "base": "dark" / "light" находили встроенные основы в themes\.
+        if (includeMods)
         {
-            foreach (var modTheme in ModContent.ThemeFolders())
+            foreach (var modTheme in ModContent.ThemeFolders(modsDirectory, modsStatePath))
             {
-                var item = LoadFolder(modTheme, Path.GetDirectoryName(modTheme) ?? folder);
+                var item = LoadFolder(modTheme, folder);
                 if (seen.Add(item.Id))
                     loaded.Add(item);
             }
@@ -108,20 +113,23 @@ public static class ThemeLoader
     }
 
     /// <summary>Одна тема по имени папки (ищет в <c>themes\</c>, а затем в темах включённых модов).</summary>
-    public static ThemeLoad Load(string id, string? root = null)
+    public static ThemeLoad Load(string id, string? root = null) =>
+        Load(id, root, includeMods: root is null, modsDirectory: null, modsStatePath: null);
+
+    internal static ThemeLoad Load(string id, string? root, bool includeMods, string? modsDirectory, string? modsStatePath)
     {
         var baseDir = root ?? DefaultRoot;
         var primary = Path.Combine(baseDir, id);
 
-        if (File.Exists(Path.Combine(primary, FileName)) || root is not null)
+        if (File.Exists(Path.Combine(primary, FileName)) || !includeMods)
             return LoadFolder(primary, baseDir);
 
-        foreach (var modTheme in ModContent.ThemeFolders())
+        foreach (var modTheme in ModContent.ThemeFolders(modsDirectory, modsStatePath))
         {
             var folderId = Path.GetFileName(modTheme.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar));
 
             if (string.Equals(folderId, id, StringComparison.OrdinalIgnoreCase))
-                return LoadFolder(modTheme, Path.GetDirectoryName(modTheme) ?? baseDir);
+                return LoadFolder(modTheme, baseDir);
         }
 
         return LoadFolder(primary, baseDir);

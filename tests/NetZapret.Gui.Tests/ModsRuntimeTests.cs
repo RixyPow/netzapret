@@ -198,6 +198,12 @@ public sealed class ModsRuntimeTests
                     statusView.ShowModHomeActions();
                     Assert.Equal(Visibility.Visible, statusView.ModHomeActions.Visibility);
                     Assert.Single(statusView.ModHomeActions.Children);
+
+                    // Поиск Ctrl+K находит задачу и вкладку мода.
+                    main.PaletteLayer.Visibility = Visibility.Visible;
+                    main.PaletteInput.Text = "sample";
+                    var paletteRows = main.PaletteList.ItemsSource.Cast<PaletteRow>().ToList();
+                    Assert.Contains(paletteRows, r => r.Text == "Сбросить счётчик примера мода");
                 }
                 finally
                 {
@@ -287,6 +293,13 @@ public sealed class ModsRuntimeTests
             var services = host.CreateServices(noMods: false);
             var svc = Assert.Single(services);
             Assert.Equal("mod:sample-mod:mod-helper", svc.Name);
+            Assert.Empty(svc.EngineProcessNames);
+
+            // В безопасном режиме (--no-mods) супервизор не грузит моды и их службы.
+            var safeHost = new SupervisorModHost(modsDir, statePath, stagedServices, _ => { });
+            safeHost.Load(noMods: true);
+            Assert.Equal(0, safeHost.LoadedCount);
+            Assert.Empty(safeHost.CreateServices(noMods: true));
 
             using var cts = new CancellationTokenSource();
             host.StartBackground(cts.Token);

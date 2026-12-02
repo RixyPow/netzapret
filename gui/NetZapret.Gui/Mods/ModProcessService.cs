@@ -44,8 +44,10 @@ internal sealed class ModProcessService : SupervisedService
 
     public override string Name => $"mod:{_modId}:{_spec.Name}";
 
-    public override IReadOnlyList<string> EngineProcessNames =>
-        [Path.GetFileNameWithoutExtension(_executableFullPath)];
+    // Пусто намеренно: FindOrphans ищет и снимает процессы только по голому имени файла.
+    // Если мод запустил скрипт через python.exe/node.exe/cmd.exe, снятие по имени убило бы
+    // чужие процессы пользователя; сами процессы служб модов завершаются через ProcessJob.
+    public override IReadOnlyList<string> EngineProcessNames => [];
 
     public override string? ValidatePrerequisites()
     {

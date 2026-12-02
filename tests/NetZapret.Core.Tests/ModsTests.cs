@@ -3,6 +3,7 @@ using System.Net;
 using System.Text;
 using NetZapret.Core.Mods;
 using NetZapret.Core.Rules;
+using NetZapret.Core.Themes;
 using NetZapret.Supervisor;
 using Xunit;
 
@@ -439,6 +440,89 @@ public sealed class ModsTests : IDisposable
         Assert.False(File.Exists(copiedBlob));
         Assert.False(File.Exists(copiedLua));
         Assert.True(File.Exists(Path.Combine(zapretRoot, "lists", "own-keep.txt")));
+    }
+
+    [Fact]
+    public void ModThemeWithBuiltInBaseLoadsByIdAndInLoadAll()
+    {
+        var darkSrc = FindRepoTheme("dark");
+        var themesRoot = Path.Combine(_root, "themes");
+        Directory.CreateDirectory(Path.Combine(themesRoot, "dark"));
+        File.Copy(darkSrc, Path.Combine(themesRoot, "dark", "theme.json"));
+
+        var zipPath = Path.Combine(_root, "theme-mod.nzmod");
+        using (var zip = ZipFile.Open(zipPath, ZipArchiveMode.Create))
+        {
+            WriteZipEntry(zip, "mod.json", """
+            {
+              "id": "theme-mod",
+              "name": "Мод темы",
+              "version": "1.0.0",
+              "author": "Tester",
+              "apiVersion": 1
+            }
+            """);
+            WriteZipEntry(zip, "themes/mod-aurora/theme.json", """
+            {
+              "name": "Аврора",
+              "base": "dark",
+              "colors": { "accent": "#38bdf8" }
+            }
+            """);
+        }
+
+        var modsDir = Path.Combine(_root, "mods");
+        var statePath = Path.Combine(_root, "config", "mods.json");
+        var staging = Path.Combine(_root, "runtime", "staging");
+
+        Assert.True(ModInstaller.InstallFromArchive(zipPath, ModTrust.Unverified, false, false, null, modsDir, statePath, staging).Ok);
+        ModsState.Load(statePath).WithEnabled("theme-mod", true).Save(statePath);
+
+        var all = ThemeLoader.LoadAll(themesRoot, includeMods: true, modsDir, statePath);
+        var aurora = all.FirstOrDefault(t => t.Id == "mod-aurora");
+        Assert.NotNull(aurora);
+        Assert.True(aurora!.Ok, string.Join("; ", aurora.Problems));
+        Assert.Equal("Аврора", aurora.Theme!.Name);
+
+        var single = ThemeLoader.Load("mod-aurora", themesRoot, includeMods: true, modsDir, statePath);
+        Assert.True(single.Ok, string.Join("; ", single.Problems));
+        Assert.Equal("Аврора", single.Theme!.Name);
+
+        // При отключении мода его тема исчезает из списка.
+        ModsState.Load(statePath).WithEnabled("theme-mod", false).Save(statePath);
+        Assert.DoesNotContain(ThemeLoader.LoadAll(themesRoot, includeMods: true, modsDir, statePath), t => t.Id == "mod-aurora");
+    }
+
+    [Fact]
+    public void EngineHealthBypassIgnoresFaultedModServices()
+    {
+        var state = new SupervisorState
+        {
+            SupervisorProcessId = Environment.ProcessId,
+            StartedAt = DateTimeOffset.Now,
+            Services =
+            [
+                new ServiceState { Name = "winws2", Health = ServiceHealth.Healthy },
+                new ServiceState { Name = "sing-box", Health = ServiceHealth.Healthy },
+                new ServiceState { Name = "mod:third-party:helper", Health = ServiceHealth.Faulted, LastError = "порт занят" },
+            ],
+        };
+
+        Assert.True(EngineHealth.AllHealthy(state));
+        Assert.True(EngineHealth.Running(state));
+        Assert.DoesNotContain(EngineHealth.Bypass(state), s => s.Name.StartsWith("mod:", StringComparison.Ordinal));
+    }
+
+    private static string FindRepoTheme(string id)
+    {
+        for (var dir = new DirectoryInfo(AppContext.BaseDirectory); dir is not null; dir = dir.Parent)
+        {
+            var candidate = Path.Combine(dir.FullName, "themes", id, "theme.json");
+            if (File.Exists(candidate))
+                return candidate;
+        }
+
+        throw new FileNotFoundException($"Не найдена встроенная тема {id}.");
     }
 
     private string CreateModZip(

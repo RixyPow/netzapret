@@ -143,10 +143,11 @@ public interface IModContext
     /// <summary>Регистрирует обработчик правки JSON-конфига <c>sing-box</c> перед запуском туннеля.</summary>
     void RegisterSingBoxHook(Action<SingBoxHookContext> hook);
 
-    /// <summary>Регистрирует обработчик правки аргументов <c>winws2</c> (применяется перед запуском десинка).</summary>
-    void RegisterWinwsHook(Action<WinwsHookContext> hook);
-
-    /// <summary>Регистрирует внешний процесс-службу под присмотр супервизора (<c>--supervisor</c>).</summary>
+    /// <summary>
+    /// Регистрирует внешний процесс-службу под присмотр супервизора (<c>--supervisor</c>).
+    /// Для правки аргументов <c>winws2</c> и фоновых задач реализуйте <see cref="ISupervisorMod"/>
+    /// с флагом <c>"runInSupervisor": true</c> в <c>mod.json</c>.
+    /// </summary>
     void RegisterSupervisorService(ModProcessServiceSpec service);
 
     /// <summary>Пишет сообщение в журнал NetZapret с пометкой мода.</summary>
