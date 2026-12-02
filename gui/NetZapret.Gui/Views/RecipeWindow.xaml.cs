@@ -394,8 +394,11 @@ public partial class RecipeWindow : Window
             return;
         }
 
-        _work?.Cancel();
+        var previousWork = _work;
         _work = new CancellationTokenSource();
+        previousWork?.Cancel();
+        previousWork?.Dispose();
+        var token = _work.Token;
 
         TestButton.IsEnabled = false;
         TestButton.Content = "Проверяю…";
@@ -418,7 +421,7 @@ public partial class RecipeWindow : Window
             // Адрес спрашивается один раз на всю проверку. Имя пробы может
             // не разрешаться вовсе, и тогда каждый повтор — это ещё один отказ
             // резолвера в цепочке из десятка рецептов.
-            _address = await AddressForAsync(_domain, _work.Token);
+            _address = await AddressForAsync(_domain, token);
 
             if (_address is null)
             {
@@ -439,13 +442,22 @@ public partial class RecipeWindow : Window
             //
             // Ответ сервера любым кодом, 404 тоже, — уже «открывается»: фильтр
             // так не отвечает, а дальше этот замер — точка отсчёта (Flow.Opens).
-            if (await OpensAsync(_domain, _work.Token) is { Answered: true } bare)
+            if (await OpensAsync(_domain, token) is { Answered: true } bare)
             {
                 Say($"{_domain} открывается и без десинка — {Verdict(bare, TimeSpan.Zero)}. "
                     + "Рецепт ему не нужен, берите «решает пресет».", "Accent", "✓");
 
                 return;
             }
+
+            // Спутники и порты пресета для этого домена не меняются между рецептами —
+            // считаем один раз в фоне, а не пересобирая PresetZones на каждом рецепте.
+            var (companions, probePorts) = await Task.Run(() => (
+                PresetCompanions.ForDomains(_preset, paths.Root, [_domain]),
+                PresetPorts.ForDomains(_preset, paths.Root, [_domain])), token);
+
+            Directory.CreateDirectory(Path.GetDirectoryName(RecipeTrial.ListPath)!);
+            await File.WriteAllTextAsync(RecipeTrial.ListPath, _domain + Environment.NewLine, token);
 
             worked = 0;
 
@@ -458,7 +470,7 @@ public partial class RecipeWindow : Window
                 row.Took = null;
 
                 var clock = Stopwatch.StartNew();
-                var flow = await TryAsync(paths, row, _work.Token);
+                var flow = await TryAsync(paths, row, companions, probePorts, token);
                 clock.Stop();
 
                 // Открывшим считается тот, кто довёл до конечного ответа сервера,
@@ -551,20 +563,22 @@ public partial class RecipeWindow : Window
     /// Прежде окно собирало её само, и разойтись с работой было легко.
     /// </para>
     /// </remarks>
-    private async Task<Flow> TryAsync(ZapretPaths paths, RecipeRow row, CancellationToken cancellationToken)
+    private async Task<Flow> TryAsync(
+        ZapretPaths paths,
+        RecipeRow row,
+        IReadOnlyList<string> companions,
+        string? probePorts,
+        CancellationToken cancellationToken)
     {
         if (row.Steps.Count == 0)
             return Flow.Nothing("рецепт без шагов");
 
-        Directory.CreateDirectory(Path.GetDirectoryName(RecipeTrial.ListPath)!);
-        await File.WriteAllTextAsync(RecipeTrial.ListPath, _domain + Environment.NewLine, cancellationToken);
-
         var profile = new OwnDesyncProfile
         {
             Name = "проба",
-            Steps = PresetCompanions.With(PresetCompanions.ForDomains(_preset, paths.Root, [_domain]), row.Steps),
+            Steps = PresetCompanions.With(companions, row.Steps),
             HostListPath = RecipeTrial.ListPath,
-            Ports = PresetPorts.ForDomains(_preset, paths.Root, [_domain]),
+            Ports = probePorts,
         };
 
         var (trial, failure) = await RecipeTrial.StartAsync(paths, _preset, profile, cancellationToken);
@@ -599,6 +613,7 @@ public partial class RecipeWindow : Window
     {
         var where = host;
         var path = "/";
+        var currentAddress = _address;
         Flow last = Flow.Nothing("не начинали");
 
         // Перенаправления проходим до конца, а не останавливаемся на первом.
@@ -614,7 +629,7 @@ public partial class RecipeWindow : Window
         // по нашей же просьбе Connection: close.
         for (int hop = 0; hop < 3; hop++)
         {
-            last = await FetchAsync(where, path, cancellationToken);
+            last = await FetchAsync(where, path, currentAddress, cancellationToken);
 
             if (!last.Passed || last.Page || last.Location is not { Length: > 0 } next)
                 return last;
@@ -634,10 +649,10 @@ public partial class RecipeWindow : Window
             where = target.Host;
             path = target.PathAndQuery;
 
-            // Имя сменилось — сменился и адрес. Список проверки покрывает
-            // зону целиком, так что десинк к нему применится тот же.
+            // Имя сменилось — сменился и адрес только для этого прохода: поле _address
+            // не перезаписываем, чтобы следующие рецепты не стучались по адресу редиректа.
             if (!string.Equals(where, host, StringComparison.OrdinalIgnoreCase))
-                _address = await AddressForAsync(where, cancellationToken) ?? _address;
+                currentAddress = await AddressForAsync(where, cancellationToken) ?? currentAddress;
         }
 
         return last with { Ending = "перенаправления не кончаются" };
@@ -659,12 +674,10 @@ public partial class RecipeWindow : Window
             || b.EndsWith("." + a, StringComparison.OrdinalIgnoreCase);
     }
 
-    private async Task<Flow> FetchAsync(string host, string path, CancellationToken cancellationToken)
+    private static async Task<Flow> FetchAsync(string host, string path, IPAddress? address, CancellationToken cancellationToken)
     {
         try
         {
-            var address = _address;
-
             if (address is null)
                 return Flow.Nothing("адрес не известен");
 
@@ -686,6 +699,10 @@ public partial class RecipeWindow : Window
             }, deadline.Token);
 
             return await FlowsAsync(tls, host, path, cancellationToken);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
         }
         catch (Exception ex)
         {
@@ -1032,6 +1049,8 @@ public partial class RecipeWindow : Window
     /// остановиться.
     /// </para>
     /// </remarks>
+    private static readonly System.Net.Http.HttpClient DohHttp = new() { Timeout = TimeSpan.FromSeconds(4) };
+
     private static async Task<IPAddress?> AddressForAsync(
         string host,
         CancellationToken cancellationToken)
@@ -1050,9 +1069,7 @@ public partial class RecipeWindow : Window
                 // в туннель, и рецепт мерил бы VPN. Настоящий — у DoH.
                 if (address is not null && TunnelHealth.IsFakeIp(address))
                 {
-                    using var lookup = new System.Net.Http.HttpClient { Timeout = TimeSpan.FromSeconds(4) };
-
-                    address = await DohResolver.ResolveAsync(name, lookup, cancellationToken) is { } honest
+                    address = await DohResolver.ResolveAsync(name, DohHttp, cancellationToken) is { } honest
                         && IPAddress.TryParse(honest, out var parsed) ? parsed : null;
                 }
 

@@ -15,7 +15,16 @@ namespace NetZapret.Gui.Views;
 /// <summary>Строка цвета в редакторе темы.</summary>
 public sealed record ColorRow(string Slot, string Label, string Note, ThemeColor Color, string? Warning)
 {
-    public Brush Swatch => new SolidColorBrush(System.Windows.Media.Color.FromArgb(Color.A, Color.R, Color.G, Color.B));
+    private Brush? _swatch;
+
+    public Brush Swatch => _swatch ??= CreateSwatch(Color);
+
+    private static Brush CreateSwatch(ThemeColor color)
+    {
+        var brush = new SolidColorBrush(System.Windows.Media.Color.FromArgb(color.A, color.R, color.G, color.B));
+        brush.Freeze();
+        return brush;
+    }
 
     public string Hex => Color.ToString();
 
@@ -249,7 +258,7 @@ public partial class ThemeEditorWindow : Window
 
         FixButton.Visibility = failing.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
 
-        var problems = Themes.Preview(Preview());
+        var problems = Themes.Preview(preview);
 
         Say(problems.Count == 0
             ? string.Empty
@@ -381,6 +390,10 @@ public partial class ThemeEditorWindow : Window
         return new Rect(left, top, w, h);
     }
 
+    private (BitmapSource Poster, ThemeColor Backdrop)? _miniGroundKey;
+    private Brush? _miniGroundBrush;
+    private (Size Page, double Height, Rect Tile, ThemeColor Surface, ThemeColor Border)? _miniCardsKey;
+
     /// <summary>Миниатюра «Главной»: картинка в карточке справа (вне её — тенью), карточки и рамка.</summary>
     private void ShowMini()
     {
@@ -398,6 +411,9 @@ public partial class ThemeEditorWindow : Window
         {
             MiniArt.Fill = MiniGround.Fill = MiniShade.Fill = MiniGhost.Fill = null;
             MiniCards.Children.Clear();
+            _miniGroundKey = null;
+            _miniGroundBrush = null;
+            _miniCardsKey = null;
             return;
         }
 
@@ -406,26 +422,64 @@ public partial class ThemeEditorWindow : Window
 
         // Как на «Главной»: картинка лежит по странице, видна в карточке справа;
         // на узком окне карточки нет — и картинки на «Главной» нет.
-        MiniArtLayer.Clip = tile.IsEmpty ? Geometry.Empty : new RectangleGeometry(tile, 5, 5);
+        if (tile.IsEmpty)
+        {
+            MiniArtLayer.Clip = Geometry.Empty;
+        }
+        else
+        {
+            var clip = new RectangleGeometry(tile, 5, 5);
+            clip.Freeze();
+            MiniArtLayer.Clip = clip;
+        }
 
-        MiniGround.Fill = _placed ? HomePlacement.Ground(_poster, backdrop) : null;
-        MiniArt.Fill = new ImageBrush(_poster)
+        // Фон по краям считается по пикселям картинки — кэшируем, чтобы перетаскивание
+        // мыши по миниатюре не перечитывало картинку на каждый сдвиг.
+        if (_placed)
+        {
+            var groundKey = (_poster, backdrop);
+            if (_miniGroundKey != groundKey)
+            {
+                _miniGroundKey = groundKey;
+                _miniGroundBrush = HomePlacement.Ground(_poster, backdrop);
+            }
+            MiniGround.Fill = _miniGroundBrush;
+        }
+        else
+        {
+            MiniGround.Fill = null;
+        }
+
+        var art = new ImageBrush(_poster)
         {
             Stretch = Stretch.Fill,
             ViewportUnits = BrushMappingMode.Absolute,
             Viewport = place,
         };
+        art.Freeze();
+        MiniArt.Fill = art;
         MiniArt.OpacityMask = _placed ? HomePlacement.Feather(place) : null;
-        MiniGhost.Fill = MiniArt.Fill;
+        MiniGhost.Fill = art;
         MiniGhost.OpacityMask = MiniArt.OpacityMask;
 
         // Затемнение, как у «Главной» над персонажем: лёгкое и ровное (ArtDim, 0,12).
-        MiniShade.Fill = new SolidColorBrush(System.Windows.Media.Color.FromArgb(30, backdrop.R, backdrop.G, backdrop.B));
+        var shade = new SolidColorBrush(System.Windows.Media.Color.FromArgb(30, backdrop.R, backdrop.G, backdrop.B));
+        shade.Freeze();
+        MiniShade.Fill = shade;
 
         var surface = Draft()[ThemeSlots.Surface];
         var line = _colors[ThemeSlots.Border];
+        var cardsKey = (Page, HomeMini.Height, tile, surface, line);
+
+        if (_miniCardsKey == cardsKey)
+            return;
+
+        _miniCardsKey = cardsKey;
+
         var card = new SolidColorBrush(System.Windows.Media.Color.FromArgb(surface.A, surface.R, surface.G, surface.B));
+        card.Freeze();
         var edge = new SolidColorBrush(System.Windows.Media.Color.FromRgb(line.R, line.G, line.B));
+        edge.Freeze();
 
         MiniCards.Children.Clear();
 
@@ -736,6 +790,8 @@ public partial class ThemeEditorWindow : Window
     /// <summary>Закрыли без сохранения — вернуть тему, что была до редактора.</summary>
     private void OnClosing(object? sender, CancelEventArgs e)
     {
+        _settle.Stop();
+
         if (!_saved)
             Themes.Apply(_original);
     }

@@ -486,8 +486,10 @@ public partial class DnsView : UserControl
     /// </summary>
     private void StartLogos()
     {
-        _logos?.Cancel();
+        var previous = _logos;
         _logos = new CancellationTokenSource();
+        previous?.Cancel();
+        previous?.Dispose();
 
         var token = _logos.Token;
         var rows = _rows;
@@ -594,7 +596,7 @@ public partial class DnsView : UserControl
 
         try
         {
-            DnsNowLine.Text = await Task.Run(() =>
+            var line = await Task.Run(() =>
             {
                 var settings = AppSettings.Load(AppSettings.DefaultPath);
                 var config = settings.ProxyConfigPath;
@@ -605,6 +607,9 @@ public partial class DnsView : UserControl
 
                 return DnsNow.Describe(settings, SupervisorState.Load(SupervisorState.DefaultPath), _engineResolver.Server);
             });
+
+            if (IsLoaded)
+                DnsNowLine.Text = line;
         }
         catch (Exception)
         {
@@ -1811,8 +1816,10 @@ public partial class DnsView : UserControl
         SurveyButton.IsEnabled = false;
         SurveyHead.Visibility = Visibility.Visible;
 
-        _work?.Cancel();
+        var previousWork = _work;
         _work = new CancellationTokenSource();
+        previousWork?.Cancel();
+        previousWork?.Dispose();
 
         // Один список и для заготовки, и для обзора: строки ищутся по провайдеру.
         // По имени, а не по ссылке: у провайдера с AddressesByName обзор может
@@ -1844,9 +1851,16 @@ public partial class DnsView : UserControl
         var measured = new List<DnsCryptLatency>();
         var crypt = Task.WhenAll(DnsCrypt.Modes.Select(async mode =>
         {
-            var result = await Task.Run(() => DnsCryptProbe.MeasureAsync(mode, mode == active, token), token);
-            measured.Add(result);
-            FillCrypt(choices, result);
+            try
+            {
+                var result = await Task.Run(() => DnsCryptProbe.MeasureAsync(mode, mode == active, token), token);
+                measured.Add(result);
+                FillCrypt(choices, result);
+            }
+            catch (OperationCanceledException)
+            {
+                // Отмена обзора уходом с вкладки — не оставлять необработанное исключение задачи.
+            }
         }));
 
         try

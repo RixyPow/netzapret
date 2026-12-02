@@ -46,7 +46,12 @@ internal sealed record TrayStatus(
     {
         var state = SupervisorState.Load(SupervisorState.DefaultPath);
         bool running = state is not null && state.IsSupervisorAlive();
+        return FromState(state, running, busy, stopping);
+    }
 
+    /// <summary>Из уже прочитанного состояния надзора — чтобы не дёргать диск и процессы дважды.</summary>
+    internal static TrayStatus FromState(SupervisorState? state, bool running, bool busy, bool stopping = false)
+    {
         ServiceHealth? Of(string name) => running
             ? state!.Services.FirstOrDefault(s => s.Name.Equals(name, StringComparison.OrdinalIgnoreCase))?.Health
             : null;
@@ -101,6 +106,7 @@ public partial class TrayMenu : Window
     private readonly Action<WorkMode> _chooseMode;
     private readonly Action _showWindow;
     private readonly Action<bool> _quit;
+    private string? _dotKey;
 
     internal TrayMenu(Action toggle, Action<WorkMode> chooseMode, Action showWindow, Action<bool> quit)
     {
@@ -118,14 +124,19 @@ public partial class TrayMenu : Window
         ModeRouteName.Text = WorkModes.Name(WorkMode.Route);
     }
 
-    internal void Render(TrayStatus status)
+    internal void Render(TrayStatus status, AppSettings? settings = null)
     {
         State.Text = status.Headline;
-        Dot.SetResourceReference(
-            Shape.FillProperty,
-            status.Starting || status.Stopping || status.Busy ? "Warn"
+
+        var dotKey = status.Starting || status.Stopping || status.Busy ? "Warn"
             : !status.Running ? "Faint"
-            : status.AllHealthy ? "Accent" : "Warn");
+            : status.AllHealthy ? "Accent" : "Warn";
+
+        if (dotKey != _dotKey)
+        {
+            _dotKey = dotKey;
+            Dot.SetResourceReference(Shape.FillProperty, dotKey);
+        }
 
         // До файла состояния движков в нём нет — пока надзор их поднимает,
         // так и говорится, а не «—», как у остановленных.
@@ -139,32 +150,43 @@ public partial class TrayMenu : Window
             : status.Running || status.Starting ? "Остановить" : "Запустить";
         Toggle.IsEnabled = !status.Busy;
 
-        ShowModes(status);
+        ShowModes(status, settings);
     }
 
     /// <summary>Выбранный режим — по настройкам, как бы он ни был выбран: здесь, на «Главной» или руками в файле.</summary>
-    private void ShowModes(TrayStatus status)
+    private void ShowModes(TrayStatus status, AppSettings? loaded)
     {
         AppSettings settings;
 
-        try
+        if (loaded is not null)
         {
-            settings = AppSettings.Load(AppSettings.DefaultPath);
+            settings = loaded;
         }
-        catch (Exception)
+        else
         {
-            Modes.IsEnabled = false;
-            ModeNote.Text = "Настройки не прочитались — режим выбирается в окне";
-            return;
+            try
+            {
+                settings = AppSettings.Load(AppSettings.DefaultPath);
+            }
+            catch (Exception)
+            {
+                Modes.IsEnabled = false;
+                ModeNote.Text = "Настройки не прочитались — режим выбирается в окне";
+                return;
+            }
         }
 
         var current = WorkModes.Of(settings.Engines);
 
-        foreach (var (button, mode) in new[] { (ModeDesync, WorkMode.Desync), (ModeTunnel, WorkMode.Tunnel), (ModeRoute, WorkMode.Route) })
+        void ApplyMode(System.Windows.Controls.Primitives.ToggleButton button, WorkMode mode)
         {
             button.IsChecked = current == mode;
             button.IsEnabled = current == mode || WorkModes.CanChoose(settings, mode);
         }
+
+        ApplyMode(ModeDesync, WorkMode.Desync);
+        ApplyMode(ModeTunnel, WorkMode.Tunnel);
+        ApplyMode(ModeRoute, WorkMode.Route);
 
         Modes.IsEnabled = !status.Busy;
 
@@ -182,7 +204,7 @@ public partial class TrayMenu : Window
     }
 
     /// <summary>Показывает меню у указателя, в пределах рабочей области его экрана.</summary>
-    internal void PopUp()
+    internal void PopUp(AppSettings? loaded = null)
     {
         // Размер — до показа: снимок под меню снимается раньше, чем меню
         // его закроет, а для снимка надо знать, где оно встанет.
@@ -209,7 +231,7 @@ public partial class TrayMenu : Window
 
         // Вид — по настройкам «Меню в трее» в оформлении, читаются при каждом
         // открытии: сохранить там и есть применить здесь.
-        var settings = AppSettings.Load(AppSettings.DefaultPath);
+        var settings = loaded ?? AppSettings.Load(AppSettings.DefaultPath);
         var margin = Card.Margin;
 
         var backdrop = settings.TrayBlur
@@ -243,8 +265,9 @@ public partial class TrayMenu : Window
     private Brush Tint(double density)
     {
         var surface = TryFindResource("SurfaceColor") is Color c ? c : Colors.Black;
-
-        return new SolidColorBrush(Color.FromRgb(surface.R, surface.G, surface.B)) { Opacity = density };
+        var brush = new SolidColorBrush(Color.FromRgb(surface.R, surface.G, surface.B)) { Opacity = density };
+        brush.Freeze();
+        return brush;
     }
 
     /// <summary>Радиус размытия в точках экрана — как у стекла под карточками окна.</summary>
@@ -327,7 +350,9 @@ public partial class TrayMenu : Window
             var cropped = new CroppedBitmap(rendered, new Int32Rect(x - left, y - top, width, height));
             cropped.Freeze();
 
-            return new ImageBrush(cropped) { Stretch = Stretch.Fill };
+            var brush = new ImageBrush(cropped) { Stretch = Stretch.Fill };
+            brush.Freeze();
+            return brush;
         }
         catch (Exception)
         {

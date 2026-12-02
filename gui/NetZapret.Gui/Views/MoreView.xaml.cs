@@ -100,8 +100,11 @@ public partial class MoreView : UserControl
         {
             bool excluded = IsExcluded(path);
 
-            Dispatcher.Invoke(() =>
+            Dispatcher.BeginInvoke(() =>
             {
+                if (!IsLoaded)
+                    return;
+
                 DefenderValue.Text = excluded ? "есть" : "нет";
                 DefenderButton.IsEnabled = !excluded;
             });
@@ -125,8 +128,11 @@ public partial class MoreView : UserControl
             // от изменений команда проходит и не делает ничего.
             bool excluded = IsExcluded(path);
 
-            Dispatcher.Invoke(() =>
+            Dispatcher.BeginInvoke(() =>
             {
+                if (!IsLoaded)
+                    return;
+
                 DefenderValue.Text = excluded ? "есть" : "нет";
                 DefenderButton.IsEnabled = !excluded;
 
@@ -257,20 +263,40 @@ public partial class MoreView : UserControl
     /// </remarks>
     private async void OnCheckNow(object sender, RoutedEventArgs e)
     {
-        _check?.Cancel();
+        var previous = _check;
         _check = new CancellationTokenSource();
+        previous?.Cancel();
+        previous?.Dispose();
+        var token = _check.Token;
 
         CheckNowButton.IsEnabled = false;
         SayCheck("Спрашиваю GitHub…");
 
-        // Та же проверка, что у «Проверить» в карточке обновления подробной «Главной».
-        var (found, text, _) = await UpdatePanel.AskAsync(_check.Token);
+        try
+        {
+            // Та же проверка, что у «Проверить» в карточке обновления подробной «Главной».
+            var (found, text, _) = await UpdatePanel.AskAsync(token);
 
-        SayCheck(text);
-        CheckNowButton.IsEnabled = true;
+            if (!IsLoaded || token.IsCancellationRequested)
+                return;
 
-        if (found is not null)
-            (Window.GetWindow(this) as MainWindow)?.ShowUpdateWindow(found);
+            SayCheck(text);
+
+            if (found is not null)
+                (Window.GetWindow(this) as MainWindow)?.ShowUpdateWindow(found);
+        }
+        catch (OperationCanceledException)
+        {
+        }
+        catch (Exception ex)
+        {
+            if (IsLoaded)
+                SayCheck("Не удалось проверить: " + ex.GetBaseException().Message);
+        }
+        finally
+        {
+            CheckNowButton.IsEnabled = true;
+        }
     }
 
     private void SayCheck(string text)
@@ -468,8 +494,11 @@ public partial class MoreView : UserControl
                 }
             }
 
-            Dispatcher.Invoke(() =>
+            Dispatcher.BeginInvoke(() =>
             {
+                if (!IsLoaded)
+                    return;
+
                 ResetNetworkButton.IsEnabled = true;
 
                 Status.Text = failed
@@ -494,7 +523,12 @@ public partial class MoreView : UserControl
             if (process is null)
                 return -1;
 
-            process.WaitForExit(30_000);
+            if (!process.WaitForExit(30_000))
+            {
+                try { process.Kill(entireProcessTree: true); } catch (Exception) { }
+                return -1;
+            }
+
             return process.ExitCode;
         }
         catch (Exception)
@@ -530,7 +564,7 @@ public partial class MoreView : UserControl
     {
         _downloads ??= await DownloadStats.TotalAsync(CancellationToken.None);
 
-        if (_downloads is not { } total)
+        if (!IsLoaded || _downloads is not { } total)
             return;
 
         DownloadsValue.Text = $"Скачано с GitHub: {total:N0} раз — с обновлениями из программы. "
@@ -557,10 +591,18 @@ public partial class MoreView : UserControl
 
         try
         {
-            ApplyAutostart(await Autostart.QueryAsync());
+            var state = await Autostart.QueryAsync();
+
+            if (!IsLoaded)
+                return;
+
+            ApplyAutostart(state);
         }
         catch (Exception ex)
         {
+            if (!IsLoaded)
+                return;
+
             AutostartValue.Text = "Планировщик не отвечает: " + ex.GetBaseException().Message;
             AutostartSwitch.IsEnabled = false;
         }
@@ -576,10 +618,25 @@ public partial class MoreView : UserControl
         _autostartFailure = null;
     }
 
-    private void OnAutostart(object sender, RoutedEventArgs e)
+    private async void OnAutostart(object sender, RoutedEventArgs e)
     {
-        _autostartFailure = Autostart.Toggle();
-        ShowAutostart();
+        AutostartSwitch.IsEnabled = false;
+
+        try
+        {
+            _autostartFailure = await Task.Run(Autostart.Toggle);
+
+            if (IsLoaded)
+                ShowAutostart();
+        }
+        catch (Exception ex)
+        {
+            if (IsLoaded)
+            {
+                AutostartValue.Text = "Планировщик не отвечает: " + ex.GetBaseException().Message;
+                AutostartSwitch.IsEnabled = true;
+            }
+        }
     }
 
     private void OnLink(object sender, RoutedEventArgs e)
@@ -587,14 +644,21 @@ public partial class MoreView : UserControl
         if (sender is not Button { Tag: string url })
             return;
 
-        try
+        _ = Task.Run(() =>
         {
-            Process.Start(new ProcessStartInfo { FileName = url, UseShellExecute = true });
-        }
-        catch (Exception ex)
-        {
-            Status.Text = "Не удалось открыть ссылку: " + ex.GetBaseException().Message;
-        }
+            try
+            {
+                Process.Start(new ProcessStartInfo { FileName = url, UseShellExecute = true })?.Dispose();
+            }
+            catch (Exception ex)
+            {
+                _ = Dispatcher.BeginInvoke(() =>
+                {
+                    if (IsLoaded)
+                        Status.Text = "Не удалось открыть ссылку: " + ex.GetBaseException().Message;
+                });
+            }
+        });
     }
 
     private void OnOpen(object sender, RoutedEventArgs e)
@@ -610,14 +674,21 @@ public partial class MoreView : UserControl
             return;
         }
 
-        try
+        _ = Task.Run(() =>
         {
-            Process.Start(new ProcessStartInfo { FileName = target, UseShellExecute = true });
-        }
-        catch (Exception ex)
-        {
-            Status.Text = "Не удалось открыть: " + ex.GetBaseException().Message;
-        }
+            try
+            {
+                Process.Start(new ProcessStartInfo { FileName = target, UseShellExecute = true })?.Dispose();
+            }
+            catch (Exception ex)
+            {
+                _ = Dispatcher.BeginInvoke(() =>
+                {
+                    if (IsLoaded)
+                        Status.Text = "Не удалось открыть: " + ex.GetBaseException().Message;
+                });
+            }
+        });
     }
 
     private void OnFixKey(object sender, System.Windows.Input.KeyEventArgs e)

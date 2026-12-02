@@ -463,8 +463,10 @@ public partial class PinWindow : Window
         Sources.Visibility = Visibility.Visible;
         BackButton.Visibility = Visibility.Collapsed;
 
-        _nowCancel?.Cancel();
+        var previousNow = _nowCancel;
         _nowCancel = new CancellationTokenSource();
+        previousNow?.Cancel();
+        previousNow?.Dispose();
         _now.Clear();
 
         if (main is not null)
@@ -758,7 +760,7 @@ public partial class PinWindow : Window
         {
             // Без IPv6 в сети — первый IPv4 вместо первого по приоритету
             // (ZapretCatalog.Answers): пин на IPv6 без IPv6 мёртв.
-            _ipV6 ??= await HostsEditor.HasIpV6Async(CancellationToken.None);
+            _ipV6 ??= await HostsEditor.HasIpV6Async(_life.Token);
 
             return _catalog!.Answers(_catalogServices, id[4..], _ipV6.Value)
                 .Where(pair => Covers(pair.Key))
@@ -857,32 +859,39 @@ public partial class PinWindow : Window
     /// </remarks>
     private async Task AutoAsync()
     {
-        var own = OwnCatalog.Load();
+        var life = _life.Token;
 
-        var zones = _target.Zones.Select(n => n.TrimStart('*', '.')).ToList();
+        var (own, zones, names) = await Task.Run(() =>
+        {
+            var loaded = OwnCatalog.Load();
+            var z = _target.Zones.Select(n => n.TrimStart('*', '.')).Where(n => n.Length > 0).ToList();
 
-        // К голой зоне — её www: hosts зон не знает, и прибитое голое имя
-        // www не покрывает, а сайты сплошь переадресуют именно туда. Прочие
-        // переадресации подбор находит сам.
-        //
-        // И имена из кэша DNS под теми же зонами: открытый и не загрузившийся
-        // сайт оставляет там всё, что ему было нужно, — sso, api, static, —
-        // а из списка сервиса этого не видно (DnsCache).
-        var cached = DnsCache.Under(DnsCache.Names(), zones);
+            // К голой зоне — её www: hosts зон не знает, и прибитое голое имя
+            // www не покрывает, а сайты сплошь переадресуют именно туда. Прочие
+            // переадресации подбор находит сам.
+            //
+            // И имена из кэша DNS под теми же зонами: открытый и не загрузившийся
+            // сайт оставляет там всё, что ему было нужно, — sso, api, static, —
+            // а из списка сервиса этого не видно (DnsCache).
+            var cached = DnsCache.Under(DnsCache.Names(), z);
 
-        // И имена своего каталога под этими зонами: там записано то, что сайту
-        // нужно заведомо, — у crunchyroll sso и beta-api, без которых страница
-        // встаёт пустой, а браузер до них и не доходит.
-        var listed = DnsCache.Under(own.Services.SelectMany(s => s.Names), zones);
+            // И имена своего каталога под этими зонами: там записано то, что сайту
+            // нужно заведомо, — у crunchyroll sso и beta-api, без которых страница
+            // встаёт пустой, а браузер до них и не доходит.
+            var listed = DnsCache.Under(loaded.Services.SelectMany(s => s.Names), z);
 
-        var names = (_catalog?.NamesByService().Values.SelectMany(v => v).Where(Covers) ?? [])
-            .Concat(zones)
-            .Concat(zones.Where(z => z.Count(c => c == '.') == 1).Select(z => "www." + z))
-            .Concat(cached)
-            .Concat(listed)
-            .Select(n => n.TrimStart('*', '.'))
-            .Distinct(StringComparer.OrdinalIgnoreCase)
-            .ToList();
+            var all = (_catalog?.NamesByService().Values.SelectMany(v => v).Where(Covers) ?? [])
+                .Concat(z)
+                .Concat(z.Where(item => item.Count(c => c == '.') == 1).Select(item => "www." + item))
+                .Concat(cached)
+                .Concat(listed)
+                .Select(n => n.TrimStart('*', '.'))
+                .Where(n => n.Length > 0)
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .ToList();
+
+            return (loaded, z, all);
+        }, life);
 
         var blocks = new Dictionary<string, CheckBlock>(StringComparer.OrdinalIgnoreCase);
 
@@ -891,6 +900,12 @@ public partial class PinWindow : Window
         Checks.Visibility = Visibility.Visible;
         Sources.Visibility = Visibility.Collapsed;
         PinChosenButton.Visibility = Visibility.Collapsed;
+
+        if (names.Count == 0)
+        {
+            _autoReport = "У этой части нет имён для подбора.";
+            return;
+        }
 
         CheckBlock Block(string host)
         {
@@ -910,9 +925,16 @@ public partial class PinWindow : Window
         // Счёт растёт на ходу: переадресации добавляют имена, которых
         // в начале не было.
         var progress = new Progress<int>(n =>
-            Status.Text = $"Подбираю адрес: готово {n} из {Math.Max(n, blocks.Count)}…");
+        {
+            if (!life.IsCancellationRequested)
+                Status.Text = $"Подбираю адрес: готово {n} из {Math.Max(n, blocks.Count)}…";
+        });
 
-        var probes = new Progress<(string Host, PinProbe Probe)>(p => Block(p.Host).Lines.Add(Line(p.Host, p.Probe)));
+        var probes = new Progress<(string Host, PinProbe Probe)>(p =>
+        {
+            if (!life.IsCancellationRequested)
+                Block(p.Host).Lines.Add(Line(p.Host, p.Probe));
+        });
 
         // Что посредники отдают этим именам сейчас. Снимок каталога стареет:
         // 28.09 он знал у XBOX DNS только мёртвые .195 и .204, а живые .201
@@ -925,7 +947,7 @@ public partial class PinWindow : Window
         var main = zones.FirstOrDefault() ?? names[0];
 
         Status.Text = "Спрашиваю у посредников (Comss, Zapret DNS, GeoHide, WLRUS, Dagami, DNS-AI, AstraCat), какие адреса они отдают сейчас…";
-        var live = await IntermediaryDns.AskManyAsync([main], CancellationToken.None);
+        var live = await IntermediaryDns.AskManyAsync([main], life);
 
         // Посредники — из живого каталога Zapret, где он стоит, и из снимка,
         // который едет с программой: без Zapret остался бы только второй.
@@ -934,9 +956,12 @@ public partial class PinWindow : Window
             host => [.. own.PinCandidates(host), .. live.TryGetValue(host, out var now) ? now : [], .. _catalog?.AnswersFor(host) ?? []],
             [.. _catalog?.Intermediaries() ?? [], .. own.Intermediaries],
             progress,
-            CancellationToken.None,
+            life,
             probes,
             main);
+
+        if (life.IsCancellationRequested)
+            return;
 
         // Итог: выбранный подбором — первым и отмеченным, остальные —
         // в порядке, в каком подбор их оценил, последней — «не прибивать».
@@ -969,13 +994,15 @@ public partial class PinWindow : Window
             block.TitleBrush = pick.Chosen is null ? (Brush)FindResource("Danger") : block.Lines[0].Brush;
         }
 
+        var engines = await Task.Run(Engines);
+
         foreach (var pick in picks)
         {
             Journal.Write("пин", pick.Chosen is { } chosen
                 ? $"{pick.Host}: {chosen.Candidate.Address} ({chosen.Candidate.Label}, {chosen.Detail}); "
                   + $"отвергнуто {pick.Rejected.Count}"
                 : $"{pick.Host}: адрес не подобран, проверено {pick.Rejected.Count} — {PinPicker.Rejections(pick)}"
-                  + (Engines() is { } engines ? $"; движки {engines}" : string.Empty));
+                  + (engines is not null ? $"; движки {engines}" : string.Empty));
         }
 
         _autoReport = PinPicker.Summarize(picks, _target.Zones.FirstOrDefault()?.TrimStart('*', '.'));
@@ -1029,6 +1056,8 @@ public partial class PinWindow : Window
         Via = probe.Candidate.Via,
     };
 
+    private static readonly HttpClient HonestHttp = new() { Timeout = TimeSpan.FromSeconds(4) };
+
     /// <summary>
     /// Спрашивает адрес у честного резолвера и проверяет каждый ответ.
     /// </summary>
@@ -1041,28 +1070,28 @@ public partial class PinWindow : Window
     private async Task<Dictionary<string, string>> HonestAsync(IReadOnlyList<string> names)
     {
         var found = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        var life = _life.Token;
 
-        using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(4) };
         using var slots = new SemaphoreSlim(6);
 
         int done = 0;
 
-        var work = names.Select(async name =>
+        var work = names.Select(name => Task.Run(async () =>
         {
-            await slots.WaitAsync();
+            await slots.WaitAsync(life).ConfigureAwait(false);
 
             try
             {
-                var candidates = await DohResolver.CandidatesAsync(name, http, CancellationToken.None);
+                var candidates = await DohResolver.CandidatesAsync(name, HonestHttp, life).ConfigureAwait(false);
 
                 if (candidates.Count == 0)
                     return;
 
                 var checks = candidates
-                    .Select(async a => (Address: a, Works: await DohResolver.ServesAsync(a, name, CancellationToken.None)))
+                    .Select(async a => (Address: a, Works: await DohResolver.ServesAsync(a, name, life).ConfigureAwait(false)))
                     .ToList();
 
-                var outcomes = await Task.WhenAll(checks);
+                var outcomes = await Task.WhenAll(checks).ConfigureAwait(false);
                 var working = outcomes.FirstOrDefault(o => o.Works).Address;
 
                 lock (found)
@@ -1070,6 +1099,10 @@ public partial class PinWindow : Window
                     if (working is not null)
                         found[name] = working;
                 }
+            }
+            catch (OperationCanceledException) when (life.IsCancellationRequested)
+            {
+                throw;
             }
             catch (Exception)
             {
@@ -1080,11 +1113,20 @@ public partial class PinWindow : Window
                 slots.Release();
 
                 int at = Interlocked.Increment(ref done);
-                Dispatcher.Invoke(() => Status.Text = $"Спрошено {at} из {names.Count}…");
+
+                if (!life.IsCancellationRequested)
+                {
+                    _ = Dispatcher.BeginInvoke(() =>
+                    {
+                        if (!life.IsCancellationRequested)
+                            Status.Text = $"Спрошено {at} из {names.Count}…";
+                    });
+                }
             }
-        });
+        }, life));
 
         await Task.WhenAll(work).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+        life.ThrowIfCancellationRequested();
 
         return found;
     }

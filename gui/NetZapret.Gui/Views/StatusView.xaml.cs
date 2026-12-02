@@ -73,17 +73,17 @@ public partial class StatusView : UserControl
     /// <summary>Описание — README на GitHub: он и есть документация, другой нет.</summary>
     private void OnDocs(object sender, RoutedEventArgs e) => OpenLink(About.Repository + "#readme");
 
-    private static void OpenLink(string url)
+    private static void OpenLink(string url) => _ = Task.Run(() =>
     {
         try
         {
-            Process.Start(new ProcessStartInfo { FileName = url, UseShellExecute = true });
+            Process.Start(new ProcessStartInfo { FileName = url, UseShellExecute = true })?.Dispose();
         }
         catch (Exception)
         {
             // Нет браузера по умолчанию — те же ссылки есть в «Ещё», в карточке «О программе».
         }
-    }
+    });
 
     private void OnArtSize(object sender, SizeChangedEventArgs e) => PlaceArt();
 
@@ -170,7 +170,9 @@ public partial class StatusView : UserControl
         // под рамку на точку, и между ними не просвечивает фон.
         var inner = tile;
         inner.Inflate(-1, -1);
-        ArtLayer.Clip = new RectangleGeometry(inner, 13, 13);
+        var clip = new RectangleGeometry(inner, 13, 13);
+        clip.Freeze();
+        ArtLayer.Clip = clip;
 
         double aspect = content.Size.Width / content.Size.Height;
 
@@ -194,7 +196,9 @@ public partial class StatusView : UserControl
         Art.OpacityMask = placement is null ? null : HomePlacement.Feather(new Rect(left, top, w, h));
 
         var backdrop = TryFindResource("BackdropColor") is Color c ? c : Colors.Black;
-        ArtShade.Fill = new SolidColorBrush(Color.FromArgb((byte)Math.Round(ArtDim * 255), backdrop.R, backdrop.G, backdrop.B));
+        var shade = new SolidColorBrush(Color.FromArgb((byte)Math.Round(ArtDim * 255), backdrop.R, backdrop.G, backdrop.B));
+        shade.Freeze();
+        ArtShade.Fill = shade;
     }
 
     /// <summary>
@@ -254,7 +258,7 @@ public partial class StatusView : UserControl
     /// открытый им, тоже был бы администраторским — правка настроек мимо окна
     /// с полными правами без нужды. Проводник открывается от человека.
     /// </remarks>
-    private void OpenConfigFolder()
+    private void OpenConfigFolder() => _ = Task.Run(() =>
     {
         try
         {
@@ -265,13 +269,18 @@ public partial class StatusView : UserControl
                 FileName = "explorer.exe",
                 ArgumentList = { File.Exists(file) ? "/select," + file : Path.GetDirectoryName(file)! },
                 UseShellExecute = false,
-            });
+            })?.Dispose();
         }
         catch (Exception ex)
         {
-            ShowProblem("Проводник не открылся: " + ex.GetBaseException().Message);
+            var message = "Проводник не открылся: " + ex.GetBaseException().Message;
+            _ = Dispatcher.BeginInvoke(() =>
+            {
+                if (IsLoaded)
+                    ShowProblem(message);
+            });
         }
-    }
+    });
 
     /// <summary>То же окно, что у шестерёнки на вкладке VPN.</summary>
     private void OnTunnelSettings(object sender, RoutedEventArgs e)
@@ -351,8 +360,10 @@ public partial class StatusView : UserControl
 
             // Проверка обновлений идёт при запуске окна и может закончиться
             // уже после того, как «Главная» показана, — поэтому и подписка.
-            // Отписка обязательна: событие статическое, а раздел пересоздаётся
-            // при каждом возврате.
+            // Сначала отписываемся: Loaded приходит повторно при смене темы
+            // без Unloaded, и без этого обработчики копились на статических событиях.
+            UpdateNotice.Changed -= OnUpdateChanged;
+            UpdateRun.StateChanged -= OnUpdateChanged;
             UpdateNotice.Changed += OnUpdateChanged;
             UpdateRun.StateChanged += OnUpdateChanged;
             ShowUpdate();
@@ -365,7 +376,11 @@ public partial class StatusView : UserControl
         };
     }
 
-    private void OnUpdateChanged() => Dispatcher.InvokeAsync(ShowUpdate);
+    private void OnUpdateChanged() => Dispatcher.InvokeAsync(() =>
+    {
+        if (IsLoaded)
+            ShowUpdate();
+    });
 
     private void ShowSupport(AppSettings settings) =>
         SupportCard.Visibility = NetZapret.Core.Updates.SupportAsk.Shown(settings)
@@ -559,9 +574,14 @@ public partial class StatusView : UserControl
 
                 bool starting = _startingSince is not null;
                 bool advanced = _advanced;
-                Show(await Task.Run(() => Read(starting, advanced)));
+                var seen = await Task.Run(() => Read(starting, advanced));
+
+                if (!IsLoaded)
+                    return;
+
+                Show(seen);
             }
-            while (_updateAgain);
+            while (_updateAgain && IsLoaded);
         }
         finally
         {
@@ -672,7 +692,7 @@ public partial class StatusView : UserControl
             // недавних выходов — файлом.
             var (server, _) = await Task.Run(() => TunnelStatus.CurrentExitAsync(CancellationToken.None));
 
-            if (server is null || server == _exit)
+            if (!IsLoaded || server is null || server == _exit)
                 return;
 
             _exit = server;
@@ -910,19 +930,30 @@ public partial class StatusView : UserControl
             broken: colourKey == "Danger");
     }
 
+    private bool? _buttonsRunning;
+    private string? _shownFlagCountry;
+    private readonly Dictionary<string, ImageBrush> _flagBrushes = new(StringComparer.OrdinalIgnoreCase);
+    private string? _dotKey;
+
     /// <summary>
     /// «Запустить» — залитая кнопка, «Остановить» — рамкой (05.11): у работающего
     /// обхода главное на карточке — волна, а остановку жмут редко.
     /// </summary>
     private void ShowEngineButtons(bool running)
     {
+        if (_buttonsRunning == running)
+            return;
+
+        _buttonsRunning = running;
+
         EngineButtons.SetResourceReference(Border.BackgroundProperty, running ? "Raised" : "AccentFill");
         EngineButtons.SetResourceReference(Border.BorderBrushProperty, running ? "Border" : "AccentFill");
 
         var ink = running ? "Text" : "OnAccent";
 
-        foreach (var part in new Control[] { StartButton, StopButton, EngineMenuButton })
-            part.SetResourceReference(ForegroundProperty, ink);
+        StartButton.SetResourceReference(ForegroundProperty, ink);
+        StopButton.SetResourceReference(ForegroundProperty, ink);
+        EngineMenuButton.SetResourceReference(ForegroundProperty, ink);
 
         EngineButtonsSeam.SetResourceReference(System.Windows.Shapes.Shape.FillProperty, running ? "Border" : "OnAccent");
         EngineButtonsSeam.Opacity = running ? 1 : 0.35;
@@ -998,17 +1029,29 @@ public partial class StatusView : UserControl
         ServerNote.Visibility = who.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
 
         var country = shown is null ? string.Empty : NetZapret.Subscriptions.CountryTag.Split(shown).Country;
-        var flag = country.Length == 2 ? FlagImages.For(country) : null;
+        if (country != _shownFlagCountry)
+        {
+            _shownFlagCountry = country;
+            var flag = country.Length == 2 ? FlagImages.For(country) : null;
+            ImageBrush? brush = null;
 
-        ServerFlag.Background = flag is null ? null : new ImageBrush(flag) { Stretch = Stretch.UniformToFill };
-        ServerFlag.Visibility = flag is null ? Visibility.Collapsed : Visibility.Visible;
-        ServerGlyph.Visibility = flag is null ? Visibility.Visible : Visibility.Collapsed;
+            if (flag is not null && !_flagBrushes.TryGetValue(country, out brush))
+            {
+                brush = new ImageBrush(flag) { Stretch = Stretch.UniformToFill };
+                brush.Freeze();
+                _flagBrushes[country] = brush;
+            }
+
+            ServerFlag.Background = brush;
+            ServerFlag.Visibility = brush is null ? Visibility.Collapsed : Visibility.Visible;
+            ServerGlyph.Visibility = brush is null ? Visibility.Visible : Visibility.Collapsed;
+            ParamsFlag.Background = brush;
+            ParamsFlag.Visibility = ServerFlag.Visibility;
+        }
 
         // Подробный вид — строкой «Сервер» в параметрах подключения, как до 11.11:
         // «Финляндия (авто)» — то, чем идёт трафик, и кто его выбрал.
         ParamsServer.Text = TunnelStatus.ServerLine(settings, live);
-        ParamsFlag.Background = ServerFlag.Background;
-        ParamsFlag.Visibility = ServerFlag.Visibility;
     }
 
     /// <summary>
@@ -1084,6 +1127,9 @@ public partial class StatusView : UserControl
                 return (used, moved);
             });
 
+            if (!IsLoaded)
+                return;
+
             // Туннеля нет («Десинк») или движок не ответил — прочерк, а не пропавшая колонка:
             // блок постоянной ширины (владелец 19.10), и колонки в нём не прыгают.
             UpValue.Text = totals is { } moved ? NetZapret.Subscriptions.SubscriptionUsage.Size(moved.Up) : "—";
@@ -1125,6 +1171,9 @@ public partial class StatusView : UserControl
             BeginStarting();
 
             var outcome = await EngineControl.RestartAsync("меню у «Остановить» на «Главной»", CancellationToken.None);
+
+            if (!IsLoaded)
+                return;
 
             if (!outcome.Ok)
             {
@@ -1183,7 +1232,14 @@ public partial class StatusView : UserControl
     }
 
     /// <summary>Красит точку в полной строке внизу — тем же ключом, что волну (ShowWave).</summary>
-    private void ShowDot(string colourKey) => FooterDot.Fill = (Brush)FindResource(colourKey);
+    private void ShowDot(string colourKey)
+    {
+        if (_dotKey == colourKey)
+            return;
+
+        _dotKey = colourKey;
+        FooterDot.Fill = (Brush)FindResource(colourKey);
+    }
 
     /// <summary>
     /// Строка внизу: в простом виде — одна нагрузка, всегда; в подробном —
@@ -1305,36 +1361,54 @@ public partial class StatusView : UserControl
     /// та же — PresetName. Последним пунктом — сам раздел: там видно, чем
     /// пресеты отличаются, а здесь только имена.
     /// </remarks>
-    private void OnPresetMenu(object sender, RoutedEventArgs e)
+    private async void OnPresetMenu(object sender, RoutedEventArgs e)
     {
-        var menu = new ContextMenu { PlacementTarget = PresetMenu, Placement = System.Windows.Controls.Primitives.PlacementMode.Bottom };
+        PresetMenu.IsEnabled = false;
         string? chosen;
+        IReadOnlyList<string> names;
 
         try
         {
-            chosen = AppSettings.Load(AppSettings.DefaultPath).PresetName;
-
-            var presets = NetZapret.Zapret.PresetNewness.Order(
-                new NetZapret.Zapret.PresetReader().Read(NetZapret.Zapret.ZapretPaths.PresetFiles),
-                preset => Path.GetFileNameWithoutExtension(preset.FilePath),
-                preset => preset.BuiltinVersion);
-
-            foreach (var preset in presets)
+            (chosen, names) = await Task.Run(() =>
             {
-                var name = Path.GetFileNameWithoutExtension(preset.FilePath);
-                var item = new MenuItem { Header = name, Tag = name };
-
-                if (string.Equals(name, chosen, StringComparison.OrdinalIgnoreCase))
-                    item.Icon = new TextBlock { Text = "", FontFamily = (FontFamily)FindResource("IconFont"), Foreground = (Brush)FindResource("Accent") };
-
-                item.Click += (_, _) => ChoosePreset(name);
-                menu.Items.Add(item);
-            }
+                var current = AppSettings.Load(AppSettings.DefaultPath).PresetName;
+                var presets = NetZapret.Zapret.PresetNewness.Order(
+                    new NetZapret.Zapret.PresetReader().Read(NetZapret.Zapret.ZapretPaths.PresetFiles),
+                    preset => Path.GetFileNameWithoutExtension(preset.FilePath),
+                    preset => preset.BuiltinVersion);
+                IReadOnlyList<string> ordered = presets
+                    .Select(preset => Path.GetFileNameWithoutExtension(preset.FilePath))
+                    .ToList();
+                return (current, ordered);
+            });
         }
         catch (Exception ex)
         {
-            ShowProblem("Пресеты не читаются: " + ex.GetBaseException().Message);
+            if (IsLoaded)
+                ShowProblem("Пресеты не читаются: " + ex.GetBaseException().Message);
             return;
+        }
+        finally
+        {
+            PresetMenu.IsEnabled = true;
+        }
+
+        if (!IsLoaded)
+            return;
+
+        var menu = new ContextMenu { PlacementTarget = PresetMenu, Placement = System.Windows.Controls.Primitives.PlacementMode.Bottom };
+        var iconFont = (FontFamily)FindResource("IconFont");
+        var accent = (Brush)FindResource("Accent");
+
+        foreach (var name in names)
+        {
+            var item = new MenuItem { Header = name, Tag = name };
+
+            if (string.Equals(name, chosen, StringComparison.OrdinalIgnoreCase))
+                item.Icon = new TextBlock { Text = "", FontFamily = iconFont, Foreground = accent };
+
+            item.Click += (_, _) => ChoosePreset(name);
+            menu.Items.Add(item);
         }
 
         menu.Items.Add(new Separator { Style = (Style)FindResource("MenuLine") });
@@ -1543,7 +1617,7 @@ public partial class StatusView : UserControl
             _warningsBusy = false;
             _warningsAt = DateTimeOffset.Now;
 
-            if (task.IsCompletedSuccessfully)
+            if (IsLoaded && task.IsCompletedSuccessfully)
                 SetWarnings(task.Result);
         }, TaskScheduler.FromCurrentSynchronizationContext());
     }
@@ -2017,6 +2091,9 @@ public partial class StatusView : UserControl
         {
             var (found, text, _) = await UpdatePanel.AskAsync(CancellationToken.None);
 
+            if (!IsLoaded)
+                return;
+
             ReportNote.Text = text;
             ReportNote.ToolTip = text;
 
@@ -2039,11 +2116,29 @@ public partial class StatusView : UserControl
         ReportNote.ToolTip = null;
         ReportNote.Visibility = Visibility.Visible;
 
-        var said = await ReportMaker.MakeAsync();
+        try
+        {
+            var said = await ReportMaker.MakeAsync();
 
-        ReportNote.Text = said;
-        ReportNote.ToolTip = said;
-        ReportButton.IsEnabled = true;
+            if (!IsLoaded)
+                return;
+
+            ReportNote.Text = said;
+            ReportNote.ToolTip = said;
+        }
+        catch (Exception ex)
+        {
+            if (IsLoaded)
+            {
+                var said = "Не удалось собрать отчёт: " + ex.GetBaseException().Message;
+                ReportNote.Text = said;
+                ReportNote.ToolTip = said;
+            }
+        }
+        finally
+        {
+            ReportButton.IsEnabled = true;
+        }
     }
 
     /// <summary>Выбран вид «Главной» — в настройки и сразу на экран.</summary>
@@ -2086,10 +2181,18 @@ public partial class StatusView : UserControl
 
         try
         {
-            ApplyAutostart(await Autostart.QueryAsync());
+            var state = await Autostart.QueryAsync();
+
+            if (!IsLoaded)
+                return;
+
+            ApplyAutostart(state);
         }
         catch (Exception ex)
         {
+            if (!IsLoaded)
+                return;
+
             AutostartValue.Text = "Задача планировщика не читается.";
             AutostartSwitch.IsEnabled = false;
             ShowProblem("Планировщик не отвечает: " + ex.GetBaseException().Message);
@@ -2105,12 +2208,30 @@ public partial class StatusView : UserControl
             : Autostart.Raises(AppSettings.Load(AppSettings.DefaultPath), atLogon: true);
     }
 
-    private void OnAutostart(object sender, RoutedEventArgs e)
+    private async void OnAutostart(object sender, RoutedEventArgs e)
     {
-        if (Autostart.Toggle() is { } failure)
-            ShowProblem(failure);
+        AutostartSwitch.IsEnabled = false;
 
-        ShowAutostart();
+        try
+        {
+            var failure = await Task.Run(Autostart.Toggle);
+
+            if (!IsLoaded)
+                return;
+
+            if (failure is not null)
+                ShowProblem(failure);
+
+            ShowAutostart();
+        }
+        catch (Exception ex)
+        {
+            if (IsLoaded)
+            {
+                ShowProblem("Планировщик не отвечает: " + ex.GetBaseException().Message);
+                AutostartSwitch.IsEnabled = true;
+            }
+        }
     }
 
     /// <summary>
@@ -2163,22 +2284,38 @@ public partial class StatusView : UserControl
         StateLine.Text = "Собираю конфиг…";
         StateHint.Text = "Читаю подписку и правила.";
 
-        var outcome = await EngineControl.StartAsync("кнопка «Запустить» на «Главной»", CancellationToken.None);
-
-        StartButton.IsEnabled = true;
-
-        if (!outcome.Ok)
+        try
         {
-            ShowProblem(outcome.Message);
-            Update();
-            return;
-        }
+            var outcome = await EngineControl.StartAsync("кнопка «Запустить» на «Главной»", CancellationToken.None);
 
-        // Прежде кнопки просто гасли на три секунды. Этого хватало, пока
-        // запуск был мгновенным; с проверкой прохода трафика он занимает
-        // десятки секунд, и кнопки оживали посреди подъёма, показывая
-        // «остановлено» у ещё запускающегося движка.
-        BeginStarting();
+            if (!IsLoaded)
+                return;
+
+            if (!outcome.Ok)
+            {
+                ShowProblem(outcome.Message);
+                Update();
+                return;
+            }
+
+            // Прежде кнопки просто гасли на три секунды. Этого хватало, пока
+            // запуск был мгновенным; с проверкой прохода трафика он занимает
+            // десятки секунд, и кнопки оживали посреди подъёма, показывая
+            // «остановлено» у ещё запускающегося движка.
+            BeginStarting();
+        }
+        catch (Exception ex)
+        {
+            if (IsLoaded)
+            {
+                ShowProblem("Не удалось запустить движки: " + ex.GetBaseException().Message);
+                Update();
+            }
+        }
+        finally
+        {
+            StartButton.IsEnabled = true;
+        }
     }
 
     private async void OnStop(object sender, RoutedEventArgs e)
@@ -2188,10 +2325,25 @@ public partial class StatusView : UserControl
         StopButton.IsEnabled = false;
         StateLine.Text = "Останавливаю…";
 
-        await EngineControl.StopAsync("кнопка «Остановить» на «Главной»", CancellationToken.None);
+        try
+        {
+            await EngineControl.StopAsync("кнопка «Остановить» на «Главной»", CancellationToken.None);
 
-        StopButton.IsEnabled = true;
-        Update();
+            if (IsLoaded)
+                Update();
+        }
+        catch (Exception ex)
+        {
+            if (IsLoaded)
+            {
+                ShowProblem("Не удалось остановить движки: " + ex.GetBaseException().Message);
+                Update();
+            }
+        }
+        finally
+        {
+            StopButton.IsEnabled = true;
+        }
     }
 
 

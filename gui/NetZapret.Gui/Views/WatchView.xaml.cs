@@ -202,15 +202,29 @@ public partial class WatchView : UserControl
 
             ShowPower(_watch is not null);
             Say(_watch is null ? _note : AutoNote());
-
-            _flush.Start();
         };
+
+        // Перерисовка по таймеру — только пока вкладка на экране (не свёрнута и не в трее).
+        OnScreen.Watch(this, seen =>
+        {
+            if (seen)
+            {
+                Flush();
+                _flush.Start();
+            }
+            else
+            {
+                _flush.Stop();
+            }
+        });
 
         // Уход с вкладки сеанс не трогает: раздел только перестаёт рисовать.
         Unloaded += (_, _) =>
         {
             _flush.Stop();
             _probe?.Cancel();
+            _probe?.Dispose();
+            _probe = null;
 
             lock (Gate)
             {
@@ -553,26 +567,40 @@ public partial class WatchView : UserControl
             entry);
     }
 
+    private const int MaxTrackedKeys = 20_000;
+    private const int MaxTrackedSmall = 4096;
+
     /// <summary>Учёт одной строки — под замком <see cref="Gate"/>.</summary>
     private static void Count(WatchEntry entry)
     {
-        _perProcess[entry.Process] = _perProcess.GetValueOrDefault(entry.Process) + 1;
+        CountCapped(_perProcess, entry.Process, MaxTrackedSmall);
         _perRoute[entry.Mode] = _perRoute.GetValueOrDefault(entry.Mode) + 1;
-        _perRule[entry.RuleName] = _perRule.GetValueOrDefault(entry.RuleName) + 1;
+        CountCapped(_perRule, entry.RuleName, MaxTrackedSmall);
 
         if (entry.Mode is not (WatchRoute.Local or WatchRoute.Engine))
         {
-            _perProcessOutside[entry.Process] = _perProcessOutside.GetValueOrDefault(entry.Process) + 1;
-            _addresses.Add(entry.Ip);
+            CountCapped(_perProcessOutside, entry.Process, MaxTrackedSmall);
+
+            if (_addresses.Count < MaxTrackedKeys)
+                _addresses.Add(entry.Ip);
 
             if (entry.Host is { } host)
             {
-                _names.Add(host);
+                if (_names.Count < MaxTrackedKeys)
+                    _names.Add(host);
 
                 var site = WatchEntry.SiteOf(host);
-                _perSite[site] = _perSite.GetValueOrDefault(site) + 1;
+                CountCapped(_perSite, site, MaxTrackedKeys);
             }
         }
+    }
+
+    private static void CountCapped(Dictionary<string, int> counts, string key, int limit)
+    {
+        if (counts.TryGetValue(key, out int count))
+            counts[key] = count + 1;
+        else if (counts.Count < limit)
+            counts[key] = 1;
     }
 
     private static void Interrupted(string why) =>
@@ -596,8 +624,25 @@ public partial class WatchView : UserControl
 
         lock (Gate)
         {
-            batch = [.. _pending];
-            _pending.Clear();
+            if (_pending.Count == 0)
+            {
+                batch = [];
+            }
+            else
+            {
+                batch = [.. _pending];
+                _pending.Clear();
+            }
+        }
+
+        // Без новых событий и с выключенным наблюдением обновлять нечего:
+        // раньше ShowSide каждую секунду перестраивал кольцо и три ItemsControl впустую.
+        if (batch.Count == 0)
+        {
+            if (_watch is not null && ++_ticks % SideEvery == 0)
+                ShowCounters();
+
+            return;
         }
 
         // Новое сверху: живой список смотрят ради последнего события.
@@ -1118,22 +1163,26 @@ public partial class WatchView : UserControl
         var target = entry.Host ?? entry.Ip;
         var title = $"Проверка: {target}";
 
-        _probe?.Cancel();
+        var prevProbe = _probe;
         _probe = new CancellationTokenSource();
+        prevProbe?.Cancel();
+        prevProbe?.Dispose();
         var token = _probe.Token;
 
         ShowDetails(title, "Проверяю — до полуминуты, если имя молчит…");
 
         try
         {
-            var report = await BlockCheck.CheckAsync(target, null, token, throughTunnel: entry.Mode == WatchRoute.Proxy);
+            bool throughTunnel = entry.Mode == WatchRoute.Proxy;
+            var report = await Task.Run(
+                () => BlockCheck.CheckAsync(target, null, token, throughTunnel: throughTunnel), token);
 
             var text = report.Describe()
                 + (report.Why is { } why ? Environment.NewLine + why : string.Empty)
                 + Environment.NewLine
                 + $"TCP: {report.Tcp.Describe()} · TLS: {report.Tls.Describe()} · данные: {report.DescribeData()}";
 
-            if (!token.IsCancellationRequested)
+            if (!token.IsCancellationRequested && IsLoaded)
                 ShowDetails(title, text);
         }
         catch (OperationCanceledException)
@@ -1142,7 +1191,8 @@ public partial class WatchView : UserControl
         }
         catch (Exception ex)
         {
-            ShowDetails(title, "Не вышло: " + ex.GetBaseException().Message);
+            if (IsLoaded)
+                ShowDetails(title, "Не вышло: " + ex.GetBaseException().Message);
         }
     }
 
@@ -1156,14 +1206,21 @@ public partial class WatchView : UserControl
             return;
         }
 
-        try
+        _ = Task.Run(() =>
         {
-            Process.Start(new ProcessStartInfo { FileName = path, UseShellExecute = true });
-        }
-        catch (Exception)
-        {
-            Answer(JournalButton, "Открыть журнал", "Не открылся");
-        }
+            try
+            {
+                Process.Start(new ProcessStartInfo { FileName = path, UseShellExecute = true })?.Dispose();
+            }
+            catch (Exception)
+            {
+                _ = Dispatcher.BeginInvoke(() =>
+                {
+                    if (IsLoaded)
+                        Answer(JournalButton, "Открыть журнал", "Не открылся");
+                });
+            }
+        });
     }
 
     /// <summary>

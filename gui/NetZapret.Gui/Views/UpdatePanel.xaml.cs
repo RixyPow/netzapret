@@ -37,6 +37,9 @@ public partial class UpdatePanel : UserControl
 
         Loaded += (_, _) =>
         {
+            // Loaded приходит и повторно при смене темы — снимаем прежнюю подписку,
+            // чтобы не копить обработчики на статическом событии.
+            UpdateRun.StateChanged -= OnRunStateChanged;
             UpdateRun.StateChanged += OnRunStateChanged;
             SyncRunState();
         };
@@ -45,10 +48,16 @@ public partial class UpdatePanel : UserControl
         {
             UpdateRun.StateChanged -= OnRunStateChanged;
             _work?.Cancel();
+            _work?.Dispose();
+            _work = null;
         };
     }
 
-    private void OnRunStateChanged() => Dispatcher.InvokeAsync(SyncRunState);
+    private void OnRunStateChanged() => Dispatcher.InvokeAsync(() =>
+    {
+        if (IsLoaded)
+            SyncRunState();
+    });
 
     /// <summary>
     /// Подхватывает идущую или завершившуюся ошибкой установку из <see cref="UpdateRun"/>:
@@ -184,21 +193,33 @@ public partial class UpdatePanel : UserControl
     /// </remarks>
     private async void OnCheckUpdate(object sender, RoutedEventArgs e)
     {
-        _work?.Cancel();
+        var prev = _work;
         _work = new CancellationTokenSource();
+        prev?.Cancel();
+        prev?.Dispose();
 
         UpdateButton.IsEnabled = false;
         Say("Спрашиваю GitHub…");
 
-        var (found, text, failed) = await AskAsync(_work.Token);
+        try
+        {
+            var (found, text, failed) = await AskAsync(_work.Token);
 
-        _release = found is not null && UpdateCheck.IsNewer(found.Version, UpdateCheck.Current) ? found : null;
-        InstallButton.Visibility = _release is null ? Visibility.Collapsed : Visibility.Visible;
-        Say(text, failed);
-        UpdateButton.IsEnabled = true;
+            if (!IsLoaded)
+                return;
 
-        if (found is not null)
-            (Window.GetWindow(this) as MainWindow)?.ShowUpdateWindow(found);
+            _release = found is not null && UpdateCheck.IsNewer(found.Version, UpdateCheck.Current) ? found : null;
+            InstallButton.Visibility = _release is null ? Visibility.Collapsed : Visibility.Visible;
+            Say(text, failed);
+
+            if (found is not null)
+                (Window.GetWindow(this) as MainWindow)?.ShowUpdateWindow(found);
+        }
+        finally
+        {
+            if (IsLoaded)
+                UpdateButton.IsEnabled = true;
+        }
     }
 
     /// <summary>Установка с карточки «Вышла новая версия» или из окна обновления — та же.</summary>

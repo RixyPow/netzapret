@@ -43,15 +43,20 @@ public partial class ProgramPickerWindow : Window
 
             try
             {
-                _all = await Task.Run(() => RunningPrograms.List()
+                var found = await Task.Run(() => RunningPrograms.List()
                     .Select(program => new ProgramItem(program, ProgramIcons.Of(program.Path)))
                     .ToList());
 
+                if (!IsLoaded)
+                    return;
+
+                _all = found;
                 ShowList();
             }
             catch (Exception ex)
             {
-                Status.Text = "Список программ не читается: " + ex.GetBaseException().Message;
+                if (IsLoaded)
+                    Status.Text = "Список программ не читается: " + ex.GetBaseException().Message;
             }
         };
     }

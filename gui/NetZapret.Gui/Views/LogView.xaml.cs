@@ -25,7 +25,10 @@ public partial class LogView : UserControl
     /// <summary>Сколько последних строк показывать.</summary>
     private const int Tail = 600;
 
+    private static readonly Regex AnsiEscape = new(@"\x1B\[[0-9;]*m", RegexOptions.Compiled);
+
     private bool _errorsOnly;
+    private int _reloadGen;
 
     public LogView()
     {
@@ -36,6 +39,8 @@ public partial class LogView : UserControl
             LogsSwitch.IsChecked = Core.AppSettings.Load(Core.AppSettings.DefaultPath).LogsEnabled;
             Reload();
         };
+
+        Unloaded += (_, _) => _reloadGen++;
     }
 
     /// <summary>«Вести журнал» — записать и предложить перезапуск: движки читают её при запуске.</summary>
@@ -64,41 +69,55 @@ public partial class LogView : UserControl
         _ => System.IO.Path.Combine("logs", "gui.log"),
     };
 
-    private void Reload()
+    private async void Reload()
     {
+        int gen = ++_reloadGen;
         var path = Path(Source.SelectedIndex);
-
-        if (!File.Exists(path))
-        {
-            Text.Text = string.Empty;
-            Status.Text = $"Журнала нет: {path}. Он появится, когда движок запустится.";
-
-            return;
-        }
+        bool errorsOnly = _errorsOnly;
 
         try
         {
-            var lines = ReadTail(path, Tail).Select(Strip);
+            var result = await Task.Run<(bool Exists, string Content, int Lines, double SizeKb)>(() =>
+            {
+                if (!File.Exists(path))
+                    return (false, string.Empty, 0, 0);
 
-            if (_errorsOnly)
-                lines = lines.Where(l => l.Contains("ERROR", StringComparison.OrdinalIgnoreCase)
-                    || l.Contains("FATAL", StringComparison.OrdinalIgnoreCase)
-                    || l.Contains("WARN", StringComparison.OrdinalIgnoreCase));
+                var raw = ReadTail(path, Tail);
+                var lines = raw.Select(Strip);
 
-            var shown = lines.ToList();
+                if (errorsOnly)
+                {
+                    lines = lines.Where(l => l.Contains("ERROR", StringComparison.OrdinalIgnoreCase)
+                        || l.Contains("FATAL", StringComparison.OrdinalIgnoreCase)
+                        || l.Contains("WARN", StringComparison.OrdinalIgnoreCase));
+                }
 
-            Text.Text = string.Join('\n', shown);
+                var shown = lines.ToList();
+                var size = new FileInfo(path).Length / 1024.0;
+                return (true, string.Join('\n', shown), shown.Count, size);
+            });
 
-            var size = new FileInfo(path).Length / 1024.0;
-            Status.Text = $"{path} — {size:N0} КБ, показаны последние {shown.Count} строк"
-                + (_errorsOnly ? " с ошибками." : ".");
+            if (gen != _reloadGen || !IsLoaded)
+                return;
+
+            if (!result.Exists)
+            {
+                Text.Text = string.Empty;
+                Status.Text = $"Журнала нет: {path}. Он появится, когда движок запустится.";
+                return;
+            }
+
+            Text.Text = result.Content;
+            Status.Text = $"{path} — {result.SizeKb:N0} КБ, показаны последние {result.Lines} строк"
+                + (errorsOnly ? " с ошибками." : ".");
 
             // Вниз, к свежему: журнал читают ради последнего, а не первого.
             Scroller.ScrollToBottom();
         }
         catch (Exception ex)
         {
-            Status.Text = "Журнал не читается: " + ex.GetBaseException().Message;
+            if (gen == _reloadGen && IsLoaded)
+                Status.Text = "Журнал не читается: " + ex.GetBaseException().Message;
         }
     }
 
@@ -107,23 +126,50 @@ public partial class LogView : UserControl
     /// </summary>
     /// <remarks>
     /// Общий доступ обязателен: без него чтение отказывало бы всегда — то есть
-    /// ровно тогда, когда журнал и нужен, при работающем движке.
+    /// ровно тогда, когда журнал и нужен, при работающем движке. Для больших
+    /// файлов читаем с конца, расширяя окно при необходимости, чтобы не
+    /// сканировать десятки мегабайт от начала.
     /// </remarks>
     private static string[] ReadTail(string path, int count)
     {
         using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
-        using var reader = new StreamReader(stream);
+        long length = stream.Length;
 
-        var ring = new string[count];
-        int written = 0;
+        if (length == 0 || count <= 0)
+            return [];
 
-        while (reader.ReadLine() is { } line)
-            ring[written++ % count] = line;
+        long window = Math.Min(length, 256 * 1024);
 
-        if (written <= count)
-            return ring.Take(written).ToArray();
+        while (true)
+        {
+            long start = Math.Max(0, length - window);
+            stream.Seek(start, SeekOrigin.Begin);
 
-        return Enumerable.Range(0, count).Select(i => ring[(written + i) % count]).ToArray();
+            using var reader = new StreamReader(stream, leaveOpen: true);
+
+            // Если встали не с начала файла, первая строка может быть оборвана посередине.
+            if (start > 0)
+                _ = reader.ReadLine();
+
+            var ring = new string[count];
+            int written = 0;
+
+            while (reader.ReadLine() is { } line)
+                ring[written++ % count] = line;
+
+            if (written >= count || start == 0)
+            {
+                if (written <= count)
+                    return ring[..written];
+
+                var ordered = new string[count];
+                for (int i = 0; i < count; i++)
+                    ordered[i] = ring[(written + i) % count];
+                return ordered;
+            }
+
+            window = Math.Min(length, window * 2);
+        }
     }
 
     /// <summary>
@@ -134,7 +180,7 @@ public partial class LogView : UserControl
     /// приходит с ESC[31m посреди слова.
     /// </remarks>
     private static string Strip(string line) =>
-        Regex.Replace(line, @"\x1B\[[0-9;]*m", string.Empty);
+        AnsiEscape.Replace(line, string.Empty);
 
     private void OnReload(object sender, RoutedEventArgs e) => Reload();
 

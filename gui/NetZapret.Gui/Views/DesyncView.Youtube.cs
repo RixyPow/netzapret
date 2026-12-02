@@ -26,22 +26,46 @@ public partial class DesyncView
     private static string When(YoutubeTune tune) =>
         tune.Measured is { } at ? $" {at:dd.MM HH:mm}" : string.Empty;
 
+    private readonly List<(YoutubeTuneWindow Window, Action Handler)> _youtubeWindows = [];
+
+    private void DetachYoutubeWindows()
+    {
+        foreach (var (window, handler) in _youtubeWindows)
+            window.Changed -= handler;
+
+        _youtubeWindows.Clear();
+    }
+
     private void OnYoutubeTune(object sender, RoutedEventArgs e)
     {
         var window = new YoutubeTuneWindow { Owner = Window.GetWindow(this) };
 
-        window.Changed += () => Dispatcher.BeginInvoke(() =>
+        void OnChanged() => Dispatcher.BeginInvoke(() =>
         {
+            if (!IsLoaded)
+                return;
+
             var settings = AppSettings.Load(AppSettings.DefaultPath);
             ShowYoutube(settings);
             ShowChosen(settings);
         });
+
+        window.Changed += OnChanged;
+        _youtubeWindows.Add((window, OnChanged));
+
+        window.Closed += (_, _) =>
+        {
+            window.Changed -= OnChanged;
+            _youtubeWindows.RemoveAll(pair => ReferenceEquals(pair.Window, window));
+        };
 
         window.Show();
     }
 
     private async void OnYoutubeOff(object sender, RoutedEventArgs e)
     {
+        YoutubeOff.IsEnabled = false;
+
         try
         {
             var before = AppSettings.Load(AppSettings.DefaultPath);
@@ -55,11 +79,21 @@ public partial class DesyncView
             YoutubeState.Text = "Автонастройка снята — пресет как есть. Перезапуск движков…";
 
             var restarted = await EngineControl.RestartAsync("автонастройка YouTube снята на «Десинке»", CancellationToken.None);
+
+            if (!IsLoaded)
+                return;
+
             YoutubeState.Text = restarted.Ok ? "Не настроено: работает как в пресете." : "Снята, но движки не перезапустились: " + restarted.Message;
         }
         catch (Exception ex)
         {
-            YoutubeState.Text = "Не удалось записать: " + ex.GetBaseException().Message;
+            if (IsLoaded)
+                YoutubeState.Text = "Не удалось записать: " + ex.GetBaseException().Message;
+        }
+        finally
+        {
+            if (IsLoaded)
+                YoutubeOff.IsEnabled = true;
         }
     }
 }

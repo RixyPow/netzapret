@@ -17,25 +17,58 @@ namespace NetZapret.Gui.Views;
 /// </remarks>
 public partial class TgProxyView : UserControl
 {
+    private bool _seen;
+    private bool _wantPulse;
+    private string? _lastToneBrush;
+
     public TgProxyView()
     {
         InitializeComponent();
-        Loaded += (_, _) => ShowState();
+        Loaded += (_, _) => _ = ShowStateAsync();
 
-        // Вкладку сменили — мерцание незачем: окно перерисовывалось бы ради невидимой точки.
-        Unloaded += (_, _) => Pulse(false);
+        // Мерцание только пока вкладка на экране (и не в свёрнутом/скрытом окне).
+        OnScreen.Watch(this, seen =>
+        {
+            _seen = seen;
+            Pulse(_wantPulse && seen);
+        });
     }
 
-    private void ShowState()
+    private void ShowState() => _ = ShowStateAsync();
+
+    private async Task ShowStateAsync()
     {
-        var settings = AppSettings.Load(AppSettings.DefaultPath);
+        // Настройки, адрес в локальной сети, состояние надзора и итог автонастройки
+        // читаются одним заходом в фоне: раньше ShowState трижды читал AppSettings,
+        // трижды звал LocalAddress() и дёргал IsSupervisorAlive() на потоке окна.
+        var snap = await Task.Run(() =>
+        {
+            var settings = AppSettings.Load(AppSettings.DefaultPath);
+            var lan = settings.TelegramProxyLan ? NetZapret.Core.PhysicalNetwork.LocalAddress() : null;
+            var look = Describe(settings);
+            var tuning = NetZapret.Proxy.TgProxyTune.Load();
+            return (settings, lan, look, tuning);
+        });
+
+        if (!IsLoaded)
+            return;
+
+        ApplyState(snap.settings, snap.lan, snap.look, snap.tuning);
+    }
+
+    private void ApplyState(
+        AppSettings settings,
+        System.Net.IPAddress? lanAddress,
+        Look look,
+        NetZapret.Proxy.TgProxyTuning? tuning)
+    {
         var port = settings.TelegramProxyPort.ToString(System.Globalization.CultureInfo.InvariantCulture);
 
         Enabled.IsChecked = settings.TelegramProxy;
 
         PortText.Text = port;
         AddressText.Text = "127.0.0.1:" + port;
-        var link = Link();
+        var link = LinkOf(settings);
         LinkText.Text = link ?? "появится при первом включении";
         LinkText.ToolTip = link;
 
@@ -44,7 +77,7 @@ public partial class TgProxyView : UserControl
         CopyButton.IsEnabled = ready;
         LinkCopy.IsEnabled = ready;
 
-        ShowLook(Describe(settings));
+        ShowLook(look);
 
         Always.IsChecked = settings.TelegramProxyAlways;
         Always.IsEnabled = settings.TelegramProxy;
@@ -52,13 +85,13 @@ public partial class TgProxyView : UserControl
 
         Lan.IsChecked = settings.TelegramProxyLan;
         LanWord.Text = settings.TelegramProxyLan ? "вкл." : "выкл.";
-        var lanLink = LanLink();
+        var lanLink = LanLinkOf(settings, lanAddress);
         LanLinkBox.Visibility = settings.TelegramProxyLan && ready ? Visibility.Visible : Visibility.Collapsed;
         LanLinkText.Text = lanLink ?? "нет сети — не нашёл адрес компьютера в Wi-Fi или по кабелю";
         LanLinkText.ToolTip = lanLink;
         LanLinkCopy.IsEnabled = lanLink is not null;
 
-        if (settings.TelegramProxyLan && NetZapret.Core.PhysicalNetwork.LocalAddress() is { } lanAddress)
+        if (settings.TelegramProxyLan && lanAddress is not null)
             AddressText.Text += "\nв сети: " + lanAddress + ":" + port;
 
         int socksPort = TgWsProxy.SocksPort(settings.TelegramProxySocksPort, settings.TelegramProxyPort);
@@ -67,8 +100,8 @@ public partial class TgProxyView : UserControl
         SocksBox.Visibility = settings.TelegramProxySocks ? Visibility.Visible : Visibility.Collapsed;
 
         var socksLocal = TgWsProxy.SocksAddress(socksPort);
-        var socksLan = settings.TelegramProxyLan && NetZapret.Core.PhysicalNetwork.LocalAddress() is { } socksLanAddress
-            ? TgWsProxy.SocksAddress(socksPort, socksLanAddress.ToString())
+        var socksLan = settings.TelegramProxyLan && lanAddress is not null
+            ? TgWsProxy.SocksAddress(socksPort, lanAddress.ToString())
             : null;
         SocksText.Text = socksLan is not null
             ? $"{socksLocal}  ·  в сети: {socksLan}"
@@ -90,7 +123,6 @@ public partial class TgProxyView : UserControl
         DirectOtherWord.Text = settings.TelegramProxyDirectOther ? "вкл." : "выкл.";
 
         // Автонастройка решает за выключатель DC2 и DC4 — он только показывает её итог.
-        var tuning = NetZapret.Proxy.TgProxyTune.Load();
         AutoTune.IsChecked = settings.TelegramProxyAuto;
         AutoWord.Text = settings.TelegramProxyAuto ? "вкл." : "выкл.";
         DirectMain.IsEnabled = !settings.TelegramProxyAuto;
@@ -206,12 +238,16 @@ public partial class TgProxyView : UserControl
             _ => "Muted",
         };
 
-        PillBack.SetResourceReference(Border.BackgroundProperty, brush);
-        PillFrame.SetResourceReference(Border.BorderBrushProperty, brush);
-        PillGlyph.SetResourceReference(TextBlock.ForegroundProperty, brush);
-        PillWord.SetResourceReference(TextBlock.ForegroundProperty, brush);
-        HealthDot.SetResourceReference(System.Windows.Shapes.Shape.FillProperty, brush);
-        HealthText.SetResourceReference(TextBlock.ForegroundProperty, brush);
+        if (brush != _lastToneBrush)
+        {
+            _lastToneBrush = brush;
+            PillBack.SetResourceReference(Border.BackgroundProperty, brush);
+            PillFrame.SetResourceReference(Border.BorderBrushProperty, brush);
+            PillGlyph.SetResourceReference(TextBlock.ForegroundProperty, brush);
+            PillWord.SetResourceReference(TextBlock.ForegroundProperty, brush);
+            HealthDot.SetResourceReference(System.Windows.Shapes.Shape.FillProperty, brush);
+            HealthText.SetResourceReference(TextBlock.ForegroundProperty, brush);
+        }
 
         PillGlyph.Text = look.Tone switch
         {
@@ -229,7 +265,8 @@ public partial class TgProxyView : UserControl
         HealthNote.Visibility = look.Note.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
 
         // Мерцает живое — работает или ждёт; выключенный и сломанный стоят.
-        Pulse(look.Tone is Tone.Good or Tone.Wait);
+        _wantPulse = look.Tone is Tone.Good or Tone.Wait;
+        Pulse(_wantPulse && _seen);
     }
 
     private bool _pulsing;
@@ -347,10 +384,16 @@ public partial class TgProxyView : UserControl
         ShowState();
 
         // Прокси окна поднимается в пуле — строка состояния догонит его через секунду.
-        _ = Dispatcher.InvokeAsync(async () =>
+        _ = Task.Run(async () =>
         {
-            await Task.Delay(1500);
-            ShowLook(Describe(AppSettings.Load(AppSettings.DefaultPath)));
+            await Task.Delay(1500).ConfigureAwait(false);
+            var look = Describe(AppSettings.Load(AppSettings.DefaultPath));
+
+            _ = Dispatcher.BeginInvoke(() =>
+            {
+                if (IsLoaded)
+                    ShowLook(look);
+            });
         });
     }
 
@@ -386,8 +429,13 @@ public partial class TgProxyView : UserControl
             await Task.Run(() => NetZapret.Proxy.TgProxyTune.RoutesAsync(settings with { TelegramProxyAuto = true }, CancellationToken.None));
 
             var tuning = NetZapret.Proxy.TgProxyTune.Load();
-            TuneState.Text = NetZapret.Proxy.TgProxyTune.Describe(tuning);
-            Journal.Write("TG Proxy", "автонастройка (кнопкой): " + TuneState.Text);
+            var described = NetZapret.Proxy.TgProxyTune.Describe(tuning);
+            Journal.Write("TG Proxy", "автонастройка (кнопкой): " + described);
+
+            if (!IsLoaded)
+                return;
+
+            TuneState.Text = described;
 
             // Ключи прокси читает при запуске — тем же путём, что смена выключателя.
             if (settings.TelegramProxyAuto)
@@ -395,12 +443,14 @@ public partial class TgProxyView : UserControl
         }
         catch (Exception ex)
         {
-            TuneState.Text = "Проверка не удалась: " + ex.GetBaseException().Message;
+            if (IsLoaded)
+                TuneState.Text = "Проверка не удалась: " + ex.GetBaseException().Message;
         }
         finally
         {
             _tuning = false;
-            TuneButton.IsEnabled = true;
+            if (IsLoaded)
+                TuneButton.IsEnabled = true;
         }
     }
 
@@ -415,12 +465,13 @@ public partial class TgProxyView : UserControl
     private static string? LanLink()
     {
         var settings = AppSettings.Load(AppSettings.DefaultPath);
+        return LanLinkOf(settings, NetZapret.Core.PhysicalNetwork.LocalAddress());
+    }
 
-        return TgWsProxy.IsSecret(settings.TelegramProxySecret)
-               && NetZapret.Core.PhysicalNetwork.LocalAddress() is { } address
+    private static string? LanLinkOf(AppSettings settings, System.Net.IPAddress? address) =>
+        TgWsProxy.IsSecret(settings.TelegramProxySecret) && address is not null
             ? TgWsProxy.Link(settings.TelegramProxyPort, settings.TelegramProxySecret!, address.ToString())
             : null;
-    }
 
     private void OnCopyLan(object sender, RoutedEventArgs e)
     {
@@ -516,17 +567,22 @@ public partial class TgProxyView : UserControl
                 : domains.Count == 1 ? $"Свой воркер: {domains[0]}." : $"Своих воркеров: {domains.Count}.");
     }
 
-    private void OnWorkerGuide(object sender, RoutedEventArgs e)
+    private void OnWorkerGuide(object sender, RoutedEventArgs e) => _ = Task.Run(() =>
     {
         try
         {
-            Process.Start(new ProcessStartInfo { FileName = TgWsProxy.WorkerGuideUrl, UseShellExecute = true });
+            Process.Start(new ProcessStartInfo { FileName = TgWsProxy.WorkerGuideUrl, UseShellExecute = true })?.Dispose();
         }
         catch (Exception ex)
         {
-            Status.Text = "Не удалось открыть инструкцию: " + ex.GetBaseException().Message;
+            var msg = "Не удалось открыть инструкцию: " + ex.GetBaseException().Message;
+            _ = Dispatcher.BeginInvoke(() =>
+            {
+                if (IsLoaded)
+                    Status.Text = msg;
+            });
         }
-    }
+    });
 
     /// <summary>
     /// Пишет пути и применяет их: прокси окна перезапускается сразу, прокси
@@ -590,29 +646,36 @@ public partial class TgProxyView : UserControl
         ShowState();
     }
 
-    private string? Link()
-    {
-        var settings = AppSettings.Load(AppSettings.DefaultPath);
-
-        return TgWsProxy.IsSecret(settings.TelegramProxySecret)
+    private static string? LinkOf(AppSettings settings) =>
+        TgWsProxy.IsSecret(settings.TelegramProxySecret)
             ? TgWsProxy.Link(settings.TelegramProxyPort, settings.TelegramProxySecret!)
             : null;
-    }
+
+    private string? Link() => LinkOf(AppSettings.Load(AppSettings.DefaultPath));
 
     private void OnConnect(object sender, RoutedEventArgs e)
     {
         if (Link() is not { } link)
             return;
 
-        try
+        Status.Text = "Ссылка отправлена Telegram — подтвердите подключение в нём.";
+
+        // Запуск tg:// через ShellExecuteExW — в фоне: по логу сторожа он держал поток окна до 1,8 с.
+        _ = Task.Run(() =>
         {
-            Process.Start(new ProcessStartInfo { FileName = link, UseShellExecute = true });
-            Status.Text = "Ссылка отправлена Telegram — подтвердите подключение в нём.";
-        }
-        catch (Exception)
-        {
-            Status.Text = "Telegram не открыл ссылку — скопируйте её и нажмите в «Избранном».";
-        }
+            try
+            {
+                Process.Start(new ProcessStartInfo { FileName = link, UseShellExecute = true })?.Dispose();
+            }
+            catch (Exception)
+            {
+                _ = Dispatcher.BeginInvoke(() =>
+                {
+                    if (IsLoaded)
+                        Status.Text = "Telegram не открыл ссылку — скопируйте её и нажмите в «Избранном».";
+                });
+            }
+        });
     }
 
     private void OnCopy(object sender, RoutedEventArgs e)

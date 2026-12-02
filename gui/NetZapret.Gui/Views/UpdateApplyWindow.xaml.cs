@@ -98,6 +98,8 @@ public partial class UpdateApplyWindow : Window
         {
             if (_busy)
                 e.Cancel = true;
+            else
+                _closing?.Stop();
         };
 
         Loaded += async (_, _) => await RunAsync();
@@ -269,7 +271,7 @@ public partial class UpdateApplyWindow : Window
                 UseShellExecute = true,
                 // Обновлённая сама при автозапуске — назад в трей с движками.
                 Arguments = _options.ToTray ? UpdateInstaller.TraySwitch : string.Empty,
-            });
+            })?.Dispose();
         }
         catch (Exception ex)
         {
@@ -283,14 +285,17 @@ public partial class UpdateApplyWindow : Window
 
     private static void Open(string target)
     {
-        try
+        _ = Task.Run(() =>
         {
-            Process.Start(new ProcessStartInfo(target) { UseShellExecute = true });
-        }
-        catch (Exception)
-        {
-            // Нечем открыть — не повод ронять окно подмены.
-        }
+            try
+            {
+                Process.Start(new ProcessStartInfo(target) { UseShellExecute = true })?.Dispose();
+            }
+            catch (Exception)
+            {
+                // Нечем открыть — не повод ронять окно подмены.
+            }
+        });
     }
 
     /// <summary>«Что нового»: разделы чейнджлога, у каждого — первая строка.</summary>

@@ -75,8 +75,10 @@ public partial class YoutubeTuneWindow : Window
 
     private async void OnMeasure(object sender, RoutedEventArgs e)
     {
-        _work?.Cancel();
+        var previousWork = _work;
         _work = new CancellationTokenSource();
+        previousWork?.Cancel();
+        previousWork?.Dispose();
         var token = _work.Token;
 
         ShowSteps(0);
@@ -87,8 +89,14 @@ public partial class YoutubeTuneWindow : Window
 
         try
         {
-            var settings = AppSettings.Load(AppSettings.DefaultPath);
-            var (report, decision, why) = await Task.Run(() => VideoNodesRun.TuneAsync(settings, token), token);
+            var (report, decision, why) = await Task.Run(() =>
+            {
+                var settings = AppSettings.Load(AppSettings.DefaultPath);
+                return VideoNodesRun.TuneAsync(settings, token);
+            }, token);
+
+            if (!IsLoaded || token.IsCancellationRequested)
+                return;
 
             if (report is not null)
                 Body.Children.Add(NodesTable(report));
@@ -121,7 +129,8 @@ public partial class YoutubeTuneWindow : Window
         }
         catch (Exception ex)
         {
-            Status.Text = "Замер не вышел: " + ex.GetBaseException().Message;
+            if (IsLoaded)
+                Status.Text = "Замер не вышел: " + ex.GetBaseException().Message;
         }
         finally
         {
@@ -134,8 +143,15 @@ public partial class YoutubeTuneWindow : Window
         if (_before is not { } before || _tune is not { } tune)
             return;
 
-        var token = (_work ??= new CancellationTokenSource()).Token;
-        var previous = AppSettings.Load(AppSettings.DefaultPath).Youtube;
+        if (_work is null || _work.IsCancellationRequested)
+        {
+            _work?.Dispose();
+            _work = new CancellationTokenSource();
+        }
+
+        var token = _work.Token;
+        var currentSettings = AppSettings.Load(AppSettings.DefaultPath);
+        var previous = currentSettings.Youtube;
         _previous = previous;
         _applied = true;
 
@@ -150,7 +166,7 @@ public partial class YoutubeTuneWindow : Window
 
             // Строка winws2 та же — движки не трогаем и не перемеряем: разница двух прогонов
             // одной строки — только разброс.
-            if (YoutubeAddon.SameLine(previous, tune, VideoNodesRun.PresetHasRecipe(AppSettings.Load(AppSettings.DefaultPath))))
+            if (YoutubeAddon.SameLine(previous, tune, VideoNodesRun.PresetHasRecipe(currentSettings)))
             {
                 ShowSteps(3);
                 Status.Text = "Записано. В работе десинка ничего не меняется — движки не перезапускались.";
@@ -160,6 +176,9 @@ public partial class YoutubeTuneWindow : Window
 
             Status.Text = "Записано. Перезапускаю движки…";
             var restarted = await EngineControl.RestartAsync("автонастройка YouTube", token);
+
+            if (!IsLoaded || token.IsCancellationRequested)
+                return;
 
             if (!restarted.Ok)
             {
@@ -172,13 +191,22 @@ public partial class YoutubeTuneWindow : Window
 
             if (!await VideoNodesRun.WaitDesyncAsync(TimeSpan.FromSeconds(40), token))
             {
+                if (!IsLoaded)
+                    return;
+
                 YoutubeTuneLog.Failed("десинк не поднялся за 40 с после перезапуска — перезамер не делался", "окно");
                 Status.Text = "Десинк не поднялся за 40 секунд — перемерить нечем. Настройка записана; проверьте «Перемерить», когда движки поднимутся.";
                 return;
             }
 
+            if (!IsLoaded)
+                return;
+
             Status.Text = "Перемеряю узлы, около 20 секунд…";
             var (after, _) = await Task.Run(() => VideoNodesRun.MeasureAsync(AppSettings.Load(AppSettings.DefaultPath), token), token);
+
+            if (!IsLoaded || token.IsCancellationRequested)
+                return;
 
             if (after is null)
             {
@@ -210,6 +238,10 @@ public partial class YoutubeTuneWindow : Window
             Changed?.Invoke();
             Status.Text = "Стало хуже — возвращаю прежнее и перезапускаю движки…";
             var back = await EngineControl.RestartAsync("автонастройка YouTube: откат", token);
+
+            if (!IsLoaded)
+                return;
+
             Status.Text = back.Ok
                 ? "Стало хуже — прежнее возвращено."
                 : "Стало хуже — прежнее записано, но движки не перезапустились: " + back.Message;
@@ -219,12 +251,15 @@ public partial class YoutubeTuneWindow : Window
         }
         catch (Exception ex)
         {
-            Status.Text = "Не вышло: " + ex.GetBaseException().Message;
+            if (IsLoaded)
+                Status.Text = "Не вышло: " + ex.GetBaseException().Message;
         }
         finally
         {
             Remeasure.IsEnabled = true;
-            ShowRollback();
+
+            if (IsLoaded)
+                ShowRollback();
         }
     }
 
@@ -256,16 +291,21 @@ public partial class YoutubeTuneWindow : Window
             Status.Text = $"Откат: {said}. Перезапускаю движки…";
 
             var restarted = await EngineControl.RestartAsync("автонастройка YouTube: откат кнопкой", CancellationToken.None);
-            Status.Text = restarted.Ok ? $"Откат: {said}." : $"Откат записан ({said}), но движки не перезапустились: {restarted.Message}";
+
+            if (IsLoaded)
+                Status.Text = restarted.Ok ? $"Откат: {said}." : $"Откат записан ({said}), но движки не перезапустились: {restarted.Message}";
         }
         catch (Exception ex)
         {
-            Status.Text = "Откат не вышел: " + ex.GetBaseException().Message;
+            if (IsLoaded)
+                Status.Text = "Откат не вышел: " + ex.GetBaseException().Message;
         }
         finally
         {
             Rollback.IsEnabled = true;
-            ShowRollback();
+
+            if (IsLoaded)
+                ShowRollback();
         }
     }
 

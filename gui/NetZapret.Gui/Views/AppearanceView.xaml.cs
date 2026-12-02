@@ -99,7 +99,7 @@ public partial class AppearanceView : UserControl
         }
 
         // Пока раскодировалось, плитки могли показать заново — другой темой.
-        if (shown == _tilesShown)
+        if (IsLoaded && shown == _tilesShown)
             ThemeList.ItemsSource = Tiles(loads, current, decode: false);
     }
 
@@ -425,10 +425,12 @@ public partial class AppearanceView : UserControl
         {
             var result = Themes.Apply(id);
 
+            var settings = AppSettings.Load(AppSettings.DefaultPath);
+
             if (result.Ok)
             {
-                (AppSettings.Load(AppSettings.DefaultPath) with { Theme = id })
-                    .Save(AppSettings.DefaultPath);
+                settings = settings with { Theme = id };
+                settings.Save(AppSettings.DefaultPath);
 
                 Status.Text = string.Empty;
             }
@@ -438,7 +440,7 @@ public partial class AppearanceView : UserControl
                     + (result.Problems.Count > 3 ? $" и ещё {result.Problems.Count - 3}." : ".");
             }
 
-            ShowTheme(AppSettings.Load(AppSettings.DefaultPath));
+            ShowTheme(settings);
         }
         catch (Exception ex)
         {
@@ -591,15 +593,22 @@ public partial class AppearanceView : UserControl
 
     private void OnThemesFolder(object sender, RoutedEventArgs e)
     {
-        try
+        _ = Task.Run(() =>
         {
-            Directory.CreateDirectory(ThemeLoader.DefaultRoot);
-            Process.Start(new ProcessStartInfo { FileName = ThemeLoader.DefaultRoot, UseShellExecute = true });
-        }
-        catch (Exception ex)
-        {
-            Status.Text = "Не удалось открыть папку тем: " + ex.GetBaseException().Message;
-        }
+            try
+            {
+                Directory.CreateDirectory(ThemeLoader.DefaultRoot);
+                Process.Start(new ProcessStartInfo { FileName = ThemeLoader.DefaultRoot, UseShellExecute = true })?.Dispose();
+            }
+            catch (Exception ex)
+            {
+                _ = Dispatcher.BeginInvoke(() =>
+                {
+                    if (IsLoaded)
+                        Status.Text = "Не удалось открыть папку тем: " + ex.GetBaseException().Message;
+                });
+            }
+        });
     }
 
 }

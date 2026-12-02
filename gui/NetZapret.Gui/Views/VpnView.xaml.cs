@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.IO;
 using System.Net.Http;
@@ -326,7 +327,7 @@ public sealed class SubRow : System.ComponentModel.INotifyPropertyChanged
 /// </remarks>
 public partial class VpnView : UserControl
 {
-    private readonly ServerHealthCache _health = ServerHealthCache.Load();
+    private ServerHealthCache _health = ServerHealthCache.Load();
 
     private SubscriptionBook _book = new();
     private List<SubRow> _rows = [];
@@ -343,6 +344,12 @@ public partial class VpnView : UserControl
 
     /// <summary>Чтение подписок.</summary>
     private CancellationTokenSource? _reading;
+
+    /// <summary>Поколение чтения подписок: старое отменённое чтение не трогает UI нового.</summary>
+    private int _loadGen;
+
+    /// <summary>Защита от двойного нажатия проверки WARP.</summary>
+    private bool _checkingWarp;
 
     /// <summary>Сортировать по задержке, а не по порядку подписки.</summary>
     private bool _byLatency;
@@ -393,6 +400,7 @@ public partial class VpnView : UserControl
 
         Unloaded += (_, _) =>
         {
+            _reshowTimer?.Stop();
             _work?.Cancel();
             _reading?.Cancel();
         };
@@ -435,8 +443,15 @@ public partial class VpnView : UserControl
     /// что сказано в настройках, строка это называет.
     /// </para>
     /// </remarks>
-    /// <summary>Что движок ответил в последний раз: выход и выбран ли он сам.</summary>
-    private (bool Running, string? Server, bool Automatic) _live;
+    /// <summary>Что движок и надзор ответили в последний раз — собрано в фоне, без диска на UI-потоке.</summary>
+    private (bool Running, string? Server, bool Automatic, bool DesyncOnly, string? StandInRemark, bool WarpRegFailing) _live;
+
+    private IReadOnlyList<ExitSeen>? _recentEntries;
+    private string? _currentDotKey;
+    private string? _warpDotKey;
+    private string? _localProxyDotKey;
+    private string? _shownFlagKey;
+    private readonly Dictionary<string, ImageBrush> _flagBrushes = new(StringComparer.OrdinalIgnoreCase);
 
     private bool _asking;
 
@@ -445,44 +460,50 @@ public partial class VpnView : UserControl
         if (!IsLoaded || _pickBase.Length == 0)
             return;
 
-        if (!EnginesRunning)
-        {
-            // «Движки остановлены» говорит карточка выхода — здесь не повторяем.
-            ShowPickLine(_pickBase);
-            bool wasRunning = _live.Running;
-            _live = (false, null, false);
-
-            if (wasRunning)
-                Reshow();
-            else
-                ShowCurrent();
-
-            return;
-        }
-
         // Опрос чаще, чем движок иной раз отвечает: не копим вопросы в очередь.
         if (_asking)
             return;
 
         _asking = true;
-        (string? server, bool automatic) answer;
+        (bool Running, string? Server, bool Automatic, bool DesyncOnly, string? StandInRemark, bool WarpRegFailing, IReadOnlyList<ExitSeen> Recent) snap;
 
         try
         {
-            answer = await TunnelStatus.CurrentExitAsync(CancellationToken.None);
+            snap = await Task.Run(async () =>
+            {
+                var state = SupervisorState.Load(SupervisorState.DefaultPath);
+                bool alive = state is not null && state.IsSupervisorAlive();
+                bool running = alive && state!.Services.Any(s => s.Name == "sing-box");
+                bool desyncOnly = alive && !running;
+                string? remark = running
+                    ? state!.Services.FirstOrDefault(s => s.Name == "sing-box")?.Remark
+                    : null;
+
+                (string? server, bool automatic) = running
+                    ? await TunnelStatus.CurrentExitAsync(CancellationToken.None).ConfigureAwait(false)
+                    : (null, false);
+
+                bool warpFailing = running && AppSettings.Load(AppSettings.DefaultPath).WarpEnabled
+                    && Warp.RegistrationFailing(EngineLog.DefaultPath);
+
+                var recent = ExitHistory.Recent(5);
+                return (running, server, automatic, desyncOnly, remark, warpFailing, recent);
+            });
         }
         finally
         {
             _asking = false;
         }
 
-        var (server, automatic) = answer;
-
         if (!IsLoaded)
             return;
 
-        bool moved = _live.Server != server || !_live.Running;
-        _live = (true, server, automatic);
+        _recentEntries = snap.Recent;
+
+        bool moved = _live.Server != snap.Server
+            || _live.Running != snap.Running
+            || _live.WarpRegFailing != snap.WarpRegFailing;
+        _live = (snap.Running, snap.Server, snap.Automatic, snap.DesyncOnly, snap.StandInRemark, snap.WarpRegFailing);
 
         // «Сейчас» у строки выхода — переезжает вместе с ним.
         if (moved)
@@ -526,7 +547,7 @@ public partial class VpnView : UserControl
     /// </remarks>
     private async Task ProbeExitAsync()
     {
-        var (running, tag, _) = _live;
+        var (running, tag, _, _, _, _) = _live;
 
         if (!running || tag is null || _probing || _measuring.Count > 0
             || tag.StartsWith("auto", StringComparison.OrdinalIgnoreCase) || tag == TunnelBypass.DirectTag)
@@ -543,10 +564,13 @@ public partial class VpnView : UserControl
 
         try
         {
-            var settings = AppSettings.Load(AppSettings.DefaultPath);
+            var delay = await Task.Run(async () =>
+            {
+                var settings = AppSettings.Load(AppSettings.DefaultPath);
 
-            using var api = new ClashApi();
-            var delay = await api.MeasureAsync(tag, Ping.UrlOf(settings), Ping.TimeoutOf(settings), CancellationToken.None);
+                using var api = new ClashApi();
+                return await api.MeasureAsync(tag, Ping.UrlOf(settings), Ping.TimeoutOf(settings), CancellationToken.None).ConfigureAwait(false);
+            });
 
             if (!IsLoaded)
                 return;
@@ -572,11 +596,6 @@ public partial class VpnView : UserControl
         return passed.TotalSeconds < 60 ? $"{Math.Max(0, passed.TotalSeconds):0} с" : $"{passed.TotalMinutes:0} мин";
     }
 
-    /// <summary>Примечание надзора о туннеле: «временная замена…»; <c>null</c> — нет.</summary>
-    private static string? StandInRemark() =>
-        SupervisorState.Load(SupervisorState.DefaultPath)?.Services
-            .FirstOrDefault(s => s.Name == "sing-box")?.Remark;
-
     /// <summary>
     /// Карточка текущего сервера: флаг, имя, откуда он и в каком состоянии.
     /// </summary>
@@ -587,10 +606,10 @@ public partial class VpnView : UserControl
     /// обещание автоподбора. Подписка, протокол и задержка — из пула
     /// и замеров: по тегу пула сервер находится однозначно.
     /// </remarks>
-    private void ShowCurrent()
+    private void ShowCurrent(AppSettings? loadedSettings = null)
     {
-        var settings = AppSettings.Load(AppSettings.DefaultPath);
-        var (running, live, automatic) = _live;
+        var settings = loadedSettings ?? AppSettings.Load(AppSettings.DefaultPath);
+        var (running, live, _, desyncOnlyLive, standInRemark, _) = _live;
 
         // При включённом WARP закреплён он (Warp.PreferredExit).
         var preferred = Warp.PreferredExit(settings);
@@ -605,7 +624,7 @@ public partial class VpnView : UserControl
         if (choosing)
             tag = null;
 
-        bool desyncOnly = !running && DesyncOnly;
+        bool desyncOnly = !running && desyncOnlyLive;
 
         CurrentCaption.Text = running
             ? "Сейчас трафик идёт через"
@@ -653,7 +672,7 @@ public partial class VpnView : UserControl
                 : TunnelStatus.Standing(tag, preferred) switch
                 {
                     ExitStanding.Pinned => tag == Warp.MasqueTag ? "Включён WARP." : "Закреплён вами.",
-                    ExitStanding.Other => StandInRemark() is { } remark
+                    ExitStanding.Other => standInRemark is { Length: > 0 } remark
                         ? char.ToUpper(remark[0]) + remark[1..] + "."
                         : "Выбор в настройках ещё не применён — перезапустите движки.",
                     _ => "Выбран автоподбором.",
@@ -675,8 +694,13 @@ public partial class VpnView : UserControl
         // Метка состояния: зелёная, пока выход отвечает; красная — не ответил
         // на последнюю проверку; без проверки — по тому, работают ли движки.
         var key = probe is { Ok: false } ? "Danger" : running ? "Accent" : "Faint";
-        CurrentDot.SetResourceReference(System.Windows.Shapes.Shape.FillProperty, key);
-        CurrentState.SetResourceReference(TextBlock.ForegroundProperty, key);
+        if (key != _currentDotKey)
+        {
+            _currentDotKey = key;
+            CurrentDot.SetResourceReference(System.Windows.Shapes.Shape.FillProperty, key);
+            CurrentState.SetResourceReference(TextBlock.ForegroundProperty, key);
+        }
+
         CurrentState.Text = probe switch
         {
             { Ok: true, Ms: { } ms } => $"Отвечает · {ms:0} мс",
@@ -730,15 +754,19 @@ public partial class VpnView : UserControl
             _ => transport,
         };
 
-        var parts = new[] { security, transport }.Where(p => !string.IsNullOrEmpty(p));
-        var text = string.Join(" ", parts);
+        if (string.IsNullOrEmpty(security))
+            return string.IsNullOrEmpty(transport) ? "—" : transport;
 
-        return text.Length > 0 ? text : "—";
+        return string.IsNullOrEmpty(transport) ? security : $"{security} {transport}";
     }
 
     /// <summary>У WARP вместо флага логотип Cloudflare (01.10 — облачко: на месте флага стояла точка).</summary>
     private void ShowCloud()
     {
+        if (_shownFlagKey == "\0cloud")
+            return;
+
+        _shownFlagKey = "\0cloud";
         CurrentFlag.SetResourceReference(Border.BackgroundProperty, "Raised");
         CurrentCountry.Text = string.Empty;
         CurrentCloud.Visibility = Visibility.Visible;
@@ -747,13 +775,24 @@ public partial class VpnView : UserControl
     /// <summary>Флаг картинкой, а нет картинки — буквами страны.</summary>
     private void ShowFlag(string country)
     {
+        if (_shownFlagKey == country)
+            return;
+
+        _shownFlagKey = country;
         CurrentCloud.Visibility = Visibility.Collapsed;
 
         var flag = country.Length == 2 ? FlagImages.For(country) : null;
 
         if (flag is not null)
         {
-            CurrentFlag.Background = new ImageBrush(flag) { Stretch = Stretch.UniformToFill };
+            if (!_flagBrushes.TryGetValue(country, out var brush))
+            {
+                brush = new ImageBrush(flag) { Stretch = Stretch.UniformToFill };
+                brush.Freeze();
+                _flagBrushes[country] = brush;
+            }
+
+            CurrentFlag.Background = brush;
             CurrentCountry.Text = string.Empty;
         }
         else
@@ -780,7 +819,11 @@ public partial class VpnView : UserControl
         // начали стирать при удалении (30.09). Пустая книга не в счёт: так же
         // выглядит испорченный файл, и чистка по ней стёрла бы всё.
         if (_book.Entries.Count > 0)
-            KeepReserves(_book, settings);
+        {
+            var bookCopy = _book;
+            var settingsCopy = settings;
+            _ = Task.Run(() => KeepReserves(bookCopy, settingsCopy));
+        }
 
         _rows = _book.Entries
             .Select(entry => new SubRow
@@ -822,10 +865,13 @@ public partial class VpnView : UserControl
         // при каждом заходе, отменял этим общий токен — и замер, начатый
         // секундой раньше, обрывался на первом же сервере. Снаружи выглядело
         // как «кнопка срабатывает не всегда».
-        _reading?.Cancel();
+        var prevReading = _reading;
         _reading = new CancellationTokenSource();
+        prevReading?.Cancel();
+        prevReading?.Dispose();
 
         var token = _reading.Token;
+        int gen = ++_loadGen;
 
         RefreshButton.IsEnabled = false;
 
@@ -862,9 +908,15 @@ public partial class VpnView : UserControl
 
                 everyRead &= await FillAsync(row, settings, token, force);
 
-                waiting.Remove(row.Entry.Name);
-                ShowWaiting();
+                if (gen == _loadGen && IsLoaded)
+                {
+                    waiting.Remove(row.Entry.Name);
+                    ShowWaiting();
+                }
             });
+
+            if (gen != _loadGen || !IsLoaded)
+                return;
 
             // Теги пула — до чистки замеров: замеры подписок в работе лежат
             // под ними, и чистка по исходным тегам выбросила бы их.
@@ -895,12 +947,16 @@ public partial class VpnView : UserControl
         }
         catch (OperationCanceledException)
         {
-            Status.Text = "Чтение прервано.";
+            if (gen == _loadGen && IsLoaded)
+                Status.Text = "Чтение прервано.";
         }
         finally
         {
-            RefreshButton.IsEnabled = true;
-            Redraw();
+            if (gen == _loadGen && IsLoaded)
+            {
+                RefreshButton.IsEnabled = true;
+                Redraw(settings);
+            }
         }
     }
 
@@ -1095,7 +1151,7 @@ public partial class VpnView : UserControl
     /// её из запаса; метка у совпавшего имени тогда может разойтись до
     /// следующего чтения — это известное ограничение.
     /// </remarks>
-    private void ApplyPool(AppSettings settings)
+    private void ApplyPool(AppSettings settings, bool redraw = true)
     {
         var working = _rows.Where(r => r.Active && r.Raw.Count > 0).ToList();
         var tags = SubscriptionPool.Tag(working.Select(r => (r.Entry.Name, r.Raw)).ToList());
@@ -1152,8 +1208,11 @@ public partial class VpnView : UserControl
             row.Servers = InChosenOrder(row.AsGiven);
         }
 
-        Redraw();
-        ShowCurrent();
+        if (redraw)
+        {
+            Redraw(settings);
+            ShowCurrent(settings);
+        }
     }
 
     private IReadOnlyList<ServerRow> Rows(
@@ -1228,7 +1287,7 @@ public partial class VpnView : UserControl
         var empty = (Brush)FindResource("Border");
         Brush Bar(int n) => n <= bars ? color : empty;
 
-        var (running, live, _) = _live;
+        var (running, live, _, _, _, _) = _live;
 
         return server with
         {
@@ -1431,9 +1490,9 @@ public partial class VpnView : UserControl
         NarrowShown = wide ? Visibility.Collapsed : Visibility.Visible;
     }
 
-    private void Redraw()
+    private void Redraw(AppSettings? loadedSettings = null)
     {
-        var settings = AppSettings.Load(AppSettings.DefaultPath);
+        var settings = loadedSettings ?? AppSettings.Load(AppSettings.DefaultPath);
 
         // Пулы — из тех же строк подписок, уже раскрашенных.
         ShowPools(settings);
@@ -1520,8 +1579,8 @@ public partial class VpnView : UserControl
                 .ToList();
         }
 
-        Redraw();
-        ShowCurrent();
+        Redraw(settings);
+        ShowCurrent(settings);
     }
 
     /// <summary>Хвост подписи сервера: возраст замера или «идёт замер».</summary>
@@ -1596,29 +1655,49 @@ public partial class VpnView : UserControl
     /// отставал бы от правды. Перерисовка только при изменении: полный
     /// перебор строк раз в несколько секунд дёргал окно (24.09).
     /// </remarks>
+    private bool _refreshingMeasures;
+
     private async Task RefreshMeasuresAsync()
     {
-        if (_freshTick++ % FreshEvery != 0 || _measuring.Count > 0)
+        if (_freshTick++ % FreshEvery != 0 || _measuring.Count > 0 || _refreshingMeasures)
             return;
 
-        var before = Stamp();
+        _refreshingMeasures = true;
 
-        _health.Reload();
-
-        if (EnginesRunning)
+        try
         {
-            using var api = new ClashApi();
+            var before = Stamp();
 
-            if (await api.HistoryAsync(CancellationToken.None) is { } history)
-                _engine = history;
+            var (freshHealth, freshEngine) = await Task.Run(async () =>
+            {
+                var health = ServerHealthCache.Load();
+                IReadOnlyDictionary<string, (double Ms, DateTimeOffset At)> engine =
+                    new Dictionary<string, (double, DateTimeOffset)>();
+
+                if (EnginesRunning)
+                {
+                    using var api = new ClashApi();
+
+                    if (await api.HistoryAsync(CancellationToken.None).ConfigureAwait(false) is { } history)
+                        engine = history;
+                }
+
+                return (health, engine);
+            });
+
+            if (!IsLoaded || _measuring.Count > 0)
+                return;
+
+            _health = freshHealth;
+            _engine = freshEngine;
+
+            if (Stamp() != before)
+                Reshow();
         }
-        else
+        finally
         {
-            _engine = new Dictionary<string, (double, DateTimeOffset)>();
+            _refreshingMeasures = false;
         }
-
-        if (Stamp() != before)
-            Reshow();
     }
 
     /// <summary>Отпечаток всех замеров — чтобы понять, есть ли что перерисовывать.</summary>
@@ -1731,10 +1810,17 @@ public partial class VpnView : UserControl
         WarpCard.Visibility = settings.WarpCardShown ? Visibility.Visible : Visibility.Collapsed;
 
         bool on = settings.WarpEnabled;
+        bool running = _live.Running;
 
         WarpSwitch.IsChecked = on;
         WarpWord.Text = on ? "Включён" : "Выключен";
-        WarpDot.SetResourceReference(System.Windows.Shapes.Shape.FillProperty, on ? "Accent" : "Faint");
+
+        var warpKey = on ? "Accent" : "Faint";
+        if (warpKey != _warpDotKey)
+        {
+            _warpDotKey = warpKey;
+            WarpDot.SetResourceReference(System.Windows.Shapes.Shape.FillProperty, warpKey);
+        }
 
         var exit = Warp.Exits()[0];
         var measured = Seen(exit.Tag) is { Success: true, LatencyMs: { } ms } ? $" · {ms:0} мс" : string.Empty;
@@ -1742,7 +1828,7 @@ public partial class VpnView : UserControl
         // Учётная запись не заводится — сказать, что делать (07.11, совет из чата:
         // регистрация проходит через другой VPN, дальше WARP живёт на записи
         // в кэше движка). Сам совет у нас не проверялся.
-        bool stuck = on && EnginesRunning && Warp.RegistrationFailing(EngineLog.DefaultPath);
+        bool stuck = on && running && _live.WarpRegFailing;
 
         // Выключенный — строки нет: что такое WARP, говорит подсказка «i».
         WarpLine.Text = stuck
@@ -1756,10 +1842,10 @@ public partial class VpnView : UserControl
 
         // Замер — руками движка, а он знает WARP, только когда тот в конфиге.
         // Кнопка на месте всегда: пропадая, она не говорила, почему её нет.
-        WarpCheckButton.IsEnabled = on && EnginesRunning;
+        WarpCheckButton.IsEnabled = on && running && !_checkingWarp;
         WarpCheckButton.ToolTip = !on
             ? "Замер пинга WARP — когда он включён и движки работают"
-            : EnginesRunning
+            : running
                 ? "Замерить пинг WARP"
                 : "Замер пинга WARP — когда движки работают";
 
@@ -2032,7 +2118,8 @@ public partial class VpnView : UserControl
 
             // Метки пула зависят от того, кто в работе: вторая подписка
             // с тем же именем сервера добавляет метку и первой.
-            ApplyPool(AppSettings.Load(AppSettings.DefaultPath));
+            var settings = AppSettings.Load(AppSettings.DefaultPath);
+            ApplyPool(settings, redraw: false);
             Reshow();
 
             int inPool = _rows.Count(r => r.Active);
@@ -2042,7 +2129,7 @@ public partial class VpnView : UserControl
                   + "Применится при следующем запуске движков."
                 : inPool == 0
                     ? $"«{name}» выведена из работы, и в работе не осталось ни одной — VPN будет "
-                      + (AppSettings.Load(AppSettings.DefaultPath).WarpEnabled ? "только через WARP." : "недоступен.")
+                      + (settings.WarpEnabled ? "только через WARP." : "недоступен.")
                     : $"«{name}» выведена из работы. В работе подписок: {inPool}. "
                       + "Применится при следующем запуске движков.";
 
@@ -2194,14 +2281,22 @@ public partial class VpnView : UserControl
             || pick(row) is not { } url)
             return;
 
-        try
+        _ = Task.Run(() =>
         {
-            System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo { FileName = url, UseShellExecute = true });
-        }
-        catch (Exception ex)
-        {
-            Status.Text = "Ссылку открыть не вышло: " + ex.GetBaseException().Message;
-        }
+            try
+            {
+                System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo { FileName = url, UseShellExecute = true })?.Dispose();
+            }
+            catch (Exception ex)
+            {
+                var msg = "Ссылку открыть не вышло: " + ex.GetBaseException().Message;
+                _ = Dispatcher.BeginInvoke(() =>
+                {
+                    if (IsLoaded)
+                        Status.Text = msg;
+                });
+            }
+        });
     }
 
     private async void OnRefreshOne(object sender, RoutedEventArgs e)
@@ -2499,7 +2594,7 @@ public partial class VpnView : UserControl
             // Только если она и правда нашлась и убрана: иначе книга могла
             // прочитаться пустой из-за порчи, и стёрлись бы запасы всех.
             if (removed is not null)
-                KeepReserves(SubscriptionBook.Load(), AppSettings.Load(AppSettings.DefaultPath));
+                _ = Task.Run(() => KeepReserves(SubscriptionBook.Load(), AppSettings.Load(AppSettings.DefaultPath)));
 
             _ = LoadAsync();
         }
@@ -2732,9 +2827,12 @@ public partial class VpnView : UserControl
             return;
         }
 
-        _work?.Cancel();
+        var prevWork = _work;
         _work = new CancellationTokenSource();
+        prevWork?.Cancel();
+        prevWork?.Dispose();
 
+        var token = _work.Token;
         _sweeping = true;
         _stoppedByHand = false;
 
@@ -2756,52 +2854,73 @@ public partial class VpnView : UserControl
         Reshow();
 
         int done = 0;
+        var completed = new ConcurrentQueue<string>();
+        int drainScheduled = 0;
+        bool enginesRunning = _live.Running;
+
+        void DrainCompleted()
+        {
+            Volatile.Write(ref drainScheduled, 0);
+
+            if (!IsLoaded)
+                return;
+
+            bool any = false;
+            while (completed.TryDequeue(out var finished))
+            {
+                _measuring.Remove(finished);
+                any = true;
+            }
+
+            if (!any)
+                return;
+
+            int count = Volatile.Read(ref done);
+            Progress.Value = count;
+
+            // Счёт и на кнопке тоже. Полоса и строка состояния
+            // стоят вверху раздела, а смотрят во время замера
+            // на список серверов — и оттуда их попросту не видно.
+            if (!_stoppedByHand)
+                MeasureButton.Content = $"Остановить · {count} из {servers.Count}";
+
+            Status.Text = $"Измерено {count} из {servers.Count}…";
+            ReshowSoon();
+        }
 
         try
         {
-            // Замер — в библиотеке (ServerSweep): его же зовёт запуск программы,
-            // когда в «Настройках туннеля» включён «Замер всех серверов при запуске».
-            // Движок меряет свои выходы сам, на вход не больше двух разом
-            // (ServerSweep.PerEntry); пробник — до восьми разом.
-            int alive = await ServerSweep.RunAsync(
+            // Замер целиком в пуле, а ответы сливаются в UI-поток пачками через
+            // неблокирующий BeginInvoke: раньше Dispatcher.Invoke + синхронный старт
+            // ServerSweep.RunAsync подвешивали вкладку до 2,9 с (по логу сторожа).
+            int alive = await Task.Run(() => ServerSweep.RunAsync(
                 servers,
                 singBox,
-                EnginesRunning,
+                enginesRunning || EnginesRunning,
                 _health,
                 tag =>
                 {
-                    // Обновляем на каждом ответе: проверка идёт полминуты,
-                    // и таблица, оживающая на глазах, куда честнее полосы
-                    // загрузки, которая ничего не измеряет.
-                    Dispatcher.Invoke(() =>
-                    {
-                        done++;
-                        Progress.Value = done;
-                        _measuring.Remove(tag);
+                    Interlocked.Increment(ref done);
+                    completed.Enqueue(tag);
 
-                        // Счёт и на кнопке тоже. Полоса и строка состояния
-                        // стоят вверху раздела, а смотрят во время замера
-                        // на список серверов — и оттуда их попросту не видно.
-                        if (!_stoppedByHand)
-                            MeasureButton.Content = $"Остановить · {done} из {servers.Count}";
-
-                        Status.Text = $"Измерено {done} из {servers.Count}…";
-                        ReshowSoon();
-                    });
+                    if (Interlocked.Exchange(ref drainScheduled, 1) == 0)
+                        _ = Dispatcher.BeginInvoke(DrainCompleted, DispatcherPriority.Background);
                 },
-                _work.Token,
+                token,
                 settings,
-                SelectorGroup);
+                SelectorGroup), token);
 
-            Status.Text = $"Отвечают {alive} из {servers.Count}. Замер сохранён — меню увидит те же цифры.";
+            if (IsLoaded)
+                Status.Text = $"Отвечают {alive} из {servers.Count}. Замер сохранён — меню увидит те же цифры.";
         }
         catch (OperationCanceledException) when (_stoppedByHand)
         {
             // Остановлен кнопкой — замеренное до того не пропадает.
-            _health.Save();
+            await Task.Run(() => _health.Save());
 
-            Status.Text = $"Замер остановлен на {done} из {servers.Count}: замеренное сохранено, "
-                + "у остальных серверов — прежние замеры.";
+            if (IsLoaded)
+                Status.Text = $"Замер остановлен на {Volatile.Read(ref done)} из {servers.Count}: замеренное сохранено, "
+                    + "у остальных серверов — прежние замеры.";
         }
         catch (OperationCanceledException)
         {
@@ -2809,31 +2928,41 @@ public partial class VpnView : UserControl
             // и это единственное объяснение тому, почему у соседних серверов
             // одной подписки замеры разного возраста. Молчаливое «прервано»
             // оставляло человека гадать, что сломалось.
-            Status.Text = $"Замер прерван на {done} из {servers.Count}. Он останавливается, "
-                + "когда уходишь с вкладки: иначе движки проверки остались бы работать "
-                + "без окна. Остальные серверы сохранили прежние замеры.";
+            if (IsLoaded)
+                Status.Text = $"Замер прерван на {Volatile.Read(ref done)} из {servers.Count}. Он останавливается, "
+                    + "когда уходишь с вкладки: иначе движки проверки остались бы работать "
+                    + "без окна. Остальные серверы сохранили прежние замеры.";
         }
         catch (Exception ex)
         {
-            Status.Text = "Замер не удался: " + ex.GetBaseException().Message;
+            if (IsLoaded)
+                Status.Text = "Замер не удался: " + ex.GetBaseException().Message;
         }
         finally
         {
             _sweeping = false;
             _stoppedByHand = false;
 
-            MeasureButton.IsEnabled = true;
-            MeasureButton.Content = "Замерить все";
-
-            Progress.Visibility = Visibility.Collapsed;
+            if (_work is { } active && active.Token == token)
+            {
+                active.Dispose();
+                _work = null;
+            }
 
             // Незамеренные остались бы с подписью «идёт замер» навсегда,
             // если прогон прервали на середине.
             _measuring.Clear();
-
-            ShowBusy([]);
             _reshowTimer?.Stop();
-            Reshow();
+
+            if (IsLoaded)
+            {
+                MeasureButton.IsEnabled = true;
+                MeasureButton.Content = "Замерить все";
+                Progress.Visibility = Visibility.Collapsed;
+
+                ShowBusy([]);
+                Reshow();
+            }
         }
     }
 
@@ -2842,11 +2971,20 @@ public partial class VpnView : UserControl
     /// </summary>
     private async Task MeasureThroughEngineAsync(IEnumerable<ProxyServer> servers)
     {
-        if (!EnginesRunning)
-            return;
+        var list = servers as IReadOnlyList<ProxyServer> ?? servers.ToList();
 
-        await ServerSweep.ThroughEngineAsync(servers, _health, CancellationToken.None, AppSettings.Load(AppSettings.DefaultPath));
-        Reshow();
+        bool ran = await Task.Run(async () =>
+        {
+            if (!EnginesRunning)
+                return false;
+
+            await ServerSweep.ThroughEngineAsync(
+                list, _health, CancellationToken.None, AppSettings.Load(AppSettings.DefaultPath)).ConfigureAwait(false);
+            return true;
+        });
+
+        if (ran && IsLoaded)
+            Reshow();
     }
 
     /// <summary>Работают ли движки прямо сейчас.</summary>
@@ -2888,12 +3026,19 @@ public partial class VpnView : UserControl
     /// </remarks>
     private async void OnCheckWarp(object sender, RoutedEventArgs e)
     {
+        if (_checkingWarp)
+            return;
+
+        _checkingWarp = true;
         WarpCheckButton.IsEnabled = false;
         Status.Text = "Спрашиваю движок о задержке WARP…";
 
         try
         {
             await MeasureThroughEngineAsync(Warp.Exits());
+
+            if (!IsLoaded)
+                return;
 
             var known = Warp.Exits()
                 .Select(s => (s.Tag, Health: _health.Find(s.Tag)))
@@ -2906,8 +3051,10 @@ public partial class VpnView : UserControl
         }
         finally
         {
-            WarpCheckButton.IsEnabled = true;
-            ShowWarp(AppSettings.Load(AppSettings.DefaultPath));
+            _checkingWarp = false;
+
+            if (IsLoaded)
+                ShowWarp(AppSettings.Load(AppSettings.DefaultPath));
         }
     }
 
@@ -3139,10 +3286,12 @@ public partial class VpnView : UserControl
         Brush On(bool on, string key) => (Brush)FindResource(on ? "OnAccent" : key);
     }
 
+    private static readonly string[] ShortCuts = [" — ", " | ", " - ", " · "];
+
     /// <summary>Короткое имя для плитки: «Эстония — TLS XHTTP» → «Эстония».</summary>
     private static string Short(string name)
     {
-        foreach (var cut in new[] { " — ", " | ", " - ", " · " })
+        foreach (var cut in ShortCuts)
         {
             int at = name.IndexOf(cut, StringComparison.Ordinal);
 
@@ -3235,7 +3384,7 @@ public partial class VpnView : UserControl
     /// <summary>«Недавние серверы»: последние разные выходы из журнала, свежие первыми.</summary>
     private void ShowRecent(string? current)
     {
-        var recent = ExitHistory.Recent(5);
+        var recent = _recentEntries ?? ExitHistory.Recent(5);
 
         // Перерисовка — только когда что-то поменялось: карточка выхода
         // обновляется раз в три секунды, а список — редко.
@@ -3325,7 +3474,14 @@ public partial class VpnView : UserControl
 
         LocalProxySwitch.IsChecked = on;
         LocalProxyWord.Text = on ? "Включён" : "Выключен";
-        LocalProxyDot.SetResourceReference(System.Windows.Shapes.Shape.FillProperty, on ? "Accent" : "Faint");
+
+        var dotKey = on ? "Accent" : "Faint";
+
+        if (_localProxyDotKey != dotKey)
+        {
+            _localProxyDotKey = dotKey;
+            LocalProxyDot.SetResourceReference(System.Windows.Shapes.Shape.FillProperty, dotKey);
+        }
 
         // Выключенный — строки нет: что он делает, говорит подсказка «i».
         LocalProxyLine.Text = !on

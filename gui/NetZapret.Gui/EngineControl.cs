@@ -32,10 +32,12 @@ internal static class EngineControl
     /// Остановка находит его и тогда, когда он ещё не взял замок и не записал
     /// состояние: иначе выход посреди запуска оставлял его жить без окна.
     /// </remarks>
-    private static int? _spawned;
+    private static int _spawned;
+
+    private static int? Spawned => Volatile.Read(ref _spawned) is var id and > 0 ? id : null;
 
     /// <summary>Жив ли супервизор — в том числе поднимающийся, ещё без файла состояния.</summary>
-    public static bool IsRunning => SupervisorHost.IsRunning(_spawned);
+    public static bool IsRunning => SupervisorHost.IsRunning(Spawned);
 
     private static int _starting;
     private static int _stopping;
@@ -107,7 +109,7 @@ internal static class EngineControl
             // Пока ждали очереди, движки поднял другой запуск: второй супервизор
             // сменил бы первый, погасив только что поднятые движки, — а человек
             // просто нажал кнопку, пока первый ждал подписку.
-            if (turn.Superseded && SupervisorHost.IsRunning(_spawned))
+            if (turn.Superseded && SupervisorHost.IsRunning(Spawned))
             {
                 Journal.Write("движки", $"запуск — {who}: движки уже поднимает запуск перед ним, второй не нужен");
                 return new EngineOutcome(true, "Движки уже поднимаются.");
@@ -148,12 +150,21 @@ internal static class EngineControl
         var settings = AppSettings.Load(AppSettings.DefaultPath);
         var note = string.Empty;
 
+        // Правила и пресет разбираются один раз, если поднимаются оба движка:
+        // раньше BuildAsync и WriteDesyncLists читали YAML и списки дважды подряд.
+        (NetZapret.Core.Rules.RuleSet RuleSet, string? ZapretRoot)? preloaded = null;
+        if (settings.NeedsProxy && settings.NeedsDesync && settings.HasTunnelExit)
+        {
+            try { preloaded = TunnelConfig.LoadRules(settings); }
+            catch (Exception) { }
+        }
+
         // Конфиг собирается при каждом запуске: иначе смена сервера, правки
         // маршрутов и переключение режима показываются новыми, а до туннеля
         // не доходят.
         if (settings.NeedsProxy)
         {
-            var built = await TunnelConfig.BuildAsync(settings, cancellationToken);
+            var built = await TunnelConfig.BuildAsync(settings, cancellationToken, preloaded);
 
             if (built.Warning is not null) note += built.Warning + " ";
             if (!built.Ok)
@@ -187,7 +198,7 @@ internal static class EngineControl
         // туннелем winws2 брал вчерашние (issue #1).
         if (settings.NeedsDesync)
         {
-            var lists = TunnelConfig.WriteDesyncLists(settings);
+            var lists = TunnelConfig.WriteDesyncLists(settings, preloaded);
 
             if (!lists.Ok)
                 note += lists.Message + " ";
@@ -229,7 +240,7 @@ internal static class EngineControl
             return new EngineOutcome(false, "Не удалось запустить: " + ex.GetBaseException().Message);
         }
 
-        _spawned = spawned;
+        Volatile.Write(ref _spawned, spawned);
         Gate.Started();
 
         // Очередь отпускается, когда супервизор виден остальным: запуск или
@@ -260,8 +271,8 @@ internal static class EngineControl
         {
             using var turn = await Gate.StopAsync(cancellationToken);
 
-            var result = await SupervisorHost.StopAsync(cancellationToken, _spawned);
-            _spawned = null;
+            var result = await SupervisorHost.StopAsync(cancellationToken, Spawned);
+            Volatile.Write(ref _spawned, 0);
 
             // Остановленный надзор мог держать прокси — теперь его место свободно.
             SyncTelegramProxy();
@@ -294,8 +305,8 @@ internal static class EngineControl
 
         try
         {
-            await SupervisorHost.StopAsync(cancellationToken, _spawned);
-            _spawned = null;
+            await SupervisorHost.StopAsync(cancellationToken, Spawned);
+            Volatile.Write(ref _spawned, 0);
 
             // Пауза, а не гонка: супервизор освобождает TUN и снимает фильтр
             // не мгновенно, и запуск, начатый сразу, наткнулся бы на ещё живой

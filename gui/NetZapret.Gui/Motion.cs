@@ -45,7 +45,14 @@ public static class Motion
         }
     }
 
-    private static readonly IEasingFunction Ease = new CubicEase { EasingMode = EasingMode.EaseOut };
+    private static readonly IEasingFunction Ease = FrozenEase();
+
+    private static CubicEase FrozenEase()
+    {
+        var ease = new CubicEase { EasingMode = EasingMode.EaseOut };
+        ease.Freeze();
+        return ease;
+    }
 
     /// <summary>Элемент проявляется и доезжает на место.</summary>
     public static void Arrive(FrameworkElement element, double dx = 0, double dy = 10, int ms = 280, int delay = 0)
@@ -180,11 +187,19 @@ public static class Motion
             if (x >= 1)
             {
                 CompositionTarget.Rendering -= Frame;
+                page.Unloaded -= Cleanup;
                 page.ClearValue(UIElement.OpacityProperty);
                 return;
             }
 
             page.Opacity = 1 - (1 - x) * (1 - x);
+        }
+
+        void Cleanup(object sender, RoutedEventArgs e)
+        {
+            page.Loaded -= Start;
+            page.Unloaded -= Cleanup;
+            CompositionTarget.Rendering -= Frame;
         }
 
         void Start(object sender, RoutedEventArgs e)
@@ -194,6 +209,7 @@ public static class Motion
         }
 
         page.Loaded += Start;
+        page.Unloaded += Cleanup;
     }
     /// <summary>Угасает и прячется; без анимации — сразу.</summary>
     public static void Leave(FrameworkElement element, Action? after = null)

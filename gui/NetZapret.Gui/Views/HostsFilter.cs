@@ -78,15 +78,32 @@ public sealed class HostsLine(HostsRow row) : INotifyPropertyChanged
         : Note is { Length: > 0 } note ? note
         : string.Empty;
 
+    private static readonly System.Text.RegularExpressions.Regex ViaMarkPattern = new(
+        System.Text.RegularExpressions.Regex.Escape(HostsEditor.ViaMark) + @"\S*",
+        System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.Compiled);
+
+    private string? _note;
+    private bool _noteRead;
+
     /// <summary>Подпись строки без нашей служебной пометки — та видна колонкой «Вид».</summary>
-    public string? Note => Row.Note is null
-        ? null
-        : System.Text.RegularExpressions.Regex.Replace(
-                Row.Note.Replace(HostsEditor.DesyncMark, string.Empty, StringComparison.OrdinalIgnoreCase),
-                System.Text.RegularExpressions.Regex.Escape(HostsEditor.ViaMark) + @"\S*",
-                string.Empty,
-                System.Text.RegularExpressions.RegexOptions.IgnoreCase)
-            .Trim(' ', ',', ';');
+    public string? Note
+    {
+        get
+        {
+            if (!_noteRead)
+            {
+                _note = Row.Note is null
+                    ? null
+                    : ViaMarkPattern.Replace(
+                            Row.Note.Replace(HostsEditor.DesyncMark, string.Empty, StringComparison.OrdinalIgnoreCase),
+                            string.Empty)
+                        .Trim(' ', ',', ';');
+                _noteRead = true;
+            }
+
+            return _note;
+        }
+    }
 
     public bool HasSub => Sub.Length > 0;
 

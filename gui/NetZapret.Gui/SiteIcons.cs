@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.IO;
 using System.Net.Http;
 using System.Text.RegularExpressions;
@@ -35,6 +36,17 @@ namespace NetZapret.Gui;
 public static class SiteIcons
 {
     private static readonly Dictionary<string, BitmapImage?> Loaded = new(StringComparer.OrdinalIgnoreCase);
+    private static readonly ConcurrentDictionary<string, Task<BitmapImage?>> InFlight = new(StringComparer.OrdinalIgnoreCase);
+
+    private static readonly HttpClient SharedHttp = new(new SocketsHttpHandler
+    {
+        PooledConnectionLifetime = TimeSpan.FromMinutes(2),
+    })
+    {
+        Timeout = Timeout.InfiniteTimeSpan,
+    };
+
+    private static readonly TimeSpan RequestTimeout = TimeSpan.FromSeconds(4);
 
     private static string Folder => Path.Combine("runtime", "icons");
 
@@ -70,11 +82,18 @@ public static class SiteIcons
                 return known;
         }
 
-        BitmapImage? image;
-
         try
         {
-            image = FromDisk(host);
+            if (!TryFromDisk(host, out var image))
+                return null;
+
+            // В память кладётся и пустышка (0 байт — значка у сайта нет),
+            // иначе Known(host) оставался false и сайт опрашивался заново
+            // при каждом запуске.
+            lock (Loaded)
+                Loaded[host] = image;
+
+            return image;
         }
         catch (Exception)
         {
@@ -82,17 +101,6 @@ public static class SiteIcons
             // просто уступит место букве, а дозагрузка попробует ещё раз.
             return null;
         }
-
-        // В память кладём только найденное. Отсутствие файла означает,
-        // что значок ещё не спрашивали, — и дозагрузка должна это сделать,
-        // а не считать имя уже обслуженным.
-        if (image is null)
-            return null;
-
-        lock (Loaded)
-            Loaded[host] = image;
-
-        return image;
     }
 
     /// <summary>Спрашивали ли уже про это имя.</summary>
@@ -116,24 +124,83 @@ public static class SiteIcons
                 return known;
         }
 
-        var image = FromDisk(host) ?? await FetchAsync(host, cancellationToken);
+        // Проверяем диск вне потока окна; найденный файл (включая 0-байтную
+        // отметку «значка нет») закрывает вопрос без сети.
+        var (onDisk, cached) = await Task.Run(() =>
+        {
+            try
+            {
+                return TryFromDisk(host, out var img) ? (true, img) : (false, (BitmapImage?)null);
+            }
+            catch (Exception)
+            {
+                return (false, (BitmapImage?)null);
+            }
+        }, CancellationToken.None).ConfigureAwait(false);
 
-        lock (Loaded)
-            Loaded[host] = image;
+        if (onDisk)
+        {
+            lock (Loaded)
+                Loaded[host] = cached;
 
-        return image;
+            return cached;
+        }
+
+        // Дедупликация одновременных запросов по одному хосту.
+        var task = InFlight.GetOrAdd(host, h => FetchAndStoreAsync(h, cancellationToken));
+
+        try
+        {
+            return await task.WaitAsync(cancellationToken).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException)
+        {
+            return null;
+        }
     }
 
-    private static BitmapImage? FromDisk(string host)
+    private static async Task<BitmapImage?> FetchAndStoreAsync(string host, CancellationToken cancellationToken)
     {
-        var path = Path.Combine(Folder, Safe(host) + ".ico");
+        try
+        {
+            var image = await FetchAsync(host, cancellationToken).ConfigureAwait(false);
+
+            // При отмене результат не запоминаем — иначе уход со вкладки навсегда
+            // оставлял бы сайт без значка.
+            if (!cancellationToken.IsCancellationRequested)
+            {
+                lock (Loaded)
+                    Loaded[host] = image;
+            }
+
+            return image;
+        }
+        finally
+        {
+            InFlight.TryRemove(host, out _);
+        }
+    }
+
+    internal static bool TryFromDisk(string host, out BitmapImage? image, string? folder = null)
+    {
+        var path = Path.Combine(folder ?? Folder, Safe(host) + ".ico");
 
         if (!File.Exists(path))
-            return null;
+        {
+            image = null;
+            return false;
+        }
 
-        // Пустышка означает «спрашивали, значка нет». Без неё имя без значка
-        // опрашивалось бы при каждом открытии раздела.
-        return new FileInfo(path).Length == 0 ? null : Decode(File.ReadAllBytes(path));
+        // Пустышка (0 байт) означает «спрашивали, значка нет». Возвращаем true,
+        // чтобы не опрашивать тот же сайт заново при каждом перезапуске.
+        if (new FileInfo(path).Length == 0)
+        {
+            image = null;
+            return true;
+        }
+
+        image = Decode(File.ReadAllBytes(path));
+        return true;
     }
 
     private const string Agent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64)";
@@ -161,16 +228,16 @@ public static class SiteIcons
 
         try
         {
-            using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(4) };
-            http.DefaultRequestHeaders.Add("User-Agent", Agent);
+            (image, bytes) = await TryAsync($"https://{host}/favicon.ico", cancellationToken).ConfigureAwait(false);
 
-            (image, bytes) = await TryAsync(http, $"https://{host}/favicon.ico", cancellationToken);
-
-            if (image is null)
+            if (image is null && !cancellationToken.IsCancellationRequested)
             {
-                foreach (var url in await DeclaredAsync(http, host, cancellationToken))
+                foreach (var url in await DeclaredAsync(host, cancellationToken).ConfigureAwait(false))
                 {
-                    (image, bytes) = await TryAsync(http, url, cancellationToken);
+                    if (cancellationToken.IsCancellationRequested)
+                        break;
+
+                    (image, bytes) = await TryAsync(url, cancellationToken).ConfigureAwait(false);
 
                     if (image is not null)
                         break;
@@ -184,13 +251,31 @@ public static class SiteIcons
             // проверка блокировок.
         }
 
+        // При отмене ничего на диск не пишем: иначе 0-байтная пустышка
+        // навсегда отравит кэш для сайта, который просто не успел загрузиться.
+        if (cancellationToken.IsCancellationRequested)
+            return null;
+
+        string? temp = null;
         try
         {
             Directory.CreateDirectory(Folder);
-            File.WriteAllBytes(Path.Combine(Folder, Safe(host) + ".ico"), bytes);
+            var target = Path.Combine(Folder, Safe(host) + ".ico");
+            temp = $"{target}.{Guid.NewGuid():N}.tmp";
+            File.WriteAllBytes(temp, bytes);
+            File.Move(temp, target, overwrite: true);
+            temp = null;
         }
         catch (IOException)
         {
+        }
+        finally
+        {
+            if (temp is not null)
+            {
+                try { File.Delete(temp); }
+                catch (Exception) { }
+            }
         }
 
         return image;
@@ -198,13 +283,22 @@ public static class SiteIcons
 
     /// <summary>Забирает и разбирает; пусто — значит не вышло, причина неважна.</summary>
     private static async Task<(BitmapImage? Image, byte[] Bytes)> TryAsync(
-        HttpClient http,
         string url,
         CancellationToken cancellationToken)
     {
         try
         {
-            var body = await http.GetByteArrayAsync(url, cancellationToken);
+            using var limit = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            limit.CancelAfter(RequestTimeout);
+
+            using var request = new HttpRequestMessage(HttpMethod.Get, url);
+            request.Headers.TryAddWithoutValidation("User-Agent", Agent);
+
+            using var response = await SharedHttp.SendAsync(request, limit.Token).ConfigureAwait(false);
+            if (!response.IsSuccessStatusCode)
+                return (null, []);
+
+            var body = await response.Content.ReadAsByteArrayAsync(limit.Token).ConfigureAwait(false);
             var image = Decode(body);
 
             return image is null ? (null, []) : (image, body);
@@ -244,7 +338,6 @@ public static class SiteIcons
     /// </para>
     /// </remarks>
     private static async Task<IReadOnlyList<string>> DeclaredAsync(
-        HttpClient http,
         string host,
         CancellationToken cancellationToken)
     {
@@ -252,16 +345,22 @@ public static class SiteIcons
 
         try
         {
-            using var response = await http.GetAsync(
-                $"https://{host}/", HttpCompletionOption.ResponseHeadersRead, cancellationToken);
+            using var limit = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            limit.CancelAfter(RequestTimeout);
+
+            using var request = new HttpRequestMessage(HttpMethod.Get, $"https://{host}/");
+            request.Headers.TryAddWithoutValidation("User-Agent", Agent);
+
+            using var response = await SharedHttp.SendAsync(
+                request, HttpCompletionOption.ResponseHeadersRead, limit.Token).ConfigureAwait(false);
 
             if (!response.IsSuccessStatusCode)
                 return [];
 
-            await using var stream = await response.Content.ReadAsStreamAsync(cancellationToken);
+            await using var stream = await response.Content.ReadAsStreamAsync(limit.Token).ConfigureAwait(false);
 
             var head = new byte[64 * 1024];
-            int read = await stream.ReadAtLeastAsync(head, head.Length, false, cancellationToken);
+            int read = await stream.ReadAtLeastAsync(head, head.Length, false, limit.Token).ConfigureAwait(false);
 
             page = System.Text.Encoding.UTF8.GetString(head, 0, read);
         }
@@ -317,10 +416,11 @@ public static class SiteIcons
     {
         try
         {
+            using var ms = new MemoryStream(bytes);
             var image = new BitmapImage();
             image.BeginInit();
             image.CacheOption = BitmapCacheOption.OnLoad;
-            image.StreamSource = new MemoryStream(bytes);
+            image.StreamSource = ms;
             image.EndInit();
             image.Freeze();
 

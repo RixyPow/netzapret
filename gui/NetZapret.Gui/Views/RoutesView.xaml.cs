@@ -357,6 +357,7 @@ public sealed record ServiceRow(string Name, IReadOnlyList<PartRow> Parts) : INo
             .Concat(Parts.Select(p => string.Join('',
                 p.Key, p.Title, p.Detail, p.Mode, p.ModeTip ?? string.Empty, p.Choice, p.Applied, p.HasPin, p.CanRoute, p.CanPin, p.Movable, p.Own, p.Explicit, p.DefaultLabel ?? string.Empty,
                 p.ListPath ?? string.Empty, p.Folder ?? string.Empty, p.HomeFolder ?? string.Empty, p.Probe ?? string.Empty,
+                p.Recipe ?? string.Empty, p.PoolId ?? string.Empty, p.Special, p.SpecialPin ?? string.Empty, p.SpecialNames,
                 (p.Color as SolidColorBrush)?.Color.ToString() ?? string.Empty, p.Letter))));
 
     /// <summary>
@@ -559,9 +560,15 @@ public partial class RoutesView : UserControl
         IsVisibleChanged += (_, e) =>
         {
             if (e.NewValue is true)
+            {
                 Reload();
+            }
             else
+            {
+                // Прерываем и подгрузку значков, и порционную достройку карточек на скрытой вкладке.
+                _fill++;
                 _icons?.Cancel();
+            }
         };
     }
 
@@ -687,7 +694,7 @@ public partial class RoutesView : UserControl
             // бы порционный первый целиком (Show).
             Filter();
 
-            ShowOwn();
+            ShowOwn(userRules, settings);
 
             // Счёт — только если пока читали, никто не написал в строку своего:
             // чтение теперь в фоне (13.10), и «Записано: …» от смены маршрута
@@ -819,8 +826,10 @@ public partial class RoutesView : UserControl
     /// </remarks>
     private void StartIcons(IReadOnlyList<ServiceRow> services)
     {
-        _icons?.Cancel();
+        var prevIcons = _icons;
         _icons = new CancellationTokenSource();
+        prevIcons?.Cancel();
+        prevIcons?.Dispose();
 
         var token = _icons.Token;
 
@@ -850,20 +859,28 @@ public partial class RoutesView : UserControl
                     if (icon is null || token.IsCancellationRequested)
                         continue;
 
-                    Dispatcher.Invoke(() =>
+                    var capturedPart = part;
+                    var capturedService = service;
+                    var capturedIcon = icon;
+
+                    _ = Dispatcher.BeginInvoke(() =>
                     {
-                        part.Icon = icon;
-                        service.Refresh();
+                        if (token.IsCancellationRequested)
+                            return;
+
+                        capturedPart.Icon = capturedIcon;
+                        capturedService.Refresh();
                     });
                 }
 
                 if (token.IsCancellationRequested)
                     return;
 
-                Dispatcher.Invoke(() =>
+                var doneService = service;
+                _ = Dispatcher.BeginInvoke(() =>
                 {
-                    if (LendServiceIcon(service))
-                        service.Refresh();
+                    if (!token.IsCancellationRequested && LendServiceIcon(doneService))
+                        doneService.Refresh();
                 });
             }
         }, token);
@@ -885,8 +902,19 @@ public partial class RoutesView : UserControl
         // Свои правила узнаются в файле по паре «тип + значение» — тем же
         // ключом, каким их находит Set. Номер из движка не годится: он
         // считается без выключенных записей, и после первой выключенной
-        // перестановка сдвигала бы не ту строку.
-        var own = UserRulesFile.Load().Entries.ToList();
+        // перестановка сдвигала бы не ту строку. Берём уже прочитанные _own.
+        var own = _own.Entries;
+
+        int FindOwnIndex(MatchKind match, string value)
+        {
+            for (int i = 0; i < own.Count; i++)
+            {
+                if (own[i].Match == match && own[i].Matches(value))
+                    return i;
+            }
+
+            return -1;
+        }
 
         var rows = ruleSet.Rules.Select(rule => new RuleRow(
             rule.Ordinal.ToString(),
@@ -897,7 +925,7 @@ public partial class RoutesView : UserControl
             (Brush)FindResource(ColorOf(rule.Mode)))
         {
             UserIndex = rule.Source == RuleSource.User
-                ? own.FindIndex(e => e.Match == rule.Match && e.Matches(rule.Value))
+                ? FindOwnIndex(rule.Match, rule.Value)
                 : -1,
             Tier = RuleEngine.Tier(rule.Match, rule.Source, rule.Value),
         }).ToList();
@@ -1728,13 +1756,28 @@ public partial class RoutesView : UserControl
         if (sender is not Button { DataContext: ServiceRow row })
             return;
 
-        row.Open = !row.Open;
+        // Open уже извещает только эту карточку (ServiceRow.Open -> Refresh):
+        // раньше Redraw() дёргал Refresh() на всех ~100 карточках раздела.
+        var was = _filling;
+        _filling = true;
 
-        foreach (var same in _all.Where(s => s.Name == row.Name))
-            same.Open = row.Open;
+        try
+        {
+            bool next = !row.Open;
+            row.Open = next;
 
-        Remember(row.Name, row.Open);
-        Redraw();
+            foreach (var same in _all)
+            {
+                if (same.Name == row.Name && !ReferenceEquals(same, row))
+                    same.Open = next;
+            }
+
+            Remember(row.Name, next);
+        }
+        finally
+        {
+            _filling = was;
+        }
     }
 
     /// <summary>Запоминает раскрытую папку, чтобы она пережила перерисовку.</summary>
@@ -1777,20 +1820,26 @@ public partial class RoutesView : UserControl
     {
         bool open = ExpandButton.Content as string == "Раскрыть всё";
 
-        foreach (var service in _all)
-        {
-            service.Open = open;
-            Remember(service.Name, open);
-        }
+        var was = _filling;
+        _filling = true;
 
-        if (Services.ItemsSource is IEnumerable<ServiceRow> shown)
+        try
         {
-            foreach (var service in shown)
+            foreach (var service in _all)
+            {
+                if (!service.IsFolder)
+                    continue;
+
                 service.Open = open;
-        }
+                Remember(service.Name, open);
+            }
 
-        ExpandButton.Content = open ? "Свернуть всё" : "Раскрыть всё";
-        Redraw();
+            ExpandButton.Content = open ? "Свернуть всё" : "Раскрыть всё";
+        }
+        finally
+        {
+            _filling = was;
+        }
     }
 
     private void OnSearch(object sender, TextChangedEventArgs e) => Filter();
@@ -2093,10 +2142,19 @@ public partial class RoutesView : UserControl
 
             if (ListFile(path) is { } full)
             {
-                System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("notepad.exe", $"\"{full}\"")
+                _ = Task.Run(() =>
                 {
-                    UseShellExecute = true,
-                })?.Dispose();
+                    try
+                    {
+                        System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("notepad.exe", $"\"{full}\"")
+                        {
+                            UseShellExecute = true,
+                        })?.Dispose();
+                    }
+                    catch (Exception)
+                    {
+                    }
+                });
             }
 
             Status.Text = $"Заведён список «{name}» с {domain}. Допишите {(address ? "адреса, подсети или имена" : "имена")} и сохраните — "
@@ -2123,7 +2181,8 @@ public partial class RoutesView : UserControl
         {
             foreach (var service in ServiceCatalog.All)
             {
-                foreach (var part in service.Parts.Where(p => !p.ByAddress))
+                // Реестр блокировок (Bulk, 117 тыс. зон) здесь не сканируем на потоке окна.
+                foreach (var part in service.Parts.Where(p => !p.ByAddress && !p.Bulk))
                 {
                     var zones = RouteKeys.Zones(RouteKeys.Make(RouteKeys.HostList, part.List), _zapretRoot);
 
@@ -2132,7 +2191,7 @@ public partial class RoutesView : UserControl
                 }
             }
 
-            foreach (var entry in UserRulesFile.Load().Entries.Where(en =>
+            foreach (var entry in _own.Entries.Where(en =>
                 en.Match == MatchKind.HostList && OwnLists.IsOwn(en.Value)))
             {
                 if (RouteKeys.Covers(RouteKeys.Zones("own|" + entry.Value, _zapretRoot), domain))
@@ -2210,20 +2269,29 @@ public partial class RoutesView : UserControl
             return;
         }
 
-        try
-        {
-            System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("notepad.exe", $"\"{path}\"")
-            {
-                UseShellExecute = true,
-            })?.Dispose();
+        Status.Text = $"Открыт {System.IO.Path.GetFileName(path)}. Правка применится при следующем запуске движков; "
+            + "раздел покажет её, когда откроете его заново.";
 
-            Status.Text = $"Открыт {System.IO.Path.GetFileName(path)}. Правка применится при следующем запуске движков; "
-                + "раздел покажет её, когда откроете его заново.";
-        }
-        catch (Exception ex)
+        // Запуск через ShellExecuteExW в фоне: по логу сторожа он держал поток окна до 1,9 с.
+        _ = Task.Run(() =>
         {
-            Status.Text = "Не удалось открыть список: " + ex.GetBaseException().Message;
-        }
+            try
+            {
+                System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("notepad.exe", $"\"{path}\"")
+                {
+                    UseShellExecute = true,
+                })?.Dispose();
+            }
+            catch (Exception ex)
+            {
+                var msg = "Не удалось открыть список: " + ex.GetBaseException().Message;
+                _ = Dispatcher.BeginInvoke(() =>
+                {
+                    if (IsLoaded)
+                        Status.Text = msg;
+                });
+            }
+        });
     }
 
     /// <summary>
@@ -2235,7 +2303,7 @@ public partial class RoutesView : UserControl
     /// и где они, — иначе человек, добавив домен, увидел бы, что карточка
     /// не изменилась, и добавил бы второй раз.
     /// </remarks>
-    private void ShowOwn()
+    private void ShowOwn(UserRulesFile userRules, AppSettings settings)
     {
         // Без звёздочки: правило хранится как «*.example.com», но вводил
         // человек «example.com», и показывать ему наше устройство хранения
@@ -2243,7 +2311,7 @@ public partial class RoutesView : UserControl
         // Свои программы — в том же счёте (с 01.10): они стоят в том же
         // списке ниже, и счёт без них говорил бы «своих правил нет» тому,
         // у кого заведена только игра.
-        var own = UserRulesFile.Load().Entries
+        var own = userRules.Entries
             .Where(entry => entry.Match is MatchKind.Domain or MatchKind.Process or MatchKind.Ip
                 || (entry.Match == MatchKind.HostList && OwnLists.IsOwn(entry.Value) && !ProgramRoutes.IsProgramList(entry.Value)))
             .Select(entry => entry.Match switch
@@ -2253,7 +2321,7 @@ public partial class RoutesView : UserControl
                 _ => OwnLists.NameOf(entry.Value),
             })
             // Программа — одной строкой счёта, а не двумя списками.
-            .Concat(AppSettings.Load(AppSettings.DefaultPath).ProgramRoutes.Select(p => p.Program))
+            .Concat(settings.ProgramRoutes.Select(p => p.Program))
             .ToList();
 
         // Без своих правил строки нет: как добавить, говорит подсказка поля поиска.
@@ -2265,7 +2333,7 @@ public partial class RoutesView : UserControl
 
         // Снятые правила по программе (Rules.ProgramRulesOff, 04.10) — словами,
         // а не молча: человек ставил игру «через VPN», и правило пропало.
-        if (AppSettings.Load(AppSettings.DefaultPath).RemovedProgramRules is { Count: > 0 } removed)
+        if (settings.RemovedProgramRules is { Count: > 0 } removed)
             OwnSummary.Text = (OwnSummary.Text + $" Прежние правила по программе сняты 04.10: {string.Join(", ", removed)}. Добавьте программу заново — теперь это папка из доменов и адресов.").TrimStart();
 
         OwnSummary.Visibility = OwnSummary.Text.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
@@ -2642,7 +2710,11 @@ public partial class RoutesView : UserControl
                 return true;
             }
 
-            var window = new RecipeWindow(title, domain, new PresetReader().Load(presetPath), presetOnlyIfKnown: own)
+            var preset = _preset is not null && string.Equals(_preset.FilePath, presetPath, StringComparison.OrdinalIgnoreCase)
+                ? _preset
+                : new PresetReader().Load(presetPath);
+
+            var window = new RecipeWindow(title, domain, preset, presetOnlyIfKnown: own)
             {
                 Owner = Window.GetWindow(this),
             };
@@ -2745,103 +2817,120 @@ public partial class RoutesView : UserControl
         Dispatcher.BeginInvoke(() => AskPath(row), DispatcherPriority.Background);
     }
 
+    private bool _askingPath;
+
     /// <summary>
     /// Окно пути: по умолчанию, напрямую, десинк с рецептом, через VPN с пулом, выключено.
     /// </summary>
     private async void AskPath(PartRow row)
     {
-        var parsed = RouteKeys.Parse(row.Key);
-        bool canRecipe = row.Probe is { Length: > 0 } && parsed is (var kind, _) && RouteKeys.TakesRecipe(kind);
+        if (_askingPath)
+            return;
 
-        var current = !row.Explicit && row.DefaultLabel is not null
-            ? PathPick.Default
-            : row.Special switch
-            {
-                RouteSpecial.ServicePin => PathPick.ServicePin,
-                RouteSpecial.RelayPin => PathPick.RelayPin,
-                RouteSpecial.TgProxy => PathPick.TgProxy,
-                _ => row.Applied switch
+        _askingPath = true;
+
+        try
+        {
+            var parsed = RouteKeys.Parse(row.Key);
+            bool canRecipe = row.Probe is { Length: > 0 } && parsed is (var kind, _) && RouteKeys.TakesRecipe(kind);
+
+            var current = !row.Explicit && row.DefaultLabel is not null
+                ? PathPick.Default
+                : row.Special switch
                 {
-                    0 => PathPick.Direct,
-                    1 => PathPick.Desync,
-                    PartRow.Off => PathPick.Off,
-                    _ => PathPick.Proxy,
-                },
+                    RouteSpecial.ServicePin => PathPick.ServicePin,
+                    RouteSpecial.RelayPin => PathPick.RelayPin,
+                    RouteSpecial.TgProxy => PathPick.TgProxy,
+                    _ => row.Applied switch
+                    {
+                        0 => PathPick.Direct,
+                        1 => PathPick.Desync,
+                        PartRow.Off => PathPick.Off,
+                        _ => PathPick.Proxy,
+                    },
+                };
+
+            var specials = await SpecialsOf(row);
+
+            if (!IsLoaded)
+                return;
+
+            var desyncNote = row.Applied == 1
+                ? row.Mode
+                : canRecipe
+                    ? "Чинит пресет; свой рецепт — кнопкой «Рецепт…», когда десинк выбран."
+                    : "Чинят секции пресета по адресам — своего рецепта у адресов нет.";
+
+            var window = new PathWindow(row.Title, current, row.PoolId, row.DefaultLabel, canRecipe, desyncNote, _pools,
+                probe: row.Probe is { Length: > 0 } probe ? probe : null, specials: specials)
+            {
+                Owner = Window.GetWindow(this),
             };
 
-        var specials = await SpecialsOf(row);
+            if (window.ShowDialog() != true || parsed is not var (routeKind, value))
+                return;
 
-        var desyncNote = row.Applied == 1
-            ? row.Mode
-            : canRecipe
-                ? "Чинит пресет; свой рецепт — кнопкой «Рецепт…», когда десинк выбран."
-                : "Чинят секции пресета по адресам — своего рецепта у адресов нет.";
+            var match = RouteKeys.MatchOf(routeKind, value);
 
-        var window = new PathWindow(row.Title, current, row.PoolId, row.DefaultLabel, canRecipe, desyncNote, _pools,
-            probe: row.Probe is { Length: > 0 } probe ? probe : null, specials: specials)
-        {
-            Owner = Window.GetWindow(this),
-        };
+            // Особый путь — своя запись: hosts, пометка в файле, прокси Telegram.
+            if (window.Picked is PathPick.ServicePin or PathPick.RelayPin or PathPick.TgProxy)
+            {
+                WriteSpecial(row, value, match, window, specials);
+                return;
+            }
 
-        if (window.ShowDialog() != true || parsed is not var (routeKind, value))
-            return;
+            // Ушли с особого пути — его пины снимаются, пометка тоже.
+            bool left = row.Special != RouteSpecial.None && LeaveSpecial(row, value, match);
 
-        var match = RouteKeys.MatchOf(routeKind, value);
-
-        // Особый путь — своя запись: hosts, пометка в файле, прокси Telegram.
-        if (window.Picked is PathPick.ServicePin or PathPick.RelayPin or PathPick.TgProxy)
-        {
-            WriteSpecial(row, value, match, window, specials);
-            return;
-        }
-
-        // Ушли с особого пути — его пины снимаются, пометка тоже.
-        bool left = row.Special != RouteSpecial.None && LeaveSpecial(row, value, match);
-
-        switch (window.Picked)
-        {
-            case PathPick.Default:
-                if (row.Explicit)
-                    ResetRoute(row);
-                break;
-
-            case PathPick.Direct:
-                Choose(row, 0);
-                break;
-
-            case PathPick.Off:
-                Choose(row, PartRow.Off);
-                break;
-
-            case PathPick.Desync when window.RecipeWanted && row.Probe is { Length: > 0 } example:
-                AskLater(row.Key, value, example, match, RoutingMode.Desync);
-                break;
-
-            // Рецепт нашёл автоподбор окна — пишется в правило самого маршрута.
-            case PathPick.Desync when window.FoundRecipe is { } found:
-                Write(row.Key, value, match, RoutingMode.Desync, recipe: found);
-                break;
-
-            case PathPick.Desync:
-                Choose(row, 1);
-                break;
-
-            case PathPick.Proxy:
-                // Тот же путь в тот же пул — не выбор: правило не переписываем.
-                if (row.Explicit && row.Applied == 2 && row.PoolId == window.Pool)
+            switch (window.Picked)
+            {
+                case PathPick.Default:
+                    if (row.Explicit)
+                        ResetRoute(row);
                     break;
 
-                Write(row.Key, value, match, RoutingMode.Proxy, recipe: null,
-                    server: window.Pool is { } pool ? ServerPools.RuleServer(pool) : null);
-                break;
-        }
+                case PathPick.Direct:
+                    Choose(row, 0);
+                    break;
 
-        // Тот же режим без особого пути (пин посредника → «напрямую») Choose не
-        // переписывает — запись уже сменена снятием, перечитать раздел надо здесь.
-        if (left)
+                case PathPick.Off:
+                    Choose(row, PartRow.Off);
+                    break;
+
+                case PathPick.Desync when window.RecipeWanted && row.Probe is { Length: > 0 } example:
+                    AskLater(row.Key, value, example, match, RoutingMode.Desync);
+                    break;
+
+                // Рецепт нашёл автоподбор окна — пишется в правило самого маршрута.
+                case PathPick.Desync when window.FoundRecipe is { } found:
+                    Write(row.Key, value, match, RoutingMode.Desync, recipe: found);
+                    break;
+
+                case PathPick.Desync:
+                    Choose(row, 1);
+                    break;
+
+                case PathPick.Proxy:
+                    // Тот же путь в тот же пул — не выбор: правило не переписываем.
+                    if (row.Explicit && row.Applied == 2 && row.PoolId == window.Pool)
+                        break;
+
+                    Write(row.Key, value, match, RoutingMode.Proxy, recipe: null,
+                        server: window.Pool is { } pool ? ServerPools.RuleServer(pool) : null);
+                    break;
+            }
+
+            // Тот же режим без особого пути (пин посредника → «напрямую») Choose не
+            // переписывает — запись уже сменена снятием, перечитать раздел надо здесь.
+            if (left)
+            {
+                Reload();
+                this.Offer("Маршрут изменён");
+            }
+        }
+        finally
         {
-            Reload();
-            this.Offer("Маршрут изменён");
+            _askingPath = false;
         }
     }
 

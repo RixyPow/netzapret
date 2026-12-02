@@ -3,6 +3,7 @@ using System.IO;
 using System.Windows;
 using System.Windows.Forms;
 using System.Windows.Threading;
+using NetZapret.Core;
 using NetZapret.Supervisor;
 using Application = System.Windows.Application;
 
@@ -278,19 +279,15 @@ internal sealed class TrayIcon : IDisposable
     }
 
     private string? _subscriptionNotice;
+    private string? _lastTip;
+    private TrayStatus? _lastStatus;
+    private int _updating;
+    private bool _disposed;
 
-    private void Update()
+    private async void Update(bool immediate = false)
     {
-        var notice = SubscriptionRefreshNotice.Load();
-        if (notice is not null && notice.Id != _subscriptionNotice
-            && SupervisorState.Load(SupervisorState.DefaultPath) is { } live
-            && live.IsSupervisorAlive() && live.SupervisorProcessId == notice.SupervisorProcessId)
-        {
-            _subscriptionNotice = notice.Id;
-            // Заголовок уведомления Windows режет на 63 знаках — прежний текст
-            // в 85 знаков обрывался на полуслове.
-            RestartOffer.Show("Подписка перечитана: серверы в ней сменились");
-        }
+        if (_disposed)
+            return;
 
         // Две попытки в первые шесть секунд, и только они.
         //
@@ -306,16 +303,76 @@ internal sealed class TrayIcon : IDisposable
             Readd();
         }
 
-        var status = TrayStatus.Read(_busy, _stopping);
+        if (!immediate && Interlocked.CompareExchange(ref _updating, 1, 0) != 0)
+            return;
 
-        // Меню перерисовывается, только пока его видно: спрятанному
-        // незачем, а открытое обязано показывать живое состояние.
-        if (_menu is { IsVisible: true })
-            _menu.Render(status);
+        bool busy = _busy;
+        bool stopping = _stopping;
+        bool menuVisible = _menu is { IsVisible: true };
 
-        // Подсказка ограничена шестьюдесятью тремя знаками: Windows режет
-        // длиннее молча, поэтому здесь коротко и по делу.
-        _icon.Text = "NetZapret — " + status.Headline;
+        try
+        {
+            var snapshot = await Task.Run(() =>
+            {
+                var notice = SubscriptionRefreshNotice.Load();
+                var state = SupervisorState.Load(SupervisorState.DefaultPath);
+                bool alive = state is not null && state.IsSupervisorAlive();
+                var status = TrayStatus.FromState(state, alive, busy, stopping);
+
+                AppSettings? settings = null;
+                if (menuVisible)
+                {
+                    try { settings = AppSettings.Load(AppSettings.DefaultPath); }
+                    catch (Exception) { }
+                }
+
+                return (notice, state, alive, status, settings);
+            });
+
+            if (_disposed)
+                return;
+
+            if (snapshot.notice is { } notice && notice.Id != _subscriptionNotice
+                && snapshot.alive && snapshot.state!.SupervisorProcessId == notice.SupervisorProcessId)
+            {
+                _subscriptionNotice = notice.Id;
+                // Заголовок уведомления Windows режет на 63 знаках — прежний текст
+                // в 85 знаков обрывался на полуслове.
+                RestartOffer.Show("Подписка перечитана: серверы в ней сменились");
+            }
+
+            // Если за время чтения в фоне _busy/_stopping изменились, подмешиваем
+            // текущие флаги, чтобы «Останавливается…» не откатывалось назад.
+            var status = (_busy == busy && _stopping == stopping)
+                ? snapshot.status
+                : TrayStatus.FromState(snapshot.state, snapshot.alive, _busy, _stopping);
+
+            _lastStatus = status;
+
+            // Меню перерисовывается, только пока его видно: спрятанному
+            // незачем, а открытое обязано показывать живое состояние.
+            if (_menu is { IsVisible: true })
+                _menu.Render(status, snapshot.settings);
+
+            // Подсказка ограничена шестьюдесятью тремя знаками: Windows режет
+            // длиннее молча, поэтому здесь коротко и по делу. Пишем только при
+            // смене текста — каждое присваивание шлёт Shell_NotifyIconW в проводник.
+            var tip = "NetZapret — " + status.Headline;
+            if (tip != _lastTip)
+            {
+                _lastTip = tip;
+                _icon.Text = tip;
+            }
+        }
+        catch (Exception)
+        {
+            // Фоновый опрос трея не должен ронять окно.
+        }
+        finally
+        {
+            if (!immediate)
+                Volatile.Write(ref _updating, 0);
+        }
     }
 
     /// <summary>Меню сейчас открывается — второй щелчок ждёт, а не открывает его ещё раз.</summary>
@@ -333,12 +390,17 @@ internal sealed class TrayIcon : IDisposable
 
         try
         {
+            var status = _lastStatus ?? TrayStatus.Read(_busy, _stopping);
+            AppSettings? settings = null;
+            try { settings = NetZapret.Core.AppSettings.Load(NetZapret.Core.AppSettings.DefaultPath); }
+            catch (Exception) { }
+
             _menu ??= new TrayMenu(Toggle, ChooseMode, Show, Quit);
-            _menu.Render(TrayStatus.Read(_busy, _stopping));
+            _menu.Render(status, settings);
 
             try
             {
-                _menu.PopUp();
+                _menu.PopUp(settings);
             }
             catch (Exception ex) when (ex is ArgumentException or InvalidOperationException)
             {
@@ -351,9 +413,12 @@ internal sealed class TrayIcon : IDisposable
                 Discard(_menu);
 
                 _menu = new TrayMenu(Toggle, ChooseMode, Show, Quit);
-                _menu.Render(TrayStatus.Read(_busy, _stopping));
-                _menu.PopUp();
+                _menu.Render(status, settings);
+                _menu.PopUp(settings);
             }
+
+            // Уточнить состояние в фоне сразу после открытия меню.
+            Update(immediate: true);
         }
         finally
         {
@@ -382,7 +447,7 @@ internal sealed class TrayIcon : IDisposable
         // подняты, и посреди подъёма трей предлагал запустить второй раз.
         _busy = true;
         _stopping = EngineControl.IsRunning;
-        Update();
+        Update(immediate: true);
 
         try
         {
@@ -399,7 +464,7 @@ internal sealed class TrayIcon : IDisposable
         {
             _busy = false;
             _stopping = false;
-            Update();
+            Update(immediate: true);
         }
     }
 
@@ -418,7 +483,7 @@ internal sealed class TrayIcon : IDisposable
             return;
 
         _busy = true;
-        Update();
+        Update(immediate: true);
 
         try
         {
@@ -444,7 +509,7 @@ internal sealed class TrayIcon : IDisposable
         finally
         {
             _busy = false;
-            Update();
+            Update(immediate: true);
         }
     }
 
@@ -496,7 +561,7 @@ internal sealed class TrayIcon : IDisposable
                 ToolTipIcon.Info);
         });
 
-    private static void OpenLink(string url)
+    private static void OpenLink(string url) => _ = Task.Run(() =>
     {
         try
         {
@@ -506,7 +571,7 @@ internal sealed class TrayIcon : IDisposable
         {
             // Нет браузера по умолчанию — та же ссылка есть в карточке подписки.
         }
-    }
+    });
 
     private async void RestartFromNotice()
     {
@@ -517,7 +582,7 @@ internal sealed class TrayIcon : IDisposable
         // нажатие перезапустило бы ещё раз.
         _offered = null;
         _busy = true;
-        Update();
+        Update(immediate: true);
 
         try
         {
@@ -538,7 +603,7 @@ internal sealed class TrayIcon : IDisposable
         finally
         {
             _busy = false;
-            Update();
+            Update(immediate: true);
         }
     }
 
@@ -604,7 +669,7 @@ internal sealed class TrayIcon : IDisposable
         {
             _busy = true;
             _stopping = true;
-            Update();
+            Update(immediate: true);
 
             try
             {
@@ -624,10 +689,13 @@ internal sealed class TrayIcon : IDisposable
 
     public void Dispose()
     {
+        _disposed = true;
+
         if (Current == this)
             Current = null;
 
         Themes.Changed -= OnThemeChanged;
+        _menuDelay.Stop();
         _refresh.Stop();
         _menu?.Close();
 

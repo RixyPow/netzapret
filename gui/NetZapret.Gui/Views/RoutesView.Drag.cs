@@ -376,7 +376,6 @@ public partial class RoutesView
             StopHover();
             folder.Open = true;
             Remember(folder.Name, true);
-            Redraw();
         }, Dispatcher);
     }
 

@@ -137,6 +137,24 @@ public partial class SpeedView : UserControl
                 Choose(_tunnel);
         };
 
+        OnScreen.Watch(this, seen =>
+        {
+            _seen = seen;
+
+            if (seen)
+            {
+                _watch.Start();
+
+                if (_shown != _target)
+                    Move(_target);
+            }
+            else
+            {
+                _watch.Stop();
+                StopFrames();
+            }
+        });
+
         Loaded += async (_, _) =>
         {
             _open = this;
@@ -166,7 +184,6 @@ public partial class SpeedView : UserControl
             }
 
             ShowHistory();
-            _watch.Start();
         };
 
         // Уход с вкладки замер не останавливает — только отвязывает раздел.
@@ -180,26 +197,49 @@ public partial class SpeedView : UserControl
         };
     }
 
+    private bool _seen;
+    private bool _looking;
+    private string? _lastStrokeKey;
+
     /// <summary>
     /// Поднят ли туннель и через какой сервер он идёт.
     /// </summary>
     /// <returns>Изменилось ли что-нибудь с прошлого раза.</returns>
     private async Task<bool> LookAtTunnelAsync()
     {
-        var state = SupervisorState.Load(SupervisorState.DefaultPath);
+        if (_looking)
+            return false;
 
-        bool up = state is not null
-            && state.IsSupervisorAlive()
-            && state.Services.Any(s => s.Name == "sing-box" && s.ProcessId is not null);
+        _looking = true;
 
-        string? exit = up ? (await TunnelStatus.CurrentExitAsync(CancellationToken.None)).Server : null;
+        try
+        {
+            var (up, exit) = await Task.Run(async () =>
+            {
+                var state = SupervisorState.Load(SupervisorState.DefaultPath);
 
-        bool changed = up != _tunnelUp || exit != _exit;
+                bool running = state is not null
+                    && state.IsSupervisorAlive()
+                    && state.Services.Any(s => s.Name == "sing-box" && s.ProcessId is not null);
 
-        _tunnelUp = up;
-        _exit = exit;
+                string? server = running
+                    ? (await TunnelStatus.CurrentExitAsync(CancellationToken.None).ConfigureAwait(false)).Server
+                    : null;
 
-        return changed;
+                return (running, server);
+            });
+
+            bool changed = up != _tunnelUp || exit != _exit;
+
+            _tunnelUp = up;
+            _exit = exit;
+
+            return changed;
+        }
+        finally
+        {
+            _looking = false;
+        }
     }
 
     /// <summary>Выбор пути: переключатель, справка и последний замер этого пути.</summary>
@@ -440,7 +480,11 @@ public partial class SpeedView : UserControl
         DownLine.Show(_down);
         UpLine.Show(_up);
 
-        _value.SetResourceReference(Shape.StrokeProperty, _strokeNow);
+        if (_lastStrokeKey != _strokeNow)
+        {
+            _lastStrokeKey = _strokeNow;
+            _value.SetResourceReference(Shape.StrokeProperty, _strokeNow);
+        }
         Move(_needleNow);
     }
 
@@ -801,7 +845,9 @@ public partial class SpeedView : UserControl
             SweepDirection = SweepDirection.Clockwise,
         });
 
-        return new PathGeometry([figure]);
+        var geometry = new PathGeometry([figure]);
+        geometry.Freeze();
+        return geometry;
     }
 
     /// <summary>
@@ -818,7 +864,7 @@ public partial class SpeedView : UserControl
     {
         _target = target;
 
-        if (_moving || _target == _shown)
+        if (!_seen || _moving || _target == _shown)
             return;
 
         _moving = true;

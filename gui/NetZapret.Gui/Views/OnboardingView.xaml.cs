@@ -164,19 +164,46 @@ public partial class OnboardingView : UserControl
 
     // --- Шаг 2: оформление ---------------------------------------------------
 
+    private int _themesGen;
+
     private void ShowThemes()
     {
         try
         {
             var current = Themes.Current;
+            var loads = ThemeLoader.LoadAll();
+            int gen = ++_themesGen;
+            bool ready = ThemeTile.Ready(loads);
 
-            ThemeList.ItemsSource = ThemeLoader.LoadAll()
-                .Select(load => ThemeTile.From(load, load.Id == current, key => (Brush)FindResource(key)))
+            ThemeList.ItemsSource = loads
+                .Select(load => ThemeTile.From(load, load.Id == current, key => (Brush)FindResource(key), decode: false))
                 .ToList();
+
+            if (!ready)
+                _ = ShowThemePicturesAsync(loads, current, gen);
         }
         catch (Exception ex)
         {
             ThemeStatus.Text = "Темы не читаются: " + ex.GetBaseException().Message;
+        }
+    }
+
+    private async Task ShowThemePicturesAsync(IReadOnlyList<ThemeLoad> loads, string current, int gen)
+    {
+        try
+        {
+            await ThemeTile.PrepareAsync(loads);
+        }
+        catch (Exception)
+        {
+            return;
+        }
+
+        if (IsLoaded && gen == _themesGen)
+        {
+            ThemeList.ItemsSource = loads
+                .Select(load => ThemeTile.From(load, load.Id == current, key => (Brush)FindResource(key), decode: false))
+                .ToList();
         }
     }
 
@@ -281,7 +308,9 @@ public partial class OnboardingView : UserControl
         try
         {
             var (installed, _) = await Autostart.QueryAsync();
-            AutostartPick.IsChecked = installed;
+
+            if (IsLoaded)
+                AutostartPick.IsChecked = installed;
         }
         catch (Exception)
         {
@@ -389,7 +418,7 @@ public partial class OnboardingView : UserControl
 
             try
             {
-                if (!await LoadSubscriptionAsync())
+                if (!await LoadSubscriptionAsync() || !IsLoaded)
                     return;
             }
             finally
@@ -407,7 +436,7 @@ public partial class OnboardingView : UserControl
     /// </summary>
     private async void OnAddSubscription(object sender, RoutedEventArgs e)
     {
-        if (await LoadSubscriptionAsync())
+        if (await LoadSubscriptionAsync() && IsLoaded)
         {
             _hasExit = true;
             ShowLocks();

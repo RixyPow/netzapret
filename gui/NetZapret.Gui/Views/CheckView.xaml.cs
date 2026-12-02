@@ -411,6 +411,8 @@ public partial class CheckView : UserControl
 
         Unloaded += (_, _) =>
         {
+            Collected.CollectionChanged -= OnCollected;
+
             if (_shown == this)
                 _shown = null;
         };
@@ -418,6 +420,8 @@ public partial class CheckView : UserControl
         Loaded += (_, _) =>
         {
             _shown = this;
+            Collected.CollectionChanged -= OnCollected;
+            Collected.CollectionChanged += OnCollected;
 
             // Отбор — представлением над общими строками: прогон дописывает их,
             // а представление само решает, видна ли новая.
@@ -450,9 +454,6 @@ public partial class CheckView : UserControl
                 CheckHost(host);
             }
         };
-
-        Collected.CollectionChanged += OnCollected;
-        Unloaded += (_, _) => Collected.CollectionChanged -= OnCollected;
     }
 
     private void OnCollected(object? sender, System.Collections.Specialized.NotifyCollectionChangedEventArgs e)
@@ -585,8 +586,10 @@ public partial class CheckView : UserControl
         View.ShowPanel(null);
         View.ShowSetup(running);
 
-        _work?.Cancel();
+        var prevWork = _work;
         _work = new CancellationTokenSource();
+        prevWork?.Cancel();
+        prevWork?.Dispose();
         _running = true;
 
         View.RunButton.IsEnabled = false;
@@ -597,46 +600,60 @@ public partial class CheckView : UserControl
 
         try
         {
-            var settings = AppSettings.Load(AppSettings.DefaultPath);
-            var zapretRoot = ZapretPaths.Discover()?.Root;
+            var token = _work.Token;
+            var scopeTarget = _target;
+            bool scopeDeep = _deep;
 
-            RuleEngine? engine = null;
-
-            try
+            // Правила, списки адресов, зоны пресета и перечень целей — в фоне:
+            // раньше всё кроме AddressOwners разбиралось на потоке окна перед прогоном.
+            var prepared = await Task.Run(() =>
             {
-                engine = RuleSetLoader.LoadFor(settings);
+                var settings = AppSettings.Load(AppSettings.DefaultPath);
+                var zapretRoot = ZapretPaths.Discover()?.Root;
 
-                RuleSetExpander.Expand(engine.RuleSet, zapretRoot);
-            }
-            catch (Exception)
-            {
-                // Без правил проверка всё равно осмысленна: она мерит сеть,
-                // а не настройку. Пометок «через туннель» просто не будет.
-            }
+                RuleEngine? engine = null;
 
+                try
+                {
+                    engine = RuleSetLoader.LoadFor(settings);
+                    RuleSetExpander.Expand(engine.RuleSet, zapretRoot);
+                }
+                catch (Exception)
+                {
+                    // Без правил проверка всё равно осмысленна: она мерит сеть,
+                    // а не настройку. Пометок «через туннель» просто не будет.
+                }
+
+                var owners = AddressOwners.Load(zapretRoot);
+
+                PresetZones? zones = null;
+                Func<string, PresetMatch?>? own = null;
+
+                try
+                {
+                    if (settings.PresetName is { } name && ZapretPaths.FindPreset(name) is { } path)
+                        zones = PresetZones.Build(new PresetReader().Load(path), zapretRoot);
+
+                    own = OwnDesyncLists.Lookup(OwnDesyncLists.Read());
+                }
+                catch (Exception)
+                {
+                    // Пресета может не быть — в режиме «только VPN» он не запускается,
+                    // да и файл могли удалить. Тогда строк про секции просто не будет.
+                }
+
+                var targets = Targets(zapretRoot, scopeTarget, scopeDeep);
+                return (settings, engine, owners, zones, own, targets);
+            }, token);
+
+            var settings = prepared.settings;
+            var engine = prepared.engine;
             _settings = settings;
             _engine = engine;
-
-            // Списки адресов — в фоне: Amazon один на восемь тысяч строк.
-            _owners = await Task.Run(() => AddressOwners.Load(zapretRoot));
-
-            _zones = null;
-            _own = null;
-
-            try
-            {
-                if (settings.PresetName is { } name && ZapretPaths.FindPreset(name) is { } path)
-                    _zones = PresetZones.Build(new PresetReader().Load(path), zapretRoot);
-
-                _own = OwnDesyncLists.Lookup(OwnDesyncLists.Read());
-            }
-            catch (Exception)
-            {
-                // Пресета может не быть — в режиме «только VPN» он не запускается,
-                // да и файл могли удалить. Тогда строк про секции просто не будет.
-            }
-
-            var targets = Targets(zapretRoot, _target, _deep);
+            _owners = prepared.owners;
+            _zones = prepared.zones;
+            _own = prepared.own;
+            var targets = prepared.targets;
 
             if (targets.Count == 0)
             {
@@ -1111,61 +1128,49 @@ public partial class CheckView : UserControl
     {
         using var slots = new SemaphoreSlim(Parallelism);
 
-        // Имена, выведенные из-под десинка. Считается раз на прогон, а не
-        // на строку: вызов читает hosts с диска и проходит весь набор правил.
-        //
-        // Тем же вызовом, каким они пишутся движку в runtime\desync-exclude.txt
-        // при запуске. Посчитай мы здесь по-своему, окно объясняло бы замер
-        // не тем, что winws2 на самом деле получил.
-        IReadOnlyList<(string Name, DesyncBypass Why)> bypassed = engine is null
-            ? []
-            : HostsFile.DescribeDesyncExclusions(engine.RuleSet, tunnelUp: tunnelInUse);
-
-        // И дыры в щите — имена внутри его зон, которым оставлен десинк.
-        // Множеством: с реестром блокировок их десятки тысяч (15.10).
-        var holes = HostsFile.ShieldHoleSet(engine is null
-            ? []
-            : HostsFile.CollectShieldHoles(engine.RuleSet, bypassed));
-
-        var running = targets.Select(async target =>
+        // Имена, выведенные из-под десинка, и дыры в щите — в фоне: вызов читает
+        // hosts и проходит реестр блокировок (десятки тысяч зон).
+        var (bypassed, holes) = await Task.Run(() =>
         {
-            await slots.WaitAsync(cancellationToken);
+            IReadOnlyList<(string Name, DesyncBypass Why)> b = engine is null
+                ? []
+                : HostsFile.DescribeDesyncExclusions(engine.RuleSet, tunnelUp: tunnelInUse);
+
+            var h = HostsFile.ShieldHoleSet(engine is null
+                ? []
+                : HostsFile.CollectShieldHoles(engine.RuleSet, b));
+
+            return (b, h);
+        }, cancellationToken);
+
+        var running = targets.Select(target => Task.Run(async () =>
+        {
+            await slots.WaitAsync(cancellationToken).ConfigureAwait(false);
 
             try
             {
                 bool tunnelled = tunnelInUse && engine is not null && Proxied(engine, target.Host);
 
                 var report = await BlockCheck.CheckAsync(
-                    target.Host, target.Service, cancellationToken, tunnelled);
+                    target.Host, target.Service, cancellationToken, tunnelled).ConfigureAwait(false);
 
-                Dispatcher.Invoke(() =>
+                var bypass = HostsFile.BypassFor(bypassed, target.Host, holes);
+
+                _ = Dispatcher.BeginInvoke(() =>
                 {
-                    // Маркеры зон в таблицу не идут. Записи A у akamai.net,
-                    // scdn.co, playstation.net нет и не было ни у кого:
-                    // работают только их поддомены, а само имя стоит в списке
-                    // затем, чтобы покрыть зону целиком. Проверять там нечего,
-                    // и строка «нет адреса у имени» среди закрытого только
-                    // сбивает — её начинают чинить.
-                    //
-                    // Из списков такие имена убирать нельзя: они там несут
-                    // работу, а не показ. Пропущенные считаются и называются
-                    // под таблицей, чтобы их отсутствие не было тихим.
-                    //
-                    // Только имена каталога. Своё имя без адреса — не маркер
-                    // зоны, а опечатка или закрывшийся сайт, и ему место
-                    // в таблице: 26.09 так спрятались haram.baby и haram.bitch
-                    // из своего списка владельца.
+                    if (cancellationToken.IsCancellationRequested)
+                        return;
+
                     if (report.Kind == BlockKind.NoAddress && !OwnLists.IsOwnTarget(target.Service))
                     {
                         _markers.Add(report.Host);
                         Say($"Проверено {Collected.Count} из {targets.Count}…");
-
                         return;
                     }
 
                     _reports.Add(report);
 
-                    var added = Row(report, tunnelled, HostsFile.BypassFor(bypassed, target.Host, holes));
+                    var added = Row(report, tunnelled, bypass);
                     Collected.Add(added);
                     LoadIcon(added);
                     Say($"Проверено {Collected.Count} из {targets.Count}…");
@@ -1175,16 +1180,13 @@ public partial class CheckView : UserControl
             {
                 slots.Release();
             }
-        });
+        }, cancellationToken));
 
-        try
-        {
-            await Task.WhenAll(running);
-        }
-        catch (OperationCanceledException)
-        {
-            // Прерывание — штатный исход. Что успели, то и покажем.
-        }
+        await Task.WhenAll(running);
+
+        // Ждём, пока все поставленные BeginInvoke-строки дойдут до Collected,
+        // прежде чем Summarise начнёт подводить итог.
+        await Dispatcher.InvokeAsync(() => { }, System.Windows.Threading.DispatcherPriority.Background);
     }
 
     private static bool Proxied(RuleEngine engine, string host) =>
@@ -2150,9 +2152,17 @@ public partial class CheckView : UserControl
     private void Recount()
     {
         int all = Collected.Count;
-        int open = Collected.Count(r => r.Reach == Reach.Open);
-        int limited = Collected.Count(r => r.Reach == Reach.Limited);
-        int closed = Collected.Count(r => r.Reach == Reach.Closed);
+        int open = 0, limited = 0, closed = 0;
+
+        for (int i = 0; i < all; i++)
+        {
+            switch (Collected[i].Reach)
+            {
+                case Reach.Open: open++; break;
+                case Reach.Limited: limited++; break;
+                case Reach.Closed: closed++; break;
+            }
+        }
 
         CountAll.Text = all.ToString();
         CountOpen.Text = open.ToString();
@@ -2185,11 +2195,15 @@ public partial class CheckView : UserControl
     /// <summary>Выбранная плитка — обводкой цветом текста.</summary>
     private void ShowTiles()
     {
-        foreach (var tile in new[] { TileAll, TileOpen, TileLimited, TileClosed })
-        {
-            bool chosen = (tile.Tag as string) == (_filter?.ToString() ?? string.Empty);
-            tile.SetResourceReference(BorderBrushProperty, chosen ? "Text" : "CardEdge");
-        }
+        var current = _filter?.ToString() ?? string.Empty;
+
+        void MarkTile(Button tile) =>
+            tile.SetResourceReference(BorderBrushProperty, (tile.Tag as string) == current ? "Text" : "CardEdge");
+
+        MarkTile(TileAll);
+        MarkTile(TileOpen);
+        MarkTile(TileLimited);
+        MarkTile(TileClosed);
     }
 
     private void OnTile(object sender, RoutedEventArgs e)
@@ -2312,11 +2326,7 @@ public partial class CheckView : UserControl
         lines.Add(new("Маршрут", row.Route));
 
         if (row.Section.Length > 0)
-        {
-            lines.Add(new("Секция", row.Section.StartsWith("секция: ", StringComparison.Ordinal)
-                ? "ни одна по имени не совпала"
-                : row.Section["секция ".Length..]));
-        }
+            lines.Add(new("Секция", FormatSectionDetail(row.Section)));
 
         foreach (var finding in _findings.Where(f => f.Hosts.Contains(report.Host, StringComparer.OrdinalIgnoreCase)))
             lines.Add(new("Почерк", $"{finding.Signature.Title}. {finding.Signature.Remedy}"));
@@ -2324,6 +2334,21 @@ public partial class CheckView : UserControl
         lines.Add(new("Проверено", row.Checked.ToString("dd.MM.yyyy HH:mm")));
 
         return lines;
+    }
+
+    /// <summary>
+    /// Убирает служебную приставку «секция » в строке таблицы подробностей,
+    /// не обрезая «свой рецепт …» и прочие подписи без неё.
+    /// </summary>
+    internal static string FormatSectionDetail(string section)
+    {
+        if (section.StartsWith("секция: ", StringComparison.Ordinal))
+            return "ни одна по имени не совпала";
+
+        if (section.StartsWith("секция ", StringComparison.Ordinal))
+            return section["секция ".Length..];
+
+        return section;
     }
 
     private void OnRowMenu(object sender, RoutedEventArgs e)
@@ -2401,44 +2426,73 @@ public partial class CheckView : UserControl
             if (Collected.Count == 0)
                 _measuredWithEngines = ShowSetup();
 
-            var settings = AppSettings.Load(AppSettings.DefaultPath);
-            var zapretRoot = ZapretPaths.Discover()?.Root;
+            var needEngine = _engine is null;
+            var needOwners = ReferenceEquals(_owners, AddressOwners.None);
+            var existingEngine = _engine;
 
-            if (_engine is null)
+            var prep = await Task.Run(() =>
             {
-                _settings = settings;
+                var settings = AppSettings.Load(AppSettings.DefaultPath);
+                var zapretRoot = ZapretPaths.Discover()?.Root;
+                var engine = existingEngine;
 
-                try
+                if (needEngine)
                 {
-                    _engine = RuleSetLoader.LoadFor(settings);
-                    RuleSetExpander.Expand(_engine.RuleSet, zapretRoot);
+                    try
+                    {
+                        engine = RuleSetLoader.LoadFor(settings);
+                        RuleSetExpander.Expand(engine.RuleSet, zapretRoot);
+                    }
+                    catch (Exception)
+                    {
+                        // Без правил проверка всё равно мерит сеть.
+                    }
                 }
-                catch (Exception)
-                {
-                    // Без правил проверка всё равно мерит сеть.
-                }
+
+                var owners = needOwners ? AddressOwners.Load(zapretRoot) : null;
+                return (settings, engine, owners);
+            });
+
+            if (needEngine)
+            {
+                _settings = prep.settings;
+                _engine = prep.engine;
             }
 
-            if (ReferenceEquals(_owners, AddressOwners.None))
-                _owners = await Task.Run(() => AddressOwners.Load(zapretRoot));
+            if (prep.owners is not null)
+                _owners = prep.owners;
 
-            bool tunnelUp = _measuredWithEngines && settings.TunnelCarriesRoutes;
-            bool tunnelled = tunnelUp && _engine is not null && Proxied(_engine, host);
+            bool tunnelUp = _measuredWithEngines && prep.settings.TunnelCarriesRoutes;
+            var engineForProbe = _engine;
             var service = Collected.FirstOrDefault(r => r.Host == host)?.Report.Service ?? OwnLists.NameLabel;
 
-            var report = await BlockCheck.CheckAsync(host, service, CancellationToken.None, tunnelled);
-
-            var bypass = DesyncBypass.None;
-
-            if (_engine is not null)
+            var (report, tunnelled, bypass) = await Task.Run(async () =>
             {
-                var bypassed = HostsFile.DescribeDesyncExclusions(_engine.RuleSet, tunnelUp: tunnelUp);
-                var holes = HostsFile.ShieldHoleSet(HostsFile.CollectShieldHoles(_engine.RuleSet, bypassed));
-                bypass = HostsFile.BypassFor(bypassed, host, holes);
-            }
+                bool viaTunnel = tunnelUp && engineForProbe is not null && Proxied(engineForProbe, host);
+                var r = await BlockCheck.CheckAsync(host, service, CancellationToken.None, viaTunnel).ConfigureAwait(false);
+                var b = DesyncBypass.None;
+
+                if (engineForProbe is not null)
+                {
+                    var bypassed = HostsFile.DescribeDesyncExclusions(engineForProbe.RuleSet, tunnelUp: tunnelUp);
+                    var holes = HostsFile.ShieldHoleSet(HostsFile.CollectShieldHoles(engineForProbe.RuleSet, bypassed));
+                    b = HostsFile.BypassFor(bypassed, host, holes);
+                }
+
+                return (r, viaTunnel, b);
+            });
 
             var fresh = Row(report, tunnelled, bypass);
-            int at = Collected.ToList().FindIndex(r => r.Host == host);
+            int at = -1;
+
+            for (int i = 0; i < Collected.Count; i++)
+            {
+                if (Collected[i].Host == host)
+                {
+                    at = i;
+                    break;
+                }
+            }
 
             _reports.RemoveAll(r => r.Host == host);
             _reports.Add(report);

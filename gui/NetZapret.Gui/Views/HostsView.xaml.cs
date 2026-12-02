@@ -670,8 +670,11 @@ public partial class HostsView : UserControl
     /// </remarks>
     private async void OnCheck(object sender, RoutedEventArgs e)
     {
-        _work?.Cancel();
+        var previousWork = _work;
         _work = new CancellationTokenSource();
+        previousWork?.Cancel();
+        previousWork?.Dispose();
+        var token = _work.Token;
 
         CheckButton.IsEnabled = false;
         CheckButton.Content = "Проверяю…";
@@ -680,6 +683,9 @@ public partial class HostsView : UserControl
         {
             var progress = new Progress<PinHealth>(health =>
             {
+                if (!IsLoaded || token.IsCancellationRequested)
+                    return;
+
                 var state = !health.Tested ? HostsHealth.Untested
                     : health.Alive ? HostsHealth.Alive
                     : HostsHealth.Dead;
@@ -690,8 +696,10 @@ public partial class HostsView : UserControl
                     line.Health = state;
             });
 
-            var entries = HostsEditor.Parse();
-            var results = await Task.Run(() => HostsEditor.CheckAsync(entries, _work.Token, progress));
+            var results = await Task.Run(() => HostsEditor.CheckAsync(HostsEditor.Parse(), token, progress), token);
+
+            if (!IsLoaded || token.IsCancellationRequested)
+                return;
 
             _checked = true;
             ShowCounts();
@@ -707,11 +715,13 @@ public partial class HostsView : UserControl
         }
         catch (OperationCanceledException)
         {
-            Say("Проверка прервана.");
+            if (IsLoaded)
+                Say("Проверка прервана.");
         }
         catch (Exception ex)
         {
-            Say("Проверка не удалась: " + ex.GetBaseException().Message);
+            if (IsLoaded)
+                Say("Проверка не удалась: " + ex.GetBaseException().Message);
         }
         finally
         {
@@ -724,36 +734,50 @@ public partial class HostsView : UserControl
 
     private void OnOpen(object sender, RoutedEventArgs e)
     {
-        try
+        _ = Task.Run(() =>
         {
-            // Блокнотом, а не своим редактором: файл системный, и человек,
-            // правящий его руками, должен видеть его целиком — с комментариями
-            // и блоками, которых таблица не показывает.
-            Process.Start(new ProcessStartInfo("notepad.exe", HostsFile.DefaultPath)
+            try
             {
-                UseShellExecute = true,
-            })?.Dispose();
-        }
-        catch (Exception ex)
-        {
-            Say("Не удалось открыть: " + ex.GetBaseException().Message);
-        }
+                // Блокнотом, а не своим редактором: файл системный, и человек,
+                // правящий его руками, должен видеть его целиком — с комментариями
+                // и блоками, которых таблица не показывает.
+                Process.Start(new ProcessStartInfo("notepad.exe", HostsFile.DefaultPath)
+                {
+                    UseShellExecute = true,
+                })?.Dispose();
+            }
+            catch (Exception ex)
+            {
+                _ = Dispatcher.BeginInvoke(() =>
+                {
+                    if (IsLoaded)
+                        Say("Не удалось открыть: " + ex.GetBaseException().Message);
+                });
+            }
+        });
     }
 
     private void OnOpenFolder(object sender, RoutedEventArgs e)
     {
-        try
+        _ = Task.Run(() =>
         {
-            // С выделенным файлом: рядом лежат копии, и hosts среди них теряется.
-            Process.Start(new ProcessStartInfo("explorer.exe", $"/select,\"{HostsFile.DefaultPath}\"")
+            try
             {
-                UseShellExecute = true,
-            })?.Dispose();
-        }
-        catch (Exception ex)
-        {
-            Say("Не удалось открыть папку: " + ex.GetBaseException().Message);
-        }
+                // С выделенным файлом: рядом лежат копии, и hosts среди них теряется.
+                Process.Start(new ProcessStartInfo("explorer.exe", $"/select,\"{HostsFile.DefaultPath}\"")
+                {
+                    UseShellExecute = true,
+                })?.Dispose();
+            }
+            catch (Exception ex)
+            {
+                _ = Dispatcher.BeginInvoke(() =>
+                {
+                    if (IsLoaded)
+                        Say("Не удалось открыть папку: " + ex.GetBaseException().Message);
+                });
+            }
+        });
     }
 
     private void Say(string text)

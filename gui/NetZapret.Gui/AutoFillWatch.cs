@@ -44,25 +44,43 @@ internal static class AutoFillWatch
 
     private static async Task RunAsync(Dispatcher ui)
     {
+        DateTime settingsStamp = DateTime.MinValue;
+        DateTime rulesStamp = DateTime.MinValue;
+        List<string> wanted = [];
+
         while (true)
         {
             try
             {
-                var settings = AppSettings.Load(AppSettings.DefaultPath);
+                var nextSettings = Stamp(AppSettings.DefaultPath);
+                var nextRules = Stamp(UserRulesFile.DefaultPath);
 
-                // И игры каталога, чьи серверы дописываются сейчас (21.10, ARC Raiders).
-                var wanted = settings.ProgramRoutes
-                    .Where(p => p.AutoFill)
-                    .Select(p => p.Program)
-                    .Concat(LearnedGames(settings).Select(g => g.Program))
-                    .ToList();
+                if (nextSettings != settingsStamp || nextRules != rulesStamp)
+                {
+                    var settings = AppSettings.Load(AppSettings.DefaultPath);
 
-                var change = Presence.Update(Running(), wanted, DateTimeOffset.Now);
+                    // И игры каталога, чьи серверы дописываются сейчас (21.10, ARC Raiders).
+                    wanted = settings.ProgramRoutes
+                        .Where(p => p.AutoFill)
+                        .Select(p => p.Program)
+                        .Concat(LearnedGames(settings).Select(g => g.Program))
+                        .ToList();
 
-                if (change == PresenceChange.Appeared && Presence.Seen is { } program)
-                    await ui.InvokeAsync(() => Views.WatchView.StartForProgramAsync(program)).Task.Unwrap().ConfigureAwait(false);
-                else if (change == PresenceChange.Gone)
-                    await ui.InvokeAsync(Views.WatchView.StopForProgram).Task.ConfigureAwait(false);
+                    settingsStamp = nextSettings;
+                    rulesStamp = nextRules;
+                }
+
+                // Некого ждать и никого не ведём — снимок всех процессов Windows не нужен.
+                if (wanted.Count > 0 || Presence.Seen is not null)
+                {
+                    var running = wanted.Count > 0 ? Running() : [];
+                    var change = Presence.Update(running, wanted, DateTimeOffset.Now);
+
+                    if (change == PresenceChange.Appeared && Presence.Seen is { } program)
+                        await ui.InvokeAsync(() => Views.WatchView.StartForProgramAsync(program)).Task.Unwrap().ConfigureAwait(false);
+                    else if (change == PresenceChange.Gone)
+                        await ui.InvokeAsync(Views.WatchView.StopForProgram).Task.ConfigureAwait(false);
+                }
             }
             catch (Exception)
             {
@@ -72,6 +90,9 @@ internal static class AutoFillWatch
             await Task.Delay(Every).ConfigureAwait(false);
         }
     }
+
+    private static DateTime Stamp(string path) =>
+        File.Exists(path) ? File.GetLastWriteTimeUtc(path) : DateTime.MinValue;
 
     /// <summary>
     /// Игры каталога, чьи серверы дописываются сейчас (<see cref="GameServerLearn.Active"/>).

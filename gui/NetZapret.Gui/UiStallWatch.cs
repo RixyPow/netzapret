@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Runtime.InteropServices;
 using System.Windows.Threading;
 
 namespace NetZapret.Gui;
@@ -28,6 +29,9 @@ internal static class UiStallWatch
 
     private static readonly TimeSpan Period = TimeSpan.FromMilliseconds(250);
 
+    /// <summary>Порог опоздания самого сторожа, за которым машина явно уходила в сон.</summary>
+    private static readonly TimeSpan SleepJump = TimeSpan.FromSeconds(30);
+
     /// <summary>
     /// Какой раздел открыт — чтобы подвисание было к чему привязать.
     /// </summary>
@@ -52,8 +56,8 @@ internal static class UiStallWatch
     private static void Watch(Dispatcher dispatcher)
     {
         using var answered = new ManualResetEventSlim();
-
-        using var self = Process.GetCurrentProcess();
+        var signal = new Action(answered.Set);
+        var currentProcess = GetCurrentProcess();
 
         while (!dispatcher.HasShutdownStarted)
         {
@@ -62,8 +66,7 @@ internal static class UiStallWatch
             answered.Reset();
             var clock = Stopwatch.StartNew();
 
-            self.Refresh();
-            var cpuBefore = self.TotalProcessorTime;
+            var cpuBefore = ProcessCpuTime(currentProcess);
             var sectionBefore = Section;
             var ownLate = TimeSpan.Zero;
 
@@ -72,7 +75,7 @@ internal static class UiStallWatch
                 // Приоритет Input: ниже него идут фоновые задачи, которые
                 // и так могут ждать; выше — отрисовка. Опоздание на этом уровне —
                 // ровно то, что человек видит как «не отзывается на щелчок».
-                dispatcher.BeginInvoke(DispatcherPriority.Input, new Action(answered.Set));
+                dispatcher.BeginInvoke(DispatcherPriority.Input, signal);
             }
             catch (Exception)
             {
@@ -118,8 +121,13 @@ internal static class UiStallWatch
             // простоял 8765 мс, и владелец видел замерший курсор — а по одной
             // длительности не понять, считало окно, ждало или стояла вся
             // машина. Замер того же открытия вне окна дал 50 мс.
-            self.Refresh();
-            var cpu = self.TotalProcessorTime - cpuBefore;
+            var cpu = ProcessCpuTime(currentProcess) - cpuBefore;
+
+            // Сон или гибернация: секундомер перескакивает сразу на минуты/часы,
+            // сам сторож опаздывает на столько же, а процесс за это время почти не
+            // тратил процессора — писать миллионы миллисекунд в отчёт не нужно.
+            if (ownLate >= SleepJump && cpu < TimeSpan.FromSeconds(5))
+                continue;
 
             var where = sectionBefore == section ? $"раздел «{section}»" : $"раздел «{sectionBefore}» → «{section}»";
 
@@ -136,4 +144,16 @@ internal static class UiStallWatch
                 + (stack is null ? string.Empty : "; " + stack));
         }
     }
+
+    private static TimeSpan ProcessCpuTime(IntPtr process) =>
+        GetProcessTimes(process, out _, out _, out long kernel, out long user)
+            ? TimeSpan.FromTicks(kernel + user)
+            : TimeSpan.Zero;
+
+    [DllImport("kernel32.dll")]
+    private static extern IntPtr GetCurrentProcess();
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool GetProcessTimes(
+        IntPtr process, out long created, out long exited, out long kernel, out long user);
 }

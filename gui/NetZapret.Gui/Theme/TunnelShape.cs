@@ -22,7 +22,7 @@ namespace NetZapret.Gui;
 public static class TunnelShape
 {
     /// <summary>Пакет: середина горба по горизонтали, высота, ширина горба, скорость (точек в секунду).</summary>
-    public sealed record Packet(double X, double Height, double Spread, double Speed);
+    public readonly record struct Packet(double X, double Height, double Spread, double Speed);
 
     /// <summary>
     /// Высота волны над линией в точке <paramref name="x"/>: левее барьера —
@@ -31,9 +31,13 @@ public static class TunnelShape
     public static double Wave(IReadOnlyList<Packet> packets, double x, double barrier, double pass)
     {
         double y = 0;
+        double factor = x < barrier ? 1 : pass;
 
-        foreach (var p in packets)
-            y += Hump(p, x) * (x < barrier ? 1 : pass);
+        for (int i = 0; i < packets.Count; i++)
+        {
+            var p = packets[i];
+            y += Hump(p.X, p.Height, p.Spread, x) * factor;
+        }
 
         return y;
     }
@@ -48,13 +52,15 @@ public static class TunnelShape
             return 0;
 
         double y = 0;
+        double factor = 1 - pass;
 
-        foreach (var p in packets)
+        for (int i = 0; i < packets.Count; i++)
         {
+            var p = packets[i];
             if (p.X < barrier - p.Spread * 2.5)
                 continue;
 
-            y += Hump(p with { X = 2 * barrier - p.X }, x) * (1 - pass);
+            y += Hump(2 * barrier - p.X, p.Height, p.Spread, x) * factor;
         }
 
         return y;
@@ -80,10 +86,10 @@ public static class TunnelShape
     public static bool Gone(Packet p, double barrier, double width) =>
         p.X - p.Spread * 3 > width && 2 * barrier - p.X + p.Spread * 3 < 0;
 
-    private static double Hump(Packet p, double x)
+    private static double Hump(double center, double height, double spread, double x)
     {
-        double u = (x - p.X) / p.Spread;
-        return p.Height * Math.Exp(-u * u);
+        double u = (x - center) / spread;
+        return height * Math.Exp(-u * u);
     }
 
     private static double Smooth(double t)

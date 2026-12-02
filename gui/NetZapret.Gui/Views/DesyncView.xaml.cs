@@ -95,7 +95,20 @@ public sealed record PresetRow(string Name, string Version, string Fake) : INoti
         }
     }
 
-    public bool Chosen { get; set; }
+    private bool _chosen;
+
+    public bool Chosen
+    {
+        get => _chosen;
+        set
+        {
+            if (_chosen == value)
+                return;
+
+            _chosen = value;
+            PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(string.Empty));
+        }
+    }
 
     /// <summary>
     /// Наш пресет, а не доставшийся от Zapret.
@@ -140,16 +153,33 @@ public sealed record PresetRow(string Name, string Version, string Fake) : INoti
 public partial class DesyncView : UserControl
 {
     private CancellationTokenSource? _counting;
+    private int _reloadGen;
 
     /// <summary>Показанные строки в нынешнем порядке.</summary>
     private IReadOnlyList<PresetRow> _rows = [];
+
+    /// <summary>Уже разобранные пресеты последнего чтения (ключ — имя файла без расширения).</summary>
+    private Dictionary<string, ZapretPreset> _loadedPresets = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>Прочитанные провайдеры Lua-модулей последнего чтения.</summary>
+    private IReadOnlyDictionary<string, string> _providers = new Dictionary<string, string>(StringComparer.Ordinal);
+
+    /// <summary>Доступные подделки из последнего чтения.</summary>
+    private IReadOnlyList<FakeBlob> _availableFakes = [];
 
     public DesyncView()
     {
         InitializeComponent();
 
-        Loaded += (_, _) => Reload();
-        Unloaded += (_, _) => _counting?.Cancel();
+        Loaded += (_, _) => _ = ReloadAsync();
+        Unloaded += (_, _) =>
+        {
+            _reloadGen++;
+            _counting?.Cancel();
+            _counting?.Dispose();
+            _counting = null;
+            DetachYoutubeWindows();
+        };
     }
 
     private void OnGameFilter(object sender, RoutedEventArgs e)
@@ -163,7 +193,7 @@ public partial class DesyncView : UserControl
             GameFilterSwitch.IsChecked = next.GameFilter;
 
             // Game filter расширяет перехват — подсказка перехвата о нём говорит.
-            ShowCapture(next);
+            ShowCapture(next, ActivePreset(next));
 
             Status.Text = next.GameFilter
                 ? "Game filter включён. Проверьте игру на клиенте, открытом после перезапуска движков."
@@ -177,40 +207,110 @@ public partial class DesyncView : UserControl
         }
     }
 
-    private void Reload()
+    private void Reload() => _ = ReloadAsync();
+
+    private async Task ReloadAsync()
     {
-        var settings = AppSettings.Load(AppSettings.DefaultPath);
-
-        GameFilterSwitch.IsChecked = settings.GameFilter;
-        ShowChosen(settings);
-        ShowYoutube(settings);
-        ShowEngine();
-
-        // До списка пресетов, а не после: список умеет уйти по короткому
-        // пути — пустая папка, нечитаемый файл, — и каталог, собираемый
-        // следом, в этих случаях не собирался бы вовсе. А он осмыслен
-        // и без пресетов: это перечень того, что бывает.
-        ShowCatalog(settings);
-        ShowFakes(settings);
+        int gen = ++_reloadGen;
 
         try
         {
-            var files = ZapretPaths.PresetFiles;
+            // Все дисковые чтения — в фоне и за один раз: раньше активный пресет
+            // разбирался четырежды подряд, а FakeChoice.Available хэшировал все .bin
+            // на потоке окна (до 1,6 с задержки по логу сторожа).
+            var snap = await Task.Run(() =>
+            {
+                var settings = AppSettings.Load(AppSettings.DefaultPath);
+                var paths = ZapretPaths.Discover();
+                bool engineExists = paths is not null && File.Exists(paths.ExecutablePath);
 
-            if (files.Count == 0)
+                IReadOnlyDictionary<string, string> providers = new Dictionary<string, string>(StringComparer.Ordinal);
+                try
+                {
+                    if (paths is not null)
+                        providers = LuaModules.Providers(LuaModules.Scan(paths.LuaDirectory));
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                }
+
+                IReadOnlyList<FakeBlob> fakesAvailable = [];
+                try
+                {
+                    fakesAvailable = FakeChoice.Available(paths?.Root);
+                }
+                catch (Exception)
+                {
+                }
+
+                string? presetReadError = null;
+                IReadOnlyList<string> files = [];
+                IReadOnlyList<ZapretPreset> presets = [];
+                try
+                {
+                    files = ZapretPaths.PresetFiles;
+                    if (files.Count > 0)
+                        presets = new PresetReader().Read(files);
+                }
+                catch (Exception ex)
+                {
+                    presetReadError = ex.GetBaseException().Message;
+                }
+
+                var byName = new Dictionary<string, ZapretPreset>(StringComparer.OrdinalIgnoreCase);
+                foreach (var p in presets)
+                    byName[Path.GetFileNameWithoutExtension(p.FilePath)] = p;
+
+                ZapretPreset? activePreset = null;
+                if (settings.PresetName is { Length: > 0 } chosenName)
+                {
+                    if (!byName.TryGetValue(chosenName, out activePreset)
+                        && ZapretPaths.FindPreset(chosenName) is { } chosenFile)
+                    {
+                        try { activePreset = new PresetReader().Load(chosenFile); }
+                        catch (Exception) { }
+                    }
+                }
+
+                return (settings, paths, engineExists, providers, fakesAvailable, files, presets, byName, activePreset, presetReadError);
+            });
+
+            if (gen != _reloadGen || !IsLoaded)
+                return;
+
+            _loadedPresets = snap.byName;
+            _providers = snap.providers;
+            _availableFakes = snap.fakesAvailable;
+
+            var settings = snap.settings;
+            GameFilterSwitch.IsChecked = settings.GameFilter;
+            ShowChosen(settings, snap.activePreset);
+            ShowYoutube(settings);
+            ShowEngine(snap.paths, snap.engineExists);
+
+            // До списка пресетов, а не после: список умеет уйти по короткому
+            // пути — пустая папка, нечитаемый файл, — и каталог, собираемый
+            // следом, в этих случаях не собирался бы вовсе. А он осмыслен
+            // и без пресетов: это перечень того, что бывает.
+            ShowCatalog(settings, snap.activePreset, snap.providers);
+            ShowFakes(settings, snap.activePreset, snap.fakesAvailable);
+
+            if (snap.presetReadError is not null)
+            {
+                Status.Text = "Пресеты не читаются: " + snap.presetReadError;
+                return;
+            }
+
+            if (snap.files.Count == 0)
             {
                 Status.Text = $"В папке {ZapretPaths.PresetDirectory} нет ни одного пресета.";
-
                 _rows = [];
                 Redraw();
-
                 return;
             }
 
             var rows = PresetNewness.Order(
-                new PresetReader()
-                    .Read(files)
-                    .Select(preset => Row(preset, settings.PresetName)),
+                snap.presets.Select(preset => Row(preset, settings.PresetName)),
                 row => row.Name,
                 row => row.Version);
 
@@ -219,11 +319,35 @@ public partial class DesyncView : UserControl
 
             Status.Text = $"Пресетов: {rows.Count}, из них наших {rows.Count(r => r.Official)}.";
 
-            StartCounting(rows);
+            StartCounting(rows, snap.paths?.Root);
         }
         catch (Exception ex)
         {
-            Status.Text = "Пресеты не читаются: " + ex.GetBaseException().Message;
+            if (gen == _reloadGen && IsLoaded)
+                Status.Text = "Пресеты не читаются: " + ex.GetBaseException().Message;
+        }
+    }
+
+    private ZapretPreset? ActivePreset(AppSettings settings)
+    {
+        if (settings.PresetName is not { Length: > 0 } name)
+            return null;
+
+        if (_loadedPresets.TryGetValue(name, out var cached))
+            return cached;
+
+        if (ZapretPaths.FindPreset(name) is not { } path)
+            return null;
+
+        try
+        {
+            var loaded = new PresetReader().Load(path);
+            _loadedPresets[name] = loaded;
+            return loaded;
+        }
+        catch (Exception)
+        {
+            return null;
         }
     }
 
@@ -296,15 +420,17 @@ public partial class DesyncView : UserControl
     /// <summary>Пауза перед счётом — чтобы раздел успел проявиться ровно.</summary>
     private static readonly TimeSpan CountingDelay = TimeSpan.FromMilliseconds(400);
 
-    private void StartCounting(IReadOnlyList<PresetRow> rows)
+    private void StartCounting(IReadOnlyList<PresetRow> rows, string? knownRoot = null)
     {
-        var root = ZapretPaths.Discover()?.Root;
+        var root = knownRoot ?? ZapretPaths.Discover()?.Root;
 
         if (root is null)
             return;
 
-        _counting?.Cancel();
+        var prevCounting = _counting;
         _counting = new CancellationTokenSource();
+        prevCounting?.Cancel();
+        prevCounting?.Dispose();
 
         var token = _counting.Token;
         var pending = new List<(PresetRow Row, string Path, DateTime Written)>();
@@ -400,11 +526,13 @@ public partial class DesyncView : UserControl
         var ours = _rows.Where(row => row.Official && Fits(row)).ToList();
         var theirs = _rows.Where(row => !row.Official && Fits(row)).ToList();
 
-        Own.ItemsSource = null;
-        Own.ItemsSource = ours;
+        // Не обнуляем ItemsSource перед присваиванием и не меняем его, если состав
+        // тот же: PresetRow теперь извещает об изменении Chosen сам, без перестройки дерева.
+        if (Own.ItemsSource is not List<PresetRow> shownOurs || !shownOurs.SequenceEqual(ours, ReferenceEqualityComparer.Instance))
+            Own.ItemsSource = ours;
 
-        Others.ItemsSource = null;
-        Others.ItemsSource = theirs;
+        if (Others.ItemsSource is not List<PresetRow> shownTheirs || !shownTheirs.SequenceEqual(theirs, ReferenceEqualityComparer.Instance))
+            Others.ItemsSource = theirs;
 
         Show(OwnHeader, searching || ours.Count > 0);
         Show(OthersHeader, theirs.Count > 0);
@@ -455,22 +583,22 @@ public partial class DesyncView : UserControl
     /// перечнем без вердиктов, и это честнее пустого места.
     /// </para>
     /// </remarks>
-    private void ShowCatalog(AppSettings settings)
+    private void ShowCatalog(
+        AppSettings settings,
+        ZapretPreset? loadedPreset = null,
+        IReadOnlyDictionary<string, string>? loadedProviders = null)
     {
-        ZapretPreset? preset = null;
-        IReadOnlyDictionary<string, string> providers =
-            new Dictionary<string, string>(StringComparer.Ordinal);
+        ZapretPreset? preset = loadedPreset;
+        IReadOnlyDictionary<string, string> providers = loadedProviders
+            ?? (_providers.Count > 0 ? _providers : new Dictionary<string, string>(StringComparer.Ordinal));
 
         try
         {
-            if (ZapretPaths.Discover() is { } paths)
+            if (loadedProviders is null && providers.Count == 0 && ZapretPaths.Discover() is { } paths)
                 providers = LuaModules.Providers(LuaModules.Scan(paths.LuaDirectory));
 
-            if (settings.PresetName is { Length: > 0 } name
-                && ZapretPaths.FindPreset(name) is { } file)
-            {
-                preset = new PresetReader().Load(file);
-            }
+            if (preset is null && settings.PresetName is { Length: > 0 } name)
+                preset = ActivePreset(settings);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
@@ -497,7 +625,10 @@ public partial class DesyncView : UserControl
     /// Строки — кодом, а не шаблоном: у каждой свой список образцов, по протоколу
     /// секции (FakeChoice.Fitting), и свой выбор из настроек.
     /// </remarks>
-    private void ShowFakes(AppSettings settings)
+    private void ShowFakes(
+        AppSettings settings,
+        ZapretPreset? loadedPreset = null,
+        IReadOnlyList<FakeBlob>? loadedAvailable = null)
     {
         FakesList.Children.Clear();
 
@@ -511,19 +642,26 @@ public partial class DesyncView : UserControl
 
         ZapretPreset preset;
 
-        try
+        if (loadedPreset is not null)
         {
-            preset = new PresetReader().Load(path);
+            preset = loadedPreset;
         }
-        catch (Exception ex)
+        else
         {
-            FakesNote.Text = "Пресет не читается: " + ex.GetBaseException().Message;
-            return;
+            try
+            {
+                preset = ActivePreset(settings) ?? new PresetReader().Load(path);
+            }
+            catch (Exception ex)
+            {
+                FakesNote.Text = "Пресет не читается: " + ex.GetBaseException().Message;
+                return;
+            }
         }
 
         var key = Path.GetFileNameWithoutExtension(path);
         var slots = FakeChoice.Slots(preset);
-        var available = FakeChoice.Available(ZapretPaths.Discover()?.Root);
+        var available = loadedAvailable ?? (_availableFakes.Count > 0 ? _availableFakes : FakeChoice.Available(ZapretPaths.Discover()?.Root));
         var mine = settings.FakeSwaps.Where(s => string.Equals(s.Preset, key, StringComparison.OrdinalIgnoreCase)).ToList();
 
         int changed = slots.Count(slot => mine.Any(s => s.Section == slot.Section && s.Slot == slot.Slot));
@@ -736,7 +874,7 @@ public partial class DesyncView : UserControl
         ShowCatalog(settings);
     }
 
-    private void ShowChosen(AppSettings settings)
+    private void ShowChosen(AppSettings settings, ZapretPreset? loadedPreset = null)
     {
         ChosenName.Text = settings.DescribePreset();
 
@@ -760,7 +898,7 @@ public partial class DesyncView : UserControl
 
         // Подсказка перехвата говорит о выбранном пресете — сменился он,
         // сменилось и то, какие его секции останутся без трафика.
-        ShowCapture(settings);
+        ShowCapture(settings, loadedPreset);
     }
 
     /// <summary>Уровни перехвата в порядке списка: от узкого к широкому.</summary>
@@ -786,7 +924,7 @@ public partial class DesyncView : UserControl
             var next = settings with { Capture = width };
 
             next.Save(AppSettings.DefaultPath);
-            ShowCapture(next);
+            ShowCapture(next, ActivePreset(next));
 
             Status.Text = $"Перехват: {PresetCapture.Word(width)}. Действует со следующего запуска движков.";
             this.Offer($"Перехват: {PresetCapture.Word(width)}");
@@ -798,7 +936,7 @@ public partial class DesyncView : UserControl
     }
 
     /// <summary>Ставит выбор в списке и пишет, что выйдет на деле с выбранным пресетом.</summary>
-    private void ShowCapture(AppSettings settings)
+    private void ShowCapture(AppSettings settings, ZapretPreset? loadedPreset = null)
     {
         // Заполняем, не поднимая события выбора: иначе показ тут же
         // записал бы состояние обратно и предложил перезапуск.
@@ -806,7 +944,7 @@ public partial class DesyncView : UserControl
         CaptureBox.SelectedIndex = Array.IndexOf(CaptureOrder, settings.Capture);
         _fillingCapture = false;
 
-        CaptureHint.Text = DescribeCapture(settings);
+        CaptureHint.Text = DescribeCapture(settings, loadedPreset ?? ActivePreset(settings));
     }
 
     /// <summary>
@@ -817,23 +955,24 @@ public partial class DesyncView : UserControl
     /// а снаружи это неотличимо от неработающего рецепта. Сказать об этом
     /// должно окно, до запуска, а не человек через вечер разбора.
     /// </remarks>
-    private static string DescribeCapture(AppSettings settings)
+    private static string DescribeCapture(AppSettings settings, ZapretPreset? preset = null)
     {
         if (settings.PresetName is not { } name)
             return "Пресет не выбран — десинк не запускается.";
 
-        if (ZapretPaths.FindPreset(name) is not { } path)
-            return $"Пресет «{name}» не найден в папке пресетов — что выйдет с перехватом, сказать нечем.";
-
-        ZapretPreset preset;
-
-        try
+        if (preset is null)
         {
-            preset = new PresetReader().Load(path);
-        }
-        catch (Exception)
-        {
-            return string.Empty;
+            if (ZapretPaths.FindPreset(name) is not { } path)
+                return $"Пресет «{name}» не найден в папке пресетов — что выйдет с перехватом, сказать нечем.";
+
+            try
+            {
+                preset = new PresetReader().Load(path);
+            }
+            catch (Exception)
+            {
+                return string.Empty;
+            }
         }
 
         if (PresetCapture.Effective(preset, settings.Capture) is not { } ports)
@@ -858,11 +997,12 @@ public partial class DesyncView : UserControl
     /// сохраняется и не делает ничего, и молчать об этом нельзя: человек
     /// выберет пресет, увидит его в «Состоянии» и решит, что десинк работает.
     /// </remarks>
-    private void ShowEngine()
+    private void ShowEngine(ZapretPaths? knownPaths = null, bool? knownExists = null)
     {
-        var paths = ZapretPaths.Discover();
+        var paths = knownPaths ?? ZapretPaths.Discover();
+        bool exists = knownExists ?? (paths is not null && File.Exists(paths.ExecutablePath));
 
-        if (paths is not null && File.Exists(paths.ExecutablePath))
+        if (exists)
         {
             MissingCard.Visibility = Visibility.Collapsed;
             return;
@@ -895,8 +1035,16 @@ public partial class DesyncView : UserControl
             Status.Text = $"Открыт {file}. Правка подействует после перезапуска движков.";
         }));
 
-        menu.Items.Add(MenuEntry("", "Показать файл в папке", () =>
-            Process.Start(new ProcessStartInfo { FileName = "explorer.exe", Arguments = $"/select,\"{path}\"" })));
+        menu.Items.Add(MenuEntry("", "Показать файл в папке", () => _ = Task.Run(() =>
+        {
+            try
+            {
+                Process.Start(new ProcessStartInfo { FileName = "explorer.exe", Arguments = $"/select,\"{path}\"" })?.Dispose();
+            }
+            catch (Exception)
+            {
+            }
+        })));
 
 
         menu.Items.Add(new Separator());
@@ -991,7 +1139,7 @@ public partial class DesyncView : UserControl
         return item;
     }
 
-    private void OnOpenFolder(object sender, RoutedEventArgs e)
+    private void OnOpenFolder(object sender, RoutedEventArgs e) => _ = Task.Run(() =>
     {
         try
         {
@@ -1001,13 +1149,18 @@ public partial class DesyncView : UserControl
             {
                 FileName = ZapretPaths.PresetDirectory,
                 UseShellExecute = true,
-            });
+            })?.Dispose();
         }
         catch (Exception ex)
         {
-            Status.Text = "Не удалось открыть папку: " + ex.GetBaseException().Message;
+            var msg = "Не удалось открыть папку: " + ex.GetBaseException().Message;
+            _ = Dispatcher.BeginInvoke(() =>
+            {
+                if (IsLoaded)
+                    Status.Text = msg;
+            });
         }
-    }
+    });
 
     /// <summary>
     /// Открывает выбранный пресет в редакторе по умолчанию.
@@ -1104,17 +1257,26 @@ public partial class DesyncView : UserControl
     /// вовсе — тогда оболочка отвечает отказом, и «Блокнот» здесь лучше
     /// сообщения об ошибке: он есть в любой Windows.
     /// </remarks>
-    private static void Open(string path)
+    private static void Open(string path) => _ = Task.Run(() =>
     {
         try
         {
-            Process.Start(new ProcessStartInfo { FileName = path, UseShellExecute = true });
+            Process.Start(new ProcessStartInfo { FileName = path, UseShellExecute = true })?.Dispose();
         }
         catch (System.ComponentModel.Win32Exception)
         {
-            Process.Start(new ProcessStartInfo { FileName = "notepad.exe", Arguments = $"\"{path}\"" });
+            try
+            {
+                Process.Start(new ProcessStartInfo { FileName = "notepad.exe", Arguments = $"\"{path}\"" })?.Dispose();
+            }
+            catch (Exception)
+            {
+            }
         }
-    }
+        catch (Exception)
+        {
+        }
+    });
 
     private void OnDragOver(object sender, DragEventArgs e)
     {
@@ -1238,16 +1400,16 @@ public partial class DesyncView : UserControl
             var settings = AppSettings.Load(AppSettings.DefaultPath) with { PresetName = name };
             settings.Save(AppSettings.DefaultPath);
 
-            ShowChosen(settings);
+            var preset = ActivePreset(settings);
+            ShowChosen(settings, preset);
 
             // Каталог говорит о выбранном пресете — сменился он, сменился и счёт.
-            ShowCatalog(settings);
-            ShowFakes(settings);
+            ShowCatalog(settings, preset, _providers.Count > 0 ? _providers : null);
+            ShowFakes(settings, preset, _availableFakes.Count > 0 ? _availableFakes : null);
 
+            // PresetRow.Chosen сам шлёт PropertyChanged — полная перестройка списков не нужна.
             foreach (var row in _rows)
                 row.Chosen = string.Equals(row.Name, name, StringComparison.OrdinalIgnoreCase);
-
-            Redraw();
 
             Status.Text = $"Выбран «{name}». Применится при следующем запуске движков.";
 

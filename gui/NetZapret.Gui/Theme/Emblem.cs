@@ -112,8 +112,19 @@ public static class Emblem
     /// цвета полупрозрачного края возвращаются делением на альфу, иначе
     /// край кривой на светлом фоне темнел бы.
     /// </remarks>
+    private static readonly object IcoCacheLock = new();
+    private static readonly Dictionary<(Color Top, Color Band, Color Bottom), byte[]> IcoCache = [];
+
     public static byte[] Ico(Color top, Color band, Color bottom)
     {
+        var key = (top, band, bottom);
+
+        lock (IcoCacheLock)
+        {
+            if (IcoCache.TryGetValue(key, out var cached))
+                return cached;
+        }
+
         var images = IconSizes.Select(size => (size, Data: Entry(Render(size, top, band, bottom)))).ToList();
 
         using var stream = new MemoryStream();
@@ -142,7 +153,17 @@ public static class Emblem
             writer.Write(data);
 
         writer.Flush();
-        return stream.ToArray();
+        var bytes = stream.ToArray();
+
+        lock (IcoCacheLock)
+        {
+            if (IcoCache.Count >= 16)
+                IcoCache.Clear();
+
+            IcoCache[key] = bytes;
+        }
+
+        return bytes;
     }
 
     private static byte[] Entry(BitmapSource image)

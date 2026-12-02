@@ -31,7 +31,8 @@ internal static class TunnelConfig
 {
     public static async Task<BuildOutcome> BuildAsync(
         AppSettings settings,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        (RuleSet RuleSet, string? ZapretRoot)? preloaded = null)
     {
         // Выхода нет вовсе — ни подписки, ни WARP. Дальше идти незачем:
         // конфиг вышел бы с пустой группой выходов, и движок держал бы TUN,
@@ -54,7 +55,7 @@ internal static class TunnelConfig
             var routerDns = RouterDnsConnection.Resolve(settings);
             settings = routerDns.Settings;
             if (routerDns.Warning is not null) Journal.Write("DNS", routerDns.Warning);
-            var (ruleSet, zapretRoot) = LoadRules(settings);
+            var (ruleSet, zapretRoot) = preloaded ?? LoadRules(settings);
 
             // «VPN только через прокси» (06.11): маршруты «через VPN» в конфиг
             // не идут — им ни подставных адресов, ни места в TUN, — и движок
@@ -437,7 +438,7 @@ internal static class TunnelConfig
     }
 
     /// <summary>Правила так, как их увидят движки, — общим кодом с nz.</summary>
-    private static (RuleSet RuleSet, string? ZapretRoot) LoadRules(AppSettings settings)
+    internal static (RuleSet RuleSet, string? ZapretRoot) LoadRules(AppSettings settings)
     {
         var (engine, zapretRoot) = RuleSetExpander.LoadFor(settings);
 
@@ -470,11 +471,13 @@ internal static class TunnelConfig
     /// См. Warp.RegistrationHost.
     /// </para>
     /// </remarks>
-    public static BuildOutcome WriteDesyncLists(AppSettings settings)
+    public static BuildOutcome WriteDesyncLists(
+        AppSettings settings,
+        (RuleSet RuleSet, string? ZapretRoot)? preloaded = null)
     {
         try
         {
-            var (ruleSet, zapretRoot) = LoadRules(settings);
+            var (ruleSet, zapretRoot) = preloaded ?? LoadRules(settings);
 
             // Туннель считается поднятым, только если он вправду поднимется:
             // выключатель без выхода TUN не даёт, и «через VPN» тогда тоже
@@ -497,7 +500,7 @@ internal static class TunnelConfig
             // winws2. Без этого «десинк» в маршрутах означал только «мимо
             // туннеля»: что сделать с именем, решал пресет, а не попавшему
             // ни в один его список не делалось ничего.
-            WriteOwnDesync(ruleSet, zapretRoot);
+            WriteOwnDesync(settings, ruleSet, zapretRoot);
 
             // Игровой UDP Riot — из перехвата winws2, если его часть не на «десинке».
             UdpOffDesync.Write(UdpOffDesync.Choose(new RuleEngine(ruleSet), zapretRoot));
@@ -520,7 +523,7 @@ internal static class TunnelConfig
     /// Пишется всегда, в том числе пустым: снятый рецепт иначе продолжал бы
     /// применяться из вчерашнего файла, и снять его было бы нечем.
     /// </remarks>
-    private static void WriteOwnDesync(RuleSet ruleSet, string? zapretRoot)
+    private static void WriteOwnDesync(AppSettings settings, RuleSet ruleSet, string? zapretRoot)
     {
         try
         {
@@ -538,7 +541,7 @@ internal static class TunnelConfig
 
             // Пресет может быть не выбран вовсе — тогда десинк не запускается
             // и чинить имя нечем; правило при этом остаётся, просто без рецепта.
-            var presetPath = AppSettings.Load(AppSettings.DefaultPath).PresetName is { } name
+            var presetPath = settings.PresetName is { } name
                 ? ZapretPaths.FindPreset(name)
                 : null;
 
@@ -549,7 +552,7 @@ internal static class TunnelConfig
             }
 
             // С надстройкой YouTube: свой рецепт уносит её шаг, как шаг самого YT FIX.
-            var preset = YoutubeAddon.Apply(new PresetReader().Load(presetPath), AppSettings.Load(AppSettings.DefaultPath).Youtube);
+            var preset = YoutubeAddon.Apply(new PresetReader().Load(presetPath), settings.Youtube);
 
             // Приёмы, которые умеет движок, — чтобы отличить рецепт,
             // требующий неподключённого модуля, от исправного.
