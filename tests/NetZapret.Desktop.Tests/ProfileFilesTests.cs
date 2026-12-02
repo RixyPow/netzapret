@@ -23,6 +23,26 @@ public sealed class ProfileFilesTests : IDisposable
         Assert.Equal(path, Assert.Single(Directory.EnumerateFileSystemEntries(_directory.FullName)));
     }
 
+    [Fact]
+    public async Task PrivateSessionRestoresVpnSourceOptionsAndSetupProgress()
+    {
+        var path = InDirectory("session.json");
+        var source = "https://vpn.example.test/subscription/synthetic";
+        var first = new ProfileEditorViewModel { VpnSource = source, SelectedMode = ProfileCompiler.HybridMode,
+            SelectedDns = "Quad9", OutputInterface = "eth0", DesyncDomains = "example.test", DnsThroughTunnel = true };
+        var snapshot = first.Snapshot() with { SetupComplete = true };
+
+        await ProfileFiles.SaveAsync(path, snapshot, TestContext.Current.CancellationToken);
+        var saved = await ProfileFiles.OpenAsync(path, TestContext.Current.CancellationToken);
+        var restored = new ProfileEditorViewModel();
+        restored.Restore(saved);
+
+        Assert.True(saved.SetupComplete);
+        Assert.Equal(snapshot with { SetupComplete = false }, restored.Snapshot());
+        if (OperatingSystem.IsLinux())
+            Assert.Equal(UnixFileMode.UserRead | UnixFileMode.UserWrite, File.GetUnixFileMode(path));
+    }
+
     [Theory]
     [InlineData("""{"version":2,"rulesYaml":"mode: vpn","vpnSource":"LOCAL_SECRET"}""")]
     [InlineData("""{"version":1,"vpnSource":"LOCAL_SECRET"}""")]

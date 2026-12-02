@@ -6,7 +6,8 @@ using System.Text.Json;
 
 namespace NetZapret.Desktop;
 
-internal sealed record ProfileDocument(string RulesYaml, string VpnSource, LinuxProfileOptions? LinuxOptions = null);
+internal sealed record ProfileDocument(string RulesYaml, string VpnSource, LinuxProfileOptions? LinuxOptions = null,
+    bool SetupComplete = false, bool LightTheme = false);
 
 internal static class ProfileFiles
 {
@@ -43,13 +44,14 @@ internal static class ProfileFiles
         if (file.Version != Version)
             throw new InvalidDataException("Версия файла профиля не поддерживается.");
 
-        return new ProfileDocument(file.RulesYaml, file.VpnSource, file.LinuxOptions);
+        return new ProfileDocument(file.RulesYaml, file.VpnSource, file.LinuxOptions, file.SetupComplete, file.LightTheme);
     }
 
     internal static Task SaveAsync(string path, ProfileDocument document, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
-        var file = new ProfileFile(Version, document.RulesYaml, document.VpnSource, document.LinuxOptions);
+        var file = new ProfileFile(Version, document.RulesYaml, document.VpnSource, document.LinuxOptions,
+            document.SetupComplete, document.LightTheme);
         var contents = JsonSerializer.SerializeToUtf8Bytes(file, ProfileJson);
 
         if (contents.Length > MaxProfileBytes)
@@ -158,5 +160,6 @@ internal static class ProfileFiles
             FileOptions.Asynchronous, security);
     }
 
-    private sealed record ProfileFile(int Version, string RulesYaml, string VpnSource, LinuxProfileOptions? LinuxOptions = null);
+    private sealed record ProfileFile(int Version, string RulesYaml, string VpnSource, LinuxProfileOptions? LinuxOptions = null,
+        bool SetupComplete = false, bool LightTheme = false);
 }

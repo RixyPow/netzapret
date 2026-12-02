@@ -42,6 +42,14 @@ public sealed class LinuxStatusTests
     }
 
     [Fact]
+    public void SkippedStartReportsThatAProfileMustBeApplied()
+    {
+        var status = LinuxEngineController.ParseStatus("LoadState=loaded\nActiveState=inactive\nResult=success");
+        var error = Assert.Throws<InvalidOperationException>(() => LinuxEngineController.RequireStarted(status));
+        Assert.Contains("профиль", error.Message);
+    }
+
+    [Fact]
     public void InactiveServiceShowsBothEnginesStopped()
     {
         var status = LinuxEngineController.ParseStatus("LoadState=loaded\nActiveState=inactive");

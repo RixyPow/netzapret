@@ -22,6 +22,67 @@ public static class HeadlessAppBuilder
 public sealed class MainWindowTests
 {
     [AvaloniaFact]
+    public async Task FirstRunAppliesTheWizardProfileAndRestoresItAfterRestart()
+    {
+        var folder = Directory.CreateTempSubdirectory("netzapret-wizard-test-");
+        try
+        {
+            var profilePath = Path.Combine(folder.FullName, "profile.json");
+            var controller = new DashboardTests.SetupController { Installed = true };
+            var window = new MainWindow(controller, profilePath);
+            window.Show();
+
+            var sidebar = window.FindControl<ListBox>("Sidebar")!;
+            var title = window.FindControl<TextBlock>("WizardStepTitle")!;
+            await WaitForTextAsync(title, "1 из 3");
+            Assert.Same(window.FindControl<ListBoxItem>("WizardNavigation"), sidebar.SelectedItem);
+            var next = window.FindControl<Button>("WizardNext")!;
+            next.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+            await WaitForTextAsync(title, "2 из 3");
+
+            var editor = window.FindControl<ProfileView>("ProfileEditor")!;
+            const string synthetic = "socks5://user:synthetic@proxy.example.test:1080";
+            editor.Model.VpnInput = synthetic;
+            editor.Model.SelectedDns = "Quad9";
+
+            next.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+            await WaitForTextAsync(title, "3 из 3");
+            window.FindControl<Button>("WizardApplyButton")!.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+            await WaitForTextAsync(window.FindControl<TextBlock>("StateTitleLabel")!, "Движки запущены");
+            Assert.Equal(0, sidebar.SelectedIndex);
+            Assert.True(controller.Started);
+            Assert.NotNull(controller.UpdatedProfile);
+            Assert.False(File.Exists(controller.UpdatedProfile));
+
+            var closed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            window.Closed += (_, _) => closed.TrySetResult();
+            window.Close();
+            await closed.Task.WaitAsync(TimeSpan.FromSeconds(3));
+
+            var restored = new MainWindow(new DashboardTests.SetupController { Installed = true }, profilePath);
+            restored.Show();
+            try
+            {
+                var restoredEditor = restored.FindControl<ProfileView>("ProfileEditor")!;
+                using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(3));
+                while (restoredEditor.Model.VpnSource != synthetic)
+                    await Task.Delay(10, deadline.Token);
+
+                Assert.Equal("Quad9", restoredEditor.Model.SelectedDns);
+                Assert.Equal(0, restored.FindControl<ListBox>("Sidebar")!.SelectedIndex);
+            }
+            finally
+            {
+                restored.Close();
+            }
+        }
+        finally
+        {
+            folder.Delete(recursive: true);
+        }
+    }
+
+    [AvaloniaFact]
     public void SidebarOpensTheLocalTools()
     {
         var window = new MainWindow(new DashboardTests.TestController());

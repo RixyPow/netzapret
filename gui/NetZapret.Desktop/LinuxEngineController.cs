@@ -29,7 +29,21 @@ internal sealed class LinuxEngineController : IEngineController, IServiceProfile
         }
     }
 
-    public Task StartAsync(CancellationToken token) => ChangeAsync("start", token);
+    public async Task StartAsync(CancellationToken token)
+    {
+        await ChangeAsync("start", token);
+        RequireStarted(await ReadAsync(token));
+    }
+
+    internal static void RequireStarted(EngineStatus status)
+    {
+        if (status.Phase is EnginePhase.Running or EnginePhase.Starting)
+            return;
+
+        throw new InvalidOperationException(status.Phase == EnginePhase.Stopped
+            ? "Служба не запустилась. Примените профиль через мастер настройки и повторите запуск."
+            : status.Detail);
+    }
 
     public Task StopAsync(CancellationToken token) => ChangeAsync("stop", token);
 

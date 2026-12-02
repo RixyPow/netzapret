@@ -78,6 +78,7 @@
             <ListBoxItem x:Name="ObservationNavigation" Tag="observation">Наблюдение</ListBoxItem>
             <ListBoxItem x:Name="DiagnosticsNavigation" Tag="diagnostics">Диагностика</ListBoxItem>
             <ListBoxItem x:Name="LookNavigation" Tag="look">Оформление</ListBoxItem>
+            <ListBoxItem x:Name="WizardNavigation" Tag="setup" IsVisible="False">Мастер настройки</ListBoxItem>
           </ListBox>
           <Button x:Name="OriginalButton" Content="Классическое окно…" Click="OpenOriginal"
                   IsVisible="False" HorizontalAlignment="Stretch" />
@@ -113,6 +114,8 @@
                              FontSize="25" FontWeight="SemiBold" TextWrapping="Wrap" />
                 </Grid>
                 <TextBlock Classes="secondary" Text="{Binding StateDetail}" IsVisible="{Binding HasStateDetail}" FontSize="14" />
+                <Button Classes="action" Content="Применить текущие настройки…" HorizontalAlignment="Left"
+                        IsVisible="{Binding ShowProfileUpdate}" IsEnabled="{Binding CanUpdateProfile}" Click="ApplyCurrent" />
                 <Button Classes="action" Content="Применить профиль…" HorizontalAlignment="Left"
                         IsVisible="{Binding ShowProfileUpdate}" IsEnabled="{Binding CanUpdateProfile}" Click="ApplyProfile" />
                 <WrapPanel ItemSpacing="8" LineSpacing="6" Margin="0,6,0,0">
@@ -146,7 +149,19 @@
             </Border>
         </StackPanel>
 
+        <Border x:Name="WizardHeader" Classes="panel" Padding="18" IsVisible="False">
+          <StackPanel Spacing="6">
+            <TextBlock x:Name="WizardStepTitle" FontSize="18" FontWeight="SemiBold" />
+            <TextBlock x:Name="WizardStepDetail" Classes="secondary" TextWrapping="Wrap" />
+          </StackPanel>
+        </Border>
         <local:ProfileView x:Name="ProfileEditor" IsVisible="False" />
+        <WrapPanel x:Name="WizardActions" IsVisible="False" ItemSpacing="8" LineSpacing="6">
+          <Button x:Name="WizardBack" Content="Назад" Click="BackInWizard" />
+          <Button x:Name="WizardNext" Classes="action start" Content="Далее" Click="NextInWizard" />
+          <Button x:Name="WizardApplyButton" Classes="action start" Content="Применить и запустить" Click="ApplyFromWizard" />
+          <Button Content="Позже" Click="LeaveWizard" />
+        </WrapPanel>
         <local:DiagnosticsView x:Name="DiagnosticsPage" IsVisible="False" />
         <local:SpeedView x:Name="SpeedPage" IsVisible="False" />
         <local:TelegramProxyView x:Name="TelegramPage" IsVisible="False" />

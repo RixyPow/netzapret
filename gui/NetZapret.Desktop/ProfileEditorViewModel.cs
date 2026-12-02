@@ -25,13 +25,14 @@ internal sealed class ProfileEditorViewModel : INotifyPropertyChanged
 
     public event PropertyChangedEventHandler? PropertyChanged;
 
+    internal event EventHandler? DocumentChanged;
+
     public string RulesYaml
     {
         get => _rulesYaml;
         set
         {
-            _rulesYaml = value ?? "";
-            Notify();
+            Set(ref _rulesYaml, value ?? "");
         }
     }
 
@@ -142,15 +143,13 @@ internal sealed class ProfileEditorViewModel : INotifyPropertyChanged
     public Task OpenProfileAsync(string path, CancellationToken token = default) => WorkAsync(async () =>
     {
         var profile = await Task.Run(() => ProfileFiles.OpenAsync(path, token), token);
-        RulesYaml = profile.RulesYaml;
-        VpnSource = profile.VpnSource;
-        LoadLinuxOptions(profile.LinuxOptions ?? new LinuxProfileOptions());
+        Restore(profile);
         return "Профиль открыт.";
     });
 
     public Task SaveProfileAsync(string path, CancellationToken token = default) => WorkAsync(async () =>
     {
-        var profile = new ProfileDocument(RulesYaml, VpnSource, LinuxOptions());
+        var profile = Snapshot();
         await Task.Run(() => ProfileFiles.SaveAsync(path, profile, token), token);
         return "Профиль сохранён.";
     });
@@ -204,19 +203,33 @@ internal sealed class ProfileEditorViewModel : INotifyPropertyChanged
 
     public Task ExportManagedLinuxAsync(string path, CancellationToken token = default) => WorkAsync(async () =>
     {
-        var yaml = RulesYaml;
-        var source = VpnSource;
-        var options = LinuxOptions() with { ManageSystemDns = UsesVpn && ManageSystemDns };
-        await Task.Run(async () =>
-        {
-            var profile = await ProfileCompiler.CompileManagedLinuxAsync(yaml, source, options, token);
-            await ProfileFiles.WriteTextAsync(path, JsonSerializer.Serialize(profile, ManagedJson), token);
-        }, token);
-
+        await WriteManagedLinuxAsync(path, token);
         return "Профиль Linux готов к применению.";
     });
 
+    internal Task WriteManagedLinuxAsync(string path, CancellationToken token)
+    {
+        var document = Snapshot();
+        var options = document.LinuxOptions! with { ManageSystemDns = UsesVpn && ManageSystemDns };
+        return Task.Run(async () =>
+        {
+            var profile = await ProfileCompiler.CompileManagedLinuxAsync(document.RulesYaml, document.VpnSource, options, token);
+            await ProfileFiles.WriteTextAsync(path, JsonSerializer.Serialize(profile, ManagedJson), token);
+        }, token);
+    }
+
+    internal ProfileDocument Snapshot() => new(RulesYaml, VpnSource, LinuxOptions());
+
+    internal void Restore(ProfileDocument profile)
+    {
+        RulesYaml = profile.RulesYaml;
+        VpnSource = profile.VpnSource;
+        LoadLinuxOptions(profile.LinuxOptions ?? new LinuxProfileOptions());
+    }
+
     public void ShowError(string text) => SetStatus(text, error: true);
+
+    internal void ShowProgress(string text) => SetStatus(text, error: false);
 
     private LinuxProfileOptions LinuxOptions() => new(SelectedMode, UseWarp, SelectedDns, DnsThroughTunnel,
         OutputInterface, DesyncDomains, ManageSystemDns);
@@ -234,11 +247,15 @@ internal sealed class ProfileEditorViewModel : INotifyPropertyChanged
 
     private void SetVpnSource(string text, bool inline)
     {
+        if (_vpnInput == (inline ? text : "") && _importedVpn == (inline ? null : text))
+            return;
+
         _vpnInput = inline ? text : "";
         _importedVpn = inline ? null : text;
         Notify(nameof(VpnSource));
         Notify(nameof(VpnInput));
         Notify(nameof(HasImportedVpn));
+        DocumentChanged?.Invoke(this, EventArgs.Empty);
     }
 
     private async Task WorkAsync(Func<Task<string>> operation)
@@ -291,6 +308,7 @@ internal sealed class ProfileEditorViewModel : INotifyPropertyChanged
 
         field = value;
         Notify(property);
+        DocumentChanged?.Invoke(this, EventArgs.Empty);
         return true;
     }
 }

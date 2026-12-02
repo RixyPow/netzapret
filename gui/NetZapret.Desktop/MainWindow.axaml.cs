@@ -20,19 +20,25 @@ public sealed partial class MainWindow : Window
         SpeedPage.Lifetime = _closed.Token;
         Sidebar.SelectedIndex = 0;
         _refreshTimer.Tick += Refresh;
+        _profileTimer.Tick += SaveOnTimer;
+        ProfileEditor.Model.DocumentChanged += QueueProfileSave;
+        Closing += SaveBeforeClose;
         Opened += Open;
         Closed += (_, _) =>
         {
             _refreshTimer.Stop();
+            _profileTimer.Stop();
             _closed.Cancel();
             try { TelegramPage.Close(); }
             finally { _closed.Dispose(); }
         };
     }
 
-    internal MainWindow(IEngineController controller) : this()
+    internal MainWindow(IEngineController controller, string? profilePath = null) : this()
     {
         _windows = controller as WindowsEngineController;
+        _profilePath = profilePath;
+        WizardNavigation.IsVisible = controller is IServiceProfileUpdater;
         OriginalButton.IsVisible = _windows is not null;
         WindowsModePanel.IsVisible = _windows is not null;
         DiagnosticsPage.Configure(controller, _windows?.Installation, _closed.Token);
@@ -47,7 +53,9 @@ public sealed partial class MainWindow : Window
 
         PageTitle.Text = title;
         HomePage.IsVisible = section == "home";
-        ProfileEditor.IsVisible = section is "vpn" or "desync" or "routes" or "dns";
+        bool wizard = section == "setup";
+        WizardHeader.IsVisible = WizardActions.IsVisible = wizard;
+        ProfileEditor.IsVisible = wizard || section is "vpn" or "desync" or "routes" or "dns";
         DiagnosticsPage.IsVisible = section is "check" or "diagnostics";
         LookPage.IsVisible = section == "look";
         SpeedPage.IsVisible = section == "speed";
@@ -57,7 +65,9 @@ public sealed partial class MainWindow : Window
         if (ObservationPage.IsVisible)
             ObservationPage.Refresh();
 
-        if (ProfileEditor.IsVisible)
+        if (wizard)
+            ShowWizardStep();
+        else if (ProfileEditor.IsVisible)
             ProfileEditor.ShowSection(section);
 
         if (section == "check")
@@ -68,8 +78,11 @@ public sealed partial class MainWindow : Window
         Contents.Offset = default;
     }
 
-    private void ChangeTheme(object? sender, RoutedEventArgs args) =>
+    private void ChangeTheme(object? sender, RoutedEventArgs args)
+    {
         RequestedThemeVariant = UseLightTheme.IsChecked == true ? ThemeVariant.Light : ThemeVariant.Dark;
+        QueueProfileSave(sender, args);
+    }
 
     private async void OpenOriginal(object? sender, RoutedEventArgs args)
     {
@@ -137,8 +150,9 @@ public sealed partial class MainWindow : Window
     {
         _refreshTimer.Start();
         Refresh(sender, args);
+        await LoadLocalProfileAsync();
 
-        if (_windows is null)
+        if (_windows is null || _closed.IsCancellationRequested)
             return;
 
         try

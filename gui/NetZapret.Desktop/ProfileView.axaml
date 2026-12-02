@@ -9,7 +9,7 @@
     </Style>
   </UserControl.Styles>
   <StackPanel Spacing="14">
-    <Border Classes="panel" Padding="18" IsEnabled="{Binding CanEdit}">
+    <Border x:Name="GeneralPanel" Classes="panel" Padding="18" IsEnabled="{Binding CanEdit}">
       <StackPanel Spacing="8">
         <TextBlock Text="Режим Linux-профиля" FontSize="17" FontWeight="SemiBold" />
         <WrapPanel ItemSpacing="10" LineSpacing="6">
@@ -81,7 +81,7 @@
     </Border>
 
     <StackPanel Spacing="7">
-      <Button Classes="action start" HorizontalAlignment="Left" Content="Сохранить Linux-профиль…" Click="ExportManagedLinux"
+      <Button x:Name="ExportManagedButton" Classes="action start" HorizontalAlignment="Left" Content="Сохранить Linux-профиль…" Click="ExportManagedLinux"
               IsEnabled="{Binding CanEdit}" />
       <TextBlock x:Name="ProfileStatus" Text="{Binding Status}" TextWrapping="Wrap" IsVisible="{Binding HasStatus}"
                  Classes.profile-error="{Binding IsError}" />

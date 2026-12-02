@@ -51,8 +51,9 @@ internal sealed class DashboardViewModel : INotifyPropertyChanged
         Notify();
     }
 
-    public bool ShowProfileUpdate => State.Phase is EnginePhase.Stopped or EnginePhase.Failed
-        && _controller is IServiceProfileUpdater { CanUpdateProfile: true };
+    public bool HasProfileUpdater => _controller is IServiceProfileUpdater { CanUpdateProfile: true };
+
+    public bool ShowProfileUpdate => (State.Phase is EnginePhase.Stopped or EnginePhase.Failed) && HasProfileUpdater;
 
     public bool CanUpdateProfile => ShowProfileUpdate && !_busy;
 

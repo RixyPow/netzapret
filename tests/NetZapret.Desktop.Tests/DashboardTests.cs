@@ -81,12 +81,15 @@ public sealed class DashboardTests
         public string PlatformName => "Linux";
         public bool CanUpdateProfile => true;
         public bool Installed { get; set; }
+        public bool Started { get; private set; }
         public string? UpdatedProfile { get; private set; }
 
         public Task<EngineStatus> ReadAsync(CancellationToken token) => Task.FromResult(
             !Installed
                 ? new EngineStatus(EnginePhase.SetupRequired, "Служба не установлена.", "—", "—")
-                : new EngineStatus(EnginePhase.Stopped, "Движки остановлены.", "Выключен", "Выключен"));
+                : Started
+                    ? new EngineStatus(EnginePhase.Running, "Движки запущены.", "Работает", "Выключен")
+                    : new EngineStatus(EnginePhase.Stopped, "Движки остановлены.", "Выключен", "Выключен"));
 
         public Task ApplyProfileAsync(string profile, CancellationToken token)
         {
@@ -94,7 +97,11 @@ public sealed class DashboardTests
             return Task.CompletedTask;
         }
 
-        public Task StartAsync(CancellationToken token) => Task.CompletedTask;
+        public Task StartAsync(CancellationToken token)
+        {
+            Started = true;
+            return Task.CompletedTask;
+        }
         public Task StopAsync(CancellationToken token) => Task.CompletedTask;
     }
 

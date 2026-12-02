@@ -13,6 +13,8 @@ public sealed partial class ProfileView : UserControl
     private static readonly FilePickerFileType Json = new("Конфигурация JSON") { Patterns = ["*.json"] };
     private readonly ProfileEditorViewModel _model = new();
 
+    internal ProfileEditorViewModel Model => _model;
+
     internal CancellationToken Lifetime { get; set; }
 
     public ProfileView()
@@ -30,10 +32,23 @@ public sealed partial class ProfileView : UserControl
 
     internal void ShowSection(string section)
     {
+        GeneralPanel.IsVisible = true;
+        ExportManagedButton.IsVisible = true;
         VpnPanel.IsVisible = section == "vpn";
         DesyncPanel.IsVisible = section == "desync";
         RoutesPanel.IsVisible = section == "routes";
         DnsPanel.IsVisible = section == "dns";
+    }
+
+    internal void ShowSetupStep(int step)
+    {
+        GeneralPanel.IsVisible = step == 0;
+        VpnPanel.IsVisible = step == 1 && _model.UsesVpn;
+        DesyncPanel.IsVisible = step == 1 && _model.UsesDesync;
+        RoutesPanel.IsVisible = step == 2;
+        DnsPanel.IsVisible = step == 2 && _model.UsesVpn;
+        ExportManagedButton.IsVisible = false;
+        VpnSourceField.RevealPassword = false;
     }
 
     private void SelectInterface(object? sender, SelectionChangedEventArgs args)
