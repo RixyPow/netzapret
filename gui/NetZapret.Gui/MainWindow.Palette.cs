@@ -335,7 +335,7 @@ public partial class MainWindow
     }
 
     /// <summary>Подписи и то, что в свёрнутом меню не помещается; места значков не трогает.</summary>
-    private void ShowRailParts(bool compact)
+    internal void ShowRailParts(bool compact)
     {
         RailCompact.SetIsOn(RailBorder, compact);
 
@@ -357,9 +357,23 @@ public partial class MainWindow
         SearchContent.Margin = compact ? new Thickness(0, 0, -12, 0) : new Thickness(0);
 
         foreach (var item in Rail.Children.OfType<RadioButton>())
-            item.ToolTip = compact ? item.Content : null;
+        {
+            item.ToolTip = compact
+                ? item.Content
+                : item.Tag is string tag && tag.StartsWith("mod:", StringComparison.Ordinal)
+                    ? Mods.ModRuntime.Current.FindTab(tag)?.Tooltip
+                    : null;
+        }
 
         foreach (var button in Rail.Children.OfType<Button>())
-            button.ToolTip = compact ? button.Content : null;
+        {
+            button.ToolTip = compact
+                ? button.Content
+                : button.Tag is string tag && tag.StartsWith("modbtn:", StringComparison.Ordinal)
+                    ? Mods.ModRuntime.Current.ActiveRailButtons
+                        .FirstOrDefault(r => string.Equals($"modbtn:{r.ModId}:{r.Button.Id}", tag, StringComparison.Ordinal))
+                        ?.Button.Tooltip
+                    : null;
+        }
     }
 }

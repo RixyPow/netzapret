@@ -116,6 +116,53 @@ public static class ThemeLoader
     public static ThemeLoad Load(string id, string? root = null) =>
         Load(id, root, includeMods: root is null, modsDirectory: null, modsStatePath: null);
 
+    /// <summary>Возвращает папку темы (<c>themes\&lt;id&gt;</c> или папку темы внутри включённого мода).</summary>
+    public static string? FindFolder(string id, string? root = null) =>
+        FindFolder(id, root, includeMods: root is null, modsDirectory: null, modsStatePath: null);
+
+    internal static string? FindFolder(string id, string? root, bool includeMods, string? modsDirectory, string? modsStatePath)
+    {
+        var baseDir = root ?? DefaultRoot;
+        var primary = Path.Combine(baseDir, id);
+
+        if (File.Exists(Path.Combine(primary, FileName)))
+            return primary;
+
+        if (!includeMods)
+            return null;
+
+        foreach (var modTheme in ModContent.ThemeFolders(modsDirectory, modsStatePath))
+        {
+            var folderId = Path.GetFileName(modTheme.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar));
+
+            if (string.Equals(folderId, id, StringComparison.OrdinalIgnoreCase))
+                return modTheme;
+        }
+
+        return null;
+    }
+
+    /// <summary><c>true</c>, если тема с этим id идёт из папки включённого мода, а не из <c>themes\</c>.</summary>
+    public static bool IsFromMod(string id, string? root = null) =>
+        IsFromMod(id, root, modsDirectory: null, modsStatePath: null);
+
+    internal static bool IsFromMod(string id, string? root, string? modsDirectory, string? modsStatePath)
+    {
+        var baseDir = root ?? DefaultRoot;
+        if (File.Exists(Path.Combine(baseDir, id, FileName)))
+            return false;
+
+        foreach (var modTheme in ModContent.ThemeFolders(modsDirectory, modsStatePath))
+        {
+            var folderId = Path.GetFileName(modTheme.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar));
+
+            if (string.Equals(folderId, id, StringComparison.OrdinalIgnoreCase))
+                return true;
+        }
+
+        return false;
+    }
+
     internal static ThemeLoad Load(string id, string? root, bool includeMods, string? modsDirectory, string? modsStatePath)
     {
         var baseDir = root ?? DefaultRoot;
@@ -124,13 +171,8 @@ public static class ThemeLoader
         if (File.Exists(Path.Combine(primary, FileName)) || !includeMods)
             return LoadFolder(primary, baseDir);
 
-        foreach (var modTheme in ModContent.ThemeFolders(modsDirectory, modsStatePath))
-        {
-            var folderId = Path.GetFileName(modTheme.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar));
-
-            if (string.Equals(folderId, id, StringComparison.OrdinalIgnoreCase))
-                return LoadFolder(modTheme, baseDir);
-        }
+        if (FindFolder(id, baseDir, includeMods: true, modsDirectory, modsStatePath) is { } modTheme)
+            return LoadFolder(modTheme, baseDir);
 
         return LoadFolder(primary, baseDir);
     }

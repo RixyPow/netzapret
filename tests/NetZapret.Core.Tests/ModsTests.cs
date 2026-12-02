@@ -487,10 +487,75 @@ public sealed class ModsTests : IDisposable
         var single = ThemeLoader.Load("mod-aurora", themesRoot, includeMods: true, modsDir, statePath);
         Assert.True(single.Ok, string.Join("; ", single.Problems));
         Assert.Equal("Аврора", single.Theme!.Name);
+        Assert.True(ThemeLoader.IsFromMod("mod-aurora", themesRoot, modsDir, statePath));
+        Assert.False(ThemeLoader.IsFromMod("dark", themesRoot, modsDir, statePath));
+
+        // Экспорт темы из мода в .zip работает так же, как для обычных тем.
+        var exportedZip = Path.Combine(_root, "aurora-export.zip");
+        ThemeWriter.Export("mod-aurora", exportedZip, themesRoot, includeMods: true, modsDir, statePath);
+        Assert.True(File.Exists(exportedZip));
+        using (var exported = ZipFile.OpenRead(exportedZip))
+            Assert.NotNull(exported.GetEntry("theme.json"));
 
         // При отключении мода его тема исчезает из списка.
         ModsState.Load(statePath).WithEnabled("theme-mod", false).Save(statePath);
         Assert.DoesNotContain(ThemeLoader.LoadAll(themesRoot, includeMods: true, modsDir, statePath), t => t.Id == "mod-aurora");
+        Assert.False(ThemeLoader.IsFromMod("mod-aurora", themesRoot, modsDir, statePath));
+    }
+
+    [Fact]
+    public void DiscoveryAndInstallerRejectBrokenManifestsMissingDllFutureApiAndBadArchives()
+    {
+        var modsDir = Path.Combine(_root, "mods");
+        var statePath = Path.Combine(_root, "config", "mods.json");
+        var staging = Path.Combine(_root, "runtime", "staging");
+
+        // 1. Битый JSON в папке мода.
+        var brokenDir = Path.Combine(modsDir, "broken-json");
+        Directory.CreateDirectory(brokenDir);
+        File.WriteAllText(Path.Combine(brokenDir, "mod.json"), "{ not valid json");
+
+        // 2. Будущая несовместимая версия API.
+        var futureDir = Path.Combine(modsDir, "future-api");
+        Directory.CreateDirectory(futureDir);
+        File.WriteAllText(Path.Combine(futureDir, "mod.json"), """
+        { "id": "future-api", "name": "Future", "version": "1.0.0", "author": "Dev", "apiVersion": 99 }
+        """);
+
+        // 3. Несовпадение id и имени папки.
+        var mismatchDir = Path.Combine(modsDir, "folder-a");
+        Directory.CreateDirectory(mismatchDir);
+        File.WriteAllText(Path.Combine(mismatchDir, "mod.json"), """
+        { "id": "other-id", "name": "Mismatch", "version": "1.0.0", "author": "Dev", "apiVersion": 1 }
+        """);
+
+        // 4. Указана несуществующая входная .dll.
+        var missingDllDir = Path.Combine(modsDir, "missing-dll");
+        Directory.CreateDirectory(missingDllDir);
+        File.WriteAllText(Path.Combine(missingDllDir, "mod.json"), """
+        { "id": "missing-dll", "name": "Missing", "version": "1.0.0", "author": "Dev", "apiVersion": 1, "entry": "Ghost.dll" }
+        """);
+
+        var scanned = ModDiscovery.Scan(modsDir).ToDictionary(m => m.FolderName, StringComparer.OrdinalIgnoreCase);
+        Assert.Equal(4, scanned.Count);
+        Assert.All(scanned.Values, m => Assert.NotNull(m.Problem));
+
+        // 5. Архив без mod.json.
+        var noManifestZip = Path.Combine(_root, "empty.nzmod");
+        using (var z = ZipFile.Open(noManifestZip, ZipArchiveMode.Create))
+            WriteZipEntry(z, "readme.txt", "hello");
+        Assert.False(ModInstaller.InstallFromArchive(noManifestZip, ModTrust.Unverified, false, false, null, modsDir, statePath, staging).Ok);
+
+        // 6. Несовпадение expectedId из каталога.
+        var validZip = CreateModZip("mismatch-cat.nzmod", "real-id", "1.0.0", "Real.dll", "bytes");
+        var wrongExpected = ModInstaller.InstallFromArchive(validZip, ModTrust.Official, false, true, expectedId: "expected-other", modsDir, statePath, staging);
+        Assert.False(wrongExpected.Ok);
+
+        // 7. Опасный путь в поле entry.
+        var evilEntryZip = Path.Combine(_root, "evil-entry.nzmod");
+        using (var z = ZipFile.Open(evilEntryZip, ZipArchiveMode.Create))
+            WriteZipEntry(z, "mod.json", """{ "id": "evil-entry", "name": "Evil", "version": "1.0.0", "author": "Dev", "apiVersion": 1, "entry": "../escape.dll" }""");
+        Assert.False(ModInstaller.InstallFromArchive(evilEntryZip, ModTrust.Unverified, false, false, null, modsDir, statePath, staging).Ok);
     }
 
     [Fact]

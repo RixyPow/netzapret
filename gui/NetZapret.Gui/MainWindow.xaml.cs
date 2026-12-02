@@ -498,6 +498,8 @@ public partial class MainWindow : Window
         // Ушли из мастера в другой раздел — он закрыт, как «Пропустить».
         (Section.Content as OnboardingView)?.Leave();
 
+        _activeModSection = name.StartsWith("mod:", StringComparison.Ordinal) ? name : null;
+
         // «Маршруты» — своим местом: уход их прячет, а не отцепляет (21.10,
         // RoutesView.Shared). Без анимации (владелец, 28.09): список из сотни
         // строк, и его появление по частям только мешает искать.
@@ -509,8 +511,6 @@ public partial class MainWindow : Window
             RoutesHost.Visibility = Visibility.Visible;
             return;
         }
-
-        _activeModSection = name.StartsWith("mod:", StringComparison.Ordinal) ? name : null;
 
         FrameworkElement page;
 
@@ -570,10 +570,12 @@ public partial class MainWindow : Window
             item.SetResourceReference(StyleProperty, "RailItem");
             ApplyModIcon(item, tab.Icon);
             RailBadge.SetShown(item, tab.BadgeShown);
-            item.Checked += OnSection;
-
+            // Ставим IsChecked ДО подписки на Checked, иначе SyncModTabs (например, при SetTabBadge
+            // или включении другого мода) заново выстреливал бы OnSection и пересоздавал текущую вкладку.
             if (string.Equals(_activeModSection, tab.SectionKey, StringComparison.Ordinal))
                 item.IsChecked = true;
+
+            item.Checked += OnSection;
 
             entries.Add((tab.Placement, item));
         }

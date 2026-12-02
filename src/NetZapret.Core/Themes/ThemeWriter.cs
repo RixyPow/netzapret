@@ -158,9 +158,13 @@ public static class ThemeWriter
     }
 
     /// <summary>Тема одним файлом — чтобы ею поделиться.</summary>
-    public static void Export(string id, string zipPath, string? root = null)
+    public static void Export(string id, string zipPath, string? root = null) =>
+        Export(id, zipPath, root, includeMods: root is null, modsDirectory: null, modsStatePath: null);
+
+    internal static void Export(string id, string zipPath, string? root, bool includeMods, string? modsDirectory, string? modsStatePath)
     {
-        var folder = Path.Combine(root ?? ThemeLoader.DefaultRoot, id);
+        var folder = ThemeLoader.FindFolder(id, root, includeMods, modsDirectory, modsStatePath)
+            ?? Path.Combine(root ?? ThemeLoader.DefaultRoot, id);
 
         if (File.Exists(zipPath))
             File.Delete(zipPath);

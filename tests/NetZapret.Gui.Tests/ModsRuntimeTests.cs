@@ -204,6 +204,44 @@ public sealed class ModsRuntimeTests
                     main.PaletteInput.Text = "sample";
                     var paletteRows = main.PaletteList.ItemsSource.Cast<PaletteRow>().ToList();
                     Assert.Contains(paletteRows, r => r.Text == "Сбросить счётчик примера мода");
+
+                    // 5б. Жизненный цикл открытой вкладки мода:
+                    //     1) SyncModTabs (напр. при SetTabBadge) НЕ пересоздаёт текущую страницу мода;
+                    main.Open("mod:sample-mod:overview");
+                    var openedPage = main.Section.Content;
+                    Assert.NotNull(openedPage);
+                    main.SyncModTabs();
+                    Assert.Same(openedPage, main.Section.Content);
+
+                    //     2) Сворачивание и разворачивание меню сохраняет Tooltip у вкладки и кнопки мода;
+                    main.ShowRailParts(compact: true);
+                    main.ShowRailParts(compact: false);
+                    var restoredTab = main.Rail.Children.OfType<RadioButton>().Single(r => Equals(r.Tag, "mod:sample-mod:overview"));
+                    var restoredBtn = main.Rail.Children.OfType<Button>().Single(b => Equals(b.Content, "Счётчик +1"));
+                    Assert.NotNull(restoredTab.ToolTip);
+                    Assert.NotNull(restoredBtn.ToolTip);
+
+                    //     3) Уход со вкладки мода в «Маршруты» сбрасывает _activeModSection,
+                    //        и последующий SyncModTabs не перетягивает выбор обратно на мод;
+                    main.Open("routes");
+                    Assert.Equal(Visibility.Visible, main.RoutesHost.Visibility);
+                    main.SyncModTabs();
+                    Assert.Equal(Visibility.Visible, main.RoutesHost.Visibility);
+                    Assert.False(main.Rail.Children.OfType<RadioButton>().Single(r => Equals(r.Tag, "mod:sample-mod:overview")).IsChecked);
+
+                    //     4) Второе окно (после закрытия в трей и повторного открытия) сразу получает вкладку мода;
+                    var secondWindow = new MainWindow();
+                    Assert.Contains(secondWindow.Rail.Children.OfType<RadioButton>(), r => Equals(r.Tag, "mod:sample-mod:overview"));
+
+                    //     5) Если отключить мод, пока открыта его вкладка, SyncModTabs уводит на «Моды».
+                    main.Open("mod:sample-mod:overview");
+                    runtime.Disable("sample-mod");
+                    main.SyncModTabs();
+                    Assert.IsType<ModsView>(main.Section.Content);
+                    Assert.Empty(runtime.ActiveTabs);
+
+                    // Возвращаем мод в работу для следующих проверок этого же теста.
+                    Assert.True(runtime.Enable("sample-mod", confirmedByUser: true).Ok);
                 }
                 finally
                 {
@@ -395,6 +433,51 @@ public sealed class ModsRuntimeTests
             Assert.True(runtime.SafeMode);
             Assert.Equal("crashy-mod", runtime.CrashCulprit);
             Assert.False(File.Exists(lockPath));
+        }
+        finally
+        {
+            try { Directory.Delete(temp, recursive: true); } catch (Exception) { }
+        }
+    }
+
+    [Fact]
+    public void CorruptedDllReportsRuntimeErrorWithoutCrashingHost()
+    {
+        var temp = Path.Combine(Path.GetTempPath(), "nz-mod-bad-dll-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(temp);
+
+        try
+        {
+            var modDir = Path.Combine(temp, "mods", "corrupted-dll");
+            Directory.CreateDirectory(modDir);
+            File.WriteAllText(Path.Combine(modDir, "mod.json"), """
+            {
+              "id": "corrupted-dll",
+              "name": "Битая DLL",
+              "version": "1.0.0",
+              "author": "Tester",
+              "apiVersion": 1,
+              "entry": "Broken.dll"
+            }
+            """);
+            File.WriteAllText(Path.Combine(modDir, "Broken.dll"), "not a valid PE image");
+
+            var runtime = new ModRuntime(
+                modsDirectory: Path.Combine(temp, "mods"),
+                statePath: Path.Combine(temp, "config", "mods.json"),
+                crashLockPath: Path.Combine(temp, "runtime", "mods-loading.lock"),
+                stagingRoot: Path.Combine(temp, "runtime", "staging"),
+                log: _ => { },
+                stagedServicesPath: Path.Combine(temp, "runtime", "mods-services.json"));
+
+            runtime.Startup(noMods: false);
+            var attempt = runtime.Enable("corrupted-dll", confirmedByUser: true);
+            Assert.False(attempt.Ok);
+
+            var entry = Assert.Single(runtime.Entries);
+            Assert.False(entry.Active);
+            Assert.NotNull(entry.RuntimeError);
+            Assert.Empty(runtime.ActiveTabs);
         }
         finally
         {

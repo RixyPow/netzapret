@@ -50,8 +50,10 @@ public partial class AppearanceView : UserControl
 
         ShowLook(settings, loads.FirstOrDefault(l => l.Id == current)?.Theme);
 
-        // У встроенной «Изменить» создаёт новую — подпись говорит это заранее.
-        EditThemeButton.Content = ThemeLoader.Shipped.Contains(current) ? "Изменить копию" : "Изменить";
+        // У встроенной и темы из мода «Изменить» создаёт копию в themes\ — подпись говорит это заранее.
+        EditThemeButton.Content = ThemeLoader.Shipped.Contains(current) || ThemeLoader.IsFromMod(current)
+            ? "Изменить копию"
+            : "Изменить";
 
         ShowFonts(settings);
         ShowTray(settings);
@@ -149,11 +151,14 @@ public partial class AppearanceView : UserControl
         menu.Items.Add(new Separator());
 
         var delete = MenuEntry("\uE74D", "Удалить", () => OnDeleteTheme(anchor, e));
-        bool own = !ThemeLoader.Shipped.Contains(Themes.Current);
+        bool fromMod = ThemeLoader.IsFromMod(Themes.Current);
+        bool own = !ThemeLoader.Shipped.Contains(Themes.Current) && !fromMod;
         delete.IsEnabled = own;
         delete.ToolTip = own
             ? "Папка темы уйдёт в корзину Windows — оттуда её можно вернуть"
-            : "Встроенные темы едут с программой и не удаляются";
+            : fromMod
+                ? "Тема установлена модом — отключите или удалите мод в разделе «Моды»"
+                : "Встроенные темы едут с программой и не удаляются";
         ToolTipService.SetShowOnDisabled(delete, true);
         menu.Items.Add(delete);
 
@@ -472,9 +477,9 @@ public partial class AppearanceView : UserControl
             return;
         }
 
-        bool shipped = ThemeLoader.Shipped.Contains(theme.Id);
+        bool readOnly = ThemeLoader.Shipped.Contains(theme.Id) || ThemeLoader.IsFromMod(theme.Id);
 
-        var window = new ThemeEditorWindow(theme, editing && !shipped ? theme.Id : null)
+        var window = new ThemeEditorWindow(theme, editing && !readOnly ? theme.Id : null)
         {
             Owner = Window.GetWindow(this),
         };
@@ -483,8 +488,8 @@ public partial class AppearanceView : UserControl
         {
             Status.Text = window.SavedAsCopy
                 ? $"Правка не читается — сохранена черновиком в themes\\{id}, рабочая тема не тронута."
-                : editing && shipped
-                    ? $"Встроенная тема не меняется — правка сохранена новой: themes\\{id}."
+                : editing && readOnly
+                    ? $"Исходная тема не меняется — правка сохранена копией: themes\\{id}."
                     : $"Сохранено в themes\\{id} и применено.";
         }
 
@@ -506,6 +511,12 @@ public partial class AppearanceView : UserControl
         if (ThemeLoader.Shipped.Contains(id))
         {
             Status.Text = "Встроенные темы едут с программой и не удаляются.";
+            return;
+        }
+
+        if (ThemeLoader.IsFromMod(id))
+        {
+            Status.Text = "Эта тема установлена модом — отключите или удалите мод в разделе «Моды».";
             return;
         }
 

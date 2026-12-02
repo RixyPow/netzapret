@@ -62,7 +62,11 @@ public static class VideoNodesRun
 
         try
         {
-            steps = File.ReadLines(Path.Combine(Zapret.ZapretPaths.PresetDirectory, name + ".txt"))
+            var presetPath = Zapret.ZapretPaths.FindPreset(name);
+            if (presetPath is null)
+                return $"Пресет: {name} (файл не найден).";
+
+            steps = File.ReadLines(presetPath)
                 .Select(line => line.Trim())
                 .Where(line => line.StartsWith("--lua-desync=nz_first2", StringComparison.Ordinal))
                 .Select(line => line["--lua-desync=".Length..])
@@ -90,7 +94,8 @@ public static class VideoNodesRun
         try
         {
             return settings.PresetName is { Length: > 0 } name
-                && File.ReadLines(Path.Combine(Zapret.ZapretPaths.PresetDirectory, name + ".txt"))
+                && Zapret.ZapretPaths.FindPreset(name) is { } presetPath
+                && File.ReadLines(presetPath)
                     .Any(line => line.TrimStart().StartsWith("--lua-desync=nz_first2", StringComparison.Ordinal));
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
