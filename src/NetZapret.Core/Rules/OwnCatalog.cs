@@ -127,6 +127,11 @@ public sealed class OwnCatalog
         return new OwnCatalog(services, intermediaries, problems);
     }
 
+    private static readonly ThreadLocal<IDeserializer> Yaml = new(() => new DeserializerBuilder()
+        .WithNamingConvention(UnderscoredNamingConvention.Instance)
+        .IgnoreUnmatchedProperties()
+        .Build());
+
     private static void Read(
         string target,
         List<OwnCatalogEntry> services,
@@ -140,11 +145,7 @@ public sealed class OwnCatalog
         {
             var text = File.ReadAllText(target);
 
-            var document = new DeserializerBuilder()
-                .WithNamingConvention(UnderscoredNamingConvention.Instance)
-                .IgnoreUnmatchedProperties()
-                .Build()
-                .Deserialize<Document>(text);
+            var document = Yaml.Value!.Deserialize<Document>(text);
 
             foreach (var raw in document?.Intermediaries ?? [])
             {

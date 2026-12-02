@@ -239,9 +239,25 @@ internal sealed class SupervisorModHost
 
             var json = JsonSerializer.Serialize(list, StagedJsonOptions);
             var bytes = new UTF8Encoding(false).GetBytes(json);
-            var temp = file + ".tmp";
-            File.WriteAllBytes(temp, bytes);
-            File.Move(temp, file, overwrite: true);
+            var temp = $"{file}.{Guid.NewGuid():N}.tmp";
+
+            try
+            {
+                File.WriteAllBytes(temp, bytes);
+                File.Move(temp, file, overwrite: true);
+            }
+            finally
+            {
+                try
+                {
+                    if (File.Exists(temp))
+                        File.Delete(temp);
+                }
+                catch (Exception)
+                {
+                }
+            }
+
             return Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant();
         }
         catch (Exception)

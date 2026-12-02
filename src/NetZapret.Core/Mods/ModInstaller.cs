@@ -85,6 +85,14 @@ public static class ModInstaller
         return Convert.ToHexString(hash).ToLowerInvariant();
     }
 
+    private static readonly HttpClient SharedHttp = new(new SocketsHttpHandler
+    {
+        PooledConnectionLifetime = TimeSpan.FromMinutes(5),
+    })
+    {
+        Timeout = TimeSpan.FromMinutes(3),
+    };
+
     /// <summary>
     /// Скачивает одобренный мод из каталога, сверяет SHA-256 архива и ставит его.
     /// </summary>
@@ -114,8 +122,7 @@ public static class ModInstaller
 
         try
         {
-            using var owned = httpClient is null ? new HttpClient { Timeout = TimeSpan.FromMinutes(3) } : null;
-            var client = httpClient ?? owned!;
+            var client = httpClient ?? SharedHttp;
 
             using var request = new HttpRequestMessage(HttpMethod.Get, safeUrl);
             request.Headers.TryAddWithoutValidation("User-Agent", "NetZapret");
@@ -137,6 +144,8 @@ public static class ModInstaller
             if (contentLength > MaxArchiveBytes)
                 return ModInstallResult.Fail("Архив мода превышает допустимый размер (64 МБ).");
 
+            using var hasher = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+
             await using (var source = await response.Content.ReadAsStreamAsync(cancellationToken).ConfigureAwait(false))
             await using (var destination = new FileStream(tempZip, FileMode.Create, FileAccess.Write, FileShare.None))
             {
@@ -157,6 +166,7 @@ public static class ModInstaller
                     if (total > MaxArchiveBytes)
                         return ModInstallResult.Fail("Архив мода превышает допустимый размер (64 МБ).");
 
+                    hasher.AppendData(buffer, 0, read);
                     await destination.WriteAsync(buffer.AsMemory(0, read), cancellationToken).ConfigureAwait(false);
 
                     if (contentLength > 0 && progress is not null)
@@ -179,7 +189,7 @@ public static class ModInstaller
                     progress.Report(1);
             }
 
-            var actualSha = Sha256File(tempZip);
+            var actualSha = Convert.ToHexString(hasher.GetHashAndReset()).ToLowerInvariant();
 
             if (!string.Equals(actualSha, expectedSha, StringComparison.OrdinalIgnoreCase))
             {
@@ -437,9 +447,19 @@ public static class ModInstaller
 
             try
             {
-                TryDeleteDirectorySafe(dir);
-                next = next.WithoutMod(id);
-                log.Add($"удалён мод {id}");
+                if (Directory.Exists(dir))
+                {
+                    if (ModDiscovery.IsReparsePoint(dir))
+                        Directory.Delete(dir, recursive: false);
+                    else
+                        Directory.Delete(dir, recursive: true);
+                }
+
+                if (!Directory.Exists(dir))
+                {
+                    next = next.WithoutMod(id);
+                    log.Add($"удалён мод {id}");
+                }
             }
             catch (Exception ex)
             {
@@ -452,23 +472,33 @@ public static class ModInstaller
             if (!ModManifest.IsValidId(id))
                 continue;
 
-            var nextPending = new Dictionary<string, PendingModInstall>(next.PendingInstalls, StringComparer.OrdinalIgnoreCase);
-            nextPending.Remove(id);
-            next = next with { PendingInstalls = nextPending };
+            void ClearPendingInstall()
+            {
+                var nextPending = new Dictionary<string, PendingModInstall>(next.PendingInstalls, StringComparer.OrdinalIgnoreCase);
+                nextPending.Remove(id);
+                next = next with { PendingInstalls = nextPending };
+            }
 
             if (string.IsNullOrWhiteSpace(pending.StagedDirectory))
+            {
+                ClearPendingInstall();
                 continue;
+            }
 
             // Защита от подмены mods.json: путь отложенного обновления обязан лежать строго
             // внутри stagingRoot и не быть символической ссылкой, иначе чужая папка не трогается.
             if (!IsSafeStagedPath(pending.StagedDirectory, stageBase))
             {
+                ClearPendingInstall();
                 log.Add($"отложенное обновление {id} отклонено: путь за пределами временной папки модов");
                 continue;
             }
 
             if (!Directory.Exists(pending.StagedDirectory))
+            {
+                ClearPendingInstall();
                 continue;
+            }
 
             try
             {
@@ -477,6 +507,7 @@ public static class ModInstaller
                 if (inspected.Problem is not null)
                 {
                     TryDeleteDirectorySafe(pending.StagedDirectory);
+                    ClearPendingInstall();
                     log.Add($"отложенное обновление {id} пропущено: {inspected.Problem}");
                     continue;
                 }
@@ -485,6 +516,7 @@ public static class ModInstaller
                 var target = Path.Combine(modsRoot, id);
                 ReplacePreservingData(pending.StagedDirectory, target);
                 TryDeleteDirectorySafe(pending.StagedDirectory);
+                ClearPendingInstall();
 
                 // Защита в глубину: неодобренный код/Lua/пресеты/маршруты никогда не включаются молча.
                 bool enableNow = pending.EnableAfterInstall
@@ -494,6 +526,8 @@ public static class ModInstaller
             }
             catch (Exception ex)
             {
+                // При временной блокировке файлов оставляем запись в PendingInstalls,
+                // чтобы следующий запуск повторил подмену, а не потерял обновление.
                 log.Add($"ошибка отложенного обновления {id}: {ex.Message}");
             }
         }
@@ -548,6 +582,7 @@ public static class ModInstaller
         Directory.CreateDirectory(destination);
         var destRoot = Path.GetFullPath(destination).TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar;
         long totalExtracted = 0;
+        var buffer = new byte[65536];
 
         foreach (var entry in zip.Entries)
         {
@@ -590,7 +625,6 @@ public static class ModInstaller
             using var input = entry.Open();
             using var output = new FileStream(targetPath, FileMode.Create, FileAccess.Write, FileShare.None);
 
-            var buffer = new byte[65536];
             int read;
 
             while ((read = input.Read(buffer, 0, buffer.Length)) > 0)

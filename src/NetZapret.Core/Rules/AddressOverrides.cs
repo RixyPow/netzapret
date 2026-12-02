@@ -79,6 +79,11 @@ public sealed class AddressOverrides
         return result;
     }
 
+    private static readonly ThreadLocal<IDeserializer> Yaml = new(() => new DeserializerBuilder()
+        .WithNamingConvention(CamelCaseNamingConvention.Instance)
+        .IgnoreUnmatchedProperties()
+        .Build());
+
     public static AddressOverrides Load(string? path = null)
     {
         var target = path ?? DefaultPath;
@@ -90,11 +95,7 @@ public sealed class AddressOverrides
 
         try
         {
-            var document = new DeserializerBuilder()
-                .WithNamingConvention(CamelCaseNamingConvention.Instance)
-                .IgnoreUnmatchedProperties()
-                .Build()
-                .Deserialize<Document>(File.ReadAllText(target));
+            var document = Yaml.Value!.Deserialize<Document>(File.ReadAllText(target));
 
             foreach (var (name, address) in document?.Addresses ?? [])
             {

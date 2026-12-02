@@ -140,7 +140,7 @@ public static class UpdateInstaller
         // занятым (см. PrepareStaging), и писать поверх него было бы нельзя.
         var archive = Path.Combine(staging, $"release-{Guid.NewGuid():N}.zip");
 
-        bool fast = await DownloadAsync(release, archive, progress, proxy: null, giveUpIfSlow: tunnel is not null, cancellationToken).ConfigureAwait(false);
+        var (fast, actualSha) = await DownloadAsync(release, archive, progress, proxy: null, giveUpIfSlow: tunnel is not null, cancellationToken).ConfigureAwait(false);
 
         if (!fast)
         {
@@ -150,7 +150,7 @@ public static class UpdateInstaller
             // Недокачанный остаётся в отстойнике — его уберёт следующая уборка.
             archive = Path.Combine(staging, $"release-{Guid.NewGuid():N}.zip");
 
-            await DownloadAsync(release, archive, progress, tunnel, giveUpIfSlow: false, cancellationToken).ConfigureAwait(false);
+            (_, actualSha) = await DownloadAsync(release, archive, progress, tunnel, giveUpIfSlow: false, cancellationToken).ConfigureAwait(false);
         }
 
         var actual = new FileInfo(archive).Length;
@@ -163,8 +163,9 @@ public static class UpdateInstaller
 
         // Размер подделке не помеха; хэш, который GitHub посчитал сам, — помеха.
         // Распаковываем в папку под исключением Defender, так что подменённый
-        // архив дальше никто бы не остановил.
-        if (release.ArchiveSha256 is { } expected && !Matches(archive, expected))
+        // архив дальше никто бы не остановил. Хэш посчитан на лету при скачивании —
+        // без повторного чтения ~110 МБ с диска и без гонки с проверкой антивируса.
+        if (release.ArchiveSha256 is { } expected && !string.Equals(actualSha, expected, StringComparison.OrdinalIgnoreCase))
         {
             throw new InvalidOperationException(
                 "Скачанный архив не совпал с отпечатком выпуска на GitHub (SHA-256): он испорчен в дороге или подменён. Обновление отменено.");
@@ -363,8 +364,8 @@ public static class UpdateInstaller
         public long Bytes;
     }
 
-    /// <returns><c>false</c> — бросили: напрямую медленнее <see cref="SlowBytesPerSecond"/>.</returns>
-    private static async Task<bool> DownloadAsync(
+    /// <returns><c>Fast = false</c> — бросили: напрямую медленнее <see cref="SlowBytesPerSecond"/>.</returns>
+    private static async Task<(bool Fast, string Sha256)> DownloadAsync(
         ReleaseInfo release,
         string destination,
         IProgress<double>? progress,
@@ -378,17 +379,28 @@ public static class UpdateInstaller
 
         // Сторож скорости — таймером, а не в цикле чтения: на заморозке
         // чтение не возвращается вовсе, и судить в цикле было бы некому.
+        // Отдельный watchdogCts отменяется в finally, чтобы 15-секундный таймер
+        // не жил после завершения закачки и не вызывал slow.Cancel() на освобождённом CTS.
         using var slow = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        using var watchdog = CancellationTokenSource.CreateLinkedTokenSource(slow.Token);
         var done = new Counter();
 
         if (giveUpIfSlow)
         {
-            _ = Task.Delay(SlowJudgeAfter, slow.Token).ContinueWith(
+            _ = Task.Delay(SlowJudgeAfter, watchdog.Token).ContinueWith(
                 waited =>
                 {
                     if (!waited.IsCanceled
                         && Interlocked.Read(ref done.Bytes) < SlowBytesPerSecond * (long)SlowJudgeAfter.TotalSeconds)
-                        slow.Cancel();
+                    {
+                        try
+                        {
+                            slow.Cancel();
+                        }
+                        catch (ObjectDisposedException)
+                        {
+                        }
+                    }
                 },
                 TaskScheduler.Default);
         }
@@ -404,6 +416,9 @@ public static class UpdateInstaller
 
             var total = response.Content.Headers.ContentLength ?? release.ArchiveSize;
 
+            using var hasher = System.Security.Cryptography.IncrementalHash.CreateHash(
+                System.Security.Cryptography.HashAlgorithmName.SHA256);
+
             await using var source = await response.Content.ReadAsStreamAsync(slow.Token).ConfigureAwait(false);
             await using var target = File.Create(destination);
 
@@ -418,6 +433,7 @@ public static class UpdateInstaller
                 if (read == 0)
                     break;
 
+                hasher.AppendData(buffer, 0, read);
                 await target.WriteAsync(buffer.AsMemory(0, read), slow.Token).ConfigureAwait(false);
                 long now = Interlocked.Add(ref done.Bytes, read);
 
@@ -440,12 +456,16 @@ public static class UpdateInstaller
             if (total > 0 && progress is not null && lastReported < 1)
                 progress.Report(1);
 
-            return true;
+            return (true, Convert.ToHexString(hasher.GetHashAndReset()));
         }
         catch (Exception ex) when (ex is OperationCanceledException or IOException
             && giveUpIfSlow && slow.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
         {
-            return false;
+            return (false, string.Empty);
+        }
+        finally
+        {
+            watchdog.Cancel();
         }
     }
 

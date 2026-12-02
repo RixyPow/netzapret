@@ -48,6 +48,7 @@ public static class PhysicalNetwork
     private static List<Candidate>? _cachedCandidates;
     private static bool _cachedTunnelActive;
     private static long _cachedAtTicks;
+    private static long _generation;
     private static bool _eventsHooked;
 
     private static void EnsureEventsHooked()
@@ -72,12 +73,16 @@ public static class PhysicalNetwork
     public static void Invalidate()
     {
         lock (CacheGate)
+        {
             _cachedAtTicks = 0;
+            _generation++;
+        }
     }
 
     private static (List<Candidate>? Candidates, bool TunnelActive) Snapshot()
     {
         long now = Environment.TickCount64;
+        long gen;
 
         lock (CacheGate)
         {
@@ -85,6 +90,8 @@ public static class PhysicalNetwork
 
             if (_cachedAtTicks != 0 && now - _cachedAtTicks < (long)CacheLifetime.TotalMilliseconds)
                 return (_cachedCandidates, _cachedTunnelActive);
+
+            gen = _generation;
         }
 
         var fresh = ReadAll();
@@ -92,9 +99,14 @@ public static class PhysicalNetwork
 
         lock (CacheGate)
         {
-            _cachedCandidates = fresh.Candidates;
-            _cachedTunnelActive = fresh.TunnelActive;
-            _cachedAtTicks = taken;
+            // Если пока шёл ReadAll(), сеть сменилась и Invalidate() увеличил
+            // поколение — не штампуем устаревший снимок на 2 секунды.
+            if (gen == _generation)
+            {
+                _cachedCandidates = fresh.Candidates;
+                _cachedTunnelActive = fresh.TunnelActive;
+                _cachedAtTicks = taken;
+            }
         }
 
         return fresh;
@@ -127,26 +139,44 @@ public static class PhysicalNetwork
         var candidates = new List<Candidate>();
         bool tunnelActive = false;
 
+        NetworkInterface[] nics;
+
         try
         {
-            foreach (var nic in NetworkInterface.GetAllNetworkInterfaces())
+            nics = NetworkInterface.GetAllNetworkInterfaces();
+        }
+        catch (NetworkInformationException)
+        {
+            // Windows не отдала список адаптеров — считаем, что не нашли.
+            return (null, tunnelActive);
+        }
+
+        foreach (var nic in nics)
+        {
+            if (nic.OperationalStatus != OperationalStatus.Up)
+                continue;
+
+            if (nic.Name.StartsWith("netzapret", StringComparison.OrdinalIgnoreCase))
             {
-                if (nic.OperationalStatus != OperationalStatus.Up)
-                    continue;
+                tunnelActive = true;
+                continue;
+            }
 
-                if (nic.Name.StartsWith("netzapret", StringComparison.OrdinalIgnoreCase))
-                {
-                    tunnelActive = true;
-                    continue;
-                }
+            if (nic.NetworkInterfaceType is NetworkInterfaceType.Loopback or NetworkInterfaceType.Tunnel
+                || nic.Description.Contains("wintun", StringComparison.OrdinalIgnoreCase)
+                || nic.Description.Contains("WireGuard", StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
 
-                if (nic.NetworkInterfaceType is NetworkInterfaceType.Loopback or NetworkInterfaceType.Tunnel
-                    || nic.Description.Contains("wintun", StringComparison.OrdinalIgnoreCase)
-                    || nic.Description.Contains("WireGuard", StringComparison.OrdinalIgnoreCase))
-                {
-                    continue;
-                }
+            // Адаптер без IPv4 (Hyper-V vSwitch, Bluetooth PAN, IPv6-only) бросает
+            // NetworkInformationException(ProtocolNotSupported) на GetIPv4Properties() —
+            // один такой адаптер не должен обрывать обход остальных.
+            if (!nic.Supports(NetworkInterfaceComponent.IPv4))
+                continue;
 
+            try
+            {
                 var props = nic.GetIPProperties();
 
                 if (props.GetIPv4Properties()?.Index is not { } index)
@@ -157,11 +187,10 @@ public static class PhysicalNetwork
                     props.GatewayAddresses.Select(g => g.Address).ToList(),
                     props.UnicastAddresses.Select(u => u.Address).ToList()));
             }
-        }
-        catch (NetworkInformationException)
-        {
-            // Windows не отдала список адаптеров — считаем, что не нашли.
-            return (null, tunnelActive);
+            catch (NetworkInformationException)
+            {
+                // Не удалось прочитать свойства отдельного адаптера — идём к следующему.
+            }
         }
 
         return (candidates, tunnelActive);

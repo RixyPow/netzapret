@@ -23,25 +23,37 @@ namespace NetZapret.Core.Updates;
 /// </remarks>
 public static class DownloadStats
 {
+    private static readonly HttpClient SharedHttp = CreateHttpClient();
+
+    private static HttpClient CreateHttpClient()
+    {
+        var http = new HttpClient(new SocketsHttpHandler
+        {
+            PooledConnectionLifetime = TimeSpan.FromMinutes(5),
+        })
+        {
+            Timeout = TimeSpan.FromSeconds(10),
+        };
+
+        // GitHub отклоняет запросы без User-Agent.
+        http.DefaultRequestHeaders.Add("User-Agent", "NetZapret");
+        http.DefaultRequestHeaders.Add("Accept", "application/vnd.github+json");
+        return http;
+    }
+
     /// <summary>Всего скачиваний архивов; <c>null</c> — GitHub не ответил.</summary>
     public static async Task<long?> TotalAsync(CancellationToken cancellationToken)
     {
         try
         {
-            using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(10) };
-
-            // GitHub отклоняет запросы без User-Agent.
-            http.DefaultRequestHeaders.Add("User-Agent", "NetZapret");
-            http.DefaultRequestHeaders.Add("Accept", "application/vnd.github+json");
-
             long total = 0;
 
             // Постранично: выпусков уже за сорок, а страница — до ста.
             for (int page = 1; page <= 20; page++)
             {
-                var json = await http.GetStringAsync(
+                var json = await SharedHttp.GetStringAsync(
                     $"https://api.github.com/repos/{UpdateCheck.Repository}/releases?per_page=100&page={page}",
-                    cancellationToken);
+                    cancellationToken).ConfigureAwait(false);
 
                 var (sum, count) = Sum(json);
                 total += sum;
@@ -51,6 +63,10 @@ public static class DownloadStats
             }
 
             return total;
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
         }
         catch (Exception)
         {

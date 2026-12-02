@@ -134,6 +134,11 @@ internal sealed class ModRuntime
         _isDarkTheme = isDarkTheme ?? (() => Themes.IsDark);
     }
 
+    static ModRuntime()
+    {
+        ModContent.HasTunnelExitCallback = () => Current.HasActiveTunnelExits();
+    }
+
     /// <summary>Общий экземпляр для приложения NetZapret.</summary>
     public static ModRuntime Current { get; private set; } = new();
 
@@ -470,11 +475,24 @@ internal sealed class ModRuntime
             {
                 toStop = loaded;
                 instanceToStop = loaded.Instance;
-                hadEngineHooks = loaded.SingBoxHooks.Count > 0 || loaded.SupervisorServices.Count > 0;
+                hadEngineHooks = loaded.SingBoxHooks.Count > 0
+                    || loaded.SupervisorServices.Count > 0
+                    || loaded.TunnelExitProviders.Count > 0
+                    || loaded.IsSupervisorOnly;
                 loaded.Active = false;
+                loaded.Instance = null;
                 loaded.ClearRegistrations();
                 loaded.Context?.ClearThemeHandlers();
+                loaded.Context = null;
             }
+        }
+
+        if (!hadEngineHooks)
+        {
+            var prev = _entries.FirstOrDefault(e => string.Equals(e.Installed.Id, modId, StringComparison.OrdinalIgnoreCase))?.Installed;
+
+            if (prev is not null)
+                hadEngineHooks = NeedsEngineRestart(prev);
         }
 
         if (toStop is not null)
@@ -516,7 +534,19 @@ internal sealed class ModRuntime
         if (isActive)
             Disable(modId);
 
-        var result = ModInstaller.Uninstall(modId, IsLoadedInMemory(modId), _modsDirectory, _statePath, _stagingRoot);
+        bool loadedInMemory = IsLoadedInMemory(modId);
+        var result = ModInstaller.Uninstall(modId, loadedInMemory, _modsDirectory, _statePath, _stagingRoot);
+
+        // Если сборка не загружалась в память (например, прошлый старт упал до LoadFromAssemblyPath),
+        // очищаем запись об ошибке, чтобы повторная установка исправленного архива прошла чисто.
+        if (!loadedInMemory)
+        {
+            lock (_loadedSync)
+            {
+                if (_loaded.TryGetValue(modId, out var failed) && failed.LoadContext is null)
+                    _loaded.Remove(modId);
+            }
+        }
 
         if (result.RestartRequired)
             RestartRecommended = true;
@@ -641,9 +671,28 @@ internal sealed class ModRuntime
         return result;
     }
 
+    private static readonly JsonSerializerOptions SingBoxJsonOptions = new() { WriteIndented = true };
+
     /// <summary>Ищет зарегистрированную вкладку мода по полному ключу раздела.</summary>
-    public RegisteredModTab? FindTab(string sectionKey) =>
-        ActiveTabs.FirstOrDefault(t => string.Equals(t.SectionKey, sectionKey, StringComparison.Ordinal));
+    public RegisteredModTab? FindTab(string sectionKey)
+    {
+        lock (_loadedSync)
+        {
+            foreach (var loaded in _loaded.Values)
+            {
+                if (!loaded.Active)
+                    continue;
+
+                foreach (var tab in loaded.Tabs)
+                {
+                    if (string.Equals(tab.SectionKey, sectionKey, StringComparison.OrdinalIgnoreCase))
+                        return tab;
+                }
+            }
+        }
+
+        return null;
+    }
 
     /// <summary>Создаёт содержимое вкладки мода с защитой от исключений.</summary>
     public FrameworkElement CreateTabView(RegisteredModTab tab)
@@ -743,7 +792,7 @@ internal sealed class ModRuntime
 
                     var ctx = new SingBoxHookContext(root, mode.ToString(), dnsOnly, msg => modCtx?.Log(msg));
                     hook(ctx);
-                    current = root.ToJsonString(new JsonSerializerOptions { WriteIndented = true });
+                    current = root.ToJsonString(SingBoxJsonOptions);
                 }
                 catch (Exception ex)
                 {
@@ -756,6 +805,84 @@ internal sealed class ModRuntime
 
         return current;
     }
+
+    private static readonly HashSet<string> ReservedTunnelTags = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "direct",
+        "block",
+        "dns-out",
+        "auto",
+        "auto-latency",
+        "proxy-exit",
+        "dns-path",
+        "warp",
+    };
+
+    /// <summary>
+    /// Возвращает актуальные выходы туннеля, предоставленные активными транспортными модами.
+    /// </summary>
+    public IReadOnlyList<ModTunnelExit> GetTunnelExits()
+    {
+        List<(string ModId, Func<ModTunnelExit?> Provider)> snapshot;
+
+        lock (_loadedSync)
+        {
+            snapshot = _loaded
+                .Where(kv => kv.Value.Active && kv.Value.TunnelExitProviders.Count > 0)
+                .SelectMany(kv => kv.Value.TunnelExitProviders.Select(p => (kv.Key, p)))
+                .ToList();
+        }
+
+        if (snapshot.Count == 0)
+            return [];
+
+        var result = new List<ModTunnelExit>(snapshot.Count);
+        var seenTags = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        foreach (var (modId, provider) in snapshot)
+        {
+            try
+            {
+                var exit = provider();
+                if (exit is null)
+                    continue;
+
+                var tag = exit.Tag?.Trim() ?? string.Empty;
+                var host = exit.Host?.Trim() ?? string.Empty;
+
+                if (tag.Length == 0 || host.Length == 0 || exit.Port is < 1 or > 65535)
+                {
+                    _log($"выход туннеля мода «{modId}» пропущен: неверный тег, адрес или порт");
+                    continue;
+                }
+
+                if (ReservedTunnelTags.Contains(tag))
+                {
+                    _log($"выход туннеля мода «{modId}» с зарезервированным тегом «{tag}» отклонён");
+                    continue;
+                }
+
+                if (!seenTags.Add(tag))
+                {
+                    _log($"выход туннеля мода «{modId}» с повторяющимся тегом «{tag}» пропущен");
+                    continue;
+                }
+
+                result.Add(exit with { Tag = tag, Host = host });
+            }
+            catch (Exception ex)
+            {
+                var text = LogSecrets.Scrub(ex.GetBaseException().Message);
+                _log($"ошибка получения выхода туннеля от мода «{modId}»: {text}");
+                RecordRuntimeError(modId, "туннель: " + text);
+            }
+        }
+
+        return result;
+    }
+
+    /// <summary>Есть ли сейчас хотя бы один активный выход туннеля от модов.</summary>
+    public bool HasActiveTunnelExits() => GetTunnelExits().Count > 0;
 
     /// <summary>Выполняет все проверки «Диагностики», зарегистрированные активными модами.</summary>
     public IReadOnlyList<DoctorSection> RunDoctorChecks()
@@ -847,8 +974,10 @@ internal sealed class ModRuntime
 
                 toStop.Add((id, loaded.Instance));
                 loaded.Active = false;
+                loaded.Instance = null;
                 loaded.ClearRegistrations();
                 loaded.Context?.ClearThemeHandlers();
+                loaded.Context = null;
             }
         }
 
@@ -878,7 +1007,9 @@ internal sealed class ModRuntime
             lock (_loadedSync)
                 _loaded.TryGetValue(mod.Id, out loaded);
 
-            if (loaded is null)
+            // Если прежняя попытка упала до загрузки сборки (LoadContext is null),
+            // пробуем загрузить заново, а не держим старую ошибку навсегда.
+            if (loaded is null || loaded.LoadContext is null)
             {
                 var context = new ModLoadContext(mod.Id, mod.EntryPath);
                 var assembly = context.LoadFromAssemblyPath(mod.EntryPath);
@@ -890,7 +1021,7 @@ internal sealed class ModRuntime
                     if (mod.Manifest.RunInSupervisor && HasSupervisorModType(assembly))
                     {
                         lock (_loadedSync)
-                            _loaded[mod.Id] = new LoadedMod(context, null) { Active = true };
+                            _loaded[mod.Id] = new LoadedMod(context, null) { Active = true, IsSupervisorOnly = true };
                         _log($"мод «{mod.Id}» v{mod.Manifest.Version} работает только в супервизоре");
                         return null;
                     }
@@ -908,6 +1039,16 @@ internal sealed class ModRuntime
             }
             else if (loaded.Active)
             {
+                return null;
+            }
+            else if (loaded.IsSupervisorOnly)
+            {
+                lock (_loadedSync)
+                {
+                    loaded.RuntimeError = null;
+                    loaded.Active = true;
+                }
+
                 return null;
             }
 
@@ -947,7 +1088,10 @@ internal sealed class ModRuntime
                 if (_loaded.TryGetValue(mod.Id, out var existing))
                 {
                     existing.Active = false;
+                    existing.Instance = null;
                     existing.ClearRegistrations();
+                    existing.Context?.ClearThemeHandlers();
+                    existing.Context = null;
                     existing.RuntimeError = message;
                 }
                 else
@@ -972,7 +1116,9 @@ internal sealed class ModRuntime
         lock (_loadedSync)
         {
             return _loaded.TryGetValue(mod.Id, out var loaded)
-                && (loaded.SingBoxHooks.Count > 0 || loaded.SupervisorServices.Count > 0);
+                && (loaded.SingBoxHooks.Count > 0
+                    || loaded.SupervisorServices.Count > 0
+                    || loaded.TunnelExitProviders.Count > 0);
         }
     }
 
@@ -1178,6 +1324,8 @@ internal sealed class ModRuntime
 
         public bool Active { get; set; }
 
+        public bool IsSupervisorOnly { get; init; }
+
         public bool HasSettingsView { get; set; }
 
         public string? RuntimeError { get; set; }
@@ -1198,6 +1346,8 @@ internal sealed class ModRuntime
 
         public List<StagedModService> SupervisorServices { get; } = [];
 
+        public List<Func<ModTunnelExit?>> TunnelExitProviders { get; } = [];
+
         public void ClearRegistrations()
         {
             Tabs.Clear();
@@ -1208,6 +1358,7 @@ internal sealed class ModRuntime
             DoctorChecks.Clear();
             SingBoxHooks.Clear();
             SupervisorServices.Clear();
+            TunnelExitProviders.Clear();
         }
     }
 
@@ -1216,6 +1367,7 @@ internal sealed class ModRuntime
         private readonly ModRuntime _runtime;
         private readonly InstalledMod _installed;
         private readonly LoadedMod _loaded;
+        private readonly object _themeSync = new();
         private Action? _themeChanged;
 
         public ModHostContext(ModRuntime runtime, InstalledMod installed, LoadedMod loaded)
@@ -1245,8 +1397,8 @@ internal sealed class ModRuntime
 
         public event Action? ThemeChanged
         {
-            add => _themeChanged += value;
-            remove => _themeChanged -= value;
+            add { lock (_themeSync) _themeChanged += value; }
+            remove { lock (_themeSync) _themeChanged -= value; }
         }
 
         public void RegisterTab(ModTab tab)
@@ -1405,6 +1557,15 @@ internal sealed class ModRuntime
                 _runtime.SyncStagedSupervisorServices();
         }
 
+        public void RegisterTunnelExit(Func<ModTunnelExit?> provider)
+        {
+            if (provider is null)
+                return;
+
+            lock (_runtime._loadedSync)
+                _loaded.TunnelExitProviders.Add(provider);
+        }
+
         public void Log(string message)
         {
             if (string.IsNullOrWhiteSpace(message))
@@ -1429,8 +1590,32 @@ internal sealed class ModRuntime
             _runtime._offerRestart?.Invoke(reason);
         }
 
-        public void RaiseThemeChanged() => _themeChanged?.Invoke();
+        public void RaiseThemeChanged()
+        {
+            Action? snapshot;
+            lock (_themeSync)
+                snapshot = _themeChanged;
 
-        public void ClearThemeHandlers() => _themeChanged = null;
+            if (snapshot is null)
+                return;
+
+            foreach (var handler in snapshot.GetInvocationList())
+            {
+                try
+                {
+                    ((Action)handler)();
+                }
+                catch (Exception ex)
+                {
+                    _runtime._log($"ошибка обработчика смены темы в моде «{_installed.Id}»: {LogSecrets.Scrub(ex.GetBaseException().Message)}");
+                }
+            }
+        }
+
+        public void ClearThemeHandlers()
+        {
+            lock (_themeSync)
+                _themeChanged = null;
+        }
     }
 }

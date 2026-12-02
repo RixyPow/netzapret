@@ -12,6 +12,11 @@ namespace NetZapret.Zapret;
 /// </remarks>
 public static class AddressListReader
 {
+    private sealed record CachedFile(DateTime WriteTimeUtc, long Length, IReadOnlyList<string> Cidrs);
+
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, CachedFile> FileCache =
+        new(StringComparer.OrdinalIgnoreCase);
+
     /// <summary>
     /// Разворачивает записи в префиксы.
     /// </summary>
@@ -23,6 +28,28 @@ public static class AddressListReader
         string? zapretRoot,
         out IReadOnlyList<string> problems)
     {
+        // Частый случай — правило ссылается на один файл списка адресов:
+        // возвращаем сам закэшированный список, чтобы ConditionalWeakTable
+        // в RoutingRule.LoadIpSet переиспользовала уже разобранные IpCidrRange.
+        if (entries.Count == 1)
+        {
+            var single = entries[0].Trim();
+
+            if (single.Length > 0 && NormalizeCidr(single) is null && ResolvePath(single, zapretRoot) is { } singlePath)
+            {
+                var cached = ReadNormalizedList(singlePath);
+
+                if (cached.Count == 0)
+                {
+                    problems = [$"{single}: список пуст или не содержит адресов"];
+                    return [];
+                }
+
+                problems = [];
+                return cached;
+            }
+        }
+
         var result = new List<string>();
         var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var failures = new List<string>();
@@ -54,11 +81,9 @@ public static class AddressListReader
 
             int added = 0;
 
-            foreach (var line in ReadList(path))
+            foreach (var parsed in ReadNormalizedList(path))
             {
-                var parsed = NormalizeCidr(line);
-
-                if (parsed is not null && seen.Add(parsed))
+                if (seen.Add(parsed))
                 {
                     result.Add(parsed);
                     added++;
@@ -71,6 +96,34 @@ public static class AddressListReader
 
         problems = failures;
         return result;
+    }
+
+    private static IReadOnlyList<string> ReadNormalizedList(string path)
+    {
+        var full = Path.GetFullPath(path);
+        var info = new FileInfo(full);
+
+        if (FileCache.TryGetValue(full, out var hit)
+            && hit.WriteTimeUtc == info.LastWriteTimeUtc
+            && hit.Length == info.Length)
+        {
+            return hit.Cidrs;
+        }
+
+        var list = new List<string>();
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        foreach (var line in ReadList(full))
+        {
+            if (NormalizeCidr(line) is { } parsed && seen.Add(parsed))
+                list.Add(parsed);
+        }
+
+        if (FileCache.Count > 256)
+            FileCache.Clear();
+
+        FileCache[full] = new CachedFile(info.LastWriteTimeUtc, info.Length, list);
+        return list;
     }
 
     private static string? ResolvePath(string entry, string? zapretRoot)

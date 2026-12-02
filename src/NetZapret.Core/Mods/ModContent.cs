@@ -45,6 +45,28 @@ public static class ModContent
     /// <summary>Если <c>true</c> (безопасный режим <c>--no-mods</c>), контент модов игнорируется.</summary>
     public static bool Disabled { get; set; }
 
+    /// <summary>
+    /// Необязательный делегат хоста окна, сообщающий, предоставляет ли сейчас хотя бы один
+    /// активный мод собственный выход туннеля (<c>RegisterTunnelExit</c>).
+    /// </summary>
+    public static Func<bool>? HasTunnelExitCallback { get; set; }
+
+    /// <summary><c>true</c>, если сейчас активен хотя бы один выход туннеля от модов.</summary>
+    public static bool HasActiveTunnelExits()
+    {
+        if (Disabled)
+            return false;
+
+        try
+        {
+            return HasTunnelExitCallback?.Invoke() ?? false;
+        }
+        catch (Exception)
+        {
+            return false;
+        }
+    }
+
     /// <summary>Префикс синхронизированных файлов модов в папках движка Zapret.</summary>
     public const string AssetPrefix = "mod-";
 
@@ -88,8 +110,20 @@ public static class ModContent
 
         var result = new List<InstalledMod>();
 
-        foreach (var mod in ModDiscovery.Scan(root))
+        // Проверяем state.IsEnabled / PendingDeletes по имени папки ДО InspectFolder,
+        // чтобы не хэшировать все файлы выключенных и удаляемых модов.
+        foreach (var sub in Directory.EnumerateDirectories(root).OrderBy(Path.GetFileName, StringComparer.OrdinalIgnoreCase))
         {
+            var folder = Path.GetFileName(sub);
+
+            if (string.IsNullOrEmpty(folder) || folder.StartsWith('.'))
+                continue;
+
+            if (!state.IsEnabled(folder) || state.PendingDeletes.Contains(folder, StringComparer.OrdinalIgnoreCase))
+                continue;
+
+            var mod = ModDiscovery.InspectFolder(sub, folder);
+
             if (mod.Problem is not null || mod.Manifest is null)
                 continue;
 
@@ -206,7 +240,9 @@ public static class ModContent
 
                     try
                     {
-                        File.Copy(srcFile, targetPath, overwrite: true);
+                        if (!SameFileContent(srcFile, targetPath))
+                            File.Copy(srcFile, targetPath, overwrite: true);
+
                         copied.Add(Path.Combine(zapretSub, targetName));
                     }
                     catch (Exception)
@@ -245,4 +281,39 @@ public static class ModContent
 
     private static int CountFiles(string dir, string pattern) =>
         Directory.Exists(dir) ? Directory.EnumerateFiles(dir, pattern).Count() : 0;
+
+    private static bool SameFileContent(string source, string target)
+    {
+        if (!File.Exists(target))
+            return false;
+
+        var srcInfo = new FileInfo(source);
+        var dstInfo = new FileInfo(target);
+
+        if (srcInfo.Length != dstInfo.Length)
+            return false;
+
+        if (srcInfo.LastWriteTimeUtc == dstInfo.LastWriteTimeUtc)
+            return true;
+
+        using var a = new FileStream(source, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+        using var b = new FileStream(target, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+        var bufA = new byte[8192];
+        var bufB = new byte[8192];
+
+        while (true)
+        {
+            int readA = a.Read(bufA, 0, bufA.Length);
+            int readB = b.Read(bufB, 0, bufB.Length);
+
+            if (readA != readB)
+                return false;
+
+            if (readA == 0)
+                return true;
+
+            if (!bufA.AsSpan(0, readA).SequenceEqual(bufB.AsSpan(0, readB)))
+                return false;
+        }
+    }
 }

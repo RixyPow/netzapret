@@ -47,6 +47,10 @@ public static class ThemeLoader
     /// </remarks>
     public static IReadOnlyList<string> Shipped { get; } = ["dark", "light", "grey", "tinted", "violet", "ocean", "coffee", "rose", "cream", "sloyka1", "sloyka2", "sloyka3", "blissfield", "fish"];
 
+    private static readonly Dictionary<string, int> ShippedOrder = Shipped
+        .Select((id, index) => (id, index))
+        .ToDictionary(x => x.id, x => x.index, StringComparer.OrdinalIgnoreCase);
+
     public const long MaxImageBytes = 20 * 1024 * 1024;
     public const long MaxFontBytes = 8 * 1024 * 1024;
     public const long MaxThemeJsonBytes = 512 * 1024;
@@ -80,6 +84,8 @@ public static class ThemeLoader
         var folder = root ?? DefaultRoot;
         var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var loaded = new List<ThemeLoad>();
+        // Кэш встроенных основ (dark/light) на один обход, чтобы не перечитывать их 15 раз.
+        var bases = new Dictionary<string, ThemeLoad>(StringComparer.OrdinalIgnoreCase);
 
         if (Directory.Exists(folder))
         {
@@ -88,7 +94,7 @@ public static class ThemeLoader
                 if (!File.Exists(Path.Combine(dir, FileName)))
                     continue;
 
-                var item = LoadFolder(dir, folder);
+                var item = LoadFolder(dir, folder, bases);
                 if (seen.Add(item.Id))
                     loaded.Add(item);
             }
@@ -101,14 +107,14 @@ public static class ThemeLoader
         {
             foreach (var modTheme in ModContent.ThemeFolders(modsDirectory, modsStatePath))
             {
-                var item = LoadFolder(modTheme, folder);
+                var item = LoadFolder(modTheme, folder, bases);
                 if (seen.Add(item.Id))
                     loaded.Add(item);
             }
         }
 
         return loaded
-            .OrderBy(t => Shipped.Contains(t.Id) ? Shipped.ToList().IndexOf(t.Id) : int.MaxValue)
+            .OrderBy(t => ShippedOrder.TryGetValue(t.Id, out int rank) ? rank : int.MaxValue)
             .ThenBy(t => t.Theme?.Name ?? t.Id, StringComparer.CurrentCultureIgnoreCase)
             .ToList();
     }
@@ -178,7 +184,7 @@ public static class ThemeLoader
         return LoadFolder(primary, baseDir);
     }
 
-    private static ThemeLoad LoadFolder(string folder, string root)
+    private static ThemeLoad LoadFolder(string folder, string root, Dictionary<string, ThemeLoad>? bases = null)
     {
         var id = Path.GetFileName(folder.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar));
         var problems = new List<string>();
@@ -209,13 +215,26 @@ public static class ThemeLoader
 
         if (Text(json, "base") is { } baseId)
         {
-            if (!BuiltIn.Contains(baseId) || baseId == id)
+            if (!BuiltIn.Contains(baseId, StringComparer.OrdinalIgnoreCase)
+                || string.Equals(baseId, id, StringComparison.OrdinalIgnoreCase))
             {
                 problems.Add($"основа «{baseId}» — такой встроенной темы нет; бывают {string.Join(", ", BuiltIn)}");
             }
             else
             {
-                var loaded = LoadFolder(Path.Combine(root, baseId), root);
+                ThemeLoad loaded;
+
+                if (bases is not null && bases.TryGetValue(baseId, out var cachedBase))
+                {
+                    loaded = cachedBase;
+                }
+                else
+                {
+                    loaded = LoadFolder(Path.Combine(root, baseId), root, bases);
+
+                    if (bases is not null)
+                        bases[baseId] = loaded;
+                }
 
                 if (loaded.Theme is null)
                     problems.Add($"основа «{baseId}» не прочиталась: {string.Join("; ", loaded.Problems)}");
@@ -389,7 +408,8 @@ public static class ThemeLoader
             return null;
         }
 
-        var root = Path.GetFullPath(folder) + Path.DirectorySeparatorChar;
+        var root = Path.GetFullPath(folder).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)
+            + Path.DirectorySeparatorChar;
         var full = Path.GetFullPath(Path.Combine(folder, name));
 
         if (!full.StartsWith(root, StringComparison.OrdinalIgnoreCase))

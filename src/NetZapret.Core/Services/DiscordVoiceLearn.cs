@@ -321,6 +321,15 @@ public sealed class LogTail
                     ? seen
                     : Math.Max(0, length - FirstTail);
 
+                if (from >= length)
+                    continue;
+
+                // Ограничиваем разовый дочит, чтобы всплеск лога на десятки МБ не раздувал память.
+                const long MaxChunk = 2 * 1024 * 1024;
+
+                if (length - from > MaxChunk)
+                    from = length - MaxChunk;
+
                 stream.Seek(from, SeekOrigin.Begin);
 
                 var bytes = new byte[length - from];

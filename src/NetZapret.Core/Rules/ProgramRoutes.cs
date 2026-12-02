@@ -200,11 +200,23 @@ public static class ProgramRoutes
         var full = Full(listPath, root);
         Directory.CreateDirectory(Path.GetDirectoryName(full)!);
 
-        var prefix = File.Exists(full) && new FileInfo(full).Length > 0 && !File.ReadAllText(full).EndsWith('\n')
-            ? "\r\n"
-            : string.Empty;
+        var prefix = NeedsLeadingNewLine(full) ? "\r\n" : string.Empty;
 
         File.AppendAllText(full, prefix + value + "\r\n", new UTF8Encoding(false));
+    }
+
+    private static bool NeedsLeadingNewLine(string path)
+    {
+        if (!File.Exists(path))
+            return false;
+
+        using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+
+        if (stream.Length == 0)
+            return false;
+
+        stream.Seek(-1, SeekOrigin.End);
+        return stream.ReadByte() != '\n';
     }
 
     private static int IndexOf(UserRulesFile rules, string value)

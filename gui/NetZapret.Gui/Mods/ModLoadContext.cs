@@ -44,9 +44,25 @@ internal sealed class ModLoadContext : AssemblyLoadContext
         if (string.Equals(name, "NetZapret.ModApi", StringComparison.OrdinalIgnoreCase))
             return null;
 
-        // Внутренние сборки самой программы моду не отдаём из его папки.
-        if (IsHostShared(name))
+        // Внутренние сборки самой программы и WPF моду не отдаём из его папки.
+        if (IsStrictlyHostShared(name))
             return null;
+
+        // Для System.*: если сборка есть в самом рантайме хоста (AssemblyLoadContext.Default),
+        // берём её оттуда ради единства типов; если это внешняя NuGet-сборка System.*
+        // (например System.Management / System.Reactive), грузим из папки мода.
+        if (name.StartsWith("System.", StringComparison.OrdinalIgnoreCase))
+        {
+            try
+            {
+                if (Default.LoadFromAssemblyName(assemblyName) is not null)
+                    return null;
+            }
+            catch (Exception ex) when (ex is FileNotFoundException or FileLoadException or BadImageFormatException)
+            {
+                // В хосте её нет — попробуем взять из папки мода ниже.
+            }
+        }
 
         var resolved = _resolver.ResolveAssemblyToPath(assemblyName);
 
@@ -88,9 +104,8 @@ internal sealed class ModLoadContext : AssemblyLoadContext
             && !ModDiscovery.IsReparsePoint(full);
     }
 
-    private static bool IsHostShared(string name) =>
-        name.StartsWith("System.", StringComparison.OrdinalIgnoreCase)
-        || string.Equals(name, "System", StringComparison.OrdinalIgnoreCase)
+    private static bool IsStrictlyHostShared(string name) =>
+        string.Equals(name, "System", StringComparison.OrdinalIgnoreCase)
         || string.Equals(name, "mscorlib", StringComparison.OrdinalIgnoreCase)
         || string.Equals(name, "netstandard", StringComparison.OrdinalIgnoreCase)
         || name.StartsWith("Presentation", StringComparison.OrdinalIgnoreCase)

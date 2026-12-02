@@ -301,7 +301,19 @@ public sealed class RoutingRule
             throw new InvalidOperationException($"Правило #{Ordinal} не ссылается на список адресов.");
 
         IpSetCidrs = cidrs;
-        _cidrSet = cidrs.Select(IpCidrRange.Parse).ToList();
+        _cidrSet = cidrs.Count > 0 ? CompiledCidrs.GetValue(cidrs, CompileCidrs) : [];
+    }
+
+    private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<IReadOnlyList<string>, IReadOnlyList<IpCidrRange>> CompiledCidrs = new();
+
+    private static IReadOnlyList<IpCidrRange> CompileCidrs(IReadOnlyList<string> cidrs)
+    {
+        var list = new List<IpCidrRange>(cidrs.Count);
+
+        foreach (var cidr in cidrs)
+            list.Add(IpCidrRange.Parse(cidr));
+
+        return list;
     }
 
     /// <summary>
@@ -323,7 +335,7 @@ public sealed class RoutingRule
             throw new InvalidOperationException($"Правило #{Ordinal} не ссылается на список доменов.");
 
         HostListCidrs = cidrs;
-        _hostCidrs = cidrs.Count > 0 ? cidrs.Select(IpCidrRange.Parse).ToList() : null;
+        _hostCidrs = cidrs.Count > 0 ? CompiledCidrs.GetValue(cidrs, CompileCidrs) : null;
     }
 
     /// <summary>
@@ -482,6 +494,11 @@ public sealed class IpCidrRange
 
     public bool Contains(IPAddress address)
     {
+        // Двухстековые сокеты Windows отдают IPv4 как ::ffff:a.b.c.d — разворачиваем
+        // в IPv4 так же, как LocalNetworks.IsLocal, чтобы IPv4-правила их ловили.
+        if (address.IsIPv4MappedToIPv6)
+            address = address.MapToIPv4();
+
         if (address.AddressFamily != _family)
             return false;
 

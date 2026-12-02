@@ -411,12 +411,45 @@ public static class ModDiscovery
             };
         }
 
+        var content = ModContent.Inspect(full);
+
+        // Проверяем путь к входной сборке заранее, чтобы посчитать и хэш пакета,
+        // и SHA-256 входной сборки за один проход без двойного чтения DLL.
+        string? entryPath = null;
+        string? entryRel = null;
+
+        if (!string.IsNullOrWhiteSpace(manifest.Entry))
+        {
+            entryPath = Path.GetFullPath(Path.Combine(full, manifest.Entry));
+            var rootWithSep = full.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar) + Path.DirectorySeparatorChar;
+
+            if (!entryPath.StartsWith(rootWithSep, StringComparison.OrdinalIgnoreCase))
+            {
+                return new InstalledMod
+                {
+                    FolderName = name,
+                    Directory = full,
+                    Manifest = manifest,
+                    Content = content,
+                    Problem = "Путь к сборке entry выходит за пределы папки мода.",
+                };
+            }
+
+            entryRel = Path.GetRelativePath(full, entryPath).Replace('\\', '/').ToLowerInvariant();
+        }
+
         // Проверяем дерево файлов на символические ссылки и считаем единый хэш целостности
         // всех файлов мода (кроме пользовательской папки data\).
         string? integritySha;
+        string? entrySha;
         try
         {
-            integritySha = ComputePackageIntegritySha256(full, out bool hasReparsePoint, out bool tooManyFiles);
+            integritySha = ComputePackageIntegritySha256(
+                full,
+                entryRel,
+                out entrySha,
+                out bool hasReparsePoint,
+                out bool tooManyFiles);
 
             if (hasReparsePoint)
             {
@@ -425,6 +458,7 @@ public static class ModDiscovery
                     FolderName = name,
                     Directory = full,
                     Manifest = manifest,
+                    Content = content,
                     Problem = "В папке мода обнаружена символическая ссылка — загрузка запрещена.",
                 };
             }
@@ -436,6 +470,7 @@ public static class ModDiscovery
                     FolderName = name,
                     Directory = full,
                     Manifest = manifest,
+                    Content = content,
                     Problem = $"В папке мода слишком много файлов (больше {MaxModFiles}).",
                 };
             }
@@ -447,11 +482,10 @@ public static class ModDiscovery
                 FolderName = name,
                 Directory = full,
                 Manifest = manifest,
+                Content = content,
                 Problem = "Не удалось проверить целостность файлов мода: " + ex.Message,
             };
         }
-
-        var content = ModContent.Inspect(full);
 
         // Проверяем пресеты мода на опасные ключи winws2 (--debug, --pidfile и т. п.).
         var presetsDir = Path.Combine(full, "presets");
@@ -475,7 +509,7 @@ public static class ModDiscovery
         }
 
         // Чисто контентный мод без .dll допустим, если в нём есть хотя бы один файл контента.
-        if (string.IsNullOrWhiteSpace(manifest.Entry))
+        if (entryPath is null)
         {
             string? contentProblem = !content.HasAny
                 ? "В моде не указана сборка entry и нет контента (themes, presets, lists, blobs, lua или rules.yaml)."
@@ -494,23 +528,7 @@ public static class ModDiscovery
             };
         }
 
-        var entryPath = Path.GetFullPath(Path.Combine(full, manifest.Entry));
-        var rootWithSep = full.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar) + Path.DirectorySeparatorChar;
-
-        if (!entryPath.StartsWith(rootWithSep, StringComparison.OrdinalIgnoreCase))
-        {
-            return new InstalledMod
-            {
-                FolderName = name,
-                Directory = full,
-                Manifest = manifest,
-                Content = content,
-                IntegritySha256 = integritySha,
-                Problem = "Путь к сборке entry выходит за пределы папки мода.",
-            };
-        }
-
-        if (!File.Exists(entryPath))
+        if (!File.Exists(entryPath) || entrySha is null)
         {
             return new InstalledMod
             {
@@ -521,25 +539,6 @@ public static class ModDiscovery
                 EntryPath = entryPath,
                 IntegritySha256 = integritySha,
                 Problem = $"Не найден файл сборки: {manifest.Entry}.",
-            };
-        }
-
-        string? hash;
-        try
-        {
-            hash = ModInstaller.Sha256File(entryPath);
-        }
-        catch (Exception ex)
-        {
-            return new InstalledMod
-            {
-                FolderName = name,
-                Directory = full,
-                Manifest = manifest,
-                Content = content,
-                EntryPath = entryPath,
-                IntegritySha256 = integritySha,
-                Problem = "Не удалось прочитать сборку мода: " + ex.Message,
             };
         }
 
@@ -554,21 +553,35 @@ public static class ModDiscovery
             Manifest = manifest,
             Content = content,
             EntryPath = entryPath,
-            EntrySha256 = hash,
+            EntrySha256 = entrySha,
             IntegritySha256 = integritySha,
             Problem = problem,
         };
     }
 
+    private sealed record FileStamp(string RelPath, long Length, long LastWriteTicksUtc);
+
+    private sealed record CachedIntegrity(
+        FileStamp[] Stamps,
+        string? EntryRel,
+        string IntegritySha,
+        string? EntrySha);
+
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, CachedIntegrity> IntegrityCache =
+        new(StringComparer.OrdinalIgnoreCase);
+
     /// <summary>
     /// Считает детерминированный SHA-256 всех файлов в папке мода, кроме личной папки <c>data\</c>,
-    /// одновременно отлавливая любые символические ссылки / NTFS junction.
+    /// одновременно отлавливая любые символические ссылки / NTFS junction и вычисляя SHA-256 входной сборки.
     /// </summary>
     private static string? ComputePackageIntegritySha256(
         string modDirectory,
+        string? entryRel,
+        out string? entrySha,
         out bool hasReparsePoint,
         out bool tooManyFiles)
     {
+        entrySha = null;
         hasReparsePoint = false;
         tooManyFiles = false;
 
@@ -579,9 +592,11 @@ public static class ModDiscovery
             return null;
         }
 
-        var files = new List<(string RelPath, string FullPath)>();
+        var files = new List<(string RelPath, string FullPath, long Length, long LastWriteTicksUtc)>();
         var stack = new Stack<string>();
         stack.Push(modDirectory);
+        bool allSettled = true;
+        long settleThresholdTicks = DateTime.UtcNow.AddSeconds(-2).Ticks;
 
         while (stack.Count > 0)
         {
@@ -619,12 +634,46 @@ public static class ModDiscovery
                     return null;
                 }
 
+                var info = new FileInfo(file);
+                long ticks = info.LastWriteTimeUtc.Ticks;
+
+                // Файлы, изменённые менее 2 с назад, всегда пересчитываем с диска
+                // (защита от перезаписи файла той же длины в пределах кванта NTFS).
+                if (ticks > settleThresholdTicks)
+                    allSettled = false;
+
                 var rel = Path.GetRelativePath(modDirectory, file).Replace('\\', '/').ToLowerInvariant();
-                files.Add((rel, file));
+                files.Add((rel, file, info.Length, ticks));
             }
         }
 
         files.Sort((a, b) => StringComparer.Ordinal.Compare(a.RelPath, b.RelPath));
+
+        if (allSettled
+            && IntegrityCache.TryGetValue(modDirectory, out var cached)
+            && string.Equals(cached.EntryRel, entryRel, StringComparison.Ordinal)
+            && cached.Stamps.Length == files.Count)
+        {
+            bool same = true;
+
+            for (int i = 0; i < files.Count; i++)
+            {
+                var c = cached.Stamps[i];
+                var f = files[i];
+
+                if (c.Length != f.Length || c.LastWriteTicksUtc != f.LastWriteTicksUtc || c.RelPath != f.RelPath)
+                {
+                    same = false;
+                    break;
+                }
+            }
+
+            if (same)
+            {
+                entrySha = cached.EntrySha;
+                return cached.IntegritySha;
+            }
+        }
 
         using var hasher = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
         var buffer = new byte[65536];
@@ -632,24 +681,47 @@ public static class ModDiscovery
         byte[] zero = [0];
         byte[] newline = [(byte)'\n'];
 
-        foreach (var (rel, fullPath) in files)
+        foreach (var (rel, fullPath, _, _) in files)
         {
             var pathBytes = Encoding.UTF8.GetBytes(rel);
             hasher.AppendData(pathBytes);
             hasher.AppendData(zero);
 
-            using var stream = new FileStream(fullPath, FileMode.Open, FileAccess.Read, FileShare.Read);
+            bool isEntry = entryRel is not null && string.Equals(rel, entryRel, StringComparison.Ordinal);
+            using var entryHasher = isEntry ? IncrementalHash.CreateHash(HashAlgorithmName.SHA256) : null;
+
+            using var stream = new FileStream(fullPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
             BitConverter.TryWriteBytes(lenBytes, stream.Length);
             hasher.AppendData(lenBytes);
             hasher.AppendData(zero);
 
             int read;
             while ((read = stream.Read(buffer, 0, buffer.Length)) > 0)
+            {
                 hasher.AppendData(buffer, 0, read);
+                entryHasher?.AppendData(buffer, 0, read);
+            }
+
+            if (entryHasher is not null)
+                entrySha = Convert.ToHexString(entryHasher.GetHashAndReset()).ToLowerInvariant();
 
             hasher.AppendData(newline);
         }
 
-        return Convert.ToHexString(hasher.GetHashAndReset()).ToLowerInvariant();
+        var resultSha = Convert.ToHexString(hasher.GetHashAndReset()).ToLowerInvariant();
+
+        if (allSettled)
+        {
+            if (IntegrityCache.Count > 128)
+                IntegrityCache.Clear();
+
+            var stamps = new FileStamp[files.Count];
+            for (int i = 0; i < files.Count; i++)
+                stamps[i] = new FileStamp(files[i].RelPath, files[i].Length, files[i].LastWriteTicksUtc);
+
+            IntegrityCache[modDirectory] = new CachedIntegrity(stamps, entryRel, resultSha, entrySha);
+        }
+
+        return resultSha;
     }
 }

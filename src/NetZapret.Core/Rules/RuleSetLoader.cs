@@ -66,7 +66,16 @@ public static class RuleSetLoader
 
     private static string RuleKey(RoutingRule rule) => rule.Match + "|" + rule.Value.Replace('\\', '/');
 
-    private static (RuleEngine Engine, HashSet<string>? Silenced) LoadLayeredWithSilenced(
+    private sealed record LayeredRaw(
+        IReadOnlyList<RoutingRule> Own,
+        IReadOnlyList<RoutingRule> BaseKept,
+        RoutingMode DefaultMode,
+        string? DefaultServer,
+        OperatingMode Operating,
+        IReadOnlyList<string> Capture,
+        HashSet<string>? Silenced);
+
+    private static LayeredRaw LoadLayeredRaw(
         string basePath,
         string? userPath,
         OperatingMode? mode)
@@ -76,13 +85,14 @@ public static class RuleSetLoader
         if (userPath is null || !File.Exists(userPath))
         {
             var operatingOnly = mode ?? baseParsed.Operating;
-            var only = RuleEngine.Build(
-                baseParsed.Rules,
-                mode is null ? baseParsed.DefaultMode : DefaultFor(operatingOnly),
-                baseParsed.DefaultServer,
-                operatingOnly);
-
-            return (baseParsed.Capture.Count > 0 ? only.WithCapture(baseParsed.Capture) : only, null);
+            return new LayeredRaw(
+                Own: [],
+                BaseKept: baseParsed.Rules,
+                DefaultMode: mode is null ? baseParsed.DefaultMode : DefaultFor(operatingOnly),
+                DefaultServer: baseParsed.DefaultServer,
+                Operating: operatingOnly,
+                Capture: baseParsed.Capture,
+                Silenced: null);
         }
 
         // Один проход чтения и разбора userPath вместо двух (LoadFromFile + LoadRawRules):
@@ -110,23 +120,35 @@ public static class RuleSetLoader
             ? baseParsed.Rules
             : baseParsed.Rules.Where(r => !silenced.Contains(RuleKey(r))).ToList();
 
-        var merged = userRules.Concat(kept).ToList();
-
         var operating = mode ?? baseParsed.Operating;
 
         // Режим и умолчание берутся из базового: пользовательский файл описывает
         // только отдельные маршруты, общие настройки живут в меню.
-        var engine = RuleEngine.Build(
-            merged,
-            mode is null ? baseParsed.DefaultMode : DefaultFor(operating),
-            baseParsed.DefaultServer,
-            operating)
-            .WithCapture(baseParsed.Capture
-                .Concat(userParsed.Capture)
-                .Distinct(StringComparer.OrdinalIgnoreCase)
-                .ToList());
+        var capture = baseParsed.Capture
+            .Concat(userParsed.Capture)
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToList();
 
-        return (engine, silenced);
+        return new LayeredRaw(
+            Own: userRules,
+            BaseKept: kept,
+            DefaultMode: mode is null ? baseParsed.DefaultMode : DefaultFor(operating),
+            DefaultServer: baseParsed.DefaultServer,
+            Operating: operating,
+            Capture: capture,
+            Silenced: silenced);
+    }
+
+    private static (RuleEngine Engine, HashSet<string>? Silenced) LoadLayeredWithSilenced(
+        string basePath,
+        string? userPath,
+        OperatingMode? mode)
+    {
+        var raw = LoadLayeredRaw(basePath, userPath, mode);
+        var merged = raw.Own.Count == 0 ? raw.BaseKept : raw.Own.Concat(raw.BaseKept).ToList();
+        var engine = RuleEngine.Build(merged, raw.DefaultMode, raw.DefaultServer, raw.Operating);
+
+        return (raw.Capture.Count > 0 ? engine.WithCapture(raw.Capture) : engine, raw.Silenced);
     }
 
     /// <summary>
@@ -150,31 +172,33 @@ public static class RuleSetLoader
         string? userPath,
         IReadOnlyList<ModRulesSource> modSources)
     {
-        var (engine, silenced) = LoadLayeredWithSilenced(settings.RulesPath, userPath ?? UserRulesFile.DefaultPath, mode ?? settings.Mode);
+        // Берём сырые слои и строим RuleEngine один раз вместо двойного RuleEngine.Build.
+        var raw = LoadLayeredRaw(settings.RulesPath, userPath ?? UserRulesFile.DefaultPath, mode ?? settings.Mode);
 
-        var rules = engine.RuleSet.Rules;
-        var own = rules.Where(r => r.Source == RuleSource.User).ToList();
-        var rest = rules.Where(r => r.Source != RuleSource.User);
         var hiding = settings.HideVpnFromRussianApps ? VpnHiding.Rules() : [];
 
         // Правила включённых модов (mods\<id>\rules.yaml): ниже выбора человека,
         // но выше базовых правил. Пользовательское «mode: off» подавляет и их.
         var (rawModRules, modCapture) = modSources.Count > 0 ? LoadModRules(modSources) : ([], []);
-        var modRules = silenced is null
+        var modRules = raw.Silenced is null
             ? rawModRules
-            : rawModRules.Where(r => !silenced.Contains(RuleKey(r))).ToList();
+            : rawModRules.Where(r => !raw.Silenced.Contains(RuleKey(r))).ToList();
+
+        var allRules = new List<RoutingRule>(raw.Own.Count + hiding.Count + modRules.Count + raw.BaseKept.Count + 8);
+        allRules.AddRange(raw.Own);
+        allRules.AddRange(hiding);
+        allRules.AddRange(modRules);
+        allRules.AddRange(raw.BaseKept);
+        allRules.AddRange(RuZones.Rules());
 
         // Российские зоны — всегда, нижним слоем (RuZones, владелец 15.10):
         // решают, только если ничто выше не решило.
-        return RuleEngine.Build(
-                own.Concat(hiding).Concat(modRules).Concat(rest).Concat(RuZones.Rules()).ToList(),
-                engine.RuleSet.DefaultMode,
-                engine.RuleSet.DefaultServer,
-                engine.RuleSet.Operating)
-            .WithCapture(engine.RuleSet.CaptureEntries
-                .Concat(modCapture)
-                .Distinct(StringComparer.OrdinalIgnoreCase)
-                .ToList());
+        var capture = modCapture.Count == 0
+            ? raw.Capture
+            : raw.Capture.Concat(modCapture).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+
+        return RuleEngine.Build(allRules, raw.DefaultMode, raw.DefaultServer, raw.Operating)
+            .WithCapture(capture);
     }
 
     /// <summary>

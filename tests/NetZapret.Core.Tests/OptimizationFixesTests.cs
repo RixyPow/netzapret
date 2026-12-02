@@ -3,6 +3,7 @@ using System.Diagnostics;
 using System.Net;
 using System.Text;
 using System.Text.Json.Nodes;
+using NetZapret.Core.Mods;
 using NetZapret.Core.Rules;
 using NetZapret.Core.Themes;
 using NetZapret.Proxy;
@@ -285,5 +286,53 @@ public sealed class OptimizationFixesTests
         var unwrapped = SubscriptionClient.Unwrap(wrapped);
 
         Assert.Equal("https://panel.example.com/sub?token=abc&format=singbox", unwrapped.AbsoluteUri);
+    }
+
+    [Fact]
+    public void IpCidrRange_matches_ipv4_mapped_ipv6_addresses()
+    {
+        var range = IpCidrRange.Parse("10.20.0.0/16");
+        var mapped = IPAddress.Parse("10.20.30.40").MapToIPv6();
+
+        Assert.True(range.Contains(mapped));
+        Assert.False(range.Contains(IPAddress.Parse("10.21.30.40").MapToIPv6()));
+    }
+
+    [Fact]
+    public void ThemeWriter_blocks_case_insensitive_shipped_delete_and_reserved_slugs()
+    {
+        Assert.Throws<InvalidOperationException>(() => ThemeWriter.Delete("Dark", Path.GetTempPath(), recycle: false));
+        Assert.Equal("theme", ThemeWriter.Slug("CON"));
+        Assert.Equal("theme", ThemeWriter.Slug("nul"));
+        Assert.Equal("theme", ThemeWriter.Slug("COM1"));
+    }
+
+    [Fact]
+    public void ModsState_Load_survives_null_collections_and_case_duplicate_keys()
+    {
+        var temp = Path.Combine(Path.GetTempPath(), $"nz-mods-state-{Guid.NewGuid():N}.json");
+
+        try
+        {
+            File.WriteAllText(temp, """
+                {
+                  "enabled": null,
+                  "trustedHashes": { "Demo": "aaa", "demo": "bbb" },
+                  "catalogOrigin": null,
+                  "pendingDeletes": null,
+                  "pendingInstalls": null
+                }
+                """);
+
+            var state = ModsState.Load(temp);
+            Assert.Empty(state.Enabled);
+            Assert.Equal("bbb", state.TrustedHashes["demo"]);
+            Assert.Empty(state.PendingDeletes);
+            Assert.Empty(state.PendingInstalls);
+        }
+        finally
+        {
+            try { File.Delete(temp); } catch { }
+        }
     }
 }

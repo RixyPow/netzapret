@@ -81,6 +81,8 @@ public sealed record ModsState
         AllowTrailingCommas = true,
     };
 
+    private static readonly object IoGate = new();
+
     /// <summary>Читает состояние с диска; при отсутствии или повреждении возвращает пустое.</summary>
     public static ModsState Load(string? path = null)
     {
@@ -89,31 +91,68 @@ public sealed record ModsState
         if (!File.Exists(file))
             return new ModsState();
 
-        try
+        lock (IoGate)
         {
-            var text = File.ReadAllText(file, Encoding.UTF8);
-            var raw = JsonSerializer.Deserialize<ModsState>(text, ReadOptions);
-
-            if (raw is null)
-                return new ModsState();
-
-            // Пересоздаём словари с регистронезависимым сравнением id.
-            return new ModsState
+            try
             {
-                Enabled = raw.Enabled.Where(ModManifest.IsValidId).Distinct(StringComparer.OrdinalIgnoreCase).ToList(),
-                TrustedHashes = new Dictionary<string, string>(raw.TrustedHashes, StringComparer.OrdinalIgnoreCase),
-                CatalogOrigin = new Dictionary<string, ModOriginRecord>(raw.CatalogOrigin, StringComparer.OrdinalIgnoreCase),
-                PendingDeletes = raw.PendingDeletes.Where(ModManifest.IsValidId).Distinct(StringComparer.OrdinalIgnoreCase).ToList(),
-                PendingInstalls = new Dictionary<string, PendingModInstall>(raw.PendingInstalls, StringComparer.OrdinalIgnoreCase),
-            };
-        }
-        catch (Exception)
-        {
-            return new ModsState();
+                string? text = null;
+
+                for (int attempt = 0; attempt < 5; attempt++)
+                {
+                    try
+                    {
+                        text = File.ReadAllText(file, Encoding.UTF8);
+                        break;
+                    }
+                    catch (IOException) when (attempt < 4)
+                    {
+                        Thread.Sleep(30);
+                    }
+                }
+
+                if (text is null)
+                    return new ModsState();
+
+                var raw = JsonSerializer.Deserialize<ModsState>(text, ReadOptions);
+
+                if (raw is null)
+                    return new ModsState();
+
+                // Пересоздаём словари с регистронезависимым сравнением id,
+                // безопасно обрабатывая null-коллекции и дубликаты ключей по регистру.
+                return new ModsState
+                {
+                    Enabled = (raw.Enabled ?? []).Where(ModManifest.IsValidId).Distinct(StringComparer.OrdinalIgnoreCase).ToList(),
+                    TrustedHashes = ToCaseInsensitive(raw.TrustedHashes),
+                    CatalogOrigin = ToCaseInsensitive(raw.CatalogOrigin),
+                    PendingDeletes = (raw.PendingDeletes ?? []).Where(ModManifest.IsValidId).Distinct(StringComparer.OrdinalIgnoreCase).ToList(),
+                    PendingInstalls = ToCaseInsensitive(raw.PendingInstalls),
+                };
+            }
+            catch (Exception)
+            {
+                return new ModsState();
+            }
         }
     }
 
-    /// <summary>Сохраняет состояние на диск атомарно через временный файл.</summary>
+    private static Dictionary<string, T> ToCaseInsensitive<T>(Dictionary<string, T>? source)
+    {
+        var map = new Dictionary<string, T>(StringComparer.OrdinalIgnoreCase);
+
+        if (source is null)
+            return map;
+
+        foreach (var (key, value) in source)
+        {
+            if (!string.IsNullOrEmpty(key) && value is not null)
+                map[key] = value;
+        }
+
+        return map;
+    }
+
+    /// <summary>Сохраняет состояние на диск атомарно через уникальный временный файл.</summary>
     public void Save(string? path = null)
     {
         var file = Path.GetFullPath(path ?? DefaultPath);
@@ -122,10 +161,42 @@ public sealed record ModsState
         if (!string.IsNullOrEmpty(dir))
             Directory.CreateDirectory(dir);
 
-        var temp = file + ".tmp";
         var json = JsonSerializer.Serialize(this, WriteOptions);
-        File.WriteAllText(temp, json, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
-        File.Move(temp, file, overwrite: true);
+        var utf8 = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false);
+
+        lock (IoGate)
+        {
+            var temp = $"{file}.{Guid.NewGuid():N}.tmp";
+
+            try
+            {
+                File.WriteAllText(temp, json, utf8);
+
+                for (int attempt = 0; attempt < 5; attempt++)
+                {
+                    try
+                    {
+                        File.Move(temp, file, overwrite: true);
+                        return;
+                    }
+                    catch (Exception ex) when ((ex is IOException or UnauthorizedAccessException) && attempt < 4)
+                    {
+                        Thread.Sleep(30);
+                    }
+                }
+            }
+            finally
+            {
+                try
+                {
+                    if (File.Exists(temp))
+                        File.Delete(temp);
+                }
+                catch (Exception)
+                {
+                }
+            }
+        }
     }
 
     public bool IsEnabled(string id) =>

@@ -68,6 +68,14 @@ public static class ModsCatalog
 
     public static string CachePath => Path.Combine("runtime", "mods-catalog.json");
 
+    private static readonly HttpClient SharedHttp = new(new SocketsHttpHandler
+    {
+        PooledConnectionLifetime = TimeSpan.FromMinutes(5),
+    })
+    {
+        Timeout = TimeSpan.FromSeconds(10),
+    };
+
     /// <summary>
     /// Загружает актуальный каталог с GitHub; при сбое сети использует кэш
     /// или локальную копию из папки установки.
@@ -87,8 +95,7 @@ public static class ModsCatalog
 
         try
         {
-            using var owned = httpClient is null ? new HttpClient { Timeout = TimeSpan.FromSeconds(10) } : null;
-            var client = httpClient ?? owned!;
+            var client = httpClient ?? SharedHttp;
 
             using var request = new HttpRequestMessage(HttpMethod.Get, remoteUrl);
             request.Headers.TryAddWithoutValidation("User-Agent", "NetZapret");

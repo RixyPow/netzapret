@@ -106,16 +106,21 @@ public static class LocalProxy
 
     private static bool IsFree(int port)
     {
+        TcpListener? listener = null;
+
         try
         {
-            var listener = new TcpListener(IPAddress.Loopback, port);
+            listener = new TcpListener(IPAddress.Loopback, port);
             listener.Start();
-            listener.Stop();
             return true;
         }
         catch (SocketException)
         {
             return false;
+        }
+        finally
+        {
+            listener?.Stop();
         }
     }
 }

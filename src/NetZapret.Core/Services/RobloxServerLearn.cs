@@ -151,7 +151,7 @@ public static class LearnedNetworks
 
         var text = new StringBuilder();
 
-        if (File.Exists(path) && File.ReadAllText(path) is { Length: > 0 } existing && !existing.EndsWith('\n'))
+        if (NeedsLeadingNewLine(path))
             text.AppendLine();
 
         text.AppendLine($"# {source}, {(when ?? DateTime.Now):dd.MM.yyyy}");
@@ -160,5 +160,19 @@ public static class LearnedNetworks
             text.AppendLine(network);
 
         File.AppendAllText(path, text.ToString());
+    }
+
+    private static bool NeedsLeadingNewLine(string path)
+    {
+        if (!File.Exists(path))
+            return false;
+
+        using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+
+        if (stream.Length == 0)
+            return false;
+
+        stream.Seek(-1, SeekOrigin.End);
+        return stream.ReadByte() != '\n';
     }
 }

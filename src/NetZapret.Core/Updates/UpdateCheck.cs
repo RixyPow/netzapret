@@ -52,23 +52,39 @@ public static class UpdateCheck
     /// недоступен, лимит запросов исчерпан. Молчание в таком случае честнее
     /// сообщения о поломке — обновление не состоялось, только и всего.
     /// </remarks>
+    private static readonly HttpClient SharedHttp = CreateHttpClient();
+
+    private static HttpClient CreateHttpClient()
+    {
+        var http = new HttpClient(new SocketsHttpHandler
+        {
+            PooledConnectionLifetime = TimeSpan.FromMinutes(5),
+        })
+        {
+            Timeout = TimeSpan.FromSeconds(10),
+        };
+
+        // GitHub отклоняет запросы без User-Agent.
+        http.DefaultRequestHeaders.Add("User-Agent", "NetZapret");
+        http.DefaultRequestHeaders.Add("Accept", "application/vnd.github+json");
+        return http;
+    }
+
     public static async Task<ReleaseInfo?> LatestAsync(CancellationToken cancellationToken)
     {
         try
         {
-            using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(10) };
-
-            // GitHub отклоняет запросы без User-Agent.
-            http.DefaultRequestHeaders.Add("User-Agent", "NetZapret");
-            http.DefaultRequestHeaders.Add("Accept", "application/vnd.github+json");
-
-            var json = await http.GetStringAsync(
+            var json = await SharedHttp.GetStringAsync(
                 $"https://api.github.com/repos/{Repository}/releases/latest",
-                cancellationToken);
+                cancellationToken).ConfigureAwait(false);
 
             using var document = JsonDocument.Parse(json);
 
             return Read(document.RootElement) is { ArchiveUrl.Length: > 0 } release ? release : null;
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
         }
         catch (Exception)
         {
@@ -91,16 +107,15 @@ public static class UpdateCheck
     {
         try
         {
-            using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(10) };
-
-            http.DefaultRequestHeaders.Add("User-Agent", "NetZapret");
-            http.DefaultRequestHeaders.Add("Accept", "application/vnd.github+json");
-
-            var json = await http.GetStringAsync(
+            var json = await SharedHttp.GetStringAsync(
                 $"https://api.github.com/repos/{Repository}/releases?per_page=30",
-                cancellationToken);
+                cancellationToken).ConfigureAwait(false);
 
             return FromReleases(json);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
         }
         catch (Exception)
         {

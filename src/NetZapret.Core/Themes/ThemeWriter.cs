@@ -68,6 +68,32 @@ public sealed record ThemeDraft
 /// </remarks>
 public static class ThemeWriter
 {
+    private const long MaxThemeArchiveBytes = 100L * 1024 * 1024;
+    private const long MaxThemeExtractedBytes = 128L * 1024 * 1024;
+    private const int MaxThemeEntries = 256;
+
+    private static readonly JsonSerializerOptions WriteJsonOptions = new()
+    {
+        WriteIndented = true,
+        Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
+    };
+
+    private static readonly HashSet<string> ReservedNames = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "con", "prn", "aux", "nul",
+        "com1", "com2", "com3", "com4", "com5", "com6", "com7", "com8", "com9",
+        "lpt1", "lpt2", "lpt3", "lpt4", "lpt5", "lpt6", "lpt7", "lpt8", "lpt9",
+    };
+
+    private static bool IsShipped(string id) =>
+        ThemeLoader.Shipped.Contains(id, StringComparer.OrdinalIgnoreCase);
+
+    private static bool IsSafeFolderId(string? id) =>
+        !string.IsNullOrWhiteSpace(id)
+        && id.IndexOfAny(['\\', '/', ':']) < 0
+        && id.Trim('.').Length > 0
+        && !ReservedNames.Contains(id.Trim().TrimEnd('.'));
+
     /// <summary>
     /// Записывает тему; <paramref name="id"/> — папка правимой темы, <c>null</c> — новая.
     /// </summary>
@@ -77,7 +103,7 @@ public static class ThemeWriter
         var themes = root ?? ThemeLoader.DefaultRoot;
         Directory.CreateDirectory(themes);
 
-        var target = id is not null && !ThemeLoader.Shipped.Contains(id)
+        var target = id is not null && IsSafeFolderId(id) && !IsShipped(id)
             ? id
             : Unique(Slug(draft.Name), themes);
 
@@ -146,11 +172,7 @@ public static class ThemeWriter
                 File.Delete(old);
         }
 
-        var text = json.ToJsonString(new JsonSerializerOptions
-        {
-            WriteIndented = true,
-            Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
-        });
+        var text = json.ToJsonString(WriteJsonOptions);
 
         File.WriteAllText(Path.Combine(folder, ThemeLoader.FileName), text, new UTF8Encoding(false));
 
@@ -176,28 +198,36 @@ public static class ThemeWriter
     /// Кладёт тему из файла в <c>themes\</c>; возвращает имя папки.
     /// </summary>
     /// <remarks>
-    /// Файл чужой. Распаковывается во временную папку и берётся только
-    /// то, что там похоже на тему: theme.json в корне. Путь за пределы
-    /// папки .NET при распаковке не пустит, а дальше тему проверит
-    /// ThemeLoader — как любую другую.
+    /// Файл чужой. Распаковывается во временную папку с ограничениями размера
+    /// и числа файлов и берётся только то, что похоже на тему: theme.json в корне.
     /// </remarks>
     public static string Import(string zipPath, string? root = null)
     {
+        var archiveInfo = new FileInfo(zipPath);
+
+        if (archiveInfo.Exists && archiveInfo.Length > MaxThemeArchiveBytes)
+            throw new InvalidDataException($"Архив темы превышает допустимый размер ({MaxThemeArchiveBytes / 1024 / 1024} МБ).");
+
         var themes = root ?? ThemeLoader.DefaultRoot;
         var temp = Path.Combine(Path.GetTempPath(), $"netzapret-theme-{Guid.NewGuid():N}");
 
         try
         {
-            ZipFile.ExtractToDirectory(zipPath, temp);
+            ExtractThemeSafely(zipPath, temp);
 
-            if (!File.Exists(Path.Combine(temp, ThemeLoader.FileName)))
+            var themeJsonPath = Path.Combine(temp, ThemeLoader.FileName);
+
+            if (!File.Exists(themeJsonPath))
                 throw new InvalidDataException($"В файле нет {ThemeLoader.FileName} — это не тема NetZapret.");
+
+            if (new FileInfo(themeJsonPath).Length > ThemeLoader.MaxThemeJsonBytes)
+                throw new InvalidDataException($"{ThemeLoader.FileName} превышает допустимый размер (512 КБ).");
 
             string name = Path.GetFileNameWithoutExtension(zipPath);
 
             try
             {
-                using var document = JsonDocument.Parse(File.ReadAllText(Path.Combine(temp, ThemeLoader.FileName)),
+                using var document = JsonDocument.Parse(File.ReadAllText(themeJsonPath),
                     new JsonDocumentOptions { CommentHandling = JsonCommentHandling.Skip, AllowTrailingCommas = true });
 
                 if (document.RootElement.TryGetProperty("name", out var n)
@@ -220,8 +250,70 @@ public static class ThemeWriter
         }
         finally
         {
-            if (Directory.Exists(temp))
-                Directory.Delete(temp, recursive: true);
+            try
+            {
+                if (Directory.Exists(temp))
+                    Directory.Delete(temp, recursive: true);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                // Временная папка может быть кратко занята антивирусом — не перекрываем итог импорта.
+            }
+        }
+    }
+
+    private static void ExtractThemeSafely(string zipPath, string destination)
+    {
+        Directory.CreateDirectory(destination);
+        var root = Path.GetFullPath(destination).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)
+            + Path.DirectorySeparatorChar;
+
+        using var zip = ZipFile.OpenRead(zipPath);
+
+        if (zip.Entries.Count > MaxThemeEntries)
+            throw new InvalidDataException($"В архиве темы слишком много файлов ({zip.Entries.Count}, предел {MaxThemeEntries}).");
+
+        long totalBytes = 0;
+        var buffer = new byte[65536];
+
+        foreach (var entry in zip.Entries)
+        {
+            var rel = entry.FullName.Replace('\\', '/').TrimStart('/');
+
+            if (rel.Length == 0)
+                continue;
+
+            if (rel.EndsWith('/'))
+            {
+                var dirPath = Path.GetFullPath(Path.Combine(destination, rel));
+                if (!dirPath.StartsWith(root, StringComparison.OrdinalIgnoreCase))
+                    throw new InvalidDataException("Архив темы содержит недопустимый путь.");
+
+                Directory.CreateDirectory(dirPath);
+                continue;
+            }
+
+            var target = Path.GetFullPath(Path.Combine(destination, rel));
+
+            if (!target.StartsWith(root, StringComparison.OrdinalIgnoreCase))
+                throw new InvalidDataException("Архив темы содержит недопустимый путь.");
+
+            Directory.CreateDirectory(Path.GetDirectoryName(target)!);
+
+            using var input = entry.Open();
+            using var output = new FileStream(target, FileMode.Create, FileAccess.Write, FileShare.None);
+
+            int read;
+
+            while ((read = input.Read(buffer, 0, buffer.Length)) > 0)
+            {
+                totalBytes += read;
+
+                if (totalBytes > MaxThemeExtractedBytes)
+                    throw new InvalidDataException($"Распакованная тема превышает предел ({MaxThemeExtractedBytes / 1024 / 1024} МБ).");
+
+                output.Write(buffer, 0, read);
+            }
         }
     }
 
@@ -271,7 +363,10 @@ public static class ThemeWriter
 
         cleaned = cleaned.Trim('-', '.');
 
-        return cleaned.Length == 0 ? "theme" : cleaned.Length > 40 ? cleaned[..40] : cleaned;
+        if (cleaned.Length == 0 || ReservedNames.Contains(cleaned))
+            return "theme";
+
+        return cleaned.Length > 40 ? cleaned[..40] : cleaned;
     }
 
     /// <summary>
@@ -286,11 +381,11 @@ public static class ThemeWriter
     /// <param name="recycle">В корзину; тесты стирают свою временную папку сами.</param>
     public static void Delete(string id, string? root = null, bool recycle = true)
     {
-        if (ThemeLoader.Shipped.Contains(id))
+        if (IsShipped(id))
             throw new InvalidOperationException("встроенные темы едут с программой и не удаляются");
 
         // Имя папки, а не путь: «..\config» из чужой строки не должно ничего удалить.
-        if (string.IsNullOrWhiteSpace(id) || id.IndexOfAny(['\\', '/', ':']) >= 0 || id.Trim('.').Length == 0)
+        if (!IsSafeFolderId(id))
             throw new ArgumentException($"«{id}» — не имя папки темы", nameof(id));
 
         var folder = Path.Combine(root ?? ThemeLoader.DefaultRoot, id);
@@ -315,7 +410,7 @@ public static class ThemeWriter
     {
         var id = slug;
 
-        for (int i = 2; Directory.Exists(Path.Combine(root, id)) || ThemeLoader.Shipped.Contains(id); i++)
+        for (int i = 2; Directory.Exists(Path.Combine(root, id)) || IsShipped(id); i++)
             id = $"{slug}-{i}";
 
         return id;
