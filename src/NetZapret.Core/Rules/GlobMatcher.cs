@@ -14,6 +14,8 @@ namespace NetZapret.Core.Rules;
 /// </remarks>
 public sealed class GlobMatcher
 {
+    private static readonly TimeSpan MatchTimeout = TimeSpan.FromMilliseconds(200);
+
     private readonly Regex _regex;
     private readonly string _pattern;
 
@@ -39,19 +41,29 @@ public sealed class GlobMatcher
             start = 2;
         }
 
+        bool lastWasStar = false;
+
         for (int i = start; i < trimmed.Length; i++)
         {
             char c = trimmed[i];
             switch (c)
             {
                 case '*':
-                    builder.Append(".*");
+                    // Подряд идущие звёздочки смысла не меняют, но порождают
+                    // экспоненциальный откат в движке регулярных выражений.
+                    if (!lastWasStar)
+                    {
+                        builder.Append(".*");
+                        lastWasStar = true;
+                    }
                     break;
                 case '?':
                     builder.Append('.');
+                    lastWasStar = false;
                     break;
                 default:
                     builder.Append(Regex.Escape(c.ToString()));
+                    lastWasStar = false;
                     break;
             }
         }
@@ -60,12 +72,23 @@ public sealed class GlobMatcher
 
         var regex = new Regex(
             builder.ToString(),
-            RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled);
+            RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled,
+            MatchTimeout);
 
         return new GlobMatcher(regex, trimmed);
     }
 
-    public bool IsMatch(string input) => _regex.IsMatch(input);
+    public bool IsMatch(string input)
+    {
+        try
+        {
+            return _regex.IsMatch(input);
+        }
+        catch (RegexMatchTimeoutException)
+        {
+            return false;
+        }
+    }
 
     public override string ToString() => _pattern;
 }

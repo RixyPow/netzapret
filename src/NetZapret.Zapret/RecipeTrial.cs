@@ -117,28 +117,32 @@ public sealed class RecipeTrial : IAsyncDisposable
         try
         {
             var exited = process.WaitForExitAsync(cancellationToken);
-            var first = await Task.WhenAny(capturing.Task, exited, Task.Delay(Ready, cancellationToken));
+            var first = await Task.WhenAny(capturing.Task, exited, Task.Delay(Ready, cancellationToken)).ConfigureAwait(false);
 
             if (first != capturing.Task)
             {
+                // HasExited и ExitCode читаются до DisposeAsync: после него
+                // процесс закрыт, и обращение к свойствам бросит ObjectDisposedException.
+                bool exitedEarly = process.HasExited;
+                int exitCode = exitedEarly ? process.ExitCode : 0;
                 string tail;
 
                 lock (said)
                     tail = string.Join(" | ", said.Where(s => s.Length > 0).TakeLast(3));
 
-                await trial.DisposeAsync();
+                await trial.DisposeAsync().ConfigureAwait(false);
 
-                return (null, process.HasExited
-                    ? $"winws2 завершился с кодом {process.ExitCode}" + (tail.Length > 0 ? $": {tail}" : string.Empty)
+                return (null, exitedEarly
+                    ? $"winws2 завершился с кодом {exitCode}" + (tail.Length > 0 ? $": {tail}" : string.Empty)
                     : "winws2 не начал перехват за 6 с");
             }
 
-            await Task.Delay(Settle, cancellationToken);
+            await Task.Delay(Settle, cancellationToken).ConfigureAwait(false);
             return (trial, null);
         }
         catch
         {
-            await trial.DisposeAsync();
+            await trial.DisposeAsync().ConfigureAwait(false);
             throw;
         }
     }

@@ -485,7 +485,10 @@ public sealed class IpCidrRange
         if (address.AddressFamily != _family)
             return false;
 
-        var bytes = address.GetAddressBytes();
+        Span<byte> bytes = stackalloc byte[16];
+        if (!address.TryWriteBytes(bytes, out int len) || len < _prefix.Length)
+            return false;
+
         int fullBytes = _prefixLength / 8;
         int remainingBits = _prefixLength % 8;
 

@@ -55,7 +55,11 @@ public static class VideoFile
                 if (!Fill(stream, header, 8))
                     return null;
 
-                size = (long)ReadUInt64(header, 0);
+                ulong wide = ReadUInt64(header, 0);
+                if (wide > (ulong)(end - at))
+                    return null;
+
+                size = (long)wide;
                 headerSize = 16;
             }
             else if (size == 0)
@@ -63,7 +67,7 @@ public static class VideoFile
                 size = end - at;
             }
 
-            if (size < headerSize || at + size > end)
+            if (size < headerSize || size > end - at)
                 return null;
 
             long body = at + headerSize;

@@ -109,6 +109,11 @@ public static class SubscriptionParser
 
         long expire = Field("expire");
 
+        // Верхняя граница DateTimeOffset.MaxValue в секундах (9999-12-31T23:59:59Z):
+        // часть панелей шлёт «безлимит» огромным числом или в миллисекундах, и
+        // FromUnixTimeSeconds без проверки ронял чтение подписки целиком.
+        const long maxUnixSeconds = 253_402_300_799;
+
         return new SubscriptionInfo
         {
             Servers = servers,
@@ -117,7 +122,7 @@ public static class SubscriptionParser
             UploadBytes = Field("upload"),
             DownloadBytes = Field("download"),
             TotalBytes = Field("total"),
-            ExpiresAt = expire > 0 ? DateTimeOffset.FromUnixTimeSeconds(expire) : null,
+            ExpiresAt = expire is > 0 and <= maxUnixSeconds ? DateTimeOffset.FromUnixTimeSeconds(expire) : null,
             UpdateIntervalHours = double.TryParse(updateInterval, NumberStyles.Float, CultureInfo.InvariantCulture, out var hours)
                 ? hours
                 : null,
@@ -237,6 +242,10 @@ public static class SubscriptionParser
     {
         int schemeEnd = line.IndexOf("://", StringComparison.Ordinal);
         var scheme = schemeEnd > 0 ? line[..schemeEnd] : "?";
+
+        // Любая ссылка со схемой или '@' может содержать пароль даже при длине ≤ 24 симв.
+        if (schemeEnd > 0 || line.Contains('@'))
+            return $"{scheme}://… ({line.Length} симв.)";
 
         return line.Length <= 24 ? line : $"{scheme}://… ({line.Length} симв.)";
     }

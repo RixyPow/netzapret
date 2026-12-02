@@ -98,13 +98,15 @@ public sealed class UserRulesFile
 
             return new UserRulesFile(target, entries);
         }
-        catch (RuleConfigurationException)
+        catch (RuleConfigurationException ex) when (ex.InnerException is not IOException)
         {
             // Испорченный файл не должен мешать работе, но и пропадать
             // не должен: следующее сохранение перезаписало бы его пустым,
             // и правки человека исчезли бы вместе с опечаткой, из-за которой
             // файл не разобрался. Отодвигаем в сторону — починить или
             // подсмотреть можно, работе не мешает.
+            // Временная блокировка файла (IOException) — не порча YAML:
+            // файл не трогаем, иначе при гонке двух процессов правила пропадали (02.12).
             SetAside(target);
             return new UserRulesFile(target, []);
         }
@@ -453,7 +455,38 @@ public sealed class UserRulesFile
             }
         }
 
-        File.WriteAllText(Path, builder.ToString(), new UTF8Encoding(false));
+        // Атомарная запись через уникальный временный файл: прямая перезапись
+        // обнуляла файл, и параллельное чтение могло счесть его испорченным (02.12).
+        var temp = $"{Path}.{Guid.NewGuid():N}.tmp";
+
+        try
+        {
+            File.WriteAllText(temp, builder.ToString(), new UTF8Encoding(false));
+
+            for (int attempt = 0; ; attempt++)
+            {
+                try
+                {
+                    File.Move(temp, Path, overwrite: true);
+                    return;
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException && attempt < 9)
+                {
+                    Thread.Sleep(40);
+                }
+            }
+        }
+        finally
+        {
+            try
+            {
+                if (File.Exists(temp))
+                    File.Delete(temp);
+            }
+            catch (Exception)
+            {
+            }
+        }
     }
 
     private static string Describe(MatchKind match) => match switch
@@ -474,7 +507,13 @@ public sealed class UserRulesFile
     /// 23.09 на тесте, где список лёг путём Windows.
     /// </remarks>
     private static string Quote(string value) =>
-        "\"" + value.Replace("\\", "\\\\").Replace("\"", "\\\"") + "\"";
+        "\"" + value
+            .Replace("\\", "\\\\")
+            .Replace("\"", "\\\"")
+            .Replace("\r", "\\r")
+            .Replace("\n", "\\n")
+            .Replace("\t", "\\t")
+        + "\"";
 
     private static string Describe(RoutingMode mode) => mode switch
     {

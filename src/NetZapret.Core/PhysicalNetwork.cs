@@ -38,9 +38,72 @@ public static class PhysicalNetwork
     public const string Offline = "нет сети — компьютер не подключён к Wi-Fi или кабелю";
 
     /// <summary>
+    /// Короткий кэш снимка адаптеров (02.12): <c>GetAllNetworkInterfaces</c>
+    /// на Windows дергает <c>GetAdaptersAddresses</c> и при частых вызовах
+    /// (замер серверов, вкладка TG Proxy, сторож) стоил секунд задержки.
+    /// Сбрасывается сразу при системном событии смены адресов/доступности.
+    /// </summary>
+    private static readonly TimeSpan CacheLifetime = TimeSpan.FromSeconds(2);
+    private static readonly object CacheGate = new();
+    private static List<Candidate>? _cachedCandidates;
+    private static bool _cachedTunnelActive;
+    private static long _cachedAtTicks;
+    private static bool _eventsHooked;
+
+    private static void EnsureEventsHooked()
+    {
+        if (_eventsHooked)
+            return;
+
+        _eventsHooked = true;
+
+        try
+        {
+            NetworkChange.NetworkAddressChanged += (_, _) => Invalidate();
+            NetworkChange.NetworkAvailabilityChanged += (_, _) => Invalidate();
+        }
+        catch (Exception)
+        {
+            // Без подписки остаётся короткий срок жизни кэша.
+        }
+    }
+
+    /// <summary>Сбрасывает кэш снимка сетевых адаптеров.</summary>
+    public static void Invalidate()
+    {
+        lock (CacheGate)
+            _cachedAtTicks = 0;
+    }
+
+    private static (List<Candidate>? Candidates, bool TunnelActive) Snapshot()
+    {
+        long now = Environment.TickCount64;
+
+        lock (CacheGate)
+        {
+            EnsureEventsHooked();
+
+            if (_cachedAtTicks != 0 && now - _cachedAtTicks < (long)CacheLifetime.TotalMilliseconds)
+                return (_cachedCandidates, _cachedTunnelActive);
+        }
+
+        var fresh = ReadAll();
+        long taken = Environment.TickCount64;
+
+        lock (CacheGate)
+        {
+            _cachedCandidates = fresh.Candidates;
+            _cachedTunnelActive = fresh.TunnelActive;
+            _cachedAtTicks = taken;
+        }
+
+        return fresh;
+    }
+
+    /// <summary>
     /// Индекс физического адаптера с маршрутом по умолчанию; <c>null</c> — не нашли.
     /// </summary>
-    public static int? Interface() => Candidates() is { } candidates ? Pick(candidates) : null;
+    public static int? Interface() => Snapshot().Candidates is { } candidates ? Pick(candidates) : null;
 
     /// <summary>
     /// Свой IPv4-адрес в домашней сети — у того же адаптера, что <see cref="Interface"/>;
@@ -52,24 +115,32 @@ public static class PhysicalNetwork
     /// </remarks>
     public static IPAddress? LocalAddress()
     {
-        if (Candidates() is not { } candidates || Pick(candidates) is not { } index)
+        if (Snapshot().Candidates is not { } candidates || Pick(candidates) is not { } index)
             return null;
 
         return candidates.First(c => c.Index == index).Addresses.FirstOrDefault(a =>
             a.AddressFamily == AddressFamily.InterNetwork && !a.ToString().StartsWith("169.254.", StringComparison.Ordinal));
     }
 
-    private static List<Candidate>? Candidates()
+    private static (List<Candidate>? Candidates, bool TunnelActive) ReadAll()
     {
         var candidates = new List<Candidate>();
+        bool tunnelActive = false;
 
         try
         {
             foreach (var nic in NetworkInterface.GetAllNetworkInterfaces())
             {
-                if (nic.OperationalStatus != OperationalStatus.Up
-                    || nic.NetworkInterfaceType is NetworkInterfaceType.Loopback or NetworkInterfaceType.Tunnel
-                    || nic.Name.StartsWith("netzapret", StringComparison.OrdinalIgnoreCase)
+                if (nic.OperationalStatus != OperationalStatus.Up)
+                    continue;
+
+                if (nic.Name.StartsWith("netzapret", StringComparison.OrdinalIgnoreCase))
+                {
+                    tunnelActive = true;
+                    continue;
+                }
+
+                if (nic.NetworkInterfaceType is NetworkInterfaceType.Loopback or NetworkInterfaceType.Tunnel
                     || nic.Description.Contains("wintun", StringComparison.OrdinalIgnoreCase)
                     || nic.Description.Contains("WireGuard", StringComparison.OrdinalIgnoreCase))
                 {
@@ -90,10 +161,10 @@ public static class PhysicalNetwork
         catch (NetworkInformationException)
         {
             // Windows не отдала список адаптеров — считаем, что не нашли.
-            return null;
+            return (null, tunnelActive);
         }
 
-        return candidates;
+        return (candidates, tunnelActive);
     }
 
     /// <summary>Включённый адаптер-кандидат: индекс IPv4, шлюзы и свои адреса.</summary>
@@ -121,25 +192,7 @@ public static class PhysicalNetwork
     public static bool Up() => Interface() is not null;
 
     /// <summary>Поднят ли наш TUN-адаптер (движок туннеля сейчас перехватывает трафик).</summary>
-    public static bool TunnelActive()
-    {
-        try
-        {
-            foreach (var nic in NetworkInterface.GetAllNetworkInterfaces())
-            {
-                if (nic.OperationalStatus == OperationalStatus.Up
-                    && nic.Name.StartsWith("netzapret", StringComparison.OrdinalIgnoreCase))
-                {
-                    return true;
-                }
-            }
-        }
-        catch (NetworkInformationException)
-        {
-        }
-
-        return false;
-    }
+    public static bool TunnelActive() => Snapshot().TunnelActive;
 
     /// <summary>
     /// Ждёт сети не дольше <paramref name="limit"/>; <c>true</c> — появилась.
@@ -157,7 +210,7 @@ public static class PhysicalNetwork
             if (DateTime.UtcNow >= deadline)
                 return false;
 
-            await Task.Delay(TimeSpan.FromSeconds(2), cancellationToken);
+            await Task.Delay(TimeSpan.FromSeconds(2), cancellationToken).ConfigureAwait(false);
         }
 
         return true;

@@ -642,12 +642,8 @@ public static class ProxyUriParser
                 body = body[..queryStart];
             }
 
-            // Путь отрезаем ПОСЛЕ query: у hysteria2 ссылка выглядит как
-            // hysteria2://pass@host:443/?sni=... — без этого порт получится "443/".
-            int pathStart = body.IndexOf('/');
-            if (pathStart >= 0)
-                body = body[..pathStart];
-
+            // Сначала отделяем учётные данные до '@', и только потом отрезаем путь
+            // по '/': иначе '/' в пароле (base64 и т. п.) обрезал ссылку до '@'.
             string? userInfo = null;
             int at = body.LastIndexOf('@');
             if (at >= 0)
@@ -655,6 +651,12 @@ public static class ProxyUriParser
                 userInfo = body[..at];
                 body = body[(at + 1)..];
             }
+
+            // Путь отрезаем ПОСЛЕ '@' и query: у hysteria2 ссылка выглядит как
+            // hysteria2://pass@host:443/?sni=... — без этого порт получится "443/".
+            int pathStart = body.IndexOf('/');
+            if (pathStart >= 0)
+                body = body[..pathStart];
 
             var (host, port) = SplitHostPort(body);
             return new UriParts(userInfo, host, port, query, fragment);

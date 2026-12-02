@@ -21,34 +21,71 @@ namespace NetZapret.Etw;
 public sealed class ProcessImageResolver
 {
     private const uint PROCESS_QUERY_LIMITED_INFORMATION = 0x1000;
+    private const int Capacity = 4096;
+    private static readonly TimeSpan HitLifetime = TimeSpan.FromMinutes(5);
+    private static readonly TimeSpan MissLifetime = TimeSpan.FromSeconds(15);
 
-    private readonly ConcurrentDictionary<int, string?> _cache = new();
+    private readonly record struct Entry(string? Path, DateTime CachedAtUtc);
+
+    private readonly ConcurrentDictionary<int, Entry> _cache = new();
 
     public string? Resolve(int processId)
     {
         if (processId <= 0)
             return null;
 
-        return _cache.GetOrAdd(processId, static pid =>
+        var now = DateTime.UtcNow;
+
+        if (_cache.TryGetValue(processId, out var cached))
         {
-            var handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid);
-            if (handle == IntPtr.Zero)
-                return null;
+            var ttl = cached.Path is null ? MissLifetime : HitLifetime;
 
-            try
-            {
-                var buffer = new StringBuilder(1024);
-                int size = buffer.Capacity;
+            if (now - cached.CachedAtUtc < ttl)
+                return cached.Path;
+        }
 
-                return QueryFullProcessImageNameW(handle, 0, buffer, ref size)
-                    ? buffer.ToString()
-                    : null;
-            }
-            finally
-            {
-                CloseHandle(handle);
-            }
-        });
+        var path = QueryImagePath(processId);
+        _cache[processId] = new Entry(path, now);
+
+        if (_cache.Count > Capacity)
+            Prune(now);
+
+        return path;
+    }
+
+    private void Prune(DateTime now)
+    {
+        foreach (var (pid, entry) in _cache)
+        {
+            var ttl = entry.Path is null ? MissLifetime : HitLifetime;
+
+            if (now - entry.CachedAtUtc >= ttl)
+                _cache.TryRemove(new KeyValuePair<int, Entry>(pid, entry));
+        }
+
+        if (_cache.Count > Capacity)
+            _cache.Clear();
+    }
+
+    private static string? QueryImagePath(int pid)
+    {
+        var handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid);
+        if (handle == IntPtr.Zero)
+            return null;
+
+        try
+        {
+            var buffer = new StringBuilder(1024);
+            int size = buffer.Capacity;
+
+            return QueryFullProcessImageNameW(handle, 0, buffer, ref size)
+                ? buffer.ToString()
+                : null;
+        }
+        finally
+        {
+            CloseHandle(handle);
+        }
     }
 
     [DllImport("kernel32.dll", SetLastError = true, ExactSpelling = true)]

@@ -104,9 +104,15 @@ public sealed class ZapretCatalog
 
     private SqliteConnection Open()
     {
-        // Только на чтение: файл принадлежит другой программе, и запирать его
-        // либо править — не наше дело.
-        var connection = new SqliteConnection($"Data Source={_path};Mode=ReadOnly");
+        // Только на чтение и без пула соединений: файл принадлежит другой программе,
+        // а пул SQLite держал бы открытый дескриптор после Dispose и мешал её обновлению.
+        var builder = new SqliteConnectionStringBuilder
+        {
+            DataSource = _path,
+            Mode = SqliteOpenMode.ReadOnly,
+            Pooling = false,
+        };
+        var connection = new SqliteConnection(builder.ToString());
         connection.Open();
         return connection;
     }

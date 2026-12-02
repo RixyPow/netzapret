@@ -92,11 +92,16 @@ public static class LocalNetworks
         if (address.IsIPv4MappedToIPv6)
             address = address.MapToIPv4();
 
+        Span<byte> bytes = stackalloc byte[16];
+        if (!address.TryWriteBytes(bytes, out int len))
+            return false;
+
         if (address.AddressFamily == AddressFamily.InterNetworkV6)
-            return IsHamachiV6(address);
+            return len == 16 && IsHamachiV6(bytes);
 
         return address.AddressFamily == AddressFamily.InterNetwork
-            && address.GetAddressBytes()[0] is 25 or 26;
+            && len == 4
+            && bytes[0] is 25 or 26;
     }
 
     /// <summary>
@@ -106,40 +111,58 @@ public static class LocalNetworks
     /// </summary>
     public static bool IsLocal(IPAddress address)
     {
+        // IPv4-mapped IPv6 (::ffff:127.0.0.1, ::ffff:192.168.x.x и т. п.)
+        // разворачиваем в IPv4, иначе все проверки ниже вернут false и трафик
+        // к локальным адресам через dual-stack сокет попадёт под правила туннеля.
+        if (address.IsIPv4MappedToIPv6)
+            address = address.MapToIPv4();
+
         if (IPAddress.IsLoopback(address))
             return true;
 
-        if (address.AddressFamily == AddressFamily.InterNetworkV6)
-            return address.IsIPv6LinkLocal || address.IsIPv6SiteLocal || IsUniqueLocalV6(address) || IsHamachiV6(address);
-
-        if (address.AddressFamily != AddressFamily.InterNetwork)
+        Span<byte> bytes = stackalloc byte[16];
+        if (!address.TryWriteBytes(bytes, out int len))
             return false;
 
-        var octets = address.GetAddressBytes();
+        if (address.AddressFamily == AddressFamily.InterNetworkV6)
+        {
+            return address.IsIPv6LinkLocal
+                || address.IsIPv6SiteLocal
+                || (len == 16 && (IsUniqueLocalV6(bytes) || IsHamachiV6(bytes)));
+        }
 
-        return octets[0] switch
+        if (address.AddressFamily != AddressFamily.InterNetwork || len != 4)
+            return false;
+
+        return bytes[0] switch
         {
             10 => true,                                     // 10.0.0.0/8
             25 or 26 => true,                               // Hamachi и Radmin VPN
             127 => true,                                    // 127.0.0.0/8
-            169 when octets[1] == 254 => true,              // 169.254.0.0/16 link-local
-            172 when octets[1] >= 16 && octets[1] <= 31 => true, // 172.16.0.0/12
-            192 when octets[1] == 168 => true,              // 192.168.0.0/16
-            100 when octets[1] >= 64 && octets[1] <= 127 => true, // 100.64.0.0/10 CGNAT
+            169 when bytes[1] == 254 => true,               // 169.254.0.0/16 link-local
+            172 when bytes[1] >= 16 && bytes[1] <= 31 => true, // 172.16.0.0/12
+            192 when bytes[1] == 168 => true,               // 192.168.0.0/16
+            100 when bytes[1] >= 64 && bytes[1] <= 127 => true, // 100.64.0.0/10 CGNAT
             _ => false,
         };
     }
 
     /// <summary>fc00::/7 — unique local addresses.</summary>
-    private static bool IsUniqueLocalV6(IPAddress address) =>
-        (address.GetAddressBytes()[0] & 0xFE) == 0xFC;
+    private static bool IsUniqueLocalV6(ReadOnlySpan<byte> bytes) =>
+        (bytes[0] & 0xFE) == 0xFC;
 
     /// <summary>2620:9b::/96 — Hamachi.</summary>
-    private static bool IsHamachiV6(IPAddress address)
+    private static bool IsHamachiV6(ReadOnlySpan<byte> bytes)
     {
-        var bytes = address.GetAddressBytes();
+        if (bytes[0] != 0x26 || bytes[1] != 0x20 || bytes[2] != 0x00 || bytes[3] != 0x9b)
+            return false;
 
-        return bytes[0] == 0x26 && bytes[1] == 0x20 && bytes[2] == 0x00 && bytes[3] == 0x9b
-            && bytes[4..12].All(b => b == 0);
+        for (int i = 4; i < 12; i++)
+        {
+            if (bytes[i] != 0)
+                return false;
+        }
+
+        return true;
     }
 }

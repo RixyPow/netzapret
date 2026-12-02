@@ -177,8 +177,11 @@ public sealed class PresetReader
     /// новый ключ: «--» и буква. Названия секций с пробелами («Все сайты
     /// (айпи)») так не режутся — в них нет « --».
     /// </remarks>
+    private static readonly System.Text.RegularExpressions.Regex ArgumentSplitter =
+        new(@"\s+(?=--[A-Za-z])", System.Text.RegularExpressions.RegexOptions.Compiled);
+
     internal static IEnumerable<string> Arguments(string line) =>
-        System.Text.RegularExpressions.Regex.Split(line, @"\s+(?=--[A-Za-z])")
+        ArgumentSplitter.Split(line)
             .Select(part => part.Trim())
             .Where(part => part.Length > 0);
 
@@ -355,9 +358,11 @@ public sealed class PresetReader
         if (text.Contains('/'))
         {
             var slash = text.IndexOf('/');
-            return IPAddress.TryParse(text[..slash], out _) && int.TryParse(text[(slash + 1)..], out _)
-                ? text
-                : null;
+            if (!IPAddress.TryParse(text[..slash], out var addr) || !int.TryParse(text[(slash + 1)..], out int prefix))
+                return null;
+
+            int max = addr.AddressFamily == System.Net.Sockets.AddressFamily.InterNetworkV6 ? 128 : 32;
+            return prefix >= 0 && prefix <= max ? text : null;
         }
 
         if (!IPAddress.TryParse(text, out var address))

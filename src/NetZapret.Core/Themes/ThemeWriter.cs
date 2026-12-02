@@ -196,8 +196,12 @@ public static class ThemeWriter
                 using var document = JsonDocument.Parse(File.ReadAllText(Path.Combine(temp, ThemeLoader.FileName)),
                     new JsonDocumentOptions { CommentHandling = JsonCommentHandling.Skip, AllowTrailingCommas = true });
 
-                if (document.RootElement.TryGetProperty("name", out var n) && n.GetString() is { Length: > 0 } title)
+                if (document.RootElement.TryGetProperty("name", out var n)
+                    && n.ValueKind == JsonValueKind.String
+                    && n.GetString() is { Length: > 0 } title)
+                {
                     name = title;
+                }
             }
             catch (JsonException)
             {
@@ -207,7 +211,7 @@ public static class ThemeWriter
             Directory.CreateDirectory(themes);
             var id = Unique(Slug(name), themes);
 
-            Directory.Move(temp, Path.Combine(themes, id));
+            MoveDirectory(temp, Path.Combine(themes, id));
             return id;
         }
         finally
@@ -215,6 +219,44 @@ public static class ThemeWriter
             if (Directory.Exists(temp))
                 Directory.Delete(temp, recursive: true);
         }
+    }
+
+    /// <summary>
+    /// Переносит распакованную папку в <c>themes\</c>: <see cref="Directory.Move"/>
+    /// не работает между разными дисками (например, <c>C:\Temp</c> → <c>D:\NetZapret</c>),
+    /// поэтому при межтомной ошибке копирует дерево целиком.
+    /// </summary>
+    private static void MoveDirectory(string source, string destination)
+    {
+        var sourceRoot = Path.GetPathRoot(Path.GetFullPath(source));
+        var destRoot = Path.GetPathRoot(Path.GetFullPath(destination));
+
+        if (string.Equals(sourceRoot, destRoot, StringComparison.OrdinalIgnoreCase))
+        {
+            try
+            {
+                Directory.Move(source, destination);
+                return;
+            }
+            catch (IOException) when (!Directory.Exists(destination))
+            {
+                // Межтомная ссылка / точка монтирования — скопируем ниже.
+            }
+        }
+
+        CopyDirectory(source, destination);
+        Directory.Delete(source, recursive: true);
+    }
+
+    private static void CopyDirectory(string source, string destination)
+    {
+        Directory.CreateDirectory(destination);
+
+        foreach (var file in Directory.GetFiles(source))
+            File.Copy(file, Path.Combine(destination, Path.GetFileName(file)), overwrite: true);
+
+        foreach (var dir in Directory.GetDirectories(source))
+            CopyDirectory(dir, Path.Combine(destination, Path.GetFileName(dir)));
     }
 
     /// <summary>Имя папки из названия: допустимые в Windows знаки, без пробелов по краям.</summary>

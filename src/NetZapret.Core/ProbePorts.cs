@@ -87,35 +87,42 @@ public static class ProbePorts
     {
         var client = new TcpClient(family);
 
-        if (Adapter.Value is { } adapter)
-            Bind(client.Client, family, adapter);
-
-        if (!Active)
-            return client;
-
-        var any = family == AddressFamily.InterNetworkV6 ? IPAddress.IPv6Any : IPAddress.Any;
-
-        for (int tried = 0; tried <= Last - First; tried++)
+        try
         {
-            int port = First + (int)((uint)Interlocked.Increment(ref _next) % (uint)(Last - First + 1));
+            if (Adapter.Value is { } adapter)
+                Bind(client.Client, family, adapter);
 
-            try
-            {
-                client.Client.Bind(new IPEndPoint(any, port));
-
-                // Сброс вместо FIN: порт не застревает в TIME_WAIT на две минуты,
-                // и следующий рецепт берёт его сразу.
-                client.LingerState = new LingerOption(true, 0);
+            if (!Active)
                 return client;
-            }
-            catch (SocketException ex) when (ex.SocketErrorCode is SocketError.AddressAlreadyInUse or SocketError.AccessDenied)
-            {
-                // Занят или зарезервирован — следующий.
-            }
-        }
 
-        client.Dispose();
-        throw new SocketException((int)SocketError.AddressAlreadyInUse);
+            var any = family == AddressFamily.InterNetworkV6 ? IPAddress.IPv6Any : IPAddress.Any;
+
+            for (int tried = 0; tried <= Last - First; tried++)
+            {
+                int port = First + (int)((uint)Interlocked.Increment(ref _next) % (uint)(Last - First + 1));
+
+                try
+                {
+                    client.Client.Bind(new IPEndPoint(any, port));
+
+                    // Сброс вместо FIN: порт не застревает в TIME_WAIT на две минуты,
+                    // и следующий рецепт берёт его сразу.
+                    client.LingerState = new LingerOption(true, 0);
+                    return client;
+                }
+                catch (SocketException ex) when (ex.SocketErrorCode is SocketError.AddressAlreadyInUse or SocketError.AccessDenied)
+                {
+                    // Занят или зарезервирован — следующий.
+                }
+            }
+
+            throw new SocketException((int)SocketError.AddressAlreadyInUse);
+        }
+        catch
+        {
+            client.Dispose();
+            throw;
+        }
     }
 
     /// <summary>Привязывает сокет к адаптеру по индексу: исходящие пойдут через него.</summary>

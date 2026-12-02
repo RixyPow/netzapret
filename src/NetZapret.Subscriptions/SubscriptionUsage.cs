@@ -83,6 +83,7 @@ public static class SubscriptionUsage
 
         lock (Gate)
         {
+            string? temporary = null;
             try
             {
                 var all = Load(target);
@@ -93,16 +94,25 @@ public static class SubscriptionUsage
                 if (Path.GetDirectoryName(target) is { Length: > 0 } directory)
                     Directory.CreateDirectory(directory);
 
-                // Через временный файл: окно и надзор пишут каждый своё,
+                // Через уникальный временный файл: окно и надзор пишут каждый своё,
                 // и полузаписанный файл не должен достаться читающему.
-                var temporary = target + ".tmp";
+                temporary = $"{target}.{Guid.NewGuid():N}.tmp";
                 File.WriteAllText(temporary, JsonSerializer.Serialize(all, Options), new UTF8Encoding(false));
                 File.Move(temporary, target, overwrite: true);
+                temporary = null;
             }
             catch (Exception)
             {
                 // История — подсказка, а не работа: не записалась — прогноза
                 // просто не будет, подписка читается как прежде.
+            }
+            finally
+            {
+                if (temporary is not null)
+                {
+                    try { File.Delete(temporary); }
+                    catch (Exception) { }
+                }
             }
         }
     }

@@ -81,43 +81,76 @@ public static class OtherVpnScan
     /// </summary>
     private const string ServicePrefix = "service:";
 
+    private static readonly Dictionary<string, (string Name, bool Service, int Order)> KnownByProcess = BuildKnownMap();
+
+    private static Dictionary<string, (string Name, bool Service, int Order)> BuildKnownMap()
+    {
+        var map = new Dictionary<string, (string Name, bool Service, int Order)>(StringComparer.OrdinalIgnoreCase);
+
+        for (int i = 0; i < Known.Length; i++)
+        {
+            var (entry, name) = Known[i];
+            bool service = entry.StartsWith(ServicePrefix, StringComparison.Ordinal);
+            var process = service ? entry[ServicePrefix.Length..] : entry;
+            map[process] = (name, service, i);
+        }
+
+        return map;
+    }
+
     /// <param name="ours">Номера процессов нашего надзора — их не считаем.</param>
     /// <remarks>По одной записи на клиента: у Hiddify и Happ процессов по несколько.</remarks>
     public static IReadOnlyList<OtherVpnClient> Clients(IReadOnlySet<int> ours)
     {
-        var found = new Dictionary<string, (List<int> Ids, bool Service)>(StringComparer.Ordinal);
+        // Один снимок процессов Windows вместо 22 вызовов GetProcessesByName,
+        // каждый из которых заново снимает всю таблицу процессов ядра.
+        Process[] all;
 
-        foreach (var (entry, name) in Known)
+        try
         {
-            bool service = entry.StartsWith(ServicePrefix, StringComparison.Ordinal);
-            var process = service ? entry[ServicePrefix.Length..] : entry;
-            Process[] running;
+            all = Process.GetProcesses();
+        }
+        catch (Exception)
+        {
+            return [];
+        }
 
-            try
-            {
-                running = Process.GetProcessesByName(process);
-            }
-            catch (Exception)
-            {
-                continue;
-            }
+        var found = new Dictionary<string, (List<int> Ids, bool Service, int Order)>(StringComparer.Ordinal);
 
-            foreach (var p in running)
+        foreach (var p in all)
+        {
+            using (p)
             {
-                using (p)
+                string procName;
+                int pid;
+
+                try
                 {
-                    if (ours.Contains(p.Id))
-                        continue;
-
-                    if (!found.TryGetValue(name, out var entryFound))
-                        found[name] = entryFound = ([], service);
-
-                    entryFound.Ids.Add(p.Id);
+                    pid = p.Id;
+                    procName = p.ProcessName;
                 }
+                catch (Exception)
+                {
+                    continue;
+                }
+
+                if (ours.Contains(pid))
+                    continue;
+
+                if (!KnownByProcess.TryGetValue(procName, out var info))
+                    continue;
+
+                if (!found.TryGetValue(info.Name, out var entryFound))
+                    found[info.Name] = entryFound = ([], info.Service, info.Order);
+
+                entryFound.Ids.Add(pid);
             }
         }
 
-        return found.Select(f => new OtherVpnClient(f.Key, f.Value.Ids, f.Value.Service)).ToList();
+        return found
+            .OrderBy(f => f.Value.Order)
+            .Select(f => new OtherVpnClient(f.Key, f.Value.Ids, f.Value.Service))
+            .ToList();
     }
 
     /// <summary>Поднятые туннели, кроме нашего.</summary>

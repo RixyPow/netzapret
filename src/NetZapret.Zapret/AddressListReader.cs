@@ -126,9 +126,11 @@ public static class AddressListReader
 
         if (slash >= 0)
         {
-            return IPAddress.TryParse(text[..slash], out _) && int.TryParse(text[(slash + 1)..], out _)
-                ? text
-                : null;
+            if (!IPAddress.TryParse(text[..slash], out var addr) || !int.TryParse(text[(slash + 1)..], out int prefix))
+                return null;
+
+            int max = addr.AddressFamily == System.Net.Sockets.AddressFamily.InterNetworkV6 ? 128 : 32;
+            return prefix >= 0 && prefix <= max ? text : null;
         }
 
         if (!IPAddress.TryParse(text, out var address))

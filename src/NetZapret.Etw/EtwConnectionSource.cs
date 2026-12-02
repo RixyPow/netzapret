@@ -57,11 +57,15 @@ public sealed class EtwConnectionSource : IConnectionEventSource
     /// <summary>DNS_QUERY_COMPLETE — запрос завершён, в полезной нагрузке есть адреса.</summary>
     private const int DnsQueryCompleteEventId = 3008;
 
+    private readonly record struct UdpKey(int ProcessId, IPAddress RemoteAddress, ushort RemotePort);
+
     private readonly EtwConnectionSourceOptions _options;
     private readonly ProcessImageResolver _imageResolver;
     private readonly Channel<ConnectionEvent> _channel;
-    private readonly ConcurrentDictionary<string, DateTime> _recentUdp = new();
+    private readonly ConcurrentDictionary<UdpKey, DateTime> _recentUdp = new();
     private readonly DnsNameCache _dnsNames = new();
+
+    private const int MaxRecentUdp = 50_000;
 
     private TraceEventSession? _session;
     private Thread? _pumpThread;
@@ -69,7 +73,7 @@ public sealed class EtwConnectionSource : IConnectionEventSource
     private long _droppedCount;
     private long _suppressedUdpCount;
     private DateTime _lastPruneUtc = DateTime.UtcNow;
-    private bool _disposed;
+    private int _disposed;
 
     public EtwConnectionSource(
         EtwConnectionSourceOptions? options = null,
@@ -78,12 +82,14 @@ public sealed class EtwConnectionSource : IConnectionEventSource
         _options = options ?? new EtwConnectionSourceOptions();
         _imageResolver = imageResolver ?? new ProcessImageResolver();
 
-        _channel = Channel.CreateBounded<ConnectionEvent>(new BoundedChannelOptions(_options.BufferCapacity)
-        {
-            FullMode = BoundedChannelFullMode.DropOldest,
-            SingleReader = true,
-            SingleWriter = false,
-        });
+        _channel = Channel.CreateBounded<ConnectionEvent>(
+            new BoundedChannelOptions(_options.BufferCapacity)
+            {
+                FullMode = BoundedChannelFullMode.DropOldest,
+                SingleReader = true,
+                SingleWriter = false,
+            },
+            _ => Interlocked.Increment(ref _droppedCount));
     }
 
     public string Name => "ETW Microsoft-Windows-Kernel-Network";
@@ -102,30 +108,43 @@ public sealed class EtwConnectionSource : IConnectionEventSource
 
     public void Start()
     {
-        ObjectDisposedException.ThrowIf(_disposed, this);
+        ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
 
         if (_session is not null)
             throw new InvalidOperationException("Источник уже запущен.");
 
         StopStaleSession();
 
-        _session = new TraceEventSession(SessionName) { StopOnDispose = true };
-        _session.EnableKernelProvider(KernelTraceEventParser.Keywords.NetworkTCPIP);
+        var session = new TraceEventSession(SessionName) { StopOnDispose = true };
 
-        var kernel = _session.Source.Kernel;
-        kernel.TcpIpConnect += OnTcpConnect;
-        kernel.TcpIpConnectIPV6 += OnTcpConnectV6;
-        kernel.UdpIpSend += OnUdpSend;
-        kernel.UdpIpSendIPV6 += OnUdpSendV6;
-
-        if (_options.ObserveDns)
+        try
         {
-            // DNS-клиент — обычный user-mode провайдер, его можно поднять
-            // в той же сессии, что и ядерный. Одна сессия проще в уборке,
-            // и порядок событий между провайдерами сохраняется, а он важен:
-            // ответ DNS должен успеть записаться до события о соединении.
-            _session.EnableProvider(DnsClientProvider);
-            _session.Source.Dynamic.All += OnDynamicEvent;
+            session.EnableKernelProvider(KernelTraceEventParser.Keywords.NetworkTCPIP);
+
+            var kernel = session.Source.Kernel;
+            kernel.TcpIpConnect += OnTcpConnect;
+            kernel.TcpIpConnectIPV6 += OnTcpConnectV6;
+            kernel.UdpIpSend += OnUdpSend;
+            kernel.UdpIpSendIPV6 += OnUdpSendV6;
+
+            if (_options.ObserveDns)
+            {
+                // DNS-клиент — обычный user-mode провайдер, его можно поднять
+                // в той же сессии, что и ядерный. Одна сессия проще в уборке,
+                // и порядок событий между провайдерами сохраняется, а он важен:
+                // ответ DNS должен успеть записаться до события о соединении.
+                session.EnableProvider(DnsClientProvider);
+                session.Source.Dynamic.All += OnDynamicEvent;
+            }
+
+            _session = session;
+        }
+        catch
+        {
+            // Ошибка включения провайдера не должна оставлять живую ядерную
+            // сессию ETW: она пережила бы процесс (02.12).
+            session.Dispose();
+            throw;
         }
 
         // Process() блокирует до остановки сессии, поэтому живёт на своём потоке.
@@ -209,11 +228,12 @@ public sealed class EtwConnectionSource : IConnectionEventSource
     {
         try
         {
-            _session?.Source.Process();
+            Volatile.Read(ref _session)?.Source.Process();
         }
-        catch (Exception) when (_disposed)
+        catch (Exception)
         {
-            // Остановка сессии на выходе прерывает Process() — это штатно.
+            // Остановка сессии (своя или чужим nz watch) и системные сбои ETW
+            // не должны ронять весь процесс необработанным исключением фонового потока.
         }
         finally
         {
@@ -271,8 +291,7 @@ public sealed class EtwConnectionSource : IConnectionEventSource
                 Verdict = ObservedVerdict.Allowed,
             };
 
-            if (!_channel.Writer.TryWrite(connection))
-                Interlocked.Increment(ref _droppedCount);
+            _channel.Writer.TryWrite(connection);
         }
         catch (Exception)
         {
@@ -283,22 +302,25 @@ public sealed class EtwConnectionSource : IConnectionEventSource
     private bool ShouldReportUdp(int processId, IPAddress remoteAddress, ushort remotePort)
     {
         var now = DateTime.UtcNow;
-        var key = $"{processId}|{remoteAddress}|{remotePort}";
+        var key = new UdpKey(processId, remoteAddress, remotePort);
 
         if (_recentUdp.TryGetValue(key, out var seenAt) && now - seenAt < _options.UdpDeduplicationWindow)
             return false;
 
         _recentUdp[key] = now;
 
-        if (now - _lastPruneUtc > _options.UdpDeduplicationWindow)
+        if (now - _lastPruneUtc > _options.UdpDeduplicationWindow || _recentUdp.Count > MaxRecentUdp)
         {
             _lastPruneUtc = now;
 
             foreach (var (staleKey, staleTime) in _recentUdp)
             {
                 if (now - staleTime >= _options.UdpDeduplicationWindow)
-                    _recentUdp.TryRemove(staleKey, out _);
+                    _recentUdp.TryRemove(new KeyValuePair<UdpKey, DateTime>(staleKey, staleTime));
             }
+
+            if (_recentUdp.Count > MaxRecentUdp)
+                _recentUdp.Clear();
         }
 
         return true;
@@ -309,17 +331,15 @@ public sealed class EtwConnectionSource : IConnectionEventSource
 
     public ValueTask DisposeAsync()
     {
-        if (_disposed)
+        if (Interlocked.Exchange(ref _disposed, 1) != 0)
             return ValueTask.CompletedTask;
 
-        _disposed = true;
-
         // Останавливает ETW-сессию и разблокирует Process() на потоке-насосе.
-        _session?.Dispose();
-        _session = null;
+        var session = Interlocked.Exchange(ref _session, null);
+        session?.Dispose();
 
-        _pumpThread?.Join(TimeSpan.FromSeconds(3));
-        _pumpThread = null;
+        var pump = Interlocked.Exchange(ref _pumpThread, null);
+        pump?.Join(TimeSpan.FromSeconds(3));
 
         _channel.Writer.TryComplete();
 

@@ -1559,20 +1559,36 @@ public sealed record AppSettings
         if (!string.IsNullOrEmpty(directory))
             Directory.CreateDirectory(directory);
 
-        var temp = target + ".tmp";
+        // Уникальное имя временного файла: фиксированный .tmp затирался при
+        // параллельной записи из окна, надзора и nz (02.12).
+        var temp = $"{target}.{Guid.NewGuid():N}.tmp";
 
-        File.WriteAllText(temp, JsonSerializer.Serialize(this, Options), new UTF8Encoding(false));
+        try
+        {
+            File.WriteAllText(temp, JsonSerializer.Serialize(this, Options), new UTF8Encoding(false));
 
-        for (int attempt = 0; ; attempt++)
+            for (int attempt = 0; ; attempt++)
+            {
+                try
+                {
+                    File.Move(temp, target, overwrite: true);
+                    return;
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException && attempt < 9)
+                {
+                    Thread.Sleep(50);
+                }
+            }
+        }
+        finally
         {
             try
             {
-                File.Move(temp, target, overwrite: true);
-                return;
+                if (File.Exists(temp))
+                    File.Delete(temp);
             }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException && attempt < 9)
+            catch (Exception)
             {
-                Thread.Sleep(50);
             }
         }
     }

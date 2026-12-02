@@ -135,7 +135,8 @@ public static class ThemeLoader
             {
                 if (!ThemeSlots.All.Contains(property.Name) && !ThemeSlots.Logo.Contains(property.Name))
                     problems.Add($"незнакомый цвет «{property.Name}»; слоты: {string.Join(", ", ThemeSlots.All.Concat(ThemeSlots.Logo))}");
-                else if (!ThemeColor.TryParse(property.Value.GetString(), out var color))
+                else if (property.Value.ValueKind != JsonValueKind.String
+                    || !ThemeColor.TryParse(property.Value.GetString(), out var color))
                     problems.Add($"цвет «{property.Name}» = «{property.Value}» — нужно #RRGGBB или #AARRGGBB");
                 else
                     colors[property.Name] = color;
@@ -176,7 +177,8 @@ public static class ThemeLoader
         {
             foreach (var file in filesJson.EnumerateArray())
             {
-                if (Inside(folder, file.GetString(), FontTypes, MaxFontBytes, "шрифт", problems) is { } path)
+                var fileName = file.ValueKind == JsonValueKind.String ? file.GetString() : null;
+                if (Inside(folder, fileName, FontTypes, MaxFontBytes, "шрифт", problems) is { } path)
                     files.Add(path);
             }
         }
@@ -244,7 +246,11 @@ public static class ThemeLoader
             }
         }
 
-        if (problems.Count > 0 && colors.Count < ThemeSlots.All.Count)
+        // В colors могут лежать необязательные слоты значка (ThemeSlots.Logo),
+        // поэтому сверять нужно наличие каждого обязательного слота, а не просто Count:
+        // иначе при нехватке обязательного цвета и наличии слотов значка проверка
+        // контраста ниже упадёт с KeyNotFoundException.
+        if (problems.Count > 0 && !ThemeSlots.All.All(colors.ContainsKey))
             return new ThemeLoad(id, folder, null, problems);
 
         var theme = new Theme

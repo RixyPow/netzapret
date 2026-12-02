@@ -258,6 +258,9 @@ public static class AmneziaKey
                 $"ключ vpn:// не читается: {size}, распаковано {unpacked.Length} байт, но это не объект JSON{at}");
         }
 
+        if (bytes.Length == 0)
+            throw new FormatException($"ключ vpn:// не читается: {size}, пустое содержимое");
+
         return Json(bytes, out var plainAt) ?? throw new FormatException(
             $"ключ vpn:// не читается: {size}. Как сжатый — {whyNotPacked}; как простой JSON — "
             + (bytes[0] == (byte)'{' ? $"сбой{plainAt}" : $"первый байт {bytes[0]:X2}, а не «{{»"));

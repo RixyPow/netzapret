@@ -486,10 +486,15 @@ public static class SubscriptionPool
     /// в один сервер.
     /// </remarks>
     internal static string Identity(ProxyServer server) => string.Join("|",
-        server.Protocol, server.Host.Trim().ToLowerInvariant(), server.Port, server.Credential,
-        server.Transport, server.Security, server.Sni, server.Flow,
+        server.Protocol, server.Host.Trim().ToLowerInvariant(), server.Port,
+        server.Credential, server.Password, server.Method, server.SocksVersion,
+        server.Transport, server.Security, server.Sni, server.Flow, server.Encryption,
         server.RealityPublicKey, server.RealityShortId, server.Path, server.HostHeader, server.ServiceName,
-        server.ObfsType, server.ObfsPassword);
+        server.XhttpMode, server.XhttpOptions, server.KcpOptions,
+        server.ObfsType, server.ObfsPassword, server.HopPorts,
+        server.PeerPublicKey, server.PreSharedKey,
+        server.LocalAddresses.Count > 0 ? string.Join(",", server.LocalAddresses) : null,
+        server.AmneziaOptions);
 
     private static string Name(ProxyServer server) =>
         string.IsNullOrWhiteSpace(server.Tag) ? $"{server.Host}:{server.Port}" : server.Tag.Trim();
@@ -567,6 +572,8 @@ public static class SubscriptionPool
 
     internal static void SaveReserve(string folder, string url, string body, SubscriptionInfo? info = null)
     {
+        string? metaTemp = null;
+        string? bodyTemp = null;
         try
         {
             Directory.CreateDirectory(folder);
@@ -578,18 +585,32 @@ public static class SubscriptionPool
                 var meta = new ReserveMeta(
                     info.Title, info.UploadBytes, info.DownloadBytes, info.TotalBytes, info.ExpiresAt, info.UpdateIntervalHours,
                     info.SupportUrl, info.WebPageUrl, info.Announce, info.FallbackUrl);
-                File.WriteAllText(path + ".meta", System.Text.Json.JsonSerializer.Serialize(meta), new UTF8Encoding(false));
+                metaTemp = $"{path}.meta.{Guid.NewGuid():N}.tmp";
+                File.WriteAllText(metaTemp, System.Text.Json.JsonSerializer.Serialize(meta), new UTF8Encoding(false));
+                File.Move(metaTemp, path + ".meta", overwrite: true);
+                metaTemp = null;
             }
 
             // Тело — последним: по его времени судят о свежести.
-            var temp = path + ".tmp";
-
-            File.WriteAllText(temp, body, new UTF8Encoding(false));
-            File.Move(temp, path, overwrite: true);
+            bodyTemp = $"{path}.{Guid.NewGuid():N}.tmp";
+            File.WriteAllText(bodyTemp, body, new UTF8Encoding(false));
+            File.Move(bodyTemp, path, overwrite: true);
+            bodyTemp = null;
         }
         catch (Exception)
         {
             // Запас — страховка, а не условие работы.
+        }
+        finally
+        {
+            foreach (var temp in new[] { metaTemp, bodyTemp })
+            {
+                if (temp is not null)
+                {
+                    try { File.Delete(temp); }
+                    catch (Exception) { }
+                }
+            }
         }
     }
 

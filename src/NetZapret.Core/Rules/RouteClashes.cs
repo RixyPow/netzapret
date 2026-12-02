@@ -23,13 +23,23 @@ public enum RouteChoice
 /// <summary>Одно имя и его маршрут.</summary>
 public sealed record RouteEntry
 {
+    private readonly bool? _isGroup;
+
     /// <summary>Название списка (группа) либо отдельный домен.</summary>
     public required string Name { get; init; }
 
     public required RouteChoice Choice { get; init; }
 
-    /// <summary>Группа это или одно имя — по точке: <c>discord</c> и <c>discord.com</c>.</summary>
-    public bool IsGroup => !Name.Contains('.');
+    /// <summary>
+    /// Группа это или одно имя. Когда задано явно (<see cref="RouteClashes.FromRules"/>),
+    /// списки с точкой в имени файла (<c>chrome.exe.domains.txt</c>) не путаются с доменом;
+    /// иначе — по точке (<c>discord</c> и <c>discord.com</c>).
+    /// </summary>
+    public bool IsGroup
+    {
+        get => _isGroup ?? !Name.Contains('.');
+        init => _isGroup = value;
+    }
 }
 
 /// <summary>Одно имя названо дважды и по-разному.</summary>
@@ -117,7 +127,14 @@ public static class RouteClashes
             };
 
             if (name is { Length: > 0 })
-                entries.Add(new RouteEntry { Name = name, Choice = ChoiceOf(rule.Mode) });
+            {
+                entries.Add(new RouteEntry
+                {
+                    Name = name,
+                    Choice = ChoiceOf(rule.Mode),
+                    IsGroup = rule.Match == MatchKind.HostList,
+                });
+            }
         }
 
         // Пины после правил: имя может быть и выведено напрямую, и прибито —
@@ -127,7 +144,7 @@ public static class RouteClashes
             var name = Trim(pinned);
 
             if (name.Length > 0)
-                entries.Add(new RouteEntry { Name = name, Choice = RouteChoice.Pin });
+                entries.Add(new RouteEntry { Name = name, Choice = RouteChoice.Pin, IsGroup = false });
         }
 
         return Find(entries, members);

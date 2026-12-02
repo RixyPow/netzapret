@@ -41,32 +41,40 @@ public static class OtherBypassScan
         ("goodbyedpi", "GoodbyeDPI"),
     ];
 
+    private static readonly Dictionary<string, (string Process, string Name)> KnownByProcess =
+        Known.ToDictionary(k => k.Process, k => k, StringComparer.OrdinalIgnoreCase);
+
     /// <param name="ours">Номера процессов нашего надзора — их не считаем.</param>
     public static IReadOnlyList<OtherBypass> Find(IReadOnlySet<int> ours)
     {
         var found = new List<OtherBypass>();
 
-        foreach (var (process, name) in Known)
+        try
         {
-            Process[] running;
-
-            try
-            {
-                running = Process.GetProcessesByName(process);
-            }
-            catch (Exception)
-            {
-                continue;
-            }
-
-            foreach (var p in running)
+            foreach (var p in Process.GetProcesses())
             {
                 using (p)
                 {
-                    if (!ours.Contains(p.Id))
-                        found.Add(new(name, $"процесс {process}.exe, №{p.Id}", Running: true));
+                    string procName;
+                    int pid;
+
+                    try
+                    {
+                        pid = p.Id;
+                        procName = p.ProcessName;
+                    }
+                    catch (Exception)
+                    {
+                        continue;
+                    }
+
+                    if (!ours.Contains(pid) && KnownByProcess.TryGetValue(procName, out var info))
+                        found.Add(new(info.Name, $"процесс {info.Process}.exe, №{pid}", Running: true));
                 }
             }
+        }
+        catch (Exception)
+        {
         }
 
         foreach (var (service, image) in AutoServices())

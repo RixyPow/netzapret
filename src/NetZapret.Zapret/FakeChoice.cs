@@ -101,6 +101,10 @@ public static class FakeChoice
     /// где образец — тот из одинаковых файлов, чьё имя совпадает с содержимым.
     /// </para>
     /// </remarks>
+    private static readonly object AvailableCacheLock = new();
+    private static readonly Dictionary<string, (string Stamp, IReadOnlyList<FakeBlob> Blobs)> AvailableCache =
+        new(StringComparer.OrdinalIgnoreCase);
+
     public static IReadOnlyList<FakeBlob> Available(string? zapretRoot)
     {
         var bin = zapretRoot is null ? null : Path.Combine(zapretRoot, "bin");
@@ -108,30 +112,59 @@ public static class FakeChoice
         if (bin is null || !Directory.Exists(bin))
             return BuiltIns;
 
-        var read = new List<(string Name, FakeKind ByName, FakeKind? ByContent, string? Hash)>();
+        var fullBin = Path.GetFullPath(bin);
+        FileInfo[] entries;
 
-        foreach (var name in Directory.EnumerateFiles(bin, "*.bin").Select(Path.GetFileName).OfType<string>()
-                     .Order(StringComparer.OrdinalIgnoreCase))
+        try
+        {
+            entries = new DirectoryInfo(fullBin).GetFiles("*.bin");
+            Array.Sort(entries, (a, b) => StringComparer.OrdinalIgnoreCase.Compare(a.Name, b.Name));
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return BuiltIns;
+        }
+
+        // Кэш по снимку каталога (имя, размер, время изменения): открытие вкладки
+        // «Десинк» перечитывало и хешировало SHA-256 всех .bin заново (до 1,6 с в логе).
+        var stampBuilder = new System.Text.StringBuilder(entries.Length * 32);
+        foreach (var entry in entries)
+        {
+            stampBuilder.Append(entry.Name)
+                .Append('|').Append(entry.Length)
+                .Append('|').Append(entry.LastWriteTimeUtc.Ticks)
+                .Append('\n');
+        }
+
+        var stamp = stampBuilder.ToString();
+
+        lock (AvailableCacheLock)
+        {
+            if (AvailableCache.TryGetValue(fullBin, out var cached) && cached.Stamp == stamp)
+                return cached.Blobs;
+        }
+
+        var read = new List<(string Name, FakeKind ByName, FakeKind? ByContent, string? Hash)>(entries.Length);
+
+        foreach (var entry in entries)
         {
             byte[]? bytes = null;
 
             try
             {
-                var path = Path.Combine(bin, name);
-
                 // Образцы — сотни байт, крупнее пакета не бывает; большое не читаем.
-                if (new FileInfo(path).Length <= 64 * 1024)
-                    bytes = File.ReadAllBytes(path);
+                if (entry.Length <= 64 * 1024)
+                    bytes = File.ReadAllBytes(entry.FullName);
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
             }
 
-            read.Add((name, KindOf(name), bytes is null ? null : ContentKind(bytes),
+            read.Add((entry.Name, KindOf(entry.Name), bytes is null ? null : ContentKind(bytes),
                 bytes is null ? null : Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(bytes))));
         }
 
-        var files = new List<FakeBlob>();
+        var files = new List<FakeBlob>(read.Count);
 
         foreach (var (name, byName, byContent, hash) in read)
         {
@@ -158,7 +191,12 @@ public static class FakeChoice
             files.Add(new FakeBlob(name, kind, false, notes.Count == 0 ? null : string.Join(", ", notes)));
         }
 
-        return [.. BuiltIns, .. files];
+        IReadOnlyList<FakeBlob> result = [.. BuiltIns, .. files];
+
+        lock (AvailableCacheLock)
+            AvailableCache[fullBin] = (stamp, result);
+
+        return result;
     }
 
     /// <summary>Вид по первым байтам; <c>null</c> — не узнан.</summary>

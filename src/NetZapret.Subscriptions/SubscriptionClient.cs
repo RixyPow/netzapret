@@ -268,9 +268,20 @@ public sealed class SubscriptionClient : IDisposable
         // перед «?» («mihomo://install-config/?url=…»), и префикс без слеша не совпадал.
         var text = url.OriginalString;
 
+        // У happ://add/<url> ссылка идёт путём целиком — обрезать по '&' нельзя,
+        // иначе потеряются query-параметры самой подписки (?token=x&flag=1).
+        if (text.StartsWith("happ://add/", StringComparison.OrdinalIgnoreCase))
+        {
+            var inner = text["happ://add/".Length..];
+            return Uri.TryCreate(inner, UriKind.Absolute, out var direct)
+                ? direct
+                : Uri.TryCreate(Uri.UnescapeDataString(inner), UriKind.Absolute, out var unescaped)
+                    ? unescaped
+                    : url;
+        }
+
         foreach (var prefix in new[]
         {
-            "happ://add/",
             "clash://install-config?url=",
             "clash://install-config/?url=",
             "mihomo://install-config?url=",
@@ -287,7 +298,9 @@ public sealed class SubscriptionClient : IDisposable
             if (amp >= 0)
                 inner = inner[..amp];
 
-            return new Uri(Uri.UnescapeDataString(inner));
+            return Uri.TryCreate(Uri.UnescapeDataString(inner), UriKind.Absolute, out var parsed)
+                ? parsed
+                : url;
         }
 
         return url;

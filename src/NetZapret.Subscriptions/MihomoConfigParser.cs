@@ -553,31 +553,46 @@ public static class MihomoConfigParser
             : null;
 
     /// <summary>Разворачивает YAML-слияние <c>&lt;&lt;: *anchor</c>, если оно есть в записи.</summary>
-    private static Dictionary<string, YamlNode> Flatten(YamlMappingNode node)
+    private static Dictionary<string, YamlNode> Flatten(
+        YamlMappingNode node,
+        HashSet<YamlNode>? visited = null,
+        int depth = 0)
     {
         var result = new Dictionary<string, YamlNode>(StringComparer.OrdinalIgnoreCase);
 
-        if (TryGet(node, "<<", out var merged))
+        // Защита от циклических и чрезмерно глубоких YAML-якорей (&a { <<: *a }).
+        visited ??= new HashSet<YamlNode>(ReferenceEqualityComparer.Instance);
+        if (depth > 16 || !visited.Add(node))
+            return result;
+
+        try
         {
-            if (merged is YamlMappingNode single)
+            if (TryGet(node, "<<", out var merged))
             {
-                foreach (var kv in Flatten(single))
-                    result[kv.Key] = kv.Value;
-            }
-            else if (merged is YamlSequenceNode seq)
-            {
-                foreach (var child in seq.Children.OfType<YamlMappingNode>())
+                if (merged is YamlMappingNode single)
                 {
-                    foreach (var kv in Flatten(child))
+                    foreach (var kv in Flatten(single, visited, depth + 1))
                         result[kv.Key] = kv.Value;
                 }
+                else if (merged is YamlSequenceNode seq)
+                {
+                    foreach (var child in seq.Children.OfType<YamlMappingNode>())
+                    {
+                        foreach (var kv in Flatten(child, visited, depth + 1))
+                            result[kv.Key] = kv.Value;
+                    }
+                }
+            }
+
+            foreach (var entry in node.Children)
+            {
+                if (entry.Key is YamlScalarNode { Value: { Length: > 0 } key } && key != "<<")
+                    result[key] = entry.Value;
             }
         }
-
-        foreach (var entry in node.Children)
+        finally
         {
-            if (entry.Key is YamlScalarNode { Value: { Length: > 0 } key } && key != "<<")
-                result[key] = entry.Value;
+            visited.Remove(node);
         }
 
         return result;

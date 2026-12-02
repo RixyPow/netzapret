@@ -54,20 +54,23 @@ public sealed class DnsNameCache : IHostnameSource
             address = address.MapToIPv4();
 
         _map[address] = new Entry(hostname.Trim().TrimEnd('.'), DateTime.UtcNow);
-        Interlocked.Increment(ref _recordedCount);
+        long count = Interlocked.Increment(ref _recordedCount);
 
-        if (_map.Count > _capacity)
+        if ((count & 63) == 0 && _map.Count > _capacity)
             Prune();
     }
 
     public string? Resolve(IPAddress address)
     {
+        if (address.IsIPv4MappedToIPv6)
+            address = address.MapToIPv4();
+
         if (!_map.TryGetValue(address, out var entry))
             return null;
 
         if (DateTime.UtcNow - entry.RecordedAtUtc > _lifetime)
         {
-            _map.TryRemove(address, out _);
+            _map.TryRemove(new KeyValuePair<IPAddress, Entry>(address, entry));
             return null;
         }
 
@@ -81,7 +84,17 @@ public sealed class DnsNameCache : IHostnameSource
         foreach (var (address, entry) in _map)
         {
             if (now - entry.RecordedAtUtc > _lifetime)
-                _map.TryRemove(address, out _);
+                _map.TryRemove(new KeyValuePair<IPAddress, Entry>(address, entry));
+        }
+
+        // Если за окно жизни набралось больше _capacity активных адресов,
+        // сбрасываем самые старые ~25 %, чтобы не скатиться в O(N²) и рост памяти (02.12).
+        if (_map.Count > _capacity)
+        {
+            int drop = Math.Max(1, _map.Count - _capacity + _capacity / 4);
+
+            foreach (var pair in _map.OrderBy(p => p.Value.RecordedAtUtc).Take(drop))
+                _map.TryRemove(pair);
         }
     }
 

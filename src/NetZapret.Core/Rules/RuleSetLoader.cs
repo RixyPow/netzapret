@@ -62,43 +62,60 @@ public static class RuleSetLoader
     /// </remarks>
     public static RuleEngine LoadLayered(string basePath, string? userPath, OperatingMode? mode = null)
     {
-        var baseEngine = LoadFromFile(basePath);
+        var baseParsed = ParseFile(ReadFileWithRetry(basePath));
 
         if (userPath is null || !File.Exists(userPath))
-            return mode is null ? baseEngine : WithMode(baseEngine, mode.Value);
+        {
+            var operatingOnly = mode ?? baseParsed.Operating;
+            var only = RuleEngine.Build(
+                baseParsed.Rules,
+                mode is null ? baseParsed.DefaultMode : DefaultFor(operatingOnly),
+                baseParsed.DefaultServer,
+                operatingOnly);
 
-        var userEngine = LoadFromFile(userPath);
+            return baseParsed.Capture.Count > 0 ? only.WithCapture(baseParsed.Capture) : only;
+        }
 
-        foreach (var rule in userEngine.RuleSet.Rules)
-            rule.Source = RuleSource.User;
+        // Один проход чтения и разбора userPath вместо двух (LoadFromFile + LoadRawRules):
+        // сырые записи сразу дают и активные правила, и выключенные «mode: off» (02.12).
+        var userParsed = ParseFile(ReadFileWithRetry(userPath));
+        var userRules = new List<RoutingRule>(userParsed.Rules.Count);
+        HashSet<string>? silenced = null;
 
-        // «Выключено» гасит базовое правило того же типа на тот же список.
-        // Движок такие записи уже отбросил, поэтому они читаются из файла
-        // заново, сырыми.
         static string Key(RoutingRule rule) => rule.Match + "|" + rule.Value.Replace('\\', '/');
 
-        var silenced = LoadRawRules(userPath)
-            .Where(r => r.Enabled && r.Off)
-            .Select(Key)
-            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+        foreach (var rule in userParsed.Rules)
+        {
+            if (!rule.Enabled)
+                continue;
 
-        var kept = silenced.Count == 0
-            ? baseEngine.RuleSet.Rules
-            : baseEngine.RuleSet.Rules.Where(r => !silenced.Contains(Key(r))).ToList();
+            if (rule.Off)
+            {
+                (silenced ??= new HashSet<string>(StringComparer.OrdinalIgnoreCase)).Add(Key(rule));
+                continue;
+            }
 
-        var merged = userEngine.RuleSet.Rules.Concat(kept).ToList();
+            rule.Source = RuleSource.User;
+            userRules.Add(rule);
+        }
 
-        var operating = mode ?? baseEngine.RuleSet.Operating;
+        var kept = silenced is null
+            ? baseParsed.Rules
+            : baseParsed.Rules.Where(r => !silenced.Contains(Key(r))).ToList();
+
+        var merged = userRules.Concat(kept).ToList();
+
+        var operating = mode ?? baseParsed.Operating;
 
         // Режим и умолчание берутся из базового: пользовательский файл описывает
         // только отдельные маршруты, общие настройки живут в меню.
         return RuleEngine.Build(
             merged,
-            mode is null ? baseEngine.RuleSet.DefaultMode : DefaultFor(operating),
-            baseEngine.RuleSet.DefaultServer,
+            mode is null ? baseParsed.DefaultMode : DefaultFor(operating),
+            baseParsed.DefaultServer,
             operating)
-            .WithCapture(baseEngine.RuleSet.CaptureEntries
-                .Concat(userEngine.RuleSet.CaptureEntries)
+            .WithCapture(baseParsed.Capture
+                .Concat(userParsed.Capture)
                 .Distinct(StringComparer.OrdinalIgnoreCase)
                 .ToList());
     }
@@ -134,15 +151,6 @@ public static class RuleSetLoader
             .WithCapture(engine.RuleSet.CaptureEntries.ToList());
     }
 
-    /// <summary>Пересобирает движок под другой режим.</summary>
-    private static RuleEngine WithMode(RuleEngine engine, OperatingMode mode) =>
-        RuleEngine.Build(
-            engine.RuleSet.Rules.ToList(),
-            DefaultFor(mode),
-            engine.RuleSet.DefaultServer,
-            mode)
-            .WithCapture(engine.RuleSet.CaptureEntries.ToList());
-
     /// <summary>Куда идёт то, что не покрыто ни одним правилом.</summary>
     private static RoutingMode DefaultFor(OperatingMode mode) => mode switch
     {
@@ -164,15 +172,35 @@ public static class RuleSetLoader
         if (!File.Exists(path))
             return Array.Empty<RoutingRule>();
 
-        try
+        return ParseRules(ReadFileWithRetry(path));
+    }
+
+    private static string ReadFileWithRetry(string path)
+    {
+        for (int attempt = 0; ; attempt++)
         {
-            return ParseRules(File.ReadAllText(path));
-        }
-        catch (IOException ex)
-        {
-            throw new RuleConfigurationException($"Не удалось прочитать {path}: {ex.Message}", ex);
+            try
+            {
+                return File.ReadAllText(path);
+            }
+            catch (IOException ex) when (attempt < 4 && File.Exists(path))
+            {
+                Thread.Sleep(40);
+                _ = ex;
+            }
+            catch (IOException ex)
+            {
+                throw new RuleConfigurationException($"Не удалось прочитать {path}: {ex.Message}", ex);
+            }
         }
     }
+
+    // YamlDotNet кэширует методы состояния в обычном Dictionary внутри DefaultObjectFactory,
+    // поэтому один IDeserializer нельзя делить между потоками — держим свой экземпляр на поток.
+    private static readonly ThreadLocal<IDeserializer> YamlDeserializer = new(() => new DeserializerBuilder()
+        .WithNamingConvention(UnderscoredNamingConvention.Instance)
+        .IgnoreUnmatchedProperties()
+        .Build());
 
     private static IReadOnlyList<RoutingRule> ParseRules(string yaml) => ParseFile(yaml).Rules;
 
@@ -198,15 +226,10 @@ public static class RuleSetLoader
 
     private static ParsedFile ParseFile(string yaml)
     {
-        var deserializer = new DeserializerBuilder()
-            .WithNamingConvention(UnderscoredNamingConvention.Instance)
-            .IgnoreUnmatchedProperties()
-            .Build();
-
         RuleFileDto? dto;
         try
         {
-            dto = deserializer.Deserialize<RuleFileDto>(yaml);
+            dto = YamlDeserializer.Value!.Deserialize<RuleFileDto>(yaml);
         }
         catch (Exception ex) when (ex is not RuleConfigurationException)
         {

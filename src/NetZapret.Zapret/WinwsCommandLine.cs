@@ -398,7 +398,7 @@ public static class WinwsCommandLine
 
     /// <summary>Ключи winws2, общие для всех профилей, — от места в строке не зависят.</summary>
     private static readonly string[] GlobalKeys =
-        ["--blob", "--lua-init", "--wf-", "--ipcache-", "--ctrack-", "--debug"];
+        ["--blob", "--lua-init", "--wf-", "--ipcache-", "--ctrack-", "--debug", "--writable"];
 
     /// <summary>
     /// Делит голову пресета (всё до первого --new) на глобальные ключи и первый профиль.

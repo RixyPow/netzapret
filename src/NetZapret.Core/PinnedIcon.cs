@@ -109,9 +109,10 @@ public static class PinnedIcon
     /// <summary>Ведёт ли ярлык на <paramref name="target"/>.</summary>
     private static bool PointsTo(string link, string target)
     {
+        IShellLinkW? shortcut = null;
         try
         {
-            var shortcut = Load(link);
+            shortcut = Load(link);
             var path = new StringBuilder(1024);
             shortcut.GetPath(path, path.Capacity, IntPtr.Zero, 0);
 
@@ -122,45 +123,84 @@ public static class PinnedIcon
         {
             return false;
         }
+        finally
+        {
+            Release(shortcut);
+        }
     }
 
     /// <summary>Ставит ярлыку значок; <c>false</c> — он уже этот.</summary>
     private static bool SetIcon(string link, string icon)
     {
         var shortcut = Load(link);
-        var current = new StringBuilder(1024);
-        shortcut.GetIconLocation(current, current.Capacity, out int index);
+        try
+        {
+            var current = new StringBuilder(1024);
+            shortcut.GetIconLocation(current, current.Capacity, out int index);
 
-        if (index == 0 && string.Equals(current.ToString(), icon, StringComparison.OrdinalIgnoreCase))
-            return false;
+            if (index == 0 && string.Equals(current.ToString(), icon, StringComparison.OrdinalIgnoreCase))
+                return false;
 
-        shortcut.SetIconLocation(icon, 0);
-        ((IPersistFile)shortcut).Save(link, true);
-        return true;
+            shortcut.SetIconLocation(icon, 0);
+            ((IPersistFile)shortcut).Save(link, true);
+            return true;
+        }
+        finally
+        {
+            Release(shortcut);
+        }
     }
 
     private static IShellLinkW Load(string link)
     {
         var shortcut = (IShellLinkW)new ShellLink();
-        ((IPersistFile)shortcut).Load(link, 0);
-        return shortcut;
+        try
+        {
+            ((IPersistFile)shortcut).Load(link, 0);
+            return shortcut;
+        }
+        catch
+        {
+            Release(shortcut);
+            throw;
+        }
     }
 
     /// <summary>Ярлык для тестов: <paramref name="link"/> ведёт на <paramref name="target"/>.</summary>
     public static void CreateShortcut(string link, string target)
     {
         var shortcut = (IShellLinkW)new ShellLink();
-        shortcut.SetPath(target);
-        ((IPersistFile)shortcut).Save(link, true);
+        try
+        {
+            shortcut.SetPath(target);
+            ((IPersistFile)shortcut).Save(link, true);
+        }
+        finally
+        {
+            Release(shortcut);
+        }
     }
 
     /// <summary>Значок ярлыка — путь и номер.</summary>
     public static (string Path, int Index) IconOf(string link)
     {
         var shortcut = Load(link);
-        var current = new StringBuilder(1024);
-        shortcut.GetIconLocation(current, current.Capacity, out int index);
-        return (current.ToString(), index);
+        try
+        {
+            var current = new StringBuilder(1024);
+            shortcut.GetIconLocation(current, current.Capacity, out int index);
+            return (current.ToString(), index);
+        }
+        finally
+        {
+            Release(shortcut);
+        }
+    }
+
+    private static void Release(object? comObject)
+    {
+        if (comObject is not null && Marshal.IsComObject(comObject))
+            Marshal.FinalReleaseComObject(comObject);
     }
 
     private const int UpdateItem = 0x00002000;
