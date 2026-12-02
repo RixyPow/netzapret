@@ -298,6 +298,11 @@ public abstract class SupervisedService
             // не дать туннелю встать, пока подписка не оживёт.
             if (await CheckFunctionalAsync(cancellationToken) is not ServiceCheck.Broken)
             {
+                // Движок мог завершиться прямо во время проверки — тогда забираем
+                // его строку FATAL на следующем шаге цикла, а не считаем поднятым.
+                if (!IsProcessAlive)
+                    continue;
+
                 LastError = null;
                 await OnReadyAsync(cancellationToken);
                 return (true, false);
@@ -571,6 +576,9 @@ public sealed class SingBoxService : SupervisedService
 
     /// <summary>Годится ли прямой путь к резолверу — по последним проверкам (<see cref="MeasureDirectDnsAsync"/>).</summary>
     private bool _directDnsOk = true;
+
+    /// <summary>Проверяли ли уже прямой путь к резолверу в этом запуске.</summary>
+    private bool _directDnsMeasured;
 
     /// <summary>Удачных проверок прямого пути подряд — для возврата из туннеля.</summary>
     private int _directDnsAnswers;
@@ -1109,6 +1117,7 @@ public sealed class SingBoxService : SupervisedService
         _dnsCheckCounter = 0;
         _directDns = null;
         _directDnsOk = true;
+        _directDnsMeasured = false;
         _directDnsAnswers = 0;
 
         // Режим DNS нового движка надзор не знает, пока не спросит
@@ -1217,12 +1226,32 @@ public sealed class SingBoxService : SupervisedService
         StandardErrorEncoding = new UTF8Encoding(false),
     };
 
+    /// <summary>
+    /// Отвечает ли на порту именно наш Clash API (с нашим секретом из конфига),
+    /// а не чужой процесс, случайно занявший тот же порт.
+    /// </summary>
+    /// <remarks>
+    /// До 02.12 здесь стояла голая TCP-проверка порта (<c>IsPortAcceptingAsync</c>):
+    /// при чужом слушателе на 9090 надзор принимал его за наш движок, звал
+    /// <see cref="OnReadyAsync"/> (получая отказ на выборе группы), а наш
+    /// <c>sing-box</c> в ту же секунду падал с <c>WSAEADDRINUSE</c> (11 раз
+    /// подряд в <c>sing-box.log.1</c>).
+    /// </remarks>
+    private async Task<bool> IsClashAliveAsync(CancellationToken cancellationToken)
+    {
+        using var limit = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        limit.CancelAfter(TimeSpan.FromSeconds(2));
+
+        using var api = new ClashApi($"127.0.0.1:{_healthPort}", Talk, EngineKeys.Current(_configPath));
+        return await api.AliveAsync(limit.Token).ConfigureAwait(false);
+    }
+
     public override async Task<ServiceCheck> CheckFunctionalAsync(CancellationToken cancellationToken)
     {
         // Clash API — единственный признак, отделяющий сломанный движок
         // от мёртвой подписки. Не отвечает — процесс жив, но не работает:
         // такое перезапуском и лечится.
-        if (!await SingBoxRunner.IsPortAcceptingAsync(_healthPort, TimeSpan.FromSeconds(2), cancellationToken))
+        if (!await IsClashAliveAsync(cancellationToken).ConfigureAwait(false))
             return ServiceCheck.Broken;
 
         // Рычаги DNS — раз на запуск и раньше всего прочего: с файлом кэша
@@ -1285,11 +1314,22 @@ public sealed class SingBoxService : SupervisedService
         _trafficPortMissingSince = null;
 
         // Глубокая проверка делается редко: она уходит в сеть и стоит секунды.
-        // Между проверками используется её последний результат.
-        if (_checkCounter++ % _trafficCheckEvery != 0)
+        // Между проверками используется её последний результат. Префиксный
+        // инкремент (02.12) даёт свежему туннелю один интервал (30 с) на прогрев,
+        // вместо того чтобы объявлять его сломанным на пятой секунде после старта;
+        // прямой DNS при этом проверяется сразу, чтобы мёртвый резолвер не ждал.
+        if (++_checkCounter % _trafficCheckEvery != 0)
         {
             if (DnsWatched)
+            {
+                if (!_directDnsMeasured)
+                {
+                    _directDnsMeasured = true;
+                    await MeasureDirectDnsAsync(cancellationToken);
+                }
+
                 await ApplyDnsPathAsync(_lastTrafficOk && !_bypass.Engaged, cancellationToken);
+            }
 
             return _lastTrafficOk ? ServiceCheck.Healthy : ServiceCheck.UpstreamDown;
         }
@@ -1326,6 +1366,7 @@ public sealed class SingBoxService : SupervisedService
 
         if (DnsWatched)
         {
+            _directDnsMeasured = true;
             await MeasureDirectDnsAsync(cancellationToken);
             await ApplyDnsPathAsync(_lastTrafficOk && !_bypass.Engaged, cancellationToken);
         }
@@ -1390,6 +1431,7 @@ public sealed class SingBoxService : SupervisedService
         if (!_bypassWhenDead)
             return;
 
+        bool wasUnconfirmed = _bypass.Unconfirmed;
         var action = _bypass.Observe(tunnelWorks);
 
         if (action == BypassAction.Keep)
@@ -1409,9 +1451,13 @@ public sealed class SingBoxService : SupervisedService
         }
 
         Note(action == BypassAction.Engage
-            ? "выходы подписки не отвечают три проверки подряд — трафик уведён мимо туннеля, "
-                + "чтобы не легла вся сеть. Он идёт открыто и с домашнего адреса. "
-                + "Вернём в туннель, как только выход оживёт; отключается настройкой."
+            ? (wasUnconfirmed
+                ? "выход ответил на замер, но трафик через него не прошёл — трафик снова уведён мимо туннеля, "
+                    + "чтобы не легла вся сеть. Он идёт открыто и с домашнего адреса. "
+                    + "Вернём в туннель, как только выход оживёт; отключается настройкой."
+                : "выходы подписки не отвечают три проверки подряд — трафик уведён мимо туннеля, "
+                    + "чтобы не легла вся сеть. Он идёт открыто и с домашнего адреса. "
+                    + "Вернём в туннель, как только выход оживёт; отключается настройкой.")
             : "выход подписки ожил — трафик возвращён в туннель.");
     }
 
@@ -2134,6 +2180,62 @@ public sealed class SingBoxService : SupervisedService
         }, CancellationToken.None);
     }
 
+    /// <summary>Общий бюджет одной проверки прохода трафика через <c>health-in</c>.</summary>
+    private static readonly TimeSpan TrafficCheckBudget = TimeSpan.FromSeconds(10);
+
+    /// <summary>Потолок ожидания одного адреса проверки прохода трафика.</summary>
+    private static readonly TimeSpan TrafficProbeTimeout = TimeSpan.FromSeconds(4);
+
+    /// <summary>
+    /// Адреса для проверки прохода трафика через <c>health-in</c>, по порядку.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// Первым идёт тот же <paramref name="watchUrl"/>, которым <see cref="ExitsAliveAsync"/>
+    /// проверяет возврат из обхода (по умолчанию <see cref="Ping.Cloudflare"/>), за ним —
+    /// запасные лёгкие адреса (<see cref="Ping.Google"/>, <c>msftconnecttest.com</c>).
+    /// </para>
+    /// <para>
+    /// До 02.12 здесь был зашит один <c>https://api.ipify.org</c>, тогда как возврат из
+    /// обхода мерил <c>cp.cloudflare.com/generate_204</c>. На серверах, где службы
+    /// определения IP не отвечают при живом VPN (замер 02.12: <c>generate_204</c> 492–707 мс,
+    /// <c>example.com</c> и <c>discord.com</c> — 200, а <c>api.ipify.org</c> — обрыв TLS / 503),
+    /// надзор каждые 30 с переводил <c>auto</c> в <c>direct</c> и возвращал обратно (651 увод
+    /// за сутки).
+    /// </para>
+    /// </remarks>
+    public static IReadOnlyList<string> TrafficProbeUrls(string? watchUrl)
+    {
+        var urls = new List<string>(4);
+
+        static void AddUnique(List<string> list, string? candidate)
+        {
+            if (string.IsNullOrWhiteSpace(candidate))
+                return;
+
+            var trimmed = candidate.Trim();
+            if (!list.Contains(trimmed, StringComparer.OrdinalIgnoreCase))
+                list.Add(trimmed);
+        }
+
+        AddUnique(urls, watchUrl);
+        AddUnique(urls, Ping.Cloudflare);
+        AddUnique(urls, Ping.Google);
+        AddUnique(urls, "http://www.msftconnecttest.com/connecttest.txt");
+
+        return urls;
+    }
+
+    /// <summary>Годится ли HTTP-ответ адреса проверки прохода трафика.</summary>
+    /// <remarks>
+    /// Для адресов <c>/generate_204</c> ждём ровно <c>204 No Content</c>: заглушка провайдера
+    /// или страница ошибки с кодом <c>200</c> не должна сходить за живой туннель.
+    /// </remarks>
+    public static bool TrafficProbeAccepted(string url, System.Net.HttpStatusCode status) =>
+        url.EndsWith("/generate_204", StringComparison.OrdinalIgnoreCase)
+            ? status == System.Net.HttpStatusCode.NoContent
+            : (int)status is >= 200 and <= 299;
+
     private async Task<bool> CheckTrafficAsync(int proxyPort, CancellationToken cancellationToken)
     {
         try
@@ -2150,10 +2252,36 @@ public sealed class SingBoxService : SupervisedService
                 UseProxy = true,
             };
 
-            using var http = new HttpClient(handler) { Timeout = TimeSpan.FromSeconds(10) };
-            var text = await http.GetStringAsync("https://api.ipify.org", cancellationToken);
+            using var http = new HttpClient(handler) { Timeout = Timeout.InfiniteTimeSpan };
+            using var budget = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            budget.CancelAfter(TrafficCheckBudget);
 
-            return System.Net.IPAddress.TryParse(text.Trim(), out _);
+            foreach (var url in TrafficProbeUrls(_watchUrl))
+            {
+                try
+                {
+                    using var attempt = CancellationTokenSource.CreateLinkedTokenSource(budget.Token);
+                    attempt.CancelAfter(TrafficProbeTimeout);
+
+                    using var response = await http.GetAsync(
+                        url,
+                        HttpCompletionOption.ResponseHeadersRead,
+                        attempt.Token).ConfigureAwait(false);
+
+                    if (TrafficProbeAccepted(url, response.StatusCode))
+                        return true;
+                }
+                catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested || budget.IsCancellationRequested)
+                {
+                    return false;
+                }
+                catch (Exception)
+                {
+                    // Один адрес не ответил — пробуем запасной; отказ одного сайта не равен мёртвому VPN.
+                }
+            }
+
+            return false;
         }
         catch (Exception)
         {

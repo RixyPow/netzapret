@@ -82,6 +82,9 @@ public sealed class TunnelBypass
     /// <summary>Включён ли обход прямо сейчас.</summary>
     public bool Engaged { get; private set; }
 
+    /// <summary>Обход только что сняли по замеру, и проход трафика ещё не подтверждён.</summary>
+    public bool Unconfirmed => _unconfirmed;
+
     /// <summary>Сколько проверок подряд провалилось.</summary>
     public int Failures => _failures;
 

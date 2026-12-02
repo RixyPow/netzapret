@@ -142,10 +142,12 @@ public sealed class TunnelBypassTests
         Assert.Equal(BypassAction.Engage, bypass.Observe(false));
 
         Assert.Equal(BypassAction.Release, bypass.Observe(true));
+        Assert.True(bypass.Unconfirmed);
 
         // Первый же провал настоящего трафика, без ожидания порога.
         Assert.Equal(BypassAction.Engage, bypass.Observe(false));
         Assert.True(bypass.Engaged);
+        Assert.False(bypass.Unconfirmed);
     }
 
     [Fact]
