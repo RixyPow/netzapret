@@ -549,4 +549,107 @@ public sealed class TunnelCaptureTests
     {
         Assert.Empty(TunnelEndpoints.Read(Path.Combine(Path.GetTempPath(), $"nz-none-{Guid.NewGuid():N}.json")));
     }
+
+    [Fact]
+    public void DomainFallsBackWhenSystemDnsFails()
+    {
+        // Замер 02.12: при закрытом порте 53 системный резолвер не отвечал,
+        // и 0 из 9 доменных серверов попадали в исключения winws2.
+        var path = Path.Combine(Path.GetTempPath(), $"nz-fallback-{Guid.NewGuid():N}.json");
+
+        try
+        {
+            File.WriteAllText(path, """
+                {
+                  "outbounds": [
+                    { "type": "vless", "tag": "IP", "server": "77.1.1.1", "server_port": 443 },
+                    { "type": "vless", "tag": "DOM", "server": "vpn.example.test", "server_port": 443 }
+                  ]
+                }
+                """);
+
+            int fallbackCalls = 0;
+            var addresses = TunnelEndpoints.Read(
+                path,
+                ["DOM"],
+                systemResolve: (_, _) => throw new System.Net.Sockets.SocketException(),
+                fallbackResolve: (host, _) =>
+                {
+                    fallbackCalls++;
+                    Assert.Equal("vpn.example.test", host);
+                    return Task.FromResult(new[] { IPAddress.Parse("91.2.3.4") });
+                });
+
+            Assert.Equal(1, fallbackCalls);
+            Assert.Equal([IPAddress.Parse("91.2.3.4"), IPAddress.Parse("77.1.1.1")], addresses);
+        }
+        finally
+        {
+            File.Delete(path);
+        }
+    }
+
+    [Fact]
+    public void FakeIpFromSystemDnsTriggersFallback()
+    {
+        var path = Path.Combine(Path.GetTempPath(), $"nz-fake-dns-{Guid.NewGuid():N}.json");
+
+        try
+        {
+            File.WriteAllText(path, """
+                {
+                  "outbounds": [
+                    { "type": "vless", "tag": "DOM", "server": "vpn.example.test", "server_port": 443 }
+                  ]
+                }
+                """);
+
+            var addresses = TunnelEndpoints.Read(
+                path,
+                [],
+                systemResolve: (_, _) => Task.FromResult(new[] { IPAddress.Parse("198.18.0.42"), IPAddress.Parse("fc00::5") }),
+                fallbackResolve: (_, _) => Task.FromResult(new[] { IPAddress.Parse("91.2.3.5") }));
+
+            Assert.Equal([IPAddress.Parse("91.2.3.5")], addresses);
+        }
+        finally
+        {
+            File.Delete(path);
+        }
+    }
+
+    [Fact]
+    public void SystemDnsSuccessSkipsFallback()
+    {
+        var path = Path.Combine(Path.GetTempPath(), $"nz-sys-ok-{Guid.NewGuid():N}.json");
+
+        try
+        {
+            File.WriteAllText(path, """
+                {
+                  "outbounds": [
+                    { "type": "vless", "tag": "DOM", "server": "vpn.example.test", "server_port": 443 }
+                  ]
+                }
+                """);
+
+            int fallbackCalls = 0;
+            var addresses = TunnelEndpoints.Read(
+                path,
+                [],
+                systemResolve: (_, _) => Task.FromResult(new[] { IPAddress.Parse("91.2.3.6") }),
+                fallbackResolve: (_, _) =>
+                {
+                    fallbackCalls++;
+                    return Task.FromResult(new[] { IPAddress.Parse("91.2.3.99") });
+                });
+
+            Assert.Equal(0, fallbackCalls);
+            Assert.Equal([IPAddress.Parse("91.2.3.6")], addresses);
+        }
+        finally
+        {
+            File.Delete(path);
+        }
+    }
 }

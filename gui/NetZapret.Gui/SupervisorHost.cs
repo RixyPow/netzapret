@@ -344,11 +344,6 @@ internal static class SupervisorHost
                 return 2;
             }
 
-            // Kill switch и защита DNS — до движков: иначе первые секунды до TUN шли бы мимо
-            // него. Живут, пока жив надзор (динамические сессии WFP), — см. KillSwitch.
-            using var killSwitch = EngageKillSwitch(options);
-            using var dnsGuard = killSwitch is null ? DnsGuardKeeper.TryStart(options) : null;
-
             var services = new List<SupervisedService>();
 
             // Десинк — первым: надзор поднимает службы по порядку и ждёт
@@ -423,6 +418,16 @@ internal static class SupervisorHost
                 // Драйверу нужно мгновение, чтобы отпустить фильтр.
                 await Task.Delay(TimeSpan.FromSeconds(1), CancellationToken.None);
             }
+
+            // Kill switch и защита DNS — после сборки командной строки winws2,
+            // но строго до запуска движков в supervisor.RunAsync. В AddWinws
+            // вызывается TunnelEndpoints.Read, который разрешает доменные адреса
+            // серверов через системный резолвер; стоящий раньше блок порта 53
+            // закрывал Dnscache дорогу, и 0 из 9 доменных серверов не попадали
+            // в исключения winws2 (02.12). Живут, пока жив надзор (динамические
+            // сессии WFP), — см. KillSwitch.
+            using var killSwitch = EngageKillSwitch(options);
+            using var dnsGuard = killSwitch is null ? DnsGuardKeeper.TryStart(options) : null;
 
             var supervisor = new ProcessSupervisor(services, new SupervisorOptions
             {

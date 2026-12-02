@@ -32,7 +32,9 @@ namespace NetZapret.Proxy;
 /// </remarks>
 public static class TunnelEndpoints
 {
-    private static readonly TimeSpan ResolveTimeout = TimeSpan.FromSeconds(2);
+    private static readonly TimeSpan ResolveTimeout = TimeSpan.FromSeconds(3);
+    private static readonly TimeSpan SystemLookupTimeout = TimeSpan.FromMilliseconds(1500);
+    private static readonly HttpClient FallbackHttp = new();
 
     /// <summary>Адреса серверов из конфига sing-box; не прочитался — пусто.</summary>
     /// <param name="first">
@@ -45,7 +47,18 @@ public static class TunnelEndpoints
     /// <summary>Адреса серверов из конфига sing-box; не прочитался — пусто.</summary>
     /// <param name="configPath">Конфиг sing-box.</param>
     /// <param name="first">Теги выходов, чьи адреса идут первыми, по порядку (<see cref="Hosts(JsonNode?, IReadOnlyList{string})"/>).</param>
-    public static IReadOnlyList<IPAddress> Read(string configPath, IReadOnlyList<string> first)
+    public static IReadOnlyList<IPAddress> Read(string configPath, IReadOnlyList<string> first) =>
+        Read(configPath, first, systemResolve: null, fallbackResolve: null);
+
+    /// <summary>
+    /// Разрешает серверы с запасным DoH/TCP-резолвом на случай отказа системного DNS
+    /// (подмена UDP/53 на НСДИ, кэш fakeip или активный WFP на порт 53).
+    /// </summary>
+    internal static IReadOnlyList<IPAddress> Read(
+        string configPath,
+        IReadOnlyList<string> first,
+        Func<string, CancellationToken, Task<IPAddress[]>>? systemResolve,
+        Func<string, CancellationToken, Task<IPAddress[]>>? fallbackResolve)
     {
         JsonNode? config;
 
@@ -58,11 +71,15 @@ public static class TunnelEndpoints
             return [];
         }
 
+        using var budget = new CancellationTokenSource(ResolveTimeout);
+        var system = systemResolve ?? Dns.GetHostAddressesAsync;
+        var fallback = fallbackResolve ?? ResolveByDohAsync;
+
         // Порядок серверов сохраняется: готовый адрес — уже решённая задача.
         var lookups = Hosts(config, first)
             .Select(host => IPAddress.TryParse(host, out var address)
-                ? Task.FromResult(new[] { address })
-                : Dns.GetHostAddressesAsync(host))
+                ? Task.FromResult(Usable([address]))
+                : ResolveHostAsync(host, system, fallback, budget.Token))
             .ToList();
 
         try
@@ -73,18 +90,67 @@ public static class TunnelEndpoints
         {
             // Не разрешилось — этот сервер десинк по-прежнему видит, и только.
         }
+        finally
+        {
+            budget.Cancel();
+        }
 
-        var result = lookups
+        return lookups
             .Where(l => l.IsCompletedSuccessfully)
-            .SelectMany(l => l.Result);
-
-        return result
-            .Select(a => a.IsIPv4MappedToIPv6 ? a.MapToIPv4() : a)
-            .Where(a => a.AddressFamily is AddressFamily.InterNetwork or AddressFamily.InterNetworkV6)
-            .Where(a => !IPAddress.IsLoopback(a) && !a.Equals(IPAddress.Any) && !a.Equals(IPAddress.IPv6Any))
+            .SelectMany(l => l.Result)
             .Distinct()
             .ToList();
     }
+
+    private static async Task<IPAddress[]> ResolveHostAsync(
+        string host,
+        Func<string, CancellationToken, Task<IPAddress[]>> systemResolve,
+        Func<string, CancellationToken, Task<IPAddress[]>> fallbackResolve,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            using var systemLimit = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            systemLimit.CancelAfter(SystemLookupTimeout);
+
+            var usable = Usable(await systemResolve(host, systemLimit.Token).ConfigureAwait(false));
+            if (usable.Length > 0)
+                return usable;
+        }
+        catch (Exception) when (!cancellationToken.IsCancellationRequested)
+        {
+            // Системный резолвер не ответил или закрыт — пробуем прямой DoH по IP.
+        }
+
+        if (cancellationToken.IsCancellationRequested)
+            return [];
+
+        try
+        {
+            return Usable(await fallbackResolve(host, cancellationToken).ConfigureAwait(false));
+        }
+        catch (Exception)
+        {
+            return [];
+        }
+    }
+
+    private static async Task<IPAddress[]> ResolveByDohAsync(string host, CancellationToken cancellationToken)
+    {
+        var text = await DohResolver.ResolveByIpAsync(host, FallbackHttp, cancellationToken).ConfigureAwait(false);
+        return IPAddress.TryParse(text, out var address) ? [address] : [];
+    }
+
+    private static IPAddress[] Usable(IEnumerable<IPAddress> addresses) =>
+        addresses
+            .Select(a => a.IsIPv4MappedToIPv6 ? a.MapToIPv4() : a)
+            .Where(a => a.AddressFamily is AddressFamily.InterNetwork or AddressFamily.InterNetworkV6)
+            .Where(a => !IPAddress.IsLoopback(a)
+                && !a.Equals(IPAddress.Any)
+                && !a.Equals(IPAddress.IPv6Any)
+                && !TunnelHealth.IsFakeIp(a))
+            .Distinct()
+            .ToArray();
 
     /// <summary>
     /// Диапазон подменных адресов IPv4 из конфига движка; нет его — <c>null</c>.

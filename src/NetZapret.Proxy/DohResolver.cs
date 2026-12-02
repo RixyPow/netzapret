@@ -97,6 +97,57 @@ public static class DohResolver
         return (await TcpAddressesAsync(host, cancellationToken)).FirstOrDefault();
     }
 
+    private static readonly string[] IpEndpoints =
+    [
+        "https://1.1.1.1/dns-query",
+        "https://8.8.4.4/resolve",
+    ];
+
+    /// <summary>
+    /// Первый адрес IPv4 без обращения к системному DNS — только DoH по IP и TCP/53.
+    /// </summary>
+    /// <remarks>
+    /// Нужен, когда системный резолвер уже не ответил или закрыт правилами WFP
+    /// (<see cref="TunnelEndpoints.Read(string, IReadOnlyList{string})"/>):
+    /// спрашивать доменные DoH-адреса вроде <c>cloudflare-dns.com</c> в такой момент
+    /// бесполезно, они снова упрутся в системный DNS.
+    /// </remarks>
+    internal static async Task<string?> ResolveByIpAsync(
+        string host,
+        HttpClient http,
+        CancellationToken cancellationToken)
+    {
+        if (IPAddress.TryParse(host, out var literal))
+            return literal.ToString();
+
+        foreach (var endpoint in IpEndpoints)
+        {
+            try
+            {
+                using var request = new HttpRequestMessage(
+                    HttpMethod.Get,
+                    $"{endpoint}?name={Uri.EscapeDataString(host)}&type=A");
+
+                request.Headers.Accept.Add(new("application/dns-json"));
+
+                using var response = await http.SendAsync(request, cancellationToken).ConfigureAwait(false);
+
+                if (!response.IsSuccessStatusCode)
+                    continue;
+
+                var json = await response.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
+
+                if (FirstAddress(json) is { } address && !IsStub(address))
+                    return address;
+            }
+            catch (Exception) when (!cancellationToken.IsCancellationRequested)
+            {
+            }
+        }
+
+        return (await TcpAddressesAsync(host, cancellationToken).ConfigureAwait(false)).FirstOrDefault();
+    }
+
     /// <summary>
     /// Текст записи HTTPS имени (тип 65) — первой из ответа; <c>null</c> — её нет
     /// или резолверы не ответили.
