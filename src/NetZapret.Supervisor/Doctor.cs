@@ -898,14 +898,14 @@ public static class Doctor
         return lines;
     }
 
-    private static IReadOnlyList<DoctorCheck> Mods()
+    public static IReadOnlyList<DoctorCheck> Mods(string? modsDirectory = null, string? statePath = null)
     {
-        var installed = ModDiscovery.Scan();
+        var installed = ModDiscovery.Scan(modsDirectory);
 
         if (installed.Count == 0)
             return [];
 
-        var state = ModsState.Load();
+        var state = ModsState.Load(statePath);
         var lines = new List<DoctorCheck>();
 
         foreach (var mod in installed)
@@ -929,7 +929,18 @@ public static class Doctor
 
             if (!enabled)
             {
-                lines.Add(Ok($"Мод «{mod.DisplayName}»{version} ({trustName}): выключен."));
+                lines.Add(Ok(mod.HasCode
+                    ? $"Мод «{mod.DisplayName}»{version} ({trustName}): выключен."
+                    : $"Контентный мод «{mod.DisplayName}»{version}: выключен."));
+                continue;
+            }
+
+            if (!mod.HasCode)
+            {
+                var desc = mod.Content.Describe();
+                lines.Add(Ok(string.IsNullOrEmpty(desc)
+                    ? $"Контентный мод «{mod.DisplayName}»{version}: включён."
+                    : $"Контентный мод «{mod.DisplayName}»{version}: включён ({desc})."));
                 continue;
             }
 

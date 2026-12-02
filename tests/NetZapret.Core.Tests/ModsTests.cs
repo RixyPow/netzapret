@@ -559,6 +559,48 @@ public sealed class ModsTests : IDisposable
     }
 
     [Fact]
+    public void DoctorAndSupportReportHandleContentOnlyModsAndTamperedDll()
+    {
+        var modsDir = Path.Combine(_root, "mods");
+        var statePath = Path.Combine(_root, "config", "mods.json");
+        var staging = Path.Combine(_root, "runtime", "staging");
+
+        // 1. Контентный мод без .dll: включён -> в Doctor должен быть Ok без ложной тревоги про хэш,
+        //    в SupportReport -> "вид: контент", без "хэш подтверждён: нет".
+        var contentZip = Path.Combine(_root, "content-only-doc.nzmod");
+        using (var z = ZipFile.Open(contentZip, ZipArchiveMode.Create))
+        {
+            WriteZipEntry(z, "mod.json", """{"id":"content-doc","name":"Контент-док","version":"1.0.0","author":"Tester","apiVersion":1}""");
+            WriteZipEntry(z, "presets/p.txt", "--filter-tcp=443\n");
+        }
+        Assert.True(ModInstaller.InstallFromArchive(contentZip, ModTrust.Unverified, false, false, null, modsDir, statePath, staging).Ok);
+        ModsState.Load(statePath).WithEnabled("content-doc", true).Save(statePath);
+
+        // 2. Мод с кодом, у которого подменили .dll на диске -> Warn в Doctor.
+        var codeZip = CreateModZip("tamper-doc.nzmod", "tamper-doc", "1.0.0", "Tamper.dll", "orig-bytes");
+        Assert.True(ModInstaller.InstallFromArchive(codeZip, ModTrust.Official, false, true, null, modsDir, statePath, staging).Ok);
+        File.WriteAllText(Path.Combine(modsDir, "tamper-doc", "Tamper.dll"), "tampered-bytes");
+
+        var checks = Doctor.Mods(modsDir, statePath);
+        var contentLine = Assert.Single(checks, c => c.Text.Contains("Контент-док"));
+        Assert.Equal(DoctorLevel.Ok, contentLine.Level);
+        Assert.DoesNotContain("файл сборки изменился", contentLine.Text);
+
+        var tamperLine = Assert.Single(checks, c => c.Text.Contains("tamper-doc"));
+        Assert.Equal(DoctorLevel.Warn, tamperLine.Level);
+        Assert.Contains("файл сборки изменился", tamperLine.Text);
+
+        var report = SupportReport.Create("1.7.0", root: _root, directory: Path.Combine(_root, "reports"), machine: false);
+        using var archive = ZipFile.OpenRead(report.Path);
+        using var reader = new StreamReader(archive.GetEntry("mods.txt")!.Open());
+        var text = reader.ReadToEnd();
+        Assert.Contains("content-doc", text);
+        Assert.Contains("вид: контент", text);
+        Assert.Contains("tamper-doc", text);
+        Assert.Contains("хэш подтверждён: нет", text);
+    }
+
+    [Fact]
     public void EngineHealthBypassIgnoresFaultedModServices()
     {
         var state = new SupervisorState

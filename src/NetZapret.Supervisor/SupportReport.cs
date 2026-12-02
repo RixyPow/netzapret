@@ -244,7 +244,18 @@ public static class SupportReport
             if (m is not null)
                 sb.Append($" ({m.Name}, v{m.Version}, автор: {m.Author}, api: {m.ApiVersion})");
 
-            sb.Append($" | доверие: {trust} | включён: {(enabled ? "да" : "нет")} | хэш подтверждён: {(hashOk ? "да" : "нет")}");
+            if (mod.HasCode)
+            {
+                sb.Append($" | доверие: {trust} | включён: {(enabled ? "да" : "нет")} | хэш подтверждён: {(hashOk ? "да" : "нет")}");
+            }
+            else
+            {
+                var desc = mod.Content.Describe();
+                sb.Append($" | вид: контент{(string.IsNullOrEmpty(desc) ? string.Empty : $" ({desc})")} | включён: {(enabled ? "да" : "нет")}");
+            }
+
+            if (m?.RunInSupervisor == true)
+                sb.Append(" | супервизор: да");
 
             if (mod.EntrySha256 is { Length: >= 12 } sha)
                 sb.Append($" | sha256: {sha[..12]}…");

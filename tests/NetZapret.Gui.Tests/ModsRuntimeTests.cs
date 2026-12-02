@@ -484,4 +484,113 @@ public sealed class ModsRuntimeTests
             try { Directory.Delete(temp, recursive: true); } catch (Exception) { }
         }
     }
+
+    [Fact]
+    public void TamperedDllIsRefusedByBothModRuntimeAndSupervisorModHost()
+    {
+        var temp = Path.Combine(Path.GetTempPath(), "nz-mod-tamper-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(temp);
+
+        try
+        {
+            var archivePath = CreateSampleArchive(temp);
+            var modsDir = Path.Combine(temp, "mods");
+            var statePath = Path.Combine(temp, "config", "mods.json");
+            var staging = Path.Combine(temp, "runtime", "staging");
+
+            Assert.True(ModInstaller.InstallFromArchive(archivePath, ModTrust.Official, false, true, null, modsDir, statePath, staging).Ok);
+
+            // Подменяем SampleMod.dll на диске после установки и подтверждения.
+            var dllPath = Path.Combine(modsDir, "sample-mod", "SampleMod.dll");
+            using (var fs = File.Open(dllPath, FileMode.Append))
+                fs.WriteByte(0x00);
+
+            // 1. Супервизор обязан отказать в загрузке подменённой сборки.
+            var supHost = new SupervisorModHost(modsDir, statePath, Path.Combine(temp, "runtime", "mods-services.json"), _ => { });
+            supHost.Load(noMods: false);
+            Assert.Equal(0, supHost.LoadedCount);
+
+            // 2. ModRuntime обязан пропустить сборку и пометить HashTrusted == false.
+            var logs = new List<string>();
+            var runtime = new ModRuntime(
+                modsDirectory: modsDir,
+                statePath: statePath,
+                crashLockPath: Path.Combine(temp, "runtime", "mods-loading.lock"),
+                stagingRoot: staging,
+                log: logs.Add,
+                stagedServicesPath: Path.Combine(temp, "runtime", "mods-services.json"));
+
+            runtime.Startup(noMods: false);
+            var entry = Assert.Single(runtime.Entries);
+            Assert.False(entry.Active);
+            Assert.False(entry.HashTrusted);
+            Assert.Empty(runtime.ActiveTabs);
+            Assert.Contains(logs, l => l.Contains("изменился файл сборки", StringComparison.OrdinalIgnoreCase));
+        }
+        finally
+        {
+            try { Directory.Delete(temp, recursive: true); } catch (Exception) { }
+        }
+    }
+
+    [Fact]
+    public async Task PrepareSetsSafeModeBeforeLoadAndConcurrentReadsStayThreadSafe()
+    {
+        var temp = Path.Combine(Path.GetTempPath(), "nz-mod-conc-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(temp);
+        var prevDisabled = ModContent.Disabled;
+
+        try
+        {
+            var archivePath = CreateSampleArchive(temp);
+            var modsDir = Path.Combine(temp, "mods");
+            var statePath = Path.Combine(temp, "config", "mods.json");
+            var lockPath = Path.Combine(temp, "runtime", "mods-loading.lock");
+            var staging = Path.Combine(temp, "runtime", "staging");
+            var stagedServices = Path.Combine(temp, "runtime", "mods-services.json");
+
+            // 1. Двухфазный старт: Prepare(noMods: true) сразу ставит SafeMode и ModContent.Disabled.
+            var safeRuntime = new ModRuntime(modsDir, statePath, lockPath, staging, _ => { }, stagedServicesPath: stagedServices);
+            safeRuntime.Prepare(noMods: true);
+            Assert.True(safeRuntime.SafeMode);
+            Assert.True(ModContent.Disabled);
+            safeRuntime.LoadEnabledMods();
+            Assert.Empty(safeRuntime.ActiveTabs);
+
+            // 2. Потокобезопасность: параллельные чтения RunDoctorChecks / ApplySingBoxHooks / ActiveTabs
+            //    одновременно с Enable / Disable не должны бросать InvalidOperationException.
+            var runtime = new ModRuntime(modsDir, statePath, lockPath, staging, _ => { }, stagedServicesPath: stagedServices);
+            runtime.Prepare(noMods: false);
+            runtime.LoadEnabledMods();
+            Assert.True(runtime.InstallFromFile(archivePath).Ok);
+            Assert.True(runtime.Enable("sample-mod", confirmedByUser: true).Ok);
+
+            using var cts = new CancellationTokenSource();
+            var readerTask = Task.Run(() =>
+            {
+                while (!cts.IsCancellationRequested)
+                {
+                    _ = runtime.RunDoctorChecks();
+                    _ = runtime.ApplySingBoxHooks("""{"outbounds":[]}""", OperatingMode.Selective, dnsOnly: false);
+                    _ = runtime.ActiveTabs;
+                    _ = runtime.ActiveHomeActions;
+                }
+            });
+
+            for (int i = 0; i < 15; i++)
+            {
+                runtime.Disable("sample-mod");
+                Assert.True(runtime.Enable("sample-mod", confirmedByUser: true).Ok);
+            }
+
+            cts.Cancel();
+            await readerTask;
+            runtime.ShutdownAll();
+        }
+        finally
+        {
+            ModContent.Disabled = prevDisabled;
+            try { Directory.Delete(temp, recursive: true); } catch (Exception) { }
+        }
+    }
 }

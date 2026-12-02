@@ -170,6 +170,12 @@ public partial class App : Application
             return;
         }
 
+        // При --no-mods отключаем контент модов (правила, темы, пресеты) сразу,
+        // до первых чтений правил (ProgramRoutes.Prune) и до применения темы (Themes.Apply).
+        bool noMods = e.Args.Contains(Mods.ModRuntime.NoModsSwitch);
+        if (noMods)
+            Core.Mods.ModContent.Disabled = true;
+
         // Остатки прошлого обновления и разбор журнала неудачной подмены —
         // в фоне: удаление ~110 МБ отстойника не должно задерживать показ окна.
         // Сценарий подмены не может стереть свой каталог, поэтому убирает его
@@ -311,17 +317,9 @@ public partial class App : Application
             Shutdown(0);
         }));
 
-        // До создания окна: иначе оно мигнёт тёмным и перекрасится на глазах.
-        //
-        // И до ветки трея, а не после. Прежде тема ставилась ниже неё, и при
-        // автозапуске (--tray) её не ставил никто: окно, открытое из трея,
-        // выходило в палитре по умолчанию, какую бы тему человек ни выбрал.
-        // Найдено 24.09, когда меню трея стало брать цвета темы.
-        Themes.Apply(startupSettings?.Theme, startupSettings);
-
-        // Моды загружаются после темы и до создания окна: их вкладки сразу
-        // попадают в боковое меню, а отложенные удаления/обновления срабатывают
-        // до загрузки любых сторонних сборок.
+        // Фаза 1 модов — ДО применения темы: выполняем отложенные удаления/обновления
+        // (до того, как Themes.Apply откроет файлы тем модов) и проверяем предохранитель
+        // прошлого сбоя, чтобы при сбое или --no-mods темы модов не применялись.
         Mods.ModRuntime.AttachApplicationHost(
             openSection: section => Dispatcher.Invoke(() =>
             {
@@ -332,8 +330,20 @@ public partial class App : Application
             {
                 Windows.OfType<MainWindow>().FirstOrDefault()?.OfferRestart(reason);
             }));
+        Mods.ModRuntime.Current.Prepare(noMods);
+
+        // До создания окна: иначе оно мигнёт тёмным и перекрасится на глазах.
+        //
+        // И до ветки трея, а не после. Прежде тема ставилась ниже неё, и при
+        // автозапуске (--tray) её не ставил никто: окно, открытое из трея,
+        // выходило в палитре по умолчанию, какую бы тему человек ни выбрал.
+        // Найдено 24.09, когда меню трея стало брать цвета темы.
+        Themes.Apply(startupSettings?.Theme, startupSettings);
+
+        // Фаза 2 модов — ПОСЛЕ темы и ДО создания окна: IsDarkTheme уже актуален,
+        // а зарегистрированные вкладки и кнопки сразу попадают в боковое меню.
         Themes.Changed += Mods.ModRuntime.Current.NotifyThemeChanged;
-        Mods.ModRuntime.Current.Startup(noMods: e.Args.Contains(Mods.ModRuntime.NoModsSwitch));
+        Mods.ModRuntime.Current.LoadEnabledMods();
 
         // «Замерить все» само через минуту — если включено в «Настройках
         // туннеля» (владелец 07.10). И при запуске в трей, и с окном.
