@@ -408,6 +408,176 @@ public sealed class SupportReportTests : IDisposable
         Assert.Contains("пропущено строк: 4970", excerpt);
     }
 
+    [Fact]
+    public void ExcerptForLogKeepsHeadLatestLaunchAndTail()
+    {
+        var lines = Enumerable.Range(1, 2000).Select(i => $"строка {i}").ToArray();
+        lines[899] = $"{SupervisedService.LaunchMarker}winws2 (PID 42, 2026-12-03 02:00:00) ===";
+        lines[904] = "первая ошибка текущего запуска";
+
+        var excerpt = SupportReport.ExcerptForLog(string.Join('\n', lines), head: 10, launch: 20, tail: 30);
+
+        Assert.Contains("строка 1\n", excerpt);
+        Assert.Contains(SupervisedService.LaunchMarker + "winws2", excerpt);
+        Assert.Contains("первая ошибка текущего запуска", excerpt);
+        Assert.Contains("строка 2000", excerpt);
+        Assert.DoesNotContain("строка 500\n", excerpt);
+        Assert.DoesNotContain("строка 1500\n", excerpt);
+
+        // Когда старт последнего запуска близко к хвосту — строки не дублируются.
+        var nearTail = Enumerable.Range(1, 500).Select(i => $"строка {i}").ToArray();
+        nearTail[465] = $"{SupervisedService.LaunchMarker}sing-box (PID 99, 2026-12-03 02:10:00) ===";
+        var merged = SupportReport.ExcerptForLog(string.Join('\n', nearTail), head: 10, launch: 20, tail: 30);
+
+        Assert.Contains("строка 470", merged);
+        Assert.Equal(1, merged.Split("строка 471").Length - 1);
+    }
+
+    [Fact]
+    public void NewDiagnosticFilesAreInTheReportAndSanitized()
+    {
+        Directory.CreateDirectory(Path.Combine(_root, "logs"));
+        File.WriteAllText(Path.Combine(_root, "logs", "gui.log"),
+            $"2026-12-03 01:00:00  InvalidOperationException: gui boom {Uuid}\n");
+
+        File.WriteAllText(Path.Combine(_root, "runtime", "dnscrypt-proxy.log"), "dnscrypt listening on 127.0.0.1:53530\n");
+        File.WriteAllText(Path.Combine(_root, "runtime", "dnscrypt-proxy.log.1"), "dnscrypt old generation\n");
+        File.WriteAllText(Path.Combine(_root, "runtime", "tg-proxy-tune.json"), """{"Direct":true,"DirectMs":120}""");
+        File.WriteAllText(Path.Combine(_root, "runtime", "tg-ws-proxy-state.json"), $$"""
+            {
+              "SupervisorProcessId": 999999,
+              "StartedAt": "2026-12-03T01:00:00+03:00",
+              "UpdatedAt": "2026-12-03T01:05:00+03:00",
+              "Services": [
+                { "Name": "tg-ws-proxy", "Health": 1, "RestartCount": 2 }
+              ]
+            }
+            """);
+        File.WriteAllText(Path.Combine(_root, "runtime", "desync-own.json"), """[{"Name":"pass"}]""");
+        File.WriteAllText(Path.Combine(_root, "runtime", "desync-ipset-off.txt"), "photon-network.txt\n");
+        File.WriteAllText(Path.Combine(_root, "runtime", "desync-udp-off.txt"), "43.229.64.0/22\n");
+        File.WriteAllText(Path.Combine(_root, "runtime", "winws2-args.txt"), "Пресет: Test\n--wf-tcp-out=80,443\n");
+        File.WriteAllText(Path.Combine(_root, "runtime", "resolver-verdicts.json"), """{"8.8.4.4":{"Kind":"UdpSpoofed"}}""");
+        File.WriteAllText(Path.Combine(_root, "runtime", "dns-provider-addresses.json"), """{"dns.comss.one":{"Address":"45.8.146.108"}}""");
+        File.WriteAllText(Path.Combine(_root, "runtime", "pin-suspects.json"), """["31.58.216.201"]""");
+        File.WriteAllText(Path.Combine(_root, "runtime", "singbox.json.router-dns-state.json"), """{"RequestedRouterAddress":null}""");
+
+        var reach = Path.Combine(_root, "runtime", "reach");
+        Directory.CreateDirectory(reach);
+        File.WriteAllText(Path.Combine(reach, "reach-19001.log"), "WARN reach timeout\n");
+        File.WriteAllText(Path.Combine(reach, "reach-19001.json"), $"{{\"private_key\": \"{Uuid}\"}}");
+
+        // Свой DNS: нестандартный путь DoH (как NextDNS/ControlD ID) обязан быть скрыт.
+        File.WriteAllText(Path.Combine(_root, "config", "dns.user.json"), """
+            [
+              { "name": "NextPrivate", "address": "45.90.28.0", "dohName": "dns.nextdns.io", "dohPath": "/SecretProfile99" },
+              { "name": "Standard", "address": "9.9.9.9", "dohName": "dns.quad9.net", "dohPath": "/dns-query" }
+            ]
+            """);
+
+        var result = SupportReport.Create("1.7.0 (1)", root: _root);
+        var text = ReadAll(result.Path);
+
+        foreach (var expected in new[]
+        {
+            "gui.log", "dnscrypt-proxy.log", "dnscrypt-proxy.1.log",
+            "tg-ws-proxy-state.json", "tg-proxy-tune.json",
+            "desync-own.json", "desync-ipset-off.txt", "desync-udp-off.txt", "winws2-args.txt",
+            "resolver-verdicts.json", "dns-provider-addresses.json", "pin-suspects.json", "router-dns-state.json",
+            "reach/reach-19001.log", "dns-user.txt",
+        })
+        {
+            Assert.Contains(expected, result.Files);
+        }
+
+        Assert.DoesNotContain(result.Files, f => f.Contains("reach-19001.json", StringComparison.Ordinal));
+        Assert.DoesNotContain(Uuid, text);
+        Assert.DoesNotContain("SecretProfile99", text);
+        Assert.Contains("gui boom", text);
+        Assert.Contains("dnscrypt listening", text);
+        Assert.Contains("Прокси Telegram (отдельно)", text);
+        Assert.Contains("NextPrivate: 45.90.28.0 · DoH dns.nextdns.io/<скрыт>", text);
+        Assert.Contains("Standard: 9.9.9.9 · DoH dns.quad9.net/dns-query", text);
+    }
+
+    [Fact]
+    public void SingBoxSummaryShowsPortsAndStalenessWithoutLeakingSecrets()
+    {
+        var configPath = Path.Combine(_root, "runtime", "singbox.json");
+        var settingsPath = Path.Combine(_root, "config", "netzapret.json");
+
+        File.WriteAllText(configPath, $$"""
+            {
+              "experimental": {
+                "clash_api": { "external_controller": "127.0.0.1:9091", "secret": "SUPER_CLASH_SECRET", "default_mode": "rule" }
+              },
+              "inbounds": [
+                { "type": "tun", "tag": "tun-in", "interface_name": "sing-tun", "mtu": 1400, "auto_route": true, "stack": "system" },
+                { "type": "socks", "tag": "health-in", "listen": "127.0.0.1", "listen_port": 18081, "users": [{ "username": "u", "password": "HEALTH_PASSWORD" }] }
+              ],
+              "outbounds": [
+                { "type": "vless", "tag": "secret-node", "server": "198.51.100.77", "uuid": "{{Uuid}}" },
+                { "type": "direct", "tag": "direct" }
+              ],
+              "endpoints": [
+                { "type": "wireguard", "tag": "wg-node", "private_key": "WG_PRIVATE_SECRET" }
+              ],
+              "route": {
+                "final": "direct",
+                "auto_detect_interface": true,
+                "rules": [{ "action": "sniff" }, { "outbound": "direct" }]
+              }
+            }
+            """);
+        File.WriteAllText(settingsPath, """{"DnsVia":"Auto"}""");
+        File.SetLastWriteTime(configPath, DateTime.Now.AddMinutes(-10));
+        File.SetLastWriteTime(settingsPath, DateTime.Now);
+
+        var result = SupportReport.Create("1.7.0 (1)", root: _root);
+        var text = ReadAll(result.Path);
+
+        Assert.Contains("Clash API: 127.0.0.1:9091, default_mode=rule", text);
+        Assert.Contains("tun(sing-tun, mtu=1400, auto_route, system)", text);
+        Assert.Contains("socks[health-in] 127.0.0.1:18081", text);
+        Assert.Contains("Выходы по типам:", text);
+        Assert.Contains("Маршруты: правил 2, final=direct, auto_detect_interface=да", text);
+        Assert.Contains("настройки менялись позже", text);
+
+        // Ни ключей, ни паролей, ни адреса сервера из singbox.json в отчёте нет.
+        Assert.DoesNotContain("SUPER_CLASH_SECRET", text);
+        Assert.DoesNotContain("HEALTH_PASSWORD", text);
+        Assert.DoesNotContain("WG_PRIVATE_SECRET", text);
+        Assert.DoesNotContain("198.51.100.77", text);
+        Assert.DoesNotContain(Uuid, text);
+    }
+
+    [Fact]
+    public void WinwsArgsSnapshotHidesServerIpsAndProxyCredentialsAreStripped()
+    {
+        var serverV4 = System.Net.IPAddress.Parse("198.51.100.42");
+        var serverV6 = System.Net.IPAddress.Parse("2001:db8::99");
+        var args = new[]
+        {
+            "--wf-tcp-out=80,443",
+            "--wf-raw-filter=(ip.DstAddr=198.51.100.42 or ipv6.DstAddr=2001:db8::99 or ip.DstAddr=172.19.0.1 ? false : true)",
+            "--lua-desync=fake:blob=fake_default_tls",
+        };
+
+        var snapshot = NetZapret.Zapret.WinwsCommandLine.FormatArgsSnapshot("Universal V13", args, [serverV4, serverV6]);
+
+        Assert.Contains("Пресет: Universal V13", snapshot);
+        Assert.Contains("--wf-tcp-out=80,443", snapshot);
+        Assert.Contains("172.19.0.1", snapshot);
+        Assert.Contains("<server-ip>", snapshot);
+        Assert.DoesNotContain("198.51.100.42", snapshot);
+        Assert.DoesNotContain("2001:db8::99", snapshot);
+
+        var cleaned = NetworkSnapshot.StripProxyCredentials("http=alice:secret123@127.0.0.1:8080;https=bob:pw@127.0.0.1:8443");
+        Assert.DoesNotContain("secret123", cleaned);
+        Assert.DoesNotContain("bob:pw", cleaned);
+        Assert.Contains("http=<учётка скрыта>@127.0.0.1:8080;https=<учётка скрыта>@127.0.0.1:8443", cleaned);
+    }
+
     private static string ReadAll(string zip)
     {
         using var archive = ZipFile.OpenRead(zip);

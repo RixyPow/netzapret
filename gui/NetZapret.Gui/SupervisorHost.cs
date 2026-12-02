@@ -878,6 +878,9 @@ internal static class SupervisorHost
 
         Console.WriteLine($"Пресет: {preset.Name} ({arguments.Count} аргументов)");
 
+        // Снимок аргументов без IP серверов подписки — для разбора отчётов по десинку.
+        WinwsCommandLine.WriteArgsSnapshot(preset.Name, arguments, servers);
+
         // Пресет с --writable (Zapret GUI «white sni») требует родительскую
         // папку — у нас её нет, и без неё winws2 не поднимается (08.10).
         WinwsCommandLine.PrepareWritable(arguments, paths.Root);

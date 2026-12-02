@@ -1,7 +1,11 @@
+using System.Diagnostics;
 using System.Net;
 using System.Net.NetworkInformation;
 using System.Net.Sockets;
+using System.Runtime.InteropServices;
 using System.Text;
+using Microsoft.Win32;
+using NetZapret.Core;
 using NetZapret.Core.Diagnostics;
 using NetZapret.Proxy;
 
@@ -29,10 +33,29 @@ public static class NetworkSnapshot
     /// <summary>Имена для проверки DNS: заблокированное и обычное.</summary>
     private static readonly string[] Probes = ["youtube.com", "discord.com", "ya.ru"];
 
+    /// <summary>Порты, занятость которых проверяется по умолчанию (наши и частые прокси).</summary>
+    private static readonly HashSet<int> DefaultWatchPorts =
+    [
+        TunnelStatus.DefaultClashPort,
+        SingBoxOptions.DefaultHealthPort,
+        LocalProxy.DefaultPort,
+        TgWsProxy.DefaultPort,
+        TgWsProxy.DefaultSocksPort,
+        DnsCrypt.Port,
+        7890,
+        10808,
+    ];
+
     /// <param name="ours">Номера процессов нашего надзора: свой winws2 и sing-box не чужие.</param>
-    public static string Describe(IReadOnlySet<int> ours)
+    public static string Describe(IReadOnlySet<int> ours) => Describe(ours, DefaultWatchPorts);
+
+    /// <param name="ours">Номера процессов нашего надзора: свой winws2 и sing-box не чужие.</param>
+    /// <param name="watchPorts">Какие локальные порты проверять среди слушающих (в дополнение к типовым).</param>
+    public static string Describe(IReadOnlySet<int> ours, IReadOnlySet<int> watchPorts)
     {
         var text = new StringBuilder();
+        var ports = new HashSet<int>(DefaultWatchPorts);
+        ports.UnionWith(watchPorts);
 
         Section(text, "Другие обходы (WinDivert)", () =>
         {
@@ -43,9 +66,17 @@ public static class NetworkSnapshot
                 : others.Select(o => $"{o.Name}: {o.Where}{(o.Running ? ", работает" : ", служба с автозапуском")}");
         });
 
+        Section(text, "Драйверы WinDivert", WinDivertDrivers);
+
         Section(text, "VPN-клиенты рядом", () => Clients(ours));
 
+        Section(text, "Системный прокси Windows", SystemProxy);
+
         Section(text, "Сетевые адаптеры", Adapters);
+
+        Section(text, "Маршруты по умолчанию и TUN", DefaultRoutes);
+
+        Section(text, "Слушающие локальные порты (наши и типовые прокси)", () => ListeningPorts(ours, ports));
 
         Section(text, "DNS: системный и честный (DoH)", Resolution);
 
@@ -88,13 +119,42 @@ public static class NetworkSnapshot
                      .OrderByDescending(n => n.OperationalStatus == OperationalStatus.Up))
         {
             var dns = string.Empty;
+            var ipv6 = string.Empty;
 
             try
             {
-                var servers = nic.GetIPProperties().DnsAddresses.Select(a => a.ToString()).ToList();
+                var props = nic.GetIPProperties();
+                var servers = props.DnsAddresses.Select(a => a.ToString()).ToList();
 
                 if (servers.Count > 0)
                     dns = " · DNS " + string.Join(", ", servers);
+
+                if (nic.OperationalStatus == OperationalStatus.Up)
+                {
+                    bool hasGlobalV6 = false;
+                    bool hasUlaV6 = false;
+
+                    foreach (var unicast in props.UnicastAddresses)
+                    {
+                        if (unicast.Address.AddressFamily != AddressFamily.InterNetworkV6)
+                            continue;
+
+                        var b = unicast.Address.GetAddressBytes();
+
+                        if (unicast.Address.IsIPv6LinkLocal || unicast.Address.Equals(IPAddress.IPv6Loopback))
+                            continue;
+
+                        if ((b[0] & 0xFE) == 0xFC)
+                            hasUlaV6 = true;
+                        else
+                            hasGlobalV6 = true;
+                    }
+
+                    if (hasGlobalV6)
+                        ipv6 = " · глобальный IPv6";
+                    else if (hasUlaV6)
+                        ipv6 = " · ULA IPv6";
+                }
             }
             catch (NetworkInformationException)
             {
@@ -110,7 +170,7 @@ public static class NetworkSnapshot
                 continue;
 
             yield return $"{nic.Name} — {nic.Description} · {Status(nic.OperationalStatus)}"
-                + (tunnel ? " · туннель" : string.Empty) + dns;
+                + (tunnel ? " · туннель" : string.Empty) + ipv6 + dns;
         }
     }
 
@@ -166,4 +226,398 @@ public static class NetworkSnapshot
             return null;
         }
     }
+
+    /// <summary>
+    /// Состояние служб драйвера WinDivert (наш «Monkey» и чужие «WinDivert» / «WinDivert14»).
+    /// </summary>
+    /// <remarks>
+    /// Только чтение через SCM (<c>SERVICE_QUERY_STATUS</c>, прав администратора не требует).
+    /// При коде 433 у winws2 сразу видно, какой драйвер остался висеть в системе.
+    /// </remarks>
+    private static IEnumerable<string> WinDivertDrivers()
+    {
+        var scm = OpenSCManagerW(null, null, ScManagerConnect);
+
+        if (scm == IntPtr.Zero)
+            return ["SCM не открылся"];
+
+        try
+        {
+            var found = new List<string>();
+
+            foreach (var name in new[] { "Monkey", "WinDivert", "WinDivert14" })
+            {
+                var svc = OpenServiceW(scm, name, ServiceQueryStatus);
+
+                if (svc == IntPtr.Zero)
+                    continue;
+
+                try
+                {
+                    if (QueryServiceStatus(svc, out var status))
+                    {
+                        var word = status.CurrentState switch
+                        {
+                            1 => "остановлена",
+                            2 => "запускается",
+                            3 => "останавливается",
+                            4 => "работает",
+                            7 => "на паузе",
+                            _ => $"состояние {status.CurrentState}",
+                        };
+                        found.Add($"{name}: {word}");
+                    }
+                }
+                finally
+                {
+                    CloseServiceHandle(svc);
+                }
+            }
+
+            return found.Count == 0 ? ["не установлены"] : found;
+        }
+        finally
+        {
+            CloseServiceHandle(scm);
+        }
+    }
+
+    /// <summary>Системный прокси Windows (только чтение реестра текущего пользователя).</summary>
+    private static IEnumerable<string> SystemProxy()
+    {
+        using var key = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Internet Settings");
+
+        if (key is null)
+            return ["не прочитался"];
+
+        bool enabled = key.GetValue("ProxyEnable") is int v && v != 0;
+        var server = key.GetValue("ProxyServer") as string;
+        var pac = key.GetValue("AutoConfigURL") as string;
+        var lines = new List<string>();
+
+        if (enabled)
+            lines.Add($"включён: {(string.IsNullOrWhiteSpace(server) ? "(пусто)" : StripProxyCredentials(server.Trim()))}");
+        else if (!string.IsNullOrWhiteSpace(server))
+            lines.Add($"выключен (сохранён адрес: {StripProxyCredentials(server.Trim())})");
+        else
+            lines.Add("выключен");
+
+        if (!string.IsNullOrWhiteSpace(pac))
+            lines.Add($"PAC (AutoConfigURL): {pac.Trim()}");
+
+        return lines;
+    }
+
+    /// <summary>Убирает «user:pass@» из строки ProxyServer, если прокси задан с паролем.</summary>
+    public static string StripProxyCredentials(string server)
+    {
+        if (!server.Contains('@'))
+            return server;
+
+        var parts = server.Split(';');
+
+        for (int i = 0; i < parts.Length; i++)
+        {
+            var part = parts[i];
+            int at = part.LastIndexOf('@');
+
+            if (at < 0)
+                continue;
+
+            int schemeEnd = part.IndexOf("://", StringComparison.Ordinal);
+            int eq = part.IndexOf('=');
+            int start = schemeEnd >= 0 && schemeEnd < at ? schemeEnd + 3
+                : eq >= 0 && eq < at ? eq + 1
+                : 0;
+            parts[i] = part[..start] + "<учётка скрыта>@" + part[(at + 1)..];
+        }
+
+        return string.Join(';', parts);
+    }
+
+    /// <summary>
+    /// Маршруты по умолчанию и половинные маршруты TUN (<c>0.0.0.0/0</c>, <c>0.0.0.0/1</c>,
+    /// <c>128.0.0.0/1</c>, <c>::/0</c>, <c>::/1</c>, <c>8000::/1</c>) с именами адаптеров и метриками.
+    /// </summary>
+    /// <remarks>
+    /// Адреса шлюзов не пишутся — только факт наличия шлюза или on-link и имя адаптера.
+    /// По ним сразу видно отсутствие маршрута по умолчанию, спор двух TUN и утечку IPv6.
+    /// </remarks>
+    private static IEnumerable<string> DefaultRoutes()
+    {
+        var namesByIndex = InterfaceNamesByIndex();
+        var routes = new List<(string Family, string Prefix, string Hop, string Adapter, uint Metric)>();
+
+        if (GetIpForwardTable2(0, out var tablePtr) != 0 || tablePtr == IntPtr.Zero)
+            return ["не прочитались"];
+
+        try
+        {
+            uint count = (uint)Marshal.ReadInt32(tablePtr, 0);
+
+            // На x64 за uint NumEntries идут 4 байта выравнивания перед NET_LUID (ulong).
+            const int TableOffset = 8;
+            const int RowSize = 104;
+
+            for (uint i = 0; i < count; i++)
+            {
+                var rowPtr = IntPtr.Add(tablePtr, TableOffset + (int)i * RowSize);
+                ushort family = (ushort)Marshal.ReadInt16(rowPtr, 12);
+                byte prefixLen = Marshal.ReadByte(rowPtr, 40);
+
+                if (prefixLen > 1 && prefixLen != 15)
+                    continue;
+
+                if (family == AfInet)
+                {
+                    var dest = ReadIpv4(rowPtr, 16);
+                    var prefix = $"{dest}/{prefixLen}";
+
+                    if (prefix is not ("0.0.0.0/0" or "0.0.0.0/1" or "128.0.0.0/1" or "198.18.0.0/15"))
+                        continue;
+
+                    var nextHop = ReadIpv4(rowPtr, 48);
+                    uint ifIndex = (uint)Marshal.ReadInt32(rowPtr, 8);
+                    uint metric = (uint)Marshal.ReadInt32(rowPtr, 84);
+                    var hop = nextHop.Equals(IPAddress.Any) ? "on-link" : "через шлюз";
+                    var adapter = namesByIndex.TryGetValue(ifIndex, out var n) ? n : $"if#{ifIndex}";
+                    routes.Add(("IPv4", prefix, hop, adapter, metric));
+                }
+                else if (family == AfInet6)
+                {
+                    var dest = ReadIpv6(rowPtr, 20);
+                    var prefix = $"{dest}/{prefixLen}";
+
+                    if (prefix is not ("::/0" or "::/1" or "8000::/1"))
+                        continue;
+
+                    var nextHop = ReadIpv6(rowPtr, 52);
+                    uint ifIndex = (uint)Marshal.ReadInt32(rowPtr, 8);
+                    uint metric = (uint)Marshal.ReadInt32(rowPtr, 84);
+                    var hop = nextHop.Equals(IPAddress.IPv6None) || nextHop.Equals(IPAddress.IPv6Any) ? "on-link" : "через шлюз";
+                    var adapter = namesByIndex.TryGetValue(ifIndex, out var n) ? n : $"if#{ifIndex}";
+                    routes.Add(("IPv6", prefix, hop, adapter, metric));
+                }
+            }
+        }
+        finally
+        {
+            FreeMibTable(tablePtr);
+        }
+
+        if (routes.Count == 0)
+            return ["маршрутов по умолчанию не найдено"];
+
+        return routes
+            .OrderBy(r => r.Family, StringComparer.Ordinal)
+            .ThenBy(r => r.Prefix, StringComparer.Ordinal)
+            .ThenBy(r => r.Metric)
+            .Select(r => $"{r.Family} {r.Prefix} → {r.Adapter} ({r.Hop}, метрика {r.Metric})");
+    }
+
+    /// <summary>
+    /// Процессы, слушающие наши и типовые прокси-порты на локальной машине (TCP IPv4 и IPv6).
+    /// </summary>
+    /// <remarks>
+    /// Разбор #85 (WSAEADDRINUSE): сразу видно, кто занял 9090, 18080, 2080, 1443 или 1080.
+    /// </remarks>
+    private static IEnumerable<string> ListeningPorts(IReadOnlySet<int> ours, IReadOnlySet<int> watchPorts)
+    {
+        var entries = new List<(int Port, string Bind, int Pid)>();
+
+        ReadTcpListeners(AfInet, watchPorts, entries);
+        ReadTcpListeners(AfInet6, watchPorts, entries);
+
+        if (entries.Count == 0)
+            return ["ни один из проверяемых портов не слушается"];
+
+        return entries
+            .Distinct()
+            .OrderBy(e => e.Port)
+            .ThenBy(e => e.Bind, StringComparer.Ordinal)
+            .Select(e =>
+            {
+                var proc = ProcessNameOf(e.Pid);
+                var mine = ours.Contains(e.Pid) ? ", наш" : string.Empty;
+                return $"{e.Bind}:{e.Port} — {proc} (PID {e.Pid}{mine})";
+            });
+    }
+
+    private static void ReadTcpListeners(int family, IReadOnlySet<int> watchPorts, List<(int Port, string Bind, int Pid)> into)
+    {
+        int size = 0;
+        const int TcpTableOwnerPidListener = 3;
+
+        // Первый вызов узнаёт размер буфера (ERROR_INSUFFICIENT_BUFFER = 122).
+        _ = GetExtendedTcpTable(IntPtr.Zero, ref size, true, family, TcpTableOwnerPidListener, 0);
+
+        if (size <= 0)
+            return;
+
+        var buffer = Marshal.AllocHGlobal(size);
+
+        try
+        {
+            if (GetExtendedTcpTable(buffer, ref size, true, family, TcpTableOwnerPidListener, 0) != 0)
+                return;
+
+            int count = Marshal.ReadInt32(buffer, 0);
+
+            if (family == AfInet)
+            {
+                // MIB_TCPROW_OWNER_PID: 6 uint = 24 байта (dwState, dwLocalAddr, dwLocalPort, dwRemoteAddr, dwRemotePort, dwOwningPid).
+                for (int i = 0; i < count; i++)
+                {
+                    int offset = 4 + i * 24;
+                    int port = ReadNetworkPort(Marshal.ReadInt32(buffer, offset + 8));
+
+                    if (!watchPorts.Contains(port))
+                        continue;
+
+                    var ip = ReadIpv4(buffer, offset + 4);
+                    int pid = Marshal.ReadInt32(buffer, offset + 20);
+                    into.Add((port, ip.ToString(), pid));
+                }
+            }
+            else if (family == AfInet6)
+            {
+                // MIB_TCP6ROW_OWNER_PID: LocalAddr(16) + Scope(4) + LocalPort(4) + RemoteAddr(16) + Scope(4) + RemotePort(4) + State(4) + Pid(4) = 56 байт.
+                for (int i = 0; i < count; i++)
+                {
+                    int offset = 4 + i * 56;
+                    int port = ReadNetworkPort(Marshal.ReadInt32(buffer, offset + 20));
+
+                    if (!watchPorts.Contains(port))
+                        continue;
+
+                    var ip = ReadIpv6(buffer, offset);
+                    int pid = Marshal.ReadInt32(buffer, offset + 52);
+                    into.Add((port, $"[{ip}]", pid));
+                }
+            }
+        }
+        finally
+        {
+            Marshal.FreeHGlobal(buffer);
+        }
+    }
+
+    private static int ReadNetworkPort(int raw) => ((raw & 0xFF) << 8) | ((raw >> 8) & 0xFF);
+
+    private static IPAddress ReadIpv4(IntPtr ptr, int offset)
+    {
+        var bytes = new byte[4];
+        Marshal.Copy(IntPtr.Add(ptr, offset), bytes, 0, 4);
+        return new IPAddress(bytes);
+    }
+
+    private static IPAddress ReadIpv6(IntPtr ptr, int offset)
+    {
+        var bytes = new byte[16];
+        Marshal.Copy(IntPtr.Add(ptr, offset), bytes, 0, 16);
+        return new IPAddress(bytes);
+    }
+
+    private static Dictionary<uint, string> InterfaceNamesByIndex()
+    {
+        var map = new Dictionary<uint, string>();
+
+        try
+        {
+            foreach (var nic in NetworkInterface.GetAllNetworkInterfaces())
+            {
+                var props = nic.GetIPProperties();
+
+                try
+                {
+                    var v4 = props.GetIPv4Properties();
+                    if (v4 is not null)
+                        map[(uint)v4.Index] = nic.Name;
+                }
+                catch (NetworkInformationException)
+                {
+                }
+
+                try
+                {
+                    var v6 = props.GetIPv6Properties();
+                    if (v6 is not null)
+                        map.TryAdd((uint)v6.Index, nic.Name);
+                }
+                catch (NetworkInformationException)
+                {
+                }
+            }
+        }
+        catch (NetworkInformationException)
+        {
+        }
+
+        return map;
+    }
+
+    private static string ProcessNameOf(int pid)
+    {
+        if (pid == 0)
+            return "System Idle";
+
+        if (pid == 4)
+            return "System";
+
+        try
+        {
+            using var p = Process.GetProcessById(pid);
+            return p.ProcessName;
+        }
+        catch (Exception)
+        {
+            return "?";
+        }
+    }
+
+    private const int AfInet = 2;
+    private const int AfInet6 = 23;
+    private const uint ScManagerConnect = 0x0001;
+    private const uint ServiceQueryStatus = 0x0004;
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct ServiceStatus
+    {
+        public uint ServiceType;
+        public uint CurrentState;
+        public uint ControlsAccepted;
+        public uint Win32ExitCode;
+        public uint ServiceSpecificExitCode;
+        public uint CheckPoint;
+        public uint WaitHint;
+    }
+
+    [DllImport("advapi32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern IntPtr OpenSCManagerW(string? machineName, string? databaseName, uint desiredAccess);
+
+    [DllImport("advapi32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern IntPtr OpenServiceW(IntPtr scManager, string serviceName, uint desiredAccess);
+
+    [DllImport("advapi32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool QueryServiceStatus(IntPtr service, out ServiceStatus status);
+
+    [DllImport("advapi32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool CloseServiceHandle(IntPtr handle);
+
+    [DllImport("iphlpapi.dll")]
+    private static extern uint GetIpForwardTable2(ushort family, out IntPtr table);
+
+    [DllImport("iphlpapi.dll")]
+    private static extern void FreeMibTable(IntPtr memory);
+
+    [DllImport("iphlpapi.dll")]
+    private static extern uint GetExtendedTcpTable(
+        IntPtr tcpTable,
+        ref int outBufLen,
+        [MarshalAs(UnmanagedType.Bool)] bool sort,
+        int ipVersion,
+        int tblClass,
+        uint reserved);
 }

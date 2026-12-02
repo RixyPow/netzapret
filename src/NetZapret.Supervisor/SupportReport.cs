@@ -37,8 +37,9 @@ public static class SupportReport
     /// <summary>Куда кладётся архив: рядом с отчётами проверки блокировок.</summary>
     public static string DefaultDirectory => "reports";
 
-    /// <summary>Сколько строк журнала брать с начала и с конца.</summary>
+    /// <summary>Сколько строк журнала брать с начала, со старта последнего запуска и с конца.</summary>
     private const int HeadLines = 400;
+    private const int LaunchLines = 250;
     private const int TailLines = 600;
 
     /// <summary>Собирает архив.</summary>
@@ -63,8 +64,11 @@ public static class SupportReport
         bool machine = false)
     {
         var when = now ?? DateTime.Now;
-        var settings = AppSettings.Load(At(root, AppSettings.DefaultPath));
+        var settingsPath = At(root, AppSettings.DefaultPath);
+        var settings = AppSettings.Load(settingsPath);
         var state = SupervisorState.Load(At(root, SupervisorState.DefaultPath));
+        var tgState = SupervisorState.Load(At(root, TgWsProxyKeeper.StatePath));
+        var singBoxConfigPath = At(root, EngineKeys.DefaultConfigPath);
 
         var book = BookUrls(At(root, Path.Combine("config", "subscriptions.json")));
 
@@ -90,7 +94,8 @@ public static class SupportReport
             // Имена файлов — латиницей. Русские в архиве у части распаковщиков
             // выходят кракозябрами — так показал unzip из Git 25.09. Отчёт уходит
             // к чужим людям с чужими распаковщиками.
-            ("summary.txt", Summary(version, settings, state, book.Count, blockcheck, speed, when)
+            ("summary.txt", Summary(version, settings, state, tgState, book.Count, blockcheck, speed, when)
+                + SingBoxSummary(singBoxConfigPath, settingsPath)
                 + (machine ? Live(settings, state, root) : string.Empty)),
 
             // Ссылку из настроек убираем до сериализации, а не надеемся
@@ -100,16 +105,18 @@ public static class SupportReport
                 new JsonSerializerOptions { WriteIndented = true })),
         };
 
-        // Что вокруг: чужие обходы, VPN-клиенты, адаптеры, DNS. Без этого
-        // три отчёта подряд 28.09 кончались просьбой прислать вывод команд.
+        // Что вокруг: чужие обходы, VPN-клиенты, адаптеры, DNS, маршруты, порты и прокси Windows.
+        // Без этого три отчёта подряд 28.09 кончались просьбой прислать вывод команд.
         if (machine)
         {
             var ours = (state?.Services ?? [])
+                .Concat(tgState?.Services ?? [])
                 .Where(s => s.ProcessId is not null)
                 .Select(s => s.ProcessId!.Value)
                 .ToHashSet();
 
-            parts.Add(("network.txt", NetworkSnapshot.Describe(ours)));
+            var watchPorts = CollectWatchPorts(settings, singBoxConfigPath);
+            parts.Add(("network.txt", NetworkSnapshot.Describe(ours, watchPorts)));
 
             // Проверки «Диагностики» — те же, что человек видит в окне. №18
             // (05.10): безопасный DNS Chrome и служба Flowseal были жёлтыми
@@ -154,11 +161,14 @@ public static class SupportReport
         // Журналы сменяются по размеру (RollingLog, 4 МБ), а не по запуску:
         // winws2 пишет строку на соединение, и начало запуска с его первой
         // ошибкой к сбору отчёта нередко уже в прошлом поколении.
-        foreach (var log in new[] { "supervisor.log", "sing-box.log", "winws2.log", "tg-ws-proxy.log" })
+        foreach (var log in new[] { "supervisor.log", "sing-box.log", "winws2.log", "tg-ws-proxy.log", "dnscrypt-proxy.log" })
         {
             AddLog(parts, log, At(root, Path.Combine("runtime", log)));
             AddLog(parts, Path.GetFileNameWithoutExtension(log) + ".1.log", At(root, Path.Combine("runtime", log + ".1")));
         }
+
+        // Падения и необработанные исключения окна пишутся в logs/gui.log (App.xaml.cs).
+        AddLog(parts, "gui.log", At(root, Path.Combine("logs", "gui.log")));
 
         // Журналы неудачных проверок серверов: «не отвечает» на вкладке VPN
         // мерит отдельный sing-box, и его журнал в sing-box.log не попадает
@@ -167,6 +177,10 @@ public static class SupportReport
         // (probe-*.json) не берутся.
         foreach (var probe in ProbeLogs(At(root, Path.Combine("runtime", "probe"))))
             AddLog(parts, "probe/" + probe.Name, probe.FullName);
+
+        // Журналы проверки доступности туннеля (TunnelReach); конфиги reach-*.json с ключами не берутся.
+        foreach (var reach in PatternLogs(At(root, Path.Combine("runtime", "reach")), "reach-*.log"))
+            AddLog(parts, "reach/" + reach.Name, reach.FullName);
         // Наблюдение (владелец 10.10: «и отдельно по программам, и отдельно
         // полностью журнал»). Сводка — всегда, и без журнала: «не включали»
         // тоже ответ, а пустое место читалось бы как «не попало в отчёт».
@@ -187,6 +201,22 @@ public static class SupportReport
         AddFile(parts, "rules.user.yaml", At(root, Path.Combine("config", "rules.user.yaml")));
         AddFile(parts, "desync-exclude.txt", At(root, Path.Combine("runtime", "desync-exclude.txt")));
         AddFile(parts, "desync-keep.txt", At(root, Path.Combine("runtime", "desync-keep.txt")));
+        AddFile(parts, "desync-own.json", At(root, Path.Combine("runtime", "desync-own.json")));
+        AddFile(parts, "desync-ipset-off.txt", At(root, Path.Combine("runtime", "desync-ipset-off.txt")));
+        AddFile(parts, "desync-udp-off.txt", At(root, Path.Combine("runtime", "desync-udp-off.txt")));
+        AddFile(parts, "winws2-args.txt", At(root, NetZapret.Zapret.WinwsCommandLine.DefaultArgsSnapshotPath));
+
+        // Состояние и итог автоподбора прокси Telegram, вердикты резолверов,
+        // живые адреса DoH-провайдеров, подозреваемые пины и состояние DNS роутера.
+        AddFile(parts, "tg-ws-proxy-state.json", At(root, TgWsProxyKeeper.StatePath));
+        AddFile(parts, "tg-proxy-tune.json", At(root, TgProxyTune.StatePath));
+        AddFile(parts, "resolver-verdicts.json", At(root, Path.Combine("runtime", "resolver-verdicts.json")));
+        AddFile(parts, "dns-provider-addresses.json", At(root, Path.Combine("runtime", "dns-provider-addresses.json")));
+        AddFile(parts, "pin-suspects.json", At(root, Path.Combine("runtime", "pin-suspects.json")));
+        AddFile(parts, "router-dns-state.json", At(root, Path.Combine("runtime", "singbox.json.router-dns-state.json")));
+
+        if (CustomDnsSummary(At(root, CustomDns.DefaultPath)) is { } customDns)
+            parts.Add(("dns-user.txt", customDns));
 
         // Журналы подмены: что robocopy не смог заменить и почему (жалоба 06.10).
         AddFile(parts, "update.log", At(root, Core.Updates.UpdateInstaller.LogFile));
@@ -273,6 +303,7 @@ public static class SupportReport
         string version,
         AppSettings settings,
         SupervisorState? state,
+        SupervisorState? tgState,
         int subscriptions,
         FileInfo? blockcheck,
         IReadOnlyList<SpeedEntry> speed,
@@ -343,6 +374,31 @@ public static class SupportReport
 
                 if (!string.IsNullOrWhiteSpace(service.Remark))
                     text.AppendLine($"    примечание: {service.Remark}");
+            }
+        }
+
+        // Прокси Telegram может работать отдельно от движков (TgWsProxyKeeper) —
+        // тогда в supervisor.state.json его нет, а состояние лежит в tg-ws-proxy-state.json.
+        bool tgInMain = state?.Services.Any(s => string.Equals(s.Name, "tg-ws-proxy", StringComparison.OrdinalIgnoreCase)) == true;
+
+        if (!tgInMain && tgState is not null)
+        {
+            text.AppendLine($"Прокси Telegram (отдельно): {(tgState.IsSupervisorAlive() ? "жив" : "не отвечает")}");
+
+            foreach (var service in tgState.Services)
+            {
+                text.Append($"  {service.Name}: {service.Health}");
+
+                if (service.RestartCount > 0)
+                    text.Append($", перезапусков {service.RestartCount}");
+
+                if (service.StartedAt is { } started)
+                    text.Append($", поднят {started.ToLocalTime():dd.MM HH:mm:ss}");
+
+                text.AppendLine();
+
+                if (!string.IsNullOrWhiteSpace(service.LastError))
+                    text.AppendLine($"    последняя ошибка: {service.LastError}");
             }
         }
 
@@ -433,11 +489,202 @@ public static class SupportReport
 
         var winws = NetZapret.Zapret.ZapretPaths.Discover()?.ExecutablePath;
         var singBox = Path.Combine(AppContext.BaseDirectory, "engines", "sing-box", "sing-box.exe");
+        var tgProxy = TgWsProxy.Executable();
+        var dnsCrypt = DnsCrypt.Executable();
+        var winwsDir = winws is null ? null : Path.GetDirectoryName(winws);
+        var driver = winwsDir is null ? null
+            : File.Exists(Path.Combine(winwsDir, "Monkey64.sys")) ? Path.Combine(winwsDir, "Monkey64.sys")
+            : File.Exists(Path.Combine(winwsDir, "WinDivert64.sys")) ? Path.Combine(winwsDir, "WinDivert64.sys")
+            : null;
 
         text.AppendLine($"winws2.exe: {Fingerprint(winws)}");
         text.AppendLine($"sing-box.exe: {Fingerprint(singBox)}");
+        text.AppendLine($"tg-ws-proxy.exe: {Fingerprint(tgProxy)}");
+        text.AppendLine($"dnscrypt-proxy.exe: {Fingerprint(dnsCrypt)}");
+        text.AppendLine($"драйвер WinDivert ({(driver is null ? "Monkey64.sys" : Path.GetFileName(driver))}): {Fingerprint(driver)}");
 
         return text.ToString();
+    }
+
+    /// <summary>
+    /// Безопасная выжимка из <c>runtime/singbox.json</c>: возраст относительно настроек,
+    /// входы и порты, режим Clash API, число правил и выходов по типам — без ключей,
+    /// паролей, учётных записей и адресов серверов.
+    /// </summary>
+    internal static string SingBoxSummary(string configPath, string settingsPath)
+    {
+        if (!File.Exists(configPath))
+            return string.Empty;
+
+        var text = new StringBuilder();
+        text.AppendLine();
+
+        try
+        {
+            var configTime = File.GetLastWriteTime(configPath);
+            text.Append($"Конфиг sing-box: собран {configTime:dd.MM.yyyy HH:mm:ss}");
+
+            if (File.Exists(settingsPath))
+            {
+                var settingsTime = File.GetLastWriteTime(settingsPath);
+
+                if (settingsTime > configTime.AddSeconds(2))
+                    text.Append($" (настройки менялись позже: {settingsTime:dd.MM.yyyy HH:mm:ss} — нужен перезапуск движков)");
+            }
+
+            text.AppendLine();
+
+            using var doc = JsonDocument.Parse(Read(configPath) ?? string.Empty);
+            var root = doc.RootElement;
+
+            if (root.TryGetProperty("experimental", out var exp)
+                && exp.ValueKind == JsonValueKind.Object
+                && exp.TryGetProperty("clash_api", out var clash)
+                && clash.ValueKind == JsonValueKind.Object)
+            {
+                var controller = clash.TryGetProperty("external_controller", out var ec) && ec.ValueKind == JsonValueKind.String
+                    ? ec.GetString()
+                    : null;
+                var mode = clash.TryGetProperty("default_mode", out var dm) && dm.ValueKind == JsonValueKind.String
+                    ? dm.GetString()
+                    : null;
+
+                if (controller is not null || mode is not null)
+                    text.AppendLine($"  Clash API: {controller ?? "?"}{(mode is not null ? $", default_mode={mode}" : string.Empty)}");
+            }
+
+            if (root.TryGetProperty("inbounds", out var inbounds) && inbounds.ValueKind == JsonValueKind.Array)
+            {
+                var items = new List<string>();
+
+                foreach (var inbound in inbounds.EnumerateArray())
+                {
+                    if (inbound.ValueKind != JsonValueKind.Object)
+                        continue;
+
+                    var type = inbound.TryGetProperty("type", out var t) && t.ValueKind == JsonValueKind.String ? t.GetString() : "?";
+                    var tag = inbound.TryGetProperty("tag", out var tg) && tg.ValueKind == JsonValueKind.String ? tg.GetString() : null;
+
+                    if (string.Equals(type, "tun", StringComparison.OrdinalIgnoreCase))
+                    {
+                        var iface = inbound.TryGetProperty("interface_name", out var inf) && inf.ValueKind == JsonValueKind.String ? inf.GetString() : null;
+                        var mtu = inbound.TryGetProperty("mtu", out var m) && m.ValueKind == JsonValueKind.Number ? m.GetInt32().ToString() : null;
+                        var autoRoute = inbound.TryGetProperty("auto_route", out var ar) && ar.ValueKind is JsonValueKind.True or JsonValueKind.False
+                            ? (ar.GetBoolean() ? "auto_route" : "без auto_route")
+                            : null;
+                        var stack = inbound.TryGetProperty("stack", out var st) && st.ValueKind == JsonValueKind.String ? st.GetString() : null;
+                        var details = new[] { iface, mtu is null ? null : $"mtu={mtu}", autoRoute, stack }
+                            .Where(x => !string.IsNullOrEmpty(x));
+                        items.Add($"tun({string.Join(", ", details)})");
+                    }
+                    else
+                    {
+                        var listen = inbound.TryGetProperty("listen", out var l) && l.ValueKind == JsonValueKind.String ? l.GetString() : null;
+                        var port = inbound.TryGetProperty("listen_port", out var p) && p.ValueKind == JsonValueKind.Number ? p.GetInt32().ToString() : null;
+                        var endpoint = listen is not null && port is not null ? $"{listen}:{port}" : port ?? string.Empty;
+                        items.Add($"{type}{(tag is not null ? $"[{tag}]" : string.Empty)}{(endpoint.Length > 0 ? $" {endpoint}" : string.Empty)}");
+                    }
+                }
+
+                if (items.Count > 0)
+                    text.AppendLine($"  Входы: {string.Join("; ", items)}");
+            }
+
+            var typeCounts = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+
+            foreach (var section in new[] { "outbounds", "endpoints" })
+            {
+                if (!root.TryGetProperty(section, out var arr) || arr.ValueKind != JsonValueKind.Array)
+                    continue;
+
+                foreach (var node in arr.EnumerateArray())
+                {
+                    if (node.ValueKind == JsonValueKind.Object
+                        && node.TryGetProperty("type", out var t)
+                        && t.ValueKind == JsonValueKind.String
+                        && t.GetString() is { Length: > 0 } type)
+                    {
+                        typeCounts[type] = typeCounts.GetValueOrDefault(type) + 1;
+                    }
+                }
+            }
+
+            if (typeCounts.Count > 0)
+            {
+                var summary = string.Join(", ", typeCounts.OrderByDescending(p => p.Value).ThenBy(p => p.Key, StringComparer.Ordinal)
+                    .Select(p => $"{p.Key}: {p.Value}"));
+                text.AppendLine($"  Выходы по типам: {summary}");
+            }
+
+            if (root.TryGetProperty("route", out var route) && route.ValueKind == JsonValueKind.Object)
+            {
+                var final = route.TryGetProperty("final", out var f) && f.ValueKind == JsonValueKind.String ? f.GetString() : "?";
+                var rulesCount = route.TryGetProperty("rules", out var r) && r.ValueKind == JsonValueKind.Array ? r.GetArrayLength() : 0;
+                var autoDetect = route.TryGetProperty("auto_detect_interface", out var ad) && ad.ValueKind is JsonValueKind.True or JsonValueKind.False
+                    ? (ad.GetBoolean() ? "да" : "нет")
+                    : "?";
+
+                text.AppendLine($"  Маршруты: правил {rulesCount}, final={final}, auto_detect_interface={autoDetect}");
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
+        {
+            text.AppendLine("  не прочитался: " + ex.GetBaseException().Message);
+        }
+
+        return text.ToString();
+    }
+
+    /// <summary>Порты, которые нужно проверить среди слушающих на машине (свои + типовые конфликтные).</summary>
+    private static IReadOnlySet<int> CollectWatchPorts(AppSettings settings, string singBoxConfigPath)
+    {
+        var ports = new HashSet<int>
+        {
+            TunnelStatus.DefaultClashPort,
+            SingBoxOptions.DefaultHealthPort,
+            LocalProxy.DefaultPort,
+            TgWsProxy.DefaultPort,
+            TgWsProxy.DefaultSocksPort,
+            DnsCrypt.Port,
+            settings.LocalProxyPort,
+            settings.TelegramProxyPort,
+            TgWsProxy.SocksPort(settings.TelegramProxySocksPort, settings.TelegramProxyPort),
+            EnginePorts.CurrentClashPort(singBoxConfigPath),
+            EnginePorts.CurrentHealthPort(singBoxConfigPath),
+        };
+
+        ports.RemoveWhere(p => p <= 0 || p > 65535);
+        return ports;
+    }
+
+    /// <summary>Свои DNS-серверы пользователя без частных путей/токенов DoH.</summary>
+    private static string? CustomDnsSummary(string path)
+    {
+        var list = CustomDns.Load(path);
+
+        if (list.Count == 0)
+            return null;
+
+        var sb = new StringBuilder();
+        sb.AppendLine($"Пользовательских DNS-серверов: {list.Count}");
+
+        foreach (var provider in list)
+        {
+            sb.Append($"- {provider.Name}: {string.Join(", ", provider.Udp)}");
+
+            if (!string.IsNullOrEmpty(provider.TlsName))
+            {
+                // Нестандартный путь DoH может содержать личный идентификатор (NextDNS, Control D) — скрываем.
+                var dohPath = string.IsNullOrEmpty(provider.DohPath) || provider.DohPath == "/dns-query"
+                    ? "/dns-query"
+                    : "/<скрыт>";
+                sb.Append($" · DoH {provider.TlsName}{dohPath}");
+            }
+
+            sb.AppendLine();
+        }
+
+        return sb.ToString();
     }
 
     /// <summary>Размер и начало SHA-256 — сверить с архивом выпуска.</summary>
@@ -622,12 +869,16 @@ public static class SupportReport
     private const int ProbeLogLimit = 10;
 
     /// <summary>Журналы неудачных проверок серверов, свежие первыми.</summary>
-    internal static IReadOnlyList<FileInfo> ProbeLogs(string directory)
+    internal static IReadOnlyList<FileInfo> ProbeLogs(string directory) =>
+        PatternLogs(directory, "probe-*.log");
+
+    /// <summary>Файлы журналов по маске, свежие первыми, не больше <see cref="ProbeLogLimit"/>.</summary>
+    internal static IReadOnlyList<FileInfo> PatternLogs(string directory, string pattern)
     {
         try
         {
             return Directory.Exists(directory)
-                ? new DirectoryInfo(directory).GetFiles("probe-*.log")
+                ? new DirectoryInfo(directory).GetFiles(pattern)
                     .OrderByDescending(f => f.LastWriteTimeUtc)
                     .Take(ProbeLogLimit)
                     .ToList()
@@ -642,7 +893,7 @@ public static class SupportReport
     private static void AddLog(List<(string, string)> parts, string name, string path)
     {
         if (Read(path) is { } text)
-            parts.Add((name, Excerpt(text, HeadLines, TailLines)));
+            parts.Add((name, ExcerptForLog(text, HeadLines, LaunchLines, TailLines)));
     }
 
     private static void AddFile(List<(string, string)> parts, string name, string path)
@@ -681,6 +932,78 @@ public static class SupportReport
         return string.Join('\n', lines.Take(head))
             + $"\n\n… пропущено строк: {lines.Length - head - tail} …\n\n"
             + string.Join('\n', lines.Skip(lines.Length - tail));
+    }
+
+    /// <summary>
+    /// Выдержка для длинного журнала: начало файла, старт последнего запуска и хвост.
+    /// </summary>
+    /// <remarks>
+    /// <see cref="RollingLog"/> сменяет файл по 4 МБ, а не по запуску: за несколько дней
+    /// первые <paramref name="head"/> строк описывают старый запуск, а старт текущей сессии
+    /// (с первой ошибкой именно этого запуска) выпадает в середину между началом и хвостом.
+    /// </remarks>
+    public static string ExcerptForLog(string text, int head, int launch, int tail)
+    {
+        var lines = text.Split('\n');
+
+        if (lines.Length <= head + tail)
+            return text;
+
+        int tailStart = lines.Length - tail;
+        int launchStart = FindLastLaunchStart(lines, head, tailStart);
+
+        if (launchStart < 0 || launch <= 0)
+            return Excerpt(text, head, tail);
+
+        int launchEnd = Math.Min(launchStart + launch, tailStart);
+        var result = new StringBuilder();
+
+        result.Append(string.Join('\n', lines.Take(head)));
+
+        if (launchStart > head)
+            result.Append($"\n\n… пропущено строк: {launchStart - head} …\n\n");
+        else
+            result.Append('\n');
+
+        result.Append(string.Join('\n', lines.Skip(launchStart).Take(launchEnd - launchStart)));
+
+        if (tailStart > launchEnd)
+            result.Append($"\n\n… пропущено строк: {tailStart - launchEnd} …\n\n");
+        else
+            result.Append('\n');
+
+        result.Append(string.Join('\n', lines.Skip(tailStart)));
+
+        return result.ToString();
+    }
+
+    /// <summary>
+    /// Ищет начало последнего запуска службы в вырезаемой середине журнала;
+    /// <c>-1</c> — отметок в этом промежутке нет.
+    /// </summary>
+    private static int FindLastLaunchStart(string[] lines, int minIndex, int exclusiveMaxIndex)
+    {
+        for (int i = exclusiveMaxIndex - 1; i >= minIndex; i--)
+        {
+            var line = lines[i];
+
+            if (line.Contains(SupervisedService.LaunchMarker, StringComparison.Ordinal)
+                || line.Contains("супервизор запущен, PID ", StringComparison.Ordinal)
+                || line.Contains("sing-box started", StringComparison.Ordinal))
+            {
+                return i;
+            }
+        }
+
+        // Запасной признак для старых журналов winws2 до отметки LaunchMarker:
+        // «windivert initialized» стоит в конце загрузки списков, берём немного строк перед ним.
+        for (int i = exclusiveMaxIndex - 1; i >= minIndex; i--)
+        {
+            if (lines[i].Contains("windivert initialized", StringComparison.OrdinalIgnoreCase))
+                return Math.Max(minIndex, i - 25);
+        }
+
+        return -1;
     }
 
     private static readonly Regex Ansi = new(@"\x1B\[[0-9;]*[A-Za-z]", RegexOptions.Compiled);

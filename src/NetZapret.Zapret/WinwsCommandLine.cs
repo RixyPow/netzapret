@@ -735,4 +735,68 @@ public static class WinwsCommandLine
 
         return missing;
     }
+
+    /// <summary>Куда пишется снимок собранных аргументов winws2 для отчёта.</summary>
+    public static string DefaultArgsSnapshotPath => Path.Combine("runtime", "winws2-args.txt");
+
+    /// <summary>
+    /// Форматирует собранную строку запуска winws2 для отчёта, вырезая адреса серверов подписки
+    /// из фильтра WinDivert (<c>--wf-raw-filter</c>).
+    /// </summary>
+    public static string FormatArgsSnapshot(
+        string presetName,
+        IReadOnlyList<string> arguments,
+        IReadOnlyList<IPAddress>? tunnelServers = null,
+        DateTime? at = null)
+    {
+        var serverTokens = (tunnelServers ?? [])
+            .Select(ip => ip.IsIPv4MappedToIPv6 ? ip.MapToIPv4().ToString() : new IPAddress(ip.GetAddressBytes()).ToString())
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .OrderByDescending(s => s.Length)
+            .ToList();
+
+        var sb = new StringBuilder();
+        sb.AppendLine($"Пресет: {presetName}");
+        sb.AppendLine($"Собран: {(at ?? DateTime.Now):dd.MM.yyyy HH:mm:ss}");
+        sb.AppendLine($"Аргументов: {arguments.Count}");
+
+        if (serverTokens.Count > 0)
+            sb.AppendLine($"Исключённых адресов серверов туннеля: {serverTokens.Count} (заменены на <server-ip>)");
+
+        sb.AppendLine();
+
+        foreach (var raw in arguments)
+        {
+            var arg = raw;
+
+            foreach (var ip in serverTokens)
+                arg = arg.Replace(ip, "<server-ip>", StringComparison.OrdinalIgnoreCase);
+
+            sb.AppendLine(arg);
+        }
+
+        return sb.ToString();
+    }
+
+    /// <summary>Сохраняет снимок аргументов winws2 для <c>SupportReport</c>; ошибки записи не мешают запуску.</summary>
+    public static void WriteArgsSnapshot(
+        string presetName,
+        IReadOnlyList<string> arguments,
+        IReadOnlyList<IPAddress>? tunnelServers = null,
+        string? path = null)
+    {
+        try
+        {
+            var target = Path.GetFullPath(path ?? DefaultArgsSnapshotPath);
+            var directory = Path.GetDirectoryName(target);
+
+            if (!string.IsNullOrEmpty(directory))
+                Directory.CreateDirectory(directory);
+
+            File.WriteAllText(target, FormatArgsSnapshot(presetName, arguments, tunnelServers), new UTF8Encoding(false));
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+        }
+    }
 }

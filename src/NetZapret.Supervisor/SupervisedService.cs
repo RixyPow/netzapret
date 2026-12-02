@@ -260,6 +260,11 @@ public abstract class SupervisedService
         // аварийно, система погасит движок вместе с ним.
         Job?.Assign(Process);
 
+        // Отметка начала запуска в журнале службы: RollingLog сменяет файл по размеру,
+        // а не по запуску, и без отметки в длинном журнале старт текущей сессии
+        // пропадает в вырезанной середине отчёта (SupportReport.ExcerptForLog).
+        Note($"{LaunchMarkerBody}{Name} (PID {Process.Id}, {DateTime.Now:yyyy-MM-dd HH:mm:ss}) ===");
+
         // Вывод обязан вычитываться. Перенаправленный и никем не читаемый
         // конвейер заполняется и намертво блокирует дочерний процесс на записи
         // в stdout — служба при этом выглядит живой и проходит проверку порта.
@@ -424,6 +429,11 @@ public abstract class SupervisedService
 
         return said.Length > 300 ? said[..300] + "…" : said;
     }
+
+    /// <summary>Начало строки-отметки запуска службы в её журнале.</summary>
+    public const string LaunchMarker = "[супервизор] " + LaunchMarkerBody;
+
+    private const string LaunchMarkerBody = "=== запуск ";
 
     /// <summary>
     /// Пишет в журнал движка строку от самого супервизора.
