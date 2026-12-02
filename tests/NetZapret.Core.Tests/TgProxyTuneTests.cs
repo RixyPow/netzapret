@@ -40,6 +40,37 @@ public sealed class TgProxyTuneTests
     }
 
     [Fact]
+    public void Tuning_passes_verified_ipv4_edge_ips_and_drops_fakeip_and_private()
+    {
+        var manual = new TgWsProxyRoutes();
+        var tuning = new TgProxyTuning(DateTimeOffset.Now, false, null,
+        [
+            new TgBridge("d1.co.uk", 110, "104.21.10.1"),
+            new TgBridge("d2.co.uk", 120, "198.18.0.5"),     // sing-box fakeip — нельзя
+            new TgBridge("d3.co.uk", 130, "104.21.10.1"),    // дубликат
+            new TgBridge("d4.co.uk", 140, "172.67.20.2"),
+            new TgBridge("d5.co.uk", 150, "188.114.96.3"),
+            new TgBridge("d6.co.uk", 160, "104.21.99.9"),    // сверх Keep
+        ], 20);
+
+        var routes = TgProxyTune.Apply(manual, tuning);
+
+        Assert.Equal(["104.21.10.1", "172.67.20.2", "188.114.96.3"], routes.CfIps);
+
+        var arguments = TgWsProxy.Arguments(1443, routes).ToList();
+        int at = arguments.IndexOf("--cf-ip");
+        Assert.True(at > 0);
+        Assert.Equal("104.21.10.1,172.67.20.2,188.114.96.3", arguments[at + 1]);
+
+        Assert.False(TgProxyTune.IsUsableCfIp("198.18.0.1"));
+        Assert.False(TgProxyTune.IsUsableCfIp("198.19.255.254"));
+        Assert.False(TgProxyTune.IsUsableCfIp("127.0.0.1"));
+        Assert.False(TgProxyTune.IsUsableCfIp("192.168.1.1"));
+        Assert.False(TgProxyTune.IsUsableCfIp("2606:4700::1"));
+        Assert.True(TgProxyTune.IsUsableCfIp("104.21.10.1"));
+    }
+
+    [Fact]
     public void Dead_direct_path_is_switched_off_even_if_set_by_hand()
     {
         var routes = TgProxyTune.Apply(new TgWsProxyRoutes(DirectMain: true),

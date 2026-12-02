@@ -10,8 +10,8 @@ using NetZapret.Core;
 
 namespace NetZapret.Proxy;
 
-/// <summary>Рабочий домен Cloudflare для прокси Telegram и его время ответа.</summary>
-public sealed record TgBridge(string Domain, int Ms);
+/// <summary>Рабочий домен Cloudflare для прокси Telegram, его время ответа и проверенный IPv4.</summary>
+public sealed record TgBridge(string Domain, int Ms, string? Address = null);
 
 /// <summary>Итог автонастройки прокси Telegram.</summary>
 /// <param name="Direct">Прямой путь к DC2 и DC4 (149.154.167.220) отвечает переходом на WebSocket.</param>
@@ -56,6 +56,17 @@ public static class TgProxyTune
 {
     /// <summary>Сколько рабочих доменов ставить первыми.</summary>
     public const int Keep = 5;
+
+    /// <summary>Сколько проверенных крайних IPv4 Cloudflare передавать в <c>--cf-ip</c>.</summary>
+    public const int KeepIps = 3;
+
+    private static readonly HttpClient SharedDohHttp = new(new SocketsHttpHandler
+    {
+        PooledConnectionLifetime = TimeSpan.FromMinutes(2),
+    })
+    {
+        Timeout = Timeout.InfiniteTimeSpan,
+    };
 
     /// <summary>Где лежит итог.</summary>
     public static string StatePath => Path.Combine("runtime", "tg-proxy-tune.json");
@@ -165,14 +176,55 @@ public static class TgProxyTune
     }
 
     /// <summary>Пути из настроек, поправленные итогом проверки.</summary>
-    public static TgWsProxyRoutes Apply(TgWsProxyRoutes manual, TgProxyTuning? tuning) =>
-        tuning is null
-            ? manual
-            : manual with
-            {
-                DirectMain = tuning.Direct,
-                CfDomains = tuning.Bridges.Take(Keep).Select(b => b.Domain).ToList(),
-            };
+    public static TgWsProxyRoutes Apply(TgWsProxyRoutes manual, TgProxyTuning? tuning)
+    {
+        if (tuning is null)
+            return manual;
+
+        var top = tuning.Bridges.Take(Keep).ToList();
+        var ips = top
+            .Select(b => b.Address)
+            .Where(IsUsableCfIp)
+            .Cast<string>()
+            .Distinct(StringComparer.Ordinal)
+            .Take(KeepIps)
+            .ToList();
+
+        return manual with
+        {
+            DirectMain = tuning.Direct,
+            CfDomains = top.Select(b => b.Domain).ToList(),
+            CfIps = ips.Count > 0 ? ips : manual.CfIps,
+        };
+    }
+
+    /// <summary>Годится ли строка как внешний IPv4 Cloudflare для <c>--cf-ip</c> (не локальный и не fakeip).</summary>
+    internal static bool IsUsableCfIp(string? text)
+    {
+        if (string.IsNullOrWhiteSpace(text)
+            || !IPAddress.TryParse(text.Trim(), out var ip)
+            || ip.AddressFamily != AddressFamily.InterNetwork)
+        {
+            return false;
+        }
+
+        var b = ip.GetAddressBytes();
+
+        // 0.0.0.0/8, 10.0.0.0/8, 127.0.0.0/8, 169.254.0.0/16, 172.16.0.0/12,
+        // 192.168.0.0/16, 198.18.0.0/15 (подставные адреса sing-box fakeip).
+        if (b[0] is 0 or 10 or 127)
+            return false;
+        if (b[0] == 169 && b[1] == 254)
+            return false;
+        if (b[0] == 172 && b[1] is >= 16 and <= 31)
+            return false;
+        if (b[0] == 192 && b[1] == 168)
+            return false;
+        if (b[0] == 198 && (b[1] & 0xFE) == 18)
+            return false;
+
+        return true;
+    }
 
     /// <summary>Итог словами — для вкладки и журнала.</summary>
     public static string Describe(TgProxyTuning? tuning)
@@ -197,6 +249,12 @@ public static class TgProxyTune
         {
             var domains = await DomainsAsync(cancellationToken);
 
+            // Проба обязана идти мимо TUN (через физический адаптер и десинк), как и сам
+            // tg-ws-proxy.exe: иначе при включённом «Гибриде» адреса Cloudflare (в т. ч. из
+            // ipset-discord.txt) и 149.154.167.220 уходили в TUN и мерился VPN, а не прямой путь
+            // (отчёт 27.11). При этом ProbePorts.Use() не ставим — winws2 должен видеть пробу.
+            using var adapter = ProbePorts.Through(PhysicalNetwork.Interface());
+
             var direct = ProbeDirectAsync(cancellationToken);
             var found = new ConcurrentBag<TgBridge>();
             using var slots = new SemaphoreSlim(10);
@@ -219,12 +277,17 @@ public static class TgProxyTune
                     // каждый заблокированный домен тратил два таймаута подряд (Issue #88).
                     var first = await ProbeUpgradeAsync(null, $"kws2.{domain}", cancellationToken);
                     int? ms = first.Ms;
+                    string? ip = first.Address;
 
                     if (ms is null && first.ReachedServer && !cancellationToken.IsCancellationRequested)
-                        ms = (await ProbeUpgradeAsync(null, $"kws4.{domain}", cancellationToken)).Ms;
+                    {
+                        var second = await ProbeUpgradeAsync(null, $"kws4.{domain}", cancellationToken);
+                        ms = second.Ms;
+                        ip = second.Address;
+                    }
 
                     if (ms is { } value)
-                        found.Add(new TgBridge(domain, value));
+                        found.Add(new TgBridge(domain, value, IsUsableCfIp(ip) ? ip : null));
                 }
                 finally
                 {
@@ -307,7 +370,7 @@ public static class TgProxyTune
     internal static async Task<int?> UpgradeAsync(string? address, string host, CancellationToken cancellationToken) =>
         (await ProbeUpgradeAsync(address, host, cancellationToken)).Ms;
 
-    private static async Task<(int? Ms, bool ReachedServer)> ProbeUpgradeAsync(
+    private static async Task<(int? Ms, bool ReachedServer, string? Address)> ProbeUpgradeAsync(
         string? address, string host, CancellationToken cancellationToken)
     {
         using var limit = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
@@ -317,14 +380,31 @@ public static class TgProxyTune
 
         try
         {
-            var target = address is not null
-                ? IPAddress.Parse(address)
-                : (await Dns.GetHostAddressesAsync(host, AddressFamily.InterNetwork, limit.Token)).FirstOrDefault();
+            IPAddress? target;
+            if (address is not null)
+            {
+                target = IPAddress.Parse(address);
+            }
+            else
+            {
+                var resolved = await Dns.GetHostAddressesAsync(host, AddressFamily.InterNetwork, limit.Token);
+                target = resolved.FirstOrDefault(ip => IsUsableCfIp(ip.ToString()));
+
+                // Если системный DNS отдал fakeip (198.18.x.x) от работающего TUN —
+                // спрашиваем настоящий IPv4 напрямую по DoH.
+                if (target is null
+                    && await DohResolver.ResolveAsync(host, SharedDohHttp, limit.Token) is { } doh
+                    && IPAddress.TryParse(doh, out var parsed)
+                    && IsUsableCfIp(parsed.ToString()))
+                {
+                    target = parsed;
+                }
+            }
 
             if (target is null)
-                return (null, false);
+                return (null, false, null);
 
-            using var client = new TcpClient(AddressFamily.InterNetwork);
+            using var client = ProbePorts.Client(AddressFamily.InterNetwork);
             await client.ConnectAsync(target, 443, limit.Token);
 
             // Сертификат не сверяется — так и у прокси к доменам Cloudflare
@@ -348,16 +428,16 @@ public static class TgProxyTune
             var head = Encoding.ASCII.GetString(buffer, 0, read);
 
             return head.StartsWith("HTTP/1.1 101", StringComparison.Ordinal)
-                ? ((int)clock.ElapsedMilliseconds, true)
-                : (null, read > 0);
+                ? ((int)clock.ElapsedMilliseconds, true, target.ToString())
+                : (null, read > 0, null);
         }
         catch (Exception) when (!cancellationToken.IsCancellationRequested)
         {
-            return (null, false);
+            return (null, false, null);
         }
         catch (OperationCanceledException)
         {
-            return (null, false);
+            return (null, false, null);
         }
     }
 }

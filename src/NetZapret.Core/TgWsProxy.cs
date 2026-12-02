@@ -182,6 +182,15 @@ public static class TgWsProxy
         if (routes.CfDomains is { Count: > 0 } domains)
             arguments.AddRange(["--cf-domain", string.Join(",", domains)]);
 
+        // Проверенные адреса IPv4 Cloudflare — из автонастройки (02.12).
+        // tg-ws-proxy-rs 2.7.2 подключается через tokio TcpStream::connect((host, port))
+        // без Happy Eyeballs и предпочтения IPv4: на системах с link-local IPv6 DNS и
+        // без глобального IPv6 (отчёт 27.11) все 599 попыток уходили на AAAA и падали
+        // по таймауту, хотя IPv4 отвечал за ~130 мс. --cf-ip заставляет стучаться прямо
+        // на рабочий крайний IPv4 Cloudflare, сохраняя реальные SNI и Host.
+        if (routes.CfIps is { Count: > 0 } ips)
+            arguments.AddRange(["--cf-ip", string.Join(",", ips)]);
+
         int timeout = CfTimeout(routes.CfConnectTimeout);
 
         if (timeout != DefaultCfConnectTimeout)
@@ -291,6 +300,7 @@ public static class TgWsProxy
 /// <param name="Lan">Принимать соединения из локальной сети, а не только с этой машины.</param>
 /// <param name="Socks">Поднимать отдельный вход SOCKS5 только к дата-центрам Telegram.</param>
 /// <param name="SocksPort">Порт входа SOCKS5 (<see cref="TgWsProxy.DefaultSocksPort"/>).</param>
+/// <param name="CfIps">Проверенные крайние адреса IPv4 Cloudflare (<c>--cf-ip</c>), чтобы не виснуть на нерабочем IPv6.</param>
 public sealed record TgWsProxyRoutes(
     bool DirectMain = false,
     bool DirectOther = false,
@@ -299,7 +309,8 @@ public sealed record TgWsProxyRoutes(
     IReadOnlyList<string>? CfDomains = null,
     bool Lan = false,
     bool Socks = false,
-    int SocksPort = TgWsProxy.DefaultSocksPort)
+    int SocksPort = TgWsProxy.DefaultSocksPort,
+    IReadOnlyList<string>? CfIps = null)
 {
     public static TgWsProxyRoutes From(AppSettings settings) => new(
         settings.TelegramProxyDirect,
