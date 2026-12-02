@@ -34,18 +34,23 @@ done
 )
 
 releases() {
-    gh api --paginate --slurp "repos/$repo/releases?per_page=100" | jq -c '[.[][]]'
+    gh api --paginate "repos/$repo/releases?per_page=100" | jq -sc 'add // []'
+}
+
+require_newer() {
+    local published existing newest
+    published=$(jq -r '.[] | select(.draft == false and .prerelease == false) | .tag_name' <<< "$1")
+    while IFS= read -r existing; do
+        if [[ $existing =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            newest=$(printf '%s\n' "$existing" "$tag" | sort -V | tail -n 1)
+            [[ $newest == "$tag" && $existing != "$tag" ]] ||
+                fail "Published version $existing is equal to or newer than $tag."
+        fi
+    done <<< "$published"
 }
 
 all=$(releases)
-published=$(jq -r '.[] | select(.draft == false and .prerelease == false) | .tag_name' <<< "$all")
-while IFS= read -r existing; do
-    if [[ $existing =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-        newest=$(printf '%s\n' "$existing" "$tag" | sort -V | tail -n 1)
-        [[ $newest == "$tag" && $existing != "$tag" ]] ||
-            fail "Published version $existing is equal to or newer than $tag."
-    fi
-done <<< "$published"
+require_newer "$all"
 
 # Both updates are ordinary fast-forwards. Git rejects divergence without replacing either branch.
 git -c credential.helper= -c 'credential.helper=!gh auth git-credential' push --atomic origin \
@@ -84,4 +89,6 @@ for asset in "${assets[@]}"; do
     check_asset "$entry" "$asset" || fail "GitHub did not verify $asset."
 done
 
+all=$(releases)
+require_newer "$all"
 gh release edit "$tag" -R "$repo" --draft=false --latest
