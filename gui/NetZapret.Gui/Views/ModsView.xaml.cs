@@ -499,12 +499,12 @@ public partial class ModsView : UserControl
         if (m?.RunInSupervisor == true)
             contentParts.Add(contentParts.Count == 0 ? "Фоновая работа в супервизоре" : "фоновая работа в супервизоре");
 
-        string trustLabel = entry.Installed.HasCode
+        string trustLabel = entry.Installed.RequiresTrustConfirmation
             ? TrustLabelOf(entry.Trust)
             : entry.Trust == ModTrust.Unverified ? "Контент" : TrustLabelOf(entry.Trust);
         string trustBrushKey = entry.Trust != ModTrust.Unverified
             ? "Accent"
-            : entry.Installed.HasCode ? "Warn" : "Muted";
+            : entry.Installed.RequiresTrustConfirmation ? "Warn" : "Muted";
 
         return new InstalledModRow
         {
@@ -752,9 +752,20 @@ public partial class ModsView : UserControl
 
         if (attempt.NeedsConfirmation)
         {
+            // Перечитываем файлы с диска прямо перед окном подтверждения и передаём
+            // показанный хэш обратно в Enable (защита от подмены файлов во время диалога).
+            var fresh = ModDiscovery.InspectFolder(entry.Installed.Directory, entry.Installed.FolderName);
+
+            if (fresh.Problem is not null || string.IsNullOrEmpty(fresh.IntegritySha256))
+            {
+                ShowStatus(fresh.Problem ?? "Файлы мода повреждены.");
+                RenderAll();
+                return;
+            }
+
             var state = ModsState.Load(_runtime.StatePath);
             bool hashChanged = state.TrustedHashes.ContainsKey(id) || state.CatalogOrigin.ContainsKey(id);
-            var dialog = new ModTrustWindow(entry.Installed, hashChanged) { Owner = Window.GetWindow(this) };
+            var dialog = new ModTrustWindow(fresh, hashChanged) { Owner = Window.GetWindow(this) };
             dialog.ShowDialog();
 
             if (!dialog.Confirmed)
@@ -763,7 +774,7 @@ public partial class ModsView : UserControl
                 return;
             }
 
-            attempt = _runtime.Enable(id, confirmedByUser: true);
+            attempt = _runtime.Enable(id, confirmedByUser: true, expectedIntegritySha256: fresh.IntegritySha256);
         }
 
         ShowStatus(attempt.Message);

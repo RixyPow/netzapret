@@ -265,9 +265,10 @@ public static class SupportReport
         foreach (var mod in installed)
         {
             var m = mod.Manifest;
-            var trust = state.TrustOf(mod.Id, mod.EntrySha256);
+            var trust = state.TrustOf(mod.Id, mod.IntegritySha256);
             bool enabled = state.IsEnabled(mod.Id);
-            bool hashOk = state.IsHashTrusted(mod.Id, mod.EntrySha256);
+            bool needsHash = mod.RequiresTrustConfirmation || state.IsTamperedCatalogMod(mod.Id, mod.IntegritySha256);
+            bool hashOk = !needsHash || state.IsHashTrusted(mod.Id, mod.IntegritySha256);
 
             sb.Append($"- {mod.Id}");
 
@@ -281,13 +282,15 @@ public static class SupportReport
             else
             {
                 var desc = mod.Content.Describe();
-                sb.Append($" | вид: контент{(string.IsNullOrEmpty(desc) ? string.Empty : $" ({desc})")} | включён: {(enabled ? "да" : "нет")}");
+                sb.Append($" | вид: контент{(string.IsNullOrEmpty(desc) ? string.Empty : $" ({desc})")} | доверие: {trust} | включён: {(enabled ? "да" : "нет")}");
+                if (needsHash)
+                    sb.Append($" | хэш подтверждён: {(hashOk ? "да" : "нет")}");
             }
 
             if (m?.RunInSupervisor == true)
                 sb.Append(" | супервизор: да");
 
-            if (mod.EntrySha256 is { Length: >= 12 } sha)
+            if (mod.IntegritySha256 is { Length: >= 12 } sha)
                 sb.Append($" | sha256: {sha[..12]}…");
 
             if (mod.Problem is not null)

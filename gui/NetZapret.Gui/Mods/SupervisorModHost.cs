@@ -1,5 +1,6 @@
 using System.IO;
 using System.Reflection;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using NetZapret.Core.Mods;
@@ -23,6 +24,13 @@ internal sealed record StagedModService(string ModId, string ModDirectory, ModPr
 internal sealed class SupervisorModHost
 {
     public static string StagedServicesPath => Path.Combine("runtime", "mods-services.json");
+
+    /// <summary>
+    /// Переменная окружения, передаваемая окном дочернему процессу супервизора
+    /// с SHA-256 актуального <c>mods-services.json</c>. Не даёт стороннему процессу
+    /// подменить файл и выполнить произвольную команду с правами администратора.
+    /// </summary>
+    public const string StagedServicesHashEnv = "NETZAPRET_MOD_SERVICES_SHA256";
 
     private readonly string _modsDirectory;
     private readonly string _statePath;
@@ -105,7 +113,7 @@ internal sealed class SupervisorModHost
     }
 
     /// <summary>Собирает внешние службы модов из <c>ISupervisorMod</c> и файла <c>mods-services.json</c>.</summary>
-    public IReadOnlyList<SupervisedService> CreateServices(bool noMods)
+    public IReadOnlyList<SupervisedService> CreateServices(bool noMods, string? expectedStagedSha256 = null)
     {
         if (noMods)
             return [];
@@ -133,23 +141,32 @@ internal sealed class SupervisorModHost
             }
         }
 
-        // Декларативные службы, зарегистрированные обычными UI-модами через IModContext.
-        var activeIds = ModContent.ActiveMods(_modsDirectory, _statePath)
-            .Select(m => m.Id)
-            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+        // Декларативные службы от UI-модов принимаются только при совпадении SHA-256 файла
+        // с хэшем, переданным окном супервизору через переменную окружения, и только от
+        // активных подтверждённых .dll-модов (с их настоящей папкой на диске).
+        var expectedHash = expectedStagedSha256 ?? Environment.GetEnvironmentVariable(StagedServicesHashEnv);
+        var stagedList = ReadVerifiedStagedServices(_stagedServicesPath, expectedHash);
 
-        foreach (var staged in ReadStagedServices(_stagedServicesPath))
+        if (stagedList.Count > 0)
         {
-            if (!activeIds.Contains(staged.ModId)
-                || string.IsNullOrWhiteSpace(staged.Spec.Name)
-                || string.IsNullOrWhiteSpace(staged.Spec.ExecutablePath))
-            {
-                continue;
-            }
+            var activeCodeMods = ModContent.ActiveMods(_modsDirectory, _statePath)
+                .Where(m => m.HasCode)
+                .ToDictionary(m => m.Id, StringComparer.OrdinalIgnoreCase);
 
-            var service = new ModProcessService(staged.ModId, staged.ModDirectory, staged.Spec);
-            if (seen.Add(service.Name))
-                result.Add(service);
+            foreach (var staged in stagedList)
+            {
+                if (!activeCodeMods.TryGetValue(staged.ModId, out var ownerMod)
+                    || string.IsNullOrWhiteSpace(staged.Spec.Name)
+                    || string.IsNullOrWhiteSpace(staged.Spec.ExecutablePath))
+                {
+                    continue;
+                }
+
+                // Всегда используем проверенную папку мода на диске, а не поле ModDirectory из JSON.
+                var service = new ModProcessService(ownerMod.Id, ownerMod.Directory, staged.Spec);
+                if (seen.Add(service.Name))
+                    result.Add(service);
+            }
         }
 
         return result;
@@ -201,8 +218,8 @@ internal sealed class SupervisorModHost
         PropertyNameCaseInsensitive = true,
     };
 
-    /// <summary>Записывает декларативные службы UI-модов для чтения супервизором.</summary>
-    public static void SaveStagedServices(IEnumerable<StagedModService> services, string? path = null)
+    /// <summary>Записывает декларативные службы UI-модов и возвращает SHA-256 записанного файла.</summary>
+    public static string? SaveStagedServices(IEnumerable<StagedModService> services, string? path = null)
     {
         var file = Path.GetFullPath(path ?? StagedServicesPath);
         var list = services.ToList();
@@ -213,7 +230,7 @@ internal sealed class SupervisorModHost
             {
                 if (File.Exists(file))
                     File.Delete(file);
-                return;
+                return null;
             }
 
             var dir = Path.GetDirectoryName(file);
@@ -221,22 +238,43 @@ internal sealed class SupervisorModHost
                 Directory.CreateDirectory(dir);
 
             var json = JsonSerializer.Serialize(list, StagedJsonOptions);
-            File.WriteAllText(file, json, new UTF8Encoding(false));
+            var bytes = new UTF8Encoding(false).GetBytes(json);
+            var temp = file + ".tmp";
+            File.WriteAllBytes(temp, bytes);
+            File.Move(temp, file, overwrite: true);
+            return Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant();
         }
         catch (Exception)
         {
-            // Не критично.
+            return null;
         }
     }
 
-    private static IReadOnlyList<StagedModService> ReadStagedServices(string path)
+    private IReadOnlyList<StagedModService> ReadVerifiedStagedServices(string path, string? expectedSha256)
     {
-        if (!File.Exists(path))
+        if (!File.Exists(path) || ModDiscovery.IsReparsePoint(path))
             return [];
+
+        if (string.IsNullOrWhiteSpace(expectedSha256))
+        {
+            _log("файл mods-services.json проигнорирован: отсутствует проверочная подпись окна");
+            return [];
+        }
 
         try
         {
-            var json = File.ReadAllText(path, Encoding.UTF8);
+            var bytes = File.ReadAllBytes(path);
+            var actualSha = Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant();
+
+            if (!CryptographicOperations.FixedTimeEquals(
+                Encoding.ASCII.GetBytes(actualSha),
+                Encoding.ASCII.GetBytes(expectedSha256.Trim().ToLowerInvariant())))
+            {
+                _log("файл mods-services.json проигнорирован: контрольная сумма не совпала с окном");
+                return [];
+            }
+
+            var json = Encoding.UTF8.GetString(bytes);
             return JsonSerializer.Deserialize<List<StagedModService>>(json, StagedJsonOptions) ?? [];
         }
         catch (Exception)

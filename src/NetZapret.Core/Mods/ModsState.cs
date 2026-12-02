@@ -140,26 +140,28 @@ public sealed record ModsState
         && string.Equals(expected, entrySha256, StringComparison.OrdinalIgnoreCase);
 
     /// <summary>
-    /// Уровень доверия к установленному моду. Если файл сборки изменился после
+    /// Уровень доверия к установленному моду. Если файлы мода изменились после
     /// установки из каталога, метка «От автора» / «Одобрен» автоматически снимается.
     /// </summary>
-    public ModTrust TrustOf(string id, string? entrySha256)
+    public ModTrust TrustOf(string id, string? integritySha256)
     {
-        if (CatalogOrigin.TryGetValue(id, out var origin))
+        if (CatalogOrigin.TryGetValue(id, out var origin)
+            && !string.IsNullOrEmpty(integritySha256)
+            && !string.IsNullOrEmpty(origin.EntrySha256)
+            && string.Equals(origin.EntrySha256, integritySha256, StringComparison.OrdinalIgnoreCase))
         {
-            // Для контентного мода без .dll хранится пустой EntrySha256.
-            if (string.IsNullOrEmpty(entrySha256) && string.IsNullOrEmpty(origin.EntrySha256))
-                return origin.Trust;
-
-            if (!string.IsNullOrEmpty(entrySha256)
-                && string.Equals(origin.EntrySha256, entrySha256, StringComparison.OrdinalIgnoreCase))
-            {
-                return origin.Trust;
-            }
+            return origin.Trust;
         }
 
         return ModTrust.Unverified;
     }
+
+    /// <summary>
+    /// <c>true</c>, если мод был установлен из каталога, но его файлы на диске
+    /// больше не совпадают с контрольной суммой на момент установки.
+    /// </summary>
+    public bool IsTamperedCatalogMod(string id, string? integritySha256) =>
+        CatalogOrigin.ContainsKey(id) && TrustOf(id, integritySha256) == ModTrust.Unverified;
 
     /// <summary>Возвращает копию состояния с включённым или выключенным модом.</summary>
     public ModsState WithEnabled(string id, bool enabled, string? trustedEntrySha256 = null)

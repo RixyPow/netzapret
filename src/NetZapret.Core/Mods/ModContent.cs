@@ -96,7 +96,8 @@ public static class ModContent
             if (!state.IsEnabled(mod.Id) || state.PendingDeletes.Contains(mod.Id, StringComparer.OrdinalIgnoreCase))
                 continue;
 
-            if (mod.HasCode && !state.IsHashTrusted(mod.Id, mod.EntrySha256))
+            bool needsHash = mod.RequiresTrustConfirmation || state.IsTamperedCatalogMod(mod.Id, mod.IntegritySha256);
+            if (needsHash && !state.IsHashTrusted(mod.Id, mod.IntegritySha256))
                 continue;
 
             result.Add(mod);
@@ -187,7 +188,7 @@ public static class ModContent
             foreach (var (modSub, zapretSub, pattern) in mappings)
             {
                 var srcDir = Path.Combine(mod.Directory, modSub);
-                if (!Directory.Exists(srcDir))
+                if (!Directory.Exists(srcDir) || ModDiscovery.IsReparsePoint(srcDir))
                     continue;
 
                 var dstDir = Path.Combine(zapretRoot, zapretSub);
@@ -195,6 +196,9 @@ public static class ModContent
 
                 foreach (var srcFile in Directory.EnumerateFiles(srcDir, pattern))
                 {
+                    if (ModDiscovery.IsReparsePoint(srcFile))
+                        continue;
+
                     var name = Path.GetFileName(srcFile);
                     var targetName = $"{AssetPrefix}{mod.Id}-{name}";
                     var targetPath = Path.Combine(dstDir, targetName);

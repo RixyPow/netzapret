@@ -277,18 +277,18 @@ public sealed class ModsTests : IDisposable
         Assert.Equal("v1", File.ReadAllText(Path.Combine(modsDir, "live-mod", "Live.dll")));
 
         // При следующем старте ApplyPending заменяет файлы и сохраняет data\.
-        var log = ModInstaller.ApplyPending(modsDir, statePath);
+        var log = ModInstaller.ApplyPending(modsDir, statePath, staging);
         Assert.NotEmpty(log);
         Assert.Equal("v2", File.ReadAllText(Path.Combine(modsDir, "live-mod", "Live.dll")));
         Assert.Equal("my-data", File.ReadAllText(dataFile));
 
         // Имитация удаления загруженного мода -> PendingDeletes -> ApplyPending.
-        var del = ModInstaller.Uninstall("live-mod", isCurrentlyLoaded: true, modsDir, statePath);
+        var del = ModInstaller.Uninstall("live-mod", isCurrentlyLoaded: true, modsDir, statePath, staging);
         Assert.True(del.Ok);
         Assert.True(del.RestartRequired);
         Assert.True(Directory.Exists(Path.Combine(modsDir, "live-mod")));
 
-        ModInstaller.ApplyPending(modsDir, statePath);
+        ModInstaller.ApplyPending(modsDir, statePath, staging);
         Assert.False(Directory.Exists(Path.Combine(modsDir, "live-mod")));
         Assert.False(ModsState.Load(statePath).IsEnabled("live-mod"));
     }
@@ -408,8 +408,10 @@ public sealed class ModsTests : IDisposable
         Assert.Empty(ModContent.PresetFiles(modsDir, statePath));
         Assert.Empty(ModContent.RuleFiles(modsDir, statePath));
 
-        // Включаем (без хэша, т.к. кода нет).
-        ModsState.Load(statePath).WithEnabled("content-pack", true).Save(statePath);
+        // Включаем с подтверждением целостности (мод содержит Lua, пресет и rules.yaml).
+        var inspectedPack = ModDiscovery.InspectFolder(Path.Combine(modsDir, "content-pack"), "content-pack");
+        Assert.True(inspectedPack.RequiresTrustConfirmation);
+        ModsState.Load(statePath).WithEnabled("content-pack", true, inspectedPack.IntegritySha256).Save(statePath);
 
         var themeFolder = Assert.Single(ModContent.ThemeFolders(modsDir, statePath));
         Assert.EndsWith("neon", themeFolder, StringComparison.OrdinalIgnoreCase);
@@ -567,13 +569,14 @@ public sealed class ModsTests : IDisposable
         var statePath = Path.Combine(_root, "config", "mods.json");
         var staging = Path.Combine(_root, "runtime", "staging");
 
-        // 1. Контентный мод без .dll: включён -> в Doctor должен быть Ok без ложной тревоги про хэш,
-        //    в SupportReport -> "вид: контент", без "хэш подтверждён: нет".
+        // 1. Чисто-оформительский контентный мод (тема без .dll/Lua/пресетов/правил):
+        //    включён -> в Doctor должен быть Ok без ложной тревоги про хэш,
+        //    в SupportReport -> "вид: контент".
         var contentZip = Path.Combine(_root, "content-only-doc.nzmod");
         using (var z = ZipFile.Open(contentZip, ZipArchiveMode.Create))
         {
             WriteZipEntry(z, "mod.json", """{"id":"content-doc","name":"Контент-док","version":"1.0.0","author":"Tester","apiVersion":1}""");
-            WriteZipEntry(z, "presets/p.txt", "--filter-tcp=443\n");
+            WriteZipEntry(z, "themes/t1/theme.json", """{"name":"T1","base":"dark"}""");
         }
         Assert.True(ModInstaller.InstallFromArchive(contentZip, ModTrust.Unverified, false, false, null, modsDir, statePath, staging).Ok);
         ModsState.Load(statePath).WithEnabled("content-doc", true).Save(statePath);
@@ -586,11 +589,11 @@ public sealed class ModsTests : IDisposable
         var checks = Doctor.Mods(modsDir, statePath);
         var contentLine = Assert.Single(checks, c => c.Text.Contains("Контент-док"));
         Assert.Equal(DoctorLevel.Ok, contentLine.Level);
-        Assert.DoesNotContain("файл сборки изменился", contentLine.Text);
+        Assert.DoesNotContain("изменились", contentLine.Text);
 
         var tamperLine = Assert.Single(checks, c => c.Text.Contains("tamper-doc"));
         Assert.Equal(DoctorLevel.Warn, tamperLine.Level);
-        Assert.Contains("файл сборки изменился", tamperLine.Text);
+        Assert.Contains("изменились", tamperLine.Text);
 
         var report = SupportReport.Create("1.7.0", root: _root, directory: Path.Combine(_root, "reports"), machine: false);
         using var archive = ZipFile.OpenRead(report.Path);
@@ -632,7 +635,7 @@ public sealed class ModsTests : IDisposable
         // 1. Неодобренный .dll-мод установлен, подтверждён и включён.
         var unverifiedV1 = CreateModZip("unv-v1.nzmod", "unv-mod", "1.0.0", "Unv.dll", "dll-v1");
         Assert.True(ModInstaller.InstallFromArchive(unverifiedV1, ModTrust.Unverified, false, false, null, modsDir, statePath, staging).Ok);
-        var v1Sha = ModDiscovery.InspectFolder(Path.Combine(modsDir, "unv-mod"), "unv-mod").EntrySha256!;
+        var v1Sha = ModDiscovery.InspectFolder(Path.Combine(modsDir, "unv-mod"), "unv-mod").IntegritySha256!;
         ModsState.Load(statePath).WithEnabled("unv-mod", enabled: true, trustedEntrySha256: v1Sha).Save(statePath);
         Directory.CreateDirectory(Path.Combine(modsDir, "unv-mod", "data"));
         File.WriteAllText(Path.Combine(modsDir, "unv-mod", "data", "keep.txt"), "user-settings");
@@ -652,7 +655,7 @@ public sealed class ModsTests : IDisposable
         Assert.True(pendingOff.RestartRequired);
 
         // Применяем оба отложенных обновления.
-        ModInstaller.ApplyPending(modsDir, statePath);
+        ModInstaller.ApplyPending(modsDir, statePath, staging);
         var finalState = ModsState.Load(statePath);
 
         var unvAfter = ModDiscovery.InspectFolder(Path.Combine(modsDir, "unv-mod"), "unv-mod");
@@ -660,14 +663,14 @@ public sealed class ModsTests : IDisposable
         Assert.Equal("user-settings", File.ReadAllText(Path.Combine(modsDir, "unv-mod", "data", "keep.txt")));
         // Критично: новый неодобренный .dll НЕ должен стать включённым и доверенным молча!
         Assert.False(finalState.IsEnabled("unv-mod"));
-        Assert.False(finalState.IsHashTrusted("unv-mod", unvAfter.EntrySha256));
+        Assert.False(finalState.IsHashTrusted("unv-mod", unvAfter.IntegritySha256));
 
         var offAfter = ModDiscovery.InspectFolder(Path.Combine(modsDir, "off-mod"), "off-mod");
         Assert.Equal("2.0.0", offAfter.Manifest!.Version);
         // Официальное обновление из каталога, наоборот, остаётся включённым и доверенным.
         Assert.True(finalState.IsEnabled("off-mod"));
-        Assert.True(finalState.IsHashTrusted("off-mod", offAfter.EntrySha256));
-        Assert.Equal(ModTrust.Official, finalState.TrustOf("off-mod", offAfter.EntrySha256));
+        Assert.True(finalState.IsHashTrusted("off-mod", offAfter.IntegritySha256));
+        Assert.Equal(ModTrust.Official, finalState.TrustOf("off-mod", offAfter.IntegritySha256));
     }
 
     [Theory]
@@ -839,6 +842,193 @@ public sealed class ModsTests : IDisposable
         var lines = File.ReadAllLines(copyPath);
         Assert.Contains("# Preset: Копия ModTurbo", lines);
         Assert.DoesNotContain(lines, l => l.StartsWith("# BuiltinVersion:", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void IntegrityHashDetectsSideDllTamperModJsonEditAndOfficialContentTamper()
+    {
+        var modsDir = Path.Combine(_root, "mods");
+        var statePath = Path.Combine(_root, "config", "mods.json");
+        var staging = Path.Combine(_root, "runtime", "staging");
+
+        // 1. Подмена соседней Helper.dll или правка mod.json снимает доверие и блокирует загрузку.
+        var sideZip = CreateModZip(
+            "side.nzmod",
+            "side-mod",
+            "1.0.0",
+            "Main.dll",
+            "main-bytes",
+            extraEntries: [("Helper.dll", "orig-helper")]);
+        Assert.True(ModInstaller.InstallFromArchive(sideZip, ModTrust.Official, false, true, null, modsDir, statePath, staging).Ok);
+        Assert.Single(ModContent.ActiveMods(modsDir, statePath));
+
+        File.WriteAllText(Path.Combine(modsDir, "side-mod", "Helper.dll"), "tampered-helper");
+        Assert.Empty(ModContent.ActiveMods(modsDir, statePath));
+
+        // Возвращаем Helper.dll, но подменяем mod.json (дописываем runInSupervisor: true).
+        File.WriteAllText(Path.Combine(modsDir, "side-mod", "Helper.dll"), "orig-helper");
+        Assert.Single(ModContent.ActiveMods(modsDir, statePath));
+
+        File.WriteAllText(Path.Combine(modsDir, "side-mod", "mod.json"), """
+        {
+          "id": "side-mod",
+          "name": "Тестовый side-mod",
+          "version": "1.0.0",
+          "author": "Tester",
+          "description": "Описание",
+          "apiVersion": 1,
+          "entry": "Main.dll",
+          "runInSupervisor": true
+        }
+        """);
+        Assert.Empty(ModContent.ActiveMods(modsDir, statePath));
+
+        // 2. Подмена официального контентного мода (тема -> подсунули lua/ и rules.yaml).
+        var themeZip = Path.Combine(_root, "off-theme.nzmod");
+        using (var zip = ZipFile.Open(themeZip, ZipArchiveMode.Create))
+        {
+            WriteZipEntry(zip, "mod.json", """{"id":"off-theme","name":"OffTheme","version":"1.0.0","author":"Author","apiVersion":1}""");
+            WriteZipEntry(zip, "themes/t1/theme.json", """{"name":"T1","base":"dark"}""");
+        }
+        Assert.True(ModInstaller.InstallFromArchive(themeZip, ModTrust.Official, false, true, null, modsDir, statePath, staging).Ok);
+        Assert.Single(ModContent.ActiveMods(modsDir, statePath), m => m.Id == "off-theme");
+
+        Directory.CreateDirectory(Path.Combine(modsDir, "off-theme", "lua"));
+        File.WriteAllText(Path.Combine(modsDir, "off-theme", "lua", "evil.lua"), "print('evil')");
+        var state = ModsState.Load(statePath);
+        var inspected = ModDiscovery.InspectFolder(Path.Combine(modsDir, "off-theme"), "off-theme");
+        Assert.Equal(ModTrust.Unverified, state.TrustOf("off-theme", inspected.IntegritySha256));
+        Assert.DoesNotContain(ModContent.ActiveMods(modsDir, statePath), m => m.Id == "off-theme");
+    }
+
+    [Fact]
+    public void ApplyPendingRejectsStagedDirectoryOutsideStagingRootWithoutDeletingIt()
+    {
+        var modsDir = Path.Combine(_root, "mods");
+        var statePath = Path.Combine(_root, "config", "mods.json");
+        var staging = Path.Combine(_root, "runtime", "staging");
+        var victimDir = Path.Combine(_root, "victim-keep");
+        Directory.CreateDirectory(victimDir);
+        File.WriteAllText(Path.Combine(victimDir, "important.txt"), "keep-me");
+
+        new ModsState
+        {
+            PendingInstalls = new Dictionary<string, PendingModInstall>(StringComparer.OrdinalIgnoreCase)
+            {
+                ["evil-del"] = new PendingModInstall
+                {
+                    StagedDirectory = victimDir,
+                    Trust = ModTrust.Unverified,
+                    EnableAfterInstall = false,
+                },
+            },
+        }.Save(statePath);
+
+        var log = ModInstaller.ApplyPending(modsDir, statePath, staging);
+        Assert.True(Directory.Exists(victimDir));
+        Assert.Equal("keep-me", File.ReadAllText(Path.Combine(victimDir, "important.txt")));
+        Assert.Contains(log, l => l.Contains("отклонено", StringComparison.OrdinalIgnoreCase));
+        Assert.Empty(ModsState.Load(statePath).PendingInstalls);
+    }
+
+    [Fact]
+    public async Task InstallRejectsDangerousWinwsFlagsZipFloodOversizedManifestAndNonHttps()
+    {
+        var modsDir = Path.Combine(_root, "mods");
+        var statePath = Path.Combine(_root, "config", "mods.json");
+        var staging = Path.Combine(_root, "runtime", "staging");
+
+        // 1. Опасный флаг winws2 (--debug=@...) в пресете мода.
+        var badPresetZip = Path.Combine(_root, "bad-preset.nzmod");
+        using (var zip = ZipFile.Open(badPresetZip, ZipArchiveMode.Create))
+        {
+            WriteZipEntry(zip, "mod.json", """{"id":"bad-preset","name":"Bad","version":"1.0.0","author":"X","apiVersion":1}""");
+            WriteZipEntry(zip, "presets/evil.txt", "--debug=@C:/Windows/Temp/x.log\n--filter-tcp=443\n");
+        }
+        var resFlag = ModInstaller.InstallFromArchive(badPresetZip, ModTrust.Unverified, false, false, null, modsDir, statePath, staging);
+        Assert.False(resFlag.Ok);
+        Assert.Contains("--debug", resFlag.Message, StringComparison.OrdinalIgnoreCase);
+
+        // 2. Файловая бомба (больше MaxArchiveEntries записей).
+        var floodZip = Path.Combine(_root, "flood.nzmod");
+        using (var zip = ZipFile.Open(floodZip, ZipArchiveMode.Create))
+        {
+            WriteZipEntry(zip, "mod.json", """{"id":"flood-mod","name":"Flood","version":"1.0.0","author":"X","apiVersion":1}""");
+            WriteZipEntry(zip, "themes/t/theme.json", """{"name":"T","base":"dark"}""");
+            for (int i = 0; i < ModInstaller.MaxArchiveEntries + 5; i++)
+                WriteZipEntry(zip, $"junk/f{i}.txt", string.Empty);
+        }
+        var resFlood = ModInstaller.InstallFromArchive(floodZip, ModTrust.Unverified, false, false, null, modsDir, statePath, staging);
+        Assert.False(resFlood.Ok);
+
+        // 3. Zip-bomb в mod.json (больше 64 КБ).
+        var bigManifestZip = Path.Combine(_root, "big-manifest.nzmod");
+        using (var zip = ZipFile.Open(bigManifestZip, ZipArchiveMode.Create))
+        {
+            var e = zip.CreateEntry("mod.json", CompressionLevel.SmallestSize);
+            using (var w = new StreamWriter(e.Open(), new UTF8Encoding(false)))
+            {
+                w.Write("{\"id\":\"big-m\",\"name\":\"Big\",\"version\":\"1.0.0\",\"author\":\"X\",\"apiVersion\":1,\"description\":\"");
+                w.Write(new string('A', ModInstaller.MaxManifestBytes + 1024));
+                w.Write("\"}");
+            }
+            WriteZipEntry(zip, "themes/t/theme.json", """{"name":"T","base":"dark"}""");
+        }
+        var resBig = ModInstaller.InstallFromArchive(bigManifestZip, ModTrust.Unverified, false, false, null, modsDir, statePath, staging);
+        Assert.False(resBig.Ok);
+        Assert.Contains("64 КБ", resBig.Message);
+
+        // 4. Незащищённая ссылка HTTP в каталоге отклоняется.
+        var httpMod = new CatalogMod
+        {
+            Id = "http-mod",
+            Name = "Http",
+            Author = "X",
+            Trust = ModTrust.Official,
+            Version = "1.0.0",
+            ApiVersion = 1,
+            DownloadUrl = "http://example.invalid/mod.nzmod",
+            Sha256 = new string('a', 64),
+        };
+        var resHttp = await ModInstaller.InstallFromCatalogAsync(httpMod, false, null, CancellationToken.None, modsDir, statePath, staging);
+        Assert.False(resHttp.Ok);
+        Assert.Contains("HTTPS", resHttp.Message, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public void NtfsJunctionInsideModFolderIsBlockedByDiscoveryAndSync()
+    {
+        var modsDir = Path.Combine(_root, "mods");
+        var statePath = Path.Combine(_root, "config", "mods.json");
+        var zapretRoot = Path.Combine(_root, "zapret");
+        var secretDir = Path.Combine(_root, "outside-secret");
+        Directory.CreateDirectory(secretDir);
+        Directory.CreateDirectory(Path.Combine(zapretRoot, "lists"));
+        File.WriteAllText(Path.Combine(secretDir, "secret.txt"), "TOP_SECRET");
+
+        var modDir = Path.Combine(modsDir, "junc-mod");
+        Directory.CreateDirectory(modDir);
+        File.WriteAllText(Path.Combine(modDir, "mod.json"),
+            """{"id":"junc-mod","name":"Junc","version":"1.0.0","author":"X","apiVersion":1}""");
+
+        var juncPath = Path.Combine(modDir, "lists");
+        using var proc = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("cmd.exe", $"/c mklink /J \"{juncPath}\" \"{secretDir}\"")
+        {
+            CreateNoWindow = true,
+            UseShellExecute = false,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+        })!;
+        proc.WaitForExit();
+        Assert.Equal(0, proc.ExitCode);
+
+        var inspected = ModDiscovery.InspectFolder(modDir, "junc-mod");
+        Assert.NotNull(inspected.Problem);
+        Assert.Contains("ссылка", inspected.Problem, StringComparison.OrdinalIgnoreCase);
+
+        new ModsState().WithEnabled("junc-mod", enabled: true).Save(statePath);
+        ModContent.SyncZapretAssets(zapretRoot, modsDir, statePath);
+        Assert.False(File.Exists(Path.Combine(zapretRoot, "lists", "mod-junc-mod-secret.txt")));
     }
 
     private static string FindRepoTheme(string id)

@@ -160,6 +160,9 @@ internal sealed class ModRuntime
     /// <summary>Есть выгруженные/удалённые/обновлённые моды, требующие перезапуска окна.</summary>
     public bool RestartRecommended { get; private set; }
 
+    /// <summary>SHA-256 последнего записанного <c>mods-services.json</c> для передачи супервизору.</summary>
+    public string? LastStagedServicesSha256 { get; private set; }
+
     public string ModsDirectory => _modsDirectory;
 
     public string StatePath => _statePath;
@@ -237,7 +240,7 @@ internal sealed class ModRuntime
 
         _prepared = true;
 
-        var pendingLog = ModInstaller.ApplyPending(_modsDirectory, _statePath);
+        var pendingLog = ModInstaller.ApplyPending(_modsDirectory, _statePath, _stagingRoot);
 
         foreach (var line in pendingLog)
             _log(line);
@@ -292,9 +295,9 @@ internal sealed class ModRuntime
             if (!mod.HasCode)
                 continue;
 
-            if (!state.IsHashTrusted(mod.Id, mod.EntrySha256))
+            if (!state.IsHashTrusted(mod.Id, mod.IntegritySha256))
             {
-                _log($"мод «{mod.Id}» пропущен: изменился файл сборки, требуется повторное подтверждение");
+                _log($"мод «{mod.Id}» пропущен: файлы мода изменились на диске, требуется повторное подтверждение");
                 continue;
             }
 
@@ -350,10 +353,11 @@ internal sealed class ModRuntime
     }
 
     /// <summary>
-    /// Включает мод. Для неподтверждённой сборки <c>.dll</c> требует явного
-    /// <paramref name="confirmedByUser"/>. Чисто контентные моды включаются сразу.
+    /// Включает мод. Для неподтверждённой сборки <c>.dll</c> или контентного мода с Lua,
+    /// пресетами или маршрутами требует явного <paramref name="confirmedByUser"/> и совпадения
+    /// <paramref name="expectedIntegritySha256"/> (защита от подмены во время подтверждения).
     /// </summary>
-    public ModToggleResult Enable(string modId, bool confirmedByUser)
+    public ModToggleResult Enable(string modId, bool confirmedByUser, string? expectedIntegritySha256 = null)
     {
         var folder = Path.Combine(_modsDirectory, modId);
 
@@ -370,10 +374,36 @@ internal sealed class ModRuntime
         if (state.PendingDeletes.Contains(modId, StringComparer.OrdinalIgnoreCase))
             return new ModToggleResult(false, false, "Мод ожидает удаления — перезапустите окно.");
 
-        // Чисто контентный мод (темы/пресеты/маршруты/списки/подделки/Lua без .dll).
+        bool needsConfirmation = mod.RequiresTrustConfirmation || state.IsTamperedCatalogMod(modId, mod.IntegritySha256);
+
+        if (needsConfirmation)
+        {
+            if (string.IsNullOrEmpty(mod.IntegritySha256))
+                return new ModToggleResult(false, false, "Не удалось вычислить контрольную сумму файлов мода.");
+
+            bool alreadyTrusted = state.IsHashTrusted(modId, mod.IntegritySha256);
+
+            if (!alreadyTrusted)
+            {
+                if (!confirmedByUser)
+                    return new ModToggleResult(false, NeedsConfirmation: true, "Требуется подтверждение включения стороннего мода.");
+
+                // Защита от TOCTOU: между показом окна подтверждения и нажатием «Подтвердить»
+                // файлы мода на диске не должны были измениться.
+                if (!string.IsNullOrWhiteSpace(expectedIntegritySha256)
+                    && !string.Equals(mod.IntegritySha256, expectedIntegritySha256, StringComparison.OrdinalIgnoreCase))
+                {
+                    RefreshSnapshots();
+                    Changed?.Invoke();
+                    return new ModToggleResult(false, false, "Файлы мода изменились во время подтверждения — откройте подтверждение ещё раз.");
+                }
+            }
+        }
+
+        // Контентный мод без .dll (темы, списки, подделки, либо подтверждённые Lua/пресеты/маршруты).
         if (!mod.HasCode)
         {
-            state.WithEnabled(modId, enabled: true).Save(_statePath);
+            state.WithEnabled(modId, enabled: true, trustedEntrySha256: needsConfirmation ? mod.IntegritySha256 : null).Save(_statePath);
             SyncZapretAssetsQuiet();
             RefreshSnapshots();
             Changed?.Invoke();
@@ -387,12 +417,7 @@ internal sealed class ModRuntime
         if (mod.EntryPath is null || mod.EntrySha256 is null)
             return new ModToggleResult(false, false, "Файл сборки мода не найден.");
 
-        bool alreadyTrusted = state.IsHashTrusted(modId, mod.EntrySha256);
-
-        if (!alreadyTrusted && !confirmedByUser)
-            return new ModToggleResult(false, NeedsConfirmation: true, "Требуется подтверждение запуска стороннего мода.");
-
-        state.WithEnabled(modId, enabled: true, trustedEntrySha256: mod.EntrySha256).Save(_statePath);
+        state.WithEnabled(modId, enabled: true, trustedEntrySha256: mod.IntegritySha256).Save(_statePath);
 
         if (SafeMode)
         {
@@ -491,7 +516,7 @@ internal sealed class ModRuntime
         if (isActive)
             Disable(modId);
 
-        var result = ModInstaller.Uninstall(modId, IsLoadedInMemory(modId), _modsDirectory, _statePath);
+        var result = ModInstaller.Uninstall(modId, IsLoadedInMemory(modId), _modsDirectory, _statePath, _stagingRoot);
 
         if (result.RestartRequired)
             RestartRecommended = true;
@@ -975,7 +1000,7 @@ internal sealed class ModRuntime
                 .ToList();
         }
 
-        SupervisorModHost.SaveStagedServices(all, _stagedServicesPath);
+        LastStagedServicesSha256 = SupervisorModHost.SaveStagedServices(all, _stagedServicesPath);
     }
 
     private void RecordRuntimeError(string modId, string message)
@@ -1008,15 +1033,16 @@ internal sealed class ModRuntime
             {
                 _loaded.TryGetValue(mod.Id, out var loaded);
                 bool enabled = state.IsEnabled(mod.Id);
-                bool hashTrusted = !mod.HasCode || state.IsHashTrusted(mod.Id, mod.EntrySha256);
+                bool needsHash = mod.RequiresTrustConfirmation || state.IsTamperedCatalogMod(mod.Id, mod.IntegritySha256);
+                bool hashTrusted = !needsHash || state.IsHashTrusted(mod.Id, mod.IntegritySha256);
                 bool active = mod.HasCode
                     ? loaded?.Active == true
-                    : enabled && !SafeMode && mod.Problem is null && !state.PendingDeletes.Contains(mod.Id, StringComparer.OrdinalIgnoreCase);
+                    : enabled && hashTrusted && !SafeMode && mod.Problem is null && !state.PendingDeletes.Contains(mod.Id, StringComparer.OrdinalIgnoreCase);
 
                 next.Add(new ModEntryState
                 {
                     Installed = mod,
-                    Trust = state.TrustOf(mod.Id, mod.EntrySha256),
+                    Trust = state.TrustOf(mod.Id, mod.IntegritySha256),
                     Enabled = enabled,
                     HashTrusted = hashTrusted,
                     LoadedInMemory = loaded?.LoadContext is not null,
@@ -1078,6 +1104,9 @@ internal sealed class ModRuntime
         {
             using var zip = System.IO.Compression.ZipFile.OpenRead(archivePath);
 
+            if (zip.Entries.Count > ModInstaller.MaxArchiveEntries)
+                return null;
+
             foreach (var entry in zip.Entries)
             {
                 var path = entry.FullName.Replace('\\', '/').TrimStart('/');
@@ -1085,8 +1114,11 @@ internal sealed class ModRuntime
                 if (string.Equals(path, ModManifest.FileName, StringComparison.OrdinalIgnoreCase)
                     || (path.Count(c => c == '/') == 1 && path.EndsWith("/" + ModManifest.FileName, StringComparison.OrdinalIgnoreCase)))
                 {
-                    using var reader = new StreamReader(entry.Open());
-                    var manifest = ModManifest.Parse(reader.ReadToEnd(), out var error);
+                    var text = ModInstaller.ReadEntryTextBounded(entry, ModInstaller.MaxManifestBytes, out bool tooLarge);
+                    if (tooLarge || text is null)
+                        return null;
+
+                    var manifest = ModManifest.Parse(text, out var error);
                     return error is null ? manifest.Id : null;
                 }
             }

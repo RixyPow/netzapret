@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.IO;
 using System.Net.Sockets;
+using NetZapret.Core.Mods;
 using NetZapret.ModApi;
 using NetZapret.Supervisor;
 
@@ -51,14 +52,30 @@ internal sealed class ModProcessService : SupervisedService
 
     public override string? ValidatePrerequisites()
     {
+        if (IsUncPath(_spec.ExecutablePath) || IsUncPath(_executableFullPath))
+            return $"Сетевые UNC-пути для служб модов запрещены: {_spec.ExecutablePath}";
+
+        if (IsUncPath(_spec.WorkingDirectory) || IsUncPath(_workingDirectory))
+            return $"Сетевой рабочий каталог для служб модов запрещён: {_workingDirectory}";
+
         if (!File.Exists(_executableFullPath))
             return $"Файл службы мода «{_modId}» не найден: {_executableFullPath}";
+
+        if (ModDiscovery.IsReparsePoint(_executableFullPath))
+            return $"Файл службы мода «{_modId}» является символической ссылкой — запуск запрещён.";
 
         if (!Directory.Exists(_workingDirectory))
             return $"Рабочий каталог службы мода «{_modId}» не найден: {_workingDirectory}";
 
+        if (ModDiscovery.IsReparsePoint(_workingDirectory))
+            return $"Рабочий каталог службы мода «{_modId}» является символической ссылкой — запуск запрещён.";
+
         return null;
     }
+
+    private static bool IsUncPath(string? path) =>
+        !string.IsNullOrWhiteSpace(path)
+        && (path.StartsWith(@"\\", StringComparison.Ordinal) || path.StartsWith("//", StringComparison.Ordinal));
 
     protected override ProcessStartInfo BuildStartInfo()
     {

@@ -221,14 +221,21 @@ internal static class EngineControl
             // окно обязано работать и там, где её нет вовсе. Без повышения —
             // окно и так запущено от администратора, а движкам нужны
             // именно его права.
-            using var started = Process.Start(new ProcessStartInfo
+            var psi = new ProcessStartInfo
             {
                 FileName = exe,
                 Arguments = SupervisorHost.BuildArguments(settings, dnsEngine),
                 WorkingDirectory = Directory.GetCurrentDirectory(),
                 UseShellExecute = false,
                 CreateNoWindow = true,
-            });
+            };
+
+            // Передаём супервизору SHA-256 актуального mods-services.json через окружение,
+            // чтобы сторонний процесс не мог подложить свою службу в файл на диске.
+            psi.Environment[Mods.SupervisorModHost.StagedServicesHashEnv] =
+                Mods.ModRuntime.Current.LastStagedServicesSha256 ?? string.Empty;
+
+            using var started = Process.Start(psi);
 
             if (started is null)
                 return new EngineOutcome(false, "Не удалось запустить: процесс не создан.");

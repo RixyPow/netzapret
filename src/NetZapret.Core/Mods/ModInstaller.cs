@@ -1,5 +1,6 @@
 using System.IO.Compression;
 using System.Security.Cryptography;
+using System.Text;
 
 namespace NetZapret.Core.Mods;
 
@@ -35,7 +36,46 @@ public static class ModInstaller
     /// <summary>Предел распакованного содержимого архива мода (128 МБ).</summary>
     public const long MaxExtractedBytes = 128L * 1024 * 1024;
 
+    /// <summary>Предел размера файла манифеста <c>mod.json</c> (64 КБ).</summary>
+    public const int MaxManifestBytes = 64 * 1024;
+
+    /// <summary>Предел числа записей в архиве мода (защита от файловой бомбы).</summary>
+    public const int MaxArchiveEntries = 2048;
+
     public static string StagingRoot => Path.Combine("runtime", "mods-staging");
+
+    /// <summary>Читает текстовый файл из ZIP с жёстким ограничением размера в байтах.</summary>
+    public static string? ReadEntryTextBounded(ZipArchiveEntry entry, int maxBytes, out bool tooLarge)
+    {
+        tooLarge = false;
+
+        if (entry.Length > maxBytes)
+        {
+            tooLarge = true;
+            return null;
+        }
+
+        using var input = entry.Open();
+        using var ms = new MemoryStream(Math.Min(maxBytes, 8192));
+        var buffer = new byte[4096];
+        int total = 0;
+        int read;
+
+        while ((read = input.Read(buffer, 0, buffer.Length)) > 0)
+        {
+            total += read;
+
+            if (total > maxBytes)
+            {
+                tooLarge = true;
+                return null;
+            }
+
+            ms.Write(buffer, 0, read);
+        }
+
+        return Encoding.UTF8.GetString(ms.ToArray());
+    }
 
     /// <summary>Считает SHA-256 файла потоком (64 строчных шестнадцатеричных знака).</summary>
     public static string Sha256File(string path)
@@ -58,6 +98,11 @@ public static class ModInstaller
         string? stagingRoot = null,
         HttpClient? httpClient = null)
     {
+        var safeUrl = ModManifest.SafeHttpsUrl(mod.DownloadUrl);
+
+        if (safeUrl is null)
+            return ModInstallResult.Fail("Ссылка скачивания мода должна использовать HTTPS.");
+
         var expectedSha = ModsCatalog.NormalizeSha256(mod.Sha256);
 
         if (expectedSha is null)
@@ -72,12 +117,20 @@ public static class ModInstaller
             using var owned = httpClient is null ? new HttpClient { Timeout = TimeSpan.FromMinutes(3) } : null;
             var client = httpClient ?? owned!;
 
-            using var request = new HttpRequestMessage(HttpMethod.Get, mod.DownloadUrl);
+            using var request = new HttpRequestMessage(HttpMethod.Get, safeUrl);
             request.Headers.TryAddWithoutValidation("User-Agent", "NetZapret");
 
             using var response = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken)
                 .ConfigureAwait(false);
             response.EnsureSuccessStatusCode();
+
+            // Защита от редиректа HTTPS -> HTTP на незащищённый канал.
+            if (httpClient is null
+                && response.RequestMessage?.RequestUri is { } finalUri
+                && !string.Equals(finalUri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase))
+            {
+                return ModInstallResult.Fail("Сервер перенаправил скачивание на незащищённый адрес (не HTTPS).");
+            }
 
             var contentLength = response.Content.Headers.ContentLength ?? (mod.Size > 0 ? mod.Size : -1);
 
@@ -192,10 +245,12 @@ public static class ModInstaller
 
         try
         {
-            var extractError = ExtractSafely(archivePath, tempExtract, out var manifest, out var entrySha);
+            var extractError = ExtractSafely(archivePath, tempExtract, out var inspected);
 
-            if (extractError is not null || manifest is null)
+            if (extractError is not null || inspected?.Manifest is not { } manifest)
                 return ModInstallResult.Fail(extractError ?? "Не удалось разобрать архив мода.");
+
+            var integritySha = inspected.IntegritySha256;
 
             if (expectedId is not null && !string.Equals(manifest.Id, expectedId, StringComparison.OrdinalIgnoreCase))
             {
@@ -221,12 +276,12 @@ public static class ModInstaller
                 TryDeleteDirectory(pendingDir);
                 Directory.Move(tempExtract, pendingDir);
 
-                // Неодобренную сборку .dll нельзя автоматически включать и помечать доверенной
-                // после отложенного обновления: пользователь обязан подтвердить новый файл сам.
-                bool hasCode = !string.IsNullOrWhiteSpace(manifest.Entry);
+                // Неодобренный код (.dll, Lua, пресеты, маршруты) нельзя автоматически
+                // включать и помечать доверенным после отложенного обновления.
+                bool requiresTrust = inspected.RequiresTrustConfirmation;
                 bool enablePending = trust != ModTrust.Unverified
                     ? enableAfterInstall || state.IsEnabled(manifest.Id)
-                    : !hasCode && enableAfterInstall;
+                    : !requiresTrust && enableAfterInstall;
 
                 var pending = new Dictionary<string, PendingModInstall>(state.PendingInstalls, StringComparer.OrdinalIgnoreCase)
                 {
@@ -248,10 +303,10 @@ public static class ModInstaller
                 {
                     Ok = true,
                     Manifest = manifest,
-                    EntrySha256 = entrySha,
+                    EntrySha256 = integritySha,
                     RestartRequired = true,
-                    Message = trust == ModTrust.Unverified && hasCode
-                        ? $"Обновление «{manifest.Name}» ({manifest.Version}) подготовлено и применится после перезапуска окна. После перезапуска подтвердите включение новой сборки."
+                    Message = trust == ModTrust.Unverified && requiresTrust
+                        ? $"Обновление «{manifest.Name}» ({manifest.Version}) подготовлено и применится после перезапуска окна. После перезапуска подтвердите включение новой версии."
                         : $"Обновление «{manifest.Name}» ({manifest.Version}) подготовлено и применится после перезапуска окна.",
                 };
             }
@@ -262,13 +317,13 @@ public static class ModInstaller
             // Неодобренные моды при ручной установке не включаются молча — пользователь
             // сначала включает их сам через окно предупреждения.
             bool enable = trust != ModTrust.Unverified && enableAfterInstall;
-            state.WithInstalled(manifest.Id, entrySha, trust, enable).Save(stateFile);
+            state.WithInstalled(manifest.Id, integritySha, trust, enable).Save(stateFile);
 
             return new ModInstallResult
             {
                 Ok = true,
                 Manifest = manifest,
-                EntrySha256 = entrySha,
+                EntrySha256 = integritySha,
                 RestartRequired = false,
                 Message = trust == ModTrust.Unverified
                     ? $"Мод «{manifest.Name}» ({manifest.Version}) установлен. Включите его в списке, если доверяете автору."
@@ -293,13 +348,15 @@ public static class ModInstaller
         string modId,
         bool isCurrentlyLoaded,
         string? modsDirectory = null,
-        string? statePath = null)
+        string? statePath = null,
+        string? stagingRoot = null)
     {
         if (!ModManifest.IsValidId(modId))
             return ModInstallResult.Fail("Некорректный идентификатор мода.");
 
         var modsRoot = Path.GetFullPath(modsDirectory ?? ModDiscovery.DefaultDirectory);
         var stateFile = statePath ?? ModsState.DefaultPath;
+        var stageBase = Path.GetFullPath(stagingRoot ?? StagingRoot);
         var targetDir = Path.Combine(modsRoot, modId);
         var state = ModsState.Load(stateFile);
 
@@ -312,7 +369,7 @@ public static class ModInstaller
 
             var pending = new Dictionary<string, PendingModInstall>(state.PendingInstalls, StringComparer.OrdinalIgnoreCase);
 
-            if (pending.Remove(modId, out var staged))
+            if (pending.Remove(modId, out var staged) && IsSafeStagedPath(staged.StagedDirectory, stageBase))
                 TryDeleteDirectory(staged.StagedDirectory);
 
             (state.WithEnabled(modId, enabled: false) with
@@ -331,7 +388,7 @@ public static class ModInstaller
 
         try
         {
-            TryDeleteDirectory(targetDir);
+            TryDeleteDirectorySafe(targetDir);
 
             if (Directory.Exists(targetDir))
                 return ModInstallResult.Fail("Не удалось удалить папку мода — возможно, файл занят другой программой.");
@@ -355,7 +412,10 @@ public static class ModInstaller
     /// Выполняет отложенные удаления и обновления модов на старте программы
     /// строго до загрузки любых сборок <c>.dll</c>.
     /// </summary>
-    public static IReadOnlyList<string> ApplyPending(string? modsDirectory = null, string? statePath = null)
+    public static IReadOnlyList<string> ApplyPending(
+        string? modsDirectory = null,
+        string? statePath = null,
+        string? stagingRoot = null)
     {
         var stateFile = statePath ?? ModsState.DefaultPath;
         var state = ModsState.Load(stateFile);
@@ -364,6 +424,7 @@ public static class ModInstaller
             return [];
 
         var modsRoot = Path.GetFullPath(modsDirectory ?? ModDiscovery.DefaultDirectory);
+        var stageBase = Path.GetFullPath(stagingRoot ?? StagingRoot);
         var log = new List<string>();
         var next = state;
 
@@ -376,7 +437,7 @@ public static class ModInstaller
 
             try
             {
-                TryDeleteDirectory(dir);
+                TryDeleteDirectorySafe(dir);
                 next = next.WithoutMod(id);
                 log.Add($"удалён мод {id}");
             }
@@ -395,7 +456,18 @@ public static class ModInstaller
             nextPending.Remove(id);
             next = next with { PendingInstalls = nextPending };
 
-            if (string.IsNullOrWhiteSpace(pending.StagedDirectory) || !Directory.Exists(pending.StagedDirectory))
+            if (string.IsNullOrWhiteSpace(pending.StagedDirectory))
+                continue;
+
+            // Защита от подмены mods.json: путь отложенного обновления обязан лежать строго
+            // внутри stagingRoot и не быть символической ссылкой, иначе чужая папка не трогается.
+            if (!IsSafeStagedPath(pending.StagedDirectory, stageBase))
+            {
+                log.Add($"отложенное обновление {id} отклонено: путь за пределами временной папки модов");
+                continue;
+            }
+
+            if (!Directory.Exists(pending.StagedDirectory))
                 continue;
 
             try
@@ -404,7 +476,7 @@ public static class ModInstaller
 
                 if (inspected.Problem is not null)
                 {
-                    TryDeleteDirectory(pending.StagedDirectory);
+                    TryDeleteDirectorySafe(pending.StagedDirectory);
                     log.Add($"отложенное обновление {id} пропущено: {inspected.Problem}");
                     continue;
                 }
@@ -412,11 +484,12 @@ public static class ModInstaller
                 Directory.CreateDirectory(modsRoot);
                 var target = Path.Combine(modsRoot, id);
                 ReplacePreservingData(pending.StagedDirectory, target);
-                TryDeleteDirectory(pending.StagedDirectory);
+                TryDeleteDirectorySafe(pending.StagedDirectory);
 
-                // Защита в глубину: неодобренная .dll никогда не включается и не доверяется молча.
-                bool enableNow = pending.EnableAfterInstall && (pending.Trust != ModTrust.Unverified || !inspected.HasCode);
-                next = next.WithInstalled(id, inspected.EntrySha256, pending.Trust, enableNow);
+                // Защита в глубину: неодобренный код/Lua/пресеты/маршруты никогда не включаются молча.
+                bool enableNow = pending.EnableAfterInstall
+                    && (pending.Trust != ModTrust.Unverified || !inspected.RequiresTrustConfirmation);
+                next = next.WithInstalled(id, inspected.IntegritySha256, pending.Trust, enableNow);
                 log.Add($"применено обновление мода {id} ({inspected.Manifest?.Version})");
             }
             catch (Exception ex)
@@ -432,13 +505,14 @@ public static class ModInstaller
     private static string? ExtractSafely(
         string archivePath,
         string destination,
-        out ModManifest? manifest,
-        out string? entrySha)
+        out InstalledMod? inspectedMod)
     {
-        manifest = null;
-        entrySha = null;
+        inspectedMod = null;
 
         using var zip = ZipFile.OpenRead(archivePath);
+
+        if (zip.Entries.Count > MaxArchiveEntries)
+            return $"В архиве слишком много записей (предел {MaxArchiveEntries}).";
 
         // Ищем mod.json в корне архива или внутри единственной верхней папки.
         var manifestEntry = zip.Entries.FirstOrDefault(e =>
@@ -461,9 +535,10 @@ public static class ModInstaller
             prefix = nested[0].Path[..(nested[0].Path.IndexOf('/') + 1)];
         }
 
-        string manifestJson;
-        using (var reader = new StreamReader(manifestEntry.Open()))
-            manifestJson = reader.ReadToEnd();
+        var manifestJson = ReadEntryTextBounded(manifestEntry, MaxManifestBytes, out bool manifestTooLarge);
+
+        if (manifestTooLarge || manifestJson is null)
+            return "Файл mod.json в архиве превышает допустимый размер (64 КБ).";
 
         var parsed = ModManifest.Parse(manifestJson, out var parseError);
 
@@ -531,7 +606,7 @@ public static class ModInstaller
 
         var inspected = ModDiscovery.InspectFolder(destination, parsed.Id);
 
-        if (inspected.Problem is not null && inspected.Manifest is null)
+        if (inspected.Problem is not null)
             return inspected.Problem;
 
         if (!string.IsNullOrWhiteSpace(parsed.Entry))
@@ -544,8 +619,7 @@ public static class ModInstaller
             return "В архиве нет ни сборки entry (.dll), ни контента (themes, presets, lists, blobs, lua, rules.yaml).";
         }
 
-        manifest = parsed;
-        entrySha = inspected.EntrySha256;
+        inspectedMod = inspected;
         return null;
     }
 
@@ -554,13 +628,17 @@ public static class ModInstaller
     /// </summary>
     private static void ReplacePreservingData(string sourceDir, string targetDir)
     {
+        // Если целевая папка сама оказалась символической ссылкой, удаляем только ссылку, не заходя внутрь.
+        if (Directory.Exists(targetDir) && ModDiscovery.IsReparsePoint(targetDir))
+            Directory.Delete(targetDir, recursive: false);
+
         var tempData = targetDir + ".data-backup-" + Guid.NewGuid().ToString("N");
         var dataDir = Path.Combine(targetDir, "data");
         bool movedData = false;
 
         try
         {
-            if (Directory.Exists(dataDir))
+            if (Directory.Exists(dataDir) && !ModDiscovery.IsReparsePoint(dataDir))
             {
                 Directory.Move(dataDir, tempData);
                 movedData = true;
@@ -574,7 +652,7 @@ public static class ModInstaller
             if (movedData)
             {
                 var restored = Path.Combine(targetDir, "data");
-                TryDeleteDirectory(restored);
+                TryDeleteDirectorySafe(restored);
                 Directory.Move(tempData, restored);
                 movedData = false;
             }
@@ -624,15 +702,65 @@ public static class ModInstaller
         return ReservedWindowsNames.Contains(stem);
     }
 
+    private static bool IsSafeStagedPath(string? candidate, string stagingRoot)
+    {
+        if (string.IsNullOrWhiteSpace(candidate))
+            return false;
+
+        try
+        {
+            var root = Path.GetFullPath(stagingRoot)
+                .TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)
+                + Path.DirectorySeparatorChar;
+            var full = Path.GetFullPath(candidate);
+
+            if (!full.StartsWith(root, StringComparison.OrdinalIgnoreCase))
+                return false;
+
+            return !ModDiscovery.IsReparsePoint(full);
+        }
+        catch (Exception)
+        {
+            return false;
+        }
+    }
+
     private static void CopyDirectory(string source, string destination)
     {
+        if (ModDiscovery.IsReparsePoint(source))
+            throw new InvalidOperationException("В файлах мода обнаружена символическая ссылка.");
+
         Directory.CreateDirectory(destination);
 
         foreach (var file in Directory.EnumerateFiles(source))
+        {
+            if (ModDiscovery.IsReparsePoint(file))
+                throw new InvalidOperationException("В файлах мода обнаружена символическая ссылка.");
+
             File.Copy(file, Path.Combine(destination, Path.GetFileName(file)), overwrite: true);
+        }
 
         foreach (var sub in Directory.EnumerateDirectories(source))
             CopyDirectory(sub, Path.Combine(destination, Path.GetFileName(sub)));
+    }
+
+    private static void TryDeleteDirectorySafe(string path)
+    {
+        try
+        {
+            if (!Directory.Exists(path))
+                return;
+
+            // Если папка — символическая ссылка/junction, снимаем только саму ссылку.
+            if (ModDiscovery.IsReparsePoint(path))
+                Directory.Delete(path, recursive: false);
+            else
+                Directory.Delete(path, recursive: true);
+        }
+        catch (Exception)
+        {
+            // Может остаться, если файл ещё держат.
+        }
     }
 
     private static string NormalizeZipPath(string path) =>

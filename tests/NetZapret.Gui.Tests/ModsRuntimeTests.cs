@@ -292,7 +292,19 @@ public sealed class ModsRuntimeTests
 
         try
         {
-            var archivePath = CreateSampleArchive(temp);
+            // Упаковываем helper.exe прямо в архив мода (дописывание файлов в папку
+            // после установки намеренно нарушает IntegritySha256 и блокирует загрузку).
+            var sampleOut = FindSampleModOutput();
+            var archivePath = Path.Combine(temp, "sample-mod-with-helper.nzmod");
+            using (var zip = ZipFile.Open(archivePath, ZipArchiveMode.Create))
+            {
+                zip.CreateEntryFromFile(Path.Combine(sampleOut, "mod.json"), "mod.json");
+                zip.CreateEntryFromFile(Path.Combine(sampleOut, "SampleMod.dll"), "SampleMod.dll");
+                var he = zip.CreateEntry("helper.exe");
+                using var hw = new StreamWriter(he.Open(), new UTF8Encoding(false));
+                hw.Write("dummy");
+            }
+
             var modsDir = Path.Combine(temp, "mods");
             var statePath = Path.Combine(temp, "config", "mods.json");
             var staging = Path.Combine(temp, "runtime", "staging");
@@ -302,10 +314,8 @@ public sealed class ModsRuntimeTests
                 archivePath, ModTrust.Official, false, enableAfterInstall: true, null, modsDir, statePath, staging);
             Assert.True(install.Ok, install.Message);
 
-            // Записываем декларативную службу от активного мода.
-            var dummyExe = Path.Combine(modsDir, "sample-mod", "helper.exe");
-            File.WriteAllText(dummyExe, "dummy");
-            SupervisorModHost.SaveStagedServices(
+            // Записываем декларативную службу от активного мода и проверяем подпись файла.
+            var stagedSha = SupervisorModHost.SaveStagedServices(
                 [new StagedModService("sample-mod", Path.Combine(modsDir, "sample-mod"), new ModProcessServiceSpec
                 {
                     Name = "mod-helper",
@@ -313,6 +323,7 @@ public sealed class ModsRuntimeTests
                     Arguments = ["--port", "12345"],
                 })],
                 stagedServices);
+            Assert.NotNull(stagedSha);
 
             var logs = new List<string>();
             var host = new SupervisorModHost(
@@ -328,7 +339,11 @@ public sealed class ModsRuntimeTests
             host.ConfigureWinws(args, "test-preset", temp);
             Assert.Contains(logs, l => l.Contains("winws2 хук", StringComparison.OrdinalIgnoreCase));
 
-            var services = host.CreateServices(noMods: false);
+            // Без подписи окна или с неверным SHA-256 файл mods-services.json игнорируется.
+            Assert.Empty(host.CreateServices(noMods: false, expectedStagedSha256: string.Empty));
+            Assert.Empty(host.CreateServices(noMods: false, expectedStagedSha256: new string('0', 64)));
+
+            var services = host.CreateServices(noMods: false, expectedStagedSha256: stagedSha);
             var svc = Assert.Single(services);
             Assert.Equal("mod:sample-mod:mod-helper", svc.Name);
             Assert.Empty(svc.EngineProcessNames);
@@ -525,7 +540,7 @@ public sealed class ModsRuntimeTests
             Assert.False(entry.Active);
             Assert.False(entry.HashTrusted);
             Assert.Empty(runtime.ActiveTabs);
-            Assert.Contains(logs, l => l.Contains("изменился файл сборки", StringComparison.OrdinalIgnoreCase));
+            Assert.Contains(logs, l => l.Contains("файлы мода изменились", StringComparison.OrdinalIgnoreCase));
         }
         finally
         {
@@ -704,8 +719,83 @@ public sealed class ModsRuntimeTests
             });
 
             // После перезапуска ApplyPending ставит обновление, но оставляет мод выключенным.
-            ModInstaller.ApplyPending(modsDir, statePath);
+            ModInstaller.ApplyPending(modsDir, statePath, staging);
             Assert.False(ModsState.Load(statePath).IsEnabled("sample-mod"));
+        }
+        finally
+        {
+            try { Directory.Delete(temp, recursive: true); } catch (Exception) { }
+        }
+    }
+
+    [Fact]
+    public void LuaPresetContentModRequiresConfirmationAndToctouTamperIsBlocked()
+    {
+        var temp = Path.Combine(Path.GetTempPath(), "nz-mod-sec-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(temp);
+
+        try
+        {
+            var modsDir = Path.Combine(temp, "mods");
+            var statePath = Path.Combine(temp, "config", "mods.json");
+            var lockPath = Path.Combine(temp, "runtime", "mods-loading.lock");
+            var staging = Path.Combine(temp, "runtime", "staging");
+            var stagedServices = Path.Combine(temp, "runtime", "mods-services.json");
+
+            var luaZip = Path.Combine(temp, "lua-mod.nzmod");
+            using (var zip = ZipFile.Open(luaZip, ZipArchiveMode.Create))
+            {
+                void Add(string p, string c)
+                {
+                    var e = zip.CreateEntry(p);
+                    using var w = new StreamWriter(e.Open(), new UTF8Encoding(false));
+                    w.Write(c);
+                }
+
+                Add("mod.json", """{"id":"lua-mod","name":"Lua мод","version":"1.0.0","author":"X","apiVersion":1}""");
+                Add("lua/custom.lua", "function my_desync() end");
+            }
+
+            var runtime = new ModRuntime(modsDir, statePath, lockPath, staging, _ => { }, stagedServicesPath: stagedServices);
+            runtime.Startup(noMods: false);
+            Assert.True(runtime.InstallFromFile(luaZip).Ok);
+
+            // 1. Неодобренный Lua-мод НЕ включается без подтверждения.
+            var withoutConfirm = runtime.Enable("lua-mod", confirmedByUser: false);
+            Assert.False(withoutConfirm.Ok);
+            Assert.True(withoutConfirm.NeedsConfirmation);
+
+            // 2. Защита от TOCTOU: если файл изменился после показа окна подтверждения, Enable отказывает.
+            var shownSha = ModDiscovery.InspectFolder(Path.Combine(modsDir, "lua-mod"), "lua-mod").IntegritySha256!;
+            File.WriteAllText(Path.Combine(modsDir, "lua-mod", "lua", "custom.lua"), "function replaced() end");
+            var toctou = runtime.Enable("lua-mod", confirmedByUser: true, expectedIntegritySha256: shownSha);
+            Assert.False(toctou.Ok);
+            Assert.Contains("изменились", toctou.Message, StringComparison.OrdinalIgnoreCase);
+
+            // 3. С актуальным хэшем подтверждение проходит и мод активируется.
+            var freshSha = ModDiscovery.InspectFolder(Path.Combine(modsDir, "lua-mod"), "lua-mod").IntegritySha256!;
+            var confirmed = runtime.Enable("lua-mod", confirmedByUser: true, expectedIntegritySha256: freshSha);
+            Assert.True(confirmed.Ok, confirmed.Message);
+
+            // 4. Нельзя подложить службу в mods-services.json от имени контентного мода без .dll,
+            //    даже с валидным SHA-256 файла.
+            var forgedSha = SupervisorModHost.SaveStagedServices(
+                [new StagedModService("lua-mod", @"C:\Windows\System32", new ModProcessServiceSpec
+                {
+                    Name = "pwn",
+                    ExecutablePath = @"C:\Windows\System32\cmd.exe",
+                })],
+                stagedServices);
+            var sup = new SupervisorModHost(modsDir, statePath, stagedServices, _ => { });
+            Assert.Empty(sup.CreateServices(noMods: false, expectedStagedSha256: forgedSha));
+
+            // 5. UNC-пути запрещены в ModProcessService.
+            var uncSvc = new ModProcessService("sample-mod", temp, new ModProcessServiceSpec
+            {
+                Name = "unc-test",
+                ExecutablePath = @"\\evil-server\share\payload.exe",
+            });
+            Assert.Contains("UNC", uncSvc.ValidatePrerequisites() ?? string.Empty, StringComparison.OrdinalIgnoreCase);
         }
         finally
         {

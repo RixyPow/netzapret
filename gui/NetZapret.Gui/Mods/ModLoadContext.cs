@@ -1,6 +1,7 @@
 using System.IO;
 using System.Reflection;
 using System.Runtime.Loader;
+using NetZapret.Core.Mods;
 
 namespace NetZapret.Gui.Mods;
 
@@ -49,15 +50,18 @@ internal sealed class ModLoadContext : AssemblyLoadContext
 
         var resolved = _resolver.ResolveAssemblyToPath(assemblyName);
 
-        if (resolved is not null && File.Exists(resolved))
+        if (resolved is not null && IsSafeModFile(resolved))
             return LoadFromAssemblyPath(resolved);
 
         // Резерв на случай, если мод упаковали без .deps.json, просто положив .dll рядом.
-        if (!string.IsNullOrEmpty(_modDirectory))
+        // Имя сборки проверяется на отсутствие разделителей пути и двоеточий.
+        if (!string.IsNullOrEmpty(_modDirectory)
+            && name.IndexOfAny(['\\', '/', ':']) < 0
+            && name is not "." and not "..")
         {
             var local = Path.Combine(_modDirectory, name + ".dll");
 
-            if (File.Exists(local))
+            if (IsSafeModFile(local))
                 return LoadFromAssemblyPath(local);
         }
 
@@ -67,7 +71,21 @@ internal sealed class ModLoadContext : AssemblyLoadContext
     protected override nint LoadUnmanagedDll(string unmanagedDllName)
     {
         var path = _resolver.ResolveUnmanagedDllToPath(unmanagedDllName);
-        return path is not null ? LoadUnmanagedDllFromPath(path) : nint.Zero;
+        return path is not null && IsSafeModFile(path) ? LoadUnmanagedDllFromPath(path) : nint.Zero;
+    }
+
+    private bool IsSafeModFile(string candidatePath)
+    {
+        if (string.IsNullOrEmpty(_modDirectory) || !File.Exists(candidatePath))
+            return false;
+
+        var root = Path.GetFullPath(_modDirectory)
+            .TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)
+            + Path.DirectorySeparatorChar;
+        var full = Path.GetFullPath(candidatePath);
+
+        return full.StartsWith(root, StringComparison.OrdinalIgnoreCase)
+            && !ModDiscovery.IsReparsePoint(full);
     }
 
     private static bool IsHostShared(string name) =>

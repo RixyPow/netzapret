@@ -621,18 +621,18 @@ public partial class App : Application
             if (string.IsNullOrEmpty(exe) || !File.Exists(exe))
                 return false;
 
-            var args = $"{WaitExitSwitch}={Environment.ProcessId}";
-
-            if (!string.IsNullOrWhiteSpace(openSection))
-                args += $" {OpenSectionSwitch}={openSection}";
-
-            System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
+            var psi = new System.Diagnostics.ProcessStartInfo
             {
                 FileName = exe,
-                Arguments = args,
                 WorkingDirectory = Environment.CurrentDirectory,
                 UseShellExecute = false,
-            })?.Dispose();
+            };
+            psi.ArgumentList.Add($"{WaitExitSwitch}={Environment.ProcessId}");
+
+            if (!string.IsNullOrWhiteSpace(openSection))
+                psi.ArgumentList.Add($"{OpenSectionSwitch}={openSection.Trim()}");
+
+            System.Diagnostics.Process.Start(psi)?.Dispose();
 
             Exiting = true;
             Current.Shutdown(0);

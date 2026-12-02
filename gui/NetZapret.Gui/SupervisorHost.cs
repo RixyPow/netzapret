@@ -747,6 +747,13 @@ internal static class SupervisorHost
             return;
         }
 
+        if (ZapretPaths.IsFromMod(presetPath)
+            && NetZapret.Core.Mods.ModDiscovery.FindDangerousWinwsFlag(presetPath) is { } forbiddenFlag)
+        {
+            Console.Error.WriteLine($"Пресет мода «{options.Preset}» отклонён: содержит запрещённый ключ {forbiddenFlag}.");
+            return;
+        }
+
         // Секции только по спискам адресов, выключенным в «Маршрутах» (AddressSectionsOff, №52):
         // выключатель части гасит и секцию, а не одно правило движка.
         var preset = AddressSectionsOff.Strip(new PresetReader().Load(presetPath), AddressSectionsOff.Read(), out var sectionsOff);

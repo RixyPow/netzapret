@@ -919,7 +919,7 @@ public static class Doctor
             }
 
             bool enabled = state.IsEnabled(mod.Id);
-            var trust = state.TrustOf(mod.Id, mod.EntrySha256);
+            var trust = state.TrustOf(mod.Id, mod.IntegritySha256);
             var trustName = trust switch
             {
                 ModTrust.Official => "от автора",
@@ -935,18 +935,24 @@ public static class Doctor
                 continue;
             }
 
-            if (!mod.HasCode)
+            bool needsHash = mod.RequiresTrustConfirmation || state.IsTamperedCatalogMod(mod.Id, mod.IntegritySha256);
+
+            if (needsHash && !state.IsHashTrusted(mod.Id, mod.IntegritySha256))
             {
-                var desc = mod.Content.Describe();
-                lines.Add(Ok(string.IsNullOrEmpty(desc)
-                    ? $"Контентный мод «{mod.DisplayName}»{version}: включён."
-                    : $"Контентный мод «{mod.DisplayName}»{version}: включён ({desc})."));
+                lines.Add(Warn($"Мод «{mod.DisplayName}»{version}: файлы мода изменились на диске, нужно повторное подтверждение."));
                 continue;
             }
 
-            if (!state.IsHashTrusted(mod.Id, mod.EntrySha256))
+            if (!mod.HasCode)
             {
-                lines.Add(Warn($"Мод «{mod.DisplayName}»{version}: файл сборки изменился, нужно повторное подтверждение."));
+                var desc = mod.Content.Describe();
+                lines.Add(mod.RequiresTrustConfirmation && trust == ModTrust.Unverified
+                    ? Warn(string.IsNullOrEmpty(desc)
+                        ? $"Сторонний контентный мод «{mod.DisplayName}»{version} включён — не проверялся автором NetZapret."
+                        : $"Сторонний контентный мод «{mod.DisplayName}»{version} включён ({desc}) — не проверялся автором NetZapret.")
+                    : Ok(string.IsNullOrEmpty(desc)
+                        ? $"Контентный мод «{mod.DisplayName}»{version}: включён."
+                        : $"Контентный мод «{mod.DisplayName}»{version}: включён ({desc})."));
                 continue;
             }
 

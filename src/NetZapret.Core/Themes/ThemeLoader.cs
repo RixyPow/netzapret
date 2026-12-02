@@ -49,6 +49,7 @@ public static class ThemeLoader
 
     public const long MaxImageBytes = 20 * 1024 * 1024;
     public const long MaxFontBytes = 8 * 1024 * 1024;
+    public const long MaxThemeJsonBytes = 512 * 1024;
 
     /// <summary>
     /// Видео фона больше картинки: двенадцать секунд по кругу в приличном
@@ -186,7 +187,15 @@ public static class ThemeLoader
 
         try
         {
-            using var document = JsonDocument.Parse(File.ReadAllText(Path.Combine(folder, FileName)),
+            var themeFile = Path.Combine(folder, FileName);
+
+            if (ModDiscovery.IsReparsePoint(folder) || ModDiscovery.IsReparsePoint(themeFile))
+                return new ThemeLoad(id, folder, null, [$"{FileName}: символические ссылки запрещены"]);
+
+            if (new FileInfo(themeFile).Length > MaxThemeJsonBytes)
+                return new ThemeLoad(id, folder, null, [$"{FileName} превышает допустимый размер (512 КБ)"]);
+
+            using var document = JsonDocument.Parse(File.ReadAllText(themeFile),
                 new JsonDocumentOptions { CommentHandling = JsonCommentHandling.Skip, AllowTrailingCommas = true });
             json = document.RootElement.Clone();
         }
@@ -403,6 +412,12 @@ public static class ThemeLoader
             return null;
         }
 
+        if (HasReparsePointBetween(folder, full))
+        {
+            problems.Add($"{what} «{name}»: символические ссылки в теме запрещены");
+            return null;
+        }
+
         if (info.Length > maxBytes)
         {
             problems.Add($"{what} «{name}»: {info.Length / 1024 / 1024} МБ, предел {maxBytes / 1024 / 1024} МБ");
@@ -410,6 +425,29 @@ public static class ThemeLoader
         }
 
         return full;
+    }
+
+    private static bool HasReparsePointBetween(string rootFolder, string targetFile)
+    {
+        var rootFull = Path.GetFullPath(rootFolder).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+        var current = Path.GetFullPath(targetFile);
+
+        while (!string.IsNullOrEmpty(current))
+        {
+            if (ModDiscovery.IsReparsePoint(current))
+                return true;
+
+            if (string.Equals(current, rootFull, StringComparison.OrdinalIgnoreCase))
+                break;
+
+            var parent = Path.GetDirectoryName(current);
+            if (parent is null || string.Equals(parent, current, StringComparison.OrdinalIgnoreCase))
+                break;
+
+            current = parent;
+        }
+
+        return false;
     }
 
     private static string? Text(JsonElement json, string name) =>
