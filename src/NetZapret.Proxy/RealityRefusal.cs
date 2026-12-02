@@ -61,12 +61,30 @@ public static class RealityRefusal
 
     /// <summary>
     /// Похоже ли на отказ сервера REALITY, который стоит перепроверить с постквантовым ключом
-    /// (<c>X25519MLKEM768</c>): явный отказ верификации или уход на чужой сертификат маскировки.
+    /// (<c>X25519MLKEM768</c>): явный отказ верификации, чужой сертификат маскировки или
+    /// обрыв рукопожатия на исходящем (<c>EOF</c> / <c>remote error: tls:</c>), когда сайт
+    /// маскировки закрывает соединение без сертификата (замер 03.12 на живом сервере REALITY TCP).
     /// </summary>
-    public static bool LooksLikeMlkemRefusal(string? text) =>
-        text is not null
-        && (text.Contains(Marker, StringComparison.OrdinalIgnoreCase)
-            || text.Contains(CertMismatchMarker, StringComparison.OrdinalIgnoreCase));
+    public static bool LooksLikeMlkemRefusal(string? text)
+    {
+        if (text is null)
+            return false;
+
+        if (text.Contains(Marker, StringComparison.OrdinalIgnoreCase)
+            || text.Contains(CertMismatchMarker, StringComparison.OrdinalIgnoreCase))
+        {
+            return true;
+        }
+
+        // Только исходящее соединение: входное «inbound/mixed[probe-in]: ... peek first byte: EOF»
+        // появляется при проверке готовности порта и к отказу сервера отношения не имеет.
+        if (!text.Contains("outbound/", StringComparison.OrdinalIgnoreCase))
+            return false;
+
+        return text.Contains("remote error: tls:", StringComparison.OrdinalIgnoreCase)
+            || text.Contains(": EOF", StringComparison.Ordinal)
+            || text.Contains("unexpected EOF", StringComparison.OrdinalIgnoreCase);
+    }
 
     /// <summary>Есть ли в хвосте журнала пробника признаки отказа REALITY на коротком приветствии.</summary>
     public static bool LooksLikeMlkemRefusal(IEnumerable<string> lines) =>

@@ -111,12 +111,25 @@ public sealed class RealityRefusalTests : IDisposable
         const string selfSigned =
             "+0300 2026-12-03 00:50:24 ERROR [4220464667 6ms] connection: open connection to 127.0.0.1:28080 "
             + "using outbound/vless[probe-out]: x509: certificate signed by unknown authority";
+        const string outboundEof =
+            "+0300 2026-12-03 01:40:11 ERROR [123456 210ms] connection: open connection to cp.cloudflare.com:80 "
+            + "using outbound/vless[probe-out]: EOF";
+        const string outboundTlsAlert =
+            "+0300 2026-12-03 01:40:11 ERROR [123456 210ms] connection: open connection to cp.cloudflare.com:80 "
+            + "using outbound/vless[probe-out]: remote error: tls: unrecognized name";
+        const string inboundPeekEof =
+            "+0300 2026-12-03 01:42:33 DEBUG [953655464 1ms] inbound/mixed[probe-in]: connection closed: peek first byte: EOF";
 
         Assert.True(RealityRefusal.LooksLikeMlkemRefusal(Raw));
         Assert.True(RealityRefusal.LooksLikeMlkemRefusal(certMismatch));
         Assert.True(RealityRefusal.LooksLikeMlkemRefusal(selfSigned));
+        Assert.True(RealityRefusal.LooksLikeMlkemRefusal(outboundEof));
+        Assert.True(RealityRefusal.LooksLikeMlkemRefusal(outboundTlsAlert));
         Assert.True(RealityRefusal.LooksLikeMlkemRefusal(["info: started", certMismatch]));
+        Assert.False(RealityRefusal.LooksLikeMlkemRefusal(inboundPeekEof));
         Assert.False(RealityRefusal.LooksLikeMlkemRefusal("dial tcp 1.2.3.4:443: i/o timeout"));
+        Assert.False(RealityRefusal.LooksLikeMlkemRefusal(
+            "ERROR connection: open connection to cp.cloudflare.com:80 using outbound/vless[probe-out]: dial tcp 1.2.3.4:443: i/o timeout"));
 
         // ReadLogTail обязан читать лог, пока другой процесс держит его открытым на запись.
         var openLog = Path.Combine(Path.GetTempPath(), $"netzapret-open-{Guid.NewGuid():N}.log");
