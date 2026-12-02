@@ -1,4 +1,7 @@
 using System.IO;
+using System.Windows;
+using System.Windows.Automation.Peers;
+using System.Windows.Controls;
 using NetZapret.Core.Themes;
 using NetZapret.Gui.Views;
 using NetZapret.Proxy;
@@ -11,6 +14,83 @@ namespace NetZapret.Gui.Tests;
 /// </summary>
 public sealed class GuiOptimizationTests
 {
+    private sealed class AutomationProbeWindow : Window
+    {
+        protected override AutomationPeer OnCreateAutomationPeer() => WindowAutomation.PeerFor(this);
+    }
+
+    [Theory]
+    [InlineData(false, false, false)]
+    [InlineData(false, true, true)]
+    [InlineData(true, false, true)]
+    [InlineData(true, true, true)]
+    public void WindowAutomation_ShouldExpose_respects_setting_and_screen_reader(
+        bool setting, bool screenReader, bool expected)
+    {
+        Assert.Equal(expected, WindowAutomation.ShouldExpose(setting, screenReader));
+    }
+
+    [Fact]
+    public void WindowAutomation_PeerFor_hides_and_exposes_children_live_and_on_screen_reader()
+    {
+        var originalProbe = WindowAutomation.ScreenReaderProbe;
+        var originalEnabled = WindowAutomation.Enabled;
+
+        try
+        {
+            bool fakeScreenReader = false;
+            WindowAutomation.ScreenReaderProbe = () => fakeScreenReader;
+
+            Sta.Run(() =>
+            {
+                var window = new AutomationProbeWindow
+                {
+                    Width = 300,
+                    Height = 200,
+                    Left = -6000,
+                    Top = 0,
+                    ShowInTaskbar = false,
+                    Content = new StackPanel
+                    {
+                        Children = { new Button { Content = "Кнопка" }, new TextBlock { Text = "Текст" } },
+                    },
+                };
+
+                window.Show();
+
+                try
+                {
+                    WindowAutomation.Apply(false);
+                    var peer = UIElementAutomationPeer.CreatePeerForElement(window);
+                    Assert.Empty(peer.GetChildren());
+
+                    // Ручное включение настройки сразу сбрасывает кэш и отдаёт дочерние элементы без переоткрытия окна.
+                    WindowAutomation.Apply(true);
+                    Assert.NotEmpty(peer.GetChildren());
+
+                    // Обратное выключение сразу скрывает дерево.
+                    WindowAutomation.Apply(false);
+                    Assert.Empty(peer.GetChildren());
+
+                    // При активном экранном дикторе Windows дерево отдаётся автоматически даже при setting = false.
+                    fakeScreenReader = true;
+                    WindowAutomation.InvalidateScreenReaderCache();
+                    peer.ResetChildrenCache();
+                    Assert.NotEmpty(peer.GetChildren());
+                }
+                finally
+                {
+                    window.Hide();
+                }
+            });
+        }
+        finally
+        {
+            WindowAutomation.ScreenReaderProbe = originalProbe;
+            WindowAutomation.Apply(originalEnabled);
+        }
+    }
+
     [Theory]
     [InlineData("свой рецепт fake + split", "свой рецепт fake + split")]
     [InlineData("секция #3 tcp 443", "#3 tcp 443")]

@@ -17,6 +17,13 @@ namespace NetZapret.Gui;
 public partial class MainWindow : Window
 {
     /// <summary>
+    /// Узел UI Automation с учётом настройки <see cref="AppSettings.UiAutomation"/>
+    /// и активного экранного диктора Windows (<see cref="WindowAutomation"/>).
+    /// </summary>
+    protected override System.Windows.Automation.Peers.AutomationPeer OnCreateAutomationPeer() =>
+        WindowAutomation.PeerFor(this);
+
+    /// <summary>
     /// Значок окна — заголовок и кнопка на панели задач — в цветах эмблемы темы.
     /// </summary>
     /// <remarks>
@@ -77,6 +84,7 @@ public partial class MainWindow : Window
         {
             DarkenTitleBar();
             AllowDropFromExplorer();
+            WindowAutomation.WatchSettingChange(this);
         };
 
         _toastTimer.Tick += (_, _) => HideToast();

@@ -74,6 +74,7 @@ public partial class MoreView : UserControl
         ShowRoutes();
 
         ShowUpdates(settings);
+        ShowUiAutomation(settings);
 
         RootValue.Text = Path.GetFullPath(".");
 
@@ -247,6 +248,43 @@ public partial class MoreView : UserControl
         UpdatesSwitch.IsChecked = settings.CheckForUpdates;
         UpdatesWord.Text = settings.CheckForUpdates ? "вкл." : "выкл.";
         VersionTitle.Text = "Версия " + UpdateCheck.Current;
+    }
+
+    /// <summary>«Поддержка экранного диктора (UI Automation)» — тумблер, слово рядом и авто-подпись при дикторе.</summary>
+    private void ShowUiAutomation(AppSettings settings)
+    {
+        if (WindowAutomation.Enabled != settings.UiAutomation)
+            WindowAutomation.Apply(settings.UiAutomation);
+
+        bool screenReader = !settings.UiAutomation && WindowAutomation.ScreenReaderActive();
+
+        UiAutomationSwitch.IsChecked = settings.UiAutomation;
+        UiAutomationWord.Text = settings.UiAutomation ? "вкл." : screenReader ? "авто" : "выкл.";
+        UiAutomationNote.Text = screenReader
+            ? "Экранный диктор Windows активен — дерево окна открыто автоматически."
+            : string.Empty;
+        UiAutomationNote.Visibility = screenReader ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    private void OnUiAutomationSwitch(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            var next = AppSettings.Load(AppSettings.DefaultPath) with { UiAutomation = UiAutomationSwitch.IsChecked == true };
+
+            next.Save(AppSettings.DefaultPath);
+            WindowAutomation.Apply(next.UiAutomation);
+            ShowUiAutomation(next);
+
+            Status.Text = next.UiAutomation
+                ? "Записано: дерево окна открыто для экранного диктора и программ UI Automation."
+                : "Записано: обход дерева UI Automation отключён для ускорения окна (при активном экранном дикторе Windows включится сам).";
+        }
+        catch (Exception ex)
+        {
+            Status.Text = "Не удалось записать: " + ex.GetBaseException().Message;
+            ShowUiAutomation(AppSettings.Load(AppSettings.DefaultPath));
+        }
     }
 
     private CancellationTokenSource? _check;

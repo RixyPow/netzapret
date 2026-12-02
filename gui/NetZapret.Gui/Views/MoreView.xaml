@@ -155,6 +155,38 @@
                     </StackPanel>
                 </gui:Card>
 
+                <!--
+                    Отдача дерева UI Automation: по умолчанию выключена для ускорения окна,
+                    но автоматически активна при включённом экранном дикторе Windows (02.12).
+                -->
+                <TextBlock Text="Доступность" FontWeight="SemiBold" FontSize="15" Margin="4,22,0,10" />
+
+                <gui:Card Style="{StaticResource Card}">
+                    <Grid>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+
+                        <StackPanel Grid.Column="0" VerticalAlignment="Center" Margin="0,0,16,0">
+                            <StackPanel Orientation="Horizontal">
+                                <TextBlock Text="Поддержка экранного диктора (UI Automation)" FontWeight="SemiBold" VerticalAlignment="Center" />
+                                <ContentControl Style="{StaticResource Info}" Margin="2,0,0,0"
+                                                Content="Открывает дерево элементов окна для экранного диктора и программ автоматизации. По умолчанию выключена: сторонние программы с UI Automation замедляют переходы по разделам.&#x0a;&#x0a;Если в Windows включён экранный диктор, поддержка работает автоматически даже при выключенном переключателе." />
+                            </StackPanel>
+                            <TextBlock x:Name="UiAutomationNote" Style="{StaticResource Caption}" Margin="0,4,0,0"
+                                       TextWrapping="Wrap" Visibility="Collapsed" />
+                        </StackPanel>
+
+                        <TextBlock Grid.Column="1" x:Name="UiAutomationWord" Style="{StaticResource Caption}"
+                                   VerticalAlignment="Center" Margin="0,0,10,0" />
+
+                        <ToggleButton Grid.Column="2" x:Name="UiAutomationSwitch" Style="{StaticResource Switch}"
+                                      Click="OnUiAutomationSwitch" VerticalAlignment="Center" />
+                    </Grid>
+                </gui:Card>
+
 
                 <TextBlock Text="Папки" FontWeight="SemiBold" FontSize="15" Margin="4,22,0,10" />
 

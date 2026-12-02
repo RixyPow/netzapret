@@ -1056,6 +1056,17 @@ public sealed record AppSettings
     /// </remarks>
     public bool Animations { get; init; } = true;
 
+    /// <summary>
+    /// Отдавать ли дерево элементов окна клиентам UI Automation (экранному диктору и утилитам автоматизации).
+    /// </summary>
+    /// <remarks>
+    /// По умолчанию выключено (02.12): сторонние клиенты UI Automation обходят дерево
+    /// из тысяч узлов и держат поток окна 1–2,8 с при смене разделов (замер 09.11).
+    /// При активном экранном дикторе Windows (<c>SPI_GETSCREENREADER</c>) дерево
+    /// отдаётся автоматически независимо от этой настройки.
+    /// </remarks>
+    public bool UiAutomation { get; init; }
+
     /// <summary>Меню слева свёрнуто до значков (11.11, кнопка внизу меню).</summary>
     public bool RailCompact { get; init; }
 
