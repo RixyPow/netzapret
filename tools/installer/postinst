@@ -1,0 +1,15 @@
+#!/bin/sh
+set -eu
+
+if [ "$1" = configure ]; then
+    config_dir="${DPKG_ROOT:-}/etc/netzapret"
+    if [ -L "$config_dir" ]; then
+        printf '%s\n' 'Refusing a symbolic link at /etc/netzapret' >&2
+        exit 1
+    fi
+    install -d -m 0700 -o 0 -g 0 -- "$config_dir"
+
+    if [ -z "${DPKG_ROOT:-}" ] && [ -d /run/systemd/system ]; then
+        systemctl daemon-reload
+    fi
+fi

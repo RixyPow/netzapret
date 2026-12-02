@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=NetZapret
+Comment=Configure and manage NetZapret network engines
+Exec=/opt/netzapret/desktop/NetZapret.Desktop
+Icon=/usr/share/pixmaps/netzapret.ico
+Terminal=false
+Categories=Network;

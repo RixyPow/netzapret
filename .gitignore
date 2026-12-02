@@ -30,6 +30,7 @@ artifacts/
 tools/*
 !tools/README.md
 !tools/linux-hybrid-lab/
+!tools/installer/
 
 # nz — наш инструмент разбора, а не чужой движок. До 23.09 правило выше
 # прятало и его: код жил на одной машине, в CI не собирался, и отказ

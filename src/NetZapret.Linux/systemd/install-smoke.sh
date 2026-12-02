@@ -123,4 +123,14 @@ if bash "$bundle/systemd/apply-profile.sh" --destdir "$work/ok" "$work/changed.j
 fi
 [[ $(cat "$work/ok/etc/netzapret/service.json") == "$retained_plan" ]]
 
+# A package installs a disabled system unit and the helper before the first profile.
+mkdir -p "$work/pkg/etc/netzapret" "$work/pkg/usr/lib/systemd/system" "$work/pkg/usr/libexec"
+chmod 0700 "$work/pkg/etc/netzapret"
+cp -R "$work/ok/usr/libexec/netzapret" "$work/pkg/usr/libexec/"
+install -m 0755 "$bundle/service/netzapret-linux" "$work/pkg/usr/libexec/netzapret/netzapret-linux"
+install -m 0644 "$bundle/systemd/netzapret.service" "$work/pkg/usr/lib/systemd/system/"
+"$work/pkg/usr/libexec/netzapret/apply-profile.sh" --destdir "$work/pkg" --stdin < "$work/changed.json"
+test -f "$work/pkg/etc/netzapret/service.json"
+grep -q 'ConditionPathExists=/etc/netzapret/service.json' "$work/pkg/usr/lib/systemd/system/netzapret.service"
+
 echo "Linux installer smoke tests passed."

@@ -39,13 +39,16 @@ config_dir="$root/etc/netzapret"
 engine_dir="$root$production_engine"
 plan="$config_dir/service.json"
 unit="$root/etc/systemd/system/netzapret.service"
+if [[ ! -e $unit && ! -L $unit ]]; then
+    unit="$root/usr/lib/systemd/system/netzapret.service"
+fi
 for target in "$config_dir" "$engine_dir" "$plan" "$unit"; do
     [[ ! -L $target ]] || fail "Путь установки не должен быть символьной ссылкой: $target."
     if [[ -n $root && $(realpath -m -- "$target") != "$root/"* ]]; then
         fail "Путь установки выходит за пределы --destdir."
     fi
 done
-[[ -d $config_dir && -f $plan && -f $unit && -x $engine_dir/netzapret-linux ]] ||
+[[ -d $config_dir && ( ! -e $plan || -f $plan ) && -f $unit && -x $engine_dir/netzapret-linux ]] ||
     fail "Сначала установите службу NetZapret."
 if [[ -z $root ]]; then
     [[ $(stat -c '%u:%a' -- "$config_dir") == 0:700 ]] ||
