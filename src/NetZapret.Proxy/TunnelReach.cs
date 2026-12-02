@@ -73,6 +73,14 @@ public static class TunnelReach
     /// <summary>Сколько ждать ответа от одной цели.</summary>
     private static readonly TimeSpan Timeout = TimeSpan.FromSeconds(8);
 
+    private static readonly HttpClient SharedDohHttp = new(new SocketsHttpHandler
+    {
+        PooledConnectionLifetime = TimeSpan.FromMinutes(2),
+    })
+    {
+        Timeout = System.Threading.Timeout.InfiniteTimeSpan,
+    };
+
     /// <summary>
     /// Выбирает сервер для контрольной пробы и честно отмечает, совпал ли он с живым выходом.
     /// </summary>
@@ -183,11 +191,11 @@ public static class TunnelReach
 
         Directory.CreateDirectory(workDirectory);
 
-        var configPath = Path.Combine(workDirectory, "reach.json");
-        var logPath = Path.Combine(workDirectory, "reach.log");
+        var configPath = Path.Combine(workDirectory, $"reach-{listenPort}.json");
+        var logPath = Path.Combine(workDirectory, $"reach-{listenPort}.log");
 
         if (File.Exists(logPath))
-            File.Delete(logPath);
+            Delete(logPath);
 
         // Имя сервера разрешается заранее и честным резолвером. При работающих
         // движках обычный запрос перехватывает наш же TUN, и проверка падала бы
@@ -195,9 +203,10 @@ public static class TunnelReach
         // жив. Ровно эта беда уже ловилась в проверке подписки.
         string? address;
 
-        using (var lookup = new HttpClient { Timeout = Timeout })
+        using (var dohCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken))
         {
-            address = await DohResolver.ResolveAsync(server.Host, lookup, cancellationToken);
+            dohCts.CancelAfter(Timeout);
+            address = await DohResolver.ResolveAsync(server.Host, SharedDohHttp, dohCts.Token).ConfigureAwait(false);
         }
 
         var keys = EngineKeys.Generate();
@@ -209,45 +218,67 @@ public static class TunnelReach
 
         await using var runner = new SingBoxRunner(singBoxPath, configPath);
 
-        bool ready;
-
+        // Временный конфиг содержит открытые ключи сервера — обязан удаляться
+        // при любом исходе проверки, включая неудачный старт и отмену.
         try
         {
-            ready = await runner.StartAsync(listenPort, TimeSpan.FromSeconds(10), cancellationToken);
+            bool ready;
+
+            try
+            {
+                ready = await runner.StartAsync(listenPort, TimeSpan.FromSeconds(10), cancellationToken).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+            {
+                return Unavailable(hosts, "движок не успел подняться");
+            }
+
+            if (!ready)
+            {
+                return Unavailable(hosts, runner.ExitCode is { } code
+                    ? $"sing-box завершился с кодом {code}"
+                    : "локальный вход не начал принимать соединения");
+            }
+
+            using var handler = new HttpClientHandler
+            {
+                Proxy = keys.Proxy(listenPort),
+                UseProxy = true,
+
+                // Перенаправления не нужны: вопрос в том, дошли ли мы до хоста,
+                // а не в том, куда он потом отправит. Лишний переход к тому же
+                // добавил бы второе имя, о котором мы не спрашивали.
+                AllowAutoRedirect = false,
+            };
+
+            using var http = new HttpClient(handler) { Timeout = Timeout };
+            var results = new List<TunnelReading>();
+
+            foreach (var host in hosts)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                results.Add(await ReachAsync(http, host, cancellationToken).ConfigureAwait(false));
+            }
+
+            return results;
         }
-        catch (OperationCanceledException)
+        finally
         {
-            return Unavailable(hosts, "движок не успел подняться");
+            await runner.StopAsync(TimeSpan.FromSeconds(5), CancellationToken.None).ConfigureAwait(false);
+            Delete(configPath);
         }
+    }
 
-        if (!ready)
+    private static void Delete(string path)
+    {
+        try
         {
-            return Unavailable(hosts, runner.ExitCode is { } code
-                ? $"sing-box завершился с кодом {code}"
-                : "локальный вход не начал принимать соединения");
+            if (File.Exists(path))
+                File.Delete(path);
         }
-
-        using var handler = new HttpClientHandler
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
-            Proxy = keys.Proxy(listenPort),
-            UseProxy = true,
-
-            // Перенаправления не нужны: вопрос в том, дошли ли мы до хоста,
-            // а не в том, куда он потом отправит. Лишний переход к тому же
-            // добавил бы второе имя, о котором мы не спрашивали.
-            AllowAutoRedirect = false,
-        };
-
-        using var http = new HttpClient(handler) { Timeout = Timeout };
-        var results = new List<TunnelReading>();
-
-        foreach (var host in hosts)
-        {
-            cancellationToken.ThrowIfCancellationRequested();
-            results.Add(await ReachAsync(http, host, cancellationToken));
         }
-
-        return results;
     }
 
     private static async Task<TunnelReading> ReachAsync(
@@ -263,7 +294,7 @@ public static class TunnelReach
             request.Headers.Add("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64)");
 
             using var response = await http.SendAsync(
-                request, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
+                request, HttpCompletionOption.ResponseHeadersRead, cancellationToken).ConfigureAwait(false);
 
             // Любой ответ означает, что туннель довёз. Даже 403: он приходит
             // от сайта, а чтобы прийти, ему нужно было сначала нас услышать.
@@ -276,6 +307,10 @@ public static class TunnelReach
                 Status = (int)response.StatusCode,
                 Elapsed = stopwatch.Elapsed,
             };
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
         }
         catch (Exception ex)
         {

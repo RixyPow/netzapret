@@ -478,12 +478,17 @@ public static class DnsSurvey
 
         try
         {
-            await socket.ConnectAsync(IPAddress.Parse(address), port, limit.Token);
+            await socket.ConnectAsync(IPAddress.Parse(address), port, limit.Token).ConfigureAwait(false);
         }
         catch (Exception) when (!cancellationToken.IsCancellationRequested)
         {
             socket.Dispose();
             return (null, "SYN DROP");
+        }
+        catch
+        {
+            socket.Dispose();
+            throw;
         }
 
         var stream = new SslStream(new NetworkStream(socket, ownsSocket: true));
@@ -493,7 +498,7 @@ public static class DnsSurvey
             await stream.AuthenticateAsClientAsync(new SslClientAuthenticationOptions
             {
                 TargetHost = name,
-            }, limit.Token);
+            }, limit.Token).ConfigureAwait(false);
 
             return (stream, string.Empty);
         }
@@ -501,6 +506,11 @@ public static class DnsSurvey
         {
             stream.Dispose();
             return (null, "TLS DROP");
+        }
+        catch
+        {
+            stream.Dispose();
+            throw;
         }
     }
 
@@ -849,6 +859,7 @@ public static class DnsSurvey
         double? udpBest = null;
         string udpFailure = string.Empty;
         int answered = 0;
+        string? workingUdp = null;
         string? real = null;
         string? network = null;
         bool intercepted = false;
@@ -861,7 +872,7 @@ public static class DnsSurvey
 
             for (int i = 0; i < Tries; i++)
             {
-                var (answer, ms, failure) = await UdpAsync(server, DnsProbeName, DnsWire.TypeA, nic, cancellationToken);
+                var (answer, ms, failure) = await UdpAsync(server, DnsProbeName, DnsWire.TypeA, nic, cancellationToken).ConfigureAwait(false);
 
                 if (answer is null)
                 {
@@ -870,6 +881,7 @@ public static class DnsSurvey
                 }
 
                 ok = true;
+                workingUdp ??= server;
                 udpBest = Math.Min(udpBest ?? double.MaxValue, ms);
             }
 
@@ -880,21 +892,21 @@ public static class DnsSurvey
         if (answered > 0)
         {
             udpFailure = string.Empty;
-            var server = provider.Udp[0];
+            var server = workingUdp ?? provider.Udp[0];
 
             // Кто на самом деле ходит наружу за этот UDP.
-            var (who, _, _) = await UdpAsync(server, WhoAmI, DnsWire.TypeA, nic, cancellationToken);
+            var (who, _, _) = await UdpAsync(server, WhoAmI, DnsWire.TypeA, nic, cancellationToken).ConfigureAwait(false);
 
             if (who?.Addresses.FirstOrDefault() is { } egress)
             {
                 real = egress.ToString();
-                network = await NetworkOfAsync(egress, nic, cancellationToken);
+                network = await NetworkOfAsync(egress, nic, cancellationToken).ConfigureAwait(false);
 
                 // Ответил не сам провайдер, если его выход в чужой сети.
                 // Бывает и законно — Quad9 ходит наружу через партнёров, —
                 // поэтому это признак для глаза, а не вердикт; вердикт —
                 // подмена ниже.
-                var own = await NetworkOfAsync(IPAddress.Parse(server), nic, cancellationToken);
+                var own = await NetworkOfAsync(IPAddress.Parse(server), nic, cancellationToken).ConfigureAwait(false);
                 intercepted = network is not null && own is not null
                     && !string.Equals(network, own, StringComparison.OrdinalIgnoreCase);
             }
@@ -904,7 +916,7 @@ public static class DnsSurvey
 
             foreach (var name in SpoofProbes)
             {
-                var (answer, _, _) = await UdpAsync(server, name, DnsWire.TypeA, nic, cancellationToken);
+                var (answer, _, _) = await UdpAsync(server, name, DnsWire.TypeA, nic, cancellationToken).ConfigureAwait(false);
 
                 if (answer is not null)
                     answers[name] = answer.Addresses;
@@ -929,8 +941,8 @@ public static class DnsSurvey
             }
         }
 
-        var (dohMs, dohFailure) = await doh;
-        var (dotMs, dotFailure) = await dot;
+        var (dohMs, dohFailure) = await doh.ConfigureAwait(false);
+        var (dotMs, dotFailure) = await dot.ConfigureAwait(false);
 
         // Провайдер, чей адрес живёт на имени DoH (Comss, Zapret DNS): если
         // текущий адрес замолчал или пора перепроверить раз в сутки — узнаём
@@ -938,13 +950,13 @@ public static class DnsSurvey
         if (provider.AddressesByName
             && (dohMs is null || DnsProviderAddresses.IsDue(provider, DateTimeOffset.Now)))
         {
-            var (updated, changed) = await DnsProviderAddresses.RefreshAsync(provider, nic, cancellationToken);
+            var (updated, changed) = await DnsProviderAddresses.RefreshAsync(provider, nic, cancellationToken).ConfigureAwait(false);
 
             if (changed)
             {
                 provider = updated;
-                (dohMs, dohFailure) = await DohAsync(provider, nic, cancellationToken);
-                (dotMs, dotFailure) = await DotAsync(provider, nic, cancellationToken);
+                (dohMs, dohFailure) = await DohAsync(provider, nic, cancellationToken).ConfigureAwait(false);
+                (dotMs, dotFailure) = await DotAsync(provider, nic, cancellationToken).ConfigureAwait(false);
             }
         }
 
@@ -974,12 +986,34 @@ public static class DnsSurvey
     {
         var result = new Dictionary<string, IReadOnlyList<IPAddress>>();
 
-        foreach (var name in SpoofProbes)
+        // Один клиент на рабочий эталон: все 5 проверочных имён идут по одному
+        // соединению HTTP/2 вместо пяти отдельных TLS-рукопожатий.
+        foreach (var resolver in HonestChain)
         {
-            var answer = await HonestAsync(name, DnsWire.TypeA, nic, cancellationToken);
+            if (resolver.TlsAddress is null || resolver.TlsName is null || resolver.DohPath is null)
+                continue;
 
-            if (answer is not null)
-                result[name] = answer.Addresses;
+            using var http = DohClient(resolver.TlsAddress, nic);
+            bool any = false;
+
+            foreach (var name in SpoofProbes)
+            {
+                var answer = await DohQueryAsync(http, resolver.TlsName, resolver.DohPath, name, DnsWire.TypeA, cancellationToken).ConfigureAwait(false);
+
+                if (answer is not null)
+                {
+                    result[name] = answer.Addresses;
+                    any = true;
+                }
+                else if (!any)
+                {
+                    // Первый же вопрос к эталону не прошёл — идём к следующему эталону.
+                    break;
+                }
+            }
+
+            if (any)
+                return result;
         }
 
         return result;

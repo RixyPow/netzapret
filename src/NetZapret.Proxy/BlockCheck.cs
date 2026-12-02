@@ -2577,7 +2577,11 @@ public static class BlockCheck
                 $"Accept: {(page ? "text/html" : "*/*")}\r\nAccept-Encoding: gzip, deflate, br\r\n" +
                 "Connection: close\r\n\r\n");
 
-            await ssl.WriteAsync(request, cancellationToken);
+            using (var writeLimit = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken))
+            {
+                writeLimit.CancelAfter(StallWindow);
+                await ssl.WriteAsync(request, writeLimit.Token).ConfigureAwait(false);
+            }
 
             var buffer = new byte[16 * 1024];
             int? status = null;
@@ -2588,9 +2592,15 @@ public static class BlockCheck
             bool chunked = false;
             string? moved = null;
             string? contentEncoding = null;
+            bool headersParsed = false;
 
-            // Последние байты потока — узнать конец ответа кусками (LastChunk).
-            var tail = Array.Empty<byte>();
+            // Буфер накопления заголовков: сервер вправе разбить строку статуса
+            // и заголовки на несколько TLS-записей.
+            var headerAcc = new MemoryStream(2048);
+
+            // Последние байты потока — узнать конец ответа кусками (LastChunk) без аллокаций на каждый Read.
+            var tailBuf = new byte[LastChunk.Length];
+            int tailLen = 0;
 
             // Тело страницы целиком — ради ссылок на скрипты и стили, если
             // страница окажется слишком мала для заморозки (PageAssets).
@@ -2603,6 +2613,29 @@ public static class BlockCheck
             // раньше времени.
             int header = 0;
 
+            void ParseHeadersFrom(byte[] src, int len)
+            {
+                status = ParseStatus(src, len);
+                promised = ParseContentLength(src, len);
+                header = HeaderLength(src, len);
+                challenged = IsBotChallenge(src, len);
+                offersHttp3 = OffersHttp3(HeaderValue(src, len, "alt-svc"));
+
+                // Отказ по стране бывает и переадресацией: claude.ai по
+                // настоящему адресу — 302 на app-unavailable-in-region
+                // (замер 10.10). Без этого проба звала его доступным.
+                regionRefusal = status is >= 300 and < 400
+                    && Uri.TryCreate(HeaderValue(src, len, "Location"), UriKind.Absolute, out var location)
+                    && PinPicker.IsRegionRefusal(location);
+
+                chunked = HeaderValue(src, len, "Transfer-Encoding")?
+                    .Contains("chunked", StringComparison.OrdinalIgnoreCase) == true;
+                contentEncoding = HeaderValue(src, len, "Content-Encoding");
+
+                if (status is >= 300 and < 400 && !regionRefusal)
+                    moved = SameSiteRedirect(host, HeaderValue(src, len, "Location"));
+            }
+
             while (total < EnoughBytes)
             {
                 using var silence = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
@@ -2612,7 +2645,7 @@ public static class BlockCheck
 
                 try
                 {
-                    read = await ssl.ReadAsync(buffer, silence.Token);
+                    read = await ssl.ReadAsync(buffer, silence.Token).ConfigureAwait(false);
                 }
                 catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
                 {
@@ -2640,34 +2673,24 @@ public static class BlockCheck
                 if (read == 0)
                     break;
 
-                // Код ответа и обещанный объём берутся из первой порции:
-                // заголовки приходят первыми, и дочитывать ради них
-                // страницу незачем.
-                if (status is null)
+                if (!headersParsed)
                 {
-                    status = ParseStatus(buffer, read);
-                    promised = ParseContentLength(buffer, read);
-                    header = HeaderLength(buffer, read);
-                    challenged = IsBotChallenge(buffer, read);
-                    offersHttp3 = OffersHttp3(HeaderValue(buffer, read, "alt-svc"));
+                    int take = (int)Math.Min(read, 16 * 1024 - headerAcc.Length);
+                    if (take > 0)
+                        headerAcc.Write(buffer, 0, take);
 
-                    // Отказ по стране бывает и переадресацией: claude.ai по
-                    // настоящему адресу — 302 на app-unavailable-in-region
-                    // (замер 10.10). Без этого проба звала его доступным.
-                    regionRefusal = status is >= 300 and < 400
-                        && Uri.TryCreate(HeaderValue(buffer, read, "Location"), UriKind.Absolute, out var location)
-                        && PinPicker.IsRegionRefusal(location);
+                    var raw = headerAcc.GetBuffer();
+                    int rawLen = (int)headerAcc.Length;
 
-                    chunked = HeaderValue(buffer, read, "Transfer-Encoding")?
-                        .Contains("chunked", StringComparison.OrdinalIgnoreCase) == true;
-                    contentEncoding = HeaderValue(buffer, read, "Content-Encoding");
-
-                    if (status is >= 300 and < 400 && !regionRefusal)
-                        moved = SameSiteRedirect(host, HeaderValue(buffer, read, "Location"));
+                    if (HeaderLength(raw, rawLen) > 0 || rawLen >= 16 * 1024)
+                    {
+                        ParseHeadersFrom(raw, rawLen);
+                        headersParsed = true;
+                    }
                 }
 
                 total += read;
-                tail = Tail(tail, buffer, read, LastChunk.Length);
+                AppendTail(tailBuf, ref tailLen, buffer, read);
 
                 if (kept is not null)
                 {
@@ -2697,7 +2720,7 @@ public static class BlockCheck
                 // (643 Б заголовков, 3179 Б brotli и разметка кусков), а curl,
                 // знающий конец кусков, получал страницу шесть раз из шести.
                 // Вердикт выходил «туннель не доставил» у работающего сайта.
-                if (chunked && tail.AsSpan().SequenceEqual(LastChunk))
+                if (chunked && tailLen == LastChunk.Length && tailBuf.AsSpan().SequenceEqual(LastChunk))
                     break;
 
                 // Ответ, которому тело не положено, закончен на заголовках.
@@ -2714,6 +2737,9 @@ public static class BlockCheck
                 if (header > 0 && status is >= 300 and < 400 or 204 or 304)
                     break;
             }
+
+            if (!headersParsed && headerAcc.Length > 0)
+                ParseHeadersFrom(headerAcc.GetBuffer(), (int)headerAcc.Length);
 
             // Проверка на робота — не отказ. Cloudflare отвечает на неё тем же
             // 403, но с меткой cf-mitigated: challenge, и браузер её проходит
@@ -2780,6 +2806,10 @@ public static class BlockCheck
                 BotWall = wall,
                 OffersHttp3 = offersHttp3,
             };
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
         }
         catch (Exception ex)
         {
@@ -2972,15 +3002,54 @@ public static class BlockCheck
     /// </remarks>
     internal static readonly byte[] LastChunk = "\r\n0\r\n\r\n"u8.ToArray();
 
+    /// <summary>Обновляет кольцевой хвост последних <c>tailBuf.Length</c> байт без аллокаций.</summary>
+    private static void AppendTail(byte[] tailBuf, ref int tailLen, byte[] buffer, int read)
+    {
+        int keep = tailBuf.Length;
+        if (read >= keep)
+        {
+            Buffer.BlockCopy(buffer, read - keep, tailBuf, 0, keep);
+            tailLen = keep;
+            return;
+        }
+
+        int total = tailLen + read;
+        if (total <= keep)
+        {
+            Buffer.BlockCopy(buffer, 0, tailBuf, tailLen, read);
+            tailLen = total;
+            return;
+        }
+
+        int shift = total - keep;
+        Buffer.BlockCopy(tailBuf, shift, tailBuf, 0, tailLen - shift);
+        Buffer.BlockCopy(buffer, 0, tailBuf, tailLen - shift, read);
+        tailLen = keep;
+    }
+
     /// <summary>Последние <paramref name="keep"/> байт потока после очередного чтения.</summary>
     internal static byte[] Tail(byte[] previous, byte[] buffer, int read, int keep)
     {
-        var joined = new byte[previous.Length + read];
+        if (keep <= 0)
+            return [];
 
-        previous.CopyTo(joined, 0);
-        Array.Copy(buffer, 0, joined, previous.Length, read);
+        if (read >= keep)
+        {
+            var only = new byte[keep];
+            Buffer.BlockCopy(buffer, read - keep, only, 0, keep);
+            return only;
+        }
 
-        return joined.Length <= keep ? joined : joined[^keep..];
+        int takePrev = Math.Min(previous.Length, keep - read);
+        var result = new byte[takePrev + read];
+
+        if (takePrev > 0)
+            Buffer.BlockCopy(previous, previous.Length - takePrev, result, 0, takePrev);
+
+        if (read > 0)
+            Buffer.BlockCopy(buffer, 0, result, takePrev, read);
+
+        return result;
     }
 
     /// <summary>
@@ -3501,16 +3570,29 @@ public static class BlockCheck
     /// у DoH, потому что системный резолвер на имя без адреса часто отвечает
     /// «нет такого хоста», не показав CNAME вовсе.
     /// </remarks>
+    private static readonly HttpClient SharedDohJsonHttp = new(new SocketsHttpHandler
+    {
+        PooledConnectionLifetime = TimeSpan.FromMinutes(2),
+    })
+    {
+        Timeout = System.Threading.Timeout.InfiniteTimeSpan,
+    };
+
     private static async Task<string?> DohCanonicalNameAsync(string host, CancellationToken cancellationToken)
     {
         try
         {
-            using var http = new HttpClient { Timeout = Timeout };
-            http.DefaultRequestHeaders.Accept.Add(new("application/dns-json"));
+            using var cts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            cts.CancelAfter(Timeout);
 
-            var json = await http.GetStringAsync(
-                $"https://1.1.1.1/dns-query?name={Uri.EscapeDataString(host)}&type=A",
-                cancellationToken);
+            using var request = new HttpRequestMessage(
+                HttpMethod.Get,
+                $"https://1.1.1.1/dns-query?name={Uri.EscapeDataString(host)}&type=A");
+            request.Headers.Accept.Add(new("application/dns-json"));
+
+            using var response = await SharedDohJsonHttp.SendAsync(request, cts.Token).ConfigureAwait(false);
+            response.EnsureSuccessStatusCode();
+            var json = await response.Content.ReadAsStringAsync(cts.Token).ConfigureAwait(false);
 
             using var document = System.Text.Json.JsonDocument.Parse(json);
 
@@ -3541,12 +3623,17 @@ public static class BlockCheck
 
         try
         {
-            using var http = new HttpClient { Timeout = Timeout };
-            http.DefaultRequestHeaders.Accept.Add(new("application/dns-json"));
+            using var cts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            cts.CancelAfter(Timeout);
 
-            var json = await http.GetStringAsync(
-                $"https://1.1.1.1/dns-query?name={Uri.EscapeDataString(host)}&type=A",
-                cancellationToken);
+            using var request = new HttpRequestMessage(
+                HttpMethod.Get,
+                $"https://1.1.1.1/dns-query?name={Uri.EscapeDataString(host)}&type=A");
+            request.Headers.Accept.Add(new("application/dns-json"));
+
+            using var response = await SharedDohJsonHttp.SendAsync(request, cts.Token).ConfigureAwait(false);
+            response.EnsureSuccessStatusCode();
+            var json = await response.Content.ReadAsStringAsync(cts.Token).ConfigureAwait(false);
 
             using var document = System.Text.Json.JsonDocument.Parse(json);
 

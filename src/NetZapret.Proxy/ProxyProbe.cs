@@ -167,6 +167,15 @@ public sealed record ProbeResult
 /// </remarks>
 public sealed class ProxyProbe
 {
+    private static readonly char[] InvalidFileNameChars = Path.GetInvalidFileNameChars();
+    private static readonly HttpClient SharedDohHttp = new(new SocketsHttpHandler
+    {
+        PooledConnectionLifetime = TimeSpan.FromMinutes(2),
+    })
+    {
+        Timeout = Timeout.InfiniteTimeSpan,
+    };
+
     private readonly string _singBoxPath;
     private readonly SingBoxConfigCompiler _compiler = new();
 
@@ -205,17 +214,16 @@ public sealed class ProxyProbe
         CancellationToken cancellationToken)
     {
         if (!options.KeepArtifacts)
-            CleanWorkDirectory(options.WorkDirectory);
+            await Task.Run(() => CleanWorkDirectory(options.WorkDirectory), CancellationToken.None).ConfigureAwait(false);
 
         var results = new List<ProbeResult>();
         var sync = new object();
-
 
         using var limit = new SemaphoreSlim(Math.Max(1, options.Parallelism));
 
         var tasks = servers.Select(async (server, index) =>
         {
-            await limit.WaitAsync(cancellationToken);
+            await limit.WaitAsync(cancellationToken).ConfigureAwait(false);
 
             ProbeResult result;
 
@@ -224,7 +232,7 @@ public sealed class ProxyProbe
                 // Каждой проверке свой порт: процессы sing-box поднимаются
                 // одновременно и за один порт подрались бы.
                 var own = options with { ListenPort = PortForTesting(options.ListenPort, index) };
-                result = await RunAsync(server, own, cancellationToken);
+                result = await RunAsync(server, own, cancellationToken).ConfigureAwait(false);
             }
             catch (Exception ex)
             {
@@ -272,13 +280,15 @@ public sealed class ProxyProbe
         budget.CancelAfter(options.TotalTimeout);
         cancellationToken = budget.Token;
 
+        // Порт в имени файла разводит параллельные проверки серверов с одинаковыми
+        // первыми 48 знаками тега — иначе один перезаписывал бы конфиг и лог другого.
         var safeTag = MakeFileSafe(server.Tag);
-        var configPath = Path.Combine(options.WorkDirectory, $"probe-{safeTag}.json");
-        var logPath = Path.Combine(options.WorkDirectory, $"probe-{safeTag}.log");
+        var configPath = Path.Combine(options.WorkDirectory, $"probe-{safeTag}-{options.ListenPort}.json");
+        var logPath = Path.Combine(options.WorkDirectory, $"probe-{safeTag}-{options.ListenPort}.log");
 
         // Старый лог мешает читать причину текущей неудачи.
         if (File.Exists(logPath))
-            File.Delete(logPath);
+            Delete(logPath);
 
         // Имя сервера разрешается здесь, а не внутри sing-box. При работающем
         // движке запрос к резолверу перехватывает TUN, и проверка падала на
@@ -286,10 +296,10 @@ public sealed class ProxyProbe
         // был жив. Неудача не фатальна: тогда имя уходит в конфиг как есть,
         // и разрешать его будет sing-box, как и прежде.
         string? address;
-
-        using (var lookup = new HttpClient { Timeout = options.RequestTimeout })
+        using (var dohCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken))
         {
-            address = await DohResolver.ResolveAsync(server.Host, lookup, cancellationToken);
+            dohCts.CancelAfter(options.RequestTimeout);
+            address = await DohResolver.ResolveAsync(server.Host, SharedDohHttp, dohCts.Token).ConfigureAwait(false);
         }
 
         var keys = EngineKeys.Generate();
@@ -304,29 +314,31 @@ public sealed class ProxyProbe
         var stopwatch = Stopwatch.StartNew();
         await using var runner = new SingBoxRunner(_singBoxPath, configPath);
 
-        bool ready;
-
+        // finally ставится сразу после записи конфига: раньше при раннем отказе
+        // StartAsync временный json с открытыми UUID и паролями оставался на диске.
         try
         {
-            ready = await runner.StartAsync(options.ListenPort, options.StartupTimeout, cancellationToken);
-        }
-        catch (OperationCanceledException)
-        {
-            stopwatch.Stop();
-            return Failure(server, stopwatch.Elapsed, logPath, "превышен бюджет времени при запуске");
-        }
+            bool ready;
 
-        if (!ready)
-        {
-            stopwatch.Stop();
-            return Failure(server, stopwatch.Elapsed, logPath,
-                runner.ExitCode is { } code
-                    ? $"sing-box завершился с кодом {code}, инбаунд не поднялся"
-                    : "инбаунд не начал принимать соединения за отведённое время");
-        }
+            try
+            {
+                ready = await runner.StartAsync(options.ListenPort, options.StartupTimeout, cancellationToken).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (!outer.IsCancellationRequested)
+            {
+                stopwatch.Stop();
+                return Failure(server, stopwatch.Elapsed, logPath, "превышен бюджет времени при запуске");
+            }
 
-        try
-        {
+            if (!ready)
+            {
+                stopwatch.Stop();
+                return Failure(server, stopwatch.Elapsed, logPath,
+                    runner.ExitCode is { } code
+                        ? $"sing-box завершился с кодом {code}, инбаунд не поднялся"
+                        : "инбаунд не начал принимать соединения за отведённое время");
+            }
+
             using var handler = new HttpClientHandler
             {
                 // Инбаунд mixed обслуживает и SOCKS, и HTTP CONNECT. С 27.09
@@ -337,14 +349,14 @@ public sealed class ProxyProbe
 
             using var http = new HttpClient(handler) { Timeout = options.RequestTimeout };
 
-            var (latency, error) = await MeasureAsync(http, options.ConnectivityUrls, cancellationToken);
+            var (latency, error) = await MeasureAsync(http, options.ConnectivityUrls, cancellationToken).ConfigureAwait(false);
 
             if (latency is null)
             {
                 stopwatch.Stop();
 
                 return Failure(server, stopwatch.Elapsed, logPath,
-                    budget.IsCancellationRequested && !budget.Token.IsCancellationRequested
+                    budget.IsCancellationRequested && !outer.IsCancellationRequested
                         ? "превышен бюджет времени"
                         : error ?? "трафик через сервер не пошёл");
             }
@@ -353,7 +365,7 @@ public sealed class ProxyProbe
             // сервер не порочит: службы определения адреса бывают перекрыты,
             // и раньше именно это выдавалось за неисправность сервера.
             var ip = options.LookupExternalIp
-                ? (await TryServicesAsync(http, options.IpServices, cancellationToken)).Ip
+                ? (await TryServicesAsync(http, options.IpServices, cancellationToken).ConfigureAwait(false)).Ip
                 : null;
 
             stopwatch.Stop();
@@ -384,7 +396,7 @@ public sealed class ProxyProbe
         }
         finally
         {
-            await runner.StopAsync(TimeSpan.FromSeconds(5), CancellationToken.None);
+            await runner.StopAsync(TimeSpan.FromSeconds(5), CancellationToken.None).ConfigureAwait(false);
 
             // Конфиг содержит учётные данные и больше не нужен — удаляем
             // сразу, не дожидаясь следующего запуска.
@@ -453,7 +465,7 @@ public sealed class ProxyProbe
                 using var response = await http.GetAsync(
                     url,
                     HttpCompletionOption.ResponseHeadersRead,
-                    cancellationToken);
+                    cancellationToken).ConfigureAwait(false);
 
                 stopwatch.Stop();
 
@@ -485,7 +497,7 @@ public sealed class ProxyProbe
         {
             try
             {
-                var text = await http.GetStringAsync(service, cancellationToken);
+                var text = await http.GetStringAsync(service, cancellationToken).ConfigureAwait(false);
                 var ip = text.Trim();
 
                 if (IPAddress.TryParse(ip, out _))
@@ -531,7 +543,7 @@ public sealed class ProxyProbe
 
     private static string MakeFileSafe(string value)
     {
-        var chars = value.Select(c => Path.GetInvalidFileNameChars().Contains(c) || c == ' ' ? '_' : c).ToArray();
+        var chars = value.Select(c => InvalidFileNameChars.Contains(c) || c == ' ' ? '_' : c).ToArray();
         var name = new string(chars).Trim('_');
 
         return name.Length == 0 ? "server" : name[..Math.Min(name.Length, 48)];

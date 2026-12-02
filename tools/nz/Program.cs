@@ -95,7 +95,7 @@ int Status()
 
     // Через какой сервер туннель ходит прямо сейчас — у самого движка,
     // а не из настроек: они говорят «авто», а движок мог держаться другого.
-    if (state.Services.Any(s => s.Name == "sing-box"))
+    if (state.IsSupervisorAlive() && state.Services.Any(s => s.Name == "sing-box"))
     {
         var (server, automatic) = NetZapret.Proxy.TunnelStatus.CurrentExitAsync(CancellationToken.None)
             .GetAwaiter().GetResult();
@@ -452,7 +452,7 @@ int Routes()
 {
     var rules = UserRulesFile.Load().Entries;
     var pins = NetZapret.Proxy.HostsEditor.Pins().Keys.ToList();
-    var clashes = RouteClashes.FromRules(rules, pins);
+    var clashes = RouteClashes.FromRules(rules, pins, openToDesync: NetZapret.Proxy.HostsEditor.DesyncPins());
 
     Console.WriteLine($"своих маршрутов: {rules.Count(r => r.Enabled)}, пинов: {pins.Count}");
 

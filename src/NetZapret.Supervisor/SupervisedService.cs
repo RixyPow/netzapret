@@ -317,19 +317,18 @@ public abstract class SupervisedService
 
     public async Task StopAsync(CancellationToken cancellationToken)
     {
-        if (Process is null || Process.HasExited)
+        if (Process is null)
         {
-            Process = null;
             StartedAt = null;
             return;
         }
 
         try
         {
-            if (!await StopGentlyAsync(Process, cancellationToken))
+            if (!Process.HasExited && !await StopGentlyAsync(Process, cancellationToken).ConfigureAwait(false))
             {
                 Process.Kill(entireProcessTree: true);
-                await Process.WaitForExitAsync(cancellationToken).WaitAsync(TimeSpan.FromSeconds(5), cancellationToken);
+                await Process.WaitForExitAsync(cancellationToken).WaitAsync(TimeSpan.FromSeconds(5), cancellationToken).ConfigureAwait(false);
             }
         }
         catch (Exception)
@@ -850,15 +849,36 @@ public sealed class SingBoxService : SupervisedService
 
     /// <summary>Сигнал после неудачного штатного поиска, не замена проверок и обхода.</summary>
     public Func<CancellationToken, Task>? NoLiveExitsAsync { get; set; }
-    private CancellationTokenSource _refreshStop = new();
+    private readonly object _runStopLock = new();
+    private CancellationTokenSource _runStop = new();
     private int _refreshing;
+
+    private CancellationToken CurrentRunToken()
+    {
+        lock (_runStopLock)
+            return _runStop.Token;
+    }
+
+    private void CancelRunTasks()
+    {
+        CancellationTokenSource old;
+        lock (_runStopLock)
+        {
+            old = _runStop;
+            _runStop = new CancellationTokenSource();
+        }
+
+        try { old.Cancel(); }
+        catch (ObjectDisposedException) { }
+        old.Dispose();
+    }
 
     private void RequestSubscriptionRefresh()
     {
         var callback = NoLiveExitsAsync;
         if (callback is null || Interlocked.CompareExchange(ref _refreshing, 1, 0) != 0) return;
         int run = _run;
-        var stop = _refreshStop.Token;
+        var stop = CurrentRunToken();
         _ = Task.Run(async () =>
         {
             try
@@ -866,7 +886,7 @@ public sealed class SingBoxService : SupervisedService
                 if (run != _run || stop.IsCancellationRequested) return;
                 using var api = new ClashApi($"127.0.0.1:{_healthPort}", Talk, EngineKeys.Current(_configPath));
                 // Неисправный API лечит обычный надзор, а не чтение панели.
-                if (await api.AliveAsync(stop) && run == _run) await callback(stop);
+                if (await api.AliveAsync(stop).ConfigureAwait(false) && run == _run) await callback(stop).ConfigureAwait(false);
             }
             catch (OperationCanceledException) when (stop.IsCancellationRequested) { }
             catch (Exception ex) { Note("перечитать подписку не удалось: " + ex.GetType().Name); }
@@ -1042,7 +1062,11 @@ public sealed class SingBoxService : SupervisedService
     /// </remarks>
     private static readonly HttpClient Talk = new() { Timeout = TimeSpan.FromSeconds(15) };
 
-    protected override void OnStopped() => ForgetFakeAddresses();
+    protected override void OnStopped()
+    {
+        CancelRunTasks();
+        ForgetFakeAddresses();
+    }
 
     /// <summary>
     /// Ctrl+C и до трёх секунд на выход: при штатном выходе движок дописывает
@@ -1093,9 +1117,7 @@ public sealed class SingBoxService : SupervisedService
 
     protected override void ForgetRunState()
     {
-        _refreshStop.Cancel();
-        _refreshStop.Dispose();
-        _refreshStop = new CancellationTokenSource();
+        CancelRunTasks();
         _bypass.Forget();
 
         // Заодно и остальная память о прежнем запуске. Держать её врозь
@@ -1104,6 +1126,7 @@ public sealed class SingBoxService : SupervisedService
         _checkCounter = 0;
         _warm = false;
         _run++;
+        Interlocked.Exchange(ref _picking, 0);
         _watchCounter = 0;
         _watch.Forget();
         _pinnedPlaced = false;
@@ -1443,10 +1466,11 @@ public sealed class SingBoxService : SupervisedService
         // а не в автоподбор, который мог стоять на мёртвом.
         var target = _bypass.TargetFor(action, _returnTo ?? LatencyGroup);
 
-        if (!await SelectMirroredAsync(api, SelectorGroup, target, cancellationToken))
+        if (!await SelectMirroredAsync(api, SelectorGroup, target, cancellationToken).ConfigureAwait(false))
         {
-            // Откат: положение осталось прежним, и помнить надо прежнее.
-            _bypass.Forget();
+            // Откат: положение осталось прежним. При отказе Release движок остался
+            // на direct, поэтому сбрасывать в Engaged=false через Forget() нельзя.
+            _bypass.Revert(action);
             return;
         }
 
@@ -1684,15 +1708,18 @@ public sealed class SingBoxService : SupervisedService
         if (_bypass.Engaged)
             Remark = null;
 
-        // Без сети не отвечает никто, и искать замену — перебрать все серверы
-        // впустую (так перебрал их прогрев 23.10, см. PickOneByOneAsync).
-        if (_bypass.Engaged || _exitCheckSeconds <= 0 || _picking != 0 || !PhysicalNetwork.Up())
+        if (_bypass.Engaged || _exitCheckSeconds <= 0 || _picking != 0)
             return;
 
         // После промаха — на каждом опросе, иначе по настройке.
         bool planned = !_watch.Rechecking;
 
         if (planned && _watchCounter++ % ExitWatchEvery != 0)
+            return;
+
+        // Без сети не отвечает никто, и искать замену — перебрать все серверы
+        // впустую (так перебрал их прогрев 23.10, см. PickOneByOneAsync).
+        if (!PhysicalNetwork.Up())
             return;
 
         using var api = new ClashApi($"127.0.0.1:{_healthPort}", Talk, EngineKeys.Current(_configPath));
@@ -1755,19 +1782,20 @@ public sealed class SingBoxService : SupervisedService
             return;
 
         int run = _run;
+        var stop = CurrentRunToken();
 
         _ = Task.Run(async () =>
         {
             try
             {
                 using var api = new ClashApi($"127.0.0.1:{_healthPort}", Talk, EngineKeys.Current(_configPath));
-                var best = await PickOneByOneAsync(api, CancellationToken.None, except, notifyNoLive: true);
+                var best = await PickOneByOneAsync(api, stop, except, notifyNoLive: true);
 
                 // Пока искали, движок могли перезапустить — тогда не наше дело.
-                if (run != _run)
+                if (run != _run || stop.IsCancellationRequested)
                     return;
 
-                if (best is not null && await SelectMirroredAsync(api, SelectorGroup, best, CancellationToken.None))
+                if (best is not null && await SelectMirroredAsync(api, SelectorGroup, best, stop))
                     Note($"{why} — поставлен «{best}», первый ответивший при проверке по одному.{promise}");
                 else if (best is null)
                     Note($"{why}, и ни один сервер автоподбора не ответил.");
@@ -1778,7 +1806,8 @@ public sealed class SingBoxService : SupervisedService
             }
             finally
             {
-                Interlocked.Exchange(ref _picking, 0);
+                if (run == _run)
+                    Interlocked.Exchange(ref _picking, 0);
             }
         }, CancellationToken.None);
     }
@@ -2014,11 +2043,12 @@ public sealed class SingBoxService : SupervisedService
     /// </remarks>
     private async Task WatchPoolsAsync(CancellationToken cancellationToken)
     {
-        if (_exitCheckSeconds <= 0 || _pools.Count == 0 || !PhysicalNetwork.Up())
+        if (_exitCheckSeconds <= 0 || _pools.Count == 0)
             return;
 
         var measured = new Dictionary<string, TimeSpan?>(StringComparer.Ordinal);
         ClashApi? api = null;
+        bool? networkUp = null;
 
         try
         {
@@ -2031,6 +2061,10 @@ public sealed class SingBoxService : SupervisedService
 
                 if (planned && pool.Counter++ % ExitWatchEvery != 0)
                     continue;
+
+                networkUp ??= PhysicalNetwork.Up();
+                if (!networkUp.Value)
+                    return;
 
                 api ??= new ClashApi($"127.0.0.1:{_healthPort}", Talk, EngineKeys.Current(_configPath));
 
@@ -2120,6 +2154,7 @@ public sealed class SingBoxService : SupervisedService
             return;
 
         int run = _run;
+        var stop = CurrentRunToken();
 
         _ = Task.Run(async () =>
         {
@@ -2129,16 +2164,16 @@ public sealed class SingBoxService : SupervisedService
 
                 // Закреплённый — первым: вернуть пул на выбор человека, а не на замену.
                 var best = returning && pool.PinnedPlaced && pool.Pinned is { } pinned
-                    && await api.MeasureAsync(pinned, _watchUrl, CheckTimeout, CancellationToken.None) is not null
+                    && await api.MeasureAsync(pinned, _watchUrl, CheckTimeout, stop) is not null
                         ? pinned
-                        : await PickOneByOneAsync(api, CancellationToken.None, except, group: pool.Latency);
+                        : await PickOneByOneAsync(api, stop, except, group: pool.Latency);
 
-                if (run != _run)
+                if (run != _run || stop.IsCancellationRequested)
                     return;
 
                 if (best is not null)
                 {
-                    if (!await SelectMirroredAsync(api, pool.Selector, best, CancellationToken.None))
+                    if (!await SelectMirroredAsync(api, pool.Selector, best, stop))
                         return;
 
                     bool wasSilent = pool.Fallen || pool.SilenceNoted;
@@ -2157,7 +2192,7 @@ public sealed class SingBoxService : SupervisedService
 
                 pool.SilenceNoted = true;
 
-                if (_deadPoolToDefault && await SelectMirroredAsync(api, pool.Selector, SelectorGroup, CancellationToken.None))
+                if (_deadPoolToDefault && await SelectMirroredAsync(api, pool.Selector, SelectorGroup, stop))
                 {
                     pool.Fallen = true;
                     Note($"пул «{pool.Pool.Name}»: ни один сервер не ответил — его маршруты уведены в пул "
@@ -2175,9 +2210,43 @@ public sealed class SingBoxService : SupervisedService
             }
             finally
             {
-                Interlocked.Exchange(ref pool.Picking, 0);
+                if (run == _run)
+                    Interlocked.Exchange(ref pool.Picking, 0);
             }
         }, CancellationToken.None);
+    }
+
+    private readonly object _trafficHttpLock = new();
+    private HttpClient? _trafficHttp;
+    private (int Port, string? User, string? Password) _trafficHttpKey;
+
+    private HttpClient TrafficHttp(int proxyPort, EngineKeys? keys)
+    {
+        var key = (proxyPort, keys?.User, keys?.Password);
+
+        lock (_trafficHttpLock)
+        {
+            if (_trafficHttp is not null && _trafficHttpKey == key)
+                return _trafficHttp;
+
+            // Пересоздаём клиент только при смене порта/учётки (перезапуск sing-box):
+            // прежний клиент на каждой 5-секундной проверке плодил тысячи сокетов в сутки.
+            var previous = _trafficHttp;
+            var handler = new SocketsHttpHandler
+            {
+                // SOCKS5: учётку по HTTP .NET 8 шлёт повтором после 407,
+                // и sing-box это соединение рвёт (см. EngineKeys.Proxy).
+                Proxy = EngineKeys.Loopback(proxyPort, keys),
+                UseProxy = true,
+                PooledConnectionLifetime = TimeSpan.FromMinutes(2),
+            };
+
+            _trafficHttp = new HttpClient(handler) { Timeout = Timeout.InfiniteTimeSpan };
+            _trafficHttpKey = key;
+            previous?.Dispose();
+
+            return _trafficHttp;
+        }
     }
 
     /// <summary>Общий бюджет одной проверки прохода трафика через <c>health-in</c>.</summary>
@@ -2243,16 +2312,7 @@ public sealed class SingBoxService : SupervisedService
             // С 27.09 вход проверки под паролем (EngineKeys) — без учётки
             // он отвечает 407, и сторож объявил бы туннель мёртвым.
             var keys = EngineKeys.Current(_configPath);
-
-            using var handler = new HttpClientHandler
-            {
-                // SOCKS5: учётку по HTTP .NET 8 шлёт повтором после 407,
-                // и sing-box это соединение рвёт (см. EngineKeys.Proxy).
-                Proxy = EngineKeys.Loopback(proxyPort, keys),
-                UseProxy = true,
-            };
-
-            using var http = new HttpClient(handler) { Timeout = Timeout.InfiniteTimeSpan };
+            var http = TrafficHttp(proxyPort, keys);
             using var budget = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             budget.CancelAfter(TrafficCheckBudget);
 

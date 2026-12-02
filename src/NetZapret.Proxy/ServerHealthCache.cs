@@ -146,10 +146,12 @@ public sealed class ServerHealthCache
     /// </remarks>
     private static IDisposable Gate()
     {
-        var mutex = new Mutex(false, GateName);
+        Mutex? mutex = null;
 
         try
         {
+            mutex = new Mutex(false, GateName);
+
             if (mutex.WaitOne(TimeSpan.FromSeconds(2)))
                 return new Held(mutex);
         }
@@ -157,6 +159,13 @@ public sealed class ServerHealthCache
         {
             // Прежний владелец умер, держа блокировку, — теперь она наша.
             return new Held(mutex);
+        }
+        catch (UnauthorizedAccessException)
+        {
+            // Окно с правами администратора создало мьютекс, а nz запущен без
+            // повышения: работаем без общей блокировки, запись всё равно атомарная.
+            mutex?.Dispose();
+            return new Held(null);
         }
 
         mutex.Dispose();
@@ -548,13 +557,25 @@ public sealed class ServerHealthCache
         if (!string.IsNullOrEmpty(directory))
             Directory.CreateDirectory(directory);
 
-        var temporary = target + ".tmp";
+        var temporary = $"{target}.{Guid.NewGuid():N}.tmp";
 
-        File.WriteAllText(
-            temporary,
-            JsonSerializer.Serialize(entries.Values.ToList(), Options),
-            new UTF8Encoding(false));
+        try
+        {
+            File.WriteAllText(
+                temporary,
+                JsonSerializer.Serialize(entries.Values.ToList(), Options),
+                new UTF8Encoding(false));
 
-        File.Move(temporary, target, overwrite: true);
+            File.Move(temporary, target, overwrite: true);
+            temporary = null;
+        }
+        finally
+        {
+            if (temporary is not null)
+            {
+                try { File.Delete(temporary); }
+                catch (Exception) { }
+            }
+        }
     }
 }

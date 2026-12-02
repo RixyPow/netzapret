@@ -33,8 +33,8 @@ public static class TgWsProxyKeeper
     {
         get
         {
-            lock (Gate)
-                return _running is { IsCompleted: false };
+            var running = Volatile.Read(ref _running);
+            return running is { IsCompleted: false };
         }
     }
 
@@ -76,11 +76,18 @@ public static class TgWsProxyKeeper
             if (service.ValidatePrerequisites() is not null)
                 return;
 
-            var supervisor = new ProcessSupervisor([service], new SupervisorOptions { StatePath = StatePath });
+            // LogPath = null: свой журнал службы уже идёт в runtime\tg-ws-proxy.log,
+            // а общий RollingLog на supervisor.log пересекался бы с SharedLogWriter (02.12).
+            var supervisor = new ProcessSupervisor([service], new SupervisorOptions
+            {
+                StatePath = StatePath,
+                LogPath = null,
+            });
+            _stop?.Dispose();
             _stop = new CancellationTokenSource();
             var token = _stop.Token;
 
-            _running = Task.Run(() => supervisor.RunAsync(token));
+            Volatile.Write(ref _running, Task.Run(() => supervisor.RunAsync(token)));
         }
     }
 
@@ -104,22 +111,35 @@ public static class TgWsProxyKeeper
     /// <summary>Гасит прокси окна и ждёт, пока он уйдёт (не дольше 10 с).</summary>
     public static void Stop()
     {
-        Task? running;
-
         lock (Gate)
         {
-            _stop?.Cancel();
-            running = _running;
-            _running = null;
-        }
+            var stop = _stop;
+            var running = _running;
+            _stop = null;
+            Volatile.Write(ref _running, null);
 
-        try
-        {
-            running?.Wait(TimeSpan.FromSeconds(10));
-        }
-        catch (AggregateException)
-        {
-            // Упал сам — гасить уже нечего.
+            try
+            {
+                stop?.Cancel();
+            }
+            catch (ObjectDisposedException)
+            {
+            }
+
+            try
+            {
+                // Ждём внутри Gate: иначе параллельный Start успеет поднять второй
+                // tg-ws-proxy на тот же порт, пока первый ещё гаснет.
+                running?.Wait(TimeSpan.FromSeconds(10));
+            }
+            catch (AggregateException)
+            {
+                // Упал сам — гасить уже нечего.
+            }
+            finally
+            {
+                stop?.Dispose();
+            }
         }
     }
 }

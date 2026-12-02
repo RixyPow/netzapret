@@ -107,6 +107,12 @@ public sealed record PinResult
 public static class HostsEditor
 {
     /// <summary>
+    /// Сериализует операции чтения-изменения-записи файла hosts внутри процесса,
+    /// чтобы окно и фоновая автозамена пинов не затирали правки друг друга.
+    /// </summary>
+    private static readonly object FileLock = new();
+
+    /// <summary>
     /// Разбирает файл построчно, сохраняя и выключенные записи.
     /// </summary>
     /// <remarks>
@@ -116,8 +122,6 @@ public static class HostsEditor
     /// </remarks>
     public static IReadOnlyList<HostsEntry> Parse(string? path = null)
     {
-        var entries = new List<HostsEntry>();
-
         string[] lines;
         try
         {
@@ -125,10 +129,17 @@ public static class HostsEditor
         }
         catch (Exception)
         {
-            return entries;
+            return [];
         }
 
-        for (int i = 0; i < lines.Length; i++)
+        return ParseLines(lines);
+    }
+
+    private static List<HostsEntry> ParseLines(IReadOnlyList<string> lines)
+    {
+        var entries = new List<HostsEntry>();
+
+        for (int i = 0; i < lines.Count; i++)
         {
             var raw = lines[i];
             var line = raw.Trim();
@@ -200,27 +211,30 @@ public static class HostsEditor
     /// </remarks>
     public static string Remove(IReadOnlyCollection<int> lines, string? path = null)
     {
-        var target = path ?? HostsFile.DefaultPath;
-        var content = File.ReadAllLines(target);
-        var backup = Backup(target);
-
-        // По номерам, а не по содержимому: две строки могут совпадать
-        // дословно, и удалять «такую же» значило бы снять не ту.
-        var drop = lines.Where(i => i >= 0 && i < content.Length).ToHashSet();
-
-        if (drop.Count == 0)
-            return backup;
-
-        var kept = new List<string>(content.Length - drop.Count);
-
-        for (int i = 0; i < content.Length; i++)
+        lock (FileLock)
         {
-            if (!drop.Contains(i))
-                kept.Add(content[i]);
-        }
+            var target = path ?? HostsFile.DefaultPath;
+            var content = File.ReadAllLines(target);
+            var backup = Backup(target);
 
-        Write(target, [.. kept]);
-        return backup;
+            // По номерам, а не по содержимому: две строки могут совпадать
+            // дословно, и удалять «такую же» значило бы снять не ту.
+            var drop = lines.Where(i => i >= 0 && i < content.Length).ToHashSet();
+
+            if (drop.Count == 0)
+                return backup;
+
+            var kept = new List<string>(content.Length - drop.Count);
+
+            for (int i = 0; i < content.Length; i++)
+            {
+                if (!drop.Contains(i))
+                    kept.Add(content[i]);
+            }
+
+            Write(target, [.. kept]);
+            return backup;
+        }
     }
 
     /// <summary>
@@ -257,46 +271,49 @@ public static class HostsEditor
         IReadOnlyCollection<(int Line, string Name)> targets,
         string? path = null)
     {
-        var target = path ?? HostsFile.DefaultPath;
-        var content = File.ReadAllLines(target).ToList();
-        var backup = Backup(target);
-
-        var entries = Parse(target).ToDictionary(e => e.Line);
-        int removed = 0;
-
-        // С конца, чтобы удалённая строка не сдвигала номера ещё не тронутых.
-        foreach (var group in targets.GroupBy(t => t.Line).OrderByDescending(g => g.Key))
+        lock (FileLock)
         {
-            if (!entries.TryGetValue(group.Key, out var entry))
-                continue;
+            var target = path ?? HostsFile.DefaultPath;
+            var content = File.ReadAllLines(target).ToList();
+            var backup = Backup(target);
 
-            var drop = group.Select(t => t.Name).ToHashSet(StringComparer.OrdinalIgnoreCase);
-            var left = entry.Names.Where(n => !drop.Contains(n)).ToList();
-            int gone = entry.Names.Count - left.Count;
+            var entries = ParseLines(content).ToDictionary(e => e.Line);
+            int removed = 0;
 
-            if (gone == 0)
-                continue;
-
-            removed += gone;
-
-            if (left.Count == 0)
+            // С конца, чтобы удалённая строка не сдвигала номера ещё не тронутых.
+            foreach (var group in targets.GroupBy(t => t.Line).OrderByDescending(g => g.Key))
             {
-                content.RemoveAt(group.Key);
-                continue;
+                if (!entries.TryGetValue(group.Key, out var entry))
+                    continue;
+
+                var drop = group.Select(t => t.Name).ToHashSet(StringComparer.OrdinalIgnoreCase);
+                var left = entry.Names.Where(n => !drop.Contains(n)).ToList();
+                int gone = entry.Names.Count - left.Count;
+
+                if (gone == 0)
+                    continue;
+
+                removed += gone;
+
+                if (left.Count == 0)
+                {
+                    content.RemoveAt(group.Key);
+                    continue;
+                }
+
+                content[group.Key] = Format(entry.Enabled, entry.Address, left, entry.Note);
             }
 
-            content[group.Key] = Format(entry.Enabled, entry.Address, left, entry.Note);
+            // Опустевший наш блок уходит вместе с отметками — как и у Unpin:
+            // иначе в файле копятся следы от сервисов, которых давно нет.
+            var (start, end) = FindBlock(content);
+
+            if (start >= 0 && !Own(content, start, end).Any(l => (Split(l) ?? SplitDisabled(l)) is not null))
+                DropBlock(content, start, end);
+
+            Write(target, content);
+            return (backup, removed);
         }
-
-        // Опустевший наш блок уходит вместе с отметками — как и у Unpin:
-        // иначе в файле копятся следы от сервисов, которых давно нет.
-        var (start, end) = FindBlock(content);
-
-        if (start >= 0 && !Own(content, start, end).Any(l => (Split(l) ?? SplitDisabled(l)) is not null))
-            DropBlock(content, start, end);
-
-        Write(target, content);
-        return (backup, removed);
     }
 
     /// <summary>
@@ -744,6 +761,18 @@ public static class HostsEditor
         IReadOnlyDictionary<string, string>? via = null,
         IReadOnlyDictionary<string, IReadOnlyList<string>>? assignedAt = null)
     {
+        lock (FileLock)
+            return PinManyLocked(entries, path, note, desync, via, assignedAt);
+    }
+
+    private static PinResult PinManyLocked(
+        IReadOnlyDictionary<string, IReadOnlyList<string>> entries,
+        string? path,
+        string? note,
+        bool desync,
+        IReadOnlyDictionary<string, string>? via,
+        IReadOnlyDictionary<string, IReadOnlyList<string>>? assignedAt)
+    {
         var target = path ?? HostsFile.DefaultPath;
         var backup = File.Exists(target) ? Backup(target) : null;
         var lines = File.Exists(target) ? File.ReadAllLines(target).ToList() : [];
@@ -917,6 +946,12 @@ public static class HostsEditor
 
     /// <summary>Снимает имена из нашего блока; чужих строк не касается.</summary>
     public static PinResult Unpin(IReadOnlyCollection<string> names, string? path = null)
+    {
+        lock (FileLock)
+            return UnpinLocked(names, path);
+    }
+
+    private static PinResult UnpinLocked(IReadOnlyCollection<string> names, string? path)
     {
         var target = path ?? HostsFile.DefaultPath;
 
@@ -1324,40 +1359,43 @@ public static class HostsEditor
         bool enabled,
         string? path = null)
     {
-        var target = path ?? HostsFile.DefaultPath;
-        var content = File.ReadAllLines(target).ToList();
-        var backup = Backup(target);
-
-        var entries = Parse(target).ToDictionary(e => e.Line);
-        int changed = 0;
-
-        // С конца: вставленная строка не должна сдвигать ещё не тронутые.
-        foreach (var group in targets.GroupBy(t => t.Line).OrderByDescending(g => g.Key))
+        lock (FileLock)
         {
-            if (!entries.TryGetValue(group.Key, out var entry) || entry.Enabled == enabled)
-                continue;
+            var target = path ?? HostsFile.DefaultPath;
+            var content = File.ReadAllLines(target).ToList();
+            var backup = Backup(target);
 
-            var wanted = group.Select(t => t.Name).ToHashSet(StringComparer.OrdinalIgnoreCase);
-            var picked = entry.Names.Where(wanted.Contains).ToList();
-            var rest = entry.Names.Where(n => !wanted.Contains(n)).ToList();
+            var entries = ParseLines(content).ToDictionary(e => e.Line);
+            int changed = 0;
 
-            if (picked.Count == 0)
-                continue;
-
-            changed += picked.Count;
-
-            if (rest.Count == 0)
+            // С конца: вставленная строка не должна сдвигать ещё не тронутые.
+            foreach (var group in targets.GroupBy(t => t.Line).OrderByDescending(g => g.Key))
             {
-                content[group.Key] = Format(enabled, entry.Address, entry.Names, entry.Note);
-                continue;
+                if (!entries.TryGetValue(group.Key, out var entry) || entry.Enabled == enabled)
+                    continue;
+
+                var wanted = group.Select(t => t.Name).ToHashSet(StringComparer.OrdinalIgnoreCase);
+                var picked = entry.Names.Where(wanted.Contains).ToList();
+                var rest = entry.Names.Where(n => !wanted.Contains(n)).ToList();
+
+                if (picked.Count == 0)
+                    continue;
+
+                changed += picked.Count;
+
+                if (rest.Count == 0)
+                {
+                    content[group.Key] = Format(enabled, entry.Address, entry.Names, entry.Note);
+                    continue;
+                }
+
+                content[group.Key] = Format(entry.Enabled, entry.Address, rest, entry.Note);
+                content.Insert(group.Key + 1, Format(enabled, entry.Address, picked, entry.Note));
             }
 
-            content[group.Key] = Format(entry.Enabled, entry.Address, rest, entry.Note);
-            content.Insert(group.Key + 1, Format(enabled, entry.Address, picked, entry.Note));
+            Write(target, content);
+            return (backup, changed);
         }
-
-        Write(target, content);
-        return (backup, changed);
     }
 
     private static string Format(bool enabled, string address, IEnumerable<string> names, string? note) =>
@@ -1366,7 +1404,13 @@ public static class HostsEditor
 
     private static string Backup(string path)
     {
-        var backup = $"{path}.netzapret-{DateTime.Now:yyyyMMdd-HHmmss}.bak";
+        var stamp = DateTime.Now.ToString("yyyyMMdd-HHmmss");
+        var backup = $"{path}.netzapret-{stamp}.bak";
+
+        // Две правки в одну секунду не должны перезаписывать копию от первой правки.
+        for (int n = 2; File.Exists(backup) && n < 100; n++)
+            backup = $"{path}.netzapret-{stamp}-{n}.bak";
+
         File.Copy(path, backup, overwrite: true);
         PruneBackups(path);
         return backup;
@@ -1405,7 +1449,7 @@ public static class HostsEditor
         {
             var name = Path.GetFileName(path);
             var ours = new System.Text.RegularExpressions.Regex(
-                "^" + System.Text.RegularExpressions.Regex.Escape(name) + @"\.netzapret-\d{8}-\d{6}\.bak$",
+                "^" + System.Text.RegularExpressions.Regex.Escape(name) + @"\.netzapret-\d{8}-\d{6}(?:-\d+)?\.bak$",
                 System.Text.RegularExpressions.RegexOptions.IgnoreCase);
 
             var copies = Directory.GetFiles(Path.GetDirectoryName(Path.GetFullPath(path))!, name + ".netzapret-*")
@@ -1463,11 +1507,19 @@ public static class HostsEditor
                 Arguments = "/flushdns",
                 UseShellExecute = false,
                 CreateNoWindow = true,
-                RedirectStandardOutput = true,
             });
 
-            process?.WaitForExit(10_000);
-            return process?.ExitCode == 0;
+            if (process is null)
+                return false;
+
+            if (!process.WaitForExit(10_000))
+            {
+                try { process.Kill(entireProcessTree: true); }
+                catch (Exception) { }
+                return false;
+            }
+
+            return process.ExitCode == 0;
         }
         catch (Exception)
         {

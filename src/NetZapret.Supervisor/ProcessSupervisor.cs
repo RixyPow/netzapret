@@ -37,7 +37,8 @@ public sealed class SupervisorOptions
 
     public string StatePath { get; init; } = SupervisorState.DefaultPath;
 
-    public string LogPath { get; init; } = Path.Combine("runtime", "supervisor.log");
+    /// <summary>Путь к файлу журнала событий; <c>null</c> — запись в файл отключена (пишет внешний писатель, напр. <see cref="SharedLogWriter"/>).</summary>
+    public string? LogPath { get; init; } = Path.Combine("runtime", "supervisor.log");
 }
 
 /// <summary>
@@ -59,7 +60,7 @@ public sealed class ProcessSupervisor
 
     /// <summary>С какого момента держится нынешнее состояние службы.</summary>
     private readonly Dictionary<string, DateTimeOffset> _since = new();
-    private readonly RollingLog _log;
+    private readonly RollingLog? _log;
 
     /// <summary>
     /// Когда поднят надзор — один раз, при создании.
@@ -81,7 +82,7 @@ public sealed class ProcessSupervisor
     {
         _services = services;
         _options = options ?? new SupervisorOptions();
-        _log = new RollingLog(_options.LogPath);
+        _log = string.IsNullOrWhiteSpace(_options.LogPath) ? null : new RollingLog(_options.LogPath);
 
         foreach (var service in services)
         {
@@ -169,7 +170,7 @@ public sealed class ProcessSupervisor
 
             SupervisorState.Clear(_options.StatePath);
             Log("супервизор остановлен");
-            _log.Dispose();
+            _log?.Dispose();
         }
     }
 
@@ -362,6 +363,6 @@ public sealed class ProcessSupervisor
         var line = $"{DateTimeOffset.Now:yyyy-MM-dd HH:mm:ss} {message}";
 
         OnEvent?.Invoke(line);
-        _log.AppendLine(line);
+        _log?.AppendLine(line);
     }
 }

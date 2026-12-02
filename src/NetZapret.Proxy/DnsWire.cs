@@ -57,14 +57,24 @@ public static class DnsWire
         try
         {
             for (int i = 0; i < questions; i++)
-                at = SkipName(message, at) + 4;
+            {
+                at = SkipName(message, at);
+                if (at + 4 > message.Length)
+                    break;
+                at += 4;
+            }
 
             for (int i = 0; i < answers; i++)
             {
                 at = SkipName(message, at);
+                if (at + 10 > message.Length)
+                    break;
 
                 ushort type = BinaryPrimitives.ReadUInt16BigEndian(message[at..]);
                 int length = BinaryPrimitives.ReadUInt16BigEndian(message[(at + 8)..]);
+                if (at + 10 + length > message.Length)
+                    break;
+
                 var data = message.Slice(at + 10, length);
 
                 if (type == TypeA && length == 4)
@@ -79,6 +89,9 @@ public static class DnsWire
                     for (int j = 0; j < data.Length;)
                     {
                         int part = data[j];
+                        if (j + 1 + part > data.Length)
+                            break;
+
                         text.Append(Encoding.ASCII.GetString(data.Slice(j + 1, part)));
                         j += part + 1;
                     }
@@ -89,7 +102,7 @@ public static class DnsWire
                 at += 10 + length;
             }
         }
-        catch (ArgumentOutOfRangeException)
+        catch (Exception ex) when (ex is ArgumentOutOfRangeException or IndexOutOfRangeException)
         {
             // Обрезанный ответ: что успели прочитать — то и есть.
         }
@@ -102,6 +115,9 @@ public static class DnsWire
     {
         while (true)
         {
+            if (at < 0 || at >= message.Length)
+                throw new ArgumentOutOfRangeException(nameof(at));
+
             byte length = message[at];
 
             if (length == 0)
@@ -109,7 +125,15 @@ public static class DnsWire
 
             // Ссылка — два байта, и имя на ней кончается.
             if ((length & 0xC0) == 0xC0)
+            {
+                if (at + 2 > message.Length)
+                    throw new ArgumentOutOfRangeException(nameof(at));
                 return at + 2;
+            }
+
+            // Биты 01 и 10 зарезервированы RFC 1035 — битая метка.
+            if ((length & 0xC0) != 0)
+                throw new ArgumentOutOfRangeException(nameof(at));
 
             at += length + 1;
         }

@@ -32,6 +32,7 @@ public sealed class SharedLogWriter : TextWriter
     private readonly string _path;
     private readonly Mutex _mutex;
     private readonly object _local = new();
+    private int _writesSinceTrim;
 
     public override Encoding Encoding => Encoding.UTF8;
 
@@ -109,20 +110,30 @@ public sealed class SharedLogWriter : TextWriter
                     held = true;
                 }
 
-                using var stream = new FileStream(
+                if (!held)
+                    return;
+
+                using (var stream = new FileStream(
                     _path,
                     FileMode.Append,
                     FileAccess.Write,
-                    FileShare.ReadWrite);
+                    FileShare.ReadWrite))
+                {
+                    // Несмотря на FileMode.Append: под мьютексом это дёшево,
+                    // а полагаться на то, что позиция уже верна, здесь нельзя —
+                    // именно это предположение и портило файл.
+                    stream.Seek(0, SeekOrigin.End);
 
-                // Несмотря на FileMode.Append: под мьютексом это дёшево,
-                // а полагаться на то, что позиция уже верна, здесь нельзя —
-                // именно это предположение и портило файл.
-                stream.Seek(0, SeekOrigin.End);
+                    var bytes = Encoding.UTF8.GetBytes(value);
+                    stream.Write(bytes, 0, bytes.Length);
+                    stream.Flush();
+                }
 
-                var bytes = Encoding.UTF8.GetBytes(value);
-                stream.Write(bytes, 0, bytes.Length);
-                stream.Flush();
+                if (++_writesSinceTrim >= TrimEveryWrites)
+                {
+                    _writesSinceTrim = 0;
+                    TrimLocked();
+                }
             }
             catch (Exception)
             {
@@ -146,6 +157,7 @@ public sealed class SharedLogWriter : TextWriter
 
     private const int SizeLimit = 512 * 1024;
     private const int KeepLines = 500;
+    private const int TrimEveryWrites = 200;
 
     /// <summary>
     /// Укорачивает разросшийся журнал, оставляя хвост.
@@ -169,17 +181,10 @@ public sealed class SharedLogWriter : TextWriter
                 held = true;
             }
 
-            if (!File.Exists(_path) || new FileInfo(_path).Length <= SizeLimit)
+            if (!held)
                 return;
 
-            // Хвост полезнее головы: важно, чем кончилось, а не с чего
-            // начиналось месяц назад.
-            var lines = File.ReadAllLines(_path, Encoding.UTF8);
-
-            File.WriteAllLines(
-                _path,
-                lines.Skip(Math.Max(0, lines.Length - KeepLines)),
-                new UTF8Encoding(false));
+            TrimLocked();
         }
         catch (Exception)
         {
@@ -197,6 +202,35 @@ public sealed class SharedLogWriter : TextWriter
                 }
             }
         }
+    }
+
+    private void TrimLocked()
+    {
+        if (!File.Exists(_path) || new FileInfo(_path).Length <= SizeLimit)
+            return;
+
+        // Хвост полезнее головы: важно, чем кончилось, а не с чего
+        // начиналось месяц назад. FileShare.ReadWrite — чтобы открытый
+        // просмотрщик журнала не срывал усечение.
+        var tail = new Queue<string>(KeepLines + 1);
+
+        using (var read = new FileStream(_path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
+        using (var reader = new StreamReader(read, Encoding.UTF8))
+        {
+            while (reader.ReadLine() is { } line)
+            {
+                tail.Enqueue(line);
+
+                if (tail.Count > KeepLines)
+                    tail.Dequeue();
+            }
+        }
+
+        using var write = new FileStream(_path, FileMode.Create, FileAccess.Write, FileShare.ReadWrite);
+        using var writer = new StreamWriter(write, new UTF8Encoding(false));
+
+        foreach (var line in tail)
+            writer.WriteLine(line);
     }
 
     protected override void Dispose(bool disposing)

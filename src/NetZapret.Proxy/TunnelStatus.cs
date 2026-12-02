@@ -29,6 +29,23 @@ public static class TunnelStatus
     /// <summary>Порт, на котором движок держит Clash API.</summary>
     public const int DefaultClashPort = 9090;
 
+    private static readonly HttpClient LocalHttp = new(new SocketsHttpHandler
+    {
+        PooledConnectionLifetime = TimeSpan.FromMinutes(2),
+        UseProxy = false,
+    })
+    {
+        Timeout = Timeout.InfiniteTimeSpan,
+    };
+
+    private static readonly HttpClient ExternalHttp = new(new SocketsHttpHandler
+    {
+        PooledConnectionLifetime = TimeSpan.FromMinutes(2),
+    })
+    {
+        Timeout = Timeout.InfiniteTimeSpan,
+    };
+
     /// <summary>
     /// Как подключённый сервер соотносится с выбором в настройках.
     /// </summary>
@@ -111,7 +128,7 @@ public static class TunnelStatus
     public static async Task<string?> CurrentServerAsync(
         CancellationToken cancellationToken,
         int? clashPort = null) =>
-        (await CurrentExitAsync(cancellationToken, clashPort)).Server;
+        (await CurrentExitAsync(cancellationToken, clashPort).ConfigureAwait(false)).Server;
 
     /// <summary>
     /// Сервер прямо сейчас и выбран ли он автоподбором, а не закреплён.
@@ -124,7 +141,7 @@ public static class TunnelStatus
     public static async Task<(string? Server, bool Automatic)> CurrentExitAsync(
         CancellationToken cancellationToken,
         int? clashPort = null) =>
-        await CurrentExitAsync(cancellationToken, clashPort, configPath: null);
+        await CurrentExitAsync(cancellationToken, clashPort, configPath: null).ConfigureAwait(false);
 
     internal static async Task<(string? Server, bool Automatic)> CurrentExitAsync(
         CancellationToken cancellationToken,
@@ -135,9 +152,10 @@ public static class TunnelStatus
 
         try
         {
-            using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(3) };
+            using var cts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            cts.CancelAfter(TimeSpan.FromSeconds(3));
 
-            var json = await GetAsync(http, $"http://127.0.0.1:{port}/proxies/auto", cancellationToken);
+            var json = await GetAsync(LocalHttp, $"http://127.0.0.1:{port}/proxies/auto", cts.Token).ConfigureAwait(false);
 
             using var document = JsonDocument.Parse(json);
 
@@ -155,7 +173,7 @@ public static class TunnelStatus
                 // в URL уходило «127.0.0.1:/proxies/...» — в реальной работе
                 // (без тестового порта) движок при автоподборе казался молчащим.
                 var inner = await GetAsync(
-                    http, $"http://127.0.0.1:{port}/proxies/{Uri.EscapeDataString(name)}", cancellationToken);
+                    LocalHttp, $"http://127.0.0.1:{port}/proxies/{Uri.EscapeDataString(name)}", cts.Token).ConfigureAwait(false);
 
                 using var group = JsonDocument.Parse(inner);
 
@@ -201,10 +219,10 @@ public static class TunnelStatus
         using var request = new HttpRequestMessage(HttpMethod.Get, url);
         EngineKeys.Authorize(request, EngineKeys.Current());
 
-        using var response = await http.SendAsync(request, cancellationToken);
+        using var response = await http.SendAsync(request, cancellationToken).ConfigureAwait(false);
         response.EnsureSuccessStatusCode();
 
-        return await response.Content.ReadAsStringAsync(cancellationToken);
+        return await response.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
     }
 
     /// <summary>
@@ -249,7 +267,8 @@ public static class TunnelStatus
 
         try
         {
-            using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(12) };
+            using var cts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            cts.CancelAfter(TimeSpan.FromSeconds(12));
 
             var url = $"http://127.0.0.1:{port}/proxies/{Uri.EscapeDataString(target)}/delay"
                 + "?timeout=5000&url=" + Uri.EscapeDataString("https://www.gstatic.com/generate_204");
@@ -257,7 +276,7 @@ public static class TunnelStatus
             using var request = new HttpRequestMessage(HttpMethod.Get, url);
             EngineKeys.Authorize(request, EngineKeys.Current());
 
-            using var response = await http.SendAsync(request, cancellationToken);
+            using var response = await LocalHttp.SendAsync(request, cts.Token).ConfigureAwait(false);
 
             return response.IsSuccessStatusCode ? TunnelState.Alive : TunnelState.Dead;
         }
@@ -285,16 +304,17 @@ public static class TunnelStatus
     {
         try
         {
-            using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(6) };
+            using var cts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            cts.CancelAfter(TimeSpan.FromSeconds(6));
 
-            var address = (await http.GetStringAsync($"https://{ExitProbe}", cancellationToken)).Trim();
-            var country = (await http.GetStringAsync("https://ipinfo.io/country", cancellationToken)).Trim();
+            var address = (await ExternalHttp.GetStringAsync($"https://{ExitProbe}", cts.Token).ConfigureAwait(false)).Trim();
+            var country = (await ExternalHttp.GetStringAsync("https://ipinfo.io/country", cts.Token).ConfigureAwait(false)).Trim();
 
             return new ExitReading
             {
                 Address = address,
                 Country = country,
-                Tunnelled = await WentThroughTunnelAsync(ExitProbe, cancellationToken),
+                Tunnelled = await WentThroughTunnelAsync(ExitProbe, cts.Token).ConfigureAwait(false),
             };
         }
         catch (Exception)
@@ -310,7 +330,7 @@ public static class TunnelStatus
     {
         try
         {
-            var addresses = await Dns.GetHostAddressesAsync(host, cancellationToken);
+            var addresses = await Dns.GetHostAddressesAsync(host, cancellationToken).ConfigureAwait(false);
 
             return addresses.Any(a => TunnelHealth.IsFakeIp(a));
         }
@@ -336,25 +356,49 @@ public static class TunnelStatus
         if (File.Exists(beside))
             return beside;
 
+        // В рабочем каталоге (обычно корень проекта или установки) и на несколько
+        // уровней вверх от BaseDirectory — только известные подкаталоги, без
+        // рекурсивного обхода всего диска C:\ при отсутствующем файле.
+        string[] relativeCandidates =
+        [
+            Path.Combine("engines", "sing-box", "sing-box.exe"),
+            Path.Combine("build", "engines", "sing-box", "sing-box.exe"),
+            Path.Combine("runtime", "engines", "sing-box", "sing-box.exe"),
+        ];
+
+        var roots = new List<string> { Directory.GetCurrentDirectory() };
         var directory = new DirectoryInfo(AppContext.BaseDirectory);
 
-        while (directory is not null)
+        for (int depth = 0; directory is not null && depth < 6; depth++, directory = directory.Parent)
+            roots.Add(directory.FullName);
+
+        foreach (var root in roots)
         {
+            foreach (var rel in relativeCandidates)
+            {
+                var candidate = Path.Combine(root, rel);
+                if (File.Exists(candidate))
+                    return candidate;
+            }
+        }
+
+        // Запасной поиск внутри папки engines\ рядом с проектом (если движок лежит
+        // в подкаталоге версии engines\sing-box-1.x\sing-box.exe).
+        foreach (var root in roots)
+        {
+            var engines = Path.Combine(root, "engines");
+            if (!Directory.Exists(engines))
+                continue;
+
             try
             {
-                var candidate = Directory
-                    .GetFiles(directory.FullName, "sing-box.exe", SearchOption.AllDirectories)
-                    .FirstOrDefault();
-
-                if (candidate is not null)
-                    return candidate;
+                var found = Directory.EnumerateFiles(engines, "sing-box.exe", SearchOption.AllDirectories).FirstOrDefault();
+                if (found is not null)
+                    return found;
             }
             catch (Exception)
             {
-                // Каталог без доступа — не повод прекращать поиск выше.
             }
-
-            directory = directory.Parent;
         }
 
         return null;

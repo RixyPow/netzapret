@@ -429,9 +429,13 @@ internal static class SupervisorHost
             using var killSwitch = EngageKillSwitch(options);
             using var dnsGuard = killSwitch is null ? DnsGuardKeeper.TryStart(options) : null;
 
+            // Журнал supervisor.log уже ведёт SharedLogWriter через Console.SetOut:
+            // свой RollingLog в ProcessSupervisor открывал бы тот же файл вторым
+            // писателем без мьютекса и перезаписывал строки окна поверх UTF-8 (02.12).
             var supervisor = new ProcessSupervisor(services, new SupervisorOptions
             {
                 StatePath = statePath,
+                LogPath = null,
             })
             {
                 OnEvent = Console.WriteLine,

@@ -58,14 +58,14 @@ public sealed class SingBoxRunner : IAsyncDisposable
             WorkingDirectory = Path.GetDirectoryName(Path.GetFullPath(_executablePath)) ?? ".",
             UseShellExecute = false,
             CreateNoWindow = true,
-            RedirectStandardOutput = true,
-            RedirectStandardError = true,
+            // stdout/stderr не перенаправляем: sing-box пишет в log.output, а
+            // нечитаемый канал Windows (4 КБ) способен подвесить дочерний процесс.
         };
 
         _process = Process.Start(startInfo)
             ?? throw new InvalidOperationException($"Не удалось запустить {_executablePath}.");
 
-        return await WaitForPortAsync(readinessPort, timeout, cancellationToken);
+        return await WaitForPortAsync(readinessPort, timeout, cancellationToken).ConfigureAwait(false);
     }
 
     /// <summary>
@@ -80,7 +80,7 @@ public sealed class SingBoxRunner : IAsyncDisposable
 
         try
         {
-            await client.ConnectAsync(System.Net.IPAddress.Loopback, port, cts.Token);
+            await client.ConnectAsync(System.Net.IPAddress.Loopback, port, cts.Token).ConfigureAwait(false);
             return client.Connected;
         }
         catch (Exception)
@@ -98,10 +98,10 @@ public sealed class SingBoxRunner : IAsyncDisposable
             if (_process is { HasExited: true })
                 return false;
 
-            if (await IsPortAcceptingAsync(port, TimeSpan.FromMilliseconds(500), cancellationToken))
+            if (await IsPortAcceptingAsync(port, TimeSpan.FromMilliseconds(500), cancellationToken).ConfigureAwait(false))
                 return true;
 
-            await Task.Delay(200, cancellationToken);
+            await Task.Delay(200, cancellationToken).ConfigureAwait(false);
         }
 
         return false;
@@ -118,7 +118,7 @@ public sealed class SingBoxRunner : IAsyncDisposable
         try
         {
             _process.Kill(entireProcessTree: true);
-            await _process.WaitForExitAsync(cancellationToken).WaitAsync(timeout, cancellationToken);
+            await _process.WaitForExitAsync(cancellationToken).WaitAsync(timeout, cancellationToken).ConfigureAwait(false);
         }
         catch (Exception)
         {
@@ -133,7 +133,7 @@ public sealed class SingBoxRunner : IAsyncDisposable
 
         _disposed = true;
 
-        await StopAsync(TimeSpan.FromSeconds(5), CancellationToken.None);
+        await StopAsync(TimeSpan.FromSeconds(5), CancellationToken.None).ConfigureAwait(false);
         _process?.Dispose();
         _process = null;
     }

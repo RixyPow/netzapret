@@ -41,27 +41,41 @@ public sealed record SupervisorState
 
         var json = JsonSerializer.Serialize(this with { UpdatedAt = DateTimeOffset.Now }, Options);
 
-        // Запись через временный файл: status может читать состояние ровно
-        // в момент обновления и получить обрезанный JSON.
-        var temporary = path + ".tmp";
-        File.WriteAllText(temporary, json, new UTF8Encoding(false));
+        // Запись через уникальный временный файл: status может читать состояние
+        // ровно в момент обновления и получить обрезанный JSON.
+        var temporary = $"{path}.{Guid.NewGuid():N}.tmp";
+        var moved = false;
 
-        // Замена занятого файла — не редкость, а обычное дело: окно читает
-        // состояние каждые пару секунд, и чтение держит файл без права
-        // на удаление. Windows отвечает на это «Access denied» — не IOException,
-        // а UnauthorizedAccessException. 19.09 он и уронил супервизор, а с ним
-        // движки. Чтение длится миллисекунды, так что короткий повтор
-        // закрывает почти всё; не вышло — решает вызывающий.
-        for (int attempt = 1; ; attempt++)
+        try
         {
-            try
+            File.WriteAllText(temporary, json, new UTF8Encoding(false));
+
+            // Замена занятого файла — не редкость, а обычное дело: окно читает
+            // состояние каждые пару секунд, и чтение держит файл без права
+            // на удаление. Windows отвечает на это «Access denied» — не IOException,
+            // а UnauthorizedAccessException. 19.09 он и уронил супервизор, а с ним
+            // движки. Чтение длится миллисекунды, так что короткий повтор
+            // закрывает почти всё; не вышло — решает вызывающий.
+            for (int attempt = 1; ; attempt++)
             {
-                File.Move(temporary, path, overwrite: true);
-                return;
+                try
+                {
+                    File.Move(temporary, path, overwrite: true);
+                    moved = true;
+                    return;
+                }
+                catch (Exception ex) when (IsBusy(ex) && attempt < 5)
+                {
+                    Thread.Sleep(20 * attempt);
+                }
             }
-            catch (Exception ex) when (IsBusy(ex) && attempt < 5)
+        }
+        finally
+        {
+            if (!moved)
             {
-                Thread.Sleep(20 * attempt);
+                try { File.Delete(temporary); }
+                catch (Exception) { }
             }
         }
     }
@@ -122,7 +136,7 @@ public sealed record SupervisorState
             using var process = System.Diagnostics.Process.GetProcessById(SupervisorProcessId);
             return !process.HasExited;
         }
-        catch (ArgumentException)
+        catch (Exception ex) when (ex is ArgumentException or InvalidOperationException or System.ComponentModel.Win32Exception)
         {
             return false;
         }

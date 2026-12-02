@@ -85,6 +85,7 @@ public static class ExitHistory
 
     private static void Write(string target, IReadOnlyList<ExitSeen> seen)
     {
+        string? temporary = null;
         try
         {
             var directory = Path.GetDirectoryName(target);
@@ -92,14 +93,23 @@ public static class ExitHistory
             if (!string.IsNullOrEmpty(directory))
                 Directory.CreateDirectory(directory);
 
-            // Через временный файл: окно и nz могут писать почти разом.
-            var temporary = target + ".tmp";
+            // Через уникальный временный файл: окно и nz могут писать почти разом.
+            temporary = $"{target}.{Guid.NewGuid():N}.tmp";
             File.WriteAllText(temporary, JsonSerializer.Serialize(seen), new UTF8Encoding(false));
             File.Move(temporary, target, overwrite: true);
+            temporary = null;
         }
         catch (Exception)
         {
             // Не записалось — покажем то, что было.
+        }
+        finally
+        {
+            if (temporary is not null)
+            {
+                try { File.Delete(temporary); }
+                catch (Exception) { }
+            }
         }
     }
 }

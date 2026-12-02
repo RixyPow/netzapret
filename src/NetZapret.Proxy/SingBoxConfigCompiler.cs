@@ -863,7 +863,23 @@ public sealed class SingBoxConfigCompiler
         if (!string.IsNullOrEmpty(directory))
             Directory.CreateDirectory(directory);
 
-        File.WriteAllText(path, json, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
+        // Атомарная запись через уникальный временный файл: чтение конфига
+        // параллельно с его пересборкой не увидит обрезанного JSON.
+        var temp = $"{path}.{Guid.NewGuid():N}.tmp";
+        try
+        {
+            File.WriteAllText(temp, json, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
+            File.Move(temp, path, overwrite: true);
+            temp = null;
+        }
+        finally
+        {
+            if (temp is not null)
+            {
+                try { File.Delete(temp); }
+                catch (Exception) { }
+            }
+        }
 
         WriteStamp(path);
     }
@@ -1762,7 +1778,7 @@ public sealed class SingBoxConfigCompiler
         // который не читается, и лучше, чем один WARP.
         eligible = alive.Count > 0 ? alive : [.. primary, .. reserve];
 
-        eligible = CapPerEntry(eligible, options);
+        eligible = CapPerEntry(eligible, tags, options);
 
         var members = new JsonArray();
         foreach (var server in eligible)
@@ -1820,7 +1836,7 @@ public sealed class SingBoxConfigCompiler
         // дальше куда поставит надзор. Обрывать идущие соединения при
         // переключении обязательно: DoH держит одно соединение HTTP/2
         // часами, и без обрыва запросы так и шли бы прежним путём.
-        if (options.DnsViaAuto && !options.DnsThroughTunnel && tags.Count > 0)
+        if (!options.RouterDns && !options.DnsCrypt && options.DnsViaAuto && !options.DnsThroughTunnel && tags.Count > 0)
         {
             outbounds.Add(new JsonObject
             {
@@ -2434,19 +2450,33 @@ public sealed class SingBoxConfigCompiler
     /// для продавца одно и то же подключение.
     /// </para>
     /// </remarks>
-    private static List<ProxyServer> CapPerEntry(IReadOnlyList<ProxyServer> servers, SingBoxOptions options)
+    private static List<ProxyServer> CapPerEntry(
+        IReadOnlyList<ProxyServer> servers,
+        IReadOnlyDictionary<ProxyServer, string> tags,
+        SingBoxOptions options)
     {
         if (options.AutoPickPerEntry <= 0)
             return [.. servers];
 
-        double Rank(ProxyServer s) =>
-            options.KnownLatency.TryGetValue(s.Tag, out var ms) ? ms : double.MaxValue;
+        string TagOf(ProxyServer s) => tags.TryGetValue(s, out var t) ? t : s.Tag;
+
+        double Rank(ProxyServer s)
+        {
+            var tag = TagOf(s);
+            return options.KnownLatency.TryGetValue(tag, out var ms)
+                || options.KnownLatency.TryGetValue(s.Tag, out ms)
+                ? ms
+                : double.MaxValue;
+        }
+
+        bool IsFlaky(ProxyServer s) =>
+            options.FlakyServerTags.Contains(TagOf(s)) || options.FlakyServerTags.Contains(s.Tag);
 
         // Мигающий не занимает место стабильного с того же входа (27.10).
         var keep = servers
             .GroupBy(s => $"{s.Host.Trim().ToLowerInvariant()}:{s.Port}")
             .SelectMany(g => g
-                .OrderBy(s => options.FlakyServerTags.Contains(s.Tag) ? 1 : 0)
+                .OrderBy(s => IsFlaky(s) ? 1 : 0)
                 .ThenBy(Rank)
                 .Take(options.AutoPickPerEntry))
             .ToHashSet();
@@ -2518,7 +2548,7 @@ public sealed class SingBoxConfigCompiler
             return;
 
         var alive = members.Where(s => !options.DeadServerTags.Contains(tags[s])).ToList();
-        var picked = CapPerEntry(alive.Count > 0 ? alive : members, options);
+        var picked = CapPerEntry(alive.Count > 0 ? alive : members, tags, options);
 
         var latency = new JsonArray();
         foreach (var server in picked)

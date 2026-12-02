@@ -98,7 +98,7 @@ public static class ServerSweep
         {
             using var api = new ClashApi();
 
-            if (await api.MembersAsync(selectorGroup, cancellationToken) is { } members)
+            if (await api.MembersAsync(selectorGroup, cancellationToken).ConfigureAwait(false) is { } members)
             {
                 var inEngine = members.ToHashSet(StringComparer.Ordinal);
 
@@ -110,7 +110,7 @@ public static class ServerSweep
                     timeout,
                     (tag, delay) => Record(tag, delay is not null, delay?.TotalMilliseconds),
                     cancellationToken,
-                    perEntry: PerEntry);
+                    perEntry: PerEntry).ConfigureAwait(false);
             }
         }
 
@@ -148,7 +148,7 @@ public static class ServerSweep
             rest,
             options,
             result => Record(result.ServerTag, result.Success, result.Latency?.TotalMilliseconds),
-            cancellationToken);
+            cancellationToken).ConfigureAwait(false);
 
         cancellationToken.ThrowIfCancellationRequested();
 
@@ -181,12 +181,16 @@ public static class ServerSweep
 
         using var api = new ClashApi();
 
-        if (!await api.AliveAsync(cancellationToken))
+        if (!await api.AliveAsync(cancellationToken).ConfigureAwait(false))
             return;
 
         foreach (var server in list)
         {
-            var delay = await api.MeasureAsync(server.Tag, Ping.UrlOf(settings), TimeSpan.FromSeconds(15), cancellationToken);
+            cancellationToken.ThrowIfCancellationRequested();
+
+            var delay = await api.MeasureAsync(server.Tag, Ping.UrlOf(settings), TimeSpan.FromSeconds(15), cancellationToken).ConfigureAwait(false);
+
+            cancellationToken.ThrowIfCancellationRequested();
 
             health.Set(new ServerHealth
             {

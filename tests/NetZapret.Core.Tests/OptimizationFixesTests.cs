@@ -1,0 +1,289 @@
+using System.Buffers.Binary;
+using System.Diagnostics;
+using System.Net;
+using System.Text;
+using System.Text.Json.Nodes;
+using NetZapret.Core.Rules;
+using NetZapret.Core.Themes;
+using NetZapret.Proxy;
+using NetZapret.Subscriptions;
+using NetZapret.Supervisor;
+using Xunit;
+
+namespace NetZapret.Core.Tests;
+
+/// <summary>
+/// Регрессионные проверки на ошибки, найденные при аудите и оптимизации 02.12.
+/// </summary>
+public sealed class OptimizationFixesTests
+{
+    [Fact]
+    public void RollingLog_counts_utf8_bytes_for_cyrillic_and_rotates()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), "nz-test-rolling-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+
+        try
+        {
+            var path = Path.Combine(dir, "app.log");
+            // Одна строка из 30 кириллических букв — 60 байт UTF-8 (+ CRLF = 62 Б),
+            // но всего 30 знаков UTF-16. При пределе 80 байт ротация обязана сработать на 3-й строке.
+            using (var log = new RollingLog(path, maxBytes: 80, generations: 1))
+            {
+                var cyrillic = new string('а', 30);
+                log.AppendLine(cyrillic);
+                log.AppendLine(cyrillic);
+                log.AppendLine(cyrillic);
+            }
+
+            Assert.True(File.Exists(path + ".1"), "Лог обязан сменить поколение по байтам UTF-8, а не по числу знаков.");
+        }
+        finally
+        {
+            try { Directory.Delete(dir, recursive: true); } catch { }
+        }
+    }
+
+    [Fact]
+    public void LogSecrets_masks_uuid_and_leaves_plain_dashed_text_intact()
+    {
+        var plain = "sing-box: win-x64 route-check ok — no secrets";
+        Assert.Equal(plain, LogSecrets.Scrub(plain));
+
+        var withUuid = "outbound id=12345678-9abc-def0-1234-56789abcdef0 ready";
+        var scrubbed = LogSecrets.Scrub(withUuid);
+        Assert.DoesNotContain("12345678-9abc-def0-1234-56789abcdef0", scrubbed, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("outbound id=", scrubbed);
+        Assert.Contains("ready", scrubbed);
+    }
+
+    [Fact]
+    public void UserRulesFile_escapes_newlines_on_roundtrip()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), "nz-test-rules-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+
+        try
+        {
+            var path = Path.Combine(dir, "rules.user.yaml");
+            var file = UserRulesFile.Load(path);
+            file.Set(MatchKind.Domain, "*.example.com", RoutingMode.Desync, recipe: "line1\nline2\r\nline3");
+            file.Save();
+
+            var reloaded = UserRulesFile.Load(path);
+            Assert.Single(reloaded.Entries);
+            Assert.Equal("line1\nline2\r\nline3", reloaded.Entries[0].Recipe);
+        }
+        finally
+        {
+            try { Directory.Delete(dir, recursive: true); } catch { }
+        }
+    }
+
+    [Fact]
+    public void UserRulesFile_does_not_set_aside_locked_file_on_io_error()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), "nz-test-lock-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+
+        try
+        {
+            var path = Path.Combine(dir, "rules.user.yaml");
+            File.WriteAllText(path, "rules:\n  - match: domain\n    value: \"*.example.com\"\n    mode: direct\n", Encoding.UTF8);
+
+            // Эксклюзивная блокировка имитирует гонку записи другим процессом:
+            // Load обязан пробросить исключение, а не переименовать живой файл в .broken.
+            using (var locker = new FileStream(path, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+            {
+                Assert.Throws<RuleConfigurationException>(() => UserRulesFile.Load(path));
+            }
+
+            Assert.True(File.Exists(path));
+            Assert.False(File.Exists(path + UserRulesFile.BrokenSuffix));
+        }
+        finally
+        {
+            try { Directory.Delete(dir, recursive: true); } catch { }
+        }
+    }
+
+    [Theory]
+    [InlineData("::ffff:127.0.0.1", true)]
+    [InlineData("::ffff:192.168.1.1", true)]
+    [InlineData("::ffff:10.0.0.5", true)]
+    [InlineData("::ffff:26.10.20.30", true)]
+    [InlineData("::ffff:1.1.1.1", false)]
+    public void LocalNetworks_unwraps_ipv4_mapped_ipv6(string address, bool expectedLocal)
+    {
+        Assert.Equal(expectedLocal, LocalNetworks.IsLocal(IPAddress.Parse(address)));
+    }
+
+    [Fact]
+    public void GlobMatcher_collapses_repeated_stars_without_catastrophic_backtracking()
+    {
+        var matcher = GlobMatcher.Compile(new string('*', 40) + "a" + new string('*', 40) + "b");
+        var sw = Stopwatch.StartNew();
+
+        Assert.False(matcher.IsMatch(new string('a', 60) + "c"));
+        Assert.True(matcher.IsMatch("xxxxaxxxxb"));
+
+        sw.Stop();
+        Assert.True(sw.ElapsedMilliseconds < 500, $"Сопоставление заняло слишком много времени: {sw.ElapsedMilliseconds} мс");
+    }
+
+    [Fact]
+    public void RouteEntry_honors_explicit_IsGroup_for_dotted_list_name()
+    {
+        var group = new RouteEntry { Name = "chrome.exe.domains", Choice = RouteChoice.Vpn, IsGroup = true };
+        var domain = new RouteEntry { Name = "example.com", Choice = RouteChoice.Vpn };
+
+        Assert.True(group.IsGroup);
+        Assert.False(domain.IsGroup);
+    }
+
+    [Fact]
+    public void ThemeLoader_rejects_missing_required_slot_even_with_logo_slots_present()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), "nz-test-theme-" + Guid.NewGuid().ToString("N"));
+        var folder = Path.Combine(dir, "broken");
+        Directory.CreateDirectory(folder);
+
+        try
+        {
+            // Заданы 13 обязательных слотов (нет "warn") + 3 необязательных слота logo-* = 16 >= 14.
+            var colors = new JsonObject();
+            foreach (var slot in ThemeSlots.All)
+            {
+                if (slot != ThemeSlots.Warn)
+                    colors[slot] = "#112233";
+            }
+
+            foreach (var logo in ThemeSlots.Logo)
+                colors[logo] = "#445566";
+
+            var json = new JsonObject
+            {
+                ["name"] = "Broken",
+                ["colors"] = colors,
+            };
+
+            File.WriteAllText(Path.Combine(folder, ThemeLoader.FileName), json.ToJsonString(), Encoding.UTF8);
+
+            var load = ThemeLoader.Load("broken", dir);
+            Assert.False(load.Ok);
+            Assert.Contains(load.Problems, p => p.Contains(ThemeSlots.Warn, StringComparison.Ordinal));
+        }
+        finally
+        {
+            try { Directory.Delete(dir, recursive: true); } catch { }
+        }
+    }
+
+    [Fact]
+    public void VideoFile_handles_huge_64bit_box_size_without_hanging_or_crashing()
+    {
+        // Заголовок бокса с size = 1 (64-битный размер) и огромным unsigned значением > long.MaxValue.
+        var bytes = new byte[24];
+        BinaryPrimitives.WriteUInt32BigEndian(bytes.AsSpan(0, 4), 1);
+        Encoding.ASCII.GetBytes("moov", bytes.AsSpan(4, 4));
+        BinaryPrimitives.WriteUInt64BigEndian(bytes.AsSpan(8, 8), ulong.MaxValue - 5);
+
+        using var ms = new MemoryStream(bytes);
+        Assert.Null(VideoFile.FrameSize(ms));
+    }
+
+    [Fact]
+    public void DnsWire_handles_truncated_name_without_throwing()
+    {
+        // Заголовок ответа (QR=1, 1 вопрос, 0 ответов), но длина первой метки 50 байт при пакете в 14 байт.
+        byte[] packet = [0x12, 0x34, 0x81, 0x80, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 50, (byte)'a'];
+        var parsed = DnsWire.Parse(packet);
+
+        Assert.NotNull(parsed);
+        Assert.Empty(parsed!.Addresses);
+    }
+
+    [Fact]
+    public void DnsPath_skips_clash_mode_rules_and_matches_domain_regex()
+    {
+        var dns = JsonNode.Parse("""
+            {
+              "rules": [
+                { "clash_mode": "dns-spare", "server": "spare" },
+                { "domain_regex": "^cdn-[0-9]+\\.example\\.org$", "server": "matched" }
+              ],
+              "final": "default"
+            }
+            """);
+
+        var (tag1, _) = DnsPath.Match(dns, "cdn-42.example.org");
+        var (tag2, _) = DnsPath.Match(dns, "other.example.org");
+
+        Assert.Equal("matched", tag1);
+        Assert.Equal("default", tag2);
+    }
+
+    [Fact]
+    public void ProxyUriParser_handles_slash_in_trojan_userinfo()
+    {
+        // Пароль содержит '/', но без '?' и '#' — старый код с IndexOf('/') резал его раньше '@'.
+        var ok = ProxyUriParser.TryParse("trojan://pass/with/slash@example.com:443?sni=example.com#Node", out var server, out var error);
+
+        Assert.True(ok, error);
+        Assert.NotNull(server);
+        Assert.Equal("pass/with/slash", server!.Credential);
+        Assert.Equal("example.com", server.Host);
+        Assert.Equal((ushort)443, server.Port);
+    }
+
+    [Fact]
+    public void SubscriptionParser_ignores_out_of_range_expire_timestamp_and_short_bad_lines()
+    {
+        var info = SubscriptionParser.BuildInfo(
+            servers: [],
+            errors: [],
+            userInfo: "upload=0; download=0; total=100; expire=9999999999999999",
+            title: null,
+            updateInterval: null);
+
+        Assert.Null(info.ExpiresAt);
+
+        var (servers, errors) = SubscriptionParser.ParseBody("vless://\nbad://x");
+        Assert.Empty(servers);
+        Assert.Equal(2, errors.Count);
+    }
+
+    [Fact]
+    public void AmneziaKey_rejects_empty_payload_cleanly()
+    {
+        Assert.False(AmneziaKey.TryParse("vpn://", null, out _, out var error));
+        Assert.False(string.IsNullOrWhiteSpace(error));
+    }
+
+    [Fact]
+    public void MihomoConfigParser_does_not_stack_overflow_on_cyclic_anchor()
+    {
+        const string yaml = """
+            proxies:
+              - &self
+                <<: *self
+                name: Loop
+                type: vless
+                server: example.com
+                port: 443
+                uuid: 12345678-1234-1234-1234-1234567890ab
+            """;
+
+        var (servers, errors) = MihomoConfigParser.Parse(yaml);
+        Assert.True(servers.Count + errors.Count >= 1);
+    }
+
+    [Fact]
+    public void SubscriptionClient_Unwrap_preserves_ampersand_query_parameters()
+    {
+        var wrapped = new Uri("happ://add/https://panel.example.com/sub?token=abc&format=singbox");
+        var unwrapped = SubscriptionClient.Unwrap(wrapped);
+
+        Assert.Equal("https://panel.example.com/sub?token=abc&format=singbox", unwrapped.AbsoluteUri);
+    }
+}

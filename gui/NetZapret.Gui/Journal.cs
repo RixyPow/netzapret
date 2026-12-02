@@ -15,15 +15,34 @@ namespace NetZapret.Gui;
 /// </remarks>
 internal static class Journal
 {
+    private static readonly object Gate = new();
+    private static string? _path;
+    private static SharedLogWriter? _writer;
+
     /// <param name="source">Кто пишет: «конфиг», «подписка».</param>
     public static void Write(string source, string message)
     {
         try
         {
-            using var log = SharedLogWriter.TryOpen(
-                Path.Combine("runtime", "supervisor.log"));
+            var full = Path.GetFullPath(Path.Combine("runtime", "supervisor.log"));
+            SharedLogWriter? writer;
 
-            log?.WriteLine($"[{DateTime.Now:HH:mm:ss}] {source}: {message}");
+            lock (Gate)
+            {
+                // Храним один писатель на путь: создавать именованный Mutex и проверять
+                // размер файла на каждую строку журнала дорого. Если сменилась рабочая
+                // папка (в тестах), переоткрываем.
+                if (_writer is null || !string.Equals(_path, full, StringComparison.OrdinalIgnoreCase))
+                {
+                    _writer?.Dispose();
+                    _writer = SharedLogWriter.TryOpen(full);
+                    _path = _writer is null ? null : full;
+                }
+
+                writer = _writer;
+            }
+
+            writer?.WriteLine($"[{DateTime.Now:HH:mm:ss}] {source}: {message}");
         }
         catch (Exception)
         {

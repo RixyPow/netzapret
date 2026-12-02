@@ -399,10 +399,9 @@ public static class IntermediaryDns
         if (a.AddressFamily != b.AddressFamily || a.AddressFamily != System.Net.Sockets.AddressFamily.InterNetwork)
             return false;
 
-        var x = a.GetAddressBytes();
-        var y = b.GetAddressBytes();
-
-        return x[0] == y[0] && x[1] == y[1];
+        Span<byte> x = stackalloc byte[4];
+        Span<byte> y = stackalloc byte[4];
+        return a.TryWriteBytes(x, out _) && b.TryWriteBytes(y, out _) && x[0] == y[0] && x[1] == y[1];
     }
 
     /// <summary>Код ответа DNS «нет такого имени».</summary>
@@ -413,13 +412,13 @@ public static class IntermediaryDns
 
     /// <summary>Адреса, которые посредники отдают имени сейчас, — кандидатами для пина.</summary>
     public static async Task<IReadOnlyList<PinCandidate>> AskAsync(string host, CancellationToken cancellationToken) =>
-        (await AskManyAsync([host], cancellationToken)).TryGetValue(host, out var found) ? found : [];
+        (await AskManyAsync([host], cancellationToken).ConfigureAwait(false)).TryGetValue(host, out var found) ? found : [];
 
     /// <summary>То же для многих имён.</summary>
     public static async Task<IReadOnlyDictionary<string, IReadOnlyList<PinCandidate>>> AskManyAsync(
         IEnumerable<string> hosts,
         CancellationToken cancellationToken) =>
-        (await ReachAsync(hosts, cancellationToken)).Answers;
+        (await ReachAsync(hosts, cancellationToken).ConfigureAwait(false)).Answers;
 
     /// <summary>
     /// Ответы посредников на имена и список тех, кто не ответил.
@@ -431,7 +430,7 @@ public static class IntermediaryDns
     public static async Task<IntermediaryAnswers> ReachAsync(IEnumerable<string> hosts, CancellationToken cancellationToken)
     {
         var nic = DnsSurvey.PhysicalInterface();
-        var routes = await Task.WhenAll(Servers.Select(s => RouteAsync(s, nic, cancellationToken)));
+        var routes = await Task.WhenAll(Servers.Select(s => RouteAsync(s, nic, cancellationToken))).ConfigureAwait(false);
 
         var live = Servers.Zip(routes)
             .Where(p => p.Second is not null)
@@ -444,28 +443,41 @@ public static class IntermediaryDns
 
         // Ответы: посредник → имя → адреса.
         var raw = live.ToDictionary(l => l.Server.Name, _ => new Dictionary<string, IReadOnlyList<IPAddress>>(StringComparer.OrdinalIgnoreCase));
-        using var slots = new SemaphoreSlim(6);
 
-        await Task.WhenAll(asked.Select(async host =>
+        // Один HTTP/2-клиент на каждого живого посредника: без него опрос
+        // плодил сотни отдельных TLS-рукопожатий (wanted × servers) за секунды.
+        var clients = live.ToDictionary(l => l.Server.Name, l => DnsSurvey.DohClient(l.Address, nic));
+
+        try
         {
-            await slots.WaitAsync(cancellationToken);
+            using var slots = new SemaphoreSlim(6);
 
-            try
+            await Task.WhenAll(asked.Select(async host =>
             {
-                await Task.WhenAll(live.Select(async l =>
+                await slots.WaitAsync(cancellationToken).ConfigureAwait(false);
+
+                try
                 {
-                    var answer = await DnsSurvey.DohQueryAsync(
-                        l.Address, l.Server.DohName, l.Server.Path, host, DnsWire.TypeA, nic, cancellationToken);
+                    await Task.WhenAll(live.Select(async l =>
+                    {
+                        var answer = await DnsSurvey.DohQueryAsync(
+                            clients[l.Server.Name], l.Server.DohName, l.Server.Path, host, DnsWire.TypeA, cancellationToken).ConfigureAwait(false);
 
-                    lock (raw)
-                        raw[l.Server.Name][host] = answer is { Code: 0 } ? answer.Addresses : [];
-                }));
-            }
-            finally
-            {
-                slots.Release();
-            }
-        }));
+                        lock (raw)
+                            raw[l.Server.Name][host] = answer is { Code: 0 } ? answer.Addresses : [];
+                    })).ConfigureAwait(false);
+                }
+                finally
+                {
+                    slots.Release();
+                }
+            })).ConfigureAwait(false);
+        }
+        finally
+        {
+            foreach (var client in clients.Values)
+                client.Dispose();
+        }
 
         var proxies = raw.ToDictionary(p => p.Key, p => Proxies(p.Value));
         var result = new Dictionary<string, IReadOnlyList<PinCandidate>>(StringComparer.OrdinalIgnoreCase);

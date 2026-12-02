@@ -1,5 +1,6 @@
 using System.Net.Http.Headers;
 using System.Text;
+using System.Text.Json;
 using System.Text.Json.Nodes;
 
 namespace NetZapret.Proxy;
@@ -28,6 +29,17 @@ namespace NetZapret.Proxy;
 /// </remarks>
 public sealed class ClashApi : IDisposable
 {
+    // Общий клиент для локального Clash API: создание и уничтожение HttpClient
+    // на каждый опрос каждые несколько секунд плодило сокеты в TIME_WAIT.
+    private static readonly HttpClient SharedHttp = new(new SocketsHttpHandler
+    {
+        PooledConnectionLifetime = TimeSpan.FromMinutes(2),
+        UseProxy = false,
+    })
+    {
+        Timeout = TimeSpan.FromSeconds(40),
+    };
+
     private readonly HttpClient _http;
     private readonly bool _ownsClient;
     private readonly EngineKeys? _keys;
@@ -40,10 +52,10 @@ public sealed class ClashApi : IDisposable
     public ClashApi(string? listen = null, HttpClient? http = null, EngineKeys? keys = null)
     {
         Address = listen ?? EnginePorts.CurrentClashListen();
-        _ownsClient = http is null;
+        _ownsClient = false;
         _keys = keys ?? EngineKeys.Current();
 
-        _http = http ?? new HttpClient { Timeout = TimeSpan.FromSeconds(40) };
+        _http = http ?? SharedHttp;
     }
 
     public string Address { get; }
@@ -54,11 +66,11 @@ public sealed class ClashApi : IDisposable
     /// Отправляет запрос с секретом. Заголовок — на запрос, а не на клиент:
     /// клиент у сторожа общий на все разговоры с движком.
     /// </summary>
-    private Task<HttpResponseMessage> SendAsync(HttpMethod method, string url, HttpContent? content, CancellationToken cancellationToken)
+    private async Task<HttpResponseMessage> SendAsync(HttpMethod method, string url, HttpContent? content, CancellationToken cancellationToken)
     {
-        var request = new HttpRequestMessage(method, url) { Content = content };
+        using var request = new HttpRequestMessage(method, url) { Content = content };
         EngineKeys.Authorize(request, _keys);
-        return _http.SendAsync(request, cancellationToken);
+        return await _http.SendAsync(request, cancellationToken).ConfigureAwait(false);
     }
 
     /// <summary>Отзывается ли движок вообще.</summary>
@@ -66,7 +78,7 @@ public sealed class ClashApi : IDisposable
     {
         try
         {
-            using var response = await SendAsync(HttpMethod.Get, $"{Root}/version", null, cancellationToken);
+            using var response = await SendAsync(HttpMethod.Get, $"{Root}/version", null, cancellationToken).ConfigureAwait(false);
 
             return response.IsSuccessStatusCode;
         }
@@ -92,9 +104,9 @@ public sealed class ClashApi : IDisposable
                 + $"?timeout={(int)timeout.TotalMilliseconds}"
                 + $"&url={Uri.EscapeDataString(url)}";
 
-            using var response = await SendAsync(HttpMethod.Get, query, null, cancellationToken);
+            using var response = await SendAsync(HttpMethod.Get, query, null, cancellationToken).ConfigureAwait(false);
 
-            var body = await response.Content.ReadAsStringAsync(cancellationToken);
+            var body = await response.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
 
             // Неудачный замер приходит с кодом ошибки и телом {"message":"Timeout"}.
             // Отличать его от отказа сети не нужно: и то и другое означает
@@ -105,6 +117,12 @@ public sealed class ClashApi : IDisposable
             return JsonNode.Parse(body)?["delay"]?.GetValue<int>() is { } ms
                 ? TimeSpan.FromMilliseconds(ms)
                 : null;
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            // Прерванный замер — не отказ сервера: иначе ThroughEngineAsync
+            // записывал бы в кэш здоровья «не отвечает» для всех оставшихся.
+            throw;
         }
         catch (Exception)
         {
@@ -125,12 +143,12 @@ public sealed class ClashApi : IDisposable
         try
         {
             using var info = await SendAsync(
-                HttpMethod.Get, $"{Root}/proxies/{Uri.EscapeDataString(group)}", null, cancellationToken);
+                HttpMethod.Get, $"{Root}/proxies/{Uri.EscapeDataString(group)}", null, cancellationToken).ConfigureAwait(false);
 
             if (!info.IsSuccessStatusCode)
                 return null;
 
-            return (JsonNode.Parse(await info.Content.ReadAsStringAsync(cancellationToken))?["all"] as JsonArray)?
+            return (JsonNode.Parse(await info.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false))?["all"] as JsonArray)?
                 .Select(n => n?.GetValue<string>())
                 .OfType<string>()
                 .ToList();
@@ -181,15 +199,15 @@ public sealed class ClashApi : IDisposable
             {
                 var entry = byEntry[server.Entry];
 
-                await entry.WaitAsync(cancellationToken);
+                await entry.WaitAsync(cancellationToken).ConfigureAwait(false);
 
                 try
                 {
-                    await all.WaitAsync(cancellationToken);
+                    await all.WaitAsync(cancellationToken).ConfigureAwait(false);
 
                     try
                     {
-                        onResult(server.Tag, await MeasureAsync(server.Tag, url, timeout, cancellationToken));
+                        onResult(server.Tag, await MeasureAsync(server.Tag, url, timeout, cancellationToken).ConfigureAwait(false));
                     }
                     finally
                     {
@@ -200,7 +218,7 @@ public sealed class ClashApi : IDisposable
                 {
                     entry.Release();
                 }
-            }));
+            })).ConfigureAwait(false);
         }
         finally
         {
@@ -227,13 +245,13 @@ public sealed class ClashApi : IDisposable
             // кодом 400 — при совершенно верном теле. Ловилось на тегах
             // с флагами стран: «🇫🇮 Финляндия» не выбирался вовсе, а причина
             // выглядела как «сервер не existует».
-            var body = new ByteArrayContent(Encoding.UTF8.GetBytes(
+            using var body = new ByteArrayContent(Encoding.UTF8.GetBytes(
                 new JsonObject { ["name"] = tag }.ToJsonString()));
 
             body.Headers.ContentType = new MediaTypeHeaderValue("application/json");
 
             using var response = await SendAsync(HttpMethod.Put,
-                $"{Root}/proxies/{Uri.EscapeDataString(group)}", body, cancellationToken);
+                $"{Root}/proxies/{Uri.EscapeDataString(group)}", body, cancellationToken).ConfigureAwait(false);
 
             return response.IsSuccessStatusCode;
         }
@@ -267,12 +285,12 @@ public sealed class ClashApi : IDisposable
     {
         try
         {
-            var body = new ByteArrayContent(Encoding.UTF8.GetBytes(
+            using var body = new ByteArrayContent(Encoding.UTF8.GetBytes(
                 new JsonObject { ["mode"] = mode }.ToJsonString()));
 
             body.Headers.ContentType = new MediaTypeHeaderValue("application/json");
 
-            using var response = await SendAsync(HttpMethod.Patch, $"{Root}/configs", body, cancellationToken);
+            using var response = await SendAsync(HttpMethod.Patch, $"{Root}/configs", body, cancellationToken).ConfigureAwait(false);
 
             return response.IsSuccessStatusCode;
         }
@@ -305,12 +323,12 @@ public sealed class ClashApi : IDisposable
     {
         try
         {
-            using var response = await SendAsync(HttpMethod.Get, $"{Root}/proxies", null, cancellationToken);
+            using var response = await SendAsync(HttpMethod.Get, $"{Root}/proxies", null, cancellationToken).ConfigureAwait(false);
 
             if (!response.IsSuccessStatusCode)
                 return null;
 
-            var proxies = JsonNode.Parse(await response.Content.ReadAsStringAsync(cancellationToken))?["proxies"] as JsonObject;
+            var proxies = JsonNode.Parse(await response.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false))?["proxies"] as JsonObject;
             var found = new Dictionary<string, (double, DateTimeOffset)>(StringComparer.Ordinal);
 
             if (proxies is null)
@@ -355,15 +373,18 @@ public sealed class ClashApi : IDisposable
     {
         try
         {
-            using var response = await SendAsync(HttpMethod.Get, $"{Root}/connections", null, cancellationToken);
+            using var response = await SendAsync(HttpMethod.Get, $"{Root}/connections", null, cancellationToken).ConfigureAwait(false);
 
             if (!response.IsSuccessStatusCode)
                 return null;
 
-            var body = JsonNode.Parse(await response.Content.ReadAsStringAsync(cancellationToken));
+            await using var stream = await response.Content.ReadAsStreamAsync(cancellationToken).ConfigureAwait(false);
+            using var doc = await JsonDocument.ParseAsync(stream, cancellationToken: cancellationToken).ConfigureAwait(false);
+            var root = doc.RootElement;
 
-            return body?["uploadTotal"]?.GetValue<long>() is { } up && body["downloadTotal"]?.GetValue<long>() is { } down
-                ? (up, down)
+            return root.TryGetProperty("uploadTotal", out var up) && up.TryGetInt64(out long upVal)
+                && root.TryGetProperty("downloadTotal", out var down) && down.TryGetInt64(out long downVal)
+                ? (upVal, downVal)
                 : null;
         }
         catch (Exception)
@@ -381,12 +402,12 @@ public sealed class ClashApi : IDisposable
     {
         try
         {
-            using var response = await SendAsync(HttpMethod.Get, $"{Root}/configs", null, cancellationToken);
+            using var response = await SendAsync(HttpMethod.Get, $"{Root}/configs", null, cancellationToken).ConfigureAwait(false);
 
             if (!response.IsSuccessStatusCode)
                 return null;
 
-            var body = await response.Content.ReadAsStringAsync(cancellationToken);
+            var body = await response.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
 
             return JsonNode.Parse(body)?["mode"]?.GetValue<string>();
         }
@@ -402,12 +423,12 @@ public sealed class ClashApi : IDisposable
         try
         {
             using var response = await SendAsync(
-                HttpMethod.Get, $"{Root}/proxies/{Uri.EscapeDataString(group)}", null, cancellationToken);
+                HttpMethod.Get, $"{Root}/proxies/{Uri.EscapeDataString(group)}", null, cancellationToken).ConfigureAwait(false);
 
             if (!response.IsSuccessStatusCode)
                 return null;
 
-            var body = await response.Content.ReadAsStringAsync(cancellationToken);
+            var body = await response.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
 
             return JsonNode.Parse(body)?["now"]?.GetValue<string>();
         }

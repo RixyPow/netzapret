@@ -104,14 +104,17 @@ public static class DnsPath
         foreach (var rule in (dns?["rules"] as JsonArray ?? []).OfType<JsonObject>())
         {
             // Правило с условием, которого здесь не проверить (набор правил,
-            // процесс, тип запроса кроме A/AAAA), честнее пропустить, чем
-            // выдать за совпавшее: такие движок сам не пишет.
-            if (rule.ContainsKey("rule_set") || rule.ContainsKey("process_name"))
+            // процесс, переключённый режим clash_mode), честнее пропустить, чем
+            // выдать за совпавшее: иначе правило запасного режима dns-spare без
+            // доменов перехватывало бы разбор всех имён даже в обычном режиме.
+            if (rule.ContainsKey("rule_set") || rule.ContainsKey("process_name") || rule.ContainsKey("clash_mode"))
                 continue;
 
-            bool hasName = rule.ContainsKey("domain") || rule.ContainsKey("domain_suffix");
-            bool matched = Names(rule, "domain").Any(d => d == name)
-                || Names(rule, "domain_suffix").Any(s => name == s || name.EndsWith("." + s, StringComparison.Ordinal));
+            bool hasName = rule.ContainsKey("domain") || rule.ContainsKey("domain_suffix") || rule.ContainsKey("domain_regex");
+            bool exact = Names(rule, "domain").Any(d => d == name);
+            bool suffix = !exact && Names(rule, "domain_suffix").Any(s => name == s || name.EndsWith("." + s, StringComparison.Ordinal));
+            bool regex = !exact && !suffix && MatchesRegex(rule, name);
+            bool matched = exact || suffix || regex;
 
             if (hasName && !matched)
                 continue;
@@ -121,7 +124,7 @@ public static class DnsPath
 
             var why = !hasName
                 ? "правило для всех имён"
-                : Names(rule, "domain").Any(d => d == name) ? "имя в правиле DNS" : "домен в правиле DNS";
+                : exact ? "имя в правиле DNS" : suffix ? "домен в правиле DNS" : "маска в правиле DNS";
 
             return (server, why);
         }
@@ -129,9 +132,47 @@ public static class DnsPath
         return ((string?)dns?["final"] ?? "?", "ни одно правило не подошло — резолвер по умолчанию");
     }
 
+    private static bool MatchesRegex(JsonObject rule, string name)
+    {
+        foreach (var pattern in RawStrings(rule, "domain_regex"))
+        {
+            try
+            {
+                if (System.Text.RegularExpressions.Regex.IsMatch(
+                    name, pattern,
+                    System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.CultureInvariant,
+                    TimeSpan.FromMilliseconds(100)))
+                {
+                    return true;
+                }
+            }
+            catch (Exception)
+            {
+            }
+        }
+
+        return false;
+    }
+
+    private static IEnumerable<string> RawStrings(JsonObject rule, string key)
+    {
+        if (rule[key] is JsonArray array)
+        {
+            foreach (var node in array)
+            {
+                if ((string?)node is { Length: > 0 } item)
+                    yield return item;
+            }
+        }
+        else if ((string?)rule[key] is { Length: > 0 } single)
+        {
+            yield return single;
+        }
+    }
+
     private static IEnumerable<string> Names(JsonObject rule, string key) =>
-        (rule[key] as JsonArray ?? [])
-            .Select(n => ((string?)n ?? string.Empty).Trim().TrimEnd('.').ToLowerInvariant())
+        RawStrings(rule, key)
+            .Select(n => n.Trim().TrimEnd('.').ToLowerInvariant())
             .Where(n => n.Length > 0);
 
     /// <summary>Резолвер движка словами.</summary>

@@ -143,6 +143,30 @@ public sealed class TunnelBypass
     }
 
     /// <summary>
+    /// Откатывает состояние после неудавшегося переключения через Clash API.
+    /// </summary>
+    /// <remarks>
+    /// При отказе <see cref="BypassAction.Release"/> движок остался на <c>direct</c>:
+    /// сбрасывать состояние через <see cref="Forget"/> здесь нельзя — надзор решил бы,
+    /// что трафик в туннеле, и проверки через <c>direct</c> всегда давали бы «здоров».
+    /// </remarks>
+    public void Revert(BypassAction failed)
+    {
+        switch (failed)
+        {
+            case BypassAction.Engage:
+                Engaged = false;
+                _failures = Math.Max(0, FailuresBeforeBypass - 1);
+                break;
+
+            case BypassAction.Release:
+                Engaged = true;
+                _unconfirmed = false;
+                break;
+        }
+    }
+
+    /// <summary>
     /// Забыть всё.
     /// </summary>
     /// <remarks>

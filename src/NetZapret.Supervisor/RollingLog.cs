@@ -59,8 +59,9 @@ public sealed class RollingLog : IDisposable
 
                 _writer!.WriteLine(line);
 
-                // Учитываем приблизительно: точный размер не нужен, важен порядок.
-                _written += line.Length + Environment.NewLine.Length;
+                // В байтах UTF-8, а не в знаках UTF-16: кириллица весит вдвое,
+                // и по Length ротация срабатывала ближе к 8 МБ вместо 4.
+                _written += Encoding.UTF8.GetByteCount(line) + Environment.NewLine.Length;
             }
             catch (IOException)
             {

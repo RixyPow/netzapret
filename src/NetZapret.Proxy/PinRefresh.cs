@@ -278,15 +278,15 @@ public static class PinRefresh
     /// </remarks>
     public static async Task<PinRefreshResult> RunAsync(CancellationToken cancellationToken, string? path = null, bool byHand = false)
     {
-        await Gate.WaitAsync(cancellationToken);
+        await Gate.WaitAsync(cancellationToken).ConfigureAwait(false);
 
         try
         {
-            return await CheckAsync(PinNet.Real, path, path is null ? SuspectsPath : path + ".nz-suspects.json", byHand, cancellationToken);
+            return await CheckAsync(PinNet.Real, path, path is null ? SuspectsPath : path + ".nz-suspects.json", byHand, cancellationToken).ConfigureAwait(false);
         }
         finally
         {
-            if (path is null)
+            if (path is null && !cancellationToken.IsCancellationRequested)
                 TryMark();
 
             Gate.Release();
@@ -299,7 +299,7 @@ public static class PinRefresh
     /// </summary>
     public static async Task<PinRefreshResult?> RunIfDueAsync(CancellationToken cancellationToken)
     {
-        await Gate.WaitAsync(cancellationToken);
+        await Gate.WaitAsync(cancellationToken).ConfigureAwait(false);
 
         try
         {
@@ -308,12 +308,14 @@ public static class PinRefresh
 
             try
             {
-                return await CheckAsync(PinNet.Real, null, SuspectsPath, byHand: false, cancellationToken);
+                return await CheckAsync(PinNet.Real, null, SuspectsPath, byHand: false, cancellationToken).ConfigureAwait(false);
             }
             finally
             {
                 // Отметка и после неудачи: иначе молчащая сеть повторяла бы проверку каждые пять минут.
-                TryMark();
+                // Но при отмене проверка не дошла до конца — отметку не ставим.
+                if (!cancellationToken.IsCancellationRequested)
+                    TryMark();
             }
         }
         finally
@@ -755,7 +757,7 @@ public static class PinRefresh
                 assignedAt: assigned.Keys.ToDictionary(n => n, n => pins[n], StringComparer.OrdinalIgnoreCase));
 
             if (path is null)
-                HostsEditor.FlushDns();
+                await HostsEditor.FlushDnsAsync().ConfigureAwait(false);
 
             // Запись особого маршрута говорит, какой пин стоит, — и после замены
             // должна говорить правду (RoutePins). Только для настоящего hosts:

@@ -351,6 +351,7 @@ public static class DnsProviderAddresses
 
     private static void WriteFile(string target, Dictionary<string, LearnedAddress> data)
     {
+        string? temporary = null;
         try
         {
             var directory = Path.GetDirectoryName(target);
@@ -358,13 +359,22 @@ public static class DnsProviderAddresses
             if (!string.IsNullOrEmpty(directory))
                 Directory.CreateDirectory(directory);
 
-            var temporary = target + ".tmp";
+            temporary = $"{target}.{Guid.NewGuid():N}.tmp";
             File.WriteAllText(temporary, JsonSerializer.Serialize(data, Json), new UTF8Encoding(false));
             File.Move(temporary, target, overwrite: true);
+            temporary = null;
         }
         catch (Exception)
         {
             // Не записалось — в этом запуске адрес всё равно остаётся в кэше памяти.
+        }
+        finally
+        {
+            if (temporary is not null)
+            {
+                try { File.Delete(temporary); }
+                catch (Exception) { }
+            }
         }
     }
 

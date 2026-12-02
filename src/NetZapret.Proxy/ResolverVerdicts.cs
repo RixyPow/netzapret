@@ -125,6 +125,7 @@ public static class ResolverVerdicts
                 known.Remove(key);
         }
 
+        string? temporary = null;
         try
         {
             var directory = Path.GetDirectoryName(target);
@@ -132,14 +133,23 @@ public static class ResolverVerdicts
             if (!string.IsNullOrEmpty(directory))
                 Directory.CreateDirectory(directory);
 
-            // Через временный файл: прерванная запись не оставит битого.
-            var temporary = target + ".tmp";
+            // Через уникальный временный файл: прерванная или параллельная запись не оставит битого.
+            temporary = $"{target}.{Guid.NewGuid():N}.tmp";
             File.WriteAllText(temporary, JsonSerializer.Serialize(known), new UTF8Encoding(false));
             File.Move(temporary, target, overwrite: true);
+            temporary = null;
         }
         catch (Exception)
         {
             // Не записалось — в этом запуске пометки всё равно видны.
+        }
+        finally
+        {
+            if (temporary is not null)
+            {
+                try { File.Delete(temporary); }
+                catch (Exception) { }
+            }
         }
 
         return known;

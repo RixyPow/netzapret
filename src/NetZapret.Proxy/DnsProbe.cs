@@ -79,11 +79,16 @@ public static class DnsProbe
         TimeSpan timeout,
         CancellationToken cancellationToken)
     {
+        // Один HttpClient на обе попытки: вторая переиспользует уже установленный
+        // TLS и меряет сам запрос без цены рукопожатия.
+        using var handler = new SocketsHttpHandler();
+        using var http = new HttpClient(handler) { Timeout = timeout };
+
         DnsProbeResult? best = null;
 
         for (int attempt = 0; attempt < 2; attempt++)
         {
-            var result = await CheckOnceAsync(resolver, timeout, cancellationToken);
+            var result = await CheckOnceAsync(http, resolver, cancellationToken).ConfigureAwait(false);
 
             if (!result.Works)
             {
@@ -101,17 +106,14 @@ public static class DnsProbe
     }
 
     private static async Task<DnsProbeResult> CheckOnceAsync(
+        HttpClient http,
         DnsResolver resolver,
-        TimeSpan timeout,
         CancellationToken cancellationToken)
     {
         var stopwatch = Stopwatch.StartNew();
 
         try
         {
-            using var handler = new HttpClientHandler();
-            using var http = new HttpClient(handler) { Timeout = timeout };
-
             var query = BuildQuery(ProbeName);
 
             using var content = new ByteArrayContent(query);
@@ -129,7 +131,7 @@ public static class DnsProbe
                 VersionPolicy = HttpVersionPolicy.RequestVersionOrLower,
             };
 
-            using var response = await http.SendAsync(request, cancellationToken);
+            using var response = await http.SendAsync(request, cancellationToken).ConfigureAwait(false);
 
             stopwatch.Stop();
 
@@ -138,7 +140,7 @@ public static class DnsProbe
                 return Failure(resolver, $"HTTP {(int)response.StatusCode}");
             }
 
-            var body = await response.Content.ReadAsByteArrayAsync(cancellationToken);
+            var body = await response.Content.ReadAsByteArrayAsync(cancellationToken).ConfigureAwait(false);
 
             // Ответ должен быть разбираемым и содержать хотя бы одну запись:
             // сервер, вернувший пустоту, имя не разрешил, чем бы он ни ответил
@@ -152,6 +154,10 @@ public static class DnsProbe
                 Works = true,
                 Latency = stopwatch.Elapsed,
             };
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
         }
         catch (Exception ex)
         {

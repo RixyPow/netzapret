@@ -55,27 +55,77 @@ public static class LogSecrets
         RegexOptions.Compiled | RegexOptions.IgnoreCase);
 
     /// <summary>
-    /// Без этих кусков секретов в строке нет — дешёвая проверка до регулярок.
+    /// Без этих кусков полей-ключей в строке нет — дешёвая проверка до регулярок.
     /// </summary>
     /// <remarks>
     /// winws2 пишет строку на соединение, и прогонять каждую через четыре
-    /// регулярки незачем: почти все отсеиваются здесь.
+    /// регулярки незачем: почти все отсеиваются здесь. Дефис «-» сюда класть
+    /// нельзя (был до 02.12): он есть в датах и именах движков каждой строки
+    /// и полностью выключал быстрый путь; UUID проверяется отдельно.
     /// </remarks>
-    private static readonly string[] Hints =
+    private static readonly string[] KeyHints =
     [
-        "://", "key", "secret", "pass", "psk", "short", "uuid", "token", "auth", "-",
+        "key", "secret", "pass", "psk", "short", "uuid", "token", "auth",
     ];
 
     /// <summary>Строка (или кусок журнала) без секретов; где их нет — та же строка.</summary>
     public static string Scrub(string text)
     {
-        if (string.IsNullOrEmpty(text) || !Hints.Any(h => text.Contains(h, StringComparison.OrdinalIgnoreCase)))
+        if (string.IsNullOrEmpty(text))
             return text;
 
-        var result = ProxyLink.Replace(text, "<ссылка прокси скрыта>");
-        result = TelegramSecret.Replace(result, "$1<скрыт>");
-        result = KeyField.Replace(result, "$1\"<скрыто>\"");
-        result = Uuid.Replace(result, "<uuid>");
+        var result = text;
+
+        if (result.Contains("://", StringComparison.Ordinal))
+            result = ProxyLink.Replace(result, "<ссылка прокси скрыта>");
+
+        if (result.Contains("Secret:", StringComparison.Ordinal) || result.Contains("secret=", StringComparison.Ordinal))
+            result = TelegramSecret.Replace(result, "$1<скрыт>");
+
+        if (HasKeyHint(result))
+            result = KeyField.Replace(result, "$1\"<скрыто>\"");
+
+        if (HasUuidCandidate(result))
+            result = Uuid.Replace(result, "<uuid>");
+
         return result;
     }
+
+    private static bool HasKeyHint(string text)
+    {
+        foreach (var hint in KeyHints)
+        {
+            if (text.Contains(hint, StringComparison.OrdinalIgnoreCase))
+                return true;
+        }
+
+        return false;
+    }
+
+    /// <summary>Быстрая проверка без выделений: есть ли в строке шаблон 8-4-4-4-12 с дефисами.</summary>
+    private static bool HasUuidCandidate(string text)
+    {
+        if (text.Length < 36)
+            return false;
+
+        int limit = text.Length - 28;
+
+        for (int i = 8; i <= limit; i++)
+        {
+            if (text[i] == '-'
+                && text[i + 5] == '-'
+                && text[i + 10] == '-'
+                && text[i + 15] == '-'
+                && IsHex(text[i - 1])
+                && IsHex(text[i + 1]))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static bool IsHex(char c) =>
+        (uint)(c - '0') <= 9 || (uint)((c | 0x20) - 'a') <= 5;
 }
