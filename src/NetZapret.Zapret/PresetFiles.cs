@@ -70,17 +70,22 @@ public static class PresetFiles
     }
 
     /// <summary>Копирует пресет под новым именем; возвращает имя файла копии.</summary>
-    public static string Duplicate(string directory, string file, string name)
+    public static string Duplicate(string directory, string file, string name) =>
+        DuplicateFromPath(Path.Combine(directory, file), directory, name);
+
+    /// <summary>Копирует пресет по полному пути (в т.ч. из папки мода) в папку пресетов под новым именем.</summary>
+    public static string DuplicateFromPath(string sourcePath, string targetDirectory, string name)
     {
         name = name.Trim();
 
-        if (Problem(name, directory) is { } problem)
+        if (Problem(name, targetDirectory) is { } problem)
             throw new InvalidOperationException(problem);
 
-        var lines = File.ReadAllLines(Path.Combine(directory, file));
+        var lines = File.ReadAllLines(sourcePath);
         var target = name + ".txt";
 
-        File.WriteAllLines(Path.Combine(directory, target), Retitle(lines, name, dropBuiltin: true));
+        Directory.CreateDirectory(targetDirectory);
+        File.WriteAllLines(Path.Combine(targetDirectory, target), Retitle(lines, name, dropBuiltin: true));
 
         return target;
     }

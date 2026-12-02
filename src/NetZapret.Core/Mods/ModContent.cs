@@ -64,7 +64,8 @@ public static class ModContent
 
         int presets = CountFiles(Path.Combine(modDirectory, "presets"), "*.txt");
         int lists = CountFiles(Path.Combine(modDirectory, "lists"), "*.txt");
-        int blobs = CountFiles(Path.Combine(modDirectory, "blobs"), "*.bin");
+        int blobs = CountFiles(Path.Combine(modDirectory, "blobs"), "*.bin")
+            + CountFiles(Path.Combine(modDirectory, "blobs"), "*.hex");
         int lua = CountFiles(Path.Combine(modDirectory, "lua"), "*.lua");
         bool rules = File.Exists(Path.Combine(modDirectory, "rules.yaml"));
 
@@ -177,6 +178,7 @@ public static class ModContent
         [
             ("lists", "lists", "*.txt"),
             ("blobs", "bin", "*.bin"),
+            ("blobs", "bin", "*.hex"),
             ("lua", "lua", "*.lua"),
         ];
 

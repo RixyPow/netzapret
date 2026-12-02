@@ -221,13 +221,20 @@ public static class ModInstaller
                 TryDeleteDirectory(pendingDir);
                 Directory.Move(tempExtract, pendingDir);
 
+                // Неодобренную сборку .dll нельзя автоматически включать и помечать доверенной
+                // после отложенного обновления: пользователь обязан подтвердить новый файл сам.
+                bool hasCode = !string.IsNullOrWhiteSpace(manifest.Entry);
+                bool enablePending = trust != ModTrust.Unverified
+                    ? enableAfterInstall || state.IsEnabled(manifest.Id)
+                    : !hasCode && enableAfterInstall;
+
                 var pending = new Dictionary<string, PendingModInstall>(state.PendingInstalls, StringComparer.OrdinalIgnoreCase)
                 {
                     [manifest.Id] = new PendingModInstall
                     {
                         StagedDirectory = pendingDir,
                         Trust = trust,
-                        EnableAfterInstall = enableAfterInstall || state.IsEnabled(manifest.Id),
+                        EnableAfterInstall = enablePending,
                     },
                 };
 
@@ -243,7 +250,9 @@ public static class ModInstaller
                     Manifest = manifest,
                     EntrySha256 = entrySha,
                     RestartRequired = true,
-                    Message = $"Обновление «{manifest.Name}» ({manifest.Version}) подготовлено и применится после перезапуска окна.",
+                    Message = trust == ModTrust.Unverified && hasCode
+                        ? $"Обновление «{manifest.Name}» ({manifest.Version}) подготовлено и применится после перезапуска окна. После перезапуска подтвердите включение новой сборки."
+                        : $"Обновление «{manifest.Name}» ({manifest.Version}) подготовлено и применится после перезапуска окна.",
                 };
             }
 
@@ -405,7 +414,9 @@ public static class ModInstaller
                 ReplacePreservingData(pending.StagedDirectory, target);
                 TryDeleteDirectory(pending.StagedDirectory);
 
-                next = next.WithInstalled(id, inspected.EntrySha256, pending.Trust, pending.EnableAfterInstall);
+                // Защита в глубину: неодобренная .dll никогда не включается и не доверяется молча.
+                bool enableNow = pending.EnableAfterInstall && (pending.Trust != ModTrust.Unverified || !inspected.HasCode);
+                next = next.WithInstalled(id, inspected.EntrySha256, pending.Trust, enableNow);
                 log.Add($"применено обновление мода {id} ({inspected.Manifest?.Version})");
             }
             catch (Exception ex)
@@ -481,10 +492,11 @@ public static class ModInstaller
             if (string.IsNullOrEmpty(normalized))
                 continue;
 
-            // Запрещаем выход за границы целевой папки (Zip Slip) и подмену папки data\.
+            // Запрещаем выход за границы целевой папки (Zip Slip), потоки NTFS,
+            // зарезервированные имена устройств Windows и подмену папки data\.
             var parts = normalized.Split('/', StringSplitOptions.RemoveEmptyEntries);
 
-            if (parts.Any(p => p is "." or ".."))
+            if (parts.Length == 0 || parts.Any(IsUnsafeZipSegment))
                 return "Архив содержит небезопасный путь.";
 
             if (string.Equals(parts[0], "data", StringComparison.OrdinalIgnoreCase))
@@ -569,14 +581,47 @@ public static class ModInstaller
         }
         finally
         {
-            if (movedData && Directory.Exists(tempData) && Directory.Exists(targetDir))
+            if (movedData && Directory.Exists(tempData))
             {
-                var restored = Path.Combine(targetDir, "data");
+                try
+                {
+                    Directory.CreateDirectory(targetDir);
+                    var restored = Path.Combine(targetDir, "data");
 
-                if (!Directory.Exists(restored))
-                    Directory.Move(tempData, restored);
+                    if (!Directory.Exists(restored))
+                        Directory.Move(tempData, restored);
+                }
+                catch (Exception)
+                {
+                    // Если восстановить не вышло, резервная копия остаётся в tempData.
+                }
             }
         }
+    }
+
+    private static readonly HashSet<string> ReservedWindowsNames = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "CON", "PRN", "AUX", "NUL",
+        "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9",
+        "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
+    };
+
+    private static bool IsUnsafeZipSegment(string segment)
+    {
+        if (segment is "." or "..")
+            return true;
+
+        if (segment.Contains(':')
+            || segment.EndsWith('.')
+            || segment.EndsWith(' ')
+            || segment.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0)
+        {
+            return true;
+        }
+
+        // CON, NUL, COM1.txt и т. п. — зарезервированные имена устройств Windows.
+        var stem = segment.Split('.')[0];
+        return ReservedWindowsNames.Contains(stem);
     }
 
     private static void CopyDirectory(string source, string destination)

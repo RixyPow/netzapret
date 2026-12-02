@@ -37,6 +37,9 @@ public sealed record DoctorTile(string Title, string Glyph, DoctorLevel Level, I
     /// <summary>Фигура вместо знака <see cref="Glyph"/>; null — знак.</summary>
     public Geometry? Shape { get; init; }
 
+    /// <summary>Уникальный ключ плитки для раскрытия (защита от совпадения имени раздела мода со встроенным).</summary>
+    internal string Key { get; init; } = Title;
+
     public double Angle => Chevrons.Angle(Open);
 
     public Brush Color => (Brush)Application.Current.FindResource(DoctorView.KindOf(Level));
@@ -103,6 +106,8 @@ public partial class DoctorView : UserControl
 {
     private IReadOnlyList<DoctorTile> _tiles = [];
 
+    internal IReadOnlyList<DoctorTile> Tiles => _tiles;
+
     private string? _open;
 
     private bool _problemsOnly;
@@ -146,22 +151,17 @@ public partial class DoctorView : UserControl
 
         try
         {
-            var (sections, modSections) = await Task.Run(() =>
+            var (builtIn, fromMods) = await Task.Run(() =>
             {
-                var builtIn = Doctor.Run(AppSettings.Load(AppSettings.DefaultPath));
-                var fromMods = ModRuntime.Current.RunDoctorChecks();
-
-                if (fromMods.Count == 0)
-                    return (builtIn, (IReadOnlySet<string>?)null);
-
-                var names = new HashSet<string>(fromMods.Select(s => s.Title), StringComparer.OrdinalIgnoreCase);
-                return ((IReadOnlyList<DoctorSection>)[.. builtIn, .. fromMods], (IReadOnlySet<string>?)names);
+                var builtInSections = Doctor.Run(AppSettings.Load(AppSettings.DefaultPath));
+                var modSections = ModRuntime.Current.RunDoctorChecks();
+                return (builtInSections, modSections);
             });
 
             if (!IsLoaded || gen != _runGen)
                 return;
 
-            Show(sections, modSections);
+            Show(builtIn, fromMods);
 
             Motion.Arrive(Components, dy: 0, ms: 200);
         }
@@ -181,20 +181,41 @@ public partial class DoctorView : UserControl
     }
 
     /// <summary>Раскладывает итог проверок: сводка, плитки, подробности.</summary>
-    internal void Show(IReadOnlyList<DoctorSection> sections, IReadOnlySet<string>? modSections = null)
+    internal void Show(IReadOnlyList<DoctorSection> sections, IReadOnlyList<DoctorSection>? modSections = null)
     {
-        _tiles = sections
-            .Select(s =>
+        var tiles = new List<DoctorTile>(sections.Count + (modSections?.Count ?? 0));
+
+        foreach (var s in sections)
+        {
+            var lines = s.Lines.Select(c => Line(c, s.Title)).ToList();
+            var worst = lines.Count == 0 ? DoctorLevel.Ok : lines.Max(l => l.Level);
+            tiles.Add(new DoctorTile(s.Title, GlyphOf(s.Title), worst, lines)
             {
+                Shape = ShapeOf(s.Title),
+                Key = s.Title,
+            });
+        }
+
+        if (modSections is not null)
+        {
+            for (int i = 0; i < modSections.Count; i++)
+            {
+                var s = modSections[i];
                 var lines = s.Lines.Select(c => Line(c, s.Title)).ToList();
                 var worst = lines.Count == 0 ? DoctorLevel.Ok : lines.Max(l => l.Level);
-                var glyph = modSections is not null && modSections.Contains(s.Title)
-                    ? ModRuntime.DefaultModGlyph
-                    : GlyphOf(s.Title);
+                tiles.Add(new DoctorTile(s.Title, ModRuntime.DefaultModGlyph, worst, lines)
+                {
+                    Shape = null,
+                    Key = $"mod:{i}:{s.Title}",
+                });
+            }
+        }
 
-                return new DoctorTile(s.Title, glyph, worst, lines) { Shape = ShapeOf(s.Title) };
-            })
-            .ToList();
+        _tiles = tiles;
+
+        var combined = modSections is { Count: > 0 }
+            ? [.. sections, .. modSections]
+            : sections;
 
         var all = _tiles.SelectMany(t => t.Lines).ToList();
         int bad = all.Count(l => l.Level == DoctorLevel.Bad);
@@ -209,14 +230,14 @@ public partial class DoctorView : UserControl
 
         // Подсказка Verdict нужна только при красном: «чинить первым».
         Status.Visibility = bad > 0 ? Visibility.Visible : Visibility.Collapsed;
-        Status.Text = Doctor.Verdict(sections);
+        Status.Text = Doctor.Verdict(combined);
 
         AllFilter.Content = $"Все ({all.Count})";
         ProblemFilter.Content = $"Только замечания ({bad + warn})";
         DetailsCount.Text = $"{all.Count} проверок · поломок {bad} · оговорок {warn}";
 
         // Плитка, раскрытая до повтора, остаётся раскрытой, если раздел ещё есть.
-        if (_open is not null && _tiles.All(t => t.Title != _open))
+        if (_open is not null && _tiles.All(t => t.Key != _open))
             _open = null;
 
         _problemsOnly = bad + warn > 0;
@@ -335,7 +356,7 @@ public partial class DoctorView : UserControl
                 if (i + c >= _tiles.Count)
                     continue;
 
-                var tile = _tiles[i + c] with { Open = _tiles[i + c].Title == _open };
+                var tile = _tiles[i + c] with { Open = _tiles[i + c].Key == _open };
 
                 if (tile.Open)
                     opened = tile;
@@ -380,7 +401,7 @@ public partial class DoctorView : UserControl
         if ((sender as FrameworkElement)?.Tag is not DoctorTile tile)
             return;
 
-        _open = _open == tile.Title ? null : tile.Title;
+        _open = _open == tile.Key ? null : tile.Key;
         LayTiles();
     }
 

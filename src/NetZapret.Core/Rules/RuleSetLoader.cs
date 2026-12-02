@@ -61,7 +61,15 @@ public static class RuleSetLoader
     /// большинству.
     /// </para>
     /// </remarks>
-    public static RuleEngine LoadLayered(string basePath, string? userPath, OperatingMode? mode = null)
+    public static RuleEngine LoadLayered(string basePath, string? userPath, OperatingMode? mode = null) =>
+        LoadLayeredWithSilenced(basePath, userPath, mode).Engine;
+
+    private static string RuleKey(RoutingRule rule) => rule.Match + "|" + rule.Value.Replace('\\', '/');
+
+    private static (RuleEngine Engine, HashSet<string>? Silenced) LoadLayeredWithSilenced(
+        string basePath,
+        string? userPath,
+        OperatingMode? mode)
     {
         var baseParsed = ParseFile(ReadFileWithRetry(basePath));
 
@@ -74,7 +82,7 @@ public static class RuleSetLoader
                 baseParsed.DefaultServer,
                 operatingOnly);
 
-            return baseParsed.Capture.Count > 0 ? only.WithCapture(baseParsed.Capture) : only;
+            return (baseParsed.Capture.Count > 0 ? only.WithCapture(baseParsed.Capture) : only, null);
         }
 
         // Один проход чтения и разбора userPath вместо двух (LoadFromFile + LoadRawRules):
@@ -83,8 +91,6 @@ public static class RuleSetLoader
         var userRules = new List<RoutingRule>(userParsed.Rules.Count);
         HashSet<string>? silenced = null;
 
-        static string Key(RoutingRule rule) => rule.Match + "|" + rule.Value.Replace('\\', '/');
-
         foreach (var rule in userParsed.Rules)
         {
             if (!rule.Enabled)
@@ -92,7 +98,7 @@ public static class RuleSetLoader
 
             if (rule.Off)
             {
-                (silenced ??= new HashSet<string>(StringComparer.OrdinalIgnoreCase)).Add(Key(rule));
+                (silenced ??= new HashSet<string>(StringComparer.OrdinalIgnoreCase)).Add(RuleKey(rule));
                 continue;
             }
 
@@ -102,7 +108,7 @@ public static class RuleSetLoader
 
         var kept = silenced is null
             ? baseParsed.Rules
-            : baseParsed.Rules.Where(r => !silenced.Contains(Key(r))).ToList();
+            : baseParsed.Rules.Where(r => !silenced.Contains(RuleKey(r))).ToList();
 
         var merged = userRules.Concat(kept).ToList();
 
@@ -110,7 +116,7 @@ public static class RuleSetLoader
 
         // Режим и умолчание берутся из базового: пользовательский файл описывает
         // только отдельные маршруты, общие настройки живут в меню.
-        return RuleEngine.Build(
+        var engine = RuleEngine.Build(
             merged,
             mode is null ? baseParsed.DefaultMode : DefaultFor(operating),
             baseParsed.DefaultServer,
@@ -119,6 +125,8 @@ public static class RuleSetLoader
                 .Concat(userParsed.Capture)
                 .Distinct(StringComparer.OrdinalIgnoreCase)
                 .ToList());
+
+        return (engine, silenced);
     }
 
     /// <summary>
@@ -133,9 +141,16 @@ public static class RuleSetLoader
     /// тем же движком, что решает судьбу настоящих соединений.
     /// Правила выключателей встают после своих и перед базовыми.
     /// </remarks>
-    public static RuleEngine LoadFor(AppSettings settings, OperatingMode? mode = null, string? userPath = null)
+    public static RuleEngine LoadFor(AppSettings settings, OperatingMode? mode = null, string? userPath = null) =>
+        LoadForWithMods(settings, mode, userPath, userPath is null ? ModContent.RuleFiles() : []);
+
+    internal static RuleEngine LoadForWithMods(
+        AppSettings settings,
+        OperatingMode? mode,
+        string? userPath,
+        IReadOnlyList<ModRulesSource> modSources)
     {
-        var engine = LoadLayered(settings.RulesPath, userPath ?? UserRulesFile.DefaultPath, mode ?? settings.Mode);
+        var (engine, silenced) = LoadLayeredWithSilenced(settings.RulesPath, userPath ?? UserRulesFile.DefaultPath, mode ?? settings.Mode);
 
         var rules = engine.RuleSet.Rules;
         var own = rules.Where(r => r.Source == RuleSource.User).ToList();
@@ -143,8 +158,11 @@ public static class RuleSetLoader
         var hiding = settings.HideVpnFromRussianApps ? VpnHiding.Rules() : [];
 
         // Правила включённых модов (mods\<id>\rules.yaml): ниже выбора человека,
-        // но выше базовых правил. При явном userPath (в тестах) моды не подмешиваются.
-        var (modRules, modCapture) = userPath is null ? LoadModRules(ModContent.RuleFiles()) : ([], []);
+        // но выше базовых правил. Пользовательское «mode: off» подавляет и их.
+        var (rawModRules, modCapture) = modSources.Count > 0 ? LoadModRules(modSources) : ([], []);
+        var modRules = silenced is null
+            ? rawModRules
+            : rawModRules.Where(r => !silenced.Contains(RuleKey(r))).ToList();
 
         // Российские зоны — всегда, нижним слоем (RuZones, владелец 15.10):
         // решают, только если ничто выше не решило.
@@ -176,6 +194,9 @@ public static class RuleSetLoader
         {
             try
             {
+                var modRoot = Path.GetFullPath(source.ModDirectory)
+                    .TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)
+                    + Path.DirectorySeparatorChar;
                 var parsed = ParseFile(ReadFileWithRetry(source.RulesPath));
 
                 foreach (var rule in parsed.Rules)
@@ -188,7 +209,7 @@ public static class RuleSetLoader
                     if (rule.Match is MatchKind.HostList or MatchKind.IpSet && !Path.IsPathRooted(value))
                     {
                         var inMod = Path.GetFullPath(Path.Combine(source.ModDirectory, value));
-                        if (File.Exists(inMod))
+                        if (inMod.StartsWith(modRoot, StringComparison.OrdinalIgnoreCase) && File.Exists(inMod))
                             value = inMod;
                     }
 
@@ -212,7 +233,7 @@ public static class RuleSetLoader
                     if (!Path.IsPathRooted(cap))
                     {
                         var inMod = Path.GetFullPath(Path.Combine(source.ModDirectory, cap));
-                        capture.Add(File.Exists(inMod) ? inMod : cap);
+                        capture.Add(inMod.StartsWith(modRoot, StringComparison.OrdinalIgnoreCase) && File.Exists(inMod) ? inMod : cap);
                     }
                     else
                     {

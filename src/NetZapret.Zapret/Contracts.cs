@@ -89,6 +89,19 @@ public sealed record ZapretPaths
             return list;
         }
     }
+
+    /// <summary>Принадлежит ли файл пресета активному моду (лежит внутри папки <c>mods\</c>).</summary>
+    public static bool IsFromMod(string? presetPath, string? modsDirectory = null)
+    {
+        if (string.IsNullOrWhiteSpace(presetPath))
+            return false;
+
+        var full = Path.GetFullPath(presetPath);
+        var modsRoot = Path.GetFullPath(modsDirectory ?? ModDiscovery.DefaultDirectory)
+            .TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)
+            + Path.DirectorySeparatorChar;
+        return full.StartsWith(modsRoot, StringComparison.OrdinalIgnoreCase);
+    }
     /// <summary>
     /// Путь к winws2.exe.
     /// </summary>

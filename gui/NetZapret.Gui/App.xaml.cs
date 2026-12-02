@@ -321,15 +321,27 @@ public partial class App : Application
         // (до того, как Themes.Apply откроет файлы тем модов) и проверяем предохранитель
         // прошлого сбоя, чтобы при сбое или --no-mods темы модов не применялись.
         Mods.ModRuntime.AttachApplicationHost(
-            openSection: section => Dispatcher.Invoke(() =>
+            openSection: section =>
             {
-                TrayIcon.Show();
-                Windows.OfType<MainWindow>().FirstOrDefault()?.Open(section);
-            }),
-            offerRestart: reason => Dispatcher.Invoke(() =>
+                if (Exiting || Dispatcher.HasShutdownStarted)
+                    return;
+
+                _ = Dispatcher.BeginInvoke(() =>
+                {
+                    if (Exiting)
+                        return;
+
+                    TrayIcon.Show();
+                    Windows.OfType<MainWindow>().FirstOrDefault()?.Open(section);
+                });
+            },
+            offerRestart: reason =>
             {
-                Windows.OfType<MainWindow>().FirstOrDefault()?.OfferRestart(reason);
-            }));
+                if (Exiting || Dispatcher.HasShutdownStarted)
+                    return;
+
+                RestartOffer.Show(reason);
+            });
         Mods.ModRuntime.Current.Prepare(noMods);
 
         // До создания окна: иначе оно мигнёт тёмным и перекрасится на глазах.

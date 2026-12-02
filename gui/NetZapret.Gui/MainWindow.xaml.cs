@@ -71,7 +71,7 @@ public partial class MainWindow : Window
         // Меню — как оставили в прошлый раз; Ctrl+K — поиск «Что нужно сделать?» (11.11).
         ApplyRail(settings.RailCompact);
         SyncModTabs();
-        _onModTabs = () => Dispatcher.BeginInvoke(SyncModTabs);
+        _onModTabs = () => Dispatcher.BeginInvoke(() => SyncModTabs());
         ModRuntime.Current.TabsChanged += _onModTabs;
         PreviewKeyDown += OnWindowKey;
         ShowIcon();
@@ -510,7 +510,9 @@ public partial class MainWindow : Window
     /// Перестраивает вкладки и кнопки активных модов в боковом меню.
     /// Поддерживает вставку в любое место (до или после существующих разделов) и группы внизу.
     /// </summary>
-    internal void SyncModTabs()
+    internal void SyncModTabs(
+        IReadOnlyList<RegisteredModTab>? tabsOverride = null,
+        IReadOnlyList<RegisteredRailButton>? buttonsOverride = null)
     {
         foreach (var element in _modRailItems)
             Rail.Children.Remove(element);
@@ -520,7 +522,7 @@ public partial class MainWindow : Window
         bool compact = RailCompact.GetIsOn(RailBorder);
         var entries = new List<(ModApi.ModTabPlacement? Placement, UIElement Element)>();
 
-        foreach (var tab in ModRuntime.Current.ActiveTabs)
+        foreach (var tab in tabsOverride ?? ModRuntime.Current.ActiveTabs)
         {
             var item = new RadioButton
             {
@@ -541,7 +543,7 @@ public partial class MainWindow : Window
             entries.Add((tab.Placement, item));
         }
 
-        foreach (var reg in ModRuntime.Current.ActiveRailButtons)
+        foreach (var reg in buttonsOverride ?? ModRuntime.Current.ActiveRailButtons)
         {
             var btn = new Button
             {
@@ -586,8 +588,12 @@ public partial class MainWindow : Window
 
                 var key = (anchor.ToLowerInvariant(), p.Position);
                 int offset = placedByAnchor.GetValueOrDefault(key, 0);
+
+                // При Before якорь сам сдвигается вправо после каждой вставки перед ним,
+                // поэтому следующий элемент перед тем же якорем вставляется ровно в idx,
+                // сохраняя порядок Order (1, 2, 3 перед якорем). При After сдвигаем на offset.
                 int insertAt = p.Position == ModApi.ModTabPosition.Before
-                    ? idx + offset
+                    ? idx
                     : idx + 1 + offset;
 
                 Rail.Children.Insert(Math.Clamp(insertAt, 0, Rail.Children.Count), entry.Element);

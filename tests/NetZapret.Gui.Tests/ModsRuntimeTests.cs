@@ -593,4 +593,123 @@ public sealed class ModsRuntimeTests
             try { Directory.Delete(temp, recursive: true); } catch (Exception) { }
         }
     }
+
+    [Fact]
+    public void MainWindowSyncModTabsPlacesMultipleBeforeAndAfterSameAnchorInOrder()
+    {
+        Sta.Run(() =>
+        {
+            var main = new MainWindow();
+            var icon = ModIcon.FromGlyph("\uEA86");
+            Func<FrameworkElement> dummyView = () => new TextBlock { Text = "ok" };
+
+            var tabs = new List<RegisteredModTab>
+            {
+                new("mod-b", "B", "b2", "mod:mod-b:b2", "Перед 2", icon, new ModTabPlacement("vpn", ModTabPosition.Before, Order: 2), null, dummyView),
+                new("mod-a", "A", "b1", "mod:mod-a:b1", "Перед 1", icon, new ModTabPlacement("vpn", ModTabPosition.Before, Order: 1), null, dummyView),
+                new("mod-c", "C", "a2", "mod:mod-c:a2", "После 2", icon, new ModTabPlacement("vpn", ModTabPosition.After, Order: 2), null, dummyView),
+                new("mod-d", "D", "a1", "mod:mod-d:a1", "После 1", icon, new ModTabPlacement("vpn", ModTabPosition.After, Order: 1), null, dummyView),
+            };
+
+            main.SyncModTabs(tabsOverride: tabs, buttonsOverride: []);
+
+            var tags = main.Rail.Children
+                .OfType<RadioButton>()
+                .Select(r => r.Tag as string ?? string.Empty)
+                .ToList();
+
+            int b1 = tags.IndexOf("mod:mod-a:b1");
+            int b2 = tags.IndexOf("mod:mod-b:b2");
+            int vpn = tags.IndexOf("vpn");
+            int a1 = tags.IndexOf("mod:mod-d:a1");
+            int a2 = tags.IndexOf("mod:mod-c:a2");
+
+            Assert.True(b1 >= 0 && b2 >= 0 && vpn >= 0 && a1 >= 0 && a2 >= 0);
+            Assert.Equal(b1 + 1, b2);
+            Assert.Equal(b2 + 1, vpn);
+            Assert.Equal(vpn + 1, a1);
+            Assert.Equal(a1 + 1, a2);
+        });
+    }
+
+    [Fact]
+    public void DoctorViewPreservesBuiltInIconsAndSeparateKeysWhenModReusesTitle()
+    {
+        Sta.Run(() =>
+        {
+            var view = new DoctorView();
+            var builtIn = new List<DoctorSection>
+            {
+                new("Движки", [new DoctorCheck("sing-box на месте", DoctorLevel.Ok)]),
+                new("Прокси Telegram", [new DoctorCheck("выключен", DoctorLevel.Ok)]),
+            };
+            var fromMods = new List<DoctorSection>
+            {
+                new("Движки", [new DoctorCheck("Проверка мода", DoctorLevel.Warn)]),
+                new("Прокси Telegram", [new DoctorCheck("Проверка мода TG", DoctorLevel.Ok)]),
+            };
+
+            view.Show(builtIn, fromMods);
+
+            Assert.Equal(4, view.Tiles.Count);
+
+            // Встроенные плитки сохраняют свои значки и фигуры.
+            Assert.Equal("\uE950", view.Tiles[0].Glyph);
+            Assert.Null(view.Tiles[0].Shape);
+            Assert.NotNull(view.Tiles[1].Shape);
+
+            // Модовые плитки с тем же названием получают значок пазла, без чужой фигуры и со своим Key.
+            Assert.Equal(ModRuntime.DefaultModGlyph, view.Tiles[2].Glyph);
+            Assert.Null(view.Tiles[2].Shape);
+            Assert.Equal(ModRuntime.DefaultModGlyph, view.Tiles[3].Glyph);
+            Assert.Null(view.Tiles[3].Shape);
+
+            Assert.Equal(4, view.Tiles.Select(t => t.Key).Distinct(StringComparer.Ordinal).Count());
+        });
+    }
+
+    [Fact]
+    public void DisableClearsEnableAfterInstallOnPendingUpdate()
+    {
+        var temp = Path.Combine(Path.GetTempPath(), "nz-mod-pend-dis-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(temp);
+
+        try
+        {
+            var archivePath = CreateSampleArchive(temp);
+            var modsDir = Path.Combine(temp, "mods");
+            var statePath = Path.Combine(temp, "config", "mods.json");
+            var lockPath = Path.Combine(temp, "runtime", "mods-loading.lock");
+            var staging = Path.Combine(temp, "runtime", "staging");
+            var stagedServices = Path.Combine(temp, "runtime", "mods-services.json");
+
+            Assert.True(ModInstaller.InstallFromArchive(archivePath, ModTrust.Official, false, true, null, modsDir, statePath, staging).Ok);
+
+            Sta.Run(() =>
+            {
+                var runtime = new ModRuntime(modsDir, statePath, lockPath, staging, _ => { }, stagedServicesPath: stagedServices);
+                runtime.Startup(noMods: false);
+                Assert.True(runtime.IsLoadedInMemory("sample-mod"));
+
+                // Готовим отложенное официальное обновление (по умолчанию EnableAfterInstall = true).
+                var pending = ModInstaller.InstallFromArchive(archivePath, ModTrust.Official, isCurrentlyLoaded: true, enableAfterInstall: true, null, modsDir, statePath, staging);
+                Assert.True(pending.Ok);
+                Assert.True(ModsState.Load(statePath).PendingInstalls["sample-mod"].EnableAfterInstall);
+
+                // Пользователь выключает мод до перезапуска окна — автовключение должно сняться.
+                runtime.Disable("sample-mod");
+                Assert.False(ModsState.Load(statePath).PendingInstalls["sample-mod"].EnableAfterInstall);
+
+                runtime.ShutdownAll();
+            });
+
+            // После перезапуска ApplyPending ставит обновление, но оставляет мод выключенным.
+            ModInstaller.ApplyPending(modsDir, statePath);
+            Assert.False(ModsState.Load(statePath).IsEnabled("sample-mod"));
+        }
+        finally
+        {
+            try { Directory.Delete(temp, recursive: true); } catch (Exception) { }
+        }
+    }
 }

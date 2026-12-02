@@ -76,6 +76,9 @@ public sealed record PresetRow(string Name, string Version, string Fake) : INoti
     /// </remarks>
     public required string File { get; init; }
 
+    /// <summary>Полный путь к файлу пресета (из <c>presets\</c> или папки активного мода).</summary>
+    public string FilePath { get; init; } = string.Empty;
+
     /// <summary>
     /// Подпись строки; меняется на месте, когда досчитано покрытие.
     /// </summary>
@@ -392,6 +395,7 @@ public partial class DesyncView : UserControl
                 : $"{fake} с поддельным пакетом")
         {
             File = file,
+            FilePath = preset.FilePath,
             Detail = detail,
             Chosen = string.Equals(name, chosen, StringComparison.OrdinalIgnoreCase),
         };
@@ -437,10 +441,10 @@ public partial class DesyncView : UserControl
 
         foreach (var row in rows)
         {
-            // По имени файла, а не по названию пресета: названия у разных
-            // файлов совпадают, и поиск по ним считал бы покрытие одного
-            // и того же трижды.
-            var path = Path.Combine(ZapretPaths.PresetDirectory, row.File);
+            // Полный путь (у пресетов из модов файл лежит в mods\<id>\presets\, а не в presets\).
+            var path = string.IsNullOrEmpty(row.FilePath)
+                ? Path.Combine(ZapretPaths.PresetDirectory, row.File)
+                : row.FilePath;
 
             DateTime written;
 
@@ -1026,7 +1030,12 @@ public partial class DesyncView : UserControl
         if (sender is not FrameworkElement { Tag: string file } anchor)
             return;
 
-        var path = Path.Combine(ZapretPaths.PresetDirectory, file);
+        var path = _rows.FirstOrDefault(r => string.Equals(r.File, file, StringComparison.OrdinalIgnoreCase))?.FilePath;
+
+        if (string.IsNullOrEmpty(path))
+            path = ZapretPaths.FindPreset(Path.GetFileNameWithoutExtension(file)) ?? Path.Combine(ZapretPaths.PresetDirectory, file);
+
+        bool fromMod = ZapretPaths.IsFromMod(path);
         var menu = new ContextMenu { PlacementTarget = anchor, Placement = System.Windows.Controls.Primitives.PlacementMode.Bottom };
 
         menu.Items.Add(MenuEntry("", "Открыть в редакторе", () =>
@@ -1048,12 +1057,19 @@ public partial class DesyncView : UserControl
 
 
         menu.Items.Add(new Separator());
-        menu.Items.Add(MenuEntry("", "Дублировать…", () => DuplicatePreset(file)));
+        menu.Items.Add(MenuEntry("", "Дублировать…", () => DuplicatePreset(path)));
 
-        // Пресет поставки обновление вернёт под прежним именем — переименовывается копия.
+        // Пресет поставки обновление вернёт под прежним именем, а пресет мода
+        // принадлежит папке мода — переименовывается их копия в presets\.
         var rename = MenuEntry("", "Переименовать…", () => RenamePreset(file));
 
-        if (PresetFiles.Shipped(path))
+        if (fromMod)
+        {
+            rename.IsEnabled = false;
+            rename.ToolTip = "Пресет из мода — переименуйте его копию.";
+            ToolTipService.SetShowOnDisabled(rename, true);
+        }
+        else if (PresetFiles.Shipped(path))
         {
             rename.IsEnabled = false;
             rename.ToolTip = "Пресет программы возвращается с каждым обновлением — переименуйте его копию.";
@@ -1066,10 +1082,10 @@ public partial class DesyncView : UserControl
     }
 
     /// <summary>Копия пресета под новым именем — своя, правь сколько угодно.</summary>
-    private void DuplicatePreset(string file)
+    private void DuplicatePreset(string sourcePath)
     {
         var directory = ZapretPaths.PresetDirectory;
-        var name = Path.GetFileNameWithoutExtension(file);
+        var name = Path.GetFileNameWithoutExtension(sourcePath);
 
         var window = new PresetNameWindow(
             $"Копия «{name}»",
@@ -1082,7 +1098,7 @@ public partial class DesyncView : UserControl
         if (window.ShowDialog() != true || window.Chosen is not { } chosen)
             return;
 
-        var copy = PresetFiles.Duplicate(directory, file, chosen);
+        var copy = PresetFiles.DuplicateFromPath(sourcePath, directory, chosen);
         Journal.Write("десинк", $"пресет «{name}» скопирован как «{chosen}»");
 
         Reload();
@@ -1195,7 +1211,7 @@ public partial class DesyncView : UserControl
 
             if (path is null || !File.Exists(path))
             {
-                Status.Text = $"Файл пресета «{name}» не найден в {ZapretPaths.PresetDirectory}.";
+                Status.Text = $"Файл пресета «{name}» не найден (возможно, он удалён или его мод выключен).";
                 return;
             }
 

@@ -1,10 +1,12 @@
 using System.IO.Compression;
 using System.Net;
 using System.Text;
+using NetZapret.Core.Connections;
 using NetZapret.Core.Mods;
 using NetZapret.Core.Rules;
 using NetZapret.Core.Themes;
 using NetZapret.Supervisor;
+using NetZapret.Zapret;
 using Xunit;
 
 namespace NetZapret.Core.Tests;
@@ -618,6 +620,225 @@ public sealed class ModsTests : IDisposable
         Assert.True(EngineHealth.AllHealthy(state));
         Assert.True(EngineHealth.Running(state));
         Assert.DoesNotContain(EngineHealth.Bypass(state), s => s.Name.StartsWith("mod:", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void PendingUpdateOfUnverifiedDllRequiresReconfirmationWhileCatalogUpdateStaysEnabled()
+    {
+        var modsDir = Path.Combine(_root, "mods");
+        var statePath = Path.Combine(_root, "config", "mods.json");
+        var staging = Path.Combine(_root, "runtime", "staging");
+
+        // 1. Неодобренный .dll-мод установлен, подтверждён и включён.
+        var unverifiedV1 = CreateModZip("unv-v1.nzmod", "unv-mod", "1.0.0", "Unv.dll", "dll-v1");
+        Assert.True(ModInstaller.InstallFromArchive(unverifiedV1, ModTrust.Unverified, false, false, null, modsDir, statePath, staging).Ok);
+        var v1Sha = ModDiscovery.InspectFolder(Path.Combine(modsDir, "unv-mod"), "unv-mod").EntrySha256!;
+        ModsState.Load(statePath).WithEnabled("unv-mod", enabled: true, trustedEntrySha256: v1Sha).Save(statePath);
+        Directory.CreateDirectory(Path.Combine(modsDir, "unv-mod", "data"));
+        File.WriteAllText(Path.Combine(modsDir, "unv-mod", "data", "keep.txt"), "user-settings");
+
+        // Пользователь ставит новый локальный архив поверх загруженного неодобренного мода.
+        var unverifiedV2 = CreateModZip("unv-v2.nzmod", "unv-mod", "2.0.0", "Unv.dll", "dll-v2-different");
+        var pendingUnv = ModInstaller.InstallFromArchive(unverifiedV2, ModTrust.Unverified, isCurrentlyLoaded: true, enableAfterInstall: false, null, modsDir, statePath, staging);
+        Assert.True(pendingUnv.Ok);
+        Assert.True(pendingUnv.RestartRequired);
+
+        // 2. Официальный мод установлен и включён, получает отложенное обновление из каталога.
+        var officialV1 = CreateModZip("off-v1.nzmod", "off-mod", "1.0.0", "Off.dll", "off-v1");
+        Assert.True(ModInstaller.InstallFromArchive(officialV1, ModTrust.Official, false, true, null, modsDir, statePath, staging).Ok);
+        var officialV2 = CreateModZip("off-v2.nzmod", "off-mod", "2.0.0", "Off.dll", "off-v2");
+        var pendingOff = ModInstaller.InstallFromArchive(officialV2, ModTrust.Official, isCurrentlyLoaded: true, enableAfterInstall: true, null, modsDir, statePath, staging);
+        Assert.True(pendingOff.Ok);
+        Assert.True(pendingOff.RestartRequired);
+
+        // Применяем оба отложенных обновления.
+        ModInstaller.ApplyPending(modsDir, statePath);
+        var finalState = ModsState.Load(statePath);
+
+        var unvAfter = ModDiscovery.InspectFolder(Path.Combine(modsDir, "unv-mod"), "unv-mod");
+        Assert.Equal("2.0.0", unvAfter.Manifest!.Version);
+        Assert.Equal("user-settings", File.ReadAllText(Path.Combine(modsDir, "unv-mod", "data", "keep.txt")));
+        // Критично: новый неодобренный .dll НЕ должен стать включённым и доверенным молча!
+        Assert.False(finalState.IsEnabled("unv-mod"));
+        Assert.False(finalState.IsHashTrusted("unv-mod", unvAfter.EntrySha256));
+
+        var offAfter = ModDiscovery.InspectFolder(Path.Combine(modsDir, "off-mod"), "off-mod");
+        Assert.Equal("2.0.0", offAfter.Manifest!.Version);
+        // Официальное обновление из каталога, наоборот, остаётся включённым и доверенным.
+        Assert.True(finalState.IsEnabled("off-mod"));
+        Assert.True(finalState.IsHashTrusted("off-mod", offAfter.EntrySha256));
+        Assert.Equal(ModTrust.Official, finalState.TrustOf("off-mod", offAfter.EntrySha256));
+    }
+
+    [Theory]
+    [InlineData("sub/NUL.txt")]
+    [InlineData("COM1")]
+    [InlineData("C:evil.txt")]
+    [InlineData("file.txt:stream")]
+    [InlineData("trail./inside.txt")]
+    public void InstallRejectsUnsafeWindowsPathsAndAdsInArchive(string badEntry)
+    {
+        var zipPath = CreateModZip(
+            $"bad-{Guid.NewGuid():N}.nzmod",
+            "bad-path",
+            "1.0.0",
+            "Bad.dll",
+            "bytes",
+            extraEntries: [(badEntry, "payload")]);
+
+        var res = ModInstaller.InstallFromArchive(
+            zipPath,
+            ModTrust.Unverified,
+            false,
+            false,
+            null,
+            Path.Combine(_root, "mods"),
+            Path.Combine(_root, "config", "mods.json"),
+            Path.Combine(_root, "runtime", "staging"));
+
+        Assert.False(res.Ok);
+        Assert.Contains("небезопасный", res.Message, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public void ModContentSyncsAndCleansHexAndBinBlobs()
+    {
+        var modsDir = Path.Combine(_root, "mods");
+        var statePath = Path.Combine(_root, "config", "mods.json");
+        var zapretRoot = Path.Combine(_root, "zapret");
+        var modDir = Path.Combine(modsDir, "blob-mod");
+
+        Directory.CreateDirectory(Path.Combine(modDir, "blobs"));
+        Directory.CreateDirectory(Path.Combine(zapretRoot, "bin"));
+        File.WriteAllText(Path.Combine(modDir, "mod.json"), """
+        {
+          "id": "blob-mod",
+          "name": "Подделки",
+          "version": "1.0.0",
+          "author": "Tester",
+          "apiVersion": 1
+        }
+        """);
+        File.WriteAllBytes(Path.Combine(modDir, "blobs", "custom.bin"), [0x16, 0x03, 0x01, 0x00]);
+        File.WriteAllText(Path.Combine(modDir, "blobs", "template.hex"), "16030100");
+        File.WriteAllText(Path.Combine(zapretRoot, "bin", "native.hex"), "keep-me");
+
+        var summary = ModContent.Inspect(modDir);
+        Assert.Equal(2, summary.BlobsCount);
+
+        new ModsState().WithEnabled("blob-mod", enabled: true).Save(statePath);
+        var copied = ModContent.SyncZapretAssets(zapretRoot, modsDir, statePath);
+        Assert.Equal(2, copied.Count);
+        Assert.True(File.Exists(Path.Combine(zapretRoot, "bin", "mod-blob-mod-custom.bin")));
+        Assert.True(File.Exists(Path.Combine(zapretRoot, "bin", "mod-blob-mod-template.hex")));
+
+        // После выключения мода оба файла mod-* удаляются, а штатный native.hex не тронут.
+        new ModsState().WithEnabled("blob-mod", enabled: false).Save(statePath);
+        ModContent.SyncZapretAssets(zapretRoot, modsDir, statePath);
+        Assert.False(File.Exists(Path.Combine(zapretRoot, "bin", "mod-blob-mod-custom.bin")));
+        Assert.False(File.Exists(Path.Combine(zapretRoot, "bin", "mod-blob-mod-template.hex")));
+        Assert.True(File.Exists(Path.Combine(zapretRoot, "bin", "native.hex")));
+    }
+
+    [Fact]
+    public void RuleSetLoaderHonorsUserOffOverModRulesAndBlocksParentTraversal()
+    {
+        var basePath = Path.Combine(_root, "rules.yaml");
+        var userPath = Path.Combine(_root, "rules.user.yaml");
+        var modDir = Path.Combine(_root, "mods", "route-mod");
+        var modRulesPath = Path.Combine(modDir, "rules.yaml");
+        var secretOutside = Path.Combine(_root, "outside.txt");
+
+        Directory.CreateDirectory(modDir);
+        File.WriteAllText(secretOutside, "secret.example\n");
+        File.WriteAllText(basePath, """
+        mode: selective
+        default:
+          mode: desync
+        rules: []
+        """);
+        File.WriteAllText(modRulesPath, """
+        rules:
+          - match: domain
+            value: "*.blocked-by-mod.test"
+            mode: proxy
+          - match: domain
+            value: "*.active-mod.test"
+            mode: proxy
+          - match: hostlist
+            value: "../../outside.txt"
+            mode: proxy
+        """);
+        File.WriteAllText(userPath, """
+        rules:
+          - match: domain
+            value: "*.blocked-by-mod.test"
+            mode: off
+        """);
+
+        var settings = new AppSettings { RulesPath = basePath, Mode = OperatingMode.Selective };
+        var engine = RuleSetLoader.LoadForWithMods(
+            settings,
+            mode: null,
+            userPath: userPath,
+            modSources: [new ModRulesSource("route-mod", modDir, modRulesPath)]);
+
+        // Пользовательский mode: off подавил правило мода.
+        var silencedDecision = engine.Evaluate(new ConnectionEvent
+        {
+            Timestamp = DateTimeOffset.Now,
+            Protocol = ProtocolKind.Tcp,
+            Hostname = "app.blocked-by-mod.test",
+            RemotePort = 443,
+            Direction = ConnectionDirection.Outbound,
+        });
+        Assert.Equal(RoutingMode.Desync, silencedDecision.Mode);
+
+        // Остальные правила мода работают.
+        var activeDecision = engine.Evaluate(new ConnectionEvent
+        {
+            Timestamp = DateTimeOffset.Now,
+            Protocol = ProtocolKind.Tcp,
+            Hostname = "app.active-mod.test",
+            RemotePort = 443,
+            Direction = ConnectionDirection.Outbound,
+        });
+        Assert.Equal(RoutingMode.Proxy, activeDecision.Mode);
+
+        // Относительный путь с выходом за пределы папки мода (../../outside.txt) не разворачивается в файл вне мода.
+        var traversalRule = Assert.Single(engine.RuleSet.Rules, r => r.Match == MatchKind.HostList);
+        Assert.Equal("../../outside.txt", traversalRule.Value);
+    }
+
+    [Fact]
+    public void PresetFilesDuplicateFromModPathCreatesCleanUserCopyAndIsFromModDetectsLocation()
+    {
+        var modsDir = Path.Combine(_root, "mods");
+        var modPresetDir = Path.Combine(modsDir, "preset-mod", "presets");
+        var userPresetDir = Path.Combine(_root, "presets");
+        Directory.CreateDirectory(modPresetDir);
+        Directory.CreateDirectory(userPresetDir);
+
+        var modPresetPath = Path.Combine(modPresetDir, "ModTurbo.txt");
+        File.WriteAllLines(modPresetPath,
+        [
+            "# Preset: ModTurbo",
+            "# BuiltinVersion: 9.9",
+            "--wf-tcp-out=443",
+            "--lua-desync=fake",
+        ]);
+
+        Assert.True(ZapretPaths.IsFromMod(modPresetPath, modsDir));
+        Assert.False(ZapretPaths.IsFromMod(Path.Combine(userPresetDir, "ModTurbo.txt"), modsDir));
+
+        var copyFile = PresetFiles.DuplicateFromPath(modPresetPath, userPresetDir, "Копия ModTurbo");
+        var copyPath = Path.Combine(userPresetDir, copyFile);
+        Assert.True(File.Exists(copyPath));
+        Assert.False(ZapretPaths.IsFromMod(copyPath, modsDir));
+
+        var lines = File.ReadAllLines(copyPath);
+        Assert.Contains("# Preset: Копия ModTurbo", lines);
+        Assert.DoesNotContain(lines, l => l.StartsWith("# BuiltinVersion:", StringComparison.Ordinal));
     }
 
     private static string FindRepoTheme(string id)

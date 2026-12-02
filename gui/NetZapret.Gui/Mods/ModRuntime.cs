@@ -420,8 +420,20 @@ internal sealed class ModRuntime
     /// <summary>Выключает мод, останавливает его и убирает его вкладки и кнопки.</summary>
     public string Disable(string modId)
     {
-        var state = ModsState.Load(_statePath);
-        state.WithEnabled(modId, enabled: false).Save(_statePath);
+        var state = ModsState.Load(_statePath).WithEnabled(modId, enabled: false);
+
+        // Если для мода висит отложенное обновление, снимаем его автовключение,
+        // иначе после перезапуска окна мод включился бы обратно вопреки выбору.
+        if (state.PendingInstalls.TryGetValue(modId, out var pending) && pending.EnableAfterInstall)
+        {
+            var nextPending = new Dictionary<string, PendingModInstall>(state.PendingInstalls, StringComparer.OrdinalIgnoreCase)
+            {
+                [modId] = pending with { EnableAfterInstall = false },
+            };
+            state = state with { PendingInstalls = nextPending };
+        }
+
+        state.Save(_statePath);
 
         bool hadEngineHooks = false;
         LoadedMod? toStop = null;
@@ -562,6 +574,8 @@ internal sealed class ModRuntime
         if (result.RestartRequired)
             RestartRecommended = true;
 
+        SyncZapretAssetsQuiet();
+        SyncStagedSupervisorServices();
         RefreshSnapshots();
         Changed?.Invoke();
 
@@ -594,6 +608,8 @@ internal sealed class ModRuntime
         if (result.RestartRequired)
             RestartRecommended = true;
 
+        SyncZapretAssetsQuiet();
+        SyncStagedSupervisorServices();
         ApplySnapshot(installed, state);
         Changed?.Invoke();
 

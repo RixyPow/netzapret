@@ -196,6 +196,8 @@ public sealed record ModsState
 
         if (!string.IsNullOrEmpty(lower) && (trust != ModTrust.Unverified || enable))
             nextHashes[id] = lower;
+        else if (trust == ModTrust.Unverified)
+            nextHashes.Remove(id);
 
         var nextEnabled = Enabled.Where(x => !string.Equals(x, id, StringComparison.OrdinalIgnoreCase)).ToList();
 
