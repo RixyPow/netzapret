@@ -265,11 +265,37 @@ public static class WinDivertDriver
 
         try
         {
-            using var process = Process.Start(start)!;
-            var output = await process.StandardOutput.ReadToEndAsync(cancellationToken);
-            await process.WaitForExitAsync(cancellationToken).WaitAsync(TimeSpan.FromSeconds(15), cancellationToken);
+            using var process = Process.Start(start);
 
-            return (process.ExitCode, output);
+            if (process is null)
+                return (-1, "sc.exe не запустился");
+
+            // Единый таймаут на чтение stdout/stderr и завершение процесса:
+            // прежде ReadToEndAsync ждал без таймаута, а stderr не читался вовсе.
+            using var limit = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            limit.CancelAfter(TimeSpan.FromSeconds(15));
+
+            var stdoutTask = process.StandardOutput.ReadToEndAsync(limit.Token);
+            var stderrTask = process.StandardError.ReadToEndAsync(limit.Token);
+
+            try
+            {
+                await Task.WhenAll(stdoutTask, stderrTask, process.WaitForExitAsync(limit.Token)).ConfigureAwait(false);
+                return (process.ExitCode, await stdoutTask.ConfigureAwait(false));
+            }
+            catch (OperationCanceledException)
+            {
+                try { process.Kill(entireProcessTree: true); } catch (Exception) { }
+
+                if (cancellationToken.IsCancellationRequested)
+                    throw;
+
+                return (-1, "sc.exe не ответил за 15 с");
+            }
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
         }
         catch (Exception ex)
         {

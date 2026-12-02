@@ -30,11 +30,16 @@ public static class SubscriptionHosts
         foreach (var url in urls)
         {
             if (string.IsNullOrWhiteSpace(url)
-                || !Uri.TryCreate(url.Trim(), UriKind.Absolute, out var uri)
-                || uri.Scheme is not ("http" or "https"))
+                || !Uri.TryCreate(url.Trim(), UriKind.Absolute, out var rawUri))
             {
                 continue;
             }
+
+            // Раскрываем обёртки happ://add/https://... и clash://install-config?url=...
+            var uri = SubscriptionClient.Unwrap(rawUri);
+
+            if (uri.Scheme is not ("http" or "https"))
+                continue;
 
             // Голый адрес разрешать не нужно: DNS его не касается вовсе.
             if (uri.HostNameType != UriHostNameType.Dns || IPAddress.TryParse(uri.Host, out _))

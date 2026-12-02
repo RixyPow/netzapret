@@ -161,7 +161,8 @@ public static class TgProxyTune
             var fresh = await RunAsync(budget.Token);
 
             // Ни одного ответа — скорее сеть, чем Telegram: прежний итог честнее.
-            if (fresh.Direct || fresh.Bridges.Count > 0 || tuning is null)
+            // При отмене или исчерпании бюджета пустой итог не записываем.
+            if (!budget.IsCancellationRequested && (fresh.Direct || fresh.Bridges.Count > 0 || tuning is null))
             {
                 Save(fresh);
                 tuning = fresh;
@@ -387,13 +388,20 @@ public static class TgProxyTune
             }
             else
             {
-                var resolved = await Dns.GetHostAddressesAsync(host, AddressFamily.InterNetwork, limit.Token);
-                target = resolved.FirstOrDefault(ip => IsUsableCfIp(ip.ToString()));
+                try
+                {
+                    var resolved = await Dns.GetHostAddressesAsync(host, AddressFamily.InterNetwork, limit.Token).ConfigureAwait(false);
+                    target = resolved.FirstOrDefault(ip => IsUsableCfIp(ip.ToString()));
+                }
+                catch (SocketException)
+                {
+                    target = null;
+                }
 
-                // Если системный DNS отдал fakeip (198.18.x.x) от работающего TUN —
+                // Если системный DNS отказал или отдал fakeip (198.18.x.x) от работающего TUN —
                 // спрашиваем настоящий IPv4 напрямую по DoH.
                 if (target is null
-                    && await DohResolver.ResolveAsync(host, SharedDohHttp, limit.Token) is { } doh
+                    && await DohResolver.ResolveAsync(host, SharedDohHttp, limit.Token).ConfigureAwait(false) is { } doh
                     && IPAddress.TryParse(doh, out var parsed)
                     && IsUsableCfIp(parsed.ToString()))
                 {
@@ -405,7 +413,7 @@ public static class TgProxyTune
                 return (null, false, null);
 
             using var client = ProbePorts.Client(AddressFamily.InterNetwork);
-            await client.ConnectAsync(target, 443, limit.Token);
+            await client.ConnectAsync(target, 443, limit.Token).ConfigureAwait(false);
 
             // Сертификат не сверяется — так и у прокси к доменам Cloudflare
             // (у них свой); судим только по ответу 101.
@@ -414,17 +422,17 @@ public static class TgProxyTune
             {
                 TargetHost = host,
                 ApplicationProtocols = [SslApplicationProtocol.Http11],
-            }, limit.Token);
+            }, limit.Token).ConfigureAwait(false);
 
             var key = Convert.ToBase64String(RandomNumberGenerator.GetBytes(16));
             var request = Encoding.ASCII.GetBytes(
                 $"GET /apiws HTTP/1.1\r\nHost: {host}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
                 + $"Sec-WebSocket-Key: {key}\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Protocol: binary\r\n\r\n");
 
-            await ssl.WriteAsync(request, limit.Token);
+            await ssl.WriteAsync(request, limit.Token).ConfigureAwait(false);
 
             var buffer = new byte[512];
-            int read = await ssl.ReadAsync(buffer, limit.Token);
+            int read = await ssl.ReadAsync(buffer, limit.Token).ConfigureAwait(false);
             var head = Encoding.ASCII.GetString(buffer, 0, read);
 
             return head.StartsWith("HTTP/1.1 101", StringComparison.Ordinal)
@@ -432,10 +440,6 @@ public static class TgProxyTune
                 : (null, read > 0, null);
         }
         catch (Exception) when (!cancellationToken.IsCancellationRequested)
-        {
-            return (null, false, null);
-        }
-        catch (OperationCanceledException)
         {
             return (null, false, null);
         }

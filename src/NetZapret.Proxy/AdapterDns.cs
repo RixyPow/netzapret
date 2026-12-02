@@ -385,24 +385,26 @@ public static class AdapterDns
             if (process is null)
                 return false;
 
-            // Вывод читается, иначе netsh с полным буфером встал бы на записи.
-            var output = process.StandardOutput.ReadToEndAsync(cancellationToken);
-            var errors = process.StandardError.ReadToEndAsync(cancellationToken);
-
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             timeout.CancelAfter(CommandTimeout);
 
+            // Вывод читается с общим таймаутом, иначе повисший netsh держал бы ReadToEndAsync вечно.
+            var output = process.StandardOutput.ReadToEndAsync(timeout.Token);
+            var errors = process.StandardError.ReadToEndAsync(timeout.Token);
+
             try
             {
-                await process.WaitForExitAsync(timeout.Token);
+                await Task.WhenAll(output, errors, process.WaitForExitAsync(timeout.Token)).ConfigureAwait(false);
             }
             catch (OperationCanceledException)
             {
-                process.Kill(entireProcessTree: true);
+                try { process.Kill(entireProcessTree: true); } catch (Exception) { }
+
+                if (cancellationToken.IsCancellationRequested)
+                    throw;
+
                 return false;
             }
-
-            await Task.WhenAll(output, errors);
 
             return process.ExitCode == 0;
         }

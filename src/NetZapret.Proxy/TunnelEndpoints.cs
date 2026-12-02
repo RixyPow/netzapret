@@ -34,7 +34,111 @@ public static class TunnelEndpoints
 {
     private static readonly TimeSpan ResolveTimeout = TimeSpan.FromSeconds(3);
     private static readonly TimeSpan SystemLookupTimeout = TimeSpan.FromMilliseconds(1500);
-    private static readonly HttpClient FallbackHttp = new();
+    private const int MaxResolvedHosts = 64;
+
+    private static readonly HttpClient FallbackHttp = new(new SocketsHttpHandler
+    {
+        PooledConnectionLifetime = TimeSpan.FromMinutes(2),
+        UseProxy = false,
+    });
+
+    private sealed record ConfigSnapshot(
+        string? FakeRange,
+        IReadOnlyList<string> FakeRanges,
+        bool FakeForEveryName,
+        IReadOnlyList<string>? TunRoutes,
+        IReadOnlyList<string> TunExcluded,
+        IReadOnlyList<IPAddress> TunAddresses);
+
+    private static readonly object SnapshotGate = new();
+    private static string? _snapshotPath;
+    private static DateTime _snapshotWriteUtc;
+    private static long _snapshotLength;
+    private static ConfigSnapshot? _snapshotValue;
+
+    private static ConfigSnapshot? ReadSnapshot(string configPath)
+    {
+        try
+        {
+            var full = Path.GetFullPath(configPath);
+            var info = new FileInfo(full);
+
+            if (!info.Exists)
+                return null;
+
+            lock (SnapshotGate)
+            {
+                if (_snapshotValue is not null
+                    && string.Equals(_snapshotPath, full, StringComparison.OrdinalIgnoreCase)
+                    && _snapshotWriteUtc == info.LastWriteTimeUtc
+                    && _snapshotLength == info.Length)
+                {
+                    return _snapshotValue;
+                }
+            }
+
+            var root = JsonNode.Parse(File.ReadAllText(full));
+            var dnsServers = (root?["dns"]?["servers"] as JsonArray ?? []).OfType<JsonObject>().ToList();
+            var fakeServers = dnsServers.Where(s => (string?)s["type"] == "fakeip").ToList();
+
+            var fakeRange = fakeServers
+                .Select(s => (string?)s["inet4_range"])
+                .FirstOrDefault(r => !string.IsNullOrWhiteSpace(r));
+
+            var fakeRanges = fakeServers
+                .SelectMany(s => new[] { (string?)s["inet4_range"], (string?)s["inet6_range"] })
+                .OfType<string>()
+                .Where(r => !string.IsNullOrWhiteSpace(r))
+                .Distinct()
+                .ToList();
+
+            var dnsRules = (root?["dns"]?["rules"] as JsonArray ?? []).OfType<JsonObject>();
+            bool fakeForAll = dnsRules.Any(r => (string?)r["server"] == "fake"
+                && !r.ContainsKey("domain") && !r.ContainsKey("domain_suffix")
+                && !r.ContainsKey("domain_regex") && !r.ContainsKey("domain_keyword")
+                && !r.ContainsKey("rule_set"));
+
+            var inbounds = (root?["inbounds"] as JsonArray ?? []).OfType<JsonObject>().ToList();
+            var tunInbounds = inbounds.Where(i => (string?)i["type"] == "tun").ToList();
+            var firstTun = tunInbounds.FirstOrDefault();
+
+            static List<string> Cidrs(JsonNode? node) =>
+                [.. (node as JsonArray ?? []).Select(n => (string?)n).OfType<string>().Where(c => !string.IsNullOrWhiteSpace(c))];
+
+            IReadOnlyList<string>? routes = null;
+            IReadOnlyList<string> excluded = [];
+
+            if (firstTun is not null)
+            {
+                var r = Cidrs(firstTun["route_address"]);
+                routes = r.Count > 0 ? r : null;
+                excluded = Cidrs(firstTun["route_exclude_address"]);
+            }
+
+            var addresses = tunInbounds
+                .SelectMany(i => i["address"] as JsonArray ?? [])
+                .Select(a => ((string?)a)?.Split('/')[0])
+                .Select(a => IPAddress.TryParse(a, out var address) ? address : null)
+                .OfType<IPAddress>()
+                .ToList();
+
+            var snapshot = new ConfigSnapshot(fakeRange, fakeRanges, fakeForAll, routes, excluded, addresses);
+
+            lock (SnapshotGate)
+            {
+                _snapshotPath = full;
+                _snapshotWriteUtc = info.LastWriteTimeUtc;
+                _snapshotLength = info.Length;
+                _snapshotValue = snapshot;
+            }
+
+            return snapshot;
+        }
+        catch (Exception)
+        {
+            return null;
+        }
+    }
 
     /// <summary>Адреса серверов из конфига sing-box; не прочитался — пусто.</summary>
     /// <param name="first">
@@ -71,16 +175,31 @@ public static class TunnelEndpoints
             return [];
         }
 
-        using var budget = new CancellationTokenSource(ResolveTimeout);
+        // Не оборачиваем budget в using: зависшие фоновые задачи ResolveHostAsync
+        // могут ещё обращаться к budget.Token после выхода из Task.WaitAll.
+        // Освобождаем CTS только когда все задачи действительно завершатся.
+        var budget = new CancellationTokenSource(ResolveTimeout);
         var system = systemResolve ?? Dns.GetHostAddressesAsync;
         var fallback = fallbackResolve ?? ResolveByDohAsync;
 
-        // Порядок серверов сохраняется: готовый адрес — уже решённая задача.
-        var lookups = Hosts(config, first)
-            .Select(host => IPAddress.TryParse(host, out var address)
-                ? Task.FromResult(Usable([address]))
-                : ResolveHostAsync(host, system, fallback, budget.Token))
-            .ToList();
+        // Порядок серверов сохраняется: готовый адрес — уже решённая задача;
+        // число одновременно разрешаемых доменных имён ограничено, чтобы огромная
+        // подписка не устраивала шторм сокетов.
+        var lookups = new List<Task<IPAddress[]>>();
+        int dnsQueued = 0;
+
+        foreach (var host in Hosts(config, first))
+        {
+            if (IPAddress.TryParse(host, out var address))
+            {
+                lookups.Add(Task.FromResult(Usable([address])));
+            }
+            else if (dnsQueued < MaxResolvedHosts)
+            {
+                dnsQueued++;
+                lookups.Add(ResolveHostAsync(host, system, fallback, budget.Token));
+            }
+        }
 
         try
         {
@@ -93,6 +212,11 @@ public static class TunnelEndpoints
         finally
         {
             budget.Cancel();
+
+            if (lookups.All(t => t.IsCompleted))
+                budget.Dispose();
+            else
+                _ = Task.WhenAll(lookups).ContinueWith(_ => budget.Dispose(), TaskScheduler.Default);
         }
 
         return lookups
@@ -160,23 +284,8 @@ public static class TunnelEndpoints
     /// их нет, и в туннель идёт всё по настоящим адресам — такое из перехвата
     /// десинка по адресу не вывести.
     /// </remarks>
-    public static string? FakeRange(string configPath)
-    {
-        try
-        {
-            var servers = JsonNode.Parse(File.ReadAllText(configPath))?["dns"]?["servers"] as JsonArray;
-
-            return (servers ?? [])
-                .OfType<JsonObject>()
-                .Where(s => (string?)s["type"] == "fakeip")
-                .Select(s => (string?)s["inet4_range"])
-                .FirstOrDefault(r => !string.IsNullOrWhiteSpace(r));
-        }
-        catch (Exception)
-        {
-            return null;
-        }
-    }
+    public static string? FakeRange(string configPath) =>
+        ReadSnapshot(configPath)?.FakeRange;
 
     /// <summary>
     /// Оба диапазона подставных адресов — IPv4 и IPv6; нет их — пусто.
@@ -186,25 +295,8 @@ public static class TunnelEndpoints
     /// домашней сетью, и без него api.anthropic.com через туннель писался
     /// «напрямую» (замер 10.10).
     /// </remarks>
-    public static IReadOnlyList<string> FakeRanges(string configPath)
-    {
-        try
-        {
-            var servers = JsonNode.Parse(File.ReadAllText(configPath))?["dns"]?["servers"] as JsonArray;
-
-            return [.. (servers ?? [])
-                .OfType<JsonObject>()
-                .Where(s => (string?)s["type"] == "fakeip")
-                .SelectMany(s => new[] { (string?)s["inet4_range"], (string?)s["inet6_range"] })
-                .OfType<string>()
-                .Where(r => !string.IsNullOrWhiteSpace(r))
-                .Distinct()];
-        }
-        catch (Exception)
-        {
-            return [];
-        }
-    }
+    public static IReadOnlyList<string> FakeRanges(string configPath) =>
+        ReadSnapshot(configPath)?.FakeRanges ?? [];
 
     /// <summary>
     /// Отдаёт ли движок подставной адрес любому имени, а не только именам «через VPN».
@@ -216,24 +308,8 @@ public static class TunnelEndpoints
     /// VPN и писало «туннель» всем российским сайтам (обсуждение №55, 08.11:
     /// 196 строк <c>.ru</c> в журнале наблюдения человека).
     /// </remarks>
-    public static bool FakeForEveryName(string configPath)
-    {
-        try
-        {
-            var rules = JsonNode.Parse(File.ReadAllText(configPath))?["dns"]?["rules"] as JsonArray;
-
-            return (rules ?? [])
-                .OfType<JsonObject>()
-                .Any(r => (string?)r["server"] == "fake"
-                    && !r.ContainsKey("domain") && !r.ContainsKey("domain_suffix")
-                    && !r.ContainsKey("domain_regex") && !r.ContainsKey("domain_keyword")
-                    && !r.ContainsKey("rule_set"));
-        }
-        catch (Exception)
-        {
-            return false;
-        }
-    }
+    public static bool FakeForEveryName(string configPath) =>
+        ReadSnapshot(configPath)?.FakeForEveryName ?? false;
 
     /// <summary>
     /// Что забирает TUN: сети <c>route_address</c> и <c>route_exclude_address</c>
@@ -248,29 +324,8 @@ public static class TunnelEndpoints
     /// попадают только эти сети, и соединение по правилу «через VPN» с настоящим
     /// адресом вне них уходит мимо туннеля — имя получило адрес не от движка.
     /// </remarks>
-    public static (IReadOnlyList<string>? Routes, IReadOnlyList<string> Excluded) TunRoutes(string configPath)
-    {
-        try
-        {
-            var tun = (JsonNode.Parse(File.ReadAllText(configPath))?["inbounds"] as JsonArray ?? [])
-                .OfType<JsonObject>()
-                .FirstOrDefault(i => (string?)i["type"] == "tun");
-
-            static List<string> Cidrs(JsonNode? node) =>
-                [.. (node as JsonArray ?? []).Select(n => (string?)n).OfType<string>().Where(c => !string.IsNullOrWhiteSpace(c))];
-
-            if (tun is null)
-                return (null, []);
-
-            var routes = Cidrs(tun["route_address"]);
-
-            return (routes.Count > 0 ? routes : null, Cidrs(tun["route_exclude_address"]));
-        }
-        catch (Exception)
-        {
-            return (null, []);
-        }
-    }
+    public static (IReadOnlyList<string>? Routes, IReadOnlyList<string> Excluded) TunRoutes(string configPath) =>
+        ReadSnapshot(configPath) is { } snap ? (snap.TunRoutes, snap.TunExcluded) : (null, []);
 
     /// <summary>
     /// Адреса нашего TUN (<c>address</c> у входа <c>tun</c>) — без длины префикса.
@@ -292,26 +347,8 @@ public static class TunnelEndpoints
     /// не теряется по TTL, как рассчитано, а уходит серверу обычным.
     /// </para>
     /// </remarks>
-    public static IReadOnlyList<IPAddress> TunAddresses(string configPath)
-    {
-        try
-        {
-            var inbounds = JsonNode.Parse(File.ReadAllText(configPath))?["inbounds"] as JsonArray;
-
-            return (inbounds ?? [])
-                .OfType<JsonObject>()
-                .Where(i => (string?)i["type"] == "tun")
-                .SelectMany(i => i["address"] as JsonArray ?? [])
-                .Select(a => ((string?)a)?.Split('/')[0])
-                .Select(a => IPAddress.TryParse(a, out var address) ? address : null)
-                .OfType<IPAddress>()
-                .ToList();
-        }
-        catch (Exception)
-        {
-            return [];
-        }
-    }
+    public static IReadOnlyList<IPAddress> TunAddresses(string configPath) =>
+        ReadSnapshot(configPath)?.TunAddresses ?? [];
 
     /// <summary>
     /// Куда подключается туннель: <c>server</c> у выходов и адреса пиров WireGuard.

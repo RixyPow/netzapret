@@ -79,22 +79,26 @@ public static class PortHopping
     /// <exception cref="FormatException">Список в адресе не разбирается.</exception>
     public static (string Link, string? Ports) FromAddress(string rest)
     {
-        // Адрес кончается там же, где его обрезает разбор ссылки:
-        // на первом «#», «?» или «/».
-        int end = rest.IndexOfAny(['#', '?', '/']);
-        var address = end < 0 ? rest : rest[..end];
+        // Сначала отделяем фрагмент и параметры запроса; «/» ищем только после «@»,
+        // иначе «/» внутри пароля режет ссылку посреди учётных данных и может
+        // утечь в текст FormatException.
+        int meta = rest.IndexOfAny(['#', '?']);
+        var beforeMeta = meta < 0 ? rest : rest[..meta];
+        int at = beforeMeta.LastIndexOf('@');
+        int pathStart = beforeMeta.IndexOf('/', at + 1);
+        var address = pathStart < 0 ? beforeMeta : beforeMeta[..pathStart];
 
         // Порт — за последним «:», и только если тот стоит после пароля
         // и после скобки адреса IPv6.
         int colon = address.LastIndexOf(':');
-        if (colon < 0 || colon < address.LastIndexOf('@') || colon < address.LastIndexOf(']'))
+        if (colon < 0 || colon < at || colon < address.LastIndexOf(']'))
             return (rest, null);
 
         var spec = address[(colon + 1)..];
         if (!spec.Contains(',') && !spec.Contains('-'))
             return (rest, null);
 
-        var ports = Normalize(spec) ?? throw new FormatException($"порты '{spec}' не разбираются");
+        var ports = Normalize(spec) ?? throw new FormatException("порты в адресе не разбираются");
         return (rest[..(colon + 1)] + First(ports) + rest[address.Length..], ports);
     }
 

@@ -116,8 +116,10 @@ public sealed class RecipeTrial : IAsyncDisposable
 
         try
         {
-            var exited = process.WaitForExitAsync(cancellationToken);
-            var first = await Task.WhenAny(capturing.Task, exited, Task.Delay(Ready, cancellationToken)).ConfigureAwait(false);
+            using var readyCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            var exited = process.WaitForExitAsync(readyCts.Token);
+            var first = await Task.WhenAny(capturing.Task, exited, Task.Delay(Ready, readyCts.Token)).ConfigureAwait(false);
+            readyCts.Cancel();
 
             if (first != capturing.Task)
             {
@@ -131,6 +133,7 @@ public sealed class RecipeTrial : IAsyncDisposable
                     tail = string.Join(" | ", said.Where(s => s.Length > 0).TakeLast(3));
 
                 await trial.DisposeAsync().ConfigureAwait(false);
+                cancellationToken.ThrowIfCancellationRequested();
 
                 return (null, exitedEarly
                     ? $"winws2 завершился с кодом {exitCode}" + (tail.Length > 0 ? $": {tail}" : string.Empty)

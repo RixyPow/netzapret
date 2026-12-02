@@ -364,8 +364,12 @@ public static class MihomoConfigParser
             Sni = Text(map, "sni") ?? Text(map, "servername"),
             Alpn = List(map, "alpn"),
             AllowInsecure = Bool(map, "skip-cert-verify"),
-            CongestionControl = Text(map, "congestion-controller"),
-            UdpRelayMode = Text(map, "udp-relay-mode"),
+            CongestionControl = Text(map, "congestion-controller")?.ToLowerInvariant() is "bbr" or "cubic" or "new_reno"
+                ? Text(map, "congestion-controller")!.ToLowerInvariant()
+                : null,
+            UdpRelayMode = Text(map, "udp-relay-mode")?.ToLowerInvariant() is "native" or "quic"
+                ? Text(map, "udp-relay-mode")!.ToLowerInvariant()
+                : null,
         };
         problem = null;
         return true;
@@ -417,6 +421,13 @@ public static class MihomoConfigParser
             local.Add(ipv4.Contains('/') ? ipv4 : ipv4 + "/32");
         if (Text(map, "ipv6") is { Length: > 0 } ipv6)
             local.Add(ipv6.Contains('/') ? ipv6 : ipv6 + "/128");
+
+        if (local.Count == 0)
+        {
+            server = null;
+            problem = $"{tag}: у wireguard не указан локальный ip/ipv6";
+            return false;
+        }
 
         server = new ProxyServer
         {

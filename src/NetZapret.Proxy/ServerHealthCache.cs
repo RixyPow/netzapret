@@ -126,6 +126,7 @@ public sealed record ServerHealth
 /// </remarks>
 public sealed class ServerHealthCache
 {
+    private readonly object _sync = new();
     private readonly Dictionary<string, ServerHealth> _entries;
 
     /// <summary>Записи этой копии, ещё не сохранённые, — в порядке поступления.</summary>
@@ -194,18 +195,37 @@ public sealed class ServerHealthCache
 
     public static string DefaultPath => Path.Combine("runtime", "server-health.json");
 
-    public IReadOnlyDictionary<string, ServerHealth> Entries => _entries;
+    public IReadOnlyDictionary<string, ServerHealth> Entries
+    {
+        get
+        {
+            lock (_sync)
+                return new Dictionary<string, ServerHealth>(_entries, StringComparer.Ordinal);
+        }
+    }
 
-    public int Count => _entries.Count;
+    public int Count
+    {
+        get
+        {
+            lock (_sync)
+                return _entries.Count;
+        }
+    }
 
     /// <summary>Возраст самой старой записи — по ней и судят о свежести.</summary>
     /// <remarks>
     /// По старейшей, а не по средней: пока хоть один сервер помнится
     /// со вчера, показывать список как свежий нельзя.
     /// </remarks>
-    public TimeSpan? OldestAge => _entries.Count == 0
-        ? null
-        : _entries.Values.Max(e => e.Age);
+    public TimeSpan? OldestAge
+    {
+        get
+        {
+            lock (_sync)
+                return _entries.Count == 0 ? null : _entries.Values.Max(e => e.Age);
+        }
+    }
 
     private static readonly JsonSerializerOptions Options = new()
     {
@@ -253,12 +273,15 @@ public sealed class ServerHealthCache
         using (Gate())
             fresh = Read(path ?? DefaultPath);
 
-        Replay(fresh);
-        Replace(fresh);
+        lock (_sync)
+        {
+            ReplayLocked(fresh);
+            ReplaceLocked(fresh);
+        }
     }
 
-    /// <summary>Повторяет свои записи и чистку поверх прочитанного с диска.</summary>
-    private void Replay(Dictionary<string, ServerHealth> entries)
+    /// <summary>Повторяет свои записи и чистку поверх прочитанного с диска (вызывать под <see cref="_sync"/>).</summary>
+    private void ReplayLocked(Dictionary<string, ServerHealth> entries)
     {
         foreach (var health in _pending)
             Apply(entries, health);
@@ -270,7 +293,7 @@ public sealed class ServerHealthCache
         }
     }
 
-    private void Replace(Dictionary<string, ServerHealth> entries)
+    private void ReplaceLocked(Dictionary<string, ServerHealth> entries)
     {
         _entries.Clear();
 
@@ -278,7 +301,11 @@ public sealed class ServerHealthCache
             _entries[tag] = health;
     }
 
-    public ServerHealth? Find(string tag) => _entries.GetValueOrDefault(tag);
+    public ServerHealth? Find(string tag)
+    {
+        lock (_sync)
+            return _entries.GetValueOrDefault(tag);
+    }
 
     /// <summary>
     /// Записывает замер, продолжая счёт неудач подряд.
@@ -305,8 +332,11 @@ public sealed class ServerHealthCache
         if (!health.Success && !online())
             return;
 
-        Apply(_entries, health);
-        _pending.Add(health);
+        lock (_sync)
+        {
+            Apply(_entries, health);
+            _pending.Add(health);
+        }
     }
 
     private static void Apply(Dictionary<string, ServerHealth> entries, ServerHealth health)
@@ -436,22 +466,33 @@ public sealed class ServerHealthCache
     }
 
     /// <summary>Самая давняя проверка, что ещё в памяти; памяти нет — <c>null</c>.</summary>
-    public DateTimeOffset? OldestCheck() =>
-        _entries.Values.SelectMany(Times).Cast<DateTimeOffset?>().Min();
+    public DateTimeOffset? OldestCheck()
+    {
+        lock (_sync)
+            return _entries.Values.SelectMany(Times).Cast<DateTimeOffset?>().Min();
+    }
 
     /// <summary>Сколько последних исходов помнить.</summary>
     public const int RecentSize = 10;
 
     /// <summary>Отвечающие через раз (<see cref="ServerHealth.Flaky"/>) — в автоподборе после стабильных.</summary>
-    public IReadOnlyCollection<string> Flaky() =>
-        _entries.Values.Where(e => e.Flaky).Select(e => e.Tag).ToList();
+    public IReadOnlyCollection<string> Flaky()
+    {
+        lock (_sync)
+            return _entries.Values.Where(e => e.Flaky).Select(e => e.Tag).ToList();
+    }
 
     /// <summary>Теги серверов REALITY, для которых автоподбор запомнил необходимость ML-KEM.</summary>
-    public HashSet<string> RealityMlkemTags() =>
-        _entries.Values
-            .Where(e => e.RealityMlkem == true)
-            .Select(e => e.Tag)
-            .ToHashSet(StringComparer.Ordinal);
+    public HashSet<string> RealityMlkemTags()
+    {
+        lock (_sync)
+        {
+            return _entries.Values
+                .Where(e => e.RealityMlkem == true)
+                .Select(e => e.Tag)
+                .ToHashSet(StringComparer.Ordinal);
+        }
+    }
 
     /// <summary>
     /// Место сервера в очереди автоподбора: отвечающие, при «Сначала стабильные»
@@ -476,10 +517,16 @@ public sealed class ServerHealthCache
     /// В каком порядке надзор пробует серверы автоподбора: по <see cref="PickRank"/>,
     /// внутри — по последней задержке.
     /// </summary>
-    public IReadOnlyList<string> PickOrder(IEnumerable<string> tags, bool stableFirst) =>
-        tags.OrderBy(tag => PickRank(Find(tag), stableFirst))
-            .ThenBy(tag => Find(tag) is { Success: true, LatencyMs: { } ms } ? ms : double.MaxValue)
+    public IReadOnlyList<string> PickOrder(IEnumerable<string> tags, bool stableFirst)
+    {
+        Dictionary<string, ServerHealth> snapshot;
+        lock (_sync)
+            snapshot = new Dictionary<string, ServerHealth>(_entries, StringComparer.Ordinal);
+
+        return tags.OrderBy(tag => PickRank(snapshot.GetValueOrDefault(tag), stableFirst))
+            .ThenBy(tag => snapshot.GetValueOrDefault(tag) is { Success: true, LatencyMs: { } ms } ? ms : double.MaxValue)
             .ToList();
+    }
 
     /// <summary>
     /// Теги, которые не отвечали <paramref name="times"/> проверок подряд.
@@ -490,17 +537,27 @@ public sealed class ServerHealthCache
     /// и молчать до следующего замера. У владельца 20.09 таких было семеро
     /// из девяти — подписка работала, но еле-еле.
     /// </remarks>
-    public IReadOnlyCollection<string> Dead(int times) =>
-        _entries.Values
-            .Where(e => !e.Success && e.Failures >= times)
-            .Select(e => e.Tag)
-            .ToList();
+    public IReadOnlyCollection<string> Dead(int times)
+    {
+        lock (_sync)
+        {
+            return _entries.Values
+                .Where(e => !e.Success && e.Failures >= times)
+                .Select(e => e.Tag)
+                .ToList();
+        }
+    }
 
     /// <summary>Последняя задержка ответивших серверов, мс — по ней автоподбор берёт лучших с входа.</summary>
-    public IReadOnlyDictionary<string, double> Latencies() =>
-        _entries.Values
-            .Where(e => e.Success && e.LatencyMs is not null)
-            .ToDictionary(e => e.Tag, e => e.LatencyMs!.Value, StringComparer.Ordinal);
+    public IReadOnlyDictionary<string, double> Latencies()
+    {
+        lock (_sync)
+        {
+            return _entries.Values
+                .Where(e => e.Success && e.LatencyMs is not null)
+                .ToDictionary(e => e.Tag, e => e.LatencyMs!.Value, StringComparer.Ordinal);
+        }
+    }
 
     /// <summary>Оставляет только те записи, что относятся к нынешним серверам.</summary>
     /// <remarks>
@@ -511,10 +568,13 @@ public sealed class ServerHealthCache
     {
         var keep = new HashSet<string>(tags, StringComparer.Ordinal);
 
-        _keep = _keep is null ? keep : _keep.Intersect(keep).ToHashSet(StringComparer.Ordinal);
+        lock (_sync)
+        {
+            _keep = _keep is null ? keep : _keep.Intersect(keep).ToHashSet(StringComparer.Ordinal);
 
-        foreach (var tag in _entries.Keys.Where(t => !keep.Contains(t)).ToList())
-            _entries.Remove(tag);
+            foreach (var tag in _entries.Keys.Where(t => !keep.Contains(t)).ToList())
+                _entries.Remove(tag);
+        }
     }
 
     /// <summary>Стирает память замеров целиком — кнопкой или по сроку (<see cref="ServerMemory"/>).</summary>
@@ -550,12 +610,48 @@ public sealed class ServerHealthCache
             using var gate = Gate();
 
             var merged = Read(target);
-            Replay(merged);
+            List<ServerHealth> pendingCopy;
+            HashSet<string>? keepCopy;
+
+            lock (_sync)
+            {
+                pendingCopy = [.. _pending];
+                keepCopy = _keep is null ? null : new HashSet<string>(_keep, StringComparer.Ordinal);
+            }
+
+            foreach (var health in pendingCopy)
+                Apply(merged, health);
+
+            if (keepCopy is not null)
+            {
+                foreach (var tag in merged.Keys.Where(t => !keepCopy.Contains(t)).ToList())
+                    merged.Remove(tag);
+            }
+
             Write(target, merged);
 
-            Replace(merged);
-            _pending.Clear();
-            _keep = null;
+            lock (_sync)
+            {
+                // За время дисковой записи могли прийти новые Set() — сохраняем их поверх.
+                int savedCount = pendingCopy.Count;
+
+                if (_pending.Count > savedCount)
+                {
+                    for (int i = savedCount; i < _pending.Count; i++)
+                        Apply(merged, _pending[i]);
+
+                    _pending.RemoveRange(0, savedCount);
+                }
+                else
+                {
+                    _pending.Clear();
+                }
+
+                if (ReferenceEquals(_keep, keepCopy) || (_keep is not null && keepCopy is not null && _keep.SetEquals(keepCopy)))
+                    _keep = null;
+
+                ReplaceLocked(merged);
+            }
         }
         catch (Exception)
         {

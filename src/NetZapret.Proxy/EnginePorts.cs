@@ -183,32 +183,41 @@ public static class EnginePorts
             // Таблица недоступна — проверит пробная привязка ниже.
         }
 
+        TcpListener? listener = null;
+
         try
         {
-            var listener = new TcpListener(IPAddress.Loopback, port) { ExclusiveAddressUse = true };
+            listener = new TcpListener(IPAddress.Loopback, port) { ExclusiveAddressUse = true };
             listener.Start();
-            listener.Stop();
             return null;
         }
         catch (SocketException ex)
         {
             return ex.SocketErrorCode;
         }
+        finally
+        {
+            listener?.Stop();
+        }
     }
 
     private static int AllocateLoopbackPort()
     {
+        TcpListener? listener = null;
+
         try
         {
-            var listener = new TcpListener(IPAddress.Loopback, 0) { ExclusiveAddressUse = true };
+            listener = new TcpListener(IPAddress.Loopback, 0) { ExclusiveAddressUse = true };
             listener.Start();
-            int port = ((IPEndPoint)listener.LocalEndpoint).Port;
-            listener.Stop();
-            return port;
+            return ((IPEndPoint)listener.LocalEndpoint).Port;
         }
         catch (SocketException)
         {
             return 0;
+        }
+        finally
+        {
+            listener?.Stop();
         }
     }
 

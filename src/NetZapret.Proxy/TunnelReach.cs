@@ -201,12 +201,17 @@ public static class TunnelReach
         // движках обычный запрос перехватывает наш же TUN, и проверка падала бы
         // на разрешении имени, ни разу не дойдя до сервера, — притом что сервер
         // жив. Ровно эта беда уже ловилась в проверке подписки.
-        string? address;
+        string? address = null;
 
-        using (var dohCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken))
+        try
         {
+            using var dohCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             dohCts.CancelAfter(Timeout);
             address = await DohResolver.ResolveAsync(server.Host, SharedDohHttp, dohCts.Token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+        {
+            address = null;
         }
 
         var keys = EngineKeys.Generate();

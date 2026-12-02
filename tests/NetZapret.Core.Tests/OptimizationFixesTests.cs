@@ -335,4 +335,123 @@ public sealed class OptimizationFixesTests
             try { File.Delete(temp); } catch { }
         }
     }
+
+    [Fact]
+    public void PortHopping_and_ProxyUriParser_handle_slash_in_password_and_do_not_leak_secrets()
+    {
+        var (link, ports) = PortHopping.FromAddress("user:sec/ret@example.com:443,20000-20010/?sni=example.com#Hy");
+        Assert.Equal("user:sec/ret@example.com:443/?sni=example.com#Hy", link);
+        Assert.Equal("443:443,20000:20010", ports);
+
+        // Ошибка в адресе не должна включать в текст исключения пароль/учётку.
+        var ok = ProxyUriParser.TryParse("socks5://user:TopSecretPass", out _, out var err);
+        Assert.False(ok);
+        Assert.DoesNotContain("TopSecretPass", err ?? string.Empty);
+
+        // SIP002 с %-кодированием base64 (%3D) обязан разбираться.
+        var b64 = Convert.ToBase64String(Encoding.UTF8.GetBytes("aes-256-gcm:MyPass"))
+            .Replace("=", "%3D", StringComparison.Ordinal);
+        var ssOk = ProxyUriParser.TryParse($"ss://{b64}@example.com:8388#SS", out var ss, out var ssErr);
+        Assert.True(ssOk, ssErr);
+        Assert.Equal("aes-256-gcm", ss!.Method);
+        Assert.Equal("MyPass", ss.Credential);
+    }
+
+    [Fact]
+    public void HostsEditor_PruneBackups_preserves_original_when_same_second_suffix_exists()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), $"nz-hosts-prune-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(dir);
+
+        try
+        {
+            var hosts = Path.Combine(dir, "hosts");
+            File.WriteAllText(hosts, "127.0.0.1 localhost\n");
+
+            var original = hosts + ".netzapret-20261203-010000.bak";
+            var second = hosts + ".netzapret-20261203-010000-2.bak";
+            var third = hosts + ".netzapret-20261203-010001.bak";
+            var fourth = hosts + ".netzapret-20261203-010002.bak";
+            var fifth = hosts + ".netzapret-20261203-010003.bak";
+
+            File.WriteAllText(original, "orig");
+            File.WriteAllText(second, "2nd");
+            File.WriteAllText(third, "3rd");
+            File.WriteAllText(fourth, "4th");
+            File.WriteAllText(fifth, "5th");
+
+            HostsEditor.PruneBackups(hosts);
+
+            Assert.True(File.Exists(original), "Исходная копия .bak должна сохраняться, а не удаляться в пользу -2.bak.");
+            Assert.False(File.Exists(second));
+        }
+        finally
+        {
+            try { Directory.Delete(dir, recursive: true); } catch { }
+        }
+    }
+
+    [Fact]
+    public void SynSections_PortsInclude_handles_wildcard_and_SubscriptionHosts_unwraps_happ()
+    {
+        Assert.True(NetZapret.Zapret.SynSections.PortsInclude("*", 443));
+        Assert.True(NetZapret.Zapret.SynSections.PortsInclude("80,*", 8443));
+
+        var hosts = SubscriptionHosts.From(["happ://add/https://panel.example.org/sub/token123"]);
+        Assert.Contains("panel.example.org", hosts);
+    }
+
+    [Fact]
+    public void XhttpSettings_and_Mihomo_handle_edge_values_safely()
+    {
+        var node = XhttpSettings.FromXrayText("""{"scMaxEachPostBytes": 1.5, "xPaddingBytes": {"from": 10, "to": 20}}""");
+        Assert.NotNull(node);
+
+        const string wgNoIp = """
+            proxies:
+              - name: wg-broken
+                type: wireguard
+                server: 1.2.3.4
+                port: 51820
+                private-key: AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=
+                public-key: BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB=
+            """;
+
+        var (servers, errors) = MihomoConfigParser.Parse(wgNoIp);
+        Assert.Empty(servers);
+        Assert.NotEmpty(errors);
+    }
+
+    [Fact]
+    public async Task ServerHealthCache_supports_concurrent_set_and_find()
+    {
+        var cache = ServerHealthCache.Load(Path.Combine(Path.GetTempPath(), $"nz-shc-{Guid.NewGuid():N}.json"));
+
+        var writer = Task.Run(() =>
+        {
+            for (int i = 0; i < 300; i++)
+            {
+                cache.Set(new ServerHealth
+                {
+                    Tag = $"srv-{i % 20}",
+                    Success = i % 2 == 0,
+                    LatencyMs = 42,
+                    CheckedAt = DateTimeOffset.UtcNow,
+                }, () => true);
+            }
+        });
+
+        var reader = Task.Run(() =>
+        {
+            for (int i = 0; i < 300; i++)
+            {
+                _ = cache.Find($"srv-{i % 20}");
+                _ = cache.Dead(2);
+                _ = cache.Count;
+            }
+        });
+
+        await Task.WhenAll(writer, reader);
+        Assert.True(cache.Count > 0);
+    }
 }

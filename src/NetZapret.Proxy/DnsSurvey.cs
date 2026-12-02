@@ -471,13 +471,13 @@ public static class DnsSurvey
         string address, int port, string name, int? nic, CancellationToken cancellationToken)
     {
         var socket = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
-        Bind(socket, nic);
 
         using var limit = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         limit.CancelAfter(Timeout);
 
         try
         {
+            Bind(socket, nic);
             await socket.ConnectAsync(IPAddress.Parse(address), port, limit.Token).ConfigureAwait(false);
         }
         catch (Exception) when (!cancellationToken.IsCancellationRequested)
@@ -581,11 +581,11 @@ public static class DnsSurvey
             ConnectCallback = async (context, cancellationToken) =>
             {
                 var socket = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
-                Bind(socket, nic);
 
                 try
                 {
-                    await socket.ConnectAsync(IPAddress.Parse(address), context.DnsEndPoint.Port, cancellationToken);
+                    Bind(socket, nic);
+                    await socket.ConnectAsync(IPAddress.Parse(address), context.DnsEndPoint.Port, cancellationToken).ConfigureAwait(false);
                     return new NetworkStream(socket, ownsSocket: true);
                 }
                 catch

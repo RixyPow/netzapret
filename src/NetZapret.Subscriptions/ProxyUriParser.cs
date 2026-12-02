@@ -546,7 +546,10 @@ public static class ProxyUriParser
         int at = body.LastIndexOf('@');
         if (at >= 0)
         {
-            var userInfo = Base64.DecodeToString(body[..at]) ?? Uri.UnescapeDataString(body[..at]);
+            // SIP002 допускает percent-кодирование символов base64 (%3D, %2B, %2F):
+            // сначала снимаем %-кодирование, затем пробуем base64.
+            var raw = Uri.UnescapeDataString(body[..at]);
+            var userInfo = Base64.DecodeToString(raw) ?? raw;
             hostPort = body[(at + 1)..];
             (method, password) = SplitMethodPassword(userInfo);
         }
@@ -708,10 +711,10 @@ public static class ProxyUriParser
 
             int colon = text.LastIndexOf(':');
             if (colon < 0)
-                throw new FormatException($"в '{text}' не указан порт");
+                throw new FormatException("в адресе сервера не указан порт");
 
             if (!ushort.TryParse(text[(colon + 1)..], out var port))
-                throw new FormatException($"порт '{text[(colon + 1)..]}' не разбирается");
+                throw new FormatException("порт в адресе сервера не разбирается");
 
             return (text[..colon], port);
         }

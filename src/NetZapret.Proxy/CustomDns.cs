@@ -30,22 +30,42 @@ public static class CustomDns
 {
     public static string DefaultPath => Path.Combine("config", "dns.user.json");
 
+    private sealed record CachedCustomDns(DateTime WriteUtc, long Length, IReadOnlyList<DnsProvider> Providers);
+
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, CachedCustomDns> Cache =
+        new(StringComparer.OrdinalIgnoreCase);
+
     /// <summary>Свои резолверы; пусто, если файла нет или он не читается.</summary>
     public static IReadOnlyList<DnsProvider> Load(string? path = null)
     {
-        var target = path ?? DefaultPath;
+        var target = Path.GetFullPath(path ?? DefaultPath);
 
         try
         {
-            if (!File.Exists(target))
+            var info = new FileInfo(target);
+
+            if (!info.Exists)
+            {
+                Cache.TryRemove(target, out _);
                 return [];
+            }
+
+            if (Cache.TryGetValue(target, out var hit)
+                && hit.WriteUtc == info.LastWriteTimeUtc
+                && hit.Length == info.Length)
+            {
+                return hit.Providers;
+            }
 
             var raw = JsonSerializer.Deserialize<List<Entry>>(File.ReadAllText(target), Json) ?? [];
 
-            return raw
+            var list = raw
                 .Select(e => Build(e.Name, e.Address, e.DohName, e.DohPath, e.Secondary).Provider)
                 .OfType<DnsProvider>()
                 .ToList();
+
+            Cache[target] = new CachedCustomDns(info.LastWriteTimeUtc, info.Length, list);
+            return list;
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
         {

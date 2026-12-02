@@ -1293,11 +1293,36 @@ public static class HostsEditor
             if (start >= 0 && i >= start && i <= end && !nested.Contains(i))
                 continue;
 
-            if (Split(lines[i]) is { } pair && watch.Contains(pair.Name))
-                found.Add($"{pair.Address} {pair.Name}");
+            foreach (var (address, hostName) in SplitAll(lines[i]))
+            {
+                if (watch.Contains(hostName))
+                    found.Add($"{address} {hostName}");
+            }
         }
 
         return found;
+    }
+
+    /// <summary>Адрес и все имена действующей строки (многохостовые строки тоже учитываются).</summary>
+    private static IEnumerable<(string Address, string Name)> SplitAll(string line)
+    {
+        var text = line.Trim().TrimStart('﻿');
+
+        if (text.Length == 0 || text.StartsWith('#'))
+            yield break;
+
+        var hash = text.IndexOf('#');
+
+        if (hash >= 0)
+            text = text[..hash];
+
+        var parts = text.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
+
+        if (parts.Length < 2 || !IPAddress.TryParse(parts[0], out _))
+            yield break;
+
+        for (int i = 1; i < parts.Length; i++)
+            yield return (parts[0], parts[i]);
     }
 
     /// <summary>Адрес и первое имя действующей строки; <c>null</c> — не запись.</summary>
@@ -1449,12 +1474,18 @@ public static class HostsEditor
         {
             var name = Path.GetFileName(path);
             var ours = new System.Text.RegularExpressions.Regex(
-                "^" + System.Text.RegularExpressions.Regex.Escape(name) + @"\.netzapret-\d{8}-\d{6}(?:-\d+)?\.bak$",
+                "^" + System.Text.RegularExpressions.Regex.Escape(name) + @"\.netzapret-(\d{8}-\d{6})(?:-(\d+))?\.bak$",
                 System.Text.RegularExpressions.RegexOptions.IgnoreCase);
 
+            // Сортируем по (метка времени, номер суффикса), где отсутствие суффикса = 1:
+            // лексикографически «-2.bak» стояло бы раньше «.bak» (ASCII '-' < '.') и
+            // могло бы занять место «самой первой» копии, удалив оригинал до NetZapret.
             var copies = Directory.GetFiles(Path.GetDirectoryName(Path.GetFullPath(path))!, name + ".netzapret-*")
-                .Where(file => ours.IsMatch(Path.GetFileName(file)))
-                .OrderBy(file => Path.GetFileName(file), StringComparer.OrdinalIgnoreCase)
+                .Select(file => (File: file, Match: ours.Match(Path.GetFileName(file))))
+                .Where(x => x.Match.Success)
+                .OrderBy(x => x.Match.Groups[1].Value, StringComparer.Ordinal)
+                .ThenBy(x => x.Match.Groups[2].Success && int.TryParse(x.Match.Groups[2].Value, out var n) ? n : 1)
+                .Select(x => x.File)
                 .ToList();
 
             foreach (var stale in copies.Skip(1).SkipLast(BackupsKept))

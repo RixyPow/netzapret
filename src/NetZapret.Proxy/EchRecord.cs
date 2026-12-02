@@ -28,6 +28,11 @@ public static class EchRecord
     /// <summary>Версия ECHConfig, которую умеют браузеры и Cloudflare (draft-13 и далее).</summary>
     private const ushort Version = 0xfe0d;
 
+    private static readonly HttpClient SharedHttp = new(new SocketsHttpHandler
+    {
+        PooledConnectionLifetime = TimeSpan.FromMinutes(2),
+    });
+
     /// <summary>
     /// Общее имя из записи HTTPS имени; <c>null</c> — записи нет, ECH в ней
     /// нет или DoH не ответил.
@@ -44,9 +49,7 @@ public static class EchRecord
             using var limit = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             limit.CancelAfter(timeout);
 
-            using var http = new HttpClient { Timeout = timeout };
-
-            var record = await DohResolver.HttpsRecordAsync(host, http, limit.Token);
+            var record = await DohResolver.HttpsRecordAsync(host, SharedHttp, limit.Token).ConfigureAwait(false);
 
             return record is null ? null : PublicName(record);
         }

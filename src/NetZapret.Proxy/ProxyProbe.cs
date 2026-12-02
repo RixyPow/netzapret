@@ -249,7 +249,7 @@ public sealed class ProxyProbe
                 var own = options with { ListenPort = PortForTesting(options.ListenPort, index) };
                 result = await RunAsync(server, own, cancellationToken).ConfigureAwait(false);
             }
-            catch (Exception ex)
+            catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
             {
                 // Один сервер не вправе оборвать проверку остальных. Любая
                 // его беда — это его отрицательный результат, а не отказ

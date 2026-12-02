@@ -3230,7 +3230,7 @@ public static class BlockCheck
 
     internal static string? HeaderValue(byte[] buffer, int length, string name)
     {
-        var head = System.Text.Encoding.ASCII.GetString(buffer, 0, Math.Min(length, 4096));
+        var head = System.Text.Encoding.ASCII.GetString(buffer, 0, Math.Min(length, 16 * 1024));
 
         foreach (var line in head.Split("\r\n"))
         {
@@ -3283,19 +3283,53 @@ public static class BlockCheck
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             timeout.CancelAfter(Timeout);
 
-            if (via is null)
-                await client.ConnectAsync(host, 80, timeout.Token);
+            if (via is not null)
+            {
+                await client.ConnectAsync(via, 80, timeout.Token).ConfigureAwait(false);
+            }
+            else if (dialled is { Count: > 0 })
+            {
+                Exception? last = null;
+                bool connected = false;
+
+                foreach (var candidate in dialled)
+                {
+                    if (candidate.AddressFamily != AddressFamily.InterNetwork)
+                        continue;
+
+                    try
+                    {
+                        await client.ConnectAsync(candidate, 80, timeout.Token).ConfigureAwait(false);
+                        connected = true;
+                        break;
+                    }
+                    catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
+                    {
+                        last = ex;
+                    }
+                }
+
+                if (!connected)
+                {
+                    if (last is not null)
+                        throw last;
+
+                    await client.ConnectAsync(host, 80, timeout.Token).ConfigureAwait(false);
+                }
+            }
             else
-                await client.ConnectAsync(via, 80, timeout.Token);
+            {
+                await client.ConnectAsync(host, 80, timeout.Token).ConfigureAwait(false);
+            }
 
             var request = System.Text.Encoding.ASCII.GetBytes(
                 $"HEAD / HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\nUser-Agent: NetZapret\r\n\r\n");
 
             var stream = client.GetStream();
-            await stream.WriteAsync(request, timeout.Token);
+            await stream.WriteAsync(request, timeout.Token).ConfigureAwait(false);
 
             var buffer = new byte[512];
-            int read = await stream.ReadAsync(buffer, timeout.Token);
+            int read = await stream.ReadAsync(buffer, timeout.Token).ConfigureAwait(false);
 
             if (read <= 0)
                 return new ProbeOutcome { Ok = false, Elapsed = stopwatch.Elapsed, Detail = "пустой ответ" };

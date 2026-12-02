@@ -181,16 +181,17 @@ public static class XhttpSettings
 
     private static JsonNode? Convert(JsonElement value, Kind kind) => (kind, value.ValueKind) switch
     {
-        (Kind.Range, JsonValueKind.Number) => JsonValue.Create(value.GetInt64()),
+        (Kind.Range, JsonValueKind.Number) when value.TryGetInt64(out var rangeNum) => JsonValue.Create(rangeNum),
         (Kind.Range, JsonValueKind.String) when value.GetString() is { Length: > 0 } text => JsonValue.Create(text),
 
         // Xray пишет диапазон и объектом.
         (Kind.Range, JsonValueKind.Object)
             when value.TryGetProperty("from", out var from) && value.TryGetProperty("to", out var to)
                 && from.ValueKind == JsonValueKind.Number && to.ValueKind == JsonValueKind.Number
-            => JsonValue.Create($"{from.GetInt64()}-{to.GetInt64()}"),
+                && from.TryGetInt64(out var fromNum) && to.TryGetInt64(out var toNum)
+            => JsonValue.Create($"{fromNum}-{toNum}"),
 
-        (Kind.Number, JsonValueKind.Number) => JsonValue.Create(value.GetInt64()),
+        (Kind.Number, JsonValueKind.Number) when value.TryGetInt64(out var number) => JsonValue.Create(number),
         (Kind.Number, JsonValueKind.String) when long.TryParse(value.GetString(), out var number) => JsonValue.Create(number),
         (Kind.Flag, JsonValueKind.True) => JsonValue.Create(true),
         (Kind.Flag, JsonValueKind.False) => JsonValue.Create(false),

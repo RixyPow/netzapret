@@ -393,6 +393,26 @@ public static class HostsFile
     /// применяется, тогда как движок не трогает и его — из-за записи
     /// <c>openai.com</c> строкой выше.
     /// </remarks>
+    private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<
+        IReadOnlyList<(string Name, DesyncBypass Why)>,
+        Dictionary<string, DesyncBypass>> BypassIndexCache = new();
+
+    private static Dictionary<string, DesyncBypass> BuildBypassIndex(IReadOnlyList<(string Name, DesyncBypass Why)> exclusions)
+    {
+        var map = new Dictionary<string, DesyncBypass>(exclusions.Count, StringComparer.OrdinalIgnoreCase);
+
+        // Первое вхождение побеждает — тот же приоритет, что у линейного обхода.
+        foreach (var (name, why) in exclusions)
+        {
+            var zone = name.TrimStart('*', '.');
+
+            if (zone.Length > 0)
+                map.TryAdd(zone, why);
+        }
+
+        return map;
+    }
+
     public static DesyncBypass BypassFor(
         IReadOnlyList<(string Name, DesyncBypass Why)> exclusions,
         string host,
@@ -403,15 +423,18 @@ public static class HostsFile
         if (holes is not null && Holed(holes, host))
             return DesyncBypass.None;
 
-        foreach (var (name, why) in exclusions)
-        {
-            var zone = name.TrimStart('*', '.');
+        if (exclusions.Count == 0 || string.IsNullOrEmpty(host))
+            return DesyncBypass.None;
 
-            if (string.Equals(zone, host, StringComparison.OrdinalIgnoreCase)
-                || host.EndsWith("." + zone, StringComparison.OrdinalIgnoreCase))
-            {
-                return why;
-            }
+        var index = BypassIndexCache.GetValue(exclusions, BuildBypassIndex);
+
+        if (index.TryGetValue(host, out var direct))
+            return direct;
+
+        for (int dot = host.IndexOf('.'); dot >= 0; dot = host.IndexOf('.', dot + 1))
+        {
+            if (index.TryGetValue(host[(dot + 1)..], out var parent))
+                return parent;
         }
 
         return DesyncBypass.None;

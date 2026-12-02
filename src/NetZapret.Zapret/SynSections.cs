@@ -90,6 +90,9 @@ public static class SynSections
     {
         foreach (var raw in spec.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
         {
+            if (raw == "*")
+                return true;
+
             int dash = raw.IndexOf('-');
 
             if (dash < 0)

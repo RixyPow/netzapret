@@ -117,11 +117,15 @@ public static class DnsCryptProbe
             {
                 try
                 {
-                    process.Kill(entireProcessTree: true);
+                    if (!process.HasExited)
+                    {
+                        process.Kill(entireProcessTree: true);
+                        process.WaitForExit(1000);
+                    }
                 }
-                catch (InvalidOperationException)
+                catch (Exception ex) when (ex is InvalidOperationException or System.ComponentModel.Win32Exception)
                 {
-                    // Уже вышел.
+                    // Уже вышел или завершается.
                 }
             }
         }
