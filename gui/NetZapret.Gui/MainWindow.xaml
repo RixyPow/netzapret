@@ -168,6 +168,7 @@
                         <Border Style="{StaticResource RailGroupLine}" />
                         <TextBlock Style="{StaticResource RailGroup}" Text="Прочее" />
                         <RadioButton Style="{StaticResource RailItem}" Content="Оформление" Tag="look" local:MenuIcon.Glyph="&#xE790;" Checked="OnSection" />
+                        <RadioButton Style="{StaticResource RailItem}" Content="Моды" Tag="mods" local:MenuIcon.Glyph="&#xEA86;" Checked="OnSection" />
                         <RadioButton x:Name="RailMore" Style="{StaticResource RailItem}" Content="Ещё" Tag="more" local:MenuIcon.Glyph="&#xE713;" Checked="OnSection" />
                     </StackPanel>
                 </ScrollViewer>

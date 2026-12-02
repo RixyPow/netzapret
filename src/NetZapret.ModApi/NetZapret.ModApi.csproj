@@ -1,0 +1,15 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    Публичный контракт для сторонних и официальных модов NetZapret.
+    Отдельной маленькой сборкой намеренно: внутренности NetZapret.Gui закрыты
+    (internal) и свободно меняются, а этот контракт версионируется явно
+    (ModApiVersion.Current) и остаётся стабильным между выпусками.
+  -->
+  <PropertyGroup>
+    <UseWPF>true</UseWPF>
+    <InvariantGlobalization>false</InvariantGlobalization>
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
+  </PropertyGroup>
+
+</Project>

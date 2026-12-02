@@ -1,0 +1,385 @@
+using System.IO.Compression;
+using System.Net;
+using System.Text;
+using NetZapret.Core.Mods;
+using NetZapret.Supervisor;
+using Xunit;
+
+namespace NetZapret.Core.Tests;
+
+public sealed class ModsTests : IDisposable
+{
+    private readonly string _root = Path.Combine(Path.GetTempPath(), "nz-mods-tests-" + Guid.NewGuid().ToString("N"));
+
+    public ModsTests() => Directory.CreateDirectory(_root);
+
+    public void Dispose()
+    {
+        try
+        {
+            if (Directory.Exists(_root))
+                Directory.Delete(_root, recursive: true);
+        }
+        catch (Exception)
+        {
+        }
+    }
+
+    [Theory]
+    [InlineData("sample-mod", true)]
+    [InlineData("a1", true)]
+    [InlineData("bad_id", false)]
+    [InlineData("UPPER", false)]
+    [InlineData("../escape", false)]
+    [InlineData("x", false)]
+    public void ManifestIdValidation(string id, bool expected) =>
+        Assert.Equal(expected, ModManifest.IsValidId(id));
+
+    [Theory]
+    [InlineData("MyMod.dll", true)]
+    [InlineData("sub/MyMod.dll", true)]
+    [InlineData("../MyMod.dll", false)]
+    [InlineData(@"C:\Windows\evil.dll", false)]
+    [InlineData("MyMod.exe", false)]
+    [InlineData("", false)]
+    public void ManifestEntryValidation(string entry, bool expected) =>
+        Assert.Equal(expected, ModManifest.IsSafeEntry(entry));
+
+    [Fact]
+    public void CatalogOrdersOfficialFirstAndDropsUnsafeEntries()
+    {
+        var validSha = new string('a', 64);
+        var json = $$"""
+        {
+          "format": 1,
+          "mods": [
+            {
+              "id": "approved-b",
+              "name": "B Мод",
+              "author": "Dev",
+              "trust": "approved",
+              "version": "1.0.0",
+              "apiVersion": 1,
+              "downloadUrl": "https://example.com/b.nzmod",
+              "sha256": "{{validSha}}"
+            },
+            {
+              "id": "official-a",
+              "name": "Авторский",
+              "author": "RixyPow",
+              "trust": "official",
+              "version": "1.2.0",
+              "apiVersion": 1,
+              "downloadUrl": "https://example.com/a.nzmod",
+              "sha256": "{{validSha}}",
+              "sourceUrl": "https://github.com/RixyPow/netzapret"
+            },
+            {
+              "id": "no-sha",
+              "name": "Без хэша",
+              "author": "Dev",
+              "trust": "approved",
+              "version": "1.0.0",
+              "apiVersion": 1,
+              "downloadUrl": "https://example.com/nosha.nzmod",
+              "sha256": "1234"
+            },
+            {
+              "id": "http-only",
+              "name": "Небезопасная ссылка",
+              "author": "Dev",
+              "trust": "approved",
+              "version": "1.0.0",
+              "apiVersion": 1,
+              "downloadUrl": "http://example.com/http.nzmod",
+              "sha256": "{{validSha}}"
+            },
+            {
+              "id": "unverified-in-catalog",
+              "name": "Чужой",
+              "author": "Dev",
+              "trust": "unverified",
+              "version": "1.0.0",
+              "apiVersion": 1,
+              "downloadUrl": "https://example.com/u.nzmod",
+              "sha256": "{{validSha}}"
+            }
+          ]
+        }
+        """;
+
+        var mods = ModsCatalog.Parse(json);
+
+        Assert.Equal(2, mods.Count);
+        Assert.Equal("official-a", mods[0].Id);
+        Assert.Equal(ModTrust.Official, mods[0].Trust);
+        Assert.Equal("approved-b", mods[1].Id);
+        Assert.Equal(ModTrust.Approved, mods[1].Trust);
+    }
+
+    [Fact]
+    public async Task CatalogFetchCachesAndFallsBackOffline()
+    {
+        var validSha = new string('b', 64);
+        var payload = $$"""
+        {
+          "format": 1,
+          "mods": [
+            {
+              "id": "cool-mod",
+              "name": "Крутой мод",
+              "author": "RixyPow",
+              "trust": "official",
+              "version": "1.0.0",
+              "apiVersion": 1,
+              "downloadUrl": "https://example.com/cool.nzmod",
+              "sha256": "{{validSha}}"
+            }
+          ]
+        }
+        """;
+
+        var cache = Path.Combine(_root, "runtime", "mods-catalog.json");
+        var local = Path.Combine(_root, "mods", "catalog.json");
+
+        using (var onlineHttp = new HttpClient(new StubHandler(_ => new HttpResponseMessage(HttpStatusCode.OK)
+        {
+            Content = new StringContent(payload, Encoding.UTF8, "application/json"),
+        })))
+        {
+            var online = await ModsCatalog.FetchAsync(CancellationToken.None, "https://example.test/catalog.json", cache, local, onlineHttp);
+            Assert.Equal(ModCatalogSource.Online, online.Source);
+            Assert.Single(online.Mods);
+            Assert.True(File.Exists(cache));
+        }
+
+        using (var offlineHttp = new HttpClient(new StubHandler(_ => throw new HttpRequestException("нет сети"))))
+        {
+            var fallback = await ModsCatalog.FetchAsync(CancellationToken.None, "https://example.test/catalog.json", cache, local, offlineHttp);
+            Assert.Equal(ModCatalogSource.Cache, fallback.Source);
+            Assert.Single(fallback.Mods);
+            Assert.NotNull(fallback.Warning);
+        }
+    }
+
+    [Fact]
+    public void ArchiveInstallPreservesDataAndBlocksZipSlip()
+    {
+        var modsDir = Path.Combine(_root, "mods");
+        var statePath = Path.Combine(_root, "config", "mods.json");
+        var staging = Path.Combine(_root, "runtime", "staging");
+
+        // 1. Установка из вложенной папки архива.
+        var zipV1 = CreateModZip("v1.nzmod", "demo-mod", "1.0.0", "Demo.dll", "payload-v1", wrapFolder: "demo-mod");
+        var r1 = ModInstaller.InstallFromArchive(zipV1, ModTrust.Unverified, false, false, null, modsDir, statePath, staging);
+        Assert.True(r1.Ok, r1.Message);
+        Assert.False(r1.RestartRequired);
+
+        // Сторонний мод не включается сам.
+        var st1 = ModsState.Load(statePath);
+        Assert.False(st1.IsEnabled("demo-mod"));
+
+        // Создаём личные данные мода в data\.
+        var dataFile = Path.Combine(modsDir, "demo-mod", "data", "settings.json");
+        Directory.CreateDirectory(Path.GetDirectoryName(dataFile)!);
+        File.WriteAllText(dataFile, "{\"keep\":true}");
+
+        // 2. Обновление (с вложенным data\ в архиве, который должен быть проигнорирован, чтобы не затереть личный data\).
+        var zipV2 = CreateModZip("v2.nzmod", "demo-mod", "1.1.0", "Demo.dll", "payload-v2", extraEntries: [("data/settings.json", "EVIL")]);
+        var r2 = ModInstaller.InstallFromArchive(zipV2, ModTrust.Official, false, true, "demo-mod", modsDir, statePath, staging);
+        Assert.True(r2.Ok, r2.Message);
+        Assert.Equal("{\"keep\":true}", File.ReadAllText(dataFile));
+
+        var st2 = ModsState.Load(statePath);
+        Assert.True(st2.IsEnabled("demo-mod"));
+        Assert.Equal(ModTrust.Official, st2.TrustOf("demo-mod", r2.EntrySha256));
+
+        // 3. Подмена .dll снимает метку Official и сбрасывает доверие к хэшу.
+        var dllPath = Path.Combine(modsDir, "demo-mod", "Demo.dll");
+        File.WriteAllText(dllPath, "tampered-dll");
+        var tamperedSha = ModInstaller.Sha256File(dllPath);
+        Assert.Equal(ModTrust.Unverified, st2.TrustOf("demo-mod", tamperedSha));
+        Assert.False(st2.IsHashTrusted("demo-mod", tamperedSha));
+
+        // 4. Zip Slip блокируется.
+        var evilZip = CreateModZip("evil.nzmod", "evil-mod", "1.0.0", "Evil.dll", "evil", extraEntries: [("../outside.txt", "boom")]);
+        var rEvil = ModInstaller.InstallFromArchive(evilZip, ModTrust.Unverified, false, false, null, modsDir, statePath, staging);
+        Assert.False(rEvil.Ok);
+        Assert.False(File.Exists(Path.Combine(modsDir, "outside.txt")));
+    }
+
+    [Fact]
+    public async Task CatalogInstallRejectsMismatchedSha256AndAcceptsValid()
+    {
+        var modsDir = Path.Combine(_root, "mods");
+        var statePath = Path.Combine(_root, "config", "mods.json");
+        var staging = Path.Combine(_root, "runtime", "staging");
+
+        var zipPath = CreateModZip("official.nzmod", "net-mod", "1.0.0", "NetMod.dll", "real-bytes");
+        var zipBytes = File.ReadAllBytes(zipPath);
+        var realSha = ModInstaller.Sha256File(zipPath);
+
+        using var http = new HttpClient(new StubHandler(_ => new HttpResponseMessage(HttpStatusCode.OK)
+        {
+            Content = new ByteArrayContent(zipBytes),
+        }));
+
+        var badMod = new CatalogMod
+        {
+            Id = "net-mod",
+            Name = "Сетевой мод",
+            Author = "RixyPow",
+            Trust = ModTrust.Official,
+            Version = "1.0.0",
+            ApiVersion = 1,
+            DownloadUrl = "https://example.test/net-mod.nzmod",
+            Sha256 = new string('0', 64),
+        };
+
+        var failed = await ModInstaller.InstallFromCatalogAsync(badMod, false, null, CancellationToken.None, modsDir, statePath, staging, http);
+        Assert.False(failed.Ok);
+        Assert.Contains("SHA-256", failed.Message);
+        Assert.False(Directory.Exists(Path.Combine(modsDir, "net-mod")));
+
+        var goodMod = badMod with { Sha256 = realSha };
+        var ok = await ModInstaller.InstallFromCatalogAsync(goodMod, false, null, CancellationToken.None, modsDir, statePath, staging, http);
+        Assert.True(ok.Ok, ok.Message);
+        Assert.True(Directory.Exists(Path.Combine(modsDir, "net-mod")));
+
+        var state = ModsState.Load(statePath);
+        Assert.True(state.IsEnabled("net-mod"));
+        Assert.Equal(ModTrust.Official, state.TrustOf("net-mod", ok.EntrySha256));
+    }
+
+    [Fact]
+    public void PendingInstallAndPendingDeleteApplyBeforeLoad()
+    {
+        var modsDir = Path.Combine(_root, "mods");
+        var statePath = Path.Combine(_root, "config", "mods.json");
+        var staging = Path.Combine(_root, "runtime", "staging");
+
+        var zipV1 = CreateModZip("p1.nzmod", "live-mod", "1.0.0", "Live.dll", "v1");
+        Assert.True(ModInstaller.InstallFromArchive(zipV1, ModTrust.Approved, false, true, null, modsDir, statePath, staging).Ok);
+
+        var dataFile = Path.Combine(modsDir, "live-mod", "data", "user.txt");
+        Directory.CreateDirectory(Path.GetDirectoryName(dataFile)!);
+        File.WriteAllText(dataFile, "my-data");
+
+        // Имитация обновления уже загруженного мода — уходит в PendingInstalls.
+        var zipV2 = CreateModZip("p2.nzmod", "live-mod", "2.0.0", "Live.dll", "v2");
+        var staged = ModInstaller.InstallFromArchive(zipV2, ModTrust.Approved, isCurrentlyLoaded: true, enableAfterInstall: true, null, modsDir, statePath, staging);
+        Assert.True(staged.Ok);
+        Assert.True(staged.RestartRequired);
+        Assert.Equal("v1", File.ReadAllText(Path.Combine(modsDir, "live-mod", "Live.dll")));
+
+        // При следующем старте ApplyPending заменяет файлы и сохраняет data\.
+        var log = ModInstaller.ApplyPending(modsDir, statePath);
+        Assert.NotEmpty(log);
+        Assert.Equal("v2", File.ReadAllText(Path.Combine(modsDir, "live-mod", "Live.dll")));
+        Assert.Equal("my-data", File.ReadAllText(dataFile));
+
+        // Имитация удаления загруженного мода -> PendingDeletes -> ApplyPending.
+        var del = ModInstaller.Uninstall("live-mod", isCurrentlyLoaded: true, modsDir, statePath);
+        Assert.True(del.Ok);
+        Assert.True(del.RestartRequired);
+        Assert.True(Directory.Exists(Path.Combine(modsDir, "live-mod")));
+
+        ModInstaller.ApplyPending(modsDir, statePath);
+        Assert.False(Directory.Exists(Path.Combine(modsDir, "live-mod")));
+        Assert.False(ModsState.Load(statePath).IsEnabled("live-mod"));
+    }
+
+    [Fact]
+    public void CrashGuardDetectsUnfinishedStartup()
+    {
+        var lockPath = Path.Combine(_root, "runtime", "mods-loading.lock");
+
+        Assert.Null(ModCrashGuard.ConsumePreviousCrash(lockPath));
+
+        ModCrashGuard.BeginMod("broken-mod", lockPath);
+        Assert.True(File.Exists(lockPath));
+
+        // Имитируем аварийный выход без FinishAll.
+        var culprit = ModCrashGuard.ConsumePreviousCrash(lockPath);
+        Assert.Equal("broken-mod", culprit);
+        Assert.False(File.Exists(lockPath));
+
+        // Нормальный цикл снимает маркер.
+        ModCrashGuard.BeginMod("good-mod", lockPath);
+        ModCrashGuard.FinishAll(lockPath);
+        Assert.Null(ModCrashGuard.ConsumePreviousCrash(lockPath));
+    }
+
+    [Fact]
+    public void SupportReportIncludesModsSummaryWhenInstalled()
+    {
+        var modsDir = Path.Combine(_root, "mods");
+        var statePath = Path.Combine(_root, "config", "mods.json");
+        var staging = Path.Combine(_root, "runtime", "staging");
+        var zip = CreateModZip("rep.nzmod", "report-mod", "1.0.0", "ReportMod.dll", "abc");
+
+        Assert.True(ModInstaller.InstallFromArchive(zip, ModTrust.Unverified, false, false, null, modsDir, statePath, staging).Ok);
+
+        var report = SupportReport.Create("1.7.0", root: _root, directory: Path.Combine(_root, "reports"), machine: false);
+        Assert.Contains("mods.txt", report.Files);
+
+        using var archive = ZipFile.OpenRead(report.Path);
+        var entry = archive.GetEntry("mods.txt");
+        Assert.NotNull(entry);
+
+        using var reader = new StreamReader(entry!.Open());
+        var text = reader.ReadToEnd();
+        Assert.Contains("report-mod", text);
+        Assert.Contains("Unverified", text);
+    }
+
+    private string CreateModZip(
+        string fileName,
+        string id,
+        string version,
+        string entryDll,
+        string dllContent,
+        string? wrapFolder = null,
+        (string Path, string Content)[]? extraEntries = null)
+    {
+        var path = Path.Combine(_root, fileName);
+        var prefix = string.IsNullOrEmpty(wrapFolder) ? string.Empty : wrapFolder.TrimEnd('/') + "/";
+
+        var manifest = $$"""
+        {
+          "id": "{{id}}",
+          "name": "Тестовый {{id}}",
+          "version": "{{version}}",
+          "author": "Tester",
+          "description": "Описание",
+          "apiVersion": 1,
+          "entry": "{{entryDll}}"
+        }
+        """;
+
+        using var zip = ZipFile.Open(path, ZipArchiveMode.Create);
+        WriteZipEntry(zip, prefix + "mod.json", manifest);
+        WriteZipEntry(zip, prefix + entryDll, dllContent);
+
+        if (extraEntries is not null)
+        {
+            foreach (var (entryPath, content) in extraEntries)
+                WriteZipEntry(zip, prefix + entryPath, content);
+        }
+
+        return path;
+    }
+
+    private static void WriteZipEntry(ZipArchive zip, string path, string content)
+    {
+        var entry = zip.CreateEntry(path);
+        using var writer = new StreamWriter(entry.Open(), new UTF8Encoding(false));
+        writer.Write(content);
+    }
+
+    private sealed class StubHandler(Func<HttpRequestMessage, HttpResponseMessage> respond) : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) =>
+            Task.FromResult(respond(request));
+    }
+}

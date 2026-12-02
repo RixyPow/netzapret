@@ -38,6 +38,7 @@ public sealed class ViewsLoadTests
         { "Диагностика", () => new DoctorView() },
         { "Наблюдение", () => new WatchView() },
         { "Оформление", () => new AppearanceView() },
+        { "Моды", () => new ModsView() },
         { "Ещё", () => new MoreView() },
         { "Первый запуск", () => new OnboardingView() },
     };

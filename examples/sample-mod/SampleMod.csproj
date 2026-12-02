@@ -1,0 +1,26 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    Образец мода для NetZapret.
+    EnableDynamicLoading копирует нужные зависимости рядом с .dll и создаёт .deps.json.
+    Ссылка на NetZapret.ModApi помечена Private=false и ExcludeAssets=runtime:
+    контракт всегда берётся из самого NetZapret.exe, класть его в архив мода не нужно.
+  -->
+  <PropertyGroup>
+    <UseWPF>true</UseWPF>
+    <InvariantGlobalization>false</InvariantGlobalization>
+    <EnableDynamicLoading>true</EnableDynamicLoading>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\NetZapret.ModApi\NetZapret.ModApi.csproj">
+      <Private>false</Private>
+      <ExcludeAssets>runtime</ExcludeAssets>
+    </ProjectReference>
+  </ItemGroup>
+
+  <ItemGroup>
+    <None Include="mod.json" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+
+</Project>

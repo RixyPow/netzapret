@@ -63,6 +63,7 @@ public static class UpdateInstaller
     public static IReadOnlyList<string> Preserved { get; } =
     [
         Path.Combine("config", "netzapret.json"),
+        Path.Combine("config", "mods.json"),
         Path.Combine("config", "rules.user.yaml"),
         Path.Combine("config", "addresses.yaml"),
         Path.Combine("config", "catalog.yaml"),

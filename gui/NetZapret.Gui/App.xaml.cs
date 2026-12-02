@@ -23,6 +23,12 @@ public partial class App : Application
     /// Увидеть это можно было только в планировщике: окно с жалобой в сеансе
     /// автозапуска показывать некому.
     /// </remarks>
+    /// <summary>Ключ: дождаться выхода прежнего процесса окна при перезапуске после правки модов.</summary>
+    internal const string WaitExitSwitch = "--wait-exit";
+
+    /// <summary>Ключ: сразу открыть указанный раздел окна после запуска.</summary>
+    internal const string OpenSectionSwitch = "--open";
+
     private static readonly HashSet<string> Known = new(StringComparer.Ordinal)
     {
         SupervisorHost.Switch,      // --supervisor
@@ -31,6 +37,9 @@ public partial class App : Application
         TrayIcon.Switch,            // --tray
         Headless.StartSwitch,       // --start
         Views.UpdateApplyWindow.Switch, // --apply-update: окно подмены файлов
+        Mods.ModRuntime.NoModsSwitch,   // --no-mods: безопасный запуск без модов
+        WaitExitSwitch,                 // --wait-exit=<pid>: дождаться закрытия прежнего окна
+        OpenSectionSwitch,              // --open=<раздел>: открыть раздел после запуска
 
         // Разбираются супервизором: он получает ту же командную строку.
         "--no-proxy",
@@ -145,6 +154,10 @@ public partial class App : Application
 
             return;
         }
+
+        // Перезапуск окна (например, после удаления или обновления загруженного мода):
+        // ждём, пока прежнее окно освободит мьютекс и выгрузит .dll, не трогая движки.
+        WaitForPreviousWindowIfRequested(e.Args);
 
         // Интерфейс — в одном экземпляре. Автозапуск и запуск руками иначе
         // дают две иконки в трее и два окна, каждое со своим опросом
@@ -307,6 +320,17 @@ public partial class App : Application
         // Найдено 24.09, когда меню трея стало брать цвета темы.
         Themes.Apply(AppSettings.Load(AppSettings.DefaultPath).Theme);
 
+        // Моды загружаются после темы и до создания окна: их вкладки сразу
+        // попадают в боковое меню, а отложенные удаления/обновления срабатывают
+        // до загрузки любых сторонних сборок.
+        Mods.ModRuntime.AttachApplicationHost(section => Dispatcher.Invoke(() =>
+        {
+            TrayIcon.Show();
+            Windows.OfType<MainWindow>().FirstOrDefault()?.Open(section);
+        }));
+        Themes.Changed += Mods.ModRuntime.Current.NotifyThemeChanged;
+        Mods.ModRuntime.Current.Startup(noMods: e.Args.Contains(Mods.ModRuntime.NoModsSwitch));
+
         // «Замерить все» само через минуту — если включено в «Настройках
         // туннеля» (владелец 07.10). И при запуске в трей, и с окном.
         StartupSweep.Start();
@@ -340,7 +364,11 @@ public partial class App : Application
             return;
         }
 
-        new MainWindow().Show();
+        var main = new MainWindow();
+        main.Show();
+
+        if (ArgValue(e.Args, OpenSectionSwitch) is { Length: > 0 } initialSection)
+            main.Open(initialSection);
 
         // Поиск обновления — раз за процесс, из приложения (StartupUpdate).
         _ = StartupUpdate.RunAsync(tray: false);
@@ -531,6 +559,9 @@ public partial class App : Application
 
     protected override void OnExit(ExitEventArgs e)
     {
+        Themes.Changed -= Mods.ModRuntime.Current.NotifyThemeChanged;
+        Mods.ModRuntime.Current.ShutdownAll();
+
         // Замер при запуске мог ещё идти — его пробник не должен пережить окно.
         StartupSweep.Stop();
 
@@ -538,6 +569,72 @@ public partial class App : Application
         SingleInstance.Release();
 
         base.OnExit(e);
+    }
+
+    /// <summary>
+    /// Перезапускает только процесс окна, не останавливая супервизор и движки.
+    /// Нужно для полной выгрузки, удаления или обновления загруженных сборок модов.
+    /// </summary>
+    internal static bool RestartWindow(string? openSection = "mods")
+    {
+        try
+        {
+            var exe = Environment.ProcessPath;
+
+            if (string.IsNullOrEmpty(exe) || !File.Exists(exe))
+                return false;
+
+            var args = $"{WaitExitSwitch}={Environment.ProcessId}";
+
+            if (!string.IsNullOrWhiteSpace(openSection))
+                args += $" {OpenSectionSwitch}={openSection}";
+
+            System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
+            {
+                FileName = exe,
+                Arguments = args,
+                WorkingDirectory = Environment.CurrentDirectory,
+                UseShellExecute = false,
+            });
+
+            Exiting = true;
+            Current.Shutdown(0);
+            return true;
+        }
+        catch (Exception ex)
+        {
+            Journal.Write("моды", "перезапустить окно не вышло: " + ex.GetBaseException().Message);
+            return false;
+        }
+    }
+
+    private static string? ArgValue(string[] args, string key)
+    {
+        var prefix = key + "=";
+
+        foreach (var arg in args)
+        {
+            if (arg.StartsWith(prefix, StringComparison.Ordinal))
+                return arg[prefix.Length..];
+        }
+
+        return null;
+    }
+
+    private static void WaitForPreviousWindowIfRequested(string[] args)
+    {
+        if (ArgValue(args, WaitExitSwitch) is not { } raw || !int.TryParse(raw, out int pid) || pid <= 0)
+            return;
+
+        try
+        {
+            using var previous = System.Diagnostics.Process.GetProcessById(pid);
+            previous.WaitForExit(10_000);
+        }
+        catch (Exception)
+        {
+            // Прежний процесс уже вышел.
+        }
     }
 
     /// <summary>

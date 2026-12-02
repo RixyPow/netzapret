@@ -278,6 +278,12 @@ for %%T in (sloyka1 sloyka2 sloyka3 blissfield fish) do (
 )
 copy /y "%ROOT%themes\README.md" "%STAGE%\themes\" >nul
 
+rem Mods: only the official catalog snapshot and the format guide. Installed
+rem mods in mods\<id>\ are personal and never travel with a release archive.
+mkdir "%STAGE%\mods" 2>nul
+copy /y "%ROOT%mods\catalog.json" "%STAGE%\mods\" >nul
+copy /y "%ROOT%mods\README.md" "%STAGE%\mods\" >nul
+
 rem The service catalogue: seven sets of proxy addresses for services that
 rem shut Russia out themselves. Without it that whole section is missing for
 rem anyone who has no separate Zapret installation - and those are exactly
@@ -324,7 +330,7 @@ rem so these files should never be here - but testing happens in the unpacked
 rem folder, and config\netzapret.json holds a subscription link, which is a
 rem password. A leaked release cannot be recalled, so this is checked rather
 rem than assumed.
-for %%F in ("%STAGE%\config\netzapret.json" "%STAGE%\config\subscriptions.json" "%STAGE%\config\rules.user.yaml") do (
+for %%F in ("%STAGE%\config\netzapret.json" "%STAGE%\config\subscriptions.json" "%STAGE%\config\rules.user.yaml" "%STAGE%\config\mods.json") do (
     if exist "%%~F" (
         echo.
         echo Refusing to archive: %%~nxF is personal and must not ship.

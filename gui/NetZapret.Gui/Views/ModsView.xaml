@@ -1,0 +1,317 @@
+<UserControl x:Class="NetZapret.Gui.Views.ModsView"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:gui="clr-namespace:NetZapret.Gui"
+             Background="{DynamicResource Chrome}"
+             AllowDrop="True"
+             DragOver="OnDragOver"
+             Drop="OnDropFile">
+
+    <UserControl.Resources>
+        <!-- Переключатель подвкладок «Каталог / Установленные»: рамка 1,5 и чётные отступы. -->
+        <Style x:Key="ModSegment" TargetType="RadioButton">
+            <Setter Property="FontFamily" Value="{DynamicResource UiFont}" />
+            <Setter Property="FontSize" Value="13" />
+            <Setter Property="Foreground" Value="{DynamicResource Muted}" />
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="Focusable" Value="False" />
+            <Setter Property="Padding" Value="16,8" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="RadioButton">
+                        <Border x:Name="Box"
+                                Background="{DynamicResource Raised}"
+                                BorderBrush="{DynamicResource Border}"
+                                BorderThickness="1.5"
+                                CornerRadius="10"
+                                Padding="{TemplateBinding Padding}">
+                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" />
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Box" Property="BorderBrush" Value="{DynamicResource Muted}" />
+                            </Trigger>
+                            <Trigger Property="IsChecked" Value="True">
+                                <Setter TargetName="Box" Property="Background" Value="{DynamicResource Surface}" />
+                                <Setter TargetName="Box" Property="BorderBrush" Value="{DynamicResource Accent}" />
+                                <Setter Property="Foreground" Value="{DynamicResource Text}" />
+                                <Setter Property="FontWeight" Value="SemiBold" />
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+    </UserControl.Resources>
+
+    <ScrollViewer Style="{StaticResource PageScroll}" Padding="32,28,32,28">
+        <StackPanel>
+
+            <!-- Шапка: заголовок, подсказка и основные действия. -->
+            <Grid>
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+
+                <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center">
+                    <TextBlock Text="Моды" Style="{StaticResource Title}" VerticalAlignment="Center" />
+                    <ContentControl Style="{StaticResource Info}" Margin="4,0,0,0"
+                                    Content="В каталоге собраны авторские и одобренные моды с проверкой контрольной суммы SHA-256.&#x0a;&#x0a;Сторонние моды (.nzmod или .zip) можно поставить из файла или положить в папку mods\ на свой страх и риск. Они запускаются с правами администратора и требуют подтверждения перед включением.&#x0a;&#x0a;Запуск без модов на случай сбоя: NetZapret.exe --no-mods." />
+                </StackPanel>
+
+                <WrapPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center" Margin="16,0,0,0">
+                    <Button Style="{StaticResource Primary}" Content="Установить из файла…"
+                            gui:ButtonGlyph.Lead="&#xE8E5;" Padding="16,8" Margin="0,0,8,0"
+                            Click="OnInstallFromFile"
+                            ToolTip="Установить сторонний мод из архива .nzmod или .zip (можно также перетащить файл сюда)" />
+                    <Button Style="{StaticResource Ghost}" Content="Папка модов"
+                            gui:ButtonGlyph.Lead="&#xE8B7;" Padding="14,8" Margin="0,0,8,0"
+                            Click="OnOpenFolder"
+                            ToolTip="Открыть папку mods\ в проводнике" />
+                    <Button x:Name="RefreshButton" Style="{StaticResource Ghost}" Content="Обновить"
+                            gui:ButtonGlyph.Lead="&#xE72C;" Padding="14,8"
+                            Click="OnRefresh"
+                            ToolTip="Перечитать папку модов и обновить официальный каталог с GitHub" />
+                </WrapPanel>
+            </Grid>
+
+            <!-- Строка итога последнего действия — в покое скрыта. -->
+            <TextBlock x:Name="Status" Style="{StaticResource Caption}" Margin="4,12,0,0"
+                       TextWrapping="Wrap" Visibility="Collapsed" />
+
+            <!-- Баннер безопасного режима (ключ без модов или автоматический предохранитель). -->
+            <gui:Card x:Name="SafeModeBanner" Style="{StaticResource Card}" Margin="0,16,0,0"
+                      BorderBrush="{DynamicResource Warn}" Visibility="Collapsed">
+                <Grid>
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+
+                    <Border Grid.Column="0" Style="{StaticResource IconTile}" BorderBrush="{DynamicResource Warn}"
+                            Margin="0,0,14,0" VerticalAlignment="Center">
+                        <TextBlock Style="{StaticResource TileGlyph}" Text="&#xE7BA;" Foreground="{DynamicResource Warn}" />
+                    </Border>
+
+                    <StackPanel Grid.Column="1" VerticalAlignment="Center" Margin="0,0,14,0">
+                        <TextBlock Text="Безопасный режим: моды отключены" FontWeight="SemiBold" />
+                        <TextBlock x:Name="SafeModeText" Style="{StaticResource Caption}" Margin="0,4,0,0" TextWrapping="Wrap" />
+                    </StackPanel>
+
+                    <Button Grid.Column="2" Style="{StaticResource Ghost}" Content="Перезапустить обычно"
+                            Padding="14,8" VerticalAlignment="Center" Click="OnRestartWindow" />
+                </Grid>
+            </gui:Card>
+
+            <!-- Баннер необходимости перезапуска окна (без остановки движков). -->
+            <gui:Card x:Name="RestartBanner" Style="{StaticResource Card}" Margin="0,16,0,0"
+                      BorderBrush="{DynamicResource Accent}" Visibility="Collapsed">
+                <Grid>
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+
+                    <StackPanel Grid.Column="0" VerticalAlignment="Center" Margin="0,0,14,0">
+                        <TextBlock Text="Нужен перезапуск окна" FontWeight="SemiBold" />
+                        <TextBlock Style="{StaticResource Caption}" Margin="0,4,0,0" TextWrapping="Wrap"
+                                   Text="Часть изменений загруженных модов применится после перезапуска окна. Работающий обход и соединения при этом не прервутся." />
+                    </StackPanel>
+
+                    <Button Grid.Column="1" Style="{StaticResource Primary}" Content="Перезапустить окно"
+                            Padding="16,8" VerticalAlignment="Center" Click="OnRestartWindow" />
+                </Grid>
+            </gui:Card>
+
+            <!-- Подвкладки и поиск. -->
+            <Grid Margin="0,18,0,0">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="*" />
+                </Grid.ColumnDefinitions>
+
+                <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center">
+                    <RadioButton x:Name="CatalogTab" GroupName="ModSectionTabs" Style="{StaticResource ModSegment}"
+                                 Content="Каталог" Margin="0,0,8,0" Checked="OnTabSwitch" />
+                    <RadioButton x:Name="InstalledTab" GroupName="ModSectionTabs" Style="{StaticResource ModSegment}"
+                                 Content="Установленные" Checked="OnTabSwitch" />
+                </StackPanel>
+
+                <TextBox x:Name="SearchBox" Grid.Column="1" Margin="16,0,0,0" VerticalAlignment="Center"
+                         gui:Hint.Text="Поиск по названию, автору или описанию"
+                         TextChanged="OnSearchChanged" />
+            </Grid>
+
+            <!-- Каталог авторских и одобренных модов. -->
+            <StackPanel x:Name="CatalogPanel" Margin="0,16,0,0">
+                <TextBlock x:Name="CatalogNote" Style="{StaticResource Caption}" Margin="4,0,0,12"
+                           TextWrapping="Wrap" Visibility="Collapsed" />
+
+                <ItemsControl x:Name="CatalogList" Focusable="False">
+                    <ItemsControl.ItemTemplate>
+                        <DataTemplate>
+                            <gui:Card Style="{StaticResource Card}" Margin="0,0,0,10">
+                                <Grid>
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="Auto" />
+                                    </Grid.ColumnDefinitions>
+
+                                    <StackPanel Grid.Column="0" VerticalAlignment="Center" Margin="0,0,16,0">
+                                        <WrapPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                            <TextBlock Text="{Binding Name}" FontWeight="SemiBold" FontSize="14"
+                                                       VerticalAlignment="Center" Margin="0,0,8,0" />
+                                            <TextBlock Text="{Binding VersionText}" Style="{StaticResource Mono}"
+                                                       Foreground="{DynamicResource Muted}" VerticalAlignment="Center"
+                                                       Margin="0,0,8,0" />
+                                            <Border Background="{DynamicResource Raised}"
+                                                    BorderBrush="{Binding TrustBrush}" BorderThickness="1.5"
+                                                    CornerRadius="6" Padding="8,2" VerticalAlignment="Center">
+                                                <TextBlock Text="{Binding TrustLabel}" FontSize="11"
+                                                           Foreground="{Binding TrustBrush}" />
+                                            </Border>
+                                        </WrapPanel>
+
+                                        <TextBlock Text="{Binding MetaLine}" Style="{StaticResource Caption}"
+                                                   Margin="0,4,0,0" TextWrapping="Wrap" />
+
+                                        <TextBlock Text="{Binding Description}" Margin="0,6,0,0" TextWrapping="Wrap"
+                                                   Visibility="{Binding DescriptionShown}" />
+
+                                        <TextBlock Text="{Binding ApiWarning}" Style="{StaticResource Caption}"
+                                                   Foreground="{DynamicResource Warn}" Margin="0,6,0,0"
+                                                   TextWrapping="Wrap" Visibility="{Binding ApiWarningShown}" />
+                                    </StackPanel>
+
+                                    <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+                                        <Button Style="{StaticResource Ghost}" Content="Исходники"
+                                                Padding="12,8" Margin="0,0,8,0"
+                                                Tag="{Binding SourceUrl}" Click="OnOpenSource"
+                                                Visibility="{Binding SourceShown}"
+                                                ToolTip="Открыть страницу исходного кода в браузере" />
+
+                                        <Button Style="{StaticResource Primary}" Content="{Binding ActionLabel}"
+                                                gui:ButtonGlyph.Lead="&#xE896;" Padding="16,8"
+                                                Tag="{Binding Id}" IsEnabled="{Binding ActionEnabled}"
+                                                Click="OnInstallCatalogMod"
+                                                Visibility="{Binding PrimaryActionShown}" />
+
+                                        <Button Style="{StaticResource Ghost}" Content="{Binding ActionLabel}"
+                                                Padding="14,8" IsEnabled="False"
+                                                Visibility="{Binding InstalledActionShown}" />
+                                    </StackPanel>
+                                </Grid>
+                            </gui:Card>
+                        </DataTemplate>
+                    </ItemsControl.ItemTemplate>
+                </ItemsControl>
+
+                <gui:Card x:Name="CatalogEmpty" Style="{StaticResource Card}" Visibility="Collapsed">
+                    <StackPanel>
+                        <TextBlock x:Name="CatalogEmptyTitle" FontWeight="SemiBold"
+                                   Text="В официальном каталоге пока нет модов" />
+                        <TextBlock x:Name="CatalogEmptyHint" Style="{StaticResource Caption}" Margin="0,6,0,0"
+                                   TextWrapping="Wrap"
+                                   Text="Авторские и одобренные моды появятся здесь по мере добавления в каталог. Сторонний архив (.nzmod или .zip) можно поставить кнопкой «Установить из файла…» или перетащить в это окно." />
+                    </StackPanel>
+                </gui:Card>
+            </StackPanel>
+
+            <!-- Установленные моды. -->
+            <StackPanel x:Name="InstalledPanel" Margin="0,16,0,0" Visibility="Collapsed">
+                <ItemsControl x:Name="InstalledList" Focusable="False">
+                    <ItemsControl.ItemTemplate>
+                        <DataTemplate>
+                            <gui:Card Style="{StaticResource Card}" Margin="0,0,0,10">
+                                <Grid>
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="Auto" />
+                                    </Grid.ColumnDefinitions>
+
+                                    <StackPanel Grid.Column="0" VerticalAlignment="Center" Margin="0,0,16,0">
+                                        <WrapPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                            <TextBlock Text="{Binding Name}" FontWeight="SemiBold" FontSize="14"
+                                                       VerticalAlignment="Center" Margin="0,0,8,0" />
+                                            <TextBlock Text="{Binding VersionText}" Style="{StaticResource Mono}"
+                                                       Foreground="{DynamicResource Muted}" VerticalAlignment="Center"
+                                                       Margin="0,0,8,0" />
+                                            <Border Background="{DynamicResource Raised}"
+                                                    BorderBrush="{Binding TrustBrush}" BorderThickness="1.5"
+                                                    CornerRadius="6" Padding="8,2" Margin="0,3,6,0"
+                                                    VerticalAlignment="Center">
+                                                <TextBlock Text="{Binding TrustLabel}" FontSize="11"
+                                                           Foreground="{Binding TrustBrush}" />
+                                            </Border>
+                                            <Border Background="{DynamicResource Raised}"
+                                                    BorderBrush="{Binding StateBrush}" BorderThickness="1.5"
+                                                    CornerRadius="6" Padding="8,2" Margin="0,3,0,0"
+                                                    VerticalAlignment="Center">
+                                                <TextBlock Text="{Binding StateLabel}" FontSize="11"
+                                                           Foreground="{Binding StateBrush}" />
+                                            </Border>
+                                        </WrapPanel>
+
+                                        <TextBlock Text="{Binding AuthorLine}" Style="{StaticResource Caption}"
+                                                   Margin="0,4,0,0" TextWrapping="Wrap" />
+
+                                        <TextBlock Text="{Binding Description}" Margin="0,6,0,0" TextWrapping="Wrap"
+                                                   Visibility="{Binding DescriptionShown}" />
+
+                                        <TextBlock Text="{Binding NoteText}" Style="{StaticResource Caption}"
+                                                   Foreground="{Binding NoteBrush}" Margin="0,6,0,0"
+                                                   TextWrapping="Wrap" Visibility="{Binding NoteShown}" />
+                                    </StackPanel>
+
+                                    <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+                                        <Button Style="{StaticResource Ghost}" Content="Открыть"
+                                                gui:ButtonGlyph.Lead="&#xE8A7;" Padding="12,8" Margin="0,0,8,0"
+                                                Tag="{Binding FirstTabKey}" Click="OnOpenModTab"
+                                                Visibility="{Binding OpenTabShown}"
+                                                ToolTip="Перейти на вкладку мода" />
+
+                                        <Button Style="{StaticResource Ghost}" Content="Настройки"
+                                                gui:ButtonGlyph.Lead="&#xE713;" Padding="12,8" Margin="0,0,8,0"
+                                                Tag="{Binding Id}" Click="OnModSettings"
+                                                Visibility="{Binding SettingsShown}"
+                                                ToolTip="Открыть настройки мода" />
+
+                                        <Button Style="{StaticResource Primary}" Content="{Binding UpdateLabel}"
+                                                gui:ButtonGlyph.Lead="&#xE896;" Padding="12,8" Margin="0,0,8,0"
+                                                Tag="{Binding Id}" Click="OnUpdateInstalledMod"
+                                                Visibility="{Binding UpdateShown}" />
+
+                                        <Button Style="{StaticResource Ghost}" Content="Удалить"
+                                                gui:ButtonGlyph.Lead="&#xE74D;" Padding="12,8" Margin="0,0,12,0"
+                                                Tag="{Binding Id}" IsEnabled="{Binding CanDelete}"
+                                                Click="OnDeleteMod" />
+
+                                        <ToggleButton Style="{StaticResource Switch}"
+                                                      IsChecked="{Binding Enabled, Mode=OneWay}"
+                                                      IsEnabled="{Binding CanToggle}"
+                                                      Tag="{Binding Id}"
+                                                      Click="OnToggleMod"
+                                                      ToolTip="Включить или выключить мод" />
+                                    </StackPanel>
+                                </Grid>
+                            </gui:Card>
+                        </DataTemplate>
+                    </ItemsControl.ItemTemplate>
+                </ItemsControl>
+
+                <gui:Card x:Name="InstalledEmpty" Style="{StaticResource Card}" Visibility="Collapsed">
+                    <StackPanel>
+                        <TextBlock x:Name="InstalledEmptyTitle" FontWeight="SemiBold"
+                                   Text="Установленных модов нет" />
+                        <TextBlock x:Name="InstalledEmptyHint" Style="{StaticResource Caption}" Margin="0,6,0,0"
+                                   TextWrapping="Wrap"
+                                   Text="Скачайте одобренный мод на вкладке «Каталог» или установите свой архив (.nzmod / .zip) кнопкой выше." />
+                    </StackPanel>
+                </gui:Card>
+            </StackPanel>
+
+        </StackPanel>
+    </ScrollViewer>
+</UserControl>

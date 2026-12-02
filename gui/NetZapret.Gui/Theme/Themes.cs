@@ -38,6 +38,18 @@ public static class Themes
     /// <summary>Применённая сейчас тема.</summary>
     public static string Current { get; private set; } = DefaultId;
 
+    /// <summary>Тёмная ли сейчас палитра окна (по яркости подложки BackdropColor).</summary>
+    public static bool IsDark
+    {
+        get
+        {
+            if (Application.Current?.TryFindResource("BackdropColor") is Color c)
+                return new ThemeColor(c.A, c.R, c.G, c.B).Luminance <= 0.4;
+
+            return !string.Equals(Current, "light", StringComparison.OrdinalIgnoreCase);
+        }
+    }
+
     /// <summary>
     /// Применённая тема сама просит «Главную» на всю ширину (<see cref="Theme.HomeWide"/>);
     /// выбор человека для темы — в <see cref="AppSettings.HomeWide"/>.

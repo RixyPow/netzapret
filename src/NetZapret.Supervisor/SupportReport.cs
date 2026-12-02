@@ -198,6 +198,9 @@ public static class SupportReport
         if (speed.Count > 0)
             parts.Add(("speed.txt", SpeedHistory.Describe(speed)));
 
+        if (ModsSummary(root) is { } mods)
+            parts.Add(("mods.txt", mods));
+
         var folder = directory ?? At(root, DefaultDirectory);
         Directory.CreateDirectory(folder);
 
@@ -215,6 +218,44 @@ public static class SupportReport
         }
 
         return new SupportReportResult(path, parts.Select(p => p.Name).ToList());
+    }
+
+    private static string? ModsSummary(string? root)
+    {
+        var installed = Core.Mods.ModDiscovery.Scan(At(root, Core.Mods.ModDiscovery.DefaultDirectory));
+
+        if (installed.Count == 0)
+            return null;
+
+        var state = Core.Mods.ModsState.Load(At(root, Core.Mods.ModsState.DefaultPath));
+        var sb = new StringBuilder();
+        sb.AppendLine($"Установлено модов: {installed.Count}");
+        sb.AppendLine();
+
+        foreach (var mod in installed)
+        {
+            var m = mod.Manifest;
+            var trust = state.TrustOf(mod.Id, mod.EntrySha256);
+            bool enabled = state.IsEnabled(mod.Id);
+            bool hashOk = state.IsHashTrusted(mod.Id, mod.EntrySha256);
+
+            sb.Append($"- {mod.Id}");
+
+            if (m is not null)
+                sb.Append($" ({m.Name}, v{m.Version}, автор: {m.Author}, api: {m.ApiVersion})");
+
+            sb.Append($" | доверие: {trust} | включён: {(enabled ? "да" : "нет")} | хэш подтверждён: {(hashOk ? "да" : "нет")}");
+
+            if (mod.EntrySha256 is { Length: >= 12 } sha)
+                sb.Append($" | sha256: {sha[..12]}…");
+
+            if (mod.Problem is not null)
+                sb.Append($" | ошибка: {mod.Problem}");
+
+            sb.AppendLine();
+        }
+
+        return sb.ToString();
     }
 
     private static string Summary(

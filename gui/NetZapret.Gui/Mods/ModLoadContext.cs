@@ -1,0 +1,83 @@
+using System.IO;
+using System.Reflection;
+using System.Runtime.Loader;
+
+namespace NetZapret.Gui.Mods;
+
+/// <summary>
+/// Изолированный контекст загрузки сборок одного мода.
+/// </summary>
+/// <remarks>
+/// <para>
+/// Контракт <c>NetZapret.ModApi</c> и сборки WPF/системы берутся из общего
+/// контекста хоста (<see cref="AssemblyLoadContext.Default"/>): тогда интерфейс
+/// <see cref="NetZapret.ModApi.IMod"/> и элементы <c>FrameworkElement</c>
+/// совпадают по типам и в обычной сборке, и при <c>PublishSingleFile=true</c>.
+/// </para>
+/// <para>
+/// Собственные зависимости мода (например, сторонние библиотеки рядом с его
+/// <c>.dll</c>) загружаются из его папки, не конфликтуя с зависимостями других
+/// модов и самой программы.
+/// </para>
+/// </remarks>
+internal sealed class ModLoadContext : AssemblyLoadContext
+{
+    private readonly AssemblyDependencyResolver _resolver;
+    private readonly string _modDirectory;
+
+    public ModLoadContext(string modId, string entryAssemblyPath)
+        : base($"NetZapret.Mod.{modId}", isCollectible: false)
+    {
+        _resolver = new AssemblyDependencyResolver(entryAssemblyPath);
+        _modDirectory = Path.GetDirectoryName(Path.GetFullPath(entryAssemblyPath)) ?? string.Empty;
+    }
+
+    protected override Assembly? Load(AssemblyName assemblyName)
+    {
+        var name = assemblyName.Name;
+
+        if (string.IsNullOrEmpty(name))
+            return null;
+
+        // Контракт модов обязан совпадать со сборкой хоста.
+        if (string.Equals(name, "NetZapret.ModApi", StringComparison.OrdinalIgnoreCase))
+            return null;
+
+        // Внутренние сборки самой программы моду не отдаём из его папки.
+        if (IsHostShared(name))
+            return null;
+
+        var resolved = _resolver.ResolveAssemblyToPath(assemblyName);
+
+        if (resolved is not null && File.Exists(resolved))
+            return LoadFromAssemblyPath(resolved);
+
+        // Резерв на случай, если мод упаковали без .deps.json, просто положив .dll рядом.
+        if (!string.IsNullOrEmpty(_modDirectory))
+        {
+            var local = Path.Combine(_modDirectory, name + ".dll");
+
+            if (File.Exists(local))
+                return LoadFromAssemblyPath(local);
+        }
+
+        return null;
+    }
+
+    protected override nint LoadUnmanagedDll(string unmanagedDllName)
+    {
+        var path = _resolver.ResolveUnmanagedDllToPath(unmanagedDllName);
+        return path is not null ? LoadUnmanagedDllFromPath(path) : nint.Zero;
+    }
+
+    private static bool IsHostShared(string name) =>
+        name.StartsWith("System.", StringComparison.OrdinalIgnoreCase)
+        || string.Equals(name, "System", StringComparison.OrdinalIgnoreCase)
+        || string.Equals(name, "mscorlib", StringComparison.OrdinalIgnoreCase)
+        || string.Equals(name, "netstandard", StringComparison.OrdinalIgnoreCase)
+        || name.StartsWith("Presentation", StringComparison.OrdinalIgnoreCase)
+        || string.Equals(name, "WindowsBase", StringComparison.OrdinalIgnoreCase)
+        || name.StartsWith("UIAutomation", StringComparison.OrdinalIgnoreCase)
+        || name.StartsWith("DirectWriteForwarder", StringComparison.OrdinalIgnoreCase)
+        || name.StartsWith("ReachFramework", StringComparison.OrdinalIgnoreCase);
+}

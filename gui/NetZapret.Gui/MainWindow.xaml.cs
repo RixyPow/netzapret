@@ -8,6 +8,7 @@ using System.Windows.Interop;
 using System.Windows.Threading;
 using NetZapret.Core;
 using NetZapret.Core.Updates;
+using NetZapret.Gui.Mods;
 using NetZapret.Gui.Views;
 using NetZapret.Supervisor;
 
@@ -59,6 +60,9 @@ public partial class MainWindow : Window
 
         // Меню — как оставили в прошлый раз; Ctrl+K — поиск «Что нужно сделать?» (11.11).
         ApplyRail(AppSettings.Load(AppSettings.DefaultPath).RailCompact);
+        SyncModTabs();
+        _onModTabs = () => Dispatcher.BeginInvoke(SyncModTabs);
+        ModRuntime.Current.TabsChanged += _onModTabs;
         PreviewKeyDown += OnWindowKey;
         ShowIcon();
         Themes.Changed += ShowIcon;
@@ -89,6 +93,7 @@ public partial class MainWindow : Window
         Closed += (_, _) =>
         {
             UpdateNotice.Changed -= _onUpdate;
+            ModRuntime.Current.TabsChanged -= _onModTabs;
 
             if (ReferenceEquals(Glass.Root, Root))
                 Glass.Root = null;
@@ -120,6 +125,9 @@ public partial class MainWindow : Window
     }
 
     private readonly Action _onUpdate;
+    private readonly Action _onModTabs;
+    private readonly List<UIElement> _modRailItems = [];
+    private string? _activeModSection;
 
     /// <summary>Проверка обновления и прогрев «Маршрутов» уже запускались в этом процессе.</summary>
     private static bool _startedOnce;
@@ -494,24 +502,93 @@ public partial class MainWindow : Window
             return;
         }
 
-        FrameworkElement page = name switch
+        _activeModSection = name.StartsWith("mod:", StringComparison.Ordinal) ? name : null;
+
+        FrameworkElement page;
+
+        if (_activeModSection is not null)
         {
-            "vpn" => new VpnView(),
-            "desync" => new DesyncView(),
-            "tgproxy" => new TgProxyView(),
-            "check" => new CheckView(),
-            "speed" => new SpeedView(),
-            "dns" => new DnsView(),
-            "hosts" => new HostsView(),
-            "watch" => new WatchView(),
-            "doctor" => new DoctorView(),
-            "look" => new AppearanceView(),
-            "more" => new MoreView(),
-            _ => new StatusView(),
-        };
+            var modTab = ModRuntime.Current.FindTab(_activeModSection);
+            page = modTab is not null
+                ? ModRuntime.Current.CreateTabView(modTab)
+                : new ModsView();
+        }
+        else
+        {
+            page = name switch
+            {
+                "vpn" => new VpnView(),
+                "desync" => new DesyncView(),
+                "tgproxy" => new TgProxyView(),
+                "check" => new CheckView(),
+                "speed" => new SpeedView(),
+                "dns" => new DnsView(),
+                "hosts" => new HostsView(),
+                "watch" => new WatchView(),
+                "doctor" => new DoctorView(),
+                "look" => new AppearanceView(),
+                "mods" => new ModsView(),
+                "more" => new MoreView(),
+                _ => new StatusView(),
+            };
+        }
 
         ShowPage(page);
         Motion.Page(page);
+    }
+
+    /// <summary>
+    /// Перестраивает динамическую группу вкладок активных модов внизу бокового меню.
+    /// </summary>
+    private void SyncModTabs()
+    {
+        foreach (var element in _modRailItems)
+            Rail.Children.Remove(element);
+
+        _modRailItems.Clear();
+
+        var tabs = ModRuntime.Current.ActiveTabs;
+
+        if (tabs.Count > 0)
+        {
+            bool compact = RailCompact.GetIsOn(RailBorder);
+
+            var line = new Border();
+            line.SetResourceReference(StyleProperty, "RailGroupLine");
+            Rail.Children.Add(line);
+            _modRailItems.Add(line);
+
+            var head = new TextBlock { Text = "Вкладки модов" };
+            head.SetResourceReference(StyleProperty, "RailGroup");
+            Rail.Children.Add(head);
+            _modRailItems.Add(head);
+
+            foreach (var tab in tabs)
+            {
+                var item = new RadioButton
+                {
+                    Content = tab.Title,
+                    Tag = tab.SectionKey,
+                    ToolTip = compact ? tab.Title : null,
+                };
+                item.SetResourceReference(StyleProperty, "RailItem");
+                MenuIcon.SetGlyph(item, tab.Glyph);
+                item.Checked += OnSection;
+
+                if (string.Equals(_activeModSection, tab.SectionKey, StringComparison.Ordinal))
+                    item.IsChecked = true;
+
+                Rail.Children.Add(item);
+                _modRailItems.Add(item);
+            }
+        }
+
+        // Если открытая вкладка мода исчезла (мод выключили) — уводим на раздел «Моды».
+        if (_activeModSection is not null && ModRuntime.Current.FindTab(_activeModSection) is null)
+        {
+            _activeModSection = null;
+            Open("mods");
+        }
     }
 
     /// <summary>Раздел — на место разделов; спрятанные «Маршруты» остаются в окне.</summary>

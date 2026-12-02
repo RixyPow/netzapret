@@ -1,0 +1,10 @@
+{
+  "id": "sample-mod",
+  "name": "Пример мода",
+  "version": "1.0.0",
+  "author": "RixyPow",
+  "description": "Показывает свою вкладку в боковом меню и окно настроек в цветах текущей темы NetZapret.",
+  "apiVersion": 1,
+  "entry": "SampleMod.dll",
+  "homepage": "https://github.com/RixyPow/netzapret"
+}

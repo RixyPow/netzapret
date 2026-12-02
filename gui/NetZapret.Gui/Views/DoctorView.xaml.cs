@@ -236,6 +236,7 @@ public partial class DoctorView : UserControl
         "Браузеры и сертификаты" => "\uEB95",
         "Супервизор" => "\uE7E8",
         "Прокси Telegram" => string.Empty,
+        "Моды" => "\uEA86",
         _ => "\uE9D9",
     };
 

@@ -242,6 +242,7 @@ public partial class UpdateWindow : Window
         ["watch"] = "",
         ["doctor"] = "",
         ["look"] = "",
+        ["mods"] = "\uEA86",
         ["more"] = "",
         ["general"] = "",
     };

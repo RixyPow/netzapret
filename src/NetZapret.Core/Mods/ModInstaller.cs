@@ -1,0 +1,597 @@
+using System.IO.Compression;
+using System.Security.Cryptography;
+
+namespace NetZapret.Core.Mods;
+
+/// <summary>Итог установки мода из архива или каталога.</summary>
+public sealed record ModInstallResult
+{
+    public bool Ok { get; init; }
+
+    public string Message { get; init; } = string.Empty;
+
+    public ModManifest? Manifest { get; init; }
+
+    /// <summary>SHA-256 входной сборки <c>.dll</c>.</summary>
+    public string? EntrySha256 { get; init; }
+
+    /// <summary>
+    /// <c>true</c>, если мод был загружен в текущий процесс и замена файлов
+    /// отложена до перезапуска окна NetZapret.
+    /// </summary>
+    public bool RestartRequired { get; init; }
+
+    public static ModInstallResult Fail(string message) => new() { Ok = false, Message = message };
+}
+
+/// <summary>
+/// Скачивание, проверка SHA-256, безопасная распаковка и отложенное обновление модов.
+/// </summary>
+public static class ModInstaller
+{
+    /// <summary>Предел размера скачиваемого или локального архива мода (64 МБ).</summary>
+    public const long MaxArchiveBytes = 64L * 1024 * 1024;
+
+    /// <summary>Предел распакованного содержимого архива мода (128 МБ).</summary>
+    public const long MaxExtractedBytes = 128L * 1024 * 1024;
+
+    public static string StagingRoot => Path.Combine("runtime", "mods-staging");
+
+    /// <summary>Считает SHA-256 файла потоком (64 строчных шестнадцатеричных знака).</summary>
+    public static string Sha256File(string path)
+    {
+        using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
+        var hash = SHA256.HashData(stream);
+        return Convert.ToHexString(hash).ToLowerInvariant();
+    }
+
+    /// <summary>
+    /// Скачивает одобренный мод из каталога, сверяет SHA-256 архива и ставит его.
+    /// </summary>
+    public static async Task<ModInstallResult> InstallFromCatalogAsync(
+        CatalogMod mod,
+        bool isCurrentlyLoaded,
+        IProgress<double>? progress,
+        CancellationToken cancellationToken,
+        string? modsDirectory = null,
+        string? statePath = null,
+        string? stagingRoot = null,
+        HttpClient? httpClient = null)
+    {
+        var expectedSha = ModsCatalog.NormalizeSha256(mod.Sha256);
+
+        if (expectedSha is null)
+            return ModInstallResult.Fail("В записи каталога отсутствует корректная контрольная сумма SHA-256.");
+
+        var stageBase = Path.GetFullPath(stagingRoot ?? StagingRoot);
+        Directory.CreateDirectory(stageBase);
+        var tempZip = Path.Combine(stageBase, $"download-{mod.Id}-{Guid.NewGuid():N}.zip");
+
+        try
+        {
+            using var owned = httpClient is null ? new HttpClient { Timeout = TimeSpan.FromMinutes(3) } : null;
+            var client = httpClient ?? owned!;
+
+            using var request = new HttpRequestMessage(HttpMethod.Get, mod.DownloadUrl);
+            request.Headers.TryAddWithoutValidation("User-Agent", "NetZapret");
+
+            using var response = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken)
+                .ConfigureAwait(false);
+            response.EnsureSuccessStatusCode();
+
+            var contentLength = response.Content.Headers.ContentLength ?? (mod.Size > 0 ? mod.Size : -1);
+
+            if (contentLength > MaxArchiveBytes)
+                return ModInstallResult.Fail("Архив мода превышает допустимый размер (64 МБ).");
+
+            await using (var source = await response.Content.ReadAsStreamAsync(cancellationToken).ConfigureAwait(false))
+            await using (var destination = new FileStream(tempZip, FileMode.Create, FileAccess.Write, FileShare.None))
+            {
+                var buffer = new byte[65536];
+                long total = 0;
+
+                while (true)
+                {
+                    int read = await source.ReadAsync(buffer, cancellationToken).ConfigureAwait(false);
+
+                    if (read == 0)
+                        break;
+
+                    total += read;
+
+                    if (total > MaxArchiveBytes)
+                        return ModInstallResult.Fail("Архив мода превышает допустимый размер (64 МБ).");
+
+                    await destination.WriteAsync(buffer.AsMemory(0, read), cancellationToken).ConfigureAwait(false);
+
+                    if (contentLength > 0)
+                        progress?.Report(Math.Clamp((double)total / contentLength, 0, 1));
+                }
+            }
+
+            var actualSha = Sha256File(tempZip);
+
+            if (!string.Equals(actualSha, expectedSha, StringComparison.OrdinalIgnoreCase))
+            {
+                return ModInstallResult.Fail(
+                    "Контрольная сумма SHA-256 скачанного архива не совпала с каталогом. Установка отменена.");
+            }
+
+            return InstallFromArchive(
+                tempZip,
+                trust: mod.Trust,
+                expectedId: mod.Id,
+                isCurrentlyLoaded: isCurrentlyLoaded,
+                enableAfterInstall: true,
+                modsDirectory: modsDirectory,
+                statePath: statePath,
+                stagingRoot: stageBase);
+        }
+        catch (OperationCanceledException)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            return ModInstallResult.Fail("Не удалось скачать мод: " + ex.GetBaseException().Message);
+        }
+        finally
+        {
+            TryDeleteFile(tempZip);
+        }
+    }
+
+    /// <summary>
+    /// Устанавливает мод из локального архива <c>.nzmod</c> или <c>.zip</c>.
+    /// Неодобренные моды ставятся выключенными до явного подтверждения пользователем.
+    /// </summary>
+    public static ModInstallResult InstallFromArchive(
+        string archivePath,
+        ModTrust trust,
+        bool isCurrentlyLoaded,
+        bool enableAfterInstall,
+        string? expectedId = null,
+        string? modsDirectory = null,
+        string? statePath = null,
+        string? stagingRoot = null)
+    {
+        if (!File.Exists(archivePath))
+            return ModInstallResult.Fail("Файл архива не найден.");
+
+        var info = new FileInfo(archivePath);
+
+        if (info.Length == 0)
+            return ModInstallResult.Fail("Архив пустой.");
+
+        if (info.Length > MaxArchiveBytes)
+            return ModInstallResult.Fail("Архив больше допустимых 64 МБ.");
+
+        var modsRoot = Path.GetFullPath(modsDirectory ?? ModDiscovery.DefaultDirectory);
+        var stateFile = statePath ?? ModsState.DefaultPath;
+        var stageBase = Path.GetFullPath(stagingRoot ?? StagingRoot);
+        Directory.CreateDirectory(stageBase);
+
+        var tempExtract = Path.Combine(stageBase, $"extract-{Guid.NewGuid():N}");
+
+        try
+        {
+            var extractError = ExtractSafely(archivePath, tempExtract, out var manifest, out var entrySha);
+
+            if (extractError is not null || manifest is null || entrySha is null)
+                return ModInstallResult.Fail(extractError ?? "Не удалось разобрать архив мода.");
+
+            if (expectedId is not null && !string.Equals(manifest.Id, expectedId, StringComparison.OrdinalIgnoreCase))
+            {
+                return ModInstallResult.Fail(
+                    $"В архиве лежит мод «{manifest.Id}», а каталог ожидал «{expectedId}».");
+            }
+
+            if (manifest.ApiVersion != ModManifest.CurrentApiVersion)
+            {
+                return ModInstallResult.Fail(
+                    $"Мод «{manifest.Name}» требует API версии {manifest.ApiVersion}, "
+                    + $"а эта версия NetZapret поддерживает {ModManifest.CurrentApiVersion}.");
+            }
+
+            var targetDir = Path.Combine(modsRoot, manifest.Id);
+            var state = ModsState.Load(stateFile);
+
+            // Если мод сейчас загружен в процесс, Windows не даст переписать его .dll —
+            // откладываем замену до ближайшего перезапуска окна.
+            if (isCurrentlyLoaded)
+            {
+                var pendingDir = Path.Combine(stageBase, manifest.Id);
+                TryDeleteDirectory(pendingDir);
+                Directory.Move(tempExtract, pendingDir);
+
+                var pending = new Dictionary<string, PendingModInstall>(state.PendingInstalls, StringComparer.OrdinalIgnoreCase)
+                {
+                    [manifest.Id] = new PendingModInstall
+                    {
+                        StagedDirectory = pendingDir,
+                        Trust = trust,
+                        EnableAfterInstall = enableAfterInstall || state.IsEnabled(manifest.Id),
+                    },
+                };
+
+                var deletes = state.PendingDeletes
+                    .Where(x => !string.Equals(x, manifest.Id, StringComparison.OrdinalIgnoreCase))
+                    .ToList();
+
+                (state with { PendingInstalls = pending, PendingDeletes = deletes }).Save(stateFile);
+
+                return new ModInstallResult
+                {
+                    Ok = true,
+                    Manifest = manifest,
+                    EntrySha256 = entrySha,
+                    RestartRequired = true,
+                    Message = $"Обновление «{manifest.Name}» ({manifest.Version}) подготовлено и применится после перезапуска окна.",
+                };
+            }
+
+            Directory.CreateDirectory(modsRoot);
+            ReplacePreservingData(tempExtract, targetDir);
+
+            // Неодобренные моды при ручной установке не включаются молча — пользователь
+            // сначала включает их сам через окно предупреждения.
+            bool enable = trust != ModTrust.Unverified && enableAfterInstall;
+            state.WithInstalled(manifest.Id, entrySha, trust, enable).Save(stateFile);
+
+            return new ModInstallResult
+            {
+                Ok = true,
+                Manifest = manifest,
+                EntrySha256 = entrySha,
+                RestartRequired = false,
+                Message = trust == ModTrust.Unverified
+                    ? $"Мод «{manifest.Name}» ({manifest.Version}) установлен. Включите его в списке, если доверяете автору."
+                    : $"Мод «{manifest.Name}» ({manifest.Version}) установлен.",
+            };
+        }
+        catch (Exception ex)
+        {
+            return ModInstallResult.Fail("Не удалось установить мод: " + ex.GetBaseException().Message);
+        }
+        finally
+        {
+            TryDeleteDirectory(tempExtract);
+        }
+    }
+
+    /// <summary>
+    /// Удаляет мод сразу или ставит в очередь удаления при следующем запуске,
+    /// если сборка мода сейчас загружена в память.
+    /// </summary>
+    public static ModInstallResult Uninstall(
+        string modId,
+        bool isCurrentlyLoaded,
+        string? modsDirectory = null,
+        string? statePath = null)
+    {
+        if (!ModManifest.IsValidId(modId))
+            return ModInstallResult.Fail("Некорректный идентификатор мода.");
+
+        var modsRoot = Path.GetFullPath(modsDirectory ?? ModDiscovery.DefaultDirectory);
+        var stateFile = statePath ?? ModsState.DefaultPath;
+        var targetDir = Path.Combine(modsRoot, modId);
+        var state = ModsState.Load(stateFile);
+
+        if (isCurrentlyLoaded)
+        {
+            var deletes = state.PendingDeletes.ToList();
+
+            if (!deletes.Contains(modId, StringComparer.OrdinalIgnoreCase))
+                deletes.Add(modId);
+
+            var pending = new Dictionary<string, PendingModInstall>(state.PendingInstalls, StringComparer.OrdinalIgnoreCase);
+
+            if (pending.Remove(modId, out var staged))
+                TryDeleteDirectory(staged.StagedDirectory);
+
+            (state.WithEnabled(modId, enabled: false) with
+            {
+                PendingDeletes = deletes,
+                PendingInstalls = pending,
+            }).Save(stateFile);
+
+            return new ModInstallResult
+            {
+                Ok = true,
+                RestartRequired = true,
+                Message = "Мод отключён и будет полностью удалён при перезапуске окна.",
+            };
+        }
+
+        try
+        {
+            TryDeleteDirectory(targetDir);
+
+            if (Directory.Exists(targetDir))
+                return ModInstallResult.Fail("Не удалось удалить папку мода — возможно, файл занят другой программой.");
+
+            state.WithoutMod(modId).Save(stateFile);
+
+            return new ModInstallResult
+            {
+                Ok = true,
+                RestartRequired = false,
+                Message = "Мод удалён.",
+            };
+        }
+        catch (Exception ex)
+        {
+            return ModInstallResult.Fail("Не удалось удалить мод: " + ex.GetBaseException().Message);
+        }
+    }
+
+    /// <summary>
+    /// Выполняет отложенные удаления и обновления модов на старте программы
+    /// строго до загрузки любых сборок <c>.dll</c>.
+    /// </summary>
+    public static IReadOnlyList<string> ApplyPending(string? modsDirectory = null, string? statePath = null)
+    {
+        var stateFile = statePath ?? ModsState.DefaultPath;
+        var state = ModsState.Load(stateFile);
+
+        if (state.PendingDeletes.Count == 0 && state.PendingInstalls.Count == 0)
+            return [];
+
+        var modsRoot = Path.GetFullPath(modsDirectory ?? ModDiscovery.DefaultDirectory);
+        var log = new List<string>();
+        var next = state;
+
+        foreach (var id in state.PendingDeletes)
+        {
+            if (!ModManifest.IsValidId(id))
+                continue;
+
+            var dir = Path.Combine(modsRoot, id);
+
+            try
+            {
+                TryDeleteDirectory(dir);
+                next = next.WithoutMod(id);
+                log.Add($"удалён мод {id}");
+            }
+            catch (Exception ex)
+            {
+                log.Add($"не удалось удалить мод {id}: {ex.Message}");
+            }
+        }
+
+        foreach (var (id, pending) in state.PendingInstalls)
+        {
+            if (!ModManifest.IsValidId(id))
+                continue;
+
+            var nextPending = new Dictionary<string, PendingModInstall>(next.PendingInstalls, StringComparer.OrdinalIgnoreCase);
+            nextPending.Remove(id);
+            next = next with { PendingInstalls = nextPending };
+
+            if (string.IsNullOrWhiteSpace(pending.StagedDirectory) || !Directory.Exists(pending.StagedDirectory))
+                continue;
+
+            try
+            {
+                var inspected = ModDiscovery.InspectFolder(pending.StagedDirectory, id);
+
+                if (inspected.Problem is not null || inspected.EntrySha256 is null)
+                {
+                    TryDeleteDirectory(pending.StagedDirectory);
+                    log.Add($"отложенное обновление {id} пропущено: {inspected.Problem}");
+                    continue;
+                }
+
+                Directory.CreateDirectory(modsRoot);
+                var target = Path.Combine(modsRoot, id);
+                ReplacePreservingData(pending.StagedDirectory, target);
+                TryDeleteDirectory(pending.StagedDirectory);
+
+                next = next.WithInstalled(id, inspected.EntrySha256, pending.Trust, pending.EnableAfterInstall);
+                log.Add($"применено обновление мода {id} ({inspected.Manifest?.Version})");
+            }
+            catch (Exception ex)
+            {
+                log.Add($"ошибка отложенного обновления {id}: {ex.Message}");
+            }
+        }
+
+        next.Save(stateFile);
+        return log;
+    }
+
+    private static string? ExtractSafely(
+        string archivePath,
+        string destination,
+        out ModManifest? manifest,
+        out string? entrySha)
+    {
+        manifest = null;
+        entrySha = null;
+
+        using var zip = ZipFile.OpenRead(archivePath);
+
+        // Ищем mod.json в корне архива или внутри единственной верхней папки.
+        var manifestEntry = zip.Entries.FirstOrDefault(e =>
+            string.Equals(NormalizeZipPath(e.FullName), ModManifest.FileName, StringComparison.OrdinalIgnoreCase));
+
+        string prefix = string.Empty;
+
+        if (manifestEntry is null)
+        {
+            var nested = zip.Entries
+                .Select(e => (Entry: e, Path: NormalizeZipPath(e.FullName)))
+                .Where(x => x.Path.Count(c => c == '/') == 1
+                    && x.Path.EndsWith("/" + ModManifest.FileName, StringComparison.OrdinalIgnoreCase))
+                .ToList();
+
+            if (nested.Count != 1)
+                return "В архиве не найден mod.json (должен лежать в корне или внутри одной верхней папки).";
+
+            manifestEntry = nested[0].Entry;
+            prefix = nested[0].Path[..(nested[0].Path.IndexOf('/') + 1)];
+        }
+
+        string manifestJson;
+        using (var reader = new StreamReader(manifestEntry.Open()))
+            manifestJson = reader.ReadToEnd();
+
+        var parsed = ModManifest.Parse(manifestJson, out var parseError);
+
+        if (parseError is not null)
+            return parseError;
+
+        Directory.CreateDirectory(destination);
+        var destRoot = Path.GetFullPath(destination).TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar;
+        long totalExtracted = 0;
+
+        foreach (var entry in zip.Entries)
+        {
+            var normalized = NormalizeZipPath(entry.FullName);
+
+            if (string.IsNullOrEmpty(normalized) || normalized.EndsWith('/'))
+                continue;
+
+            if (!string.IsNullOrEmpty(prefix))
+            {
+                if (!normalized.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
+                    continue;
+
+                normalized = normalized[prefix.Length..];
+            }
+
+            if (string.IsNullOrEmpty(normalized))
+                continue;
+
+            // Запрещаем выход за границы целевой папки (Zip Slip) и подмену папки data\.
+            var parts = normalized.Split('/', StringSplitOptions.RemoveEmptyEntries);
+
+            if (parts.Any(p => p is "." or ".."))
+                return "Архив содержит небезопасный путь.";
+
+            if (string.Equals(parts[0], "data", StringComparison.OrdinalIgnoreCase))
+                continue;
+
+            var targetPath = Path.GetFullPath(Path.Combine(destination, Path.Combine(parts)));
+
+            if (!targetPath.StartsWith(destRoot, StringComparison.OrdinalIgnoreCase))
+                return "Архив пытается распаковать файл за пределы папки мода.";
+
+            var parentDir = Path.GetDirectoryName(targetPath);
+
+            if (!string.IsNullOrEmpty(parentDir))
+                Directory.CreateDirectory(parentDir);
+
+            using var input = entry.Open();
+            using var output = new FileStream(targetPath, FileMode.Create, FileAccess.Write, FileShare.None);
+
+            var buffer = new byte[65536];
+            int read;
+
+            while ((read = input.Read(buffer, 0, buffer.Length)) > 0)
+            {
+                totalExtracted += read;
+
+                if (totalExtracted > MaxExtractedBytes)
+                    return "Распакованный мод превышает допустимый размер (128 МБ).";
+
+                output.Write(buffer, 0, read);
+            }
+        }
+
+        var inspected = ModDiscovery.InspectFolder(destination, parsed.Id);
+
+        if (inspected.Problem is not null && inspected.Manifest is null)
+            return inspected.Problem;
+
+        if (inspected.EntryPath is null || !File.Exists(inspected.EntryPath) || inspected.EntrySha256 is null)
+            return $"В архиве нет заявленной сборки {parsed.Entry}.";
+
+        manifest = parsed;
+        entrySha = inspected.EntrySha256;
+        return null;
+    }
+
+    /// <summary>
+    /// Заменяет содержимое папки мода новым, не трогая личную папку <c>data\</c> мода.
+    /// </summary>
+    private static void ReplacePreservingData(string sourceDir, string targetDir)
+    {
+        var tempData = targetDir + ".data-backup-" + Guid.NewGuid().ToString("N");
+        var dataDir = Path.Combine(targetDir, "data");
+        bool movedData = false;
+
+        try
+        {
+            if (Directory.Exists(dataDir))
+            {
+                Directory.Move(dataDir, tempData);
+                movedData = true;
+            }
+
+            if (Directory.Exists(targetDir))
+                Directory.Delete(targetDir, recursive: true);
+
+            CopyDirectory(sourceDir, targetDir);
+
+            if (movedData)
+            {
+                var restored = Path.Combine(targetDir, "data");
+                TryDeleteDirectory(restored);
+                Directory.Move(tempData, restored);
+                movedData = false;
+            }
+        }
+        finally
+        {
+            if (movedData && Directory.Exists(tempData) && Directory.Exists(targetDir))
+            {
+                var restored = Path.Combine(targetDir, "data");
+
+                if (!Directory.Exists(restored))
+                    Directory.Move(tempData, restored);
+            }
+        }
+    }
+
+    private static void CopyDirectory(string source, string destination)
+    {
+        Directory.CreateDirectory(destination);
+
+        foreach (var file in Directory.EnumerateFiles(source))
+            File.Copy(file, Path.Combine(destination, Path.GetFileName(file)), overwrite: true);
+
+        foreach (var sub in Directory.EnumerateDirectories(source))
+            CopyDirectory(sub, Path.Combine(destination, Path.GetFileName(sub)));
+    }
+
+    private static string NormalizeZipPath(string path) =>
+        path.Replace('\\', '/').TrimStart('/');
+
+    private static void TryDeleteFile(string path)
+    {
+        try
+        {
+            if (File.Exists(path))
+                File.Delete(path);
+        }
+        catch (Exception)
+        {
+            // Временный файл не критичен.
+        }
+    }
+
+    private static void TryDeleteDirectory(string path)
+    {
+        try
+        {
+            if (Directory.Exists(path))
+                Directory.Delete(path, recursive: true);
+        }
+        catch (Exception)
+        {
+            // Может остаться, если файл ещё держат.
+        }
+    }
+}

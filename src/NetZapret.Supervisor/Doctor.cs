@@ -2,6 +2,7 @@ using System.Security.Principal;
 using System.Text;
 using NetZapret.Core;
 using NetZapret.Core.Diagnostics;
+using NetZapret.Core.Mods;
 using NetZapret.Core.Rules;
 using NetZapret.Proxy;
 using NetZapret.Zapret;
@@ -72,6 +73,10 @@ public static class Doctor
 
         if (settings.TelegramProxy)
             sections.Add(new("Прокси Telegram", TelegramProxy(settings)));
+
+        var mods = Mods();
+        if (mods.Count > 0)
+            sections.Add(new("Моды", mods));
 
         return sections;
     }
@@ -888,6 +893,55 @@ public static class Doctor
                     : $"{service.Name}: не поднимается, попытки перезапуска исчерпаны."),
                 _ => Warn($"{service.Name}: остановлен."),
             });
+        }
+
+        return lines;
+    }
+
+    private static IReadOnlyList<DoctorCheck> Mods()
+    {
+        var installed = ModDiscovery.Scan();
+
+        if (installed.Count == 0)
+            return [];
+
+        var state = ModsState.Load();
+        var lines = new List<DoctorCheck>();
+
+        foreach (var mod in installed)
+        {
+            var version = mod.Manifest is { } m ? $" v{m.Version}" : string.Empty;
+
+            if (mod.Problem is not null)
+            {
+                lines.Add(Warn($"Мод «{mod.DisplayName}»{version}: {mod.Problem}"));
+                continue;
+            }
+
+            bool enabled = state.IsEnabled(mod.Id);
+            var trust = state.TrustOf(mod.Id, mod.EntrySha256);
+            var trustName = trust switch
+            {
+                ModTrust.Official => "от автора",
+                ModTrust.Approved => "одобрен",
+                _ => "сторонний",
+            };
+
+            if (!enabled)
+            {
+                lines.Add(Ok($"Мод «{mod.DisplayName}»{version} ({trustName}): выключен."));
+                continue;
+            }
+
+            if (!state.IsHashTrusted(mod.Id, mod.EntrySha256))
+            {
+                lines.Add(Warn($"Мод «{mod.DisplayName}»{version}: файл сборки изменился, нужно повторное подтверждение."));
+                continue;
+            }
+
+            lines.Add(trust == ModTrust.Unverified
+                ? Warn($"Сторонний мод «{mod.DisplayName}»{version} включён — не проверялся автором NetZapret.")
+                : Ok($"Мод «{mod.DisplayName}»{version} ({trustName}): включён."));
         }
 
         return lines;

@@ -46,6 +46,8 @@
 
   <ItemGroup>
     <ProjectReference Include="..\..\gui\NetZapret.Gui\NetZapret.Gui.csproj" />
+    <!-- Пример мода собирается раньше тестов, но не попадает в ссылки тестовой сборки: тест грузит его через ModLoadContext. -->
+    <ProjectReference Include="..\..\examples\sample-mod\SampleMod.csproj" ReferenceOutputAssembly="false" />
   </ItemGroup>
 
   <!--
@@ -67,7 +69,7 @@
     <None Include="..\..\gui\NetZapret.Gui\Theme\*.xaml" Link="Xaml\%(Filename).xaml"
           CopyToOutputDirectory="PreserveNewest" />
     <!-- Код окна — текстом, для BorderThicknessTests: часть плиток собирается в коде. -->
-    <None Include="..\..\gui\NetZapret.Gui\*.cs;..\..\gui\NetZapret.Gui\Views\*.cs;..\..\gui\NetZapret.Gui\Theme\*.cs"
+    <None Include="..\..\gui\NetZapret.Gui\*.cs;..\..\gui\NetZapret.Gui\Views\*.cs;..\..\gui\NetZapret.Gui\Theme\*.cs;..\..\gui\NetZapret.Gui\Mods\*.cs"
           Link="Code\%(Filename).cs.txt" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 
