@@ -2,6 +2,7 @@ using System.Net;
 using System.Net.Sockets;
 using System.Text;
 using System.Text.Json;
+using NetZapret.Core;
 
 namespace NetZapret.Linux;
 
@@ -16,6 +17,9 @@ internal sealed class ServicePlan
 
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
     public bool StrictTunnel { get; init; }
+
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
+    public bool ClassifierOnly { get; init; }
 
     public static ServicePlan Read(string path)
     {
@@ -92,6 +96,9 @@ internal sealed class CapturePlan
 
     public ushort[] UdpPorts { get; init; } = [];
 
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
+    public bool ProcessTrafficOnly { get; init; }
+
     public string[] Arguments { get; init; } = [];
 
     public string[] EngineArguments(string readyFile) =>
@@ -104,6 +111,10 @@ internal sealed class CapturePlan
         var batch = new StringBuilder()
             .AppendLine($"create table inet {TableName} {{ comment \"{Owner(key)}\"; }}")
             .AppendLine($"add chain inet {TableName} capture {{ type filter hook postrouting priority mangle; policy accept; }}");
+
+        string processFilter = ProcessTrafficOnly
+            ? $"meta mark & 0x{ManagedLinuxProfile.DesyncProcessMark:X} != 0 "
+            : "";
 
         foreach (var family in destinations.GroupBy(address => address.Family))
         {
@@ -119,7 +130,7 @@ internal sealed class CapturePlan
                     return;
 
                 batch.AppendLine($"add rule inet {TableName} capture oifname \"{OutputInterface}\" meta iif 0 meta mark & {GeneratedMark} == 0 "
-                    + $"{selector} daddr {{ {targets} }} {protocol} dport {{ {string.Join(", ", ports.Distinct())} }} "
+                    + processFilter + $"{selector} daddr {{ {targets} }} {protocol} dport {{ {string.Join(", ", ports.Distinct())} }} "
                     + $"counter queue num {Queue} bypass");
             }
         }

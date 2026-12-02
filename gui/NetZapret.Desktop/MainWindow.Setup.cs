@@ -223,7 +223,7 @@ public sealed partial class MainWindow
 
     private async void SaveBeforeClose(object? sender, WindowClosingEventArgs args)
     {
-        if (_allowClose || _savedRevision == _profileRevision)
+        if (MinimizeOnClose(args) || _allowClose || _savedRevision == _profileRevision)
             return;
 
         args.Cancel = true;

@@ -1,11 +1,12 @@
 using System.Net;
 using System.Text.Json;
+using NetZapret.Core;
 
 namespace NetZapret.Linux;
 
 internal static class ManagedTunnelPolicy
 {
-    public static void Validate(string config)
+    public static void Validate(string config, bool desyncByProcess = false)
     {
         using var json = JsonDocument.Parse(config, new JsonDocumentOptions { AllowDuplicateProperties = false });
         var root = json.RootElement;
@@ -52,6 +53,17 @@ internal static class ManagedTunnelPolicy
         }
 
         CheckNested(root);
+        if (desyncByProcess)
+        {
+            var outbounds = root.GetProperty("outbounds").EnumerateArray();
+            if (outbounds.Count(item => Text(item, "tag") == ManagedLinuxProfile.DesyncProcessOutbound
+                && Text(item, "type") == "direct" && item.TryGetProperty("routing_mark", out var mark)
+                && mark.TryGetInt32(out int value) && value == ManagedLinuxProfile.DesyncProcessMark) != 1
+                || !root.GetProperty("route").GetProperty("rules").EnumerateArray().Any(rule =>
+                    Text(rule, "outbound") == ManagedLinuxProfile.DesyncProcessOutbound
+                    && (rule.TryGetProperty("process_name", out _) || rule.TryGetProperty("process_path", out _))))
+                throw Unsupported();
+        }
     }
 
     private static void CheckTypes(JsonElement section, string key, params string[] supported)
@@ -84,7 +96,7 @@ internal static class ManagedTunnelPolicy
             foreach (var property in value.EnumerateObject())
             {
                 if (property.Name == "insecure" && property.Value.ValueKind != JsonValueKind.False
-                    || property.Name.EndsWith("_path", StringComparison.Ordinal)
+                    || property.Name.EndsWith("_path", StringComparison.Ordinal) && property.Name != "process_path"
                     || property.Name.EndsWith("_directory", StringComparison.Ordinal)
                     || property.Name is "network_namespace" or "netns" or "loopback_address" or "system_interface")
                     throw Unsupported();

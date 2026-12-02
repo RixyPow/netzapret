@@ -2,6 +2,7 @@
 using System.Windows;
 using System.Windows.Threading;
 using NetZapret.Core;
+using NetZapret.Core.Rules;
 using NetZapret.Supervisor;
 
 namespace NetZapret.Gui;
@@ -31,6 +32,7 @@ public partial class App : Application
         TrayIcon.Switch,            // --tray
         Headless.StartSwitch,       // --start
         Views.UpdateApplyWindow.Switch, // --apply-update: окно подмены файлов
+        DesktopWindowsRoutes.Switch,
 
         // Разбираются супервизором: он получает ту же командную строку.
         "--no-proxy",
@@ -56,6 +58,14 @@ public partial class App : Application
         static bool Unknown(string argument) =>
             argument.StartsWith("--", StringComparison.Ordinal)
             && !Known.Contains(argument.Split('=')[0]);
+
+        if (e.Args.Any(arg => arg == DesktopWindowsRoutes.Switch
+            || arg.StartsWith(DesktopWindowsRoutes.Switch + "=", StringComparison.Ordinal)))
+        {
+            _headless = true;
+            Shutdown(DesktopRoutesCommand.Run(e.Args));
+            return;
+        }
 
         // Окно подмены файлов (UpdateApplyWindow) — раньше всего прочего:
         // оно запущено копией из runtime\update\updater, прежняя программа

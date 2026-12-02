@@ -88,6 +88,29 @@ internal sealed class DashboardViewModel : INotifyPropertyChanged
         ? UpdateAsync(_controller.StopAsync, "Остановка движков")
         : Task.CompletedTask;
 
+    internal async Task<bool> StopForExitAsync()
+    {
+        if (_busy)
+        {
+            ReportActionError("Дождитесь завершения текущего действия и повторите выход.");
+            return false;
+        }
+
+        await UpdateAsync(async token =>
+        {
+            var state = await _controller.ReadAsync(token);
+            if (state.Phase is not (EnginePhase.Stopped or EnginePhase.SetupRequired))
+                await _controller.StopAsync(token);
+        }, "Остановка движков перед выходом");
+
+        if (!HasActionError && (State.Phase is EnginePhase.Stopped or EnginePhase.SetupRequired))
+            return true;
+
+        if (!HasActionError)
+            ReportActionError("Не удалось подтвердить остановку движков.");
+        return false;
+    }
+
     private async Task UpdateAsync(Func<CancellationToken, Task>? action = null, string? operation = null)
     {
         if (_busy || _lifetime.IsCancellationRequested)

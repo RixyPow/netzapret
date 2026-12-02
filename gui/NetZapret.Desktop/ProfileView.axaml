@@ -58,6 +58,29 @@
     <Border x:Name="RoutesPanel" IsVisible="False" Classes="panel" Padding="18" IsEnabled="{Binding CanEdit}">
       <StackPanel Spacing="10">
         <TextBlock Text="Правила маршрутизации" FontSize="17" FontWeight="SemiBold" />
+        <WrapPanel ItemSpacing="8" LineSpacing="6">
+          <ComboBox x:Name="Templates" MinWidth="205" SelectionChanged="SelectRoutingTemplate"
+                    AutomationProperties.Name="Шаблон маршрутизации" />
+          <Button Content="Применить шаблон" Click="UseRoutingTemplate" />
+        </WrapPanel>
+        <TextBlock x:Name="TemplateDescription" Classes="secondary" TextWrapping="Wrap" />
+        <TextBlock Text="Ручное правило" FontWeight="SemiBold" />
+        <WrapPanel ItemSpacing="8" LineSpacing="6">
+          <ComboBox x:Name="RouteType" SelectedIndex="0" MinWidth="105" SelectionChanged="SelectRouteType"
+                    AutomationProperties.Name="Тип правила">
+            <ComboBoxItem Content="Домен" />
+            <ComboBoxItem Content="Программа" />
+          </ComboBox>
+          <TextBox x:Name="RouteValue" Width="226" MaxLength="1024" PlaceholderText="example.org или *.example.org"
+                   AutomationProperties.Name="Домен или программа" />
+          <ComboBox x:Name="RouteDestination" SelectedIndex="0" MinWidth="92" AutomationProperties.Name="Назначение правила">
+            <ComboBoxItem Content="VPN" />
+            <ComboBoxItem Content="Zapret" />
+          </ComboBox>
+          <Button Content="Добавить" Click="AddRoute" />
+          <Button Content="Удалить" Click="RemoveRoute" />
+        </WrapPanel>
+        <TextBlock Classes="secondary" Text="Укажите домен, имя файла программы или абсолютный путь. Правила по программам проверяются раньше доменных. Zapret в Linux применяется к TLS по TCP 443." TextWrapping="Wrap" />
         <TextBox x:Name="RoutesField" Text="{Binding RulesYaml, Mode=TwoWay}" FontFamily="monospace"
                  Height="216" AcceptsReturn="True" TextWrapping="Wrap"
                  ScrollViewer.VerticalScrollBarVisibility="Auto" />
@@ -66,6 +89,11 @@
           <Button x:Name="CheckRulesButton" Content="Проверить правила" Click="CheckRules" />
           <Button Content="Выгрузить YAML…" Click="ExportRules" />
         </WrapPanel>
+        <StackPanel x:Name="WindowsRouteActions" IsVisible="False" Spacing="6">
+          <TextBlock Classes="secondary" Text="В Windows эта кнопка добавляет или обновляет домены. Для удаления активного правила используйте классическое окно. Маршруты по программам доступны в управляемых профилях Linux."
+                     TextWrapping="Wrap" />
+          <Button x:Name="WindowsApplyButton" Content="Применить домены к Windows…" Click="ApplyWindowsRoutes" HorizontalAlignment="Left" />
+        </StackPanel>
       </StackPanel>
     </Border>
 

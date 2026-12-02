@@ -113,7 +113,6 @@ public sealed class ProfileCompilerTests
 
     [Theory]
     [InlineData("mode: selective")]
-    [InlineData("mode: vpn\nrules: [{match: process, value: demo.exe, mode: direct}]")]
     [InlineData("mode: vpn\nrules: [{match: hostlist, value: lists/local.txt, mode: direct}]")]
     [InlineData("mode: vpn\nrules: [{match: domain, value: local.example, mode: desync}]")]
     [InlineData("mode: vpn\nrules: [{match: domain, value: local.example, mode: direct, pin: old}]")]

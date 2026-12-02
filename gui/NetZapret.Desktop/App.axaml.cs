@@ -13,7 +13,9 @@ public sealed partial class App : Application
     {
         if (ApplicationLifetime is IClassicDesktopStyleApplicationLifetime desktop)
         {
-            desktop.MainWindow = new MainWindow(SelectController(desktop.Args ?? []), MainWindow.LocalProfilePath());
+            var window = new MainWindow(SelectController(desktop.Args ?? []), MainWindow.LocalProfilePath());
+            desktop.MainWindow = window;
+            DesktopTray.Attach(this, window, desktop);
         }
 
         base.OnFrameworkInitializationCompleted();

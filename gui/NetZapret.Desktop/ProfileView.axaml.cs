@@ -2,6 +2,7 @@ using System.Net.NetworkInformation;
 using Avalonia.Controls;
 using Avalonia.Interactivity;
 using Avalonia.Platform.Storage;
+using NetZapret.Core.Rules;
 
 namespace NetZapret.Desktop;
 
@@ -12,6 +13,7 @@ public sealed partial class ProfileView : UserControl
     private static readonly FilePickerFileType VpnFiles = new("VPN-файлы") { Patterns = ["*.txt", "*.yaml", "*.yml", "*.json", "*.conf"] };
     private static readonly FilePickerFileType Json = new("Конфигурация JSON") { Patterns = ["*.json"] };
     private readonly ProfileEditorViewModel _model = new();
+    private WindowsEngineController? _windows;
 
     internal ProfileEditorViewModel Model => _model;
 
@@ -21,6 +23,8 @@ public sealed partial class ProfileView : UserControl
     {
         InitializeComponent();
         DataContext = _model;
+        Templates.ItemsSource = RoutingTemplates.Selections;
+        Templates.SelectedItem = RoutingTemplates.Recommend(_model.SelectedMode);
         if (OperatingSystem.IsLinux())
             Interfaces.ItemsSource = NetworkInterface.GetAllNetworkInterfaces()
                 .Where(adapter => adapter.OperationalStatus == OperationalStatus.Up
@@ -28,6 +32,34 @@ public sealed partial class ProfileView : UserControl
                 .Select(adapter => adapter.Name).OrderBy(name => name, StringComparer.Ordinal).ToArray();
         else
             Interfaces.IsVisible = false;
+    }
+
+    internal void ConfigureWindows(WindowsEngineController? controller)
+    {
+        _windows = controller;
+        WindowsRouteActions.IsVisible = controller is not null;
+    }
+
+    private async void ApplyWindowsRoutes(object? sender, RoutedEventArgs args)
+    {
+        if (_windows is not { } controller)
+            return;
+
+        WindowsApplyButton.IsEnabled = false;
+        try
+        {
+            await controller.ApplyRoutesAsync(_model.RulesYaml, Lifetime);
+            _model.ShowProgress("Домены добавлены к активной конфигурации Windows. Запустите движки для проверки.");
+        }
+        catch (OperationCanceledException) when (Lifetime.IsCancellationRequested) { }
+        catch (Exception error) when (error is IOException or InvalidOperationException or RuleConfigurationException)
+        {
+            _model.ShowError(error.Message);
+        }
+        finally
+        {
+            WindowsApplyButton.IsEnabled = true;
+        }
     }
 
     internal void ShowSection(string section)
@@ -46,9 +78,46 @@ public sealed partial class ProfileView : UserControl
         VpnPanel.IsVisible = step == 1 && _model.UsesVpn;
         DesyncPanel.IsVisible = step == 1 && _model.UsesDesync;
         RoutesPanel.IsVisible = step == 2;
+        if (step == 2)
+            Templates.SelectedItem = RoutingTemplates.Recommend(_model.SelectedMode);
         DnsPanel.IsVisible = step == 2 && _model.UsesVpn;
         ExportManagedButton.IsVisible = false;
         VpnSourceField.RevealPassword = false;
+    }
+
+    private void SelectRoutingTemplate(object? sender, SelectionChangedEventArgs args)
+    {
+        if (TemplateDescription is not null && Templates.SelectedItem is RoutingTemplate template)
+            TemplateDescription.Text = template.Description;
+    }
+
+    private void UseRoutingTemplate(object? sender, RoutedEventArgs args)
+    {
+        if (Templates.SelectedItem is RoutingTemplate template)
+            EditRoute(() => _model.UseRoutingTemplate(template));
+    }
+
+    private void SelectRouteType(object? sender, SelectionChangedEventArgs args)
+    {
+        if (RouteValue is not null)
+            RouteValue.PlaceholderText = RouteType.SelectedIndex == 1
+                ? (OperatingSystem.IsWindows() ? "program.exe" : "program или /usr/bin/program")
+                : "example.org или *.example.org";
+    }
+
+    private MatchKind ManualMatch => RouteType.SelectedIndex == 1 ? MatchKind.Process : MatchKind.Domain;
+
+    private void AddRoute(object? sender, RoutedEventArgs args) => EditRoute(() =>
+        _model.AddRoute(ManualMatch, RouteValue.Text ?? "",
+            RouteDestination.SelectedIndex == 1 ? RoutingMode.Desync : RoutingMode.Proxy));
+
+    private void RemoveRoute(object? sender, RoutedEventArgs args) =>
+        EditRoute(() => _model.RemoveRoute(ManualMatch, RouteValue.Text ?? ""));
+
+    private void EditRoute(Action edit)
+    {
+        try { edit(); }
+        catch (RuleConfigurationException error) { _model.ShowError(error.Message); }
     }
 
     private void SelectInterface(object? sender, SelectionChangedEventArgs args)

@@ -454,6 +454,8 @@ public sealed class SingBoxOptions
     /// стучался на несуществующий порт, получал отказ и убивал исправный движок
     /// по кругу, пока не исчерпывал попытки перезапуска.
     /// </remarks>
+    public bool DesyncProcessRouting { get; init; }
+
     public bool HealthInbound { get; init; }
 
     /// <summary>Тег входа локального прокси для программ человека.</summary>
@@ -1725,6 +1727,14 @@ public sealed class SingBoxConfigCompiler
         {
             new JsonObject { ["type"] = "direct", ["tag"] = "direct" },
         };
+
+        if (options.DesyncProcessRouting)
+            outbounds.Add(new JsonObject
+            {
+                ["type"] = "direct",
+                ["tag"] = ManagedLinuxProfile.DesyncProcessOutbound,
+                ["routing_mark"] = ManagedLinuxProfile.DesyncProcessMark,
+            });
 
         // Endpoint'ы описаны отдельным разделом, но в группы входят наравне
         // с исходящими: для urltest и селектора это такой же тег.
@@ -2998,7 +3008,9 @@ public sealed class SingBoxConfigCompiler
         SingBoxOptions options,
         bool haveServers)
     {
-        var outbound = ResolveOutbound(rule.Mode, rule.Server, tags, options, haveServers);
+        var outbound = options.DesyncProcessRouting && rule.Match == MatchKind.Process && rule.Mode == RoutingMode.Desync
+            ? ManagedLinuxProfile.DesyncProcessOutbound
+            : ResolveOutbound(rule.Mode, rule.Server, tags, options, haveServers);
         var node = new JsonObject();
 
         switch (rule.Match)

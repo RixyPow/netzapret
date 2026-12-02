@@ -83,6 +83,11 @@
           </ListBox>
           <Button x:Name="OriginalButton" Content="Классическое окно…" Click="OpenOriginal"
                   IsVisible="False" HorizontalAlignment="Stretch" />
+          <Menu>
+            <MenuItem Header="Программа">
+              <MenuItem Header="Выйти и остановить движки" InputGesture="Ctrl+Q" Click="ExitFromMenu" />
+            </MenuItem>
+          </Menu>
         </StackPanel>
       </ScrollViewer>
     </Border>

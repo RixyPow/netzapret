@@ -17,7 +17,7 @@ SetCompressorDictSize 16
 !endif
 
 !ifndef VERSION
-  !define VERSION "1.6.9"
+  !define VERSION "1.6.10"
 !endif
 
 !define PRODUCT_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\NetZapretFork"

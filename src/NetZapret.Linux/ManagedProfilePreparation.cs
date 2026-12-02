@@ -40,8 +40,11 @@ internal static class ManagedProfilePreparation
             throw new ArgumentException("Изменение системного DNS требует туннеля.");
 
         if (settings.StrictTunnel && (settings.SingBox is null || settings.OutputInterface is not null
-            || settings.DesyncDomains.Length > 0))
+            || settings.DesyncDomains.Length > 0 || settings.DesyncByProcess))
             throw new ArgumentException("Строгий туннель требует VPN без десинка.");
+
+        if (settings.DesyncByProcess && settings.SingBox is null)
+            throw new ArgumentException("Для правил Zapret по программам нужен классификатор процессов.");
 
         var domains = settings.DesyncDomains.Select(NormalizeDomain).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
 
@@ -56,7 +59,7 @@ internal static class ManagedProfilePreparation
         {
             if (settings.SingBox is { } config)
             {
-                ManagedTunnelPolicy.Validate(config);
+                ManagedTunnelPolicy.Validate(config, settings.DesyncByProcess);
                 if (settings.StrictTunnel)
                     config = TunnelGuard.SetSocketMark(config);
                 var candidate = Path.Combine(output, "sing-box.json");
@@ -81,10 +84,10 @@ internal static class ManagedProfilePreparation
                 };
             }
 
-            if (domains.Length > 0 || settings.OutputInterface is not null)
+            if (domains.Length > 0 || settings.OutputInterface is not null || settings.DesyncByProcess)
             {
-                if (settings.OutputInterface is not { } iface || !InterfaceName.IsValid(iface) || iface == "lo" || domains.Length == 0)
-                    throw new ArgumentException("Для десинка укажите сетевой интерфейс и хотя бы один домен.");
+                if (settings.OutputInterface is not { } iface || !InterfaceName.IsValid(iface) || iface == "lo" || (domains.Length == 0 && !settings.DesyncByProcess))
+                    throw new ArgumentException("Для десинка укажите сетевой интерфейс и хотя бы один домен или программу.");
 
                 if (tunnel is not null)
                 {
@@ -93,14 +96,15 @@ internal static class ManagedProfilePreparation
                         throw new ArgumentException("Интерфейс десинка должен отличаться от интерфейса TUN.");
                 }
 
-                capture = CreateCapturePlan(engineRoot, configRoot, iface);
+                capture = CreateCapturePlan(engineRoot, configRoot, iface, domains.Length > 0, settings.DesyncByProcess,
+                    alongsideTunnel: tunnel is not null);
                 capture.BuildBatch(Guid.Empty);
             }
 
             if (tunnel is null && capture is null)
                 throw new ArgumentException("В профиле выбран пустой набор движков.");
 
-            if (capture is not null)
+            if (capture is not null && domains.Length > 0)
                 await WritePrivateAsync(Path.Combine(output, "desync.hosts"), string.Join('\n', domains) + '\n', token);
 
             var plan = new ServicePlan
@@ -109,6 +113,7 @@ internal static class ManagedProfilePreparation
                 Capture = capture,
                 ManageSystemDns = settings.ManageSystemDns,
                 StrictTunnel = settings.StrictTunnel,
+                ClassifierOnly = settings.DesyncByProcess && IsClassifierOnly(settings.SingBox!),
             };
             await WritePrivateAsync(Path.Combine(output, "service.json"), JsonSerializer.Serialize(plan), token);
         }
@@ -122,24 +127,51 @@ internal static class ManagedProfilePreparation
         }
     }
 
-    private static CapturePlan CreateCapturePlan(string engineRoot, string configRoot, string iface) => new()
+    private static bool IsClassifierOnly(string config)
     {
-        Executable = Path.Combine(engineRoot, "nfqws2"),
-        OutputInterface = iface,
-        Queue = 220,
-        Destinations = ["0.0.0.0/0", "::/0"],
-        TcpPorts = [443],
-        Arguments =
-        [
+        using var document = JsonDocument.Parse(config);
+        var root = document.RootElement;
+        return (!root.TryGetProperty("endpoints", out var endpoints) || endpoints.GetArrayLength() == 0)
+            && root.GetProperty("outbounds").EnumerateArray().All(
+                outbound => outbound.GetProperty("type").GetString() is "direct" or "block");
+    }
+
+    private static CapturePlan CreateCapturePlan(string engineRoot, string configRoot, string iface,
+        bool hasDomains, bool byProcess, bool alongsideTunnel)
+    {
+        string mark = $"0x{ManagedLinuxProfile.DesyncProcessMark:X}";
+        string[] tls = ["--filter-tcp=443", "--filter-l7=tls", "--payload=tls_client_hello",
+            "--lua-desync=multisplit:pos=1"];
+        var arguments = new List<string>
+        {
             "--lua-init=@" + Path.Combine(engineRoot, "lua", "zapret-lib.lua"),
             "--lua-init=@" + Path.Combine(engineRoot, "lua", "zapret-antidpi.lua"),
-            "--filter-tcp=443",
-            "--filter-l7=tls",
-            "--hostlist=" + Path.Combine(configRoot, "desync.hosts"),
-            "--payload=tls_client_hello",
-            "--lua-desync=multisplit:pos=1",
-        ],
-    };
+        };
+        // Preserve the original egress interface of packets generated by nfqws2.
+        // Otherwise a full TUN can capture the generated packet again.
+        if (alongsideTunnel)
+            arguments.AddRange(["--bind-fix4", "--bind-fix6"]);
+        if (byProcess)
+            arguments.AddRange([$"--filter-mark={mark}/{mark}", .. tls]);
+        if (hasDomains)
+        {
+            if (byProcess)
+                arguments.Add("--new");
+            arguments.Add("--hostlist=" + Path.Combine(configRoot, "desync.hosts"));
+            arguments.AddRange(tls);
+        }
+
+        return new CapturePlan
+        {
+            Executable = Path.Combine(engineRoot, "nfqws2"),
+            OutputInterface = iface,
+            Queue = 220,
+            Destinations = ["0.0.0.0/0", "::/0"],
+            TcpPorts = [443],
+            ProcessTrafficOnly = byProcess && !hasDomains,
+            Arguments = arguments.ToArray(),
+        };
+    }
 
     private static ManagedLinuxProfile ReadSettings(string text)
     {

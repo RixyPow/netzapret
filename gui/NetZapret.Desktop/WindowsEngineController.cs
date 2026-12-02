@@ -90,6 +90,15 @@ internal sealed class WindowsEngineController(string installation) : IEngineCont
 
     public Task StopAsync(CancellationToken token) => RunAsync("--stop", token);
 
+    public async Task ApplyRoutesAsync(string yaml, CancellationToken token)
+    {
+        var payload = DesktopWindowsRoutes.Encode(yaml);
+        if ((await ReadAsync(token)).Phase != EnginePhase.Stopped)
+            throw new InvalidOperationException("Остановите Windows-движки перед применением маршрутов.");
+
+        await RunAsync(DesktopWindowsRoutes.Switch, token, payload);
+    }
+
     internal static EngineStatus ParseState(string json, Func<int, SupervisorProcess?> inspect) =>
         Describe(JsonSerializer.Deserialize<SupervisorSnapshot>(json), inspect);
 
@@ -199,7 +208,7 @@ internal sealed class WindowsEngineController(string installation) : IEngineCont
         }
     }
 
-    private async Task RunAsync(string option, CancellationToken token)
+    private async Task RunAsync(string option, CancellationToken token, string? value = null)
     {
         if (!OperatingSystem.IsWindows())
             throw new PlatformNotSupportedException("Управление этим супервизором доступно на Windows.");
@@ -210,14 +219,19 @@ internal sealed class WindowsEngineController(string installation) : IEngineCont
         try
         {
             // ShellExecute can block while the user responds to the elevation prompt.
-            using var process = await Task.Run(() => Process.Start(new ProcessStartInfo
+            var startInfo = new ProcessStartInfo
             {
                 FileName = _executable,
-                Arguments = option,
                 WorkingDirectory = installation,
                 UseShellExecute = true,
                 Verb = "runas",
-            }), token) ?? throw new IOException("Не удалось запустить NetZapret.exe.");
+            };
+            startInfo.ArgumentList.Add(option);
+            if (value is not null)
+                startInfo.ArgumentList.Add(value);
+
+            using var process = await Task.Run(() => Process.Start(startInfo), token)
+                ?? throw new IOException("Не удалось запустить NetZapret.exe.");
 
             using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token);
             deadline.CancelAfter(TimeSpan.FromMinutes(3));
@@ -231,7 +245,17 @@ internal sealed class WindowsEngineController(string installation) : IEngineCont
             }
 
             if (process.ExitCode != 0)
-                throw new IOException($"NetZapret.exe завершился с кодом {process.ExitCode}. Подробности в журнале Windows-версии.");
+            {
+                var message = option == DesktopWindowsRoutes.Switch ? process.ExitCode switch
+                {
+                    DesktopWindowsRoutes.InvalidRequest => "Windows не приняла запрос маршрутов. Проверьте версию Windows-приложения и журнал.",
+                    DesktopWindowsRoutes.EnginesRunning => "Остановите Windows-движки перед применением маршрутов.",
+                    DesktopWindowsRoutes.UnsupportedMode => "Проверьте режим Windows: правила VPN требуют туннеля, правила Zapret — рабочего пресета.",
+                    _ => null,
+                } : null;
+                throw new IOException(message
+                    ?? $"NetZapret.exe завершился с кодом {process.ExitCode}. Подробности в журнале Windows-версии.");
+            }
         }
         catch (Win32Exception error) when (error.NativeErrorCode == ElevationCancelled)
         {

@@ -42,6 +42,7 @@ public sealed partial class MainWindow : Window
         WizardNavigation.IsVisible = controller is IServiceProfileUpdater;
         OriginalButton.IsVisible = _windows is not null;
         WindowsModePanel.IsVisible = _windows is not null;
+        ProfileEditor.ConfigureWindows(_windows);
         DiagnosticsPage.Configure(controller, _windows?.Installation, _closed.Token);
         TelegramPage.Configure(_windows?.Installation, _closed.Token);
         DataContext = new DashboardViewModel(controller, _closed.Token);

@@ -18,7 +18,9 @@ service_project="$repo/src/NetZapret.Linux/NetZapret.Linux.csproj"
 service_dll="$repo/src/NetZapret.Linux/bin/Release/net10.0/netzapret-linux.dll"
 (
     cd "$repo"
-    "$dotnet" run --project "$lab/Config/Config.csproj" --configuration Release -- "$artifacts/client.json" "$artifacts/strict-client.json"
+    "$dotnet" run --project "$lab/Config/Config.csproj" --configuration Release -- \
+        "$artifacts/client.json" "$artifacts/strict-client.json" "$artifacts/process-profile.json" \
+        "$artifacts/nz-lab-desync"
     "$dotnet" build "$service_project" --configuration Release -warnaserror > "$artifacts/build.log"
 )
 
@@ -35,6 +37,8 @@ service_dll=$6
 peer=
 gateway=
 http=
+https4=
+https6=
 dns=
 desync=
 vpn=
@@ -43,7 +47,7 @@ queue_holder=
 monitor=
 cleanup() {
     local pid
-    for pid in "$service" "$vpn" "$desync" "$queue_holder" "$monitor" "$dns" "$http" "$gateway" "$peer"; do
+    for pid in "$service" "$vpn" "$desync" "$queue_holder" "$monitor" "$dns" "$https4" "$https6" "$http" "$gateway" "$peer"; do
         if [[ -n $pid ]]; then kill -KILL "$pid" 2>/dev/null || true; fi
     done
     wait 2>/dev/null || true
@@ -350,6 +354,82 @@ wait "$service"
 service=
 desync=
 verify_clean after-desync-only
+
+echo 'Program-based VPN and desync using the same TLS destination'
+# Use actual executable copies so /proc/PID/exe distinguishes each client.
+curl_path=$(realpath "$(command -v curl)")
+cp "$curl_path" "$artifacts/nz-lab-vpn"
+cp "$curl_path" "$artifacts/nz-lab-desync"
+cp "$curl_path" "$artifacts/nz-lab-direct"
+process_engines="$artifacts/process-engines"
+process_config="$artifacts/process-config"
+mkdir "$process_engines"
+mkdir -m 0700 "$process_config"
+ln -s "$sing_box" "$process_engines/sing-box"
+ln -s "$zapret/binaries/linux-x86_64/nfqws2" "$process_engines/nfqws2"
+ln -s "$zapret/lua" "$process_engines/lua"
+"$dotnet" "$service_dll" prepare-profile "$artifacts/process-profile.json" \
+    "$process_engines" "$process_config" "$process_config"
+python3 - "$process_config/service.json" <<'PY_DEBUG'
+import json
+import sys
+from pathlib import Path
+
+path = Path(sys.argv[1])
+plan = json.loads(path.read_text())
+plan["Capture"]["Arguments"].insert(0, "--debug")
+path.write_text(json.dumps(plan))
+PY_DEBUG
+
+openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=lab.example \
+    -keyout "$artifacts/tls-key.pem" -out "$artifacts/tls-cert.pem" > "$artifacts/tls-key.log" 2>&1
+serve_tls() (
+    cd "$artifacts/www"
+    exec nsenter --net --target "$peer" -- openssl s_server -quiet -WWW -accept "$1:443" \
+        -key "$artifacts/tls-key.pem" -cert "$artifacts/tls-cert.pem"
+)
+serve_tls 198.51.100.1 > "$artifacts/https4.log" 2>&1 &
+https4=$!
+serve_tls '[2001:db8:2::1]' > "$artifacts/https6.log" 2>&1 &
+https6=$!
+fetch_tls() {
+    "$artifacts/nz-lab-$1" --noproxy '*' --fail --silent --show-error --insecure \
+        --connect-timeout 2 --max-time 5 "https://$2/probe.txt" | grep -Fx 'netzapret hybrid lab'
+}
+tls_hosts=(198.51.100.1 '[2001:db8:2::1]')
+for host in "${tls_hosts[@]}"; do
+    for attempt in {1..20}; do
+        if fetch_tls direct "$host" >/dev/null 2>&1; then break; fi
+        sleep .1
+    done
+    fetch_tls direct "$host" >/dev/null
+done
+
+start_service service-process "$process_config/service.json"
+for host in "${tls_hosts[@]}"; do
+    fetch_tls direct "$host"
+    grep -F "outbound/direct[direct]: outbound connection to $host:443" "$service_log"
+    fetch_tls vpn "$host"
+    grep -F "inbound connection to $host:443" "$artifacts/peer.log"
+done
+nft list table inet "$capture_table" > "$artifacts/nft-before-process-desync.txt"
+test "$(grep -c 'counter packets 0 bytes 0' "$artifacts/nft-before-process-desync.txt")" -eq 2
+desync_status=0
+for host in "${tls_hosts[@]}"; do
+    fetch_tls desync "$host" || desync_status=$?
+    grep -F "outbound/direct[netzapret-desync-app]: outbound connection to $host:443" "$service_log"
+done
+nft list table inet "$capture_table" > "$artifacts/nft-after-process-desync.txt"
+test "$(grep -Ec 'ip6? daddr .* counter packets [1-9][0-9]* bytes' "$artifacts/nft-after-process-desync.txt")" -eq 2
+grep -F 'mark=0x10000000' "$service_log"
+grep -F 'multisplit: sending part 1' "$service_log"
+test "$desync_status" -eq 0
+kill -TERM "$service"
+wait "$service"
+service=
+vpn=
+desync=
+verify_clean after-process-routing
 
 echo 'Strict tunnel blocks direct IPv4 and IPv6 across a crash'
 python3 - "$artifacts" <<'PY_GUARD'

@@ -227,6 +227,25 @@ internal sealed class ProfileEditorViewModel : INotifyPropertyChanged
         LoadLinuxOptions(profile.LinuxOptions ?? new LinuxProfileOptions());
     }
 
+    internal void UseRoutingTemplate(RoutingTemplate template)
+    {
+        RulesYaml = RoutingTemplates.Apply(RulesYaml, template);
+        SelectedMode = template.Mode;
+        SetStatus($"Применён шаблон «{template.Title}». Проверьте правила перед запуском.", error: false);
+    }
+
+    internal void AddRoute(MatchKind match, string input, RoutingMode mode)
+    {
+        RulesYaml = RoutingTemplates.Upsert(RulesYaml, match, input, mode);
+        SetStatus("Маршрут сохранён в профиле. Примените профиль, чтобы обновить движки.", error: false);
+    }
+
+    internal void RemoveRoute(MatchKind match, string input)
+    {
+        RulesYaml = RoutingTemplates.Remove(RulesYaml, match, input);
+        SetStatus("Маршрут удалён из профиля.", error: false);
+    }
+
     public void ShowError(string text) => SetStatus(text, error: true);
 
     internal void ShowProgress(string text) => SetStatus(text, error: false);

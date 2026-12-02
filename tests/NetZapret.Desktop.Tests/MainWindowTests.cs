@@ -22,6 +22,33 @@ public static class HeadlessAppBuilder
 public sealed class MainWindowTests
 {
     [AvaloniaFact]
+    public async Task ClosingHidesTheWindowAndExplicitExitStopsEngines()
+    {
+        var controller = new DashboardTests.TestController();
+        var window = new MainWindow(controller);
+        window.EnableTrayBehavior();
+        window.SetTrayAvailable(true);
+        var closed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        window.Closed += (_, _) => closed.TrySetResult();
+        window.Show();
+        var dashboard = Assert.IsType<DashboardViewModel>(window.DataContext);
+        await dashboard.StartAsync();
+        Assert.Equal(EnginePhase.Running, dashboard.State.Phase);
+
+        window.Close();
+
+        Assert.False(window.IsVisible);
+        Assert.False(closed.Task.IsCompleted);
+        Assert.Equal(EnginePhase.Running, (await controller.ReadAsync(CancellationToken.None)).Phase);
+        window.RestoreFromTray();
+        Assert.True(window.IsVisible);
+
+        await window.StopAndExitAsync();
+        await closed.Task.WaitAsync(TimeSpan.FromSeconds(3));
+        Assert.Equal(EnginePhase.Stopped, (await controller.ReadAsync(CancellationToken.None)).Phase);
+    }
+
+    [AvaloniaFact]
     public async Task FirstRunAppliesTheWizardProfileAndRestoresItAfterRestart()
     {
         var folder = Directory.CreateTempSubdirectory("netzapret-wizard-test-");

@@ -1,3 +1,5 @@
+using System.Text.Json.Serialization;
+
 namespace NetZapret.Core;
 
 /// <summary>Параметры управляемого Linux-профиля, которые принимает служба.</summary>
@@ -17,4 +19,10 @@ public sealed record ManagedLinuxProfile
     public bool ManageSystemDns { get; init; }
 
     public bool StrictTunnel { get; init; }
+
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool DesyncByProcess { get; init; }
+
+    public const int DesyncProcessMark = 0x10000000;
+    public const string DesyncProcessOutbound = "netzapret-desync-app";
 }
