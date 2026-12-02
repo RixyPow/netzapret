@@ -16,14 +16,18 @@ SetCompressorDictSize 16
   !error "Define OUTPUT as the absolute Setup.exe path"
 !endif
 
+!ifndef VERSION
+  !define VERSION "1.6.9"
+!endif
+
 !define PRODUCT_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\NetZapretFork"
 Name "NetZapret"
 OutFile "${OUTPUT}"
 InstallDir "$PROGRAMFILES64\NetZapret"
-VIProductVersion "1.6.8.0"
+VIProductVersion "${VERSION}.0"
 VIAddVersionKey "ProductName" "NetZapret"
 VIAddVersionKey "FileDescription" "NetZapret desktop and network engines setup"
-VIAddVersionKey "FileVersion" "1.6.8.0"
+VIAddVersionKey "FileVersion" "${VERSION}.0"
 VIAddVersionKey "CompanyName" "HikariRisser"
 VIAddVersionKey "LegalCopyright" "NetZapret contributors, MIT License"
 
@@ -115,7 +119,7 @@ Section
   CreateShortCut "$SMPROGRAMS\NetZapret\NetZapret Classic.lnk" "$INSTDIR\NetZapret.exe"
   WriteUninstaller "$INSTDIR\UninstallNetZapret.exe"
   WriteRegStr HKLM "${PRODUCT_KEY}" "DisplayName" "NetZapret"
-  WriteRegStr HKLM "${PRODUCT_KEY}" "DisplayVersion" "1.6.8"
+  WriteRegStr HKLM "${PRODUCT_KEY}" "DisplayVersion" "${VERSION}"
   WriteRegStr HKLM "${PRODUCT_KEY}" "Publisher" "HikariRisser"
   WriteRegStr HKLM "${PRODUCT_KEY}" "InstallLocation" "$INSTDIR"
   WriteRegStr HKLM "${PRODUCT_KEY}" "DisplayIcon" "$INSTDIR\NetZapret.exe"

@@ -1,0 +1,17 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             x:Class="NetZapret.Desktop.UpdatesView">
+  <Border Classes="panel" Padding="20">
+    <StackPanel Spacing="12">
+      <TextBlock x:Name="VersionLabel" FontSize="17" FontWeight="SemiBold" />
+      <TextBlock Classes="secondary" Text="Источник обновлений · HikariRisser/netzapret" TextWrapping="Wrap" />
+      <WrapPanel ItemSpacing="8" LineSpacing="6">
+        <Button x:Name="CheckButton" Classes="action start" Content="Проверить обновления" Click="Check" />
+        <Button x:Name="DownloadButton" Content="Скачать проверенный пакет…" Click="Download" IsEnabled="False" />
+        <Button x:Name="CancelButton" Content="Отменить" Click="Cancel" IsVisible="False" />
+      </WrapPanel>
+      <ProgressBar x:Name="Progress" Minimum="0" Maximum="100" IsVisible="False" />
+      <TextBlock x:Name="Status" TextWrapping="Wrap" />
+    </StackPanel>
+  </Border>
+</UserControl>

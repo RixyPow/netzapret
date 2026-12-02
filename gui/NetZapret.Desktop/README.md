@@ -43,3 +43,7 @@ dotnet test tests/NetZapret.Desktop.Tests -c Release
 В пакет Linux x64 поместите исполняемый файл [tg-ws-proxy-rs v2.7.2](https://github.com/valnesfjord/tg-ws-proxy-rs/releases/tag/v2.7.2) в `desktop/engines/tg-ws-proxy/tg-ws-proxy`. SHA-256 архива `tg-ws-proxy-x86_64-unknown-linux-musl.tar.gz` — `c4e7a8088bbaa4245beb0f1170c7c2d731ab521cef0368bed795e59ce146e316`. Укажите исполняемый файл через `NETZAPRET_TEST_TG_PROXY` для проверки запуска и остановки. В Windows используется движок из `engines/tg-ws-proxy` рабочей установки.
 
 Каталог Windows-пресетов и расширенные функции доступны в классическом окне Windows.
+
+## Обновления
+
+Откройте «Обновления» и нажмите «Проверить обновления». Программа ищет более свежий стабильный выпуск в репозитории HikariRisser/netzapret, выбирает пакет для текущей системы и проверяет его размер и SHA-256 по данным GitHub. После загрузки установите пакет штатным установщиком Windows или через APT на Linux.

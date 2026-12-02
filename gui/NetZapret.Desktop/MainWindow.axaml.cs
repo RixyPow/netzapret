@@ -18,6 +18,7 @@ public sealed partial class MainWindow : Window
         InitializeComponent();
         ProfileEditor.Lifetime = _closed.Token;
         SpeedPage.Lifetime = _closed.Token;
+        UpdatesPage.Lifetime = _closed.Token;
         Sidebar.SelectedIndex = 0;
         _refreshTimer.Tick += Refresh;
         _profileTimer.Tick += SaveOnTimer;
@@ -61,6 +62,7 @@ public sealed partial class MainWindow : Window
         SpeedPage.IsVisible = section == "speed";
         TelegramPage.IsVisible = section == "telegram";
         ObservationPage.IsVisible = section == "observation";
+        UpdatesPage.IsVisible = section == "updates";
 
         if (ObservationPage.IsVisible)
             ObservationPage.Refresh();

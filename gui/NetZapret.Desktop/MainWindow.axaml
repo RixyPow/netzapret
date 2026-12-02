@@ -79,6 +79,7 @@
             <ListBoxItem x:Name="DiagnosticsNavigation" Tag="diagnostics">Диагностика</ListBoxItem>
             <ListBoxItem x:Name="LookNavigation" Tag="look">Оформление</ListBoxItem>
             <ListBoxItem x:Name="WizardNavigation" Tag="setup" IsVisible="False">Мастер настройки</ListBoxItem>
+            <ListBoxItem x:Name="UpdatesNavigation" Tag="updates">Обновления</ListBoxItem>
           </ListBox>
           <Button x:Name="OriginalButton" Content="Классическое окно…" Click="OpenOriginal"
                   IsVisible="False" HorizontalAlignment="Stretch" />
@@ -165,6 +166,7 @@
         <local:DiagnosticsView x:Name="DiagnosticsPage" IsVisible="False" />
         <local:SpeedView x:Name="SpeedPage" IsVisible="False" />
         <local:TelegramProxyView x:Name="TelegramPage" IsVisible="False" />
+        <local:UpdatesView x:Name="UpdatesPage" IsVisible="False" />
         <local:ObservationView x:Name="ObservationPage" IsVisible="False" />
 
         <Border x:Name="LookPage" Classes="panel" Padding="20" IsVisible="False">
