@@ -149,6 +149,9 @@ public static class AdapterDns
     /// </remarks>
     private static IReadOnlyList<string> NameServers(string stack, string id)
     {
+        if (!OperatingSystem.IsWindows())
+            return [];
+
         try
         {
             using var key = Registry.LocalMachine.OpenSubKey($@"SYSTEM\CurrentControlSet\Services\{stack}\Parameters\Interfaces\{id}");
@@ -317,6 +320,9 @@ public static class AdapterDns
         if (mode == AdapterDnsMode.Keep)
             return AdapterDnsResult.Nothing;
 
+        if (!OperatingSystem.IsWindows())
+            return new AdapterDnsResult([], [], "Настройка DNS адаптера через netsh доступна в Windows.");
+
         IReadOnlyList<string> addresses = [];
         IReadOnlyList<string> addressesV6 = [];
 
@@ -358,6 +364,7 @@ public static class AdapterDns
         return new AdapterDnsResult(changed, failed, null);
     }
 
+    [System.Runtime.Versioning.SupportedOSPlatform("windows")]
     private static bool Elevated()
     {
         using var identity = WindowsIdentity.GetCurrent();

@@ -87,6 +87,8 @@ public sealed class SubscriptionClient : IDisposable
     {
         // Ссылки вида happ://add/https://... — обёртка клиента вокруг обычного URL.
         var target = Unwrap(subscriptionUrl);
+        if (target.Scheme != Uri.UriSchemeHttps)
+            throw new ArgumentException("Подписки должны загружаться по HTTPS.", nameof(subscriptionUrl));
         WentAroundTunnel = false;
 
         try
@@ -105,6 +107,7 @@ public sealed class SubscriptionClient : IDisposable
 
             using (direct)
             {
+                direct.MaxResponseContentBufferSize = _http.MaxResponseContentBufferSize;
                 foreach (var (name, value) in DeviceIdentity.Headers())
                     direct.DefaultRequestHeaders.TryAddWithoutValidation(name, value);
 

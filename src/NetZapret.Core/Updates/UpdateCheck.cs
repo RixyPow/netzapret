@@ -41,7 +41,7 @@ public sealed record ReleaseInfo
 /// </remarks>
 public static class UpdateCheck
 {
-    public const string Repository = "RixyPow/netzapret";
+    public const string Repository = "HikariRisser/netzapret";
 
     /// <summary>
     /// Спрашивает GitHub про последний выпуск.

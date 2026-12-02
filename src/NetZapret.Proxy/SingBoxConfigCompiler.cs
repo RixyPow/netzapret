@@ -11,8 +11,14 @@ using NetZapret.Subscriptions;
 
 namespace NetZapret.Proxy;
 
+/// <summary>Выделенные службой номера таблицы и блока правил Linux.</summary>
+public sealed record LinuxTunRouting(int TableIndex, int RuleIndex);
+
 public sealed class SingBoxOptions
 {
+    /// <summary>Параметры Linux TUN для управления маршрутами и их очистки.</summary>
+    public LinuxTunRouting? LinuxTun { get; init; }
+
     public string TunInterfaceName { get; init; } = "netzapret0";
 
     /// <summary>Адрес TUN-интерфейса.</summary>
@@ -101,6 +107,9 @@ public sealed class SingBoxOptions
     /// </remarks>
     public string CachePath { get; init; } = Path.Combine("runtime", "engine-cache.db");
 
+    /// <summary>Подготовить путь кэша для текущей системы. Удалённая служба получает путь без изменений.</summary>
+    public bool CreateCacheDirectory { get; init; } = true;
+
     /// <summary>
     /// Хранить таблицу подставных адресов (fakeip → имя) в файле кэша,
     /// чтобы после перезапуска имена получали те же адреса.
@@ -174,6 +183,9 @@ public sealed class SingBoxOptions
     /// </para>
     /// </remarks>
     public bool DnsThroughTunnel { get; init; }
+
+    /// <summary>Разрешать имена VPN-серверов напрямую через выбранный DNS вместо системного резолвера.</summary>
+    public bool BootstrapThroughDirectDns { get; init; }
 
     /// <summary>
     /// «Авто»: резолвер ходит через переключатель пути DNS (<c>dns-path</c>) —
@@ -638,7 +650,8 @@ public sealed class SingBoxConfigCompiler
             ["certificate"] = Certificates(),
             ["dns"] = BuildDns(options, tags.Count > 0, ruleSet),
             ["inbounds"] = BuildInbounds(options, CollectProxyAddresses(ruleSet)),
-            ["outbounds"] = BuildOutbounds(usable, tags, options, PoolsInUse(ruleSet, options)),
+            ["outbounds"] = BuildOutbounds(usable, tags, options, PoolsInUse(ruleSet, options),
+                strictLinux: options.LinuxTun is not null && ruleSet.Operating == OperatingMode.ProxyStrict),
             ["route"] = BuildRoute(ruleSet, tags, options),
             ["experimental"] = new JsonObject
             {
@@ -672,13 +685,11 @@ public sealed class SingBoxConfigCompiler
 
         if (masque || options.StoreFakeIp)
         {
-            var cache = Path.GetFullPath(options.CachePath);
+            var cache = options.CreateCacheDirectory ? Path.GetFullPath(options.CachePath) : options.CachePath;
 
             // Каталог заводим мы: движок его не создаёт и просто падает,
             // а падение на старте — это весь туннель, а не один выход.
-            var directory = Path.GetDirectoryName(cache);
-
-            if (!string.IsNullOrEmpty(directory))
+            if (options.CreateCacheDirectory && Path.GetDirectoryName(cache) is { Length: > 0 } directory)
                 Directory.CreateDirectory(directory);
 
             var cacheFile = new JsonObject
@@ -721,7 +732,7 @@ public sealed class SingBoxConfigCompiler
     /// Цена: корни, поставленные в Windows руками, движок больше не знает.
     /// Это корпоративный перехват и проверка HTTPS антивирусом, если она
     /// перехватывает и сам sing-box, — тогда его DoH и серверы с настоящим
-    /// TLS не пройдут проверку. Серверы REALITY и с <c>insecure</c> сертификат
+    /// TLS не пройдут проверку. Серверы REALITY сертификат
     /// так не проверяют и не заденутся. Вживую не проверено (19.10).
     /// </para>
     /// </remarks>
@@ -1065,11 +1076,19 @@ public sealed class SingBoxConfigCompiler
             // Имена самих серверов подписки разрешаются в обход туннеля,
             // иначе замкнутый круг: чтобы поднять туннель, нужно разрешить
             // имя сервера, а чтобы разрешить — уже иметь туннель.
-            servers.Add(new JsonObject
+            if (options.BootstrapThroughDirectDns)
             {
-                ["tag"] = BootstrapTag,
-                ["type"] = "local",
-            });
+                // Управляемый systemd-resolved сам смотрит в TUN; локальный
+                // бутстрап зациклил бы запрос имени сервера до подключения VPN.
+                var direct = (JsonObject)remote.DeepClone();
+                direct["tag"] = BootstrapTag;
+                direct["detour"] = "direct";
+                servers.Add(direct);
+            }
+            else
+            {
+                servers.Add(new JsonObject { ["tag"] = BootstrapTag, ["type"] = "local" });
+            }
         }
 
         // Подставленные адреса идут отдельным резолвером типа hosts. Первым
@@ -1618,13 +1637,21 @@ public sealed class SingBoxConfigCompiler
             // IPv6. Запрет DNS мимо туннеля, если понадобится, — своим фильтром
             // с исключениями, как KillSwitch.
             ["strict_route"] = false,
-            ["stack"] = "gvisor",
+            ["stack"] = options.LinuxTun is null ? "gvisor" : "system",
 
             // Адаптеру TUN — только DNS по IPv4 (TunDnsAddress). Без ключа
             // sing-tun ставит ему и IPv6-адрес DNS, а Java берёт DNS со всех
             // адаптеров, IPv6 вперёд, и наш TUN в этом списке первый.
             ["dns_address"] = new JsonArray { TunDnsAddress(options.TunAddress) },
         };
+
+        if (options.LinuxTun is { } linux)
+        {
+            // Выборочный маршрут должен оставлять исходное соединение десинку.
+            // Служба использует эту же таблицу и блок правил при очистке.
+            tun["iproute2_table_index"] = linux.TableIndex;
+            tun["iproute2_rule_index"] = linux.RuleIndex;
+        }
 
         if (options.Scope == TunnelScope.ProxyOnly)
         {
@@ -1691,7 +1718,8 @@ public sealed class SingBoxConfigCompiler
         IReadOnlyList<ProxyServer> servers,
         IReadOnlyDictionary<ProxyServer, string> tags,
         SingBoxOptions options,
-        IReadOnlyList<ServerPool> pools)
+        IReadOnlyList<ServerPool> pools,
+        bool strictLinux)
     {
         var outbounds = new JsonArray
         {
@@ -1792,7 +1820,8 @@ public sealed class SingBoxConfigCompiler
         // Последним в списке — чтобы в чужих панелях управления он стоял
         // после серверов, а не перед ними: умолчание задаётся ниже явно
         // и от порядка не зависит.
-        selectorMembers.Add("direct");
+        if (!strictLinux)
+            selectorMembers.Add("direct");
 
         // Закреплённый сервер должен существовать: тег из настроек мог остаться
         // от прежней подписки, а ссылка на отсутствующий outbound не даст
@@ -2197,9 +2226,6 @@ public sealed class SingBoxConfigCompiler
 
         if (!string.IsNullOrEmpty(server.Sni))
             block["server_name"] = server.Sni;
-
-        if (server.AllowInsecure)
-            block["insecure"] = true;
 
         // ALPN по умолчанию у протоколов на QUIC: серверы TUIC ждут h3,
         // Hysteria первой версии — «hysteria», и без него рукопожатие
@@ -2741,7 +2767,8 @@ public sealed class SingBoxConfigCompiler
             });
         }
 
-        rules.Add(new JsonObject { ["ip_is_private"] = true, ["outbound"] = "direct" });
+        if (options.LinuxTun is null || ruleSet.Operating != OperatingMode.ProxyStrict)
+            rules.Add(new JsonObject { ["ip_is_private"] = true, ["outbound"] = "direct" });
 
         // Локальный прокси — в туннель мимо правил маршрутов, но после домашней
         // сети строкой выше: роутер и сетевой диск через прокси открываются как

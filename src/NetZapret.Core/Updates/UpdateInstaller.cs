@@ -133,6 +133,16 @@ public static class UpdateInstaller
         System.Net.IWebProxy? tunnel = null,
         IProgress<string>? note = null)
     {
+        var expected = release.ArchiveSha256;
+        if (expected is not { Length: 64 } || !expected.All(Uri.IsHexDigit))
+            throw new InvalidOperationException("В выпуске отсутствует проверяемый SHA-256 архива.");
+        if (!Uri.TryCreate(release.ArchiveUrl, UriKind.Absolute, out var uri)
+            || uri.Scheme != Uri.UriSchemeHttps || uri.Host != "github.com" || !uri.IsDefaultPort
+            || uri.UserInfo.Length != 0 || uri.Query.Length != 0 || uri.Fragment.Length != 0
+            || !uri.AbsolutePath.StartsWith($"/{UpdateCheck.Repository}/releases/download/{Uri.EscapeDataString(release.Tag)}/",
+                StringComparison.OrdinalIgnoreCase))
+            throw new InvalidOperationException("Архив обновления должен принадлежать выпуску форка NetZapret.");
+
         var staging = PrepareStaging(StagingDirectory);
 
         // Имя своё на каждую попытку: архив прошлой мог остаться в отстойнике
@@ -163,7 +173,7 @@ public static class UpdateInstaller
         // Размер подделке не помеха; хэш, который GitHub посчитал сам, — помеха.
         // Распаковываем в папку под исключением Defender, так что подменённый
         // архив дальше никто бы не остановил.
-        if (release.ArchiveSha256 is { } expected && !Matches(archive, expected))
+        if (!Matches(archive, expected))
         {
             throw new InvalidOperationException(
                 "Скачанный архив не совпал с отпечатком выпуска на GitHub (SHA-256): он испорчен в дороге или подменён. Обновление отменено.");

@@ -56,6 +56,17 @@ public sealed class UpdateDigestTests : IDisposable
     }
 
     [Fact]
+    public async Task Refuses_unverified_archives_before_download()
+    {
+        Assert.Equal("HikariRisser/netzapret", UpdateCheck.Repository);
+        var release = new ReleaseInfo { Version = "2.0.0", Tag = "v2.0.0", ArchiveUrl = "" };
+        var error = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            UpdateInstaller.StageAsync(release, null, CancellationToken.None));
+
+        Assert.Contains("SHA-256", error.Message);
+    }
+
+    [Fact]
     public void The_same_bytes_match_and_one_changed_byte_does_not()
     {
         File.WriteAllBytes(_file, "abc"u8.ToArray());

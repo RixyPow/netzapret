@@ -35,12 +35,14 @@ public class RuleEngineTests
           mode: direct
         """;
 
-    [Fact]
-    public void ProcessRuleMatchesByFileName()
+    [Theory]
+    [InlineData(@"D:\Games\SomeGame\somegame.exe")]
+    [InlineData("/opt/games/somegame.exe")]
+    public void ProcessRuleMatchesByFileName(string path)
     {
         var engine = RuleSetLoader.Load(ExampleConfig);
 
-        var decision = engine.Evaluate(Connection(process: @"D:\Games\SomeGame\somegame.exe"));
+        var decision = engine.Evaluate(Connection(process: path));
 
         Assert.Equal(RoutingMode.Direct, decision.Mode);
         Assert.NotNull(decision.Rule);

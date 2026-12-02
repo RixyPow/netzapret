@@ -1,0 +1,38 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:local="using:NetZapret.Desktop"
+             x:Class="NetZapret.Desktop.DiagnosticsView"
+             x:DataType="local:DiagnosticsViewModel">
+  <StackPanel Spacing="14">
+    <StackPanel IsVisible="{Binding IsCheck}" Spacing="14">
+      <Border Classes="panel" Padding="18">
+        <StackPanel Spacing="11">
+          <TextBlock Text="Проверка блокировок" FontSize="20" FontWeight="SemiBold" />
+          <TextBlock Text="Системный DNS и ответ сайта через текущее подключение." TextWrapping="Wrap" Classes="secondary" />
+          <TextBox Text="{Binding Target, Mode=TwoWay}" MaxLength="2048" IsEnabled="{Binding CanRun}"
+                   AutomationProperties.Name="Домен или адрес сайта" PlaceholderText="Домен или https://…" />
+          <WrapPanel>
+            <Button Classes="start" Content="Проверить" Click="Run" IsEnabled="{Binding CanRun}" Margin="0,0,8,4" />
+            <Button Content="Отменить" Click="Cancel" IsVisible="{Binding IsBusy}" Margin="0,0,8,4" />
+          </WrapPanel>
+          <SelectableTextBlock Text="{Binding CheckResult}" TextWrapping="Wrap" />
+        </StackPanel>
+      </Border>
+    </StackPanel>
+
+    <StackPanel IsVisible="{Binding IsDiagnostics}" Spacing="14">
+      <Border Classes="panel" Padding="18">
+        <StackPanel Spacing="11">
+          <TextBlock Text="Диагностика" FontSize="20" FontWeight="SemiBold" />
+          <WrapPanel>
+            <Button Content="Обновить состояние и журнал" Click="Run" IsEnabled="{Binding CanRun}" Margin="0,0,8,4" />
+            <Button Content="Отменить" Click="Cancel" IsVisible="{Binding IsBusy}" Margin="0,0,8,4" />
+          </WrapPanel>
+          <TextBox Text="{Binding DiagnosticsResult, Mode=OneWay}" IsReadOnly="True" AcceptsReturn="True"
+                   TextWrapping="Wrap" FontFamily="monospace" MinHeight="200" MaxHeight="440"
+                   ScrollViewer.VerticalScrollBarVisibility="Auto" AutomationProperties.Name="Состояние и журнал службы" />
+        </StackPanel>
+      </Border>
+    </StackPanel>
+  </StackPanel>
+</UserControl>

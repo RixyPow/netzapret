@@ -1,0 +1,33 @@
+[Unit]
+Description=NetZapret Linux engines
+Wants=network-online.target
+After=network-online.target
+ConditionPathExists=/etc/netzapret/service.json
+
+[Service]
+Type=notify
+NotifyAccess=main
+TimeoutStartSec=60s
+ExecStart=/usr/libexec/netzapret/netzapret-linux run /etc/netzapret/service.json /run/netzapret
+ExecStopPost=/usr/libexec/netzapret/netzapret-linux cleanup /run/netzapret
+KillMode=mixed
+TimeoutStopSec=30s
+RuntimeDirectory=netzapret
+RuntimeDirectoryMode=0700
+RuntimeDirectoryPreserve=yes
+StateDirectory=netzapret
+StateDirectoryMode=0700
+WorkingDirectory=/var/lib/netzapret
+Restart=on-failure
+RestartSec=3s
+NoNewPrivileges=true
+CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_RAW
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+
+[Install]
+WantedBy=multi-user.target

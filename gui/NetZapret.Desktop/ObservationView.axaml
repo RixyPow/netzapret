@@ -1,0 +1,15 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             x:Class="NetZapret.Desktop.ObservationView">
+  <Border Classes="panel" Padding="20">
+    <StackPanel Spacing="10">
+      <TextBlock Text="TCP-соединения" FontSize="16" FontWeight="SemiBold" />
+      <TextBlock Classes="secondary" TextWrapping="Wrap"
+                 Text="Снимок активных TCP-соединений на этом компьютере. Отображается до 500 записей." />
+      <Button Content="Обновить" Click="Reload" HorizontalAlignment="Left" />
+      <TextBlock x:Name="Status" Classes="secondary" />
+      <TextBox x:Name="Rows" IsReadOnly="True" AcceptsReturn="True" MaxHeight="460"
+               FontFamily="monospace" AutomationProperties.Name="Активные TCP-соединения" />
+    </StackPanel>
+  </Border>
+</UserControl>

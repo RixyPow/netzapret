@@ -1,5 +1,10 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
+  <PropertyGroup>
+    <TargetFramework />
+    <TargetFrameworks>net8.0-windows;net10.0</TargetFrameworks>
+  </PropertyGroup>
+
   <!--
     ZXing.Net — чтение QR-кодов с ключами (01.10): встроенного распознавания
     в Windows нет. Apache-2.0, назван в docs/THIRD-PARTY.md.
@@ -14,6 +19,7 @@
 
   <ItemGroup>
     <InternalsVisibleTo Include="NetZapret.Core.Tests" />
+    <InternalsVisibleTo Include="NetZapret.Portable.Tests" />
   </ItemGroup>
 
 </Project>

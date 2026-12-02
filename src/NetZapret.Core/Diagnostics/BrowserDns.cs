@@ -134,6 +134,9 @@ public static class BrowserDns
 
     private static (string Mode, string? Template)? FromPolicy(string key)
     {
+        if (!OperatingSystem.IsWindows())
+            return null;
+
         foreach (var hive in new[] { Registry.LocalMachine, Registry.CurrentUser })
         {
             try

@@ -1,0 +1,13 @@
+#!/bin/sh
+set -eu
+
+case "$1" in
+    remove|upgrade|deconfigure)
+        if [ -z "${DPKG_ROOT:-}" ] && [ -d /run/systemd/system ]; then
+            systemctl stop netzapret.service
+            if [ -f /run/netzapret/tunnel-guard-owner ]; then
+                /usr/libexec/netzapret/netzapret-linux unlock /run/netzapret
+            fi
+        fi
+        ;;
+esac

@@ -1,0 +1,40 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:local="using:NetZapret.Desktop"
+             x:Class="NetZapret.Desktop.SpeedView"
+             x:DataType="local:SpeedViewModel">
+  <StackPanel Spacing="14">
+    <Border Classes="panel" Padding="20">
+      <StackPanel Spacing="10">
+        <TextBlock Classes="secondary" Text="Замер Cloudflare по текущему сетевому маршруту. Использует трафик подключения." />
+        <WrapPanel ItemSpacing="8">
+          <Button Classes="action start" Content="Начать замер" IsEnabled="{Binding CanStart}" Click="Start" />
+          <Button Classes="action" Content="Остановить" IsEnabled="{Binding IsRunning}" Click="Stop" />
+        </WrapPanel>
+        <TextBlock Text="{Binding Phase}" />
+        <ProgressBar Value="{Binding ProgressValue}" IsVisible="{Binding IsRunning}" />
+        <TextBlock Classes="secondary" Text="{Binding Details}" />
+      </StackPanel>
+    </Border>
+    <Grid ColumnDefinitions="*,*,*" ColumnSpacing="12">
+      <Border Classes="panel" Padding="18">
+        <StackPanel Spacing="5">
+          <TextBlock Classes="secondary" Text="Задержка" />
+          <TextBlock Text="{Binding Delay}" FontWeight="SemiBold" />
+        </StackPanel>
+      </Border>
+      <Border Grid.Column="1" Classes="panel" Padding="18">
+        <StackPanel Spacing="5">
+          <TextBlock Classes="secondary" Text="Скачивание" />
+          <TextBlock Text="{Binding Download}" FontWeight="SemiBold" />
+        </StackPanel>
+      </Border>
+      <Border Grid.Column="2" Classes="panel" Padding="18">
+        <StackPanel Spacing="5">
+          <TextBlock Classes="secondary" Text="Отдача" />
+          <TextBlock Text="{Binding Upload}" FontWeight="SemiBold" />
+        </StackPanel>
+      </Border>
+    </Grid>
+  </StackPanel>
+</UserControl>

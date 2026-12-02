@@ -116,6 +116,9 @@ public static class OtherBypassScan
     /// </remarks>
     private static IEnumerable<(string Service, string Image)> AutoServices()
     {
+        if (!OperatingSystem.IsWindows())
+            yield break;
+
         RegistryKey? services = null;
 
         try
