@@ -43,7 +43,8 @@ GPLv3 прямо оговаривает такой случай: объедин�
 ## sing-box
 
 `engines/sing-box/sing-box.exe` — **изменённая сборка**, называющая себя
-`1.14.3-extended-2.7.3`. Берётся готовым двоичным файлом из выпусков
+`1.14.6-extended-2.7.4` (до 02.12 стояла `1.14.3-extended-2.7.3`). Берётся
+готовым двоичным файлом из выпусков
 [github.com/shtorm-7/sing-box-extended](https://github.com/shtorm-7/sing-box-extended).
 Она, в свою очередь, основана на
 [github.com/SagerNet/sing-box](https://github.com/SagerNet/sing-box)
@@ -111,9 +112,10 @@ Kaspersky, `Not-a-virus:UDS:NetTool.Win64.CloudTunnel.a`: средство
 
 `engines/zapret/exe/winws2.exe` — с 07.10 родная сборка под Windows от loop-uh
 (автора Zapret GUI): [zapret2-fork](https://git.zapret.moe/zapretdiscordyoutube/zapret2-fork),
-с 1.6.5 — выпуск `v1.0.7-34-gfd8ae05-native-3-g0de505f-native-113-gbb02010-native`
-(SHA-256 `d3f878ee511aa81b7b6135bd0fef5e73931a7b55999aa28b30340a6dd53a1c1f`,
-сверен с описанием выпуска), в 1.6.4 — `…-native-101-g928984d-native` (`90cfe5f8…b92a63ba`),
+с 02.12 — выпуск `v1.0.8-103-g63c6fe1-native`
+(SHA-256 `0f57497472324332240c5b5c42514a022ca897b50057a2bf4adf69af6c152a3e`,
+сверен с описанием выпуска), в 1.6.5–1.6.7 — `v1.0.7-34-gfd8ae05-native-3-g0de505f-native-113-gbb02010-native`
+(`d3f878ee…53a1c1f`), в 1.6.4 — `…-native-101-g928984d-native` (`90cfe5f8…b92a63ba`),
 в 1.6.3 — `…-native-67-ge2bb3c5-native` (`673fac55…94f40869c`),
 в 1.6.2 — `…-native-39-g3be561a-native` (`cbf227e8…ba40354e`),
 в 1.6.1 — `…-native-24-g7513f59-native` (`4a8a5579…b191030514`),
@@ -128,8 +130,8 @@ Kaspersky, `Not-a-virus:UDS:NetTool.Win64.CloudTunnel.a`: средство
 (`b36e701abb1cb5f47382ec689e8a4369f6e427f6540fd6a1c23f76e5af7ed25a`), в 0.16.1–1.0.0 стоял `v1.0.5.2-41-g204fd66-native-5-gdc41b27-native`
 (`2151eabfd33562419b333eb6242bb3020cca524b218e54acadf4e4bd77642b63`), в 0.15.1–0.16.0 —
 `v1.0.5.2-41-g204fd66-native-3-g9528c5b-native`, в 0.14.2–0.15.0 —
-`v1.0.5.2-41-g204fd66-native`. Это исходники bol-van (у нынешнего — на 73 коммита
-новее выпуска 1.0.7; весь код движка для Windows из выпуска 1.0.8 входит), а вместо Cygwin — своя прослойка (`nfq2/winnative/` форка):
+`v1.0.5.2-41-g204fd66-native`. Это исходники bol-van (у нынешнего — выпуск 1.0.8
+и последующие правки `upstream/master`), а вместо Cygwin — своя прослойка (`nfq2/winnative/` форка):
 файлы, пути, разбор командной строки, сигналы, пакетная отправка пакетов.
 Поверх — правки самой прослойки и одна правка выхода движка (`839a5045`).
 Внутри статически собраны LuaJIT и zlib.
@@ -326,7 +328,7 @@ Flowseal** — обе строки стоят в его
 `d4eaf32b…132ee033`; в 1.4.0–1.6.4 стоял 2.1.20); запускает его наш надзор, конфиг собирает программа.
 Рядом — снимок списков серверов и релеев проекта
 [DNSCrypt/dnscrypt-resolvers](https://github.com/DNSCrypt/dnscrypt-resolvers)
-(`v3`, с подписями minisign): прокси стартует с них и обновляет сам. Файла лицензии
+(`v3`, с подписями minisign, обновлён 02.12): прокси стартует с них и обновляет сам. Файла лицензии
 у списков нет — их публикуют для того, чтобы dnscrypt-proxy их скачивал.
 
 **ISC License, Copyright (c) 2018-2026, Frank Denis** — строка из файла LICENSE,

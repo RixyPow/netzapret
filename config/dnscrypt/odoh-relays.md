@@ -36,3 +36,11 @@ Run by the Numa project on Hetzner in Falkenstein, Germany. Maintained by Razvan
 
 sdns://hQcAAAAAAAAAAAASb2RvaC1yZWxheS5udW1hLnJzBi9yZWxheQ
 
+
+## odohrelay-sh2o
+
+sh2o ODoH relay.
+Server in Spain.
+
+sdns://hQcAAAAAAAAAAAAUb2RvaC1yZWxheS5zaDJvLmxpbmsGL3Byb3h5
+
