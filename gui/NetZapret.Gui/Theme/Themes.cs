@@ -276,7 +276,11 @@ public static class Themes
             }
             else
             {
-                sample = Load(background.Image, decodeWidth: 96);
+                // Уменьшаем уже декодированную картинку вместо повторного чтения
+                // и декодирования файла обоев с диска.
+                sample = image is not null && image.PixelWidth > 96
+                    ? new TransformedBitmap(image, new ScaleTransform(96.0 / image.PixelWidth, 96.0 / image.PixelWidth))
+                    : image;
             }
 
             (double Darkest, double Lightest)? range = sample is null
@@ -395,16 +399,20 @@ public static class Themes
         var surface = theme[ThemeSlots.Surface];
         double start = surface.Opaque ? 0.7 : surface.A / 255.0;
 
-        BitmapSource glass = image;
+        // Размытие (Gaussian Quality) — самая тяжёлая часть, и от плотности
+        // оттенка карточки оно не зависит. Считаем размытую подложку один раз,
+        // подбираем alpha по её уменьшенной копии и один раз накладываем оттенок.
+        var blurred = RenderBlurredBackdrop(image, theme, dim, blur);
+        var small = new TransformedBitmap(blurred, new ScaleTransform(0.1, 0.1));
+        var samplePixels = ReadBgraPixels(small);
+
         double alpha = start;
         bool reads = false;
 
         foreach (var candidate in new[] { start, 0.8, 0.88, 0.95 }.Where(a => a >= start))
         {
             alpha = candidate;
-            glass = RenderLayer(image, theme, dim, blur, surface with { A = (byte)Math.Round(alpha * 255) });
-
-            var range = LuminanceRange(new TransformedBitmap(glass, new ScaleTransform(0.1, 0.1)), theme[ThemeSlots.Backdrop], 0);
+            var range = LuminanceRange(samplePixels, surface, candidate);
 
             if (GlassReads(theme, range))
             {
@@ -413,6 +421,7 @@ public static class Themes
             }
         }
 
+        var glass = CompositeTint(blurred, surface with { A = (byte)Math.Round(alpha * 255) });
         return (glass, alpha, reads);
     }
 
@@ -429,10 +438,10 @@ public static class Themes
         return true;
     }
 
-    private static BitmapSource RenderLayer(BitmapSource image, Theme theme, double dim, double blur, ThemeColor tint)
+    private static BitmapSource RenderBlurredBackdrop(BitmapSource image, Theme theme, double dim, double blur)
     {
         const double width = 1280;
-        double height = Math.Round(width * image.PixelHeight / Math.Max(1, image.PixelWidth));
+        double height = Math.Max(1, Math.Round(width * image.PixelHeight / Math.Max(1, image.PixelWidth)));
 
         var backdrop = new SolidColorBrush(ToColor(theme[ThemeSlots.Backdrop]));
 
@@ -454,7 +463,6 @@ public static class Themes
         });
 
         root.Children.Add(new System.Windows.Shapes.Rectangle { Fill = backdrop, Opacity = dim });
-        root.Children.Add(new System.Windows.Shapes.Rectangle { Fill = new SolidColorBrush(ToColor(tint)) });
 
         var size = new Size(width, height);
         root.Measure(size);
@@ -463,6 +471,27 @@ public static class Themes
 
         var bitmap = new RenderTargetBitmap((int)width, (int)height, 96, 96, PixelFormats.Pbgra32);
         bitmap.Render(root);
+        bitmap.Freeze();
+
+        return bitmap;
+    }
+
+    private static BitmapSource CompositeTint(BitmapSource blurred, ThemeColor tint)
+    {
+        int width = blurred.PixelWidth;
+        int height = blurred.PixelHeight;
+        var rect = new Rect(0, 0, width, height);
+
+        var visual = new DrawingVisual();
+
+        using (var dc = visual.RenderOpen())
+        {
+            dc.DrawImage(blurred, rect);
+            dc.DrawRectangle(Frozen(new SolidColorBrush(ToColor(tint))), null, rect);
+        }
+
+        var bitmap = new RenderTargetBitmap(width, height, 96, 96, PixelFormats.Pbgra32);
+        bitmap.Render(visual);
         bitmap.Freeze();
 
         return bitmap;
@@ -565,28 +594,39 @@ public static class Themes
     /// один белый пиксель в углу не должен забраковать тему, текст над ним
     /// всё равно не стоит.
     /// </remarks>
-    internal static (double Darkest, double Lightest) LuminanceRange(BitmapSource image, ThemeColor backdrop, double dim)
+    internal static (double Darkest, double Lightest) LuminanceRange(BitmapSource image, ThemeColor backdrop, double dim) =>
+        LuminanceRange(ReadBgraPixels(image), backdrop, dim);
+
+    private static byte[] ReadBgraPixels(BitmapSource image)
     {
-        var converted = new FormatConvertedBitmap(image, PixelFormats.Bgra32, null, 0);
+        var converted = image.Format == PixelFormats.Bgra32
+            ? image
+            : new FormatConvertedBitmap(image, PixelFormats.Bgra32, null, 0);
         int stride = converted.PixelWidth * 4;
         var pixels = new byte[stride * converted.PixelHeight];
         converted.CopyPixels(pixels, stride, 0);
+        return pixels;
+    }
 
+    private static (double Darkest, double Lightest) LuminanceRange(byte[] pixels, ThemeColor backdrop, double dim)
+    {
         var shade = backdrop with { A = (byte)Math.Round(dim * 255) };
-        var values = new List<double>(pixels.Length / 4);
+        int count = pixels.Length / 4;
 
-        for (int i = 0; i + 3 < pixels.Length; i += 4)
-        {
-            var pixel = new ThemeColor(255, pixels[i + 2], pixels[i + 1], pixels[i]);
-            values.Add(shade.Over(pixel).Luminance);
-        }
-
-        if (values.Count == 0)
+        if (count == 0)
             return (backdrop.Luminance, backdrop.Luminance);
 
-        values.Sort();
+        var values = new double[count];
 
-        return (values[(int)(values.Count * 0.02)], values[Math.Min(values.Count - 1, (int)(values.Count * 0.98))]);
+        for (int i = 0, p = 0; p < count; i += 4, p++)
+        {
+            var pixel = new ThemeColor(255, pixels[i + 2], pixels[i + 1], pixels[i]);
+            values[p] = shade.Over(pixel).Luminance;
+        }
+
+        Array.Sort(values);
+
+        return (values[(int)(values.Length * 0.02)], values[Math.Min(values.Length - 1, (int)(values.Length * 0.98))]);
     }
 
     /// <summary>Подменяет словарь палитры — узнаётся по ключу, а не по месту.</summary>

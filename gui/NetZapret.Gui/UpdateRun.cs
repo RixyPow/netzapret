@@ -113,7 +113,10 @@ internal static class UpdateRun
 
             var note = new Progress<string>(_ => via = " через туннель");
 
-            var plan = await UpdateInstaller.StageAsync(release, progress, CancellationToken.None, TunnelForDownload(), note);
+            // Подготовка архива включает чистку отстойника, SHA-256 ~110 МБ
+            // и распаковку — всё это целиком в фоне, чтобы окно не замирало.
+            var plan = await Task.Run(() =>
+                UpdateInstaller.StageAsync(release, progress, CancellationToken.None, TunnelForDownload(), note));
 
             if (stillWanted is not null && !stillWanted())
             {
@@ -152,7 +155,7 @@ internal static class UpdateRun
                     // и кириллица в пути становилась вопросами (12.10).
                     Arguments = UpdateInstaller.ApplyArguments(Environment.ProcessId, plan, installedAt),
                     UseShellExecute = true,
-                });
+                })?.Dispose();
             }
 
             App.Exiting = true;

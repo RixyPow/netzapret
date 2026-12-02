@@ -89,6 +89,8 @@ public static class ModInstaller
             {
                 var buffer = new byte[65536];
                 long total = 0;
+                double lastReported = -1;
+                long lastReportedAt = 0;
 
                 while (true)
                 {
@@ -104,9 +106,24 @@ public static class ModInstaller
 
                     await destination.WriteAsync(buffer.AsMemory(0, read), cancellationToken).ConfigureAwait(false);
 
-                    if (contentLength > 0)
-                        progress?.Report(Math.Clamp((double)total / contentLength, 0, 1));
+                    if (contentLength > 0 && progress is not null)
+                    {
+                        double share = Math.Clamp((double)total / contentLength, 0, 1);
+                        long tick = Environment.TickCount64;
+
+                        // Прогресс идёт в поток окна: слать по каждому 64 КБ куску
+                        // незачем — достаточно шага в полпроцента или раз в 100 мс.
+                        if (share >= 1 || share - lastReported >= 0.005 || tick - lastReportedAt >= 100)
+                        {
+                            lastReported = share;
+                            lastReportedAt = tick;
+                            progress.Report(share);
+                        }
+                    }
                 }
+
+                if (contentLength > 0 && progress is not null && lastReported < 1)
+                    progress.Report(1);
             }
 
             var actualSha = Sha256File(tempZip);

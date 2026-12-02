@@ -140,7 +140,7 @@ public static class UpdateInstaller
         // занятым (см. PrepareStaging), и писать поверх него было бы нельзя.
         var archive = Path.Combine(staging, $"release-{Guid.NewGuid():N}.zip");
 
-        bool fast = await DownloadAsync(release, archive, progress, proxy: null, giveUpIfSlow: tunnel is not null, cancellationToken);
+        bool fast = await DownloadAsync(release, archive, progress, proxy: null, giveUpIfSlow: tunnel is not null, cancellationToken).ConfigureAwait(false);
 
         if (!fast)
         {
@@ -150,7 +150,7 @@ public static class UpdateInstaller
             // Недокачанный остаётся в отстойнике — его уберёт следующая уборка.
             archive = Path.Combine(staging, $"release-{Guid.NewGuid():N}.zip");
 
-            await DownloadAsync(release, archive, progress, tunnel, giveUpIfSlow: false, cancellationToken);
+            await DownloadAsync(release, archive, progress, tunnel, giveUpIfSlow: false, cancellationToken).ConfigureAwait(false);
         }
 
         var actual = new FileInfo(archive).Length;
@@ -170,7 +170,7 @@ public static class UpdateInstaller
                 "Скачанный архив не совпал с отпечатком выпуска на GitHub (SHA-256): он испорчен в дороге или подменён. Обновление отменено.");
         }
 
-        var root = await UnpackAsync(archive, staging, cancellationToken);
+        var root = await UnpackAsync(archive, staging, cancellationToken).ConfigureAwait(false);
 
         // Дописанное человеком в наши списки — в списки новой версии, пока
         // подмена их не перезаписала (ListCarry). Не вышло — обновляемся
@@ -294,7 +294,7 @@ public static class UpdateInstaller
                     unpacked = Path.Combine(staging, $"files-{Guid.NewGuid():N}");
                 }
 
-                await Task.Delay(TimeSpan.FromMilliseconds(500), cancellationToken);
+                await Task.Delay(TimeSpan.FromMilliseconds(500), cancellationToken).ConfigureAwait(false);
             }
         }
 
@@ -398,30 +398,47 @@ public static class UpdateInstaller
             using var response = await http.GetAsync(
                 release.ArchiveUrl,
                 HttpCompletionOption.ResponseHeadersRead,
-                slow.Token);
+                slow.Token).ConfigureAwait(false);
 
             response.EnsureSuccessStatusCode();
 
             var total = response.Content.Headers.ContentLength ?? release.ArchiveSize;
 
-            await using var source = await response.Content.ReadAsStreamAsync(slow.Token);
+            await using var source = await response.Content.ReadAsStreamAsync(slow.Token).ConfigureAwait(false);
             await using var target = File.Create(destination);
 
             var buffer = new byte[81920];
+            double lastReported = -1;
+            long lastReportedAt = 0;
 
             while (true)
             {
-                int read = await source.ReadAsync(buffer, slow.Token);
+                int read = await source.ReadAsync(buffer, slow.Token).ConfigureAwait(false);
 
                 if (read == 0)
                     break;
 
-                await target.WriteAsync(buffer.AsMemory(0, read), slow.Token);
+                await target.WriteAsync(buffer.AsMemory(0, read), slow.Token).ConfigureAwait(false);
                 long now = Interlocked.Add(ref done.Bytes, read);
 
-                if (total > 0)
-                    progress?.Report((double)now / total);
+                if (total > 0 && progress is not null)
+                {
+                    double share = Math.Clamp((double)now / total, 0, 1);
+                    long tick = Environment.TickCount64;
+
+                    // Прогресс уходит в очередь окна: 110 МБ по 80 КБ дали бы
+                    // ~1400 перерисовок; шага в полпроцента или раз в 100 мс достаточно.
+                    if (share >= 1 || share - lastReported >= 0.005 || tick - lastReportedAt >= 100)
+                    {
+                        lastReported = share;
+                        lastReportedAt = tick;
+                        progress.Report(share);
+                    }
+                }
             }
+
+            if (total > 0 && progress is not null && lastReported < 1)
+                progress.Report(1);
 
             return true;
         }

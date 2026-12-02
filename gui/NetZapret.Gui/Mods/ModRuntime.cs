@@ -108,7 +108,7 @@ internal sealed class ModRuntime
     private readonly Func<bool> _isDarkTheme;
 
     private readonly Dictionary<string, LoadedMod> _loaded = new(StringComparer.OrdinalIgnoreCase);
-    private readonly List<ModEntryState> _entries = [];
+    private IReadOnlyList<ModEntryState> _entries = [];
 
     public ModRuntime(
         string? modsDirectory = null,
@@ -264,6 +264,23 @@ internal sealed class ModRuntime
     public void Rescan()
     {
         RefreshSnapshots();
+        Changed?.Invoke();
+    }
+
+    /// <summary>
+    /// Перечитывает папку модов на диске в фоне (чтение манифестов и SHA-256 сборок),
+    /// а снимок состояния и событие применяет после возврата на вызывающий поток.
+    /// </summary>
+    public async Task RescanAsync(CancellationToken cancellationToken = default)
+    {
+        var (installed, state) = await Task.Run(
+            () => (ModDiscovery.Scan(_modsDirectory), ModsState.Load(_statePath)),
+            cancellationToken);
+
+        if (cancellationToken.IsCancellationRequested)
+            return;
+
+        ApplySnapshot(installed, state);
         Changed?.Invoke();
     }
 
@@ -471,6 +488,38 @@ internal sealed class ModRuntime
             RestartRecommended = true;
 
         RefreshSnapshots();
+        Changed?.Invoke();
+
+        return result;
+    }
+
+    /// <summary>
+    /// Устанавливает локальный архив мода (<c>.nzmod</c> / <c>.zip</c>),
+    /// вынося чтение ZIP, SHA-256 и копирование файлов на пул потоков.
+    /// </summary>
+    public async Task<ModInstallResult> InstallFromFileAsync(string archivePath, CancellationToken cancellationToken = default)
+    {
+        var preview = await Task.Run(() => PeekArchiveId(archivePath), cancellationToken);
+        bool loaded = preview is not null && IsLoadedInMemory(preview);
+
+        var (result, installed, state) = await Task.Run(() =>
+        {
+            var r = ModInstaller.InstallFromArchive(
+                archivePath,
+                trust: ModTrust.Unverified,
+                isCurrentlyLoaded: loaded,
+                enableAfterInstall: false,
+                modsDirectory: _modsDirectory,
+                statePath: _statePath,
+                stagingRoot: _stagingRoot);
+
+            return (r, ModDiscovery.Scan(_modsDirectory), ModsState.Load(_statePath));
+        }, cancellationToken);
+
+        if (result.RestartRequired)
+            RestartRecommended = true;
+
+        ApplySnapshot(installed, state);
         Changed?.Invoke();
 
         return result;
@@ -790,13 +839,15 @@ internal sealed class ModRuntime
 
     private void RefreshSnapshots()
     {
-        var installed = ModDiscovery.Scan(_modsDirectory);
-        var state = ModsState.Load(_statePath);
+        ApplySnapshot(ModDiscovery.Scan(_modsDirectory), ModsState.Load(_statePath));
+    }
 
+    private void ApplySnapshot(IReadOnlyList<InstalledMod> installed, ModsState state)
+    {
         if (state.PendingDeletes.Count > 0 || state.PendingInstalls.Count > 0)
             RestartRecommended = true;
 
-        _entries.Clear();
+        var next = new List<ModEntryState>(installed.Count);
 
         foreach (var mod in installed)
         {
@@ -807,7 +858,7 @@ internal sealed class ModRuntime
                 ? loaded?.Active == true
                 : enabled && !SafeMode && mod.Problem is null && !state.PendingDeletes.Contains(mod.Id, StringComparer.OrdinalIgnoreCase);
 
-            _entries.Add(new ModEntryState
+            next.Add(new ModEntryState
             {
                 Installed = mod,
                 Trust = state.TrustOf(mod.Id, mod.EntrySha256),
@@ -822,6 +873,8 @@ internal sealed class ModRuntime
                 Tabs = loaded is { Active: true } ? loaded.Tabs.ToList() : [],
             });
         }
+
+        _entries = next;
     }
 
     private static Type? FindModType(Assembly assembly) =>

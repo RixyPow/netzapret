@@ -3,6 +3,7 @@ using System.Windows;
 using System.Windows.Automation.Peers;
 using System.Windows.Controls;
 using NetZapret.Core.Themes;
+using NetZapret.Gui.Mods;
 using NetZapret.Gui.Views;
 using NetZapret.Proxy;
 using Xunit;
@@ -149,5 +150,96 @@ public sealed class GuiOptimizationTests
 
         Assert.Equal("проверка", line.Note);
         Assert.Same(line.Note, line.Note);
+    }
+
+    [Fact]
+    public async Task ModRuntime_RescanAsync_replaces_entries_snapshot_without_mutating_previous_reference()
+    {
+        var temp = Path.Combine(Path.GetTempPath(), "nz-opt-mods-" + Guid.NewGuid().ToString("N"));
+        var modsDir = Path.Combine(temp, "mods");
+        var statePath = Path.Combine(temp, "config", "mods.json");
+        var lockPath = Path.Combine(temp, "runtime", "mods-loading.lock");
+        var staging = Path.Combine(temp, "runtime", "staging");
+        var stagedServices = Path.Combine(temp, "runtime", "mods-services.json");
+        Directory.CreateDirectory(modsDir);
+
+        try
+        {
+            var runtime = new ModRuntime(
+                modsDirectory: modsDir,
+                statePath: statePath,
+                crashLockPath: lockPath,
+                stagingRoot: staging,
+                log: _ => { },
+                stagedServicesPath: stagedServices);
+
+            var before = runtime.Entries;
+            Assert.Empty(before);
+
+            var modFolder = Path.Combine(modsDir, "demo-content");
+            Directory.CreateDirectory(modFolder);
+            File.WriteAllText(Path.Combine(modFolder, "mod.json"), """
+                {
+                  "id": "demo-content",
+                  "name": "Demo Content",
+                  "version": "1.0.0",
+                  "author": "Test",
+                  "apiVersion": 1,
+                  "description": "Тестовый контентный мод"
+                }
+                """);
+
+            int changed = 0;
+            runtime.Changed += () => changed++;
+
+            await runtime.RescanAsync();
+
+            // Прежняя ссылка на снимок не изменяется на месте (потокобезопасный снимок).
+            Assert.Empty(before);
+            Assert.Single(runtime.Entries);
+            Assert.Equal("demo-content", runtime.Entries[0].Installed.Id);
+            Assert.Equal(1, changed);
+        }
+        finally
+        {
+            try { Directory.Delete(temp, recursive: true); } catch { }
+        }
+    }
+
+    [Fact]
+    public void ModsView_renders_hidden_catalog_lazily_on_tab_switch()
+    {
+        var temp = Path.Combine(Path.GetTempPath(), "nz-opt-modsview-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(temp);
+
+        try
+        {
+            Sta.Run(() =>
+            {
+                var runtime = new ModRuntime(
+                    modsDirectory: Path.Combine(temp, "mods"),
+                    statePath: Path.Combine(temp, "config", "mods.json"),
+                    crashLockPath: Path.Combine(temp, "runtime", "mods-loading.lock"),
+                    stagingRoot: Path.Combine(temp, "runtime", "staging"),
+                    log: _ => { },
+                    stagedServicesPath: Path.Combine(temp, "runtime", "mods-services.json"));
+
+                var view = new ModsView(runtime);
+
+                // По умолчанию активны «Установленные»: скрытый каталог ещё не строился.
+                Assert.True(view.InstalledTab.IsChecked);
+                Assert.NotNull(view.InstalledList.ItemsSource);
+                Assert.Null(view.CatalogList.ItemsSource);
+
+                // При переключении на «Каталог» скрытая вкладка достраивается.
+                view.CatalogTab.IsChecked = true;
+                Assert.Equal(Visibility.Visible, view.CatalogPanel.Visibility);
+                Assert.NotNull(view.CatalogList.ItemsSource);
+            });
+        }
+        finally
+        {
+            try { Directory.Delete(temp, recursive: true); } catch { }
+        }
     }
 }

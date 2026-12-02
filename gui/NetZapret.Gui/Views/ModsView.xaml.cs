@@ -108,13 +108,15 @@ public sealed record InstalledModRow
 public partial class ModsView : UserControl
 {
     private readonly ModRuntime _runtime;
-    private readonly CancellationTokenSource _life = new();
     private readonly Dictionary<string, string> _busyDownloads = new(StringComparer.OrdinalIgnoreCase);
 
+    private CancellationTokenSource? _life;
     private IReadOnlyList<CatalogMod> _catalog = [];
     private string? _catalogNote;
     private bool _catalogLoaded;
     private bool _showInstalled;
+    private bool _catalogDirty = true;
+    private bool _installedDirty = true;
 
     public ModsView()
         : this(ModRuntime.Current)
@@ -133,41 +135,85 @@ public partial class ModsView : UserControl
         Loaded += OnLoaded;
         Unloaded += OnUnloaded;
 
-        // Первая отрисовка без ожидания сети: установленные моды и локальный/кэшированный каталог.
-        var offline = ModsCatalog.LoadOffline();
-        _catalog = offline.Mods;
+        // Первая отрисовка берёт уже готовый снимок из памяти без чтения диска;
+        // локальный каталог и пересканирование папки модов идут в фоне при Loaded.
         RenderAll();
     }
 
     private void OnLoaded(object sender, RoutedEventArgs e)
     {
-        _runtime.Changed += OnRuntimeChanged;
-        _runtime.Rescan();
+        _life?.Cancel();
+        _life?.Dispose();
+        _life = new CancellationTokenSource();
+        var token = _life.Token;
 
-        if (!_catalogLoaded)
-        {
-            _catalogLoaded = true;
-            _ = FetchCatalogAsync();
-        }
+        _runtime.Changed -= OnRuntimeChanged;
+        _runtime.Changed += OnRuntimeChanged;
+
+        _ = LoadInitialAsync(token);
     }
 
     private void OnUnloaded(object sender, RoutedEventArgs e)
     {
         _runtime.Changed -= OnRuntimeChanged;
-        _life.Cancel();
+        _life?.Cancel();
+        _life?.Dispose();
+        _life = null;
     }
 
-    private void OnRuntimeChanged() => Dispatcher.BeginInvoke(RenderAll);
+    private void OnRuntimeChanged() => Dispatcher.BeginInvoke(() =>
+    {
+        if (IsLoaded)
+            RenderAll();
+    });
 
-    private async Task FetchCatalogAsync()
+    private async Task LoadInitialAsync(CancellationToken token)
+    {
+        // Локальный кэш каталога и пересканирование папки модов (манифесты, SHA-256)
+        // выполняются на пуле потоков, чтобы переход на вкладку не задерживал окно.
+        try
+        {
+            if (_catalog.Count == 0)
+            {
+                var offline = await Task.Run(() => ModsCatalog.LoadOffline(), token);
+
+                if (!token.IsCancellationRequested && _catalog.Count == 0 && offline.Mods.Count > 0)
+                {
+                    _catalog = offline.Mods;
+                    RenderAll();
+                }
+            }
+
+            await _runtime.RescanAsync(token);
+        }
+        catch (OperationCanceledException)
+        {
+            return;
+        }
+        catch (Exception)
+        {
+            // Ошибка фоновой подгрузки не ломает вкладку.
+        }
+
+        if (token.IsCancellationRequested)
+            return;
+
+        if (!_catalogLoaded)
+        {
+            _catalogLoaded = true;
+            await FetchCatalogAsync(token);
+        }
+    }
+
+    private async Task FetchCatalogAsync(CancellationToken token)
     {
         RefreshButton.IsEnabled = false;
 
         try
         {
-            var result = await ModsCatalog.FetchAsync(_life.Token);
+            var result = await ModsCatalog.FetchAsync(token);
 
-            if (_life.IsCancellationRequested)
+            if (token.IsCancellationRequested || !IsLoaded)
                 return;
 
             _catalog = result.Mods;
@@ -180,7 +226,7 @@ public partial class ModsView : UserControl
         }
         finally
         {
-            if (!_life.IsCancellationRequested)
+            if (!token.IsCancellationRequested && IsLoaded)
                 RefreshButton.IsEnabled = true;
         }
     }
@@ -213,9 +259,29 @@ public partial class ModsView : UserControl
         CatalogPanel.Visibility = _showInstalled ? Visibility.Collapsed : Visibility.Visible;
         InstalledPanel.Visibility = _showInstalled ? Visibility.Visible : Visibility.Collapsed;
 
+        // Перестраиваем только видимую подвкладку; скрытая достроится при переключении.
+        _catalogDirty = true;
+        _installedDirty = true;
+        RenderActiveTab(entries);
+    }
+
+    private void RenderActiveTab(IReadOnlyList<ModEntryState> entries)
+    {
         var query = SearchBox.Text.Trim();
-        RenderCatalog(entries, query);
-        RenderInstalled(entries, query);
+
+        if (_showInstalled)
+        {
+            if (_installedDirty)
+            {
+                RenderInstalled(entries, query);
+                _installedDirty = false;
+            }
+        }
+        else if (_catalogDirty)
+        {
+            RenderCatalog(entries, query);
+            _catalogDirty = false;
+        }
     }
 
     private void RenderCatalog(IReadOnlyList<ModEntryState> installed, string query)
@@ -471,27 +537,57 @@ public partial class ModsView : UserControl
         _showInstalled = InstalledTab.IsChecked == true;
         CatalogPanel.Visibility = _showInstalled ? Visibility.Collapsed : Visibility.Visible;
         InstalledPanel.Visibility = _showInstalled ? Visibility.Visible : Visibility.Collapsed;
+        RenderActiveTab(_runtime.Entries);
     }
 
     private void OnSearchChanged(object sender, TextChangedEventArgs e) => RenderAll();
 
     private void OnRefresh(object sender, RoutedEventArgs e)
     {
-        _runtime.Rescan();
-        _ = FetchCatalogAsync();
+        var token = _life?.Token ?? CancellationToken.None;
+        _ = RefreshAsync(token);
+    }
+
+    private async Task RefreshAsync(CancellationToken token)
+    {
+        try
+        {
+            await _runtime.RescanAsync(token);
+        }
+        catch (OperationCanceledException)
+        {
+            return;
+        }
+        catch (Exception)
+        {
+            // Ошибка сканирования не мешает обновить каталог.
+        }
+
+        if (!token.IsCancellationRequested && IsLoaded)
+            await FetchCatalogAsync(token);
     }
 
     private void OnOpenFolder(object sender, RoutedEventArgs e)
     {
-        try
+        var dir = _runtime.ModsDirectory;
+
+        _ = Task.Run(() =>
         {
-            Directory.CreateDirectory(_runtime.ModsDirectory);
-            Process.Start(new ProcessStartInfo { FileName = _runtime.ModsDirectory, UseShellExecute = true });
-        }
-        catch (Exception ex)
-        {
-            ShowStatus("Не удалось открыть папку модов: " + ex.GetBaseException().Message);
-        }
+            try
+            {
+                Directory.CreateDirectory(dir);
+                Process.Start(new ProcessStartInfo { FileName = dir, UseShellExecute = true })?.Dispose();
+            }
+            catch (Exception ex)
+            {
+                var msg = "Не удалось открыть папку модов: " + ex.GetBaseException().Message;
+                Dispatcher.BeginInvoke(() =>
+                {
+                    if (IsLoaded)
+                        ShowStatus(msg);
+                });
+            }
+        });
     }
 
     private void OnInstallFromFile(object sender, RoutedEventArgs e)
@@ -534,16 +630,35 @@ public partial class ModsView : UserControl
         }
     }
 
-    private void InstallLocalArchive(string path)
+    private async void InstallLocalArchive(string path)
     {
-        var result = _runtime.InstallFromFile(path);
-        ShowStatus(result.Message);
+        var token = _life?.Token ?? CancellationToken.None;
+        ShowStatus("Устанавливаю архив мода…");
 
-        if (result.Ok)
+        try
         {
-            _showInstalled = true;
-            InstalledTab.IsChecked = true;
-            RenderAll();
+            var result = await _runtime.InstallFromFileAsync(path, token);
+
+            if (token.IsCancellationRequested || !IsLoaded)
+                return;
+
+            ShowStatus(result.Message);
+
+            if (result.Ok)
+            {
+                _showInstalled = true;
+                InstalledTab.IsChecked = true;
+                RenderAll();
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            // Ушли со вкладки.
+        }
+        catch (Exception ex)
+        {
+            if (IsLoaded)
+                ShowStatus("Не удалось установить архив мода: " + ex.GetBaseException().Message);
         }
     }
 
@@ -578,6 +693,7 @@ public partial class ModsView : UserControl
         if (_busyDownloads.ContainsKey(mod.Id))
             return;
 
+        var token = _life?.Token ?? CancellationToken.None;
         _busyDownloads[mod.Id] = "Скачиваю…";
         RenderAll();
 
@@ -585,13 +701,20 @@ public partial class ModsView : UserControl
         {
             var progress = new Progress<double>(p =>
             {
-                _busyDownloads[mod.Id] = $"{Math.Round(p * 100):0} %";
-                RenderAll();
+                var label = $"{Math.Round(p * 100):0} %";
+
+                if (_busyDownloads.TryGetValue(mod.Id, out var prev) && prev == label)
+                    return;
+
+                _busyDownloads[mod.Id] = label;
+
+                if (IsLoaded)
+                    RenderAll();
             });
 
-            var result = await _runtime.InstallFromCatalogAsync(mod, progress, _life.Token);
+            var result = await _runtime.InstallFromCatalogAsync(mod, progress, token);
 
-            if (!_life.IsCancellationRequested)
+            if (!token.IsCancellationRequested && IsLoaded)
                 ShowStatus(result.Message);
         }
         catch (OperationCanceledException)
@@ -602,7 +725,7 @@ public partial class ModsView : UserControl
         {
             _busyDownloads.Remove(mod.Id);
 
-            if (!_life.IsCancellationRequested)
+            if (!token.IsCancellationRequested && IsLoaded)
                 RenderAll();
         }
     }
@@ -691,14 +814,17 @@ public partial class ModsView : UserControl
         if (sender is not Button { Tag: string url } || ModManifest.SafeHttpsUrl(url) is null)
             return;
 
-        try
+        _ = Task.Run(() =>
         {
-            Process.Start(new ProcessStartInfo { FileName = url, UseShellExecute = true });
-        }
-        catch (Exception)
-        {
-            // Браузер не настроен.
-        }
+            try
+            {
+                Process.Start(new ProcessStartInfo { FileName = url, UseShellExecute = true })?.Dispose();
+            }
+            catch (Exception)
+            {
+                // Браузер не настроен.
+            }
+        });
     }
 
     private void OnRestartWindow(object sender, RoutedEventArgs e)

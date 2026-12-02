@@ -170,35 +170,32 @@ public partial class App : Application
             return;
         }
 
-        // Остатки прошлого обновления. Сценарий подмены не может стереть
-        // каталог, из которого исполняется, и убирает его следующий запуск.
-        // Звала это только консоль, при каждом старте; окно, обновлявшее
-        // себя тем же UpdateInstaller, не звало ни разу — распакованный
-        // архив оставался в runtime\update навсегда. Найдено 23.09 при
-        // удалении консоли.
-        Core.Updates.UpdateInstaller.CleanUp();
-
-        // Подмена не встала целиком — в журнал, с именами файлов и кодами:
-        // чёрное окно сценария человек закрывает, а отчёту нужна причина
-        // (жалоба 06.10: «Update failed», и больше ни слова). Журнал подмены
-        // откладывается под другим именем, чтобы не повторять это при
-        // каждом запуске, и едет в отчёт для разбора.
-        try
+        // Остатки прошлого обновления и разбор журнала неудачной подмены —
+        // в фоне: удаление ~110 МБ отстойника не должно задерживать показ окна.
+        // Сценарий подмены не может стереть свой каталог, поэтому убирает его
+        // следующий запуск; журнал подмены лежит отдельно (runtime\update.log)
+        // и при ошибках откладывается в update-failed.log для отчёта.
+        _ = Task.Run(() =>
         {
-            var failed = Core.Updates.UpdateInstaller.FailedFiles();
+            Core.Updates.UpdateInstaller.CleanUp();
 
-            if (failed.Count > 0)
+            try
             {
-                Journal.Write("обновление", $"прошлая подмена не заменила файлы ({failed.Count}): "
-                    + string.Join(" | ", failed.Take(5)));
+                var failed = Core.Updates.UpdateInstaller.FailedFiles();
 
-                File.Move(Core.Updates.UpdateInstaller.LogFile, Core.Updates.UpdateInstaller.FailedLogFile, overwrite: true);
+                if (failed.Count > 0)
+                {
+                    Journal.Write("обновление", $"прошлая подмена не заменила файлы ({failed.Count}): "
+                        + string.Join(" | ", failed.Take(5)));
+
+                    File.Move(Core.Updates.UpdateInstaller.LogFile, Core.Updates.UpdateInstaller.FailedLogFile, overwrite: true);
+                }
             }
-        }
-        catch (Exception)
-        {
-            // Журнал подмены не прочитался — это не повод не запускаться.
-        }
+            catch (Exception)
+            {
+                // Журнал подмены не прочитался — это не повод не запускаться.
+            }
+        });
 
         // Правила по программе — сняты, пока обход по программе на переработке
         // (Rules.ProgramRulesOff, владелец 04.10). Один раз, до окна и до
@@ -215,17 +212,28 @@ public partial class App : Application
             Journal.Write("маршруты", "снять правила по программе не вышло: " + ex.GetBaseException().Message);
         }
 
+        // Настройки при запуске читаются один раз и переиспользуются ниже —
+        // без трёх лишних чтений JSON с диска до показа окна.
+        AppSettings? startupSettings = null;
+
+        try
+        {
+            startupSettings = AppSettings.Load(AppSettings.DefaultPath);
+        }
+        catch (Exception)
+        {
+            // Настройки не прочитались — окно скажет об этом само.
+        }
+
         // Из доменов программ — имена, о которых решил человек (ProgramRoutes.Prune,
         // 08.11). До движков: иначе конфиг собрался бы с выученным лишним.
         // Только у кого программы есть — разбор правил со списками стоит
         // десятых долей секунды.
-        try
+        if (startupSettings is { ProgramRoutes.Count: > 0 })
         {
-            var routes = AppSettings.Load(AppSettings.DefaultPath);
-
-            if (routes.ProgramRoutes.Count > 0)
+            try
             {
-                var (engine, _) = Zapret.RuleSetExpander.LoadFor(routes);
+                var (engine, _) = Zapret.RuleSetExpander.LoadFor(startupSettings);
                 var pruned = Core.Rules.ProgramRoutes.Prune(engine, AppSettings.DefaultPath);
 
                 if (pruned.Count > 0)
@@ -234,40 +242,31 @@ public partial class App : Application
                         + string.Join(", ", pruned.Select(p => $"{p.Name} ({p.Program})")));
                 }
             }
-        }
-        catch (Exception ex)
-        {
-            Journal.Write("маршруты", "почистить маршруты программ не вышло: " + ex.GetBaseException().Message);
+            catch (Exception ex)
+            {
+                Journal.Write("маршруты", "почистить маршруты программ не вышло: " + ex.GetBaseException().Message);
+            }
         }
 
         // DNS адаптеров по выбору человека (AdapterDns, 08.11): новый адаптер
         // или правка руками снова получают выбранное. В фоне: без расхождения
         // команд нет вовсе, а с ним netsh и сброс кэша идут до секунд.
-        try
+        if (startupSettings is { AdapterDns: not AdapterDnsMode.Keep } dns)
         {
-            var dns = AppSettings.Load(AppSettings.DefaultPath);
-
-            if (dns.AdapterDns != AdapterDnsMode.Keep)
+            _ = Task.Run(async () =>
             {
-                _ = Task.Run(async () =>
+                try
                 {
-                    try
-                    {
-                        var result = await Proxy.AdapterDns.ApplyAsync(dns);
+                    var result = await Proxy.AdapterDns.ApplyAsync(dns);
 
-                        if (result.Changed.Count > 0 || result.Failed.Count > 0)
-                            Journal.Write("DNS", "адаптеры при запуске: " + result.Describe(dns.AdapterDns));
-                    }
-                    catch (Exception ex)
-                    {
-                        Journal.Write("DNS", "адаптеры при запуске: " + ex.GetBaseException().Message);
-                    }
-                });
-            }
-        }
-        catch (Exception)
-        {
-            // Настройки не прочитались — окно скажет об этом само, DNS подождёт.
+                    if (result.Changed.Count > 0 || result.Failed.Count > 0)
+                        Journal.Write("DNS", "адаптеры при запуске: " + result.Describe(dns.AdapterDns));
+                }
+                catch (Exception ex)
+                {
+                    Journal.Write("DNS", "адаптеры при запуске: " + ex.GetBaseException().Message);
+                }
+            });
         }
 
         // Закрытие окна больше не закрывает программу: крестик прячет её
@@ -318,7 +317,7 @@ public partial class App : Application
         // автозапуске (--tray) её не ставил никто: окно, открытое из трея,
         // выходило в палитре по умолчанию, какую бы тему человек ни выбрал.
         // Найдено 24.09, когда меню трея стало брать цвета темы.
-        Themes.Apply(AppSettings.Load(AppSettings.DefaultPath).Theme);
+        Themes.Apply(startupSettings?.Theme, startupSettings);
 
         // Моды загружаются после темы и до создания окна: их вкладки сразу
         // попадают в боковое меню, а отложенные удаления/обновления срабатывают
@@ -345,15 +344,19 @@ public partial class App : Application
 
         // Значок программы сменился с прошлого запуска (обновлением) — Windows
         // перечитывает свой кеш значков, иначе закреплённый на панели задач
-        // ярлык показывал бы прежний (владелец 21.10, IconCache).
-        try
+        // ярлык показывал бы прежний (владелец 21.10, IconCache). В фоне,
+        // чтобы GDI+ и SHA-256 не задерживали появление окна.
+        _ = Task.Run(() =>
         {
-            IconCache.RefreshIfChanged(ProgramIconStamp(), AppSettings.DefaultPath);
-        }
-        catch (Exception)
-        {
-            // Удобство: не вышло — значок сменится, когда Windows сочтёт кеш устаревшим.
-        }
+            try
+            {
+                IconCache.RefreshIfChanged(ProgramIconStamp(), AppSettings.DefaultPath);
+            }
+            catch (Exception)
+            {
+                // Удобство: не вышло — значок сменится, когда Windows сочтёт кеш устаревшим.
+            }
+        });
 
         // Закреплённая на панели задач кнопка — в цветах темы, а не значок
         // из exe (владелец 21.10, TaskbarPin).
@@ -385,7 +388,9 @@ public partial class App : Application
     /// </summary>
     private static async Task StartOnLogonThenUpdateAsync()
     {
-        await StartOnLogonAsync();
+        // Ожидание и повторные проверки процессов/файлов — целиком в фоне,
+        // чтобы цикл до 75 с не дёргал поток окна.
+        await Task.Run(StartOnLogonAsync);
         await StartupUpdate.RunAsync(tray: true);
     }
 
@@ -442,7 +447,7 @@ public partial class App : Application
         for (int attempt = 0; attempt < waits.Length; attempt++)
         {
             if (waits[attempt] > TimeSpan.Zero)
-                await Task.Delay(waits[attempt]);
+                await Task.Delay(waits[attempt]).ConfigureAwait(false);
 
             try
             {
@@ -451,7 +456,9 @@ public partial class App : Application
                 // Мерка — «работают», а не «здоровы». Дело автозапуска
                 // поднять движки, а не починить чужую подписку: служба,
                 // чей процесс жив, поднята, даже если наружу не доходит.
-                if (EngineHealth.Running(State()))
+                var state = State();
+
+                if (EngineHealth.Running(state))
                 {
                     Note($"автозапуск: движки уже работают (попытка {attempt + 1})");
                     return;
@@ -459,10 +466,10 @@ public partial class App : Application
 
                 // Недоподнятое надо снять: второй супервизор поверх первого
                 // дерётся с ним за TUN и WinDivert, и проигрывают оба.
-                if (State()?.IsSupervisorAlive() == true)
-                    await EngineControl.StopAsync("автозапуск при входе: прежние движки", CancellationToken.None);
+                if (state?.IsSupervisorAlive() == true)
+                    await EngineControl.StopAsync("автозапуск при входе: прежние движки", CancellationToken.None).ConfigureAwait(false);
 
-                var outcome = await EngineControl.StartAsync("автозапуск при входе", CancellationToken.None);
+                var outcome = await EngineControl.StartAsync("автозапуск при входе", CancellationToken.None).ConfigureAwait(false);
 
                 if (!outcome.Ok)
                 {
@@ -470,7 +477,7 @@ public partial class App : Application
                     continue;
                 }
 
-                if (await WaitUntilHealthyAsync())
+                if (await WaitUntilHealthyAsync().ConfigureAwait(false))
                 {
                     Note($"автозапуск: движки подняты с попытки {attempt + 1}");
                     return;
@@ -514,13 +521,15 @@ public partial class App : Application
 
         while (DateTime.UtcNow < until)
         {
-            await Task.Delay(TimeSpan.FromSeconds(2));
+            await Task.Delay(TimeSpan.FromSeconds(2)).ConfigureAwait(false);
 
-            if (EngineHealth.Running(State()))
+            var state = State();
+
+            if (EngineHealth.Running(state))
                 return true;
 
             // Супервизор сдался — ждать больше нечего, его лесенка кончилась.
-            if (State() is { } state && !state.IsSupervisorAlive())
+            if (state is not null && !state.IsSupervisorAlive())
                 return false;
         }
 
@@ -566,6 +575,7 @@ public partial class App : Application
     {
         Themes.Changed -= Mods.ModRuntime.Current.NotifyThemeChanged;
         Mods.ModRuntime.Current.ShutdownAll();
+        TaskbarPin.Stop();
 
         // Замер при запуске мог ещё идти — его пробник не должен пережить окно.
         StartupSweep.Stop();
@@ -600,7 +610,7 @@ public partial class App : Application
                 Arguments = args,
                 WorkingDirectory = Environment.CurrentDirectory,
                 UseShellExecute = false,
-            });
+            })?.Dispose();
 
             Exiting = true;
             Current.Shutdown(0);

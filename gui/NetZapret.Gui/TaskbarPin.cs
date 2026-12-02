@@ -59,6 +59,16 @@ internal static class TaskbarPin
         Schedule();
     }
 
+    /// <summary>Освобождает наблюдатель папки закреплённых ярлыков при выходе.</summary>
+    public static void Stop()
+    {
+        Themes.Changed -= Schedule;
+        _settle?.Stop();
+        _settle = null;
+        _watcher?.Dispose();
+        _watcher = null;
+    }
+
     private static void Schedule()
     {
         _settle?.Stop();

@@ -111,6 +111,10 @@ public partial class DoctorView : UserControl
 
     private int _columns = 2;
 
+    private int _runGen;
+
+    private int _askGen;
+
     public DoctorView()
     {
         InitializeComponent();
@@ -135,6 +139,7 @@ public partial class DoctorView : UserControl
     /// </remarks>
     private async void Run()
     {
+        int gen = ++_runGen;
         RunButton.IsEnabled = false;
         TotalCount.Text = BadCount.Text = WarnCount.Text = "…";
         Status.Visibility = Visibility.Collapsed;
@@ -153,18 +158,25 @@ public partial class DoctorView : UserControl
                 return ((IReadOnlyList<DoctorSection>)[.. builtIn, .. fromMods], (IReadOnlySet<string>?)names);
             });
 
+            if (!IsLoaded || gen != _runGen)
+                return;
+
             Show(sections, modSections);
 
             Motion.Arrive(Components, dy: 0, ms: 200);
         }
         catch (Exception ex)
         {
+            if (!IsLoaded || gen != _runGen)
+                return;
+
             Status.Visibility = Visibility.Visible;
             Status.Text = "Диагностика сорвалась: " + ex.GetBaseException().Message;
         }
         finally
         {
-            RunButton.IsEnabled = true;
+            if (IsLoaded && gen == _runGen)
+                RunButton.IsEnabled = true;
         }
     }
 
@@ -437,14 +449,17 @@ public partial class DoctorView : UserControl
     /// </remarks>
     private static void OpenConsole(string console)
     {
-        try
+        _ = Task.Run(() =>
         {
-            System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(console) { UseShellExecute = true });
-        }
-        catch (Exception)
-        {
-            // Не открылось — строка проверки уже говорит, где искать вручную.
-        }
+            try
+            {
+                System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(console) { UseShellExecute = true })?.Dispose();
+            }
+            catch (Exception)
+            {
+                // Не открылось — строка проверки уже говорит, где искать вручную.
+            }
+        });
     }
 
     private void OnHostKey(object sender, KeyEventArgs e)
@@ -471,8 +486,23 @@ public partial class DoctorView : UserControl
         ReportValue.Visibility = Visibility.Visible;
         ReportValue.Text = "Собираю отчёт…";
 
-        ReportValue.Text = await ReportMaker.MakeAsync();
-        ReportButton.IsEnabled = true;
+        try
+        {
+            var text = await ReportMaker.MakeAsync();
+
+            if (IsLoaded)
+                ReportValue.Text = text;
+        }
+        catch (Exception ex)
+        {
+            if (IsLoaded)
+                ReportValue.Text = "Отчёт не собрался: " + ex.GetBaseException().Message;
+        }
+        finally
+        {
+            if (IsLoaded)
+                ReportButton.IsEnabled = true;
+        }
     }
 
     /// <summary>
@@ -483,7 +513,7 @@ public partial class DoctorView : UserControl
     /// разошёлся бы с действительным ровно в тех случаях, ради которых
     /// вопрос и задают, — при перекрытии правил.
     /// </remarks>
-    private void Ask()
+    private async void Ask()
     {
         var host = Host.Text.Trim().Trim('/').ToLowerInvariant();
 
@@ -525,31 +555,41 @@ public partial class DoctorView : UserControl
             return;
         }
 
+        int gen = ++_askGen;
+
         try
         {
-            var settings = AppSettings.Load(AppSettings.DefaultPath);
-
-            var engine = RuleSetLoader.LoadFor(settings);
-
-            RuleSetExpander.Expand(engine.RuleSet, ZapretPaths.Discover()?.Root);
-
-            var connection = new ConnectionEvent
+            // Загрузка правил и раскрытие списков доменов — в фоне, чтобы
+            // проверка адреса не останавливала поток окна.
+            var decision = await Task.Run(() =>
             {
-                Timestamp = DateTimeOffset.Now,
-                Protocol = ProtocolKind.Tcp,
+                var settings = AppSettings.Load(AppSettings.DefaultPath);
 
-                // Выдуманный адрес не подставляется: если про него не спросили,
-                // его нет. IPAddress.None — это 255.255.255.255, и он однажды
-                // уже попал в список российских подсетей, отчего все сервисы
-                // показывались идущими напрямую.
-                RemoteAddress = address,
-                RemotePort = port,
-                ExecutablePath = exe.Length > 0 ? exe : null,
-                Hostname = host.Length > 0 ? host : null,
-                Direction = ConnectionDirection.Outbound,
-            };
+                var engine = RuleSetLoader.LoadFor(settings);
 
-            var decision = engine.Evaluate(connection);
+                RuleSetExpander.Expand(engine.RuleSet, ZapretPaths.Discover()?.Root);
+
+                var connection = new ConnectionEvent
+                {
+                    Timestamp = DateTimeOffset.Now,
+                    Protocol = ProtocolKind.Tcp,
+
+                    // Выдуманный адрес не подставляется: если про него не спросили,
+                    // его нет. IPAddress.None — это 255.255.255.255, и он однажды
+                    // уже попал в список российских подсетей, отчего все сервисы
+                    // показывались идущими напрямую.
+                    RemoteAddress = address,
+                    RemotePort = port,
+                    ExecutablePath = exe.Length > 0 ? exe : null,
+                    Hostname = host.Length > 0 ? host : null,
+                    Direction = ConnectionDirection.Outbound,
+                };
+
+                return engine.Evaluate(connection);
+            });
+
+            if (!IsLoaded || gen != _askGen)
+                return;
 
             // Десинк — цветом оговорки, а не поломки: в макете он был красным,
             // и рядом с «Поломок 1» читался как беда.
@@ -600,7 +640,8 @@ public partial class DoctorView : UserControl
         }
         catch (Exception ex)
         {
-            Refuse("Правила не читаются", ex.GetBaseException().Message, "Danger");
+            if (IsLoaded && gen == _askGen)
+                Refuse("Правила не читаются", ex.GetBaseException().Message, "Danger");
         }
     }
 

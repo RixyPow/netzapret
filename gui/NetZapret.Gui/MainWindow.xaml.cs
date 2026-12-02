@@ -65,8 +65,11 @@ public partial class MainWindow : Window
 
         VersionLabel.Text = "версия " + Version();
 
+        // Настройки при создании окна читаются один раз (вместо трёх чтений JSON).
+        var settings = AppSettings.TryLoad(AppSettings.DefaultPath, out var settingsRead);
+
         // Меню — как оставили в прошлый раз; Ctrl+K — поиск «Что нужно сделать?» (11.11).
-        ApplyRail(AppSettings.Load(AppSettings.DefaultPath).RailCompact);
+        ApplyRail(settings.RailCompact);
         SyncModTabs();
         _onModTabs = () => Dispatcher.BeginInvoke(SyncModTabs);
         ModRuntime.Current.TabsChanged += _onModTabs;
@@ -74,11 +77,11 @@ public partial class MainWindow : Window
         ShowIcon();
         Themes.Changed += ShowIcon;
         Closed += (_, _) => Themes.Changed -= ShowIcon;
-        ShowOnboardingIfNeeded();
+        ShowOnboardingIfNeeded(settings, settingsRead);
         Loaded += (_, _) => ShowGreetingIfDue();
 
         // Там же и того же размера, где окно было в прошлый раз (10.11).
-        WindowPlacement.Prepare(this, AppSettings.Load(AppSettings.DefaultPath).Window);
+        WindowPlacement.Prepare(this, settings.Window);
 
         SourceInitialized += (_, _) =>
         {
@@ -100,6 +103,8 @@ public partial class MainWindow : Window
 
         Closed += (_, _) =>
         {
+            _toastTimer.Stop();
+            _release.Stop();
             UpdateNotice.Changed -= _onUpdate;
             ModRuntime.Current.TabsChanged -= _onModTabs;
 
@@ -121,24 +126,12 @@ public partial class MainWindow : Window
             if (IsVisible)
                 _release.Stop();
         };
-
-        // Раз за запуск программы, а не за окно: окно теперь создаётся заново
-        // при каждом открытии из трея. Обновление с 12.11 ищет приложение
-        // (StartupUpdate): при автозапуске окна нет.
-        if (!_startedOnce)
-        {
-            _startedOnce = true;
-            _ = WarmRoutesAsync();
-        }
     }
 
     private readonly Action _onUpdate;
     private readonly Action _onModTabs;
     private readonly List<UIElement> _modRailItems = [];
     private string? _activeModSection;
-
-    /// <summary>Проверка обновления и прогрев «Маршрутов» уже запускались в этом процессе.</summary>
-    private static bool _startedOnce;
 
     /// <summary>
     /// Сколько окно, спрятанное в трей, ждёт, прежде чем закрыться по-настоящему.
@@ -183,41 +176,6 @@ public partial class MainWindow : Window
         }));
     }
 
-    /// <summary>
-    /// Один раз в фоне проходит то, что «Маршруты» читают при открытии.
-    /// </summary>
-    /// <remarks>
-    /// Замер 28.09: первое открытие «Маршрутов» — ~380 мс на главном потоке,
-    /// из них 231 мс строки по каталогу (холодное чтение сотен списков
-    /// и первая компиляция кода); второе — ~95 мс. Прогрев делает первое
-    /// открытие вторым. Через три секунды после запуска, чтобы не спорить
-    /// с самим запуском окна; неудача молчит — раздел просто прочитает сам.
-    /// </remarks>
-    private static async Task WarmRoutesAsync()
-    {
-        try
-        {
-            await Task.Delay(TimeSpan.FromSeconds(3));
-
-            await Task.Run(() =>
-            {
-                var settings = AppSettings.Load(AppSettings.DefaultPath);
-                var zapretRoot = NetZapret.Zapret.ZapretPaths.Discover()?.Root;
-                var userRules = NetZapret.Core.Rules.UserRulesFile.Load();
-
-                var engine = NetZapret.Core.Rules.RuleSetLoader.LoadFor(settings);
-
-                NetZapret.Zapret.RuleSetExpander.Expand(engine.RuleSet, zapretRoot);
-
-                foreach (var service in NetZapret.Core.Services.ServiceCatalog.All)
-                    NetZapret.Zapret.ServiceRouting.Describe(service, engine, zapretRoot, userRules);
-            });
-        }
-        catch (Exception)
-        {
-        }
-    }
-
     /// <summary>Точка у «Главной», пока новая версия не поставлена: обновление живёт там.</summary>
     private void ShowUpdateBadge() =>
         RailBadge.SetShown(RailStatus, UpdateNotice.Available is not null);
@@ -243,6 +201,11 @@ public partial class MainWindow : Window
             return;
 
         var release = UpdateNotice.Available;
+
+        // Пока обновления нет, незачем перечитывать настройки при каждом показе окна.
+        if (release is null)
+            return;
+
         var settings = AppSettings.Load(AppSettings.DefaultPath);
 
         if (!settings.OnboardingDone || !UpdateNotice.ShouldOffer(release, settings))
@@ -252,7 +215,7 @@ public partial class MainWindow : Window
 
         // Следующим ходом очереди: из IsVisibleChanged модальное окно
         // поднимать рано — главное ещё не дорисовано.
-        Dispatcher.BeginInvoke(new Action(() => ShowUpdateWindow(release!)), DispatcherPriority.ApplicationIdle);
+        Dispatcher.BeginInvoke(new Action(() => ShowUpdateWindow(release)), DispatcherPriority.ApplicationIdle);
     }
 
     /// <summary>Окно «Доступно обновление» и то, что человек в нём выбрал.</summary>
@@ -311,10 +274,8 @@ public partial class MainWindow : Window
     /// шаге или «Готово» на последнем. Открыть его заново можно из «Ещё».
     /// </para>
     /// </remarks>
-    private void ShowOnboardingIfNeeded()
+    private void ShowOnboardingIfNeeded(AppSettings settings, AppSettings.ReadResult read)
     {
-        var settings = AppSettings.TryLoad(AppSettings.DefaultPath, out var read);
-
         // Файл есть, но не прочитался — это не свежая установка. До 30.09
         // такой случай показывал мастер: владелец видел его дважды при
         // настройках, где он давно пройден. Мастер — для тех, у кого файла
