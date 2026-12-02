@@ -177,7 +177,7 @@ public static class ModInstaller
         {
             var extractError = ExtractSafely(archivePath, tempExtract, out var manifest, out var entrySha);
 
-            if (extractError is not null || manifest is null || entrySha is null)
+            if (extractError is not null || manifest is null)
                 return ModInstallResult.Fail(extractError ?? "Не удалось разобрать архив мода.");
 
             if (expectedId is not null && !string.Equals(manifest.Id, expectedId, StringComparison.OrdinalIgnoreCase))
@@ -376,7 +376,7 @@ public static class ModInstaller
             {
                 var inspected = ModDiscovery.InspectFolder(pending.StagedDirectory, id);
 
-                if (inspected.Problem is not null || inspected.EntrySha256 is null)
+                if (inspected.Problem is not null)
                 {
                     TryDeleteDirectory(pending.StagedDirectory);
                     log.Add($"отложенное обновление {id} пропущено: {inspected.Problem}");
@@ -505,8 +505,15 @@ public static class ModInstaller
         if (inspected.Problem is not null && inspected.Manifest is null)
             return inspected.Problem;
 
-        if (inspected.EntryPath is null || !File.Exists(inspected.EntryPath) || inspected.EntrySha256 is null)
-            return $"В архиве нет заявленной сборки {parsed.Entry}.";
+        if (!string.IsNullOrWhiteSpace(parsed.Entry))
+        {
+            if (inspected.EntryPath is null || !File.Exists(inspected.EntryPath) || inspected.EntrySha256 is null)
+                return $"В архиве нет заявленной сборки {parsed.Entry}.";
+        }
+        else if (!inspected.Content.HasAny)
+        {
+            return "В архиве нет ни сборки entry (.dll), ни контента (themes, presets, lists, blobs, lua, rules.yaml).";
+        }
 
         manifest = parsed;
         entrySha = inspected.EntrySha256;

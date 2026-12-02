@@ -1,4 +1,5 @@
 using System.Text.Json;
+using NetZapret.Core.Mods;
 
 namespace NetZapret.Core.Themes;
 
@@ -69,25 +70,62 @@ public static class ThemeLoader
     /// <summary>Папка тем у установки.</summary>
     public static string DefaultRoot => Path.GetFullPath("themes");
 
-    /// <summary>Все темы из папки: встроенные первыми, затем по имени.</summary>
+    /// <summary>Все темы из папки: встроенные первыми, затем по имени (плюс темы включённых модов).</summary>
     public static IReadOnlyList<ThemeLoad> LoadAll(string? root = null)
     {
         var folder = root ?? DefaultRoot;
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var loaded = new List<ThemeLoad>();
 
-        if (!Directory.Exists(folder))
-            return [];
+        if (Directory.Exists(folder))
+        {
+            foreach (var dir in Directory.GetDirectories(folder))
+            {
+                if (!File.Exists(Path.Combine(dir, FileName)))
+                    continue;
 
-        return Directory.GetDirectories(folder)
-            .Where(d => File.Exists(Path.Combine(d, FileName)))
-            .Select(d => LoadFolder(d, folder))
+                var item = LoadFolder(dir, folder);
+                if (seen.Add(item.Id))
+                    loaded.Add(item);
+            }
+        }
+
+        // Темы из включённых модов подхватываются только для рабочей установки (не при явном root в тестах).
+        if (root is null)
+        {
+            foreach (var modTheme in ModContent.ThemeFolders())
+            {
+                var item = LoadFolder(modTheme, Path.GetDirectoryName(modTheme) ?? folder);
+                if (seen.Add(item.Id))
+                    loaded.Add(item);
+            }
+        }
+
+        return loaded
             .OrderBy(t => Shipped.Contains(t.Id) ? Shipped.ToList().IndexOf(t.Id) : int.MaxValue)
             .ThenBy(t => t.Theme?.Name ?? t.Id, StringComparer.CurrentCultureIgnoreCase)
             .ToList();
     }
 
-    /// <summary>Одна тема по имени папки.</summary>
-    public static ThemeLoad Load(string id, string? root = null) =>
-        LoadFolder(Path.Combine(root ?? DefaultRoot, id), root ?? DefaultRoot);
+    /// <summary>Одна тема по имени папки (ищет в <c>themes\</c>, а затем в темах включённых модов).</summary>
+    public static ThemeLoad Load(string id, string? root = null)
+    {
+        var baseDir = root ?? DefaultRoot;
+        var primary = Path.Combine(baseDir, id);
+
+        if (File.Exists(Path.Combine(primary, FileName)) || root is not null)
+            return LoadFolder(primary, baseDir);
+
+        foreach (var modTheme in ModContent.ThemeFolders())
+        {
+            var folderId = Path.GetFileName(modTheme.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar));
+
+            if (string.Equals(folderId, id, StringComparison.OrdinalIgnoreCase))
+                return LoadFolder(modTheme, Path.GetDirectoryName(modTheme) ?? baseDir);
+        }
+
+        return LoadFolder(primary, baseDir);
+    }
 
     private static ThemeLoad LoadFolder(string folder, string root)
     {

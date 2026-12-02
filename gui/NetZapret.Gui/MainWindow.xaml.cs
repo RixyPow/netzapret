@@ -546,48 +546,120 @@ public partial class MainWindow : Window
     }
 
     /// <summary>
-    /// Перестраивает динамическую группу вкладок активных модов внизу бокового меню.
+    /// Перестраивает вкладки и кнопки активных модов в боковом меню.
+    /// Поддерживает вставку в любое место (до или после существующих разделов) и группы внизу.
     /// </summary>
-    private void SyncModTabs()
+    internal void SyncModTabs()
     {
         foreach (var element in _modRailItems)
             Rail.Children.Remove(element);
 
         _modRailItems.Clear();
 
-        var tabs = ModRuntime.Current.ActiveTabs;
+        bool compact = RailCompact.GetIsOn(RailBorder);
+        var entries = new List<(ModApi.ModTabPlacement? Placement, UIElement Element)>();
 
-        if (tabs.Count > 0)
+        foreach (var tab in ModRuntime.Current.ActiveTabs)
         {
-            bool compact = RailCompact.GetIsOn(RailBorder);
+            var item = new RadioButton
+            {
+                Content = tab.Title,
+                Tag = tab.SectionKey,
+                ToolTip = compact ? tab.Title : tab.Tooltip,
+            };
+            item.SetResourceReference(StyleProperty, "RailItem");
+            ApplyModIcon(item, tab.Icon);
+            RailBadge.SetShown(item, tab.BadgeShown);
+            item.Checked += OnSection;
 
+            if (string.Equals(_activeModSection, tab.SectionKey, StringComparison.Ordinal))
+                item.IsChecked = true;
+
+            entries.Add((tab.Placement, item));
+        }
+
+        foreach (var reg in ModRuntime.Current.ActiveRailButtons)
+        {
+            var btn = new Button
+            {
+                Content = reg.Button.Title,
+                Tag = $"modbtn:{reg.ModId}:{reg.Button.Id}",
+                ToolTip = compact ? reg.Button.Title : reg.Button.Tooltip,
+            };
+            btn.SetResourceReference(StyleProperty, "RailActionButton");
+            ApplyModIcon(btn, reg.Button.Icon);
+            var captured = reg;
+            btn.Click += (_, _) => ModRuntime.Current.InvokeSafe(captured.ModId, captured.Button.Title, captured.Button.OnClick);
+
+            entries.Add((reg.Button.Placement, btn));
+        }
+
+        // 1. Вкладки и кнопки с якорной привязкой к существующему разделу (в т.ч. между встроенными).
+        //    Делаем два прохода, чтобы вкладка могла привязываться и к вкладке другого мода.
+        var unplaced = new List<(ModApi.ModTabPlacement? Placement, UIElement Element)>();
+        var anchored = entries
+            .Where(e => !string.IsNullOrWhiteSpace(e.Placement?.AnchorSection))
+            .OrderBy(e => e.Placement!.Order)
+            .ToList();
+
+        var remaining = anchored;
+
+        for (int pass = 0; pass < 3 && remaining.Count > 0; pass++)
+        {
+            var nextRemaining = new List<(ModApi.ModTabPlacement? Placement, UIElement Element)>();
+            var placedByAnchor = new Dictionary<(string Anchor, ModApi.ModTabPosition Pos), int>();
+
+            foreach (var entry in remaining)
+            {
+                var p = entry.Placement!;
+                var anchor = p.AnchorSection!.Trim();
+                int idx = FindRailIndex(anchor);
+
+                if (idx < 0)
+                {
+                    nextRemaining.Add(entry);
+                    continue;
+                }
+
+                var key = (anchor.ToLowerInvariant(), p.Position);
+                int offset = placedByAnchor.GetValueOrDefault(key, 0);
+                int insertAt = p.Position == ModApi.ModTabPosition.Before
+                    ? idx + offset
+                    : idx + 1 + offset;
+
+                Rail.Children.Insert(Math.Clamp(insertAt, 0, Rail.Children.Count), entry.Element);
+                _modRailItems.Add(entry.Element);
+                placedByAnchor[key] = offset + 1;
+            }
+
+            if (nextRemaining.Count == remaining.Count)
+                break;
+
+            remaining = nextRemaining;
+        }
+
+        unplaced.AddRange(remaining);
+        unplaced.AddRange(entries.Where(e => string.IsNullOrWhiteSpace(e.Placement?.AnchorSection)));
+
+        // 2. Вкладки и кнопки без якоря — группируются внизу меню (своя группа или «Вкладки модов»).
+        foreach (var group in unplaced.GroupBy(
+                     e => string.IsNullOrWhiteSpace(e.Placement?.GroupTitle) ? "Вкладки модов" : e.Placement!.GroupTitle!.Trim(),
+                     StringComparer.OrdinalIgnoreCase))
+        {
             var line = new Border();
             line.SetResourceReference(StyleProperty, "RailGroupLine");
             Rail.Children.Add(line);
             _modRailItems.Add(line);
 
-            var head = new TextBlock { Text = "Вкладки модов" };
+            var head = new TextBlock { Text = group.Key };
             head.SetResourceReference(StyleProperty, "RailGroup");
             Rail.Children.Add(head);
             _modRailItems.Add(head);
 
-            foreach (var tab in tabs)
+            foreach (var entry in group.OrderBy(e => e.Placement?.Order ?? 0))
             {
-                var item = new RadioButton
-                {
-                    Content = tab.Title,
-                    Tag = tab.SectionKey,
-                    ToolTip = compact ? tab.Title : null,
-                };
-                item.SetResourceReference(StyleProperty, "RailItem");
-                MenuIcon.SetGlyph(item, tab.Glyph);
-                item.Checked += OnSection;
-
-                if (string.Equals(_activeModSection, tab.SectionKey, StringComparison.Ordinal))
-                    item.IsChecked = true;
-
-                Rail.Children.Add(item);
-                _modRailItems.Add(item);
+                Rail.Children.Add(entry.Element);
+                _modRailItems.Add(entry.Element);
             }
         }
 
@@ -596,6 +668,36 @@ public partial class MainWindow : Window
         {
             _activeModSection = null;
             Open("mods");
+        }
+    }
+
+    private int FindRailIndex(string tag)
+    {
+        for (int i = 0; i < Rail.Children.Count; i++)
+        {
+            if (Rail.Children[i] is FrameworkElement { Tag: string t }
+                && string.Equals(t, tag, StringComparison.OrdinalIgnoreCase))
+            {
+                return i;
+            }
+        }
+
+        return -1;
+    }
+
+    private static void ApplyModIcon(DependencyObject target, ModApi.ModIcon icon)
+    {
+        switch (icon.Kind)
+        {
+            case ModApi.ModIconKind.Image when icon.Image is not null:
+                MenuIcon.SetImage(target, icon.Image);
+                break;
+            case ModApi.ModIconKind.Geometry when icon.Geometry is not null:
+                MenuIcon.SetShape(target, icon.Geometry);
+                break;
+            default:
+                MenuIcon.SetGlyph(target, icon.Glyph ?? ModRuntime.DefaultModGlyph);
+                break;
         }
     }
 

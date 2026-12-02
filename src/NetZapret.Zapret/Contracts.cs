@@ -1,3 +1,5 @@
+using NetZapret.Core.Mods;
+
 namespace NetZapret.Zapret;
 
 /// <summary>
@@ -66,10 +68,27 @@ public sealed record ZapretPaths
     /// и держать список в памяти значило бы требовать перезапуска там,
     /// где достаточно вернуться в меню.
     /// </remarks>
-    public static IReadOnlyList<string> PresetFiles =>
-        Directory.Exists(PresetDirectory)
-            ? Directory.EnumerateFiles(PresetDirectory, "*.txt").OrderBy(p => p).ToList()
-            : [];
+    public static IReadOnlyList<string> PresetFiles
+    {
+        get
+        {
+            var list = Directory.Exists(PresetDirectory)
+                ? Directory.EnumerateFiles(PresetDirectory, "*.txt").OrderBy(p => p).ToList()
+                : new List<string>();
+
+            var seen = list
+                .Select(p => Path.GetFileNameWithoutExtension(p))
+                .ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+            foreach (var fromMod in ModContent.PresetFiles())
+            {
+                if (seen.Add(Path.GetFileNameWithoutExtension(fromMod)))
+                    list.Add(fromMod);
+            }
+
+            return list;
+        }
+    }
     /// <summary>
     /// Путь к winws2.exe.
     /// </summary>
@@ -108,11 +127,11 @@ public sealed record ZapretPaths
     /// </param>
     public static string? FindPreset(string name, string? directory = null)
     {
-        var folder = directory ?? PresetDirectory;
-
-        var files = Directory.Exists(folder)
-            ? Directory.EnumerateFiles(folder, "*.txt").OrderBy(p => p).ToList()
-            : [];
+        var files = directory is null
+            ? PresetFiles.ToList()
+            : Directory.Exists(directory)
+                ? Directory.EnumerateFiles(directory, "*.txt").OrderBy(p => p).ToList()
+                : [];
 
         var wanted = name.EndsWith(".txt", StringComparison.OrdinalIgnoreCase)
             ? Path.GetFileNameWithoutExtension(name)

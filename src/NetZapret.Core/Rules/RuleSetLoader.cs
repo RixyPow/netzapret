@@ -1,3 +1,4 @@
+using NetZapret.Core.Mods;
 using YamlDotNet.Serialization;
 using YamlDotNet.Serialization.NamingConventions;
 
@@ -141,14 +142,91 @@ public static class RuleSetLoader
         var rest = rules.Where(r => r.Source != RuleSource.User);
         var hiding = settings.HideVpnFromRussianApps ? VpnHiding.Rules() : [];
 
+        // Правила включённых модов (mods\<id>\rules.yaml): ниже выбора человека,
+        // но выше базовых правил. При явном userPath (в тестах) моды не подмешиваются.
+        var (modRules, modCapture) = userPath is null ? LoadModRules(ModContent.RuleFiles()) : ([], []);
+
         // Российские зоны — всегда, нижним слоем (RuZones, владелец 15.10):
         // решают, только если ничто выше не решило.
         return RuleEngine.Build(
-                own.Concat(hiding).Concat(rest).Concat(RuZones.Rules()).ToList(),
+                own.Concat(hiding).Concat(modRules).Concat(rest).Concat(RuZones.Rules()).ToList(),
                 engine.RuleSet.DefaultMode,
                 engine.RuleSet.DefaultServer,
                 engine.RuleSet.Operating)
-            .WithCapture(engine.RuleSet.CaptureEntries.ToList());
+            .WithCapture(engine.RuleSet.CaptureEntries
+                .Concat(modCapture)
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .ToList());
+    }
+
+    /// <summary>
+    /// Читает правила и capture из файлов <c>rules.yaml</c> активных модов;
+    /// относительные пути к спискам разрешаются внутри папки мода, если файл там есть.
+    /// </summary>
+    public static (IReadOnlyList<RoutingRule> Rules, IReadOnlyList<string> Capture) LoadModRules(
+        IReadOnlyList<ModRulesSource> sources)
+    {
+        if (sources.Count == 0)
+            return ([], []);
+
+        var rules = new List<RoutingRule>();
+        var capture = new List<string>();
+
+        foreach (var source in sources)
+        {
+            try
+            {
+                var parsed = ParseFile(ReadFileWithRetry(source.RulesPath));
+
+                foreach (var rule in parsed.Rules)
+                {
+                    if (!rule.Enabled || rule.Off)
+                        continue;
+
+                    var value = rule.Value;
+
+                    if (rule.Match is MatchKind.HostList or MatchKind.IpSet && !Path.IsPathRooted(value))
+                    {
+                        var inMod = Path.GetFullPath(Path.Combine(source.ModDirectory, value));
+                        if (File.Exists(inMod))
+                            value = inMod;
+                    }
+
+                    rules.Add(new RoutingRule
+                    {
+                        Match = rule.Match,
+                        Value = value,
+                        Mode = rule.Mode,
+                        Server = rule.Server,
+                        Recipe = rule.Recipe,
+                        Special = rule.Special,
+                        Pin = rule.Pin,
+                        PinHosts = rule.PinHosts,
+                        Enabled = true,
+                        Source = RuleSource.Base,
+                    });
+                }
+
+                foreach (var cap in parsed.Capture)
+                {
+                    if (!Path.IsPathRooted(cap))
+                    {
+                        var inMod = Path.GetFullPath(Path.Combine(source.ModDirectory, cap));
+                        capture.Add(File.Exists(inMod) ? inMod : cap);
+                    }
+                    else
+                    {
+                        capture.Add(cap);
+                    }
+                }
+            }
+            catch (Exception)
+            {
+                // Битый rules.yaml одного мода не должен ломать правила всей программы.
+            }
+        }
+
+        return (rules, capture);
     }
 
     /// <summary>Куда идёт то, что не покрыто ни одним правилом.</summary>

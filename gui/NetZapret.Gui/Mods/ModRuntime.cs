@@ -1,11 +1,15 @@
 using System.IO;
 using System.Reflection;
+using System.Text.Json;
+using System.Text.Json.Nodes;
 using System.Windows;
 using System.Windows.Controls;
 using NetZapret.Core.Mods;
+using NetZapret.Core.Rules;
 using NetZapret.Core.Updates;
 using NetZapret.ModApi;
 using NetZapret.Supervisor;
+using NetZapret.Zapret;
 
 namespace NetZapret.Gui.Mods;
 
@@ -16,8 +20,28 @@ internal sealed record RegisteredModTab(
     string TabId,
     string SectionKey,
     string Title,
-    string Glyph,
-    Func<FrameworkElement> CreateView);
+    ModIcon Icon,
+    ModTabPlacement? Placement,
+    string? Tooltip,
+    Func<FrameworkElement> CreateView)
+{
+    public bool BadgeShown { get; set; }
+}
+
+/// <summary>Кнопка мода в боковом меню.</summary>
+internal sealed record RegisteredRailButton(string ModId, string ModName, ModRailButton Button);
+
+/// <summary>Плитка быстрого действия мода на «Главной».</summary>
+internal sealed record RegisteredHomeAction(string ModId, string ModName, ModHomeAction Action);
+
+/// <summary>Пункт меню мода в трее.</summary>
+internal sealed record RegisteredTrayItem(string ModId, string ModName, ModTrayItem Item);
+
+/// <summary>Задача мода в поиске Ctrl+K.</summary>
+internal sealed record RegisteredSearchTask(string ModId, string ModName, ModSearchTask Task);
+
+/// <summary>Регистрация проверки мода в «Диагностике».</summary>
+internal sealed record RegisteredDoctorCheck(string ModId, string ModName, string SectionTitle, Func<IReadOnlyList<ModDoctorItem>> Run);
 
 /// <summary>Состояние одного установленного мода в текущем запуске программы.</summary>
 internal sealed record ModEntryState
@@ -33,7 +57,7 @@ internal sealed record ModEntryState
     /// <summary>Сборка этого мода была загружена в память текущего процесса.</summary>
     public required bool LoadedInMemory { get; init; }
 
-    /// <summary>Мод сейчас активен (прошёл Initialize и не остановлен).</summary>
+    /// <summary>Мод сейчас активен (прошёл Initialize или включён как контентный).</summary>
     public required bool Active { get; init; }
 
     public required bool HasSettingsView { get; init; }
@@ -57,12 +81,12 @@ internal sealed record ModToggleResult(bool Ok, bool NeedsConfirmation, string M
 /// <para>
 /// Живёт на уровне приложения (<see cref="Current"/>), а не окна: главное окно
 /// через минуту в трее закрывается и пересоздаётся заново, а загруженные моды
-/// остаются в работе и их вкладки автоматически появляются в новом окне.
+/// остаются в работе и их вкладки, кнопки, пункты трея, задачи поиска и хуки
+/// движков подставляются автоматически.
 /// </para>
 /// <para>
-/// Каждый вызов стороннего кода (<c>Initialize</c>, <c>Shutdown</c>,
-/// <c>CreateView</c>, <c>CreateSettingsView</c>, обработчики смены темы) обёрнут
-/// в <c>try/catch</c>: сбой одного мода помечает его ошибкой и не роняет окно.
+/// Каждый вызов стороннего кода обёрнут в <c>try/catch</c>: сбой одного мода
+/// помечает его ошибкой и не роняет окно или сборку конфигов.
 /// </para>
 /// </remarks>
 internal sealed class ModRuntime
@@ -77,8 +101,10 @@ internal sealed class ModRuntime
     private readonly string _statePath;
     private readonly string _crashLockPath;
     private readonly string _stagingRoot;
+    private readonly string _stagedServicesPath;
     private readonly Action<string> _log;
     private readonly Action<string>? _openSection;
+    private readonly Action<string>? _offerRestart;
     private readonly Func<bool> _isDarkTheme;
 
     private readonly Dictionary<string, LoadedMod> _loaded = new(StringComparer.OrdinalIgnoreCase);
@@ -91,14 +117,18 @@ internal sealed class ModRuntime
         string? stagingRoot = null,
         Action<string>? log = null,
         Action<string>? openSection = null,
-        Func<bool>? isDarkTheme = null)
+        Func<bool>? isDarkTheme = null,
+        Action<string>? offerRestart = null,
+        string? stagedServicesPath = null)
     {
         _modsDirectory = Path.GetFullPath(modsDirectory ?? ModDiscovery.DefaultDirectory);
         _statePath = Path.GetFullPath(statePath ?? ModsState.DefaultPath);
         _crashLockPath = Path.GetFullPath(crashLockPath ?? ModCrashGuard.DefaultLockPath);
         _stagingRoot = Path.GetFullPath(stagingRoot ?? ModInstaller.StagingRoot);
+        _stagedServicesPath = Path.GetFullPath(stagedServicesPath ?? SupervisorModHost.StagedServicesPath);
         _log = log ?? (msg => Journal.Write("моды", msg));
         _openSection = openSection;
+        _offerRestart = offerRestart;
         _isDarkTheme = isDarkTheme ?? (() => Themes.IsDark);
     }
 
@@ -106,9 +136,17 @@ internal sealed class ModRuntime
     public static ModRuntime Current { get; private set; } = new();
 
     /// <summary>Заменяет общий экземпляр при запуске приложения (с привязкой к окну).</summary>
-    internal static void AttachApplicationHost(Action<string> openSection)
+    internal static void AttachApplicationHost(Action<string> openSection, Action<string> offerRestart)
     {
-        Current = new ModRuntime(openSection: openSection);
+        Current = new ModRuntime(openSection: openSection, offerRestart: offerRestart);
+    }
+
+    /// <summary>Временно подменяет <see cref="Current"/> в тестах и возвращает прежний экземпляр.</summary>
+    internal static ModRuntime ReplaceCurrent(ModRuntime next)
+    {
+        var previous = Current;
+        Current = next;
+        return previous;
     }
 
     /// <summary>Работаем в безопасном режиме — моды не загружались.</summary>
@@ -131,12 +169,28 @@ internal sealed class ModRuntime
 
     /// <summary>Все вкладки, зарегистрированные активными модами.</summary>
     public IReadOnlyList<RegisteredModTab> ActiveTabs =>
-        _entries.Where(e => e.Active).SelectMany(e => e.Tabs).ToList();
+        _loaded.Values.Where(l => l.Active).SelectMany(l => l.Tabs).ToList();
 
-    /// <summary>Срабатывает при изменении списка модов, их состояния или вкладок.</summary>
+    /// <summary>Все кнопки бокового меню, зарегистрированные активными модами.</summary>
+    public IReadOnlyList<RegisteredRailButton> ActiveRailButtons =>
+        _loaded.Values.Where(l => l.Active).SelectMany(l => l.RailButtons).ToList();
+
+    /// <summary>Все плитки быстрых действий на «Главной» от активных модов.</summary>
+    public IReadOnlyList<RegisteredHomeAction> ActiveHomeActions =>
+        _loaded.Values.Where(l => l.Active).SelectMany(l => l.HomeActions).ToList();
+
+    /// <summary>Все пункты меню трея от активных модов.</summary>
+    public IReadOnlyList<RegisteredTrayItem> ActiveTrayItems =>
+        _loaded.Values.Where(l => l.Active).SelectMany(l => l.TrayItems).ToList();
+
+    /// <summary>Все задачи поиска Ctrl+K от активных модов.</summary>
+    public IReadOnlyList<RegisteredSearchTask> ActiveSearchTasks =>
+        _loaded.Values.Where(l => l.Active).SelectMany(l => l.SearchTasks).ToList();
+
+    /// <summary>Срабатывает при изменении списка модов, их состояния, быстрых действий или вкладок.</summary>
     public event Action? Changed;
 
-    /// <summary>Срабатывает, когда нужно перестроить список вкладок модов в меню окна.</summary>
+    /// <summary>Срабатывает, когда нужно перестроить вкладки и кнопки модов в меню окна.</summary>
     public event Action? TabsChanged;
 
     /// <summary>
@@ -155,6 +209,7 @@ internal sealed class ModRuntime
         if (previousCrash is not null)
         {
             SafeMode = true;
+            ModContent.Disabled = true;
             CrashCulprit = previousCrash;
             _log(string.IsNullOrEmpty(previousCrash)
                 ? "прошлый запуск прервался при загрузке модов — включён безопасный режим без модов"
@@ -166,20 +221,26 @@ internal sealed class ModRuntime
         if (noMods)
         {
             SafeMode = true;
+            ModContent.Disabled = true;
             _log("запуск с ключом --no-mods: моды отключены");
             RefreshSnapshots();
             return;
         }
 
+        ModContent.Disabled = false;
         var installed = ModDiscovery.Scan(_modsDirectory);
         var state = ModsState.Load(_statePath);
 
         foreach (var mod in installed)
         {
-            if (mod.Problem is not null || mod.Manifest is null || mod.EntryPath is null)
+            if (mod.Problem is not null || mod.Manifest is null)
                 continue;
 
             if (!state.IsEnabled(mod.Id))
+                continue;
+
+            // Чисто контентному моду загрузка .dll не нужна.
+            if (!mod.HasCode)
                 continue;
 
             if (!state.IsHashTrusted(mod.Id, mod.EntrySha256))
@@ -193,6 +254,8 @@ internal sealed class ModRuntime
         }
 
         ModCrashGuard.FinishAll(_crashLockPath);
+        SyncZapretAssetsQuiet();
+        SyncStagedSupervisorServices();
         RefreshSnapshots();
         TabsChanged?.Invoke();
     }
@@ -205,11 +268,12 @@ internal sealed class ModRuntime
     }
 
     /// <summary>Проверяет, загружалась ли сборка мода в текущий процесс.</summary>
-    public bool IsLoadedInMemory(string modId) => _loaded.ContainsKey(modId);
+    public bool IsLoadedInMemory(string modId) =>
+        _loaded.TryGetValue(modId, out var loaded) && loaded.LoadContext is not null;
 
     /// <summary>
-    /// Включает мод. Для неподтверждённой сборки (сторонний мод или изменённый файл)
-    /// требует явного <paramref name="confirmedByUser"/>.
+    /// Включает мод. Для неподтверждённой сборки <c>.dll</c> требует явного
+    /// <paramref name="confirmedByUser"/>. Чисто контентные моды включаются сразу.
     /// </summary>
     public ModToggleResult Enable(string modId, bool confirmedByUser)
     {
@@ -220,13 +284,30 @@ internal sealed class ModRuntime
 
         var mod = ModDiscovery.InspectFolder(folder, modId);
 
-        if (mod.Problem is not null || mod.Manifest is null || mod.EntryPath is null || mod.EntrySha256 is null)
+        if (mod.Problem is not null || mod.Manifest is null)
             return new ModToggleResult(false, false, mod.Problem ?? "Мод повреждён и не может быть загружен.");
 
         var state = ModsState.Load(_statePath);
 
         if (state.PendingDeletes.Contains(modId, StringComparer.OrdinalIgnoreCase))
             return new ModToggleResult(false, false, "Мод ожидает удаления — перезапустите окно.");
+
+        // Чисто контентный мод (темы/пресеты/маршруты/списки/подделки/Lua без .dll).
+        if (!mod.HasCode)
+        {
+            state.WithEnabled(modId, enabled: true).Save(_statePath);
+            SyncZapretAssetsQuiet();
+            RefreshSnapshots();
+            Changed?.Invoke();
+
+            if (mod.Content.HasRules || mod.Content.PresetsCount > 0 || mod.Content.ListsCount > 0 || mod.Content.BlobsCount > 0 || mod.Content.LuaCount > 0)
+                _offerRestart?.Invoke($"Контент мода «{mod.DisplayName}» включён");
+
+            return new ModToggleResult(true, false, $"Контентный мод «{mod.DisplayName}» включён.");
+        }
+
+        if (mod.EntryPath is null || mod.EntrySha256 is null)
+            return new ModToggleResult(false, false, "Файл сборки мода не найден.");
 
         bool alreadyTrusted = state.IsHashTrusted(modId, mod.EntrySha256);
 
@@ -244,23 +325,32 @@ internal sealed class ModRuntime
         }
 
         var error = TryLoadAndStart(mod);
+        SyncZapretAssetsQuiet();
+        SyncStagedSupervisorServices();
         RefreshSnapshots();
         Changed?.Invoke();
         TabsChanged?.Invoke();
+
+        if (error is null && NeedsEngineRestart(mod))
+            _offerRestart?.Invoke($"Мод «{mod.DisplayName}» включён");
 
         return error is null
             ? new ModToggleResult(true, false, $"Мод «{mod.DisplayName}» включён.")
             : new ModToggleResult(false, false, $"Ошибка запуска мода: {error}");
     }
 
-    /// <summary>Выключает мод, останавливает его и убирает его вкладки из меню.</summary>
+    /// <summary>Выключает мод, останавливает его и убирает его вкладки и кнопки.</summary>
     public string Disable(string modId)
     {
         var state = ModsState.Load(_statePath);
         state.WithEnabled(modId, enabled: false).Save(_statePath);
 
+        bool hadEngineHooks = false;
+
         if (_loaded.TryGetValue(modId, out var loaded) && loaded.Active)
         {
+            hadEngineHooks = loaded.SingBoxHooks.Count > 0 || loaded.WinwsHooks.Count > 0 || loaded.SupervisorServices.Count > 0;
+
             try
             {
                 loaded.Instance?.Shutdown();
@@ -271,17 +361,22 @@ internal sealed class ModRuntime
             }
 
             loaded.Active = false;
-            loaded.Tabs.Clear();
+            loaded.ClearRegistrations();
             loaded.Context?.ClearThemeHandlers();
             RestartRecommended = true;
             _log($"мод «{modId}» отключён (сборка освободится после перезапуска окна)");
         }
 
+        SyncZapretAssetsQuiet();
+        SyncStagedSupervisorServices();
         RefreshSnapshots();
         Changed?.Invoke();
         TabsChanged?.Invoke();
 
-        return _loaded.ContainsKey(modId)
+        if (hadEngineHooks)
+            _offerRestart?.Invoke($"Мод «{modId}» выключен");
+
+        return IsLoadedInMemory(modId)
             ? "Мод выключен. Файл сборки полностью освободится после перезапуска окна."
             : "Мод выключен.";
     }
@@ -297,6 +392,8 @@ internal sealed class ModRuntime
         if (result.RestartRequired)
             RestartRecommended = true;
 
+        SyncZapretAssetsQuiet();
+        SyncStagedSupervisorServices();
         RefreshSnapshots();
         Changed?.Invoke();
         TabsChanged?.Invoke();
@@ -331,7 +428,7 @@ internal sealed class ModRuntime
             {
                 var inspected = ModDiscovery.InspectFolder(Path.Combine(_modsDirectory, manifest.Id), manifest.Id);
 
-                if (inspected.Problem is null)
+                if (inspected.Problem is null && inspected.HasCode)
                 {
                     var loadError = TryLoadAndStart(inspected);
 
@@ -346,6 +443,8 @@ internal sealed class ModRuntime
             }
         }
 
+        SyncZapretAssetsQuiet();
+        SyncStagedSupervisorServices();
         RefreshSnapshots();
         Changed?.Invoke();
         TabsChanged?.Invoke();
@@ -356,7 +455,6 @@ internal sealed class ModRuntime
     /// <summary>Устанавливает локальный архив мода (<c>.nzmod</c> / <c>.zip</c>).</summary>
     public ModInstallResult InstallFromFile(string archivePath)
     {
-        // Сначала пробуем поставить, не зная id заранее — если мод уже загружен, узнаем после чтения.
         var preview = PeekArchiveId(archivePath);
         bool loaded = preview is not null && IsLoadedInMemory(preview);
 
@@ -427,6 +525,139 @@ internal sealed class ModRuntime
         }
     }
 
+    /// <summary>Безопасно вызывает пользовательское действие мода (кнопка, трей, поиск, «Главная»).</summary>
+    public void InvokeSafe(string modId, string actionName, Action action)
+    {
+        try
+        {
+            action();
+        }
+        catch (Exception ex)
+        {
+            var text = LogSecrets.Scrub(ex.GetBaseException().Message);
+            _log($"сбой действия «{actionName}» мода «{modId}»: {text}");
+            RecordRuntimeError(modId, $"{actionName}: {text}");
+        }
+    }
+
+    /// <summary>
+    /// Прогоняет собранный JSON-конфиг <c>sing-box</c> через хуки всех активных модов.
+    /// При ошибке в хуке изменения этого мода откатываются, а сборка продолжается.
+    /// </summary>
+    public string ApplySingBoxHooks(string json, OperatingMode mode, bool dnsOnly)
+    {
+        var hooks = _loaded
+            .Where(kv => kv.Value.Active && kv.Value.SingBoxHooks.Count > 0)
+            .Select(kv => (ModId: kv.Key, Loaded: kv.Value))
+            .ToList();
+
+        if (hooks.Count == 0)
+            return json;
+
+        string current = json;
+
+        foreach (var (modId, loaded) in hooks)
+        {
+            foreach (var hook in loaded.SingBoxHooks)
+            {
+                try
+                {
+                    if (JsonNode.Parse(current) is not JsonObject root)
+                        continue;
+
+                    var ctx = new SingBoxHookContext(root, mode.ToString(), dnsOnly, msg => loaded.Context?.Log(msg));
+                    hook(ctx);
+                    current = root.ToJsonString(new JsonSerializerOptions { WriteIndented = true });
+                }
+                catch (Exception ex)
+                {
+                    var text = LogSecrets.Scrub(ex.GetBaseException().Message);
+                    _log($"ошибка хука sing-box мода «{modId}» (откачено): {text}");
+                    RecordRuntimeError(modId, "sing-box: " + text);
+                }
+            }
+        }
+
+        return current;
+    }
+
+    /// <summary>
+    /// Прогоняет аргументы <c>winws2</c> через хуки активных модов в текущем процессе.
+    /// </summary>
+    public void ApplyWinwsHooks(IList<string> arguments, string presetName, string zapretRoot)
+    {
+        foreach (var (modId, loaded) in _loaded)
+        {
+            if (!loaded.Active || loaded.WinwsHooks.Count == 0)
+                continue;
+
+            foreach (var hook in loaded.WinwsHooks)
+            {
+                var backup = arguments.ToList();
+
+                try
+                {
+                    var ctx = new WinwsHookContext(arguments, presetName, zapretRoot, msg => loaded.Context?.Log(msg));
+                    hook(ctx);
+                }
+                catch (Exception ex)
+                {
+                    arguments.Clear();
+                    foreach (var a in backup)
+                        arguments.Add(a);
+
+                    var text = LogSecrets.Scrub(ex.GetBaseException().Message);
+                    _log($"ошибка хука winws2 мода «{modId}» (откачено): {text}");
+                    RecordRuntimeError(modId, "winws2: " + text);
+                }
+            }
+        }
+    }
+
+    /// <summary>Выполняет все проверки «Диагностики», зарегистрированные активными модами.</summary>
+    public IReadOnlyList<DoctorSection> RunDoctorChecks()
+    {
+        var sections = new List<DoctorSection>();
+
+        foreach (var (modId, loaded) in _loaded)
+        {
+            if (!loaded.Active || loaded.DoctorChecks.Count == 0)
+                continue;
+
+            foreach (var check in loaded.DoctorChecks)
+            {
+                try
+                {
+                    var items = check.Run();
+
+                    if (items is null || items.Count == 0)
+                        continue;
+
+                    var lines = items.Select(i => new DoctorCheck(
+                        i.Text,
+                        i.Level switch
+                        {
+                            ModDoctorLevel.Bad => DoctorLevel.Bad,
+                            ModDoctorLevel.Warn => DoctorLevel.Warn,
+                            _ => DoctorLevel.Ok,
+                        })).ToList();
+
+                    sections.Add(new DoctorSection(check.SectionTitle, lines));
+                }
+                catch (Exception ex)
+                {
+                    var text = LogSecrets.Scrub(ex.GetBaseException().Message);
+                    _log($"ошибка проверки «Диагностики» в моде «{modId}»: {text}");
+                    sections.Add(new DoctorSection(
+                        check.SectionTitle,
+                        [new DoctorCheck($"Проверка мода «{check.ModName}» завершилась с ошибкой: {text}", DoctorLevel.Warn)]));
+                }
+            }
+        }
+
+        return sections;
+    }
+
     /// <summary>Извещает все активные моды о смене темы оформления.</summary>
     public void NotifyThemeChanged()
     {
@@ -464,7 +695,7 @@ internal sealed class ModRuntime
             }
 
             loaded.Active = false;
-            loaded.Tabs.Clear();
+            loaded.ClearRegistrations();
             loaded.Context?.ClearThemeHandlers();
         }
     }
@@ -486,6 +717,14 @@ internal sealed class ModRuntime
 
                 if (modType is null)
                 {
+                    // Мод может быть чисто супервизорным (только ISupervisorMod, без IMod).
+                    if (mod.Manifest.RunInSupervisor && HasSupervisorModType(assembly))
+                    {
+                        _loaded[mod.Id] = new LoadedMod(context, null) { Active = true };
+                        _log($"мод «{mod.Id}» v{mod.Manifest.Version} работает только в супервизоре");
+                        return null;
+                    }
+
                     var missing = "В сборке не найден публичный класс, реализующий IMod с конструктором без параметров.";
                     _loaded[mod.Id] = new LoadedMod(context, null) { RuntimeError = missing };
                     _log($"мод «{mod.Id}»: {missing}");
@@ -506,7 +745,7 @@ internal sealed class ModRuntime
             var instance = (IMod)Activator.CreateInstance(loaded.ModType)!;
             var hostContext = new ModHostContext(this, mod, loaded);
 
-            loaded.Tabs.Clear();
+            loaded.ClearRegistrations();
             loaded.RuntimeError = null;
             loaded.Instance = instance;
             loaded.Context = hostContext;
@@ -525,7 +764,7 @@ internal sealed class ModRuntime
             if (_loaded.TryGetValue(mod.Id, out var existing))
             {
                 existing.Active = false;
-                existing.Tabs.Clear();
+                existing.ClearRegistrations();
                 existing.RuntimeError = message;
             }
             else
@@ -536,6 +775,41 @@ internal sealed class ModRuntime
             _log($"сбой загрузки мода «{mod.Id}»: {message}");
             return message;
         }
+    }
+
+    private bool NeedsEngineRestart(InstalledMod mod)
+    {
+        if (mod.Manifest?.RunInSupervisor == true)
+            return true;
+
+        if (mod.Content.HasRules || mod.Content.PresetsCount > 0 || mod.Content.ListsCount > 0 || mod.Content.BlobsCount > 0 || mod.Content.LuaCount > 0)
+            return true;
+
+        return _loaded.TryGetValue(mod.Id, out var loaded)
+            && (loaded.SingBoxHooks.Count > 0 || loaded.WinwsHooks.Count > 0 || loaded.SupervisorServices.Count > 0);
+    }
+
+    private void SyncZapretAssetsQuiet()
+    {
+        try
+        {
+            if (ZapretPaths.Discover()?.Root is { } root)
+                ModContent.SyncZapretAssets(root, _modsDirectory, _statePath);
+        }
+        catch (Exception)
+        {
+            // Синхронизация повторится при запуске супервизора.
+        }
+    }
+
+    private void SyncStagedSupervisorServices()
+    {
+        var all = _loaded.Values
+            .Where(l => l.Active)
+            .SelectMany(l => l.SupervisorServices)
+            .ToList();
+
+        SupervisorModHost.SaveStagedServices(all, _stagedServicesPath);
     }
 
     private void RecordRuntimeError(string modId, string message)
@@ -560,15 +834,20 @@ internal sealed class ModRuntime
         foreach (var mod in installed)
         {
             _loaded.TryGetValue(mod.Id, out var loaded);
+            bool enabled = state.IsEnabled(mod.Id);
+            bool hashTrusted = !mod.HasCode || state.IsHashTrusted(mod.Id, mod.EntrySha256);
+            bool active = mod.HasCode
+                ? loaded?.Active == true
+                : enabled && !SafeMode && mod.Problem is null && !state.PendingDeletes.Contains(mod.Id, StringComparer.OrdinalIgnoreCase);
 
             _entries.Add(new ModEntryState
             {
                 Installed = mod,
                 Trust = state.TrustOf(mod.Id, mod.EntrySha256),
-                Enabled = state.IsEnabled(mod.Id),
-                HashTrusted = state.IsHashTrusted(mod.Id, mod.EntrySha256),
+                Enabled = enabled,
+                HashTrusted = hashTrusted,
                 LoadedInMemory = loaded?.LoadContext is not null,
-                Active = loaded?.Active == true,
+                Active = active,
                 HasSettingsView = loaded is { Active: true, HasSettingsView: true },
                 PendingDelete = state.PendingDeletes.Contains(mod.Id, StringComparer.OrdinalIgnoreCase),
                 PendingInstall = state.PendingInstalls.ContainsKey(mod.Id),
@@ -578,23 +857,30 @@ internal sealed class ModRuntime
         }
     }
 
-    private static Type? FindModType(Assembly assembly)
-    {
-        Type[] types;
-        try
-        {
-            types = assembly.GetExportedTypes();
-        }
-        catch (ReflectionTypeLoadException ex)
-        {
-            types = ex.Types.Where(t => t is not null).Cast<Type>().ToArray();
-        }
-
-        return types.FirstOrDefault(t =>
+    private static Type? FindModType(Assembly assembly) =>
+        SafeExportedTypes(assembly).FirstOrDefault(t =>
             t.IsClass
             && !t.IsAbstract
             && typeof(IMod).IsAssignableFrom(t)
             && t.GetConstructor(Type.EmptyTypes) is not null);
+
+    private static bool HasSupervisorModType(Assembly assembly) =>
+        SafeExportedTypes(assembly).Any(t =>
+            t.IsClass
+            && !t.IsAbstract
+            && typeof(ISupervisorMod).IsAssignableFrom(t)
+            && t.GetConstructor(Type.EmptyTypes) is not null);
+
+    private static Type[] SafeExportedTypes(Assembly assembly)
+    {
+        try
+        {
+            return assembly.GetExportedTypes();
+        }
+        catch (ReflectionTypeLoadException ex)
+        {
+            return ex.Types.Where(t => t is not null).Cast<Type>().ToArray();
+        }
     }
 
     private static bool HasOwnSettingsView(Type modType)
@@ -689,6 +975,35 @@ internal sealed class ModRuntime
         public string? RuntimeError { get; set; }
 
         public List<RegisteredModTab> Tabs { get; } = [];
+
+        public List<RegisteredRailButton> RailButtons { get; } = [];
+
+        public List<RegisteredHomeAction> HomeActions { get; } = [];
+
+        public List<RegisteredTrayItem> TrayItems { get; } = [];
+
+        public List<RegisteredSearchTask> SearchTasks { get; } = [];
+
+        public List<RegisteredDoctorCheck> DoctorChecks { get; } = [];
+
+        public List<Action<SingBoxHookContext>> SingBoxHooks { get; } = [];
+
+        public List<Action<WinwsHookContext>> WinwsHooks { get; } = [];
+
+        public List<StagedModService> SupervisorServices { get; } = [];
+
+        public void ClearRegistrations()
+        {
+            Tabs.Clear();
+            RailButtons.Clear();
+            HomeActions.Clear();
+            TrayItems.Clear();
+            SearchTasks.Clear();
+            DoctorChecks.Clear();
+            SingBoxHooks.Clear();
+            WinwsHooks.Clear();
+            SupervisorServices.Clear();
+        }
     }
 
     private sealed class ModHostContext : IModContext
@@ -740,7 +1055,7 @@ internal sealed class ModRuntime
             if (_loaded.Tabs.Any(t => string.Equals(t.SectionKey, sectionKey, StringComparison.OrdinalIgnoreCase)))
                 return;
 
-            var glyph = string.IsNullOrWhiteSpace(tab.Glyph) ? DefaultModGlyph : tab.Glyph.Trim();
+            var icon = tab.Icon ?? ModIcon.FromGlyph(string.IsNullOrWhiteSpace(tab.Glyph) ? DefaultModGlyph : tab.Glyph.Trim());
 
             _loaded.Tabs.Add(new RegisteredModTab(
                 _installed.Id,
@@ -748,8 +1063,108 @@ internal sealed class ModRuntime
                 cleanId,
                 sectionKey,
                 tab.Title.Trim(),
-                glyph,
+                icon,
+                tab.Placement,
+                tab.Tooltip,
                 tab.CreateView));
+
+            if (_loaded.Active)
+                _runtime.TabsChanged?.Invoke();
+        }
+
+        public void SetTabBadge(string tabId, bool shown)
+        {
+            if (string.IsNullOrWhiteSpace(tabId))
+                return;
+
+            var tab = _loaded.Tabs.FirstOrDefault(t => string.Equals(t.TabId, tabId.Trim(), StringComparison.OrdinalIgnoreCase));
+
+            if (tab is null || tab.BadgeShown == shown)
+                return;
+
+            tab.BadgeShown = shown;
+            _runtime.TabsChanged?.Invoke();
+        }
+
+        public void RegisterRailButton(ModRailButton button)
+        {
+            if (button is null || string.IsNullOrWhiteSpace(button.Id) || string.IsNullOrWhiteSpace(button.Title) || button.OnClick is null)
+                return;
+
+            if (_loaded.RailButtons.Any(b => string.Equals(b.Button.Id, button.Id, StringComparison.OrdinalIgnoreCase)))
+                return;
+
+            _loaded.RailButtons.Add(new RegisteredRailButton(_installed.Id, Mod.Name, button));
+
+            if (_loaded.Active)
+                _runtime.TabsChanged?.Invoke();
+        }
+
+        public void RegisterHomeAction(ModHomeAction action)
+        {
+            if (action is null || string.IsNullOrWhiteSpace(action.Id) || string.IsNullOrWhiteSpace(action.Title) || action.OnClick is null)
+                return;
+
+            if (_loaded.HomeActions.Any(a => string.Equals(a.Action.Id, action.Id, StringComparison.OrdinalIgnoreCase)))
+                return;
+
+            _loaded.HomeActions.Add(new RegisteredHomeAction(_installed.Id, Mod.Name, action));
+
+            if (_loaded.Active)
+                _runtime.Changed?.Invoke();
+        }
+
+        public void RegisterTrayItem(ModTrayItem item)
+        {
+            if (item is null || string.IsNullOrWhiteSpace(item.Id) || string.IsNullOrWhiteSpace(item.Title) || item.OnClick is null)
+                return;
+
+            if (_loaded.TrayItems.Any(t => string.Equals(t.Item.Id, item.Id, StringComparison.OrdinalIgnoreCase)))
+                return;
+
+            _loaded.TrayItems.Add(new RegisteredTrayItem(_installed.Id, Mod.Name, item));
+        }
+
+        public void RegisterSearchTask(ModSearchTask task)
+        {
+            if (task is null || string.IsNullOrWhiteSpace(task.Id) || string.IsNullOrWhiteSpace(task.Title) || task.OnSelect is null)
+                return;
+
+            if (_loaded.SearchTasks.Any(t => string.Equals(t.Task.Id, task.Id, StringComparison.OrdinalIgnoreCase)))
+                return;
+
+            _loaded.SearchTasks.Add(new RegisteredSearchTask(_installed.Id, Mod.Name, task));
+        }
+
+        public void RegisterDoctorCheck(string sectionTitle, Func<IReadOnlyList<ModDoctorItem>> check)
+        {
+            if (string.IsNullOrWhiteSpace(sectionTitle) || check is null)
+                return;
+
+            _loaded.DoctorChecks.Add(new RegisteredDoctorCheck(_installed.Id, Mod.Name, sectionTitle.Trim(), check));
+        }
+
+        public void RegisterSingBoxHook(Action<SingBoxHookContext> hook)
+        {
+            if (hook is not null)
+                _loaded.SingBoxHooks.Add(hook);
+        }
+
+        public void RegisterWinwsHook(Action<WinwsHookContext> hook)
+        {
+            if (hook is not null)
+                _loaded.WinwsHooks.Add(hook);
+        }
+
+        public void RegisterSupervisorService(ModProcessServiceSpec service)
+        {
+            if (service is null || string.IsNullOrWhiteSpace(service.Name) || string.IsNullOrWhiteSpace(service.ExecutablePath))
+                return;
+
+            _loaded.SupervisorServices.Add(new StagedModService(_installed.Id, _installed.Directory, service));
+
+            if (_loaded.Active)
+                _runtime.SyncStagedSupervisorServices();
         }
 
         public void Log(string message)
@@ -766,6 +1181,14 @@ internal sealed class ModRuntime
                 return;
 
             _runtime._openSection?.Invoke(sectionKey);
+        }
+
+        public void OfferEnginesRestart(string reason)
+        {
+            if (string.IsNullOrWhiteSpace(reason))
+                return;
+
+            _runtime._offerRestart?.Invoke(reason);
         }
 
         public void RaiseThemeChanged() => _themeChanged?.Invoke();

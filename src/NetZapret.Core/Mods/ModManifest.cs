@@ -47,9 +47,19 @@ public sealed record ModManifest
     [JsonPropertyName("apiVersion")]
     public int ApiVersion { get; init; } = CurrentApiVersion;
 
-    /// <summary>Относительный путь к входной сборке мода (<c>.dll</c>) внутри его папки.</summary>
+    /// <summary>
+    /// Относительный путь к входной сборке мода (<c>.dll</c>) внутри его папки.
+    /// Может быть пустым для чисто контентных модов (темы, пресеты, маршруты, списки, подделки, Lua).
+    /// </summary>
     [JsonPropertyName("entry")]
     public string Entry { get; init; } = string.Empty;
+
+    /// <summary>
+    /// Нужно ли загружать сборку мода также внутри фонового супервизора (<c>--supervisor</c>)
+    /// для реализации <c>ISupervisorMod</c> (хуки <c>winws2</c> и фоновые службы при закрытом окне).
+    /// </summary>
+    [JsonPropertyName("runInSupervisor")]
+    public bool RunInSupervisor { get; init; }
 
     /// <summary>Необязательная ссылка на страницу или исходный код мода (только HTTPS).</summary>
     [JsonPropertyName("homepage")]
@@ -112,7 +122,7 @@ public sealed record ModManifest
         if (ApiVersion <= 0)
             return "Некорректная версия API (apiVersion).";
 
-        if (!IsSafeEntry(Entry))
+        if (!string.IsNullOrWhiteSpace(Entry) && !IsSafeEntry(Entry))
             return "Некорректный путь к входной сборке (entry): нужен относительный путь к .dll внутри папки мода.";
 
         return null;
@@ -176,9 +186,18 @@ public sealed record InstalledMod
     /// <summary>Причина, почему мод нельзя загрузить (битый mod.json, нет dll, несовместимый API).</summary>
     public string? Problem { get; init; }
 
+    /// <summary>Состав контента в папке мода (темы, пресеты, маршруты, списки, подделки, Lua).</summary>
+    public ModContentSummary Content { get; init; } = ModContentSummary.Empty;
+
     public string Id => Manifest?.Id ?? FolderName;
 
     public string DisplayName => Manifest?.Name ?? FolderName;
+
+    /// <summary><c>true</c>, если мод содержит исполняемую сборку <c>.dll</c>.</summary>
+    public bool HasCode => !string.IsNullOrWhiteSpace(Manifest?.Entry);
+
+    /// <summary><c>true</c>, если мод чисто контентный (без <c>.dll</c>).</summary>
+    public bool IsContentOnly => Manifest is not null && !HasCode && Content.HasAny;
 
     public bool IsCompatibleApi => Manifest is not null && Manifest.ApiVersion == ModManifest.CurrentApiVersion;
 
@@ -270,6 +289,27 @@ public static class ModDiscovery
             };
         }
 
+        var content = ModContent.Inspect(full);
+
+        // Чисто контентный мод без .dll допустим, если в нём есть хотя бы один файл контента.
+        if (string.IsNullOrWhiteSpace(manifest.Entry))
+        {
+            string? contentProblem = !content.HasAny
+                ? "В моде не указана сборка entry и нет контента (themes, presets, lists, blobs, lua или rules.yaml)."
+                : manifest.ApiVersion != ModManifest.CurrentApiVersion
+                    ? $"Мод собран под API версии {manifest.ApiVersion}, а NetZapret поддерживает версию {ModManifest.CurrentApiVersion}."
+                    : null;
+
+            return new InstalledMod
+            {
+                FolderName = name,
+                Directory = full,
+                Manifest = manifest,
+                Content = content,
+                Problem = contentProblem,
+            };
+        }
+
         var entryPath = Path.GetFullPath(Path.Combine(full, manifest.Entry));
         var rootWithSep = full.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar) + Path.DirectorySeparatorChar;
 
@@ -280,6 +320,7 @@ public static class ModDiscovery
                 FolderName = name,
                 Directory = full,
                 Manifest = manifest,
+                Content = content,
                 Problem = "Путь к сборке entry выходит за пределы папки мода.",
             };
         }
@@ -291,6 +332,7 @@ public static class ModDiscovery
                 FolderName = name,
                 Directory = full,
                 Manifest = manifest,
+                Content = content,
                 EntryPath = entryPath,
                 Problem = $"Не найден файл сборки: {manifest.Entry}.",
             };
@@ -308,6 +350,7 @@ public static class ModDiscovery
                 FolderName = name,
                 Directory = full,
                 Manifest = manifest,
+                Content = content,
                 EntryPath = entryPath,
                 Problem = "Не удалось прочитать сборку мода: " + ex.Message,
             };
@@ -322,6 +365,7 @@ public static class ModDiscovery
             FolderName = name,
             Directory = full,
             Manifest = manifest,
+            Content = content,
             EntryPath = entryPath,
             EntrySha256 = hash,
             Problem = problem,

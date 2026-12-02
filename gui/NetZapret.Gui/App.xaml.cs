@@ -323,11 +323,16 @@ public partial class App : Application
         // Моды загружаются после темы и до создания окна: их вкладки сразу
         // попадают в боковое меню, а отложенные удаления/обновления срабатывают
         // до загрузки любых сторонних сборок.
-        Mods.ModRuntime.AttachApplicationHost(section => Dispatcher.Invoke(() =>
-        {
-            TrayIcon.Show();
-            Windows.OfType<MainWindow>().FirstOrDefault()?.Open(section);
-        }));
+        Mods.ModRuntime.AttachApplicationHost(
+            openSection: section => Dispatcher.Invoke(() =>
+            {
+                TrayIcon.Show();
+                Windows.OfType<MainWindow>().FirstOrDefault()?.Open(section);
+            }),
+            offerRestart: reason => Dispatcher.Invoke(() =>
+            {
+                Windows.OfType<MainWindow>().FirstOrDefault()?.OfferRestart(reason);
+            }));
         Themes.Changed += Mods.ModRuntime.Current.NotifyThemeChanged;
         Mods.ModRuntime.Current.Startup(noMods: e.Args.Contains(Mods.ModRuntime.NoModsSwitch));
 

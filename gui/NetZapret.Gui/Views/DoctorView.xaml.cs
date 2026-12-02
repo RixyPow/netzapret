@@ -7,6 +7,7 @@ using System.Windows.Media;
 using NetZapret.Core;
 using NetZapret.Core.Connections;
 using NetZapret.Core.Rules;
+using NetZapret.Gui.Mods;
 using NetZapret.Supervisor;
 using NetZapret.Zapret;
 
@@ -140,9 +141,19 @@ public partial class DoctorView : UserControl
 
         try
         {
-            var sections = await Task.Run(() => Doctor.Run(AppSettings.Load(AppSettings.DefaultPath)));
+            var (sections, modSections) = await Task.Run(() =>
+            {
+                var builtIn = Doctor.Run(AppSettings.Load(AppSettings.DefaultPath));
+                var fromMods = ModRuntime.Current.RunDoctorChecks();
 
-            Show(sections);
+                if (fromMods.Count == 0)
+                    return (builtIn, (IReadOnlySet<string>?)null);
+
+                var names = new HashSet<string>(fromMods.Select(s => s.Title), StringComparer.OrdinalIgnoreCase);
+                return ((IReadOnlyList<DoctorSection>)[.. builtIn, .. fromMods], (IReadOnlySet<string>?)names);
+            });
+
+            Show(sections, modSections);
 
             Motion.Arrive(Components, dy: 0, ms: 200);
         }
@@ -158,15 +169,18 @@ public partial class DoctorView : UserControl
     }
 
     /// <summary>Раскладывает итог проверок: сводка, плитки, подробности.</summary>
-    internal void Show(IReadOnlyList<DoctorSection> sections)
+    internal void Show(IReadOnlyList<DoctorSection> sections, IReadOnlySet<string>? modSections = null)
     {
         _tiles = sections
             .Select(s =>
             {
                 var lines = s.Lines.Select(c => Line(c, s.Title)).ToList();
                 var worst = lines.Count == 0 ? DoctorLevel.Ok : lines.Max(l => l.Level);
+                var glyph = modSections is not null && modSections.Contains(s.Title)
+                    ? ModRuntime.DefaultModGlyph
+                    : GlyphOf(s.Title);
 
-                return new DoctorTile(s.Title, GlyphOf(s.Title), worst, lines) { Shape = ShapeOf(s.Title) };
+                return new DoctorTile(s.Title, glyph, worst, lines) { Shape = ShapeOf(s.Title) };
             })
             .ToList();
 

@@ -145,7 +145,8 @@ internal static class TunnelConfig
             // в сеть не ходит и судить о живости не может, поэтому список
             // приносим ей мы.
             var options = new SingBoxOptions();
-            var dead = ServerHealthCache.Load().Dead(options.DeadAfterFailures);
+            var health = ServerHealthCache.Load();
+            var dead = health.Dead(options.DeadAfterFailures);
 
             // «В пуле только рабочие» (владелец, 28.09) — буквально: мёртвый
             // по замерам сервер в конфиг не идёт вовсе, а не только выводится
@@ -316,7 +317,7 @@ internal static class TunnelConfig
                 // С 29.09 по 27.10 они выводились из автоподбора вовсе
                 // (владелец: «они просто должны идти после зеленых»).
                 FlakyServerTags = settings.StableFirst
-                    ? ServerHealthCache.Load().Flaky().ToHashSet(StringComparer.Ordinal)
+                    ? health.Flaky().ToHashSet(StringComparer.Ordinal)
                     : new HashSet<string>(StringComparer.Ordinal),
 
                 // Проверка серверов — как настроил человек (AppSettings).
@@ -328,12 +329,16 @@ internal static class TunnelConfig
                 LatencyTestUrl = Ping.UrlOf(settings),
                 TlsFragment = settings.TlsFragment,
                 RealityMlkem = settings.RealityMlkem,
+                RealityMlkemTags = settings.RealityMlkemAuto && !settings.RealityMlkem
+                    ? health.RealityMlkemTags()
+                    : new HashSet<string>(StringComparer.Ordinal),
                 StoreFakeIp = settings.FakeIpMemory,
                 AutoPickPerEntry = Math.Max(0, settings.AutoPickPerEntry),
-                KnownLatency = ServerHealthCache.Load().Latencies(),
+                KnownLatency = health.Latencies(),
             });
 
-            SingBoxConfigCompiler.WriteToFile(settings.ProxyConfigPath, result.Json);
+            var json = Mods.ModRuntime.Current.ApplySingBoxHooks(result.Json, settings.Engines.Mode, dnsOnly: false);
+            SingBoxConfigCompiler.WriteToFile(settings.ProxyConfigPath, json);
             RouterDnsBuildState.Save(settings.ProxyConfigPath, requestedDns, routerDns.Warning);
 
             var note = settings.WarpEnabled
@@ -397,7 +402,8 @@ internal static class TunnelConfig
             var result = DnsEngine.Compile(settings, resolvers, addresses, EngineKeys.Generate(),
                 routerDns.Interface?.Name, $"127.0.0.1:{clashPort}");
 
-            SingBoxConfigCompiler.WriteToFile(settings.ProxyConfigPath, result.Json);
+            var json = Mods.ModRuntime.Current.ApplySingBoxHooks(result.Json, settings.Engines.Mode, dnsOnly: true);
+            SingBoxConfigCompiler.WriteToFile(settings.ProxyConfigPath, json);
             RouterDnsBuildState.Save(settings.ProxyConfigPath, requestedDns, routerDns.Warning);
 
             return new BuildOutcome(true, settings.UseRouterDns

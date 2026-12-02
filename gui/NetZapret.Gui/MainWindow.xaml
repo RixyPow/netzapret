@@ -371,6 +371,9 @@
                                                        TextAlignment="Center" Foreground="{DynamicResource Muted}" />
                                             <Path Data="{Binding Shape}" Width="14" Height="14" Stretch="Uniform"
                                                   Fill="{DynamicResource Muted}" HorizontalAlignment="Center" VerticalAlignment="Center" />
+                                            <Image Source="{Binding Image}" Width="14" Height="14" Stretch="Uniform"
+                                                   HorizontalAlignment="Center" VerticalAlignment="Center"
+                                                   RenderOptions.BitmapScalingMode="HighQuality" />
                                         </Grid>
                                         <TextBlock Grid.Column="1" Text="{Binding Text}" TextTrimming="CharacterEllipsis"
                                                    VerticalAlignment="Center" />

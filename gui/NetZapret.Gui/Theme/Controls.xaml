@@ -600,6 +600,10 @@
                                           Width="15" Height="15" Stretch="Uniform"
                                           HorizontalAlignment="Center" VerticalAlignment="Center"
                                           Fill="{Binding Foreground, ElementName=Glyph}" />
+                                    <Image Source="{Binding (local:MenuIcon.Image), RelativeSource={RelativeSource TemplatedParent}}"
+                                           Width="16" Height="16" Stretch="Uniform"
+                                           HorizontalAlignment="Center" VerticalAlignment="Center"
+                                           RenderOptions.BitmapScalingMode="HighQuality" />
                                 </Grid>
 
                                 <TextBlock x:Name="Label"
@@ -660,6 +664,58 @@
                             <Setter TargetName="Mark" Property="Background" Value="{DynamicResource Muted}" />
                             <Setter TargetName="Icon" Property="Opacity" Value="1" />
                             <Setter TargetName="Glyph" Property="Foreground" Value="{DynamicResource Text}" />
+                            <Setter TargetName="Shape" Property="Background" Value="{DynamicResource Raised}" />
+                        </Trigger>
+                    </ControlTemplate.Triggers>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+    </Style>
+
+    <!-- Кнопка-действие от мода в боковом меню: повторяет вид RailItem, но не переключает вкладку. -->
+    <Style x:Key="RailActionButton" TargetType="Button">
+        <Setter Property="Cursor" Value="Hand" />
+        <Setter Property="Focusable" Value="False" />
+        <Setter Property="Margin" Value="0,2" />
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="Button">
+                    <Border x:Name="Shape" Background="Transparent" CornerRadius="8" Margin="8,0,10,0" Height="36">
+                        <StackPanel x:Name="Line" Orientation="Horizontal" Margin="16,0" VerticalAlignment="Center">
+                            <Grid x:Name="Icon" Width="18" Margin="0,0,12,0" VerticalAlignment="Center" Opacity="0.75">
+                                <TextBlock x:Name="Glyph"
+                                           Text="{Binding (local:MenuIcon.Glyph), RelativeSource={RelativeSource TemplatedParent}}"
+                                           FontFamily="{DynamicResource IconFont}" FontSize="16"
+                                           TextAlignment="Center" VerticalAlignment="Center"
+                                           Foreground="{DynamicResource Muted}" />
+                                <Path Data="{Binding (local:MenuIcon.Shape), RelativeSource={RelativeSource TemplatedParent}}"
+                                      Width="15" Height="15" Stretch="Uniform"
+                                      HorizontalAlignment="Center" VerticalAlignment="Center"
+                                      Fill="{Binding Foreground, ElementName=Glyph}" />
+                                <Image Source="{Binding (local:MenuIcon.Image), RelativeSource={RelativeSource TemplatedParent}}"
+                                       Width="16" Height="16" Stretch="Uniform"
+                                       HorizontalAlignment="Center" VerticalAlignment="Center"
+                                       RenderOptions.BitmapScalingMode="HighQuality" />
+                            </Grid>
+                            <TextBlock x:Name="Label"
+                                       Text="{TemplateBinding Content}"
+                                       Foreground="{DynamicResource Text}"
+                                       FontSize="13" VerticalAlignment="Center" />
+                        </StackPanel>
+                    </Border>
+                    <ControlTemplate.Triggers>
+                        <Trigger Property="local:RailCompact.IsOn" Value="True">
+                            <Setter TargetName="Label" Property="Visibility" Value="Collapsed" />
+                            <Setter TargetName="Shape" Property="Margin" Value="8,0,8,0" />
+                            <Setter TargetName="Icon" Property="Margin" Value="0" />
+                            <Setter TargetName="Line" Property="Margin" Value="16,0,0,0" />
+                        </Trigger>
+                        <Trigger Property="IsMouseOver" Value="True">
+                            <Setter TargetName="Icon" Property="Opacity" Value="1" />
+                            <Setter TargetName="Glyph" Property="Foreground" Value="{DynamicResource Text}" />
+                            <Setter TargetName="Shape" Property="Background" Value="{DynamicResource Surface}" />
+                        </Trigger>
+                        <Trigger Property="IsPressed" Value="True">
                             <Setter TargetName="Shape" Property="Background" Value="{DynamicResource Raised}" />
                         </Trigger>
                     </ControlTemplate.Triggers>

@@ -30,8 +30,7 @@
                     <ControlTemplate TargetType="Button">
                         <Border x:Name="Plate" Background="{TemplateBinding Background}"
                                 CornerRadius="6" Padding="{TemplateBinding Padding}">
-                            <TextBlock Text="{TemplateBinding Content}"
-                                       Foreground="{TemplateBinding Foreground}" />
+                            <ContentPresenter HorizontalAlignment="Left" VerticalAlignment="Center" />
                         </Border>
                         <ControlTemplate.Triggers>
                             <Trigger Property="IsMouseOver" Value="True">
@@ -198,6 +197,12 @@
                     <Button Grid.Column="2" Style="{StaticResource Ghost}" Content="Открыть окно"
                             Padding="10,6" Click="OnShowWindow" />
                 </Grid>
+
+                <!-- Пункты меню, добавленные активными модами; пусто — скрыто. -->
+                <StackPanel x:Name="ModSection" Visibility="Collapsed">
+                    <Border Height="1" Margin="-4,10,-4,4" Background="{DynamicResource Border}" />
+                    <StackPanel x:Name="ModItems" />
+                </StackPanel>
 
                 <Border Height="1" Margin="-4,10,-4,4" Background="{DynamicResource Border}" />
 

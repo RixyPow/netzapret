@@ -1,0 +1,117 @@
+using System.Diagnostics;
+using System.IO;
+using System.Net.Sockets;
+using NetZapret.ModApi;
+using NetZapret.Supervisor;
+
+namespace NetZapret.Gui.Mods;
+
+/// <summary>
+/// Внешний фоновый процесс мода под присмотром <see cref="ProcessSupervisor"/>.
+/// </summary>
+/// <remarks>
+/// Включается в общий <see cref="ProcessJob"/> супервизора, пишет вывод в
+/// <c>runtime\mod-&lt;имя&gt;.log</c>, автоматически перезапускается при падении
+/// и завершается вместе с остановкой движков.
+/// </remarks>
+internal sealed class ModProcessService : SupervisedService
+{
+    private readonly string _modId;
+    private readonly string _modDirectory;
+    private readonly ModProcessServiceSpec _spec;
+    private readonly string _executableFullPath;
+    private readonly string _workingDirectory;
+
+    public ModProcessService(string modId, string modDirectory, ModProcessServiceSpec spec)
+    {
+        _modId = modId;
+        _modDirectory = Path.GetFullPath(modDirectory);
+        _spec = spec;
+
+        _executableFullPath = Path.IsPathRooted(spec.ExecutablePath)
+            ? Path.GetFullPath(spec.ExecutablePath)
+            : Path.GetFullPath(Path.Combine(_modDirectory, spec.ExecutablePath));
+
+        _workingDirectory = string.IsNullOrWhiteSpace(spec.WorkingDirectory)
+            ? _modDirectory
+            : Path.IsPathRooted(spec.WorkingDirectory)
+                ? Path.GetFullPath(spec.WorkingDirectory)
+                : Path.GetFullPath(Path.Combine(_modDirectory, spec.WorkingDirectory));
+
+        var safeName = SanitizeFileName($"{modId}-{spec.Name}");
+        OutputLogPath = Path.Combine("runtime", $"mod-{safeName}.log");
+    }
+
+    public override string Name => $"mod:{_modId}:{_spec.Name}";
+
+    public override IReadOnlyList<string> EngineProcessNames =>
+        [Path.GetFileNameWithoutExtension(_executableFullPath)];
+
+    public override string? ValidatePrerequisites()
+    {
+        if (!File.Exists(_executableFullPath))
+            return $"Файл службы мода «{_modId}» не найден: {_executableFullPath}";
+
+        if (!Directory.Exists(_workingDirectory))
+            return $"Рабочий каталог службы мода «{_modId}» не найден: {_workingDirectory}";
+
+        return null;
+    }
+
+    protected override ProcessStartInfo BuildStartInfo()
+    {
+        var psi = new ProcessStartInfo
+        {
+            FileName = _executableFullPath,
+            WorkingDirectory = _workingDirectory,
+            UseShellExecute = false,
+            CreateNoWindow = true,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+        };
+
+        foreach (var arg in _spec.Arguments)
+            psi.ArgumentList.Add(arg);
+
+        if (_spec.Environment is not null)
+        {
+            foreach (var (key, value) in _spec.Environment)
+                psi.Environment[key] = value;
+        }
+
+        return psi;
+    }
+
+    public override async Task<ServiceCheck> CheckFunctionalAsync(CancellationToken cancellationToken)
+    {
+        if (!IsProcessAlive)
+            return ServiceCheck.Broken;
+
+        if (_spec.ReadyTcpPort is not { } port || port <= 0 || port > 65535)
+            return ServiceCheck.Healthy;
+
+        try
+        {
+            using var client = new TcpClient();
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            timeout.CancelAfter(TimeSpan.FromSeconds(2));
+            await client.ConnectAsync("127.0.0.1", port, timeout.Token).ConfigureAwait(false);
+            return ServiceCheck.Healthy;
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception)
+        {
+            return ServiceCheck.Broken;
+        }
+    }
+
+    private static string SanitizeFileName(string raw)
+    {
+        var invalid = Path.GetInvalidFileNameChars();
+        var chars = raw.Select(c => invalid.Contains(c) || char.IsWhiteSpace(c) ? '-' : c).ToArray();
+        return new string(chars).Trim('-');
+    }
+}

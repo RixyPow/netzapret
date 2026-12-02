@@ -2,6 +2,7 @@ using System.IO.Compression;
 using System.Net;
 using System.Text;
 using NetZapret.Core.Mods;
+using NetZapret.Core.Rules;
 using NetZapret.Supervisor;
 using Xunit;
 
@@ -331,6 +332,113 @@ public sealed class ModsTests : IDisposable
         var text = reader.ReadToEnd();
         Assert.Contains("report-mod", text);
         Assert.Contains("Unverified", text);
+    }
+
+    [Fact]
+    public void ContentOnlyModProvidesThemesPresetsRulesAndSyncsZapretAssets()
+    {
+        var modsDir = Path.Combine(_root, "mods");
+        var statePath = Path.Combine(_root, "config", "mods.json");
+        var staging = Path.Combine(_root, "runtime", "staging");
+        var zapretRoot = Path.Combine(_root, "zapret");
+        Directory.CreateDirectory(Path.Combine(zapretRoot, "lists"));
+        File.WriteAllText(Path.Combine(zapretRoot, "lists", "own-keep.txt"), "keep.example\n");
+
+        // Архив контентного мода без entry (.dll): тема, пресет, правила и файлы для Zapret.
+        var zipPath = Path.Combine(_root, "content-pack.nzmod");
+        var manifest = """
+        {
+          "id": "content-pack",
+          "name": "Пакет контента",
+          "version": "1.0.0",
+          "author": "Tester",
+          "description": "Только тема, пресет и маршруты.",
+          "apiVersion": 1
+        }
+        """;
+        var themeJson = """
+        {
+          "name": "Мод-тема",
+          "dark": true,
+          "colors": { "accent": "#60a5fa" }
+        }
+        """;
+        var rulesYaml = """
+        rules:
+          - match: domain
+            value: mod-only.example
+            mode: proxy
+          - match: hostlist
+            value: lists/mod-sites.txt
+            mode: desync
+        """;
+
+        using (var zip = ZipFile.Open(zipPath, ZipArchiveMode.Create))
+        {
+            WriteZipEntry(zip, "mod.json", manifest);
+            WriteZipEntry(zip, "themes/neon/theme.json", themeJson);
+            WriteZipEntry(zip, "presets/custom-mod.txt", "# Description: Тестовый пресет мода\n--filter-tcp=443\n");
+            WriteZipEntry(zip, "rules.yaml", rulesYaml);
+            WriteZipEntry(zip, "lists/mod-sites.txt", "site-in-mod.example\n");
+            WriteZipEntry(zip, "blobs/custom.bin", "BLOB");
+            WriteZipEntry(zip, "lua/mod_helper.lua", "-- lua");
+        }
+
+        var installed = ModInstaller.InstallFromArchive(
+            zipPath, ModTrust.Unverified, false, enableAfterInstall: false, null, modsDir, statePath, staging);
+        Assert.True(installed.Ok, installed.Message);
+
+        var discovered = Assert.Single(ModDiscovery.Scan(modsDir));
+        Assert.Null(discovered.Problem);
+        Assert.False(discovered.HasCode);
+        Assert.True(discovered.IsContentOnly);
+        Assert.Equal(1, discovered.Content.ThemesCount);
+        Assert.Equal(1, discovered.Content.PresetsCount);
+        Assert.True(discovered.Content.HasRules);
+        Assert.Equal(1, discovered.Content.ListsCount);
+        Assert.Equal(1, discovered.Content.BlobsCount);
+        Assert.Equal(1, discovered.Content.LuaCount);
+        Assert.Contains("тем", discovered.Content.Describe());
+
+        // Пока выключен — контент не активен.
+        Assert.Empty(ModContent.ThemeFolders(modsDir, statePath));
+        Assert.Empty(ModContent.PresetFiles(modsDir, statePath));
+        Assert.Empty(ModContent.RuleFiles(modsDir, statePath));
+
+        // Включаем (без хэша, т.к. кода нет).
+        ModsState.Load(statePath).WithEnabled("content-pack", true).Save(statePath);
+
+        var themeFolder = Assert.Single(ModContent.ThemeFolders(modsDir, statePath));
+        Assert.EndsWith("neon", themeFolder, StringComparison.OrdinalIgnoreCase);
+
+        var presetFile = Assert.Single(ModContent.PresetFiles(modsDir, statePath));
+        Assert.EndsWith("custom-mod.txt", presetFile, StringComparison.OrdinalIgnoreCase);
+
+        var ruleSources = ModContent.RuleFiles(modsDir, statePath);
+        Assert.Single(ruleSources);
+
+        var modRules = RuleSetLoader.LoadModRules(ruleSources);
+        Assert.Equal(2, modRules.Rules.Count);
+        Assert.Equal("mod-only.example", modRules.Rules[0].Value);
+        Assert.True(Path.IsPathRooted(modRules.Rules[1].Value));
+        Assert.True(File.Exists(modRules.Rules[1].Value));
+
+        // Синхронизация lists/blobs/lua в папку Zapret с префиксом mod-content-pack-.
+        ModContent.SyncZapretAssets(zapretRoot, modsDir, statePath);
+        var copiedList = Path.Combine(zapretRoot, "lists", "mod-content-pack-mod-sites.txt");
+        var copiedBlob = Path.Combine(zapretRoot, "bin", "mod-content-pack-custom.bin");
+        var copiedLua = Path.Combine(zapretRoot, "lua", "mod-content-pack-mod_helper.lua");
+        Assert.True(File.Exists(copiedList));
+        Assert.True(File.Exists(copiedBlob));
+        Assert.True(File.Exists(copiedLua));
+
+        // После отключения устаревшие файлы мода удаляются, а штатные файлы остаются.
+        ModsState.Load(statePath).WithEnabled("content-pack", false).Save(statePath);
+        ModContent.SyncZapretAssets(zapretRoot, modsDir, statePath);
+        Assert.False(File.Exists(copiedList));
+        Assert.False(File.Exists(copiedBlob));
+        Assert.False(File.Exists(copiedLua));
+        Assert.True(File.Exists(Path.Combine(zapretRoot, "lists", "own-keep.txt")));
     }
 
     private string CreateModZip(

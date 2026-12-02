@@ -10,7 +10,7 @@ using NetZapret.Supervisor;
 namespace NetZapret.Gui;
 
 /// <summary>Строка палитры: что сделать, в каком разделе и что для этого сделать окну.</summary>
-internal sealed record PaletteRow(string Text, string Where, string Glyph, Geometry? Shape, Action Act);
+internal sealed record PaletteRow(string Text, string Where, string Glyph, Geometry? Shape, Action Act, ImageSource? Image = null);
 
 /// <summary>
 /// Поиск «Что нужно сделать?» (Ctrl+K) и меню, свёрнутое до значков.
@@ -86,6 +86,21 @@ public partial class MainWindow
         {
             foreach (var task in TaskSearch.Find(TaskCatalog.All, t => t.Text, t => $"{SectionTitle(t.Section)} {t.Keywords}", query))
                 rows.Add(Row(task.Text, task.Section, () => Open(task.Section)));
+
+            // Вкладки и задачи активных модов в поиске Ctrl+K.
+            foreach (var tab in TaskSearch.Find(Mods.ModRuntime.Current.ActiveTabs, t => t.Title, t => $"{t.ModName} мод", query))
+                rows.Add(RowFromModIcon(tab.Title, tab.ModName, tab.Icon, () => Open(tab.SectionKey)));
+
+            foreach (var reg in TaskSearch.Find(Mods.ModRuntime.Current.ActiveSearchTasks, t => t.Task.Title, t => $"{t.ModName} {t.Task.SectionLabel} {t.Task.Keywords}", query))
+            {
+                var captured = reg;
+                var icon = captured.Task.Icon ?? ModApi.ModIcon.FromGlyph(Mods.ModRuntime.DefaultModGlyph);
+                rows.Add(RowFromModIcon(
+                    captured.Task.Title,
+                    captured.Task.SectionLabel ?? captured.ModName,
+                    icon,
+                    () => Mods.ModRuntime.Current.InvokeSafe(captured.ModId, captured.Task.Title, captured.Task.OnSelect)));
+            }
         }
 
         PaletteList.ItemsSource = rows;
@@ -107,8 +122,18 @@ public partial class MainWindow
             SectionTitle(section),
             item is null ? string.Empty : MenuIcon.GetGlyph(item) ?? string.Empty,
             item is null ? null : MenuIcon.GetShape(item),
-            act);
+            act,
+            item is null ? null : MenuIcon.GetImage(item));
     }
+
+    private static PaletteRow RowFromModIcon(string text, string where, ModApi.ModIcon icon, Action act) =>
+        new(
+            text,
+            where,
+            icon.Kind == ModApi.ModIconKind.Glyph ? icon.Glyph ?? string.Empty : string.Empty,
+            icon.Kind == ModApi.ModIconKind.Geometry ? icon.Geometry : null,
+            act,
+            icon.Kind == ModApi.ModIconKind.Image ? icon.Image : null);
 
     private RadioButton? RailItem(string section) =>
         Rail.Children.OfType<RadioButton>().FirstOrDefault(r => r.Tag as string == section);
@@ -333,5 +358,8 @@ public partial class MainWindow
 
         foreach (var item in Rail.Children.OfType<RadioButton>())
             item.ToolTip = compact ? item.Content : null;
+
+        foreach (var button in Rail.Children.OfType<Button>())
+            button.ToolTip = compact ? button.Content : null;
     }
 }

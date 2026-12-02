@@ -57,7 +57,7 @@
                 <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center">
                     <TextBlock Text="Моды" Style="{StaticResource Title}" VerticalAlignment="Center" />
                     <ContentControl Style="{StaticResource Info}" Margin="4,0,0,0"
-                                    Content="В каталоге собраны авторские и одобренные моды с проверкой контрольной суммы SHA-256.&#x0a;&#x0a;Сторонние моды (.nzmod или .zip) можно поставить из файла или положить в папку mods\ на свой страх и риск. Они запускаются с правами администратора и требуют подтверждения перед включением.&#x0a;&#x0a;Запуск без модов на случай сбоя: NetZapret.exe --no-mods." />
+                                    Content="В каталоге собраны авторские и одобренные моды с проверкой контрольной суммы SHA-256.&#x0a;&#x0a;Сторонние моды (.nzmod или .zip) можно поставить из файла или положить в папку mods\ на свой страх и риск. Моды с кодом (.dll) запускаются с правами администратора и требуют подтверждения перед включением; контентные моды (темы, пресеты, правила, списки) включаются сразу.&#x0a;&#x0a;Запуск без модов на случай сбоя: NetZapret.exe --no-mods." />
                 </StackPanel>
 
                 <WrapPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center" Margin="16,0,0,0">
@@ -133,10 +133,10 @@
                 </Grid.ColumnDefinitions>
 
                 <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center">
-                    <RadioButton x:Name="CatalogTab" GroupName="ModSectionTabs" Style="{StaticResource ModSegment}"
-                                 Content="Каталог" Margin="0,0,8,0" Checked="OnTabSwitch" />
                     <RadioButton x:Name="InstalledTab" GroupName="ModSectionTabs" Style="{StaticResource ModSegment}"
-                                 Content="Установленные" Checked="OnTabSwitch" />
+                                 Content="Установленные" Margin="0,0,8,0" Checked="OnTabSwitch" />
+                    <RadioButton x:Name="CatalogTab" GroupName="ModSectionTabs" Style="{StaticResource ModSegment}"
+                                 Content="Каталог" Checked="OnTabSwitch" />
                 </StackPanel>
 
                 <TextBox x:Name="SearchBox" Grid.Column="1" Margin="16,0,0,0" VerticalAlignment="Center"
@@ -145,7 +145,7 @@
             </Grid>
 
             <!-- Каталог авторских и одобренных модов. -->
-            <StackPanel x:Name="CatalogPanel" Margin="0,16,0,0">
+            <StackPanel x:Name="CatalogPanel" Margin="0,16,0,0" Visibility="Collapsed">
                 <TextBlock x:Name="CatalogNote" Style="{StaticResource Caption}" Margin="4,0,0,12"
                            TextWrapping="Wrap" Visibility="Collapsed" />
 
@@ -220,7 +220,7 @@
             </StackPanel>
 
             <!-- Установленные моды. -->
-            <StackPanel x:Name="InstalledPanel" Margin="0,16,0,0" Visibility="Collapsed">
+            <StackPanel x:Name="InstalledPanel" Margin="0,16,0,0">
                 <ItemsControl x:Name="InstalledList" Focusable="False">
                     <ItemsControl.ItemTemplate>
                         <DataTemplate>
@@ -259,6 +259,10 @@
 
                                         <TextBlock Text="{Binding Description}" Margin="0,6,0,0" TextWrapping="Wrap"
                                                    Visibility="{Binding DescriptionShown}" />
+
+                                        <TextBlock Text="{Binding ContentLine}" Style="{StaticResource Caption}"
+                                                   Margin="0,6,0,0" TextWrapping="Wrap"
+                                                   Visibility="{Binding ContentShown}" />
 
                                         <TextBlock Text="{Binding NoteText}" Style="{StaticResource Caption}"
                                                    Foreground="{Binding NoteBrush}" Margin="0,6,0,0"

@@ -298,7 +298,8 @@
                     <RowDefinition Height="Auto" />
                     <RowDefinition Height="*" MaxHeight="16" />
                     <RowDefinition Height="Auto" />
-                    <RowDefinition Height="*" />
+                    <RowDefinition Height="Auto" />
+                    <RowDefinition x:Name="FooterGap" Height="*" />
                     <RowDefinition Height="Auto" />
                 </Grid.RowDefinitions>
 
@@ -1106,6 +1107,9 @@
                     </Button>
                 </Grid>
 
+                <!-- Быстрые действия активных модов; когда их нет — скрыто и высоты не занимает. -->
+                <WrapPanel Grid.Row="16" x:Name="ModHomeActions" Margin="0,8,0,0" Visibility="Collapsed" />
+
                 <!--
                     Строка внизу. Нагрузка движков — в обоих видах (с 08.11 здесь,
                     а не в карточке состояния: место крупной кнопке). Состояние
@@ -1118,7 +1122,7 @@
                     нагрузка слева, справа рамкой «Собрать отчёт для разбора» — тот же
                     отчёт, что в «Диагностике» (ReportMaker). Итог — строкой рядом.
                 -->
-                <Grid Grid.Row="17" x:Name="Footer" Margin="4,10,0,0">
+                <Grid Grid.Row="18" x:Name="Footer" Margin="4,10,0,0">
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition x:Name="FooterStateColumn" Width="*" />
                         <ColumnDefinition Width="Auto" />

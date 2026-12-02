@@ -9,6 +9,8 @@ using NetZapret.Core;
 using NetZapret.Core.Rules;
 using NetZapret.Core.Themes;
 using NetZapret.Core.Updates;
+using NetZapret.Gui.Mods;
+using NetZapret.ModApi;
 using NetZapret.Proxy;
 using NetZapret.Supervisor;
 
@@ -364,16 +366,105 @@ public partial class StatusView : UserControl
             // без Unloaded, и без этого обработчики копились на статических событиях.
             UpdateNotice.Changed -= OnUpdateChanged;
             UpdateRun.StateChanged -= OnUpdateChanged;
+            ModRuntime.Current.Changed -= OnModsChanged;
             UpdateNotice.Changed += OnUpdateChanged;
             UpdateRun.StateChanged += OnUpdateChanged;
+            ModRuntime.Current.Changed += OnModsChanged;
             ShowUpdate();
+            ShowModHomeActions();
         };
 
         Unloaded += (_, _) =>
         {
             UpdateNotice.Changed -= OnUpdateChanged;
             UpdateRun.StateChanged -= OnUpdateChanged;
+            ModRuntime.Current.Changed -= OnModsChanged;
         };
+    }
+
+    private void OnModsChanged() => Dispatcher.InvokeAsync(() =>
+    {
+        if (IsLoaded)
+            ShowModHomeActions();
+    });
+
+    /// <summary>Отрисовывает плитки быстрых действий, зарегистрированные активными модами.</summary>
+    internal void ShowModHomeActions()
+    {
+        var actions = ModRuntime.Current.ActiveHomeActions;
+        ModHomeActions.Children.Clear();
+
+        if (actions.Count == 0)
+        {
+            ModHomeActions.Visibility = Visibility.Collapsed;
+            return;
+        }
+
+        ModHomeActions.Visibility = Visibility.Visible;
+
+        foreach (var reg in actions)
+        {
+            var grid = new Grid();
+            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            grid.ColumnDefinitions.Add(new ColumnDefinition());
+
+            var iconBox = new Border
+            {
+                Width = 32,
+                Height = 32,
+                CornerRadius = new CornerRadius(10),
+                BorderThickness = new Thickness(2),
+                Margin = new Thickness(0, 0, 9, 0),
+                VerticalAlignment = VerticalAlignment.Center,
+                Child = ModUi.Icon(reg.Action.Icon, 16, "Accent"),
+            };
+            iconBox.SetResourceReference(Border.BackgroundProperty, "Raised");
+            iconBox.SetResourceReference(Border.BorderBrushProperty, "Border");
+
+            var title = new TextBlock
+            {
+                Text = reg.Action.Title,
+                FontSize = 13,
+                FontWeight = FontWeights.SemiBold,
+                TextTrimming = TextTrimming.CharacterEllipsis,
+            };
+
+            var words = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
+            words.Children.Add(title);
+
+            if (!string.IsNullOrWhiteSpace(reg.Action.Note))
+            {
+                var note = new TextBlock
+                {
+                    Text = reg.Action.Note,
+                    FontSize = 11,
+                    Margin = new Thickness(0, 2, 0, 0),
+                    TextTrimming = TextTrimming.CharacterEllipsis,
+                };
+                note.SetResourceReference(TextBlock.ForegroundProperty, "Muted");
+                words.Children.Add(note);
+            }
+
+            Grid.SetColumn(words, 1);
+            grid.Children.Add(iconBox);
+            grid.Children.Add(words);
+
+            var button = new Button
+            {
+                Content = grid,
+                Margin = new Thickness(0, 0, 8, 8),
+                MinWidth = 200,
+                MaxWidth = 300,
+                ToolTip = string.IsNullOrWhiteSpace(reg.Action.Tooltip) ? reg.ModName : reg.Action.Tooltip,
+            };
+            button.SetResourceReference(StyleProperty, "QuickAction");
+
+            var captured = reg;
+            button.Click += (_, _) =>
+                ModRuntime.Current.InvokeSafe(captured.ModId, captured.Action.Title, captured.Action.OnClick);
+
+            ModHomeActions.Children.Add(button);
+        }
     }
 
     private void OnUpdateChanged() => Dispatcher.InvokeAsync(() =>
@@ -1956,7 +2047,7 @@ public partial class StatusView : UserControl
         // Над нижней строкой: в подробном она прижата к низу, как была; в простом —
         // сразу под карточками тем же шагом, что между ними (зазор перед строкой
         // обновления уже его даёт), а остаток высоты уходит под неё.
-        var gap = Page.RowDefinitions[16];
+        var gap = FooterGap;
         gap.Height = new GridLength(1, GridUnitType.Star);
         gap.MaxHeight = advanced ? double.PositiveInfinity : 0;
         StateText.Margin = advanced ? new Thickness(24, 16, 0, 0) : new Thickness(28, 24, 0, 0);

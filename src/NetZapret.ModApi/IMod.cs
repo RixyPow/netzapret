@@ -7,8 +7,8 @@ namespace NetZapret.ModApi;
 /// </summary>
 /// <remarks>
 /// Входная сборка мода (<c>entry</c> в <c>mod.json</c>) должна содержать один
-/// публичный неабстрактный класс, реализующий этот интерфейс и имеющий открытый
-/// конструктор без параметров.
+/// публичный неабстрактный класс, реализующий этот интерфейс (и/или
+/// <see cref="ISupervisorMod"/>) и имеющий открытый конструктор без параметров.
 /// </remarks>
 public interface IMod
 {
@@ -17,7 +17,7 @@ public interface IMod
     /// </summary>
     /// <remarks>
     /// Окно программы может закрываться в трей и создаваться заново — сам мод
-    /// при этом остаётся загруженным, а зарегистрированные вкладки хост
+    /// при этом остаётся загруженным, а зарегистрированные вкладки и кнопки хост
     /// подставляет в каждое новое окно автоматически.
     /// </remarks>
     void Initialize(IModContext context);
@@ -34,9 +34,8 @@ public interface IMod
     /// </summary>
     /// <remarks>
     /// Возвращаемый элемент автоматически наследует цвета и стили текущей темы
-    /// NetZapret (<c>Card</c>, <c>Primary</c>, <c>Ghost</c>, <c>Text</c>,
-    /// <c>Muted</c>, <c>Accent</c>, <c>Surface</c> и др.). Верните <c>null</c>,
-    /// если у мода нет отдельного окна настроек.
+    /// NetZapret. Для быстрого оформления используйте <see cref="ModUi"/>.
+    /// Верните <c>null</c>, если у мода нет отдельного окна настроек.
     /// </remarks>
     FrameworkElement? CreateSettingsView() => null;
 }
@@ -50,7 +49,7 @@ public interface IMod
 /// <param name="Title">Название пункта в боковом меню.</param>
 /// <param name="Glyph">
 /// Знак из шрифта <c>Segoe Fluent Icons</c> / <c>Segoe MDL2 Assets</c>
-/// (например, <c>"\uEA86"</c>). Пустое значение заменяется значком по умолчанию.
+/// (например, <c>"\uEA86"</c>). Игнорируется, если задан <see cref="Icon"/>.
 /// </param>
 /// <param name="CreateView">
 /// Фабрика содержимого вкладки. Вызывается в потоке окна при каждом открытии
@@ -60,7 +59,23 @@ public sealed record ModTab(
     string Id,
     string Title,
     string Glyph,
-    Func<FrameworkElement> CreateView);
+    Func<FrameworkElement> CreateView)
+{
+    /// <summary>
+    /// Значок вкладки (глиф, векторная фигура SVG/XAML или картинка PNG/ICO).
+    /// Если не задан — используется <see cref="Glyph"/>.
+    /// </summary>
+    public ModIcon? Icon { get; init; }
+
+    /// <summary>
+    /// Позиция вкладки в боковом меню (в том числе до или после любого существующего раздела).
+    /// <c>null</c> — внизу меню в группе «Вкладки модов».
+    /// </summary>
+    public ModTabPlacement? Placement { get; init; }
+
+    /// <summary>Необязательная всплывающая подсказка пункта меню.</summary>
+    public string? Tooltip { get; init; }
+}
 
 /// <summary>
 /// Сведения о загруженном моде и его каталогах на диске.
@@ -98,28 +113,48 @@ public interface IModContext
     /// <summary>Сведения о текущем моде и его папках.</summary>
     ModMetadata Mod { get; }
 
-    /// <summary>
-    /// Тёмная ли сейчас тема оформления окна.
-    /// </summary>
+    /// <summary>Тёмная ли сейчас тема оформления окна.</summary>
     bool IsDarkTheme { get; }
 
-    /// <summary>
-    /// Срабатывает при смене темы оформления в окне (в потоке окна).
-    /// </summary>
+    /// <summary>Срабатывает при смене темы оформления в окне (в потоке окна).</summary>
     event Action? ThemeChanged;
 
-    /// <summary>
-    /// Регистрирует вкладку мода в боковом меню главного окна.
-    /// </summary>
+    /// <summary>Регистрирует вкладку мода в боковом меню (в любое место, включая между существующими).</summary>
     void RegisterTab(ModTab tab);
 
-    /// <summary>
-    /// Пишет сообщение в журнал NetZapret с пометкой мода.
-    /// </summary>
+    /// <summary>Показывает или скрывает акцентную точку-индикатор у вкладки этого мода в боковом меню.</summary>
+    void SetTabBadge(string tabId, bool shown);
+
+    /// <summary>Добавляет компактную кнопку-действие мода в боковое меню.</summary>
+    void RegisterRailButton(ModRailButton button);
+
+    /// <summary>Добавляет плитку быстрого действия на вкладку «Главная».</summary>
+    void RegisterHomeAction(ModHomeAction action);
+
+    /// <summary>Добавляет пункт в контекстное меню значка в трее.</summary>
+    void RegisterTrayItem(ModTrayItem item);
+
+    /// <summary>Добавляет задачу в поиск «Что сделать?» (<c>Ctrl+K</c>).</summary>
+    void RegisterSearchTask(ModSearchTask task);
+
+    /// <summary>Добавляет раздел с проверками мода на вкладку «Диагностика».</summary>
+    void RegisterDoctorCheck(string sectionTitle, Func<IReadOnlyList<ModDoctorItem>> check);
+
+    /// <summary>Регистрирует обработчик правки JSON-конфига <c>sing-box</c> перед запуском туннеля.</summary>
+    void RegisterSingBoxHook(Action<SingBoxHookContext> hook);
+
+    /// <summary>Регистрирует обработчик правки аргументов <c>winws2</c> (применяется перед запуском десинка).</summary>
+    void RegisterWinwsHook(Action<WinwsHookContext> hook);
+
+    /// <summary>Регистрирует внешний процесс-службу под присмотр супервизора (<c>--supervisor</c>).</summary>
+    void RegisterSupervisorService(ModProcessServiceSpec service);
+
+    /// <summary>Пишет сообщение в журнал NetZapret с пометкой мода.</summary>
     void Log(string message);
 
-    /// <summary>
-    /// Переключает главное окно на указанный раздел (встроенный или вкладку мода).
-    /// </summary>
+    /// <summary>Переключает главное окно на указанный раздел (встроенный или вкладку мода).</summary>
     void OpenSection(string sectionKey);
+
+    /// <summary>Показывает всплывающее предложение перезапустить движки (если они запущены).</summary>
+    void OfferEnginesRestart(string reason);
 }

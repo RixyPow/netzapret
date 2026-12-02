@@ -145,13 +145,17 @@ public sealed record ModsState
     /// </summary>
     public ModTrust TrustOf(string id, string? entrySha256)
     {
-        if (string.IsNullOrEmpty(entrySha256))
-            return ModTrust.Unverified;
-
-        if (CatalogOrigin.TryGetValue(id, out var origin)
-            && string.Equals(origin.EntrySha256, entrySha256, StringComparison.OrdinalIgnoreCase))
+        if (CatalogOrigin.TryGetValue(id, out var origin))
         {
-            return origin.Trust;
+            // Для контентного мода без .dll хранится пустой EntrySha256.
+            if (string.IsNullOrEmpty(entrySha256) && string.IsNullOrEmpty(origin.EntrySha256))
+                return origin.Trust;
+
+            if (!string.IsNullOrEmpty(entrySha256)
+                && string.Equals(origin.EntrySha256, entrySha256, StringComparison.OrdinalIgnoreCase))
+            {
+                return origin.Trust;
+            }
         }
 
         return ModTrust.Unverified;
@@ -178,9 +182,9 @@ public sealed record ModsState
     }
 
     /// <summary>Записывает происхождение установленного мода и при необходимости включает его.</summary>
-    public ModsState WithInstalled(string id, string entrySha256, ModTrust trust, bool enable)
+    public ModsState WithInstalled(string id, string? entrySha256, ModTrust trust, bool enable)
     {
-        var lower = entrySha256.ToLowerInvariant();
+        var lower = entrySha256?.ToLowerInvariant() ?? string.Empty;
         var nextOrigin = new Dictionary<string, ModOriginRecord>(CatalogOrigin, StringComparer.OrdinalIgnoreCase);
 
         if (trust != ModTrust.Unverified)
@@ -190,7 +194,7 @@ public sealed record ModsState
 
         var nextHashes = new Dictionary<string, string>(TrustedHashes, StringComparer.OrdinalIgnoreCase);
 
-        if (trust != ModTrust.Unverified || enable)
+        if (!string.IsNullOrEmpty(lower) && (trust != ModTrust.Unverified || enable))
             nextHashes[id] = lower;
 
         var nextEnabled = Enabled.Where(x => !string.Equals(x, id, StringComparison.OrdinalIgnoreCase)).ToList();

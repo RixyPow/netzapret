@@ -73,6 +73,9 @@ internal static class SupervisorHost
         /// <summary>Поднять dnscrypt-proxy в этом режиме (<see cref="DnsCryptService"/>).</summary>
         public DnsCryptMode? DnsCrypt { get; init; }
 
+        /// <summary>Не загружать моды и их контент в супервизоре (<c>--no-mods</c>).</summary>
+        public bool NoMods { get; init; }
+
         public string? LogPath { get; init; }
     }
 
@@ -131,6 +134,9 @@ internal static class SupervisorHost
         // не поднимает: два прокси дрались бы за один порт.
         if (settings.TelegramProxyWithEngines)
             arguments += " " + TelegramProxySwitch;
+
+        if (Mods.ModRuntime.Current.SafeMode)
+            arguments += " " + Mods.ModRuntime.NoModsSwitch;
 
         return arguments;
     }
@@ -344,6 +350,10 @@ internal static class SupervisorHost
                 return 2;
             }
 
+            NetZapret.Core.Mods.ModContent.Disabled = options.NoMods;
+            var modHost = new Mods.SupervisorModHost();
+            modHost.Load(options.NoMods);
+
             var services = new List<SupervisedService>();
 
             // Десинк — первым: надзор поднимает службы по порядку и ждёт
@@ -351,7 +361,7 @@ internal static class SupervisorHost
             // (WinwsService.Ready). Всё, что туннель откроет следом, — уже
             // под десинком. Прежде sing-box шёл первым, и первое соединение
             // WARP уходило мимо десинка и замерзало (01.10).
-            AddWinws(options, services);
+            AddWinws(options, services, modHost);
 
             // dnscrypt-proxy — до sing-box: его резолвер на первом же запросе
             // спросит 127.0.0.1, и до готовности прокси имена не разрешались бы.
@@ -366,6 +376,9 @@ internal static class SupervisorHost
             // уже стоять. Не поднялся — это не повод не поднимать остальное.
             if (options.TelegramProxy)
                 AddTelegramProxy(services);
+
+            // Внешние службы от включённых модов (ISupervisorMod + mods-services.json).
+            services.AddRange(modHost.CreateServices(options.NoMods));
 
             if (services.Count == 0)
             {
@@ -446,7 +459,17 @@ internal static class SupervisorHost
                 $"Служб под присмотром: {services.Count} " +
                 $"({string.Join(", ", services.Select(s => s.Name))})");
 
-            await supervisor.RunAsync(cancellationToken);
+            modHost.StartBackground(cancellationToken);
+
+            try
+            {
+                await supervisor.RunAsync(cancellationToken);
+            }
+            finally
+            {
+                await modHost.StopBackgroundAsync(TimeSpan.FromSeconds(3));
+            }
+
             return 0;
         }
         catch (Exception ex)
@@ -698,7 +721,7 @@ internal static class SupervisorHost
         return true;
     }
 
-    private static void AddWinws(Options options, List<SupervisedService> services)
+    private static void AddWinws(Options options, List<SupervisedService> services, Mods.SupervisorModHost modHost)
     {
         if (options.Preset is null)
             return;
@@ -710,6 +733,11 @@ internal static class SupervisorHost
             Console.Error.WriteLine("Установка Zapret не найдена, десинк не будет запущен.");
             return;
         }
+
+        // Синхронизируем списки, подделки и Lua активных модов в папки Zapret (mod-<id>-*).
+        var syncedAssets = NetZapret.Core.Mods.ModContent.SyncZapretAssets(paths.Root);
+        if (syncedAssets.Count > 0)
+            Console.WriteLine($"Файлы модов для десинка: {syncedAssets.Count} ({string.Join(", ", syncedAssets.Take(5))}).");
 
         var presetPath = ZapretPaths.FindPreset(options.Preset);
 
@@ -780,6 +808,10 @@ internal static class SupervisorHost
         // Подделки, выбранные у секций в «Десинке» (FakeChoice, №51): пресет по имени
         // файла — так же его называет выбор пресета (ZapretPaths.FindPreset).
         int swapped = FakeChoice.Apply(built, Path.GetFileNameWithoutExtension(presetPath), settings.FakeSwaps);
+
+        // Хуки аргументов winws2 от модов (ISupervisorMod.ConfigureWinws).
+        modHost.ConfigureWinws(built, preset.Name, paths.Root);
+
         IReadOnlyList<string> arguments = built;
 
         if (swapped > 0)
@@ -919,6 +951,10 @@ internal static class SupervisorHost
 
                 case TelegramProxySwitch:
                     options = options with { TelegramProxy = true };
+                    break;
+
+                case Mods.ModRuntime.NoModsSwitch:
+                    options = options with { NoMods = true };
                     break;
 
                 case DnsCryptSwitch when next is not null:

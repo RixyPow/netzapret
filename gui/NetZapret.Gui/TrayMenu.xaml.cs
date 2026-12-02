@@ -9,6 +9,8 @@ using System.Windows.Media.Imaging;
 using System.Windows.Shapes;
 using NetZapret.Core;
 using NetZapret.Core.Rules;
+using NetZapret.Gui.Mods;
+using NetZapret.ModApi;
 using NetZapret.Supervisor;
 
 namespace NetZapret.Gui;
@@ -151,6 +153,63 @@ public partial class TrayMenu : Window
         Toggle.IsEnabled = !status.Busy;
 
         ShowModes(status, settings);
+        RenderModItems();
+    }
+
+    /// <summary>Добавляет пункты контекстного меню трея, зарегистрированные активными модами.</summary>
+    internal void RenderModItems()
+    {
+        var items = ModRuntime.Current.ActiveTrayItems;
+        ModItems.Children.Clear();
+
+        if (items.Count == 0)
+        {
+            ModSection.Visibility = Visibility.Collapsed;
+            return;
+        }
+
+        ModSection.Visibility = Visibility.Visible;
+
+        foreach (var reg in items)
+        {
+            var button = new Button
+            {
+                Margin = new Thickness(-6, 0, -6, 0),
+                HorizontalContentAlignment = HorizontalAlignment.Stretch,
+                ToolTip = reg.ModName,
+            };
+            button.SetResourceReference(StyleProperty, "MenuRow");
+
+            if (reg.Item.IsDanger)
+                button.SetResourceReference(ForegroundProperty, "Danger");
+
+            if (reg.Item.Icon is { } icon)
+            {
+                var row = new StackPanel { Orientation = Orientation.Horizontal };
+                var visual = ModUi.Icon(icon, 13, reg.Item.IsDanger ? "Danger" : "Accent");
+                visual.Margin = new Thickness(0, 0, 8, 0);
+                row.Children.Add(visual);
+                row.Children.Add(new TextBlock
+                {
+                    Text = reg.Item.Title,
+                    VerticalAlignment = VerticalAlignment.Center,
+                });
+                button.Content = row;
+            }
+            else
+            {
+                button.Content = reg.Item.Title;
+            }
+
+            var captured = reg;
+            button.Click += (_, _) =>
+            {
+                Hide();
+                ModRuntime.Current.InvokeSafe(captured.ModId, captured.Item.Title, captured.Item.OnClick);
+            };
+
+            ModItems.Children.Add(button);
+        }
     }
 
     /// <summary>Выбранный режим — по настройкам, как бы он ни был выбран: здесь, на «Главной» или руками в файле.</summary>

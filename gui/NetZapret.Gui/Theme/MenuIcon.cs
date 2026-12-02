@@ -40,4 +40,14 @@ public static class MenuIcon
 
     public static void SetShape(DependencyObject element, System.Windows.Media.Geometry? value) =>
         element.SetValue(ShapeProperty, value);
+
+    /// <summary>Растровая картинка вместо знака (для пользовательских иконок модов PNG/ICO).</summary>
+    public static readonly DependencyProperty ImageProperty = DependencyProperty.RegisterAttached(
+        "Image", typeof(System.Windows.Media.ImageSource), typeof(MenuIcon), new PropertyMetadata(null));
+
+    public static System.Windows.Media.ImageSource? GetImage(DependencyObject element) =>
+        (System.Windows.Media.ImageSource?)element.GetValue(ImageProperty);
+
+    public static void SetImage(DependencyObject element, System.Windows.Media.ImageSource? value) =>
+        element.SetValue(ImageProperty, value);
 }

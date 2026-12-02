@@ -78,6 +78,10 @@ public sealed record InstalledModRow
 
     public Visibility NoteShown => string.IsNullOrWhiteSpace(NoteText) ? Visibility.Collapsed : Visibility.Visible;
 
+    public string ContentLine { get; init; } = string.Empty;
+
+    public Visibility ContentShown => string.IsNullOrWhiteSpace(ContentLine) ? Visibility.Collapsed : Visibility.Visible;
+
     public required bool Enabled { get; init; }
 
     public required bool CanToggle { get; init; }
@@ -122,12 +126,9 @@ public partial class ModsView : UserControl
         _runtime = runtime;
         InitializeComponent();
 
-        // Если уже есть установленные моды — открываем их; иначе сразу каталог.
-        _showInstalled = _runtime.Entries.Count > 0;
-        if (_showInstalled)
-            InstalledTab.IsChecked = true;
-        else
-            CatalogTab.IsChecked = true;
+        // Вкладка «Установленные» всегда открывается первой (даже если пока пустая).
+        _showInstalled = true;
+        InstalledTab.IsChecked = true;
 
         Loaded += OnLoaded;
         Unloaded += OnUnloaded;
@@ -423,6 +424,22 @@ public partial class ModsView : UserControl
                 : $"Обновить ({catalog.Version})";
         }
 
+        var contentParts = new List<string>();
+        var contentDesc = entry.Installed.Content.Describe();
+
+        if (!string.IsNullOrEmpty(contentDesc))
+            contentParts.Add("Содержит: " + contentDesc);
+
+        if (m?.RunInSupervisor == true)
+            contentParts.Add(contentParts.Count == 0 ? "Фоновая работа в супервизоре" : "фоновая работа в супервизоре");
+
+        string trustLabel = entry.Installed.HasCode
+            ? TrustLabelOf(entry.Trust)
+            : entry.Trust == ModTrust.Unverified ? "Контент" : TrustLabelOf(entry.Trust);
+        string trustBrushKey = entry.Trust != ModTrust.Unverified
+            ? "Accent"
+            : entry.Installed.HasCode ? "Warn" : "Muted";
+
         return new InstalledModRow
         {
             Id = entry.Installed.Id,
@@ -430,13 +447,14 @@ public partial class ModsView : UserControl
             VersionText = m is not null ? "v" + m.Version : string.Empty,
             AuthorLine = m is not null ? $"Автор: {m.Author} · папка mods\\{entry.Installed.FolderName}" : $"Папка: mods\\{entry.Installed.FolderName}",
             Description = m?.Description ?? string.Empty,
-            TrustLabel = TrustLabelOf(entry.Trust),
-            TrustBrush = BrushOf(entry.Trust == ModTrust.Unverified ? "Warn" : "Accent"),
+            TrustLabel = trustLabel,
+            TrustBrush = BrushOf(trustBrushKey),
             StateLabel = stateLabel,
             StateBrush = BrushOf(stateColor),
+            ContentLine = string.Join(" · ", contentParts),
             NoteText = note,
             NoteBrush = BrushOf(noteColor),
-            Enabled = entry.Enabled && !entry.PendingDelete && (entry.HashTrusted || !entry.Enabled),
+            Enabled = entry.Enabled && !entry.PendingDelete && entry.HashTrusted,
             CanToggle = entry.Installed.Problem is null && !entry.PendingDelete,
             CanDelete = !entry.PendingDelete,
             FirstTabKey = entry.Tabs.FirstOrDefault()?.SectionKey,
