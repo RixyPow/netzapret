@@ -300,10 +300,16 @@ public sealed class SingBoxOptions
     public TlsFragment TlsFragment { get; init; }
 
     /// <summary>
-    /// Включать постквантовый обмен ключами (<c>support_x25519mlkem768</c>) и отпечаток
-    /// <c>chrome</c> для серверов REALITY (<see cref="AppSettings.RealityMlkem"/>).
+    /// Включать постквантовый обмен ключами (<c>support_x25519mlkem768</c>) для всех
+    /// серверов REALITY (<see cref="AppSettings.RealityMlkem"/>).
     /// </summary>
-    public bool RealityMlkem { get; init; } = true;
+    public bool RealityMlkem { get; init; }
+
+    /// <summary>
+    /// Теги серверов REALITY, для которых автоподбор запомнил необходимость
+    /// <c>support_x25519mlkem768: true</c> (когда общий <see cref="RealityMlkem"/> выключен).
+    /// </summary>
+    public IReadOnlySet<string> RealityMlkemTags { get; init; } = new HashSet<string>(StringComparer.Ordinal);
 
     /// <summary>
     /// Как часто перезамерять задержку.
@@ -767,7 +773,7 @@ public sealed class SingBoxConfigCompiler
         string? resolvedAddress = null,
         EngineKeys? keys = null,
         TlsFragment fragment = TlsFragment.Off,
-        bool realityMlkem = true)
+        bool realityMlkem = false)
     {
         var log = new JsonObject { ["level"] = logLevel, ["timestamp"] = true };
 
@@ -1717,7 +1723,13 @@ public sealed class SingBoxConfigCompiler
         // Endpoint'ы описаны отдельным разделом, но в группы входят наравне
         // с исходящими: для urltest и селектора это такой же тег.
         foreach (var server in servers.Where(s => !s.IsEndpoint))
-            outbounds.Add(Fragment(BuildOutbound(server, tags[server], options.RealityMlkem), options.TlsFragment));
+        {
+            var tag = tags[server];
+            bool mlkem = options.RealityMlkem
+                || options.RealityMlkemTags.Contains(tag)
+                || options.RealityMlkemTags.Contains(server.Tag);
+            outbounds.Add(Fragment(BuildOutbound(server, tag, mlkem), options.TlsFragment));
+        }
 
         if (servers.Count == 0)
             return outbounds;
@@ -2237,24 +2249,26 @@ public sealed class SingBoxConfigCompiler
         // uTLS подделывает отпечаток клиента. Для REALITY он обязателен:
         // без него сервер не отвечает.
         //
-        // При realityMlkem = true (по умолчанию с 27.11) серверу REALITY
-        // передаётся support_x25519mlkem768: true и отпечаток семейства chrome.
-        // Замер 27.11 (sing-box 1.14.3-extended-2.7.3 против локального
-        // Xray 26.11.9 и 26.7.28): Xray с 26.9.8 требует в ClientHello долю
-        // X25519MLKEM768 перед X25519; без флага sing-box-extended её вырезает,
-        // а в metacubex/utls v1.8.7 стабильно её шлют только все шесть профилей
-        // chrome* (firefox/edge/safari/ios не шлют вовсе, randomized — через раз).
+        // При realityMlkem = true серверу REALITY передаётся support_x25519mlkem768: true.
+        // Замер 02.12 (sing-box 1.14.6-extended-2.7.4, снятый ClientHello):
+        //   - firefox (1886 Б, JA4 t13d1715h2_5b57614c22b0_a54fffd0eb61),
+        //     safari (1534 Б) и шесть профилей chrome* стабильно кладут
+        //     X25519MLKEM768 (0x11ec, 1216 Б) перед X25519 (0x1d, 32 Б);
+        //   - edge, ios, qq долю не шлют (517 Б);
+        //   - chrome даже с ML-KEM сохраняет тот же JA4 t13d1516h2_8daaf6152771_d8a2da3f94cd,
+        //     который ТСПУ режет к зарубежным дата-центрам (замер 29.10).
+        // Поэтому при включённом ML-KEM сохраняем firefox/safari/chrome* из ссылки,
+        // а прочим (пустому, edge, ios, randomized) ставим firefox, а не chrome.
         //
-        // При realityMlkem = false сохраняется прежнее поведение для старых
-        // серверов REALITY: без support_x25519mlkem768, а ссылке без отпечатка —
-        // firefox (замер 29.10: у chrome без ML-KEM JA4 совпадал по хэшам
-        // с отпечатком, который ТСПУ режет к дата-центрам).
+        // При realityMlkem = false — короткое приветствие без support_x25519mlkem768,
+        // а ссылке без отпечатка — firefox (работает со старыми серверами REALITY и
+        // не попадает под блокировку длинного ClientHello > 1460 Б).
         string? fingerprint = Fingerprint(server.Fingerprint);
         if (fingerprint is not null || reality)
         {
             string chosen = reality
                 ? realityMlkem
-                    ? (IsChromeFingerprint(fingerprint) ? fingerprint! : "chrome")
+                    ? (SupportsMlkemFingerprint(fingerprint) ? fingerprint! : "firefox")
                     : (fingerprint ?? "firefox")
                 : fingerprint!;
 
@@ -2295,12 +2309,13 @@ public sealed class SingBoxConfigCompiler
     };
 
     /// <summary>
-    /// Семейство отпечатков Chrome в sing-box: только эти шесть имён в
-    /// <c>metacubex/utls v1.8.7</c> стабильно кладут в ClientHello долю
-    /// <c>X25519MLKEM768</c> (замер 27.11 на sing-box 1.14.3-extended-2.7.3).
+    /// Отпечатки uTLS в sing-box 1.14.6-extended-2.7.4, которые при
+    /// <c>support_x25519mlkem768: true</c> стабильно кладут в ClientHello долю
+    /// <c>X25519MLKEM768</c> перед <c>X25519</c> (замер 02.12).
     /// </summary>
-    private static bool IsChromeFingerprint(string? name) =>
-        name is "chrome" or "chrome_psk" or "chrome_psk_shuffle"
+    private static bool SupportsMlkemFingerprint(string? name) =>
+        name is "firefox" or "safari"
+            or "chrome" or "chrome_psk" or "chrome_psk_shuffle"
             or "chrome_padding_psk_shuffle" or "chrome_pq" or "chrome_pq_psk";
 
     /// <summary>
@@ -2385,9 +2400,6 @@ public sealed class SingBoxConfigCompiler
                 if (!string.IsNullOrEmpty(server.HostHeader))
                     transport["host"] = server.HostHeader;
 
-                if (server.XhttpMode is { } mode)
-                    transport["mode"] = mode;
-
                 // Настройки поставщика — набивка, мультиплексирование,
                 // заголовки. Их сервер сверяет: чужая длина набивки означает
                 // отказ на каждый запрос (замер 23.09, XhttpSettings).
@@ -2397,6 +2409,23 @@ public sealed class SingBoxConfigCompiler
                     foreach (var (key, value) in extra)
                         transport[key] = value?.DeepClone();
                 }
+
+                // В Xray-core для REALITY без downloadSettings режим «auto» (и пустой)
+                // автоматически сводится к «stream-one» (один двунаправленный поток H2).
+                // В sing-box-extended 2.7.3/2.7.4 (transport/v2rayxhttp/client.go) этого
+                // выбора нет — «auto» проваливается в «packet-up», где GET и POST берутся
+                // из разных соединений xmux. На доменах с round-robin DNS (отчёт 27.11)
+                // GET и POST уходили на разные IP бэкенда и падали по таймауту под нагрузкой
+                // (локальный замер 27.11 против Xray: mode=auto 8/12 за 4043 мс, stream-one
+                // 12/12 за 33 мс без ошибок). Явный режим ссылки не трогаем.
+                bool realityAuto = server.Security.Equals("reality", StringComparison.OrdinalIgnoreCase)
+                    && (server.XhttpMode is null or "auto")
+                    && !transport.ContainsKey("download_settings");
+
+                if (realityAuto)
+                    transport["mode"] = "stream-one";
+                else if (server.XhttpMode is { } mode)
+                    transport["mode"] = mode;
 
                 // Набивка обязательна: без неё движок отказывается разбирать
                 // конфиг со словами «x_padding_bytes cannot be disabled».

@@ -184,7 +184,7 @@ public static class TunnelReach
         int listenPort,
         CancellationToken cancellationToken,
         TlsFragment fragment = TlsFragment.Off,
-        bool realityMlkem = true)
+        bool realityMlkem = false)
     {
         if (hosts.Count == 0)
             return [];

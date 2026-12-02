@@ -484,6 +484,9 @@ public static class SupportReport
             if (h.Flaky && h.Recent.Any(ok => ok))
                 text.Append("; мигающий");
 
+            if (h.RealityMlkem == true)
+                text.Append("; ML-KEM");
+
             text.AppendLine();
         }
 

@@ -57,7 +57,8 @@ public static class ServerSweep
         Action<string>? onMeasured,
         CancellationToken cancellationToken,
         AppSettings? settings = null,
-        string selectorGroup = "auto")
+        string selectorGroup = "auto",
+        Action<string, bool>? onRealityMlkemChanged = null)
     {
         settings ??= new AppSettings();
 
@@ -68,28 +69,50 @@ public static class ServerSweep
         var timeout = Ping.TimeoutOf(settings);
 
         var sync = new object();
+        var knownMlkem = health.RealityMlkemTags();
+        bool autoMlkem = settings.RealityMlkemAuto && !settings.RealityMlkem;
 
-        void Record(string tag, bool success, double? latencyMs)
+        void Record(string tag, bool success, double? latencyMs, bool? realityMlkem = null)
         {
             // Прерванный замер — не «не отвечает».
             if (cancellationToken.IsCancellationRequested)
                 return;
 
+            bool changed = false;
+
             lock (sync)
             {
+                if (realityMlkem is { } used)
+                {
+                    bool had = knownMlkem.Contains(tag);
+                    if (used != had)
+                    {
+                        if (used)
+                            knownMlkem.Add(tag);
+                        else
+                            knownMlkem.Remove(tag);
+                        changed = true;
+                    }
+                }
+
                 health.Set(new ServerHealth
                 {
                     Tag = tag,
                     Success = success,
                     LatencyMs = latencyMs,
                     CheckedAt = DateTimeOffset.Now,
+                    RealityMlkem = realityMlkem,
                 });
             }
+
+            if (changed && realityMlkem is { } next)
+                onRealityMlkemChanged?.Invoke(tag, next);
 
             onMeasured?.Invoke(tag);
         }
 
         var rest = servers;
+        var failedRealityInEngine = new List<ProxyServer>();
 
         // Движок поднят — всё, что лежит в конфиге, меряет сам движок: без
         // процесса на сервер, как у пробника (владелец 28.09: «ускорь проверку
@@ -101,6 +124,9 @@ public static class ServerSweep
             if (await api.MembersAsync(selectorGroup, cancellationToken).ConfigureAwait(false) is { } members)
             {
                 var inEngine = members.ToHashSet(StringComparer.Ordinal);
+                var byTag = servers.Where(s => inEngine.Contains(s.Tag))
+                    .GroupBy(s => s.Tag, StringComparer.Ordinal)
+                    .ToDictionary(g => g.Key, g => g.First(), StringComparer.Ordinal);
 
                 rest = servers.Where(s => !inEngine.Contains(s.Tag)).ToList();
 
@@ -108,7 +134,22 @@ public static class ServerSweep
                     servers.Where(s => inEngine.Contains(s.Tag)).Select(s => (s.Tag, Entry(s))).ToList(),
                     url,
                     timeout,
-                    (tag, delay) => Record(tag, delay is not null, delay?.TotalMilliseconds),
+                    (tag, delay) =>
+                    {
+                        // В режиме автовыбора ML-KEM молчащий в движке сервер REALITY
+                        // мог отказать именно из-за постквантового ключа (или его отсутствия):
+                        // отложим запись промаха и перепроверим пробником в обратном режиме.
+                        if (delay is null && autoMlkem
+                            && byTag.TryGetValue(tag, out var server)
+                            && server.Security.Equals("reality", StringComparison.OrdinalIgnoreCase))
+                        {
+                            lock (sync)
+                                failedRealityInEngine.Add(server);
+                            return;
+                        }
+
+                        Record(tag, delay is not null, delay?.TotalMilliseconds);
+                    },
                     cancellationToken,
                     perEntry: PerEntry).ConfigureAwait(false);
             }
@@ -134,6 +175,8 @@ public static class ServerSweep
             ConnectivityUrls = [url, .. defaults.ConnectivityUrls.Where(u => !string.Equals(u, url, StringComparison.OrdinalIgnoreCase))],
             Fragment = settings.TlsFragment,
             RealityMlkem = settings.RealityMlkem,
+            RealityMlkemAuto = settings.RealityMlkemAuto,
+            KnownRealityMlkem = new HashSet<string>(knownMlkem, StringComparer.Ordinal),
             RequestTimeout = timeout,
             TotalTimeout = defaults.StartupTimeout + timeout,
         };
@@ -144,11 +187,43 @@ public static class ServerSweep
         // в тот же вечер: «верни проверку как была, а то 2 за раз это очень
         // медленно». Что восемь разом закрывают вход Trust, не замерено:
         // закрывали 16–26 (28.09).
-        await probe.RunManyAsync(
-            rest,
-            options,
-            result => Record(result.ServerTag, result.Success, result.Latency?.TotalMilliseconds),
-            cancellationToken).ConfigureAwait(false);
+        if (rest.Count > 0)
+        {
+            await probe.RunManyAsync(
+                rest,
+                options,
+                result => Record(result.ServerTag, result.Success, result.Latency?.TotalMilliseconds, result.RealityMlkemUsed),
+                cancellationToken).ConfigureAwait(false);
+        }
+
+        // Перепроверка молчавших в движке серверов REALITY в обратном режиме ML-KEM.
+        if (failedRealityInEngine.Count > 0)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+
+            var tryWithMlkem = failedRealityInEngine.Where(s => !knownMlkem.Contains(s.Tag)).ToList();
+            var tryWithoutMlkem = failedRealityInEngine.Where(s => knownMlkem.Contains(s.Tag)).ToList();
+
+            if (tryWithMlkem.Count > 0)
+            {
+                await probe.RunManyAsync(
+                    tryWithMlkem,
+                    options with { RealityMlkem = true, RealityMlkemAuto = false, KnownRealityMlkem = null },
+                    result => Record(result.ServerTag, result.Success, result.Latency?.TotalMilliseconds,
+                        result.Success ? true : null),
+                    cancellationToken).ConfigureAwait(false);
+            }
+
+            if (tryWithoutMlkem.Count > 0)
+            {
+                await probe.RunManyAsync(
+                    tryWithoutMlkem,
+                    options with { RealityMlkem = false, RealityMlkemAuto = false, KnownRealityMlkem = null },
+                    result => Record(result.ServerTag, result.Success, result.Latency?.TotalMilliseconds,
+                        result.Success ? false : null),
+                    cancellationToken).ConfigureAwait(false);
+            }
+        }
 
         cancellationToken.ThrowIfCancellationRequested();
 

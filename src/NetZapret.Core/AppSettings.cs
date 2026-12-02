@@ -808,24 +808,49 @@ public sealed record AppSettings
     public TlsFragment TlsFragment { get; init; }
 
     /// <summary>
-    /// Постквантовый обмен ключами (<c>X25519MLKEM768</c>) и отпечаток Chrome для серверов REALITY.
+    /// Принудительный постквантовый обмен ключами (<c>X25519MLKEM768</c>) для всех серверов REALITY.
     /// </summary>
     /// <remarks>
     /// <para>
     /// Начиная с Xray 26.9.8 (XTLS/REALITY, 08.09.2026) сервер REALITY отвергает
     /// ClientHello без доли ключа X25519MLKEM768 перед X25519 и молча уводит клиента
-    /// на сайт маскировки. Сборка sing-box-extended 2.7.3 по умолчанию вырезает эту
-    /// долю, пока в блоке <c>tls.reality</c> не задано <c>support_x25519mlkem768: true</c>,
-    /// а стабильно её шлёт только отпечаток Chrome (замер 27.11 против локального
-    /// Xray 26.11.9 и 26.7.28).
+    /// на сайт маскировки. В то же время старые серверы REALITY (до Xray 25.5 / 12.05.2025)
+    /// при постквантовом ответе сайта маскировки рвут рукопожатие, а длинный ClientHello
+    /// (~1750–1890 Б, два TCP-сегмента) режется частью провайдеров.
     /// </para>
     /// <para>
-    /// Включено по умолчанию; выключатель — в настройках туннеля на случай старых
-    /// серверов REALITY (Xray до 25.4.30 / sing-box до 1.11), которые не принимают
-    /// постквантовый ClientHello.
+    /// Взаимоисключается с <see cref="RealityMlkemAuto"/>: по умолчанию включён автовыбор,
+    /// а этот флаг выключен. Если выключены оба — постквантовый ключ не шлётся никому.
     /// </para>
     /// </remarks>
-    public bool RealityMlkem { get; init; } = true;
+    public bool RealityMlkem { get; init; }
+
+    /// <summary>
+    /// Автовыбор постквантового REALITY (<c>X25519MLKEM768</c>) по каждому серверу отдельно.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// По умолчанию REALITY подключается коротким приветствием без ML-KEM (работает со старыми
+    /// серверами и не попадает под блокировку длинного ClientHello). Если на проверке сервер
+    /// REALITY отвечает отказом (<c>reality verification failed</c> или чужим сертификатом
+    /// маскировки <c>x509: certificate is valid for …</c>), пробник перепроверяет его с
+    /// <c>support_x25519mlkem768: true</c> и запоминает пометку в <c>server-health.json</c>.
+    /// </para>
+    /// <para>
+    /// Взаимоисключается с принудительным <see cref="RealityMlkem"/>.
+    /// </para>
+    /// </remarks>
+    public bool RealityMlkemAuto { get; init; } = true;
+
+    /// <summary>
+    /// Разовый перевод настройки <see cref="RealityMlkem"/> после 1.6.7, где принудительный
+    /// режим был включён по умолчанию и ломал часть серверов REALITY (<c>null</c> — старый файл).
+    /// </summary>
+    public bool? RealityMlkemReset { get; init; }
+
+    /// <summary>Надо ли включать постквантовый REALITY для указанного тега сервера.</summary>
+    public bool UseRealityMlkemFor(string tag, IReadOnlySet<string>? autoServers = null) =>
+        RealityMlkem || (RealityMlkemAuto && autoServers is not null && autoServers.Contains(tag));
 
     /// <summary>
     /// Помнить подставные адреса между перезапусками движка: таблица
@@ -1466,6 +1491,27 @@ public sealed record AppSettings
     public WindowPlace? Window { get; init; }
 
     /// <summary>
+    /// Разовый перевод постквантового REALITY с 1.6.7 на автовыбор и защита от одновременного
+    /// включения взаимоисключающих <see cref="RealityMlkem"/> и <see cref="RealityMlkemAuto"/>.
+    /// </summary>
+    /// <remarks>
+    /// В 1.6.7 <see cref="RealityMlkem"/> стоял включённым по умолчанию и переписывал
+    /// отпечаток на Chrome — это ломало часть серверов REALITY TCP. Старые файлы настроек
+    /// переводятся один раз в режим автовыбора (<see cref="RealityMlkemReset"/> = true),
+    /// а дальше выбор человека не трогается. Если в файле руками выставлены оба флага,
+    /// побеждает принудительный <see cref="RealityMlkem"/>.
+    /// </remarks>
+    private static AppSettings RealityMlkemOnce(AppSettings read)
+    {
+        if (read.RealityMlkemReset != true)
+            return read with { RealityMlkem = false, RealityMlkemAuto = true, RealityMlkemReset = true };
+
+        return read.RealityMlkem && read.RealityMlkemAuto
+            ? read with { RealityMlkemAuto = false }
+            : read;
+    }
+
+    /// <summary>
     /// Настройки с нуля — с отметками разовых переводов.
     /// </summary>
     /// <remarks>
@@ -1473,7 +1519,7 @@ public sealed record AppSettings
     /// и следующее чтение перевело бы их ещё раз: включённый человеком game
     /// filter молча выключился бы.
     /// </remarks>
-    public static AppSettings Fresh => new() { WarpIsPath = true, GameFilterReset = true, PresetV11Lite = true, PresetV12Lite = true, PresetV13 = true };
+    public static AppSettings Fresh => new() { WarpIsPath = true, GameFilterReset = true, PresetV11Lite = true, PresetV12Lite = true, PresetV13 = true, RealityMlkemReset = true };
 
     /// <summary>Есть ли выход кроме WARP: подписка или отдельные ключи.</summary>
     [JsonIgnore]
@@ -1534,14 +1580,14 @@ public sealed record AppSettings
             // Mullvad тоже: его убрали из списка 10.10, и выбравший его
             // остался бы с DoH на адрес без имени для сертификата — туннель
             // без имён.
-            return WithoutServerDescriptions(SelectiveRoutingOnce(HomeWideOnce(V12ToV13Once(LiteToV12Once(PresetOnce(GameFilterOnce(WarpAsPath(read with
+            return RealityMlkemOnce(WithoutServerDescriptions(SelectiveRoutingOnce(HomeWideOnce(V12ToV13Once(LiteToV12Once(PresetOnce(GameFilterOnce(WarpAsPath(read with
             {
                 Mode = read.Engines.Mode,
                 DnsServer = read.DnsServer is "8.8.8.8" or MullvadDns ? GoogleDns : read.DnsServer,
                 SpareDnsServer = string.IsNullOrWhiteSpace(read.SpareDnsServer) || read.SpareDnsServer == MullvadDns
                     ? null
                     : read.SpareDnsServer.Trim() is "8.8.8.8" ? GoogleDns : read.SpareDnsServer.Trim(),
-            }))))))));
+            })))))))));
         }
         catch (Exception)
         {

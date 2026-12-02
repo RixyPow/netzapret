@@ -32,11 +32,17 @@ public static class RealityRefusal
     /// <summary>Слова sing-box в журнале.</summary>
     public const string Marker = "reality verification failed";
 
+    /// <summary>
+    /// Ошибка проверки сертификата маскировки, когда сервер REALITY увёл клиента на
+    /// чужой сайт маскировки (в т. ч. Xray 26.9.8+ при отказе ClientHello без ML-KEM).
+    /// </summary>
+    public const string CertMismatchMarker = "x509: certificate is valid for";
+
     /// <summary>Что сказать человеку.</summary>
     public const string Explanation =
         "сервер REALITY не принял подключение: возможно, ключ в подписке устарел, "
-        + "в «Настройках туннеля» выключен «Постквантовый REALITY (Xray 26.9+)» или сервер требует "
-        + "клиента Xray новее 26.7.11. Обновите подписку и проверьте эту настройку; не помогло — "
+        + "в «Настройках туннеля» выключен «Постквантовый REALITY (Xray 26.9+)» (или не запущен замер при автовыборе) "
+        + "или сервер требует клиента Xray новее 26.7.11. Обновите подписку и проверьте эту настройку; не помогло — "
         + "напишите поставщику или выберите сервер с TLS вместо REALITY";
 
     /// <summary>
@@ -51,6 +57,19 @@ public static class RealityRefusal
     /// <summary>Говорит ли строка об отказе REALITY.</summary>
     public static bool In(string? text) =>
         text is not null && text.Contains(Marker, StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// Похоже ли на отказ сервера REALITY, который стоит перепроверить с постквантовым ключом
+    /// (<c>X25519MLKEM768</c>): явный отказ верификации или уход на чужой сертификат маскировки.
+    /// </summary>
+    public static bool LooksLikeMlkemRefusal(string? text) =>
+        text is not null
+        && (text.Contains(Marker, StringComparison.OrdinalIgnoreCase)
+            || text.Contains(CertMismatchMarker, StringComparison.OrdinalIgnoreCase));
+
+    /// <summary>Есть ли в хвосте журнала пробника признаки отказа REALITY на коротком приветствии.</summary>
+    public static bool LooksLikeMlkemRefusal(IEnumerable<string> lines) =>
+        lines.Any(LooksLikeMlkemRefusal);
 
     /// <summary>Объясняет ли отказ нынешнюю неудачу туннеля.</summary>
     /// <param name="refusedAt">Когда движок последний раз написал об отказе; <c>null</c> — не писал.</param>

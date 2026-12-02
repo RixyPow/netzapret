@@ -336,15 +336,40 @@ public sealed class TunnelConfigTests : IDisposable
     }
 
     /// <summary>
-    /// Постквантовый REALITY — настройка: по умолчанию включена и добавляет
-    /// <c>support_x25519mlkem768: true</c> к выходу REALITY, выключенная — убирает.
+    /// Постквантовый REALITY: по умолчанию включён взаимоисключающий автовыбор (без ML-KEM,
+    /// пока автоподбор не пометил сервер в <c>server-health.json</c>); принудительный режим
+    /// добавляет <c>support_x25519mlkem768: true</c> всем серверам REALITY.
     /// </summary>
     [Fact]
     public async Task Reality_mlkem_follows_the_setting()
     {
-        Assert.True(new AppSettings().RealityMlkem);
+        var defaults = new AppSettings();
+        Assert.False(defaults.RealityMlkem);
+        Assert.True(defaults.RealityMlkemAuto);
 
-        var on = await BuildAsync();
+        var auto = await BuildAsync();
+        var autoUsa = auto.GetProperty("outbounds").EnumerateArray()
+            .Single(o => (o.GetProperty("tag").GetString() ?? string.Empty).Contains("USA", StringComparison.Ordinal));
+        Assert.False(autoUsa.GetProperty("tls").GetProperty("reality").TryGetProperty("support_x25519mlkem768", out _));
+
+        // Пометка автоподбора в server-health.json включает ML-KEM точечно в режиме автовыбора.
+        var cache = NetZapret.Proxy.ServerHealthCache.Load();
+        cache.Set(new NetZapret.Proxy.ServerHealth
+        {
+            Tag = autoUsa.GetProperty("tag").GetString()!,
+            Success = true,
+            LatencyMs = 200,
+            CheckedAt = DateTimeOffset.Now,
+            RealityMlkem = true,
+        });
+        cache.Save();
+
+        var autoPicked = await BuildAsync();
+        var autoPickedUsa = autoPicked.GetProperty("outbounds").EnumerateArray()
+            .Single(o => (o.GetProperty("tag").GetString() ?? string.Empty).Contains("USA", StringComparison.Ordinal));
+        Assert.True(autoPickedUsa.GetProperty("tls").GetProperty("reality").GetProperty("support_x25519mlkem768").GetBoolean());
+
+        var on = await BuildAsync(s => s with { RealityMlkem = true, RealityMlkemAuto = false });
         var onUsa = on.GetProperty("outbounds").EnumerateArray()
             .Single(o => (o.GetProperty("tag").GetString() ?? string.Empty).Contains("USA", StringComparison.Ordinal));
         var onReality = onUsa.GetProperty("tls").GetProperty("reality");
@@ -352,7 +377,7 @@ public sealed class TunnelConfigTests : IDisposable
         Assert.True(onReality.GetProperty("support_x25519mlkem768").GetBoolean());
         Assert.Equal("chrome", onUsa.GetProperty("tls").GetProperty("utls").GetProperty("fingerprint").GetString());
 
-        var off = await BuildAsync(s => s with { RealityMlkem = false });
+        var off = await BuildAsync(s => s with { RealityMlkem = false, RealityMlkemAuto = false });
         var offUsa = off.GetProperty("outbounds").EnumerateArray()
             .Single(o => (o.GetProperty("tag").GetString() ?? string.Empty).Contains("USA", StringComparison.Ordinal));
         var offReality = offUsa.GetProperty("tls").GetProperty("reality");

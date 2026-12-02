@@ -112,8 +112,17 @@ public sealed record ProbeOptions
     /// <summary>Фрагментация рукопожатия с сервером — та же, что в конфиге туннеля.</summary>
     public TlsFragment Fragment { get; init; }
 
-    /// <summary>Постквантовый REALITY (<c>support_x25519mlkem768</c> и Chrome) — как в конфиге туннеля.</summary>
-    public bool RealityMlkem { get; init; } = true;
+    /// <summary>Принудительный постквантовый REALITY (<c>support_x25519mlkem768</c>) — для всех серверов REALITY.</summary>
+    public bool RealityMlkem { get; init; }
+
+    /// <summary>
+    /// Автовыбор постквантового REALITY по каждому серверу (<see cref="AppSettings.RealityMlkemAuto"/>):
+    /// при отказе REALITY на коротком приветствии повторять пробу с <c>support_x25519mlkem768: true</c>.
+    /// </summary>
+    public bool RealityMlkemAuto { get; init; } = true;
+
+    /// <summary>Теги серверов REALITY, для которых автоподбор уже запомнил необходимость ML-KEM.</summary>
+    public IReadOnlySet<string>? KnownRealityMlkem { get; init; }
 
     /// <summary>
     /// Службы, возвращающие внешний адрес открытым текстом.
@@ -155,6 +164,12 @@ public sealed record ProbeResult
 
     /// <summary>Последние строки лога sing-box — если пробник упал, причина обычно здесь.</summary>
     public IReadOnlyList<string> LogTail { get; init; } = Array.Empty<string>();
+
+    /// <summary>
+    /// Для удачной проверки сервера REALITY — с каким режимом <c>support_x25519mlkem768</c>
+    /// он ответил; <c>null</c> — не REALITY или проверка не прошла.
+    /// </summary>
+    public bool? RealityMlkemUsed { get; init; }
 }
 
 /// <summary>
@@ -269,11 +284,69 @@ public sealed class ProxyProbe
         return results;
     }
 
+    /// <summary>
+    /// Нужно ли повторить пробу сервера REALITY с обратным значением <c>support_x25519mlkem768</c>.
+    /// </summary>
+    internal static bool ShouldRetryMlkem(bool isReality, bool initialMlkem, ProbeOptions options, ProbeResult first)
+    {
+        if (first.Success || !isReality || options.RealityMlkem || !options.RealityMlkemAuto)
+            return false;
+
+        // Короткое приветствие (false) повторяем с ML-KEM только при явном отказе REALITY
+        // или чужом сертификате маскировки — иначе мёртвые узлы тратили бы второй таймаут.
+        // Запомненный ранее ML-KEM (true) при любом сбое перепроверяем без него: длинный
+        // ClientHello мог начать резаться провайдером или сервер мог сменить ядро.
+        return initialMlkem || RealityRefusal.LooksLikeMlkemRefusal(first.LogTail);
+    }
+
     public async Task<ProbeResult> RunAsync(ProxyServer server, ProbeOptions options, CancellationToken cancellationToken)
     {
         Directory.CreateDirectory(options.WorkDirectory);
 
-        // Общий бюджет на сервер: иначе мёртвый узел удерживает проверку
+        // Имя сервера разрешается один раз до попыток, а не внутри sing-box. При работающем
+        // движке запрос к резолверу перехватывает TUN, и проверка падала на разрешении имени,
+        // ни разу не дойдя до сервера — притом что сервер был жив. Неудача не фатальна:
+        // тогда имя уходит в конфиг как есть, и разрешать его будет sing-box, как и прежде.
+        string? address = null;
+        try
+        {
+            using var dohCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            dohCts.CancelAfter(options.RequestTimeout);
+            address = await DohResolver.ResolveAsync(server.Host, SharedDohHttp, dohCts.Token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+        {
+            // Таймаут DoH — не повод отменять пробу, sing-box попробует разрешить сам.
+        }
+
+        bool isReality = server.Security.Equals("reality", StringComparison.OrdinalIgnoreCase);
+        bool initialMlkem = isReality
+            && (options.RealityMlkem
+                || (options.RealityMlkemAuto && options.KnownRealityMlkem?.Contains(server.Tag) == true));
+
+        var first = await RunOnceAsync(server, options, initialMlkem, address, cancellationToken).ConfigureAwait(false);
+
+        if (first.Success)
+            return isReality ? first with { RealityMlkemUsed = initialMlkem } : first;
+
+        if (!ShouldRetryMlkem(isReality, initialMlkem, options, first) || cancellationToken.IsCancellationRequested)
+            return first;
+
+        var second = await RunOnceAsync(server, options, !initialMlkem, address, cancellationToken).ConfigureAwait(false);
+
+        return second.Success
+            ? second with { RealityMlkemUsed = !initialMlkem }
+            : first;
+    }
+
+    private async Task<ProbeResult> RunOnceAsync(
+        ProxyServer server,
+        ProbeOptions options,
+        bool realityMlkem,
+        string? address,
+        CancellationToken cancellationToken)
+    {
+        // Общий бюджет на попытку: иначе мёртвый узел удерживает проверку
         // столько, сколько адресов мы перебираем.
         var outer = cancellationToken;
         using var budget = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
@@ -290,25 +363,13 @@ public sealed class ProxyProbe
         if (File.Exists(logPath))
             Delete(logPath);
 
-        // Имя сервера разрешается здесь, а не внутри sing-box. При работающем
-        // движке запрос к резолверу перехватывает TUN, и проверка падала на
-        // разрешении имени, ни разу не дойдя до сервера — притом что сервер
-        // был жив. Неудача не фатальна: тогда имя уходит в конфиг как есть,
-        // и разрешать его будет sing-box, как и прежде.
-        string? address;
-        using (var dohCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken))
-        {
-            dohCts.CancelAfter(options.RequestTimeout);
-            address = await DohResolver.ResolveAsync(server.Host, SharedDohHttp, dohCts.Token).ConfigureAwait(false);
-        }
-
         var keys = EngineKeys.Generate();
         // WireGuard о неудачном рукопожатии пишет только на уровне debug: на warn
         // журнал неудачной проверки был пуст, и в отчёте №40 (28.10) не было видно,
         // дошёл ли сервер хоть до ответа. Ключей wireguard-go в журнал не пишет.
         var level = server.IsEndpoint ? "debug" : options.LogLevel;
         var json = _compiler.CompileProbeConfig(
-            server, options.ListenPort, logPath, level, address, keys, options.Fragment, options.RealityMlkem);
+            server, options.ListenPort, logPath, level, address, keys, options.Fragment, realityMlkem);
         SingBoxConfigCompiler.WriteToFile(configPath, json);
 
         var stopwatch = Stopwatch.StartNew();

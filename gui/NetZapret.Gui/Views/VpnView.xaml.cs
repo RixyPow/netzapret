@@ -2890,6 +2890,8 @@ public partial class VpnView : UserControl
 
         try
         {
+            int mlkemChanged = 0;
+
             // Замер целиком в пуле, а ответы сливаются в UI-поток пачками через
             // неблокирующий BeginInvoke: раньше Dispatcher.Invoke + синхронный старт
             // ServerSweep.RunAsync подвешивали вкладку до 2,9 с (по логу сторожа).
@@ -2908,10 +2910,22 @@ public partial class VpnView : UserControl
                 },
                 token,
                 settings,
-                SelectorGroup), token);
+                SelectorGroup,
+                onRealityMlkemChanged: (_, _) => Interlocked.Increment(ref mlkemChanged)), token);
 
             if (IsLoaded)
-                Status.Text = $"Отвечают {alive} из {servers.Count}. Замер сохранён — меню увидит те же цифры.";
+            {
+                if (mlkemChanged > 0 && (enginesRunning || EnginesRunning))
+                {
+                    Status.Text = $"Отвечают {alive} из {servers.Count}. Для {mlkemChanged} серверов REALITY подобран "
+                        + "режим постквантового ключа — перезапустите движки, чтобы применить.";
+                    this.Offer("Для серверов REALITY подобран постквантовый ключ");
+                }
+                else
+                {
+                    Status.Text = $"Отвечают {alive} из {servers.Count}. Замер сохранён — меню увидит те же цифры.";
+                }
+            }
         }
         catch (OperationCanceledException) when (_stoppedByHand)
         {

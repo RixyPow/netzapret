@@ -1,6 +1,7 @@
 using System.Text;
 using System.Text.Encodings.Web;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 
 namespace NetZapret.Proxy;
 
@@ -101,6 +102,13 @@ public sealed record ServerHealth
         : (int)Math.Round(100.0 * Recent.Count(ok => ok) / Recent.Count);
 
     public const int ReliabilityMinimum = 3;
+
+    /// <summary>
+    /// Нужен ли этому серверу REALITY постквантовый ключ <c>X25519MLKEM768</c>
+    /// (определено автоподбором пробника); <c>null</c> — не определялось.
+    /// </summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public bool? RealityMlkem { get; init; }
 
     public TimeSpan Age => DateTimeOffset.Now - CheckedAt;
 }
@@ -321,6 +329,9 @@ public sealed class ServerHealthCache
             Failures = health.Success ? 0 : before + 1,
             Recent = recent,
             RecentAt = recentAt,
+            // Сторож и Clash API не знают о ML-KEM и пишут null — прежнюю
+            // пометку автоподбора затирать нельзя, обновляет только явное bool.
+            RealityMlkem = health.RealityMlkem ?? previous?.RealityMlkem,
         };
     }
 
@@ -434,6 +445,13 @@ public sealed class ServerHealthCache
     /// <summary>Отвечающие через раз (<see cref="ServerHealth.Flaky"/>) — в автоподборе после стабильных.</summary>
     public IReadOnlyCollection<string> Flaky() =>
         _entries.Values.Where(e => e.Flaky).Select(e => e.Tag).ToList();
+
+    /// <summary>Теги серверов REALITY, для которых автоподбор запомнил необходимость ML-KEM.</summary>
+    public HashSet<string> RealityMlkemTags() =>
+        _entries.Values
+            .Where(e => e.RealityMlkem == true)
+            .Select(e => e.Tag)
+            .ToHashSet(StringComparer.Ordinal);
 
     /// <summary>
     /// Место сервера в очереди автоподбора: отвечающие, при «Сначала стабильные»

@@ -110,6 +110,41 @@ public sealed class XhttpSettingsTests
         Assert.False(root.TryGetProperty("path", out _));
     }
 
+    /// <summary>
+    /// Для XHTTP + REALITY с mode=auto или без mode ставим stream-one: sing-box-extended
+    /// иначе проваливается в packet-up и делит GET/POST между разными IP round-robin DNS.
+    /// Явный mode=packet-up и обычный TLS+auto не трогаются.
+    /// </summary>
+    [Fact]
+    public void RealityXhttpAutoResolvesToStreamOneWhileExplicitAndTlsStayAsGiven()
+    {
+        var realityBase = new ProxyServer
+        {
+            Protocol = ProxyProtocol.Vless,
+            Tag = "xh-reality",
+            Host = "cdn-eu2.example.com",
+            Port = 2053,
+            Credential = "00000000-0000-0000-0000-000000000000",
+            Transport = "xhttp",
+            Path = "/p",
+            Security = "reality",
+            Sni = "cdn-fra1.example.com",
+            RealityPublicKey = "jNXHt1yRo0vDuchQlIP6Z0ZvjT3KtzVI-T4E7RoLJS0",
+            RealityShortId = "0123456789abcdef",
+            Fingerprint = "firefox",
+        };
+
+        Assert.Equal("stream-one", Transport(realityBase with { XhttpMode = "auto" }).GetProperty("mode").GetString());
+        Assert.Equal("stream-one", Transport(realityBase with { XhttpMode = null }).GetProperty("mode").GetString());
+        Assert.Equal("packet-up", Transport(realityBase with { XhttpMode = "packet-up" }).GetProperty("mode").GetString());
+        Assert.Equal("auto", Transport(Parse(Link)).GetProperty("mode").GetString());
+
+        var engine = RuleSetLoader.Load("mode: selective\nrules: []");
+        var json = new SingBoxConfigCompiler().Compile(engine.RuleSet, [realityBase with { XhttpMode = "auto" }], new SingBoxOptions()).Json;
+        var (ok, said) = SingBoxCheck.Run(json);
+        Assert.True(ok, said);
+    }
+
     /// <summary>Настоящий движок принимает то, что получилось.</summary>
     [Fact]
     public void ConfigWithProviderSettingsPassesSingBoxCheck()

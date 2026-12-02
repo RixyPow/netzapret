@@ -463,10 +463,42 @@
                 <Border Style="{StaticResource RowLine}" />
 
                 <!--
-                    Постквантовый REALITY (27.11). Xray с 26.9.8 отвергает ClientHello
-                    без X25519MLKEM768; sing-box-extended 2.7.3 по умолчанию его вырезает,
-                    пока не задано support_x25519mlkem768: true, а стабильно шлёт только
-                    отпечаток Chrome. Выключатель — на случай старых серверов REALITY.
+                    Автовыбор постквантового REALITY (02.12). По умолчанию серверы
+                    REALITY идут коротким приветствием (не ломает старые серверы и
+                    не попадает под блок длинного ClientHello); при отказе REALITY
+                    пробник перепроверяет сервер с X25519MLKEM768 и запоминает его
+                    в server-health.json. Взаимоисключается с принудительным
+                    «Постквантовый REALITY (Xray 26.9+)».
+                -->
+                <Grid Margin="16,13">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+
+                    <StackPanel Grid.Column="0" VerticalAlignment="Center" Margin="0,0,12,0">
+                        <StackPanel Orientation="Horizontal">
+                            <TextBlock Text="Автовыбор постквантового REALITY" VerticalAlignment="Center" />
+
+                            <ContentControl Style="{StaticResource Info}" Margin="2,0,0,0"
+                                            Content="По умолчанию серверы REALITY подключаются коротким приветствием — так работают старые серверы и нет риска блокировки длинного ClientHello. Если на проверке сервер REALITY отказывает (Xray 26.9+), программа перепроверяет его с ключом X25519MLKEM768 и запоминает пометку в памяти замеров.&#x0a;&#x0a;Взаимоисключается с принудительным «Постквантовый REALITY (Xray 26.9+)». Применяется при следующем запуске движков и в проверке серверов." />
+                        </StackPanel>
+                    </StackPanel>
+
+                    <TextBlock Grid.Column="1" x:Name="RealityMlkemAutoWord" Style="{StaticResource Caption}"
+                               VerticalAlignment="Center" Margin="0,0,10,0" />
+
+                    <ToggleButton Grid.Column="2" x:Name="RealityMlkemAuto" Style="{StaticResource Switch}"
+                                  Click="OnRealityMlkemAuto" VerticalAlignment="Center" />
+                </Grid>
+
+                <Border Style="{StaticResource RowLine}" />
+
+                <!--
+                    Принудительный постквантовый REALITY (27.11 / 02.12). На sing-box 2.7.4
+                    сохраняются firefox, safari и chrome* из ссылки; прочим ставится firefox
+                    (не chrome с режущимся JA4). Взаимоисключается с автовыбором выше.
                 -->
                 <Grid Margin="16,13">
                     <Grid.ColumnDefinitions>
@@ -480,7 +512,7 @@
                             <TextBlock Text="Постквантовый REALITY (Xray 26.9+)" VerticalAlignment="Center" />
 
                             <ContentControl Style="{StaticResource Info}" Margin="2,0,0,0"
-                                            Content="Передаёт серверам REALITY постквантовый ключ X25519MLKEM768 и отпечаток Chrome — без этого серверы на Xray 26.9.8 и новее отвергают подключение.&#x0a;&#x0a;Выключайте только для старых серверов REALITY (Xray до 25.4 / sing-box до 1.11), которые перестали отвечать. Применяется при следующем запуске движков и в проверке серверов." />
+                                            Content="Принудительно передаёт всем серверам REALITY постквантовый ключ X25519MLKEM768 — без предварительной проверки серверов. На старых серверах REALITY (до Xray 25.5) и у части провайдеров с фильтрацией длинного ClientHello может мешать подключению.&#x0a;&#x0a;Взаимоисключается с «Автовыбором постквантового REALITY». Если выключены оба — постквантовый ключ не используется нигде." />
                         </StackPanel>
                     </StackPanel>
 

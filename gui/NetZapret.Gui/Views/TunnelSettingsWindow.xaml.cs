@@ -131,6 +131,9 @@ public partial class TunnelSettingsWindow : Window
 
         ShowLocalProxy(settings);
 
+        Word(RealityMlkemAutoWord, settings.RealityMlkemAuto);
+        RealityMlkemAuto.IsChecked = settings.RealityMlkemAuto;
+
         Word(RealityMlkemWord, settings.RealityMlkem);
         RealityMlkem.IsChecked = settings.RealityMlkem;
 
@@ -308,11 +311,33 @@ public partial class TunnelSettingsWindow : Window
                 ? "Выбранному серверу будет искаться замена, пока он молчит."
                 : "Выбранный сервер не подменяется: молчит — туннель ждёт его.");
 
-    private void OnRealityMlkem(object sender, RoutedEventArgs e) =>
-        Save(s => s with { RealityMlkem = RealityMlkem.IsChecked == true },
-            RealityMlkem.IsChecked == true
-                ? "Для REALITY включён X25519MLKEM768 и отпечаток Chrome (для Xray 26.9+)."
-                : "Постквантовый REALITY выключен: используются прежний отпечаток и рукопожатие для старых серверов.");
+    private void OnRealityMlkemAuto(object sender, RoutedEventArgs e)
+    {
+        bool on = RealityMlkemAuto.IsChecked == true;
+
+        Save(s => s with
+            {
+                RealityMlkemAuto = on,
+                RealityMlkem = on ? false : s.RealityMlkem,
+            },
+            on
+                ? "Включён автовыбор постквантового REALITY по каждому серверу (принудительный режим выключен)."
+                : "Автовыбор постквантового REALITY выключен: серверы REALITY идут без X25519MLKEM768.");
+    }
+
+    private void OnRealityMlkem(object sender, RoutedEventArgs e)
+    {
+        bool on = RealityMlkem.IsChecked == true;
+
+        Save(s => s with
+            {
+                RealityMlkem = on,
+                RealityMlkemAuto = on ? false : s.RealityMlkemAuto,
+            },
+            on
+                ? "Для всех серверов REALITY принудительно включён X25519MLKEM768 (автовыбор выключен)."
+                : "Принудительный постквантовый REALITY выключен: используется короткое рукопожатие без X25519MLKEM768.");
+    }
 
     private void OnFakeIpMemory(object sender, RoutedEventArgs e) =>
         Save(s => s with { FakeIpMemory = FakeIpMemory.IsChecked == true },

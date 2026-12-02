@@ -1810,7 +1810,9 @@ public partial class CheckView : UserControl
                 listenPort: 24081,
                 token,
                 fragment: settings.TlsFragment,
-                realityMlkem: settings.RealityMlkem);
+                realityMlkem: settings.UseRealityMlkemFor(
+                    target.Server.Tag,
+                    settings.RealityMlkemAuto ? ServerHealthCache.Load().RealityMlkemTags() : null));
 
             if (readings.Count == 0)
                 return;
