@@ -38,11 +38,15 @@ public partial class MainWindow : Window
         try
         {
             var (top, band, bottom) = Emblem.Current();
-            var ico = new MemoryStream(Emblem.Ico(top, band, bottom));
+            using var ico = new MemoryStream(Emblem.Ico(top, band, bottom));
             var decoder = new System.Windows.Media.Imaging.IconBitmapDecoder(
                 ico, System.Windows.Media.Imaging.BitmapCreateOptions.None, System.Windows.Media.Imaging.BitmapCacheOption.OnLoad);
 
-            Icon = decoder.Frames[0];
+            var frame = decoder.Frames[0];
+            if (frame.CanFreeze)
+                frame.Freeze();
+
+            Icon = frame;
         }
         catch (Exception)
         {

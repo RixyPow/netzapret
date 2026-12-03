@@ -30,11 +30,11 @@ public sealed class ResolverRow : INotifyPropertyChanged
     private string _latency = "—";
     private string _key = "Faint";
     private bool _chosen;
-    private BitmapImage? _icon;
+    private BitmapSource? _icon;
     private string? _badge;
     private string _badgeKey = "Danger";
     private string? _badgeTip;
-    private IReadOnlyList<BitmapImage> _serviceIcons = [];
+    private IReadOnlyList<BitmapSource> _serviceIcons = [];
     private IReadOnlyList<string>? _tags;
 
     public required string Name { get; init; }
@@ -130,7 +130,7 @@ public sealed class ResolverRow : INotifyPropertyChanged
         .ToList();
 
     /// <summary>Логотип с сайта резолвера; <c>null</c> — вместо него буква.</summary>
-    public BitmapImage? Icon
+    public BitmapSource? Icon
     {
         get => _icon;
         set
@@ -214,7 +214,7 @@ public sealed class ResolverRow : INotifyPropertyChanged
     public IReadOnlyList<string> ServiceSites { get; init; } = [];
 
     /// <summary>Значки этих сервисов — из кэша значков сайтов, по мере загрузки.</summary>
-    public IReadOnlyList<BitmapImage> ServiceIcons
+    public IReadOnlyList<BitmapSource> ServiceIcons
     {
         get => _serviceIcons;
         set
@@ -539,8 +539,8 @@ public partial class DnsView : UserControl
         }, token);
     }
 
-    private static IReadOnlyList<BitmapImage> ServiceIconsOf(ResolverRow row) =>
-        row.ServiceSites.Select(SiteIcons.Cached).OfType<BitmapImage>().ToList();
+    private static IReadOnlyList<BitmapSource> ServiceIconsOf(ResolverRow row) =>
+        row.ServiceSites.Select(SiteIcons.Cached).OfType<BitmapSource>().ToList();
 
     public DnsView()
     {
@@ -795,7 +795,7 @@ public partial class DnsView : UserControl
         var rows = shown.Select(x => x.Row).ToList();
 
         // Пометки и уже закэшированные на диске значки — до показа списка в окне:
-        // Decode в SiteIcons замораживает BitmapImage, так что чтение потокобезопасно.
+        // Decode в SiteIcons замораживает BitmapSource, так что чтение потокобезопасно.
         foreach (var row in rows)
         {
             ShowVerdict(row, verdicts.GetValueOrDefault(row.Address));

@@ -35,8 +35,8 @@ namespace NetZapret.Gui;
 /// </remarks>
 public static class SiteIcons
 {
-    private static readonly Dictionary<string, BitmapImage?> Loaded = new(StringComparer.OrdinalIgnoreCase);
-    private static readonly ConcurrentDictionary<string, Task<BitmapImage?>> InFlight = new(StringComparer.OrdinalIgnoreCase);
+    private static readonly Dictionary<string, BitmapSource?> Loaded = new(StringComparer.OrdinalIgnoreCase);
+    private static readonly ConcurrentDictionary<string, Task<BitmapSource?>> InFlight = new(StringComparer.OrdinalIgnoreCase);
 
     private static readonly HttpClient SharedHttp = new(new SocketsHttpHandler
     {
@@ -49,6 +49,15 @@ public static class SiteIcons
     private static readonly TimeSpan RequestTimeout = TimeSpan.FromSeconds(4);
 
     private static string Folder => Path.Combine("runtime", "icons");
+
+    /// <summary>
+    /// Уже загруженный значок только из памяти (без обращения к диску — безопасно в потоке окна).
+    /// </summary>
+    public static BitmapSource? FromMemory(string host)
+    {
+        lock (Loaded)
+            return Loaded.TryGetValue(host, out var known) ? known : null;
+    }
 
     /// <summary>
     /// Уже загруженный значок — из памяти, а если там пусто, то с диска.
@@ -74,7 +83,7 @@ public static class SiteIcons
     /// обращение к диску за весь сеанс.
     /// </para>
     /// </remarks>
-    public static BitmapImage? Cached(string host)
+    public static BitmapSource? Cached(string host)
     {
         lock (Loaded)
         {
@@ -116,7 +125,7 @@ public static class SiteIcons
     /// <remarks>
     /// Не бросает никогда: раздел с маршрутами должен открыться и без сети.
     /// </remarks>
-    public static async Task<BitmapImage?> ForAsync(string host, CancellationToken cancellationToken)
+    public static async Task<BitmapSource?> ForAsync(string host, CancellationToken cancellationToken)
     {
         lock (Loaded)
         {
@@ -130,11 +139,11 @@ public static class SiteIcons
         {
             try
             {
-                return TryFromDisk(host, out var img) ? (true, img) : (false, (BitmapImage?)null);
+                return TryFromDisk(host, out var img) ? (true, img) : (false, (BitmapSource?)null);
             }
             catch (Exception)
             {
-                return (false, (BitmapImage?)null);
+                return (false, (BitmapSource?)null);
             }
         }, CancellationToken.None).ConfigureAwait(false);
 
@@ -159,7 +168,7 @@ public static class SiteIcons
         }
     }
 
-    private static async Task<BitmapImage?> FetchAndStoreAsync(string host, CancellationToken cancellationToken)
+    private static async Task<BitmapSource?> FetchAndStoreAsync(string host, CancellationToken cancellationToken)
     {
         try
         {
@@ -181,7 +190,7 @@ public static class SiteIcons
         }
     }
 
-    internal static bool TryFromDisk(string host, out BitmapImage? image, string? folder = null)
+    internal static bool TryFromDisk(string host, out BitmapSource? image, string? folder = null)
     {
         var path = Path.Combine(folder ?? Folder, Safe(host) + ".ico");
 
@@ -221,10 +230,10 @@ public static class SiteIcons
     /// первого захода хватает — их-то я и проверил, прежде чем писать второй.
     /// </para>
     /// </remarks>
-    private static async Task<BitmapImage?> FetchAsync(string host, CancellationToken cancellationToken)
+    private static async Task<BitmapSource?> FetchAsync(string host, CancellationToken cancellationToken)
     {
         byte[] bytes = [];
-        BitmapImage? image = null;
+        BitmapSource? image = null;
 
         try
         {
@@ -282,7 +291,7 @@ public static class SiteIcons
     }
 
     /// <summary>Забирает и разбирает; пусто — значит не вышло, причина неважна.</summary>
-    private static async Task<(BitmapImage? Image, byte[] Bytes)> TryAsync(
+    private static async Task<(BitmapSource? Image, byte[] Bytes)> TryAsync(
         string url,
         CancellationToken cancellationToken)
     {
@@ -412,19 +421,34 @@ public static class SiteIcons
             .ToList();
     }
 
-    private static BitmapImage? Decode(byte[] bytes)
+    private static BitmapSource? Decode(byte[] bytes)
     {
         try
         {
             using var ms = new MemoryStream(bytes);
-            var image = new BitmapImage();
-            image.BeginInit();
-            image.CacheOption = BitmapCacheOption.OnLoad;
-            image.StreamSource = ms;
-            image.EndInit();
-            image.Freeze();
+            var decoder = BitmapDecoder.Create(ms, BitmapCreateOptions.PreservePixelFormat, BitmapCacheOption.OnLoad);
+            if (decoder.Frames.Count == 0)
+                return null;
 
-            return image;
+            // Для многоразмерных .ico выбираем наименьший кадр не мельче 24 пкс,
+            // чтобы не тащить 256×256 в 22-пиксельную ячейку и не брать мыльный 16×16.
+            BitmapSource chosen = decoder.Frames
+                .OrderBy(f => f.PixelWidth >= 24 ? 0 : 1)
+                .ThenBy(f => f.PixelWidth >= 24 ? f.PixelWidth : -f.PixelWidth)
+                .First();
+
+            if (chosen.PixelWidth > 48 || chosen.PixelHeight > 48)
+            {
+                double scale = 48.0 / Math.Max(chosen.PixelWidth, chosen.PixelHeight);
+                chosen = new System.Windows.Media.Imaging.TransformedBitmap(
+                    chosen, new System.Windows.Media.ScaleTransform(scale, scale));
+            }
+
+            // WriteableBitmap держит только декодированные пиксели без ссылки
+            // на MemoryStream и BitmapDecoder.
+            var bitmap = new WriteableBitmap(chosen);
+            bitmap.Freeze();
+            return bitmap;
         }
         catch (Exception)
         {

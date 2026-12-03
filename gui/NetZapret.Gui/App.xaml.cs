@@ -605,6 +605,7 @@ public partial class App : Application
         // Прокси Telegram без движков держит окно — гасим штатно, чтобы
         // успеть почистить файл состояния и не ждать только Job-объекта.
         TgWsProxyKeeper.Stop();
+        BackdropVideo.Stop();
 
         _tray?.Dispose();
         SingleInstance.Release();

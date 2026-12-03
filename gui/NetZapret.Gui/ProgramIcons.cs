@@ -1,5 +1,7 @@
 using System.Collections.Concurrent;
 using System.IO;
+using System.Windows;
+using System.Windows.Interop;
 using System.Windows.Media.Imaging;
 
 namespace NetZapret.Gui;
@@ -23,21 +25,23 @@ namespace NetZapret.Gui;
 /// </remarks>
 internal static class ProgramIcons
 {
-    private static readonly ConcurrentDictionary<string, BitmapImage?> Cache = new(StringComparer.OrdinalIgnoreCase);
+    private static readonly ConcurrentDictionary<string, BitmapSource?> Cache = new(StringComparer.OrdinalIgnoreCase);
 
-    private static readonly ConcurrentDictionary<string, BitmapImage?> Stored = new(StringComparer.OrdinalIgnoreCase);
+    private static readonly ConcurrentDictionary<string, BitmapSource?> Stored = new(StringComparer.OrdinalIgnoreCase);
+
+    private static readonly HashSet<char> InvalidFileChars = [.. Path.GetInvalidFileNameChars()];
 
     /// <summary>Значки по имени программы — рядом со значками сайтов, в рантайме.</summary>
     private static string Folder => Path.Combine("runtime", "icons", "programs");
 
     /// <summary>Значок файла; <c>null</c> — файла нет или значок не достаётся.</summary>
-    public static BitmapImage? Of(string path) => Cache.GetOrAdd(path, Load);
+    public static BitmapSource? Of(string path) => Cache.GetOrAdd(path, Load);
 
     /// <summary>
     /// Значок файла по <paramref name="path"/>, заодно сохранённый на диск под
     /// именем программы — чтобы показать его, когда программа не запущена.
     /// </summary>
-    public static BitmapImage? Remember(string program, string path)
+    public static BitmapSource? Remember(string program, string path)
     {
         var icon = Of(path);
 
@@ -69,7 +73,7 @@ internal static class ProgramIcons
     }
 
     /// <summary>Сохранённый значок программы; <c>null</c> — её ещё не видели запущенной.</summary>
-    public static BitmapImage? Saved(string program) => Stored.GetOrAdd(program, name =>
+    public static BitmapSource? Saved(string program) => Stored.GetOrAdd(program, name =>
     {
         try
         {
@@ -78,17 +82,16 @@ internal static class ProgramIcons
             if (!File.Exists(file))
                 return null;
 
-            var image = new BitmapImage();
-            image.BeginInit();
-            image.CacheOption = BitmapCacheOption.OnLoad;
+            // Декодируем байтами и копируем в WriteableBitmap: без COM MapUrlToZone
+            // и без удержания исходного MemoryStream в StreamSourceProperty.
+            using var ms = new MemoryStream(File.ReadAllBytes(file));
+            var decoder = BitmapDecoder.Create(ms, BitmapCreateOptions.PreservePixelFormat, BitmapCacheOption.OnLoad);
+            if (decoder.Frames.Count == 0)
+                return null;
 
-            // Байтами, а не адресом: по адресу WPF спрашивает зону безопасности
-            // файла через COM — то же, что у флагов (FlagImages).
-            image.StreamSource = new MemoryStream(File.ReadAllBytes(file));
-            image.EndInit();
-            image.Freeze();
-
-            return image;
+            var bitmap = new WriteableBitmap(decoder.Frames[0]);
+            bitmap.Freeze();
+            return bitmap;
         }
         catch (Exception)
         {
@@ -97,9 +100,9 @@ internal static class ProgramIcons
     });
 
     private static string FileOf(string program) =>
-        Path.Combine(Folder, string.Concat(program.Select(c => Path.GetInvalidFileNameChars().Contains(c) ? '_' : c)) + ".png");
+        Path.Combine(Folder, string.Concat(program.Select(c => InvalidFileChars.Contains(c) ? '_' : c)) + ".png");
 
-    private static BitmapImage? Load(string path)
+    private static BitmapSource? Load(string path)
     {
         try
         {
@@ -111,19 +114,11 @@ internal static class ProgramIcons
             if (icon is null)
                 return null;
 
-            using var bitmap = icon.ToBitmap();
-            using var stream = new MemoryStream();
-            bitmap.Save(stream, System.Drawing.Imaging.ImageFormat.Png);
-            stream.Position = 0;
-
-            var image = new BitmapImage();
-            image.BeginInit();
-            image.CacheOption = BitmapCacheOption.OnLoad;
-            image.StreamSource = stream;
-            image.EndInit();
-            image.Freeze();
-
-            return image;
+            // Напрямую из HICON в WIC BitmapSource без промежуточного GDI+ Bitmap и PNG encode/decode.
+            var source = Imaging.CreateBitmapSourceFromHIcon(
+                icon.Handle, Int32Rect.Empty, BitmapSizeOptions.FromEmptyOptions());
+            source.Freeze();
+            return source;
         }
         catch (Exception)
         {

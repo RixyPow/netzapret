@@ -423,25 +423,33 @@ public partial class TrayMenu : Window
     [DllImport("gdi32.dll")]
     private static extern bool DeleteObject(IntPtr handle);
 
-    private void OnDeactivated(object? sender, EventArgs e) => Hide();
+    private void Dismiss()
+    {
+        // Освобождаем размытый снимок экрана, чтобы не держать его в памяти,
+        // пока меню спрятано.
+        Card.Background = null;
+        Hide();
+    }
+
+    private void OnDeactivated(object? sender, EventArgs e) => Dismiss();
 
     private void OnKeyDown(object sender, KeyEventArgs e)
     {
         if (e.Key == Key.Escape)
-            Hide();
+            Dismiss();
     }
 
     private void OnToggle(object sender, RoutedEventArgs e) => _toggle();
 
     private void OnShowWindow(object sender, RoutedEventArgs e)
     {
-        Hide();
+        Dismiss();
         _showWindow();
     }
 
     private void OnQuitKeep(object sender, RoutedEventArgs e)
     {
-        Hide();
+        Dismiss();
         _quit(false);
     }
 

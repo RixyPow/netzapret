@@ -163,7 +163,7 @@ public sealed record PartRow : INotifyPropertyChanged
 
     public Visibility RemoveShown => Own ? Visibility.Visible : Visibility.Collapsed;
 
-    public BitmapImage? Icon
+    public BitmapSource? Icon
     {
         get => _icon;
         set
@@ -173,7 +173,7 @@ public sealed record PartRow : INotifyPropertyChanged
         }
     }
 
-    private BitmapImage? _icon;
+    private BitmapSource? _icon;
 
     public Visibility IconShown => Icon is null ? Visibility.Collapsed : Visibility.Visible;
 
@@ -450,7 +450,7 @@ public sealed record ServiceRow(string Name, IReadOnlyList<PartRow> Parts) : INo
     /// честно — части одного сервиса живут на одном домене, и картинка у них
     /// общая.
     /// </remarks>
-    public BitmapImage? Icon => Parts.Count > 0 ? Parts[0].Icon : null;
+    public BitmapSource? Icon => Parts.Count > 0 ? Parts[0].Icon : null;
 
     public string Letter => Parts.Count > 0 ? Parts[0].Letter : "·";
 
@@ -1656,7 +1656,7 @@ public partial class RoutesView : UserControl
     /// при каждой смене маршрута, и перебирать все процессы всякий раз —
     /// лишняя работа в потоке окна.
     /// </remarks>
-    private static BitmapImage? ProgramIcon(string value)
+    private static BitmapSource? ProgramIcon(string value)
     {
         if (value.Contains('\\'))
             return ProgramIcons.Of(value);

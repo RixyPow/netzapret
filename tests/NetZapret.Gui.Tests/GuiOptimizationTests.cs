@@ -242,4 +242,83 @@ public sealed class GuiOptimizationTests
             try { Directory.Delete(temp, recursive: true); } catch { }
         }
     }
+
+    [Fact]
+    public void HomePlacement_Feather_and_Ground_are_frozen_without_VisualBrush()
+    {
+        Sta.Run(() =>
+        {
+            var feather = HomePlacement.Feather(new Rect(10, 20, 300, 200));
+            Assert.IsType<System.Windows.Media.ImageBrush>(feather);
+            Assert.True(feather.IsFrozen);
+
+            var ground = HomePlacement.Ground(null, new ThemeColor(255, 0x10, 0x14, 0x1C));
+            Assert.True(ground.IsFrozen);
+        });
+    }
+
+    [Fact]
+    public void Chevrons_Turn_reuses_transform_per_arrow_on_toggle()
+    {
+        Sta.Run(() =>
+        {
+            var arrow = new System.Windows.Shapes.Path();
+
+            Chevrons.Turn(arrow, open: true);
+            var first = Assert.IsType<System.Windows.Media.RotateTransform>(arrow.RenderTransform);
+            Assert.Equal(Chevrons.Open, first.Angle);
+            Assert.False(first.IsFrozen);
+
+            Chevrons.Turn(arrow, open: false);
+            Assert.Same(first, arrow.RenderTransform);
+            Assert.Equal(Chevrons.Shut, first.Angle);
+        });
+    }
+
+    [Fact]
+    public void Themes_Load_does_not_upscale_smaller_wallpapers()
+    {
+        var file = Path.Combine(Path.GetTempPath(), $"nz-wall-{Guid.NewGuid():N}.png");
+        try
+        {
+            Sta.Run(() =>
+            {
+                var wb = new System.Windows.Media.Imaging.WriteableBitmap(
+                    320, 180, 96, 96, System.Windows.Media.PixelFormats.Bgra32, null);
+                var encoder = new System.Windows.Media.Imaging.PngBitmapEncoder();
+                encoder.Frames.Add(System.Windows.Media.Imaging.BitmapFrame.Create(wb));
+                using (var fs = File.Create(file))
+                    encoder.Save(fs);
+
+                var loaded = Themes.Load(file, decodeWidth: 2560);
+                Assert.Equal(320, loaded.PixelWidth);
+                Assert.Equal(180, loaded.PixelHeight);
+                Assert.True(loaded.IsFrozen);
+            });
+        }
+        finally
+        {
+            try { File.Delete(file); } catch { }
+        }
+    }
+
+    [Fact]
+    public void SiteIcons_FromMemory_does_not_read_disk()
+    {
+        var host = $"mem-only-{Guid.NewGuid():N}.invalid";
+        var folder = Path.Combine("runtime", "icons");
+        var marker = Path.Combine(folder, host + ".ico");
+        Directory.CreateDirectory(folder);
+
+        try
+        {
+            File.WriteAllBytes(marker, []);
+            Assert.Null(SiteIcons.FromMemory(host));
+            Assert.False(SiteIcons.Known(host));
+        }
+        finally
+        {
+            try { File.Delete(marker); } catch { }
+        }
+    }
 }

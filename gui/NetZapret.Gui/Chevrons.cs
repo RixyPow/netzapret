@@ -37,13 +37,18 @@ internal static class Chevrons
     /// Повернуть стрелку под состояние.
     /// </summary>
     /// <remarks>
-    /// Заводит свой <see cref="RotateTransform"/>, а не правит тот, что
-    /// пришёл из стиля: стиль один на все стрелки окна, и его
-    /// преобразование заморожено — правка на месте уронила бы приложение.
+    /// Заводит свой <see cref="RotateTransform"/> один раз на стрелку, а не правит
+    /// замороженный из стиля; повторные повороты меняют угол на месте без новых
+    /// выделений.
     /// </remarks>
     public static void Turn(Path arrow, bool open)
     {
         arrow.RenderTransformOrigin = new System.Windows.Point(0.5, 0.5);
-        arrow.RenderTransform = new RotateTransform(Angle(open));
+        double angle = Angle(open);
+
+        if (arrow.RenderTransform is RotateTransform { IsFrozen: false } existing)
+            existing.Angle = angle;
+        else
+            arrow.RenderTransform = new RotateTransform(angle);
     }
 }

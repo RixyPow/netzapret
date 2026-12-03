@@ -94,6 +94,7 @@ public static class Glass
 
             _attached = true;
             Changed += Refresh;
+            border.IsVisibleChanged += OnVisibleChanged;
             Refresh();
         }
 
@@ -104,12 +105,25 @@ public static class Glass
 
             _attached = false;
             Changed -= Refresh;
+            border.IsVisibleChanged -= OnVisibleChanged;
             Track(false);
             Restore();
         }
 
+        private void OnVisibleChanged(object sender, DependencyPropertyChangedEventArgs e)
+        {
+            if (!_attached)
+                return;
+
+            bool active = border.IsVisible && Image is not null && Root is not null && Root.IsAncestorOf(border);
+            Track(active);
+
+            if (active && _brush is not null)
+                OnLayout(null, EventArgs.Empty);
+        }
+
         /// <summary>
-        /// Следить за перекладкой окна — только пока стекло есть.
+        /// Следить за перекладкой окна — только пока стекло есть и карточка видна.
         /// </summary>
         /// <remarks>
         /// LayoutUpdated зовётся на любую перекладку всего окна. Прежде
@@ -132,14 +146,17 @@ public static class Glass
 
         private void Refresh()
         {
-            if (Image is null || Root is null)
+            // Вторичные окна (редактор тем, настройки, подбор пинов и т. п.) не лежат
+            // внутри Root главного окна: без проверки IsAncestorOf кисть стекла
+            // оставалась с дефолтным 1×1 Viewport и портила фон их карточек.
+            if (Image is null || Root is null || !Root.IsAncestorOf(border))
             {
                 Track(false);
                 Restore();
                 return;
             }
 
-            Track(true);
+            Track(border.IsVisible);
 
             if (_brush is null)
                 _own = border.ReadLocalValue(Border.BackgroundProperty);
@@ -154,7 +171,9 @@ public static class Glass
 
             _last = Rect.Empty;
             border.Background = _brush;
-            OnLayout(null, EventArgs.Empty);
+
+            if (border.IsVisible)
+                OnLayout(null, EventArgs.Empty);
         }
 
         /// <summary>Сдвигает кисть так, чтобы кусок стекла совпал с фоном под карточкой.</summary>

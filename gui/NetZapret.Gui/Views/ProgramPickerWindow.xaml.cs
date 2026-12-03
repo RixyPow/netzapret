@@ -5,7 +5,7 @@ using NetZapret.Core.Programs;
 namespace NetZapret.Gui.Views;
 
 /// <summary>Строка окна выбора: программа и её значок.</summary>
-public sealed record ProgramItem(RunningProgram Program, BitmapImage? Icon)
+public sealed record ProgramItem(RunningProgram Program, BitmapSource? Icon)
 {
     public string Name => Program.Name;
 

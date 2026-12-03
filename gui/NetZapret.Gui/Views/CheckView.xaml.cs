@@ -133,9 +133,9 @@ public sealed class CheckRow : INotifyPropertyChanged
 
     public DateTime Checked { get; init; } = DateTime.Now;
 
-    private BitmapImage? _icon;
+    private BitmapSource? _icon;
 
-    public BitmapImage? Icon
+    public BitmapSource? Icon
     {
         get => _icon;
         set { _icon = value; Changed(); }

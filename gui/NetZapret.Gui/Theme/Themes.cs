@@ -246,123 +246,133 @@ public static class Themes
 
         if (theme.Background is { } background && look.Background)
         {
-            // Настройка «темнее» прибавляет к задуманному, но не убавляет:
-            // затемнение — то, чем тема проходит проверку читаемости.
-            double dim = Math.Min(0.95, background.Dim + Appearance.DimStep * look.DimSteps);
-
-            // Живой фон (07.10) картинки не имеет: он играет кистью, и стекла
-            // под ним нет — карточки полупрозрачные прямо поверх (владелец:
-            // «стекло не надо, пусть только прозрачность будет»).
-            BitmapSource? image = background.IsVideo ? null : Load(background.Image, decodeWidth: 2560);
-
-            // Контраст на картинке: заголовки и меню стоят прямо на ней.
-            // Меряется по уменьшенной копии — нужны края яркости, а не детали.
-            // У видео — по кадру, который показывает проводник (VideoPoster);
-            // кадра нет — мерить не по чему, и проверка по картинке пропускается.
-            // У видео заодно ищутся чёрные полосы по краям кадра: фон и арт
-            // показывают его без них (Letterbox), и яркость мерится без них же.
-            var content = new Rect(0, 0, 1, 1);
-            BitmapSource? sample;
-
-            if (background.IsVideo)
+            try
             {
-                sample = VideoPoster.Load(background.Image, size: 240);
+                // Настройка «темнее» прибавляет к задуманному, но не убавляет:
+                // затемнение — то, чем тема проходит проверку читаемости.
+                double dim = Math.Min(0.95, background.Dim + Appearance.DimStep * look.DimSteps);
 
-                if (sample is not null)
+                // Живой фон (07.10) картинки не имеет: он играет кистью, и стекла
+                // под ним нет — карточки полупрозрачные прямо поверх (владелец:
+                // «стекло не надо, пусть только прозрачность будет»).
+                BitmapSource? image = background.IsVideo ? null : Load(background.Image, decodeWidth: 2560);
+
+                // Контраст на картинке: заголовки и меню стоят прямо на ней.
+                // Меряется по уменьшенной копии — нужны края яркости, а не детали.
+                // У видео — по кадру, который показывает проводник (VideoPoster);
+                // кадра нет — мерить не по чему, и проверка по картинке пропускается.
+                // У видео заодно ищутся чёрные полосы по краям кадра: фон и арт
+                // показывают его без них (Letterbox), и яркость мерится без них же.
+                var content = new Rect(0, 0, 1, 1);
+                BitmapSource? sample;
+
+                if (background.IsVideo)
                 {
-                    content = VideoPoster.Content(sample);
-                    sample = VideoPoster.Crop(sample, content);
+                    sample = VideoPoster.Load(background.Image, size: 240);
+
+                    if (sample is not null)
+                    {
+                        content = VideoPoster.Content(sample);
+                        sample = VideoPoster.Crop(sample, content);
+                    }
+                }
+                else
+                {
+                    // Уменьшаем уже декодированную картинку вместо повторного чтения
+                    // и декодирования файла обоев с диска.
+                    sample = image is not null && image.PixelWidth > 96
+                        ? new TransformedBitmap(image, new ScaleTransform(96.0 / image.PixelWidth, 96.0 / image.PixelWidth))
+                        : image;
+                }
+
+                (double Darkest, double Lightest)? range = sample is null
+                    ? null
+                    : LuminanceRange(sample, theme[ThemeSlots.Backdrop], dim);
+
+                if (range is { } measured)
+                {
+                    foreach (var failure in ThemeContrast.Check(theme, measured))
+                        problems.Add("не читается: " + failure);
+                }
+
+                if (image is not null)
+                {
+                    dictionary["BackdropImage"] = Frozen(Stretch(new ImageBrush(image), background.Fit, new Size(image.Width, image.Height)));
+
+                    // Та же картинка для колонки справа на «Главной» (макет владельца
+                    // 30.09: «арт сбоку»). Во всё окно персонаж, стоящий по центру
+                    // картинки, оказывался под карточками; в своей колонке он стоит
+                    // по центру её. Заполнением, а не вписыванием: колонка узкая
+                    // и высокая, и вписанная картинка вышла бы полоской посередине.
+                    dictionary["SideArt"] = Frozen(new ImageBrush(image) { Stretch = System.Windows.Media.Stretch.UniformToFill });
+                }
+                else
+                {
+                    // Кисть с видео в словарь не кладётся: WPF замораживает его
+                    // содержимое, а проигрыватель не замораживается (сборка 1,
+                    // 07.10 — падение). Здесь фон прозрачный, а видео лежит
+                    // описанием; слою фона и колонке арта его ставит BackdropVideo,
+                    // когда тема легла (Take).
+                    dictionary[BackdropVideo.Key] = BackdropVideo.Create(background.Image, background.Fit, content);
+                    dictionary["BackdropImage"] = Frozen(new SolidColorBrush(Colors.Transparent));
+                    dictionary["SideArt"] = Frozen(new SolidColorBrush(Colors.Transparent));
+                }
+
+                dictionary["BackdropDim"] = dim;
+
+                // Картинка на «Главной», уложенная руками, и градиент под ней
+                // (SideArtLayout, владелец 15.10: «всё остальное заливается градиентом»).
+                if (background.HomePlaced)
+                {
+                    dictionary[HomePlacement.Key] = new HomePlacement(background.HomeX!.Value, background.HomeY!.Value, background.HomeSize!.Value);
+                    dictionary[HomePlacement.GroundKey] = Frozen(HomePlacement.Ground(sample, theme[ThemeSlots.Backdrop]));
+                }
+
+                // Разделы прозрачные: под ними тот же фон, что под всем окном
+                // (владелец, 23.09: «давай попробуем и под боковым меню»).
+                dictionary["Chrome"] = Frozen(new SolidColorBrush(Colors.Transparent));
+
+                var surface = theme[ThemeSlots.Surface];
+
+                if (image is not null && look.Blur && background.Blur > 0)
+                {
+                    var (glass, alpha, reads) = RenderGlass(image, theme, dim, background.Blur);
+
+                    // Уплотнение помогает, только когда оттенок стекла тёмный
+                    // под светлый текст (или наоборот). Светлое стекло под светлый
+                    // текст от уплотнения только хуже — такое называется прямо,
+                    // а не остаётся молча нечитаемым.
+                    if (!reads)
+                        problems.Add("не читается: текст на стекле под карточками — оттенок surface слишком близок к тексту; "
+                            + "выключите размытие или возьмите surface темнее");
+
+                    dictionary["GlassImage"] = glass;
+
+                    // Пока стекло не легло (элемент ещё не в окне), меню —
+                    // плашкой той же плотности, что стекло.
+                    dictionary["RailFill"] = Frozen(new SolidColorBrush(ToColor(surface with { A = (byte)Math.Round(alpha * 255) })));
+                }
+                else
+                {
+                    // Подложка меню без размытия (владелец, 23.09: «шрифт
+                    // становится слишком незаметен, стоит сделать подложку»).
+                    // Не прозрачнее карточек и не меньше 85 %: пункты меню —
+                    // тонкий текст, и картинка под ним рябит.
+                    var plate = surface with { A = Math.Max(surface.A, (byte)217) };
+                    dictionary["RailFill"] = Frozen(new SolidColorBrush(ToColor(plate)));
+
+                    // Полупрозрачные карточки стоят прямо на картинке: текст
+                    // на них сверяется с её краями под затемнением.
+                    if (!surface.Opaque && range is { } under)
+                        CheckOver(theme, surface, under, "карточка над картинкой", problems);
                 }
             }
-            else
+            catch
             {
-                // Уменьшаем уже декодированную картинку вместо повторного чтения
-                // и декодирования файла обоев с диска.
-                sample = image is not null && image.PixelWidth > 96
-                    ? new TransformedBitmap(image, new ScaleTransform(96.0 / image.PixelWidth, 96.0 / image.PixelWidth))
-                    : image;
-            }
-
-            (double Darkest, double Lightest)? range = sample is null
-                ? null
-                : LuminanceRange(sample, theme[ThemeSlots.Backdrop], dim);
-
-            if (range is { } measured)
-            {
-                foreach (var failure in ThemeContrast.Check(theme, measured))
-                    problems.Add("не читается: " + failure);
-            }
-
-            if (image is not null)
-            {
-                dictionary["BackdropImage"] = Frozen(Stretch(new ImageBrush(image), background.Fit, new Size(image.Width, image.Height)));
-
-                // Та же картинка для колонки справа на «Главной» (макет владельца
-                // 30.09: «арт сбоку»). Во всё окно персонаж, стоящий по центру
-                // картинки, оказывался под карточками; в своей колонке он стоит
-                // по центру её. Заполнением, а не вписыванием: колонка узкая
-                // и высокая, и вписанная картинка вышла бы полоской посередине.
-                dictionary["SideArt"] = Frozen(new ImageBrush(image) { Stretch = System.Windows.Media.Stretch.UniformToFill });
-            }
-            else
-            {
-                // Кисть с видео в словарь не кладётся: WPF замораживает его
-                // содержимое, а проигрыватель не замораживается (сборка 1,
-                // 07.10 — падение). Здесь фон прозрачный, а видео лежит
-                // описанием; слою фона и колонке арта его ставит BackdropVideo,
-                // когда тема легла (Take).
-                dictionary[BackdropVideo.Key] = BackdropVideo.Create(background.Image, background.Fit, content);
-                dictionary["BackdropImage"] = Frozen(new SolidColorBrush(Colors.Transparent));
-                dictionary["SideArt"] = Frozen(new SolidColorBrush(Colors.Transparent));
-            }
-
-            dictionary["BackdropDim"] = dim;
-
-            // Картинка на «Главной», уложенная руками, и градиент под ней
-            // (SideArtLayout, владелец 15.10: «всё остальное заливается градиентом»).
-            if (background.HomePlaced)
-            {
-                dictionary[HomePlacement.Key] = new HomePlacement(background.HomeX!.Value, background.HomeY!.Value, background.HomeSize!.Value);
-                dictionary[HomePlacement.GroundKey] = Frozen(HomePlacement.Ground(sample, theme[ThemeSlots.Backdrop]));
-            }
-
-            // Разделы прозрачные: под ними тот же фон, что под всем окном
-            // (владелец, 23.09: «давай попробуем и под боковым меню»).
-            dictionary["Chrome"] = Frozen(new SolidColorBrush(Colors.Transparent));
-
-            var surface = theme[ThemeSlots.Surface];
-
-            if (image is not null && look.Blur && background.Blur > 0)
-            {
-                var (glass, alpha, reads) = RenderGlass(image, theme, dim, background.Blur);
-
-                // Уплотнение помогает, только когда оттенок стекла тёмный
-                // под светлый текст (или наоборот). Светлое стекло под светлый
-                // текст от уплотнения только хуже — такое называется прямо,
-                // а не остаётся молча нечитаемым.
-                if (!reads)
-                    problems.Add("не читается: текст на стекле под карточками — оттенок surface слишком близок к тексту; "
-                        + "выключите размытие или возьмите surface темнее");
-
-                dictionary["GlassImage"] = glass;
-
-                // Пока стекло не легло (элемент ещё не в окне), меню —
-                // плашкой той же плотности, что стекло.
-                dictionary["RailFill"] = Frozen(new SolidColorBrush(ToColor(surface with { A = (byte)Math.Round(alpha * 255) })));
-            }
-            else
-            {
-                // Подложка меню без размытия (владелец, 23.09: «шрифт
-                // становится слишком незаметен, стоит сделать подложку»).
-                // Не прозрачнее карточек и не меньше 85 %: пункты меню —
-                // тонкий текст, и картинка под ним рябит.
-                var plate = surface with { A = Math.Max(surface.A, (byte)217) };
-                dictionary["RailFill"] = Frozen(new SolidColorBrush(ToColor(plate)));
-
-                // Полупрозрачные карточки стоят прямо на картинке: текст
-                // на них сверяется с её краями под затемнением.
-                if (!surface.Opaque && range is { } under)
-                    CheckOver(theme, surface, under, "карточка над картинкой", problems);
+                // Если сборка темы упала после создания MediaPlayer, не оставляем
+                // проигрыватель открытым без владельца.
+                BackdropVideo.Discard(dictionary);
+                throw;
             }
         }
         else
@@ -547,15 +557,33 @@ public static class Themes
         return new FontFamily(folder, string.Join(", ", local.Append(names).Append("Segoe UI")));
     }
 
-    private static BitmapImage Load(string path, int decodeWidth)
+    internal static BitmapImage Load(string path, int decodeWidth)
     {
+        // Считываем исходную ширину из заголовка, чтобы не растягивать небольшие
+        // обои (например 1000×596) до 2560×1526 в 6 раз по памяти и VRAM.
+        int sourceWidth = 0;
+        try
+        {
+            using var probe = File.OpenRead(path);
+            var decoder = BitmapDecoder.Create(probe, BitmapCreateOptions.DelayCreation, BitmapCacheOption.None);
+            if (decoder.Frames.Count > 0)
+                sourceWidth = decoder.Frames[0].PixelWidth;
+        }
+        catch (Exception)
+        {
+            // Не прочитали заголовок — используем ограничение decodeWidth как раньше.
+        }
+
         var image = new BitmapImage();
         image.BeginInit();
         image.UriSource = new Uri(path);
 
         // Под размер окна, а не целиком: обои 4K в полном размере —
         // сотня мегабайт памяти ради картинки, которую видно в 1080 точек.
-        image.DecodePixelWidth = decodeWidth;
+        // Но если картинка уже меньше предела, оставляем её в родном размере.
+        if (sourceWidth == 0 || sourceWidth > decodeWidth)
+            image.DecodePixelWidth = decodeWidth;
+
         image.CacheOption = BitmapCacheOption.OnLoad;
         image.EndInit();
         image.Freeze();

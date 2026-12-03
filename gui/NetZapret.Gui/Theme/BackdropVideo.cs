@@ -63,6 +63,8 @@ public static class BackdropVideo
 
     private static VideoBackdrop? _current;
     private static Shape? _layer;
+    private static bool _playing;
+    private static bool _primed;
 
     /// <summary>Видео текущей темы — для колонки арта; <c>null</c> — фон не видео.</summary>
     public static VideoBackdrop? Current => _current;
@@ -122,11 +124,34 @@ public static class BackdropVideo
         var next = dictionary.Contains(Key) ? dictionary[Key] as VideoBackdrop : null;
 
         if (_current is { } old && !ReferenceEquals(old, next))
+        {
             Close(old);
+            _playing = false;
+            _primed = false;
+        }
+        else if (!ReferenceEquals(_current, next))
+        {
+            _playing = false;
+            _primed = false;
+        }
 
         _current = next;
         Show();
         Update();
+    }
+
+    /// <summary>Закрывает текущий проигрыватель при выходе из программы.</summary>
+    internal static void Stop()
+    {
+        if (_current is { } current)
+        {
+            Close(current);
+            _current = null;
+        }
+
+        _layer = null;
+        _playing = false;
+        _primed = false;
     }
 
     /// <summary>Тема не легла: её проигрыватель закрывается, текущий не трогается.</summary>
@@ -164,14 +189,31 @@ public static class BackdropVideo
 
         if (ShouldPlay)
         {
-            player.Play();
+            if (!_playing)
+            {
+                player.Play();
+                _playing = true;
+                _primed = true;
+            }
+            return;
+        }
+
+        if (_playing)
+        {
+            player.Pause();
+            _playing = false;
             return;
         }
 
         // Стоящий фон — первым кадром, а не чернотой: пауза до первого
-        // показа кадра не рисует ничего.
-        player.Play();
-        player.Pause();
+        // показа кадра не рисует ничего. Делаем этот толчок один раз,
+        // а не на каждом событии окна.
+        if (!_primed)
+        {
+            player.Play();
+            player.Pause();
+            _primed = true;
+        }
     }
 
     private static void Show()

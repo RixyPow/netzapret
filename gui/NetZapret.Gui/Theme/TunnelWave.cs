@@ -49,8 +49,8 @@ namespace NetZapret.Gui;
 /// </remarks>
 public sealed class TunnelWave : FrameworkElement
 {
-    /// <summary>Кадр волны — не чаще: на 144 Гц выходит каждый второй кадр экрана, на 60 Гц — каждый.</summary>
-    private static readonly TimeSpan MinFrame = TimeSpan.FromMilliseconds(11);
+    /// <summary>Кадр волны — не чаще: на 60 Гц каждый кадр, на 144 Гц каждый третий (~48 кадров/с, ровный dt).</summary>
+    private static readonly TimeSpan MinFrame = TimeSpan.FromMilliseconds(15.5);
 
     /// <summary>Шаг ломаной по горизонтали: на 1000 точек ширины — 167 вершин на линию.</summary>
     private const double Step = 6;
@@ -68,11 +68,13 @@ public sealed class TunnelWave : FrameworkElement
     private const double WallRise = 0.8;
 
     private readonly List<TunnelShape.Packet> _packets = [];
+    private readonly List<Point> _points = new(200);
     private readonly Random _random = new(5);
 
-    // Буферы точек переиспользуются между кадрами, чтобы 72 FPS не создавали
-    // десятки массивов и List<Point> в секунду.
+    // Буферы точек и предвычисленного затухания переиспользуются между кадрами,
+    // чтобы анимация не создавала массивы, List<Point> и тысячи вызовов Fade в секунду.
     private double[] _xs = [];
+    private double[] _fade = [];
     private double[] _hump = [];
     private double[] _echoY = [];
     private double _sampledWidth = -1;
@@ -189,9 +191,11 @@ public sealed class TunnelWave : FrameworkElement
         for (int i = 1; i <= Layers; i++)
         {
             double alpha = i == Layers ? 0.95 : 0.10 + 0.075 * i;
+            // Нижние восемь копий толщиной 1 пт: при шаге 6 пт срез Bevel визуально
+            // не отличается от Round, но убирает сотни круглых стыков на кадр в wpfgfx.
             _layers[i - 1] = Frozen(new Pen(Brush(_colour, alpha), i == Layers ? 1.7 : 1)
             {
-                LineJoin = PenLineJoin.Round,
+                LineJoin = i == Layers ? PenLineJoin.Round : PenLineJoin.Bevel,
             });
         }
 
@@ -341,34 +345,94 @@ public sealed class TunnelWave : FrameworkElement
 
         EnsureBuffers(w);
         var xs = _xs;
+        var fade = _fade;
         int n = xs.Length;
 
         if (!_idle)
         {
-            for (int i = 0; i < n; i++)
-                _echoY[i] = TunnelShape.Echo(_packets, xs[i], barrier, _pass) * 0.55 * TunnelShape.Fade(xs[i], w, TextZone);
+            Array.Clear(_echoY, 0, n);
+            bool anyEcho = false;
+            double echoFactor = (1 - _pass) * 0.55;
 
-            dc.DrawGeometry(null, _echo, Line(xs, lane, _echoY, 1));
+            if (echoFactor > 0.0005 && _packets.Count > 0)
+            {
+                int barrierIdx = Math.Min(n - 1, (int)(barrier / Step));
+
+                for (int p = 0; p < _packets.Count; p++)
+                {
+                    var packet = _packets[p];
+                    if (packet.X < barrier - packet.Spread * 2.5)
+                        continue;
+
+                    double center = 2 * barrier - packet.X;
+                    double reach = packet.Spread * 3.5;
+                    int from = Math.Max(0, (int)((center - reach) / Step));
+                    int to = Math.Min(barrierIdx, (int)((center + reach) / Step) + 1);
+                    double invSpread = 1.0 / packet.Spread;
+                    double scaleH = packet.Height * echoFactor;
+
+                    for (int i = from; i <= to; i++)
+                    {
+                        if (xs[i] >= barrier)
+                            break;
+
+                        double u = (xs[i] - center) * invSpread;
+                        double v = scaleH * Math.Exp(-u * u);
+                        if (v > 0.001)
+                        {
+                            _echoY[i] += v;
+                            anyEcho = true;
+                        }
+                    }
+                }
+            }
+
+            if (anyEcho)
+            {
+                for (int i = 0; i < n; i++)
+                    _echoY[i] *= fade[i];
+
+                dc.DrawGeometry(null, _echo, Line(xs, lane, _echoY, 1, smooth: false));
+            }
+            else
+            {
+                dc.DrawLine(_echo, new Point(xs[0], lane), new Point(xs[n - 1], lane));
+            }
         }
 
         // Форма горба одна на все копии — копия отличается только ростом.
-        if (_idle)
+        Array.Clear(_hump, 0, n);
+
+        if (!_idle && _packets.Count > 0)
         {
-            Array.Clear(_hump);
-        }
-        else
-        {
+            for (int p = 0; p < _packets.Count; p++)
+            {
+                var packet = _packets[p];
+                double reach = packet.Spread * 3.5;
+                int from = Math.Max(0, (int)((packet.X - reach) / Step));
+                int to = Math.Min(n - 1, (int)((packet.X + reach) / Step) + 1);
+                double invSpread = 1.0 / packet.Spread;
+
+                for (int i = from; i <= to; i++)
+                {
+                    double u = (xs[i] - packet.X) * invSpread;
+                    double factor = xs[i] < barrier ? 1.0 : _pass;
+                    _hump[i] += packet.Height * Math.Exp(-u * u) * factor;
+                }
+            }
+
             for (int i = 0; i < n; i++)
-                _hump[i] = TunnelShape.Wave(_packets, xs[i], barrier, _pass) * TunnelShape.Fade(xs[i], w, TextZone);
+                _hump[i] *= fade[i];
         }
 
         // Верхняя копия — со свечением под собой; остальные — ниже ростом, сходятся к линии.
         for (int i = 1; i <= Layers; i++)
         {
             double scale = (double)i / Layers;
-            var line = Line(xs, baseline, _hump, scale);
+            bool topLayer = i == Layers;
+            var line = Line(xs, baseline, _hump, scale, smooth: topLayer);
 
-            if (i == Layers)
+            if (topLayer)
                 dc.DrawGeometry(null, _glow, line);
 
             dc.DrawGeometry(null, _layers[i - 1], line);
@@ -386,10 +450,19 @@ public sealed class TunnelWave : FrameworkElement
         double top = baseline - (baseline - h * 0.12) * rise;
         double bottom = baseline + (h * 0.90 - baseline) * rise;
         double opacity = rise * (_flicker && _moving ? 0.45 + 0.4 * Math.Sin(_time * 5) : 1);
+        var wallRect = new Rect(barrier - 3, top, 6, Math.Max(bottom - top, 1));
 
-        dc.PushOpacity(opacity);
-        dc.DrawRoundedRectangle(_wallFill, _wall, new Rect(barrier - 3, top, 6, Math.Max(bottom - top, 1)), 3, 3);
-        dc.Pop();
+        // В устоявшемся режиме opacity == 1 — пропускаем лишний слой PushOpacity.
+        if (opacity < 0.999)
+        {
+            dc.PushOpacity(opacity);
+            dc.DrawRoundedRectangle(_wallFill, _wall, wallRect, 3, 3);
+            dc.Pop();
+        }
+        else
+        {
+            dc.DrawRoundedRectangle(_wallFill, _wall, wallRect, 3, 3);
+        }
     }
 
     /// <summary>Точки ломаной по горизонтали: через <see cref="Step"/>, последняя — у правого края.</summary>
@@ -403,12 +476,17 @@ public sealed class TunnelWave : FrameworkElement
         if (_xs.Length != count)
         {
             _xs = new double[count];
+            _fade = new double[count];
             _hump = new double[count];
             _echoY = new double[count];
         }
 
         for (int i = 0; i < count; i++)
-            _xs[i] = Math.Min(i * Step, width);
+        {
+            double x = Math.Min(i * Step, width);
+            _xs[i] = x;
+            _fade[i] = TunnelShape.Fade(x, width, TextZone);
+        }
 
         _sampledWidth = width;
     }
@@ -421,25 +499,28 @@ public sealed class TunnelWave : FrameworkElement
     /// Ровный кусок — только концами: точки посреди прямой ничего не рисуют, а
     /// отрисовке стоят столько же, сколько точки горба.
     /// </remarks>
-    private static StreamGeometry Line(double[] xs, double baseline, double[] rise, double scale)
+    private StreamGeometry Line(double[] xs, double baseline, double[] rise, double scale, bool smooth)
     {
         const double Flat = 0.02;
         var geometry = new StreamGeometry();
+        var points = _points;
+        points.Clear();
+
+        for (int i = 1; i < xs.Length; i++)
+        {
+            bool flat = i < xs.Length - 1
+                && Math.Abs(rise[i - 1] * scale) < Flat
+                && Math.Abs(rise[i] * scale) < Flat
+                && Math.Abs(rise[i + 1] * scale) < Flat;
+
+            if (!flat)
+                points.Add(new Point(xs[i], baseline - rise[i] * scale));
+        }
 
         using (var context = geometry.Open())
         {
             context.BeginFigure(new Point(xs[0], baseline - rise[0] * scale), false, false);
-
-            for (int i = 1; i < xs.Length; i++)
-            {
-                bool flat = i < xs.Length - 1
-                    && Math.Abs(rise[i - 1] * scale) < Flat
-                    && Math.Abs(rise[i] * scale) < Flat
-                    && Math.Abs(rise[i + 1] * scale) < Flat;
-
-                if (!flat)
-                    context.LineTo(new Point(xs[i], baseline - rise[i] * scale), true, true);
-            }
+            context.PolyLineTo(points, isStroked: true, isSmoothJoin: smooth);
         }
 
         geometry.Freeze();

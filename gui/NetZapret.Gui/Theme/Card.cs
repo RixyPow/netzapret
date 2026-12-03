@@ -40,6 +40,8 @@ public class Card : Border
 
     private Geometry? _outside;
     private Size _outsideFor;
+    private double _outsideRadius;
+    private double _outsideReach;
 
     public Card() => SetResourceReference(LiftProperty, LiftKey);
 
@@ -56,10 +58,12 @@ public class Card : Border
         {
             double radius = CornerRadius.TopLeft;
 
-            if (_outside is null || _outsideFor != size)
+            if (_outside is null || _outsideFor != size || _outsideRadius != radius || _outsideReach != lift.Reach)
             {
                 _outside = Outside(size, radius, lift.Reach);
                 _outsideFor = size;
+                _outsideRadius = radius;
+                _outsideReach = lift.Reach;
             }
 
             dc.PushClip(_outside);
@@ -178,8 +182,17 @@ public sealed class Lift
                 dc.DrawRectangle(brush[7], null, new Rect(right, top, e, bottom - top));
             }
 
+            // Середина полностью скрыта обрезкой самой карточки, если целиком
+            // лежит внутри её центральной (нескруглённой) области.
             if (right > left && bottom > top)
-                dc.DrawRectangle(brush[8], null, new Rect(left, top, right - left, bottom - top));
+            {
+                bool hiddenByCard =
+                    (left >= radius && right <= size.Width - radius && top >= 0 && bottom <= size.Height)
+                    || (left >= 0 && right <= size.Width && top >= radius && bottom <= size.Height - radius);
+
+                if (!hiddenByCard)
+                    dc.DrawRectangle(brush[8], null, new Rect(left, top, right - left, bottom - top));
+            }
         }
     }
 

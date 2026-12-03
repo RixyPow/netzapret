@@ -22,6 +22,24 @@ public sealed class WatchRing : FrameworkElement
 
     private IReadOnlyList<(double Value, Brush Brush)> _parts = [];
     private Brush _empty = Brushes.Gray;
+    private readonly Dictionary<Brush, Pen> _pens = [];
+    private Brush? _emptyPenFor;
+    private Pen? _emptyPen;
+
+    private Pen PenFor(Brush brush)
+    {
+        if (_pens.TryGetValue(brush, out var pen))
+            return pen;
+
+        // Ограничиваем словарь на случай частой смены тем.
+        if (_pens.Count > 32)
+            _pens.Clear();
+
+        pen = new Pen(brush, Thickness) { StartLineCap = PenLineCap.Flat, EndLineCap = PenLineCap.Flat };
+        if (pen.CanFreeze) pen.Freeze();
+        _pens[brush] = pen;
+        return pen;
+    }
 
     /// <summary>Доли по порядку и кисть пустого кольца.</summary>
     public void Show(IReadOnlyList<(double Value, Brush Brush)> parts, Brush empty)
@@ -41,15 +59,29 @@ public sealed class WatchRing : FrameworkElement
         var centre = new Point(ActualWidth / 2, ActualHeight / 2);
         double radius = (size - Thickness) / 2;
 
-        var empty = new Pen(_empty, Thickness);
-        drawingContext.DrawEllipse(null, empty, centre, radius, radius);
+        if (!ReferenceEquals(_emptyPenFor, _empty) || _emptyPen is null)
+        {
+            _emptyPenFor = _empty;
+            _emptyPen = new Pen(_empty, Thickness);
+            if (_emptyPen.CanFreeze) _emptyPen.Freeze();
+        }
 
-        double total = _parts.Sum(p => p.Value);
+        drawingContext.DrawEllipse(null, _emptyPen, centre, radius, radius);
+
+        double total = 0;
+        int shown = 0;
+        for (int i = 0; i < _parts.Count; i++)
+        {
+            if (_parts[i].Value > 0)
+            {
+                total += _parts[i].Value;
+                shown++;
+            }
+        }
 
         if (total <= 0)
             return;
 
-        int shown = _parts.Count(p => p.Value > 0);
         double start = -90;
 
         foreach (var (value, brush) in _parts)
@@ -60,7 +92,7 @@ public sealed class WatchRing : FrameworkElement
             double sweep = 360 * value / total;
             double gap = shown > 1 ? Math.Min(Gap, sweep / 3) : 0;
 
-            DrawArc(drawingContext, new Pen(brush, Thickness) { StartLineCap = PenLineCap.Flat, EndLineCap = PenLineCap.Flat },
+            DrawArc(drawingContext, PenFor(brush),
                 centre, radius, start + gap / 2, sweep - gap);
 
             start += sweep;

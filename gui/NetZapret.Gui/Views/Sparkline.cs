@@ -35,6 +35,44 @@ public sealed class Sparkline : FrameworkElement
     public double Headroom { get; set; } = 1;
 
     private IReadOnlyList<double> _values = [];
+    private Brush? _cachedFor;
+    private Pen? _restPen;
+    private Pen? _linePen;
+    private Brush? _areaBrush;
+    private bool _bakedOpacity;
+
+    private void EnsureBrushes(Brush stroke)
+    {
+        if (ReferenceEquals(_cachedFor, stroke))
+            return;
+
+        _cachedFor = stroke;
+
+        if (stroke is SolidColorBrush solid)
+        {
+            var c = solid.Color;
+            var restBrush = new SolidColorBrush(Color.FromArgb((byte)Math.Round(c.A * 0.35), c.R, c.G, c.B));
+            restBrush.Freeze();
+
+            var areaBrush = new SolidColorBrush(Color.FromArgb((byte)Math.Round(c.A * 0.16), c.R, c.G, c.B));
+            areaBrush.Freeze();
+
+            _restPen = new Pen(restBrush, 1) { DashStyle = new DashStyle([2, 4], 0) };
+            _restPen.Freeze();
+            _areaBrush = areaBrush;
+            _bakedOpacity = true;
+        }
+        else
+        {
+            _restPen = new Pen(stroke, 1) { DashStyle = new DashStyle([2, 4], 0) };
+            if (_restPen.CanFreeze) _restPen.Freeze();
+            _areaBrush = stroke;
+            _bakedOpacity = false;
+        }
+
+        _linePen = new Pen(stroke, 1.6) { LineJoin = PenLineJoin.Round };
+        if (_linePen.CanFreeze) _linePen.Freeze();
+    }
 
     public void Show(IReadOnlyList<double> values)
     {
@@ -54,7 +92,14 @@ public sealed class Sparkline : FrameworkElement
         if (values.Count < 2 || width <= 0 || height <= 0)
             return [];
 
-        double top = values.Max() * Math.Max(1, headroom);
+        double max = 0;
+        for (int i = 0; i < values.Count; i++)
+        {
+            if (values[i] > max)
+                max = values[i];
+        }
+
+        double top = max * Math.Max(1, headroom);
         var points = new List<Point>(values.Count);
 
         for (int i = 0; i < values.Count; i++)
@@ -73,16 +118,19 @@ public sealed class Sparkline : FrameworkElement
         if (Stroke is not { } stroke)
             return;
 
+        EnsureBrushes(stroke);
         var points = Points(_values, ActualWidth, ActualHeight, Headroom);
 
         if (points.Count == 0)
         {
             // Замера ещё не было — черта на месте кривой, чтобы блок не зиял.
-            var rest = new Pen(stroke, 1) { DashStyle = new DashStyle([2, 4], 0) };
+            if (!_bakedOpacity)
+                drawingContext.PushOpacity(0.35);
 
-            drawingContext.PushOpacity(0.35);
-            drawingContext.DrawLine(rest, new Point(0, ActualHeight - 1), new Point(ActualWidth, ActualHeight - 1));
-            drawingContext.Pop();
+            drawingContext.DrawLine(_restPen, new Point(0, ActualHeight - 1), new Point(ActualWidth, ActualHeight - 1));
+
+            if (!_bakedOpacity)
+                drawingContext.Pop();
 
             return;
         }
@@ -92,22 +140,31 @@ public sealed class Sparkline : FrameworkElement
         using (var context = line.Open())
         {
             context.BeginFigure(points[0], isFilled: false, isClosed: false);
-            context.PolyLineTo(points.Skip(1).ToList(), isStroked: true, isSmoothJoin: true);
+            for (int i = 1; i < points.Count; i++)
+                context.LineTo(points[i], isStroked: true, isSmoothJoin: true);
         }
+
+        line.Freeze();
 
         var area = new StreamGeometry();
 
         using (var context = area.Open())
         {
             context.BeginFigure(new Point(points[0].X, ActualHeight), isFilled: true, isClosed: true);
-            context.PolyLineTo(points.ToList(), isStroked: false, isSmoothJoin: false);
+            context.PolyLineTo(points is IList<Point> list ? list : [.. points], isStroked: false, isSmoothJoin: false);
             context.LineTo(new Point(points[^1].X, ActualHeight), isStroked: false, isSmoothJoin: false);
         }
 
-        drawingContext.PushOpacity(0.16);
-        drawingContext.DrawGeometry(stroke, null, area);
-        drawingContext.Pop();
+        area.Freeze();
 
-        drawingContext.DrawGeometry(null, new Pen(stroke, 1.6) { LineJoin = PenLineJoin.Round }, line);
+        if (!_bakedOpacity)
+            drawingContext.PushOpacity(0.16);
+
+        drawingContext.DrawGeometry(_areaBrush, null, area);
+
+        if (!_bakedOpacity)
+            drawingContext.Pop();
+
+        drawingContext.DrawGeometry(null, _linePen, line);
     }
 }

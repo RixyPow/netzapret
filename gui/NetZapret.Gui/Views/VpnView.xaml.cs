@@ -23,7 +23,7 @@ public sealed record ServerRow(
     string Name,
     string Country,
     Visibility CountryShown,
-    BitmapImage? Flag,
+    BitmapSource? Flag,
     Visibility FlagShown,
 
     /// <summary>Протокол словом: «Vless».</summary>
@@ -120,7 +120,7 @@ public sealed record QuickTile(
     string Title,
     string Latency,
     Brush Color,
-    BitmapImage? Flag,
+    BitmapSource? Flag,
     Visibility FlagShown,
     string Mark,
     FontFamily MarkFont,
@@ -152,7 +152,7 @@ public sealed record RecentRow(
     double MarkSize,
     Brush MarkBrush,
     Visibility MarkShown,
-    BitmapImage? Flag,
+    BitmapSource? Flag,
     Visibility FlagShown,
     string Latency,
     Brush Color,

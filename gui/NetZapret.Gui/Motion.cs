@@ -200,6 +200,9 @@ public static class Motion
             page.Loaded -= Start;
             page.Unloaded -= Cleanup;
             CompositionTarget.Rendering -= Frame;
+            // Снимаем 5-секундную страхующую анимацию, чтобы выгруженный раздел
+            // не держался часами WPF до истечения её срока.
+            page.BeginAnimation(UIElement.OpacityProperty, null);
         }
 
         void Start(object sender, RoutedEventArgs e)

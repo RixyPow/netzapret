@@ -27,6 +27,35 @@ public sealed record HomePlacement(double X, double Y, double Size)
     /// <summary>Доля края картинки, растворяемая в градиент, — с каждой стороны.</summary>
     private const double Edge = 0.1;
 
+    /// <summary>Предвычисленная маска прозрачности 128×128 (Edge со всех сторон) — без живого VisualBrush.</summary>
+    private static readonly BitmapSource FeatherMask = BuildFeatherMask();
+
+    private static BitmapSource BuildFeatherMask()
+    {
+        const int Size = 128;
+        var bitmap = new WriteableBitmap(Size, Size, 96, 96, PixelFormats.Bgra32, null);
+        var pixels = new byte[Size * Size * 4];
+
+        static double Ramp(double t) => Math.Clamp(Math.Min(t, 1 - t) / Edge, 0, 1);
+
+        for (int y = 0; y < Size; y++)
+        {
+            double ry = Ramp((y + 0.5) / Size);
+            int row = y * Size * 4;
+
+            for (int x = 0; x < Size; x++)
+            {
+                double rx = Ramp((x + 0.5) / Size);
+                byte alpha = (byte)Math.Round(rx * ry * 255);
+                pixels[row + x * 4 + 3] = alpha;
+            }
+        }
+
+        bitmap.WritePixels(new Int32Rect(0, 0, Size, Size), pixels, Size * 4, 0);
+        bitmap.Freeze();
+        return bitmap;
+    }
+
     /// <summary>
     /// Градиент из цвета фона окна в средний цвет картинки — сверху слева вниз направо.
     /// </summary>
@@ -39,7 +68,7 @@ public sealed record HomePlacement(double X, double Y, double Size)
         var dark = Color.FromRgb(backdrop.R, backdrop.G, backdrop.B);
         var tone = sample is null ? dark : Average(sample);
 
-        return new LinearGradientBrush
+        var brush = new LinearGradientBrush
         {
             StartPoint = new Point(0, 0),
             EndPoint = new Point(1, 1),
@@ -50,43 +79,27 @@ public sealed record HomePlacement(double X, double Y, double Size)
                 new GradientStop(tone, 1),
             },
         };
+        brush.Freeze();
+        return brush;
     }
 
     /// <summary>Маска, растворяющая края картинки со всех четырёх сторон.</summary>
     /// <remarks>
-    /// Две полосы прозрачности друг на друге — по ширине и по высоте: маска
-    /// у фигуры одна, а маска внутри картинки-маски перемножает их.
+    /// Замороженная растрово-альфа кисть вместо живого VisualBrush: визуально
+    /// повторяет перемножение двух линейных градиентов, но не заставляет WPF
+    /// перерастеризировать промежуточную сцену на каждом кадре.
     /// </remarks>
     public static Brush Feather(Rect place)
     {
-        static LinearGradientBrush Strip(Point from, Point to) => new()
-        {
-            StartPoint = from,
-            EndPoint = to,
-            GradientStops =
-            {
-                new GradientStop(Colors.Transparent, 0),
-                new GradientStop(Colors.Black, Edge),
-                new GradientStop(Colors.Black, 1 - Edge),
-                new GradientStop(Colors.Transparent, 1),
-            },
-        };
-
-        var shape = new Rectangle
-        {
-            Width = 100,
-            Height = 100,
-            Fill = Strip(new Point(0, 0), new Point(1, 0)),
-            OpacityMask = Strip(new Point(0, 0), new Point(0, 1)),
-        };
-
-        return new VisualBrush(shape)
+        var brush = new ImageBrush(FeatherMask)
         {
             Stretch = Stretch.Fill,
             TileMode = TileMode.None,
             ViewportUnits = BrushMappingMode.Absolute,
             Viewport = place,
         };
+        brush.Freeze();
+        return brush;
     }
 
     private static Color Average(BitmapSource sample)

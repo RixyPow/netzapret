@@ -121,6 +121,8 @@ public partial class StatusView : UserControl
     /// (снимок 30.09). Нет картинки у темы — нет и пустой рамки.
     /// </para>
     /// </remarks>
+    private (double Width, double Height, Rect Tile, object? Source, HomePlacement? Placement, Color Backdrop)? _artApplied;
+
     private void PlaceArt()
     {
         double width = ArtLayer.ActualWidth, height = ArtLayer.ActualHeight;
@@ -146,10 +148,13 @@ public partial class StatusView : UserControl
         // Арт — картинка темы или её живой фон: видео в словаре ресурсов
         // не лежит (BackdropVideo), его рисунок берётся оттуда, а пропорции —
         // у кадра.
-        (Size Size, Func<TileBrush> Make)? art = TryFindResource("SideArt") is ImageBrush { ImageSource: { } image }
-            ? (new Size(image.Width, image.Height), () => new ImageBrush(image))
-            : BackdropVideo.Current is { } video
-                ? (video.Size, () => video.Brush())
+        var sideImage = TryFindResource("SideArt") is ImageBrush { ImageSource: { } img } ? img : null;
+        var video = sideImage is null ? BackdropVideo.Current : null;
+
+        (Size Size, Func<TileBrush> Make, object Source)? art = sideImage is not null
+            ? (new Size(sideImage.Width, sideImage.Height), () => new ImageBrush(sideImage), sideImage)
+            : video is not null
+                ? (video.Size, () => video.Brush(), video)
                 : null;
 
         var tile = ArtTile.ActualWidth >= ArtTileMin && ArtTile.ActualHeight > 0
@@ -159,6 +164,7 @@ public partial class StatusView : UserControl
         if (art is not { } content || width <= 0 || height <= 0 || tile.IsEmpty
             || content.Size.Height <= 0 || content.Size.Width <= 0)
         {
+            _artApplied = null;
             Art.Fill = null;
             ArtGround.Fill = null;
             ArtShade.Fill = null;
@@ -166,6 +172,14 @@ public partial class StatusView : UserControl
             return;
         }
 
+        var placement = TryFindResource(HomePlacement.Key) as HomePlacement;
+        var backdrop = TryFindResource("BackdropColor") is Color c ? c : Colors.Black;
+        var stateKey = (width, height, tile, (object?)content.Source, placement, backdrop);
+
+        if (_artApplied is { } prev && prev == stateKey)
+            return;
+
+        _artApplied = stateKey;
         ArtTile.Visibility = Visibility.Visible;
 
         // Обрезка — по внутреннему краю рамки (2 точки): картинка уходит
@@ -181,8 +195,6 @@ public partial class StatusView : UserControl
         // Уложенная руками на миниатюре в редакторе тем (владелец 15.10) —
         // где положили, а под ней градиент; иначе по высоте страницы,
         // серединой посередине карточки.
-        var placement = TryFindResource(HomePlacement.Key) as HomePlacement;
-
         var (left, top, w, h) = placement is { } placed
             ? SideArtLayout.Place(width, height, aspect, placed.X, placed.Y, placed.Size)
             : SideArtLayout.Fit(width, height, tile.Left + tile.Width / 2, aspect);
@@ -192,12 +204,13 @@ public partial class StatusView : UserControl
         fill.TileMode = TileMode.None;
         fill.ViewportUnits = BrushMappingMode.Absolute;
         fill.Viewport = new Rect(left, top, w, h);
+        if (fill.CanFreeze)
+            fill.Freeze();
         Art.Fill = fill;
 
         ArtGround.Fill = placement is null ? null : TryFindResource(HomePlacement.GroundKey) as Brush;
         Art.OpacityMask = placement is null ? null : HomePlacement.Feather(new Rect(left, top, w, h));
 
-        var backdrop = TryFindResource("BackdropColor") is Color c ? c : Colors.Black;
         var shade = new SolidColorBrush(Color.FromArgb((byte)Math.Round(ArtDim * 255), backdrop.R, backdrop.G, backdrop.B));
         shade.Freeze();
         ArtShade.Fill = shade;

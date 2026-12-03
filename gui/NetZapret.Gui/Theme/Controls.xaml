@@ -102,6 +102,23 @@
         </Setter>
     </Style>
 
+    <!-- Общий селектор шаблона подписи кнопок: не создаёт новый экземпляр и DataTemplate на каждую кнопку. -->
+    <local:CaptionSelector x:Key="ButtonCaptionSelector">
+        <local:CaptionSelector.Text>
+            <DataTemplate>
+                <!--
+                    Шрифт — тоже кнопки: общий стиль надписей
+                    ставил свой, и значки IconGhost выходили
+                    квадратиками (28.09).
+                -->
+                <TextBlock Text="{Binding}"
+                           FontFamily="{Binding FontFamily, RelativeSource={RelativeSource AncestorType=Button}}"
+                           FontSize="{Binding FontSize, RelativeSource={RelativeSource AncestorType=Button}}"
+                           Foreground="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" />
+            </DataTemplate>
+        </local:CaptionSelector.Text>
+    </local:CaptionSelector>
+
     <!--
         Кнопка. Шаблон переопределён целиком: у стандартной внутри своя
         подложка, которая на тёмном фоне остаётся светлой при наведении.
@@ -177,25 +194,8 @@
                                 </Path.LayoutTransform>
                             </Path>
 
-                        <ContentPresenter Grid.Column="1" HorizontalAlignment="Center" VerticalAlignment="Center">
-                            <ContentPresenter.ContentTemplateSelector>
-                                <local:CaptionSelector>
-                                    <local:CaptionSelector.Text>
-                                        <DataTemplate>
-                                            <!--
-                                                Шрифт — тоже кнопки: общий стиль надписей
-                                                ставил свой, и значки IconGhost выходили
-                                                квадратиками (28.09).
-                                            -->
-                                            <TextBlock Text="{Binding}"
-                                                       FontFamily="{Binding FontFamily, RelativeSource={RelativeSource AncestorType=Button}}"
-                                                       FontSize="{Binding FontSize, RelativeSource={RelativeSource AncestorType=Button}}"
-                                                       Foreground="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" />
-                                        </DataTemplate>
-                                    </local:CaptionSelector.Text>
-                                </local:CaptionSelector>
-                            </ContentPresenter.ContentTemplateSelector>
-                        </ContentPresenter>
+                        <ContentPresenter Grid.Column="1" HorizontalAlignment="Center" VerticalAlignment="Center"
+                                          ContentTemplateSelector="{StaticResource ButtonCaptionSelector}" />
                         </Grid>
                     </Border>
                     <ControlTemplate.Triggers>
