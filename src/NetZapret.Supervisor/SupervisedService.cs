@@ -348,10 +348,25 @@ public abstract class SupervisedService : IDisposable
 
         try
         {
-            if (!Process.HasExited && !await StopGentlyAsync(Process, cancellationToken).ConfigureAwait(false))
+            bool stoppedGently = false;
+            try
+            {
+                if (!Process.HasExited)
+                    stoppedGently = await StopGentlyAsync(Process, cancellationToken).ConfigureAwait(false);
+            }
+            catch (Exception)
+            {
+                // Отмена или сбой мягкой остановки не должны оставлять живой движок (TUN/порты):
+                // переходим к принудительному Kill ниже.
+                stoppedGently = false;
+            }
+
+            if (!stoppedGently && !Process.HasExited)
             {
                 Process.Kill(entireProcessTree: true);
-                await Process.WaitForExitAsync(cancellationToken).WaitAsync(TimeSpan.FromSeconds(5), cancellationToken).ConfigureAwait(false);
+                await Process.WaitForExitAsync(CancellationToken.None)
+                    .WaitAsync(TimeSpan.FromSeconds(5))
+                    .ConfigureAwait(false);
             }
         }
         catch (Exception)
@@ -1047,20 +1062,25 @@ public sealed class SingBoxService : SupervisedService
         // пять секунд замера значило бы на столько же задержать десинк.
         if (_preferredExit is null)
         {
-            // Номер запуска: прогрев прошлого движка, закончившийся после
-            // перезапуска, не должен объявить прогретым новый.
+            // Номер запуска и токен текущего запуска: при падении и перезапуске
+            // sing-box прежний прогрев немедленно отменяется, чтобы не бить серверы
+            // параллельно с новым запуском и не объявить прогретым новый движок.
             int run = _run;
+            var runToken = CurrentRunToken();
 
             _ = Task.Run(async () =>
             {
                 try
                 {
+                    using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, runToken);
+                    var token = linked.Token;
+
                     // По одному, не залпом, — и сразу ставим лучшего: первая
                     // проверка трафика пойдёт через заведомо ответивший сервер.
                     using var warm = new ClashApi($"127.0.0.1:{_healthPort}", Talk, EngineKeys.Current(_configPath));
 
-                    if (await PickOneByOneAsync(warm, cancellationToken) is { } best && run == _run)
-                        await SelectMirroredAsync(warm, SelectorGroup, best, cancellationToken);
+                    if (await PickOneByOneAsync(warm, token) is { } best && run == _run)
+                        await SelectMirroredAsync(warm, SelectorGroup, best, token);
                 }
                 catch (Exception)
                 {
@@ -1081,7 +1101,12 @@ public sealed class SingBoxService : SupervisedService
         if (_pools.Count > 0)
         {
             int run = _run;
-            _ = Task.Run(() => WarmPoolsAsync(run, cancellationToken), CancellationToken.None);
+            var runToken = CurrentRunToken();
+            _ = Task.Run(async () =>
+            {
+                using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, runToken);
+                await WarmPoolsAsync(run, linked.Token);
+            }, CancellationToken.None);
         }
     }
 
@@ -1886,8 +1911,10 @@ public sealed class SingBoxService : SupervisedService
     /// </remarks>
     private const string SelectorGroup = "auto";
 
+    private sealed record ProxyMirrorCache(DateTime Stamp, string? Source, HashSet<string> Members);
+
     /// <summary>Группа, за которой следует выбор локального прокси; читается из конфига.</summary>
-    private (DateTime Stamp, string? Source, HashSet<string> Members)? _proxyMirror;
+    private ProxyMirrorCache? _proxyMirror;
 
     /// <summary>
     /// Переключает группу и следом — группу локального прокси, если она идёт за этой.
@@ -1920,14 +1947,14 @@ public sealed class SingBoxService : SupervisedService
     /// Источник узнаётся по участникам: автоподбор пула в группе — значит, пул
     /// (<c>pool-ключ-latency</c> → <c>pool-ключ</c>), иначе пул по умолчанию.
     /// </remarks>
-    private (string? Source, HashSet<string> Members)? ProxyMirror()
+    private ProxyMirrorCache? ProxyMirror()
     {
         try
         {
             var stamp = File.GetLastWriteTimeUtc(_configPath);
 
-            if (_proxyMirror is { } known && known.Stamp == stamp)
-                return (known.Source, known.Members);
+            if (Volatile.Read(ref _proxyMirror) is { } known && known.Stamp == stamp)
+                return known;
 
             string? source = null;
             var members = new HashSet<string>(StringComparer.Ordinal);
@@ -1958,8 +1985,9 @@ public sealed class SingBoxService : SupervisedService
                 }
             }
 
-            _proxyMirror = (stamp, source, members);
-            return (source, members);
+            var updated = new ProxyMirrorCache(stamp, source, members);
+            Volatile.Write(ref _proxyMirror, updated);
+            return updated;
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Text.Json.JsonException
             or InvalidOperationException or KeyNotFoundException)
@@ -2074,6 +2102,9 @@ public sealed class SingBoxService : SupervisedService
                 {
                     if (await SelectMirroredAsync(api, pool.Selector, exit, cancellationToken))
                     {
+                        if (run != _run)
+                            return;
+
                         pool.Present = true;
                         pool.PinnedPlaced = exit == pool.Pinned;
                         break;

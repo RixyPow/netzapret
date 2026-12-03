@@ -192,16 +192,18 @@ public static class ServiceRouting
 
     /// <summary>Тот же движок без своего правила на этот список.</summary>
     /// <remarks>
-    /// Правила уже развёрнуты — списки прочитаны, — и пересборка движка
-    /// из них не читает файлов.
+    /// Правила уже скомпилированы, отсортированы и развёрнуты — создаём новый
+    /// <see cref="RuleSet"/> напрямую без <see cref="RuleEngine.Build"/>, чтобы
+    /// не перезаписывать <see cref="RoutingRule.Ordinal"/> у общих экземпляров правил.
     /// </remarks>
     private static RuleEngine Without(RuleEngine engine, MatchKind kind, string list) =>
-        RuleEngine.Build(
-            engine.RuleSet.Rules.Where(r => !(r.Source == RuleSource.User && r.Match == kind
-                && string.Equals(r.Value, list, StringComparison.OrdinalIgnoreCase))).ToList(),
-            engine.RuleSet.DefaultMode,
-            engine.RuleSet.DefaultServer,
-            engine.RuleSet.Operating);
+        new(engine.RuleSet with
+        {
+            Rules = engine.RuleSet.Rules
+                .Where(r => !(r.Source == RuleSource.User && r.Match == kind
+                    && string.Equals(r.Value, list, StringComparison.OrdinalIgnoreCase)))
+                .ToList(),
+        });
 
     /// <summary>
     /// Куда движок отправит соединение на этот адрес.

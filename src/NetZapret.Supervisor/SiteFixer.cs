@@ -834,8 +834,18 @@ public static class SiteFixer
         IProgress<string>? progress,
         CancellationToken cancellationToken)
     {
-        if (HostsEditor.Parse().FirstOrDefault(e => e.Enabled
-                && e.Names.Any(n => string.Equals(n, host, StringComparison.OrdinalIgnoreCase))) is { } pin)
+        HostsEntry? pin = null;
+        try
+        {
+            pin = HostsEditor.Parse().FirstOrDefault(e => e.Enabled
+                && e.Names.Any(n => string.Equals(n, host, StringComparison.OrdinalIgnoreCase)));
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            // Файл hosts заблокирован антивирусом или недоступен на чтение — идём к подбору резолвера.
+        }
+
+        if (pin is not null)
         {
             var unpin = $"{host} прибит в hosts к {pin.Address}, а этот адрес не работает. Маршрут тут не поможет — "
                 + "снимите пин на вкладке «Файл hosts» (или подберите новый). Маршрут не менял.";
@@ -1011,9 +1021,12 @@ public static class SiteFixer
         foreach (var address in entries[name].Take(3))
         {
             cancellationToken.ThrowIfCancellationRequested();
+            if (!System.Net.IPAddress.TryParse(address, out var ip))
+                continue;
+
             progress?.Report($"Пробую {name} на адресе самого сервиса {address}…");
 
-            var report = await BlockCheck.CheckAtAsync(name, System.Net.IPAddress.Parse(address), cancellationToken);
+            var report = await BlockCheck.CheckAtAsync(name, ip, cancellationToken);
             bool works = report.Kind == BlockKind.None;
 
             steps.Add(new($"пин сервиса {address}", works, Said(report), RouteTry.ServicePin));

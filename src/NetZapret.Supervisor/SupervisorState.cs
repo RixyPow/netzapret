@@ -134,7 +134,16 @@ public sealed record SupervisorState
         try
         {
             using var process = System.Diagnostics.Process.GetProcessById(SupervisorProcessId);
-            return !process.HasExited;
+            if (process.HasExited)
+                return false;
+
+            // Если процесс с этим PID стартовал заметно позже последнего снимка состояния,
+            // ОС уже переиспользовала номер PID после смерти супервизора или перезагрузки.
+            var reference = UpdatedAt != default ? UpdatedAt : StartedAt;
+            if (reference != default && process.StartTime.ToUniversalTime() > reference.UtcDateTime.AddSeconds(5))
+                return false;
+
+            return true;
         }
         catch (Exception ex) when (ex is ArgumentException or InvalidOperationException or System.ComponentModel.Win32Exception)
         {

@@ -206,16 +206,36 @@ int Where(string target)
 // Решение целиком в SiteFixer; здесь только вывод.
 async Task<int> Fix(string target)
 {
-    var result = await NetZapret.Supervisor.SiteFixer.FixAsync(
-        target, new Progress<string>(Console.WriteLine), CancellationToken.None);
+    using var stop = new CancellationTokenSource();
+    ConsoleCancelEventHandler onCancel = (_, e) =>
+    {
+        e.Cancel = true;
+        stop.Cancel();
+    };
+    Console.CancelKeyPress += onCancel;
 
-    foreach (var step in result.Steps)
-        Console.WriteLine($"  {(step.Works ? "да " : "нет")}  {step.Path}: {step.Detail}");
+    try
+    {
+        var result = await NetZapret.Supervisor.SiteFixer.FixAsync(
+            target, new SyncProgress(Console.WriteLine), stop.Token);
 
-    Console.WriteLine();
-    Console.WriteLine(result.Summary);
+        foreach (var step in result.Steps)
+            Console.WriteLine($"  {(step.Works ? "да " : "нет")}  {step.Path}: {step.Detail}");
 
-    return result.Applied is null && result.Steps.All(s => !s.Works) ? 1 : 0;
+        Console.WriteLine();
+        Console.WriteLine(result.Summary);
+
+        return result.Applied is null && result.Steps.All(s => !s.Works) ? 1 : 0;
+    }
+    catch (OperationCanceledException) when (stop.IsCancellationRequested)
+    {
+        Console.WriteLine("отменено.");
+        return 130;
+    }
+    finally
+    {
+        Console.CancelKeyPress -= onCancel;
+    }
 }
 
 // Как движок спрашивает имена, и переключение — то же, что список на
@@ -340,7 +360,7 @@ async Task<int> Watch(List<string> options)
     {
         switch (options[i])
         {
-            case "--seconds" when i + 1 < options.Count && int.TryParse(options[i + 1], out var s) && s > 0:
+            case "--seconds" when i + 1 < options.Count && int.TryParse(options[i + 1], out var s) && s is > 0 and <= 2_147_483:
                 seconds = s;
                 i++;
                 break;
@@ -771,4 +791,10 @@ int Unknown(string? said)
     Console.Error.WriteLine($"не знаю команды «{said}». Список: nz help");
 
     return 2;
+}
+
+/// <summary>Синхронный вывод шагов без очереди ThreadPool — не перемешивается с итогом в консоли.</summary>
+file sealed class SyncProgress(Action<string> report) : IProgress<string>
+{
+    public void Report(string value) => report(value);
 }

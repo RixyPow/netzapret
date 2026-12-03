@@ -212,12 +212,18 @@ public static class DiscordVoiceLearn
 
             try
             {
-                // Discord держит журнал открытым на запись — читаем, не мешая ему.
+                // Discord держит журнал открытым на запись — читаем построчно, отбирая
+                // только строки с соединениями, чтобы не держать в памяти десятки мегабайт.
                 using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
                 using var reader = new StreamReader(stream, Encoding.UTF8);
-                log.AppendLine(reader.ReadToEnd());
+
+                while (reader.ReadLine() is { } line)
+                {
+                    if (line.Contains("Creating connection to ", StringComparison.Ordinal))
+                        log.AppendLine(line);
+                }
             }
-            catch (IOException ex)
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
                 text.AppendLine($"    не читается: {ex.Message}");
             }
@@ -228,7 +234,15 @@ public static class DiscordVoiceLearn
         var listPath = At(ListPath);
         var rulesPath = At(UserRulesFile.DefaultPath);
         var list = File.Exists(listPath) ? File.ReadAllLines(listPath) : [];
-        var rules = File.Exists(rulesPath) ? RulesShare.Read(rulesPath) : [];
+        IReadOnlyList<UserRuleEntry> rules;
+        try
+        {
+            rules = File.Exists(rulesPath) ? RulesShare.Read(rulesPath) : [];
+        }
+        catch (Exception ex) when (ex is RuleConfigurationException or IOException or UnauthorizedAccessException)
+        {
+            rules = [];
+        }
         bool vpn = RoutedToVpn(rules);
         bool learn = AppSettings.Load(At(AppSettings.DefaultPath)).LearnDiscordVoice;
 

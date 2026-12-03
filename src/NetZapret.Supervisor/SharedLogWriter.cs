@@ -80,6 +80,18 @@ public sealed class SharedLogWriter : TextWriter
 
     public override void Write(char value) => Write(value.ToString());
 
+    public override void Write(char[] buffer, int index, int count)
+    {
+        if (count > 0)
+            Write(new string(buffer, index, count));
+    }
+
+    public override void Write(ReadOnlySpan<char> buffer)
+    {
+        if (buffer.Length > 0)
+            Write(new string(buffer));
+    }
+
     public override void WriteLine(string? value) => Write((value ?? string.Empty) + Environment.NewLine);
 
     public override void WriteLine() => Write(Environment.NewLine);

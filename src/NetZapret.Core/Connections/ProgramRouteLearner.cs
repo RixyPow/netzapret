@@ -93,7 +93,7 @@ public sealed class ProgramRouteLearner
 
         public required string AddressesList { get; init; }
 
-        public List<string> Domains { get; } = [];
+        public HashSet<string> Domains { get; } = new(StringComparer.OrdinalIgnoreCase);
         public List<IpCidrRange> Networks { get; } = [];
     }
 
@@ -134,7 +134,7 @@ public sealed class ProgramRouteLearner
 
             if (Host(connection.Hostname) is { } host)
             {
-                if (known.DomainsList is not { } domains || known.Domains.Any(d => Covers(d, host)))
+                if (known.DomainsList is not { } domains || IsCovered(known.Domains, host))
                     return null;
 
                 ProgramRoutes.Append(domains, host, _root);
@@ -193,10 +193,26 @@ public sealed class ProgramRouteLearner
             : host;
     }
 
-    /// <summary>Строка списка — зона: покрывает и само имя, и его поддомены.</summary>
-    private static bool Covers(string zone, string host) =>
-        string.Equals(zone, host, StringComparison.OrdinalIgnoreCase)
-        || host.EndsWith("." + zone, StringComparison.OrdinalIgnoreCase);
+    /// <summary>Проверяет за O(глубина поддоменов), покрыт ли домен или любой его родитель множеством зон.</summary>
+    private static bool IsCovered(HashSet<string> zones, string host)
+    {
+        if (zones.Count == 0)
+            return false;
+
+        if (zones.Contains(host))
+            return true;
+
+        int dot = host.IndexOf('.');
+        while (dot >= 0 && dot + 1 < host.Length)
+        {
+            if (zones.Contains(host[(dot + 1)..]))
+                return true;
+
+            dot = host.IndexOf('.', dot + 1);
+        }
+
+        return false;
+    }
 
     private void Read()
     {
@@ -213,8 +229,11 @@ public sealed class ProgramRouteLearner
                 AddressesList = ProgramRoutes.AddressesPath(route.Program),
             };
 
-            entry.Domains.AddRange(ProgramRoutes.Entries(entry.DomainsList, _root)
-                .Where(d => AddressInput.Normalize(d) is null));
+            foreach (var domain in ProgramRoutes.Entries(entry.DomainsList, _root))
+            {
+                if (AddressInput.Normalize(domain) is null)
+                    entry.Domains.Add(domain);
+            }
 
             ReadNetworks(entry);
             known[route.Program] = entry;

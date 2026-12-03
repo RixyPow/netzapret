@@ -133,7 +133,9 @@ public sealed class EtwConnectionSource : IConnectionEventSource
                 // в той же сессии, что и ядерный. Одна сессия проще в уборке,
                 // и порядок событий между провайдерами сохраняется, а он важен:
                 // ответ DNS должен успеть записаться до события о соединении.
-                session.EnableProvider(DnsClientProvider);
+                // Событие 3008 (DNS_QUERY_COMPLETE) имеет уровень Informational:
+                // ограничение уровня отсекает поток Verbose-событий до Dynamic.All.
+                session.EnableProvider(DnsClientProvider, TraceEventLevel.Informational);
                 session.Source.Dynamic.All += OnDynamicEvent;
             }
 
@@ -241,62 +243,117 @@ public sealed class EtwConnectionSource : IConnectionEventSource
         }
     }
 
-    private void OnTcpConnect(TcpIpConnectTraceData data) =>
-        Publish(ProtocolKind.Tcp, data.ProcessID, data.saddr, (ushort)data.sport, data.daddr, (ushort)data.dport);
-
-    private void OnTcpConnectV6(TcpIpV6ConnectTraceData data) =>
-        Publish(ProtocolKind.Tcp, data.ProcessID, data.saddr, (ushort)data.sport, data.daddr, (ushort)data.dport);
-
-    private void OnUdpSend(UdpIpTraceData data) =>
-        Publish(ProtocolKind.Udp, data.ProcessID, data.saddr, (ushort)data.sport, data.daddr, (ushort)data.dport);
-
-    private void OnUdpSendV6(UpdIpV6TraceData data) =>
-        Publish(ProtocolKind.Udp, data.ProcessID, data.saddr, (ushort)data.sport, data.daddr, (ushort)data.dport);
-
-    private void Publish(
-        ProtocolKind protocol,
-        int processId,
-        IPAddress localAddress,
-        ushort localPort,
-        IPAddress remoteAddress,
-        ushort remotePort)
+    private void OnTcpConnect(TcpIpConnectTraceData data)
     {
         try
         {
-            bool loopback = IPAddress.IsLoopback(remoteAddress);
-            if (_options.SkipLoopback && loopback)
+            var remote = data.daddr;
+            if (!TryPrepare(ProtocolKind.Tcp, data.ProcessID, remote, (ushort)data.dport, out var loopback))
                 return;
 
-            if (protocol == ProtocolKind.Udp && !ShouldReportUdp(processId, remoteAddress, remotePort))
-            {
-                Interlocked.Increment(ref _suppressedUdpCount);
-                return;
-            }
-
-            Interlocked.Increment(ref _receivedCount);
-
-            var connection = new ConnectionEvent
-            {
-                Timestamp = DateTimeOffset.Now,
-                Protocol = protocol,
-                LocalAddress = localAddress,
-                LocalPort = localPort,
-                RemoteAddress = remoteAddress,
-                RemotePort = remotePort,
-                ExecutablePath = _imageResolver.Resolve(processId),
-                ProcessId = processId,
-                Hostname = _dnsNames.Resolve(remoteAddress),
-                Direction = ConnectionDirection.Outbound,
-                IsLoopback = loopback,
-                Verdict = ObservedVerdict.Allowed,
-            };
-
-            _channel.Writer.TryWrite(connection);
+            PublishPrepared(ProtocolKind.Tcp, data.ProcessID, data.saddr, (ushort)data.sport, remote, (ushort)data.dport, loopback);
         }
         catch (Exception)
         {
             // Колбэк ETW: исключение отсюда убило бы поток обработки сессии.
         }
+    }
+
+    private void OnTcpConnectV6(TcpIpV6ConnectTraceData data)
+    {
+        try
+        {
+            var remote = data.daddr;
+            if (!TryPrepare(ProtocolKind.Tcp, data.ProcessID, remote, (ushort)data.dport, out var loopback))
+                return;
+
+            PublishPrepared(ProtocolKind.Tcp, data.ProcessID, data.saddr, (ushort)data.sport, remote, (ushort)data.dport, loopback);
+        }
+        catch (Exception)
+        {
+        }
+    }
+
+    private void OnUdpSend(UdpIpTraceData data)
+    {
+        try
+        {
+            // Проверяем loopback и подавление UDP до чтения data.saddr:
+            // это убирает выделение IPAddress на каждой подавленной датаграмме.
+            var remote = data.daddr;
+            if (!TryPrepare(ProtocolKind.Udp, data.ProcessID, remote, (ushort)data.dport, out var loopback))
+                return;
+
+            PublishPrepared(ProtocolKind.Udp, data.ProcessID, data.saddr, (ushort)data.sport, remote, (ushort)data.dport, loopback);
+        }
+        catch (Exception)
+        {
+        }
+    }
+
+    private void OnUdpSendV6(UpdIpV6TraceData data)
+    {
+        try
+        {
+            var remote = data.daddr;
+            if (!TryPrepare(ProtocolKind.Udp, data.ProcessID, remote, (ushort)data.dport, out var loopback))
+                return;
+
+            PublishPrepared(ProtocolKind.Udp, data.ProcessID, data.saddr, (ushort)data.sport, remote, (ushort)data.dport, loopback);
+        }
+        catch (Exception)
+        {
+        }
+    }
+
+    private bool TryPrepare(
+        ProtocolKind protocol,
+        int processId,
+        IPAddress remoteAddress,
+        ushort remotePort,
+        out bool loopback)
+    {
+        loopback = IPAddress.IsLoopback(remoteAddress);
+        if (_options.SkipLoopback && loopback)
+            return false;
+
+        if (protocol == ProtocolKind.Udp && !ShouldReportUdp(processId, remoteAddress, remotePort))
+        {
+            Interlocked.Increment(ref _suppressedUdpCount);
+            return false;
+        }
+
+        return true;
+    }
+
+    private void PublishPrepared(
+        ProtocolKind protocol,
+        int processId,
+        IPAddress localAddress,
+        ushort localPort,
+        IPAddress remoteAddress,
+        ushort remotePort,
+        bool loopback)
+    {
+        Interlocked.Increment(ref _receivedCount);
+
+        var connection = new ConnectionEvent
+        {
+            Timestamp = DateTimeOffset.Now,
+            Protocol = protocol,
+            LocalAddress = localAddress,
+            LocalPort = localPort,
+            RemoteAddress = remoteAddress,
+            RemotePort = remotePort,
+            ExecutablePath = _imageResolver.Resolve(processId),
+            ProcessId = processId,
+            Hostname = _dnsNames.Resolve(remoteAddress),
+            Direction = ConnectionDirection.Outbound,
+            IsLoopback = loopback,
+            Verdict = ObservedVerdict.Allowed,
+        };
+
+        _channel.Writer.TryWrite(connection);
     }
 
     private bool ShouldReportUdp(int processId, IPAddress remoteAddress, ushort remotePort)
@@ -329,20 +386,30 @@ public sealed class EtwConnectionSource : IConnectionEventSource
     public IAsyncEnumerable<ConnectionEvent> ReadEventsAsync(CancellationToken cancellationToken) =>
         _channel.Reader.ReadAllAsync(cancellationToken);
 
-    public ValueTask DisposeAsync()
+    public async ValueTask DisposeAsync()
     {
         if (Interlocked.Exchange(ref _disposed, 1) != 0)
-            return ValueTask.CompletedTask;
+            return;
 
-        // Останавливает ETW-сессию и разблокирует Process() на потоке-насосе.
+        // Останавливает ETW-сессию и ждёт поток-насос вне вызывающего потока,
+        // чтобы UI-поток при остановке наблюдения не блокировался на Join до 3 секунд.
         var session = Interlocked.Exchange(ref _session, null);
-        session?.Dispose();
-
         var pump = Interlocked.Exchange(ref _pumpThread, null);
-        pump?.Join(TimeSpan.FromSeconds(3));
+
+        if (session is not null || pump is not null)
+        {
+            await Task.Run(() =>
+            {
+                try { session?.Stop(noThrow: true); }
+                catch (Exception) { }
+
+                pump?.Join(TimeSpan.FromSeconds(3));
+
+                try { session?.Dispose(); }
+                catch (Exception) { }
+            }).ConfigureAwait(false);
+        }
 
         _channel.Writer.TryComplete();
-
-        return ValueTask.CompletedTask;
     }
 }

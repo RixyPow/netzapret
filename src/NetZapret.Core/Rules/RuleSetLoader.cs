@@ -306,12 +306,11 @@ public static class RuleSetLoader
             {
                 return File.ReadAllText(path);
             }
-            catch (IOException ex) when (attempt < 4 && File.Exists(path))
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException && attempt < 4 && File.Exists(path))
             {
                 Thread.Sleep(40);
-                _ = ex;
             }
-            catch (IOException ex)
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
                 throw new RuleConfigurationException($"Не удалось прочитать {path}: {ex.Message}", ex);
             }

@@ -211,10 +211,27 @@ public sealed record WatchEntry(
         ["co", "com", "net", "org", "gov", "edu", "ac", "or", "ne", "go", "msk", "spb"];
 
     /// <summary>Имя без порта; <c>null</c> — имя не узнано.</summary>
-    public string? Host => Endpoint == Address ? null : Endpoint[..Endpoint.LastIndexOf(':')];
+    public string? Host
+    {
+        get
+        {
+            if (Endpoint == Address)
+                return null;
+
+            var colon = Endpoint.LastIndexOf(':');
+            return colon >= 0 ? Endpoint[..colon] : Endpoint;
+        }
+    }
 
     /// <summary>Адрес без порта и без скобок IPv6.</summary>
-    public string Ip => Address[..Address.LastIndexOf(':')].Trim('[', ']');
+    public string Ip
+    {
+        get
+        {
+            var colon = Address.LastIndexOf(':');
+            return (colon >= 0 ? Address[..colon] : Address).Trim('[', ']');
+        }
+    }
 
     /// <summary>
     /// Имена для пункта «Домены» кнопки «Скопировать»: каждое один раз, по алфавиту.

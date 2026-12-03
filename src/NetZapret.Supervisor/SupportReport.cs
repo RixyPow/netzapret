@@ -196,11 +196,15 @@ public static class SupportReport
         // Журнал — целиком, не выдержкой: соединение ищут по времени жалобы,
         // и оно может быть в любом месте файла.
         var watch = At(root, ConnectionWatch.DefaultJournal);
+        var watch1Text = Read(watch + ".1");
+        var watchText = Read(watch);
         parts.Add(("watch-summary.txt", Core.Connections.WatchEntry.Summarize(
-            (Read(watch + ".1") ?? string.Empty).Split('\n').Concat((Read(watch) ?? string.Empty).Split('\n'))
+            (watch1Text ?? string.Empty).Split('\n').Concat((watchText ?? string.Empty).Split('\n'))
                 .Select(l => l.TrimEnd('\r')))));
-        AddFile(parts, "watch.1.log", watch + ".1");
-        AddFile(parts, "watch.log", watch);
+        if (watch1Text is not null)
+            parts.Add(("watch.1.log", watch1Text));
+        if (watchText is not null)
+            parts.Add(("watch.log", watchText));
 
         // Автонастройка YouTube: замеры с таблицей узлов, решения, записи, «было → стало»,
         // откаты (YoutubeTuneLog, 14.11) — без него жалобу «после неё стало хуже» не разобрать.
@@ -243,7 +247,11 @@ public static class SupportReport
         var folder = directory ?? At(root, DefaultDirectory);
         Directory.CreateDirectory(folder);
 
-        var path = Path.GetFullPath(Path.Combine(folder, $"netzapret-report-{when:yyyyMMdd-HHmmss}.zip"));
+        var baseName = $"netzapret-report-{when:yyyyMMdd-HHmmss}";
+        var path = Path.GetFullPath(Path.Combine(folder, $"{baseName}.zip"));
+
+        for (int suffix = 2; File.Exists(path); suffix++)
+            path = Path.GetFullPath(Path.Combine(folder, $"{baseName}-{suffix}.zip"));
 
         var writtenNames = new List<string>(parts.Count);
         var seenNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);

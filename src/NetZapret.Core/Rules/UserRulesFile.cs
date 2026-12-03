@@ -101,7 +101,7 @@ public sealed class UserRulesFile
 
             return new UserRulesFile(target, entries);
         }
-        catch (RuleConfigurationException ex) when (ex.InnerException is not IOException)
+        catch (RuleConfigurationException ex) when (ex.InnerException is not (IOException or UnauthorizedAccessException))
         {
             // Испорченный файл не должен мешать работе, но и пропадать
             // не должен: следующее сохранение перезаписало бы его пустым,

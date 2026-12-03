@@ -35,10 +35,28 @@ public static class OwnLists
     /// <summary>Путь списка с этим названием — значение правила.</summary>
     public static string PathFor(string name) => Folder + name + ".txt";
 
-    /// <summary>Свой ли это список.</summary>
-    public static bool IsOwn(string? value) =>
-        value is not null
-        && value.Replace('\\', '/').StartsWith(Folder, StringComparison.OrdinalIgnoreCase);
+    /// <summary>Свой ли это список (без обхода каталога через «..» и абсолютных путей).</summary>
+    public static bool IsOwn(string? value)
+    {
+        if (string.IsNullOrWhiteSpace(value))
+            return false;
+
+        var normalized = value.Replace('\\', '/');
+        if (!normalized.StartsWith(Folder, StringComparison.OrdinalIgnoreCase))
+            return false;
+
+        var rest = normalized[Folder.Length..];
+        if (rest.Length == 0 || rest.StartsWith('/') || rest.Contains(':'))
+            return false;
+
+        foreach (var segment in rest.Split('/'))
+        {
+            if (segment.Length == 0 || segment is "." or "..")
+                return false;
+        }
+
+        return true;
+    }
 
     /// <summary>Название списка — имя файла без расширения.</summary>
     public static string NameOf(string value) =>
@@ -72,7 +90,7 @@ public static class OwnLists
 
     /// <summary>Есть ли уже список с таким названием.</summary>
     public static bool Exists(string name, string? root = null) =>
-        File.Exists(Full(PathFor(name), root));
+        TryFull(PathFor(name), root, out var full) && File.Exists(full);
 
     /// <summary>
     /// Заводит список с названием <paramref name="name"/> и именами в нём.
@@ -88,7 +106,8 @@ public static class OwnLists
     public static string Create(string name, IEnumerable<string> domains, string? root = null)
     {
         var value = PathFor(name);
-        var full = Full(value, root);
+        if (!TryFull(value, root, out var full))
+            throw new ArgumentException($"Недопустимое название списка «{name}».", nameof(name));
 
         if (File.Exists(full))
             throw new IOException($"Список «{name}» уже есть.");
@@ -124,9 +143,7 @@ public static class OwnLists
     {
         try
         {
-            var full = Full(value, root);
-
-            if (!File.Exists(full))
+            if (!TryFullReadable(value, root, out var full) || !File.Exists(full))
                 return [];
 
             return File.ReadAllLines(full)
@@ -224,13 +241,11 @@ public static class OwnLists
     /// <summary>Удаляет файл своего списка; чужой путь не трогает.</summary>
     public static void Delete(string value, string? root = null)
     {
-        if (!IsOwn(value))
+        if (!TryFull(value, root, out var full))
             return;
 
         try
         {
-            var full = Full(value, root);
-
             if (File.Exists(full))
                 File.Delete(full);
         }
@@ -242,6 +257,75 @@ public static class OwnLists
         }
     }
 
-    private static string Full(string value, string? root) =>
-        System.IO.Path.GetFullPath(System.IO.Path.Combine(root ?? Directory.GetCurrentDirectory(), value));
+    private static bool TryFull(string value, string? root, out string full)
+    {
+        full = string.Empty;
+
+        if (!IsOwn(value))
+            return false;
+
+        try
+        {
+            var baseRoot = System.IO.Path.GetFullPath(root ?? Directory.GetCurrentDirectory());
+            var ownRoot = System.IO.Path.GetFullPath(System.IO.Path.Combine(baseRoot, Folder));
+
+            if (!ownRoot.EndsWith(System.IO.Path.DirectorySeparatorChar))
+                ownRoot += System.IO.Path.DirectorySeparatorChar;
+
+            var candidate = System.IO.Path.GetFullPath(System.IO.Path.Combine(baseRoot, value));
+
+            if (!candidate.StartsWith(ownRoot, StringComparison.OrdinalIgnoreCase))
+                return false;
+
+            full = candidate;
+            return true;
+        }
+        catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException)
+        {
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// Безопасное разрешение пути для чтения списка (<see cref="Names"/>):
+    /// допускает не только <c>config/lists/own/</c>, но и списки программ/каталога внутри корня,
+    /// при этом запрещает переходы «..», абсолютные пути и выход за пределы корня.
+    /// </summary>
+    private static bool TryFullReadable(string value, string? root, out string full)
+    {
+        full = string.Empty;
+
+        if (string.IsNullOrWhiteSpace(value))
+            return false;
+
+        var normalized = value.Replace('\\', '/');
+        if (normalized.StartsWith('/') || normalized.Contains(':'))
+            return false;
+
+        foreach (var segment in normalized.Split('/'))
+        {
+            if (segment.Length == 0 || segment is "." or "..")
+                return false;
+        }
+
+        try
+        {
+            var baseRoot = System.IO.Path.GetFullPath(root ?? Directory.GetCurrentDirectory());
+            var baseWithSep = baseRoot.EndsWith(System.IO.Path.DirectorySeparatorChar)
+                ? baseRoot
+                : baseRoot + System.IO.Path.DirectorySeparatorChar;
+
+            var candidate = System.IO.Path.GetFullPath(System.IO.Path.Combine(baseRoot, value));
+
+            if (!candidate.StartsWith(baseWithSep, StringComparison.OrdinalIgnoreCase))
+                return false;
+
+            full = candidate;
+            return true;
+        }
+        catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException)
+        {
+            return false;
+        }
+    }
 }

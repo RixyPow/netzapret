@@ -3,6 +3,7 @@ using System.Diagnostics;
 using System.Net;
 using System.Text;
 using System.Text.Json.Nodes;
+using NetZapret.Core.Connections;
 using NetZapret.Core.Mods;
 using NetZapret.Core.Rules;
 using NetZapret.Core.Themes;
@@ -861,6 +862,108 @@ public sealed class OptimizationFixesTests
             Assert.Equal("02.12.2026", loaded.SnapshotDate);
             Assert.Equal("Handcrafted", loaded.Services[0].Name);
             Assert.Equal("FromSnapshot", loaded.Services[1].Name);
+        }
+        finally
+        {
+            try { Directory.Delete(dir, recursive: true); } catch { }
+        }
+    }
+
+    [Fact]
+    public void OwnLists_rejects_traversal_and_escape_paths()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), "nz-test-own-escape-" + Guid.NewGuid().ToString("N"));
+        var lists = Path.Combine(dir, "config", "lists");
+        var own = Path.Combine(lists, "own");
+        Directory.CreateDirectory(own);
+
+        try
+        {
+            var victim = Path.Combine(lists, "victim.txt");
+            File.WriteAllText(victim, "secret.example\n", Encoding.UTF8);
+
+            Assert.False(OwnLists.IsOwn("config/lists/own/../victim.txt"));
+            Assert.False(OwnLists.IsOwn("config/lists/own/./ok.txt"));
+            Assert.False(OwnLists.IsOwn("config/lists/own//ok.txt"));
+            Assert.False(OwnLists.IsOwn("config/lists/own/C:evil.txt"));
+            Assert.True(OwnLists.IsOwn("config/lists/own/good.txt"));
+
+            Assert.Empty(OwnLists.Names("config/lists/own/../victim.txt", dir));
+            OwnLists.Delete("config/lists/own/../victim.txt", dir);
+            Assert.True(File.Exists(victim), "Delete не должен выходить за пределы config/lists/own/.");
+
+            Assert.Throws<ArgumentException>(() => OwnLists.Create("../victim", ["a.example"], dir));
+            Assert.False(OwnLists.Exists("../victim", dir));
+        }
+        finally
+        {
+            try { Directory.Delete(dir, recursive: true); } catch { }
+        }
+    }
+
+    [Fact]
+    public void SupervisorState_rejects_recycled_pid_older_than_current_process()
+    {
+        var stale = new SupervisorState
+        {
+            SupervisorProcessId = Environment.ProcessId,
+            StartedAt = new DateTimeOffset(2020, 1, 1, 0, 0, 0, TimeSpan.Zero),
+            UpdatedAt = new DateTimeOffset(2020, 1, 1, 0, 5, 0, TimeSpan.Zero),
+            Services = [],
+        };
+
+        Assert.False(stale.IsSupervisorAlive());
+    }
+
+    [Fact]
+    public void WatchEntry_handles_missing_colon_and_ConnectionEvent_caches_executable_name()
+    {
+        var entry = new WatchEntry(
+            DateTimeOffset.UtcNow, WatchRoute.Direct, "TCP", "app.exe", "example.com", "1.2.3.4", "напрямую", false);
+        Assert.Equal("example.com", entry.Host);
+        Assert.Equal("1.2.3.4", entry.Ip);
+
+        var ev = new ConnectionEvent
+        {
+            Timestamp = DateTimeOffset.UtcNow,
+            Protocol = ProtocolKind.Tcp,
+            RemoteAddress = IPAddress.Parse("1.2.3.4"),
+            RemotePort = 443,
+            ExecutablePath = @"C:\Program Files\Demo\demo.exe",
+        };
+        Assert.Equal("demo.exe", ev.ExecutableName);
+        Assert.Same(ev.ExecutableName, ev.ExecutableName);
+    }
+
+    [Fact]
+    public void SharedLogWriter_bulk_writes_and_SupportReport_disambiguates_same_second_zip()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), "nz-test-f1-" + Guid.NewGuid().ToString("N"));
+        var reports = Path.Combine(dir, "reports");
+        Directory.CreateDirectory(dir);
+
+        try
+        {
+            var logPath = Path.Combine(dir, "shared.log");
+            using (var writer = SharedLogWriter.TryOpen(logPath))
+            {
+                Assert.NotNull(writer);
+                writer!.Write("abcDEFghi".ToCharArray(), 3, 3);
+                writer.Write("123".AsSpan());
+                writer.WriteLine();
+            }
+
+            var content = File.ReadAllText(logPath, Encoding.UTF8);
+            Assert.Contains("DEF123", content, StringComparison.Ordinal);
+
+            var stamp = new DateTime(2026, 12, 3, 11, 30, 0);
+            var first = SupportReport.Create("1.7.0-test", directory: reports, root: dir, now: stamp, machine: false);
+            var second = SupportReport.Create("1.7.0-test", directory: reports, root: dir, now: stamp, machine: false);
+
+            Assert.NotEqual(first.Path, second.Path);
+            Assert.True(File.Exists(first.Path));
+            Assert.True(File.Exists(second.Path));
+            Assert.EndsWith("-2.zip", second.Path, StringComparison.OrdinalIgnoreCase);
         }
         finally
         {

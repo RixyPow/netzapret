@@ -184,18 +184,49 @@ public static class NetworkSnapshot
     private static IEnumerable<string> Resolution()
     {
         using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(4) };
-        var lines = new List<string>();
 
-        foreach (var name in Probes)
+        // Параллельный опрос всех имён с собственным CancellationToken:
+        // общий предел падает с ~39 с до ~8 с, а http не закрывается до отмены задач DoH.
+        var tasks = Probes.Select(async name =>
         {
-            var system = Wait(Task.Run(() => Dns.GetHostAddressesAsync(name)), TimeSpan.FromSeconds(5));
-            var honest = Wait(DohResolver.CandidatesAsync(name, http, CancellationToken.None), TimeSpan.FromSeconds(8));
+            var systemTask = ResolveSystemAsync(name);
+            var honestTask = ResolveHonestAsync(name, http);
+            await Task.WhenAll(systemTask, honestTask).ConfigureAwait(false);
 
-            lines.Add($"{name}: система — {Shown(system?.Where(a => a.AddressFamily == AddressFamily.InterNetwork).Select(a => a.ToString()))}; "
-                + $"DoH — {Shown(honest?.Take(4))}");
+            var system = systemTask.Result;
+            var honest = honestTask.Result;
+
+            return $"{name}: система — {Shown(system?.Where(a => a.AddressFamily == AddressFamily.InterNetwork).Select(a => a.ToString()))}; "
+                + $"DoH — {Shown(honest?.Take(4))}";
+        }).ToArray();
+
+        return Task.WhenAll(tasks).GetAwaiter().GetResult();
+    }
+
+    private static async Task<IPAddress[]?> ResolveSystemAsync(string name)
+    {
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        try
+        {
+            return await Dns.GetHostAddressesAsync(name, cts.Token).ConfigureAwait(false);
         }
+        catch (Exception)
+        {
+            return null;
+        }
+    }
 
-        return lines;
+    private static async Task<IReadOnlyList<string>?> ResolveHonestAsync(string name, HttpClient http)
+    {
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(8));
+        try
+        {
+            return await DohResolver.CandidatesAsync(name, http, cts.Token).ConfigureAwait(false);
+        }
+        catch (Exception)
+        {
+            return null;
+        }
     }
 
     /// <summary>Адреса с пометкой подмены: fakeip, петля, ноль — это не настоящий сайт.</summary>
@@ -213,18 +244,6 @@ public static class NetworkSnapshot
             IPAddress.TryParse(a, out var ip) && TunnelHealth.IsFakeIp(ip) ? a + " (подменный, TUN)"
             : a is "127.0.0.1" or "0.0.0.0" ? a + " (заглушка)"
             : a));
-    }
-
-    private static T? Wait<T>(Task<T> task, TimeSpan timeout) where T : class
-    {
-        try
-        {
-            return task.Wait(timeout) ? task.Result : null;
-        }
-        catch (Exception)
-        {
-            return null;
-        }
     }
 
     /// <summary>
@@ -445,8 +464,10 @@ public static class NetworkSnapshot
 
     private static void ReadTcpListeners(int family, IReadOnlySet<int> watchPorts, List<(int Port, string Bind, int Pid)> into)
     {
-        int size = 0;
         const int TcpTableOwnerPidListener = 3;
+        const uint ErrorInsufficientBuffer = 122;
+
+        int size = 0;
 
         // Первый вызов узнаёт размер буфера (ERROR_INSUFFICIENT_BUFFER = 122).
         _ = GetExtendedTcpTable(IntPtr.Zero, ref size, true, family, TcpTableOwnerPidListener, 0);
@@ -454,51 +475,68 @@ public static class NetworkSnapshot
         if (size <= 0)
             return;
 
-        var buffer = Marshal.AllocHGlobal(size);
-
-        try
+        // Между замером размера и чтением в системе могут открыться новые слушатели —
+        // даём небольшой запас и при 122 повторяем до 3 раз.
+        for (int attempt = 0; attempt < 3; attempt++)
         {
-            if (GetExtendedTcpTable(buffer, ref size, true, family, TcpTableOwnerPidListener, 0) != 0)
+            int alloc = size + 1024;
+            int requestSize = alloc;
+            var buffer = Marshal.AllocHGlobal(alloc);
+
+            try
+            {
+                uint status = GetExtendedTcpTable(buffer, ref requestSize, true, family, TcpTableOwnerPidListener, 0);
+
+                if (status == ErrorInsufficientBuffer)
+                {
+                    size = Math.Max(requestSize, alloc);
+                    continue;
+                }
+
+                if (status != 0)
+                    return;
+
+                int count = Marshal.ReadInt32(buffer, 0);
+
+                if (family == AfInet)
+                {
+                    // MIB_TCPROW_OWNER_PID: 6 uint = 24 байта (dwState, dwLocalAddr, dwLocalPort, dwRemoteAddr, dwRemotePort, dwOwningPid).
+                    for (int i = 0; i < count; i++)
+                    {
+                        int offset = 4 + i * 24;
+                        int port = ReadNetworkPort(Marshal.ReadInt32(buffer, offset + 8));
+
+                        if (!watchPorts.Contains(port))
+                            continue;
+
+                        var ip = ReadIpv4(buffer, offset + 4);
+                        int pid = Marshal.ReadInt32(buffer, offset + 20);
+                        into.Add((port, ip.ToString(), pid));
+                    }
+                }
+                else if (family == AfInet6)
+                {
+                    // MIB_TCP6ROW_OWNER_PID: LocalAddr(16) + Scope(4) + LocalPort(4) + RemoteAddr(16) + Scope(4) + RemotePort(4) + State(4) + Pid(4) = 56 байт.
+                    for (int i = 0; i < count; i++)
+                    {
+                        int offset = 4 + i * 56;
+                        int port = ReadNetworkPort(Marshal.ReadInt32(buffer, offset + 20));
+
+                        if (!watchPorts.Contains(port))
+                            continue;
+
+                        var ip = ReadIpv6(buffer, offset);
+                        int pid = Marshal.ReadInt32(buffer, offset + 52);
+                        into.Add((port, $"[{ip}]", pid));
+                    }
+                }
+
                 return;
-
-            int count = Marshal.ReadInt32(buffer, 0);
-
-            if (family == AfInet)
-            {
-                // MIB_TCPROW_OWNER_PID: 6 uint = 24 байта (dwState, dwLocalAddr, dwLocalPort, dwRemoteAddr, dwRemotePort, dwOwningPid).
-                for (int i = 0; i < count; i++)
-                {
-                    int offset = 4 + i * 24;
-                    int port = ReadNetworkPort(Marshal.ReadInt32(buffer, offset + 8));
-
-                    if (!watchPorts.Contains(port))
-                        continue;
-
-                    var ip = ReadIpv4(buffer, offset + 4);
-                    int pid = Marshal.ReadInt32(buffer, offset + 20);
-                    into.Add((port, ip.ToString(), pid));
-                }
             }
-            else if (family == AfInet6)
+            finally
             {
-                // MIB_TCP6ROW_OWNER_PID: LocalAddr(16) + Scope(4) + LocalPort(4) + RemoteAddr(16) + Scope(4) + RemotePort(4) + State(4) + Pid(4) = 56 байт.
-                for (int i = 0; i < count; i++)
-                {
-                    int offset = 4 + i * 56;
-                    int port = ReadNetworkPort(Marshal.ReadInt32(buffer, offset + 20));
-
-                    if (!watchPorts.Contains(port))
-                        continue;
-
-                    var ip = ReadIpv6(buffer, offset);
-                    int pid = Marshal.ReadInt32(buffer, offset + 52);
-                    into.Add((port, $"[{ip}]", pid));
-                }
+                Marshal.FreeHGlobal(buffer);
             }
-        }
-        finally
-        {
-            Marshal.FreeHGlobal(buffer);
         }
     }
 

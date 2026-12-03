@@ -145,23 +145,26 @@ public sealed class ConnectionWatch : IAsyncDisposable
             ObserveDns = true,
         });
 
+        RollingLog? log = null;
+
         try
         {
             source.Start();
+
+            log = journal is null ? null : new RollingLog(journal, JournalBytes, generations: 1);
+            var watch = new ConnectionWatch(source, engine, log, settings.DescribeMode(), Context(settings), learner);
+
+            log?.AppendLine(WatchEntry.Session(DateTimeOffset.Now,
+                $"{WatchEntry.Started}: режим «{watch.Mode}», правил {watch.RuleCount}"));
+
+            return watch;
         }
         catch
         {
+            log?.Dispose();
             source.DisposeAsync().AsTask().GetAwaiter().GetResult();
             throw;
         }
-
-        var log = journal is null ? null : new RollingLog(journal, JournalBytes, generations: 1);
-        var watch = new ConnectionWatch(source, engine, log, settings.DescribeMode(), Context(settings), learner);
-
-        log?.AppendLine(WatchEntry.Session(DateTimeOffset.Now,
-            $"{WatchEntry.Started}: режим «{watch.Mode}», правил {watch.RuleCount}"));
-
-        return watch;
     }
 
     /// <summary>Соединения по мере появления, с решением правил; каждое — в журнал.</summary>
