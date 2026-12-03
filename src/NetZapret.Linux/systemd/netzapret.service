@@ -19,6 +19,8 @@ StateDirectory=netzapret
 StateDirectoryMode=0700
 WorkingDirectory=/var/lib/netzapret
 Restart=on-failure
+# EX_CONFIG indicates a DNS conflict that requires profile or network changes.
+RestartPreventExitStatus=78
 RestartSec=3s
 NoNewPrivileges=true
 # sing-box needs readlink(/proc/PID/exe) for sockets owned by the desktop user.

@@ -1,5 +1,6 @@
 using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
+using NetZapret.Core;
 
 namespace NetZapret.Linux;
 
@@ -16,6 +17,11 @@ internal static class Program
         try
         {
             return await RunLinuxAsync(args);
+        }
+        catch (LinuxDnsConflictException error)
+        {
+            Console.Error.WriteLine(error.Message);
+            return LinuxDnsConflictException.ExitStatus;
         }
         catch (Exception error)
         {

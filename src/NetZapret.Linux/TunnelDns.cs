@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Text.Json;
+using NetZapret.Core;
 
 namespace NetZapret.Linux;
 
@@ -33,7 +34,7 @@ internal static class TunnelDns
         {
             var colon = line.IndexOf(':');
             if (colon >= 0 && !string.IsNullOrWhiteSpace(line[(colon + 1)..]))
-                throw new InvalidOperationException("В systemd-resolved уже настроены домены DNS. Отключите системный DNS NetZapret или устраните пересечение настроек.");
+                throw new LinuxDnsConflictException();
         }
     }
 

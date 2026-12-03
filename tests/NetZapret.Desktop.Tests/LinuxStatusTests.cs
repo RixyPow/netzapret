@@ -6,6 +6,15 @@ namespace NetZapret.Desktop.Tests;
 public sealed class LinuxStatusTests
 {
     [Fact]
+    public void DnsConflictIsShownInsteadOfTheGenericSystemdFailure()
+    {
+        var status = LinuxEngineController.ParseStatus("LoadState=loaded\nActiveState=failed\nResult=exit-code\nExecMainStatus=78");
+
+        Assert.Equal(EnginePhase.Failed, status.Phase);
+        Assert.Contains("systemd-resolved", status.Detail);
+    }
+
+    [Fact]
     public void ShowsOnlyTheEnginesDeclaredByTheReadyService()
     {
         var status = LinuxEngineController.ParseStatus("""

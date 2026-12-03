@@ -1,5 +1,6 @@
 using System.ComponentModel;
 using System.Diagnostics;
+using NetZapret.Core;
 
 namespace NetZapret.Desktop;
 
@@ -16,7 +17,7 @@ internal sealed class LinuxEngineController : IEngineController, IServiceProfile
     {
         try
         {
-            var command = await RunAsync(["show", "--all", "--property=LoadState,ActiveState,StatusText,Result", Unit],
+            var command = await RunAsync(["show", "--all", "--property=LoadState,ActiveState,StatusText,Result,ExecMainStatus", Unit],
                 TimeSpan.FromSeconds(5), token);
             var state = ParseStatus(command.Output);
             return command.Code == 0 || state.Phase is EnginePhase.Unavailable or EnginePhase.SetupRequired
@@ -31,8 +32,12 @@ internal sealed class LinuxEngineController : IEngineController, IServiceProfile
 
     public async Task StartAsync(CancellationToken token)
     {
-        await ChangeAsync("start", token);
-        RequireStarted(await ReadAsync(token));
+        var result = await RunAsync(["start", Unit], TimeSpan.FromSeconds(75), token);
+        var status = await ReadAsync(token);
+        if (result.Code != 0 && !(status.Phase == EnginePhase.Failed && status.Detail == LinuxDnsConflictException.Detail))
+            throw new InvalidOperationException(CommandError(result));
+
+        RequireStarted(status);
     }
 
     internal static void RequireStarted(EngineStatus status)
@@ -96,7 +101,7 @@ internal sealed class LinuxEngineController : IEngineController, IServiceProfile
             "inactive" => new(EnginePhase.Stopped, "Движки остановлены.", "Выключен", "Выключен"),
             "activating" or "reloading" => new(EnginePhase.Starting, "systemd запускает движки.", "—", "—"),
             "deactivating" => new(EnginePhase.Stopping, "systemd останавливает движки.", "—", "—"),
-            "failed" => new(EnginePhase.Failed, Failure(values.GetValueOrDefault("Result")), "—", "—"),
+            "failed" => new(EnginePhase.Failed, Failure(values.GetValueOrDefault("Result"), values.GetValueOrDefault("ExecMainStatus")), "—", "—"),
             _ => new(EnginePhase.Unknown, "Не удалось определить состояние службы.", "—", "—"),
         };
     }
@@ -112,8 +117,10 @@ internal sealed class LinuxEngineController : IEngineController, IServiceProfile
         return new(EnginePhase.Running, "Служба активна. Состояние отдельных движков недоступно.", "—", "—");
     }
 
-    private static string Failure(string? result) =>
-        string.IsNullOrEmpty(result) || result == "success"
+    private static string Failure(string? result, string? exitStatus) =>
+        result == "exit-code" && exitStatus == LinuxDnsConflictException.ExitStatus.ToString(System.Globalization.CultureInfo.InvariantCulture)
+            ? LinuxDnsConflictException.Detail
+            : string.IsNullOrEmpty(result) || result == "success"
             ? "Служба завершилась с ошибкой. Подробности в журнале systemd."
             : $"Служба завершилась с ошибкой ({result}). Подробности в журнале systemd.";
 

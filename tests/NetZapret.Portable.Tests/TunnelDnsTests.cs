@@ -25,7 +25,7 @@ public sealed class TunnelDnsTests
     public void RefusesToCompeteForDnsRouting(string domains, bool conflicts)
     {
         if (conflicts)
-            Assert.Throws<InvalidOperationException>(() => TunnelDns.EnsureExclusiveRouting(domains));
+            Assert.Throws<NetZapret.Core.LinuxDnsConflictException>(() => TunnelDns.EnsureExclusiveRouting(domains));
         else
             TunnelDns.EnsureExclusiveRouting(domains);
     }
