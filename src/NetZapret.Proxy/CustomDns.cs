@@ -60,7 +60,7 @@ public static class CustomDns
             var raw = JsonSerializer.Deserialize<List<Entry>>(File.ReadAllText(target), Json) ?? [];
 
             var list = raw
-                .Select(e => Build(e.Name, e.Address, e.DohName, e.DohPath, e.Secondary).Provider)
+                .Select(e => Build(e.Name, e.Address, e.DohName, e.DohPath, e.Secondary, e.Intermediary == true).Provider)
                 .OfType<DnsProvider>()
                 .ToList();
 
@@ -82,12 +82,17 @@ public static class CustomDns
     /// <param name="dohName">Имя в сертификате DoH; пусто — DoH нет.</param>
     /// <param name="dohPath">Путь DoH; пусто — <c>/dns-query</c>.</param>
     /// <param name="secondary">Второй адрес для обычного DNS; пусто — нет.</param>
+    /// <param name="intermediary">
+    /// Добавить также в живой список посредников («Маршруты» → «Пин посредника» и автозамена пинов).
+    /// Требует имени или ссылки DoH.
+    /// </param>
     public static (DnsProvider? Provider, string? Problem) Build(
         string? name,
         string? address,
         string? dohName,
         string? dohPath,
-        string? secondary = null)
+        string? secondary = null,
+        bool intermediary = false)
     {
         var title = name?.Trim() ?? string.Empty;
 
@@ -126,7 +131,13 @@ public static class CustomDns
         if (host is { Length: > 0 } && (!host.Contains('.') || host.Contains(' ')))
             return (null, "Имя для DoH — вида dns.example.com, без пути и пробелов.");
 
+        if (intermediary && string.IsNullOrEmpty(host))
+            return (null, "Для «Пина посредника» нужно имя или ссылка DoH (например dns.example.com): посредников NetZapret спрашивает по DoH.");
+
         var route = string.IsNullOrWhiteSpace(dohPath) ? "/dns-query" : "/" + dohPath.Trim().TrimStart('/');
+        var note = intermediary ? "свой · посредник для пинов"
+            : host is { Length: > 0 } ? "свой"
+            : "свой · без DoH — только для обзора";
 
         return (new DnsProvider(
             title,
@@ -134,8 +145,64 @@ public static class CustomDns
             TlsAddress: host is { Length: > 0 } ? ip.ToString() : null,
             TlsName: host is { Length: > 0 } ? host : null,
             DohPath: host is { Length: > 0 } ? route : null,
-            Note: host is { Length: > 0 } ? "свой" : "свой · без DoH — только для обзора",
-            Own: true), null);
+            Note: note,
+            Own: true,
+            Intermediary: intermediary), null);
+    }
+
+    /// <summary>
+    /// Собирает своего DoH-посредника из ввода пользователя: если IP-адрес не указан,
+    /// узнаёт IPv4 по имени DoH через честный резолвер (<see cref="DnsSurvey.HonestAsync"/>).
+    /// </summary>
+    public static async Task<(DnsProvider? Provider, string? Problem)> BuildIntermediaryAsync(
+        string? name,
+        string? dohInput,
+        string? address = null,
+        CancellationToken cancellationToken = default)
+    {
+        var rawDoh = dohInput?.Trim();
+
+        if (string.IsNullOrWhiteSpace(rawDoh))
+            return (null, "Укажите имя или ссылку DoH посредника, например https://dns.example.com/dns-query.");
+
+        var resolvedAddress = address?.Trim();
+
+        if (string.IsNullOrWhiteSpace(resolvedAddress))
+        {
+            var host = rawDoh.Trim('/').ToLowerInvariant();
+
+            if (host.Contains("://", StringComparison.Ordinal))
+            {
+                if (!Uri.TryCreate(host, UriKind.Absolute, out var link))
+                    return (null, "Ссылка DoH не разбирается — впишите адрес вида https://dns.example.com/dns-query или dns.example.com.");
+
+                host = link.Host;
+            }
+
+            if (string.IsNullOrEmpty(host) || !host.Contains('.') || host.Contains(' '))
+                return (null, "Имя для DoH — вида dns.example.com, без пробелов.");
+
+            var answer = await DnsSurvey.HonestAsync(host, DnsWire.TypeA, DnsSurvey.PhysicalInterface(), cancellationToken).ConfigureAwait(false);
+            var ipv4 = answer is { Code: 0 }
+                ? answer.Addresses.FirstOrDefault(ip => ip.AddressFamily == System.Net.Sockets.AddressFamily.InterNetwork)
+                : null;
+
+            if (ipv4 is null)
+                return (null, $"Не удалось узнать IPv4 для {host} — впишите IP-адрес посредника вручную.");
+
+            resolvedAddress = ipv4.ToString();
+        }
+
+        var title = string.IsNullOrWhiteSpace(name) ? rawDoh : name;
+
+        if (string.IsNullOrWhiteSpace(name) && Uri.TryCreate(
+                rawDoh.Contains("://", StringComparison.Ordinal) ? rawDoh : "https://" + rawDoh,
+                UriKind.Absolute, out var titleUri) && !string.IsNullOrEmpty(titleUri.Host))
+        {
+            title = titleUri.Host;
+        }
+
+        return Build(title, resolvedAddress, rawDoh, dohPath: null, secondary: null, intermediary: true);
     }
 
     /// <summary>
@@ -158,6 +225,7 @@ public static class CustomDns
             Secondary = provider.Udp.Count > 1 ? provider.Udp[1] : null,
             DohName = provider.TlsName,
             DohPath = provider.TlsName is null ? null : provider.DohPath,
+            Intermediary = provider.Intermediary ? true : null,
         });
 
         Write(target, entries);
@@ -207,6 +275,7 @@ public static class CustomDns
             File.WriteAllText(temp, JsonSerializer.Serialize(entries, Json), new UTF8Encoding(false));
             File.Move(temp, target, overwrite: true);
             temp = null;
+            Cache.TryRemove(Path.GetFullPath(target), out _);
         }
         finally
         {
@@ -233,5 +302,6 @@ public static class CustomDns
         public string? Secondary { get; set; }
         public string? DohName { get; set; }
         public string? DohPath { get; set; }
+        public bool? Intermediary { get; set; }
     }
 }

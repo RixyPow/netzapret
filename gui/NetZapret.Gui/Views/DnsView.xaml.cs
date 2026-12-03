@@ -1610,7 +1610,8 @@ public partial class DnsView : UserControl
     private async void OnAddOwn(object sender, RoutedEventArgs e)
     {
         var (provider, problem) = CustomDns.Build(
-            OwnName.Text, OwnAddress.Text, OwnDoh.Text, dohPath: null, OwnSecondary.Text);
+            OwnName.Text, OwnAddress.Text, OwnDoh.Text, dohPath: null, OwnSecondary.Text,
+            intermediary: OwnIntermediary.IsChecked == true);
 
         OwnStatus.Visibility = Visibility.Visible;
 
@@ -1656,8 +1657,12 @@ public partial class DnsView : UserControl
             var verdict = provider.TlsName is null
                 ? "Для туннеля не годится — нет DoH; в обзоре будет."
                 : doh
-                    ? "Можно выбрать строкой в списке выше."
-                    : "В список попал, но DoH не ответил — туннель через него не заработает, пока DoH молчит.";
+                    ? provider.Intermediary
+                        ? "Добавлен в список посредников («Маршруты» → «Пин посредника»); общий DNS не менялся."
+                        : "Можно выбрать строкой в списке выше."
+                    : provider.Intermediary
+                        ? "В список попал, но DoH не ответил — «Пин посредника» через него не заработает, пока DoH молчит."
+                        : "В список попал, но DoH не ответил — туннель через него не заработает, пока DoH молчит.";
 
             if (row.Spoofed > 0)
                 verdict += $" По UDP ответы подменены ({row.Spoofed}/{row.SpoofChecked}) — это оператор по дороге; пользуйтесь DoH.";
@@ -1668,6 +1673,7 @@ public partial class DnsView : UserControl
             OwnAddress.Clear();
             OwnSecondary.Clear();
             OwnDoh.Clear();
+            OwnIntermediary.IsChecked = false;
 
             Reload();
         }

@@ -136,6 +136,44 @@
 
                 <!-- Чей адрес прибивать: первый и единственный шаг окна. -->
                 <StackPanel x:Name="Sources">
+                    <gui:Card x:Name="AddRelayCard" Style="{StaticResource Card}" Padding="16,14" Margin="0,0,0,14"
+                              Visibility="Collapsed">
+                        <StackPanel>
+                            <StackPanel Orientation="Horizontal">
+                                <TextBlock Text="Свой DoH-посредник" FontWeight="SemiBold" VerticalAlignment="Center" />
+                                <ContentControl Style="{StaticResource Info}" Margin="2,0,0,0"
+                                                Content="Появится в списке посредников для отдельных маршрутов и автозамены пинов, не меняя общий DNS системы. Можно указать только ссылку DoH (IP узнаем сами) либо и IP, и имя DoH. Убрать можно на вкладке «DNS»." />
+                            </StackPanel>
+
+                            <Grid Margin="0,10,0,0">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="*" />
+                                </Grid.ColumnDefinitions>
+
+                                <TextBox Grid.Column="0" x:Name="RelayNameBox" Margin="0,0,8,0"
+                                         gui:Hint.Text="Название, например Мой посредник" />
+                                <TextBox Grid.Column="1" x:Name="RelayAddressBox"
+                                         gui:Hint.Text="IP-адрес — необязательно, узнаем сами" />
+                            </Grid>
+
+                            <Grid Margin="0,8,0,0">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="Auto" />
+                                </Grid.ColumnDefinitions>
+
+                                <TextBox Grid.Column="0" x:Name="RelayDohBox" Margin="0,0,8,0"
+                                         gui:Hint.Text="Имя или ссылка DoH, например https://dns.example.com/dns-query" />
+                                <Button Grid.Column="1" x:Name="RelaySaveButton" Style="{StaticResource Primary}"
+                                        Content="Проверить и добавить" Click="OnAddRelay" />
+                            </Grid>
+
+                            <TextBlock x:Name="RelayStatus" Style="{StaticResource Caption}" Margin="0,8,0,0"
+                                       TextWrapping="Wrap" Visibility="Collapsed" />
+                        </StackPanel>
+                    </gui:Card>
+
                     <TextBlock Text="Чей адрес поставить" FontWeight="SemiBold" Margin="2,0,0,10" />
 
                     <ItemsControl x:Name="SourceList">
@@ -175,12 +213,22 @@
             </StackPanel>
         </ScrollViewer>
 
-        <StackPanel Grid.Row="3" Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,16,0,0">
-            <Button x:Name="BackButton" Style="{StaticResource Ghost}" Content="К источникам"
-                    Click="OnBack" Margin="0,0,8,0" Visibility="Collapsed" />
-            <Button x:Name="PinChosenButton" Style="{StaticResource Primary}" Content="Выбрать отмеченное"
-                    Click="OnPinChosen" Margin="0,0,8,0" Visibility="Collapsed" />
-            <Button Style="{StaticResource Ghost}" Content="Отмена" IsCancel="True" Click="OnClose" />
-        </StackPanel>
+        <Grid Grid.Row="3" Margin="0,16,0,0">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="Auto" />
+                <ColumnDefinition Width="*" />
+            </Grid.ColumnDefinitions>
+
+            <Button Grid.Column="0" x:Name="AddRelayButton" Style="{StaticResource Ghost}"
+                    Content="+ Свой посредник" Click="OnToggleAddRelay" HorizontalAlignment="Left" />
+
+            <StackPanel Grid.Column="1" Orientation="Horizontal" HorizontalAlignment="Right">
+                <Button x:Name="BackButton" Style="{StaticResource Ghost}" Content="К источникам"
+                        Click="OnBack" Margin="0,0,8,0" Visibility="Collapsed" />
+                <Button x:Name="PinChosenButton" Style="{StaticResource Primary}" Content="Выбрать отмеченное"
+                        Click="OnPinChosen" Margin="0,0,8,0" Visibility="Collapsed" />
+                <Button Style="{StaticResource Ghost}" Content="Отмена" IsCancel="True" Click="OnClose" />
+            </StackPanel>
+        </Grid>
     </Grid>
 </Window>

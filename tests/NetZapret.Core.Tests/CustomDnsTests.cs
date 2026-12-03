@@ -114,4 +114,63 @@ public sealed class CustomDnsTests : IDisposable
         Assert.Equal(DnsSurvey.Providers.Count, DnsSurvey.All.Take(DnsSurvey.Providers.Count).Count());
         Assert.Equal("Google", DnsSurvey.All[0].Name);
     }
+
+    [Fact]
+    public void Custom_intermediary_requires_doh_and_appears_in_IntermediaryDns()
+    {
+        var (missingDoh, problem) = CustomDns.Build("Без DoH", "203.0.113.10", null, null, intermediary: true);
+        Assert.Null(missingDoh);
+        Assert.NotNull(problem);
+
+        var (regular, _) = CustomDns.Build("Обычный", "203.0.113.5", "dns.regular.example", null, intermediary: false);
+        var (relay1, err1) = CustomDns.Build("Мой посредник", "203.0.113.10", "https://dns.myproxy.example/custom-q", null, "203.0.113.11", intermediary: true);
+        var (relay2, err2) = CustomDns.Build("Второй на том же имени", "203.0.113.20", "dns.myproxy.example", null, intermediary: true);
+
+        Assert.Null(err1);
+        Assert.Null(err2);
+        Assert.True(relay1!.Intermediary);
+        Assert.Contains("посредник", relay1.Note);
+
+        CustomDns.Save(regular!, _file);
+        CustomDns.Save(relay1, _file);
+        CustomDns.Save(relay2!, _file);
+
+        var custom = IntermediaryDns.Custom(_file);
+        Assert.Equal(2, custom.Count);
+        Assert.All(custom, s => Assert.True(s.Own));
+
+        var first = custom[0];
+        Assert.Equal("Мой посредник", first.Name);
+        Assert.Equal("own-dns.myproxy.example", first.Key);
+        Assert.Equal("dns.myproxy.example", first.DohName);
+        Assert.Equal("/custom-q", first.Path);
+        Assert.Equal(["203.0.113.10", "203.0.113.11"], first.Fallback);
+
+        // Два посредника с общим именем DoH получают разные ключи без пробелов.
+        Assert.NotEqual(first.Key, custom[1].Key);
+        Assert.Equal(first.Key, HostsEditor.Via($"1.2.3.4 example.com # {HostsEditor.ViaMark}{first.Key}"));
+        Assert.Equal(custom[1].Key, HostsEditor.Via($"1.2.3.4 example.com # {HostsEditor.ViaMark}{custom[1].Key}"));
+
+        // В общем списке пользовательские посредники идут первыми, ByKey находит их по ключу.
+        var all = IntermediaryDns.All(_file);
+        Assert.Equal(first.Key, all[0].Key);
+        Assert.Equal(IntermediaryDns.BuiltIn.Count + 2, all.Count);
+        Assert.Equal("Мой посредник", IntermediaryDns.ByKey(first.Key, _file)?.Name);
+    }
+
+    [Fact]
+    public async Task BuildIntermediaryAsync_uses_doh_host_as_default_title()
+    {
+        var (empty, emptyProblem) = await CustomDns.BuildIntermediaryAsync(null, "   ", "203.0.113.10");
+        Assert.Null(empty);
+        Assert.NotNull(emptyProblem);
+
+        var (provider, problem) = await CustomDns.BuildIntermediaryAsync(null, "https://dns.myproxy.example/q", "203.0.113.10");
+        Assert.Null(problem);
+        Assert.NotNull(provider);
+        Assert.Equal("dns.myproxy.example", provider!.Name);
+        Assert.Equal("dns.myproxy.example", provider.TlsName);
+        Assert.Equal("/q", provider.DohPath);
+        Assert.True(provider.Intermediary);
+    }
 }

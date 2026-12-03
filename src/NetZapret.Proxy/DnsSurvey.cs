@@ -37,6 +37,10 @@ namespace NetZapret.Proxy;
 /// Адреса IPv6 для обычного DNS на 53 порту: вписываются в адаптер (<see cref="AdapterDns"/>),
 /// когда в сети есть глобальный IPv6, чтобы роутер не перебивал выбранный резолвер своим IPv6 DNS.
 /// </param>
+/// <param name="Intermediary">
+/// Использовать свой резолвер как живого DoH-посредника в «Маршрутах» → «Пин посредника»
+/// и в автозамене пинов (<see cref="IntermediaryDns"/>), не переводя на него весь DNS.
+/// </param>
 public sealed record DnsProvider(
     string Name,
     IReadOnlyList<string> Udp,
@@ -50,7 +54,8 @@ public sealed record DnsProvider(
     IReadOnlyList<string>? Services = null,
     bool AddressesByName = false,
     IReadOnlyList<string>? FormerAddresses = null,
-    IReadOnlyList<string>? UdpV6 = null)
+    IReadOnlyList<string>? UdpV6 = null,
+    bool Intermediary = false)
 {
     /// <summary>
     /// Годится ли в DNS туннеля: у sing-box апстрим — DoH по адресу.

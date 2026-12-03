@@ -803,6 +803,9 @@ public static class SupportReport
                 sb.Append($" · DoH {provider.TlsName}{dohPath}");
             }
 
+            if (provider.Intermediary)
+                sb.Append(" · посредник");
+
             sb.AppendLine();
         }
 

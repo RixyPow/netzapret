@@ -619,6 +619,10 @@
                                     Content="Проверить и добавить" Click="OnAddOwn" />
                         </Grid>
 
+                        <CheckBox x:Name="OwnIntermediary" Margin="0,10,0,0"
+                                  Content="Посредник для «Пина посредника» в «Маршрутах» (нужен DoH)"
+                                  ToolTip="Сервер появится в списке живых посредников при выборе «Пин посредника» для отдельных маршрутов и в автозамене пинов, не меняя общий DNS системы." />
+
                         <TextBlock x:Name="OwnStatus" Style="{StaticResource Caption}" Margin="0,8,0,0"
                                    TextWrapping="Wrap" Visibility="Collapsed" />
                     </StackPanel>

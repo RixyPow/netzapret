@@ -458,7 +458,7 @@ public partial class PinWindow : Window
             ? []
             : IntermediaryDns.Servers.Select(server => new SourceRow(
                 "now:" + server.Key,
-                server.Name + " — сейчас",
+                server.Own ? $"{server.Name} (свой) — сейчас" : server.Name + " — сейчас",
                 $"Спрашиваю по DoH, что он отдаёт {main}…",
                 live: true,
                 enabled: false)).ToList();
@@ -1165,6 +1165,75 @@ public partial class PinWindow : Window
         life.ThrowIfCancellationRequested();
 
         return found;
+    }
+
+    private void OnToggleAddRelay(object sender, RoutedEventArgs e)
+    {
+        bool open = AddRelayCard.Visibility != Visibility.Visible;
+        AddRelayCard.Visibility = open ? Visibility.Visible : Visibility.Collapsed;
+        RelayStatus.Visibility = Visibility.Collapsed;
+
+        if (open)
+            RelayDohBox.Focus();
+    }
+
+    private async void OnAddRelay(object sender, RoutedEventArgs e)
+    {
+        var token = _life.Token;
+        RelayStatus.Visibility = Visibility.Visible;
+        RelaySaveButton.IsEnabled = false;
+        RelayStatus.Text = "Проверяю посредника по DoH…";
+
+        try
+        {
+            var (provider, problem) = await CustomDns.BuildIntermediaryAsync(
+                RelayNameBox.Text, RelayDohBox.Text, RelayAddressBox.Text, token);
+
+            if (token.IsCancellationRequested || !IsLoaded)
+                return;
+
+            if (provider is null)
+            {
+                RelayStatus.Text = problem;
+                return;
+            }
+
+            var row = (await DnsSurvey.SurveyAllAsync([provider], cancellationToken: token)).Single();
+
+            if (token.IsCancellationRequested || !IsLoaded)
+                return;
+
+            if (row.DohMs is null)
+            {
+                var why = string.IsNullOrWhiteSpace(row.DohFailure) ? "нет ответа" : row.DohFailure;
+                RelayStatus.Text = $"{provider.Name} ({provider.TlsName}) не ответил по DoH: {why}. Не добавлен.";
+                return;
+            }
+
+            CustomDns.Save(provider);
+            ResolverVerdicts.Remember([row], DateTime.Now);
+
+            RelayNameBox.Clear();
+            RelayAddressBox.Clear();
+            RelayDohBox.Clear();
+            AddRelayCard.Visibility = Visibility.Collapsed;
+            Status.Text = $"Добавлен свой посредник «{provider.Name}» (DoH {row.DohMs:0} мс). Спрашиваю его сейчас…";
+
+            await FillAsync();
+        }
+        catch (OperationCanceledException)
+        {
+        }
+        catch (Exception ex)
+        {
+            if (IsLoaded && !token.IsCancellationRequested)
+                RelayStatus.Text = "Проверка не удалась: " + ex.GetBaseException().Message;
+        }
+        finally
+        {
+            if (IsLoaded)
+                RelaySaveButton.IsEnabled = true;
+        }
     }
 
     private void OnClose(object sender, RoutedEventArgs e) => Close();

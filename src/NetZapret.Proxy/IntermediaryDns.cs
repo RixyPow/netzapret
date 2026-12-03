@@ -11,13 +11,15 @@ namespace NetZapret.Proxy;
 /// <param name="RelayName">
 /// Служебное имя, на которое сервер отвечает адресом своего посредника; <c>null</c> — нет такого.
 /// </param>
+/// <param name="Own">Добавлен пользователем (<see cref="CustomDns"/>), а не встроен в код.</param>
 public sealed record Intermediary(
     string Name,
     string Key,
     string DohName,
     IReadOnlyList<string> Fallback,
     string Path = "/dns-query",
-    string? RelayName = null);
+    string? RelayName = null,
+    bool Own = false);
 
 /// <summary>Ответ одного сервера посредника на опрос автозамены.</summary>
 /// <param name="Names">Имя → адреса (вместе с контрольными именами).</param>
@@ -113,8 +115,8 @@ public sealed record RelayNow(
 /// </remarks>
 public static class IntermediaryDns
 {
-    /// <summary>Посредники в порядке доверия: кандидаты первого пробуются первыми.</summary>
-    public static IReadOnlyList<Intermediary> Servers { get; } =
+    /// <summary>Встроенные посредники в порядке доверия.</summary>
+    public static IReadOnlyList<Intermediary> BuiltIn { get; } =
     [
         // relay.check — служебное имя Zapret DNS: сервер отвечает на него адресом
         // своего посредника (с 26.11 — Нидерланды, 185.4.64.180; config/zapret_dns.py).
@@ -131,9 +133,99 @@ public static class IntermediaryDns
         new("WLRUS DNS", "wlrus", "dns.wlrus.cfd", ["95.85.240.254", "138.124.254.134"]),
     ];
 
+    /// <summary>
+    /// Все посредники в порядке доверия: пользовательские из <c>config/dns.user.json</c>
+    /// (с флагом <see cref="DnsProvider.Intermediary"/>) идут первыми, за ними встроенные.
+    /// </summary>
+    public static IReadOnlyList<Intermediary> Servers => All();
+
+    /// <summary>Свои DoH-посредники из пользовательского списка DNS.</summary>
+    public static IReadOnlyList<Intermediary> Custom(string? customDnsPath = null)
+    {
+        var custom = CustomDns.Load(customDnsPath)
+            .Where(p => p.Intermediary && !string.IsNullOrWhiteSpace(p.TlsName) && !string.IsNullOrWhiteSpace(p.TlsAddress))
+            .ToList();
+
+        if (custom.Count == 0)
+            return [];
+
+        var usedKeys = new HashSet<string>(BuiltIn.Select(s => s.Key), StringComparer.OrdinalIgnoreCase);
+        var result = new List<Intermediary>(custom.Count);
+
+        foreach (var provider in custom)
+        {
+            var fallback = new List<string> { provider.TlsAddress! };
+
+            foreach (var ip in provider.Udp)
+            {
+                if (!fallback.Contains(ip, StringComparer.OrdinalIgnoreCase))
+                    fallback.Add(ip);
+            }
+
+            var key = CustomKey(provider.TlsName!, provider.TlsAddress!, usedKeys);
+            usedKeys.Add(key);
+
+            result.Add(new Intermediary(
+                provider.Name,
+                key,
+                provider.TlsName!,
+                fallback,
+                string.IsNullOrWhiteSpace(provider.DohPath) ? "/dns-query" : provider.DohPath!,
+                RelayName: null,
+                Own: true));
+        }
+
+        return result;
+    }
+
+    /// <summary>Пользовательские DoH-посредники первыми, затем встроенные.</summary>
+    public static IReadOnlyList<Intermediary> All(string? customDnsPath = null)
+    {
+        var custom = Custom(customDnsPath);
+        return custom.Count == 0 ? BuiltIn : [.. custom, .. BuiltIn];
+    }
+
     /// <summary>Посредник по ключу профиля; <c>null</c> — ключ незнакомый.</summary>
-    public static Intermediary? ByKey(string? key) =>
-        key is null ? null : Servers.FirstOrDefault(s => string.Equals(s.Key, key, StringComparison.OrdinalIgnoreCase));
+    public static Intermediary? ByKey(string? key) => ByKey(key, null);
+
+    /// <summary>Посредник по ключу профиля с указанным путём к <c>dns.user.json</c> (для тестов).</summary>
+    public static Intermediary? ByKey(string? key, string? customDnsPath) =>
+        key is null ? null : All(customDnsPath).FirstOrDefault(s => string.Equals(s.Key, key, StringComparison.OrdinalIgnoreCase));
+
+    /// <summary>
+    /// Устойчивый ключ профиля для <c># nz:via=&lt;key&gt;</c> в hosts: латиница, цифры, точки и дефисы, без пробелов.
+    /// </summary>
+    internal static string CustomKey(string dohName, string address, IReadOnlySet<string> usedKeys)
+    {
+        static string Clean(string raw)
+        {
+            var chars = raw.ToLowerInvariant()
+                .Select(c => c is (>= 'a' and <= 'z') or (>= '0' and <= '9') or '.' or '-' ? c : '-')
+                .ToArray();
+            return new string(chars).Trim('-');
+        }
+
+        var baseKey = "own-" + Clean(dohName);
+
+        if (baseKey.Length <= 4)
+            baseKey = "own-" + Clean(address);
+
+        if (!usedKeys.Contains(baseKey))
+            return baseKey;
+
+        var withAddr = baseKey + "-" + Clean(address);
+
+        if (!usedKeys.Contains(withAddr))
+            return withAddr;
+
+        for (int i = 2; ; i++)
+        {
+            var candidate = $"{withAddr}-{i}";
+
+            if (!usedKeys.Contains(candidate))
+                return candidate;
+        }
+    }
 
     /// <summary>
     /// Скольким разным именам своего профиля сервер должен отдать адрес, чтобы тот
