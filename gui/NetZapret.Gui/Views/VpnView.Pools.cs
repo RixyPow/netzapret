@@ -261,7 +261,8 @@ public partial class VpnView
         else
             OpenPools.Remove(row.Pool.Id);
 
-        Redraw();
+        row.Refresh();
+        ShowPage();
     }
 
     private void OnPoolMore(object sender, RoutedEventArgs e)

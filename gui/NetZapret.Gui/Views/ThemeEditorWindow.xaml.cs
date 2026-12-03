@@ -88,6 +88,14 @@ public partial class ThemeEditorWindow : Window
 
     private const string BaseFont = "как в основе";
 
+    private static readonly Lazy<IReadOnlyList<AppearanceView.FontItem>> CachedSystemFonts = new(() =>
+        Fonts.SystemFontFamilies
+            .Where(f => !string.IsNullOrWhiteSpace(f.Source))
+            .GroupBy(f => f.Source, StringComparer.OrdinalIgnoreCase)
+            .Select(g => new AppearanceView.FontItem(g.Key, g.First()))
+            .OrderBy(f => f.Name, StringComparer.CurrentCultureIgnoreCase)
+            .ToList());
+
     private readonly Theme _from;
     private readonly Dictionary<string, ThemeColor> _colors;
     private readonly string? _editing;
@@ -174,11 +182,7 @@ public partial class ThemeEditorWindow : Window
         AlphaChoice.SelectedIndex = Nearest(Alphas, from[ThemeSlots.Surface].A / 255.0);
 
         var fonts = new List<AppearanceView.FontItem> { new(BaseFont, new FontFamily(from.Fonts.Ui)) };
-        fonts.AddRange(Fonts.SystemFontFamilies
-            .Where(f => !string.IsNullOrWhiteSpace(f.Source))
-            .GroupBy(f => f.Source, StringComparer.OrdinalIgnoreCase)
-            .Select(g => new AppearanceView.FontItem(g.Key, g.First()))
-            .OrderBy(f => f.Name, StringComparer.CurrentCultureIgnoreCase));
+        fonts.AddRange(CachedSystemFonts.Value);
 
         FontChoice.ItemsSource = fonts;
         FontChoice.SelectedItem = fonts.FirstOrDefault(f => f.Name == from.Fonts.Display && f.Name != BaseFont) ?? fonts[0];

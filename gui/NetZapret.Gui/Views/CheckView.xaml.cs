@@ -575,41 +575,42 @@ public partial class CheckView : UserControl
 
     private async void OnRun(object sender, RoutedEventArgs e)
     {
-        bool running = ShowSetup();
-        _measuredWithEngines = running;
-
-        Collected.Clear();
-        _markers.Clear();
-        _reports.Clear();
-        _sections = [];
-
-        // Метка журнала снимается до первой пробы: всё, что движок напишет
-        // после неё, относится к этому прогону, а всё, что было раньше, —
-        // к прошлым запускам и к делу не относится.
-        _logMark = EngineLog.Position();
-        View.Sections.ItemsSource = null;
-        _findings = [];
-        _video = null;
-        _videoNote = null;
-        _setupLine = null;
-        _selected = null;
-        View.ShowPanel(null);
-        View.ShowSetup(running);
-
-        var prevWork = _work;
-        _work = new CancellationTokenSource();
-        prevWork?.Cancel();
-        prevWork?.Dispose();
-        _running = true;
-
-        View.RunButton.IsEnabled = false;
-        View.StopButton.IsEnabled = true;
-        View.Recount();
-
+        bool running = false;
         bool interrupted = false;
 
         try
         {
+            running = ShowSetup();
+            _measuredWithEngines = running;
+
+            Collected.Clear();
+            _markers.Clear();
+            _reports.Clear();
+            _sections = [];
+
+            // Метка журнала снимается до первой пробы: всё, что движок напишет
+            // после неё, относится к этому прогону, а всё, что было раньше, —
+            // к прошлым запускам и к делу не относится.
+            _logMark = EngineLog.Position();
+            View.Sections.ItemsSource = null;
+            _findings = [];
+            _video = null;
+            _videoNote = null;
+            _setupLine = null;
+            _selected = null;
+            View.ShowPanel(null);
+            View.ShowSetup(running);
+
+            var prevWork = _work;
+            _work = new CancellationTokenSource();
+            prevWork?.Cancel();
+            prevWork?.Dispose();
+            _running = true;
+
+            View.RunButton.IsEnabled = false;
+            View.StopButton.IsEnabled = true;
+            View.Recount();
+
             var token = _work.Token;
             var scopeTarget = _target;
             bool scopeDeep = _deep;
@@ -734,8 +735,15 @@ public partial class CheckView : UserControl
             // Прерванная проверка тоже пишется: набранное до остановки —
             // такой же замер, а переделывать его ради файла значит потратить
             // ещё столько же времени.
-            if (await SaveReportAsync(running, interrupted) is { } note)
-                Say(_status + "  " + note);
+            try
+            {
+                if (await SaveReportAsync(running, interrupted) is { } note)
+                    Say(_status + "  " + note);
+            }
+            catch (Exception ex)
+            {
+                Journal.Write("проверка", "не удалось сохранить отчёт: " + ex.GetBaseException().Message);
+            }
         }
     }
 
@@ -1535,11 +1543,32 @@ public partial class CheckView : UserControl
             });
         }
 
+        var reportsSnapshot = _reports.ToList();
+        var videoSnapshot = _video;
+        var logMark = _logMark;
+        var lost = reportsSnapshot
+            .Where(r => r.Kind == BlockKind.TunnelFailed)
+            .Select(r => r.Host)
+            .ToList();
+
+        // Разбор почерков, спорящих правил, журнала движка и файла hosts — одним
+        // заходом в пуле: раньше Summarise трижды читал hosts и лог в потоке окна.
+        var summaryData = await Task.Run(() =>
+        {
+            var hosts = ReadHosts();
+            var findings = Signatures.Find(reportsSnapshot, hosts, videoSnapshot);
+            var conflicts = engine is not null ? RouteConflicts.Find(engine.RuleSet) : [];
+            var complaints = lost.Count > 0 ? EngineLog.Complaints(lost, path: null, since: logMark) : [];
+            var pinnedList = Pinned(reportsSnapshot, hosts);
+            var whoReplaced = HostsEditor.WhoReplaced();
+            return (findings, conflicts, complaints, pinnedList, whoReplaced);
+        });
+
         // Почерки — то, чего одно имя не покажет: байты до обрыва, адрес
         // из hosts, общий узел у нескольких имён (Signatures, 14.10). Сразу
         // за итогом: при массовом отказе находка одна, и она отменяет
         // всё, что ниже.
-        _findings = Signatures.Find(_reports, ReadHosts(), _video);
+        _findings = summaryData.findings;
 
         foreach (var finding in _findings)
         {
@@ -1576,24 +1605,20 @@ public partial class CheckView : UserControl
             }
         }
 
-        if (engine is not null)
+        if (summaryData.conflicts.Count > 0)
         {
-            var conflicts = RouteConflicts.Find(engine.RuleSet);
-
-            if (conflicts.Count > 0)
+            var conflicts = summaryData.conflicts;
+            sections.Add(new SectionRow(
+                "Правила спорят об одних и тех же именах",
+                string.Join("\n", conflicts.Take(8).Select(c =>
+                    $"{c.Loser.Value} → {Describe(c.Loser.Mode)} перекрыто "
+                    + $"{c.Winner.Value} → {Describe(c.Winner.Mode)}, например {c.Example}")),
+                (Brush)FindResource("Warn"))
             {
-                sections.Add(new SectionRow(
-                    "Правила спорят об одних и тех же именах",
-                    string.Join("\n", conflicts.Take(8).Select(c =>
-                        $"{c.Loser.Value} → {Describe(c.Loser.Mode)} перекрыто "
-                        + $"{c.Winner.Value} → {Describe(c.Winner.Mode)}, например {c.Example}")),
-                    (Brush)FindResource("Warn"))
-                {
-                    Count = conflicts.Count.ToString(),
-                    Tip = "Побеждает правило, до которого очередь доходит раньше. "
-                        + "Перекрытое не применяется вовсе, хотя в файле есть.",
-                });
-            }
+                Count = conflicts.Count.ToString(),
+                Tip = "Побеждает правило, до которого очередь доходит раньше. "
+                    + "Перекрытое не применяется вовсе, хотя в файле есть.",
+            });
         }
 
         // Системный резолвер против честного: у каких из закрытых имён
@@ -1652,14 +1677,9 @@ public partial class CheckView : UserControl
         // соединения. Значит исходящий он поднял и байты провёз, а закрыла
         // рукопожатие удалённая сторона — то есть чинить надо не трубу.
         // Выяснять это пришлось чтением журнала руками, три захода подряд.
-        var lost = _reports
-            .Where(r => r.Kind == BlockKind.TunnelFailed)
-            .Select(r => r.Host)
-            .ToList();
-
         if (lost.Count > 0)
         {
-            var complaints = EngineLog.Complaints(lost, path: null, since: _logMark);
+            var complaints = summaryData.complaints;
 
             sections.Add(complaints.Count > 0
                 ? new SectionRow(
@@ -1696,7 +1716,7 @@ public partial class CheckView : UserControl
         // описывает прибитый адрес, а не сайт. Вчера семь имён получили
         // пометку «правило ведёт в VPN, а замер пошёл напрямую» именно
         // поэтому — и чтобы это понять, пришлось читать hosts руками.
-        var pinned = Pinned();
+        var pinned = summaryData.pinnedList;
 
         if (pinned.Count > 0)
         {
@@ -1714,7 +1734,7 @@ public partial class CheckView : UserControl
             });
         }
 
-        if (HostsEditor.WhoReplaced() is { } who)
+        if (summaryData.whoReplaced is { } who)
         {
             sections.Add(new SectionRow(
                 $"Файл hosts переписан: {who}",
@@ -1886,18 +1906,20 @@ public partial class CheckView : UserControl
     /// и дословное сравнение прошло бы мимо ровно тех случаев, ради которых
     /// раздел и заведён.
     /// </remarks>
-    private static IReadOnlyList<KeyValuePair<string, string>> Pinned()
+    private static IReadOnlyList<KeyValuePair<string, string>> Pinned(
+        IReadOnlyList<TargetReport> reports,
+        IReadOnlyDictionary<string, List<System.Net.IPAddress>>? preloadedHosts = null)
     {
         try
         {
-            var hosts = HostsFile.Read();
+            var hosts = preloadedHosts ?? HostsFile.Read();
 
             if (hosts.Count == 0)
                 return [];
 
             var found = new List<KeyValuePair<string, string>>();
 
-            foreach (var report in _reports)
+            foreach (var report in reports)
             {
                 foreach (var (name, addresses) in hosts)
                 {
@@ -2421,9 +2443,19 @@ public partial class CheckView : UserControl
 
     // ── Одно имя: перепроверка, подбор маршрута, пробы другим путём ───────
 
+    private static bool _rechecking;
+    private static bool _probingPath;
+
+    private void SetPathButtons(bool enabled)
+    {
+        View.PathVpn.IsEnabled = enabled;
+        View.PathDesync.IsEnabled = enabled;
+        View.PathDirect.IsEnabled = enabled;
+    }
+
     private void OnRecheck(object sender, RoutedEventArgs e)
     {
-        if (_selected is { } row && !_running)
+        if (_selected is { } row && !_running && !_rechecking)
             _ = CheckOneAsync(row.Host);
     }
 
@@ -2436,6 +2468,10 @@ public partial class CheckView : UserControl
     /// </remarks>
     private async Task CheckOneAsync(string host)
     {
+        if (_rechecking)
+            return;
+
+        _rechecking = true;
         View.RecheckButton.IsEnabled = false;
         Say($"Проверяю {host}…");
 
@@ -2538,6 +2574,7 @@ public partial class CheckView : UserControl
         }
         finally
         {
+            _rechecking = false;
             View.RecheckButton.IsEnabled = true;
         }
     }
@@ -2671,13 +2708,11 @@ public partial class CheckView : UserControl
     /// </remarks>
     private async void OnPath(object sender, RoutedEventArgs e)
     {
-        if (sender is not Button { Tag: string path } || _selected is not { } row)
+        if (_probingPath || sender is not Button { Tag: string path } || _selected is not { } row)
             return;
 
-        var buttons = new[] { PathVpn, PathDesync, PathDirect };
-
-        foreach (var button in buttons)
-            button.IsEnabled = false;
+        _probingPath = true;
+        SetPathButtons(false);
 
         var name = path switch
         {
@@ -2699,10 +2734,15 @@ public partial class CheckView : UserControl
 
         try
         {
-            var state = SupervisorState.Load(SupervisorState.DefaultPath);
-            bool engines = state is not null && state.IsSupervisorAlive();
-            var winws = engines ? state!.Services.FirstOrDefault(s => s.Name == "winws2") : null;
-            var settings = AppSettings.Load(AppSettings.DefaultPath);
+            var (engines, winws, settings, hasInterface) = await Task.Run(() =>
+            {
+                var state = SupervisorState.Load(SupervisorState.DefaultPath);
+                bool alive = state is not null && state.IsSupervisorAlive();
+                var w = alive ? state!.Services.FirstOrDefault(s => s.Name == "winws2") : null;
+                var s = AppSettings.Load(AppSettings.DefaultPath);
+                bool iface = PhysicalNetwork.Interface() is not null;
+                return (alive, w, s, iface);
+            });
 
             TargetReport report;
             string? note = null;
@@ -2726,7 +2766,7 @@ public partial class CheckView : UserControl
                 bool desync = path == "desync";
 
                 // Оговорки — до замера: по ним видно, что именно мерилось.
-                note = PhysicalNetwork.Interface() is null
+                note = !hasInterface
                     ? "адаптер с маршрутом по умолчанию не найден — проба шла обычным путём"
                     : settings.KillSwitchActive && engines
                         ? "аварийный выключатель закрывает всё мимо туннеля — эта проба не пройдёт"
@@ -2765,8 +2805,8 @@ public partial class CheckView : UserControl
         }
         finally
         {
-            foreach (var button in buttons)
-                button.IsEnabled = true;
+            _probingPath = false;
+            SetPathButtons(true);
         }
     }
 

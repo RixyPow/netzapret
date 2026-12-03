@@ -536,8 +536,8 @@ public partial class RoutesView : UserControl
     /// <summary>Пока идёт первичное заполнение, выбор в списках не считается выбором человека.</summary>
     private bool _filling;
 
-    /// <summary>Пользовательские правила текущей сборки строк.</summary>
-    private UserRulesFile _own = UserRulesFile.Load();
+    /// <summary>Пользовательские правила текущей сборки строк (подгружаются в фоне через ReadAll).</summary>
+    private UserRulesFile _own = UserRulesFile.Empty();
 
     /// <summary>Действующий пресет — по нему и видно, что будет с именем.</summary>
     private ZapretPreset? _preset;

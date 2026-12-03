@@ -152,12 +152,12 @@
                     <ColumnDefinition Width="18" />
                     <ColumnDefinition Width="*" />
                 </Grid.ColumnDefinitions>
-                <Ellipse Width="8" Height="8" Fill="{Binding Ink}" VerticalAlignment="Top" Margin="0,5,0,0"
+                <Ellipse Width="8" Height="8" Fill="{Binding Ink, Mode=OneTime}" VerticalAlignment="Top" Margin="0,5,0,0"
                          HorizontalAlignment="Left" />
                 <StackPanel Grid.Column="1">
-                    <TextBlock Text="{Binding Name}" FontWeight="SemiBold" TextWrapping="Wrap"
-                               Visibility="{Binding NameShown}" />
-                    <TextBlock Text="{Binding Value}" TextWrapping="Wrap" Margin="0,1,0,0"
+                    <TextBlock Text="{Binding Name, Mode=OneTime}" FontWeight="SemiBold" TextWrapping="Wrap"
+                               Visibility="{Binding NameShown, Mode=OneTime}" />
+                    <TextBlock Text="{Binding Value, Mode=OneTime}" TextWrapping="Wrap" Margin="0,1,0,0"
                                Foreground="{DynamicResource Muted}" />
                 </StackPanel>
             </Grid>
@@ -486,18 +486,18 @@
                                                         <ColumnDefinition Width="Auto" />
                                                         <ColumnDefinition Width="Auto" />
                                                     </Grid.ColumnDefinitions>
-                                                    <Ellipse Width="8" Height="8" Fill="{Binding Color}" Margin="0,6,10,0"
+                                                    <Ellipse Width="8" Height="8" Fill="{Binding Color, Mode=OneTime}" Margin="0,6,10,0"
                                                              VerticalAlignment="Top" />
-                                                    <TextBlock Grid.Column="1" Text="{Binding Title}" FontWeight="SemiBold"
+                                                    <TextBlock Grid.Column="1" Text="{Binding Title, Mode=OneTime}" FontWeight="SemiBold"
                                                                TextWrapping="Wrap" VerticalAlignment="Center" />
                                                     <ContentControl Grid.Column="2" Style="{StaticResource Info}" Margin="0,-4,0,-4"
-                                                                    Content="{Binding Tip}" Visibility="{Binding TipShown}" />
-                                                    <TextBlock Grid.Column="3" Text="{Binding Count}" FontWeight="SemiBold"
-                                                               Foreground="{Binding Color}" Margin="10,0,0,0" VerticalAlignment="Top"
-                                                               Visibility="{Binding CountShown}" />
+                                                                    Content="{Binding Tip, Mode=OneTime}" Visibility="{Binding TipShown, Mode=OneTime}" />
+                                                    <TextBlock Grid.Column="3" Text="{Binding Count, Mode=OneTime}" FontWeight="SemiBold"
+                                                               Foreground="{Binding Color, Mode=OneTime}" Margin="10,0,0,0" VerticalAlignment="Top"
+                                                               Visibility="{Binding CountShown, Mode=OneTime}" />
                                                 </Grid>
 
-                                                <ItemsControl ItemsSource="{Binding Pairs}" Visibility="{Binding PairsShown}"
+                                                <ItemsControl ItemsSource="{Binding Pairs, Mode=OneTime}" Visibility="{Binding PairsShown, Mode=OneTime}"
                                                               Margin="18,8,0,0" Focusable="False">
                                                     <ItemsControl.ItemTemplate>
                                                         <DataTemplate>
@@ -506,25 +506,25 @@
                                                                     <ColumnDefinition Width="64" />
                                                                     <ColumnDefinition Width="*" />
                                                                 </Grid.ColumnDefinitions>
-                                                                <TextBlock Text="{Binding Label}" Style="{StaticResource Caption}"
+                                                                <TextBlock Text="{Binding Label, Mode=OneTime}" Style="{StaticResource Caption}"
                                                                            FontSize="13" VerticalAlignment="Top" />
-                                                                <TextBlock Grid.Column="1" Text="{Binding Value}" TextWrapping="Wrap" />
+                                                                <TextBlock Grid.Column="1" Text="{Binding Value, Mode=OneTime}" TextWrapping="Wrap" />
                                                             </Grid>
                                                         </DataTemplate>
                                                     </ItemsControl.ItemTemplate>
                                                 </ItemsControl>
 
-                                                <TextBlock Text="{Binding Body}" Visibility="{Binding BodyShown}"
+                                                <TextBlock Text="{Binding Body, Mode=OneTime}" Visibility="{Binding BodyShown, Mode=OneTime}"
                                                            TextWrapping="Wrap" LineHeight="20" Margin="18,6,0,0" />
 
-                                                <TextBlock Text="{Binding Note}" Visibility="{Binding NoteShown}"
-                                                           Foreground="{Binding Color}" TextWrapping="Wrap" LineHeight="20"
+                                                <TextBlock Text="{Binding Note, Mode=OneTime}" Visibility="{Binding NoteShown, Mode=OneTime}"
+                                                           Foreground="{Binding Color, Mode=OneTime}" TextWrapping="Wrap" LineHeight="20"
                                                            Margin="18,6,0,0" />
 
-                                                <TextBlock Visibility="{Binding CureShown}" TextWrapping="Wrap" LineHeight="20"
+                                                <TextBlock Visibility="{Binding CureShown, Mode=OneTime}" TextWrapping="Wrap" LineHeight="20"
                                                            Margin="18,6,0,0">
                                                     <Run Text="Что делать:" Foreground="{DynamicResource Muted}" />
-                                                    <Run Text="{Binding Cure, Mode=OneWay}" />
+                                                    <Run Text="{Binding Cure, Mode=OneTime}" />
                                                 </TextBlock>
                                             </StackPanel>
                                         </Border>
@@ -622,13 +622,13 @@
                                 <ItemsControl.ItemTemplate>
                                     <DataTemplate>
                                         <Border Margin="4" CornerRadius="10" Padding="12,8" Background="{DynamicResource Raised}"
-                                                ToolTip="{Binding Value}">
+                                                ToolTip="{Binding Value, Mode=OneTime}">
                                             <StackPanel>
                                                 <StackPanel Orientation="Horizontal">
-                                                    <Ellipse Width="8" Height="8" Fill="{Binding Ink}" Margin="0,0,8,0" VerticalAlignment="Center" />
-                                                    <TextBlock Text="{Binding Name}" FontWeight="SemiBold" />
+                                                    <Ellipse Width="8" Height="8" Fill="{Binding Ink, Mode=OneTime}" Margin="0,0,8,0" VerticalAlignment="Center" />
+                                                    <TextBlock Text="{Binding Name, Mode=OneTime}" FontWeight="SemiBold" />
                                                 </StackPanel>
-                                                <TextBlock Text="{Binding Value}" Style="{StaticResource Caption}" Margin="16,3,0,0"
+                                                <TextBlock Text="{Binding Value, Mode=OneTime}" Style="{StaticResource Caption}" Margin="16,3,0,0"
                                                            TextTrimming="CharacterEllipsis" />
                                             </StackPanel>
                                         </Border>
@@ -648,8 +648,8 @@
                                                         <ColumnDefinition Width="88" />
                                                         <ColumnDefinition Width="*" />
                                                     </Grid.ColumnDefinitions>
-                                                    <TextBlock Text="{Binding Label}" Foreground="{DynamicResource Muted}" />
-                                                    <TextBlock Grid.Column="1" Text="{Binding Value}" TextWrapping="Wrap" />
+                                                    <TextBlock Text="{Binding Label, Mode=OneTime}" Foreground="{DynamicResource Muted}" />
+                                                    <TextBlock Grid.Column="1" Text="{Binding Value, Mode=OneTime}" TextWrapping="Wrap" />
                                                 </Grid>
                                             </Border>
                                             <DataTemplate.Triggers>

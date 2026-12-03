@@ -106,45 +106,52 @@ public partial class RoutesView
     /// Прежний файл перед заменой копируется в runtime: передумал — вернул.
     /// </para>
     /// </remarks>
+    private bool _loadingRoutes;
+
     private async void OnLoadRoutes(object sender, RoutedEventArgs e)
     {
-        var dialog = new OpenFileDialog
-        {
-            Title = "Откуда загрузить маршруты",
-            Filter = "Маршруты NetZapret (*.yaml)|*.yaml|Все файлы|*.*",
-        };
-
-        if (dialog.ShowDialog() != true)
+        if (_loadingRoutes)
             return;
 
-        // Файл одного маршрута или папки (RouteBundles, 03.11) — загружается
-        // как он есть, а не заменяет собой все маршруты.
-        if (RouteBundles.Looks(dialog.FileName))
-        {
-            ImportBundle(dialog.FileName);
-            return;
-        }
-
-        IReadOnlyList<UserRuleEntry> incoming;
+        _loadingRoutes = true;
 
         try
         {
-            incoming = RulesShare.Read(dialog.FileName);
-        }
-        catch (Exception ex)
-        {
-            Status.Text = "Файл не разобрался — это не маршруты NetZapret? " + ex.GetBaseException().Message;
-            return;
-        }
+            var dialog = new OpenFileDialog
+            {
+                Title = "Откуда загрузить маршруты",
+                Filter = "Маршруты NetZapret (*.yaml)|*.yaml|Все файлы|*.*",
+            };
 
-        if (incoming.Count == 0)
-        {
-            Status.Text = "В файле нет ни одного маршрута — загружать нечего.";
-            return;
-        }
+            if (dialog.ShowDialog() != true)
+                return;
 
-        try
-        {
+            // Файл одного маршрута или папки (RouteBundles, 03.11) — загружается
+            // как он есть, а не заменяет собой все маршруты.
+            if (RouteBundles.Looks(dialog.FileName))
+            {
+                ImportBundle(dialog.FileName);
+                return;
+            }
+
+            IReadOnlyList<UserRuleEntry> incoming;
+
+            try
+            {
+                incoming = RulesShare.Read(dialog.FileName);
+            }
+            catch (Exception ex)
+            {
+                Status.Text = "Файл не разобрался — это не маршруты NetZapret? " + ex.GetBaseException().Message;
+                return;
+            }
+
+            if (incoming.Count == 0)
+            {
+                Status.Text = "В файле нет ни одного маршрута — загружать нечего.";
+                return;
+            }
+
             var current = UserRulesFile.Load().Entries;
             var diff = RulesShare.Compare(current, incoming);
 
@@ -160,23 +167,31 @@ public partial class RoutesView
                 return;
             }
 
-            var backup = RulesShare.Backup();
+            var (backup, pins) = await Task.Run(async () =>
+            {
+                var bak = RulesShare.Backup();
 
-            var file = UserRulesFile.Load();
-            file.ReplaceAll(incoming);
-            file.Save();
+                var file = UserRulesFile.Load();
+                file.ReplaceAll(incoming);
+                file.Save();
 
-            // Особые маршруты несут свои пины — они встают в hosts вместе с
-            // файлом (решение владельца 13.11).
-            var pins = RoutePins.PinCount(incoming) + RoutePins.PinCount(current) == 0
-                ? []
-                : RoutePins.SwapBook(current, incoming, await HostsEditor.HasIpV6Async(CancellationToken.None));
+                // Особые маршруты несут свои пины — они встают в hosts вместе с
+                // файлом (решение владельца 13.11).
+                IReadOnlyList<string> swapped = RoutePins.PinCount(incoming) + RoutePins.PinCount(current) == 0
+                    ? []
+                    : RoutePins.SwapBook(current, incoming, await HostsEditor.HasIpV6Async(CancellationToken.None).ConfigureAwait(false));
 
-            foreach (var line in pins)
-                Journal.Write("маршруты", "загрузка: " + line);
+                foreach (var line in swapped)
+                    Journal.Write("маршруты", "загрузка: " + line);
 
-            if (pins.Count > 0)
-                _ = HostsEditor.FlushDnsAsync();
+                if (swapped.Count > 0)
+                    _ = HostsEditor.FlushDnsAsync();
+
+                return (bak, swapped);
+            });
+
+            if (!IsLoaded)
+                return;
 
             Status.Text = $"Загружено: {incoming.Count} маршрутов. Применится при следующем запуске движков."
                 + (backup is null ? string.Empty : $" Прежние — в {backup}.")
@@ -188,7 +203,12 @@ public partial class RoutesView
         }
         catch (Exception ex)
         {
-            Status.Text = "Не удалось загрузить: " + ex.GetBaseException().Message;
+            if (IsLoaded)
+                Status.Text = "Не удалось загрузить: " + ex.GetBaseException().Message;
+        }
+        finally
+        {
+            _loadingRoutes = false;
         }
     }
 

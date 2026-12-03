@@ -21,12 +21,19 @@ public partial class TgProxyView : UserControl
     private bool _wantPulse;
     private string? _lastToneBrush;
     private int _stateGen;
+    private CancellationTokenSource? _tuneWork;
 
     public TgProxyView()
     {
         InitializeComponent();
         Loaded += (_, _) => _ = ShowStateAsync();
-        Unloaded += (_, _) => _stateGen++;
+        Unloaded += (_, _) =>
+        {
+            _stateGen++;
+            _tuneWork?.Cancel();
+            _tuneWork?.Dispose();
+            _tuneWork = null;
+        };
 
         // Мерцание только пока вкладка на экране (и не в свёрнутом/скрытом окне).
         OnScreen.Watch(this, seen =>
@@ -395,16 +402,24 @@ public partial class TgProxyView : UserControl
         ShowState();
 
         // Прокси окна поднимается в пуле — строка состояния догонит его через секунду.
+        int gen = _stateGen;
         _ = Task.Run(async () =>
         {
-            await Task.Delay(1500).ConfigureAwait(false);
-            var look = Describe(AppSettings.Load(AppSettings.DefaultPath));
-
-            _ = Dispatcher.BeginInvoke(() =>
+            try
             {
-                if (IsLoaded)
-                    ShowLook(look);
-            });
+                await Task.Delay(1500).ConfigureAwait(false);
+                var look = Describe(AppSettings.Load(AppSettings.DefaultPath));
+
+                _ = Dispatcher.BeginInvoke(() =>
+                {
+                    if (gen == _stateGen && IsLoaded)
+                        ShowLook(look);
+                });
+            }
+            catch (Exception)
+            {
+                // Отложенное обновление не должно ронять вкладку.
+            }
         });
     }
 
@@ -430,6 +445,16 @@ public partial class TgProxyView : UserControl
     /// <summary>Проверка путей сейчас, не дожидаясь запуска прокси; при автонастройке прокси перезапускается.</summary>
     private async void OnTuneNow(object sender, RoutedEventArgs e)
     {
+        if (_tuning)
+            return;
+
+        var prev = _tuneWork;
+        var work = new CancellationTokenSource();
+        _tuneWork = work;
+        prev?.Cancel();
+        prev?.Dispose();
+        var token = work.Token;
+
         _tuning = true;
         TuneButton.IsEnabled = false;
         TuneState.Text = "Проверяю прямой путь и домены Cloudflare…";
@@ -437,20 +462,24 @@ public partial class TgProxyView : UserControl
         try
         {
             var settings = AppSettings.Load(AppSettings.DefaultPath);
-            await Task.Run(() => NetZapret.Proxy.TgProxyTune.RoutesAsync(settings with { TelegramProxyAuto = true }, CancellationToken.None));
+            await Task.Run(() => NetZapret.Proxy.TgProxyTune.RoutesAsync(settings with { TelegramProxyAuto = true }, token), token);
+
+            if (token.IsCancellationRequested || !IsLoaded)
+                return;
 
             var tuning = NetZapret.Proxy.TgProxyTune.Load();
             var described = NetZapret.Proxy.TgProxyTune.Describe(tuning);
             Journal.Write("TG Proxy", "автонастройка (кнопкой): " + described);
-
-            if (!IsLoaded)
-                return;
 
             TuneState.Text = described;
 
             // Ключи прокси читает при запуске — тем же путём, что смена выключателя.
             if (settings.TelegramProxyAuto)
                 SaveRoutes(s => s, "Пути обновлены по замеру.");
+        }
+        catch (OperationCanceledException)
+        {
+            // Ушли со вкладки — тихо прекращаем проверку.
         }
         catch (Exception ex)
         {
@@ -460,6 +489,13 @@ public partial class TgProxyView : UserControl
         finally
         {
             _tuning = false;
+
+            if (ReferenceEquals(_tuneWork, work))
+            {
+                _tuneWork = null;
+                work.Dispose();
+            }
+
             if (IsLoaded)
                 TuneButton.IsEnabled = true;
         }

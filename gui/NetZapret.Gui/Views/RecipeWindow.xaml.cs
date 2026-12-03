@@ -147,9 +147,12 @@ public partial class RecipeWindow : Window
 {
     private readonly string _domain;
     private readonly ZapretPreset _preset;
+    private readonly bool _presetOnlyIfKnown;
     private readonly List<RecipeRow> _rows = [];
 
     private CancellationTokenSource? _work;
+    private bool _closed;
+    private bool _testing;
 
     /// <summary>Куда стучаться приветствием; узнаётся раз на проверку.</summary>
     private IPAddress? _address;
@@ -179,104 +182,135 @@ public partial class RecipeWindow : Window
 
         _domain = domain;
         _preset = preset;
+        _presetOnlyIfKnown = presetOnlyIfKnown;
 
         Head.Text = $"Чем чинить {title}";
 
         if (!string.Equals(title, domain, StringComparison.OrdinalIgnoreCase))
             Head.Text += $" — проверяю на {domain}";
 
-        // Какую секцию пресет отдаёт этому имени сам. Спрашивается тем же
-        // кодом, что решает это в работе: winws2 отдаёт пакет первой
-        // совпавшей секции, и ответ здесь обязан совпадать с тем, что
-        // покажет отчёт проверки.
-        string? already = null;
+        TestButton.IsEnabled = false;
+        Say("Читаю рецепты пресета…");
 
-        try
-        {
-            already = PresetZones.Build(preset, ZapretPaths.Discover()?.Root)
-                .MatchFor(domain)?.Name;
-        }
-        catch (Exception)
-        {
-            // Списки пресета могли не прочитаться. Пометка — удобство,
-            // и её отсутствие не повод не дать выбрать рецепт.
-        }
-
-        // Приёмы, которые умеет движок. Нужны затем, чтобы из каталога
-        // предлагать только то, что этот пресет потянет: рецепт с
-        // неподключённым модулем winws2 не запустит вовсе, и проверка
-        // ответила бы «не помогает» о приёме, которого не пробовали.
-        IReadOnlyDictionary<string, string> providers =
-            new Dictionary<string, string>(StringComparer.Ordinal);
-
-        try
-        {
-            if (ZapretPaths.Discover() is { } paths)
-                providers = LuaModules.Providers(LuaModules.Scan(paths.LuaDirectory));
-        }
-        catch (Exception)
-        {
-            // Без приёмов останутся только наборы пресета — это не отказ,
-            // а сужение выбора до заведомо рабочего.
-        }
-
-        foreach (var choice in RecipeChoices.Build(preset, providers, already))
-        {
-            _rows.Add(new RecipeRow
-            {
-                Name = choice.Name,
-                Title = choice.Title,
-
-                // Шаги несёт сама строка, а не ищутся потом по имени.
-                // Поиск по имени уже стоил голоса Discord: правка пресета
-                // переставила секции, имя группы сменилось, и сохранённый
-                // выбор перестал находиться — молча.
-                Steps = choice.Steps,
-
-                // С местами переноса: шаг не содержит пробелов, и WPF,
-                // не найдя где разорвать, рвал его посреди слова — в узком
-                // окне строка вставала столбцом в пять букв.
-                Summary = StepText.Of(choice.Steps),
-                UsedBy = choice.Source,
-                Current = choice.Current,
-                Edge = (Brush)FindResource("Border"),
-            });
-        }
-
-        if (_rows.FirstOrDefault(r => r.Current) is { } current)
-        {
-            current.Verdict = "сейчас применяется";
-            current.VerdictColour = (Brush)FindResource("Muted");
-        }
-
-        Recipes.ItemsSource = _rows;
-
-        Say(_rows.Count == 0
-            ? "Ни одного рецепта не нашлось — ни в пресете, ни в каталоге."
-            : $"Рецептов: {_rows.Count} — из пресета «{preset.Name}» и из каталога.");
-
-        TestButton.IsEnabled = _rows.Count > 0;
-
-        if (presetOnlyIfKnown)
-        {
-            if (already is null)
-            {
-                PresetButton.Visibility = Visibility.Collapsed;
-                PresetNote.Text = $"Пресет «{preset.Name}» не знает {domain}: без рецепта десинк не сделает "
-                    + "с ним ничего. Выберите рецепт — или «Отмена», и маршрут останется прежним.";
-            }
-            else
-            {
-                PresetNote.Text = $"«Решает пресет» — имя возьмёт его секция «{already}».";
-            }
-        }
-
+        Loaded += (_, _) => _ = LoadChoicesAsync();
         Closed += (_, _) =>
         {
+            _closed = true;
+            // Только отмена: Dispose() делает OnTest в своём finally, иначе
+            // параллельный await после закрытия окна словил бы ObjectDisposedException.
             _work?.Cancel();
-            _work?.Dispose();
-            _work = null;
         };
+    }
+
+    private async Task LoadChoicesAsync()
+    {
+        try
+        {
+            var preset = _preset;
+            var domain = _domain;
+
+            var (already, choices) = await Task.Run(() =>
+            {
+                var paths = ZapretPaths.Discover();
+
+                // Какую секцию пресет отдаёт этому имени сам. Спрашивается тем же
+                // кодом, что решает это в работе: winws2 отдаёт пакет первой
+                // совпавшей секции, и ответ здесь обязан совпадать с тем, что
+                // покажет отчёт проверки.
+                string? matchedSection = null;
+                try
+                {
+                    matchedSection = PresetZones.Build(preset, paths?.Root)
+                        .MatchFor(domain)?.Name;
+                }
+                catch (Exception)
+                {
+                    // Списки пресета могли не прочитаться. Пометка — удобство,
+                    // и её отсутствие не повод не дать выбрать рецепт.
+                }
+
+                // Приёмы, которые умеет движок. Нужны затем, чтобы из каталога
+                // предлагать только то, что этот пресет потянет: рецепт с
+                // неподключённым модулем winws2 не запустит вовсе, и проверка
+                // ответила бы «не помогает» о приёме, которого не пробовали.
+                IReadOnlyDictionary<string, string> providers =
+                    new Dictionary<string, string>(StringComparer.Ordinal);
+                try
+                {
+                    if (paths is not null)
+                        providers = LuaModules.Providers(LuaModules.Scan(paths.LuaDirectory));
+                }
+                catch (Exception)
+                {
+                    // Без приёмов останутся только наборы пресета — это не отказ,
+                    // а сужение выбора до заведомо рабочего.
+                }
+
+                return (matchedSection, RecipeChoices.Build(preset, providers, matchedSection).ToList());
+            });
+
+            if (_closed || !IsLoaded)
+                return;
+
+            _rows.Clear();
+            var borderBrush = (Brush)FindResource("Border");
+
+            foreach (var choice in choices)
+            {
+                _rows.Add(new RecipeRow
+                {
+                    Name = choice.Name,
+                    Title = choice.Title,
+
+                    // Шаги несёт сама строка, а не ищутся потом по имени.
+                    // Поиск по имени уже стоил голоса Discord: правка пресета
+                    // переставила секции, имя группы сменилось, и сохранённый
+                    // выбор перестал находиться — молча.
+                    Steps = choice.Steps,
+
+                    // С местами переноса: шаг не содержит пробелов, и WPF,
+                    // не найдя где разорвать, рвал его посреди слова — в узком
+                    // окне строка вставала столбцом в пять букв.
+                    Summary = StepText.Of(choice.Steps),
+                    UsedBy = choice.Source,
+                    Current = choice.Current,
+                    Edge = borderBrush,
+                });
+            }
+
+            if (_rows.FirstOrDefault(r => r.Current) is { } current)
+            {
+                current.Verdict = "сейчас применяется";
+                current.VerdictColour = (Brush)FindResource("Muted");
+            }
+
+            Recipes.ItemsSource = _rows;
+
+            Say(_rows.Count == 0
+                ? "Ни одного рецепта не нашлось — ни в пресете, ни в каталоге."
+                : $"Рецептов: {_rows.Count} — из пресета «{preset.Name}» и из каталога.");
+
+            TestButton.IsEnabled = _rows.Count > 0;
+
+            if (_presetOnlyIfKnown)
+            {
+                if (already is null)
+                {
+                    PresetButton.Visibility = Visibility.Collapsed;
+                    PresetNote.Text = $"Пресет «{preset.Name}» не знает {domain}: без рецепта десинк не сделает "
+                        + "с ним ничего. Выберите рецепт — или «Отмена», и маршрут останется прежним.";
+                }
+                else
+                {
+                    PresetNote.Text = $"«Решает пресет» — имя возьмёт его секция «{already}».";
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            if (!_closed && IsLoaded)
+                Say("Не удалось прочитать рецепты: " + ex.GetBaseException().Message, "Danger", "✕");
+        }
     }
 
     private void OnPick(object sender, RoutedEventArgs e)
@@ -377,56 +411,65 @@ public partial class RecipeWindow : Window
     /// </remarks>
     private async void OnTest(object sender, RoutedEventArgs e)
     {
-        var state = SupervisorState.Load(SupervisorState.DefaultPath);
-
-        if (state is not null && state.IsSupervisorAlive()
-            && state.Services.FirstOrDefault(s => s.Name == "winws2") is { KeepsProbesOut: false })
-        {
-            Say("Десинк запущен сборкой, которая перехватывает порты пробы: рецепт проверялся бы "
-                + "поверх него. Перезапустите движки на «Главной» — и проверка пойдёт, не останавливая их.",
-                "Warn", "⏸");
-
-            Journal.Write("рецепты", $"{_domain}: {Status.Text}");
+        if (_testing)
             return;
-        }
 
-        var paths = ZapretPaths.Discover();
-
-        if (paths is null || !File.Exists(paths.ExecutablePath))
-        {
-            Say("winws2 не найден рядом с программой — проверять нечем.", "Danger", "✕");
-            Journal.Write("рецепты", $"{_domain}: {Status.Text}");
-            return;
-        }
-
-        var previousWork = _work;
-        _work = new CancellationTokenSource();
-        previousWork?.Cancel();
-        previousWork?.Dispose();
-        var token = _work.Token;
-
+        _testing = true;
         TestButton.IsEnabled = false;
         TestButton.Content = "Проверяю…";
-        StopButton.IsEnabled = true;
 
+        CancellationTokenSource? work = null;
         int worked = 0;
         int tried = 0;
-
-        // Каждый рецепт — в журнал одной строкой на проверку, как у «Сайт
-        // не открывается?». Без неё проверку 27.10 было не восстановить:
-        // окно закрыто — и что оно показало, не знает никто.
         var heard = new List<string>();
-
-        // Все соединения проверки — с портов пробы: их видит только пробный
-        // winws2, основной десинк их не трогает.
-        using var ports = ProbePorts.Use();
+        bool started = false;
 
         try
         {
+            var (state, paths) = await Task.Run(() =>
+                (SupervisorState.Load(SupervisorState.DefaultPath), ZapretPaths.Discover()));
+
+            if (_closed || !IsLoaded)
+                return;
+
+            if (state is not null && state.IsSupervisorAlive()
+                && state.Services.FirstOrDefault(s => s.Name == "winws2") is { KeepsProbesOut: false })
+            {
+                Say("Десинк запущен сборкой, которая перехватывает порты пробы: рецепт проверялся бы "
+                    + "поверх него. Перезапустите движки на «Главной» — и проверка пойдёт, не останавливая их.",
+                    "Warn", "⏸");
+
+                Journal.Write("рецепты", $"{_domain}: {Status.Text}");
+                return;
+            }
+
+            if (paths is null || !File.Exists(paths.ExecutablePath))
+            {
+                Say("winws2 не найден рядом с программой — проверять нечем.", "Danger", "✕");
+                Journal.Write("рецепты", $"{_domain}: {Status.Text}");
+                return;
+            }
+
+            started = true;
+            var previousWork = _work;
+            work = new CancellationTokenSource();
+            _work = work;
+            previousWork?.Cancel();
+            var token = work.Token;
+
+            StopButton.IsEnabled = true;
+
+            // Все соединения проверки — с портов пробы: их видит только пробный
+            // winws2, основной десинк их не трогает.
+            using var ports = ProbePorts.Use();
+
             // Адрес спрашивается один раз на всю проверку. Имя пробы может
             // не разрешаться вовсе, и тогда каждый повтор — это ещё один отказ
             // резолвера в цепочке из десятка рецептов.
             _address = await AddressForAsync(_domain, token);
+
+            if (_closed || !IsLoaded)
+                return;
 
             if (_address is null)
             {
@@ -449,17 +492,27 @@ public partial class RecipeWindow : Window
             // так не отвечает, а дальше этот замер — точка отсчёта (Flow.Opens).
             if (await OpensAsync(_domain, token) is { Answered: true } bare)
             {
-                Say($"{_domain} открывается и без десинка — {Verdict(bare, TimeSpan.Zero)}. "
-                    + "Рецепт ему не нужен, берите «решает пресет».", "Accent", "✓");
+                if (!_closed && IsLoaded)
+                {
+                    Say($"{_domain} открывается и без десинка — {Verdict(bare, TimeSpan.Zero)}. "
+                        + "Рецепт ему не нужен, берите «решает пресет».", "Accent", "✓");
+                }
 
                 return;
             }
 
             // Спутники и порты пресета для этого домена не меняются между рецептами —
-            // считаем один раз в фоне, а не пересобирая PresetZones на каждом рецепте.
-            var (companions, probePorts) = await Task.Run(() => (
-                PresetCompanions.ForDomains(_preset, paths.Root, [_domain]),
-                PresetPorts.ForDomains(_preset, paths.Root, [_domain])), token);
+            // строим PresetZones один раз в фоне на всю проверку.
+            var (companions, probePorts) = await Task.Run(() =>
+            {
+                var zones = PresetZones.Build(_preset, paths.Root);
+                return (
+                    PresetCompanions.ForDomains(zones, [_domain]),
+                    PresetPorts.ForDomains(zones, [_domain]));
+            }, token);
+
+            if (_closed || !IsLoaded)
+                return;
 
             Directory.CreateDirectory(Path.GetDirectoryName(RecipeTrial.ListPath)!);
             await File.WriteAllTextAsync(RecipeTrial.ListPath, _domain + Environment.NewLine, token);
@@ -468,6 +521,9 @@ public partial class RecipeWindow : Window
 
             foreach (var row in _rows)
             {
+                if (_closed || !IsLoaded)
+                    return;
+
                 Say($"Проверяю {++tried} из {_rows.Count}: {row.Title}…", "Warn", "◐");
 
                 row.Verdict = "проверяю…";
@@ -477,6 +533,9 @@ public partial class RecipeWindow : Window
                 var clock = Stopwatch.StartNew();
                 var flow = await TryAsync(paths, row, companions, probePorts, token);
                 clock.Stop();
+
+                if (_closed || !IsLoaded)
+                    return;
 
                 // Открывшим считается тот, кто довёл до конечного ответа сервера,
                 // а не тот, кто прошёл фильтр. Разница вскрылась 21.09: все
@@ -532,23 +591,42 @@ public partial class RecipeWindow : Window
         }
         catch (OperationCanceledException)
         {
-            Say($"Остановлено. Проверено {tried} из {_rows.Count}, ответы сохранены.",
-                "Muted", "⏹");
+            if (!_closed && IsLoaded)
+            {
+                Say($"Остановлено. Проверено {tried} из {_rows.Count}, ответы сохранены.",
+                    "Muted", "⏹");
+            }
         }
         catch (Exception ex)
         {
-            Say("Проверка не удалась: " + ex.GetBaseException().Message, "Danger", "✕");
+            if (!_closed && IsLoaded)
+                Say("Проверка не удалась: " + ex.GetBaseException().Message, "Danger", "✕");
         }
         finally
         {
-            TestButton.IsEnabled = true;
-            TestButton.Content = "Проверить все";
-            StopButton.IsEnabled = false;
+            if (work is not null)
+            {
+                if (ReferenceEquals(_work, work))
+                    _work = null;
+                work.Dispose();
+            }
 
-            // Итог — тем же текстом, что в полосе ответа: он и называет, чем кончилось.
-            Journal.Write("рецепты", $"{_domain}{(_address is { } at ? $" ({at})" : string.Empty)}: "
-                + (heard.Count > 0 ? string.Join("; ", heard) + " → " : string.Empty)
-                + Status.Text);
+            _testing = false;
+
+            if (!_closed && IsLoaded)
+            {
+                TestButton.IsEnabled = _rows.Count > 0;
+                TestButton.Content = "Проверить все";
+                StopButton.IsEnabled = false;
+            }
+
+            if (started)
+            {
+                // Итог — тем же текстом, что в полосе ответа: он и называет, чем кончилось.
+                Journal.Write("рецепты", $"{_domain}{(_address is { } at ? $" ({at})" : string.Empty)}: "
+                    + (heard.Count > 0 ? string.Join("; ", heard) + " → " : string.Empty)
+                    + Status.Text);
+            }
         }
     }
 

@@ -35,12 +35,21 @@ namespace NetZapret.Gui.Views;
 public partial class TunnelSettingsWindow : Window
 {
 
+    private int _memoryGen;
+    private bool _closed;
+    private System.Net.IPAddress? _lanAddress;
+    private bool _lanLoaded;
+    private bool _lanLoading;
+    private AppSettings? _lastSettings;
+
     /// <summary>Что-нибудь изменилось, и движки стоит перезапустить.</summary>
     public bool Changed { get; private set; }
 
     public TunnelSettingsWindow()
     {
         InitializeComponent();
+
+        Closed += (_, _) => _closed = true;
 
         // Не выше рабочей области экрана: при масштабе интерфейса 820 точек
         // окна выходили за край, и низ с кнопкой «Закрыть» уходил под панель
@@ -224,22 +233,43 @@ public partial class TunnelSettingsWindow : Window
     }
 
     /// <summary>Что сейчас в памяти замеров: сколько серверов и самая давняя проверка.</summary>
-    private void ShowMemory()
-    {
-        var memory = ServerHealthCache.Load();
+    private void ShowMemory() => _ = RefreshMemoryAsync();
 
-        MemoryLine.Text = memory.OldestCheck() is { } oldest
-            ? $"Серверов в памяти: {memory.Count}, самая давняя проверка — {oldest.ToLocalTime():dd.MM в HH:mm}."
-            : "Пусто: серверы ещё не проверялись.";
+    private async Task RefreshMemoryAsync()
+    {
+        int gen = ++_memoryGen;
+
+        try
+        {
+            var memory = await Task.Run(() => ServerHealthCache.Load());
+
+            if (_closed || gen != _memoryGen)
+                return;
+
+            MemoryLine.Text = memory.OldestCheck() is { } oldest
+                ? $"Серверов в памяти: {memory.Count}, самая давняя проверка — {oldest.ToLocalTime():dd.MM в HH:mm}."
+                : "Пусто: серверы ещё не проверялись.";
+        }
+        catch (Exception)
+        {
+            // Файл памяти мог не прочитаться — оставляем прежнюю подпись.
+        }
     }
 
     /// <summary>«Очистить» — вся память замеров разом.</summary>
-    private void OnClearMemory(object sender, RoutedEventArgs e)
+    private async void OnClearMemory(object sender, RoutedEventArgs e)
     {
         try
         {
-            ServerMemory.ClearAll();
-            ShowMemory();
+            await Task.Run(() => ServerMemory.ClearAll());
+
+            if (_closed)
+                return;
+
+            await RefreshMemoryAsync();
+
+            if (_closed)
+                return;
 
             Changed = true;
             Status.Text = "Память замеров очищена: задержки появятся со следующим замером, "
@@ -247,7 +277,8 @@ public partial class TunnelSettingsWindow : Window
         }
         catch (Exception ex)
         {
-            Status.Text = "Не удалось очистить: " + ex.GetBaseException().Message;
+            if (!_closed)
+                Status.Text = "Не удалось очистить: " + ex.GetBaseException().Message;
         }
     }
 
@@ -488,6 +519,7 @@ public partial class TunnelSettingsWindow : Window
 
     private void ShowLocalProxy(AppSettings settings)
     {
+        _lastSettings = settings;
         bool card = settings.LocalProxyCardShown;
         Word(LocalProxyWord, card);
         LocalProxySwitch.IsChecked = card;
@@ -501,13 +533,7 @@ public partial class TunnelSettingsWindow : Window
 
         Word(LocalProxyLanWord, settings.LocalProxyLan);
         LocalProxyLanSwitch.IsChecked = settings.LocalProxyLan;
-        Line(LocalProxyLanLine, !settings.LocalProxyLan
-            ? string.Empty
-            : !settings.LocalProxyActive
-                ? "Сейчас не действует: локальный прокси выключен."
-                : PhysicalNetwork.LocalAddress() is { } lanAddress
-                    ? $"В сети: {LocalProxy.Address(settings.LocalProxyPort, lanAddress.ToString())} (без пароля)."
-                    : $"В сети: 0.0.0.0:{settings.LocalProxyPort} (адрес компьютера в Wi-Fi или по кабелю не найден).");
+        ShowLocalProxyLanLine(settings);
 
         ShowProxyPool(settings);
 
@@ -526,6 +552,68 @@ public partial class TunnelSettingsWindow : Window
         bool warp = settings.WarpCardShown;
         Word(WarpCardWord, warp);
         WarpCardSwitch.IsChecked = warp;
+    }
+
+    private void ShowLocalProxyLanLine(AppSettings settings)
+    {
+        if (!settings.LocalProxyLan)
+        {
+            Line(LocalProxyLanLine, string.Empty);
+            return;
+        }
+
+        if (!settings.LocalProxyActive)
+        {
+            Line(LocalProxyLanLine, "Сейчас не действует: локальный прокси выключен.");
+            return;
+        }
+
+        if (_lanLoaded)
+        {
+            Line(LocalProxyLanLine, _lanAddress is { } lanAddress
+                ? $"В сети: {LocalProxy.Address(settings.LocalProxyPort, lanAddress.ToString())} (без пароля)."
+                : $"В сети: 0.0.0.0:{settings.LocalProxyPort} (адрес компьютера в Wi-Fi или по кабелю не найден).");
+            return;
+        }
+
+        Line(LocalProxyLanLine, $"В сети: определяю адрес (порт {settings.LocalProxyPort})…");
+
+        if (_lanLoading)
+            return;
+
+        _lanLoading = true;
+        _ = LoadLanAddressAsync();
+    }
+
+    private async Task LoadLanAddressAsync()
+    {
+        try
+        {
+            var address = await Task.Run(PhysicalNetwork.LocalAddress);
+
+            if (_closed)
+                return;
+
+            _lanAddress = address;
+            _lanLoaded = true;
+
+            if (_lastSettings is { } current)
+                ShowLocalProxyLanLine(current);
+        }
+        catch (Exception)
+        {
+            if (!_closed)
+            {
+                _lanAddress = null;
+                _lanLoaded = true;
+                if (_lastSettings is { } current)
+                    ShowLocalProxyLanLine(current);
+            }
+        }
+        finally
+        {
+            _lanLoading = false;
+        }
     }
 
     /// <summary>

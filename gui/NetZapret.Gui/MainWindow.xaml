@@ -35,7 +35,7 @@
             всё окно.
         -->
         <Rectangle x:Name="BackdropLayer" Grid.ColumnSpan="2" IsHitTestVisible="False" Fill="{DynamicResource BackdropImage}" />
-        <Rectangle Grid.ColumnSpan="2" IsHitTestVisible="False" Fill="{DynamicResource Backdrop}"
+        <Rectangle x:Name="BackdropDimLayer" Grid.ColumnSpan="2" IsHitTestVisible="False" Fill="{DynamicResource Backdrop}"
                    Opacity="{DynamicResource BackdropDim}" />
 
         <!--
@@ -367,17 +367,17 @@
                                             <ColumnDefinition Width="Auto" />
                                         </Grid.ColumnDefinitions>
                                         <Grid Width="18" Margin="0,0,12,0" VerticalAlignment="Center">
-                                            <TextBlock Text="{Binding Glyph}" FontFamily="{DynamicResource IconFont}" FontSize="15"
+                                            <TextBlock Text="{Binding Glyph, Mode=OneTime}" FontFamily="{DynamicResource IconFont}" FontSize="15"
                                                        TextAlignment="Center" Foreground="{DynamicResource Muted}" />
-                                            <Path Data="{Binding Shape}" Width="14" Height="14" Stretch="Uniform"
+                                            <Path Data="{Binding Shape, Mode=OneTime}" Width="14" Height="14" Stretch="Uniform"
                                                   Fill="{DynamicResource Muted}" HorizontalAlignment="Center" VerticalAlignment="Center" />
-                                            <Image Source="{Binding Image}" Width="14" Height="14" Stretch="Uniform"
+                                            <Image Source="{Binding Image, Mode=OneTime}" Width="14" Height="14" Stretch="Uniform"
                                                    HorizontalAlignment="Center" VerticalAlignment="Center"
                                                    RenderOptions.BitmapScalingMode="HighQuality" />
                                         </Grid>
-                                        <TextBlock Grid.Column="1" Text="{Binding Text}" TextTrimming="CharacterEllipsis"
+                                        <TextBlock Grid.Column="1" Text="{Binding Text, Mode=OneTime}" TextTrimming="CharacterEllipsis"
                                                    VerticalAlignment="Center" />
-                                        <TextBlock Grid.Column="2" Text="{Binding Where}" Style="{StaticResource Caption}"
+                                        <TextBlock Grid.Column="2" Text="{Binding Where, Mode=OneTime}" Style="{StaticResource Caption}"
                                                    Margin="12,0,0,0" VerticalAlignment="Center" />
                                     </Grid>
                                 </DataTemplate>

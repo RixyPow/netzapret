@@ -785,8 +785,8 @@
                             <local:Card Style="{StaticResource Card}" Margin="0,8,0,0"
                                     BorderBrush="{DynamicResource Warn}">
                                 <StackPanel>
-                                    <TextBlock Text="{Binding Title}" FontWeight="SemiBold" Foreground="{DynamicResource Warn}" />
-                                    <TextBlock Text="{Binding Body}" Style="{StaticResource Caption}"
+                                    <TextBlock Text="{Binding Title, Mode=OneTime}" FontWeight="SemiBold" Foreground="{DynamicResource Warn}" />
+                                    <TextBlock Text="{Binding Body, Mode=OneTime}" Style="{StaticResource Caption}"
                                                TextWrapping="Wrap" Margin="0,6,0,0" />
                                 </StackPanel>
                             </local:Card>

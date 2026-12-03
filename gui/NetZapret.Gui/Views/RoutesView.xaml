@@ -669,9 +669,9 @@
                                 <Border Background="{DynamicResource Raised}" CornerRadius="6"
                                         Padding="10,8" Margin="0,0,0,6">
                                     <StackPanel>
-                                        <TextBlock Text="{Binding Name}" FontWeight="SemiBold"
+                                        <TextBlock Text="{Binding Name, Mode=OneTime}" FontWeight="SemiBold"
                                                    Foreground="{DynamicResource Warn}" />
-                                        <TextBlock Text="{Binding Outcome}" Style="{StaticResource Caption}"
+                                        <TextBlock Text="{Binding Outcome, Mode=OneTime}" Style="{StaticResource Caption}"
                                                    Margin="0,4,0,0" TextWrapping="Wrap" />
                                     </StackPanel>
                                 </Border>
@@ -750,27 +750,27 @@
                                         <StackPanel Grid.Column="0" Orientation="Horizontal">
                                             <TextBlock Text="⠿" Foreground="{DynamicResource Faint}"
                                                        Margin="-10,0,4,0" Cursor="SizeNS"
-                                                       Visibility="{Binding GripShown}"
+                                                       Visibility="{Binding GripShown, Mode=OneTime}"
                                                        ToolTip="Перетащите, чтобы поменять порядок" />
-                                            <TextBlock Text="{Binding Ordinal}"
+                                            <TextBlock Text="{Binding Ordinal, Mode=OneTime}"
                                                        Style="{StaticResource Mono}"
                                                        Foreground="{DynamicResource Muted}" />
                                         </StackPanel>
 
-                                        <TextBlock Grid.Column="1" Text="{Binding Kind}"
+                                        <TextBlock Grid.Column="1" Text="{Binding Kind, Mode=OneTime}"
                                                    Style="{StaticResource Mono}"
                                                    Foreground="{DynamicResource Muted}" />
 
-                                        <TextBlock Grid.Column="2" Text="{Binding Value}"
+                                        <TextBlock Grid.Column="2" Text="{Binding Value, Mode=OneTime}"
                                                    Style="{StaticResource Mono}"
                                                    TextTrimming="CharacterEllipsis"
-                                                   ToolTip="{Binding Value}" Margin="0,0,8,0" />
+                                                   ToolTip="{Binding Value, Mode=OneTime}" Margin="0,0,8,0" />
 
-                                        <TextBlock Grid.Column="3" Text="{Binding Mode}"
+                                        <TextBlock Grid.Column="3" Text="{Binding Mode, Mode=OneTime}"
                                                    Style="{StaticResource Mono}"
-                                                   Foreground="{Binding Color}" />
+                                                   Foreground="{Binding Color, Mode=OneTime}" />
 
-                                        <TextBlock Grid.Column="4" Text="{Binding Server}"
+                                        <TextBlock Grid.Column="4" Text="{Binding Server, Mode=OneTime}"
                                                    Style="{StaticResource Mono}"
                                                    Foreground="{DynamicResource Muted}"
                                                    TextTrimming="CharacterEllipsis" />

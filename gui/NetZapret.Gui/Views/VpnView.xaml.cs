@@ -449,6 +449,7 @@ public partial class VpnView : UserControl
     private (bool Running, string? Server, bool Automatic, bool DesyncOnly, string? StandInRemark, bool WarpRegFailing) _live;
 
     private IReadOnlyList<ExitSeen>? _recentEntries;
+    private IReadOnlyList<ProxyServer> _modExitServers = [];
     private string? _currentDotKey;
     private string? _warpDotKey;
     private string? _localProxyDotKey;
@@ -467,7 +468,7 @@ public partial class VpnView : UserControl
             return;
 
         _asking = true;
-        (bool Running, string? Server, bool Automatic, bool DesyncOnly, string? StandInRemark, bool WarpRegFailing, IReadOnlyList<ExitSeen> Recent, AppSettings Settings) snap;
+        (bool Running, string? Server, bool Automatic, bool DesyncOnly, string? StandInRemark, bool WarpRegFailing, IReadOnlyList<ExitSeen> Recent, AppSettings Settings, IReadOnlyList<ProxyServer> ModExits) snap;
 
         try
         {
@@ -490,7 +491,8 @@ public partial class VpnView : UserControl
                     && Warp.RegistrationFailing(EngineLog.DefaultPath);
 
                 var recent = ExitHistory.Recent(5);
-                return (running, server, automatic, desyncOnly, remark, warpFailing, recent, settings);
+                var modExits = TunnelConfig.MapModExits(Mods.ModRuntime.Current.GetTunnelExits()).Servers;
+                return (running, server, automatic, desyncOnly, remark, warpFailing, recent, settings, modExits);
             });
         }
         catch (Exception)
@@ -506,6 +508,7 @@ public partial class VpnView : UserControl
             return;
 
         _recentEntries = snap.Recent;
+        _modExitServers = snap.ModExits;
 
         bool moved = _live.Server != snap.Server
             || _live.Running != snap.Running
@@ -644,8 +647,7 @@ public partial class VpnView : UserControl
             ? default
             : _rows.SelectMany(r => r.Pooled.Select(s => (Owner: r.Entry.Name, Server: s)))
                 .Concat(Warp.Exits().Select(s => (Owner: "WARP", Server: s)))
-                .Concat(TunnelConfig.MapModExits(Mods.ModRuntime.Current.GetTunnelExits()).Servers
-                    .Select(s => (Owner: "Мод", Server: s)))
+                .Concat(_modExitServers.Select(s => (Owner: "Мод", Server: s)))
                 .FirstOrDefault(x => x.Server.Tag == tag);
 
         if (tag is null)
@@ -2023,7 +2025,8 @@ public partial class VpnView : UserControl
             // Состояние показа не стоит того, чтобы из-за него жаловаться.
         }
 
-        Redraw();
+        ShowPage();
+        ShowAllButton.Content = _rows.Count > 0 && _rows.All(r => r.Open) ? "Скрыть все" : "Показать все";
     }
 
 
@@ -2337,11 +2340,13 @@ public partial class VpnView : UserControl
             await RefreshOneAsync(name);
     }
 
+    private readonly HashSet<string> _refreshingSubs = new(StringComparer.OrdinalIgnoreCase);
+
     private async Task RefreshOneAsync(string name)
     {
         var row = _rows.FirstOrDefault(r => r.Entry.Name == name);
 
-        if (row is null)
+        if (row is null || !_refreshingSubs.Add(name))
             return;
 
         row.Detail = "читаю…";
@@ -2373,6 +2378,10 @@ public partial class VpnView : UserControl
         {
             if (IsLoaded)
                 Status.Text = $"Не удалось обновить «{name}»: " + ex.GetBaseException().Message;
+        }
+        finally
+        {
+            _refreshingSubs.Remove(name);
         }
     }
 

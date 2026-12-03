@@ -810,14 +810,17 @@ public partial class UpdateWindow : Window
 
     private static void Open(string address)
     {
-        try
+        _ = Task.Run(() =>
         {
-            Process.Start(new ProcessStartInfo { FileName = address, UseShellExecute = true });
-        }
-        catch (Exception)
-        {
-            // Нет браузера по умолчанию — окно остаётся, ставить можно и так.
-        }
+            try
+            {
+                Process.Start(new ProcessStartInfo { FileName = address, UseShellExecute = true })?.Dispose();
+            }
+            catch (Exception)
+            {
+                // Нет браузера по умолчанию — окно остаётся, ставить можно и так.
+            }
+        });
     }
 
     private void OnSkip(object sender, RoutedEventArgs e) => Finish(UpdateChoice.Skip);

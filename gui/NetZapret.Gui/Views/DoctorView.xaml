@@ -14,7 +14,7 @@
         -->
         <DataTemplate x:Key="TileTemplate">
             <Button Style="{StaticResource Choice}" Margin="0" Padding="12,8"
-                    Tag="{Binding}" Click="OnTile" ToolTip="{Binding Detail}">
+                    Tag="{Binding Mode=OneTime}" Click="OnTile" ToolTip="{Binding Detail, Mode=OneTime}">
                 <Grid>
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="Auto" />
@@ -25,25 +25,25 @@
                     <Border Grid.Column="0" Style="{StaticResource IconTile}" Width="34" Height="34"
                             CornerRadius="10" VerticalAlignment="Center" Margin="0,0,12,0">
                         <Grid>
-                            <TextBlock Style="{StaticResource TileGlyph}" FontSize="17" Text="{Binding Glyph}"
-                                       Foreground="{Binding GlyphColor}" />
+                            <TextBlock Style="{StaticResource TileGlyph}" FontSize="17" Text="{Binding Glyph, Mode=OneTime}"
+                                       Foreground="{Binding GlyphColor, Mode=OneTime}" />
                             <!-- Фигура — для того, чего в шрифте нет: самолётик Telegram. -->
-                            <Path Data="{Binding Shape}" Fill="{Binding GlyphColor}" Width="16" Height="16"
+                            <Path Data="{Binding Shape, Mode=OneTime}" Fill="{Binding GlyphColor, Mode=OneTime}" Width="16" Height="16"
                                   Stretch="Uniform" HorizontalAlignment="Center" VerticalAlignment="Center" />
                         </Grid>
                     </Border>
 
                     <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
-                        <TextBlock Text="{Binding Title}" FontWeight="SemiBold" VerticalAlignment="Center" />
+                        <TextBlock Text="{Binding Title, Mode=OneTime}" FontWeight="SemiBold" VerticalAlignment="Center" />
                         <Ellipse Width="7" Height="7" Margin="10,1,6,0" VerticalAlignment="Center"
-                                 Fill="{Binding Color}" />
-                        <TextBlock Text="{Binding State}" FontSize="12" VerticalAlignment="Center"
-                                   Foreground="{Binding Color}" />
+                                 Fill="{Binding Color, Mode=OneTime}" />
+                        <TextBlock Text="{Binding State, Mode=OneTime}" FontSize="12" VerticalAlignment="Center"
+                                   Foreground="{Binding Color, Mode=OneTime}" />
                     </StackPanel>
 
                     <Path Grid.Column="2" Style="{StaticResource Chevron}" Margin="12,0,2,0">
                         <Path.RenderTransform>
-                            <RotateTransform Angle="{Binding Angle}" />
+                            <RotateTransform Angle="{Binding Angle, Mode=OneTime}" />
                         </Path.RenderTransform>
                     </Path>
                 </Grid>
@@ -67,20 +67,20 @@
                     абзаца.
                 -->
                 <Ellipse Grid.Column="0" Width="8" Height="8" Margin="2,6,12,0" VerticalAlignment="Top"
-                         Fill="{Binding Color}" />
+                         Fill="{Binding Color, Mode=OneTime}" />
 
-                <TextBlock Grid.Column="1" Text="{Binding Section}" Width="190" Margin="0,0,12,0"
-                           FontWeight="SemiBold" TextWrapping="Wrap" Visibility="{Binding SectionShown}" />
+                <TextBlock Grid.Column="1" Text="{Binding Section, Mode=OneTime}" Width="190" Margin="0,0,12,0"
+                           FontWeight="SemiBold" TextWrapping="Wrap" Visibility="{Binding SectionShown, Mode=OneTime}" />
 
-                <TextBlock Grid.Column="2" Text="{Binding Text}" TextWrapping="Wrap" />
+                <TextBlock Grid.Column="2" Text="{Binding Text, Mode=OneTime}" TextWrapping="Wrap" />
 
                 <!-- Действие у строки — только там, где его можно сделать отсюда. -->
                 <Button Grid.Column="3" Margin="12,-3,0,0" Padding="12,5" VerticalAlignment="Top"
-                        Content="{Binding ActionLabel}" Tag="{Binding}" Click="OnLineAction">
+                        Content="{Binding ActionLabel, Mode=OneTime}" Tag="{Binding Mode=OneTime}" Click="OnLineAction">
                     <Button.Style>
                         <Style TargetType="Button" BasedOn="{StaticResource Ghost}">
                             <Style.Triggers>
-                                <DataTrigger Binding="{Binding ActionLabel}" Value="{x:Null}">
+                                <DataTrigger Binding="{Binding ActionLabel, Mode=OneTime}" Value="{x:Null}">
                                     <Setter Property="Visibility" Value="Collapsed" />
                                 </DataTrigger>
                             </Style.Triggers>
@@ -100,19 +100,19 @@
 
                 <Border Grid.Column="0" Width="36" Height="36" CornerRadius="18" Margin="0,0,10,0"
                         Background="{DynamicResource Surface}" BorderThickness="1.5"
-                        BorderBrush="{Binding Color}" VerticalAlignment="Top">
-                    <TextBlock Style="{StaticResource TileGlyph}" FontSize="15" Text="{Binding Glyph}"
-                               Foreground="{Binding Color}" />
+                        BorderBrush="{Binding Color, Mode=OneTime}" VerticalAlignment="Top">
+                    <TextBlock Style="{StaticResource TileGlyph}" FontSize="15" Text="{Binding Glyph, Mode=OneTime}"
+                               Foreground="{Binding Color, Mode=OneTime}" />
                 </Border>
 
                 <StackPanel Grid.Column="1" VerticalAlignment="Center">
-                    <TextBlock Style="{StaticResource Caption}" Text="{Binding Label}" />
-                    <TextBlock Text="{Binding Value}" Margin="0,2,0,0" FontWeight="SemiBold"
-                               Foreground="{Binding ValueColor}"
-                               TextTrimming="CharacterEllipsis" ToolTip="{Binding Value}" />
-                    <TextBlock Style="{StaticResource Caption}" Text="{Binding Note}" Margin="0,1,0,0"
-                               TextTrimming="CharacterEllipsis" ToolTip="{Binding Note}"
-                               Visibility="{Binding NoteShown}" />
+                    <TextBlock Style="{StaticResource Caption}" Text="{Binding Label, Mode=OneTime}" />
+                    <TextBlock Text="{Binding Value, Mode=OneTime}" Margin="0,2,0,0" FontWeight="SemiBold"
+                               Foreground="{Binding ValueColor, Mode=OneTime}"
+                               TextTrimming="CharacterEllipsis" ToolTip="{Binding Value, Mode=OneTime}" />
+                    <TextBlock Style="{StaticResource Caption}" Text="{Binding Note, Mode=OneTime}" Margin="0,1,0,0"
+                               TextTrimming="CharacterEllipsis" ToolTip="{Binding Note, Mode=OneTime}"
+                               Visibility="{Binding NoteShown, Mode=OneTime}" />
                 </StackPanel>
             </Grid>
         </DataTemplate>

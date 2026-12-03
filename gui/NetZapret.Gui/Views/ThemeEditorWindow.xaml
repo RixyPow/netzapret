@@ -45,7 +45,7 @@
                 <ItemsControl x:Name="ColorRows" Focusable="False">
                     <ItemsControl.ItemTemplate>
                         <DataTemplate>
-                            <Button Style="{StaticResource Choice}" Tag="{Binding Slot}" Click="OnColor">
+                            <Button Style="{StaticResource Choice}" Tag="{Binding Slot, Mode=OneTime}" Click="OnColor">
                                 <Grid>
                                     <Grid.ColumnDefinitions>
                                         <ColumnDefinition Width="Auto" />
@@ -53,15 +53,15 @@
                                         <ColumnDefinition Width="Auto" />
                                     </Grid.ColumnDefinitions>
                                     <Border Width="40" Height="26" CornerRadius="6" Margin="0,0,14,0"
-                                            Background="{Binding Swatch}" BorderBrush="{DynamicResource Border}"
+                                            Background="{Binding Swatch, Mode=OneTime}" BorderBrush="{DynamicResource Border}"
                                             BorderThickness="1.5" />
                                     <StackPanel Grid.Column="1" VerticalAlignment="Center">
-                                        <TextBlock Text="{Binding Label}" />
-                                        <TextBlock Text="{Binding Note}" Style="{StaticResource Caption}" Margin="0,2,0,0" />
-                                        <TextBlock Text="{Binding Warning}" Style="{StaticResource Caption}" Margin="0,2,0,0"
-                                                   Foreground="{DynamicResource Danger}" Visibility="{Binding WarningShown}" />
+                                        <TextBlock Text="{Binding Label, Mode=OneTime}" />
+                                        <TextBlock Text="{Binding Note, Mode=OneTime}" Style="{StaticResource Caption}" Margin="0,2,0,0" />
+                                        <TextBlock Text="{Binding Warning, Mode=OneTime}" Style="{StaticResource Caption}" Margin="0,2,0,0"
+                                                   Foreground="{DynamicResource Danger}" Visibility="{Binding WarningShown, Mode=OneTime}" />
                                     </StackPanel>
-                                    <TextBlock Grid.Column="2" Text="{Binding Hex}" Style="{StaticResource Mono}"
+                                    <TextBlock Grid.Column="2" Text="{Binding Hex, Mode=OneTime}" Style="{StaticResource Mono}"
                                                VerticalAlignment="Center" />
                                 </Grid>
                             </Button>
@@ -223,7 +223,7 @@
                         </ComboBox.ItemsPanel>
                         <ComboBox.ItemTemplate>
                             <DataTemplate>
-                                <TextBlock Text="{Binding Name}" FontFamily="{Binding Family}" FontSize="14" />
+                                <TextBlock Text="{Binding Name, Mode=OneTime}" FontFamily="{Binding Family, Mode=OneTime}" FontSize="14" />
                             </DataTemplate>
                         </ComboBox.ItemTemplate>
                     </ComboBox>

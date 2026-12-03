@@ -261,8 +261,15 @@ public partial class DesyncView : UserControl
                 }
 
                 var byName = new Dictionary<string, ZapretPreset>(StringComparer.OrdinalIgnoreCase);
+                var byPath = new Dictionary<string, ZapretPreset>(StringComparer.OrdinalIgnoreCase);
+                var writtenTimes = new Dictionary<string, DateTime>(StringComparer.OrdinalIgnoreCase);
                 foreach (var p in presets)
+                {
                     byName[Path.GetFileNameWithoutExtension(p.FilePath)] = p;
+                    byPath[p.FilePath] = p;
+                    try { writtenTimes[p.FilePath] = System.IO.File.GetLastWriteTimeUtc(p.FilePath); }
+                    catch (Exception) { }
+                }
 
                 ZapretPreset? activePreset = null;
                 if (settings.PresetName is { Length: > 0 } chosenName)
@@ -275,7 +282,7 @@ public partial class DesyncView : UserControl
                     }
                 }
 
-                return (settings, paths, engineExists, providers, fakesAvailable, files, presets, byName, activePreset, presetReadError);
+                return (settings, paths, engineExists, providers, fakesAvailable, files, presets, byName, byPath, writtenTimes, activePreset, presetReadError);
             });
 
             if (gen != _reloadGen || !IsLoaded)
@@ -322,7 +329,7 @@ public partial class DesyncView : UserControl
 
             Status.Text = $"Пресетов: {rows.Count}, из них наших {rows.Count(r => r.Official)}.";
 
-            StartCounting(rows, snap.paths?.Root);
+            StartCounting(rows, snap.paths?.Root, snap.writtenTimes, snap.byPath);
         }
         catch (Exception ex)
         {
@@ -424,7 +431,11 @@ public partial class DesyncView : UserControl
     /// <summary>Пауза перед счётом — чтобы раздел успел проявиться ровно.</summary>
     private static readonly TimeSpan CountingDelay = TimeSpan.FromMilliseconds(400);
 
-    private void StartCounting(IReadOnlyList<PresetRow> rows, string? knownRoot = null)
+    private void StartCounting(
+        IReadOnlyList<PresetRow> rows,
+        string? knownRoot = null,
+        IReadOnlyDictionary<string, DateTime>? writtenTimes = null,
+        IReadOnlyDictionary<string, ZapretPreset>? loadedByPath = null)
     {
         var root = knownRoot ?? ZapretPaths.Discover()?.Root;
 
@@ -437,7 +448,7 @@ public partial class DesyncView : UserControl
         prevCounting?.Dispose();
 
         var token = _counting.Token;
-        var pending = new List<(PresetRow Row, string Path, DateTime Written)>();
+        var pending = new List<(PresetRow Row, string Path, DateTime? Written, ZapretPreset? Preset)>();
 
         foreach (var row in rows)
         {
@@ -446,21 +457,21 @@ public partial class DesyncView : UserControl
                 ? Path.Combine(ZapretPaths.PresetDirectory, row.File)
                 : row.FilePath;
 
-            DateTime written;
+            ZapretPreset? preset = null;
+            loadedByPath?.TryGetValue(path, out preset);
 
-            try
+            if (writtenTimes is not null && writtenTimes.TryGetValue(path, out var written))
             {
-                written = System.IO.File.GetLastWriteTimeUtc(path);
+                if (Coverage.TryGetValue(path, out var known) && known.Written == written)
+                    row.Detail += Covered(known.Domains, known.Addresses);
+                else
+                    pending.Add((row, path, written, preset));
             }
-            catch (Exception)
-            {
-                continue;
-            }
-
-            if (Coverage.TryGetValue(path, out var known) && known.Written == written)
-                row.Detail += Covered(known.Domains, known.Addresses);
             else
-                pending.Add((row, path, written));
+            {
+                // Не делаем File.GetLastWriteTimeUtc на UI-потоке — проверим в фоне.
+                pending.Add((row, path, null, preset));
+            }
         }
 
         if (pending.Count == 0)
@@ -472,20 +483,43 @@ public partial class DesyncView : UserControl
 
             var reader = new PresetReader();
 
-            foreach (var (row, path, written) in pending)
+            foreach (var (row, path, knownWritten, loadedPreset) in pending)
             {
                 if (token.IsCancellationRequested)
                     return;
 
-                if (!System.IO.File.Exists(path))
-                    continue;
+                DateTime written;
+                if (knownWritten is { } w)
+                {
+                    written = w;
+                }
+                else
+                {
+                    try
+                    {
+                        if (!System.IO.File.Exists(path))
+                            continue;
+                        written = System.IO.File.GetLastWriteTimeUtc(path);
+                    }
+                    catch (Exception)
+                    {
+                        continue;
+                    }
+
+                    if (Coverage.TryGetValue(path, out var cached) && cached.Written == written)
+                    {
+                        if (!token.IsCancellationRequested)
+                            _ = Dispatcher.BeginInvoke(() => row.Detail += Covered(cached.Domains, cached.Addresses));
+                        continue;
+                    }
+                }
 
                 int domains;
                 int addresses;
 
                 try
                 {
-                    var preset = reader.Load(path);
+                    var preset = loadedPreset ?? reader.Load(path);
 
                     domains = reader.CollectCoveredDomains(preset, root).Count;
                     addresses = reader.CollectCoveredAddresses(preset, root).Count;

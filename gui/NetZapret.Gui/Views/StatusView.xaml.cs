@@ -687,6 +687,11 @@ public partial class StatusView : UserControl
             }
             while (_updateAgain && IsLoaded);
         }
+        catch (Exception ex)
+        {
+            if (IsLoaded)
+                ShowProblem("Не удалось обновить состояние: " + ex.GetBaseException().Message);
+        }
         finally
         {
             _updating = false;
@@ -2219,6 +2224,15 @@ public partial class StatusView : UserControl
                 (Window.GetWindow(this) as MainWindow)?.ShowUpdateWindow(found);
             }
         }
+        catch (Exception ex)
+        {
+            if (IsLoaded)
+            {
+                var msg = "Не удалось проверить обновления: " + ex.GetBaseException().Message;
+                ReportNote.Text = msg;
+                ReportNote.ToolTip = msg;
+            }
+        }
         finally
         {
             HomeUpdateButton.IsEnabled = true;
@@ -2283,8 +2297,12 @@ public partial class StatusView : UserControl
 
     // --- Автозапуск — карточка подробного вида; логика общая с «Ещё» (Autostart) ---
 
+    private int _autostartGen;
+
     private async void ShowAutostart()
     {
+        int gen = ++_autostartGen;
+
         if (Autostart.Known is { } known)
         {
             ApplyAutostart(known);
@@ -2299,14 +2317,14 @@ public partial class StatusView : UserControl
         {
             var state = await Autostart.QueryAsync();
 
-            if (!IsLoaded)
+            if (gen != _autostartGen || !IsLoaded)
                 return;
 
             ApplyAutostart(state);
         }
         catch (Exception ex)
         {
-            if (!IsLoaded)
+            if (gen != _autostartGen || !IsLoaded)
                 return;
 
             AutostartValue.Text = "Задача планировщика не читается.";
@@ -2326,13 +2344,14 @@ public partial class StatusView : UserControl
 
     private async void OnAutostart(object sender, RoutedEventArgs e)
     {
+        int gen = ++_autostartGen;
         AutostartSwitch.IsEnabled = false;
 
         try
         {
             var failure = await Task.Run(Autostart.Toggle);
 
-            if (!IsLoaded)
+            if (gen != _autostartGen || !IsLoaded)
                 return;
 
             if (failure is not null)

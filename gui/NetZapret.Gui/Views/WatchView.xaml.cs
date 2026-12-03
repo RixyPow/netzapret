@@ -801,7 +801,7 @@ public partial class WatchView : UserControl
         Ring.Show([.. shown.Select(r => ((double)routes.GetValueOrDefault(r), _brushes[r]))], Brush("Raised", Brushes.DimGray));
         RingTotal.Text = total.ToString("N0");
 
-        RingLegend.ItemsSource = shown
+        var legend = shown
             .Select(r => new WatchLegendLine(
                 r,
                 _brushes[r],
@@ -810,9 +810,32 @@ public partial class WatchView : UserControl
                 total == 0 ? "—" : $"{100.0 * routes.GetValueOrDefault(r) / total:0}%"))
             .ToList();
 
-        TopPrograms.ItemsSource = Top(programs, isSite: false);
-        TopSites.ItemsSource = Top(sites, isSite: true);
+        var topPrograms = Top(programs, isSite: false);
+        var topSites = Top(sites, isSite: true);
+
+        // Не пересоздаём шаблоны боковых списков каждую секунду, если их состав и числа не изменились.
+        if (_lastLegend is null || !_lastLegend.SequenceEqual(legend))
+        {
+            _lastLegend = legend;
+            RingLegend.ItemsSource = legend;
+        }
+
+        if (_lastTopPrograms is null || !_lastTopPrograms.SequenceEqual(topPrograms))
+        {
+            _lastTopPrograms = topPrograms;
+            TopPrograms.ItemsSource = topPrograms;
+        }
+
+        if (_lastTopSites is null || !_lastTopSites.SequenceEqual(topSites))
+        {
+            _lastTopSites = topSites;
+            TopSites.ItemsSource = topSites;
+        }
     }
+
+    private List<WatchLegendLine>? _lastLegend;
+    private List<WatchTopLine>? _lastTopPrograms;
+    private List<WatchTopLine>? _lastTopSites;
 
     /// <summary>Какие виды считают кольцо, легенда и «кто шумит».</summary>
     /// <remarks>

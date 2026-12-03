@@ -82,7 +82,7 @@
         -->
         <DataTemplate x:Key="RecipeItem">
             <gui:Card Style="{StaticResource Card}" Margin="0,0,0,10"
-                    BorderBrush="{Binding Edge}">
+                    BorderBrush="{Binding Edge, Mode=OneTime}">
                 <StackPanel>
                     <Grid>
                         <Grid.ColumnDefinitions>
@@ -91,15 +91,15 @@
                         </Grid.ColumnDefinitions>
 
                         <StackPanel Grid.Column="0" Margin="0,0,14,0">
-                            <TextBlock Text="{Binding Title}" FontWeight="SemiBold" FontSize="14"
+                            <TextBlock Text="{Binding Title, Mode=OneTime}" FontWeight="SemiBold" FontSize="14"
                                        TextWrapping="Wrap" />
 
-                            <TextBlock Text="{Binding What}" Style="{StaticResource Caption}"
+                            <TextBlock Text="{Binding What, Mode=OneTime}" Style="{StaticResource Caption}"
                                        Margin="0,5,0,0" TextWrapping="Wrap" />
 
-                            <TextBlock Text="{Binding Note}" Style="{StaticResource Caption}"
+                            <TextBlock Text="{Binding Note, Mode=OneTime}" Style="{StaticResource Caption}"
                                        Margin="0,5,0,0" TextWrapping="Wrap"
-                                       Visibility="{Binding NoteShown}" />
+                                       Visibility="{Binding NoteShown, Mode=OneTime}" />
 
                             <!--
                                 Причина недоступности — цветом опасности
@@ -107,22 +107,22 @@
                                 внизу: недоступных бывает несколько,
                                 и у каждого причина своя.
                             -->
-                            <TextBlock Text="{Binding Complaint}" Style="{StaticResource Caption}"
+                            <TextBlock Text="{Binding Complaint, Mode=OneTime}" Style="{StaticResource Caption}"
                                        Foreground="{DynamicResource Warn}"
                                        Margin="0,6,0,0" TextWrapping="Wrap"
-                                       Visibility="{Binding ComplaintShown}" />
+                                       Visibility="{Binding ComplaintShown, Mode=OneTime}" />
                         </StackPanel>
 
                         <StackPanel Grid.Column="1" VerticalAlignment="Center">
                             <Button Style="{StaticResource Ghost}" Content="Подключить модуль"
-                                    Tag="{Binding Id}" Click="OnConnectModule"
-                                    Visibility="{Binding FixShown}" />
+                                    Tag="{Binding Id, Mode=OneTime}" Click="OnConnectModule"
+                                    Visibility="{Binding FixShown, Mode=OneTime}" />
                         </StackPanel>
                     </Grid>
 
                     <Border Background="{DynamicResource Raised}" CornerRadius="6"
                             Padding="10,7" Margin="0,10,0,0">
-                        <TextBlock Text="{Binding Detail}" Style="{StaticResource Mono}"
+                        <TextBlock Text="{Binding Detail, Mode=OneTime}" Style="{StaticResource Mono}"
                                    Foreground="{DynamicResource Muted}" FontSize="11"
                                    TextWrapping="Wrap" />
                     </Border>

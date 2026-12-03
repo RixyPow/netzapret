@@ -168,7 +168,10 @@ public partial class PinWindow : Window
         public required string Source { get; init; }
 
         /// <summary>Имена, считающиеся принадлежащими цели.</summary>
-        public required IReadOnlyList<string> Zones { get; init; }
+        public IReadOnlyList<string> Zones { get; set; } = [];
+
+        /// <summary>Отложенное чтение зон с диска в фоне, чтобы не блокировать конструктор окна.</summary>
+        public Func<IReadOnlyList<string>>? LoadZones { get; init; }
 
         /// <summary>Каким правилом записывается маршрут.</summary>
         public required MatchKind Match { get; init; }
@@ -206,7 +209,7 @@ public partial class PinWindow : Window
             Title = $"{service.Name} · {part.Name}",
             Short = part.Name,
             Source = $"Список: {part.List}",
-            Zones = HostListReader.Read(part.List, ZapretPaths.Discover()?.Root, out _)
+            LoadZones = () => HostListReader.Read(part.List, ZapretPaths.Discover()?.Root, out _)
                 .Select(d => d.TrimStart('*', '.'))
                 .Distinct(StringComparer.OrdinalIgnoreCase)
                 .ToList(),
@@ -258,14 +261,14 @@ public partial class PinWindow : Window
 
         ServiceName.Text = target.Title;
 
-        Loaded += (_, _) => Fill();
+        Loaded += (_, _) => _ = FillAsync();
         Closed += (_, _) =>
         {
+            // Только отмена без Dispose у _life: фоновые продолжения после await
+            // могут проверять _life.Token, и Dispose бросил бы ObjectDisposedException.
             _nowCancel?.Cancel();
-            _nowCancel?.Dispose();
             _nowCancel = null;
             _life.Cancel();
-            _life.Dispose();
         };
     }
 
@@ -331,23 +334,87 @@ public partial class PinWindow : Window
         }
     }
 
-    private void Fill()
+    private async Task FillAsync()
     {
-        ServiceState.Text = $"Сейчас: {_target.Current()}. {_target.Source} — "
-            + $"имён {_target.Zones.Count}"
-            + (_target.Zones.Count > 0 ? $", например {_target.Zones[0]}." : ".")
-            + " Выбранное запишется в hosts по «Готово» в окне пути.";
+        ServiceState.Text = "Читаю правила и каталоги…";
+        Sources.Visibility = Visibility.Collapsed;
 
-        if (_target.ByAddress)
+        var token = _life.Token;
+
+        try
         {
-            Status.Text = "Часть задана подсетями, а hosts понимает только имена — "
-                + "прибивать нечего.";
+            var prepared = await Task.Run(() =>
+            {
+                var zones = _target.LoadZones is { } load ? load() : _target.Zones;
+                var current = _target.Current();
 
-            Sources.Visibility = Visibility.Collapsed;
-            return;
+                if (_target.ByAddress)
+                    return (zones, current, Own: (OwnCatalog?)null, Mine: (IReadOnlyList<OwnCatalogEntry>)[], FromSnapshot: (IReadOnlySet<OwnCatalogEntry>)new HashSet<OwnCatalogEntry>(), SnapshotDate: (string?)null, Catalog: (ZapretCatalog?)null, CatalogServices: (IReadOnlyList<string>)[], ProfileRows: (IReadOnlyList<SourceRow>)[]);
+
+                var own = OwnCatalog.Load();
+                var mine = own.For(zones);
+                var (fromSnapshot, snapshotDate) = Snapshot(own);
+                var catalog = ZapretCatalog.Discover();
+
+                static bool CoversZones(IReadOnlyList<string> z, string name) =>
+                    z.Any(zone => string.Equals(zone, name, StringComparison.OrdinalIgnoreCase)
+                        || name.EndsWith("." + zone, StringComparison.OrdinalIgnoreCase));
+
+                var catalogServices = catalog?.NamesByService()
+                    .Where(pair => pair.Value.Any(n => CoversZones(zones, n)))
+                    .Select(pair => pair.Key)
+                    .ToList() ?? [];
+
+                var profileRows = new List<SourceRow>();
+                if (catalog is not null && catalogServices.Count > 0)
+                {
+                    foreach (var profile in catalog.Profiles())
+                    {
+                        int covered = catalog.Answers(catalogServices, profile.Id).Count(a => CoversZones(zones, a.Key));
+                        if (covered > 0)
+                        {
+                            profileRows.Add(new SourceRow(
+                                "set:" + profile.Id,
+                                profile.Name,
+                                $"Каталог Zapret GUI: адреса зашиты в каталог, не спрошены сейчас; покрывает имён: {covered}. "
+                                + "Живёт ровно столько, сколько живёт узел за ним."));
+                        }
+                    }
+                }
+
+                return (zones, current, Own: (OwnCatalog?)own, Mine: (IReadOnlyList<OwnCatalogEntry>)mine, FromSnapshot: fromSnapshot, SnapshotDate: snapshotDate, Catalog: catalog, CatalogServices: (IReadOnlyList<string>)catalogServices, ProfileRows: (IReadOnlyList<SourceRow>)profileRows);
+            }, token);
+
+            if (!IsLoaded || token.IsCancellationRequested)
+                return;
+
+            _target.Zones = prepared.zones;
+
+            ServiceState.Text = $"Сейчас: {prepared.current}. {_target.Source} — "
+                + $"имён {_target.Zones.Count}"
+                + (_target.Zones.Count > 0 ? $", например {_target.Zones[0]}." : ".")
+                + " Выбранное запишется в hosts по «Готово» в окне пути.";
+
+            if (_target.ByAddress)
+            {
+                Status.Text = "Часть задана подсетями, а hosts понимает только имена — "
+                    + "прибивать нечего.";
+
+                Sources.Visibility = Visibility.Collapsed;
+                return;
+            }
+
+            ShowSources(prepared.Own!, prepared.Mine, prepared.FromSnapshot, prepared.SnapshotDate,
+                prepared.Catalog, prepared.CatalogServices, prepared.ProfileRows);
         }
-
-        ShowSources();
+        catch (OperationCanceledException)
+        {
+        }
+        catch (Exception ex)
+        {
+            if (IsLoaded && !token.IsCancellationRequested)
+                Status.Text = "Не удалось прочитать источники: " + ex.GetBaseException().Message;
+        }
     }
 
     /// <summary>
@@ -363,25 +430,26 @@ public partial class PinWindow : Window
         _target.Zones.Any(zone => string.Equals(zone, name, StringComparison.OrdinalIgnoreCase)
             || name.EndsWith("." + zone, StringComparison.OrdinalIgnoreCase));
 
-    /// <summary>Собирает источники адреса и показывает их.</summary>
-    private void ShowSources()
+    /// <summary>Показывает источники адреса, уже собранные в фоне.</summary>
+    private void ShowSources(
+        OwnCatalog own,
+        IReadOnlyList<OwnCatalogEntry> mineEntries,
+        IReadOnlySet<OwnCatalogEntry> fromSnapshot,
+        string? snapshotDate,
+        ZapretCatalog? catalog,
+        IReadOnlyList<string> catalogServices,
+        IReadOnlyList<SourceRow> profileRows)
     {
-        var own = OwnCatalog.Load();
-
         foreach (var problem in own.Problems)
             Status.Text = "Каталог NetZapret: " + problem;
 
-        _mine = own.For(_target.Zones);
-        (_fromSnapshot, _snapshotDate) = Snapshot(own);
-        _catalog = ZapretCatalog.Discover();
-
-        _catalogServices = _catalog?.NamesByService()
-            .Where(pair => pair.Value.Any(Covers))
-            .Select(pair => pair.Key)
-            .ToList() ?? [];
+        _mine = mineEntries;
+        _fromSnapshot = fromSnapshot;
+        _snapshotDate = snapshotDate;
+        _catalog = catalog;
+        _catalogServices = catalogServices;
 
         var main = _target.Zones.Select(z => z.TrimStart('*', '.')).FirstOrDefault(z => z.Length > 0);
-        var snapshotDate = _snapshotDate;
 
         // Пункты посредников — сразу, со «спрашиваю…»: ответ приходит за секунды,
         // а окно не должно их ждать. Ответ меняет только подпись, место под неё
@@ -428,18 +496,7 @@ public partial class PinWindow : Window
             .Select(x => new SourceRow(x.id, x.entry.Name,
                 $"Каталог NetZapret, адрес задан в каталоге, не спрошен сейчас: {string.Join(", ", x.entry.Addresses)}.")));
 
-        if (_catalog is not null && _catalogServices.Count > 0)
-        {
-            rows.AddRange(_catalog.Profiles()
-                .Select(profile => (profile, covered: _catalog.Answers(_catalogServices, profile.Id)
-                    .Count(a => Covers(a.Key))))
-                .Where(x => x.covered > 0)
-                .Select(x => new SourceRow(
-                    "set:" + x.profile.Id,
-                    x.profile.Name,
-                    $"Каталог Zapret GUI: адреса зашиты в каталог, не спрошены сейчас; покрывает имён: {x.covered}. "
-                    + "Живёт ровно столько, сколько живёт узел за ним.")));
-        }
+        rows.AddRange(profileRows);
 
         // Снимок каталога Zapret (catalog.zapret.yaml) — последним и с датой. Записи
         // посредников, которых окно спрашивает живьём, не показываются, когда живые
@@ -469,7 +526,6 @@ public partial class PinWindow : Window
         var previousNow = _nowCancel;
         _nowCancel = new CancellationTokenSource();
         previousNow?.Cancel();
-        previousNow?.Dispose();
         _now.Clear();
 
         if (main is not null)
@@ -555,43 +611,20 @@ public partial class PinWindow : Window
 
     /// <summary>Записи снимка каталога среди прочитанных и дата съёмки из его шапки.</summary>
     /// <remarks>
-    /// Свой каталог и снимок читаются вместе (<see cref="OwnCatalog.Load"/>): сперва
-    /// свой файл, за ним снимок. Подписать их надо по-разному: записанное руками —
-    /// «задан в каталоге», снятое — с датой. По имени их не различить — человек
-    /// может вписать в свой файл запись с именем из снимка и новым адресом, и она
-    /// пряталась бы как снимочная. Поэтому — по месту: хвост длиной в снимок.
+    /// Свой каталог и снимок читаются за один проход (<see cref="OwnCatalog.Load"/>):
+    /// <see cref="OwnCatalog.SnapshotStart"/> и <see cref="OwnCatalog.SnapshotDate"/>
+    /// уже вычислены при чтении, повторно парсить YAML и перечитывать файл не нужно.
     /// </remarks>
     private static (IReadOnlySet<OwnCatalogEntry> Entries, string? Date) Snapshot(OwnCatalog own)
     {
-        try
-        {
-            var count = OwnCatalog.Load(OwnCatalog.SnapshotPath).Services.Count;
-            var entries = own.Services
-                .Skip(Math.Max(0, own.Services.Count - count))
-                .ToHashSet(new ByReference());
+        if (own.SnapshotStart >= own.Services.Count)
+            return (new HashSet<OwnCatalogEntry>(), own.SnapshotDate);
 
-            string? date = null;
+        var entries = own.Services
+            .Skip(own.SnapshotStart)
+            .ToHashSet(new ByReference());
 
-            if (System.IO.File.Exists(OwnCatalog.SnapshotPath))
-            {
-                foreach (var line in System.IO.File.ReadLines(OwnCatalog.SnapshotPath).Take(40))
-                {
-                    var match = System.Text.RegularExpressions.Regex.Match(line, @"Снят\s+(\d{2}\.\d{2}\.\d{4})");
-
-                    if (match.Success)
-                    {
-                        date = match.Groups[1].Value;
-                        break;
-                    }
-                }
-            }
-
-            return (entries, date);
-        }
-        catch (Exception)
-        {
-            return (new HashSet<OwnCatalogEntry>(), null);
-        }
+        return (entries, own.SnapshotDate);
     }
 
     /// <summary>Записи — по ссылке: у record равенство по полям-спискам — тоже по ссылке, но на списки.</summary>

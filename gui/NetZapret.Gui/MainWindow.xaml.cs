@@ -67,6 +67,10 @@ public partial class MainWindow : Window
         BackdropVideo.Attach(BackdropLayer);
         Closed += (_, _) => BackdropVideo.Detach(BackdropLayer);
 
+        SyncBackdrop();
+        Themes.Changed += SyncBackdrop;
+        Closed += (_, _) => Themes.Changed -= SyncBackdrop;
+
         VersionLabel.Text = "версия " + Version();
 
         // Настройки при создании окна читаются один раз (вместо трёх чтений JSON).
@@ -133,6 +137,16 @@ public partial class MainWindow : Window
     }
 
     private readonly Action _onUpdate;
+
+    /// <summary>Скрывает фоновые слои, когда у темы нет полноэкранной картинки или видео (убирает двойную перерисовку окна).</summary>
+    private void SyncBackdrop()
+    {
+        bool hasBackdrop = BackdropVideo.Current is not null
+            || Application.Current?.TryFindResource("BackdropImage") is System.Windows.Media.ImageBrush;
+        var vis = hasBackdrop ? Visibility.Visible : Visibility.Collapsed;
+        BackdropLayer.Visibility = vis;
+        BackdropDimLayer.Visibility = vis;
+    }
     private readonly Action _onModTabs;
     private readonly List<UIElement> _modRailItems = [];
     private string? _activeModSection;
@@ -845,7 +859,18 @@ public partial class MainWindow : Window
         ToastTitle.Text = "Перезапускаю движки…";
         _toastTimer.Stop();
 
-        var outcome = await EngineControl.RestartAsync("«Перезапустить» во всплывающем сообщении", CancellationToken.None);
+        EngineOutcome outcome;
+        try
+        {
+            outcome = await EngineControl.RestartAsync("«Перезапустить» во всплывающем сообщении", CancellationToken.None);
+        }
+        catch (Exception ex)
+        {
+            outcome = new EngineOutcome(false, ex.GetBaseException().Message);
+        }
+
+        if (!IsLoaded)
+            return;
 
         if (!outcome.Ok)
         {

@@ -431,8 +431,7 @@ public partial class DoctorView : UserControl
     {
         DetailsBody.Visibility = _detailsOpen ? Visibility.Visible : Visibility.Collapsed;
         DetailsTools.Visibility = DetailsBody.Visibility;
-        // Своим поворотом: у стиля стрелки он общий и заморожен.
-        DetailsChevron.RenderTransform = new RotateTransform(Chevrons.Angle(_detailsOpen));
+        Chevrons.Turn(DetailsChevron, _detailsOpen);
 
         AllFilter.SetResourceReference(StyleProperty, _problemsOnly ? "Ghost" : "Primary");
         ProblemFilter.SetResourceReference(StyleProperty, _problemsOnly ? "Primary" : "Ghost");

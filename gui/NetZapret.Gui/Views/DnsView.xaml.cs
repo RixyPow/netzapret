@@ -570,6 +570,9 @@ public partial class DnsView : UserControl
             _loadGen++;
             _fillGen++;
             _surveyFillGen++;
+            _life?.Cancel();
+            _life?.Dispose();
+            _life = null;
             _work?.Cancel();
             _work?.Dispose();
             _work = null;
@@ -577,6 +580,14 @@ public partial class DnsView : UserControl
             _logos?.Dispose();
             _logos = null;
         };
+    }
+
+    private CancellationTokenSource? _life;
+
+    private CancellationToken LifeToken()
+    {
+        _life ??= new CancellationTokenSource();
+        return _life.Token;
     }
 
     /// <summary>
@@ -1154,7 +1165,8 @@ public partial class DnsView : UserControl
         }
         catch (Exception ex)
         {
-            SayAdapterDns("DNS адаптеров не записался: " + ex.GetBaseException().Message);
+            if (IsLoaded)
+                SayAdapterDns("DNS адаптеров не записался: " + ex.GetBaseException().Message);
             return;
         }
 
@@ -1163,16 +1175,27 @@ public partial class DnsView : UserControl
         if (result.Changed.Count > 0 || result.Failed.Count > 0)
             Journal.Write("DNS", "адаптеры: " + said);
 
+        if (!IsLoaded)
+            return;
+
         try
         {
             var found = await Task.Run(SystemResolvers.Discover);
+
+            if (!IsLoaded)
+                return;
+
             _systemResolvers = found;
             ShowSystem(found, error: null);
         }
         catch (Exception ex)
         {
-            ShowSystem(null, ex.GetBaseException().Message);
+            if (IsLoaded)
+                ShowSystem(null, ex.GetBaseException().Message);
         }
+
+        if (!IsLoaded)
+            return;
 
         if (result.Changed.Count > 0)
         {
@@ -1300,7 +1323,7 @@ public partial class DnsView : UserControl
         }
 
         var check = await CheckRouterAsync(address, enabled: false);
-        if (check is null || !check.Allows)
+        if (!IsLoaded || check is null || !check.Allows)
             return false;
 
         try
@@ -1325,29 +1348,40 @@ public partial class DnsView : UserControl
     /// <param name="enabled">DNS роутера уже включён — подпись говорит о включённом.</param>
     private async Task<RouterDnsCheck?> CheckRouterAsync(string address, bool enabled)
     {
+        var token = LifeToken();
         RouterDnsSwitch.IsEnabled = RouterDnsUse.IsEnabled = RouterDnsTest.IsEnabled = false;
         ShowRouterStatus("Проверяю роутер: отвечает ли он и не подменяет ли заблокированные имена…", null);
         try
         {
-            var check = await RouterDnsConnection.CheckAsync(address, CancellationToken.None);
+            var check = await RouterDnsConnection.CheckAsync(address, token);
+
+            if (token.IsCancellationRequested || !IsLoaded)
+                return null;
+
             _lastCheck = (address, check);
             ShowRouterStatus(enabled ? Enabled(check) : check.Allows ? check.Text : check.Text + " DNS роутера не включён.", check.Fit);
             return check;
         }
+        catch (OperationCanceledException)
+        {
+            return null;
+        }
         catch (Exception ex)
         {
-            ShowRouterStatus("Проверка не выполнена: " + ex.GetBaseException().Message, RouterDnsFit.Silent);
+            if (IsLoaded)
+                ShowRouterStatus("Проверка не выполнена: " + ex.GetBaseException().Message, RouterDnsFit.Silent);
             return null;
         }
         finally
         {
-            RouterDnsSwitch.IsEnabled = RouterDnsUse.IsEnabled = RouterDnsTest.IsEnabled = true;
+            if (IsLoaded)
+                RouterDnsSwitch.IsEnabled = RouterDnsUse.IsEnabled = RouterDnsTest.IsEnabled = true;
         }
     }
 
     private async void OnRouterDnsUse(object sender, RoutedEventArgs e)
     {
-        if (await SaveRouterDnsAsync())
+        if (await SaveRouterDnsAsync() && IsLoaded)
             RouterDnsSwitch.IsChecked = true;
     }
 
@@ -1357,7 +1391,9 @@ public partial class DnsView : UserControl
         {
             // Выключатель встаёт сам, только когда проверка пропустила.
             RouterDnsSwitch.IsChecked = false;
-            RouterDnsSwitch.IsChecked = await SaveRouterDnsAsync();
+            bool ok = await SaveRouterDnsAsync();
+            if (IsLoaded)
+                RouterDnsSwitch.IsChecked = ok;
             return;
         }
         try
@@ -1377,8 +1413,16 @@ public partial class DnsView : UserControl
         if (!RouterDnsSettings.TryNormalize(RouterDnsIp.Text, out var address))
         { ShowRouterStatus("Введите адрес роутера в домашней сети, например 192.168.1.1.", RouterDnsFit.Silent); return; }
 
-        var enabled = AppSettings.Load() is { UseRouterDns: true } now && now.RouterDnsAddress == address;
-        await CheckRouterAsync(address, enabled);
+        try
+        {
+            var enabled = AppSettings.Load() is { UseRouterDns: true } now && now.RouterDnsAddress == address;
+            await CheckRouterAsync(address, enabled);
+        }
+        catch (Exception ex)
+        {
+            if (IsLoaded)
+                ShowRouterStatus("Проверка роутера не удалась: " + ex.GetBaseException().Message, RouterDnsFit.Silent);
+        }
     }
 
     /// <summary>Показывает, кого спрашивает сама Windows.</summary>
@@ -1576,12 +1620,16 @@ public partial class DnsView : UserControl
             return;
         }
 
+        var token = LifeToken();
         OwnAddButton.IsEnabled = false;
         OwnStatus.Text = $"Проверяю {provider.Name}: UDP{(provider.TlsName is null ? string.Empty : ", DoT и DoH")}…";
 
         try
         {
-            var row = (await DnsSurvey.SurveyAllAsync([provider])).Single();
+            var row = (await DnsSurvey.SurveyAllAsync([provider], cancellationToken: token)).Single();
+
+            if (token.IsCancellationRequested || !IsLoaded)
+                return;
 
             bool doh = row.DohMs is not null;
             bool udp = row.UdpMs is not null;
@@ -1623,13 +1671,19 @@ public partial class DnsView : UserControl
 
             Reload();
         }
+        catch (OperationCanceledException)
+        {
+            // Ушли со вкладки — тихо прекращаем проверку.
+        }
         catch (Exception ex)
         {
-            OwnStatus.Text = "Проверка не удалась: " + ex.GetBaseException().Message;
+            if (IsLoaded)
+                OwnStatus.Text = "Проверка не удалась: " + ex.GetBaseException().Message;
         }
         finally
         {
-            OwnAddButton.IsEnabled = true;
+            if (IsLoaded)
+                OwnAddButton.IsEnabled = true;
         }
     }
 
@@ -1826,53 +1880,63 @@ public partial class DnsView : UserControl
         previousWork?.Cancel();
         previousWork?.Dispose();
 
-        // Один список и для заготовки, и для обзора: строки ищутся по провайдеру.
-        // По имени, а не по ссылке: у провайдера с AddressesByName обзор может
-        // вернуть обновлённую запись с новым адресом DoH.
-        var providers = DnsSurvey.All;
-        var planned = providers.Select(SurveyRow.Waiting).ToArray();
-        var rows = new ObservableCollection<SurveyRow>();
-        var place = providers
-            .Select((p, i) => (p, i))
-            .GroupBy(x => x.p.Name, StringComparer.Ordinal)
-            .ToDictionary(g => g.Key, g => g.First().i, StringComparer.Ordinal);
-        var done = new List<DnsSurveyRow>();
-        Survey.ItemsSource = rows;
-        StartSurveyFill(rows, planned);
-        SaySurvey("Проверяю… Запросы идут мимо туннеля, через адаптер.");
-
-        var choices = _rows;
-
-        foreach (var choice in choices)
-        {
-            choice.Latency = "…";
-            choice.Key = "Faint";
-        }
-
-        // Шифрованные обзор не меряет — это dnscrypt-proxy, а не адрес DoH;
-        // их меряет свой замер, параллельно (DnsCryptProbe).
-        var active = AppSettings.Load(AppSettings.DefaultPath).DnsCryptActive;
         var token = work.Token;
-        var measured = new List<DnsCryptLatency>();
-        var crypt = Task.WhenAll(DnsCrypt.Modes.Select(async mode =>
-        {
-            try
-            {
-                var result = await Task.Run(() => DnsCryptProbe.MeasureAsync(mode, mode == active, token), token);
-                lock (measured)
-                    measured.Add(result);
-
-                if (ReferenceEquals(_work, work) && IsLoaded)
-                    FillCrypt(choices, result);
-            }
-            catch (Exception)
-            {
-                // Отмена обзора или сбой пробы dnscrypt-proxy не должны ронять обзор.
-            }
-        }));
+        var done = new List<DnsSurveyRow>();
+        IReadOnlyList<DnsProvider> providers = [];
 
         try
         {
+            SaySurvey("Проверяю… Запросы идут мимо туннеля, через адаптер.");
+
+            // Чтение каталога провайдеров и настроек — в фоне, чтобы кнопка обзора не замирала на диске.
+            var (loadedProviders, active) = await Task.Run(() =>
+                (DnsSurvey.All, AppSettings.Load(AppSettings.DefaultPath).DnsCryptActive), token);
+
+            if (!ReferenceEquals(_work, work) || !IsLoaded)
+                return;
+
+            providers = loadedProviders;
+
+            // Один список и для заготовки, и для обзора: строки ищутся по провайдеру.
+            // По имени, а не по ссылке: у провайдера с AddressesByName обзор может
+            // вернуть обновлённую запись с новым адресом DoH.
+            var planned = providers.Select(SurveyRow.Waiting).ToArray();
+            var rows = new ObservableCollection<SurveyRow>();
+            var place = providers
+                .Select((p, i) => (p, i))
+                .GroupBy(x => x.p.Name, StringComparer.Ordinal)
+                .ToDictionary(g => g.Key, g => g.First().i, StringComparer.Ordinal);
+            Survey.ItemsSource = rows;
+            StartSurveyFill(rows, planned);
+
+            var choices = _rows;
+
+            foreach (var choice in choices)
+            {
+                choice.Latency = "…";
+                choice.Key = "Faint";
+            }
+
+            // Шифрованные обзор не меряет — это dnscrypt-proxy, а не адрес DoH;
+            // их меряет свой замер, параллельно (DnsCryptProbe).
+            var measured = new List<DnsCryptLatency>();
+            var crypt = Task.WhenAll(DnsCrypt.Modes.Select(async mode =>
+            {
+                try
+                {
+                    var result = await Task.Run(() => DnsCryptProbe.MeasureAsync(mode, mode == active, token), token);
+                    lock (measured)
+                        measured.Add(result);
+
+                    if (ReferenceEquals(_work, work) && IsLoaded)
+                        FillCrypt(choices, result);
+                }
+                catch (Exception)
+                {
+                    // Отмена обзора или сбой пробы dnscrypt-proxy не должны ронять обзор.
+                }
+            }));
+
             var progress = new Progress<DnsSurveyRow>(row =>
             {
                 if (!ReferenceEquals(_work, work) || !IsLoaded)
@@ -1957,12 +2021,19 @@ public partial class DnsView : UserControl
             // Прерван уходом с вкладки — что успели, то и запомнили (не затирая новый обзор).
             if (done.Count > 0 && (_work is null || ReferenceEquals(_work, work)))
             {
-                var snapshot = done.ToList();
-                var at = DateTime.Now;
-                _last = new LastSurvey(snapshot, $"Обзор прерван: проверено {snapshot.Count} из {providers.Count}.", at);
-                var remembered = await Task.Run(() => ResolverVerdicts.Remember(snapshot, at));
-                if (ReferenceEquals(_work, work) && IsLoaded)
-                    ShowVerdicts(remembered);
+                try
+                {
+                    var snapshot = done.ToList();
+                    var at = DateTime.Now;
+                    _last = new LastSurvey(snapshot, $"Обзор прерван: проверено {snapshot.Count} из {providers.Count}.", at);
+                    var remembered = await Task.Run(() => ResolverVerdicts.Remember(snapshot, at));
+                    if (ReferenceEquals(_work, work) && IsLoaded)
+                        ShowVerdicts(remembered);
+                }
+                catch (Exception ex)
+                {
+                    Journal.Write("DNS", "не удалось сохранить частичный итог обзора: " + ex.GetBaseException().Message);
+                }
             }
         }
         catch (Exception ex)
@@ -2134,25 +2205,44 @@ public partial class DnsView : UserControl
         AutoRepinWord.Text = settings.AutoRepin ? "вкл." : "выкл.";
     }
 
+    private int _autoRepinGen;
+
     /// <summary>Выключатель автозамены раз в 6 часов; сторож читает его на каждом круге.</summary>
-    private void OnAutoRepin(object sender, RoutedEventArgs e)
+    private async void OnAutoRepin(object sender, RoutedEventArgs e)
     {
         bool on = AutoRepinSwitch.IsChecked == true;
+        int gen = ++_autoRepinGen;
+        var token = LifeToken();
 
         try
         {
-            var settings = AppSettings.Load(AppSettings.DefaultPath) with { AutoRepin = on };
-            settings.Save(AppSettings.DefaultPath);
+            var (settings, watch) = await Task.Run(() =>
+            {
+                var updated = AppSettings.Load(AppSettings.DefaultPath) with { AutoRepin = on };
+                updated.Save(AppSettings.DefaultPath);
+                return (updated, PinRefresh.Watch());
+            }, token);
+
+            if (!IsLoaded || gen != _autoRepinGen)
+                return;
+
             ShowAutoRepin(settings);
-            ShowPinWatch(on, PinRefresh.Watch());
+            ShowPinWatch(on, watch);
 
             SayPins(on
                 ? "Мёртвые пины будут меняться сами раз в 6 часов, пока движки работают."
                 : "Сама программа пины больше не меняет — только кнопкой «Проверить».");
         }
+        catch (OperationCanceledException)
+        {
+        }
         catch (Exception ex)
         {
-            ShowAutoRepin(AppSettings.Load(AppSettings.DefaultPath));
+            if (!IsLoaded || gen != _autoRepinGen)
+                return;
+
+            try { ShowAutoRepin(AppSettings.Load(AppSettings.DefaultPath)); }
+            catch (Exception) { }
             SayPins("Настройка не сохранилась: " + ex.GetBaseException().Message);
         }
     }

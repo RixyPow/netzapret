@@ -658,9 +658,12 @@ public partial class MoreView : UserControl
 
     /// <summary>Отказ планировщика — строкой под заголовком, а не наверху раздела, далеко от выключателя.</summary>
     private string? _autostartFailure;
+    private int _autostartGen;
 
     private async void ShowAutostart()
     {
+        int gen = ++_autostartGen;
+
         if (Autostart.Known is { } known)
         {
             ApplyAutostart(known);
@@ -675,14 +678,14 @@ public partial class MoreView : UserControl
         {
             var state = await Autostart.QueryAsync();
 
-            if (!IsLoaded)
+            if (gen != _autostartGen || !IsLoaded)
                 return;
 
             ApplyAutostart(state);
         }
         catch (Exception ex)
         {
-            if (!IsLoaded)
+            if (gen != _autostartGen || !IsLoaded)
                 return;
 
             AutostartValue.Text = "Планировщик не отвечает: " + ex.GetBaseException().Message;
@@ -702,18 +705,19 @@ public partial class MoreView : UserControl
 
     private async void OnAutostart(object sender, RoutedEventArgs e)
     {
+        int gen = ++_autostartGen;
         AutostartSwitch.IsEnabled = false;
 
         try
         {
             _autostartFailure = await Task.Run(Autostart.Toggle);
 
-            if (IsLoaded)
+            if (gen == _autostartGen && IsLoaded)
                 ShowAutostart();
         }
         catch (Exception ex)
         {
-            if (IsLoaded)
+            if (gen == _autostartGen && IsLoaded)
             {
                 AutostartValue.Text = "Планировщик не отвечает: " + ex.GetBaseException().Message;
                 AutostartSwitch.IsEnabled = true;

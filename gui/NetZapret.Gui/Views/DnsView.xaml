@@ -371,14 +371,14 @@
                                         <ColumnDefinition Width="64" />
                                     </Grid.ColumnDefinitions>
 
-                                    <TextBlock Grid.Column="0" Text="{Binding Name}" FontWeight="SemiBold"
-                                               TextTrimming="CharacterEllipsis" ToolTip="{Binding Name}" Margin="0,0,8,0" />
-                                    <TextBlock Grid.Column="1" Text="{Binding Doh}" Style="{StaticResource Mono}" Foreground="{Binding DohColor}" />
-                                    <TextBlock Grid.Column="2" Text="{Binding Dot}" Style="{StaticResource Mono}" Foreground="{Binding DotColor}" />
-                                    <TextBlock Grid.Column="3" Text="{Binding Udp}" Style="{StaticResource Mono}" Foreground="{Binding UdpColor}" />
-                                    <TextBlock Grid.Column="4" Text="{Binding Real}" Style="{StaticResource Mono}" Foreground="{Binding RealColor}"
-                                               TextTrimming="CharacterEllipsis" ToolTip="{Binding Real}" Margin="0,0,8,0" />
-                                    <TextBlock Grid.Column="5" Text="{Binding Spoof}" Style="{StaticResource Mono}" Foreground="{Binding SpoofColor}" />
+                                    <TextBlock Grid.Column="0" Text="{Binding Name, Mode=OneTime}" FontWeight="SemiBold"
+                                               TextTrimming="CharacterEllipsis" ToolTip="{Binding Name, Mode=OneTime}" Margin="0,0,8,0" />
+                                    <TextBlock Grid.Column="1" Text="{Binding Doh, Mode=OneTime}" Style="{StaticResource Mono}" Foreground="{Binding DohColor, Mode=OneTime}" />
+                                    <TextBlock Grid.Column="2" Text="{Binding Dot, Mode=OneTime}" Style="{StaticResource Mono}" Foreground="{Binding DotColor, Mode=OneTime}" />
+                                    <TextBlock Grid.Column="3" Text="{Binding Udp, Mode=OneTime}" Style="{StaticResource Mono}" Foreground="{Binding UdpColor, Mode=OneTime}" />
+                                    <TextBlock Grid.Column="4" Text="{Binding Real, Mode=OneTime}" Style="{StaticResource Mono}" Foreground="{Binding RealColor, Mode=OneTime}"
+                                               TextTrimming="CharacterEllipsis" ToolTip="{Binding Real, Mode=OneTime}" Margin="0,0,8,0" />
+                                    <TextBlock Grid.Column="5" Text="{Binding Spoof, Mode=OneTime}" Style="{StaticResource Mono}" Foreground="{Binding SpoofColor, Mode=OneTime}" />
                                 </Grid>
                             </DataTemplate>
                         </ItemsControl.ItemTemplate>
@@ -445,12 +445,12 @@
                     <DataTemplate>
                         <StackPanel>
                             <WrapPanel Margin="2,16,0,8">
-                                <TextBlock Text="{Binding Title}" FontWeight="SemiBold" FontSize="14.5" />
-                                <TextBlock Text="{Binding Count}" Foreground="{DynamicResource Faint}" Margin="8,0,0,0" />
-                                <TextBlock Text="{Binding Caption}" Style="{StaticResource Caption}" Margin="14,1,0,0"
-                                           Visibility="{Binding CaptionShown}" TextWrapping="Wrap" />
+                                <TextBlock Text="{Binding Title, Mode=OneTime}" FontWeight="SemiBold" FontSize="14.5" />
+                                <TextBlock Text="{Binding Count, Mode=OneTime}" Foreground="{DynamicResource Faint}" Margin="8,0,0,0" />
+                                <TextBlock Text="{Binding Caption, Mode=OneTime}" Style="{StaticResource Caption}" Margin="14,1,0,0"
+                                           Visibility="{Binding CaptionShown, Mode=OneTime}" TextWrapping="Wrap" />
                             </WrapPanel>
-                            <ItemsControl ItemsSource="{Binding Rows}">
+                            <ItemsControl ItemsSource="{Binding Rows, Mode=OneTime}">
                                 <ItemsControl.ItemTemplate>
                                     <DataTemplate>
                                         <Button Style="{StaticResource Choice}" BorderBrush="{Binding Edge}"
