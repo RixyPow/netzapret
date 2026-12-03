@@ -221,92 +221,17 @@ public partial class App : Application
 
         // Настройки при запуске читаются один раз и переиспользуются ниже —
         // без трёх лишних чтений JSON с диска до показа окна.
-        AppSettings? startupSettings = null;
-
-        try
-        {
-            startupSettings = AppSettings.Load(AppSettings.DefaultPath);
-        }
-        catch (Exception)
-        {
-            // Настройки не прочитались — окно скажет об этом само.
-        }
-
-        // Из доменов программ — имена, о которых решил человек (ProgramRoutes.Prune,
-        // 08.11). До движков: иначе конфиг собрался бы с выученным лишним.
-        // Только у кого программы есть — разбор правил со списками стоит
-        // десятых долей секунды.
-        if (startupSettings is { ProgramRoutes.Count: > 0 })
-        {
-            try
-            {
-                var (engine, _) = Zapret.RuleSetExpander.LoadFor(startupSettings);
-                var pruned = Core.Rules.ProgramRoutes.Prune(engine, AppSettings.DefaultPath);
-
-                if (pruned.Count > 0)
-                {
-                    Journal.Write("маршруты", "из маршрутов программ убраны имена со своим решением человека: "
-                        + string.Join(", ", pruned.Select(p => $"{p.Name} ({p.Program})")));
-                }
-            }
-            catch (Exception ex)
-            {
-                Journal.Write("маршруты", "почистить маршруты программ не вышло: " + ex.GetBaseException().Message);
-            }
-        }
-
-        // DNS адаптеров по выбору человека (AdapterDns, 08.11): новый адаптер
-        // или правка руками снова получают выбранное. В фоне: без расхождения
-        // команд нет вовсе, а с ним netsh и сброс кэша идут до секунд.
-        if (startupSettings is { AdapterDns: not AdapterDnsMode.Keep } dns)
-        {
-            _ = Task.Run(async () =>
-            {
-                try
-                {
-                    var result = await Proxy.AdapterDns.ApplyAsync(dns);
-
-                    if (result.Changed.Count > 0 || result.Failed.Count > 0)
-                        Journal.Write("DNS", "адаптеры при запуске: " + result.Describe(dns.AdapterDns));
-                }
-                catch (Exception ex)
-                {
-                    Journal.Write("DNS", "адаптеры при запуске: " + ex.GetBaseException().Message);
-                }
-            });
-        }
+        var startupSettings = AppSettings.TryLoad(AppSettings.DefaultPath, out var startupSettingsRead);
+        AppSettings? readableStartupSettings = startupSettingsRead == AppSettings.ReadResult.Unreadable ? null : startupSettings;
 
         // Закрытие окна больше не закрывает программу: крестик прячет её
         // в трей. Выход остаётся явным — пунктом в меню значка.
         ShutdownMode = ShutdownMode.OnExplicitShutdown;
 
-        // Прокси Telegram без движков (вкладка «TG Proxy», 12.10) — с окном,
-        // в том числе в трее после автозапуска.
-        EngineControl.SyncTelegramProxy();
-
-        _tray = new TrayIcon();
         UiStallWatch.Start(Dispatcher);
 
         // Правый щелчок по тексту — «Копировать», во всех вкладках сразу.
         TextCopy.Register();
-
-        // Новые адреса голоса Discord — в список голоса, пока он «через VPN».
-        DiscordVoiceWatch.Start(Dispatcher);
-        RobloxServerWatch.Start();
-
-        // Мёртвые пины к посредникам — на живые: с 03.11 раз в сутки, с 05.11 раз в 6 часов.
-        PinRefreshWatch.Start();
-
-        // «Маршруты» читаются заранее: первый заход иначе стоял пустым секунды (13.10).
-        Views.RoutesView.Prepare();
-
-        // Автопополнение маршрутов программ видит соединения только через
-        // наблюдение (13.10). С 19.10 оно идёт, пока программа запущена,
-        // а не с запуска окна до выхода (AutoFillWatch).
-        AutoFillWatch.Start(Dispatcher);
-
-        // Просьбы nz start, stop и restart: у неё прав нет, у окна есть (11.11).
-        EngineRequestWatch.Start();
 
         SingleInstance.OnShowRequested(TrayIcon.Show);
 
@@ -345,18 +270,111 @@ public partial class App : Application
             });
         Mods.ModRuntime.Current.Prepare(noMods);
 
-        // До создания окна: иначе оно мигнёт тёмным и перекрасится на глазах.
+        // До создания окна и значка трея: иначе окно мигнёт тёмным, а трей
+        // дважды перерисует эмблему (сначала цветами по умолчанию, затем темы).
         //
         // И до ветки трея, а не после. Прежде тема ставилась ниже неё, и при
         // автозапуске (--tray) её не ставил никто: окно, открытое из трея,
         // выходило в палитре по умолчанию, какую бы тему человек ни выбрал.
         // Найдено 24.09, когда меню трея стало брать цвета темы.
-        Themes.Apply(startupSettings?.Theme, startupSettings);
+        Themes.Apply(readableStartupSettings?.Theme, readableStartupSettings);
+
+        _tray = new TrayIcon();
 
         // Фаза 2 модов — ПОСЛЕ темы и ДО создания окна: IsDarkTheme уже актуален,
         // а зарегистрированные вкладки и кнопки сразу попадают в боковое меню.
         Themes.Changed += Mods.ModRuntime.Current.NotifyThemeChanged;
         Mods.ModRuntime.Current.LoadEnabledMods();
+
+        bool isTray = e.Args.Contains(TrayIcon.Switch);
+
+        if (isTray)
+        {
+            StartBackgroundServices(readableStartupSettings, isTray: true);
+
+            // Автозапуск: окна нет, движки поднимаются сами. Иначе задача
+            // в планировщике только показывала бы значок, а обход ждал бы,
+            // пока человек откроет окно и нажмёт кнопку.
+            _ = StartOnLogonThenUpdateAsync(readableStartupSettings);
+
+            return;
+        }
+
+        // Чистим маршруты программ в фоне параллельно с построением окна, чтобы
+        // разбор правил не задерживал первый кадр.
+        if (readableStartupSettings is { ProgramRoutes.Count: > 0 } pruneTarget)
+            _ = Task.Run(() => PruneProgramRoutes(pruneTarget));
+
+        var main = new MainWindow(startupSettings, startupSettingsRead);
+
+        // Фоновые службы и прогрев запускаем после первого отрисованного кадра,
+        // чтобы не отбирать процессор и диск у холодного показа окна.
+        EventHandler? onRendered = null;
+        onRendered = (_, _) =>
+        {
+            main.ContentRendered -= onRendered;
+            _ = Dispatcher.BeginInvoke(DispatcherPriority.Background, () =>
+                StartBackgroundServices(readableStartupSettings, isTray: false));
+        };
+        main.ContentRendered += onRendered;
+
+        main.Show();
+
+        if (ArgValue(e.Args, OpenSectionSwitch) is { Length: > 0 } initialSection)
+            main.Open(initialSection);
+    }
+
+    private bool _backgroundStarted;
+
+    private void StartBackgroundServices(AppSettings? startupSettings, bool isTray)
+    {
+        if (_backgroundStarted || Exiting || Dispatcher.HasShutdownStarted)
+            return;
+
+        _backgroundStarted = true;
+
+        // DNS адаптеров по выбору человека (AdapterDns, 08.11): новый адаптер
+        // или правка руками снова получают выбранное. В фоне: без расхождения
+        // команд нет вовсе, а с ним netsh и сброс кэша идут до секунд.
+        if (startupSettings is { AdapterDns: not AdapterDnsMode.Keep } dns)
+        {
+            _ = Task.Run(async () =>
+            {
+                try
+                {
+                    var result = await Proxy.AdapterDns.ApplyAsync(dns);
+
+                    if (result.Changed.Count > 0 || result.Failed.Count > 0)
+                        Journal.Write("DNS", "адаптеры при запуске: " + result.Describe(dns.AdapterDns));
+                }
+                catch (Exception ex)
+                {
+                    Journal.Write("DNS", "адаптеры при запуске: " + ex.GetBaseException().Message);
+                }
+            });
+        }
+
+        // Прокси Telegram без движков (вкладка «TG Proxy», 12.10) — с окном,
+        // в том числе в трее после автозапуска.
+        EngineControl.SyncTelegramProxy();
+
+        // Новые адреса голоса Discord — в список голоса, пока он «через VPN».
+        DiscordVoiceWatch.Start(Dispatcher);
+        RobloxServerWatch.Start();
+
+        // Мёртвые пины к посредникам — на живые: с 03.11 раз в сутки, с 05.11 раз в 6 часов.
+        PinRefreshWatch.Start();
+
+        // «Маршруты» читаются заранее: первый заход иначе стоял пустым секунды (13.10).
+        Views.RoutesView.Prepare();
+
+        // Автопополнение маршрутов программ видит соединения только через
+        // наблюдение (13.10). С 19.10 оно идёт, пока программа запущена,
+        // а не с запуска окна до выхода (AutoFillWatch).
+        AutoFillWatch.Start(Dispatcher);
+
+        // Просьбы nz start, stop и restart: у неё прав нет, у окна есть (11.11).
+        EngineRequestWatch.Start();
 
         // «Замерить все» само через минуту — если включено в «Настройках
         // туннеля» (владелец 07.10). И при запуске в трей, и с окном.
@@ -385,35 +403,49 @@ public partial class App : Application
         // из exe (владелец 21.10, TaskbarPin).
         TaskbarPin.Start(Dispatcher);
 
-        if (e.Args.Contains(TrayIcon.Switch))
-        {
-            // Автозапуск: окна нет, движки поднимаются сами. Иначе задача
-            // в планировщике только показывала бы значок, а обход ждал бы,
-            // пока человек откроет окно и нажмёт кнопку.
-            _ = StartOnLogonThenUpdateAsync();
+        if (!isTray)
+            _ = StartupUpdate.RunAsync(tray: false);
+    }
 
+    private static void PruneProgramRoutes(AppSettings? settings)
+    {
+        if (settings is not { ProgramRoutes.Count: > 0 })
             return;
+
+        // Из доменов программ — имена, о которых решил человек (ProgramRoutes.Prune,
+        // 08.11). Только у кого программы есть — разбор правил со списками стоит
+        // десятых долей секунды.
+        try
+        {
+            var (engine, _) = Zapret.RuleSetExpander.LoadFor(settings);
+            var pruned = Core.Rules.ProgramRoutes.Prune(engine, AppSettings.DefaultPath);
+
+            if (pruned.Count > 0)
+            {
+                Journal.Write("маршруты", "из маршрутов программ убраны имена со своим решением человека: "
+                    + string.Join(", ", pruned.Select(p => $"{p.Name} ({p.Program})")));
+            }
         }
-
-        var main = new MainWindow();
-        main.Show();
-
-        if (ArgValue(e.Args, OpenSectionSwitch) is { Length: > 0 } initialSection)
-            main.Open(initialSection);
-
-        // Поиск обновления — раз за процесс, из приложения (StartupUpdate).
-        _ = StartupUpdate.RunAsync(tray: false);
+        catch (Exception ex)
+        {
+            Journal.Write("маршруты", "почистить маршруты программ не вышло: " + ex.GetBaseException().Message);
+        }
     }
 
     /// <summary>
     /// Автозапуск: сперва движки, потом обновление — закачка пойдёт с обходом,
     /// а обновлённая программа вернётся в трей и поднимет их снова.
     /// </summary>
-    private static async Task StartOnLogonThenUpdateAsync()
+    private static async Task StartOnLogonThenUpdateAsync(AppSettings? startupSettings)
     {
         // Ожидание и повторные проверки процессов/файлов — целиком в фоне,
-        // чтобы цикл до 75 с не дёргал поток окна.
-        await Task.Run(StartOnLogonAsync);
+        // чтобы цикл до 75 с не дёргал поток окна. Чистка маршрутов программ
+        // идёт до подъёма движков, чтобы конфиг не собрался с выученным лишним.
+        await Task.Run(() =>
+        {
+            PruneProgramRoutes(startupSettings);
+            return StartOnLogonAsync();
+        });
         await StartupUpdate.RunAsync(tray: true);
     }
 

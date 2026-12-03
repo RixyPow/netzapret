@@ -22,8 +22,21 @@ namespace NetZapret.Gui;
 /// </remarks>
 public sealed class CaptionSelector : DataTemplateSelector
 {
-    public DataTemplate? Text { get; set; }
+    private DataTemplate? _text;
+
+    public DataTemplate? Text
+    {
+        get => _text;
+        set
+        {
+            // Запечатываем DataTemplate на потоке разбора словаря:
+            // иначе WPF откладывает Seal() до первого Measure и падает на VerifyAccess,
+            // когда кнопка меряется из другого STA-потока (в тестах и многооконных сценариях).
+            value?.Seal();
+            _text = value;
+        }
+    }
 
     public override DataTemplate? SelectTemplate(object item, DependencyObject container) =>
-        item is string ? Text : null;
+        item is string ? _text : null;
 }

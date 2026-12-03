@@ -17,19 +17,37 @@ namespace NetZapret.Gui.Views;
 /// </remarks>
 public partial class AppearanceView : UserControl
 {
+    private int _themeLoadGen;
+
     public AppearanceView()
     {
         InitializeComponent();
 
-        Loaded += (_, _) => ShowTheme(AppSettings.Load(AppSettings.DefaultPath));
+        Loaded += async (_, _) =>
+        {
+            int gen = ++_themeLoadGen;
+            try
+            {
+                var (settings, loads) = await Task.Run(() =>
+                    (AppSettings.Load(AppSettings.DefaultPath), ThemeLoader.LoadAll()));
+
+                if (IsLoaded && gen == _themeLoadGen)
+                    ShowTheme(settings, loads);
+            }
+            catch (Exception ex)
+            {
+                if (IsLoaded && gen == _themeLoadGen)
+                    Status.Text = "Темы не читаются: " + ex.GetBaseException().Message;
+            }
+        };
     }
 
     /// <summary>
     /// Плитки тем: встроенные первыми, затем из папки themes\.
     /// </summary>
-    private void ShowTheme(AppSettings settings)
+    private void ShowTheme(AppSettings settings, IReadOnlyList<ThemeLoad>? preloaded = null)
     {
-        var loads = ThemeLoader.LoadAll();
+        var loads = preloaded ?? ThemeLoader.LoadAll();
         var current = Themes.Current;
 
         ShowTiles(loads, current);
@@ -314,11 +332,18 @@ public partial class AppearanceView : UserControl
     /// «Manrope» значит одно и то же у всех, а не версию, что лежит у кого-то
     /// в Windows.
     /// </remarks>
-    private static readonly Lazy<IReadOnlyList<FontItem>> SystemFonts = new(() =>
+    /// <summary>Все системные шрифты Windows — общий ленивый кэш для «Оформления» и редактора тем.</summary>
+    internal static readonly Lazy<IReadOnlyList<FontItem>> RawSystemFonts = new(() =>
         Fonts.SystemFontFamilies
-            .Where(f => !string.IsNullOrWhiteSpace(f.Source) && BundledFonts.Find(f.Source) is null)
+            .Where(f => !string.IsNullOrWhiteSpace(f.Source))
             .GroupBy(f => f.Source, StringComparer.OrdinalIgnoreCase)
             .Select(g => new FontItem(g.Key, g.First()))
+            .OrderBy(f => f.Name, StringComparer.CurrentCultureIgnoreCase)
+            .ToList());
+
+    private static readonly Lazy<IReadOnlyList<FontItem>> SystemFonts = new(() =>
+        RawSystemFonts.Value
+            .Where(f => BundledFonts.Find(f.Name) is null)
             .Concat(BundledFonts.Names.Select(n => new FontItem(n, BundledFonts.Find(n)!)))
             .OrderBy(f => f.Name, StringComparer.CurrentCultureIgnoreCase)
             .ToList());

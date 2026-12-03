@@ -2,6 +2,7 @@
              xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              xmlns:gui="clr-namespace:NetZapret.Gui"
+             xmlns:views="clr-namespace:NetZapret.Gui.Views"
              Background="{DynamicResource Chrome}">
 
     <UserControl.Resources>
@@ -365,37 +366,198 @@
             -->
             <ItemsControl Grid.Row="1" x:Name="Services" Margin="0,14,0,0"
                           AllowDrop="True" PreviewDragOver="OnListDragOver">
-                <ItemsControl.Template>
-                    <ControlTemplate TargetType="ItemsControl">
-                        <ScrollViewer CanContentScroll="False" Focusable="False"
-                                      VerticalScrollBarVisibility="Auto"
-                                      HorizontalScrollBarVisibility="Disabled">
-                            <ItemsPresenter />
-                        </ScrollViewer>
-                    </ControlTemplate>
-                </ItemsControl.Template>
+                <ItemsControl.Resources>
+                    <!--
+                        Общий шаблон строки маршрута (и для одиночных карточек, и для строк внутри папок).
+                        Неизменяемые поля привязаны OneTime, обновляемые (Icon, Mode, RouteLabel) — OneWay.
+                    -->
+                    <DataTemplate x:Key="PartRowTemplate">
+                        <Border Style="{StaticResource RouteRow}"
+                                PreviewMouseLeftButtonDown="OnDragPress" PreviewMouseMove="OnDragMove"
+                                AllowDrop="True" DragOver="OnRowDragOver" DragLeave="OnRowDragLeave" Drop="OnRowDrop">
+                            <Grid>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="Auto" />
+                                    <ColumnDefinition Width="Auto" />
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="Auto" />
+                                </Grid.ColumnDefinitions>
 
-                <ItemsControl.ItemsPanel>
-                    <ItemsPanelTemplate>
-                        <gui:MasonryPanel ColumnWidth="520" Gap="14" />
-                    </ItemsPanelTemplate>
-                </ItemsControl.ItemsPanel>
+                                <TextBlock Grid.Column="0" Text="⠿" FontSize="15"
+                                           Foreground="{DynamicResource Faint}"
+                                           VerticalAlignment="Center" Margin="2,0,10,0"
+                                           Cursor="SizeAll" Visibility="{Binding GripShown, Mode=OneTime}"
+                                           ToolTip="Перетащите: между строками — новый порядок, на папку — внутрь" />
 
-                <ItemsControl.ItemTemplate>
-                    <DataTemplate>
+                                <Grid Grid.Column="1" Width="22" Height="22" Margin="0,0,12,0" VerticalAlignment="Center">
+                                    <Border Background="{DynamicResource Raised}" CornerRadius="5"
+                                            Visibility="{Binding LetterShown}">
+                                        <TextBlock Text="{Binding Letter, Mode=OneTime}" FontSize="11" FontWeight="SemiBold"
+                                                   Foreground="{DynamicResource Muted}"
+                                                   HorizontalAlignment="Center" VerticalAlignment="Center" />
+                                    </Border>
+
+                                    <Image Source="{Binding Icon}" Stretch="Uniform"
+                                           RenderOptions.BitmapScalingMode="HighQuality"
+                                           Visibility="{Binding IconShown}" />
+                                </Grid>
+
+                                <StackPanel Grid.Column="2" VerticalAlignment="Center" Margin="0,0,10,0">
+                                    <TextBlock Text="{Binding Title, Mode=OneTime}" TextTrimming="CharacterEllipsis"
+                                               ToolTip="{Binding Title, Mode=OneTime}" />
+
+                                    <Grid Margin="0,3,0,0">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="Auto" />
+                                            <ColumnDefinition Width="*" />
+                                        </Grid.ColumnDefinitions>
+
+                                        <TextBlock Grid.Column="0" Text="{Binding Detail, Mode=OneTime}" Style="{StaticResource Caption}"
+                                                   MaxWidth="240" TextTrimming="CharacterEllipsis" ToolTip="{Binding Detail, Mode=OneTime}" />
+                                        <TextBlock Grid.Column="1" Style="{StaticResource Caption}"
+                                                   Foreground="{Binding Color, Mode=OneTime}" TextTrimming="CharacterEllipsis"
+                                                   ToolTip="{Binding ModeHint}">
+                                            <Run Text=" · " Foreground="{DynamicResource Muted}" /><Run Text="{Binding Mode, Mode=OneWay}" />
+                                        </TextBlock>
+                                    </Grid>
+                                </StackPanel>
+
+                                <StackPanel Grid.Column="3" Orientation="Horizontal" VerticalAlignment="Center">
+                                    <!--
+                                        Выбор пути — кнопкой с меню, а не списком
+                                        выбора: карточки не виртуализированы (OnRouteMenu).
+                                    -->
+                                    <Button Style="{StaticResource RowGhost}" Padding="12,6" MinWidth="122"
+                                            Click="OnRouteMenu" IsEnabled="{Binding CanRoute, Mode=OneTime}"
+                                            HorizontalContentAlignment="Stretch">
+                                        <Grid>
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="*" />
+                                                <ColumnDefinition Width="Auto" />
+                                            </Grid.ColumnDefinitions>
+                                            <TextBlock Text="{Binding RouteLabel}" VerticalAlignment="Center" />
+                                            <TextBlock Grid.Column="1" FontFamily="{StaticResource IconFont}" Text="&#xE70D;"
+                                                       FontSize="10" Margin="10,1,0,0" VerticalAlignment="Center" />
+                                        </Grid>
+                                    </Button>
+
+                                    <!--
+                                        Список — квадратной кнопкой, как пин (владелец 13.10):
+                                        открывает файл в Блокноте (с 26.09 — ссылкой «список»
+                                        во второй строке). Скрытая, а не убранная: иначе
+                                        у строк без списка кнопка «⋯» уезжала бы влево.
+                                    -->
+                                    <Button Style="{StaticResource RowGhost}"
+                                            Padding="8,7" Margin="6,0,0,0"
+                                            Click="OnOpenList"
+                                            Visibility="{Binding ListShown, Mode=OneTime}"
+                                            ToolTip="{Binding ListHint, Mode=OneTime}">
+                                        <Path Data="{StaticResource NoteGlyph}" Stroke="{DynamicResource Text}"
+                                              StrokeThickness="1.4" StrokeLineJoin="Round"
+                                              StrokeStartLineCap="Round" StrokeEndLineCap="Round"
+                                              Stretch="Uniform" Width="14" Height="14" />
+                                    </Button>
+
+                                    <!-- Папки и «убрать» у своего — в «⋯» (OnRouteMore). -->
+                                    <Button Style="{StaticResource RowGhost}" Padding="9,8" MinWidth="36" Margin="6,0,0,0"
+                                            Tag="{Binding Key, Mode=OneTime}" Click="OnRouteMore"
+                                            Visibility="{Binding MoreShown, Mode=OneTime}"
+                                            ToolTip="В новую папку, вынуть из папки, вернуть на место; у своего — убрать">
+                                        <TextBlock FontFamily="{StaticResource IconFont}" FontSize="15" Text="&#xE712;" />
+                                    </Button>
+                                </StackPanel>
+                            </Grid>
+                        </Border>
+                    </DataTemplate>
+
+                    <!-- Одиночный маршрут: без скрытой шапки, без вложенного ItemsControl и кнопок папки. -->
+                    <DataTemplate x:Key="SingleRouteTemplate">
+                        <gui:Card Style="{StaticResource Card}" Padding="6" Visibility="{Binding CardShown}">
+                            <ContentPresenter Content="{Binding FirstPart, Mode=OneTime}"
+                                              ContentTemplate="{StaticResource PartRowTemplate}" />
+                        </gui:Card>
+                    </DataTemplate>
+
+                    <!-- Обычная папка (сервис или папка человека): без скрытого блока автопополнения программ. -->
+                    <DataTemplate x:Key="FolderTemplate">
                         <gui:Card Style="{StaticResource Card}" Padding="6" Visibility="{Binding CardShown}">
                             <StackPanel>
-
-                                <!--
-                                    Шапка папки: стрелка, значок, имя и под ним итог —
-                                    сколько маршрутов и куда идут. Свёрнутая папка
-                                    говорит то же, что раскрытая. Перетаскивание
-                                    (RoutesView.Drag.cs): папку тянут за шапку.
-                                -->
                                 <Button Style="{StaticResource RouteHead}" Click="OnFolder"
                                         PreviewMouseLeftButtonDown="OnDragPress" PreviewMouseMove="OnDragMove"
-                                        AllowDrop="True" DragOver="OnRowDragOver" DragLeave="OnRowDragLeave" Drop="OnRowDrop"
-                                        Visibility="{Binding HeaderShown}">
+                                        AllowDrop="True" DragOver="OnRowDragOver" DragLeave="OnRowDragLeave" Drop="OnRowDrop">
+                                    <Grid>
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="Auto" />
+                                            <ColumnDefinition Width="Auto" />
+                                            <ColumnDefinition Width="*" />
+                                            <ColumnDefinition Width="Auto" />
+                                        </Grid.ColumnDefinitions>
+
+                                        <Path Grid.Column="0" Style="{StaticResource Chevron}" Margin="4,0,12,0">
+                                            <Path.RenderTransform>
+                                                <RotateTransform Angle="{Binding ChevronAngle}" />
+                                            </Path.RenderTransform>
+                                        </Path>
+
+                                        <Grid Grid.Column="1" Width="30" Height="30" Margin="0,0,12,0" VerticalAlignment="Center">
+                                            <Border Background="{DynamicResource Raised}" CornerRadius="7"
+                                                    Visibility="{Binding LetterShown}">
+                                                <TextBlock Text="{Binding Letter, Mode=OneTime}" FontSize="12" FontWeight="SemiBold"
+                                                           Foreground="{DynamicResource Muted}"
+                                                           HorizontalAlignment="Center" VerticalAlignment="Center" />
+                                            </Border>
+
+                                            <TextBlock FontFamily="{StaticResource IconFont}" Text="&#xE8B7;" FontSize="22"
+                                                       Foreground="{DynamicResource Warn}"
+                                                       HorizontalAlignment="Center" VerticalAlignment="Center"
+                                                       Visibility="{Binding FolderGlyphShown, Mode=OneTime}" />
+
+                                            <Image Source="{Binding Icon}" Stretch="Uniform" Margin="2"
+                                                   RenderOptions.BitmapScalingMode="HighQuality"
+                                                   Visibility="{Binding IconShown}" />
+                                        </Grid>
+
+                                        <StackPanel Grid.Column="2" VerticalAlignment="Center">
+                                            <TextBlock Text="{Binding Shown, Mode=OneTime}" FontWeight="SemiBold" FontSize="14"
+                                                       TextTrimming="CharacterEllipsis" />
+                                            <TextBlock Text="{Binding Subtitle}" Style="{StaticResource Caption}"
+                                                       Margin="0,3,0,0" TextTrimming="CharacterEllipsis"
+                                                       ToolTip="{Binding Subtitle}" />
+                                        </StackPanel>
+
+                                        <Button Grid.Column="3" Style="{StaticResource IconGhost}" Content="&#xE712;"
+                                                Margin="10,0,0,0" Click="OnFolderMore"
+                                                ToolTip="Переименовать, распустить, добавить маршрут" />
+                                    </Grid>
+                                </Button>
+
+                                <ItemsControl ItemsSource="{Binding ShownParts}"
+                                              ItemTemplate="{StaticResource PartRowTemplate}"
+                                              Visibility="{Binding PartsShown}" />
+
+                                <TextBlock Text="Пусто — перетащите сюда маршруты или добавьте свой." Style="{StaticResource Caption}"
+                                           Margin="12,4,12,8" Visibility="{Binding EmptyShown}" />
+
+                                <!-- По макету 13.10: свой сайт, адрес или подсеть — сразу в эту папку. -->
+                                <Button Style="{StaticResource DashedAdd}" Margin="6,4,6,4"
+                                        Click="OnAddIntoFolder" Visibility="{Binding AddShown}">
+                                    <StackPanel Orientation="Horizontal">
+                                        <TextBlock FontFamily="{StaticResource IconFont}" Text="&#xE710;" FontSize="12"
+                                                   VerticalAlignment="Center" Margin="0,0,8,0" />
+                                        <TextBlock Text="Добавить маршрут в эту папку" VerticalAlignment="Center" />
+                                    </StackPanel>
+                                </Button>
+                            </StackPanel>
+                        </gui:Card>
+                    </DataTemplate>
+
+                    <!-- Папка программы: с тумблером автопополнения, без скрытой кнопки DashedAdd. -->
+                    <DataTemplate x:Key="ProgramFolderTemplate">
+                        <gui:Card Style="{StaticResource Card}" Padding="6" Visibility="{Binding CardShown}">
+                            <StackPanel>
+                                <Button Style="{StaticResource RouteHead}" Click="OnFolder"
+                                        PreviewMouseLeftButtonDown="OnDragPress" PreviewMouseMove="OnDragMove"
+                                        AllowDrop="True" DragOver="OnRowDragOver" DragLeave="OnRowDragLeave" Drop="OnRowDrop">
                                     <Grid>
                                         <Grid.ColumnDefinitions>
                                             <ColumnDefinition Width="Auto" />
@@ -414,15 +576,10 @@
                                         <Grid Grid.Column="1" Width="30" Height="30" Margin="0,0,12,0" VerticalAlignment="Center">
                                             <Border Background="{DynamicResource Raised}" CornerRadius="7"
                                                     Visibility="{Binding LetterShown}">
-                                                <TextBlock Text="{Binding Letter}" FontSize="12" FontWeight="SemiBold"
+                                                <TextBlock Text="{Binding Letter, Mode=OneTime}" FontSize="12" FontWeight="SemiBold"
                                                            Foreground="{DynamicResource Muted}"
                                                            HorizontalAlignment="Center" VerticalAlignment="Center" />
                                             </Border>
-
-                                            <TextBlock FontFamily="{StaticResource IconFont}" Text="&#xE8B7;" FontSize="22"
-                                                       Foreground="{DynamicResource Warn}"
-                                                       HorizontalAlignment="Center" VerticalAlignment="Center"
-                                                       Visibility="{Binding FolderGlyphShown}" />
 
                                             <Image Source="{Binding Icon}" Stretch="Uniform" Margin="2"
                                                    RenderOptions.BitmapScalingMode="HighQuality"
@@ -430,28 +587,22 @@
                                         </Grid>
 
                                         <StackPanel Grid.Column="2" VerticalAlignment="Center">
-                                            <TextBlock Text="{Binding Shown}" FontWeight="SemiBold" FontSize="14"
+                                            <TextBlock Text="{Binding Shown, Mode=OneTime}" FontWeight="SemiBold" FontSize="14"
                                                        TextTrimming="CharacterEllipsis" />
                                             <TextBlock Text="{Binding Subtitle}" Style="{StaticResource Caption}"
                                                        Margin="0,3,0,0" TextTrimming="CharacterEllipsis"
                                                        ToolTip="{Binding Subtitle}" />
                                         </StackPanel>
 
-                                        <!--
-                                            Автопополнение программы (владелец 13.10:
-                                            «у каждого процесса тумблер автопополнения»).
-                                            Внутри кнопки шапки — щелчок до неё не доходит.
-                                        -->
                                         <StackPanel Grid.Column="3" Orientation="Horizontal"
-                                                    Margin="12,0,0,0" VerticalAlignment="Center"
-                                                    Visibility="{Binding ProgramShown}">
+                                                    Margin="12,0,0,0" VerticalAlignment="Center">
                                             <TextBlock Text="автопополнение" Style="{StaticResource Caption}"
                                                        VerticalAlignment="Center" Margin="0,0,8,0"
-                                                       ToolTip="{Binding AutoFillHint}" />
+                                                       ToolTip="{Binding AutoFillHint, Mode=OneTime}" />
                                             <ToggleButton Style="{StaticResource Switch}"
                                                           IsChecked="{Binding AutoFill, Mode=OneWay}"
-                                                          Tag="{Binding Program}" Click="OnAutoFill"
-                                                          ToolTip="{Binding AutoFillHint}" />
+                                                          Tag="{Binding Program, Mode=OneTime}" Click="OnAutoFill"
+                                                          ToolTip="{Binding AutoFillHint, Mode=OneTime}" />
                                         </StackPanel>
 
                                         <Button Grid.Column="4" Style="{StaticResource IconGhost}" Content="&#xE712;"
@@ -460,131 +611,41 @@
                                     </Grid>
                                 </Button>
 
-                                <ItemsControl ItemsSource="{Binding ShownParts}" Visibility="{Binding PartsShown}">
-                                    <ItemsControl.ItemTemplate>
-                                        <DataTemplate>
-                                            <!--
-                                                Строка маршрута — без своей карточки, внутри
-                                                карточки папки (макет 13.10). Подпись пути
-                                                («десинк: multidisorder») — второй строкой
-                                                рядом с числом имён: справа место кнопкам.
-                                            -->
-                                            <Border Style="{StaticResource RouteRow}"
-                                                    PreviewMouseLeftButtonDown="OnDragPress" PreviewMouseMove="OnDragMove"
-                                                    AllowDrop="True" DragOver="OnRowDragOver" DragLeave="OnRowDragLeave" Drop="OnRowDrop">
-                                                <Grid>
-                                                    <Grid.ColumnDefinitions>
-                                                        <ColumnDefinition Width="Auto" />
-                                                        <ColumnDefinition Width="Auto" />
-                                                        <ColumnDefinition Width="*" />
-                                                        <ColumnDefinition Width="Auto" />
-                                                    </Grid.ColumnDefinitions>
-
-                                                    <TextBlock Grid.Column="0" Text="⠿" FontSize="15"
-                                                               Foreground="{DynamicResource Faint}"
-                                                               VerticalAlignment="Center" Margin="2,0,10,0"
-                                                               Cursor="SizeAll" Visibility="{Binding GripShown}"
-                                                               ToolTip="Перетащите: между строками — новый порядок, на папку — внутрь" />
-
-                                                    <Grid Grid.Column="1" Width="22" Height="22" Margin="0,0,12,0" VerticalAlignment="Center">
-                                                        <Border Background="{DynamicResource Raised}" CornerRadius="5"
-                                                                Visibility="{Binding LetterShown}">
-                                                            <TextBlock Text="{Binding Letter}" FontSize="11" FontWeight="SemiBold"
-                                                                       Foreground="{DynamicResource Muted}"
-                                                                       HorizontalAlignment="Center" VerticalAlignment="Center" />
-                                                        </Border>
-
-                                                        <Image Source="{Binding Icon}" Stretch="Uniform"
-                                                               RenderOptions.BitmapScalingMode="HighQuality"
-                                                               Visibility="{Binding IconShown}" />
-                                                    </Grid>
-
-                                                    <StackPanel Grid.Column="2" VerticalAlignment="Center" Margin="0,0,10,0">
-                                                        <TextBlock Text="{Binding Title}" TextTrimming="CharacterEllipsis"
-                                                                   ToolTip="{Binding Title}" />
-
-                                                        <Grid Margin="0,3,0,0">
-                                                            <Grid.ColumnDefinitions>
-                                                                <ColumnDefinition Width="Auto" />
-                                                                <ColumnDefinition Width="*" />
-                                                            </Grid.ColumnDefinitions>
-
-                                                            <TextBlock Grid.Column="0" Text="{Binding Detail}" Style="{StaticResource Caption}"
-                                                                       MaxWidth="240" TextTrimming="CharacterEllipsis" ToolTip="{Binding Detail}" />
-                                                            <TextBlock Grid.Column="1" Style="{StaticResource Caption}"
-                                                                       Foreground="{Binding Color}" TextTrimming="CharacterEllipsis"
-                                                                       ToolTip="{Binding ModeHint}">
-                                                                <Run Text=" · " Foreground="{DynamicResource Muted}" /><Run Text="{Binding Mode, Mode=OneWay}" />
-                                                            </TextBlock>
-                                                        </Grid>
-                                                    </StackPanel>
-
-                                                    <StackPanel Grid.Column="3" Orientation="Horizontal" VerticalAlignment="Center">
-                                                        <!--
-                                                            Выбор пути — кнопкой с меню, а не списком
-                                                            выбора: карточки не виртуализированы (OnRouteMenu).
-                                                        -->
-                                                        <Button Style="{StaticResource RowGhost}" Padding="12,6" MinWidth="122"
-                                                                Click="OnRouteMenu" IsEnabled="{Binding CanRoute}"
-                                                                HorizontalContentAlignment="Stretch">
-                                                            <Grid>
-                                                                <Grid.ColumnDefinitions>
-                                                                    <ColumnDefinition Width="*" />
-                                                                    <ColumnDefinition Width="Auto" />
-                                                                </Grid.ColumnDefinitions>
-                                                                <TextBlock Text="{Binding RouteLabel}" VerticalAlignment="Center" />
-                                                                <TextBlock Grid.Column="1" FontFamily="{StaticResource IconFont}" Text="&#xE70D;"
-                                                                           FontSize="10" Margin="10,1,0,0" VerticalAlignment="Center" />
-                                                            </Grid>
-                                                        </Button>
-
-                                                        <!--
-                                                            Список — квадратной кнопкой, как пин (владелец 13.10):
-                                                            открывает файл в Блокноте (с 26.09 — ссылкой «список»
-                                                            во второй строке). Скрытая, а не убранная: иначе
-                                                            у строк без списка кнопка «⋯» уезжала бы влево.
-                                                        -->
-                                                        <Button Style="{StaticResource RowGhost}"
-                                                                Padding="8,7" Margin="6,0,0,0"
-                                                                Click="OnOpenList"
-                                                                Visibility="{Binding ListShown}"
-                                                                ToolTip="{Binding ListHint}">
-                                                            <Path Data="{StaticResource NoteGlyph}" Stroke="{DynamicResource Text}"
-                                                                  StrokeThickness="1.4" StrokeLineJoin="Round"
-                                                                  StrokeStartLineCap="Round" StrokeEndLineCap="Round"
-                                                                  Stretch="Uniform" Width="14" Height="14" />
-                                                        </Button>
-
-                                                        <!-- Папки и «убрать» у своего — в «⋯» (OnRouteMore). -->
-                                                        <Button Style="{StaticResource RowGhost}" Padding="9,8" MinWidth="36" Margin="6,0,0,0"
-                                                                Tag="{Binding Key}" Click="OnRouteMore"
-                                                                Visibility="{Binding MoreShown}"
-                                                                ToolTip="В новую папку, вынуть из папки, вернуть на место; у своего — убрать">
-                                                            <TextBlock FontFamily="{StaticResource IconFont}" FontSize="15" Text="&#xE712;" />
-                                                        </Button>
-                                                    </StackPanel>
-                                                </Grid>
-                                            </Border>
-                                        </DataTemplate>
-                                    </ItemsControl.ItemTemplate>
-                                </ItemsControl>
+                                <ItemsControl ItemsSource="{Binding ShownParts}"
+                                              ItemTemplate="{StaticResource PartRowTemplate}"
+                                              Visibility="{Binding PartsShown}" />
 
                                 <TextBlock Text="Пусто — перетащите сюда маршруты или добавьте свой." Style="{StaticResource Caption}"
                                            Margin="12,4,12,8" Visibility="{Binding EmptyShown}" />
-
-                                <!-- По макету 13.10: свой сайт, адрес или подсеть — сразу в эту папку. -->
-                                <Button Style="{StaticResource DashedAdd}" Margin="6,4,6,4"
-                                        Click="OnAddIntoFolder" Visibility="{Binding AddShown}">
-                                    <StackPanel Orientation="Horizontal">
-                                        <TextBlock FontFamily="{StaticResource IconFont}" Text="&#xE710;" FontSize="12"
-                                                   VerticalAlignment="Center" Margin="0,0,8,0" />
-                                        <TextBlock Text="Добавить маршрут в эту папку" VerticalAlignment="Center" />
-                                    </StackPanel>
-                                </Button>
                             </StackPanel>
                         </gui:Card>
                     </DataTemplate>
-                </ItemsControl.ItemTemplate>
+
+                    <views:RouteCardTemplateSelector x:Key="RouteCardSelector"
+                                                     SingleRouteTemplate="{StaticResource SingleRouteTemplate}"
+                                                     FolderTemplate="{StaticResource FolderTemplate}"
+                                                     ProgramFolderTemplate="{StaticResource ProgramFolderTemplate}" />
+                </ItemsControl.Resources>
+
+                <ItemsControl.Template>
+                    <ControlTemplate TargetType="ItemsControl">
+                        <ScrollViewer CanContentScroll="False" Focusable="False"
+                                      VerticalScrollBarVisibility="Auto"
+                                      HorizontalScrollBarVisibility="Disabled">
+                            <ItemsPresenter />
+                        </ScrollViewer>
+                    </ControlTemplate>
+                </ItemsControl.Template>
+
+                <ItemsControl.ItemsPanel>
+                    <ItemsPanelTemplate>
+                        <gui:MasonryPanel ColumnWidth="520" Gap="14" />
+                    </ItemsPanelTemplate>
+                </ItemsControl.ItemsPanel>
+
+                <ItemsControl.ItemTemplateSelector>
+                    <StaticResource ResourceKey="RouteCardSelector" />
+                </ItemsControl.ItemTemplateSelector>
             </ItemsControl>
 
             <StackPanel Grid.Row="2">

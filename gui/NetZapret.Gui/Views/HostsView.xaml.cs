@@ -833,9 +833,16 @@ public partial class HostsView : UserControl
     /// Как сводка «Наблюдения»: открытая всегда, она отнимала бы у таблицы
     /// всё, кроме нескольких строк.
     /// </remarks>
+    private bool _bodySized;
+
     private void OnBodySize(object sender, SizeChangedEventArgs e)
     {
-        _narrow = Body.ActualWidth < NarrowBelow;
+        bool narrow = Body.ActualWidth < NarrowBelow;
+        if (_bodySized && narrow == _narrow)
+            return;
+
+        _bodySized = true;
+        _narrow = narrow;
 
         SideColumn.Width = new GridLength(_narrow ? 0 : 338);
         SideRow.Height = _narrow ? new GridLength(1, GridUnitType.Star) : new GridLength(0);

@@ -92,64 +92,86 @@ public partial class RoutesSettingsWindow : Window
         }
     }
 
-    private void OnSolution(object sender, RoutedEventArgs e)
+    private bool _togglingSolution;
+
+    private async void OnSolution(object sender, RoutedEventArgs e)
     {
-        if (sender is not ToggleButton { Tag: string id }
+        if (_togglingSolution
+            || sender is not ToggleButton { Tag: string id } button
             || _solutions.FirstOrDefault(s => s.Id == id) is not { } solution)
         {
             return;
         }
 
+        _togglingSolution = true;
+        button.IsEnabled = false;
+        bool hasIpV6 = _ipV6 ?? false;
+
         try
         {
-            var was = PinSolutions.StateOf(solution);
-            PinResult result;
+            var outcome = await Task.Run(() =>
+            {
+                var was = PinSolutions.StateOf(solution);
+                PinResult result;
 
-            if (was.On)
-            {
-                result = PinSolutions.Disable(solution);
-            }
-            else
-            {
-                if (PinSolutions.Unavailable(solution, _ipV6 ?? false) is { } why)
+                if (was.On)
                 {
-                    Status.Text = $"{solution.Name}: {why}.";
-                    ShowSolutions();
-                    return;
+                    result = PinSolutions.Disable(solution);
+                }
+                else
+                {
+                    if (PinSolutions.Unavailable(solution, hasIpV6) is { } why)
+                        return (Changed: false, Text: $"{solution.Name}: {why}.");
+
+                    result = PinSolutions.Enable(solution, hasIpV6);
                 }
 
-                result = PinSolutions.Enable(solution, _ipV6 ?? false);
-            }
+                var settings = AppSettings.Load(AppSettings.DefaultPath);
 
-            _ = HostsEditor.FlushDnsAsync();
+                // Щит перечитывается winws2 сам, при смене файла: пометка пина
+                // действует без перезапуска. Движки стоят — файл просто перепишется
+                // заново при запуске.
+                TunnelConfig.WriteDesyncLists(settings);
 
-            var settings = AppSettings.Load(AppSettings.DefaultPath);
+                var said = result.Reverted
+                    ?? (was.On
+                        ? $"{solution.Name}: пины сняты."
+                        : $"{solution.Name}: прибито имён — {PinSolutions.StateOf(solution).Pinned}.")
+                    + (result.Shadowed.Count == 0
+                        ? string.Empty
+                        : $" Ниже в hosts есть чужие строки на те же имена: {string.Join(", ", result.Shadowed.Take(2))}.");
 
-            // Щит перечитывается winws2 сам, при смене файла: пометка пина
-            // действует без перезапуска. Движки стоят — файл просто перепишется
-            // заново при запуске.
-            TunnelConfig.WriteDesyncLists(settings);
+                if (!was.On && result.Reverted is null)
+                    said += Blockers(solution, settings);
 
-            var said = result.Reverted
-                ?? (was.On
-                    ? $"{solution.Name}: пины сняты."
-                    : $"{solution.Name}: прибито имён — {PinSolutions.StateOf(solution).Pinned}.")
-                + (result.Shadowed.Count == 0
-                    ? string.Empty
-                    : $" Ниже в hosts есть чужие строки на те же имена: {string.Join(", ", result.Shadowed.Take(2))}.");
+                return (Changed: true, Text: said);
+            });
 
-            if (!was.On && result.Reverted is null)
-                said += Blockers(solution, settings);
+            if (outcome.Changed)
+                _ = HostsEditor.FlushDnsAsync();
 
-            Status.Text = said;
-            (Owner as MainWindow)?.OfferRestart("Пины в hosts изменены");
+            if (!IsLoaded)
+                return;
+
+            Status.Text = outcome.Text;
+
+            if (outcome.Changed)
+                (Owner as MainWindow)?.OfferRestart("Пины в hosts изменены");
         }
         catch (Exception ex)
         {
-            Status.Text = $"{solution.Name}: не записалось — " + ex.GetBaseException().Message;
+            if (IsLoaded)
+                Status.Text = $"{solution.Name}: не записалось — " + ex.GetBaseException().Message;
         }
-
-        ShowSolutions();
+        finally
+        {
+            _togglingSolution = false;
+            if (IsLoaded)
+            {
+                button.IsEnabled = true;
+                ShowSolutions();
+            }
+        }
     }
 
     /// <summary>Чем маршруты помешают решению — пусто, если ничем.</summary>

@@ -231,15 +231,21 @@ public partial class StatusView : UserControl
     /// а не окна: её сужает и масштаб. Только в подробном виде — в простом
     /// плиток нет, а строка внизу — одна нагрузка.
     /// </remarks>
+    private bool _actionsSized;
+
     private void OnActionsSize(object sender, SizeChangedEventArgs e)
     {
-        _narrow = e.NewSize.Width < NarrowActions;
+        bool narrow = e.NewSize.Width < NarrowActions;
+        if (_actionsSized && narrow == _narrow)
+            return;
 
-        foreach (var tile in new[] { ActionCheck, ActionLog, ActionDoctor, ActionConfig })
-        {
-            if (tile.Content is HomeAction action)
-                action.Compact = _narrow;
-        }
+        _actionsSized = true;
+        _narrow = narrow;
+
+        if (ActionCheck.Content is HomeAction check) check.Compact = _narrow;
+        if (ActionLog.Content is HomeAction log) log.Compact = _narrow;
+        if (ActionDoctor.Content is HomeAction doctor) doctor.Compact = _narrow;
+        if (ActionConfig.Content is HomeAction config) config.Compact = _narrow;
 
         ShowFooterRow();
     }
@@ -383,7 +389,7 @@ public partial class StatusView : UserControl
             UpdateNotice.Changed += OnUpdateChanged;
             UpdateRun.StateChanged += OnUpdateChanged;
             ModRuntime.Current.Changed += OnModsChanged;
-            ShowUpdate();
+            ShowUpdate(settings);
             ShowModHomeActions();
         };
 
@@ -510,17 +516,17 @@ public partial class StatusView : UserControl
     }
 
     /// <summary>Карточка «вышла новая версия» — если есть что и о нём не сказали «не сейчас».</summary>
-    private void ShowUpdate()
+    private void ShowUpdate(AppSettings? settings = null)
     {
         var release = UpdateNotice.Available;
 
-        if (!UpdateNotice.ShouldOffer(release, AppSettings.Load(AppSettings.DefaultPath)))
+        if (release is null || !UpdateNotice.ShouldOffer(release, settings ?? AppSettings.Load(AppSettings.DefaultPath)))
         {
             UpdateCard.Visibility = Visibility.Collapsed;
             return;
         }
 
-        UpdateTitle.Text = $"Вышла {release!.Version}";
+        UpdateTitle.Text = $"Вышла {release.Version}";
 
         var highlights = UpdateNotice.Highlights(release.Notes);
 
@@ -1172,8 +1178,15 @@ public partial class StatusView : UserControl
     /// в «Десинке» сервера нет — карточка говорила о том, чего не будет.
     /// Режим не выбран — обе, как прежде: выбирать есть из чего.
     /// </remarks>
+    private (bool Advanced, bool NeedsDesync, bool NeedsProxy)? _cardsLayout;
+
     private void ShowCards(AppSettings settings)
     {
+        var key = (_advanced, settings.NeedsDesync, settings.NeedsProxy);
+        if (_cardsLayout == key)
+            return;
+        _cardsLayout = key;
+
         // Подробный вид — как до 11.11: пресет и параметры подключения при любом режиме.
         if (_advanced)
         {
@@ -1665,9 +1678,16 @@ public partial class StatusView : UserControl
     /// 12.11 владелец попросил их постоянными — двумя плашками во всю строку.
     /// Оговорка — режим не выбран или «без исключений».
     /// </remarks>
+    private (bool Advanced, bool Said)? _modeLineState;
+
     private void ShowModeLine()
     {
         bool said = ModeText.Text.Length > 0;
+        var key = (_advanced, said);
+        if (_modeLineState == key)
+            return;
+        _modeLineState = key;
+
         ModeText.Visibility = said ? Visibility.Visible : Visibility.Collapsed;
         DesyncChip.Visibility = TunnelChip.Visibility = Visibility.Visible;
         ModeLine.Visibility = Visibility.Visible;
@@ -2025,7 +2045,7 @@ public partial class StatusView : UserControl
         SettingsGap.Width = new GridLength(advanced ? 14 : 0);
         Grid.SetColumn(Updates, advanced ? 2 : 0);
         Grid.SetColumnSpan(Updates, advanced ? 1 : 3);
-        Updates.ShowView(advanced);
+        Updates.ShowView(advanced, settings);
 
         if (advanced)
             ShowAutostart();

@@ -35,10 +35,19 @@ public partial class MainWindow : Window
     /// </remarks>
     private void ShowIcon()
     {
+        if (Dispatcher.HasShutdownStarted || Dispatcher.HasShutdownFinished)
+        {
+            Themes.Changed -= ShowIcon;
+            return;
+        }
+
+        if (!CheckAccess())
+            return;
+
         try
         {
             var (top, band, bottom) = Emblem.Current();
-            using var ico = new MemoryStream(Emblem.Ico(top, band, bottom));
+            using var ico = new MemoryStream(Emblem.TrayIco(top, band, bottom));
             var decoder = new System.Windows.Media.Imaging.IconBitmapDecoder(
                 ico, System.Windows.Media.Imaging.BitmapCreateOptions.None, System.Windows.Media.Imaging.BitmapCacheOption.OnLoad);
 
@@ -54,7 +63,9 @@ public partial class MainWindow : Window
         }
     }
 
-    public MainWindow()
+    public MainWindow() : this(null, null) { }
+
+    internal MainWindow(AppSettings? preloaded, AppSettings.ReadResult? preloadedRead)
     {
         InitializeComponent();
 
@@ -73,8 +84,18 @@ public partial class MainWindow : Window
 
         VersionLabel.Text = "версия " + Version();
 
-        // Настройки при создании окна читаются один раз (вместо трёх чтений JSON).
-        var settings = AppSettings.TryLoad(AppSettings.DefaultPath, out var settingsRead);
+        // Настройки при создании окна переиспользуются из App.OnStartup или читаются один раз.
+        AppSettings.ReadResult settingsRead;
+        AppSettings settings;
+        if (preloaded is not null && preloadedRead is { } knownRead)
+        {
+            settings = preloaded;
+            settingsRead = knownRead;
+        }
+        else
+        {
+            settings = AppSettings.TryLoad(AppSettings.DefaultPath, out settingsRead);
+        }
 
         // Меню — как оставили в прошлый раз; Ctrl+K — поиск «Что нужно сделать?» (11.11).
         ApplyRail(settings.RailCompact);

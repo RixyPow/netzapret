@@ -285,9 +285,11 @@ public static class Themes
                         : image;
                 }
 
-                (double Darkest, double Lightest)? range = sample is null
+                byte[]? samplePixels = sample is null ? null : ReadBgraPixels(sample);
+
+                (double Darkest, double Lightest)? range = samplePixels is null
                     ? null
-                    : LuminanceRange(sample, theme[ThemeSlots.Backdrop], dim);
+                    : LuminanceRange(samplePixels, theme[ThemeSlots.Backdrop], dim);
 
                 if (range is { } measured)
                 {
@@ -325,7 +327,7 @@ public static class Themes
                 if (background.HomePlaced)
                 {
                     dictionary[HomePlacement.Key] = new HomePlacement(background.HomeX!.Value, background.HomeY!.Value, background.HomeSize!.Value);
-                    dictionary[HomePlacement.GroundKey] = Frozen(HomePlacement.Ground(sample, theme[ThemeSlots.Backdrop]));
+                    dictionary[HomePlacement.GroundKey] = Frozen(HomePlacement.GroundFromBgra(samplePixels, theme[ThemeSlots.Backdrop]));
                 }
 
                 // Разделы прозрачные: под ними тот же фон, что под всем окном
@@ -413,7 +415,8 @@ public static class Themes
         // оттенка карточки оно не зависит. Считаем размытую подложку один раз,
         // подбираем alpha по её уменьшенной копии и один раз накладываем оттенок.
         var blurred = RenderBlurredBackdrop(image, theme, dim, blur);
-        var small = new TransformedBitmap(blurred, new ScaleTransform(0.1, 0.1));
+        double sampleScale = Math.Min(1.0, 128.0 / Math.Max(1, blurred.PixelWidth));
+        var small = new TransformedBitmap(blurred, new ScaleTransform(sampleScale, sampleScale));
         var samplePixels = ReadBgraPixels(small);
 
         double alpha = start;
@@ -450,10 +453,14 @@ public static class Themes
 
     private static BitmapSource RenderBlurredBackdrop(BitmapSource image, Theme theme, double dim, double blur)
     {
-        const double width = 1280;
+        // Размытое стекло не содержит мелких деталей: 640 точек по ширине с половиной
+        // радиуса размытия визуально не отличается при растяжении за карточками,
+        // но даёт в ~8 раз более быстрый Gaussian-проход и в 4 раза меньше RAM.
+        const double width = 640;
+        double scaledBlur = blur * 0.5;
         double height = Math.Max(1, Math.Round(width * image.PixelHeight / Math.Max(1, image.PixelWidth)));
 
-        var backdrop = new SolidColorBrush(ToColor(theme[ThemeSlots.Backdrop]));
+        var backdrop = Frozen(new SolidColorBrush(ToColor(theme[ThemeSlots.Backdrop])));
 
         var root = new System.Windows.Controls.Grid { Width = width, Height = height, Background = backdrop };
 
@@ -463,10 +470,10 @@ public static class Themes
         {
             Source = image,
             Stretch = System.Windows.Media.Stretch.Fill,
-            Margin = new Thickness(-blur),
+            Margin = new Thickness(-scaledBlur),
             Effect = new System.Windows.Media.Effects.BlurEffect
             {
-                Radius = blur,
+                Radius = scaledBlur,
                 KernelType = System.Windows.Media.Effects.KernelType.Gaussian,
                 RenderingBias = System.Windows.Media.Effects.RenderingBias.Quality,
             },
@@ -559,13 +566,15 @@ public static class Themes
 
     internal static BitmapImage Load(string path, int decodeWidth)
     {
-        // Считываем исходную ширину из заголовка, чтобы не растягивать небольшие
-        // обои (например 1000×596) до 2560×1526 в 6 раз по памяти и VRAM.
+        // Читаем байты файла один раз (мимо COM-проверки зоны безопасности WPF
+        // и повторного открытия файла) и считываем ширину из того же потока.
+        var bytes = File.ReadAllBytes(path);
+        using var stream = new MemoryStream(bytes, writable: false);
+
         int sourceWidth = 0;
         try
         {
-            using var probe = File.OpenRead(path);
-            var decoder = BitmapDecoder.Create(probe, BitmapCreateOptions.DelayCreation, BitmapCacheOption.None);
+            var decoder = BitmapDecoder.Create(stream, BitmapCreateOptions.DelayCreation, BitmapCacheOption.None);
             if (decoder.Frames.Count > 0)
                 sourceWidth = decoder.Frames[0].PixelWidth;
         }
@@ -574,9 +583,11 @@ public static class Themes
             // Не прочитали заголовок — используем ограничение decodeWidth как раньше.
         }
 
+        stream.Position = 0;
+
         var image = new BitmapImage();
         image.BeginInit();
-        image.UriSource = new Uri(path);
+        image.StreamSource = stream;
 
         // Под размер окна, а не целиком: обои 4K в полном размере —
         // сотня мегабайт памяти ради картинки, которую видно в 1080 точек.

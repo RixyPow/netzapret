@@ -163,13 +163,27 @@ public sealed record PartRow : INotifyPropertyChanged
 
     public Visibility RemoveShown => Own ? Visibility.Visible : Visibility.Collapsed;
 
+    private static readonly PropertyChangedEventArgs IconChangedArgs = new(nameof(Icon));
+    private static readonly PropertyChangedEventArgs IconShownChangedArgs = new(nameof(IconShown));
+    private static readonly PropertyChangedEventArgs LetterShownChangedArgs = new(nameof(LetterShown));
+
     public BitmapSource? Icon
     {
         get => _icon;
         set
         {
+            if (ReferenceEquals(_icon, value))
+                return;
+
             _icon = value;
-            Changed();
+
+            var handler = PropertyChanged;
+            if (handler is null)
+                return;
+
+            handler(this, IconChangedArgs);
+            handler(this, IconShownChangedArgs);
+            handler(this, LetterShownChangedArgs);
         }
     }
 
@@ -268,6 +282,22 @@ public sealed record RuleRow(
     public Visibility GripShown => Movable ? Visibility.Visible : Visibility.Hidden;
 }
 
+/// <summary>Выбирает лёгкий шаблон карточки для одиночного маршрута и отдельные шаблоны для папок.</summary>
+public sealed class RouteCardTemplateSelector : DataTemplateSelector
+{
+    public DataTemplate? SingleRouteTemplate { get; set; }
+    public DataTemplate? FolderTemplate { get; set; }
+    public DataTemplate? ProgramFolderTemplate { get; set; }
+
+    public override DataTemplate? SelectTemplate(object? item, DependencyObject container) => item switch
+    {
+        ServiceRow { Single: true } => SingleRouteTemplate,
+        ServiceRow { Program: not null } => ProgramFolderTemplate,
+        ServiceRow => FolderTemplate,
+        _ => base.SelectTemplate(item, container),
+    };
+}
+
 /// <summary>
 /// Сервис со своими частями — папка.
 /// </summary>
@@ -278,10 +308,29 @@ public sealed record RuleRow(
 /// </remarks>
 public sealed record ServiceRow(string Name, IReadOnlyList<PartRow> Parts) : INotifyPropertyChanged
 {
+    private static readonly PropertyChangedEventArgs IconChangedArgs = new(nameof(Icon));
+    private static readonly PropertyChangedEventArgs IconShownChangedArgs = new(nameof(IconShown));
+    private static readonly PropertyChangedEventArgs LetterShownChangedArgs = new(nameof(LetterShown));
+
     public event PropertyChangedEventHandler? PropertyChanged;
 
-    /// <summary>Перечитать все привязки карточки: раскрытие, значок первой части.</summary>
+    /// <summary>Перечитать все привязки карточки: раскрытие, фильтрация.</summary>
     public void Refresh() => PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(string.Empty));
+
+    /// <summary>Точечно обновить только значок шапки папки без пересчёта ShownParts и Subtitle.</summary>
+    public void NotifyIconChanged()
+    {
+        var handler = PropertyChanged;
+        if (handler is null)
+            return;
+
+        handler(this, IconChangedArgs);
+        handler(this, IconShownChangedArgs);
+        handler(this, LetterShownChangedArgs);
+    }
+
+    /// <summary>Единственная часть для одиночной карточки без вложенного ItemsControl.</summary>
+    public PartRow? FirstPart => Parts.Count > 0 ? Parts[0] : null;
 
     public bool Open
     {
@@ -871,7 +920,7 @@ public partial class RoutesView : UserControl
                             return;
 
                         capturedPart.Icon = capturedIcon;
-                        capturedService.Refresh();
+                        capturedService.NotifyIconChanged();
                     });
                 }
 
@@ -882,7 +931,7 @@ public partial class RoutesView : UserControl
                 _ = Dispatcher.BeginInvoke(() =>
                 {
                     if (!token.IsCancellationRequested && LendServiceIcon(doneService))
-                        doneService.Refresh();
+                        doneService.NotifyIconChanged();
                 });
             }
         }, token);

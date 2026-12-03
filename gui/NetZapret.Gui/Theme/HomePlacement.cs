@@ -63,10 +63,14 @@ public sealed record HomePlacement(double X, double Y, double Size)
     /// Средний цвет, а не один выбранный: с ним градиент подходит к любой
     /// картинке без настройки, и край картинки, растворяясь, не даёт шва.
     /// </remarks>
-    public static Brush Ground(BitmapSource? sample, ThemeColor backdrop)
+    public static Brush Ground(BitmapSource? sample, ThemeColor backdrop) =>
+        GroundFromBgra(sample is null ? null : ReadBgraPixels(sample), backdrop);
+
+    /// <summary>Вариант по уже прочитанным пикселям BGRA32, чтобы не гонять FormatConvertedBitmap повторно.</summary>
+    internal static Brush GroundFromBgra(byte[]? bgraPixels, ThemeColor backdrop)
     {
         var dark = Color.FromRgb(backdrop.R, backdrop.G, backdrop.B);
-        var tone = sample is null ? dark : Average(sample);
+        var tone = bgraPixels is null ? dark : Average(bgraPixels);
 
         var brush = new LinearGradientBrush
         {
@@ -102,13 +106,19 @@ public sealed record HomePlacement(double X, double Y, double Size)
         return brush;
     }
 
-    private static Color Average(BitmapSource sample)
+    private static byte[] ReadBgraPixels(BitmapSource sample)
     {
-        var converted = new FormatConvertedBitmap(sample, PixelFormats.Bgra32, null, 0);
+        var converted = sample.Format == PixelFormats.Bgra32
+            ? sample
+            : new FormatConvertedBitmap(sample, PixelFormats.Bgra32, null, 0);
         int stride = converted.PixelWidth * 4;
         var pixels = new byte[stride * converted.PixelHeight];
         converted.CopyPixels(pixels, stride, 0);
+        return pixels;
+    }
 
+    private static Color Average(byte[] pixels)
+    {
         long r = 0, g = 0, b = 0, n = 0;
 
         for (int i = 0; i + 3 < pixels.Length; i += 4, n++)

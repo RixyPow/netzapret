@@ -174,13 +174,18 @@ public partial class OnboardingView : UserControl
 
     private int _themesGen;
 
-    private void ShowThemes()
+    private async void ShowThemes()
     {
+        int gen = ++_themesGen;
+
         try
         {
+            var loads = await Task.Run(() => ThemeLoader.LoadAll());
+
+            if (!IsLoaded || gen != _themesGen)
+                return;
+
             var current = Themes.Current;
-            var loads = ThemeLoader.LoadAll();
-            int gen = ++_themesGen;
             bool ready = ThemeTile.Ready(loads);
 
             ThemeList.ItemsSource = loads
@@ -192,7 +197,8 @@ public partial class OnboardingView : UserControl
         }
         catch (Exception ex)
         {
-            ThemeStatus.Text = "Темы не читаются: " + ex.GetBaseException().Message;
+            if (IsLoaded && gen == _themesGen)
+                ThemeStatus.Text = "Темы не читаются: " + ex.GetBaseException().Message;
         }
     }
 

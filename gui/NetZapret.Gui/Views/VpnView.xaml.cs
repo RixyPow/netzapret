@@ -327,7 +327,11 @@ public sealed class SubRow : System.ComponentModel.INotifyPropertyChanged
 /// </remarks>
 public partial class VpnView : UserControl
 {
-    private ServerHealthCache _health = ServerHealthCache.Load();
+    // Читается в фоне при открытии вкладки (LoadAsync), а не синхронно в конструкторе.
+    private ServerHealthCache _health = ServerHealthCache.Empty();
+    private bool _healthLoaded;
+    private System.Net.IPAddress? _lanAddress;
+    private bool _lanAddressLoaded;
 
     private SubscriptionBook _book = new();
     private List<SubRow> _rows = [];
@@ -363,9 +367,9 @@ public partial class VpnView : UserControl
         // пришлось бы описывать шаблонами, и имена элементов пропали бы.
         Holder.Children.Clear();
 
-        // Заголовок пулов — с первого показа, а не с первой перерисовки:
-        // иначе он вставал бы над подписками скачком.
-        _poolsOn = AppSettings.Load(AppSettings.DefaultPath).SelectiveRouting == true;
+        // Заголовок пулов — по последнему известному состоянию без синхронного
+        // чтения AppSettings на конструкторе; актуальное значение придёт из LoadAsync.
+        _poolsOn = _lastPoolsOn;
         ShowPage();
 
         SizeChanged += (_, e) => ShowWidth(e.NewSize.Width);
@@ -828,15 +832,37 @@ public partial class VpnView : UserControl
 
     private async Task LoadAsync(bool force = false)
     {
-        var settings = AppSettings.Load(AppSettings.DefaultPath);
+        // Читаем кэш замеров, книгу подписок (включая возможный перенос WARP),
+        // актуальные настройки и LAN-адрес в одном фоновом заходе — без 4
+        // синхронных чтений диска/интерфейсов на UI-потоке при открытии вкладки.
+        bool loadHealth = !_healthLoaded;
+        var initial = await Task.Run(() =>
+        {
+            var health = loadHealth ? ServerHealthCache.Load() : null;
+            var book = SubscriptionBook.Load();
+            var loaded = AppSettings.Load(AppSettings.DefaultPath);
+            var lan = loaded.LocalProxyLan ? PhysicalNetwork.LocalAddress() : null;
+            return (health, book, loaded, lan);
+        });
+
+        if (!IsLoaded)
+            return;
+
+        if (initial.health is { } health)
+        {
+            _health = health;
+            _healthLoaded = true;
+        }
+
+        _book = initial.book;
+        var settings = initial.loaded;
+        if (settings.LocalProxyLan)
+        {
+            _lanAddress = initial.lan;
+            _lanAddressLoaded = true;
+        }
 
         ShowPick(settings);
-
-        _book = SubscriptionBook.Load();
-
-        // Перенос старой строки WARP в выключатель мог поправить настройки —
-        // перечитываем, иначе карточка покажет состояние до переноса.
-        settings = AppSettings.Load(AppSettings.DefaultPath);
         ShowWarp(settings);
 
         // Запасы подписок, убранных раньше, — в том числе до того, как их
@@ -871,6 +897,8 @@ public partial class VpnView : UserControl
             });
         }
 
+        _poolsOn = settings.SelectiveRouting == true;
+        _lastPoolsOn = _poolsOn;
         ShowPage();
 
         if (_rows.Count == 0)
@@ -944,7 +972,8 @@ public partial class VpnView : UserControl
 
             // Теги пула — до чистки замеров: замеры подписок в работе лежат
             // под ними, и чистка по исходным тегам выбросила бы их.
-            ApplyPool(settings);
+            // redraw: false — блок finally ниже перерисует один раз целиком.
+            ApplyPool(settings, redraw: false);
 
             // Замеры исчезнувших серверов — вон, иначе файл копит их вечно,
             // а по ним судят о свежести всего списка. Звала это только
@@ -955,12 +984,21 @@ public partial class VpnView : UserControl
             // WARP в подписках не значится, и его выход сохраняется отдельно.
             if (everyRead && _rows.Count > 0)
             {
-                _health.KeepOnly(_rows
+                var keepTags = _rows
                     .SelectMany(r => r.AsGiven)
                     .Select(s => s.Tag)
                     .Concat(Warp.Exits().Select(e => e.Tag))
-                    .Concat(Mods.ModRuntime.Current.GetTunnelExits().Select(e => e.Tag)));
-                _health.Save();
+                    .Concat(Mods.ModRuntime.Current.GetTunnelExits().Select(e => e.Tag))
+                    .ToList();
+                var healthRef = _health;
+                await Task.Run(() =>
+                {
+                    healthRef.KeepOnly(keepTags);
+                    healthRef.Save();
+                });
+
+                if (gen != _loadGen || !IsLoaded)
+                    return;
             }
 
             int servers = _rows.Sum(r => r.Servers.Count);
@@ -1008,7 +1046,7 @@ public partial class VpnView : UserControl
             row.Detail = $"{Count(parsed.Count, "ключ", "ключа", "ключей")}"
                 + (errors.Count > 0 ? $" · не разобрались: {errors.Count} — {errors[0]}" : string.Empty);
 
-            Redraw();
+            Redraw(settings);
             await Task.CompletedTask;
             return true;
         }
@@ -1019,13 +1057,19 @@ public partial class VpnView : UserControl
             // подписки показывать сразу с пометкой „обновляю…“, ответ панели
             // подставлять, когда придёт»). Прежде строка ждала панель на
             // «читаю…»: у лежащей Secureway все 12 с до таймаута, хотя её
-            // серверы лежали в запасе. Разбор запаса — тоже в фоне.
-            if (await Task.Run(() => SubscriptionPool.KeptWhileAsking(row.Entry.Url, force, DateTimeOffset.Now), cancellationToken)
-                is { } kept)
+            // серверы лежали в запасе. Разбор запаса и чтение истории расхода — тоже в фоне.
+            var keptRead = await Task.Run(() =>
             {
-                var (shown, _) = Take(row, kept.Info, settings);
+                var found = SubscriptionPool.KeptWhileAsking(row.Entry.Url, force, DateTimeOffset.Now);
+                var usageSamples = found is not null ? SubscriptionUsage.Samples(row.Entry.Url) : null;
+                return (found, usageSamples);
+            }, cancellationToken);
+
+            if (keptRead.found is { } kept)
+            {
+                var (shown, _) = Take(row, kept.Info, settings, keptRead.usageSamples!);
                 row.Detail = $"обновляю… · серверы из запаса {When(kept.At)} · {shown} серверов";
-                Redraw();
+                Redraw(settings);
             }
 
             // Чтение и разбор — в фоне. Без Task.Run разбор шёл продолжением
@@ -1034,13 +1078,17 @@ public partial class VpnView : UserControl
             //
             // Свежий запас (моложе получаса) берётся без сети — тем же
             // чтением, что у движка; к панели идут ⟳ и «Обновить».
-            var read = await Task.Run(
-                () => SubscriptionPool.ReadOneAsync(row.Entry.Url, force, cancellationToken), cancellationToken);
+            var (read, samples) = await Task.Run(async () =>
+            {
+                var result = await SubscriptionPool.ReadOneAsync(row.Entry.Url, force, cancellationToken).ConfigureAwait(false);
+                var usageSamples = result.Info is not null ? SubscriptionUsage.Samples(row.Entry.Url) : [];
+                return (result, usageSamples);
+            }, cancellationToken);
 
             if (read.Info is not { } info)
                 throw new SubscriptionUnreadException(read.Error ?? "панель не ответила");
 
-            var (usable, skipped) = Take(row, info, settings);
+            var (usable, skipped) = Take(row, info, settings, samples);
             var when = When(read.At ?? DateTimeOffset.Now);
 
             // Из запаса — так и сказано, с причиной: иначе лежащая панель
@@ -1088,7 +1136,7 @@ public partial class VpnView : UserControl
             }
 
             row.Detail = string.Join(" · ", parts);
-            Redraw();
+            Redraw(settings);
 
             if (read.Source == SubscriptionReadSource.Reserve)
                 Journal.Write("подписка", $"«{row.Entry.Name}»: {read.Error ?? "панель подвела"}, взят запас {when}");
@@ -1125,13 +1173,13 @@ public partial class VpnView : UserControl
             Journal.Write("подписка", $"«{row.Entry.Name}» {row.Detail}");
         }
 
-        Redraw();
+        Redraw(settings);
         return false;
     }
 
     /// <summary>Кладёт в строку серверы, квоту и заголовки подписки — из ответа панели или из запаса.</summary>
     /// <returns>Сколько серверов годятся sing-box и сколько отброшено.</returns>
-    private (int Usable, int Skipped) Take(SubRow row, SubscriptionInfo info, AppSettings settings)
+    private (int Usable, int Skipped) Take(SubRow row, SubscriptionInfo info, AppSettings settings, IReadOnlyList<UsageSample> samples)
     {
         var usable = info.Servers.Where(s => s.IsUsableOutbound).ToList();
 
@@ -1143,9 +1191,8 @@ public partial class VpnView : UserControl
         row.Servers = InChosenOrder(row.AsGiven);
 
         // Квота и срок — полоской под именем (19.10, как в Happ), а не словами
-        // в строке. Темп — по истории расхода, которую пишет каждое чтение
-        // панели, и окном, и надзором.
-        row.Usage = SubscriptionUsage.Forecast(info, SubscriptionUsage.Samples(row.Entry.Url), DateTimeOffset.Now);
+        // в строке. Темп — по истории расхода, прочитанной заранее в фоне.
+        row.Usage = SubscriptionUsage.Forecast(info, samples, DateTimeOffset.Now);
 
         // Ключи (KeyRing) заголовков не шлют: у них этих полей нет и не будет.
         row.SupportUrl = info.SupportUrl;
@@ -1515,9 +1562,15 @@ public partial class VpnView : UserControl
     /// </remarks>
     private const double WideFrom = 1100;
 
+    private bool? _lastWide;
+
     private void ShowWidth(double width)
     {
         bool wide = width >= WideFrom;
+        if (_lastWide == wide)
+            return;
+        _lastWide = wide;
+
         WideShown = wide ? Visibility.Visible : Visibility.Collapsed;
         NarrowShown = wide ? Visibility.Collapsed : Visibility.Visible;
     }
@@ -3555,8 +3608,15 @@ public partial class VpnView : UserControl
 
         bool on = settings.LocalProxyOn;
         var address = LocalProxy.Address(settings.LocalProxyPort);
+
+        if (settings.LocalProxyLan && !_lanAddressLoaded)
+        {
+            _lanAddressLoaded = true;
+            _ = RefreshLanAddressAsync();
+        }
+
         var lanNote = settings.LocalProxyLan
-            ? PhysicalNetwork.LocalAddress() is { } lanAddress
+            ? _lanAddress is { } lanAddress
                 ? $" (в сети: {LocalProxy.Address(settings.LocalProxyPort, lanAddress.ToString())})"
                 : $" (в сети: 0.0.0.0:{settings.LocalProxyPort})"
             : string.Empty;
@@ -3581,6 +3641,25 @@ public partial class VpnView : UserControl
                     ? $"SOCKS5 и HTTP на {address}{lanNote}. VPN только через прокси: маршруты «через VPN» — мимо туннеля."
                     : $"SOCKS5 и HTTP на {address}{lanNote}: программы, где он прописан, идут через VPN.";
         LocalProxyLine.Visibility = LocalProxyLine.Text.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    private async Task RefreshLanAddressAsync()
+    {
+        try
+        {
+            var address = await Task.Run(PhysicalNetwork.LocalAddress);
+            if (!IsLoaded)
+                return;
+
+            if (!Equals(_lanAddress, address))
+            {
+                _lanAddress = address;
+                ShowLocalProxy(AppSettings.Load(AppSettings.DefaultPath));
+            }
+        }
+        catch (Exception)
+        {
+        }
     }
 
     private void OnLocalProxy(object sender, RoutedEventArgs e)

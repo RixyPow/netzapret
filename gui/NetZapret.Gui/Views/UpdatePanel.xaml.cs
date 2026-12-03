@@ -111,7 +111,7 @@ public partial class UpdatePanel : UserControl
     }
 
     /// <summary>Вид «Главной»: в подробном карточка всегда, в простом — только при установке.</summary>
-    public void ShowView(bool advanced)
+    public void ShowView(bool advanced, AppSettings? settings = null)
     {
         _advanced = advanced;
         UpdateButton.Visibility = advanced ? Visibility.Visible : Visibility.Collapsed;
@@ -123,7 +123,7 @@ public partial class UpdatePanel : UserControl
         }
 
         if (advanced && !_installing)
-            ShowVersion(AppSettings.Load(AppSettings.DefaultPath));
+            ShowVersion(settings ?? AppSettings.Load(AppSettings.DefaultPath));
 
         Visibility = advanced || _installing ? Visibility.Visible : Visibility.Collapsed;
     }

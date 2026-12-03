@@ -553,8 +553,7 @@ public partial class CheckView : UserControl
     /// </remarks>
     private bool ShowSetup(bool? measured = null)
     {
-        var state = SupervisorState.Load(SupervisorState.DefaultPath);
-        bool running = measured ?? (state is not null && state.IsSupervisorAlive());
+        bool running = measured ?? (SupervisorState.Load(SupervisorState.DefaultPath) is { } state && state.IsSupervisorAlive());
 
         SetupDot.Fill = (Brush)FindResource(running ? "Accent" : "Faint");
 
@@ -1797,20 +1796,29 @@ public partial class CheckView : UserControl
         if (lost.Count == 0)
             return;
 
-        var settings = AppSettings.Load(AppSettings.DefaultPath);
-        var book = SubscriptionBook.Load();
-        var sources = book.Pool.Select(e => new PoolSource(e.Name, e.Url)).ToList();
-
-        if (sources.Count == 0 && !string.IsNullOrWhiteSpace(settings.SubscriptionUrl))
-            sources.Add(new PoolSource("Основная", settings.SubscriptionUrl));
-
-        if (!settings.WarpEnabled && sources.Count == 0 && book.PoolKeys.Count == 0)
-            return;
-
-        if (TunnelStatus.FindSingBox() is not { } singBox)
-            return;
-
         var token = _work?.Token ?? CancellationToken.None;
+
+        var prep = await Task.Run(() =>
+        {
+            var s = AppSettings.Load(AppSettings.DefaultPath);
+            var b = SubscriptionBook.Load();
+            var src = b.Pool.Select(e => new PoolSource(e.Name, e.Url)).ToList();
+
+            if (src.Count == 0 && !string.IsNullOrWhiteSpace(s.SubscriptionUrl))
+                src.Add(new PoolSource("Основная", s.SubscriptionUrl));
+
+            if (!s.WarpEnabled && src.Count == 0 && b.PoolKeys.Count == 0)
+                return (Settings: s, Book: b, Sources: src, SingBox: (string?)null);
+
+            return (Settings: s, Book: b, Sources: src, SingBox: TunnelStatus.FindSingBox());
+        }, token);
+
+        if (prep.SingBox is not { } singBox)
+            return;
+
+        var settings = prep.Settings;
+        var book = prep.Book;
+        var sources = prep.Sources;
 
         try
         {
@@ -2087,7 +2095,7 @@ public partial class CheckView : UserControl
 
         try
         {
-            int healthPort = EnginePorts.CurrentHealthPort();
+            int healthPort = await Task.Run(() => EnginePorts.CurrentHealthPort(), token);
 
             if (!await TunnelProbe.IsUpAsync(healthPort, token))
             {
@@ -2606,23 +2614,37 @@ public partial class CheckView : UserControl
             return;
 
         var dispatcher = Application.Current?.Dispatcher;
+        var token = _work?.Token ?? CancellationToken.None;
 
         _ = Task.Run(async () =>
         {
-            await IconSlots.WaitAsync();
+            try
+            {
+                await IconSlots.WaitAsync(token);
+            }
+            catch (OperationCanceledException)
+            {
+                return;
+            }
 
             try
             {
-                var icon = await SiteIcons.ForAsync(row.Host, CancellationToken.None);
+                var icon = await SiteIcons.ForAsync(row.Host, token);
 
-                if (icon is not null)
-                    dispatcher?.BeginInvoke(() => row.Icon = icon);
+                if (icon is not null && !token.IsCancellationRequested
+                    && dispatcher is { HasShutdownStarted: false, HasShutdownFinished: false })
+                {
+                    _ = dispatcher.BeginInvoke(() => row.Icon = icon);
+                }
+            }
+            catch (OperationCanceledException)
+            {
             }
             finally
             {
                 IconSlots.Release();
             }
-        });
+        }, token);
     }
 
     /// <summary>Значки качаются по четыре: прогон добавляет сотню строк за минуту.</summary>
@@ -2820,20 +2842,34 @@ public partial class CheckView : UserControl
     /// Уже — сначала уходит «Сеть», потом «Ответ» и «Почему», а у самого узкого
     /// окна (880) панель встаёт под таблицу.
     /// </remarks>
+    private (bool Stacked, bool Narrow, bool Medium)? _pageSizeBucket;
+
     private void OnPageSize(object sender, SizeChangedEventArgs e)
     {
         double width = e.NewSize.Width;
         bool stacked = width < 900;
+        bool narrow = width < 1000;
+        bool medium = width < 1180;
+        var bucket = (stacked, narrow, medium);
 
-        Resources["NetColumn"] = new GridLength(width < 1180 ? 0 : 100);
-        Resources["LatencyColumn"] = new GridLength(width < 1000 ? 0 : 68);
-        Resources["WhyColumn"] = new GridLength(width < 1000 ? 0 : 132);
+        if (_pageSizeBucket == bucket)
+        {
+            if (e.HeightChanged)
+                FitPanel(Main.ActualHeight);
+            return;
+        }
+
+        _pageSizeBucket = bucket;
+
+        Resources["NetColumn"] = new GridLength(medium ? 0 : 100);
+        Resources["LatencyColumn"] = new GridLength(narrow ? 0 : 68);
+        Resources["WhyColumn"] = new GridLength(narrow ? 0 : 132);
 
         // Плитки всегда в один ряд: в два они съедали высоту, и на окне 1080×720
         // таблице оставалось две строки. На узком — без значков.
-        Resources["TileIconShown"] = width < 1000 ? Visibility.Collapsed : Visibility.Visible;
+        Resources["TileIconShown"] = narrow ? Visibility.Collapsed : Visibility.Visible;
 
-        PanelColumn.Width = stacked ? new GridLength(0) : new GridLength(width < 1180 ? 300 : 360);
+        PanelColumn.Width = stacked ? new GridLength(0) : new GridLength(medium ? 300 : 360);
         GapColumn.Width = stacked ? new GridLength(0) : new GridLength(16);
         GapRow.Height = stacked ? new GridLength(12) : new GridLength(0);
 

@@ -514,4 +514,180 @@ public sealed class GuiOptimizationTests
             try { Directory.Delete(dir, recursive: true); } catch { }
         }
     }
+
+    [Fact]
+    public void Emblem_TrayIco_contains_only_small_sizes_and_caches_bytes()
+    {
+        Sta.Run(() =>
+        {
+            var (top, band, bottom) = Emblem.Default;
+            var trayA = Emblem.TrayIco(top, band, bottom);
+            var trayB = Emblem.TrayIco(top, band, bottom);
+
+            Assert.Same(trayA, trayB);
+
+            var decoder = new System.Windows.Media.Imaging.IconBitmapDecoder(
+                new MemoryStream(trayA),
+                System.Windows.Media.Imaging.BitmapCreateOptions.None,
+                System.Windows.Media.Imaging.BitmapCacheOption.OnLoad);
+
+            Assert.Equal(Emblem.TrayIconSizes.OrderBy(s => s), decoder.Frames.Select(f => f.PixelWidth).OrderBy(s => s));
+            Assert.DoesNotContain(256, decoder.Frames.Select(f => f.PixelWidth));
+
+            var full = Emblem.Ico(top, band, bottom);
+            var fullDecoder = new System.Windows.Media.Imaging.IconBitmapDecoder(
+                new MemoryStream(full),
+                System.Windows.Media.Imaging.BitmapCreateOptions.None,
+                System.Windows.Media.Imaging.BitmapCacheOption.OnLoad);
+
+            Assert.Equal(Emblem.IconSizes.OrderBy(s => s), fullDecoder.Frames.Select(f => f.PixelWidth).OrderBy(s => s));
+        });
+    }
+
+    [Fact]
+    public void Palette_Light_and_Controls_static_resources_are_frozen()
+    {
+        Sta.Run(() =>
+        {
+            foreach (var uri in new[]
+            {
+                "pack://application:,,,/NetZapret;component/Theme/Palette.xaml",
+                "pack://application:,,,/NetZapret;component/Theme/Light.xaml",
+            })
+            {
+                var dict = new ResourceDictionary { Source = new Uri(uri, UriKind.Absolute) };
+                foreach (var value in dict.Values)
+                {
+                    if (value is System.Windows.Media.SolidColorBrush brush)
+                        Assert.True(brush.IsFrozen);
+                    else if (value is System.Windows.Media.ScaleTransform scale)
+                        Assert.True(scale.IsFrozen);
+                }
+            }
+
+            var controls = new ResourceDictionary
+            {
+                Source = new Uri("pack://application:,,,/NetZapret;component/Theme/Controls.xaml", UriKind.Absolute),
+            };
+            Assert.True(Assert.IsType<System.Windows.Media.DrawingImage>(controls["CloudflareLogo"]).IsFrozen);
+            Assert.True(Assert.IsType<System.Windows.Media.DrawingImage>(controls["YouTubeLogo"]).IsFrozen);
+        });
+    }
+
+    [Fact]
+    public void IconGhost_uses_lean_template_without_MenuArrow_or_LeadGlyph()
+    {
+        Sta.Run(() =>
+        {
+            var button = new System.Windows.Controls.Button { Content = "\uE712" };
+            button.SetResourceReference(FrameworkElement.StyleProperty, "IconGhost");
+            button.ApplyTemplate();
+
+            Assert.NotNull(button.Template.FindName("Shape", button));
+            Assert.Null(button.Template.FindName("MenuArrow", button));
+            Assert.Null(button.Template.FindName("LeadGlyph", button));
+        });
+    }
+
+    [Fact]
+    public void RouteCardTemplateSelector_and_targeted_icon_notifications_work()
+    {
+        Sta.Run(() =>
+        {
+            var singleTpl = new DataTemplate();
+            var folderTpl = new DataTemplate();
+            var programTpl = new DataTemplate();
+            var selector = new RouteCardTemplateSelector
+            {
+                SingleRouteTemplate = singleTpl,
+                FolderTemplate = folderTpl,
+                ProgramFolderTemplate = programTpl,
+            };
+
+            var part = new PartRow
+            {
+                Key = "own|example.com",
+                Title = "example.com",
+                Detail = "1 домен",
+                Mode = "напрямую",
+                Color = System.Windows.Media.Brushes.Gray,
+                Choice = 0,
+                Applied = 0,
+                CanRoute = true,
+                CanPin = true,
+                Letter = "E",
+            };
+
+            var single = new ServiceRow("example.com", [part]) { IsFolder = false };
+            var folder = new ServiceRow("YouTube", [part]) { IsFolder = true };
+            var program = new ServiceRow("Discord", [part]) { IsFolder = true, Program = "discord.exe" };
+
+            Assert.Same(singleTpl, selector.SelectTemplate(single, new DependencyObject()));
+            Assert.Same(folderTpl, selector.SelectTemplate(folder, new DependencyObject()));
+            Assert.Same(programTpl, selector.SelectTemplate(program, new DependencyObject()));
+            Assert.Same(part, single.FirstPart);
+
+            var partProps = new List<string?>();
+            part.PropertyChanged += (_, e) => partProps.Add(e.PropertyName);
+            var bitmap = new System.Windows.Media.Imaging.WriteableBitmap(
+                16, 16, 96, 96, System.Windows.Media.PixelFormats.Bgra32, null);
+            bitmap.Freeze();
+            part.Icon = bitmap;
+
+            Assert.Equal([nameof(PartRow.Icon), nameof(PartRow.IconShown), nameof(PartRow.LetterShown)], partProps);
+
+            var serviceProps = new List<string?>();
+            folder.PropertyChanged += (_, e) => serviceProps.Add(e.PropertyName);
+            folder.NotifyIconChanged();
+
+            Assert.Equal([nameof(ServiceRow.Icon), nameof(ServiceRow.IconShown), nameof(ServiceRow.LetterShown)], serviceProps);
+        });
+    }
+
+    [Fact]
+    public void DoctorView_keeps_details_empty_until_expanded()
+    {
+        Sta.Run(() =>
+        {
+            var view = new DoctorView();
+            view.Show([
+                new NetZapret.Supervisor.DoctorSection("Сеть", [
+                    new NetZapret.Supervisor.DoctorCheck("Всё хорошо", NetZapret.Supervisor.DoctorLevel.Ok),
+                ]),
+            ]);
+
+            Assert.Null(view.Details.ItemsSource);
+        });
+    }
+
+    [Fact]
+    public void UpdateWindow_closing_immediately_cancels_cleanly()
+    {
+        Sta.Run(() =>
+        {
+            var release = new NetZapret.Core.Updates.ReleaseInfo
+            {
+                Version = "9.9.9",
+                Tag = "v9.9.9",
+                ArchiveUrl = "https://example.invalid/NetZapret-9.9.9.zip",
+                ArchiveSize = 1_000_000,
+                Notes = "Тест.",
+            };
+
+            var window = new UpdateWindow(release)
+            {
+                Left = -6000,
+                Top = 0,
+                ShowInTaskbar = false,
+            };
+            window.Show();
+            window.Close();
+
+            var frame = new System.Windows.Threading.DispatcherFrame();
+            System.Windows.Threading.Dispatcher.CurrentDispatcher.BeginInvoke(
+                System.Windows.Threading.DispatcherPriority.Background,
+                new Action(() => frame.Continue = false));
+            System.Windows.Threading.Dispatcher.PushFrame(frame);
+        });
+    }
 }

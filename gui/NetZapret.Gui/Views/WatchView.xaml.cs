@@ -662,15 +662,30 @@ public partial class WatchView : UserControl
             return;
         }
 
-        // Новое сверху: живой список смотрят ради последнего события.
-        foreach (var row in batch)
+        // Собираем только проходящие отбор записи в порядке «новые сверху».
+        var added = new List<WatchRow>(Math.Min(batch.Count, Limit));
+        for (int i = batch.Count - 1; i >= 0 && added.Count < Limit; i--)
         {
-            if (Shows(row))
-                _rows.Insert(0, row);
+            if (Shows(batch[i]))
+                added.Add(batch[i]);
         }
 
-        while (_rows.Count > Limit)
-            _rows.RemoveAt(_rows.Count - 1);
+        if (added.Count >= Limit)
+        {
+            // При шквале событий полная замена одним обходом вместо сотни Insert(0)+RemoveAt.
+            _rows.Clear();
+            foreach (var row in added)
+                _rows.Add(row);
+        }
+        else if (added.Count > 0)
+        {
+            // Вставляем с конца added (от более старых к новейшим), чтобы порядок остался «новые сверху».
+            for (int i = added.Count - 1; i >= 0; i--)
+                _rows.Insert(0, added[i]);
+
+            while (_rows.Count > Limit)
+                _rows.RemoveAt(_rows.Count - 1);
+        }
 
         ShowCounters();
 

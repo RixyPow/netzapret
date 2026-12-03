@@ -74,10 +74,103 @@ public partial class VpnView
 
     private List<PoolRow> _poolRows = [];
 
-    /// <summary>Сколько маршрутов ведёт в каждый пул; <c>null</c> — перечитать файл маршрутов.</summary>
+    /// <summary>Сколько маршрутов ведёт в каждый пул; <c>null</c> — перечитать файл маршрутов в фоне.</summary>
     private Dictionary<string, int>? _poolRoutes;
+    private bool _loadingPoolRoutes;
+    private string? _lastPoolsInfo;
 
-    private Dictionary<string, int> PoolRoutes() => _poolRoutes ??= CountPoolRoutes();
+    private static readonly object PoolRoutesCacheLock = new();
+    private static (DateTime WriteUtc, long Length) _poolRoutesStamp;
+    private static Dictionary<string, int>? _poolRoutesCached;
+
+    private static (DateTime WriteUtc, long Length) UserRulesStamp()
+    {
+        try
+        {
+            var info = new System.IO.FileInfo(UserRulesFile.DefaultPath);
+            return info.Exists ? (info.LastWriteTimeUtc, info.Length) : default;
+        }
+        catch (Exception)
+        {
+            return default;
+        }
+    }
+
+    /// <summary>Кэшированное чтение маршрутов в пулы без синхронного парсинга YAML на UI-потоке.</summary>
+    private Dictionary<string, int> PoolRoutesNonBlocking()
+    {
+        if (_poolRoutes is { } local)
+            return local;
+
+        var stamp = UserRulesStamp();
+        lock (PoolRoutesCacheLock)
+        {
+            if (_poolRoutesCached is not null && _poolRoutesStamp == stamp)
+            {
+                _poolRoutes = _poolRoutesCached;
+                return _poolRoutes;
+            }
+        }
+
+        if (!_loadingPoolRoutes)
+        {
+            _loadingPoolRoutes = true;
+            _ = LoadPoolRoutesAsync();
+        }
+
+        return [];
+    }
+
+    private async Task LoadPoolRoutesAsync()
+    {
+        try
+        {
+            var (stamp, counted) = await Task.Run(() => (UserRulesStamp(), CountPoolRoutes()));
+
+            lock (PoolRoutesCacheLock)
+            {
+                _poolRoutesStamp = stamp;
+                _poolRoutesCached = counted;
+            }
+
+            if (!IsLoaded)
+                return;
+
+            _poolRoutes = counted;
+            Redraw();
+        }
+        catch (Exception)
+        {
+            // Ошибка чтения маршрутов не должна мешать показу пулов.
+        }
+        finally
+        {
+            _loadingPoolRoutes = false;
+        }
+    }
+
+    /// <summary>Актуальный подсчёт маршрутов в пулы — для явных действий (сохранение/удаление пула).</summary>
+    private Dictionary<string, int> PoolRoutes()
+    {
+        if (_poolRoutes is { } local)
+            return local;
+
+        var stamp = UserRulesStamp();
+        lock (PoolRoutesCacheLock)
+        {
+            if (_poolRoutesCached is not null && _poolRoutesStamp == stamp)
+                return _poolRoutes = _poolRoutesCached;
+        }
+
+        var counted = CountPoolRoutes();
+        lock (PoolRoutesCacheLock)
+        {
+            _poolRoutesStamp = stamp;
+            _poolRoutesCached = counted;
+        }
+
+        return _poolRoutes = counted;
+    }
 
     /// <summary>Маршруты «через VPN», ведущие в пулы, — по своему файлу маршрутов.</summary>
     private static Dictionary<string, int> CountPoolRoutes()
@@ -102,11 +195,13 @@ public partial class VpnView
     /// (владелец 21.10: «сделай поле пулов серверов отдельной настройкой»).
     /// </summary>
     private bool _poolsOn;
+    private static bool _lastPoolsOn;
 
     /// <summary>Папки пулов из настроек и уже раскрашенных строк подписок.</summary>
     private void ShowPools(AppSettings settings)
     {
         _poolsOn = settings.SelectiveRouting == true;
+        _lastPoolsOn = _poolsOn;
 
         if (!_poolsOn)
         {
@@ -120,7 +215,7 @@ public partial class VpnView
         foreach (var server in _rows.SelectMany(r => r.Servers))
             known.TryAdd(server.Tag, server);
 
-        var routes = PoolRoutes();
+        var routes = PoolRoutesNonBlocking();
         var before = _poolRows.ToDictionary(p => p.Pool.Id, StringComparer.Ordinal);
         var rows = new List<PoolRow>();
 
@@ -160,7 +255,7 @@ public partial class VpnView
         _poolRows = rows;
 
         // Пояснение — в подсказке «i» у заголовка, а не абзацем под ним.
-        PoolsInfo.Content = settings.Pools.Count == 0
+        var infoText = settings.Pools.Count == 0
             ? "Пока все серверы в одном пуле — по умолчанию, и туда идут все маршруты «через VPN». "
                 + "Свой пул — папка серверов для части маршрутов: «Россия» для госуслуг, «Скоростной» для загрузок."
             : "Сервер кладут в пул, перетащив его строку на папку, или через «⋯» строки. "
@@ -168,6 +263,11 @@ public partial class VpnView
                 + (settings.DeadPoolToDefault
                     ? "Пул, где никто не отвечает, уводит свои маршруты в пул по умолчанию."
                     : "Пул, где никто не отвечает, ждёт — его маршруты не открываются, пока он молчит.");
+        if (infoText != _lastPoolsInfo)
+        {
+            _lastPoolsInfo = infoText;
+            PoolsInfo.Content = infoText;
+        }
     }
 
     /// <summary>Строка сервера в папке пула: «Выбран» — закреплённый в пуле.</summary>

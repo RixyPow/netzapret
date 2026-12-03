@@ -9,6 +9,19 @@ using NetZapret.Zapret;
 
 namespace NetZapret.Gui.Views;
 
+/// <summary>Отпечаток файлов, от которых зависит пересборка «Маршрутов».</summary>
+internal readonly record struct RoutesStamp(
+    DateTime SettingsUtc,
+    long SettingsLength,
+    DateTime RulesUtc,
+    long RulesLength,
+    DateTime HostsUtc,
+    long HostsLength,
+    DateTime PresetUtc,
+    long PresetLength,
+    DateTime OwnDirUtc,
+    DateTime ProgramsDirUtc);
+
 /// <summary>
 /// Всё, что «Маршруты» читают с диска для одной пересборки, — прочитанное в фоне.
 /// </summary>
@@ -28,7 +41,10 @@ internal sealed record RoutesData(
     IReadOnlyList<RouteClash> Clashes,
     IReadOnlyDictionary<string, (IReadOnlyList<string> Zones, int AddressCount)> OwnListsInfo,
     IReadOnlyDictionary<string, IReadOnlyList<string>> ProgramListLines,
-    IReadOnlyDictionary<string, BitmapSource?> ProgramIconsByKey);
+    IReadOnlyDictionary<string, BitmapSource?> ProgramIconsByKey,
+    string? PresetPath,
+    RoutesStamp Stamp,
+    DateTime ReadAtUtc);
 
 /// <summary>
 /// Пересборка «Маршрутов»: чтение в фоне, строки — в потоке окна.
@@ -171,11 +187,9 @@ public partial class RoutesView
         int reading = ++_reading;
         var statusBefore = Status.Text;
 
-        // Прочитанное заранее — показать сразу, а свежее дочитать следом:
-        // за минуты после запуска правила могли поменяться, и вторая
-        // пересборка обновит только изменившиеся карточки. Не готово ещё —
-        // не ждать его, читать как обычно: прогрев к тому времени всё равно
-        // пошёл.
+        // Прочитанное заранее — показать сразу. Если с момента прогрева ни один
+        // файл настроек/правил/hosts/списков не менялся и прогрев свежий,
+        // повторный полный ReadAll не запускаем.
         if (_early is { IsCompletedSuccessfully: true } early)
         {
             _early = null;
@@ -191,8 +205,15 @@ public partial class RoutesView
                     return;
             }
 
-            Apply(early.Result, statusBefore);
+            var prefetched = early.Result;
+            Apply(prefetched, statusBefore);
             statusBefore = Status.Text;
+
+            if (DateTime.UtcNow - prefetched.ReadAtUtc < TimeSpan.FromMinutes(5)
+                && CurrentStamp(prefetched.PresetPath) == prefetched.Stamp)
+            {
+                return;
+            }
         }
 
         RoutesData data;
@@ -215,6 +236,60 @@ public partial class RoutesView
         Apply(data, statusBefore);
     }
 
+    private static (DateTime WriteUtc, long Length) FileStamp(string? path)
+    {
+        if (string.IsNullOrEmpty(path))
+            return default;
+
+        try
+        {
+            var info = new System.IO.FileInfo(path);
+            return info.Exists ? (info.LastWriteTimeUtc, info.Length) : default;
+        }
+        catch (Exception)
+        {
+            return default;
+        }
+    }
+
+    private static DateTime DirStamp(string path)
+    {
+        try
+        {
+            if (!System.IO.Directory.Exists(path))
+                return default;
+
+            var newest = System.IO.Directory.GetLastWriteTimeUtc(path);
+            foreach (var file in System.IO.Directory.EnumerateFiles(path))
+            {
+                var wt = System.IO.File.GetLastWriteTimeUtc(file);
+                if (wt > newest)
+                    newest = wt;
+            }
+
+            return newest;
+        }
+        catch (Exception)
+        {
+            return default;
+        }
+    }
+
+    private static RoutesStamp CurrentStamp(string? presetPath)
+    {
+        var (sUtc, sLen) = FileStamp(AppSettings.DefaultPath);
+        var (rUtc, rLen) = FileStamp(UserRulesFile.DefaultPath);
+        var (hUtc, hLen) = FileStamp(HostsFile.DefaultPath);
+        var (pUtc, pLen) = FileStamp(presetPath);
+        return new RoutesStamp(
+            sUtc, sLen,
+            rUtc, rLen,
+            hUtc, hLen,
+            pUtc, pLen,
+            DirStamp(System.IO.Path.Combine("config", "lists", "own")),
+            DirStamp(System.IO.Path.Combine("config", "lists", "programs")));
+    }
+
     /// <summary>Читает всё для пересборки — без обращения к окну.</summary>
     private static RoutesData ReadAll()
     {
@@ -223,13 +298,17 @@ public partial class RoutesView
         var userRules = UserRulesFile.Load();
 
         ZapretPreset? preset = null;
+        string? presetPath = null;
         PresetZones? zones = null;
         IReadOnlyDictionary<string, string>? providers = null;
 
         try
         {
             if (settings.PresetName is { } name && ZapretPaths.FindPreset(name) is { } path)
+            {
+                presetPath = path;
                 preset = new PresetReader().Load(path);
+            }
 
             zones = preset is null ? null : PresetZones.Build(preset, zapretRoot);
 
@@ -349,7 +428,8 @@ public partial class RoutesView
 
         var data = new RoutesData(
             settings, zapretRoot, userRules, preset, zones, providers, engine, problems,
-            services, pins, pinZones, clashes, ownListsInfo, programListLines, programIcons);
+            services, pins, pinZones, clashes, ownListsInfo, programListLines, programIcons,
+            presetPath, CurrentStamp(presetPath), DateTime.UtcNow);
 
         WarmIcons(data);
 

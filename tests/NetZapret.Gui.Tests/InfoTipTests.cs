@@ -32,8 +32,10 @@ public sealed class InfoTipTests
             info.ApplyTemplate();
 
             var border = (Border)VisualTreeHelper.GetChild(info, 0);
-            var tip = (ToolTip)border.ToolTip;
 
+            // Стиль Info больше не создаёт лишний ToolTip заранее на каждый «i» —
+            // хранит строку, а наведённый ToolTip строится WPF лениво при наведении.
+            Assert.Equal("Пояснение", border.ToolTip);
             Assert.Equal(200, ToolTipService.GetInitialShowDelay(border));
 
             var down = Press(UIElement.PreviewMouseLeftButtonDownEvent);
@@ -45,17 +47,23 @@ public sealed class InfoTipTests
             Assert.True(up.Handled);
             Assert.True(InfoTip.ClickTipOf(border) is { IsOpen: true, Content: TextBlock { Text: "Пояснение" } });
 
-            // Открыта своя подсказка, а не та, что висит на значке: ту ведёт
-            // служба подсказок WPF, и StaysOpen=false на ней ронял окно (04.10).
-            // Наведённая на это время выключена — двух сразу не будет.
-            Assert.False(tip.IsOpen);
-            Assert.True(tip.StaysOpen);
+            // Открыта своя подсказка, наведённая на это время выключена — двух сразу не будет.
             Assert.False(ToolTipService.GetIsEnabled(border));
 
             // Второй щелчок закрывает и возвращает наведённую.
             border.RaiseEvent(Press(UIElement.PreviewMouseLeftButtonUpEvent));
             Assert.Null(InfoTip.ClickTipOf(border));
             Assert.True(ToolTipService.GetIsEnabled(border));
+
+            // Обратная совместимость: явный ToolTip с TextBlock остаётся нетронутым службой WPF
+            // (StaysOpen=true, IsOpen=false — иначе StaysOpen=false ронял окно 04.10).
+            var explicitTip = new ToolTip { Content = new TextBlock { Text = "Явная подсказка" } };
+            border.ToolTip = explicitTip;
+            border.RaiseEvent(Press(UIElement.PreviewMouseLeftButtonUpEvent));
+            Assert.True(InfoTip.ClickTipOf(border) is { IsOpen: true, Content: TextBlock { Text: "Явная подсказка" } });
+            Assert.False(explicitTip.IsOpen);
+            Assert.True(explicitTip.StaysOpen);
+            border.RaiseEvent(Press(UIElement.PreviewMouseLeftButtonUpEvent));
 
             window.Close();
         });

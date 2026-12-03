@@ -234,6 +234,8 @@ public sealed class ServerHealthCache
         Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
     };
 
+    public static ServerHealthCache Empty() => new(new Dictionary<string, ServerHealth>(StringComparer.Ordinal));
+
     public static ServerHealthCache Load(string? path = null)
     {
         using var gate = Gate();

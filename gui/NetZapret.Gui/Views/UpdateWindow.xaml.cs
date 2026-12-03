@@ -97,9 +97,33 @@ public partial class UpdateWindow : Window
 
         Loaded += async (_, _) =>
         {
-            var all = await UpdateCheck.ReleasesAsync(_work.Token);
+            CancellationToken token;
+            try
+            {
+                token = _work.Token;
+            }
+            catch (ObjectDisposedException)
+            {
+                return;
+            }
 
-            if (all.Count == 0 || !IsLoaded)
+            IReadOnlyList<ReleaseInfo> all;
+            try
+            {
+                all = await UpdateCheck.ReleasesAsync(token);
+            }
+            catch (OperationCanceledException)
+            {
+                // Окно закрыто до ответа GitHub — штатная отмена.
+                return;
+            }
+            catch (Exception)
+            {
+                // Сетевая ошибка ленты выпусков не ломает уже показанный выпуск.
+                return;
+            }
+
+            if (all.Count == 0 || !IsLoaded || token.IsCancellationRequested)
                 return;
 
             if (_newer)

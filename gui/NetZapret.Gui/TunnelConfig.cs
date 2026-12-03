@@ -706,12 +706,24 @@ internal static class TunnelConfig
                             + "Профиль не создан — иначе winws2 не запустился бы вовсе. "
                             + "Подключить их можно на вкладке «Десинк».");
                     }
+                    else if (!recipe.Runnable)
+                    {
+                        var missing = new List<string>();
+                        if (recipe.MissingBlobs.Count > 0)
+                            missing.Add("образцов: " + string.Join(", ", recipe.MissingBlobs));
+                        if (recipe.MissingFunctions.Count > 0)
+                            missing.Add("функций Lua: " + string.Join(", ", recipe.MissingFunctions));
+
+                        Note($"рецепт «{group.Key}» ссылается на отсутствующие в пресете «{preset.Name}» "
+                            + $"{string.Join("; ", missing)}. "
+                            + "Профиль не создан — иначе winws2 не запустился бы вовсе.");
+                    }
 
                     return (
                         Name: group.Key,
                         // Шаг YT FIX секции, которую профиль подменяет, — перед рецептом:
                         // без него свой рецепт для YouTube молча выключал YT FIX (11.11).
-                        Steps: recipe.MissingModules.Count > 0
+                        Steps: !recipe.Runnable
                             ? []
                             : PresetCompanions.With(PresetCompanions.ForDomains(presetZones, domains), recipe.Steps),
                         Domains: domains,

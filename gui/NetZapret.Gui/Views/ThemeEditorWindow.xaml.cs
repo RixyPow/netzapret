@@ -88,13 +88,7 @@ public partial class ThemeEditorWindow : Window
 
     private const string BaseFont = "как в основе";
 
-    private static readonly Lazy<IReadOnlyList<AppearanceView.FontItem>> CachedSystemFonts = new(() =>
-        Fonts.SystemFontFamilies
-            .Where(f => !string.IsNullOrWhiteSpace(f.Source))
-            .GroupBy(f => f.Source, StringComparer.OrdinalIgnoreCase)
-            .Select(g => new AppearanceView.FontItem(g.Key, g.First()))
-            .OrderBy(f => f.Name, StringComparer.CurrentCultureIgnoreCase)
-            .ToList());
+    private static Lazy<IReadOnlyList<AppearanceView.FontItem>> CachedSystemFonts => AppearanceView.RawSystemFonts;
 
     private readonly Theme _from;
     private readonly Dictionary<string, ThemeColor> _colors;

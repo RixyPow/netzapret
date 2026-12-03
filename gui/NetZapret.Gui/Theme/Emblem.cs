@@ -47,6 +47,9 @@ public static class Emblem
     /// <summary>Размеры значка: к обычным семи — 20 и 40, их берут трей, заголовок и панель задач при 125 %.</summary>
     public static IReadOnlyList<int> IconSizes { get; } = [16, 20, 24, 32, 40, 48, 64, 128, 256];
 
+    /// <summary>Малые размеры для трея и заголовка окна — без тяжёлого PNG-кодирования 64/128/256.</summary>
+    internal static IReadOnlyList<int> TrayIconSizes { get; } = [16, 20, 24, 32, 40, 48];
+
     /// <summary>Эмблема заданных цветов в <paramref name="pixels"/> точках.</summary>
     /// <param name="pixels">Сторона, в которую ляжет рисунок: обводка кривой — в один её пиксель.</param>
     public static Drawing Drawing(Color top, Color band, Color bottom, double pixels = Side)
@@ -113,11 +116,19 @@ public static class Emblem
     /// край кривой на светлом фоне темнел бы.
     /// </remarks>
     private static readonly object IcoCacheLock = new();
-    private static readonly Dictionary<(Color Top, Color Band, Color Bottom), byte[]> IcoCache = [];
+    private static readonly Dictionary<(Color Top, Color Band, Color Bottom, bool TrayOnly), byte[]> IcoCache = [];
+    private static readonly Dictionary<(int Size, Color Top, Color Band, Color Bottom), byte[]> EntryCache = [];
 
-    public static byte[] Ico(Color top, Color band, Color bottom)
+    public static byte[] Ico(Color top, Color band, Color bottom) =>
+        BuildIco(IconSizes, top, band, bottom, trayOnly: false);
+
+    /// <summary>Облегчённый .ico с размерами до 48×48 для трея и заголовка окна (без PNG 64/128/256).</summary>
+    internal static byte[] TrayIco(Color top, Color band, Color bottom) =>
+        BuildIco(TrayIconSizes, top, band, bottom, trayOnly: true);
+
+    private static byte[] BuildIco(IReadOnlyList<int> sizes, Color top, Color band, Color bottom, bool trayOnly)
     {
-        var key = (top, band, bottom);
+        var key = (top, band, bottom, trayOnly);
 
         lock (IcoCacheLock)
         {
@@ -125,7 +136,31 @@ public static class Emblem
                 return cached;
         }
 
-        var images = IconSizes.Select(size => (size, Data: Entry(Render(size, top, band, bottom)))).ToList();
+        var images = new List<(int Size, byte[] Data)>(sizes.Count);
+
+        foreach (int size in sizes)
+        {
+            var entryKey = (size, top, band, bottom);
+            byte[]? data;
+
+            lock (IcoCacheLock)
+                EntryCache.TryGetValue(entryKey, out data);
+
+            if (data is null)
+            {
+                data = Entry(Render(size, top, band, bottom));
+
+                lock (IcoCacheLock)
+                {
+                    if (EntryCache.Count >= 96)
+                        EntryCache.Clear();
+
+                    EntryCache[entryKey] = data;
+                }
+            }
+
+            images.Add((size, data));
+        }
 
         using var stream = new MemoryStream();
         using var writer = new BinaryWriter(stream);

@@ -384,14 +384,26 @@
                                            TextTrimming="CharacterEllipsis" />
                             </StackPanel>
 
-                            <Grid Grid.Column="7" Width="108" Margin="0,0,8,0">
-                                <Button Style="{StaticResource Primary}" Content="Выбран" Padding="14,7"
-                                        IsHitTestVisible="False" Focusable="False"
-                                        Visibility="{Binding ChosenShown, Mode=OneTime}" />
-                                <Button Style="{StaticResource Ghost}" Content="Выбрать" Padding="14,7"
-                                        Visibility="{Binding ChooseShown, Mode=OneTime}"
-                                        Tag="{Binding Tag, Mode=OneTime}" Click="OnChoose" />
-                            </Grid>
+                            <!-- Одна кнопка вместо пары Primary+Ghost в каждой строке сервера. -->
+                            <Button Grid.Column="7" Width="108" Margin="0,0,8,0" Padding="14,7"
+                                    Tag="{Binding Tag, Mode=OneTime}" Click="OnChoose">
+                                <Button.Style>
+                                    <Style TargetType="Button" BasedOn="{StaticResource Ghost}">
+                                        <Setter Property="Content" Value="Выбрать" />
+                                        <Style.Triggers>
+                                            <DataTrigger Binding="{Binding CanChoose, Mode=OneTime}" Value="False">
+                                                <Setter Property="Content" Value="Выбран" />
+                                                <Setter Property="Background" Value="{DynamicResource AccentFill}" />
+                                                <Setter Property="BorderBrush" Value="{DynamicResource AccentFill}" />
+                                                <Setter Property="Foreground" Value="{DynamicResource OnAccent}" />
+                                                <Setter Property="FontWeight" Value="SemiBold" />
+                                                <Setter Property="IsHitTestVisible" Value="False" />
+                                                <Setter Property="Focusable" Value="False" />
+                                            </DataTrigger>
+                                        </Style.Triggers>
+                                    </Style>
+                                </Button.Style>
+                            </Button>
 
                             <!--
                                 Действия со строкой — кнопкой, а не правым щелчком,

@@ -413,8 +413,22 @@ public partial class SpeedView : UserControl
 
         try
         {
-            var result = await Task.Run(() => new SpeedTest(options).RunAsync(progress, run.Token));
-            var entry = SpeedEntry.From(result, tunnel, ExitName(exit), DateTimeOffset.Now);
+            var (result, entry, why) = await Task.Run(async () =>
+            {
+                var r = await new SpeedTest(options).RunAsync(progress, run.Token).ConfigureAwait(false);
+                var e = SpeedEntry.From(r, tunnel, ExitName(exit), DateTimeOffset.Now);
+                SpeedHistory.Add(e);
+
+                // Не дошли через туннель — сказать, что видит надзор: 01.10 замер
+                // нажали через 24 с после запуска, когда WARP ещё не пропускал
+                // трафик, и прочли «сервер замера недоступен».
+                string? readiness = tunnel && r.Problem is { Length: > 0 }
+                    ? TunnelReadiness.Why(SupervisorState.Load(SupervisorState.DefaultPath), DateTimeOffset.Now)
+                    : null;
+
+                return (r, e, readiness);
+            });
+
             var shot = new Shot(entry, result.Address, _down, _up, _ping);
 
             if (tunnel)
@@ -422,16 +436,8 @@ public partial class SpeedView : UserControl
             else
                 _directShot = shot;
 
-            SpeedHistory.Add(entry);
-
-            // Не дошли через туннель — сказать, что видит надзор: 01.10 замер
-            // нажали через 24 с после запуска, когда WARP ещё не пропускал
-            // трафик, и прочли «сервер замера недоступен».
-            if (tunnel && result.Problem is { Length: > 0 } problem
-                && TunnelReadiness.Why(SupervisorState.Load(SupervisorState.DefaultPath), DateTimeOffset.Now) is { } why)
-            {
+            if (why is not null && result.Problem is { Length: > 0 } problem)
                 note = $"Замер не удался: {problem}. {why}";
-            }
 
             // В журнал — без адреса: он личный, а журнал уходит в отчёты.
             Journal.Write("замер", $"{(tunnel ? "через туннель" : "напрямую")}: {SpeedTest.Describe(result)}"
@@ -600,10 +606,25 @@ public partial class SpeedView : UserControl
             };
     }
 
+    private int _historyGen;
+
     /// <summary>Таблица прошлых замеров и вывод из последнего.</summary>
-    private void ShowHistory()
+    private async void ShowHistory()
     {
-        var history = SpeedHistory.Load();
+        int gen = ++_historyGen;
+        IReadOnlyList<SpeedEntry> history;
+
+        try
+        {
+            history = await Task.Run(() => SpeedHistory.Load());
+        }
+        catch (Exception)
+        {
+            return;
+        }
+
+        if (!IsLoaded || gen != _historyGen)
+            return;
 
         HistoryRows.Children.Clear();
         HistoryEmpty.Visibility = history.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
@@ -742,10 +763,15 @@ public partial class SpeedView : UserControl
         }
     }
 
+    private bool? _lastNarrow;
+
     /// <summary>На узком окне вывод уходит под таблицу замеров.</summary>
     private void OnPageSize(object sender, SizeChangedEventArgs e)
     {
         bool narrow = Page.ActualWidth < NarrowBelow;
+        if (_lastNarrow == narrow)
+            return;
+        _lastNarrow = narrow;
 
         BottomGap.Width = new GridLength(narrow ? 0 : 12);
         BottomSide.Width = new GridLength(narrow ? 0 : 300);

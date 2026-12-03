@@ -436,6 +436,14 @@ public partial class DoctorView : UserControl
         AllFilter.SetResourceReference(StyleProperty, _problemsOnly ? "Ghost" : "Primary");
         ProblemFilter.SetResourceReference(StyleProperty, _problemsOnly ? "Primary" : "Ghost");
 
+        // Пока подробный список свёрнут, не строим сотни скрытых строк ItemsControl.
+        if (!_detailsOpen)
+        {
+            Details.ItemsSource = null;
+            DetailsEmpty.Visibility = Visibility.Collapsed;
+            return;
+        }
+
         var query = Search.Text.Trim();
 
         // Поломки первыми: красное чинить первым, остальное часто следствие.

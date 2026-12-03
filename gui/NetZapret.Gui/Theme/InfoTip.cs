@@ -85,8 +85,17 @@ public static class InfoTip
             return;
         }
 
-        // Текст — тот же, что у наведённой подсказки значка (стиль Info).
-        if (element.ToolTip is not ToolTip { Content: TextBlock { Text: { Length: > 0 } text } })
+        // Текст — из строки (стиль Info не создаёт ToolTip заранее на каждый «i»)
+        // либо из явного ToolTip с TextBlock для обратной совместимости.
+        var text = element.ToolTip switch
+        {
+            string { Length: > 0 } s => s,
+            ToolTip { Content: TextBlock { Text: { Length: > 0 } t } } => t,
+            ToolTip { Content: string { Length: > 0 } s } => s,
+            _ => null,
+        };
+
+        if (text is null)
             return;
 
         var tip = new ToolTip

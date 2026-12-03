@@ -479,7 +479,7 @@
                                                 </Grid>
 
                                                 <StackPanel Grid.Column="1" VerticalAlignment="Center" MinWidth="150" Margin="0,0,12,0">
-                                                    <TextBlock Text="{Binding Name}" FontWeight="SemiBold" FontSize="14"
+                                                    <TextBlock Text="{Binding Name, Mode=OneTime}" FontWeight="SemiBold" FontSize="14"
                                                                TextTrimming="CharacterEllipsis" MaxWidth="190" />
                                                     <TextBlock Text="{Binding Shown}" Style="{StaticResource Mono}"
                                                                Foreground="{DynamicResource Muted}" Margin="0,2,0,0" />
@@ -555,8 +555,8 @@
                                                 <Button Grid.Column="5" Style="{StaticResource Ghost}"
                                                         Content="убрать" Padding="12,5" Margin="12,0,0,0"
                                                         Foreground="{DynamicResource Danger}"
-                                                        Visibility="{Binding RemoveShown}"
-                                                        Tag="{Binding Udp}" Click="OnRemoveOwn" />
+                                                        Visibility="{Binding RemoveShown, Mode=OneTime}"
+                                                        Tag="{Binding Udp, Mode=OneTime}" Click="OnRemoveOwn" />
                                             </Grid>
                                         </Button>
                                     </DataTemplate>

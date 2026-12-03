@@ -202,7 +202,9 @@ internal sealed class TrayIcon : IDisposable
         _refresh.Tick += (_, _) => Update();
         _refresh.Start();
 
-        Update();
+        // При первом запуске значок только что выставлен: не дёргаем синхронно
+        // Visible=false/true в конструкторе, повторные выставления пойдут по тикам таймера.
+        Update(initial: true);
     }
 
     /// <summary>
@@ -250,7 +252,7 @@ internal sealed class TrayIcon : IDisposable
         try
         {
             var (top, band, bottom) = Emblem.Current();
-            using var ico = new MemoryStream(Emblem.Ico(top, band, bottom));
+            using var ico = new MemoryStream(Emblem.TrayIco(top, band, bottom));
             return new Icon(ico, SystemInformation.SmallIconSize);
         }
         catch (Exception)
@@ -269,7 +271,14 @@ internal sealed class TrayIcon : IDisposable
 
     private void OnThemeChanged()
     {
-        if (_disposed || ThemedIcon() is not { } next)
+        if (_disposed)
+            return;
+
+        var dispatcher = Application.Current?.Dispatcher;
+        if (dispatcher is not null && (dispatcher.HasShutdownStarted || dispatcher.HasShutdownFinished))
+            return;
+
+        if (ThemedIcon() is not { } next)
             return;
 
         var was = _icon.Icon;
@@ -352,20 +361,20 @@ internal sealed class TrayIcon : IDisposable
         }
     }
 
-    private async void Update(bool immediate = false)
+    private async void Update(bool immediate = false, bool initial = false)
     {
         if (_disposed)
             return;
 
-        // Две попытки в первые шесть секунд, и только они.
+        // Две попытки по первым тикам таймера, и только они.
         //
         // Рассылки от оболочки может не быть вовсе: при входе в систему она
         // уходит раньше, чем мы успеваем завести окно. Узнать, дошёл ли значок,
         // система не даёт — NotifyIcon не отдаёт наружу ответ Shell_NotifyIcon,
         // — поэтому добавляем вслепую и ровно дважды. Больше нельзя: каждое
         // добавление гасит и зажигает значок, и десяток таких подряд человек
-        // увидит миганием.
-        if (_readds > 0)
+        // увидит миганием. В конструкторе (initial) пропускаем: значок только что выставлен.
+        if (!initial && _readds > 0)
         {
             _readds--;
             Readd();
