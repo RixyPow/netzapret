@@ -431,4 +431,87 @@ public sealed class GuiOptimizationTests
             }
         });
     }
+
+    [Fact]
+    public void TunnelConfig_MapModExits_disambiguates_tag_collisions_and_updates_preferred_tag()
+    {
+        var exit = new NetZapret.ModApi.ModTunnelExit
+        {
+            Tag = "molt",
+            Name = "Molt Relay",
+            Port = 10808,
+            PreferByDefault = true,
+            BypassProcessNames = ["molt.exe"],
+            BypassHosts = ["https://relay.example.com/path", "203.0.113.10"],
+        };
+
+        var mapped = TunnelConfig.MapModExits([exit], takenTags: ["molt"]);
+
+        Assert.Single(mapped.Servers);
+        Assert.Equal("molt #2", mapped.Servers[0].Tag);
+        Assert.Equal("molt #2", mapped.PreferredTag);
+        Assert.Contains("relay.example.com", mapped.BypassDomains);
+        Assert.Contains("203.0.113.10", mapped.BypassIps);
+        Assert.Contains("molt.exe", mapped.BypassProcessNames);
+    }
+
+    [Fact]
+    public void SupervisorHost_ReadSelectorDefault_returns_custom_default_and_ignores_auto_latency()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), "nz-opt-selector-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+
+        try
+        {
+            var modPath = Path.Combine(dir, "mod.json");
+            File.WriteAllText(modPath, """
+                {
+                  "outbounds": [
+                    { "type": "selector", "tag": "auto", "outbounds": ["molt", "auto-latency"], "default": "molt" }
+                  ]
+                }
+                """);
+            Assert.Equal("molt", SupervisorHost.ReadSelectorDefault(modPath, "auto"));
+
+            var autoPath = Path.Combine(dir, "auto.json");
+            File.WriteAllText(autoPath, """
+                {
+                  "outbounds": [
+                    { "type": "selector", "tag": "auto", "outbounds": ["auto-latency"], "default": "auto-latency" }
+                  ]
+                }
+                """);
+            Assert.Null(SupervisorHost.ReadSelectorDefault(autoPath, "auto"));
+        }
+        finally
+        {
+            try { Directory.Delete(dir, recursive: true); } catch { }
+        }
+    }
+
+    [Fact]
+    public void ModProcessService_honors_ReadyTimeoutSeconds_and_rejects_unc_path()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), "nz-opt-modproc-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+
+        try
+        {
+            var spec = new NetZapret.ModApi.ModProcessServiceSpec
+            {
+                Name = "transport",
+                ExecutablePath = @"\\server\share\evil.exe",
+                Arguments = null!,
+                ReadyTimeoutSeconds = 25,
+            };
+
+            using var service = new ModProcessService("demo", dir, spec);
+            Assert.Equal(TimeSpan.FromSeconds(25), service.ReadinessTimeout);
+            Assert.NotNull(service.ValidatePrerequisites());
+        }
+        finally
+        {
+            try { Directory.Delete(dir, recursive: true); } catch { }
+        }
+    }
 }

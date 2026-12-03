@@ -180,6 +180,7 @@ public sealed class RuleEngine
         }
 
         bool sawUnevaluableDomain = false;
+        string[]? hostSuffixes = null;
 
         foreach (var rule in _ruleSet.Rules)
         {
@@ -189,7 +190,10 @@ public sealed class RuleEngine
                 continue;
             }
 
-            if (!rule.Matches(connection, out var reason))
+            if (rule.Match == MatchKind.HostList && hostSuffixes is null && connection.Hostname is { } host)
+                hostSuffixes = RoutingRule.BuildHostSuffixes(host);
+
+            if (!rule.Matches(connection, hostSuffixes, out var reason))
                 continue;
 
             // В «кроме РФ» десинк уступает туннелю. Правило, написанное ради

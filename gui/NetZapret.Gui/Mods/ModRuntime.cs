@@ -167,8 +167,22 @@ internal sealed class ModRuntime
     /// <summary>Есть выгруженные/удалённые/обновлённые моды, требующие перезапуска окна.</summary>
     public bool RestartRecommended { get; private set; }
 
+    private string? _lastStagedServicesSha256;
+
     /// <summary>SHA-256 последнего записанного <c>mods-services.json</c> для передачи супервизору.</summary>
-    public string? LastStagedServicesSha256 { get; private set; }
+    public string? LastStagedServicesSha256
+    {
+        get
+        {
+            lock (_stagedSync)
+                return _lastStagedServicesSha256;
+        }
+        private set
+        {
+            lock (_stagedSync)
+                _lastStagedServicesSha256 = value;
+        }
+    }
 
     public string ModsDirectory => _modsDirectory;
 
@@ -844,6 +858,7 @@ internal sealed class ModRuntime
         "proxy-exit",
         "dns-path",
         "warp",
+        NetZapret.Subscriptions.Warp.MasqueTag,
     };
 
     /// <summary>
@@ -1163,18 +1178,23 @@ internal sealed class ModRuntime
         }
     }
 
+    private readonly object _stagedSync = new();
+
     private void SyncStagedSupervisorServices()
     {
-        List<StagedModService> all;
-        lock (_loadedSync)
+        lock (_stagedSync)
         {
-            all = _loaded.Values
-                .Where(l => l.Active)
-                .SelectMany(l => l.SupervisorServices)
-                .ToList();
-        }
+            List<StagedModService> all;
+            lock (_loadedSync)
+            {
+                all = _loaded.Values
+                    .Where(l => l.Active)
+                    .SelectMany(l => l.SupervisorServices)
+                    .ToList();
+            }
 
-        LastStagedServicesSha256 = SupervisorModHost.SaveStagedServices(all, _stagedServicesPath);
+            LastStagedServicesSha256 = SupervisorModHost.SaveStagedServices(all, _stagedServicesPath);
+        }
     }
 
     private void RecordRuntimeError(string modId, string message)
@@ -1185,7 +1205,27 @@ internal sealed class ModRuntime
                 loaded.RuntimeError = message;
         }
 
-        RefreshSnapshots();
+        // Обновляем ошибку только в снимке в памяти — без повторного сканирования и SHA-256 всех модов с диска.
+        var current = _entries;
+        var updated = new List<ModEntryState>(current.Count);
+        bool changed = false;
+
+        foreach (var entry in current)
+        {
+            if (string.Equals(entry.Installed.Id, modId, StringComparison.OrdinalIgnoreCase))
+            {
+                updated.Add(entry with { RuntimeError = message });
+                changed = true;
+            }
+            else
+            {
+                updated.Add(entry);
+            }
+        }
+
+        if (changed)
+            _entries = updated;
+
         Changed?.Invoke();
     }
 
@@ -1577,7 +1617,16 @@ internal sealed class ModRuntime
 
             lock (_runtime._loadedSync)
             {
-                _loaded.SupervisorServices.Add(new StagedModService(_installed.Id, _installed.Directory, service));
+                var trimmedName = service.Name.Trim();
+                int existing = _loaded.SupervisorServices.FindIndex(s =>
+                    string.Equals(s.Spec.Name.Trim(), trimmedName, StringComparison.OrdinalIgnoreCase));
+                var staged = new StagedModService(_installed.Id, _installed.Directory, service);
+
+                if (existing >= 0)
+                    _loaded.SupervisorServices[existing] = staged;
+                else
+                    _loaded.SupervisorServices.Add(staged);
+
                 sync = _loaded.Active;
             }
 

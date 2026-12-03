@@ -135,7 +135,7 @@ internal static class TunnelConfig
             }
 
             var baseServers = Warp.TunnelExits(settings, fromSubscription);
-            var modMapped = MapModExits(modExits);
+            var modMapped = MapModExits(modExits, baseServers.Select(s => s.Tag));
             var servers = (IReadOnlyList<ProxyServer>)[.. baseServers, .. modMapped.Servers];
             var modServerTags = modMapped.Servers.Select(s => s.Tag).ToHashSet(StringComparer.Ordinal);
 
@@ -143,10 +143,10 @@ internal static class TunnelConfig
             if (string.IsNullOrWhiteSpace(preferredServerTag) && modMapped.PreferredTag is not null)
                 preferredServerTag = modMapped.PreferredTag;
 
-            if (modExits.Count > 0)
+            if (modMapped.Servers.Count > 0)
             {
-                var exitDesc = string.Join(", ", modExits.Select(e =>
-                    $"{e.Tag} ({e.Host}:{e.Port}{(e.PreferByDefault ? ", по умолчанию" : string.Empty)})"));
+                var exitDesc = string.Join(", ", modMapped.Servers.Select(s =>
+                    $"{s.Tag} ({s.Host}:{s.Port}{(s.Tag == modMapped.PreferredTag ? ", по умолчанию" : string.Empty)})"));
                 var procDesc = modMapped.BypassProcessNames.Count > 0
                     ? string.Join(", ", modMapped.BypassProcessNames)
                     : "нет";
@@ -274,6 +274,7 @@ internal static class TunnelConfig
                 TelegramProxy = settings.TelegramProxy,
                 DirectProcessNames = modMapped.BypassProcessNames,
                 DirectBypassIps = modMapped.BypassIps,
+                DirectBypassDomains = modMapped.BypassDomains,
                 RouterDns = settings.UseRouterDns,
                 RouterDnsInterface = routerDns.Interface?.Name,
 
@@ -290,12 +291,8 @@ internal static class TunnelConfig
 
                 // Все подписки из книги, а не одна действующая: переключаются
                 // на другую как раз тогда, когда выход текущей лёг.
-                // Домены транспортных модов тоже обходят туннель, чтобы их DNS не зациклился.
                 PanelHosts = SubscriptionHosts.From(
-                        [settings.SubscriptionUrl, .. SubscriptionBook.Load().Entries.Select(e => e.Url)])
-                    .Concat(modMapped.BypassDomains)
-                    .Distinct(StringComparer.OrdinalIgnoreCase)
-                    .ToList(),
+                    [settings.SubscriptionUrl, .. SubscriptionBook.Load().Entries.Select(e => e.Url)]),
                 PreferredServerTag = preferredServerTag,
 
                 // Без «Selective Routing» и при WARP пулов нет — их маршруты
@@ -598,6 +595,7 @@ internal static class TunnelConfig
 
             // С надстройкой YouTube: свой рецепт уносит её шаг, как шаг самого YT FIX.
             var preset = YoutubeAddon.Apply(new PresetReader().Load(presetPath), settings.Youtube);
+            var presetZones = PresetZones.Build(preset, zapretRoot);
 
             // Приёмы, которые умеет движок, — чтобы отличить рецепт,
             // требующий неподключённого модуля, от исправного.
@@ -661,13 +659,13 @@ internal static class TunnelConfig
                         // без него свой рецепт для YouTube молча выключал YT FIX (11.11).
                         Steps: recipe.MissingModules.Count > 0
                             ? []
-                            : PresetCompanions.With(PresetCompanions.ForDomains(preset, zapretRoot, domains), recipe.Steps),
+                            : PresetCompanions.With(PresetCompanions.ForDomains(presetZones, domains), recipe.Steps),
                         Domains: domains,
 
                         // Порты берутся у секции, которую профиль подменяет.
                         // Свой профиль стоит первым и забирает имя себе,
                         // а значит обязан покрывать то же, что покрыла бы она.
-                        Ports: (string?)PresetPorts.ForDomains(preset, zapretRoot, domains));
+                        Ports: (string?)PresetPorts.ForDomains(presetZones, domains));
                 })
                 .ToList();
 
@@ -692,7 +690,9 @@ internal static class TunnelConfig
     /// Переводит выходы транспортных модов в <see cref="ProxyServer"/> (SOCKS5)
     /// и разделяет их списки обхода на имена процессов, IP/подсети и домены.
     /// </summary>
-    internal static MappedModExits MapModExits(IReadOnlyList<ModTunnelExit> exits)
+    internal static MappedModExits MapModExits(
+        IReadOnlyList<ModTunnelExit> exits,
+        IEnumerable<string>? takenTags = null)
     {
         if (exits.Count == 0)
             return new MappedModExits([], null, [], [], []);
@@ -701,15 +701,22 @@ internal static class TunnelConfig
         var processes = new List<string>();
         var ips = new List<string>();
         var domains = new List<string>();
+        var usedTags = new HashSet<string>(takenTags ?? [], StringComparer.OrdinalIgnoreCase);
         string? preferred = null;
 
         foreach (var exit in exits)
         {
+            // При совпадении тега с сервером подписки заранее разводим имя выхода мода,
+            // чтобы PreferredTag и защита от отсева указывали именно на выход мода.
+            var tag = exit.Tag;
+            for (int suffix = 2; !usedTags.Add(tag); suffix++)
+                tag = $"{exit.Tag} #{suffix}";
+
             servers.Add(new ProxyServer
             {
                 Protocol = ProxyProtocol.Socks,
                 SocksVersion = "5",
-                Tag = exit.Tag,
+                Tag = tag,
                 Description = string.IsNullOrWhiteSpace(exit.Name) ? null : exit.Name.Trim(),
                 Host = exit.Host,
                 Port = (ushort)exit.Port,
@@ -718,7 +725,7 @@ internal static class TunnelConfig
             });
 
             if (preferred is null && exit.PreferByDefault)
-                preferred = exit.Tag;
+                preferred = tag;
 
             if (exit.BypassProcessNames is not null)
             {

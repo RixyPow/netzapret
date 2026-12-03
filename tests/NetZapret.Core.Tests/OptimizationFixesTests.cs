@@ -665,4 +665,206 @@ public sealed class OptimizationFixesTests
             r.TryGetProperty("domain_regex", out var regexes)
             && regexes.EnumerateArray().Any(s => s.GetString() == @"^cdn-.\.example\.com$"));
     }
+
+    [Fact]
+    public void RuleEngine_CompiledCidrSet_and_HostList_suffix_lookup_match_edge_cases()
+    {
+        var ipRule = new RoutingRule
+        {
+            Match = MatchKind.IpSet,
+            Value = "custom-ips.txt",
+            Mode = RoutingMode.Proxy,
+        };
+        ipRule.LoadIpSet(["198.51.100.0/24", "198.51.101.0/24", "203.0.113.42/32", "255.255.255.255/32", "2001:db8::/48"]);
+
+        var hostRule = new RoutingRule
+        {
+            Match = MatchKind.HostList,
+            Value = "custom-hosts.txt",
+            Mode = RoutingMode.Desync,
+        };
+        hostRule.LoadHostList(["example.com", "sub.domain.org"]);
+
+        var engine = RuleEngine.Build([hostRule, ipRule], RoutingMode.Direct);
+
+        static NetZapret.Core.Connections.ConnectionEvent Make(string? host = null, string? ip = null) => new()
+        {
+            Timestamp = DateTimeOffset.UtcNow,
+            Protocol = NetZapret.Core.Connections.ProtocolKind.Tcp,
+            Hostname = host,
+            RemoteAddress = ip is null ? null : IPAddress.Parse(ip),
+            RemotePort = 443,
+        };
+
+        // Смежные IPv4-диапазоны слиты и находятся двоичным поиском, включая ::ffff: и граничный /32.
+        Assert.Equal(RoutingMode.Proxy, engine.Evaluate(Make(ip: "198.51.100.1")).Mode);
+        Assert.Equal(RoutingMode.Proxy, engine.Evaluate(Make(ip: "198.51.101.254")).Mode);
+        Assert.Equal(RoutingMode.Direct, engine.Evaluate(Make(ip: "198.51.102.1")).Mode);
+        Assert.Equal(RoutingMode.Proxy, engine.Evaluate(Make(ip: "::ffff:198.51.101.5")).Mode);
+        Assert.Equal(RoutingMode.Proxy, engine.Evaluate(Make(ip: "203.0.113.42")).Mode);
+        Assert.True(ipRule.Matches(Make(ip: "255.255.255.255"), out _));
+        Assert.Equal(RoutingMode.Proxy, engine.Evaluate(Make(ip: "2001:db8::1")).Mode);
+        Assert.Equal(RoutingMode.Direct, engine.Evaluate(Make(ip: "2001:db9::1")).Mode);
+
+        // Предвычисленные суффиксы домена находят точные и вложенные поддомены, не цепляя чужие.
+        Assert.Equal(RoutingMode.Desync, engine.Evaluate(Make(host: "a.b.example.com")).Mode);
+        Assert.Equal(RoutingMode.Desync, engine.Evaluate(Make(host: "example.com")).Mode);
+        Assert.Equal(RoutingMode.Direct, engine.Evaluate(Make(host: "notexample.com")).Mode);
+        Assert.Equal(RoutingMode.Desync, engine.Evaluate(Make(host: "edge.sub.domain.org")).Mode);
+    }
+
+    [Theory]
+    [InlineData(OperatingMode.ProxyStrict, TunnelScope.Everything)]
+    [InlineData(OperatingMode.ProxyAll, TunnelScope.Everything)]
+    [InlineData(OperatingMode.Selective, TunnelScope.ProxyOnly)]
+    public void SingBoxConfigCompiler_DirectBypassDomains_bypasses_fakeip_and_routes_direct_in_all_modes(
+        OperatingMode mode, TunnelScope scope)
+    {
+        var server = new ProxyServer
+        {
+            Protocol = ProxyProtocol.Hysteria2,
+            Tag = "NL",
+            Host = "nl.example.com",
+            Port = 443,
+            Credential = "PLACEHOLDER",
+            Security = "tls",
+            Sni = "nl.example.com",
+        };
+
+        var yaml = $"""
+            mode: {(mode == OperatingMode.ProxyStrict ? "proxy_strict" : mode == OperatingMode.ProxyAll ? "proxy_all" : "selective")}
+            rules:
+              - match: domain
+                value: "*.relay.example.com"
+                mode: proxy
+              - match: domain
+                value: "relay.example.com"
+                mode: proxy
+            """;
+
+        var engine = RuleSetLoader.Load(yaml);
+        var result = new SingBoxConfigCompiler().Compile(
+            engine.RuleSet,
+            [server],
+            new SingBoxOptions
+            {
+                Scope = scope,
+                DirectBypassDomains = ["Relay.Example.Com."],
+            });
+
+        using var doc = System.Text.Json.JsonDocument.Parse(result.Json);
+        var dnsRules = doc.RootElement.GetProperty("dns").GetProperty("rules").EnumerateArray().ToList();
+        int bypassDnsIdx = dnsRules.FindIndex(r =>
+            r.TryGetProperty("domain", out var d)
+            && d.EnumerateArray().Any(x => x.GetString() == "relay.example.com")
+            && r.TryGetProperty("server", out var s)
+            && s.GetString() != "fake");
+        int firstFakeIdx = dnsRules.FindIndex(r =>
+            r.TryGetProperty("server", out var s) && s.GetString() == "fake");
+
+        Assert.True(bypassDnsIdx >= 0, "DNS-правило для DirectBypassDomains обязано присутствовать.");
+        if (firstFakeIdx >= 0)
+            Assert.True(bypassDnsIdx < firstFakeIdx, "DirectBypassDomains обязаны разрешаться ДО любого fakeip-правила.");
+
+        var routeRules = doc.RootElement.GetProperty("route").GetProperty("rules").EnumerateArray().ToList();
+        int bypassRouteIdx = routeRules.FindIndex(r =>
+            r.TryGetProperty("domain", out var d)
+            && d.EnumerateArray().Any(x => x.GetString() == "relay.example.com")
+            && r.TryGetProperty("outbound", out var o)
+            && o.GetString() == "direct");
+        int hijackDnsIdx = routeRules.FindIndex(r =>
+            r.TryGetProperty("action", out var a) && a.GetString() == "hijack-dns");
+
+        Assert.True(bypassRouteIdx >= 0, "Маршрутное правило direct для DirectBypassDomains обязано присутствовать.");
+        Assert.True(bypassRouteIdx < hijackDnsIdx, "DirectBypassDomains обязаны стоять до пользовательских правил и ProxyStrict.");
+    }
+
+    [Fact]
+    public void LogSecrets_Scrub_masks_socks_http_creds_private_keys_bearer_and_cli_flags()
+    {
+        var samples = new[]
+        {
+            ("dial socks5h://alice:s3cr3tpass@proxy.example.com:1080", "s3cr3tpass"),
+            ("dial socks4a://bobpass@proxy.example.com:1080", "bobpass"),
+            ("GET https://user1:topsecret@panel.example.com/sub", "topsecret"),
+            ("config server_priv_key=SUPER_PRIV_KEY_VALUE ok", "SUPER_PRIV_KEY_VALUE"),
+            ("header api_key: MY_API_SECRET_999", "MY_API_SECRET_999"),
+            ("Authorization: Bearer eyJhbGciOiJIUzI1NiJ9.payload.sig", "eyJhbGciOiJIUzI1NiJ9"),
+            ("run client.exe --password PASS_VALUE_42 --token TOK_VALUE_77", "PASS_VALUE_42"),
+            ("run client.exe --password PASS_VALUE_42 --token TOK_VALUE_77", "TOK_VALUE_77"),
+        };
+
+        foreach (var (line, secret) in samples)
+        {
+            var scrubbed = LogSecrets.Scrub(line);
+            Assert.DoesNotContain(secret, scrubbed, StringComparison.Ordinal);
+        }
+    }
+
+    [Fact]
+    public void SupportReport_deduplicates_colliding_mod_log_entry_names()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), "nz-test-report-dup-" + Guid.NewGuid().ToString("N"));
+        var runtime = Path.Combine(dir, "runtime");
+        var reports = Path.Combine(dir, "reports");
+        Directory.CreateDirectory(runtime);
+
+        try
+        {
+            // Два файла дают одинаковое имя в архиве: mods/mod-foo.1.log.
+            File.WriteAllText(Path.Combine(runtime, "mod-foo.log"), "current\n", Encoding.UTF8);
+            File.WriteAllText(Path.Combine(runtime, "mod-foo.log.1"), "rotated\n", Encoding.UTF8);
+            File.WriteAllText(Path.Combine(runtime, "mod-foo.1.log"), "second\n", Encoding.UTF8);
+
+            var result = SupportReport.Create("1.6.2-test", directory: reports, root: dir, machine: false);
+
+            Assert.True(File.Exists(result.Path));
+            Assert.Equal(result.Files.Count, result.Files.Distinct(StringComparer.OrdinalIgnoreCase).Count());
+            Assert.Contains("mods/mod-foo.log", result.Files);
+            Assert.Contains("mods/mod-foo.1.log", result.Files);
+        }
+        finally
+        {
+            try { Directory.Delete(dir, recursive: true); } catch { }
+        }
+    }
+
+    [Fact]
+    public void OwnCatalog_Load_exposes_SnapshotStart_and_SnapshotDate_in_single_pass()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), "nz-test-catalog-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+
+        try
+        {
+            var mainPath = Path.Combine(dir, "catalog.yaml");
+            var snapPath = Path.Combine(dir, OwnCatalog.SnapshotFile);
+
+            File.WriteAllText(mainPath, """
+                services:
+                  - name: Handcrafted
+                    names: [example.com]
+                    resolve: honest
+                """, Encoding.UTF8);
+
+            File.WriteAllText(snapPath, """
+                # Снят 02.12.2026
+                services:
+                  - name: FromSnapshot
+                    names: [snap.example.org]
+                    addresses: [203.0.113.5]
+                """, Encoding.UTF8);
+
+            var loaded = OwnCatalog.Load(mainPath);
+            Assert.Equal(2, loaded.Services.Count);
+            Assert.Equal(1, loaded.SnapshotStart);
+            Assert.Equal("02.12.2026", loaded.SnapshotDate);
+            Assert.Equal("Handcrafted", loaded.Services[0].Name);
+            Assert.Equal("FromSnapshot", loaded.Services[1].Name);
+        }
+        finally
+        {
+            try { Directory.Delete(dir, recursive: true); } catch { }
+        }
+    }
 }

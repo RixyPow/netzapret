@@ -46,6 +46,9 @@ internal sealed class ModProcessService : SupervisedService
 
     public override string Name => $"mod:{_modId}:{_spec.Name}";
 
+    public override TimeSpan? ReadinessTimeout =>
+        _spec.ReadyTimeoutSeconds > 0 ? TimeSpan.FromSeconds(_spec.ReadyTimeoutSeconds) : null;
+
     /// <summary>Запускать эту службу до <c>sing-box</c> (для локальных транспортных прокси модов).</summary>
     public bool StartBeforeEngines => _spec.StartBeforeEngines;
 
@@ -101,8 +104,14 @@ internal sealed class ModProcessService : SupervisedService
             StandardErrorEncoding = Encoding.UTF8,
         };
 
-        foreach (var arg in _spec.Arguments)
-            psi.ArgumentList.Add(arg);
+        if (_spec.Arguments is not null)
+        {
+            foreach (var arg in _spec.Arguments)
+            {
+                if (arg is not null)
+                    psi.ArgumentList.Add(arg);
+            }
+        }
 
         if (_spec.Environment is not null)
         {

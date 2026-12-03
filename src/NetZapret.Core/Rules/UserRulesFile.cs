@@ -69,6 +69,9 @@ public sealed class UserRulesFile
         return value;
     }
 
+    /// <summary>Пустой набор правил в памяти без чтения диска (до фоновой загрузки).</summary>
+    public static UserRulesFile Empty(string? path = null) => new(path ?? DefaultPath, []);
+
     public static UserRulesFile Load(string? path = null)
     {
         var target = path ?? DefaultPath;

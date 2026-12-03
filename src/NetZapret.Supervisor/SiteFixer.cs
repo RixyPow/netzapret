@@ -548,8 +548,9 @@ public static class SiteFixer
             .Take(RecipeBudget)
             .ToList();
 
-        var ports = PresetPorts.ForDomains(preset, paths.Root, [bare]);
-        var companions = PresetCompanions.ForDomains(preset, paths.Root, [bare]);
+        var presetZones = PresetZones.Build(preset, paths.Root);
+        var ports = PresetPorts.ForDomains(presetZones, [bare]);
+        var companions = PresetCompanions.ForDomains(presetZones, [bare]);
         int tried = 0;
 
         foreach (var recipe in runnable)

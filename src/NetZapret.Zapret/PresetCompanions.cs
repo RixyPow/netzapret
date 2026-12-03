@@ -39,9 +39,20 @@ public static class PresetCompanions
         if (domains.Count == 0)
             return [];
 
+        return ForDomains(PresetZones.Build(preset, zapretRoot), domains);
+    }
+
+    /// <summary>То же с уже собранным указателем зон пресета — без повторного чтения списков.</summary>
+    public static IReadOnlyList<string> ForDomains(
+        PresetZones zones,
+        IReadOnlyList<string> domains)
+    {
+        if (domains.Count == 0)
+            return [];
+
         var steps = new List<string>();
 
-        foreach (var section in PresetZones.Build(preset, zapretRoot).AllFor(domains))
+        foreach (var section in zones.AllFor(domains))
         {
             foreach (var recipe in section.DesyncRecipes)
             {

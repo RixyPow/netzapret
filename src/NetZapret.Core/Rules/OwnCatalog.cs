@@ -93,14 +93,27 @@ public sealed class OwnCatalog
     /// <summary>Что не разобралось; для показа, а не для падения.</summary>
     public IReadOnlyList<string> Problems { get; }
 
+    /// <summary>С какого индекса в <see cref="Services"/> начинаются записи снимка <see cref="SnapshotFile"/>.</summary>
+    public int SnapshotStart { get; }
+
+    /// <summary>Дата съёмки из шапки снимка (<c>dd.MM.yyyy</c>), если снимок прочитан и содержит её.</summary>
+    public string? SnapshotDate { get; }
+
+    private static readonly System.Text.RegularExpressions.Regex SnapshotDatePattern =
+        new(@"Снят\s+(\d{2}\.\d{2}\.\d{4})", System.Text.RegularExpressions.RegexOptions.Compiled);
+
     private OwnCatalog(
         IReadOnlyList<OwnCatalogEntry> services,
         IReadOnlyList<PinCandidate> intermediaries,
-        IReadOnlyList<string> problems)
+        IReadOnlyList<string> problems,
+        int snapshotStart,
+        string? snapshotDate)
     {
         Services = services;
         Intermediaries = intermediaries;
         Problems = problems;
+        SnapshotStart = snapshotStart;
+        SnapshotDate = snapshotDate;
     }
 
     /// <summary>
@@ -117,14 +130,16 @@ public sealed class OwnCatalog
         var intermediaries = new List<PinCandidate>();
         var problems = new List<string>();
 
-        Read(target, services, intermediaries, problems);
-
         var snapshot = System.IO.Path.Combine(System.IO.Path.GetDirectoryName(target) ?? ".", SnapshotFile);
+        bool targetIsSnapshot = string.Equals(System.IO.Path.GetFullPath(snapshot), System.IO.Path.GetFullPath(target), StringComparison.OrdinalIgnoreCase);
 
-        if (!string.Equals(System.IO.Path.GetFullPath(snapshot), System.IO.Path.GetFullPath(target), StringComparison.OrdinalIgnoreCase))
-            Read(snapshot, services, intermediaries, problems);
+        string? snapshotDate = Read(target, services, intermediaries, problems, readSnapshotDate: targetIsSnapshot);
+        int snapshotStart = targetIsSnapshot ? 0 : services.Count;
 
-        return new OwnCatalog(services, intermediaries, problems);
+        if (!targetIsSnapshot)
+            snapshotDate = Read(snapshot, services, intermediaries, problems, readSnapshotDate: true);
+
+        return new OwnCatalog(services, intermediaries, problems, snapshotStart, snapshotDate);
     }
 
     private static readonly ThreadLocal<IDeserializer> Yaml = new(() => new DeserializerBuilder()
@@ -132,18 +147,38 @@ public sealed class OwnCatalog
         .IgnoreUnmatchedProperties()
         .Build());
 
-    private static void Read(
+    private static string? Read(
         string target,
         List<OwnCatalogEntry> services,
         List<PinCandidate> intermediaries,
-        List<string> problems)
+        List<string> problems,
+        bool readSnapshotDate = false)
     {
         if (!File.Exists(target))
-            return;
+            return null;
 
         try
         {
             var text = File.ReadAllText(target);
+            string? snapshotDate = null;
+
+            if (readSnapshotDate)
+            {
+                using var reader = new StringReader(text);
+                for (int i = 0; i < 40; i++)
+                {
+                    var line = reader.ReadLine();
+                    if (line is null)
+                        break;
+
+                    var match = SnapshotDatePattern.Match(line);
+                    if (match.Success)
+                    {
+                        snapshotDate = match.Groups[1].Value;
+                        break;
+                    }
+                }
+            }
 
             var document = Yaml.Value!.Deserialize<Document>(text);
 
@@ -180,11 +215,14 @@ public sealed class OwnCatalog
                     Resolve = resolve,
                 });
             }
+
+            return snapshotDate;
         }
         catch (Exception ex)
         {
             // Свой файл правит человек, и опечатка в нём не повод не запуститься.
             problems.Add($"{System.IO.Path.GetFileName(target)} не разобран: {ex.GetBaseException().Message}");
+            return null;
         }
     }
 

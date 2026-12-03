@@ -40,10 +40,21 @@ public static class PresetPorts
         if (domains.Count == 0)
             return Default;
 
+        return ForDomains(PresetZones.Build(preset, zapretRoot), domains);
+    }
+
+    /// <summary>То же с уже собранным указателем зон пресета — без повторного чтения списков.</summary>
+    public static string ForDomains(
+        PresetZones zones,
+        IReadOnlyList<string> domains)
+    {
+        if (domains.Count == 0)
+            return Default;
+
         var ports = new List<string>();
         var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
-        foreach (var section in PresetZones.Build(preset, zapretRoot).AllFor(domains))
+        foreach (var section in zones.AllFor(domains))
         {
             if (section.TcpPorts is not { } value)
                 continue;

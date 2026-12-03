@@ -180,6 +180,14 @@ public sealed class ProcessSupervisor
                         Log($"{service.Name}: ошибка при остановке — {ex.GetBaseException().Message}");
                     }
 
+                    try
+                    {
+                        service.Dispose();
+                    }
+                    catch (Exception)
+                    {
+                    }
+
                     SetHealth(service, ServiceHealth.Stopped);
                 }
 
@@ -220,7 +228,7 @@ public sealed class ProcessSupervisor
     {
         Log($"{service.Name}: запуск");
 
-        bool ok = await service.StartAsync(_options.ReadinessTimeout, cancellationToken);
+        bool ok = await service.StartAsync(service.ReadinessTimeout ?? _options.ReadinessTimeout, cancellationToken);
 
         if (ok)
         {

@@ -22,7 +22,12 @@ public static class LogSecrets
 {
     /// <summary>Ссылки прокси целиком: в них ключ стоит до адреса.</summary>
     private static readonly Regex ProxyLink = new(
-        @"\b(?:vless|vmess|trojan|ss|ssr|hysteria2?|hy2|tuic|wireguard|wg|socks5?|anytls|naive\+https|molt)://\S+",
+        @"\b(?:vless|vmess|trojan|ss|ssr|hysteria2?|hy2|tuic|wireguard|wg|socks(?:4a?|5h?)?|anytls|naive\+https|molt)://\S+",
+        RegexOptions.Compiled | RegexOptions.IgnoreCase);
+
+    /// <summary>Учётные данные в HTTP(S)-ссылке (user:pass@host) — имя узла сохраняется.</summary>
+    private static readonly Regex HttpCredentials = new(
+        @"\b(https?://)[^\s/@""'<>]+@",
         RegexOptions.Compiled | RegexOptions.IgnoreCase);
 
     /// <summary>
@@ -51,7 +56,17 @@ public static class LogSecrets
     /// Структура дампа — jc, s3, endpoint, allowed_ip — остаётся: по ней и разбирают.
     /// </remarks>
     private static readonly Regex KeyField = new(
-        @"(""?(?:password|passwd|private_?key|public_?key|pre_?shared_?key|header_?protection_?key|psk|short_id|shortId|uuid|token|gate_?token|server_?priv|reality_?priv|secret|auth_str|obfs_password)""?\s*[:=]\s*)(""[^""]*""|[^\s,}\]]+)",
+        @"(""?(?:password|passwd|private_?key|public_?key|pre_?shared_?key|header_?protection_?key|psk|short_id|shortId|uuid|token|gate_?token|(?:server|client)_?priv(?:ate)?(?:_?key)?|reality_?priv(?:ate)?(?:_?key)?|api_?key|auth_?key|secret|auth_str|obfs_password)""?\s*[:=]\s*)(""[^""]*""|[^\s,}\]]+)",
+        RegexOptions.Compiled | RegexOptions.IgnoreCase);
+
+    /// <summary>Токен авторизации вида <c>Bearer &lt;token&gt;</c> в заголовках и логах.</summary>
+    private static readonly Regex BearerToken = new(
+        @"\b(Bearer\s+)[^\s""',;}\]]+",
+        RegexOptions.Compiled | RegexOptions.IgnoreCase);
+
+    /// <summary>Секреты в аргументах командной строки вида <c>--password secret</c>.</summary>
+    private static readonly Regex CliSecretFlag = new(
+        @"(--(?:password|passwd|token|secret|api-key|auth-key|private-key)\s+)(""[^""]*""|[^\s""']+)",
         RegexOptions.Compiled | RegexOptions.IgnoreCase);
 
     /// <summary>
@@ -65,7 +80,7 @@ public static class LogSecrets
     /// </remarks>
     private static readonly string[] KeyHints =
     [
-        "key", "secret", "pass", "psk", "short", "uuid", "token", "auth", "priv",
+        "key", "secret", "pass", "psk", "short", "uuid", "token", "auth", "priv", "bearer",
     ];
 
     /// <summary>Строка (или кусок журнала) без секретов; где их нет — та же строка.</summary>
@@ -77,13 +92,26 @@ public static class LogSecrets
         var result = text;
 
         if (result.Contains("://", StringComparison.Ordinal))
+        {
             result = ProxyLink.Replace(result, "<ссылка прокси скрыта>");
+
+            if (result.Contains('@'))
+                result = HttpCredentials.Replace(result, "$1<учётка скрыта>@");
+        }
 
         if (result.Contains("Secret:", StringComparison.Ordinal) || result.Contains("secret=", StringComparison.Ordinal))
             result = TelegramSecret.Replace(result, "$1<скрыт>");
 
         if (HasKeyHint(result))
+        {
             result = KeyField.Replace(result, "$1\"<скрыто>\"");
+
+            if (result.Contains("bearer", StringComparison.OrdinalIgnoreCase))
+                result = BearerToken.Replace(result, "$1<скрыто>");
+
+            if (result.Contains("--", StringComparison.Ordinal))
+                result = CliSecretFlag.Replace(result, "$1<скрыто>");
+        }
 
         if (HasUuidCandidate(result))
             result = Uuid.Replace(result, "<uuid>");

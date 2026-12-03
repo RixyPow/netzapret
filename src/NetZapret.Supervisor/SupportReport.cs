@@ -245,18 +245,25 @@ public static class SupportReport
 
         var path = Path.GetFullPath(Path.Combine(folder, $"netzapret-report-{when:yyyyMMdd-HHmmss}.zip"));
 
+        var writtenNames = new List<string>(parts.Count);
+        var seenNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
         using (var zip = ZipFile.Open(path, ZipArchiveMode.Create))
         {
             foreach (var (name, text) in parts)
             {
+                if (!seenNames.Add(name))
+                    continue;
+
                 var entry = zip.CreateEntry(name, CompressionLevel.Optimal);
 
                 using var writer = new StreamWriter(entry.Open(), new UTF8Encoding(false));
                 writer.Write(Redact(text, hidden));
+                writtenNames.Add(name);
             }
         }
 
-        return new SupportReportResult(path, parts.Select(p => p.Name).ToList());
+        return new SupportReportResult(path, writtenNames);
     }
 
     private static string? ModsSummary(string? root)

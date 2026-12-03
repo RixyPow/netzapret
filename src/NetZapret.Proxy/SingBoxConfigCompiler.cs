@@ -145,6 +145,12 @@ public sealed class SingBoxOptions
     /// </summary>
     public IReadOnlyList<string> DirectBypassIps { get; init; } = [];
 
+    /// <summary>
+    /// Домены серверов транспортных модов: во всех режимах (включая ProxyStrict)
+    /// разрешаются мимо FakeIP и идут строго напрямую, чтобы транспорт не зациклился.
+    /// </summary>
+    public IReadOnlyList<string> DirectBypassDomains { get; init; } = [];
+
     public bool RouterDns { get; init; }
     public string? RouterDnsInterface { get; init; }
 
@@ -1195,6 +1201,14 @@ public sealed class SingBoxConfigCompiler
             });
         }
 
+        // Инфраструктурные домены транспортных модов (реле, брокеры) обязаны
+        // получать настоящий адрес, а не FakeIP, во всех режимах — включая
+        // ProxyStrict, ProxyAll и ProxyOnly, иначе процесс транспорта не
+        // поднимет соединение сам с собой.
+        var directBypassDomains = NormalizeDirectBypassDomains(options.DirectBypassDomains);
+        if (directBypassDomains.Count > 0)
+            rules.Add(PanelDnsRule(directBypassDomains, bootstrap ? BootstrapTag : "remote"));
+
         var directPanels = options.Scope != TunnelScope.ProxyOnly && ruleSet.Operating != OperatingMode.ProxyStrict
             ? DirectPanelHosts(options.PanelHosts, ruleSet)
             : [];
@@ -1303,6 +1317,30 @@ public sealed class SingBoxConfigCompiler
             ["domain"] = domains,
             ["server"] = server,
         };
+    }
+
+    private static List<string> NormalizeDirectBypassDomains(IReadOnlyList<string> rawDomains)
+    {
+        if (rawDomains.Count == 0)
+            return [];
+
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var result = new List<string>(rawDomains.Count);
+
+        foreach (var raw in rawDomains)
+        {
+            if (string.IsNullOrWhiteSpace(raw))
+                continue;
+
+            var host = raw.Trim().TrimEnd('.').ToLowerInvariant();
+            if (host.Length == 0 || IPAddress.TryParse(host, out _))
+                continue;
+
+            if (seen.Add(host))
+                result.Add(host);
+        }
+
+        return result;
     }
 
     /// <summary>
@@ -2893,6 +2931,22 @@ public sealed class SingBoxConfigCompiler
                     ["outbound"] = "direct",
                 });
             }
+        }
+
+        // Инфраструктурные домены транспортных модов (реле, брокеры) всегда идут
+        // напрямую до пользовательских правил и ProxyStrict.
+        var directBypassDomains = NormalizeDirectBypassDomains(options.DirectBypassDomains);
+        if (directBypassDomains.Count > 0)
+        {
+            var domains = new JsonArray();
+            foreach (var host in directBypassDomains)
+                domains.Add(host);
+
+            rules.Add(new JsonObject
+            {
+                ["domain"] = domains,
+                ["outbound"] = "direct",
+            });
         }
 
         rules.Add(new JsonObject { ["protocol"] = "dns", ["action"] = "hijack-dns" });

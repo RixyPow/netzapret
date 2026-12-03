@@ -170,7 +170,11 @@ internal static class SupervisorHost
         {
             foreach (var extra in extraAllowedApps)
             {
-                if (!string.IsNullOrWhiteSpace(extra) && File.Exists(extra)
+                if (!string.IsNullOrWhiteSpace(extra)
+                    && !extra.StartsWith(@"\\", StringComparison.Ordinal)
+                    && !extra.StartsWith("//", StringComparison.Ordinal)
+                    && File.Exists(extra)
+                    && !NetZapret.Core.Mods.ModDiscovery.IsReparsePoint(extra)
                     && !apps.Contains(extra, StringComparer.OrdinalIgnoreCase))
                 {
                     apps.Add(extra);
@@ -473,7 +477,7 @@ internal static class SupervisorHost
             // сессии WFP), — см. KillSwitch.
             var modWfpApps = modServices
                 .OfType<Mods.ModProcessService>()
-                .Where(s => s.AllowThroughKillSwitch)
+                .Where(s => s.AllowThroughKillSwitch && s.ValidatePrerequisites() is null)
                 .Select(s => s.ExecutableFullPath)
                 .ToList();
 
@@ -734,12 +738,17 @@ internal static class SupervisorHost
         // остальные такие решения.
         var settings = AppSettings.Load(AppSettings.DefaultPath);
 
+        // Если сервер не закреплён вручную, но транспортный мод задал выход по умолчанию
+        // (PreferByDefault), уважаем default селектора auto из конфига, чтобы OnReadyAsync
+        // не перетёр его обратно на auto-latency и тёплый подбор подписок.
+        var preferredExit = Warp.PreferredExit(settings) ?? ReadSelectorDefault(options.ProxyConfig, "auto");
+
         var service = new SingBoxService(
             singBox, options.ProxyConfig, ports.ClashPort, trafficPort,
             // При kill switch обхода нет: он вёл бы трафик напрямую через сам
             // sing-box, а движку фильтры мимо туннеля пропускают.
             bypassWhenDead: settings.BypassWhenTunnelDead && !settings.KillSwitchActive,
-            preferredExit: Warp.PreferredExit(settings),
+            preferredExit: preferredExit,
             exitCheckSeconds: settings.ExitCheckSeconds,
             replacePinned: settings.ReplaceSilentServer,
             dnsViaAuto: options.DnsViaAuto,
@@ -772,6 +781,60 @@ internal static class SupervisorHost
         services.Add(service);
 
         return true;
+    }
+
+    /// <summary>
+    /// Читает поле <c>default</c> у селектора в собранном конфиге sing-box.
+    /// Нужно для выходов транспортных модов с <c>PreferByDefault</c>:
+    /// они задают <c>default</c> без записи в <c>AppSettings.PreferredServer</c>.
+    /// </summary>
+    internal static string? ReadSelectorDefault(string configPath, string selectorTag)
+    {
+        if (string.IsNullOrWhiteSpace(configPath) || !File.Exists(configPath))
+            return null;
+
+        try
+        {
+            using var stream = File.OpenRead(configPath);
+            using var doc = System.Text.Json.JsonDocument.Parse(stream);
+            if (!doc.RootElement.TryGetProperty("outbounds", out var outbounds)
+                || outbounds.ValueKind != System.Text.Json.JsonValueKind.Array)
+            {
+                return null;
+            }
+
+            foreach (var item in outbounds.EnumerateArray())
+            {
+                if (item.ValueKind != System.Text.Json.JsonValueKind.Object)
+                    continue;
+                if (!item.TryGetProperty("type", out var typeProp)
+                    || !string.Equals(typeProp.GetString(), "selector", StringComparison.OrdinalIgnoreCase))
+                    continue;
+                if (!item.TryGetProperty("tag", out var tagProp)
+                    || !string.Equals(tagProp.GetString(), selectorTag, StringComparison.Ordinal))
+                    continue;
+                if (!item.TryGetProperty("default", out var defaultProp)
+                    || defaultProp.ValueKind != System.Text.Json.JsonValueKind.String)
+                    return null;
+
+                var value = defaultProp.GetString();
+                if (string.IsNullOrWhiteSpace(value)
+                    || string.Equals(value, "auto-latency", StringComparison.Ordinal)
+                    || string.Equals(value, TunnelBypass.DirectTag, StringComparison.Ordinal)
+                    || string.Equals(value, selectorTag, StringComparison.Ordinal))
+                {
+                    return null;
+                }
+
+                return value;
+            }
+        }
+        catch (Exception)
+        {
+            // Конфиг не читается или повреждён — движок сообщит сам, здесь возвращаем null.
+        }
+
+        return null;
     }
 
     private static void AddWinws(Options options, List<SupervisedService> services, Mods.SupervisorModHost modHost)

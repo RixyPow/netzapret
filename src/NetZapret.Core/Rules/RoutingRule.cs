@@ -106,7 +106,7 @@ public sealed class RoutingRule
     // потому что Matches вызывается на каждое новое соединение.
     private GlobMatcher? _glob;
     private IpCidrRange? _cidr;
-    private IReadOnlyList<IpCidrRange>? _cidrSet;
+    private CompiledCidrSet? _cidrSet;
 
     /// <summary>
     /// Подсети, загруженные из файла для <see cref="MatchKind.IpSet"/>.
@@ -174,7 +174,10 @@ public sealed class RoutingRule
     /// </summary>
     /// <param name="connection">Наблюдаемое соединение.</param>
     /// <param name="reason">Что именно совпало — для лога.</param>
-    public bool Matches(ConnectionEvent connection, out string reason)
+    public bool Matches(ConnectionEvent connection, out string reason) =>
+        Matches(connection, hostSuffixes: null, out reason);
+
+    internal bool Matches(ConnectionEvent connection, string[]? hostSuffixes, out string reason)
     {
         reason = string.Empty;
 
@@ -237,7 +240,7 @@ public sealed class RoutingRule
 
                 if (host is not null && _hostGlobs is not null)
                 {
-                    if (_hostZones is not null && InZones(_hostZones, host))
+                    if (_hostZones is not null && InZones(_hostZones, host, hostSuffixes))
                     {
                         reason = $"domain {host} в списке {Value}";
                         return true;
@@ -257,11 +260,8 @@ public sealed class RoutingRule
                 if (addr is null || _hostCidrs is null)
                     return false;
 
-                foreach (var range in _hostCidrs)
+                if (_hostCidrs.Contains(addr))
                 {
-                    if (!range.Contains(addr))
-                        continue;
-
                     reason = $"ip {addr} в списке {Value}";
                     return true;
                 }
@@ -275,11 +275,8 @@ public sealed class RoutingRule
                 if (addr is null || _cidrSet is null)
                     return false;
 
-                foreach (var range in _cidrSet)
+                if (_cidrSet.Contains(addr))
                 {
-                    if (!range.Contains(addr))
-                        continue;
-
                     reason = $"ip {addr} в списке {Value}";
                     return true;
                 }
@@ -301,20 +298,10 @@ public sealed class RoutingRule
             throw new InvalidOperationException($"Правило #{Ordinal} не ссылается на список адресов.");
 
         IpSetCidrs = cidrs;
-        _cidrSet = cidrs.Count > 0 ? CompiledCidrs.GetValue(cidrs, CompileCidrs) : [];
+        _cidrSet = cidrs.Count > 0 ? CompiledCidrs.GetValue(cidrs, CompiledCidrSet.Compile) : CompiledCidrSet.Empty;
     }
 
-    private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<IReadOnlyList<string>, IReadOnlyList<IpCidrRange>> CompiledCidrs = new();
-
-    private static IReadOnlyList<IpCidrRange> CompileCidrs(IReadOnlyList<string> cidrs)
-    {
-        var list = new List<IpCidrRange>(cidrs.Count);
-
-        foreach (var cidr in cidrs)
-            list.Add(IpCidrRange.Parse(cidr));
-
-        return list;
-    }
+    private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<IReadOnlyList<string>, CompiledCidrSet> CompiledCidrs = new();
 
     /// <summary>
     /// Адреса и подсети из своего списка имён (<see cref="AddressInput"/>).
@@ -327,7 +314,7 @@ public sealed class RoutingRule
     /// </remarks>
     public IReadOnlyList<string> HostListCidrs { get; private set; } = Array.Empty<string>();
 
-    private IReadOnlyList<IpCidrRange>? _hostCidrs;
+    private CompiledCidrSet? _hostCidrs;
 
     public void LoadHostListAddresses(IReadOnlyList<string> cidrs)
     {
@@ -335,7 +322,7 @@ public sealed class RoutingRule
             throw new InvalidOperationException($"Правило #{Ordinal} не ссылается на список доменов.");
 
         HostListCidrs = cidrs;
-        _hostCidrs = cidrs.Count > 0 ? CompiledCidrs.GetValue(cidrs, CompileCidrs) : null;
+        _hostCidrs = cidrs.Count > 0 ? CompiledCidrs.GetValue(cidrs, CompiledCidrSet.Compile) : null;
     }
 
     /// <summary>
@@ -400,9 +387,41 @@ public sealed class RoutingRule
         return new CompiledList(zones, globs);
     }
 
-    /// <summary>Само имя или любой его хвост после точки — в множестве зон.</summary>
-    private static bool InZones(HashSet<string> zones, string host)
+    /// <summary>Хвосты имени для повторного поиска по множеству зон без лишних выделений на каждое правило.</summary>
+    internal static string[] BuildHostSuffixes(string host)
     {
+        int dots = 0;
+
+        for (int i = 0; i < host.Length; i++)
+        {
+            if (host[i] == '.')
+                dots++;
+        }
+
+        var suffixes = new string[dots + 1];
+        suffixes[0] = host;
+        int idx = 1;
+
+        for (int dot = host.IndexOf('.'); dot >= 0; dot = host.IndexOf('.', dot + 1))
+            suffixes[idx++] = host[(dot + 1)..];
+
+        return suffixes;
+    }
+
+    /// <summary>Само имя или любой его хвост после точки — в множестве зон.</summary>
+    private static bool InZones(HashSet<string> zones, string host, string[]? hostSuffixes)
+    {
+        if (hostSuffixes is not null)
+        {
+            for (int i = 0; i < hostSuffixes.Length; i++)
+            {
+                if (zones.Contains(hostSuffixes[i]))
+                    return true;
+            }
+
+            return false;
+        }
+
         if (zones.Contains(host))
             return true;
 
@@ -413,6 +432,116 @@ public sealed class RoutingRule
         }
 
         return false;
+    }
+
+    /// <summary>Слитый отсортированный набор подсетей: бинарный поиск O(log N) для IPv4 и линейный для IPv6.</summary>
+    private sealed class CompiledCidrSet
+    {
+        public static readonly CompiledCidrSet Empty = new([], []);
+
+        private readonly (uint Start, uint End)[] _ipv4;
+        private readonly IpCidrRange[] _ipv6;
+
+        private CompiledCidrSet((uint Start, uint End)[] ipv4, IpCidrRange[] ipv6)
+        {
+            _ipv4 = ipv4;
+            _ipv6 = ipv6;
+        }
+
+        public static CompiledCidrSet Compile(IReadOnlyList<string> cidrs)
+        {
+            var ipv4 = new List<(uint Start, uint End)>();
+            var ipv6 = new List<IpCidrRange>();
+
+            foreach (var cidr in cidrs)
+            {
+                var range = IpCidrRange.Parse(cidr);
+
+                if (range.TryGetIpv4Range(out uint start, out uint end))
+                    ipv4.Add((start, end));
+                else
+                    ipv6.Add(range);
+            }
+
+            if (ipv4.Count > 1)
+            {
+                ipv4.Sort((a, b) =>
+                {
+                    int cmp = a.Start.CompareTo(b.Start);
+                    return cmp != 0 ? cmp : b.End.CompareTo(a.End);
+                });
+
+                var merged = new List<(uint Start, uint End)>(ipv4.Count);
+
+                foreach (var (s, e) in ipv4)
+                {
+                    if (merged.Count == 0)
+                    {
+                        merged.Add((s, e));
+                        continue;
+                    }
+
+                    var last = merged[^1];
+
+                    if (last.End == uint.MaxValue || s <= last.End || s <= last.End + 1)
+                    {
+                        if (e > last.End)
+                            merged[^1] = (last.Start, e);
+                    }
+                    else
+                    {
+                        merged.Add((s, e));
+                    }
+                }
+
+                ipv4 = merged;
+            }
+
+            return new CompiledCidrSet(ipv4.ToArray(), ipv6.ToArray());
+        }
+
+        public bool Contains(IPAddress address)
+        {
+            if (address.IsIPv4MappedToIPv6)
+                address = address.MapToIPv4();
+
+            if (address.AddressFamily == AddressFamily.InterNetwork)
+            {
+                if (_ipv4.Length == 0)
+                    return false;
+
+                Span<byte> bytes = stackalloc byte[4];
+                if (!address.TryWriteBytes(bytes, out int len) || len != 4)
+                    return false;
+
+                uint target = System.Buffers.Binary.BinaryPrimitives.ReadUInt32BigEndian(bytes);
+                int lo = 0;
+                int hi = _ipv4.Length - 1;
+
+                while (lo <= hi)
+                {
+                    int mid = lo + ((hi - lo) >> 1);
+                    var (start, end) = _ipv4[mid];
+
+                    if (target < start)
+                        hi = mid - 1;
+                    else if (target > end)
+                        lo = mid + 1;
+                    else
+                        return true;
+                }
+
+                return false;
+            }
+
+            for (int i = 0; i < _ipv6.Length; i++)
+            {
+                if (_ipv6[i].Contains(address))
+                    return true;
+            }
+
+            return false;
+        }
     }
 
     public override string ToString() => $"#{Ordinal} {Match.ToString().ToLowerInvariant()}:{Value} -> {Mode.ToString().ToLowerInvariant()}";
@@ -490,6 +619,22 @@ public sealed class IpCidrRange
         }
 
         return new IpCidrRange(address.GetAddressBytes(), prefixLength, address.AddressFamily);
+    }
+
+    internal bool TryGetIpv4Range(out uint start, out uint end)
+    {
+        if (_family != AddressFamily.InterNetwork || _prefix.Length != 4)
+        {
+            start = 0;
+            end = 0;
+            return false;
+        }
+
+        uint addr = System.Buffers.Binary.BinaryPrimitives.ReadUInt32BigEndian(_prefix);
+        uint mask = _prefixLength == 0 ? 0u : ~0u << (32 - _prefixLength);
+        start = addr & mask;
+        end = start | ~mask;
+        return true;
     }
 
     public bool Contains(IPAddress address)

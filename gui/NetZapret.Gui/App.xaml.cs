@@ -124,7 +124,8 @@ public partial class App : Application
         if (e.Args.Contains(Headless.StartSwitch))
         {
             _headless = true;
-            RunStart();
+            bool noModsStart = e.Args.Contains("--no-mods", StringComparer.OrdinalIgnoreCase);
+            RunStart(noModsStart);
 
             return;
         }
@@ -687,11 +688,19 @@ public partial class App : Application
     /// процессов отличался бы рабочим каталогом, правами или ключами,
     /// и разбор вёлся бы не над тем, что у человека.
     /// </remarks>
-    private async void RunStart()
+    private async void RunStart(bool noMods)
     {
         int code = 1;
+        bool modsLoaded = false;
+
         try
         {
+            // При запуске планировщиком / --start транспортные моды и их службы
+            // должны быть подняты и записаны в mods-services.json так же, как в окне.
+            Mods.ModRuntime.Current.Prepare(noMods);
+            Mods.ModRuntime.Current.LoadEnabledMods();
+            modsLoaded = true;
+
             code = await Headless.StartAsync(CancellationToken.None);
         }
         catch (Exception ex)
@@ -700,6 +709,12 @@ public partial class App : Application
         }
         finally
         {
+            if (modsLoaded)
+            {
+                try { Mods.ModRuntime.Current.ShutdownAll(); }
+                catch (Exception) { }
+            }
+
             Shutdown(code);
         }
     }

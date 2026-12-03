@@ -61,9 +61,12 @@ public enum ServiceHealth
 /// живым процессом. Поэтому у каждой службы есть ещё и функциональная
 /// проверка, своя для каждой.
 /// </remarks>
-public abstract class SupervisedService
+public abstract class SupervisedService : IDisposable
 {
     public abstract string Name { get; }
+
+    /// <summary>Собственный лимит ожидания готовности службы; <c>null</c> — общий лимит супервизора.</summary>
+    public virtual TimeSpan? ReadinessTimeout => null;
 
     protected Process? Process { get; set; }
 
@@ -84,6 +87,21 @@ public abstract class SupervisedService
 
     private string? _outputLogPath;
     private RollingLog? _log;
+
+    public void Dispose()
+    {
+        Dispose(disposing: true);
+        GC.SuppressFinalize(this);
+    }
+
+    protected virtual void Dispose(bool disposing)
+    {
+        if (!disposing)
+            return;
+
+        _log?.Dispose();
+        _log = null;
+    }
 
     public int? ProcessId => Process is { HasExited: false } ? Process.Id : null;
 
@@ -861,19 +879,23 @@ public sealed class SingBoxService : SupervisedService
     public Func<CancellationToken, Task>? NoLiveExitsAsync { get; set; }
     private readonly object _runStopLock = new();
     private CancellationTokenSource _runStop = new();
+    private bool _serviceDisposed;
     private int _refreshing;
 
     private CancellationToken CurrentRunToken()
     {
         lock (_runStopLock)
-            return _runStop.Token;
+            return _serviceDisposed ? new CancellationToken(canceled: true) : _runStop.Token;
     }
 
     private void CancelRunTasks()
     {
-        CancellationTokenSource old;
+        CancellationTokenSource? old;
         lock (_runStopLock)
         {
+            if (_serviceDisposed)
+                return;
+
             old = _runStop;
             _runStop = new CancellationTokenSource();
         }
@@ -881,6 +903,39 @@ public sealed class SingBoxService : SupervisedService
         try { old.Cancel(); }
         catch (ObjectDisposedException) { }
         old.Dispose();
+    }
+
+    protected override void Dispose(bool disposing)
+    {
+        if (disposing)
+        {
+            CancellationTokenSource? runStopToDispose = null;
+            lock (_runStopLock)
+            {
+                if (!_serviceDisposed)
+                {
+                    _serviceDisposed = true;
+                    runStopToDispose = _runStop;
+                }
+            }
+
+            if (runStopToDispose is not null)
+            {
+                try { runStopToDispose.Cancel(); }
+                catch (ObjectDisposedException) { }
+                runStopToDispose.Dispose();
+            }
+
+            HttpClient? httpToDispose;
+            lock (_trafficHttpLock)
+            {
+                httpToDispose = _trafficHttp;
+                _trafficHttp = null;
+            }
+            httpToDispose?.Dispose();
+        }
+
+        base.Dispose(disposing);
     }
 
     private void RequestSubscriptionRefresh()
