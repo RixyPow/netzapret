@@ -116,7 +116,7 @@
 
                     <StackPanel Grid.Column="0" VerticalAlignment="Center" Margin="0,0,14,0">
                         <TextBlock Text="Нужен перезапуск окна" FontWeight="SemiBold" />
-                        <TextBlock Style="{StaticResource Caption}" Margin="0,4,0,0" TextWrapping="Wrap"
+                        <TextBlock x:Name="RestartBannerText" Style="{StaticResource Caption}" Margin="0,4,0,0" TextWrapping="Wrap"
                                    Text="Часть изменений загруженных модов применится после перезапуска окна. Работающий обход и соединения при этом не прервутся." />
                     </StackPanel>
 

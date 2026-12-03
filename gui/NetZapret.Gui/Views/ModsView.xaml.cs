@@ -283,6 +283,14 @@ public partial class ModsView : UserControl
             ? Visibility.Visible
             : Visibility.Collapsed;
 
+        if (RestartBanner.Visibility == Visibility.Visible)
+        {
+            bool lockedByBackground = entries.Any(e => (e.PendingDelete || e.PendingInstall) && !e.LoadedInMemory);
+            RestartBannerText.Text = lockedByBackground
+                ? "Файлы отложенного мода сейчас заняты работающим обходом. Остановите движки на «Главной» и нажмите «Обновить» (или перезапустите окно после остановки)."
+                : "Часть изменений загруженных модов применится после перезапуска окна. Работающий обход и соединения при этом не прервутся.";
+        }
+
         // Подписи подвкладок со счётчиками.
         CatalogTab.Content = _catalog.Count > 0 ? $"Каталог ({_catalog.Count})" : "Каталог";
         InstalledTab.Content = entries.Count > 0 ? $"Установленные ({entries.Count})" : "Установленные";
@@ -463,13 +471,23 @@ public partial class ModsView : UserControl
 
         if (entry.PendingDelete)
         {
-            stateLabel = "Удалится при перезапуске";
+            stateLabel = entry.LoadedInMemory ? "Удалится при перезапуске" : "Ожидает остановки движков";
             stateColor = "Warn";
+            if (!entry.LoadedInMemory)
+            {
+                note = "Файлы мода заняты работающим обходом. Остановите движки на «Главной» и нажмите «Обновить» или «Удалить» ещё раз.";
+                noteColor = "Warn";
+            }
         }
         else if (entry.PendingInstall)
         {
-            stateLabel = "Обновится при перезапуске";
+            stateLabel = entry.LoadedInMemory ? "Обновится при перезапуске" : "Обновление ждёт остановки движков";
             stateColor = "Accent";
+            if (!entry.LoadedInMemory)
+            {
+                note = "Файлы мода заняты работающим обходом. Остановите движки на «Главной» и нажмите «Обновить».";
+                noteColor = "Warn";
+            }
         }
         else if (entry.Installed.Problem is not null)
         {
@@ -553,7 +571,7 @@ public partial class ModsView : UserControl
             NoteBrush = BrushOf(noteColor),
             Enabled = entry.Enabled && !entry.PendingDelete && entry.HashTrusted,
             CanToggle = entry.Installed.Problem is null && !entry.PendingDelete,
-            CanDelete = !entry.PendingDelete,
+            CanDelete = !entry.PendingDelete || !entry.LoadedInMemory,
             FirstTabKey = entry.Tabs.FirstOrDefault()?.SectionKey,
             HasSettings = entry.HasSettingsView,
             UpdateLabel = updateLabel,

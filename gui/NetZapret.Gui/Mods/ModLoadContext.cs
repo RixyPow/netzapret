@@ -67,7 +67,7 @@ internal sealed class ModLoadContext : AssemblyLoadContext
         var resolved = _resolver.ResolveAssemblyToPath(assemblyName);
 
         if (resolved is not null && IsSafeModFile(resolved))
-            return LoadFromAssemblyPath(resolved);
+            return LoadModAssembly(resolved);
 
         // Резерв на случай, если мод упаковали без .deps.json, просто положив .dll рядом.
         // Имя сборки проверяется на отсутствие разделителей пути и двоеточий.
@@ -78,10 +78,31 @@ internal sealed class ModLoadContext : AssemblyLoadContext
             var local = Path.Combine(_modDirectory, name + ".dll");
 
             if (IsSafeModFile(local))
-                return LoadFromAssemblyPath(local);
+                return LoadModAssembly(local);
         }
 
         return null;
+    }
+
+    /// <summary>
+    /// Загружает сборку мода из памяти (<see cref="AssemblyLoadContext.LoadFromStream(Stream, Stream?)"/>),
+    /// не удерживая файловую блокировку на <c>.dll</c> на диске.
+    /// Это позволяет удалять и обновлять моды, даже пока работает фоновый супервизор.
+    /// </summary>
+    public Assembly LoadModAssembly(string assemblyPath)
+    {
+        var bytes = File.ReadAllBytes(assemblyPath);
+        using var peStream = new MemoryStream(bytes, writable: false);
+
+        var pdbPath = Path.ChangeExtension(assemblyPath, ".pdb");
+        if (File.Exists(pdbPath) && IsSafeModFile(pdbPath))
+        {
+            var pdbBytes = File.ReadAllBytes(pdbPath);
+            using var pdbStream = new MemoryStream(pdbBytes, writable: false);
+            return LoadFromStream(peStream, pdbStream);
+        }
+
+        return LoadFromStream(peStream);
     }
 
     protected override nint LoadUnmanagedDll(string unmanagedDllName)

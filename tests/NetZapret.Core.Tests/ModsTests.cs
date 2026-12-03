@@ -1303,6 +1303,65 @@ public sealed class ModsTests : IDisposable
         Assert.False(KeyRing.IsKey($"{scheme}://alpha@node-a.example.test:443#Node-A"));
     }
 
+    [Fact]
+    public void LockedModFilesAreNotPartiallyDestroyedOnUninstallOrUpdateAndCleanUpOnceReleased()
+    {
+        var modsDir = Path.Combine(_root, "mods");
+        var statePath = Path.Combine(_root, "config", "mods.json");
+        var staging = Path.Combine(_root, "runtime", "staging");
+
+        var v1Zip = CreateModZip("lock-v1.nzmod", "lock-mod", "1.0.0", "Main.dll", "dll-v1");
+        var v2Zip = CreateModZip("lock-v2.nzmod", "lock-mod", "2.0.0", "Main.dll", "dll-v2");
+
+        Assert.True(ModInstaller.InstallFromArchive(v1Zip, ModTrust.Official, false, true, null, modsDir, statePath, staging).Ok);
+
+        var modDir = Path.Combine(modsDir, "lock-mod");
+        var dataDir = Path.Combine(modDir, "data");
+        Directory.CreateDirectory(dataDir);
+        var userSettings = Path.Combine(dataDir, "settings.json");
+        File.WriteAllText(userSettings, """{"keep":true}""");
+
+        var dllPath = Path.Combine(modDir, "Main.dll");
+
+        // Имитируем сторонний процесс (например, запущенный .exe мода), держащий файл открытым.
+        using (var hold = new FileStream(dllPath, FileMode.Open, FileAccess.Read, FileShare.Read))
+        {
+            // 1. Попытка удаления НЕ должна сносить mod.json и data/ — только поставить в PendingDeletes.
+            var del = ModInstaller.Uninstall("lock-mod", isCurrentlyLoaded: false, modsDir, statePath, staging);
+            Assert.True(del.Ok);
+            Assert.True(del.RestartRequired);
+            Assert.True(File.Exists(Path.Combine(modDir, "mod.json")));
+            Assert.True(File.Exists(userSettings));
+            Assert.Contains("lock-mod", ModsState.Load(statePath).PendingDeletes);
+
+            // 2. Попытка ApplyPending пока файл занят — тоже не ломает папку.
+            ModInstaller.ApplyPending(modsDir, statePath, staging);
+            Assert.True(File.Exists(Path.Combine(modDir, "mod.json")));
+            Assert.True(File.Exists(userSettings));
+
+            // 3. Установка обновления поверх занятой папки НЕ падает с Access Denied, а уходит в PendingInstalls.
+            var upd = ModInstaller.InstallFromArchive(v2Zip, ModTrust.Official, false, true, null, modsDir, statePath, staging);
+            Assert.True(upd.Ok, upd.Message);
+            Assert.True(upd.RestartRequired);
+            Assert.True(ModsState.Load(statePath).PendingInstalls.ContainsKey("lock-mod"));
+            Assert.True(File.Exists(Path.Combine(modDir, "mod.json")));
+            Assert.True(File.Exists(userSettings));
+        }
+
+        // После освобождения файла ApplyPending применяет v2 и сохраняет data/settings.json!
+        ModInstaller.ApplyPending(modsDir, statePath, staging);
+        var afterUpd = ModDiscovery.InspectFolder(modDir, "lock-mod");
+        Assert.Equal("2.0.0", afterUpd.Manifest?.Version);
+        Assert.Equal("""{"keep":true}""", File.ReadAllText(userSettings));
+        Assert.Empty(ModsState.Load(statePath).PendingInstalls);
+
+        // И повторное удаление после освобождения удаляет папку полностью.
+        var delOk = ModInstaller.Uninstall("lock-mod", isCurrentlyLoaded: false, modsDir, statePath, staging);
+        Assert.True(delOk.Ok);
+        Assert.False(delOk.RestartRequired);
+        Assert.False(Directory.Exists(modDir));
+    }
+
     private static string FindRepoTheme(string id)
     {
         for (var dir = new DirectoryInfo(AppContext.BaseDirectory); dir is not null; dir = dir.Parent)

@@ -1035,4 +1035,52 @@ public sealed class ModsRuntimeTests
             [custom1], null, emptyRules, [], null, [], 0, _ => false, [10808]);
         Assert.Single(whenSole.ActiveByScheme["xproto"]);
     }
+
+    [Fact]
+    public void ModLoadContextDoesNotLockDllOnDiskAndRescanCompletesUnloadedPendingDelete()
+    {
+        var temp = Path.Combine(Path.GetTempPath(), "nz-mod-nolock-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(temp);
+
+        try
+        {
+            var archivePath = CreateSampleArchive(temp);
+            var modsDir = Path.Combine(temp, "mods");
+            var statePath = Path.Combine(temp, "config", "mods.json");
+            var lockPath = Path.Combine(temp, "runtime", "mods-loading.lock");
+            var staging = Path.Combine(temp, "runtime", "staging");
+            var stagedServices = Path.Combine(temp, "runtime", "mods-services.json");
+
+            Assert.True(ModInstaller.InstallFromArchive(archivePath, ModTrust.Official, false, true, null, modsDir, statePath, staging).Ok);
+
+            var modDir = Path.Combine(modsDir, "sample-mod");
+            var dllPath = Path.Combine(modDir, "SampleMod.dll");
+
+            // 1. Загрузка сборки через ModLoadContext.LoadModAssembly НЕ удерживает файловую блокировку на диске.
+            var ctx = new ModLoadContext("sample-mod", dllPath);
+            var asm = ctx.LoadModAssembly(dllPath);
+            Assert.NotNull(asm);
+
+            using (var exclusive = new FileStream(dllPath, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+            {
+                Assert.True(exclusive.Length > 0);
+            }
+
+            // 2. Если мод оказался в PendingDeletes (не загружен в текущем окне), Rescan() сам завершает удаление.
+            var state = ModsState.Load(statePath);
+            (state with { PendingDeletes = ["sample-mod"] }).Save(statePath);
+
+            var runtime = new ModRuntime(modsDir, statePath, lockPath, staging, _ => { }, stagedServicesPath: stagedServices);
+            // Не вызываем Startup/ApplyPending — сразу проверяем Rescan() как нажатие «Обновить» после остановки движков.
+            runtime.Rescan();
+
+            Assert.False(Directory.Exists(modDir));
+            Assert.Empty(ModsState.Load(statePath).PendingDeletes);
+            Assert.False(runtime.RestartRecommended);
+        }
+        finally
+        {
+            try { Directory.Delete(temp, recursive: true); } catch (Exception) { }
+        }
+    }
 }

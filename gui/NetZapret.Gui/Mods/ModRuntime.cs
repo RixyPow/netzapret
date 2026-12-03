@@ -348,6 +348,7 @@ internal sealed class ModRuntime
     /// <summary>Перечитывает папку модов на диске без перезагрузки уже работающих сборок.</summary>
     public void Rescan()
     {
+        RetryUnloadedPending();
         RefreshSnapshots();
         Changed?.Invoke();
     }
@@ -359,7 +360,11 @@ internal sealed class ModRuntime
     public async Task RescanAsync(CancellationToken cancellationToken = default)
     {
         var (installed, state) = await Task.Run(
-            () => (ModDiscovery.Scan(_modsDirectory), ModsState.Load(_statePath)),
+            () =>
+            {
+                RetryUnloadedPending();
+                return (ModDiscovery.Scan(_modsDirectory), ModsState.Load(_statePath));
+            },
             cancellationToken);
 
         if (cancellationToken.IsCancellationRequested)
@@ -367,6 +372,28 @@ internal sealed class ModRuntime
 
         ApplySnapshot(installed, state);
         Changed?.Invoke();
+    }
+
+    /// <summary>
+    /// Повторяет отложенные удаления/обновления для модов, не загруженных в память окна
+    /// (например, если файлы раньше держал супервизор, а затем движки остановили).
+    /// </summary>
+    private void RetryUnloadedPending()
+    {
+        var current = ModsState.Load(_statePath);
+        bool hasUnloadedPending =
+            current.PendingDeletes.Any(id => !IsLoadedInMemory(id))
+            || current.PendingInstalls.Keys.Any(id => !IsLoadedInMemory(id));
+
+        if (!hasUnloadedPending)
+            return;
+
+        var pendingLogs = ModInstaller.ApplyPending(_modsDirectory, _statePath, _stagingRoot, skipId: IsLoadedInMemory);
+        foreach (var line in pendingLogs)
+            _log(line);
+
+        if (pendingLogs.Count > 0)
+            SyncZapretAssetsQuiet();
     }
 
     /// <summary>Проверяет, загружалась ли сборка мода в текущий процесс.</summary>
@@ -1139,7 +1166,7 @@ internal sealed class ModRuntime
             if (loaded is null || loaded.LoadContext is null)
             {
                 var context = new ModLoadContext(mod.Id, mod.EntryPath);
-                var assembly = context.LoadFromAssemblyPath(mod.EntryPath);
+                var assembly = context.LoadModAssembly(mod.EntryPath);
                 var modType = FindModType(assembly);
 
                 if (modType is null)
@@ -1321,8 +1348,13 @@ internal sealed class ModRuntime
 
     private void ApplySnapshot(IReadOnlyList<InstalledMod> installed, ModsState state)
     {
-        if (state.PendingDeletes.Count > 0 || state.PendingInstalls.Count > 0)
-            RestartRecommended = true;
+        bool hasLoadedDisabled;
+        lock (_loadedSync)
+            hasLoadedDisabled = _loaded.Values.Any(l => !l.Active && l.LoadContext is not null);
+
+        RestartRecommended = state.PendingDeletes.Count > 0
+            || state.PendingInstalls.Count > 0
+            || hasLoadedDisabled;
 
         var next = new List<ModEntryState>(installed.Count);
 

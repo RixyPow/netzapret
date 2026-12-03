@@ -68,7 +68,7 @@ internal sealed class SupervisorModHost
             {
                 Directory.CreateDirectory(mod.DataDirectory);
                 var loadContext = new ModLoadContext(mod.Id, mod.EntryPath);
-                var assembly = loadContext.LoadFromAssemblyPath(mod.EntryPath);
+                var assembly = loadContext.LoadModAssembly(mod.EntryPath);
                 var supType = FindSupervisorModType(assembly);
 
                 if (supType is null)

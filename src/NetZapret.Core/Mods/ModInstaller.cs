@@ -278,9 +278,7 @@ public static class ModInstaller
             var targetDir = Path.Combine(modsRoot, manifest.Id);
             var state = ModsState.Load(stateFile);
 
-            // Если мод сейчас загружен в процесс, Windows не даст переписать его .dll —
-            // откладываем замену до ближайшего перезапуска окна.
-            if (isCurrentlyLoaded)
+            ModInstallResult StageAsPending(bool lockedByEngines)
             {
                 var pendingDir = Path.Combine(stageBase, manifest.Id);
                 TryDeleteDirectory(pendingDir);
@@ -309,20 +307,38 @@ public static class ModInstaller
 
                 (state with { PendingInstalls = pending, PendingDeletes = deletes }).Save(stateFile);
 
+                var msg = lockedByEngines
+                    ? $"Обновление «{manifest.Name}» ({manifest.Version}) подготовлено, но файлы мода сейчас заняты работающим обходом. Остановите движки на «Главной» и нажмите «Обновить» (или перезапустите окно)."
+                    : trust == ModTrust.Unverified && requiresTrust
+                        ? $"Обновление «{manifest.Name}» ({manifest.Version}) подготовлено и применится после перезапуска окна. После перезапуска подтвердите включение новой версии."
+                        : $"Обновление «{manifest.Name}» ({manifest.Version}) подготовлено и применится после перезапуска окна.";
+
                 return new ModInstallResult
                 {
                     Ok = true,
                     Manifest = manifest,
                     EntrySha256 = integritySha,
                     RestartRequired = true,
-                    Message = trust == ModTrust.Unverified && requiresTrust
-                        ? $"Обновление «{manifest.Name}» ({manifest.Version}) подготовлено и применится после перезапуска окна. После перезапуска подтвердите включение новой версии."
-                        : $"Обновление «{manifest.Name}» ({manifest.Version}) подготовлено и применится после перезапуска окна.",
+                    Message = msg,
                 };
             }
 
+            // Если мод сейчас загружен в процесс окна, откладываем замену до перезапуска.
+            if (isCurrentlyLoaded)
+                return StageAsPending(lockedByEngines: false);
+
             Directory.CreateDirectory(modsRoot);
-            ReplacePreservingData(tempExtract, targetDir);
+
+            try
+            {
+                ReplacePreservingData(tempExtract, targetDir);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                // Файлы мода заняты фоновым процессом (например, супервизором или клиентом мода):
+                // не ломаем текущую папку и не пугаем сырым Access Denied — ставим в отложенное обновление.
+                return StageAsPending(lockedByEngines: true);
+            }
 
             // Неодобренные моды при ручной установке не включаются молча — пользователь
             // сначала включает их сам через окно предупреждения.
@@ -370,7 +386,7 @@ public static class ModInstaller
         var targetDir = Path.Combine(modsRoot, modId);
         var state = ModsState.Load(stateFile);
 
-        if (isCurrentlyLoaded)
+        ModInstallResult QueuePendingDelete(string message)
         {
             var deletes = state.PendingDeletes.ToList();
 
@@ -392,16 +408,23 @@ public static class ModInstaller
             {
                 Ok = true,
                 RestartRequired = true,
-                Message = "Мод отключён и будет полностью удалён при перезапуске окна.",
+                Message = message,
             };
         }
 
+        if (isCurrentlyLoaded)
+            return QueuePendingDelete("Мод отключён и будет полностью удалён при перезапуске окна.");
+
         try
         {
-            TryDeleteDirectorySafe(targetDir);
-
-            if (Directory.Exists(targetDir))
-                return ModInstallResult.Fail("Не удалось удалить папку мода — возможно, файл занят другой программой.");
+            if (!TryDeleteDirectoryAtomic(targetDir, out _))
+            {
+                // Файлы держит фоновый процесс (например, работающий супервизор или внешний exe мода):
+                // папка осталась целой (не полуудалённой), ставим в очередь и подсказываем остановить движки.
+                return QueuePendingDelete(
+                    "Мод отключён, но его файлы сейчас заняты работающим обходом. "
+                    + "Остановите движки на «Главной» и нажмите «Обновить» (или «Удалить» ещё раз), чтобы завершить удаление.");
+            }
 
             state.WithoutMod(modId).Save(stateFile);
 
@@ -420,56 +443,48 @@ public static class ModInstaller
 
     /// <summary>
     /// Выполняет отложенные удаления и обновления модов на старте программы
-    /// строго до загрузки любых сборок <c>.dll</c>.
+    /// (или в фоне для модов, не загруженных в память окна через <paramref name="skipId"/>).
     /// </summary>
     public static IReadOnlyList<string> ApplyPending(
         string? modsDirectory = null,
         string? statePath = null,
-        string? stagingRoot = null)
+        string? stagingRoot = null,
+        Func<string, bool>? skipId = null)
     {
+        var modsRoot = Path.GetFullPath(modsDirectory ?? ModDiscovery.DefaultDirectory);
+        CleanupStaleTrash(modsRoot);
+
         var stateFile = statePath ?? ModsState.DefaultPath;
         var state = ModsState.Load(stateFile);
 
         if (state.PendingDeletes.Count == 0 && state.PendingInstalls.Count == 0)
             return [];
 
-        var modsRoot = Path.GetFullPath(modsDirectory ?? ModDiscovery.DefaultDirectory);
         var stageBase = Path.GetFullPath(stagingRoot ?? StagingRoot);
         var log = new List<string>();
         var next = state;
 
         foreach (var id in state.PendingDeletes)
         {
-            if (!ModManifest.IsValidId(id))
+            if (!ModManifest.IsValidId(id) || skipId?.Invoke(id) == true)
                 continue;
 
             var dir = Path.Combine(modsRoot, id);
 
-            try
+            if (TryDeleteDirectoryAtomic(dir, out var deleteErr))
             {
-                if (Directory.Exists(dir))
-                {
-                    if (ModDiscovery.IsReparsePoint(dir))
-                        Directory.Delete(dir, recursive: false);
-                    else
-                        Directory.Delete(dir, recursive: true);
-                }
-
-                if (!Directory.Exists(dir))
-                {
-                    next = next.WithoutMod(id);
-                    log.Add($"удалён мод {id}");
-                }
+                next = next.WithoutMod(id);
+                log.Add($"удалён мод {id}");
             }
-            catch (Exception ex)
+            else
             {
-                log.Add($"не удалось удалить мод {id}: {ex.Message}");
+                log.Add($"не удалось удалить мод {id} (файлы заняты): {deleteErr}");
             }
         }
 
         foreach (var (id, pending) in state.PendingInstalls)
         {
-            if (!ModManifest.IsValidId(id))
+            if (!ModManifest.IsValidId(id) || skipId?.Invoke(id) == true)
                 continue;
 
             void ClearPendingInstall()
@@ -658,7 +673,9 @@ public static class ModInstaller
     }
 
     /// <summary>
-    /// Заменяет содержимое папки мода новым, не трогая личную папку <c>data\</c> мода.
+    /// Атомарно заменяет содержимое папки мода новым, не трогая личную папку <c>data\</c>.
+    /// Если любой файл в <paramref name="targetDir"/> занят другим процессом,
+    /// исходная папка остаётся полностью нетронутой.
     /// </summary>
     private static void ReplacePreservingData(string sourceDir, string targetDir)
     {
@@ -666,48 +683,112 @@ public static class ModInstaller
         if (Directory.Exists(targetDir) && ModDiscovery.IsReparsePoint(targetDir))
             Directory.Delete(targetDir, recursive: false);
 
-        var tempData = targetDir + ".data-backup-" + Guid.NewGuid().ToString("N");
-        var dataDir = Path.Combine(targetDir, "data");
-        bool movedData = false;
+        var parent = Path.GetDirectoryName(Path.GetFullPath(targetDir)) ?? Path.GetTempPath();
+        var folderName = Path.GetFileName(targetDir.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar));
+        var backupDir = Path.Combine(parent, $".replacing-{folderName}-{Guid.NewGuid():N}");
+        bool movedExisting = false;
 
         try
         {
-            if (Directory.Exists(dataDir) && !ModDiscovery.IsReparsePoint(dataDir))
-            {
-                Directory.Move(dataDir, tempData);
-                movedData = true;
-            }
-
             if (Directory.Exists(targetDir))
-                Directory.Delete(targetDir, recursive: true);
+            {
+                // Directory.Move в Windows мгновенно откажет до изменения хоть одного файла,
+                // если .dll или .exe внутри targetDir удерживается работающим процессом.
+                Directory.Move(targetDir, backupDir);
+                movedExisting = true;
+            }
 
             CopyDirectory(sourceDir, targetDir);
 
-            if (movedData)
+            if (movedExisting)
             {
-                var restored = Path.Combine(targetDir, "data");
-                TryDeleteDirectorySafe(restored);
-                Directory.Move(tempData, restored);
-                movedData = false;
+                var oldData = Path.Combine(backupDir, "data");
+                if (Directory.Exists(oldData) && !ModDiscovery.IsReparsePoint(oldData))
+                {
+                    var restoredData = Path.Combine(targetDir, "data");
+                    TryDeleteDirectorySafe(restoredData);
+                    Directory.Move(oldData, restoredData);
+                }
+
+                TryDeleteDirectorySafe(backupDir);
+                movedExisting = false;
             }
         }
-        finally
+        catch
         {
-            if (movedData && Directory.Exists(tempData))
+            // Откатываем прежнюю папку на место, если копирование не удалось.
+            if (movedExisting && Directory.Exists(backupDir))
             {
                 try
                 {
-                    Directory.CreateDirectory(targetDir);
-                    var restored = Path.Combine(targetDir, "data");
-
-                    if (!Directory.Exists(restored))
-                        Directory.Move(tempData, restored);
+                    TryDeleteDirectorySafe(targetDir);
+                    if (!Directory.Exists(targetDir))
+                        Directory.Move(backupDir, targetDir);
                 }
                 catch (Exception)
                 {
-                    // Если восстановить не вышло, резервная копия остаётся в tempData.
                 }
             }
+
+            throw;
+        }
+    }
+
+    /// <summary>
+    /// Атомарно удаляет папку мода через переименование в скрытую <c>.deleting-*</c>.
+    /// Если любой файл внутри занят другим процессом, переименование отказывает сразу,
+    /// не оставляя полуудалённый обрубок без <c>mod.json</c>.
+    /// </summary>
+    private static bool TryDeleteDirectoryAtomic(string path, out string? error)
+    {
+        error = null;
+
+        if (!Directory.Exists(path))
+            return true;
+
+        try
+        {
+            if (ModDiscovery.IsReparsePoint(path))
+            {
+                Directory.Delete(path, recursive: false);
+                return !Directory.Exists(path);
+            }
+
+            var full = Path.GetFullPath(path).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+            var parent = Path.GetDirectoryName(full);
+            var name = Path.GetFileName(full);
+            var trashDir = Path.Combine(parent ?? Path.GetTempPath(), $".deleting-{name}-{Guid.NewGuid():N}");
+
+            Directory.Move(full, trashDir);
+            TryDeleteDirectorySafe(trashDir);
+            return true;
+        }
+        catch (Exception ex)
+        {
+            error = ex.GetBaseException().Message;
+            return false;
+        }
+    }
+
+    private static void CleanupStaleTrash(string modsRoot)
+    {
+        if (!Directory.Exists(modsRoot))
+            return;
+
+        try
+        {
+            foreach (var dir in Directory.EnumerateDirectories(modsRoot))
+            {
+                var name = Path.GetFileName(dir);
+                if (name.StartsWith(".deleting-", StringComparison.OrdinalIgnoreCase)
+                    || name.StartsWith(".replacing-", StringComparison.OrdinalIgnoreCase))
+                {
+                    TryDeleteDirectorySafe(dir);
+                }
+            }
+        }
+        catch (Exception)
+        {
         }
     }
 
