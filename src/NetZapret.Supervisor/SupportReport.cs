@@ -167,6 +167,15 @@ public static class SupportReport
             AddLog(parts, Path.GetFileNameWithoutExtension(log) + ".1.log", At(root, Path.Combine("runtime", log + ".1")));
         }
 
+        // Журналы фоновых служб модов (runtime\mod-*.log и .1, например mod-molt-client.log):
+        // без них сбои клиентских процессов транспортных модов в отчёте не видны.
+        // Все строки проходят Redact / LogSecrets.Scrub при упаковке.
+        foreach (var modLog in PatternLogs(At(root, "runtime"), "mod-*.log"))
+        {
+            AddLog(parts, "mods/" + modLog.Name, modLog.FullName);
+            AddLog(parts, "mods/" + Path.GetFileNameWithoutExtension(modLog.Name) + ".1.log", modLog.FullName + ".1");
+        }
+
         // Падения и необработанные исключения окна пишутся в logs/gui.log (App.xaml.cs).
         AddLog(parts, "gui.log", At(root, Path.Combine("logs", "gui.log")));
 
@@ -297,6 +306,32 @@ public static class SupportReport
                 sb.Append($" | ошибка: {mod.Problem}");
 
             sb.AppendLine();
+        }
+
+        if (state.PendingDeletes.Count > 0)
+        {
+            sb.AppendLine();
+            sb.AppendLine("Ожидают удаления при перезапуске: " + string.Join(", ", state.PendingDeletes));
+        }
+
+        if (state.PendingInstalls.Count > 0)
+        {
+            sb.AppendLine();
+            sb.AppendLine("Ожидают установки/обновления при перезапуске:");
+            foreach (var (id, pending) in state.PendingInstalls.OrderBy(kv => kv.Key, StringComparer.OrdinalIgnoreCase))
+            {
+                sb.AppendLine($"  - {id} (доверие: {pending.Trust}, автовключение: {(pending.EnableAfterInstall ? "да" : "нет")})");
+            }
+        }
+
+        var crashLock = At(root, Core.Mods.ModCrashGuard.DefaultLockPath);
+        if (File.Exists(crashLock))
+        {
+            var culprit = Read(crashLock)?.Trim();
+            sb.AppendLine();
+            sb.AppendLine(string.IsNullOrEmpty(culprit)
+                ? "Предохранитель падений: найден mods-loading.lock (возможен безопасный режим)."
+                : $"Предохранитель падений: найден mods-loading.lock на моде «{culprit}».");
         }
 
         return sb.ToString();
@@ -628,6 +663,30 @@ public static class SupportReport
                     : "?";
 
                 text.AppendLine($"  Маршруты: правил {rulesCount}, final={final}, auto_detect_interface={autoDetect}");
+
+                if (route.TryGetProperty("rules", out var rulesArr) && rulesArr.ValueKind == JsonValueKind.Array)
+                {
+                    var directProcs = new List<string>();
+                    foreach (var rule in rulesArr.EnumerateArray())
+                    {
+                        if (rule.ValueKind != JsonValueKind.Object)
+                            continue;
+                        if (!rule.TryGetProperty("outbound", out var ob) || ob.ValueKind != JsonValueKind.String
+                            || !string.Equals(ob.GetString(), "direct", StringComparison.OrdinalIgnoreCase))
+                            continue;
+                        if (rule.TryGetProperty("process_name", out var pn) && pn.ValueKind == JsonValueKind.Array)
+                        {
+                            foreach (var p in pn.EnumerateArray())
+                            {
+                                if (p.ValueKind == JsonValueKind.String && p.GetString() is { Length: > 0 } name)
+                                    directProcs.Add(name);
+                            }
+                        }
+                    }
+
+                    if (directProcs.Count > 0)
+                        text.AppendLine("  Процессы мимо TUN (direct): " + string.Join(", ", directProcs.Distinct(StringComparer.OrdinalIgnoreCase)));
+                }
             }
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
@@ -656,8 +715,53 @@ public static class SupportReport
             EnginePorts.CurrentHealthPort(singBoxConfigPath),
         };
 
+        // Локальные выходы транспортных модов (например, SOCKS5 на 127.0.0.1:10818):
+        // чтобы в network.txt сразу было видно, слушает ли процесс мода свой порт.
+        foreach (var port in LocalOutboundPorts(singBoxConfigPath))
+            ports.Add(port);
+
         ports.RemoveWhere(p => p <= 0 || p > 65535);
         return ports;
+    }
+
+    private static IEnumerable<int> LocalOutboundPorts(string configPath)
+    {
+        if (Read(configPath) is not { Length: > 0 } json)
+            yield break;
+
+        JsonDocument doc;
+        try
+        {
+            doc = JsonDocument.Parse(json);
+        }
+        catch (JsonException)
+        {
+            yield break;
+        }
+
+        using (doc)
+        {
+            if (!doc.RootElement.TryGetProperty("outbounds", out var outbounds) || outbounds.ValueKind != JsonValueKind.Array)
+                yield break;
+
+            foreach (var node in outbounds.EnumerateArray())
+            {
+                if (node.ValueKind != JsonValueKind.Object)
+                    continue;
+
+                if (!node.TryGetProperty("server", out var srv) || srv.ValueKind != JsonValueKind.String)
+                    continue;
+
+                var host = srv.GetString()?.Trim();
+                if (!string.Equals(host, "127.0.0.1", StringComparison.Ordinal)
+                    && !string.Equals(host, "::1", StringComparison.Ordinal)
+                    && !string.Equals(host, "localhost", StringComparison.OrdinalIgnoreCase))
+                    continue;
+
+                if (node.TryGetProperty("server_port", out var p) && p.ValueKind == JsonValueKind.Number && p.TryGetInt32(out int port))
+                    yield return port;
+            }
+        }
     }
 
     /// <summary>Свои DNS-серверы пользователя без частных путей/токенов DoH.</summary>

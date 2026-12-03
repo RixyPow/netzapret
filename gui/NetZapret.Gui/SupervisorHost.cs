@@ -379,6 +379,13 @@ internal static class SupervisorHost
             // транспортные прокси (StartBeforeEngines) поднимаются ДО sing-box.
             var modServices = modHost.CreateServices(options.NoMods);
 
+            if (modServices.Count > 0)
+            {
+                var summary = string.Join(", ", modServices.Select(s =>
+                    s is Mods.ModProcessService { StartBeforeEngines: true } ? $"{s.Name} (до sing-box)" : s.Name));
+                Console.WriteLine($"Службы модов: {summary}.");
+            }
+
             // dnscrypt-proxy — до sing-box: его резолвер на первом же запросе
             // спросит 127.0.0.1, и до готовности прокси имена не разрешались бы.
             if (options.DnsCrypt is { } crypt)
@@ -469,6 +476,12 @@ internal static class SupervisorHost
                 .Where(s => s.AllowThroughKillSwitch)
                 .Select(s => s.ExecutableFullPath)
                 .ToList();
+
+            if (modWfpApps.Count > 0)
+            {
+                Console.WriteLine("Исключения WFP для транспортных служб модов: "
+                    + string.Join(", ", modWfpApps.Select(Path.GetFileName).Distinct(StringComparer.OrdinalIgnoreCase)) + ".");
+            }
 
             using var killSwitch = EngageKillSwitch(options, modWfpApps);
             using var dnsGuard = killSwitch is null ? DnsGuardKeeper.TryStart(options, modWfpApps) : null;

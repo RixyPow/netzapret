@@ -143,6 +143,17 @@ internal static class TunnelConfig
             if (string.IsNullOrWhiteSpace(preferredServerTag) && modMapped.PreferredTag is not null)
                 preferredServerTag = modMapped.PreferredTag;
 
+            if (modExits.Count > 0)
+            {
+                var exitDesc = string.Join(", ", modExits.Select(e =>
+                    $"{e.Tag} ({e.Host}:{e.Port}{(e.PreferByDefault ? ", по умолчанию" : string.Empty)})"));
+                var procDesc = modMapped.BypassProcessNames.Count > 0
+                    ? string.Join(", ", modMapped.BypassProcessNames)
+                    : "нет";
+                Journal.Write("моды",
+                    $"выходы туннеля в sing-box: {exitDesc}; обход процессов: {procDesc}; обход IP: {modMapped.BypassIps.Count}, доменов: {modMapped.BypassDomains.Count}");
+            }
+
             var capture = AddressListReader.Expand(ruleSet.CaptureEntries, zapretRoot, out _);
 
             // hosts бьёт любой резолв, включая наш: прибитый там домен

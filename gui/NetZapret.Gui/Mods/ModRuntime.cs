@@ -415,6 +415,8 @@ internal sealed class ModRuntime
             RefreshSnapshots();
             Changed?.Invoke();
 
+            _log($"включён контентный мод «{modId}» ({mod.Content.Describe()})");
+
             if (mod.Content.HasRules || mod.Content.PresetsCount > 0 || mod.Content.ListsCount > 0 || mod.Content.BlobsCount > 0 || mod.Content.LuaCount > 0)
                 _offerRestart?.Invoke($"Контент мода «{mod.DisplayName}» включён");
 
@@ -559,6 +561,10 @@ internal sealed class ModRuntime
         Changed?.Invoke();
         TabsChanged?.Invoke();
 
+        _log(result.Ok
+            ? $"удаление мода «{modId}»: {result.Message}"
+            : $"ошибка удаления мода «{modId}»: {result.Message}");
+
         return result;
     }
 
@@ -610,6 +616,10 @@ internal sealed class ModRuntime
         Changed?.Invoke();
         TabsChanged?.Invoke();
 
+        _log(result.Ok
+            ? $"установка мода «{mod.Id}» v{mod.Version} из каталога: {result.Message}"
+            : $"ошибка установки мода «{mod.Id}» из каталога: {result.Message}");
+
         return result;
     }
 
@@ -635,6 +645,8 @@ internal sealed class ModRuntime
         SyncStagedSupervisorServices();
         RefreshSnapshots();
         Changed?.Invoke();
+
+        _log($"установка из архива {Path.GetFileName(archivePath)}: {(result.Ok ? "ок" : "отказ")} — {result.Message}");
 
         return result;
     }
@@ -669,6 +681,8 @@ internal sealed class ModRuntime
         SyncStagedSupervisorServices();
         ApplySnapshot(installed, state);
         Changed?.Invoke();
+
+        _log($"установка из архива {Path.GetFileName(archivePath)}: {(result.Ok ? "ок" : "отказ")} — {result.Message}");
 
         return result;
     }
@@ -801,7 +815,12 @@ internal sealed class ModRuntime
 
                     var ctx = new SingBoxHookContext(root, mode.ToString(), dnsOnly, msg => modCtx?.Log(msg));
                     hook(ctx);
-                    current = root.ToJsonString(SingBoxJsonOptions);
+                    var updated = root.ToJsonString(SingBoxJsonOptions);
+                    if (!string.Equals(updated, current, StringComparison.Ordinal))
+                    {
+                        current = updated;
+                        _log($"хук sing-box мода «{modId}» изменил конфиг (режим={mode}, dnsOnly={dnsOnly})");
+                    }
                 }
                 catch (Exception ex)
                 {

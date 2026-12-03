@@ -1141,6 +1141,97 @@ public sealed class ModsTests : IDisposable
         Assert.Equal("pass1", (string?)outbound["password"]);
     }
 
+    [Fact]
+    public void SupportReportIncludesScrubbedModServiceLogsPendingStateAndDirectBypassProcesses()
+    {
+        var modsDir = Path.Combine(_root, "mods");
+        var modDir = Path.Combine(modsDir, "demo-proto");
+        var runtimeDir = Path.Combine(_root, "runtime");
+        var configDir = Path.Combine(_root, "config");
+        Directory.CreateDirectory(modDir);
+        Directory.CreateDirectory(runtimeDir);
+        Directory.CreateDirectory(configDir);
+
+        File.WriteAllText(Path.Combine(modDir, "mod.json"), """
+        {
+          "id": "demo-proto",
+          "name": "Демо-протокол",
+          "version": "1.0.0",
+          "author": "Tester",
+          "apiVersion": 1,
+          "entry": "Demo.dll",
+          "runInSupervisor": true
+        }
+        """);
+        File.WriteAllText(Path.Combine(modDir, "Demo.dll"), "stub");
+
+        var state = new ModsState()
+            .WithEnabled("demo-proto", enabled: true) with
+        {
+            PendingDeletes = ["old-mod"],
+            PendingInstalls = new Dictionary<string, PendingModInstall>(StringComparer.OrdinalIgnoreCase)
+            {
+                ["demo-proto"] = new PendingModInstall
+                {
+                    StagedDirectory = "staging/demo",
+                    Trust = ModTrust.Unverified,
+                    EnableAfterInstall = false,
+                },
+            },
+        };
+        state.Save(Path.Combine(configDir, "mods.json"));
+        File.WriteAllText(Path.Combine(runtimeDir, "mods-loading.lock"), "demo-proto");
+
+        const string fakePsk = "CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC";
+        File.WriteAllText(Path.Combine(runtimeDir, "mod-demo-proto-client.log"),
+            $"[супервизор] === запуск ===\nподключение molt://{fakePsk}@198.51.100.1:443?spk=DDD gate_token=secret999\nготов\n");
+        File.WriteAllText(Path.Combine(runtimeDir, "mod-demo-proto-client.log.1"), "прошлый запуск\n");
+
+        File.WriteAllText(Path.Combine(runtimeDir, "singbox.json"), """
+        {
+          "inbounds": [
+            { "type": "tun", "tag": "tun-in", "interface_name": "netzapret0", "mtu": 1400, "auto_route": true, "stack": "gvisor" }
+          ],
+          "outbounds": [
+            { "type": "direct", "tag": "direct" },
+            { "type": "socks", "tag": "demo-proto", "server": "127.0.0.1", "server_port": 10818 }
+          ],
+          "route": {
+            "final": "direct",
+            "rules": [
+              { "process_name": ["demo-proto.exe"], "outbound": "direct" }
+            ]
+          }
+        }
+        """);
+
+        var report = SupportReport.Create("1.7.0-test", root: _root, machine: false);
+
+        Assert.Contains("mods.txt", report.Files);
+        Assert.Contains("mods/mod-demo-proto-client.log", report.Files);
+        Assert.Contains("mods/mod-demo-proto-client.1.log", report.Files);
+
+        using var zip = ZipFile.OpenRead(report.Path);
+        string ReadEntry(string name)
+        {
+            using var r = new StreamReader(zip.GetEntry(name)!.Open(), Encoding.UTF8);
+            return r.ReadToEnd();
+        }
+
+        var modLog = ReadEntry("mods/mod-demo-proto-client.log");
+        Assert.DoesNotContain(fakePsk, modLog, StringComparison.Ordinal);
+        Assert.DoesNotContain("secret999", modLog, StringComparison.Ordinal);
+        Assert.Contains("<ссылка прокси скрыта>", modLog, StringComparison.Ordinal);
+
+        var modsTxt = ReadEntry("mods.txt");
+        Assert.Contains("old-mod", modsTxt, StringComparison.Ordinal);
+        Assert.Contains("Ожидают установки/обновления", modsTxt, StringComparison.Ordinal);
+        Assert.Contains("mods-loading.lock", modsTxt, StringComparison.Ordinal);
+
+        var summary = ReadEntry("summary.txt");
+        Assert.Contains("Процессы мимо TUN (direct): demo-proto.exe", summary, StringComparison.Ordinal);
+    }
+
     private static string FindRepoTheme(string id)
     {
         for (var dir = new DirectoryInfo(AppContext.BaseDirectory); dir is not null; dir = dir.Parent)

@@ -119,6 +119,19 @@ internal sealed class ModProcessService : SupervisedService
         || line.Contains("error:", StringComparison.OrdinalIgnoreCase)
         || line.Contains("panic:", StringComparison.OrdinalIgnoreCase);
 
+    protected override Task OnReadyAsync(CancellationToken cancellationToken)
+    {
+        Note(_spec.ReadyTcpPort is { } port and > 0 and <= 65535
+            ? $"готов (локальный порт 127.0.0.1:{port} отвечает)"
+            : "процесс запущен");
+        return Task.CompletedTask;
+    }
+
+    protected override void OnStopped()
+    {
+        Note("служба остановлена");
+    }
+
     public override async Task<ServiceCheck> CheckFunctionalAsync(CancellationToken cancellationToken)
     {
         if (!IsProcessAlive)
