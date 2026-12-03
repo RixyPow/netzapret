@@ -308,8 +308,8 @@ Flowseal** — обе строки стоят в его
 [github.com/valnesfjord/tg-ws-proxy-rs](https://github.com/valnesfjord/tg-ws-proxy-rs),
 порт на Rust программы **tg-ws-proxy** того же **Flowseal**:
 [github.com/Flowseal/tg-ws-proxy](https://github.com/Flowseal/tg-ws-proxy).
-Едет как есть, исполняемым файлом выпуска 2.7.2 (`engines/tg-ws-proxy/tg-ws-proxy.exe`,
-архив сверен с их `SHA256SUMS` и `digest` GitHub; в 1.4.0–1.6.2 стоял 2.7.0); запускает его наш надзор. Список доменов
+Едет как есть, исполняемым файлом выпуска 2.7.3 (`engines/tg-ws-proxy/tg-ws-proxy.exe`,
+архив сверен с их `SHA256SUMS` и `digest` GitHub: `0115f6b3…33778d84`; в 1.6.4–1.6.7 стоял 2.7.2, в 1.4.0–1.6.2 — 2.7.0); запускает его наш надзор. Список доменов
 за Cloudflare, через которые прокси ведёт Telegram, ведёт проект Flowseal:
 прокси берёт его из `.github/cfproxy-domains.txt` репозитория tg-ws-proxy,
 а не ответил GitHub — из копии, зашитой в сам прокси.

@@ -20,10 +20,12 @@
 
 Прокси Telegram с 07.10 — [valnesfjord/tg-ws-proxy-rs](https://github.com/valnesfjord/tg-ws-proxy-rs/releases),
 порт программы [Flowseal/tg-ws-proxy](https://github.com/Flowseal/tg-ws-proxy) на Rust, MIT.
-Сборка `tg-ws-proxy-x86_64-pc-windows-gnu.zip`, распакованная с файлом `LICENSE`
-в `tools\tg-ws-proxy-rs-<версия>\`; сейчас — 2.7.2 (21.11, архив сверен с их
-`SHA256SUMS` и `digest` GitHub: `eeaa98e1…36f99546`, сам exe — `54b4c80e…0b5f2a1e`;
-до того 2.7.0 с 05.11 — `607bd2db…5bafb311`, exe `18917ecd…6801afad`).
+Сборка `tg-ws-proxy-x86_64-pc-windows-gnu.zip`, распакованная с файлами `LICENSE`
+и `LICENSE-Flowseal-tg-ws-proxy.txt` в `tools\tg-ws-proxy-rs-<версия>\`; сейчас —
+2.7.3 (04.12, архив сверен с их `SHA256SUMS` и `digest` GitHub:
+`0115f6b3…33778d84`, сам exe — `6cb96d0b…72d63fe9`; до того 2.7.2 с 21.11 —
+`eeaa98e1…36f99546`, exe `54b4c80e…0b5f2a1e`; до того 2.7.0 с 05.11 —
+`607bd2db…5bafb311`, exe `18917ecd…6801afad`).
 `tg-ws-proxy.exe` под `tools\` должен быть один: прежние лежат в своих папках
 как `tg-ws-proxy-<версия>.exe.bak`. Порт, а не оригинал: у оригинала
 под Windows есть только программа с треем и окнами, а этот консольный и встаёт
