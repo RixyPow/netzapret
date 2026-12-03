@@ -734,6 +734,168 @@ public sealed record ModAdapterDnsApplyResult(
     string? Refused,
     string Message);
 
+/// <summary>Одна строка системного файла <c>hosts</c>.</summary>
+public sealed record ModHostsEntryInfo(
+    int Line,
+    string Address,
+    IReadOnlyList<string> Names,
+    bool Enabled,
+    bool InNetZapretBlock,
+    string? Via,
+    bool WithDesync,
+    string? Note);
+
+/// <summary>Готовое решение пинов из <c>pin-solutions.yaml</c> и его состояние.</summary>
+public sealed record ModPinSolutionInfo(
+    string Id,
+    string Name,
+    int PinnedCount,
+    int TotalCount,
+    int ElsewhereCount,
+    string? Note);
+
+/// <summary>DoH-посредник для «Пина посредника».</summary>
+public sealed record ModIntermediaryInfo(
+    string Key,
+    string Name,
+    bool IsCustom,
+    string? Note);
+
+/// <summary>Полный снимок файла <c>hosts</c>, пинов NetZapret, решений и посредников.</summary>
+public sealed record ModHostsAndPinsSnapshot(
+    int TotalEntries,
+    int NetZapretPinsCount,
+    IReadOnlyList<ModHostsEntryInfo> Entries,
+    IReadOnlyList<ModPinSolutionInfo> Solutions,
+    IReadOnlyList<ModIntermediaryInfo> Intermediaries);
+
+/// <summary>Здоровье одного IP-адреса из пинов <c>hosts</c>.</summary>
+public sealed record ModPinHealthInfo(
+    string Address,
+    int NamesCount,
+    bool Alive,
+    bool Tested,
+    string? Skipped,
+    double ElapsedMs);
+
+/// <summary>Итог проверки и автозамены мёртвых пинов посредников (<c>PinRefresh</c>).</summary>
+public sealed record ModPinRefreshResultInfo(
+    int Checked,
+    IReadOnlyList<string> Changes,
+    IReadOnlyList<string> Moved,
+    IReadOnlyList<string> Reordered,
+    IReadOnlyList<string> Dead,
+    IReadOnlyList<string> Silent,
+    int Suspects,
+    string? Backup,
+    string? Error);
+
+/// <summary>Итог подбора пина для одного имени (<c>PinPicker</c>).</summary>
+public sealed record ModPinPickItemInfo(
+    string Host,
+    string? ChosenAddress,
+    string? ChosenSource,
+    string? ChosenViaKey,
+    double? LatencyMs,
+    string RejectionsSummary);
+
+/// <summary>Итог подбора пинов для списка доменов.</summary>
+public sealed record ModPinPickResultInfo(
+    bool Applied,
+    string Summary,
+    string? Backup,
+    IReadOnlyList<ModPinPickItemInfo> Picks);
+
+/// <summary>Один подобранный домен Cloudflare для TG Proxy.</summary>
+public sealed record ModTgBridgeInfo(string Domain, int LatencyMs, string? Address);
+
+/// <summary>Состояние прокси Telegram Desktop (без секрета и ссылок <c>tg://</c>).</summary>
+public sealed record ModTgProxyStatus(
+    bool Enabled,
+    bool AlwaysOn,
+    bool RunningInSupervisor,
+    bool RunningInKeeper,
+    int Port,
+    bool LanEnabled,
+    bool SocksEnabled,
+    int SocksPort,
+    bool AutoTuneEnabled,
+    bool DirectMain,
+    bool DirectOther,
+    string? WorkerDomains,
+    string LastTuneSummary,
+    DateTimeOffset? LastTuneAt,
+    bool? LastTuneDirectOk,
+    int? LastTuneDirectMs,
+    IReadOnlyList<ModTgBridgeInfo> LastTuneBridges);
+
+/// <summary>Итог автонастройки прокси Telegram (<c>TgProxyTune</c>).</summary>
+public sealed record ModTgProxyTuneResult(
+    bool Saved,
+    string Summary,
+    bool DirectOk,
+    int? DirectMs,
+    IReadOnlyList<ModTgBridgeInfo> LiveBridges);
+
+/// <summary>Сведения об одном установленном моде NetZapret.</summary>
+public sealed record ModInstalledInfo(
+    string Id,
+    string Name,
+    string Version,
+    string Author,
+    string? Description,
+    bool Enabled,
+    bool Active,
+    bool HasCode,
+    bool HashTrusted,
+    string Trust,
+    bool PendingDelete,
+    bool PendingInstall,
+    string? RuntimeError);
+
+/// <summary>Сводка полного блокчека по одному сервису каталога.</summary>
+public sealed record ModBlockCheckServiceSummary(
+    string ServiceName,
+    int Total,
+    int Open,
+    int Limited,
+    int Closed,
+    int Unknown);
+
+/// <summary>Итог полного блокчека по каталогу сервисов NetZapret.</summary>
+public sealed record ModBlockCheckReport(
+    string ProbeMode,
+    int TotalHosts,
+    int OpenCount,
+    int LimitedCount,
+    int ClosedCount,
+    int UnknownCount,
+    IReadOnlyList<ModSignatureInfo> Signatures,
+    IReadOnlyList<ModBlockCheckServiceSummary> ByService,
+    IReadOnlyList<ModProbeResult> Problems,
+    IReadOnlyList<ModProbeResult>? AllResults);
+
+/// <summary>Состояние фоновой ETW-сессии «Наблюдения».</summary>
+public sealed record ModWatchControlStatus(
+    bool Running,
+    string? Mode,
+    long TotalEvents,
+    long MatchedEvents,
+    int KnownDnsNames,
+    long DroppedEvents,
+    bool ProgramLearningEnabled,
+    IReadOnlyList<string> RecentlyLearned);
+
+/// <summary>Результат живого захвата ETW-наблюдения за указанный интервал.</summary>
+public sealed record ModWatchCaptureResult(
+    bool Ok,
+    string Message,
+    int DurationSeconds,
+    int CapturedEvents,
+    IReadOnlyList<string> Learned,
+    IReadOnlyList<string> Entries,
+    IReadOnlyList<ModWatchProgramSummary> ProgramSummaries);
+
 /// <summary>Строка замера одного DNS-провайдера.</summary>
 public sealed record ModDnsSurveyRowInfo(
     string Name,
@@ -1123,4 +1285,98 @@ public interface IModAutomation
 
     /// <summary>Проводит атомарный A/B/A-тест (A1 → B → откат к A → A2) с фиксацией IP и гарантированным откатом.</summary>
     Task<ModAbaTestResult> RunAbaTestAsync(ModAbaTestRequest request, CancellationToken cancellationToken = default);
+
+    // --- Пины и файл hosts ---
+
+    /// <summary>Читает файл <c>hosts</c>, пины NetZapret, готовые решения пинов и список DoH-посредников.</summary>
+    ModHostsAndPinsSnapshot GetHostsAndPins() => new(0, 0, [], [], []);
+
+    /// <summary>Прибивает домены к IP-адресам в блоке NetZapret файла <c>hosts</c> (с бекапом и сбросом кэша DNS).</summary>
+    Task<ModActionResult> PinHostsAsync(
+        IReadOnlyDictionary<string, IReadOnlyList<string>> entries,
+        bool withDesync = false,
+        string? viaIntermediaryKey = null,
+        string? note = null,
+        CancellationToken cancellationToken = default) =>
+        Task.FromResult(new ModActionResult(false, "Не поддерживается этой версией хоста."));
+
+    /// <summary>Снимает пины указанных доменов из блока NetZapret файла <c>hosts</c>.</summary>
+    Task<ModActionResult> UnpinHostsAsync(IReadOnlyList<string> names, CancellationToken cancellationToken = default) =>
+        Task.FromResult(new ModActionResult(false, "Не поддерживается этой версией хоста."));
+
+    /// <summary>Включает или выключает готовое решение пинов из <c>pin-solutions.yaml</c>.</summary>
+    Task<ModActionResult> SetPinSolutionAsync(string solutionId, bool enable, CancellationToken cancellationToken = default) =>
+        Task.FromResult(new ModActionResult(false, "Не поддерживается этой версией хоста."));
+
+    /// <summary>Включает, комментирует или удаляет указанные номера строк в <c>hosts</c> (с бекапом и FlushDns).</summary>
+    Task<ModActionResult> EditHostsLinesAsync(string action, IReadOnlyList<int> lineNumbers, CancellationToken cancellationToken = default) =>
+        Task.FromResult(new ModActionResult(false, "Не поддерживается этой версией хоста."));
+
+    /// <summary>Проверяет доступность адресов текущих пинов в <c>hosts</c>.</summary>
+    Task<IReadOnlyList<ModPinHealthInfo>> CheckPinsAsync(CancellationToken cancellationToken = default) =>
+        Task.FromResult<IReadOnlyList<ModPinHealthInfo>>([]);
+
+    /// <summary>Запускает штатную проверку и автозамену мёртвых пинов посредников (<c>PinRefresh</c>).</summary>
+    Task<ModPinRefreshResultInfo> RefreshPinsAsync(CancellationToken cancellationToken = default) =>
+        Task.FromResult(new ModPinRefreshResultInfo(0, [], [], [], [], [], 0, null, "Не поддерживается этой версией хоста."));
+
+    /// <summary>Подбирает живые пины для доменов через <c>PinPicker</c> и (опционально) сразу записывает их в <c>hosts</c>.</summary>
+    Task<ModPinPickResultInfo> PickPinsAsync(IReadOnlyList<string> hosts, bool apply = false, CancellationToken cancellationToken = default) =>
+        Task.FromResult(new ModPinPickResultInfo(false, "Не поддерживается этой версией хоста.", null, []));
+
+    // --- TG Proxy ---
+
+    /// <summary>Возвращает состояние и последнюю автонастройку прокси Telegram Desktop (без секрета).</summary>
+    ModTgProxyStatus GetTgProxyStatus() =>
+        new(false, false, false, false, 1443, false, false, 1080, true, false, false, null, "Не поддерживается.", null, null, null, []);
+
+    /// <summary>Запускает автонастройку прокси Telegram (<c>TgProxyTune</c>) и опционально сохраняет результат.</summary>
+    Task<ModTgProxyTuneResult> TuneTgProxyAsync(bool save = true, CancellationToken cancellationToken = default) =>
+        Task.FromResult(new ModTgProxyTuneResult(false, "Не поддерживается этой версией хоста.", false, null, []));
+
+    /// <summary>Управляет процессом TG Proxy (sync, restart, stop).</summary>
+    ModActionResult ControlTgProxy(string action) =>
+        new(false, "Не поддерживается этой версией хоста.");
+
+    // --- Моды ---
+
+    /// <summary>Возвращает список всех установленных модов NetZapret и их состояние.</summary>
+    IReadOnlyList<ModInstalledInfo> ListMods() => [];
+
+    /// <summary>Включает или выключает установленный мод (не обходя подтверждение доверия для новых .dll).</summary>
+    ModActionResult SetModEnabled(string modId, bool enabled, bool allowSelfDisable = false) =>
+        new(false, "Не поддерживается этой версией хоста.");
+
+    // --- Полный блокчек ---
+
+    /// <summary>Прогоняет полный блокчек по каталогу сервисов NetZapret с анализом почерков <c>Signatures</c>.</summary>
+    Task<ModBlockCheckReport> RunBlockCheckAsync(
+        IReadOnlyList<string>? services = null,
+        string mode = "auto",
+        int maxHosts = 60,
+        bool includeAllResults = false,
+        CancellationToken cancellationToken = default) =>
+        Task.FromResult(new ModBlockCheckReport(mode, 0, 0, 0, 0, 0, [], [], [], null));
+
+    // --- Живое «Наблюдение» (ETW) ---
+
+    /// <summary>Возвращает статус фоновой ETW-сессии «Наблюдения».</summary>
+    ModWatchControlStatus GetWatchStatus() => new(false, null, 0, 0, 0, 0, false, []);
+
+    /// <summary>Запускает фоновую ETW-сессию «Наблюдения» (с записью в <c>watch.log</c> и опциональным автопополнением программ).</summary>
+    ModActionResult StartWatch(bool enableProgramLearning = true) =>
+        new(false, "Не поддерживается этой версией хоста.");
+
+    /// <summary>Останавливает фоновую ETW-сессию «Наблюдения».</summary>
+    Task<ModActionResult> StopWatchAsync(CancellationToken cancellationToken = default) =>
+        Task.FromResult(new ModActionResult(false, "Не поддерживается этой версией хоста."));
+
+    /// <summary>Запускает ETW-наблюдение на указанное время (3..60 с), собирает живые соединения и возвращает сводку.</summary>
+    Task<ModWatchCaptureResult> CaptureWatchAsync(
+        int durationSeconds = 10,
+        string? processFilter = null,
+        string? hostFilter = null,
+        bool enableProgramLearning = true,
+        CancellationToken cancellationToken = default) =>
+        Task.FromResult(new ModWatchCaptureResult(false, "Не поддерживается этой версией хоста.", 0, 0, [], [], []));
 }

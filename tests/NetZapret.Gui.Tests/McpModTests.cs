@@ -199,8 +199,18 @@ public sealed class McpModTests
         Assert.Contains("update_settings", tools);
         Assert.Contains("aba_test", tools);
         Assert.Contains("probe_site", tools);
+        Assert.Contains("run_blockcheck", tools);
+        Assert.Contains("capture_watch", tools);
+        Assert.Contains("control_watch", tools);
         Assert.Contains("get_adapter_dns", tools);
         Assert.Contains("set_adapter_dns", tools);
+        Assert.Contains("get_hosts_and_pins", tools);
+        Assert.Contains("check_and_refresh_pins", tools);
+        Assert.Contains("manage_hosts_pins", tools);
+        Assert.Contains("get_tg_proxy_status", tools);
+        Assert.Contains("control_tg_proxy", tools);
+        Assert.Contains("list_mods", tools);
+        Assert.Contains("set_mod_enabled", tools);
         Assert.Contains("control_engines", tools);
         Assert.Contains("manage_snapshots", tools);
     }
@@ -236,6 +246,26 @@ public sealed class McpModTests
         var setAdapterDenied = await handler.HandleJsonAsync("""{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"set_adapter_dns","arguments":{"mode":"Resolver"}}}""", CancellationToken.None);
         Assert.True(JsonNode.Parse(setAdapterDenied!)!["result"]!["isError"]!.GetValue<bool>());
         Assert.Null(api.LastAdapterDnsMode);
+
+        // Новые права: чтение hosts/tg/mods разрешено, а правки hosts/модов/старт watch и блокчек — запрещены.
+        foreach (var readTool in new[] { "get_hosts_and_pins", "get_tg_proxy_status", "list_mods" })
+        {
+            var r = await handler.HandleJsonAsync("{\"jsonrpc\":\"2.0\",\"id\":10,\"method\":\"tools/call\",\"params\":{\"name\":\"" + readTool + "\",\"arguments\":{}}}", CancellationToken.None);
+            Assert.False(JsonNode.Parse(r!)!["result"]!["isError"]!.GetValue<bool>());
+        }
+
+        foreach (var denied in new[]
+        {
+            """{"jsonrpc":"2.0","id":11,"method":"tools/call","params":{"name":"run_blockcheck","arguments":{}}}""",
+            """{"jsonrpc":"2.0","id":12,"method":"tools/call","params":{"name":"capture_watch","arguments":{"durationSeconds":5}}}""",
+            """{"jsonrpc":"2.0","id":13,"method":"tools/call","params":{"name":"manage_hosts_pins","arguments":{"action":"unpin","names":["example.com"]}}}""",
+            """{"jsonrpc":"2.0","id":14,"method":"tools/call","params":{"name":"set_mod_enabled","arguments":{"modId":"molt","enabled":false}}}""",
+            """{"jsonrpc":"2.0","id":15,"method":"tools/call","params":{"name":"control_watch","arguments":{"action":"start"}}}""",
+        })
+        {
+            var r = await handler.HandleJsonAsync(denied, CancellationToken.None);
+            Assert.True(JsonNode.Parse(r!)!["result"]!["isError"]!.GetValue<bool>());
+        }
     }
 
     [Fact]

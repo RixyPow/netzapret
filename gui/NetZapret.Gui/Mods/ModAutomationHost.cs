@@ -26,7 +26,7 @@ namespace NetZapret.Gui.Mods;
 /// свои списки, Game Filter, фейки, пулы Selective Routing, DNS и движки) —
 /// строго без раскрытия ссылок подписок, ключей VPN и учётных данных.
 /// </remarks>
-internal sealed class ModAutomationHost : IModAutomation, IDisposable
+internal sealed partial class ModAutomationHost : IModAutomation, IDisposable
 {
     private readonly Action<string> _log;
     private readonly ConfigSnapshotStore _snapshots;
@@ -2215,7 +2215,14 @@ internal sealed class ModAutomationHost : IModAutomation, IDisposable
                     return (true, "Движки были остановлены — перезапуск пропущен.");
 
                 var outcome = await EngineControl.RestartAsync(who, ct).ConfigureAwait(false);
-                return (outcome.Ok, outcome.Message);
+                if (!outcome.Ok)
+                    return (false, outcome.Message);
+
+                // EngineControl.RestartAsync возвращается сразу после регистрации процесса
+                // супервизора, до запуска всех служб (sing-box + winws2 + службы модов занимают 4–8 с).
+                // Ждём живого файла состояния, чтобы фазы B и A2 мерили уже поднятый обход.
+                await WaitSupervisorReadyAsync(TimeSpan.FromSeconds(20), ct).ConfigureAwait(false);
+                return (true, outcome.Message);
             },
             probeHostAsync: async (host, pinnedIp, ct) =>
             {
@@ -2256,8 +2263,22 @@ internal sealed class ModAutomationHost : IModAutomation, IDisposable
 
     public void Dispose()
     {
+        DisposeWatch();
         _snapshots.Dispose();
         _serverProbeGate.Dispose();
+    }
+
+    private static async Task WaitSupervisorReadyAsync(TimeSpan timeout, CancellationToken cancellationToken)
+    {
+        var deadline = DateTime.UtcNow + timeout;
+        while (DateTime.UtcNow < deadline && !cancellationToken.IsCancellationRequested)
+        {
+            var state = SupervisorState.Load(SupervisorState.DefaultPath);
+            if (state is not null && state.IsSupervisorAlive() && state.Services.Count > 0)
+                return;
+
+            await Task.Delay(300, cancellationToken).ConfigureAwait(false);
+        }
     }
 
     // -------------------------------------------------------------------------
