@@ -32,6 +32,9 @@ internal sealed record BuildOutcome(bool Ok, string Message, string? Warning = n
 /// </remarks>
 internal static class TunnelConfig
 {
+    private static readonly IReadOnlyDictionary<string, IReadOnlyList<ModActiveKey>> EmptyActiveProtocolKeys =
+        new Dictionary<string, IReadOnlyList<ModActiveKey>>(StringComparer.OrdinalIgnoreCase);
+
     public static async Task<BuildOutcome> BuildAsync(
         AppSettings settings,
         CancellationToken cancellationToken,
@@ -44,6 +47,7 @@ internal static class TunnelConfig
         // держал бы TUN, не умея никуда доставить.
         if (!settings.HasTunnelExit && modExits.Count == 0)
         {
+            Mods.ModRuntime.Current.PrepareActiveProtocolKeys(EmptyActiveProtocolKeys);
             return new BuildOutcome(false,
                 "Ни подписки, ни WARP — заворачивать трафик некуда. "
                 + "Добавьте ссылку в разделе «VPN» либо включите там же бесплатный WARP.");
@@ -104,7 +108,10 @@ internal static class TunnelConfig
                     var subProblem = string.Join("; ", pool.Parts.Select(p => $"«{p.Source.Name}» — {p.Error ?? "пусто"}"));
 
                     if (modExits.Count == 0)
+                    {
+                        Mods.ModRuntime.Current.PrepareActiveProtocolKeys(EmptyActiveProtocolKeys);
                         return new BuildOutcome(false, "Конфиг не собрался: ни подписки, ни ключи не дали серверов: " + subProblem + ".");
+                    }
 
                     Journal.Write("подписка", $"подписки не дали серверов ({subProblem}), собираю конфиг с выходами модов");
                 }
@@ -136,22 +143,68 @@ internal static class TunnelConfig
 
             var baseServers = Warp.TunnelExits(settings, fromSubscription);
             var modMapped = MapModExits(modExits, baseServers.Select(s => s.Tag));
-            var servers = (IReadOnlyList<ProxyServer>)[.. baseServers, .. modMapped.Servers];
-            var modServerTags = modMapped.Servers.Select(s => s.Tag).ToHashSet(StringComparer.Ordinal);
 
             var preferredServerTag = Warp.PreferredExit(settings);
             if (string.IsNullOrWhiteSpace(preferredServerTag) && modMapped.PreferredTag is not null)
                 preferredServerTag = modMapped.PreferredTag;
 
-            if (modMapped.Servers.Count > 0)
+            int[] baseBusyPorts =
+            [
+                settings.LocalProxyPort,
+                settings.TelegramProxyPort,
+                TgWsProxy.SocksPort(settings.TelegramProxySocksPort, settings.TelegramProxyPort),
+                .. modExits.Select(e => e.Port),
+            ];
+
+            // Ключи пользовательских протоколов модов (RegisterProtocol) включаются в конфиг
+            // и поднимают свой клиентский процесс ТОЛЬКО когда реально выбраны/задействованы —
+            // иначе при другом VPN, WARP или десинке параллельный второй VPN не запускается.
+            var resolvedProtocols = ResolveActiveModProtocolServers(
+                baseServers,
+                preferredServerTag,
+                ruleSet,
+                settings.EnginePools,
+                settings.LocalProxyActive ? settings.LocalProxyServer : null,
+                settings.AutoPickExcluded,
+                modMapped.Servers.Count,
+                Mods.ModRuntime.Current.IsProtocolIncludedInAutoPick,
+                baseBusyPorts);
+
+            Mods.ModRuntime.Current.PrepareActiveProtocolKeys(resolvedProtocols.ActiveByScheme);
+
+            var servers = (IReadOnlyList<ProxyServer>)[.. resolvedProtocols.Servers, .. modMapped.Servers];
+            var modServerTags = modMapped.Servers.Select(s => s.Tag)
+                .Concat(resolvedProtocols.ActiveTags)
+                .ToHashSet(StringComparer.Ordinal);
+
+            var bypassProcessNames = modMapped.BypassProcessNames
+                .Concat(resolvedProtocols.BypassProcessNames)
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .ToList();
+            var bypassIps = modMapped.BypassIps
+                .Concat(resolvedProtocols.BypassIps)
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .ToList();
+            var bypassDomains = modMapped.BypassDomains
+                .Concat(resolvedProtocols.BypassDomains)
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .ToList();
+
+            if (modMapped.Servers.Count > 0 || resolvedProtocols.ActiveTags.Count > 0 || resolvedProtocols.InactiveCount > 0)
             {
-                var exitDesc = string.Join(", ", modMapped.Servers.Select(s =>
-                    $"{s.Tag} ({s.Host}:{s.Port}{(s.Tag == modMapped.PreferredTag ? ", по умолчанию" : string.Empty)})"));
-                var procDesc = modMapped.BypassProcessNames.Count > 0
-                    ? string.Join(", ", modMapped.BypassProcessNames)
-                    : "нет";
+                var activeParts = modMapped.Servers
+                    .Select(s => $"{s.Tag} ({s.Host}:{s.Port}{(s.Tag == modMapped.PreferredTag ? ", по умолчанию" : string.Empty)})")
+                    .Concat(resolvedProtocols.ActiveByScheme.SelectMany(kv =>
+                        kv.Value.Select(k => $"{k.Tag} [{kv.Key}, порт {k.LocalPort}]")))
+                    .ToList();
+
+                var exitDesc = activeParts.Count > 0 ? string.Join(", ", activeParts) : "не задействованы";
+                var procDesc = bypassProcessNames.Count > 0 ? string.Join(", ", bypassProcessNames) : "нет";
+                var idleNote = resolvedProtocols.InactiveCount > 0
+                    ? $"; в ожидании (не выбраны): {resolvedProtocols.InactiveCount}"
+                    : string.Empty;
                 Journal.Write("моды",
-                    $"выходы туннеля в sing-box: {exitDesc}; обход процессов: {procDesc}; обход IP: {modMapped.BypassIps.Count}, доменов: {modMapped.BypassDomains.Count}");
+                    $"выходы модов в sing-box: {exitDesc}{idleNote}; обход процессов: {procDesc}; обход IP: {bypassIps.Count}, доменов: {bypassDomains.Count}");
             }
 
             var capture = AddressListReader.Expand(ruleSet.CaptureEntries, zapretRoot, out _);
@@ -243,10 +296,8 @@ internal static class TunnelConfig
             // портов: если 9090 или 21090 попал туда, sing-box падает с WSAEACCES (#85).
             int[] busyPorts =
             [
-                settings.LocalProxyPort,
-                settings.TelegramProxyPort,
-                TgWsProxy.SocksPort(settings.TelegramProxySocksPort, settings.TelegramProxyPort),
-                .. modExits.Select(e => e.Port),
+                .. baseBusyPorts,
+                .. resolvedProtocols.AllocatedPorts,
             ];
             bool singBoxRunning = SingBoxRunning();
             int clashPort = EnginePorts.Pick(TunnelStatus.DefaultClashPort, settings.ProxyConfigPath, busyPorts,
@@ -272,9 +323,9 @@ internal static class TunnelConfig
                 DnsServerPort = settings.DnsCryptActive is not null ? DnsCrypt.Port : null,
                 DnsCrypt = settings.DnsCryptActive is not null,
                 TelegramProxy = settings.TelegramProxy,
-                DirectProcessNames = modMapped.BypassProcessNames,
-                DirectBypassIps = modMapped.BypassIps,
-                DirectBypassDomains = modMapped.BypassDomains,
+                DirectProcessNames = bypassProcessNames,
+                DirectBypassIps = bypassIps,
+                DirectBypassDomains = bypassDomains,
                 RouterDns = settings.UseRouterDns,
                 RouterDnsInterface = routerDns.Interface?.Name,
 
@@ -413,6 +464,9 @@ internal static class TunnelConfig
     /// </remarks>
     public static BuildOutcome BuildDnsOnly(AppSettings settings)
     {
+        // При работе «только DNS» клиентские процессы модов-протоколов не нужны.
+        Mods.ModRuntime.Current.PrepareActiveProtocolKeys(EmptyActiveProtocolKeys);
+
         try
         {
             var requestedDns = settings;
@@ -737,31 +791,7 @@ internal static class TunnelConfig
             }
 
             if (exit.BypassHosts is not null)
-            {
-                foreach (var raw in exit.BypassHosts)
-                {
-                    if (string.IsNullOrWhiteSpace(raw))
-                        continue;
-
-                    var candidate = raw.Trim();
-
-                    if (candidate.Contains("://", StringComparison.Ordinal)
-                        && Uri.TryCreate(candidate, UriKind.Absolute, out var uri)
-                        && !string.IsNullOrWhiteSpace(uri.Host))
-                    {
-                        candidate = uri.Host.Trim('[', ']');
-                    }
-
-                    if (IsIpOrCidr(candidate))
-                    {
-                        ips.Add(candidate);
-                    }
-                    else if (IsValidDomain(candidate))
-                    {
-                        domains.Add(candidate);
-                    }
-                }
-            }
+                AddBypassHosts(exit.BypassHosts, ips, domains);
         }
 
         return new MappedModExits(
@@ -770,6 +800,223 @@ internal static class TunnelConfig
             processes.Distinct(StringComparer.OrdinalIgnoreCase).ToList(),
             ips.Distinct(StringComparer.OrdinalIgnoreCase).ToList(),
             domains.Distinct(StringComparer.OrdinalIgnoreCase).ToList());
+    }
+
+    internal sealed record ResolvedModProtocols(
+        IReadOnlyList<ProxyServer> Servers,
+        IReadOnlySet<string> ActiveTags,
+        IReadOnlyDictionary<string, IReadOnlyList<ModActiveKey>> ActiveByScheme,
+        IReadOnlyList<string> BypassProcessNames,
+        IReadOnlyList<string> BypassIps,
+        IReadOnlyList<string> BypassDomains,
+        IReadOnlyList<int> AllocatedPorts,
+        int InactiveCount);
+
+    /// <summary>
+    /// Отбирает только реально задействованные ключи пользовательских протоколов модов
+    /// (<see cref="ProxyServer.CustomProtocolScheme"/>) и распределяет для них локальные порты SOCKS5.
+    /// Невыбранные ключи исключаются из конфига и не поднимают фоновые процессы.
+    /// </summary>
+    internal static ResolvedModProtocols ResolveActiveModProtocolServers(
+        IReadOnlyList<ProxyServer> baseServers,
+        string? preferredServerTag,
+        RuleSet ruleSet,
+        IReadOnlyList<ServerPool> pools,
+        string? localProxyServer,
+        IReadOnlyList<string> autoPickExcluded,
+        int standaloneModExitCount,
+        Func<string, bool> isProtocolIncludedInAutoPick,
+        IEnumerable<int>? reservedPorts = null)
+    {
+        if (!baseServers.Any(s => s.CustomProtocolScheme is not null))
+        {
+            return new ResolvedModProtocols(
+                baseServers,
+                new HashSet<string>(StringComparer.Ordinal),
+                EmptyActiveProtocolKeys,
+                [],
+                [],
+                [],
+                [],
+                0);
+        }
+
+        var explicitTags = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var referencedPoolIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        void CollectServerRef(string? serverRef)
+        {
+            if (string.IsNullOrWhiteSpace(serverRef))
+                return;
+
+            var trimmed = serverRef.Trim();
+            if (ServerPools.IdOf(trimmed) is { } poolId)
+                referencedPoolIds.Add(poolId);
+            else if (!string.Equals(trimmed, "auto", StringComparison.OrdinalIgnoreCase))
+                explicitTags.Add(trimmed);
+        }
+
+        CollectServerRef(preferredServerTag);
+        CollectServerRef(ruleSet.DefaultServer);
+        CollectServerRef(localProxyServer);
+
+        foreach (var rule in ruleSet.Rules)
+        {
+            if (rule.Enabled && !rule.Off && rule.Mode == RoutingMode.Proxy)
+                CollectServerRef(rule.Server);
+        }
+
+        foreach (var pool in pools)
+        {
+            if (!referencedPoolIds.Contains(pool.Id))
+                continue;
+
+            if (!string.IsNullOrWhiteSpace(pool.Preferred))
+            {
+                explicitTags.Add(pool.Preferred.Trim());
+            }
+            else
+            {
+                foreach (var tag in pool.Servers)
+                {
+                    if (!string.IsNullOrWhiteSpace(tag))
+                        explicitTags.Add(tag.Trim());
+                }
+            }
+        }
+
+        int regularCount = baseServers.Count(s => s.CustomProtocolScheme is null);
+        bool noOtherExits = regularCount == 0 && standaloneModExitCount == 0;
+        var excluded = autoPickExcluded.ToHashSet(StringComparer.Ordinal);
+        bool anyCustomNotExcluded = baseServers.Any(s =>
+            s.CustomProtocolScheme is not null && !excluded.Contains(s.Tag));
+
+        var usedPorts = new HashSet<int>(reservedPorts ?? []);
+        var keptServers = new List<ProxyServer>(baseServers.Count);
+        var activeTags = new HashSet<string>(StringComparer.Ordinal);
+        var activeByScheme = new Dictionary<string, List<ModActiveKey>>(StringComparer.OrdinalIgnoreCase);
+        var processes = new List<string>();
+        var ips = new List<string>();
+        var domains = new List<string>();
+        var allocatedPorts = new List<int>();
+        int inactiveCount = 0;
+
+        foreach (var server in baseServers)
+        {
+            var scheme = server.CustomProtocolScheme;
+            if (scheme is null)
+            {
+                keptServers.Add(server);
+                continue;
+            }
+
+            bool isExplicit = explicitTags.Contains(server.Tag);
+            bool inAutoPick = string.IsNullOrWhiteSpace(preferredServerTag)
+                && !excluded.Contains(server.Tag)
+                && isProtocolIncludedInAutoPick(scheme);
+            bool fallbackSole = noOtherExits
+                && (!excluded.Contains(server.Tag) || !anyCustomNotExcluded);
+
+            if (!isExplicit && !inAutoPick && !fallbackSole)
+            {
+                inactiveCount++;
+                continue;
+            }
+
+            int assignedPort = AllocateModLocalPort(server.Port, usedPorts);
+            usedPorts.Add(assignedPort);
+            allocatedPorts.Add(assignedPort);
+
+            var effective = assignedPort == server.Port
+                ? server
+                : server with { Port = (ushort)assignedPort };
+
+            keptServers.Add(effective);
+            activeTags.Add(effective.Tag);
+
+            foreach (var proc in effective.CustomBypassProcessNames)
+            {
+                if (!string.IsNullOrWhiteSpace(proc))
+                    processes.Add(proc.Trim());
+            }
+
+            AddBypassHosts(effective.CustomBypassHosts, ips, domains);
+
+            if (!string.IsNullOrWhiteSpace(effective.CustomRawKey))
+            {
+                if (!activeByScheme.TryGetValue(scheme, out var list))
+                {
+                    list = [];
+                    activeByScheme[scheme] = list;
+                }
+
+                list.Add(new ModActiveKey(
+                    effective.Tag,
+                    effective.CustomRawKey,
+                    assignedPort,
+                    string.IsNullOrEmpty(effective.Credential) ? null : effective.Credential,
+                    effective.Password));
+            }
+        }
+
+        var readonlyByScheme = activeByScheme.ToDictionary(
+            kv => kv.Key,
+            kv => (IReadOnlyList<ModActiveKey>)kv.Value,
+            StringComparer.OrdinalIgnoreCase);
+
+        return new ResolvedModProtocols(
+            keptServers,
+            activeTags,
+            readonlyByScheme,
+            processes.Distinct(StringComparer.OrdinalIgnoreCase).ToList(),
+            ips.Distinct(StringComparer.OrdinalIgnoreCase).ToList(),
+            domains.Distinct(StringComparer.OrdinalIgnoreCase).ToList(),
+            allocatedPorts,
+            inactiveCount);
+    }
+
+    private static int AllocateModLocalPort(int preferredPort, HashSet<int> usedPorts)
+    {
+        int start = preferredPort is >= 1024 and <= 65535 ? preferredPort : 10818;
+
+        for (int offset = 0; offset < 50000; offset++)
+        {
+            int candidate = start + offset;
+            if (candidate > 65535)
+                candidate = 1024 + (candidate - 65536);
+
+            if (!usedPorts.Contains(candidate))
+                return candidate;
+        }
+
+        return start;
+    }
+
+    private static void AddBypassHosts(IEnumerable<string> hosts, List<string> ips, List<string> domains)
+    {
+        foreach (var raw in hosts)
+        {
+            if (string.IsNullOrWhiteSpace(raw))
+                continue;
+
+            var candidate = raw.Trim();
+
+            if (candidate.Contains("://", StringComparison.Ordinal)
+                && Uri.TryCreate(candidate, UriKind.Absolute, out var uri)
+                && !string.IsNullOrWhiteSpace(uri.Host))
+            {
+                candidate = uri.Host.Trim('[', ']');
+            }
+
+            if (IsIpOrCidr(candidate))
+            {
+                ips.Add(candidate);
+            }
+            else if (IsValidDomain(candidate))
+            {
+                domains.Add(candidate);
+            }
+        }
     }
 
     private static bool IsIpOrCidr(string candidate)

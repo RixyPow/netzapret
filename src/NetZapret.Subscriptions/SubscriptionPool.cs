@@ -494,7 +494,8 @@ public static class SubscriptionPool
         server.ObfsType, server.ObfsPassword, server.HopPorts,
         server.PeerPublicKey, server.PreSharedKey,
         server.LocalAddresses.Count > 0 ? string.Join(",", server.LocalAddresses) : null,
-        server.AmneziaOptions);
+        server.AmneziaOptions,
+        server.CustomProtocolScheme, server.CustomKeyIdentity);
 
     private static string Name(ProxyServer server) =>
         string.IsNullOrWhiteSpace(server.Tag) ? $"{server.Host}:{server.Port}" : server.Tag.Trim();

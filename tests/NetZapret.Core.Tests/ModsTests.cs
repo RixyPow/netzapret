@@ -1232,6 +1232,77 @@ public sealed class ModsTests : IDisposable
         Assert.Contains("Процессы мимо TUN (direct): demo-proto.exe", summary, StringComparison.Ordinal);
     }
 
+    [Fact]
+    public void CustomKeyProtocolsRegistersSchemeRejectsBuiltInAndIntegratesWithKeyRingAndPool()
+    {
+        // Встроенные схемы и некорректные имена отклоняются.
+        Assert.False(CustomKeyProtocols.Register("vless", _ => (null, "err")));
+        Assert.False(CustomKeyProtocols.Register("https", _ => (null, "err")));
+        Assert.False(CustomKeyProtocols.Register("wireguard", _ => (null, "err")));
+        Assert.False(CustomKeyProtocols.Register("bad scheme!", _ => (null, "err")));
+
+        const string scheme = "xproto-test";
+        try
+        {
+            Assert.True(CustomKeyProtocols.Register(scheme, raw =>
+            {
+                if (!Uri.TryCreate(raw, UriKind.Absolute, out var uri))
+                    return (null, "bad uri");
+
+                var name = uri.Fragment.TrimStart('#');
+                return (new ProxyServer
+                {
+                    Protocol = ProxyProtocol.Socks,
+                    SocksVersion = "5",
+                    Tag = string.IsNullOrEmpty(name) ? uri.Host : name,
+                    Host = "127.0.0.1",
+                    Port = 10818,
+                    Credential = string.Empty,
+                    CustomProtocolScheme = scheme,
+                    CustomProtocolName = "XProto",
+                    CustomTransportLabel = "Reality · Edge",
+                    CustomDisplayAddress = $"{uri.Host}:{uri.Port}",
+                    CustomRawKey = raw.Trim(),
+                    CustomKeyIdentity = uri.UserInfo + "@" + uri.Host,
+                }, null);
+            }));
+
+            var keyA = $"{scheme}://alpha@node-a.example.test:443#Node-A";
+            var keyB = $"{scheme}://beta@node-b.example.test:443#Node-B";
+            var keyACopy = $"{scheme}://alpha@node-a.example.test:443#Node-A-Duplicate";
+
+            Assert.True(KeyRing.IsKey(keyA));
+            Assert.True(KeyRing.IsKey(keyB));
+
+            var split = KeyRing.Split(keyA + "\n" + keyB + "\n" + keyACopy);
+            Assert.Equal(3, split.Count);
+
+            var (servers, errors) = KeyRing.Parse(split);
+            Assert.Empty(errors);
+            Assert.Equal(3, servers.Count);
+
+            var srvA = servers[0].Server;
+            var srvB = servers[1].Server;
+            Assert.Equal("XProto", srvA.ProtocolName);
+            Assert.Equal("Reality · Edge", srvA.CustomTransportLabel);
+            Assert.Equal("node-a.example.test:443", srvA.CustomDisplayAddress);
+            Assert.False(srvA.IsMeasurable);
+
+            // Два разных ключа одного пользовательского протокола (с одинаковым локальным 127.0.0.1:10818)
+            // НЕ считаются копиями, а совпавший CustomKeyIdentity распознаётся как копия.
+            var copies = SubscriptionPool.Copies([("Отдельные ключи", servers.Select(k => k.Server).ToList())]);
+            Assert.Null(copies[0][0]);
+            Assert.Null(copies[0][1]);
+            Assert.Equal(srvA.Tag, copies[0][2]);
+        }
+        finally
+        {
+            CustomKeyProtocols.Unregister(scheme);
+        }
+
+        Assert.False(KeyRing.IsKey($"{scheme}://alpha@node-a.example.test:443#Node-A"));
+    }
+
     private static string FindRepoTheme(string id)
     {
         for (var dir = new DirectoryInfo(AppContext.BaseDirectory); dir is not null; dir = dir.Parent)

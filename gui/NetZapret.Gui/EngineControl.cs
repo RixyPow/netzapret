@@ -177,6 +177,12 @@ internal static class EngineControl
                 note = built.Message + " Запускаю с ранее собранным конфигом. ";
             }
         }
+        else
+        {
+            // В режиме без туннеля («Десинк») клиентские процессы модов-протоколов не нужны.
+            Mods.ModRuntime.Current.PrepareActiveProtocolKeys(
+                new Dictionary<string, IReadOnlyList<ModApi.ModActiveKey>>(StringComparer.OrdinalIgnoreCase));
+        }
 
         // При одном десинке и DNS «через туннель» — движок только ради DNS
         // (AppSettings.NeedsDnsEngine). Не собрался — десинк поднимается без

@@ -152,6 +152,29 @@ public interface IModContext
     }
 
     /// <summary>
+    /// Регистрирует собственную схему ключей (<c>scheme://…</c>) для вкладки «VPN» («Отдельные ключи»).
+    /// Ключи можно добавлять через «+ Добавить» / Ctrl+V / QR-код и выбирать вручную,
+    /// не запуская параллельный клиент, пока выбран другой VPN.
+    /// </summary>
+    void RegisterProtocol(ModProtocolHandler handler)
+    {
+    }
+
+    /// <summary>
+    /// Добавляет ключ в папку «Отдельные ключи» на вкладке «VPN» (и включает её в работу).
+    /// </summary>
+    bool AddVpnKey(string rawKey, out string message)
+    {
+        message = "Не поддерживается этой версией хоста.";
+        return false;
+    }
+
+    /// <summary>
+    /// Возвращает сохранённые в «Отдельных ключах» ключи указанной схемы (например, <c>"myproto"</c>).
+    /// </summary>
+    IReadOnlyList<string> GetVpnKeys(string scheme) => [];
+
+    /// <summary>
     /// Регистрирует внешний процесс-службу под присмотр супервизора (<c>--supervisor</c>).
     /// Для правки аргументов <c>winws2</c> и фоновых задач реализуйте <see cref="ISupervisorMod"/>
     /// с флагом <c>"runInSupervisor": true</c> в <c>mod.json</c>.

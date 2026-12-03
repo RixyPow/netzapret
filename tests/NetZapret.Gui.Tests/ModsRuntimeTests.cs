@@ -931,4 +931,108 @@ public sealed class ModsRuntimeTests
             try { Directory.Delete(temp, recursive: true); } catch (Exception) { }
         }
     }
+
+    [Fact]
+    public void ResolveActiveModProtocolServersExcludesUnselectedAndActivatesSelectedOrPooled()
+    {
+        var vless = new ProxyServer
+        {
+            Protocol = ProxyProtocol.Vless,
+            Tag = "VLESS — Германия",
+            Host = "198.51.100.1",
+            Port = 443,
+            Credential = "11111111-1111-1111-1111-111111111111",
+            Security = "tls",
+            Transport = "tcp",
+        };
+
+        var custom1 = new ProxyServer
+        {
+            Protocol = ProxyProtocol.Socks,
+            SocksVersion = "5",
+            Tag = "Custom-1",
+            Host = "127.0.0.1",
+            Port = 10818,
+            Credential = "u1",
+            Password = "p1",
+            CustomProtocolScheme = "xproto",
+            CustomProtocolName = "XProto",
+            CustomRawKey = "xproto://k1@vps1.example.test:443#Custom-1",
+            CustomKeyIdentity = "id1",
+            CustomBypassProcessNames = ["xproto.exe"],
+            CustomBypassHosts = ["198.51.100.20", "vps1.example.test"],
+        };
+
+        var custom2 = new ProxyServer
+        {
+            Protocol = ProxyProtocol.Socks,
+            SocksVersion = "5",
+            Tag = "Custom-2",
+            Host = "127.0.0.1",
+            Port = 10818,
+            Credential = "u2",
+            Password = "p2",
+            CustomProtocolScheme = "xproto",
+            CustomProtocolName = "XProto",
+            CustomRawKey = "xproto://k2@vps2.example.test:443#Custom-2",
+            CustomKeyIdentity = "id2",
+            CustomBypassProcessNames = ["xproto.exe"],
+            CustomBypassHosts = ["https://edge.example.test/ws"],
+        };
+
+        var allServers = new[] { vless, custom1, custom2 };
+        var emptyRules = new RuleSet { Rules = [], DefaultMode = RoutingMode.Proxy, Operating = OperatingMode.ProxyAll };
+
+        // 1. Выбран обычный сервер — оба ключа мода-протокола исключены (нет второго параллельного VPN).
+        var whenVless = TunnelConfig.ResolveActiveModProtocolServers(
+            allServers, "VLESS — Германия", emptyRules, [], null, [], 0, _ => false, [10808]);
+        Assert.Equal(["VLESS — Германия"], whenVless.Servers.Select(s => s.Tag).ToArray());
+        Assert.Empty(whenVless.ActiveByScheme);
+        Assert.Equal(2, whenVless.InactiveCount);
+
+        // 2. Автоподбор с выключенным IncludeInAutoPick и наличием обычного сервера — ключи мода не запускаются.
+        var whenAutoOff = TunnelConfig.ResolveActiveModProtocolServers(
+            allServers, null, emptyRules, [], null, [], 0, _ => false, [10808]);
+        Assert.Empty(whenAutoOff.ActiveByScheme);
+        Assert.Equal(2, whenAutoOff.InactiveCount);
+
+        // 3. Автоподбор с включённым IncludeInAutoPick — запускаются неисключённые ключи с разными портами.
+        var whenAutoOn = TunnelConfig.ResolveActiveModProtocolServers(
+            allServers, null, emptyRules, [], null, ["Custom-2"], 0, _ => true, [10818]);
+        var autoActive = Assert.Single(whenAutoOn.ActiveByScheme["xproto"]);
+        Assert.Equal("Custom-1", autoActive.Tag);
+        Assert.Equal(10819, autoActive.LocalPort); // 10818 был в reservedPorts → сдвинулся на 10819
+
+        // 4. Явный выбор одного ключа мода — активен только он, собраны bypass-процессы, IP и домены.
+        var whenPinned = TunnelConfig.ResolveActiveModProtocolServers(
+            allServers, "Custom-1", emptyRules, [], null, [], 0, _ => false, [10808]);
+        var pinnedKey = Assert.Single(whenPinned.ActiveByScheme["xproto"]);
+        Assert.Equal("Custom-1", pinnedKey.Tag);
+        Assert.Equal(10818, pinnedKey.LocalPort);
+        Assert.Equal(1, whenPinned.InactiveCount);
+        Assert.Equal(["xproto.exe"], whenPinned.BypassProcessNames);
+        Assert.Contains("198.51.100.20", whenPinned.BypassIps);
+        Assert.Contains("vps1.example.test", whenPinned.BypassDomains);
+
+        // 5. Selective Routing: пул с автоподбором, на который ссылается правило, активирует ключ мода,
+        //    а два одновременно активных ключа получают разные порты (10818 и 10819).
+        var pool = new ServerPool("pool1", "Особый", ["Custom-2"], Preferred: null);
+        var pooledRules = new RuleSet
+        {
+            Rules = [new RoutingRule { Match = MatchKind.Domain, Value = "special.test", Mode = RoutingMode.Proxy, Server = ServerPools.RuleServer("pool1") }],
+            DefaultMode = RoutingMode.Proxy,
+            Operating = OperatingMode.Selective,
+        };
+        var whenPooled = TunnelConfig.ResolveActiveModProtocolServers(
+            allServers, "Custom-1", pooledRules, [pool], null, [], 0, _ => false, [10808]);
+        Assert.Equal(2, whenPooled.ActiveByScheme["xproto"].Count);
+        Assert.Equal(10818, whenPooled.ActiveByScheme["xproto"][0].LocalPort);
+        Assert.Equal(10819, whenPooled.ActiveByScheme["xproto"][1].LocalPort);
+        Assert.Contains("edge.example.test", whenPooled.BypassDomains);
+
+        // 6. Если других серверов нет вообще — ключи мода-протокола активируются как единственный выход.
+        var whenSole = TunnelConfig.ResolveActiveModProtocolServers(
+            [custom1], null, emptyRules, [], null, [], 0, _ => false, [10808]);
+        Assert.Single(whenSole.ActiveByScheme["xproto"]);
+    }
 }

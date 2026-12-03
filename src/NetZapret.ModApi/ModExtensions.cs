@@ -223,6 +223,91 @@ public sealed record ModTunnelExit
     public IReadOnlyList<string> BypassHosts { get; init; } = [];
 }
 
+/// <summary>
+/// Разобранный ключ пользовательского протокола мода (отображается в папке
+/// «Отдельные ключи» на вкладке «VPN» наравне с VLESS/Trojan/WireGuard).
+/// </summary>
+public sealed record ModParsedKey
+{
+    /// <summary>Отображаемое имя сервера (из фрагмента <c>#Имя</c> или адреса).</summary>
+    public required string Name { get; init; }
+
+    /// <summary>Короткое название протокола для колонки на вкладке «VPN» (например, <c>"MyProto"</c>).</summary>
+    public required string ProtocolName { get; init; }
+
+    /// <summary>Подпись транспорта/эшелонов для карточки сервера (например, <c>"Reality · Edge"</c>).</summary>
+    public string? TransportLabel { get; init; }
+
+    /// <summary>
+    /// Отображаемый адрес сервера в списке на вкладке «VPN» (например, <c>"vps.example.com:443"</c>);
+    /// если не задан, показывается <c>LocalHost:LocalPort</c>. Не влияет на подключение <c>sing-box</c>.
+    /// </summary>
+    public string? DisplayAddress { get; init; }
+
+    /// <summary>Адрес локального SOCKS5-прокси клиента мода (по умолчанию <c>"127.0.0.1"</c>).</summary>
+    public string LocalHost { get; init; } = "127.0.0.1";
+
+    /// <summary>Предпочитаемый локальный TCP-порт SOCKS5 (1..65535). При нескольких активных ключах хост сдвинет занятый порт автоматически.</summary>
+    public required int LocalPort { get; init; }
+
+    /// <summary>Необязательный логин локального SOCKS5.</summary>
+    public string? LocalUsername { get; init; }
+
+    /// <summary>Необязательный пароль локального SOCKS5.</summary>
+    public string? LocalPassword { get; init; }
+
+    /// <summary>Имена клиентских процессов мода (например, <c>["myproto.exe"]</c>) для обхода TUN.</summary>
+    public IReadOnlyList<string> BypassProcessNames { get; init; } = [];
+
+    /// <summary>Внешние IP/подсети или домены серверов этого ключа (VPS, Edge, Relay) для обхода TUN и bootstrap DNS.</summary>
+    public IReadOnlyList<string> BypassHosts { get; init; } = [];
+}
+
+/// <summary>
+/// Ключ протокола мода, реально выбранный в работу в текущем запуске движков.
+/// </summary>
+/// <param name="Tag">Итоговый тег сервера в <c>sing-box</c>.</param>
+/// <param name="RawKey">Исходная строка ключа (<c>scheme://…</c>) — секрет, не логировать.</param>
+/// <param name="LocalPort">Назначенный хостом свободный локальный порт SOCKS5.</param>
+/// <param name="LocalUsername">Логин локального SOCKS5.</param>
+/// <param name="LocalPassword">Пароль локального SOCKS5.</param>
+public sealed record ModActiveKey(
+    string Tag,
+    string RawKey,
+    int LocalPort,
+    string? LocalUsername,
+    string? LocalPassword);
+
+/// <summary>
+/// Регистрация собственной схемы ключей (например, <c>"myproto"</c>) в «Отдельных ключах» на вкладке «VPN».
+/// Позволяет добавлять и выбирать ключи мода как обычные VPN-серверы и запускать
+/// клиентский процесс мода только тогда, когда его ключ реально выбран.
+/// </summary>
+public sealed record ModProtocolHandler
+{
+    /// <summary>Схема URI без <c>"://"</c> (строчные латинские буквы, цифры, <c>+</c>, <c>-</c>, <c>.</c>).</summary>
+    public required string Scheme { get; init; }
+
+    /// <summary>Читаемое название протокола (например, <c>"MyProto"</c>).</summary>
+    public required string DisplayName { get; init; }
+
+    /// <summary>Разбирает строку ключа <c>scheme://…</c> в метаданные сервера (без вывода секретов в ошибку).</summary>
+    public required Func<string, (ModParsedKey? Key, string? Error)> ParseKey { get; init; }
+
+    /// <summary>
+    /// Участвуют ли ключи этого протокола в общем автоподборе наравне с подписками.
+    /// По умолчанию <c>false</c>: клиент запускается только при явном выборе ключа,
+    /// привязке к правилу/пулу маршрутов или если других серверов нет.
+    /// </summary>
+    public Func<bool>? IncludeInAutoPick { get; init; }
+
+    /// <summary>
+    /// Вызывается перед каждым запуском движков со списком ключей этой схемы, которые
+    /// действительно нужны в этом запуске (или пустым списком, если выбран другой VPN / WARP / только десинк).
+    /// </summary>
+    public Action<IReadOnlyList<ModActiveKey>>? OnPrepareActiveKeys { get; init; }
+}
+
 /// <summary>Контекст для части мода, работающей внутри процесса супервизора (<c>--supervisor</c>).</summary>
 public interface ISupervisorModContext
 {

@@ -58,7 +58,12 @@ public static class ProxyUriParser
             };
 
             if (server is null)
-                error = $"неподдерживаемая схема '{scheme}'";
+            {
+                if (CustomKeyProtocols.TryParse(scheme, text, out var custom, out var customError))
+                    server = custom;
+                else
+                    error = customError ?? $"неподдерживаемая схема '{scheme}'";
+            }
         }
         catch (Exception ex)
         {

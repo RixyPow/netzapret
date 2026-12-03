@@ -1,5 +1,7 @@
 using System.IO;
 using System.Reflection;
+using System.Security.Cryptography;
+using System.Text;
 using System.Text.Encodings.Web;
 using System.Text.Json;
 using System.Text.Json.Nodes;
@@ -10,6 +12,7 @@ using NetZapret.Core.Mods;
 using NetZapret.Core.Rules;
 using NetZapret.Core.Updates;
 using NetZapret.ModApi;
+using NetZapret.Subscriptions;
 using NetZapret.Supervisor;
 using NetZapret.Zapret;
 
@@ -486,6 +489,7 @@ internal sealed class ModRuntime
         bool hadEngineHooks = false;
         LoadedMod? toStop = null;
         IMod? instanceToStop = null;
+        List<ModProtocolHandler> protocolsToStop = [];
 
         lock (_loadedSync)
         {
@@ -493,9 +497,11 @@ internal sealed class ModRuntime
             {
                 toStop = loaded;
                 instanceToStop = loaded.Instance;
+                protocolsToStop = [.. loaded.ProtocolHandlers];
                 hadEngineHooks = loaded.SingBoxHooks.Count > 0
                     || loaded.SupervisorServices.Count > 0
                     || loaded.TunnelExitProviders.Count > 0
+                    || loaded.ProtocolHandlers.Count > 0
                     || loaded.IsSupervisorOnly;
                 loaded.Active = false;
                 loaded.Instance = null;
@@ -503,6 +509,12 @@ internal sealed class ModRuntime
                 loaded.Context?.ClearThemeHandlers();
                 loaded.Context = null;
             }
+        }
+
+        foreach (var proto in protocolsToStop)
+        {
+            CustomKeyProtocols.Unregister(proto.Scheme);
+            try { proto.OnPrepareActiveKeys?.Invoke([]); } catch (Exception) { }
         }
 
         if (!hadEngineHooks)
@@ -927,6 +939,78 @@ internal sealed class ModRuntime
     /// <summary>Есть ли сейчас хотя бы один активный выход туннеля от модов.</summary>
     public bool HasActiveTunnelExits() => GetTunnelExits().Count > 0;
 
+    /// <summary>Проверяет, включено ли участие ключей протокола мода в общем автоподборе.</summary>
+    public bool IsProtocolIncludedInAutoPick(string scheme)
+    {
+        if (string.IsNullOrWhiteSpace(scheme))
+            return false;
+
+        List<ModProtocolHandler> matching;
+        lock (_loadedSync)
+        {
+            matching = _loaded.Values
+                .Where(l => l.Active && l.ProtocolHandlers.Count > 0)
+                .SelectMany(l => l.ProtocolHandlers)
+                .Where(h => string.Equals(h.Scheme, scheme, StringComparison.OrdinalIgnoreCase))
+                .ToList();
+        }
+
+        foreach (var h in matching)
+        {
+            try
+            {
+                if (h.IncludeInAutoPick?.Invoke() == true)
+                    return true;
+            }
+            catch (Exception)
+            {
+            }
+        }
+
+        return false;
+    }
+
+    /// <summary>
+    /// Сообщает всем активным модам-протоколам, какие их ключи реально используются в этом запуске
+    /// (или пустой список, если выбран другой VPN, WARP или режим «Десинк»).
+    /// </summary>
+    public void PrepareActiveProtocolKeys(IReadOnlyDictionary<string, IReadOnlyList<ModActiveKey>> activeByScheme)
+    {
+        List<(string ModId, ModProtocolHandler Handler)> handlers;
+
+        lock (_loadedSync)
+        {
+            handlers = _loaded
+                .Where(kv => kv.Value.Active && kv.Value.ProtocolHandlers.Count > 0)
+                .SelectMany(kv => kv.Value.ProtocolHandlers.Select(h => (kv.Key, h)))
+                .ToList();
+        }
+
+        foreach (var (modId, handler) in handlers)
+        {
+            if (handler.OnPrepareActiveKeys is null)
+                continue;
+
+            var keys = activeByScheme.TryGetValue(handler.Scheme, out var found) ? found : [];
+
+            try
+            {
+                handler.OnPrepareActiveKeys(keys);
+            }
+            catch (Exception ex)
+            {
+                var text = LogSecrets.Scrub(ex.GetBaseException().Message);
+                _log($"ошибка подготовки активных ключей протокола «{handler.Scheme}» мода «{modId}»: {text}");
+                RecordRuntimeError(modId, $"протокол {handler.Scheme}: {text}");
+            }
+        }
+
+        // Если какой-либо мод-протокол обновил декларативные службы (RegisterProcessService)
+        // в OnPrepareActiveKeys, обновляем mods-services.json и его SHA-256 до старта супервизора.
+        if (handlers.Count > 0)
+            SyncStagedSupervisorServices();
+    }
+
     /// <summary>Выполняет все проверки «Диагностики», зарегистрированные активными модами.</summary>
     public IReadOnlyList<DoctorSection> RunDoctorChecks()
     {
@@ -1161,7 +1245,8 @@ internal sealed class ModRuntime
             return _loaded.TryGetValue(mod.Id, out var loaded)
                 && (loaded.SingBoxHooks.Count > 0
                     || loaded.SupervisorServices.Count > 0
-                    || loaded.TunnelExitProviders.Count > 0);
+                    || loaded.TunnelExitProviders.Count > 0
+                    || loaded.ProtocolHandlers.Count > 0);
         }
     }
 
@@ -1416,8 +1501,13 @@ internal sealed class ModRuntime
 
         public List<Func<ModTunnelExit?>> TunnelExitProviders { get; } = [];
 
+        public List<ModProtocolHandler> ProtocolHandlers { get; } = [];
+
         public void ClearRegistrations()
         {
+            foreach (var proto in ProtocolHandlers)
+                CustomKeyProtocols.Unregister(proto.Scheme);
+
             Tabs.Clear();
             RailButtons.Clear();
             HomeActions.Clear();
@@ -1427,6 +1517,7 @@ internal sealed class ModRuntime
             SingBoxHooks.Clear();
             SupervisorServices.Clear();
             TunnelExitProviders.Clear();
+            ProtocolHandlers.Clear();
         }
     }
 
@@ -1641,6 +1732,176 @@ internal sealed class ModRuntime
 
             lock (_runtime._loadedSync)
                 _loaded.TunnelExitProviders.Add(provider);
+        }
+
+        public void RegisterProtocol(ModProtocolHandler handler)
+        {
+            if (handler is null
+                || string.IsNullOrWhiteSpace(handler.Scheme)
+                || string.IsNullOrWhiteSpace(handler.DisplayName)
+                || handler.ParseKey is null)
+                return;
+
+            var cleanScheme = handler.Scheme.Trim().ToLowerInvariant();
+            var normalized = handler with { Scheme = cleanScheme, DisplayName = handler.DisplayName.Trim() };
+
+            // Не даём одному моду перехватить схему, уже зарегистрированную другим активным модом.
+            lock (_runtime._loadedSync)
+            {
+                bool takenByOther = _runtime._loaded.Any(kv =>
+                    !string.Equals(kv.Key, _installed.Id, StringComparison.OrdinalIgnoreCase)
+                    && kv.Value.Active
+                    && kv.Value.ProtocolHandlers.Any(h => string.Equals(h.Scheme, cleanScheme, StringComparison.OrdinalIgnoreCase)));
+
+                if (takenByOther)
+                {
+                    _runtime._log($"мод «{_installed.Id}»: схема протокола «{cleanScheme}» уже занята другим активным модом");
+                    return;
+                }
+            }
+
+            bool ok = CustomKeyProtocols.Register(cleanScheme, rawUri =>
+            {
+                var (parsed, err) = normalized.ParseKey(rawUri);
+                if (parsed is null)
+                    return (null, err ?? $"ключ '{cleanScheme}://' не разобрался");
+
+                if (string.IsNullOrWhiteSpace(parsed.Name)
+                    || string.IsNullOrWhiteSpace(parsed.LocalHost)
+                    || parsed.LocalPort is < 1 or > 65535)
+                {
+                    return (null, "некорректные параметры локального выхода протокола");
+                }
+
+                var trimmedRaw = rawUri.Trim();
+                var keyIdentity = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(trimmedRaw))).ToLowerInvariant();
+
+                var server = new ProxyServer
+                {
+                    Protocol = ProxyProtocol.Socks,
+                    SocksVersion = "5",
+                    Tag = parsed.Name.Trim(),
+                    Host = parsed.LocalHost.Trim(),
+                    Port = (ushort)parsed.LocalPort,
+                    Credential = parsed.LocalUsername ?? string.Empty,
+                    Password = parsed.LocalPassword,
+                    Security = "none",
+                    Transport = "tcp",
+                    CustomProtocolScheme = cleanScheme,
+                    CustomProtocolName = string.IsNullOrWhiteSpace(parsed.ProtocolName) ? normalized.DisplayName : parsed.ProtocolName.Trim(),
+                    CustomTransportLabel = string.IsNullOrWhiteSpace(parsed.TransportLabel) ? null : parsed.TransportLabel.Trim(),
+                    CustomDisplayAddress = string.IsNullOrWhiteSpace(parsed.DisplayAddress) ? null : parsed.DisplayAddress.Trim(),
+                    CustomRawKey = trimmedRaw,
+                    CustomKeyIdentity = keyIdentity,
+                    CustomBypassProcessNames = parsed.BypassProcessNames ?? [],
+                    CustomBypassHosts = parsed.BypassHosts ?? [],
+                };
+
+                return (server, null);
+            });
+
+            if (!ok)
+            {
+                _runtime._log($"мод «{_installed.Id}»: не удалось зарегистрировать схему протокола «{cleanScheme}» (зарезервирована или некорректна)");
+                return;
+            }
+
+            lock (_runtime._loadedSync)
+            {
+                _loaded.ProtocolHandlers.RemoveAll(h => string.Equals(h.Scheme, cleanScheme, StringComparison.OrdinalIgnoreCase));
+                _loaded.ProtocolHandlers.Add(normalized);
+            }
+
+            _runtime._log($"мод «{_installed.Id}» зарегистрировал протокол «{normalized.DisplayName}» ({cleanScheme}://) для «Отдельных ключей»");
+        }
+
+        public bool AddVpnKey(string rawKey, out string message)
+        {
+            message = string.Empty;
+            var trimmed = rawKey?.Trim() ?? string.Empty;
+            if (trimmed.Length == 0)
+            {
+                message = "Пустая строка ключа.";
+                return false;
+            }
+
+            int schemeEnd = trimmed.IndexOf("://", StringComparison.Ordinal);
+            if (schemeEnd <= 0)
+            {
+                message = "Ключ должен начинаться со схемы протокола (например, scheme://…).";
+                return false;
+            }
+
+            var scheme = trimmed[..schemeEnd].Trim().ToLowerInvariant();
+            bool ownsScheme;
+            lock (_runtime._loadedSync)
+            {
+                ownsScheme = _loaded.ProtocolHandlers.Any(h => string.Equals(h.Scheme, scheme, StringComparison.OrdinalIgnoreCase));
+            }
+
+            if (!ownsScheme)
+            {
+                message = $"Мод может добавлять в «Отдельные ключи» только ключи своей зарегистрированной схемы.";
+                return false;
+            }
+
+            if (!ProxyUriParser.TryParse(trimmed, out var server, out var error) || server is null)
+            {
+                message = error ?? "Ключ не прошёл проверку.";
+                return false;
+            }
+
+            try
+            {
+                var book = SubscriptionBook.Load();
+                if (book.Keys.Contains(trimmed, StringComparer.Ordinal))
+                {
+                    message = $"Ключ «{server.Tag}» уже есть в «Отдельных ключах» на вкладке «VPN».";
+                    return true;
+                }
+
+                SubscriptionBook.SaveKeys([.. book.Keys, trimmed], inPool: true);
+                _runtime._log($"мод «{_installed.Id}» добавил ключ «{server.Tag}» ({scheme}://) в «Отдельные ключи»");
+                _runtime.Changed?.Invoke();
+                message = $"Ключ «{server.Tag}» добавлен в «Отдельные ключи» на вкладке «VPN».";
+                return true;
+            }
+            catch (Exception ex)
+            {
+                message = "Не удалось сохранить ключ: " + LogSecrets.Scrub(ex.GetBaseException().Message);
+                return false;
+            }
+        }
+
+        public IReadOnlyList<string> GetVpnKeys(string scheme)
+        {
+            if (string.IsNullOrWhiteSpace(scheme))
+                return [];
+
+            var cleanScheme = scheme.Trim().ToLowerInvariant();
+
+            // Мод имеет право читать только ключи своей зарегистрированной схемы,
+            // чтобы не получать доступа к VLESS/Trojan-ключам пользователя.
+            bool ownsScheme;
+            lock (_runtime._loadedSync)
+            {
+                ownsScheme = _loaded.ProtocolHandlers.Any(h => string.Equals(h.Scheme, cleanScheme, StringComparison.OrdinalIgnoreCase));
+            }
+
+            if (!ownsScheme)
+                return [];
+
+            try
+            {
+                var prefix = cleanScheme + "://";
+                return SubscriptionBook.Load().Keys
+                    .Where(k => k.TrimStart().StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
+                    .ToList();
+            }
+            catch (Exception)
+            {
+                return [];
+            }
         }
 
         public void Log(string message)

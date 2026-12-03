@@ -261,6 +261,30 @@ public sealed record ProxyServer
     public IReadOnlyDictionary<string, string> Extra { get; init; } =
         new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
 
+    /// <summary>Схема пользовательского протокола, зарегистрированного модом (например, <c>"myproto"</c>); <c>null</c> у встроенных.</summary>
+    public string? CustomProtocolScheme { get; init; }
+
+    /// <summary>Отображаемое название протокола мода для вкладки «VPN» (например, <c>"MyProto"</c>).</summary>
+    public string? CustomProtocolName { get; init; }
+
+    /// <summary>Отображаемое описание транспорта/эшелонов мода для карточки сервера.</summary>
+    public string? CustomTransportLabel { get; init; }
+
+    /// <summary>Отображаемый адрес сервера для вкладки «VPN» (например, адрес VPS вместо локального порта SOCKS5).</summary>
+    public string? CustomDisplayAddress { get; init; }
+
+    /// <summary>Исходная строка ключа пользовательского протокола — секрет, не логируется и не пишется в singbox.json.</summary>
+    public string? CustomRawKey { get; init; }
+
+    /// <summary>Отпечаток ключа (SHA-256) для различения разных ключей одного протокола мода в пуле.</summary>
+    public string? CustomKeyIdentity { get; init; }
+
+    /// <summary>Имена клиентских процессов мода для обхода TUN.</summary>
+    public IReadOnlyList<string> CustomBypassProcessNames { get; init; } = Array.Empty<string>();
+
+    /// <summary>Внешние IP/подсети и домены сервера этого ключа для обхода TUN и bootstrap DNS.</summary>
+    public IReadOnlyList<string> CustomBypassHosts { get; init; } = Array.Empty<string>();
+
     /// <summary>
     /// Собирается ли этот сервер в раздел <c>endpoints</c>, а не в исходящие.
     /// </summary>
@@ -286,7 +310,7 @@ public sealed record ProxyServer
     /// особенностью замера, и подписать сервер «не отвечает» на этом
     /// основании — соврать.
     /// </remarks>
-    public bool IsMeasurable => Protocol != ProxyProtocol.Masque;
+    public bool IsMeasurable => Protocol != ProxyProtocol.Masque && CustomProtocolScheme is null;
 
     /// <summary>Движок, способный обслужить этот сервер.</summary>
     /// <remarks>
@@ -446,15 +470,17 @@ public sealed record ProxyServer
     /// Прежние показываются как и были (имя значения), а новые — как их
     /// пишут люди: «AnyTls» и «Wireguard» у AmneziaWG выглядели бы ошибкой.
     /// </remarks>
-    public string ProtocolName => Protocol switch
-    {
-        ProxyProtocol.Tuic => "TUIC",
-        ProxyProtocol.AnyTls => "AnyTLS",
-        ProxyProtocol.Wireguard => AmneziaOptions is null ? "WireGuard" : "AmneziaWG",
-        ProxyProtocol.Socks => SocksVersion is null or "5" ? "SOCKS5" : "SOCKS" + SocksVersion,
-        ProxyProtocol.Http => Security.Equals("tls", StringComparison.OrdinalIgnoreCase) ? "HTTPS" : "HTTP",
-        _ => Protocol.ToString(),
-    };
+    public string ProtocolName =>
+        !string.IsNullOrWhiteSpace(CustomProtocolName) ? CustomProtocolName
+        : Protocol switch
+        {
+            ProxyProtocol.Tuic => "TUIC",
+            ProxyProtocol.AnyTls => "AnyTLS",
+            ProxyProtocol.Wireguard => AmneziaOptions is null ? "WireGuard" : "AmneziaWG",
+            ProxyProtocol.Socks => SocksVersion is null or "5" ? "SOCKS5" : "SOCKS" + SocksVersion,
+            ProxyProtocol.Http => Security.Equals("tls", StringComparison.OrdinalIgnoreCase) ? "HTTPS" : "HTTP",
+            _ => Protocol.ToString(),
+        };
 
     public override string ToString() =>
         $"{Protocol.ToString().ToLowerInvariant()} {Host}:{Port} [{Transport}/{Security}] {Tag}";

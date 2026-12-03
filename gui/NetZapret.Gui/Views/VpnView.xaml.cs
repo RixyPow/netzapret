@@ -370,8 +370,17 @@ public partial class VpnView : UserControl
 
         SizeChanged += (_, e) => ShowWidth(e.NewSize.Width);
 
+        Action onModsChanged = () => Dispatcher.BeginInvoke(() =>
+        {
+            if (IsLoaded)
+                _ = LoadAsync();
+        });
+
         Loaded += async (_, _) =>
         {
+            Mods.ModRuntime.Current.Changed -= onModsChanged;
+            Mods.ModRuntime.Current.Changed += onModsChanged;
+
             // Фокус — на вкладку, иначе Ctrl+V («Из буфера») не дошёл бы до неё:
             // после перехода из меню фокус остаётся на пункте меню.
             Focus();
@@ -400,6 +409,7 @@ public partial class VpnView : UserControl
 
         Unloaded += (_, _) =>
         {
+            Mods.ModRuntime.Current.Changed -= onModsChanged;
             _reshowTimer?.Stop();
             _work?.Cancel();
             _reading?.Cancel();
@@ -745,6 +755,9 @@ public partial class VpnView : UserControl
     /// <summary>Защита и транспорт словами, как их пишут продавцы: «TLS XHTTP», «Reality TCP».</summary>
     private static string Transport(ProxyServer server)
     {
+        if (!string.IsNullOrWhiteSpace(server.CustomTransportLabel))
+            return server.CustomTransportLabel;
+
         var security = server.Security?.ToLowerInvariant() switch
         {
             "tls" => "TLS",
@@ -1263,7 +1276,9 @@ public partial class VpnView : UserControl
                 flag,
                 flag is null ? Visibility.Collapsed : Visibility.Visible,
                 server.ProtocolName,
-                $"{server.Host}:{server.Port}",
+                !string.IsNullOrWhiteSpace(server.CustomDisplayAddress)
+                    ? server.CustomDisplayAddress
+                    : $"{server.Host}:{server.Port}",
                 string.Empty,
                 Brushes.Transparent,
                 "выбрать",

@@ -322,20 +322,107 @@ context.RegisterTab(new ModTab(
 
 ## 5. Сеть, движки и собственные протоколы
 
-Моды могут влиять на реальную сетевую работу четырьмя способами:
+Моды могут влиять на реальную сетевую работу пятью способами:
 
-1. **Собственный протокол как родной выход туннеля** (`RegisterTunnelExit` + `ISupervisorMod`).
-2. **Правка JSON-конфига `sing-box`** (`RegisterSingBoxHook`).
-3. **Правка командной строки `winws2`** (`ISupervisorMod.ConfigureWinws`).
-4. **Фоновые процессы и задачи в супервизоре** (`CreateServices`, `RegisterSupervisorService`, `RunBackgroundAsync`).
+1. **Собственная схема ключей на вкладке «VPN» (`RegisterProtocol` + `ISupervisorMod`)** — *рекомендуемый способ для протоколов*.
+2. **Постоянный выход туннеля (`RegisterTunnelExit` + `ISupervisorMod`)** — для отдельных локальных шлюзов вне «Отдельных ключей».
+3. **Правка JSON-конфига `sing-box`** (`RegisterSingBoxHook`).
+4. **Правка командной строки `winws2`** (`ISupervisorMod.ConfigureWinws`).
+5. **Фоновые процессы и задачи в супервизоре** (`CreateServices`, `RegisterSupervisorService`, `RunBackgroundAsync`).
 
-### Рецепт: добавить свой протокол туннеля
+### Рекомендуемый рецепт: свой протокол как «Отдельные ключи» на вкладке «VPN» (`RegisterProtocol`)
 
-Чтобы NetZapret умел заворачивать трафик через ваш собственный протокол
-(даже если у пользователя нет подписки VLESS/Shadowsocks и выключен WARP),
-достаточно двух шагов:
+Главное преимущество `RegisterProtocol` перед `RegisterTunnelExit` — **никакого
+второго параллельного VPN в фоне**: пользователь добавляет ключи `myproto://...`
+на вкладке «VPN» («+ Добавить», `Ctrl+V`, QR, файл) наравне с VLESS/WireGuard,
+а ваш клиентский процесс (`myproto.exe`) поднимается **только** если ключ выбран
+пользователем, указан в правиле/пуле маршрутов или включён в автоподбор.
 
-#### Шаг 1. В `IMod.Initialize` зарегистрировать локальный SOCKS5-выход
+#### Шаг 1. Зарегистрировать схему в `IMod.Initialize`
+
+```csharp
+context.RegisterProtocol(new ModProtocolHandler
+{
+    Scheme = "myproto",            // строчные латинские буквы, не встроенная схема
+    DisplayName = "MyProto",       // колонка протокола на вкладке «VPN»
+    ParseKey = rawUri =>
+    {
+        if (!TryParseMyProto(rawUri, out var p, out var err))
+            return (null, err);    // без секретов в тексте ошибки!
+
+        return (new ModParsedKey
+        {
+            Name = p.Name,                          // имя из #Фрагмента
+            ProtocolName = "MyProto",
+            TransportLabel = "Reality · Edge",      // плашка транспорта на карточке
+            DisplayAddress = $"{p.Host}:{p.Port}",  // адрес в строке (не 127.0.0.1)
+            LocalHost = "127.0.0.1",
+            LocalPort = _settings.SocksPort,        // при нескольких активных ключах хост сдвинет порт сам
+            LocalUsername = _settings.SocksUser,
+            LocalPassword = _settings.SocksPass,
+            BypassProcessNames = ["myproto.exe"],   // мимо TUN и DNS-перехвата
+            BypassHosts = [p.Host, p.EdgeHost],     // IP/CIDR + домены (идут в DirectBypassIps / DirectBypassDomains)
+        }, null);
+    },
+    // По умолчанию false: ключ не запускает клиент, пока пользователь сам его не выберет.
+    IncludeInAutoPick = () => _settings.IncludeInAutoPick,
+    // Вызывается перед каждым запуском движков. Пустой список = выбран другой VPN / WARP / «Десинк».
+    OnPrepareActiveKeys = activeKeys => WriteActiveClientsJson(context.Mod.DataDirectory, activeKeys),
+});
+```
+
+Дополнительно мод может добавлять ключи со своей страницы настроек через
+`context.AddVpnKey(rawUri, out var msg)` и читать список своих ключей через
+`context.GetVpnKeys("myproto")`. Из соображений безопасности оба метода работают
+**строго со схемами, зарегистрированными этим же модом** — прочитать VLESS- или
+Trojan-ключи пользователя мод не может.
+
+#### Шаг 2. В `ISupervisorMod.CreateServices` запускать клиент только для активных ключей
+
+Укажите `"runInSupervisor": true` в `mod.json` и реализуйте `ISupervisorMod`:
+
+```csharp
+public sealed class MyProtocolMod : IMod, ISupervisorMod
+{
+    public IReadOnlyList<ModProcessServiceSpec> CreateServices(ISupervisorModContext context)
+    {
+        // Читаем список, который OnPrepareActiveKeys записал перед стартом движков.
+        var active = LoadActiveClientsJson(context.Mod.DataDirectory);
+        if (active.Count == 0)
+            return []; // выбран другой VPN / WARP / «Десинк» — клиент не поднимается!
+
+        return active.Select(entry => new ModProcessServiceSpec
+        {
+            Name = entry.ServiceName,                 // "client", "client-2", ...
+            ExecutablePath = "myproto.exe",           // относительно папки мода
+            WorkingDirectory = context.Mod.DataDirectory,
+            // Секреты только в файле конфига внутри data\, НЕ в аргументах!
+            Arguments = ["client", "--config", entry.ConfigPath],
+            ReadyTcpPort = entry.LocalPort,
+            ReadyTimeoutSeconds = 20,
+            // ВАЖНО: StartBeforeEngines = false (см. примечание про DnsGuard ниже!)
+            StartBeforeEngines = false,
+            AllowThroughKillSwitch = true,            // пропуск через WFP Kill Switch
+        }).ToList();
+    }
+}
+```
+
+> **Почему для клиентов с доменным адресом сервера нужен `StartBeforeEngines = false`:**
+> Супервизор включает защиту от утечки DNS (`DnsGuard`, блокирующую UDP/53 службы
+> `Dnscache`) **до** запуска сервисов. Если ваш клиент стартует до `sing-box`
+> (`StartBeforeEngines = true`) и пытается разрешить доменное имя VPS через системный
+> DNS, он упрётся в собственный `DnsGuard` и провисит до таймаута `ReadyTimeoutSeconds`,
+> пока не поднимется `sing-box`. При `StartBeforeEngines = false` сначала за ~1 с
+> стартует `sing-box` (поднимает `netzapret0` и прямой резолв всех доменов из
+> `BypassHosts` / `DirectBypassDomains`), и сразу за ним ваш клиент подключается
+> с первой попытки за секунду. `StartBeforeEngines = true` имеет смысл только если
+> клиент ходит строго по IP или использует собственный встроенный DoH без системного DNS.
+
+### Альтернатива: постоянный выход туннеля (`RegisterTunnelExit`)
+
+Если ваш мод поднимает не список ключей, а единственный постоянный локальный
+SOCKS5-шлюз (вне папки «Отдельные ключи»), используйте `RegisterTunnelExit`:
 
 ```csharp
 context.RegisterTunnelExit(() =>
@@ -359,58 +446,25 @@ context.RegisterTunnelExit(() =>
 });
 ```
 
-Что NetZapret сделает автоматически при сборке `runtime\singbox.json`:
+Что NetZapret делает автоматически при сборке `runtime\singbox.json` (и для
+активных ключей `RegisterProtocol`, и для `RegisterTunnelExit`):
 
-- Посчитает, что у пользователя **есть активный выход туннеля** (`HasTunnelExit == true`),
-  поэтому режимы «Гибрид» и «Всё через VPN» заработают без подписки и WARP.
-- Добавит в `outbounds` исходящий `type: "socks"`, `version: "5"` с тегом `Tag`,
-  учётными данными и защитой от случайного выбора того же порта служебными
-  входами `Clash API` / `health-in`.
-- Если `PreferByDefault == true` и пользователь не закрепил другой сервер (и не
-  включил WARP), поставит ваш выход значением `default` в селекторе `auto`.
-- Вставит правило `process_name -> direct` для всех `BypassProcessNames` **раньше
+- Считает, что у пользователя **есть выход туннеля** (`HasTunnelExit == true`),
+  поэтому режимы «Гибрид» и «Всё через VPN» работают даже без подписки и WARP.
+- Добавляет в `outbounds` исходящий `type: "socks"`, `version: "5"` с тегом `Tag`,
+  учётными данными и защитой от конфликта портов с `Clash API` / `health-in`.
+- Вставляет правило `process_name -> direct` для всех `BypassProcessNames` **раньше
   `hijack-dns`**, чтобы ни TCP/UDP, ни DNS-запросы клиентского процесса не
   зациклились в TUN.
-- Разделит `BypassHosts` на IP/подсети и домены:
-  - внешние IP/CIDR попадут в `tun.route_exclude_address` и в раннее правило
+- Разделяет `BypassHosts` на IP/подсети и домены:
+  - внешние IP/CIDR попадают в `tun.route_exclude_address` и в раннее правило
     `ip_cidr -> direct` (loopback `127.0.0.0/8` в `route_exclude_address`
     не добавляется);
-  - домены добавятся в `PanelHosts`, чтобы разрешаться напрямую через bootstrap DNS.
+  - домены попадают в `DirectBypassDomains` — разрешаются мимо FakeIP и идут
+    строго напрямую во всех режимах, включая «Только туннель без исключений».
 - Зарезервированные теги (`direct`, `block`, `dns-out`, `auto`, `auto-latency`,
-  `proxy-exit`, `dns-path`, `warp`) хост отклоняет.
-
-#### Шаг 2. В `ISupervisorMod.CreateServices` запустить клиентский процесс до `sing-box`
-
-Укажите `"runInSupervisor": true` в `mod.json` и реализуйте `ISupervisorMod`:
-
-```csharp
-public sealed class MyProtocolMod : IMod, ISupervisorMod
-{
-    public IReadOnlyList<ModProcessServiceSpec> CreateServices(ISupervisorModContext context)
-    {
-        var cfg = LoadSettings(context.Mod.DataDirectory);
-        if (!cfg.Enabled)
-            return [];
-
-        var clientConfigPath = WriteClientJson(context.Mod.DataDirectory, cfg);
-
-        return
-        [
-            new ModProcessServiceSpec
-            {
-                Name = "client",
-                ExecutablePath = "myproto.exe",         // относительно папки мода
-                WorkingDirectory = context.Mod.DataDirectory,
-                // Секреты только в файле конфига внутри data\, НЕ в аргументах!
-                Arguments = ["client", "--config", clientConfigPath],
-                ReadyTcpPort = cfg.SocksPort,           // супервизор дождётся открытия порта
-                StartBeforeEngines = true,              // поднять ДО sing-box!
-                AllowThroughKillSwitch = true,          // пропустить через WFP Kill Switch!
-            },
-        ];
-    }
-}
-```
+  `proxy-exit`, `dns-path`, `warp`) и встроенные схемы URI (`vless`, `trojan`,
+  `wireguard`, `http`, `https` и т. д.) хост отклоняет.
 
 **Важные правила для клиентского процесса собственного протокола:**
 
@@ -420,8 +474,6 @@ public sealed class MyProtocolMod : IMod, ISupervisorMod
 - **Выключайте встроенный обход RU-сегмента** в клиенте, если его дублирует
   NetZapret (`bypass_ru: false`), иначе правила вкладки «Маршруты» не смогут
   пустить выбранные домены через туннель.
-- **Выставляйте `StartBeforeEngines = true` и `ReadyTcpPort`**, чтобы `sing-box`
-  запускался, когда локальный SOCKS5 уже слушает порт.
 - **Выставляйте `AllowThroughKillSwitch = true`**, иначе при включённом
   Kill Switch (WFP) клиентский процесс мода не сможет достучаться до своего
   внешнего сервера.

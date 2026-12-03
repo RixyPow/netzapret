@@ -43,9 +43,24 @@ public static class KeyRing
     /// пути (<see cref="ProxyUriParser.LooksLikeHttpProxy"/>). Иначе
     /// вставленная ссылка на подписку стала бы «ключом» (обсуждение №35, 22.10).
     /// </remarks>
-    public static bool IsKey(string text) =>
-        Schemes.Any(s => text.TrimStart().StartsWith(s, StringComparison.OrdinalIgnoreCase))
-        || ProxyUriParser.LooksLikeHttpProxy(text);
+    public static bool IsKey(string text)
+    {
+        var trimmed = text.TrimStart();
+        if (Schemes.Any(s => trimmed.StartsWith(s, StringComparison.OrdinalIgnoreCase))
+            || ProxyUriParser.LooksLikeHttpProxy(text))
+            return true;
+
+        foreach (var custom in CustomKeyProtocols.Schemes)
+        {
+            if (trimmed.StartsWith(custom + "://", StringComparison.OrdinalIgnoreCase))
+                return true;
+        }
+
+        return false;
+    }
+
+    private const string BuiltInSplitPattern =
+        @"(?=(?:vless|trojan|hysteria2|hy2|vmess|tuic|hysteria|anytls|wireguard|wg|socks5h|socks5|socks4a|socks4|socks)://)|(?<!vle|vme)(?=ss://)";
 
     /// <summary>
     /// Ключи из вставленного текста: по одному на строку или через пробел.
@@ -70,16 +85,25 @@ public static class KeyRing
     /// «hysteria2», «wg» и «tuic» — ни в чём.
     /// </para>
     /// </remarks>
-    public static IReadOnlyList<string> Split(string text) =>
-        text.Split(['\r', '\n', ' ', '\t'], StringSplitOptions.RemoveEmptyEntries)
+    public static IReadOnlyList<string> Split(string text)
+    {
+        var customSchemes = CustomKeyProtocols.Schemes;
+        var pattern = customSchemes.Count == 0
+            ? BuiltInSplitPattern
+            : BuiltInSplitPattern + "|(?=(?:"
+                + string.Join('|', customSchemes.OrderByDescending(s => s.Length).Select(System.Text.RegularExpressions.Regex.Escape))
+                + ")://)";
+
+        return text.Split(['\r', '\n', ' ', '\t'], StringSplitOptions.RemoveEmptyEntries)
             .SelectMany(chunk => System.Text.RegularExpressions.Regex.Split(
                 chunk,
-                @"(?=(?:vless|trojan|hysteria2|hy2|vmess|tuic|hysteria|anytls|wireguard|wg|socks5h|socks5|socks4a|socks4|socks)://)|(?<!vle|vme)(?=ss://)",
+                pattern,
                 System.Text.RegularExpressions.RegexOptions.IgnoreCase))
             .Select(k => k.Trim())
             .Where(IsKey)
             .Distinct(StringComparer.Ordinal)
             .ToList();
+    }
 
     /// <summary>
     /// Разбирает ключи по одному, чтобы у каждого сервера остался его ключ:
