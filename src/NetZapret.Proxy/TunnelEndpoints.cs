@@ -401,16 +401,23 @@ public static class TunnelEndpoints
                 hosts.Add(server);
         }
 
-        hosts.InsertRange(0, front.OrderBy(f => f.Rank).Select(f => f.Host));
-
         foreach (var endpoint in (config?["endpoints"] as JsonArray ?? []).OfType<JsonObject>())
         {
+            int rank = (string?)endpoint["tag"] is { } tag && ranks.TryGetValue(tag, out var r) ? r : -1;
+
             foreach (var peer in (endpoint["peers"] as JsonArray ?? []).OfType<JsonObject>())
             {
-                if ((string?)peer["address"] is { Length: > 0 } address)
+                if ((string?)peer["address"] is not { Length: > 0 } address)
+                    continue;
+
+                if (rank >= 0)
+                    front.Add((rank, address));
+                else
                     hosts.Add(address);
             }
         }
+
+        hosts.InsertRange(0, front.OrderBy(f => f.Rank).Select(f => f.Host));
 
         return hosts.Distinct(StringComparer.OrdinalIgnoreCase).ToList();
     }

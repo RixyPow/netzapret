@@ -33,6 +33,11 @@ public sealed record SynSection(string Section, string List, string? Service, Se
 /// </remarks>
 public static class SynSections
 {
+    private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<IReadOnlyList<string>, AddressOwners> OwnersCache = new();
+
+    private static AddressOwners OwnersFor(IReadOnlyList<string> ranges) =>
+        OwnersCache.GetValue(ranges, static r => AddressOwners.From(("list", r.ToArray())));
+
     /// <summary>Первая секция, которая возьмёт SYN к <paramref name="address"/> на <paramref name="port"/>; <c>null</c> — никакая.</summary>
     public static SynSection? Find(ZapretPreset preset, string? zapretRoot, IPAddress address, int port)
     {
@@ -40,7 +45,15 @@ public static class SynSections
 
         foreach (var section in preset.Sections)
         {
-            if (section.IpSetPaths.Count == 0 || section.HostListPaths.Count > 0 || section.InlineDomains.Count > 0)
+            if (section.HostListPaths.Count > 0 || section.InlineDomains.Count > 0)
+                continue;
+
+            var inlineIps = section.RawArguments
+                .Where(a => a.StartsWith("--ipset-ip=", StringComparison.OrdinalIgnoreCase))
+                .SelectMany(a => a["--ipset-ip=".Length..].Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+                .ToList();
+
+            if (section.IpSetPaths.Count == 0 && inlineIps.Count == 0)
                 continue;
 
             if (!section.CarriesTcp || section.RawArguments.Any(a => a.StartsWith("--filter-l7=", StringComparison.OrdinalIgnoreCase)))
@@ -49,11 +62,15 @@ public static class SynSections
             if (section.TcpPorts is { } ports && !PortsInclude(ports, port))
                 continue;
 
+            // Исключения --ipset-exclude и --ipset-exclude-ip снимают секцию с адреса.
+            if (IsExcluded(section, zapretRoot, text))
+                continue;
+
             foreach (var list in section.IpSetPaths)
             {
                 var ranges = AddressListReader.Expand([list], zapretRoot, out _);
 
-                if (AddressOwners.From(("list", ranges.ToArray())).Of(text) is null)
+                if (OwnersFor(ranges).Of(text) is null)
                     continue;
 
                 if (section.IsPassThrough)
@@ -63,9 +80,51 @@ public static class SynSections
 
                 return new SynSection(section.Name, Path.GetFileName(list.Replace('\\', '/')), service, part);
             }
+
+            if (inlineIps.Count > 0)
+            {
+                var ranges = AddressListReader.Expand(inlineIps, zapretRoot, out _);
+                if (OwnersFor(ranges).Of(text) is not null)
+                {
+                    if (section.IsPassThrough)
+                        return null;
+
+                    return new SynSection(section.Name, "--ipset-ip", null, null);
+                }
+            }
         }
 
         return null;
+    }
+
+    private static bool IsExcluded(ZapretSection section, string? zapretRoot, string addressText)
+    {
+        foreach (var arg in section.RawArguments)
+        {
+            if (arg.StartsWith("--ipset-exclude=", StringComparison.OrdinalIgnoreCase))
+            {
+                var path = arg["--ipset-exclude=".Length..].Trim();
+                if (path.Length == 0)
+                    continue;
+
+                var ranges = AddressListReader.Expand([path], zapretRoot, out _);
+                if (OwnersFor(ranges).Of(addressText) is not null)
+                    return true;
+            }
+            else if (arg.StartsWith("--ipset-exclude-ip=", StringComparison.OrdinalIgnoreCase))
+            {
+                var items = arg["--ipset-exclude-ip=".Length..]
+                    .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+                if (items.Length == 0)
+                    continue;
+
+                var ranges = AddressListReader.Expand(items, zapretRoot, out _);
+                if (OwnersFor(ranges).Of(addressText) is not null)
+                    return true;
+            }
+        }
+
+        return false;
     }
 
     /// <summary>Часть «Маршрутов» по адресам с тем же файлом списка (наш <c>nz-</c> — тот же).</summary>
@@ -85,33 +144,53 @@ public static class SynSections
         return (null, null);
     }
 
-    /// <summary>Входит ли порт в запись <c>--filter-tcp</c> вида <c>80,443-65535</c>.</summary>
+    /// <summary>Входит ли порт в запись <c>--filter-tcp</c> вида <c>80,443-65535</c> (с учётом <c>*</c> и отрицаний <c>~порт</c>).</summary>
     public static bool PortsInclude(string spec, int port)
     {
+        bool hasPositive = false;
+        bool matchedPositive = false;
+        bool hasNegative = false;
+
         foreach (var raw in spec.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
         {
-            if (raw == "*")
-                return true;
+            bool negated = raw.StartsWith('~');
+            var token = negated ? raw[1..].Trim() : raw;
 
-            int dash = raw.IndexOf('-');
-
-            if (dash < 0)
-            {
-                if (int.TryParse(raw, NumberStyles.None, CultureInfo.InvariantCulture, out int single) && single == port)
-                    return true;
-
+            if (token.Length == 0)
                 continue;
-            }
 
-            if (int.TryParse(raw[..dash], NumberStyles.None, CultureInfo.InvariantCulture, out int from)
-                && int.TryParse(raw[(dash + 1)..], NumberStyles.None, CultureInfo.InvariantCulture, out int to)
-                && port >= from && port <= to)
+            bool matches = PortMatchesToken(token, port);
+
+            if (negated)
             {
-                return true;
+                hasNegative = true;
+                if (matches)
+                    return false;
+            }
+            else
+            {
+                hasPositive = true;
+                if (matches)
+                    matchedPositive = true;
             }
         }
 
-        return false;
+        return hasPositive ? matchedPositive : hasNegative;
+    }
+
+    private static bool PortMatchesToken(string token, int port)
+    {
+        if (token == "*")
+            return true;
+
+        int dash = token.IndexOf('-');
+
+        if (dash < 0)
+            return int.TryParse(token, NumberStyles.None, CultureInfo.InvariantCulture, out int single) && single == port;
+
+        return int.TryParse(token[..dash], NumberStyles.None, CultureInfo.InvariantCulture, out int from)
+            && int.TryParse(token[(dash + 1)..], NumberStyles.None, CultureInfo.InvariantCulture, out int to)
+            && port >= from && port <= to;
     }
 
     private static string Bare(string path)

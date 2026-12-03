@@ -970,4 +970,137 @@ public sealed class OptimizationFixesTests
             try { Directory.Delete(dir, recursive: true); } catch { }
         }
     }
+
+    [Fact]
+    public void SingBoxConfigCompiler_ProxyAll_keeps_distinct_exit_rules_and_exact_domain()
+    {
+        var serverA = new ProxyServer
+        {
+            Protocol = ProxyProtocol.Vless,
+            Tag = "DE",
+            Host = "198.51.100.1",
+            Port = 443,
+            Credential = "11111111-1111-1111-1111-111111111111",
+            Security = "tls",
+        };
+        var serverB = new ProxyServer
+        {
+            Protocol = ProxyProtocol.Vless,
+            Tag = "US",
+            Host = "198.51.100.2",
+            Port = 443,
+            Credential = "22222222-2222-2222-2222-222222222222",
+            Security = "tls",
+        };
+
+        var exact = new RoutingRule { Match = MatchKind.Domain, Value = "exact.ru", Mode = RoutingMode.Proxy, Source = RuleSource.User, Ordinal = 1 };
+        var customExitIp = new RoutingRule { Match = MatchKind.Ip, Value = "203.0.113.10/32", Mode = RoutingMode.Proxy, Server = "US", Source = RuleSource.User, Ordinal = 2 };
+        var directRu = new RoutingRule { Match = MatchKind.Domain, Value = "*.ru", Mode = RoutingMode.Direct, Source = RuleSource.Fallback, Ordinal = 3 };
+        var ruleSet = new RuleSet
+        {
+            Operating = OperatingMode.ProxyAll,
+            DefaultMode = RoutingMode.Proxy,
+            Rules = [exact, customExitIp, directRu],
+        };
+
+        var compiled = new SingBoxConfigCompiler().Compile(ruleSet, [serverA, serverB], new SingBoxOptions());
+        var root = JsonNode.Parse(compiled.Json)!;
+        var routeRules = root["route"]!["rules"]!.AsArray().OfType<JsonObject>().ToList();
+
+        // Точное имя над «*.ru → direct» остаётся domain, не расширяясь до domain_suffix.
+        Assert.Contains(routeRules, r => r["domain"] is JsonArray a && a.Any(x => (string?)x == "exact.ru"));
+        Assert.DoesNotContain(routeRules, r => r["domain_suffix"] is JsonArray a && a.Any(x => (string?)x == "exact.ru"));
+
+        // Правило с отдельным сервером «US» сохраняется даже по IP.
+        Assert.Contains(routeRules, r =>
+            (string?)r["outbound"] == "US"
+            && r["ip_cidr"] is JsonArray a && a.Any(x => (string?)x == "203.0.113.10/32"));
+    }
+
+    [Fact]
+    public void Zapret_SynSections_GameFilter_TunnelCapture_and_WinwsCommandLine_edge_cases()
+    {
+        Assert.True(NetZapret.Zapret.SynSections.PortsInclude("*,~443", 80));
+        Assert.False(NetZapret.Zapret.SynSections.PortsInclude("*,~443", 443));
+        Assert.True(NetZapret.Zapret.SynSections.PortsInclude("~80", 443));
+        Assert.False(NetZapret.Zapret.SynSections.PortsInclude("~80", 80));
+
+        Assert.True(NetZapret.Zapret.GameFilter.Covers("*"));
+
+        // TunnelCapture дедуплицирует и разворачивает IPv4-mapped IPv6 до лимита.
+        var dup = new[]
+        {
+            IPAddress.Parse("198.51.100.5"),
+            IPAddress.Parse("198.51.100.5").MapToIPv6(),
+            IPAddress.Parse("198.51.100.6"),
+        };
+        var args = new List<string> { "--wf-tcp-out=443" };
+        NetZapret.Zapret.TunnelCapture.Apply(args, dup);
+        Assert.Equal(2, NetZapret.Zapret.TunnelCapture.Applied(args, dup));
+
+        // Маскировка адреса сервера не портит похожие адреса (1.2.3.4 vs 1.2.3.40 и 21.2.3.4).
+        var snap = NetZapret.Zapret.WinwsCommandLine.FormatArgsSnapshot(
+            "Test",
+            ["--wf-raw-filter=(ip.DstAddr=1.2.3.4 or ip.DstAddr=1.2.3.40 or ip.DstAddr=21.2.3.4 ? false : true)"],
+            [IPAddress.Parse("1.2.3.4")]);
+        Assert.Contains("ip.DstAddr=<server-ip>", snap);
+        Assert.Contains("ip.DstAddr=1.2.3.40", snap);
+        Assert.Contains("ip.DstAddr=21.2.3.4", snap);
+    }
+
+    [Fact]
+    public void Subscriptions_Mihomo_Xray_Xhttp_PanelError_and_TunnelStatus_edge_cases()
+    {
+        const string mihomoBad = """
+            proxies:
+              - name: NoPort
+                type: vless
+                server: example.com
+                uuid: 12345678-1234-1234-1234-1234567890ab
+              - name: HyHop
+                type: hysteria2
+                server: hy.example.com
+                ports: 20000-20010
+                password: secret
+            """;
+        var (mServers, mErrors) = MihomoConfigParser.Parse(mihomoBad);
+        Assert.Single(mServers);
+        Assert.Equal((ushort)20000, mServers[0].Port);
+        Assert.NotEmpty(mErrors);
+
+        const string xrayJson = """
+            {
+              "outbounds": [
+                {
+                  "tag": "vm",
+                  "protocol": "vmess",
+                  "settings": {
+                    "vnext": [{
+                      "address": "v.example.com",
+                      "port": 443,
+                      "users": [{ "id": "11111111-1111-1111-1111-111111111111", "alterId": 0, "security": "aes-128-gcm" }]
+                    }]
+                  },
+                  "streamSettings": {
+                    "network": "ws",
+                    "wsSettings": { "path": "/ws", "headers": { "host": "cdn.example.com" } }
+                  }
+                }
+              ]
+            }
+            """;
+        var (xServers, _) = XrayConfigParser.Parse(xrayJson);
+        var vm = Assert.Single(xServers);
+        Assert.Equal("aes-128-gcm", vm.Method);
+        Assert.Equal("cdn.example.com", vm.HostHeader);
+
+        Assert.Equal("stream-up", XhttpSettings.Mode("  Stream-Up "));
+        Assert.Null(XhttpSettings.FromXrayText("""{"xPaddingBytes":"not-a-range"}"""));
+        Assert.NotNull(XhttpSettings.FromXrayText("""{"xPaddingBytes":"10-20"}"""));
+
+        Assert.Equal("панель не ответила вовремя", PanelError.Describe(new TaskCanceledException("timeout"), () => true));
+        Assert.False(TunnelStatus.IsServiceGroupTag("Auto - Germany"));
+        Assert.True(TunnelStatus.IsServiceGroupTag("auto-latency"));
+        Assert.True(TunnelStatus.IsServiceGroupTag("pool-ru"));
+    }
 }

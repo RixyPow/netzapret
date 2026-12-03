@@ -79,7 +79,7 @@ public static class HostsTable
             return [];
         }
 
-        return Build(HostsEditor.Parse(target), lines);
+        return Build(HostsEditor.ParseLines(lines), lines);
     }
 
     /// <param name="entries">Разобранные записи — <see cref="HostsEditor.Parse"/>.</param>

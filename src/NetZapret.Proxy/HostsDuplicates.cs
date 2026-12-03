@@ -85,7 +85,7 @@ public static class HostsDuplicates
             lines = [];
         }
 
-        return Find(HostsEditor.Parse(path), lines);
+        return Find(HostsEditor.ParseLines(lines), lines);
     }
 
     /// <param name="entries">Разобранные записи — <see cref="HostsEditor.Parse"/>.</param>

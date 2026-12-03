@@ -97,9 +97,13 @@ public static class GameFilter
         head.AddRange(Globals);
 
         // Перехват шире на порты игр. Без этого WinDivert их не отдаст движку,
-        // и секции ниже не увидели бы ни одного пакета.
-        Widen(arguments, head, "--wf-tcp-out=");
-        Widen(arguments, head, "--wf-udp-out=");
+        // и секции ниже не увидели бы ни одного пакета. Если у пресета задан
+        // целиком сырой фильтр --wf-raw=, порты к нему не дописываем.
+        if (!arguments.Any(a => a.StartsWith("--wf-raw=", StringComparison.OrdinalIgnoreCase)))
+        {
+            Widen(arguments, head, "--wf-tcp-out=");
+            Widen(arguments, head, "--wf-udp-out=");
+        }
 
         arguments.InsertRange(0, head);
 
@@ -152,6 +156,9 @@ public static class GameFilter
     {
         foreach (var part in ports.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
         {
+            if (part == "*")
+                return true;
+
             var bounds = part.Split('-');
 
             if (bounds.Length == 2

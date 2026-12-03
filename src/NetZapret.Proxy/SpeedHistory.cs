@@ -136,7 +136,21 @@ public static class SpeedHistory
             if (Path.GetDirectoryName(Path.GetFullPath(target)) is { Length: > 0 } directory)
                 Directory.CreateDirectory(directory);
 
-            File.WriteAllText(target, JsonSerializer.Serialize(entries, Json));
+            var temp = $"{target}.{Guid.NewGuid():N}.tmp";
+            try
+            {
+                File.WriteAllText(temp, JsonSerializer.Serialize(entries, Json), new UTF8Encoding(false));
+                File.Move(temp, target, overwrite: true);
+                temp = null;
+            }
+            finally
+            {
+                if (temp is not null)
+                {
+                    try { File.Delete(temp); }
+                    catch (Exception) { }
+                }
+            }
         }
         catch (Exception)
         {
@@ -294,7 +308,9 @@ public static class SpeedVerdict
     private static string Percent(double part, double whole) => $"{part / whole * 100:0} %";
 
     private static string Sentence(string text) =>
-        char.ToUpper(text[0]) + text[1..] + (text.EndsWith('.') ? string.Empty : ".");
+        string.IsNullOrEmpty(text)
+            ? string.Empty
+            : char.ToUpper(text[0]) + text[1..] + (text.EndsWith('.') ? string.Empty : ".");
 }
 
 /// <summary>

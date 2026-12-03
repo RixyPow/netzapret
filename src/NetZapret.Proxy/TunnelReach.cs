@@ -154,7 +154,7 @@ public static class TunnelReach
 
     private static bool IsConcreteServer(string? tag) =>
         !string.IsNullOrWhiteSpace(tag)
-        && !tag.Trim().StartsWith("auto", StringComparison.OrdinalIgnoreCase)
+        && !TunnelStatus.IsServiceGroupTag(tag)
         && !string.Equals(tag.Trim(), "direct", StringComparison.OrdinalIgnoreCase);
 
     private static ProxyServer? FindUsable(IReadOnlyList<ProxyServer> servers, string? tag)
@@ -271,6 +271,7 @@ public static class TunnelReach
         {
             await runner.StopAsync(TimeSpan.FromSeconds(5), CancellationToken.None).ConfigureAwait(false);
             Delete(configPath);
+            Delete(configPath + ".built-by");
         }
     }
 

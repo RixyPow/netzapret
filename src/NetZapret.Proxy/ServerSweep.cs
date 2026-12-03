@@ -187,13 +187,19 @@ public static class ServerSweep
         // в тот же вечер: «верни проверку как была, а то 2 за раз это очень
         // медленно». Что восемь разом закрывают вход Trust, не замерено:
         // закрывали 16–26 (28.09).
+        // Чистим каталог проб один раз в начале прогона, чтобы повторные подволны
+        // (tryWithMlkem / tryWithoutMlkem) не стирали журналы неудач первой волны.
+        if (!options.KeepArtifacts && (rest.Count > 0 || failedRealityInEngine.Count > 0))
+            await Task.Run(() => ProxyProbe.CleanWorkDirectory(options.WorkDirectory), CancellationToken.None).ConfigureAwait(false);
+
         if (rest.Count > 0)
         {
             await probe.RunManyAsync(
                 rest,
                 options,
                 result => Record(result.ServerTag, result.Success, result.Latency?.TotalMilliseconds, result.RealityMlkemUsed),
-                cancellationToken).ConfigureAwait(false);
+                cancellationToken,
+                cleanWorkDirectory: false).ConfigureAwait(false);
         }
 
         // Перепроверка молчавших в движке серверов REALITY в обратном режиме ML-KEM.
@@ -211,7 +217,8 @@ public static class ServerSweep
                     options with { RealityMlkem = true, RealityMlkemAuto = false, KnownRealityMlkem = null },
                     result => Record(result.ServerTag, result.Success, result.Latency?.TotalMilliseconds,
                         result.Success ? true : null),
-                    cancellationToken).ConfigureAwait(false);
+                    cancellationToken,
+                    cleanWorkDirectory: false).ConfigureAwait(false);
             }
 
             if (tryWithoutMlkem.Count > 0)
@@ -221,7 +228,8 @@ public static class ServerSweep
                     options with { RealityMlkem = false, RealityMlkemAuto = false, KnownRealityMlkem = null },
                     result => Record(result.ServerTag, result.Success, result.Latency?.TotalMilliseconds,
                         result.Success ? false : null),
-                    cancellationToken).ConfigureAwait(false);
+                    cancellationToken,
+                    cleanWorkDirectory: false).ConfigureAwait(false);
             }
         }
 

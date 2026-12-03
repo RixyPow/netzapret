@@ -102,7 +102,7 @@ public static class KeyImport
             var unwrapped = SubscriptionClient.Unwrap(uri);
 
             if (unwrapped.Scheme == Uri.UriSchemeHttp || unwrapped.Scheme == Uri.UriSchemeHttps)
-                return new([], unwrapped.ToString(), null);
+                return new([], unwrapped.AbsoluteUri, null);
         }
 
         // Base64-подписка файлом или из буфера (без «://» в открытом виде).

@@ -30,7 +30,7 @@ public sealed class NoLiveSubscriptionRefresh
     {
         // Это не второй таймер и не дополнительный перебор серверов. Повторный
         // сигнал отказа, пока панель читается, не создаёт второй запрос.
-        if (!await _gate.WaitAsync(0, ct)) return new(false, false, false);
+        if (!await _gate.WaitAsync(0, ct).ConfigureAwait(false)) return new(false, false, false);
         try
         {
             var urls = activeUrls
@@ -47,7 +47,7 @@ public sealed class NoLiveSubscriptionRefresh
             var reserved = state with { NextAttemptAt = now + MinimumInterval, Cursor = (index + 1) % urls.Length };
             Save(reserved);
             SubscriptionRead fetched;
-            try { fetched = await _read(url, ct); ct.ThrowIfCancellationRequested(); }
+            try { fetched = await _read(url, ct).ConfigureAwait(false); ct.ThrowIfCancellationRequested(); }
             catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
             catch (Exception)
             { Save(Failed(reserved, _now())); return new(true, false, false); }
@@ -62,17 +62,40 @@ public sealed class NoLiveSubscriptionRefresh
     private State Load()
     {
         if (!File.Exists(_statePath)) return new(DateTimeOffset.MinValue, 0, 0);
-        try { return JsonSerializer.Deserialize<State>(File.ReadAllText(_statePath))
-                ?? new(_now() + MinimumInterval, 0, 0); }
-        catch (JsonException) { return new(_now() + MinimumInterval, 0, 0); }
+        try
+        {
+            return JsonSerializer.Deserialize<State>(File.ReadAllText(_statePath))
+                ?? new(_now() + MinimumInterval, 0, 0);
+        }
+        catch (Exception ex) when (ex is JsonException or IOException or UnauthorizedAccessException)
+        {
+            return new(_now() + MinimumInterval, 0, 0);
+        }
     }
+
     private void Save(State state)
     {
-        string full = Path.GetFullPath(_statePath);
-        Directory.CreateDirectory(Path.GetDirectoryName(full)!);
-        string temp = full + "." + Guid.NewGuid().ToString("N") + ".tmp";
-        try { File.WriteAllText(temp, JsonSerializer.Serialize(state)); File.Move(temp, full, overwrite: true); }
-        finally { if (File.Exists(temp)) File.Delete(temp); }
+        string? temp = null;
+        try
+        {
+            string full = Path.GetFullPath(_statePath);
+            Directory.CreateDirectory(Path.GetDirectoryName(full)!);
+            temp = full + "." + Guid.NewGuid().ToString("N") + ".tmp";
+            File.WriteAllText(temp, JsonSerializer.Serialize(state));
+            File.Move(temp, full, overwrite: true);
+            temp = null;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+        }
+        finally
+        {
+            if (temp is not null)
+            {
+                try { File.Delete(temp); }
+                catch (Exception) { }
+            }
+        }
     }
     private static State Failed(State state, DateTimeOffset now)
     {

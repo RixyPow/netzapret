@@ -127,6 +127,7 @@ public sealed record ServerHealth
 public sealed class ServerHealthCache
 {
     private readonly object _sync = new();
+    private readonly object _saveLock = new();
     private readonly Dictionary<string, ServerHealth> _entries;
 
     /// <summary>Записи этой копии, ещё не сохранённые, — в порядке поступления.</summary>
@@ -605,58 +606,70 @@ public sealed class ServerHealthCache
     {
         var target = path ?? DefaultPath;
 
-        try
+        // Сериализуем сохранения одного экземпляра внутри процесса, чтобы два
+        // параллельных Save() не затирали друг другу _pending и итоговый файл.
+        lock (_saveLock)
         {
-            using var gate = Gate();
-
-            var merged = Read(target);
-            List<ServerHealth> pendingCopy;
-            HashSet<string>? keepCopy;
-
-            lock (_sync)
+            try
             {
-                pendingCopy = [.. _pending];
-                keepCopy = _keep is null ? null : new HashSet<string>(_keep, StringComparer.Ordinal);
-            }
+                using var gate = Gate();
 
-            foreach (var health in pendingCopy)
-                Apply(merged, health);
+                var merged = Read(target);
+                List<ServerHealth> pendingCopy;
+                HashSet<string>? keepCopy;
 
-            if (keepCopy is not null)
-            {
-                foreach (var tag in merged.Keys.Where(t => !keepCopy.Contains(t)).ToList())
-                    merged.Remove(tag);
-            }
-
-            Write(target, merged);
-
-            lock (_sync)
-            {
-                // За время дисковой записи могли прийти новые Set() — сохраняем их поверх.
-                int savedCount = pendingCopy.Count;
-
-                if (_pending.Count > savedCount)
+                lock (_sync)
                 {
-                    for (int i = savedCount; i < _pending.Count; i++)
-                        Apply(merged, _pending[i]);
-
-                    _pending.RemoveRange(0, savedCount);
-                }
-                else
-                {
-                    _pending.Clear();
+                    pendingCopy = [.. _pending];
+                    keepCopy = _keep is null ? null : new HashSet<string>(_keep, StringComparer.Ordinal);
                 }
 
-                if (ReferenceEquals(_keep, keepCopy) || (_keep is not null && keepCopy is not null && _keep.SetEquals(keepCopy)))
-                    _keep = null;
+                foreach (var health in pendingCopy)
+                    Apply(merged, health);
 
-                ReplaceLocked(merged);
+                if (keepCopy is not null)
+                {
+                    foreach (var tag in merged.Keys.Where(t => !keepCopy.Contains(t)).ToList())
+                        merged.Remove(tag);
+                }
+
+                Write(target, merged);
+
+                lock (_sync)
+                {
+                    // За время дисковой записи могли прийти новые Set() или KeepOnly() — применяем их поверх.
+                    int savedCount = pendingCopy.Count;
+
+                    if (_pending.Count > savedCount)
+                    {
+                        for (int i = savedCount; i < _pending.Count; i++)
+                            Apply(merged, _pending[i]);
+
+                        _pending.RemoveRange(0, savedCount);
+                    }
+                    else
+                    {
+                        _pending.Clear();
+                    }
+
+                    if (ReferenceEquals(_keep, keepCopy) || (_keep is not null && keepCopy is not null && _keep.SetEquals(keepCopy)))
+                    {
+                        _keep = null;
+                    }
+                    else if (_keep is { } latestKeep)
+                    {
+                        foreach (var tag in merged.Keys.Where(t => !latestKeep.Contains(t)).ToList())
+                            merged.Remove(tag);
+                    }
+
+                    ReplaceLocked(merged);
+                }
             }
-        }
-        catch (Exception)
-        {
-            // Не сохранилось — переживём: в следующий раз проверим заново.
-            // Свои записи копия помнит и повторит при следующем сохранении.
+            catch (Exception)
+            {
+                // Не сохранилось — переживём: в следующий раз проверим заново.
+                // Свои записи копия помнит и повторит при следующем сохранении.
+            }
         }
     }
 
@@ -672,6 +685,7 @@ public sealed class ServerHealthCache
             Directory.CreateDirectory(directory);
 
         var temporary = $"{target}.{Guid.NewGuid():N}.tmp";
+        var moved = false;
 
         try
         {
@@ -680,12 +694,23 @@ public sealed class ServerHealthCache
                 JsonSerializer.Serialize(entries.Values.ToList(), Options),
                 new UTF8Encoding(false));
 
-            File.Move(temporary, target, overwrite: true);
-            temporary = null;
+            for (int attempt = 1; ; attempt++)
+            {
+                try
+                {
+                    File.Move(temporary, target, overwrite: true);
+                    moved = true;
+                    return;
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException && attempt < 5)
+                {
+                    Thread.Sleep(40 * attempt);
+                }
+            }
         }
         finally
         {
-            if (temporary is not null)
+            if (!moved)
             {
                 try { File.Delete(temporary); }
                 catch (Exception) { }

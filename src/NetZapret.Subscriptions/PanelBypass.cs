@@ -65,7 +65,7 @@ internal static class PanelBypass
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             timeout.CancelAfter(ResolveTimeout);
 
-            var addresses = await Dns.GetHostAddressesAsync(host, timeout.Token);
+            var addresses = await Dns.GetHostAddressesAsync(host, timeout.Token).ConfigureAwait(false);
             return addresses.Length > 0 && addresses.All(IsFake);
         }
         catch (Exception) when (!cancellationToken.IsCancellationRequested)
@@ -99,15 +99,15 @@ internal static class PanelBypass
             ConnectTimeout = timeout,
             ConnectCallback = async (context, cancellationToken) =>
             {
-                var address = await ResolveAsync(context.DnsEndPoint.Host, nic, cancellationToken)
+                var address = await ResolveAsync(context.DnsEndPoint.Host, nic, cancellationToken).ConfigureAwait(false)
                     ?? throw new HttpRequestException($"имя {context.DnsEndPoint.Host} мимо туннеля не разрешилось");
 
-                var socket = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
+                var socket = new Socket(address.AddressFamily, SocketType.Stream, ProtocolType.Tcp);
 
                 try
                 {
                     Bind(socket, nic);
-                    await socket.ConnectAsync(address, context.DnsEndPoint.Port, cancellationToken);
+                    await socket.ConnectAsync(address, context.DnsEndPoint.Port, cancellationToken).ConfigureAwait(false);
                     return new NetworkStream(socket, ownsSocket: true);
                 }
                 catch
@@ -130,7 +130,7 @@ internal static class PanelBypass
 
         foreach (var (server, port, path) in DohServers)
         {
-            if (await QueryDohAsync(server, port, path, host, nic, cancellationToken) is { } address)
+            if (await QueryDohAsync(server, port, path, host, nic, cancellationToken).ConfigureAwait(false) is { } address)
                 return address;
         }
 
@@ -145,12 +145,13 @@ internal static class PanelBypass
             UseProxy = false,
             ConnectCallback = async (_, token) =>
             {
-                var socket = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
+                var ip = IPAddress.Parse(server);
+                var socket = new Socket(ip.AddressFamily, SocketType.Stream, ProtocolType.Tcp);
 
                 try
                 {
                     Bind(socket, nic);
-                    await socket.ConnectAsync(IPAddress.Parse(server), port, token);
+                    await socket.ConnectAsync(ip, port, token).ConfigureAwait(false);
                     return new NetworkStream(socket, ownsSocket: true);
                 }
                 catch
@@ -170,7 +171,7 @@ internal static class PanelBypass
         {
             var authority = port == 443 ? server : $"{server}:{port}";
             using var answer = await doh.GetFromJsonAsync<JsonDocument>(
-                $"https://{authority}{path}?name={Uri.EscapeDataString(host)}&type=A", cancellationToken);
+                $"https://{authority}{path}?name={Uri.EscapeDataString(host)}&type=A", cancellationToken).ConfigureAwait(false);
 
             if (answer is null || !answer.RootElement.TryGetProperty("Answer", out var records))
                 return null;
@@ -192,7 +193,12 @@ internal static class PanelBypass
         return null;
     }
 
-    /// <summary>IP_UNICAST_IF: исходящие сокета — через этот адаптер; индекс в сетевом порядке байт.</summary>
-    private static void Bind(Socket socket, int nic) =>
-        socket.SetSocketOption(SocketOptionLevel.IP, (SocketOptionName)31, IPAddress.HostToNetworkOrder(nic));
+    /// <summary>IP_UNICAST_IF / IPV6_UNICAST_IF: исходящие сокета — через этот адаптер.</summary>
+    private static void Bind(Socket socket, int nic)
+    {
+        if (socket.AddressFamily == AddressFamily.InterNetwork)
+            socket.SetSocketOption(SocketOptionLevel.IP, (SocketOptionName)31, IPAddress.HostToNetworkOrder(nic));
+        else if (socket.AddressFamily == AddressFamily.InterNetworkV6)
+            socket.SetSocketOption(SocketOptionLevel.IPv6, (SocketOptionName)31, nic);
+    }
 }

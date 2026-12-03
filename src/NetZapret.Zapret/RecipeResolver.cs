@@ -22,6 +22,15 @@ public sealed record RecipeLookup
     /// </remarks>
     public IReadOnlyList<string> MissingModules { get; init; } = [];
 
+    /// <summary>Блобы (<c>--blob=</c>), которых пресету не хватает для этого рецепта.</summary>
+    public IReadOnlyList<string> MissingBlobs { get; init; } = [];
+
+    /// <summary>Функции Lua, которых нет ни в одном модуле движка.</summary>
+    public IReadOnlyList<string> MissingFunctions { get; init; } = [];
+
+    /// <summary>Можно ли безопасно запустить рецепт с этим пресетом.</summary>
+    public bool Runnable => Found && MissingModules.Count == 0 && MissingBlobs.Count == 0 && MissingFunctions.Count == 0;
+
     public static RecipeLookup Nothing { get; } = new()
     {
         Steps = [],
@@ -69,18 +78,19 @@ public static class RecipeResolver
         if (RecipeCatalog.Find(name) is not { } fromCatalog)
             return RecipeLookup.Nothing;
 
-        // Модули проверяются, только если есть чем: список приёмов читается
-        // с диска, и без движка рядом его просто нет. Молчать в таком случае
-        // честнее, чем объявлять нехватку, которую не проверяли.
-        var missing = providers is null
-            ? []
-            : RecipeCatalog.Check(fromCatalog, preset, providers).MissingModules;
+        // Модули, блобы и функции проверяются, только если передана карта провайдеров:
+        // список приёмов читается с диска, и без движка рядом его просто нет.
+        var availability = providers is null
+            ? null
+            : RecipeCatalog.Check(fromCatalog, preset, providers);
 
         return new RecipeLookup
         {
             Steps = fromCatalog.Steps,
             Source = "каталог",
-            MissingModules = missing,
+            MissingModules = availability?.MissingModules ?? [],
+            MissingBlobs = availability?.MissingBlobs ?? [],
+            MissingFunctions = availability?.MissingFunctions ?? [],
         };
     }
 

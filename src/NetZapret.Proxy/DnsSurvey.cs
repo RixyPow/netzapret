@@ -370,15 +370,26 @@ public static class DnsSurvey
         if (index is not { } value)
             return;
 
-        // IP_UNICAST_IF = 31; индекс — в сетевом порядке байт.
-        socket.SetSocketOption(SocketOptionLevel.IP, (SocketOptionName)31, IPAddress.HostToNetworkOrder(value));
+        if (socket.AddressFamily == AddressFamily.InterNetwork)
+        {
+            // IP_UNICAST_IF = 31; индекс — в сетевом порядке байт.
+            socket.SetSocketOption(SocketOptionLevel.IP, (SocketOptionName)31, IPAddress.HostToNetworkOrder(value));
+        }
+        else if (socket.AddressFamily == AddressFamily.InterNetworkV6)
+        {
+            // IPV6_UNICAST_IF = 31; индекс — в порядке байт хоста (MSDN).
+            socket.SetSocketOption(SocketOptionLevel.IPv6, (SocketOptionName)31, value);
+        }
     }
 
     /// <summary>Один запрос по UDP; ответ и время, либо причина отказа.</summary>
     public static async Task<(DnsWire.Answer? Answer, double Ms, string Failure)> UdpAsync(
         string server, string name, ushort type, int? nic, CancellationToken cancellationToken)
     {
-        using var socket = new Socket(AddressFamily.InterNetwork, SocketType.Dgram, ProtocolType.Udp);
+        if (!IPAddress.TryParse(server, out var address))
+            return (null, 0, "TIMEOUT");
+
+        using var socket = new Socket(address.AddressFamily, SocketType.Dgram, ProtocolType.Udp);
         Bind(socket, nic);
 
         var query = DnsWire.Query(name, type);
@@ -390,9 +401,10 @@ public static class DnsSurvey
 
         try
         {
-            var endpoint = new IPEndPoint(IPAddress.Parse(server), 53);
-            await socket.SendToAsync(query, SocketFlags.None, endpoint, limit.Token);
-            var received = await socket.ReceiveFromAsync(buffer, SocketFlags.None, new IPEndPoint(IPAddress.Any, 0), limit.Token);
+            var endpoint = new IPEndPoint(address, 53);
+            await socket.SendToAsync(query, SocketFlags.None, endpoint, limit.Token).ConfigureAwait(false);
+            var any = address.AddressFamily == AddressFamily.InterNetworkV6 ? IPAddress.IPv6Any : IPAddress.Any;
+            var received = await socket.ReceiveFromAsync(buffer, SocketFlags.None, new IPEndPoint(any, 0), limit.Token).ConfigureAwait(false);
 
             return (DnsWire.Parse(buffer.AsSpan(0, received.ReceivedBytes)), watch.Elapsed.TotalMilliseconds, string.Empty);
         }
@@ -419,7 +431,10 @@ public static class DnsSurvey
     public static async Task<DnsWire.Answer?> TcpAsync(
         string server, string name, ushort type, int? nic, CancellationToken cancellationToken)
     {
-        using var socket = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
+        if (!IPAddress.TryParse(server, out var address))
+            return null;
+
+        using var socket = new Socket(address.AddressFamily, SocketType.Stream, ProtocolType.Tcp);
         Bind(socket, nic);
 
         using var limit = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
@@ -427,7 +442,7 @@ public static class DnsSurvey
 
         try
         {
-            await socket.ConnectAsync(new IPEndPoint(IPAddress.Parse(server), 53), limit.Token);
+            await socket.ConnectAsync(new IPEndPoint(address, 53), limit.Token).ConfigureAwait(false);
 
             var query = DnsWire.Query(name, type);
             var framed = new byte[query.Length + 2];
@@ -435,13 +450,13 @@ public static class DnsSurvey
             framed[1] = (byte)query.Length;
             query.CopyTo(framed, 2);
 
-            await socket.SendAsync(framed, SocketFlags.None, limit.Token);
+            await socket.SendAsync(framed, SocketFlags.None, limit.Token).ConfigureAwait(false);
 
             var head = new byte[2];
-            await ReceiveExactlyAsync(socket, head, limit.Token);
+            await ReceiveExactlyAsync(socket, head, limit.Token).ConfigureAwait(false);
 
             var body = new byte[(head[0] << 8) | head[1]];
-            await ReceiveExactlyAsync(socket, body, limit.Token);
+            await ReceiveExactlyAsync(socket, body, limit.Token).ConfigureAwait(false);
 
             return DnsWire.Parse(body);
         }
@@ -470,7 +485,10 @@ public static class DnsSurvey
     private static async Task<(SslStream? Stream, string Failure)> TlsAsync(
         string address, int port, string name, int? nic, CancellationToken cancellationToken)
     {
-        var socket = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
+        if (!IPAddress.TryParse(address, out var ip))
+            return (null, "SYN DROP");
+
+        var socket = new Socket(ip.AddressFamily, SocketType.Stream, ProtocolType.Tcp);
 
         using var limit = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         limit.CancelAfter(Timeout);
@@ -478,7 +496,7 @@ public static class DnsSurvey
         try
         {
             Bind(socket, nic);
-            await socket.ConnectAsync(IPAddress.Parse(address), port, limit.Token).ConfigureAwait(false);
+            await socket.ConnectAsync(ip, port, limit.Token).ConfigureAwait(false);
         }
         catch (Exception) when (!cancellationToken.IsCancellationRequested)
         {
@@ -580,12 +598,13 @@ public static class DnsSurvey
             ConnectTimeout = Timeout,
             ConnectCallback = async (context, cancellationToken) =>
             {
-                var socket = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
+                var ip = IPAddress.Parse(address);
+                var socket = new Socket(ip.AddressFamily, SocketType.Stream, ProtocolType.Tcp);
 
                 try
                 {
                     Bind(socket, nic);
-                    await socket.ConnectAsync(IPAddress.Parse(address), context.DnsEndPoint.Port, cancellationToken).ConfigureAwait(false);
+                    await socket.ConnectAsync(ip, context.DnsEndPoint.Port, cancellationToken).ConfigureAwait(false);
                     return new NetworkStream(socket, ownsSocket: true);
                 }
                 catch
@@ -728,19 +747,74 @@ public static class DnsSurvey
     /// <summary>
     /// Сеть адреса по Team Cymru, через честный DoH; <c>null</c> — не выяснилось.
     /// </summary>
-    public static async Task<string?> NetworkOfAsync(IPAddress address, int? nic, CancellationToken cancellationToken)
+    public static Task<string?> NetworkOfAsync(IPAddress address, int? nic, CancellationToken cancellationToken) =>
+        NetworkOfAsync(address, nic, session: null, cancellationToken);
+
+    private static async Task<string?> NetworkOfAsync(
+        IPAddress address, int? nic, HonestSession? session, CancellationToken cancellationToken)
+    {
+        if (address.AddressFamily != AddressFamily.InterNetwork)
+            return null;
+
+        if (session is not null)
+            return await session.NetworkOfAsync(address, cancellationToken).ConfigureAwait(false);
+
+        return await LookupNetworkUncachedAsync(address, nic, session: null, cancellationToken).ConfigureAwait(false);
+    }
+
+    private static async Task<string?> LookupNetworkUncachedAsync(
+        IPAddress address, int? nic, HonestSession? session, CancellationToken cancellationToken)
     {
         var octets = address.GetAddressBytes();
+        if (octets.Length != 4)
+            return null;
+
         var origin = $"{octets[3]}.{octets[2]}.{octets[1]}.{octets[0]}.origin.asn.cymru.com";
 
-        var first = await HonestTxtAsync(origin, nic, cancellationToken);
+        var first = await HonestTxtAsync(origin, nic, session, cancellationToken).ConfigureAwait(false);
 
         if (first is null || ParseCymruAsn(first) is not { } asn)
             return null;
 
-        var second = await HonestTxtAsync($"AS{asn}.asn.cymru.com", nic, cancellationToken);
+        var second = await HonestTxtAsync($"AS{asn}.asn.cymru.com", nic, session, cancellationToken).ConfigureAwait(false);
 
         return second is null ? $"AS{asn}" : ParseCymruName(second) ?? $"AS{asn}";
+    }
+
+    /// <summary>
+    /// Общие HTTP/2-клиенты к эталонным DoH и кэш Team Cymru на время одного прогона обзора:
+    /// убирает ~160 лишних TLS-рукопожатий к 1.1.1.1 и повторные запросы одних и тех же IP.
+    /// </summary>
+    private sealed class HonestSession(int? nic) : IDisposable
+    {
+        private readonly object _clientsLock = new();
+        private readonly Dictionary<string, HttpClient> _clients = new(StringComparer.Ordinal);
+        private readonly System.Collections.Concurrent.ConcurrentDictionary<IPAddress, Task<string?>> _networks = new();
+
+        public HttpClient ClientFor(string address)
+        {
+            lock (_clientsLock)
+            {
+                if (!_clients.TryGetValue(address, out var client))
+                    _clients[address] = client = DohClient(address, nic);
+
+                return client;
+            }
+        }
+
+        public Task<string?> NetworkOfAsync(IPAddress address, CancellationToken cancellationToken) =>
+            _networks.GetOrAdd(address, ip => LookupNetworkUncachedAsync(ip, nic, this, cancellationToken));
+
+        public void Dispose()
+        {
+            lock (_clientsLock)
+            {
+                foreach (var client in _clients.Values)
+                    client.Dispose();
+
+                _clients.Clear();
+            }
+        }
     }
 
     /// <summary>
@@ -793,24 +867,29 @@ public static class DnsSurvey
     ];
 
     /// <summary>Запрос TXT через честный DoH.</summary>
-    private static async Task<string?> HonestTxtAsync(string name, int? nic, CancellationToken cancellationToken)
+    private static async Task<string?> HonestTxtAsync(string name, int? nic, HonestSession? session, CancellationToken cancellationToken)
     {
-        var answer = await HonestAsync(name, DnsWire.TypeTxt, nic, cancellationToken);
+        var answer = await HonestAsync(name, DnsWire.TypeTxt, nic, session, cancellationToken).ConfigureAwait(false);
 
         return answer?.Texts.FirstOrDefault();
     }
 
     /// <summary>Один запрос через честный DoH (по цепочке эталонов).</summary>
-    public static async Task<DnsWire.Answer?> HonestAsync(
-        string name, ushort type, int? nic, CancellationToken cancellationToken)
+    public static Task<DnsWire.Answer?> HonestAsync(
+        string name, ushort type, int? nic, CancellationToken cancellationToken) =>
+        HonestAsync(name, type, nic, session: null, cancellationToken);
+
+    private static async Task<DnsWire.Answer?> HonestAsync(
+        string name, ushort type, int? nic, HonestSession? session, CancellationToken cancellationToken)
     {
         foreach (var resolver in HonestChain)
         {
             if (resolver.TlsAddress is null || resolver.TlsName is null || resolver.DohPath is null)
                 continue;
 
-            var answer = await DohQueryAsync(
-                resolver.TlsAddress, resolver.TlsName, resolver.DohPath, name, type, nic, cancellationToken);
+            var answer = session is not null
+                ? await DohQueryAsync(session.ClientFor(resolver.TlsAddress), resolver.TlsName, resolver.DohPath, name, type, cancellationToken).ConfigureAwait(false)
+                : await DohQueryAsync(resolver.TlsAddress, resolver.TlsName, resolver.DohPath, name, type, nic, cancellationToken).ConfigureAwait(false);
 
             if (answer is not null)
                 return answer;
@@ -847,10 +926,18 @@ public static class DnsSurvey
     }
 
     /// <summary>Обзор одного провайдера.</summary>
-    public static async Task<DnsSurveyRow> SurveyAsync(
+    public static Task<DnsSurveyRow> SurveyAsync(
         DnsProvider provider,
         IReadOnlyDictionary<string, IReadOnlyList<IPAddress>> honest,
         int? nic,
+        CancellationToken cancellationToken) =>
+        SurveyAsync(provider, honest, nic, session: null, cancellationToken);
+
+    private static async Task<DnsSurveyRow> SurveyAsync(
+        DnsProvider provider,
+        IReadOnlyDictionary<string, IReadOnlyList<IPAddress>> honest,
+        int? nic,
+        HonestSession? session,
         CancellationToken cancellationToken)
     {
         var doh = DohAsync(provider, nic, cancellationToken);
@@ -900,13 +987,15 @@ public static class DnsSurvey
             if (who?.Addresses.FirstOrDefault() is { } egress)
             {
                 real = egress.ToString();
-                network = await NetworkOfAsync(egress, nic, cancellationToken).ConfigureAwait(false);
+                network = await NetworkOfAsync(egress, nic, session, cancellationToken).ConfigureAwait(false);
 
                 // Ответил не сам провайдер, если его выход в чужой сети.
                 // Бывает и законно — Quad9 ходит наружу через партнёров, —
                 // поэтому это признак для глаза, а не вердикт; вердикт —
                 // подмена ниже.
-                var own = await NetworkOfAsync(IPAddress.Parse(server), nic, cancellationToken).ConfigureAwait(false);
+                var own = IPAddress.TryParse(server, out var serverIp)
+                    ? await NetworkOfAsync(serverIp, nic, session, cancellationToken).ConfigureAwait(false)
+                    : null;
                 intercepted = network is not null && own is not null
                     && !string.Equals(network, own, StringComparison.OrdinalIgnoreCase);
             }
@@ -981,8 +1070,12 @@ public static class DnsSurvey
     /// <summary>
     /// Честные ответы по проверочным именам — один раз на весь обзор.
     /// </summary>
-    public static async Task<IReadOnlyDictionary<string, IReadOnlyList<IPAddress>>> HonestAnswersAsync(
-        int? nic, CancellationToken cancellationToken)
+    public static Task<IReadOnlyDictionary<string, IReadOnlyList<IPAddress>>> HonestAnswersAsync(
+        int? nic, CancellationToken cancellationToken) =>
+        HonestAnswersAsync(nic, session: null, cancellationToken);
+
+    private static async Task<IReadOnlyDictionary<string, IReadOnlyList<IPAddress>>> HonestAnswersAsync(
+        int? nic, HonestSession? session, CancellationToken cancellationToken)
     {
         var result = new Dictionary<string, IReadOnlyList<IPAddress>>();
 
@@ -993,27 +1086,36 @@ public static class DnsSurvey
             if (resolver.TlsAddress is null || resolver.TlsName is null || resolver.DohPath is null)
                 continue;
 
-            using var http = DohClient(resolver.TlsAddress, nic);
-            bool any = false;
+            HttpClient? owned = session is null ? DohClient(resolver.TlsAddress, nic) : null;
+            var http = owned ?? session!.ClientFor(resolver.TlsAddress);
 
-            foreach (var name in SpoofProbes)
+            try
             {
-                var answer = await DohQueryAsync(http, resolver.TlsName, resolver.DohPath, name, DnsWire.TypeA, cancellationToken).ConfigureAwait(false);
+                bool any = false;
 
-                if (answer is not null)
+                foreach (var name in SpoofProbes)
                 {
-                    result[name] = answer.Addresses;
-                    any = true;
+                    var answer = await DohQueryAsync(http, resolver.TlsName, resolver.DohPath, name, DnsWire.TypeA, cancellationToken).ConfigureAwait(false);
+
+                    if (answer is not null)
+                    {
+                        result[name] = answer.Addresses;
+                        any = true;
+                    }
+                    else if (!any)
+                    {
+                        // Первый же вопрос к эталону не прошёл — идём к следующему эталону.
+                        break;
+                    }
                 }
-                else if (!any)
-                {
-                    // Первый же вопрос к эталону не прошёл — идём к следующему эталону.
-                    break;
-                }
+
+                if (any)
+                    return result;
             }
-
-            if (any)
-                return result;
+            finally
+            {
+                owned?.Dispose();
+            }
         }
 
         return result;
@@ -1045,17 +1147,18 @@ public static class DnsSurvey
     {
         var list = providers ?? All;
         var nic = PhysicalInterface();
-        var honest = await HonestAnswersAsync(nic, cancellationToken);
+        using var session = new HonestSession(nic);
+        var honest = await HonestAnswersAsync(nic, session, cancellationToken).ConfigureAwait(false);
 
         using var slots = new SemaphoreSlim(8);
 
         var tasks = list.Select(async provider =>
         {
-            await slots.WaitAsync(cancellationToken);
+            await slots.WaitAsync(cancellationToken).ConfigureAwait(false);
 
             try
             {
-                var row = await SurveyAsync(provider, honest, nic, cancellationToken);
+                var row = await SurveyAsync(provider, honest, nic, session, cancellationToken).ConfigureAwait(false);
                 progress?.Report(row);
                 return row;
             }
@@ -1065,6 +1168,6 @@ public static class DnsSurvey
             }
         });
 
-        return await Task.WhenAll(tasks);
+        return await Task.WhenAll(tasks).ConfigureAwait(false);
     }
 }

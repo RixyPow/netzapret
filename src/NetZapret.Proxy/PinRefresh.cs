@@ -83,7 +83,7 @@ internal sealed class PinNet
                     await client.ConnectAsync(System.Net.IPAddress.Parse(address), 443, timeout.Token);
                     return true;
                 }
-                catch (Exception)
+                catch (Exception) when (!ct.IsCancellationRequested)
                 {
                     return false;
                 }
@@ -837,12 +837,16 @@ public static class PinRefresh
 
     private static void SaveSuspects(string path, IReadOnlyCollection<string> addresses)
     {
+        string? temp = null;
         try
         {
-            if (Path.GetDirectoryName(path) is { Length: > 0 } dir)
+            if (Path.GetDirectoryName(Path.GetFullPath(path)) is { Length: > 0 } dir)
                 Directory.CreateDirectory(dir);
 
-            File.WriteAllText(path, System.Text.Json.JsonSerializer.Serialize(addresses.Order(StringComparer.Ordinal).ToArray()));
+            temp = $"{path}.{Guid.NewGuid():N}.tmp";
+            File.WriteAllText(temp, System.Text.Json.JsonSerializer.Serialize(addresses.Order(StringComparer.Ordinal).ToArray()));
+            File.Move(temp, path, overwrite: true);
+            temp = null;
         }
         catch (IOException)
         {
@@ -850,6 +854,14 @@ public static class PinRefresh
         }
         catch (UnauthorizedAccessException)
         {
+        }
+        finally
+        {
+            if (temp is not null)
+            {
+                try { File.Delete(temp); }
+                catch (Exception) { }
+            }
         }
     }
     private static string Names(int count) => (count % 10, count % 100) switch

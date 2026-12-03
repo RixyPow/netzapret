@@ -25,35 +25,53 @@ public static class SubscriptionReminders
     /// <summary>Не чаще — с запасом на то, что программу открывают в разное время дня.</summary>
     public static readonly TimeSpan Interval = TimeSpan.FromHours(20);
 
+    private static readonly object Sync = new();
+
     /// <summary>
     /// Пора ли напомнить об этой подписке; если да — отмечает, что напомнили.
     /// </summary>
     public static bool Due(string url, DateTimeOffset now, string? path = null)
     {
-        var target = path ?? DefaultPath;
-        var key = Key(url);
-        var seen = Load(target);
-
-        if (seen.TryGetValue(key, out var last) && now - last < Interval)
-            return false;
-
-        seen[key] = now;
-
-        // Записи старше месяца — подписки, которых уже нет.
-        foreach (var stale in seen.Where(p => now - p.Value > TimeSpan.FromDays(30)).Select(p => p.Key).ToList())
-            seen.Remove(stale);
-
-        try
+        lock (Sync)
         {
-            Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(target))!);
-            File.WriteAllText(target, JsonSerializer.Serialize(seen), new UTF8Encoding(false));
-        }
-        catch (Exception)
-        {
-            // Не записалось — напомним ещё раз; это лучше, чем не напомнить.
-        }
+            var target = path ?? DefaultPath;
+            var key = Key(url);
+            var seen = Load(target);
 
-        return true;
+            if (seen.TryGetValue(key, out var last) && now - last < Interval)
+                return false;
+
+            seen[key] = now;
+
+            // Записи старше месяца — подписки, которых уже нет.
+            foreach (var stale in seen.Where(p => now - p.Value > TimeSpan.FromDays(30)).Select(p => p.Key).ToList())
+                seen.Remove(stale);
+
+            string? temp = null;
+            try
+            {
+                var full = Path.GetFullPath(target);
+                Directory.CreateDirectory(Path.GetDirectoryName(full)!);
+                temp = $"{full}.{Guid.NewGuid():N}.tmp";
+                File.WriteAllText(temp, JsonSerializer.Serialize(seen), new UTF8Encoding(false));
+                File.Move(temp, full, overwrite: true);
+                temp = null;
+            }
+            catch (Exception)
+            {
+                // Не записалось — напомним ещё раз; это лучше, чем не напомнить.
+            }
+            finally
+            {
+                if (temp is not null)
+                {
+                    try { File.Delete(temp); }
+                    catch (Exception) { }
+                }
+            }
+
+            return true;
+        }
     }
 
     private static Dictionary<string, DateTimeOffset> Load(string path)

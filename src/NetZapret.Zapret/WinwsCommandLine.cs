@@ -770,13 +770,57 @@ public static class WinwsCommandLine
             var arg = raw;
 
             foreach (var ip in serverTokens)
-                arg = arg.Replace(ip, "<server-ip>", StringComparison.OrdinalIgnoreCase);
+                arg = ReplaceAddressToken(arg, ip, "<server-ip>");
 
             sb.AppendLine(arg);
         }
 
         return sb.ToString();
     }
+
+    /// <summary>Заменяет адрес только по границам токена (чтобы 1.2.3.4 не портил 1.2.3.40 или 21.2.3.4).</summary>
+    private static string ReplaceAddressToken(string text, string ip, string replacement)
+    {
+        bool isV6 = ip.Contains(':');
+        int start = 0;
+        StringBuilder? sb = null;
+
+        while (true)
+        {
+            int idx = text.IndexOf(ip, start, StringComparison.OrdinalIgnoreCase);
+            if (idx < 0)
+                break;
+
+            bool leftOk = idx == 0 || !IsAddressChar(text[idx - 1], isV6);
+            int end = idx + ip.Length;
+            bool rightOk = end == text.Length || !IsAddressChar(text[end], isV6);
+
+            if (leftOk && rightOk)
+            {
+                sb ??= new StringBuilder(text.Length);
+                sb.Append(text, start, idx - start);
+                sb.Append(replacement);
+                start = end;
+            }
+            else
+            {
+                if (sb is not null)
+                    sb.Append(text, start, idx - start + 1);
+                start = idx + 1;
+            }
+        }
+
+        if (sb is null)
+            return text;
+
+        sb.Append(text, start, text.Length - start);
+        return sb.ToString();
+    }
+
+    private static bool IsAddressChar(char c, bool isV6) =>
+        isV6
+            ? char.IsAsciiHexDigit(c) || c == ':'
+            : char.IsAsciiDigit(c) || c == '.';
 
     /// <summary>Сохраняет снимок аргументов winws2 для <c>SupportReport</c>; ошибки записи не мешают запуску.</summary>
     public static void WriteArgsSnapshot(

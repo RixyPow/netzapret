@@ -104,6 +104,18 @@ public static class MihomoConfigParser
         var host = Text(map, "server") ?? string.Empty;
         ushort port = PortOf(map, "port");
 
+        if (string.IsNullOrWhiteSpace(host))
+        {
+            problem = $"{tag}: у {type} нет адреса server";
+            return false;
+        }
+
+        if (port == 0 && type != "hysteria2")
+        {
+            problem = $"{tag}: у {type} не задан порт";
+            return false;
+        }
+
         switch (type)
         {
             case "vless":
@@ -159,6 +171,7 @@ public static class MihomoConfigParser
             Flow = Text(map, "flow"),
             Encryption = Text(map, "encryption"),
             Transport = transport,
+            TransportRefusal = StreamTransports.Problem(transport),
             Path = path,
             HostHeader = hostHeader,
             ServiceName = serviceName,
@@ -199,6 +212,7 @@ public static class MihomoConfigParser
             AlterId = Int(map, "alterId") ?? Int(map, "alter-id") ?? 0,
             Method = Text(map, "cipher"),
             Transport = transport,
+            TransportRefusal = StreamTransports.Problem(transport),
             Path = path,
             HostHeader = hostHeader,
             ServiceName = serviceName,
@@ -237,6 +251,7 @@ public static class MihomoConfigParser
             Port = port,
             Credential = password,
             Transport = transport,
+            TransportRefusal = StreamTransports.Problem(transport),
             Path = path,
             HostHeader = hostHeader,
             ServiceName = serviceName,
@@ -291,6 +306,17 @@ public static class MihomoConfigParser
             return false;
         }
 
+        var hopPorts = PortHopping.Normalize(Text(map, "ports"));
+        if (port == 0 && hopPorts is not null)
+            port = PortHopping.First(hopPorts);
+
+        if (port == 0)
+        {
+            server = null;
+            problem = $"{tag}: у hysteria2 не задан порт";
+            return false;
+        }
+
         server = new ProxyServer
         {
             Protocol = ProxyProtocol.Hysteria2,
@@ -305,7 +331,7 @@ public static class MihomoConfigParser
             AllowInsecure = Bool(map, "skip-cert-verify"),
             ObfsType = Text(map, "obfs"),
             ObfsPassword = Text(map, "obfs-password"),
-            HopPorts = PortHopping.Normalize(Text(map, "ports")),
+            HopPorts = hopPorts,
             UpMbps = ParseMbps(Text(map, "up")),
             DownMbps = ParseMbps(Text(map, "down")),
         };
@@ -550,7 +576,7 @@ public static class MihomoConfigParser
                 {
                     path = Text(xhttp, "path");
                     hostHeader = Text(xhttp, "host") ?? HeaderHost(xhttp);
-                    xhttpMode = Text(xhttp, "mode");
+                    xhttpMode = XhttpSettings.Mode(Text(xhttp, "mode"));
                 }
                 break;
         }

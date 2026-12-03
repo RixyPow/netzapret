@@ -72,7 +72,9 @@ public static class XhttpSettings
     /// <summary>Режимы, которые сборка extended принимает.</summary>
     /// <remarks>Прочее она отвергает вместе с конфигом.</remarks>
     public static string? Mode(string? mode) =>
-        mode is "auto" or "packet-up" or "stream-up" or "stream-one" ? mode : null;
+        mode?.Trim().ToLowerInvariant() is ("auto" or "packet-up" or "stream-up" or "stream-one") and var clean
+            ? clean
+            : null;
 
     /// <summary>
     /// Из <c>extra</c> ссылки — строки JSON в именах Xray.
@@ -181,14 +183,15 @@ public static class XhttpSettings
 
     private static JsonNode? Convert(JsonElement value, Kind kind) => (kind, value.ValueKind) switch
     {
-        (Kind.Range, JsonValueKind.Number) when value.TryGetInt64(out var rangeNum) => JsonValue.Create(rangeNum),
-        (Kind.Range, JsonValueKind.String) when value.GetString() is { Length: > 0 } text => JsonValue.Create(text),
+        (Kind.Range, JsonValueKind.Number) when value.TryGetInt64(out var rangeNum) && rangeNum >= 0 => JsonValue.Create(rangeNum),
+        (Kind.Range, JsonValueKind.String) when NormalizeRange(value.GetString()) is { } rangeText => JsonValue.Create(rangeText),
 
         // Xray пишет диапазон и объектом.
         (Kind.Range, JsonValueKind.Object)
             when value.TryGetProperty("from", out var from) && value.TryGetProperty("to", out var to)
                 && from.ValueKind == JsonValueKind.Number && to.ValueKind == JsonValueKind.Number
                 && from.TryGetInt64(out var fromNum) && to.TryGetInt64(out var toNum)
+                && fromNum >= 0 && toNum >= fromNum
             => JsonValue.Create($"{fromNum}-{toNum}"),
 
         (Kind.Number, JsonValueKind.Number) when value.TryGetInt64(out var number) => JsonValue.Create(number),
@@ -198,6 +201,31 @@ public static class XhttpSettings
         (Kind.Text, JsonValueKind.String) when value.GetString() is { Length: > 0 } text => JsonValue.Create(text),
         _ => null,
     };
+
+    /// <summary>Проверяет строковый диапазон вида «1» или «10-20», чтобы невалидный текст не уронил конфиг sing-box.</summary>
+    private static string? NormalizeRange(string? raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw))
+            return null;
+
+        var text = raw.Trim();
+        int dash = text.IndexOf('-');
+        if (dash < 0)
+        {
+            return long.TryParse(text, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var single)
+                ? single.ToString(System.Globalization.CultureInfo.InvariantCulture)
+                : null;
+        }
+
+        if (dash == 0 || dash == text.Length - 1)
+            return null;
+
+        return long.TryParse(text[..dash].Trim(), System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var low)
+            && long.TryParse(text[(dash + 1)..].Trim(), System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var high)
+            && high >= low
+            ? $"{low}-{high}"
+            : null;
+    }
 
     private static bool IsZero(JsonValue value) =>
         value.TryGetValue<long>(out var number) ? number <= 0

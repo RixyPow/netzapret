@@ -73,7 +73,7 @@ public static class TunnelCapture
         IReadOnlyList<IPAddress>? tun = null,
         IReadOnlyList<string>? lans = null)
     {
-        var filter = Filter((servers ?? []).Take(Limit).ToList(), fakeRange, udpOff, tun, lans);
+        var filter = Filter(NormalizeServers(servers), fakeRange, udpOff, tun, lans);
 
         if (filter.Length == 0)
             return;
@@ -137,6 +137,34 @@ public static class TunnelCapture
         arguments[index] = $"{Key}({theirs}) and {filter}";
     }
 
+    /// <summary>Разворачивает IPv4-mapped IPv6, убирает дубли и ограничивает до <see cref="Limit"/>.</summary>
+    private static List<IPAddress> NormalizeServers(IReadOnlyList<IPAddress>? servers)
+    {
+        if (servers is null || servers.Count == 0)
+            return [];
+
+        var result = new List<IPAddress>(Math.Min(servers.Count, Limit));
+        var seen = new HashSet<IPAddress>();
+
+        foreach (var raw in servers)
+        {
+            var normalized = raw.IsIPv4MappedToIPv6
+                ? raw.MapToIPv4()
+                : raw.AddressFamily == AddressFamily.InterNetworkV6 && raw.ScopeId != 0
+                    ? new IPAddress(raw.GetAddressBytes())
+                    : raw;
+
+            if (seen.Add(normalized))
+            {
+                result.Add(normalized);
+                if (result.Count >= Limit)
+                    break;
+            }
+        }
+
+        return result;
+    }
+
     /// <summary>Сколько из этих адресов строка запуска выводит из перехвата.</summary>
     public static int Applied(
         IReadOnlyList<string> arguments,
@@ -144,8 +172,11 @@ public static class TunnelCapture
         string? fakeRange = null,
         IReadOnlyList<string>? udpOff = null,
         IReadOnlyList<IPAddress>? tun = null,
-        IReadOnlyList<string>? lans = null) =>
-        Carries(arguments, servers, fakeRange, udpOff, tun, lans) ? Math.Min(servers.Count, Limit) : 0;
+        IReadOnlyList<string>? lans = null)
+    {
+        var normalized = NormalizeServers(servers);
+        return Carries(arguments, servers, fakeRange, udpOff, tun, lans) ? normalized.Count : 0;
+    }
 
     /// <summary>Встало ли исключение в строку запуска.</summary>
     /// <remarks>
@@ -160,7 +191,7 @@ public static class TunnelCapture
         IReadOnlyList<IPAddress>? tun = null,
         IReadOnlyList<string>? lans = null)
     {
-        var filter = Filter(servers.Take(Limit).ToList(), fakeRange, udpOff, tun, lans);
+        var filter = Filter(NormalizeServers(servers), fakeRange, udpOff, tun, lans);
 
         return filter.Length > 0
             && arguments.Any(a => a.StartsWith(Key, StringComparison.OrdinalIgnoreCase)

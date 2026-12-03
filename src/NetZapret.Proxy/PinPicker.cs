@@ -189,6 +189,7 @@ public static class PinPicker
         }
 
         using var slots = new SemaphoreSlim(MainSlots);
+        using var dnsSlots = new SemaphoreSlim(6);
 
         // Два круга переадресаций хватает: голое имя → www, изредка ещё
         // региональное. Больше — уже не тот сайт, а чужая цепочка.
@@ -201,9 +202,20 @@ public static class PinPicker
                 var result = new List<PinProbe>();
 
                 foreach (var candidates in await Task.WhenAll(contenders.Select(async c =>
-                    c.Source == PinSource.Honest
-                        ? await HonestAsync(host, http, cancellationToken)
-                        : [c])))
+                {
+                    if (c.Source != PinSource.Honest)
+                        return (IReadOnlyList<PinCandidate>)[c];
+
+                    await dnsSlots.WaitAsync(cancellationToken).ConfigureAwait(false);
+                    try
+                    {
+                        return await HonestAsync(host, http, cancellationToken).ConfigureAwait(false);
+                    }
+                    finally
+                    {
+                        dnsSlots.Release();
+                    }
+                })))
                 {
                     result.AddRange(await Task.WhenAll(candidates.Select(async candidate =>
                     {
@@ -549,10 +561,23 @@ public static class PinPicker
                 + "(KHTML, like Gecko) Chrome/140.0 Safari/537.36\r\n"
                 + "Accept: text/html\r\nConnection: close\r\n\r\n");
 
-            await ssl.WriteAsync(request, limit.Token);
+            await ssl.WriteAsync(request, limit.Token).ConfigureAwait(false);
 
             var buffer = new byte[16 * 1024];
-            int read = await ssl.ReadAsync(buffer, limit.Token);
+            int read = 0;
+
+            // Сервер вправе разбить статус и заголовки на несколько TLS-записей —
+            // дочитываем до \r\n\r\n или до потолка буфера.
+            while (read < buffer.Length)
+            {
+                int chunk = await ssl.ReadAsync(buffer.AsMemory(read, buffer.Length - read), limit.Token).ConfigureAwait(false);
+                if (chunk <= 0)
+                    break;
+
+                read += chunk;
+                if (buffer.AsSpan(0, read).IndexOf("\r\n\r\n"u8) >= 0)
+                    break;
+            }
 
             var status = BlockCheck.ParseStatus(buffer, read);
 
@@ -562,10 +587,13 @@ public static class PinPicker
             var ray = BlockCheck.HeaderValue(buffer, read, "CF-RAY");
             var colo = ray is not null && ray.LastIndexOf('-') is var dash and > 0 ? ray[(dash + 1)..] : null;
 
-            Uri? location = status is >= 300 and < 400
-                && Uri.TryCreate(BlockCheck.HeaderValue(buffer, read, "Location"), UriKind.Absolute, out var parsed)
-                    ? parsed
-                    : null;
+            Uri? location = null;
+            if (status is >= 300 and < 400
+                && BlockCheck.HeaderValue(buffer, read, "Location") is { Length: > 0 } rawLocation)
+            {
+                if (!Uri.TryCreate(rawLocation, UriKind.Absolute, out location))
+                    Uri.TryCreate(new Uri($"https://{host}/"), rawLocation, out location);
+            }
 
             bool regionRefusal = IsRegionRefusal(location);
 

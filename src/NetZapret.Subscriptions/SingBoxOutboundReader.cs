@@ -160,9 +160,14 @@ internal static class SingBoxOutboundReader
             UdpRelayMode = kind == ProxyProtocol.Tuic ? Empty(Text(outbound, "udp_relay_mode")) : null,
 
             // Запасные — те же, что у разбора ссылок: без скорости движок
-            // не соберёт исходящий (см. ProxyUriParser).
-            UpMbps = kind == ProxyProtocol.Hysteria ? Positive(Number(outbound, "up_mbps"), 10) : 0,
-            DownMbps = kind == ProxyProtocol.Hysteria ? Positive(Number(outbound, "down_mbps"), 50) : 0,
+            // не соберёт исходящий (см. ProxyUriParser). У Hysteria2 скорость
+            // необязательна, но если указана в конфиге — сохраняем её.
+            UpMbps = kind == ProxyProtocol.Hysteria
+                ? Positive(Number(outbound, "up_mbps"), 10)
+                : kind == ProxyProtocol.Hysteria2 ? Math.Max(0, Number(outbound, "up_mbps")) : 0,
+            DownMbps = kind == ProxyProtocol.Hysteria
+                ? Positive(Number(outbound, "down_mbps"), 50)
+                : kind == ProxyProtocol.Hysteria2 ? Math.Max(0, Number(outbound, "down_mbps")) : 0,
         };
 
         return true;

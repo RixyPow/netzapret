@@ -12,7 +12,7 @@ namespace NetZapret.Zapret;
 /// </remarks>
 public static class AddressListReader
 {
-    private sealed record CachedFile(DateTime WriteTimeUtc, long Length, IReadOnlyList<string> Cidrs);
+    private sealed record CachedFile(DateTime WriteTimeUtc, long Length, WeakReference<IReadOnlyList<string>> Cidrs);
 
     private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, CachedFile> FileCache =
         new(StringComparer.OrdinalIgnoreCase);
@@ -100,30 +100,46 @@ public static class AddressListReader
 
     private static IReadOnlyList<string> ReadNormalizedList(string path)
     {
-        var full = Path.GetFullPath(path);
-        var info = new FileInfo(full);
-
-        if (FileCache.TryGetValue(full, out var hit)
-            && hit.WriteTimeUtc == info.LastWriteTimeUtc
-            && hit.Length == info.Length)
+        try
         {
-            return hit.Cidrs;
+            var full = Path.GetFullPath(path);
+            var info = new FileInfo(full);
+            info.Refresh();
+
+            if (!info.Exists)
+                return [];
+
+            if (FileCache.TryGetValue(full, out var hit)
+                && hit.WriteTimeUtc == info.LastWriteTimeUtc
+                && hit.Length == info.Length
+                && hit.Cidrs.TryGetTarget(out var cached))
+            {
+                return cached;
+            }
+
+            var list = new List<string>();
+            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+            foreach (var line in ReadList(full))
+            {
+                if (NormalizeCidr(line) is { } parsed && seen.Add(parsed))
+                    list.Add(parsed);
+            }
+
+            if (FileCache.Count > 256)
+                FileCache.Clear();
+
+            // Только что записанный файл не кэшируем (как HostListReader):
+            // две быстрые записи подряд могут получить одинаковую отметку времени и длину.
+            if (DateTime.UtcNow - info.LastWriteTimeUtc > TimeSpan.FromSeconds(2))
+                FileCache[full] = new CachedFile(info.LastWriteTimeUtc, info.Length, new WeakReference<IReadOnlyList<string>>(list));
+
+            return list;
         }
-
-        var list = new List<string>();
-        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-
-        foreach (var line in ReadList(full))
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
-            if (NormalizeCidr(line) is { } parsed && seen.Add(parsed))
-                list.Add(parsed);
+            return [];
         }
-
-        if (FileCache.Count > 256)
-            FileCache.Clear();
-
-        FileCache[full] = new CachedFile(info.LastWriteTimeUtc, info.Length, list);
-        return list;
     }
 
     private static string? ResolvePath(string entry, string? zapretRoot)

@@ -1420,7 +1420,7 @@ public sealed class SingBoxConfigCompiler
                 var value = rule.Value;
                 bool suffix = value.StartsWith("*.", StringComparison.Ordinal);
                 string name = suffix ? value[2..] : value;
-                bool glob = name.Contains('*');
+                bool glob = name.IndexOfAny(['*', '?']) >= 0;
                 if (proxy && glob && !proxyGlobs) continue;
                 if (!proxy && ruleSet.Operating == OperatingMode.Selective
                     && !laterProxy.Overlaps(name, suffix, glob)) continue;
@@ -2647,7 +2647,7 @@ public sealed class SingBoxConfigCompiler
     /// </remarks>
     private static IReadOnlyList<ServerPool> PoolsInUse(RuleSet ruleSet, SingBoxOptions options)
     {
-        if (options.Pools.Count == 0)
+        if (options.Pools.Count == 0 || ruleSet.Operating == OperatingMode.ProxyStrict)
             return [];
 
         // Пул локального прокси — тоже в деле: через него идёт прокси.
@@ -3049,7 +3049,10 @@ public sealed class SingBoxConfigCompiler
                     && ResolveOutbound(r.Mode, r.Server, tags, options, haveServers) == final))
                 .ToList(),
 
-            OperatingMode.ProxyAll => ForProxyAll(ruleSet.Rules),
+            OperatingMode.ProxyAll => ForProxyAll(
+                ruleSet.Rules,
+                r => r.Mode == RoutingMode.Proxy
+                    && ResolveOutbound(r.Mode, r.Server, tags, options, haveServers) != final),
 
             // ProxyStrict — «без исключений» буквально: ни одного правила,
             // включая прямые. Российские сервисы при этом сломаются, и это
@@ -3064,34 +3067,42 @@ public sealed class SingBoxConfigCompiler
         {
             var pinned = new JsonArray();
             foreach (var cidr in options.PinnedProxyAddresses)
-                pinned.Add(cidr);
-
-            var outbound = haveServers ? options.SelectorTag : "direct";
-
-            if (options.PinnedProxyNames.Count == 0)
             {
-                rules.Add(new JsonObject { ["ip_cidr"] = pinned, ["outbound"] = outbound });
+                if (!options.Ipv6 && cidr.Contains(':'))
+                    continue;
+
+                pinned.Add(Prefix(cidr));
             }
-            else
-            {
-                // «И адрес, и имя» — логическим правилом. В простом правиле
-                // sing-box складывает ip_cidr и domain через «или», и оно
-                // забрало бы и адрес целиком, и имя на любом адресе.
-                var names = new JsonArray();
-                foreach (var name in options.PinnedProxyNames)
-                    names.Add(name);
 
-                rules.Add(new JsonObject
+            if (pinned.Count > 0)
+            {
+                var outbound = haveServers ? options.SelectorTag : "direct";
+
+                if (options.PinnedProxyNames.Count == 0)
                 {
-                    ["type"] = "logical",
-                    ["mode"] = "and",
-                    ["rules"] = new JsonArray
+                    rules.Add(new JsonObject { ["ip_cidr"] = pinned, ["outbound"] = outbound });
+                }
+                else
+                {
+                    // «И адрес, и имя» — логическим правилом. В простом правиле
+                    // sing-box складывает ip_cidr и domain через «или», и оно
+                    // забрало бы и адрес целиком, и имя на любом адресе.
+                    var names = new JsonArray();
+                    foreach (var name in options.PinnedProxyNames)
+                        names.Add(name);
+
+                    rules.Add(new JsonObject
                     {
-                        new JsonObject { ["ip_cidr"] = pinned },
-                        new JsonObject { ["domain"] = names },
-                    },
-                    ["outbound"] = outbound,
-                });
+                        ["type"] = "logical",
+                        ["mode"] = "and",
+                        ["rules"] = new JsonArray
+                        {
+                            new JsonObject { ["ip_cidr"] = pinned },
+                            new JsonObject { ["domain"] = names },
+                        },
+                        ["outbound"] = outbound,
+                    });
+                }
             }
         }
 
@@ -3191,7 +3202,10 @@ public sealed class SingBoxConfigCompiler
             if (IsLocalResolver(address))
                 continue;
 
-            addresses.Add(address);
+            if (!options.Ipv6 && address.Contains(':'))
+                continue;
+
+            addresses.Add(Prefix(address));
         }
 
         if (addresses.Count == 0)
@@ -3272,15 +3286,26 @@ public sealed class SingBoxConfigCompiler
                 if (rule.HostListDomains.Count > 0)
                 {
                     var suffixes = new JsonArray();
+                    var regexes = new JsonArray();
 
                     foreach (var domain in rule.HostListDomains)
                     {
                         // Записи в списках Zapret — это зоны: там пишут
                         // discord.media, подразумевая и russia1234.discord.media.
-                        suffixes.Add(domain.StartsWith("*.", StringComparison.Ordinal) ? domain[2..] : domain);
+                        // Подстановки * / ? внутри имени sing-box в domain_suffix не понимает —
+                        // переносим их в domain_regex.
+                        var stripped = domain.StartsWith("*.", StringComparison.Ordinal) ? domain[2..] : domain;
+                        if (stripped.IndexOfAny(['*', '?']) >= 0)
+                            regexes.Add(GlobToRegex(domain));
+                        else
+                            suffixes.Add(stripped);
                     }
 
-                    node["domain_suffix"] = suffixes;
+                    if (suffixes.Count > 0)
+                        node["domain_suffix"] = suffixes;
+
+                    if (regexes.Count > 0)
+                        node["domain_regex"] = regexes;
                 }
 
                 // Адреса своего списка — в том же правиле: у sing-box имена
@@ -3327,8 +3352,8 @@ public sealed class SingBoxConfigCompiler
     }
 
     /// <summary>
-    /// Правила «всё через VPN»: «напрямую» — все, прочие по именам — только
-    /// те имена, которые ниже перекрыло бы какое-нибудь «напрямую».
+    /// Правила «всё через VPN»: «напрямую» — все, правила со своим выходом/пулом — все,
+    /// прочие по именам — только те имена, которые ниже перекрыло бы какое-нибудь «напрямую».
     /// </summary>
     /// <remarks>
     /// <para>
@@ -3345,10 +3370,13 @@ public sealed class SingBoxConfigCompiler
     /// напрямую: ниже есть «напрямую», покрывающее имя (zone «ru» над
     /// amdm.ru), либо лежащее внутри его зоны (avito.ru под «*.ru»). Так
     /// реестр приходит в конфиг 37 тысячами российских имён, а не 117-ю.
-    /// Правила по адресам и программам — как прежде: с зонами они не спорят.
+    /// Правила с отдельным сервером или пулом (отличным от final) сохраняются
+    /// целиком любого типа (домен, список, IP, подсеть, процесс).
     /// </para>
     /// </remarks>
-    private static List<RoutingRule> ForProxyAll(IReadOnlyList<RoutingRule> rules)
+    private static List<RoutingRule> ForProxyAll(
+        IReadOnlyList<RoutingRule> rules,
+        Func<RoutingRule, bool>? keepDistinctExit = null)
     {
         // Последнее «напрямую» на зону — и на каждую зону, внутри которой
         // оно лежит: по ним видно, есть ли «напрямую» ниже данного места.
@@ -3392,13 +3420,33 @@ public sealed class SingBoxConfigCompiler
         {
             var rule = rules[i];
 
-            if (rule.Mode == RoutingMode.Direct)
+            if (rule.Mode == RoutingMode.Direct || (keepDistinctExit is not null && keepDistinctExit(rule)))
             {
                 applicable.Add(rule);
                 continue;
             }
 
-            if (rule.Match is not (MatchKind.Domain or MatchKind.HostList))
+            if (rule.Match == MatchKind.Domain)
+            {
+                if (!NameZones(rule).Any(zone => DirectBelow(zone, i)))
+                    continue;
+
+                // Сохраняем MatchKind.Domain как есть (точное имя не расширяется до domain_suffix).
+                applicable.Add(rule.Mode == RoutingMode.Proxy
+                    ? rule
+                    : new RoutingRule
+                    {
+                        Match = MatchKind.Domain,
+                        Value = rule.Value,
+                        Mode = RoutingMode.Proxy,
+                        Server = rule.Server,
+                        Source = rule.Source,
+                        Ordinal = rule.Ordinal,
+                    });
+                continue;
+            }
+
+            if (rule.Match != MatchKind.HostList)
                 continue;
 
             var kept = NameZones(rule).Where(zone => DirectBelow(zone, i)).ToList();

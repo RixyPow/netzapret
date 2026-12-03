@@ -159,7 +159,7 @@ public sealed class RecipeTrial : IAsyncDisposable
                 _process.Kill(entireProcessTree: true);
 
                 using var leave = new CancellationTokenSource(Leaves);
-                await _process.WaitForExitAsync(leave.Token);
+                await _process.WaitForExitAsync(leave.Token).ConfigureAwait(false);
             }
         }
         catch (Exception)

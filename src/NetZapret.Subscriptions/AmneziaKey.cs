@@ -190,15 +190,27 @@ public static class AmneziaKey
         Line(text, "Address", Field("client_ip"));
         Line(text, "MTU", Field("mtu"));
 
+        var emitted = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
         foreach (var key in AmneziaFields)
+        {
+            emitted.Add(key);
             Line(text, key, Field(key));
+        }
 
         // AmneziaWG 3 (в JSON — через «_») движок знает; незнакомую маскировку —
-        // тоже переносим: разбор файла её назовёт, а не потеряет.
-        foreach (var (key, _) in fields)
+        // тоже переносим: разбор файла её назовёт, а не потеряет. Ищем и в fields,
+        // и в settings (клиент Amnezia хранит их в обоих местах).
+        foreach (var source in new[] { fields, settings })
         {
-            if (AmneziaSettings.IsGeneration3(key) || AmneziaSettings.Unsupported([key]).Count > 0)
-                Line(text, key, Text(fields, key));
+            foreach (var (key, _) in source)
+            {
+                if (!emitted.Contains(key) && (AmneziaSettings.IsGeneration3(key) || AmneziaSettings.Unsupported([key]).Count > 0))
+                {
+                    emitted.Add(key);
+                    Line(text, key, Text(source, key));
+                }
+            }
         }
 
         text.AppendLine("[Peer]");
@@ -210,7 +222,13 @@ public static class AmneziaKey
         var port = Field("port");
 
         if (host is not null && port is not null)
-            Line(text, "Endpoint", (host.Contains(':') ? $"[{host}]" : host) + ":" + port);
+        {
+            var trimmedHost = host.Trim();
+            var formattedHost = trimmedHost.StartsWith('[') || !trimmedHost.Contains(':')
+                ? trimmedHost
+                : $"[{trimmedHost}]";
+            Line(text, "Endpoint", $"{formattedHost}:{port.Trim()}");
+        }
 
         return text.ToString();
     }
@@ -350,10 +368,22 @@ public static class AmneziaKey
         return output;
     }
 
-    /// <summary>Строка или число поля как текст; пустое — <c>null</c>.</summary>
+    /// <summary>Строка или число поля как текст (без учёта регистра имени поля); пустое — <c>null</c>.</summary>
     private static string? Text(JsonObject from, string name)
     {
         var node = from[name];
+
+        if (node is null)
+        {
+            foreach (var (key, candidate) in from)
+            {
+                if (string.Equals(key, name, StringComparison.OrdinalIgnoreCase))
+                {
+                    node = candidate;
+                    break;
+                }
+            }
+        }
 
         if (node is not JsonValue value)
             return null;

@@ -368,7 +368,7 @@ public static class BrowserHello
             return new HelloResult(
                 HelloAnswer.Silence, "ответа нет", stopwatch.Elapsed);
         }
-        catch (Exception ex)
+        catch (Exception ex) when (ex is not OperationCanceledException)
         {
             return new HelloResult(HelloAnswer.NoRoute, Short(ex), stopwatch.Elapsed);
         }

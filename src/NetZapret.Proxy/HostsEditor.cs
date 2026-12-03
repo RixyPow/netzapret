@@ -135,14 +135,14 @@ public static class HostsEditor
         return ParseLines(lines);
     }
 
-    private static List<HostsEntry> ParseLines(IReadOnlyList<string> lines)
+    internal static List<HostsEntry> ParseLines(IReadOnlyList<string> lines)
     {
         var entries = new List<HostsEntry>();
 
         for (int i = 0; i < lines.Count; i++)
         {
             var raw = lines[i];
-            var line = raw.Trim();
+            var line = raw.Trim().TrimStart('\uFEFF').Trim();
 
             if (line.Length == 0)
                 continue;
@@ -434,7 +434,7 @@ public static class HostsEditor
             await client.ConnectAsync(IPAddress.Parse("2001:4860:4860::8888"), 53, timeout.Token);
             return true;
         }
-        catch (Exception)
+        catch (Exception) when (!cancellationToken.IsCancellationRequested)
         {
             return false;
         }
@@ -458,7 +458,7 @@ public static class HostsEditor
             // Для нашей цели это живой адрес.
             return true;
         }
-        catch (Exception)
+        catch (Exception) when (!cancellationToken.IsCancellationRequested)
         {
             return false;
         }

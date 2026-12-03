@@ -136,7 +136,21 @@ public static class TgProxyTune
         if (Path.GetDirectoryName(target) is { Length: > 0 } dir)
             Directory.CreateDirectory(dir);
 
-        File.WriteAllText(target, JsonSerializer.Serialize(tuning, Json));
+        var temp = $"{target}.{Guid.NewGuid():N}.tmp";
+        try
+        {
+            File.WriteAllText(temp, JsonSerializer.Serialize(tuning, Json), new UTF8Encoding(false));
+            File.Move(temp, target, overwrite: true);
+            temp = null;
+        }
+        finally
+        {
+            if (temp is not null)
+            {
+                try { File.Delete(temp); }
+                catch (Exception) { }
+            }
+        }
     }
 
     /// <summary>Пути прокси с учётом автонастройки: она включена — решает замер сейчас.</summary>
@@ -329,7 +343,12 @@ public static class TgProxyTune
         {
             try
             {
-                var text = await http.GetStringAsync(url, cancellationToken);
+                // Ограничиваем каждое зеркало 3.5 с, чтобы заблокированный
+                // raw.githubusercontent.com не сжигал весь бюджет до cdn.jsdelivr.net.
+                using var step = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+                step.CancelAfter(TimeSpan.FromMilliseconds(3500));
+
+                var text = await http.GetStringAsync(url, step.Token).ConfigureAwait(false);
                 var list = Parse(text);
 
                 if (list.Count >= 3)

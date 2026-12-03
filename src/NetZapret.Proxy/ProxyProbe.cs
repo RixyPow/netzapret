@@ -222,13 +222,21 @@ public sealed class ProxyProbe
     /// Проверяет несколько серверов одновременно.
     /// </summary>
     /// <param name="onResult">Вызывается по мере готовности каждого результата.</param>
-    public async Task<IReadOnlyList<ProbeResult>> RunManyAsync(
+    public Task<IReadOnlyList<ProbeResult>> RunManyAsync(
         IReadOnlyList<ProxyServer> servers,
         ProbeOptions options,
         Action<ProbeResult>? onResult,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken) =>
+        RunManyAsync(servers, options, onResult, cancellationToken, cleanWorkDirectory: true);
+
+    internal async Task<IReadOnlyList<ProbeResult>> RunManyAsync(
+        IReadOnlyList<ProxyServer> servers,
+        ProbeOptions options,
+        Action<ProbeResult>? onResult,
+        CancellationToken cancellationToken,
+        bool cleanWorkDirectory)
     {
-        if (!options.KeepArtifacts)
+        if (cleanWorkDirectory && !options.KeepArtifacts)
             await Task.Run(() => CleanWorkDirectory(options.WorkDirectory), CancellationToken.None).ConfigureAwait(false);
 
         var results = new List<ProbeResult>();
@@ -462,7 +470,10 @@ public sealed class ProxyProbe
                 // Конфиг содержит учётные данные и больше не нужен — удаляем
                 // сразу, не дожидаясь следующего запуска.
                 if (!options.KeepArtifacts)
+                {
                     Delete(configPath);
+                    Delete(configPath + ".built-by");
+                }
             }
         }
 
@@ -488,7 +499,7 @@ public sealed class ProxyProbe
     /// Логи тоже: они относятся к прошлому прогону и только сбивают с толку
     /// при разборе текущего.
     /// </remarks>
-    private static void CleanWorkDirectory(string directory)
+    internal static void CleanWorkDirectory(string directory)
     {
         if (!Directory.Exists(directory))
             return;
@@ -498,7 +509,8 @@ public sealed class ProxyProbe
             var extension = Path.GetExtension(file);
 
             if (extension.Equals(".json", StringComparison.OrdinalIgnoreCase)
-                || extension.Equals(".log", StringComparison.OrdinalIgnoreCase))
+                || extension.Equals(".log", StringComparison.OrdinalIgnoreCase)
+                || extension.Equals(".built-by", StringComparison.OrdinalIgnoreCase))
             {
                 Delete(file);
             }

@@ -268,6 +268,7 @@ public sealed class PresetReader
         bool includePassThrough = false)
     {
         var domains = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var seenFiles = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var sections = includePassThrough ? preset.Sections : preset.ActiveSections;
 
         foreach (var section in sections)
@@ -277,6 +278,9 @@ public sealed class PresetReader
 
             foreach (var relative in section.HostListPaths)
             {
+                if (!seenFiles.Add(relative.Replace('\\', '/')))
+                    continue;
+
                 foreach (var domain in HostListReader.Parse(ReadListFile(zapretRoot, relative)))
                     domains.Add(domain);
             }
@@ -301,12 +305,16 @@ public sealed class PresetReader
     {
         var addresses = new List<string>();
         var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var seenFiles = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var sections = includePassThrough ? preset.Sections : preset.ActiveSections;
 
         foreach (var section in sections)
         {
             foreach (var relative in section.IpSetPaths)
             {
+                if (!seenFiles.Add(relative.Replace('\\', '/')))
+                    continue;
+
                 foreach (var line in ReadListFile(zapretRoot, relative))
                 {
                     var cidr = NormalizeCidr(line);
@@ -361,14 +369,25 @@ public sealed class PresetReader
             if (!IPAddress.TryParse(text[..slash], out var addr) || !int.TryParse(text[(slash + 1)..], out int prefix))
                 return null;
 
-            int max = addr.AddressFamily == System.Net.Sockets.AddressFamily.InterNetworkV6 ? 128 : 32;
-            return prefix >= 0 && prefix <= max ? text : null;
+            bool isV6 = addr.AddressFamily == System.Net.Sockets.AddressFamily.InterNetworkV6;
+            int max = isV6 ? 128 : 32;
+            if (prefix < 0 || prefix > max)
+                return null;
+
+            if (isV6 && addr.ScopeId != 0)
+                return $"{new IPAddress(addr.GetAddressBytes())}/{prefix}";
+
+            return text;
         }
 
         if (!IPAddress.TryParse(text, out var address))
             return null;
 
-        int bits = address.AddressFamily == System.Net.Sockets.AddressFamily.InterNetworkV6 ? 128 : 32;
+        bool v6 = address.AddressFamily == System.Net.Sockets.AddressFamily.InterNetworkV6;
+        int bits = v6 ? 128 : 32;
+        if (v6 && address.ScopeId != 0)
+            address = new IPAddress(address.GetAddressBytes());
+
         return $"{address}/{bits}";
     }
 }

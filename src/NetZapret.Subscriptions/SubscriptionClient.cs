@@ -67,17 +67,14 @@ public sealed class SubscriptionClient : IDisposable
         }) { Timeout = DefaultTimeout };
 
         // Имя — на каждый запрос, а не в заголовки клиента: при отказе
-        // спрашиваем ещё раз под другим.
+        // спрашиваем ещё раз под другим. Заголовки устройства тоже ставятся на
+        // каждый запрос, чтобы не мутировать переданный извне HttpClient.
         _userAgents = string.Equals(userAgent, FallbackUserAgent, StringComparison.OrdinalIgnoreCase)
             ? [userAgent]
             : [userAgent, FallbackUserAgent];
-
-        // Номер устройства — всем панелям, а не только тем, что его просят:
-        // заранее не узнать, какая с привязкой к устройству, а лишний заголовок
-        // обычной панели ничего не стоит (DeviceIdentity).
-        foreach (var (name, value) in DeviceIdentity.Headers())
-            _http.DefaultRequestHeaders.TryAddWithoutValidation(name, value);
     }
+
+    private const int MaxBodyBytes = 5 * 1024 * 1024;
 
     /// <summary>
     /// Скачивает и разбирает подписку.
@@ -91,13 +88,13 @@ public sealed class SubscriptionClient : IDisposable
 
         try
         {
-            return await FetchWithAsync(_http, target, cancellationToken);
+            return await FetchWithAsync(_http, target, cancellationToken).ConfigureAwait(false);
         }
         catch (Exception ex) when (Unreached(ex, cancellationToken))
         {
             // Через туннель панель не ответила — спросить мимо него (PanelBypass).
             // Не вышло и так — отказ прежний: он про то, что видит человек.
-            if (!await PanelBypass.TunnelledAsync(target.Host, cancellationToken)
+            if (!await PanelBypass.TunnelledAsync(target.Host, cancellationToken).ConfigureAwait(false)
                 || PanelBypass.Client(_http.Timeout == Timeout.InfiniteTimeSpan ? DefaultTimeout : _http.Timeout) is not { } direct)
             {
                 throw;
@@ -105,12 +102,9 @@ public sealed class SubscriptionClient : IDisposable
 
             using (direct)
             {
-                foreach (var (name, value) in DeviceIdentity.Headers())
-                    direct.DefaultRequestHeaders.TryAddWithoutValidation(name, value);
-
                 try
                 {
-                    var info = await FetchWithAsync(direct, target, cancellationToken);
+                    var info = await FetchWithAsync(direct, target, cancellationToken).ConfigureAwait(false);
                     WentAroundTunnel = true;
                     return info;
                 }
@@ -162,7 +156,13 @@ public sealed class SubscriptionClient : IDisposable
                 if (!request.Headers.UserAgent.TryParseAdd(agent))
                     request.Headers.TryAddWithoutValidation("User-Agent", agent);
 
-                response = await http.SendAsync(request, cancellationToken);
+                // Номер устройства — на каждый запрос: заранее не узнать, какая
+                // панель с привязкой к устройству, а лишний заголовок обычной
+                // панели ничего не стоит (DeviceIdentity).
+                foreach (var (name, value) in DeviceIdentity.Headers())
+                    request.Headers.TryAddWithoutValidation(name, value);
+
+                response = await http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken).ConfigureAwait(false);
 
                 // Отказ «такого нет» или «не для тебя» — пробуем другое имя;
                 // сбой самой панели (5xx) другим именем не лечится.
@@ -171,9 +171,9 @@ public sealed class SubscriptionClient : IDisposable
 
                 response.EnsureSuccessStatusCode();
 
-                var info = await ParseAsync(response, cancellationToken);
+                var info = await ParseAsync(response, cancellationToken).ConfigureAwait(false);
 
-                // Панель ответила «200», но неразбираемым телом без серверов (например,
+                // Панель ответила «200», но пустым/неразбираемым телом без серверов (например,
                 // HTML-страница на незнакомый User-Agent — обсуждение №80) или заглушкой
                 // (список на один адрес без шифрования: замер 28.09, Trust — под sing-box
                 // 48 «серверов» на convert-flow.net:443 без TLS, под Happ — 123 настоящих
@@ -185,9 +185,9 @@ public sealed class SubscriptionClient : IDisposable
                     continue;
                 }
 
-                // Последний агент тоже не дал серверов — возвращаем первый ответ и не
-                // запоминаем запасной User-Agent: он ничем не помог.
-                if (info.Servers.Count == 0 && stub is { } emptyFallback)
+                // Последний агент тоже вернул пустоту или заглушку — отдаём первый ответ
+                // и не запоминаем запасной User-Agent: он ничем не помог.
+                if ((info.Servers.Count == 0 || LooksLikeStub(info)) && stub is { } emptyFallback)
                 {
                     LastBody = emptyFallback.Body;
                     return emptyFallback.Info;
@@ -208,7 +208,7 @@ public sealed class SubscriptionClient : IDisposable
             response!.EnsureSuccessStatusCode();
 
             AgentMemory.Set(target, used == _userAgents[0] ? null : used, _memory);
-            return await ParseAsync(response, cancellationToken);
+            return await ParseAsync(response, cancellationToken).ConfigureAwait(false);
         }
         finally
         {
@@ -237,7 +237,7 @@ public sealed class SubscriptionClient : IDisposable
 
     private async Task<SubscriptionInfo> ParseAsync(HttpResponseMessage response, CancellationToken cancellationToken)
     {
-        var body = await response.Content.ReadAsStringAsync(cancellationToken);
+        var body = await ReadBodyCappedAsync(response.Content, cancellationToken).ConfigureAwait(false);
         LastBody = body;
         var (servers, errors) = SubscriptionParser.ParseBody(body);
 
@@ -248,6 +248,30 @@ public sealed class SubscriptionClient : IDisposable
             Header(response, "profile-title"),
             Header(response, "profile-update-interval"),
             name => Header(response, name));
+    }
+
+    /// <summary>Читает тело ответа не больше <see cref="MaxBodyBytes"/> (5 МБ), чтобы мусорный поток не съел память.</summary>
+    private static async Task<string> ReadBodyCappedAsync(HttpContent content, CancellationToken cancellationToken)
+    {
+        await using var stream = await content.ReadAsStreamAsync(cancellationToken).ConfigureAwait(false);
+        using var buffer = new MemoryStream();
+        var chunk = new byte[16 * 1024];
+        int total = 0;
+
+        while (true)
+        {
+            int read = await stream.ReadAsync(chunk, cancellationToken).ConfigureAwait(false);
+            if (read == 0)
+                break;
+
+            total += read;
+            if (total > MaxBodyBytes)
+                throw new InvalidDataException($"ответ панели превышает допустимый размер ({MaxBodyBytes / (1024 * 1024)} МБ)");
+
+            buffer.Write(chunk, 0, read);
+        }
+
+        return System.Text.Encoding.UTF8.GetString(buffer.GetBuffer(), 0, (int)buffer.Length);
     }
 
     /// <summary>Пояснение для шифрованных ссылок Happ (<c>happ://crypt…</c>).</summary>

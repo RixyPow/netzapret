@@ -167,13 +167,13 @@ public static class TunnelStatus
             // Селектор может указывать на группу, а не на сервер. Тогда
             // спрашиваем ещё раз у неё — иначе получится «auto-latency»,
             // что не ответ на вопрос «через что мы сейчас ходим».
-            if (name is not null && name.StartsWith("auto", StringComparison.OrdinalIgnoreCase))
+            if (IsServiceGroupTag(name))
             {
                 // Прежде сюда подставлялся аргумент clashPort, и при null
                 // в URL уходило «127.0.0.1:/proxies/...» — в реальной работе
                 // (без тестового порта) движок при автоподборе казался молчащим.
                 var inner = await GetAsync(
-                    LocalHttp, $"http://127.0.0.1:{port}/proxies/{Uri.EscapeDataString(name)}", cts.Token).ConfigureAwait(false);
+                    LocalHttp, $"http://127.0.0.1:{port}/proxies/{Uri.EscapeDataString(name!)}", cts.Token).ConfigureAwait(false);
 
                 using var group = JsonDocument.Parse(inner);
 
@@ -196,6 +196,21 @@ public static class TunnelStatus
         }
     }
 
+    /// <summary>Служебная группа селектора/автоподбора (а не живой сервер, даже если его имя начинается на «Auto»).</summary>
+    internal static bool IsServiceGroupTag(string? tag)
+    {
+        if (string.IsNullOrWhiteSpace(tag))
+            return false;
+
+        var trimmed = tag.Trim();
+        return string.Equals(trimmed, "auto", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(trimmed, "auto-latency", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(trimmed, "proxy", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(trimmed, SingBoxOptions.ProxyExitTag, StringComparison.OrdinalIgnoreCase)
+            || string.Equals(trimmed, "dns-path", StringComparison.OrdinalIgnoreCase)
+            || trimmed.StartsWith(ServerPools.SelectorPrefix, StringComparison.OrdinalIgnoreCase);
+    }
+
     /// <summary>Отмечает выход в журнале недавних (ExitHistory) и отдаёт ответ как есть.</summary>
     /// <remarks>
     /// Служебные имена — не выходы: группа, ещё не выбравшая сервер, и обход
@@ -204,7 +219,7 @@ public static class TunnelStatus
     private static (string? Server, bool Automatic) Remember((string? Server, bool Automatic) answer)
     {
         if (answer.Server is { } server
-            && !server.StartsWith("auto", StringComparison.OrdinalIgnoreCase)
+            && !IsServiceGroupTag(server)
             && !string.Equals(server, "direct", StringComparison.OrdinalIgnoreCase))
         {
             ExitHistory.Note(server, DateTimeOffset.Now);

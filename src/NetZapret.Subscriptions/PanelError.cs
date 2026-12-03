@@ -37,7 +37,7 @@ public static class PanelError
 
         var inner = error.GetBaseException();
 
-        if (inner is SocketException or TimeoutException && !online())
+        if (inner is SocketException or TimeoutException or TaskCanceledException && !online())
             return NetZapret.Core.PhysicalNetwork.Offline;
 
         return inner switch
@@ -47,7 +47,7 @@ public static class PanelError
             SocketException { SocketErrorCode: SocketError.ConnectionRefused }
                 => "панель отказала в соединении — сервер жив, но порт закрыт",
             SocketException => "панель недоступна — соединение не установилось",
-            TimeoutException => "панель не ответила вовремя",
+            TimeoutException or TaskCanceledException => "панель не ответила вовремя",
             _ => inner.Message,
         };
     }

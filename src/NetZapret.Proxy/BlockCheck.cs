@@ -1745,12 +1745,34 @@ public static class BlockCheck
         return new DnsSpoofResult { Verdict = spoof.Verdict, Detail = spoof.Detail, PinnedTo = pinned };
     }
 
+    private sealed record CachedHostsMap(DateTime WriteUtc, long Length, IReadOnlyDictionary<string, List<IPAddress>> Entries);
+    private static CachedHostsMap? _hostsMapCache;
+
+    private static IReadOnlyDictionary<string, List<IPAddress>> ReadHostsCached()
+    {
+        var path = HostsFile.DefaultPath;
+        var info = new FileInfo(path);
+        if (!info.Exists)
+            return new Dictionary<string, List<IPAddress>>(StringComparer.OrdinalIgnoreCase);
+
+        if (Volatile.Read(ref _hostsMapCache) is { } hit
+            && hit.WriteUtc == info.LastWriteTimeUtc
+            && hit.Length == info.Length)
+        {
+            return hit.Entries;
+        }
+
+        var entries = HostsFile.Read(path);
+        Volatile.Write(ref _hostsMapCache, new CachedHostsMap(info.LastWriteTimeUtc, info.Length, entries));
+        return entries;
+    }
+
     /// <summary>К какому из наших адресов имя прибито в hosts; <c>null</c> — не прибито.</summary>
     private static string? PinnedTo(string host, IReadOnlyList<IPAddress> real)
     {
         try
         {
-            return HostsFile.Read().TryGetValue(host, out var pins)
+            return ReadHostsCached().TryGetValue(host, out var pins)
                 ? pins.FirstOrDefault(real.Contains)?.ToString() ?? pins.FirstOrDefault()?.ToString()
                 : null;
         }
@@ -2621,20 +2643,28 @@ public static class BlockCheck
                 challenged = IsBotChallenge(src, len);
                 offersHttp3 = OffersHttp3(HeaderValue(src, len, "alt-svc"));
 
-                // Отказ по стране бывает и переадресацией: claude.ai по
-                // настоящему адресу — 302 на app-unavailable-in-region
-                // (замер 10.10). Без этого проба звала его доступным.
-                regionRefusal = status is >= 300 and < 400
-                    && Uri.TryCreate(HeaderValue(src, len, "Location"), UriKind.Absolute, out var location)
-                    && PinPicker.IsRegionRefusal(location);
+                // Отказ по стране бывает и переадресацией (в т. ч. относительной,
+                // вида Location: /app-unavailable-in-region): claude.ai по настоящему
+                // адресу — 302 на app-unavailable-in-region (замер 10.10).
+                var rawLocation = HeaderValue(src, len, "Location");
+                Uri? location = null;
+                if (status is >= 300 and < 400 && !string.IsNullOrWhiteSpace(rawLocation))
+                {
+                    if (!Uri.TryCreate(rawLocation, UriKind.Absolute, out location))
+                        Uri.TryCreate(new Uri($"https://{host}/"), rawLocation, out location);
+                }
+
+                regionRefusal = location is not null && PinPicker.IsRegionRefusal(location);
 
                 chunked = HeaderValue(src, len, "Transfer-Encoding")?
                     .Contains("chunked", StringComparison.OrdinalIgnoreCase) == true;
                 contentEncoding = HeaderValue(src, len, "Content-Encoding");
 
                 if (status is >= 300 and < 400 && !regionRefusal)
-                    moved = SameSiteRedirect(host, HeaderValue(src, len, "Location"));
+                    moved = SameSiteRedirect(host, rawLocation);
             }
+
+            const int KeptCap = 64 * 1024;
 
             while (total < EnoughBytes)
             {
@@ -2692,12 +2722,11 @@ public static class BlockCheck
                 total += read;
                 AppendTail(tailBuf, ref tailLen, buffer, read);
 
-                if (kept is not null)
+                if (kept is not null && kept.Length < KeptCap)
                 {
-                    if (total <= Signatures.FreezeTo)
-                        kept.Write(buffer, 0, read);
-                    else
-                        kept = null;
+                    int keepTake = (int)Math.Min(read, KeptCap - kept.Length);
+                    if (keepTake > 0)
+                        kept.Write(buffer, 0, keepTake);
                 }
 
                 // Тело пришло целиком — дальше ждать нечего.
@@ -2755,7 +2784,7 @@ public static class BlockCheck
             // отказы того же прогона говорили словами: x.ai — «not available
             // in your region», Miro — «countries and regions». 451 — отказ
             // по закону, называть ему ничего не нужно.
-            var said = status is 403 && kept is not null && header > 0
+            var said = status is 403 && kept is not null && header > 0 && kept.Length > header
                 && PageAssets.Decode(kept.ToArray()[header..], chunked, contentEncoding) is { } refusal
                     ? VisibleText(refusal)
                     : null;
@@ -2772,7 +2801,7 @@ public static class BlockCheck
             IReadOnlyList<string> assets = [];
             bool wall = false;
 
-            if (kept is not null && header > 0 && NeedsAsset(status, refused, moved, total)
+            if (kept is not null && header > 0 && kept.Length > header && NeedsAsset(status, refused, moved, total)
                 && PageAssets.Decode(kept.ToArray()[header..], chunked, contentEncoding) is { } html)
             {
                 assets = PageAssets.SameSite(host, html);
@@ -3279,69 +3308,96 @@ public static class BlockCheck
 
         try
         {
-            using var client = ProbePorts.Client(AddressFamily.InterNetwork);
-            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-            timeout.CancelAfter(Timeout);
+            TcpClient? client = null;
 
-            if (via is not null)
+            try
             {
-                await client.ConnectAsync(via, 80, timeout.Token).ConfigureAwait(false);
-            }
-            else if (dialled is { Count: > 0 })
-            {
-                Exception? last = null;
-                bool connected = false;
-
-                foreach (var candidate in dialled)
+                if (via is not null)
                 {
-                    if (candidate.AddressFamily != AddressFamily.InterNetwork)
-                        continue;
+                    client = ProbePorts.Client(AddressFamily.InterNetwork);
+                    using var connectTimeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+                    connectTimeout.CancelAfter(Timeout);
+                    await client.ConnectAsync(via, 80, connectTimeout.Token).ConfigureAwait(false);
+                }
+                else if (dialled is { Count: > 0 })
+                {
+                    Exception? last = null;
 
-                    try
+                    foreach (var candidate in dialled)
                     {
-                        await client.ConnectAsync(candidate, 80, timeout.Token).ConfigureAwait(false);
-                        connected = true;
-                        break;
+                        if (candidate.AddressFamily != AddressFamily.InterNetwork)
+                            continue;
+
+                        // Новый сокет и таймаут на каждого кандидата: повторный ConnectAsync
+                        // на уже отказавшем TcpClient падает в .NET на Windows.
+                        var attempt = ProbePorts.Client(AddressFamily.InterNetwork);
+                        try
+                        {
+                            using var attemptTimeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+                            attemptTimeout.CancelAfter(Timeout);
+                            await attempt.ConnectAsync(candidate, 80, attemptTimeout.Token).ConfigureAwait(false);
+                            client = attempt;
+                            break;
+                        }
+                        catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
+                        {
+                            attempt.Dispose();
+                            last = ex;
+                        }
+                        catch
+                        {
+                            attempt.Dispose();
+                            throw;
+                        }
                     }
-                    catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
+
+                    if (client is null)
                     {
-                        last = ex;
+                        if (last is not null)
+                            throw last;
+
+                        client = ProbePorts.Client(AddressFamily.InterNetwork);
+                        using var fallbackTimeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+                        fallbackTimeout.CancelAfter(Timeout);
+                        await client.ConnectAsync(host, 80, fallbackTimeout.Token).ConfigureAwait(false);
                     }
                 }
-
-                if (!connected)
+                else
                 {
-                    if (last is not null)
-                        throw last;
-
-                    await client.ConnectAsync(host, 80, timeout.Token).ConfigureAwait(false);
+                    client = ProbePorts.Client(AddressFamily.InterNetwork);
+                    using var connectTimeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+                    connectTimeout.CancelAfter(Timeout);
+                    await client.ConnectAsync(host, 80, connectTimeout.Token).ConfigureAwait(false);
                 }
+
+                using var ioTimeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+                ioTimeout.CancelAfter(Timeout);
+
+                var request = System.Text.Encoding.ASCII.GetBytes(
+                    $"HEAD / HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\nUser-Agent: NetZapret\r\n\r\n");
+
+                var stream = client.GetStream();
+                await stream.WriteAsync(request, ioTimeout.Token).ConfigureAwait(false);
+
+                var buffer = new byte[512];
+                int read = await stream.ReadAsync(buffer, ioTimeout.Token).ConfigureAwait(false);
+
+                if (read <= 0)
+                    return new ProbeOutcome { Ok = false, Elapsed = stopwatch.Elapsed, Detail = "пустой ответ" };
+
+                var head = System.Text.Encoding.ASCII.GetString(buffer, 0, read);
+
+                return new ProbeOutcome
+                {
+                    Ok = head.StartsWith("HTTP/", StringComparison.Ordinal),
+                    Elapsed = stopwatch.Elapsed,
+                    Detail = head.Split('\r')[0],
+                };
             }
-            else
+            finally
             {
-                await client.ConnectAsync(host, 80, timeout.Token).ConfigureAwait(false);
+                client?.Dispose();
             }
-
-            var request = System.Text.Encoding.ASCII.GetBytes(
-                $"HEAD / HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\nUser-Agent: NetZapret\r\n\r\n");
-
-            var stream = client.GetStream();
-            await stream.WriteAsync(request, timeout.Token).ConfigureAwait(false);
-
-            var buffer = new byte[512];
-            int read = await stream.ReadAsync(buffer, timeout.Token).ConfigureAwait(false);
-
-            if (read <= 0)
-                return new ProbeOutcome { Ok = false, Elapsed = stopwatch.Elapsed, Detail = "пустой ответ" };
-
-            var head = System.Text.Encoding.ASCII.GetString(buffer, 0, read);
-
-            return new ProbeOutcome
-            {
-                Ok = head.StartsWith("HTTP/", StringComparison.Ordinal),
-                Elapsed = stopwatch.Elapsed,
-                Detail = head.Split('\r')[0],
-            };
         }
         catch (Exception ex)
         {

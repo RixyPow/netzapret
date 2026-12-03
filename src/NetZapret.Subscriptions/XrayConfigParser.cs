@@ -159,6 +159,7 @@ public static class XrayConfigParser
         string? flow = null;
         string? encryption = null;
         string? method = null;
+        int alterId = 0;
 
         // vless и vmess держат узлы в vnext, trojan и shadowsocks — в servers.
         // Различие историческое и смысла не несёт.
@@ -174,6 +175,11 @@ public static class XrayConfigParser
                 credential = Text(user, "id");
                 flow = Empty(Text(user, "flow"));
                 encryption = Empty(Text(user, "encryption"));
+                if (kind == ProxyProtocol.Vmess)
+                {
+                    alterId = Number(user, "alterId");
+                    method = Empty(Text(user, "security"));
+                }
             }
         }
         else if (settings.TryGetProperty("servers", out var list) && list.ValueKind == JsonValueKind.Array
@@ -245,6 +251,7 @@ public static class XrayConfigParser
             Host = host!,
             Port = port,
             Credential = credential!,
+            AlterId = alterId,
             Transport = transport,
             KcpOptions = kcp?.Options,
             TransportRefusal = kcp?.Refusal ?? StreamTransports.Problem(transport, tcpHeader),
@@ -428,7 +435,23 @@ public static class XrayConfigParser
             case "ws":
             {
                 var section = Section(stream, "wsSettings");
-                return (Empty(Text(section, "path")), Header(section), null);
+                return (Empty(Text(section, "path")), Empty(Text(section, "host")) ?? Header(section), null);
+            }
+
+            case "http":
+            {
+                var section = Section(stream, "httpSettings");
+                var host = Empty(Text(section, "host"));
+                if (host is null && section.ValueKind == JsonValueKind.Object
+                    && section.TryGetProperty("host", out var hosts) && hosts.ValueKind == JsonValueKind.Array)
+                {
+                    host = hosts.EnumerateArray()
+                        .Where(e => e.ValueKind == JsonValueKind.String)
+                        .Select(e => Empty(e.GetString()))
+                        .FirstOrDefault(h => h is not null);
+                }
+
+                return (Empty(Text(section, "path")), host ?? Header(section), null);
             }
 
             case "xhttp":
@@ -454,13 +477,27 @@ public static class XrayConfigParser
         }
     }
 
-    /// <summary>Заголовок Host лежит в headers, а не рядом с путём.</summary>
-    private static string? Header(JsonElement section) =>
-        section.ValueKind == JsonValueKind.Object
-            && section.TryGetProperty("headers", out var headers)
-            && headers.ValueKind == JsonValueKind.Object
-                ? Empty(Text(headers, "Host"))
-                : null;
+    /// <summary>Заголовок Host лежит в headers (регистр ключа в JSON бывает разным).</summary>
+    private static string? Header(JsonElement section)
+    {
+        if (section.ValueKind != JsonValueKind.Object
+            || !section.TryGetProperty("headers", out var headers)
+            || headers.ValueKind != JsonValueKind.Object)
+        {
+            return null;
+        }
+
+        foreach (var property in headers.EnumerateObject())
+        {
+            if (property.Name.Equals("host", StringComparison.OrdinalIgnoreCase)
+                && property.Value.ValueKind == JsonValueKind.String)
+            {
+                return Empty(property.Value.GetString());
+            }
+        }
+
+        return null;
+    }
 
     /// <summary>Настройки XHTTP; у конфигов под старым именем splithttp — своя секция.</summary>
     private static JsonElement XhttpSection(JsonElement stream) =>

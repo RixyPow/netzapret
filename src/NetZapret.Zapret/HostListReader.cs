@@ -72,7 +72,7 @@ public static class HostListReader
         {
             lines = File.ReadAllLines(full);
         }
-        catch (IOException ex)
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
             issues.Add($"{path}: {ex.Message}");
             return found;

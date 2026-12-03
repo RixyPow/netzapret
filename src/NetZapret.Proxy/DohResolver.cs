@@ -37,6 +37,8 @@ public static class DohResolver
         "https://8.8.4.4/resolve",
     ];
 
+    private static readonly TimeSpan PerEndpointTimeout = TimeSpan.FromSeconds(2);
+
     /// <summary>Ответ-заглушка: петля или нулевой адрес.</summary>
     /// <remarks>
     /// Такой ответ — это и есть та неисправность, ради которой сюда пришли,
@@ -64,18 +66,21 @@ public static class DohResolver
         {
             try
             {
+                using var step = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+                step.CancelAfter(PerEndpointTimeout);
+
                 using var request = new HttpRequestMessage(
                     HttpMethod.Get,
                     $"{endpoint}?name={Uri.EscapeDataString(host)}&type=A");
 
                 request.Headers.Accept.Add(new("application/dns-json"));
 
-                using var response = await http.SendAsync(request, cancellationToken);
+                using var response = await http.SendAsync(request, step.Token).ConfigureAwait(false);
 
                 if (!response.IsSuccessStatusCode)
                     continue;
 
-                var json = await response.Content.ReadAsStringAsync(cancellationToken);
+                var json = await response.Content.ReadAsStringAsync(step.Token).ConfigureAwait(false);
 
                 // Заглушка — не ответ, а та самая неисправность. Прежде первый
                 // же успех принимался за истину, и когда движок закрывал DoH
@@ -94,7 +99,7 @@ public static class DohResolver
 
         // DoH молчит — возможно, его режут по имени. Обычный DNS по TCP
         // тогда обычно проходит.
-        return (await TcpAddressesAsync(host, cancellationToken)).FirstOrDefault();
+        return (await TcpAddressesAsync(host, cancellationToken).ConfigureAwait(false)).FirstOrDefault();
     }
 
     private static readonly string[] IpEndpoints =
@@ -124,18 +129,21 @@ public static class DohResolver
         {
             try
             {
+                using var step = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+                step.CancelAfter(PerEndpointTimeout);
+
                 using var request = new HttpRequestMessage(
                     HttpMethod.Get,
                     $"{endpoint}?name={Uri.EscapeDataString(host)}&type=A");
 
                 request.Headers.Accept.Add(new("application/dns-json"));
 
-                using var response = await http.SendAsync(request, cancellationToken).ConfigureAwait(false);
+                using var response = await http.SendAsync(request, step.Token).ConfigureAwait(false);
 
                 if (!response.IsSuccessStatusCode)
                     continue;
 
-                var json = await response.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
+                var json = await response.Content.ReadAsStringAsync(step.Token).ConfigureAwait(false);
 
                 if (FirstAddress(json) is { } address && !IsStub(address))
                     return address;
@@ -168,18 +176,21 @@ public static class DohResolver
         {
             try
             {
+                using var step = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+                step.CancelAfter(PerEndpointTimeout);
+
                 using var request = new HttpRequestMessage(
                     HttpMethod.Get,
                     $"{endpoint}?name={Uri.EscapeDataString(host)}&type=HTTPS");
 
                 request.Headers.Accept.Add(new("application/dns-json"));
 
-                using var response = await http.SendAsync(request, cancellationToken);
+                using var response = await http.SendAsync(request, step.Token).ConfigureAwait(false);
 
                 if (!response.IsSuccessStatusCode)
                     continue;
 
-                using var document = JsonDocument.Parse(await response.Content.ReadAsStringAsync(cancellationToken));
+                using var document = JsonDocument.Parse(await response.Content.ReadAsStringAsync(step.Token).ConfigureAwait(false));
 
                 // Код 0 без записи — ответ «записи нет», дальше спрашивать незачем.
                 if (!document.RootElement.TryGetProperty("Status", out var status) || status.GetInt32() != 0)
@@ -232,18 +243,21 @@ public static class DohResolver
         {
             try
             {
+                using var step = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+                step.CancelAfter(PerEndpointTimeout);
+
                 using var request = new HttpRequestMessage(
                     HttpMethod.Get,
                     $"{endpoint}?name={Uri.EscapeDataString(host)}&type=A");
 
                 request.Headers.Accept.Add(new("application/dns-json"));
 
-                using var response = await http.SendAsync(request, cancellationToken);
+                using var response = await http.SendAsync(request, step.Token).ConfigureAwait(false);
 
                 if (!response.IsSuccessStatusCode)
                     continue;
 
-                var json = await response.Content.ReadAsStringAsync(cancellationToken);
+                var json = await response.Content.ReadAsStringAsync(step.Token).ConfigureAwait(false);
 
                 foreach (var address in AllAddresses(json))
                 {
@@ -259,7 +273,7 @@ public static class DohResolver
         // И обычный DNS по TCP — мимо туннеля, разом ко всем. Там, где
         // шифрованный DNS режут по имени (август 2026), выше не ответит
         // никто, и без этого автоподбору не из чего было бы выбирать.
-        foreach (var address in await TcpAddressesAsync(host, cancellationToken))
+        foreach (var address in await TcpAddressesAsync(host, cancellationToken).ConfigureAwait(false))
         {
             if (!found.Contains(address, StringComparer.Ordinal))
                 found.Add(address);

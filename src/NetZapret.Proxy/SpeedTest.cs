@@ -381,7 +381,7 @@ public sealed class SpeedTest
                     }
 
                     Interlocked.Add(ref accepted, size);
-                    Interlocked.Exchange(ref lastAcceptedAt, watch.ElapsedTicks);
+                    UpdateMax(ref lastAcceptedAt, watch.ElapsedTicks);
 
                     // Кусок ушёл быстрее полсекунды — берём вдвое больше: на
                     // мелких кусках меряется не канал, а время на запрос.
@@ -649,6 +649,19 @@ public sealed class SpeedTest
         {
             length = _size;
             return true;
+        }
+    }
+
+    /// <summary>Атомарно обновляет максимум (монотонная отметка времени без отката назад при гонке потоков).</summary>
+    private static void UpdateMax(ref long location, long value)
+    {
+        long current = Volatile.Read(ref location);
+        while (value > current)
+        {
+            long prev = Interlocked.CompareExchange(ref location, value, current);
+            if (prev == current)
+                return;
+            current = prev;
         }
     }
 }

@@ -133,6 +133,9 @@ public sealed class AddressOwners
 
             if (ip.AddressFamily == AddressFamily.InterNetworkV6)
             {
+                if (bits is < 0 or > 128)
+                    continue;
+
                 v6.Add(IpCidrRange.Parse(text));
                 continue;
             }

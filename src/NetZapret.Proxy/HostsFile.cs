@@ -100,7 +100,7 @@ public static class HostsFile
 
         foreach (var raw in lines)
         {
-            var line = raw;
+            var line = raw.TrimStart('\uFEFF');
             int comment = line.IndexOf('#');
 
             if (comment >= 0)

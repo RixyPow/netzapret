@@ -113,7 +113,7 @@ public static class RoutePins
         string? hostsPath = null,
         IReadOnlyList<PinSolution>? solutions = null)
     {
-        var recorded = Wanted(entry with { Enabled = true }, haveIpV6: true, solutions);
+        var recorded = Wanted(entry with { Enabled = true, Off = false }, haveIpV6: true, solutions);
 
         if (recorded.Count == 0)
             return [];
@@ -144,7 +144,7 @@ public static class RoutePins
         var solutions = PinSolutions.Load();
         var lines = new List<string>();
 
-        foreach (var entry in entries.Where(e => e.Special is RouteSpecial.ServicePin or RouteSpecial.RelayPin))
+        foreach (var entry in entries.Where(e => e.Enabled && !e.Off && e.Special is RouteSpecial.ServicePin or RouteSpecial.RelayPin))
         {
             var name = RulesShare.NameOf(entry);
 
