@@ -6,5 +6,6 @@
   "description": "Локальный MCP-сервер (Streamable HTTP + stdio-мостик) для диагностики, сетевых тестов, A/B/A-сравнений и полного управления NetZapret из ИИ-агентов.",
   "apiVersion": 1,
   "entry": "NetZapret.McpMod.dll",
-  "runInSupervisor": false
+  "runInSupervisor": false,
+  "icon": "\uE99A"
 }

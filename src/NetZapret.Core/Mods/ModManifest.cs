@@ -67,6 +67,13 @@ public sealed record ModManifest
     [JsonPropertyName("homepage")]
     public string? Homepage { get; init; }
 
+    /// <summary>
+    /// Необязательная иконка мода: относительный путь к картинке (<c>.png</c>/<c>.jpg</c>/<c>.ico</c>)
+    /// внутри папки мода либо одиночный символ системного шрифта значков Windows.
+    /// </summary>
+    [JsonPropertyName("icon")]
+    public string? Icon { get; init; }
+
     /// <summary>Проверяет идентификатор мода: только строчная латиница, цифры и дефис.</summary>
     public static bool IsValidId([NotNullWhen(true)] string? id) =>
         !string.IsNullOrWhiteSpace(id) && ValidId.IsMatch(id);

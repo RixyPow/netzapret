@@ -185,7 +185,12 @@ public sealed class McpModTests
         Assert.NotNull(initJson);
         var init = JsonNode.Parse(initJson)!;
         Assert.Equal(McpProtocolHandler.ProtocolVersion, init["result"]!["protocolVersion"]!.GetValue<string>());
-        Assert.Contains("add_program_route", init["result"]!["instructions"]!.GetValue<string>());
+        var instructions = init["result"]!["instructions"]!.GetValue<string>();
+        Assert.Contains("add_program_route", instructions);
+        Assert.Contains("VPN всегда последним", instructions);
+        Assert.Contains("seqovl-4pda", instructions);
+        Assert.Contains("manage_snapshots(action=\"confirm\")", instructions);
+        Assert.DoesNotContain("confirm_change", instructions);
 
         var toolsJson = await handler.HandleJsonAsync("""{"jsonrpc":"2.0","id":2,"method":"tools/list"}""", CancellationToken.None);
         var tools = JsonNode.Parse(toolsJson!)!["result"]!["tools"]!.AsArray()

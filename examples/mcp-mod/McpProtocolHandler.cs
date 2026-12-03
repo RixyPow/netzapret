@@ -42,15 +42,20 @@ public sealed class McpProtocolHandler
     private static readonly string AgentInstructions = """
         Ты подключён к NetZapret на Windows через официальный MCP-мод.
         Правила безопасной и точной диагностики и починки:
-        1. Сперва собери факты: вызови get_status, where (для домена/IP/программы), run_doctor и probe_site.
-        2. Если не работает приложение или игра — посмотри get_watch (журнал «Наблюдения»), чтобы увидеть реальные домены и голые IP, к которым оно стучится.
-        3. Правила по программе:
+        1. Сперва собери факты: вызови get_status, where (для домена/IP/программы), run_doctor, list_services, list_user_rules, get_hosts_and_pins и probe_site / probe_batch. Для массовой проверки сервисов используй run_blockcheck.
+        2. Не выдумывай и не добавляй домены «по памяти». Чтобы увидеть реальные поддомены, CDN и голые IP сервиса, приложения или игры — смотри состав в list_services, журнал get_watch или запусти живой захват ETW через capture_watch / control_watch.
+        3. Лестница починки — от простого к туннелю (VPN всегда последним!):
+           - Сначала проверь, не выключен ли сервис (off) и не мешает ли битый пин в hosts (get_hosts_and_pins, check_and_refresh_pins(action="check")).
+           - Затем пробуй десинк и перебор рецептов (list_presets_and_recipes, fix_site(apply=false), aba_test с serviceChangesB — включая seqovl-4pda, multidisorder, hostfakesplit и др.).
+           - Если главный домен открывается, а падает поддомен/CDN или конкретный IP из DNS-пула, прогоняй fix_site и рецепты десинка с pinnedIp именно по проблемному адресу: обрыв на штатном рецепте нередко пробивается другим рецептом десинка без VPN.
+           - Если десинк не помог — проверь пины (check_and_refresh_pins(action="pick", apply=false) / manage_hosts_pins).
+           - Переводи сервис в VPN (tunnel) только после замера, показавшего, что десинк и пины не помогают (либо мешает геоблок самого сервиса).
+        4. Правила по программе и играм:
            - В режиме «Гибрид» (Selective) правило process в sing-box не видит голые IP мимо TUN. Поэтому для игр и программ предпочтительно использовать add_program_route / update_program_route — это «папка программы» с двумя списками (домены и адреса) и автопополнением по «Наблюдению», работающая при любом перехвате.
            - Обычное правило set_user_rule(match="process") полезно в полном «Туннеле» (ProxyAll / ProxyStrict).
-        4. Не угадывай пресеты, Game Filter, фейки или маршруты вслепую — проверяй гипотезы через aba_test (атомарный A1 → B → откат к A → A2 с фиксацией IP и гарантированным откатом).
-        5. Изменения делай по одному; после изменения настроек/правил вызови control_engines(action="restart") и перепроверь сайт через probe_site.
-        6. Если включена защита автоотката (AutoRollbackGuard), после рискованной правки и перезапуска обязательно проверь, что связь жива, и вызови confirm_change — иначе NetZapret сам откатит настройки.
-        7. Не дергай check_server пачками по десятку серверов подряд и не меняй рабочие маршруты, не относящиеся к проблеме пользователя.
+        5. Не угадывай пресеты, Game Filter, фейки или рецепты вслепую — проверяй гипотезы через aba_test (атомарный A1 → B → откат к A → A2 с фиксацией IP и гарантированным откатом).
+        6. Изменения делай по одному; после изменения настроек/правил вызови control_engines(action="restart"), перепроверь проблемные хосты через probe_site / probe_batch и обязательно подтверди правку через manage_snapshots(action="confirm") — иначе при включённом AutoRollbackGuard NetZapret сам откатит конфиг по таймеру.
+        7. Не дёргай check_server пачками по десятку серверов подряд, не меняй рабочие маршруты, не относящиеся к задаче, и пользуйся штатными инструментами для TG Proxy (get_tg_proxy_status / control_tg_proxy) и модов (list_mods / set_mod_enabled).
         """;
 
     private readonly IModAutomation _api;
@@ -747,16 +752,16 @@ public sealed class McpProtocolHandler
         {
             "fix_service" =>
                 $"У пользователя перестал открываться «{Str(args, "target") ?? "сервис"}». " +
-                "1) Вызови get_status, where и probe_site(mode='auto'). " +
-                "2) Проверь get_watch, нет ли скрытых поддоменов или CDN. " +
-                "3) Если проблема в маршруте или рецепте — прогони fix_site(apply=false) или aba_test. " +
-                "4) Только после подтверждения замером примени минимальное исправление, перезапусти движки, перепроверь probe_site и подтверди через manage_snapshots(action='confirm').",
+                "1) Вызови get_status, list_services, list_user_rules, get_hosts_and_pins, where и probe_site(mode='auto'). " +
+                "2) Проверь get_watch или capture_watch, чтобы увидеть реальные поддомены и CDN (не выдумывай домены по памяти). " +
+                "3) Иди по лестнице: сперва проверь выключенный маршрут и битые пины hosts → затем десинк и перебор рецептов (fix_site(apply=false) и aba_test с serviceChangesB, включая проверку проблемных CDN-адресов через pinnedIp, например seqovl-4pda / multidisorder) → затем пины (check_and_refresh_pins(action='pick', apply=false)) → и только если десинк и пины замером не помогли, предлагай VPN (tunnel). " +
+                "4) После подтверждения замером примени минимальное исправление, перезапусти движки (control_engines), перепроверь проблемные хосты через probe_site и подтверди через manage_snapshots(action='confirm').",
             "fix_game" =>
                 $"Нужно настроить NetZapret для игры «{Str(args, "game_exe") ?? "game.exe"}». " +
-                "1) Вызови get_status и get_watch(processFilter=имя игры), чтобы увидеть все домены и IP серверов игры. " +
+                "1) Вызови get_status и get_watch(processFilter=имя игры) либо capture_watch(processFilter=имя игры), чтобы увидеть все реальные домены и IP серверов игры. " +
                 "2) Создай маршрут по программе через add_program_route с autoFill=true и найденными доменами/IP. " +
                 "3) Если игра рвёт UDP-матчи — проверь влияние Game Filter через aba_test(settingsPatchB={gameFilter:true}). " +
-                "4) Объясни пользователю, что настроено.",
+                "4) Перезапусти движки при необходимости, подтверди через manage_snapshots(action='confirm') и объясни пользователю, что настроено.",
             "fix_youtube" =>
                 "Проведи диагностику YouTube: вызови get_status, where('youtube.com'), where('googlevideo.com') и check_youtube(computeAutoTune=true, applyAutoTune=false). " +
                 "На основе замера предложи и (если разрешено управление) примени оптимальную настройку YouTube или маршрут, затем перезамерь.",

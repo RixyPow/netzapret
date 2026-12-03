@@ -74,6 +74,9 @@ internal sealed record ModEntryState
     public string? RuntimeError { get; init; }
 
     public IReadOnlyList<RegisteredModTab> Tabs { get; init; } = [];
+
+    /// <summary>Основная иконка, зарегистрированная работающим модом (вкладка, кнопка меню или плитка).</summary>
+    public ModIcon? PrimaryIcon { get; init; }
 }
 
 /// <summary>Итог попытки включить мод.</summary>
@@ -1388,6 +1391,11 @@ internal sealed class ModRuntime
                     PendingInstall = state.PendingInstalls.ContainsKey(mod.Id),
                     RuntimeError = loaded?.RuntimeError,
                     Tabs = loaded is { Active: true } ? loaded.Tabs.ToList() : [],
+                    PrimaryIcon = loaded is { Active: true }
+                        ? loaded.Tabs.FirstOrDefault()?.Icon
+                          ?? loaded.RailButtons.FirstOrDefault()?.Button.Icon
+                          ?? loaded.HomeActions.FirstOrDefault()?.Action.Icon
+                        : null,
                 });
             }
         }

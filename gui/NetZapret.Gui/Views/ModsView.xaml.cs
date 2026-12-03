@@ -8,6 +8,7 @@ using Microsoft.Win32;
 using NetZapret.Core.Mods;
 using NetZapret.Core.Updates;
 using NetZapret.Gui.Mods;
+using NetZapret.ModApi;
 
 namespace NetZapret.Gui.Views;
 
@@ -62,6 +63,22 @@ public sealed record CatalogModRow : System.ComponentModel.INotifyPropertyChange
     public Visibility PrimaryActionShown => IsAlreadyCurrent ? Visibility.Collapsed : Visibility.Visible;
 
     public Visibility InstalledActionShown => IsAlreadyCurrent ? Visibility.Visible : Visibility.Collapsed;
+
+    public string? IconGlyph { get; init; }
+
+    public Geometry? IconGeometry { get; init; }
+
+    public ImageSource? IconImage { get; init; }
+
+    public Brush IconBrush { get; init; } = Brushes.Gray;
+
+    public Brush IconBorderBrush { get; init; } = Brushes.Gray;
+
+    public Visibility IconImageShown => IconImage is not null ? Visibility.Visible : Visibility.Collapsed;
+
+    public Visibility IconGeometryShown => IconImage is null && IconGeometry is not null ? Visibility.Visible : Visibility.Collapsed;
+
+    public Visibility IconGlyphShown => IconImage is null && IconGeometry is null ? Visibility.Visible : Visibility.Collapsed;
 }
 
 /// <summary>Строка установленного мода в списке «Установленные».</summary>
@@ -130,6 +147,22 @@ public sealed record InstalledModRow : System.ComponentModel.INotifyPropertyChan
     }
 
     public Visibility UpdateShown => string.IsNullOrWhiteSpace(UpdateLabel) ? Visibility.Collapsed : Visibility.Visible;
+
+    public string? IconGlyph { get; init; }
+
+    public Geometry? IconGeometry { get; init; }
+
+    public ImageSource? IconImage { get; init; }
+
+    public Brush IconBrush { get; init; } = Brushes.Gray;
+
+    public Brush IconBorderBrush { get; init; } = Brushes.Gray;
+
+    public Visibility IconImageShown => IconImage is not null ? Visibility.Visible : Visibility.Collapsed;
+
+    public Visibility IconGeometryShown => IconImage is null && IconGeometry is not null ? Visibility.Visible : Visibility.Collapsed;
+
+    public Visibility IconGlyphShown => IconImage is null && IconGeometry is null ? Visibility.Visible : Visibility.Collapsed;
 }
 
 /// <summary>
@@ -140,6 +173,7 @@ public partial class ModsView : UserControl
 {
     private readonly ModRuntime _runtime;
     private readonly Dictionary<string, string> _busyDownloads = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, (DateTime WriteUtc, ImageSource? Image)> _fileIconCache = new(StringComparer.OrdinalIgnoreCase);
 
     private CancellationTokenSource? _life;
     private IReadOnlyList<CatalogMod> _catalog = [];
@@ -442,6 +476,10 @@ public partial class ModsView : UserControl
         if (mod.Size > 0)
             meta += $" · {FormatSize(mod.Size)}";
 
+        var icon = installed is not null
+            ? ResolveModIcon(installed)
+            : ModIcon.FromGlyph(ModRuntime.DefaultModGlyph);
+
         return new CatalogModRow
         {
             Id = mod.Id,
@@ -458,6 +496,11 @@ public partial class ModsView : UserControl
             ActionLabel = actionLabel,
             ActionEnabled = actionEnabled,
             IsAlreadyCurrent = isCurrent && !busy,
+            IconGlyph = icon.Kind == ModIconKind.Glyph ? icon.Glyph : null,
+            IconGeometry = icon.Kind == ModIconKind.Geometry ? icon.Geometry : null,
+            IconImage = icon.Kind == ModIconKind.Image ? icon.Image : null,
+            IconBrush = BrushOf("Text"),
+            IconBorderBrush = BrushOf("Border"),
         };
     }
 
@@ -555,6 +598,11 @@ public partial class ModsView : UserControl
             ? "Accent"
             : entry.Installed.RequiresTrustConfirmation ? "Warn" : "Muted";
 
+        var icon = ResolveModIcon(entry);
+        bool hasError = entry.Installed.Problem is not null || entry.RuntimeError is not null;
+        string iconBrushKey = hasError ? "Danger" : entry.Active ? "Text" : "Muted";
+        string iconBorderKey = hasError ? "Danger" : "Border";
+
         return new InstalledModRow
         {
             Id = entry.Installed.Id,
@@ -575,6 +623,11 @@ public partial class ModsView : UserControl
             FirstTabKey = entry.Tabs.FirstOrDefault()?.SectionKey,
             HasSettings = entry.HasSettingsView,
             UpdateLabel = updateLabel,
+            IconGlyph = icon.Kind == ModIconKind.Glyph ? icon.Glyph : null,
+            IconGeometry = icon.Kind == ModIconKind.Geometry ? icon.Geometry : null,
+            IconImage = icon.Kind == ModIconKind.Image ? icon.Image : null,
+            IconBrush = BrushOf(iconBrushKey),
+            IconBorderBrush = BrushOf(iconBorderKey),
         };
     }
 
@@ -973,4 +1026,75 @@ public partial class ModsView : UserControl
 
     private static Brush BrushOf(string key) =>
         Application.Current?.TryFindResource(key) as Brush ?? Brushes.Gray;
+
+    /// <summary>
+    /// Подбирает иконку для тайла карточки мода: явное поле <c>icon</c> в <c>mod.json</c>
+    /// (файл картинки или символ шрифта), затем файл <c>icon.png/.jpg/.ico</c> в папке мода,
+    /// затем зарегистрированная иконка вкладки/кнопки мода и запасной знак пазла.
+    /// </summary>
+    private ModIcon ResolveModIcon(ModEntryState entry)
+    {
+        var dir = entry.Installed.Directory;
+        var spec = entry.Installed.Manifest?.Icon?.Trim();
+
+        if (!string.IsNullOrEmpty(spec))
+        {
+            if (IsImageSpec(spec))
+            {
+                if (TryLoadModImage(dir, spec) is { } img)
+                    return ModIcon.FromImageSource(img);
+            }
+            else if (spec.Length <= 2)
+            {
+                return ModIcon.FromGlyph(spec);
+            }
+        }
+
+        foreach (var candidate in DefaultIconFiles)
+        {
+            if (TryLoadModImage(dir, candidate) is { } img)
+                return ModIcon.FromImageSource(img);
+        }
+
+        return entry.PrimaryIcon ?? ModIcon.FromGlyph(ModRuntime.DefaultModGlyph);
+    }
+
+    private static readonly string[] DefaultIconFiles = ["icon.png", "icon.jpg", "icon.jpeg", "icon.ico"];
+
+    private static bool IsImageSpec(string spec) =>
+        spec.EndsWith(".png", StringComparison.OrdinalIgnoreCase)
+        || spec.EndsWith(".jpg", StringComparison.OrdinalIgnoreCase)
+        || spec.EndsWith(".jpeg", StringComparison.OrdinalIgnoreCase)
+        || spec.EndsWith(".ico", StringComparison.OrdinalIgnoreCase);
+
+    private ImageSource? TryLoadModImage(string modDir, string relativePath)
+    {
+        if (string.IsNullOrWhiteSpace(modDir) || Path.IsPathRooted(relativePath))
+            return null;
+
+        try
+        {
+            var root = Path.GetFullPath(modDir);
+            var full = Path.GetFullPath(Path.Combine(root, relativePath));
+
+            // Защита от выхода за пределы папки мода через «..».
+            if (!full.StartsWith(root + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase)
+                || !File.Exists(full))
+            {
+                return null;
+            }
+
+            var writeUtc = File.GetLastWriteTimeUtc(full);
+            if (_fileIconCache.TryGetValue(full, out var cached) && cached.WriteUtc == writeUtc)
+                return cached.Image;
+
+            var loaded = ModIcon.FromImageFile(full).Image;
+            _fileIconCache[full] = (writeUtc, loaded);
+            return loaded;
+        }
+        catch (Exception)
+        {
+            return null;
+        }
+    }
 }
