@@ -102,6 +102,7 @@ internal sealed class ModAutomationHost : IModAutomation, IDisposable
             DnsCrypt = settings.DnsCryptActive is { } dc ? NetZapret.Core.DnsCrypt.Key(dc) : null,
             UseRouterDns = settings.UseRouterDns,
             DnsLeakGuard = settings.DnsLeakGuard,
+            AdapterDns = settings.AdapterDns.ToString(),
             PreferredServer = settings.PreferredServer,
             ActiveExit = activeExit,
             WarpEnabled = settings.WarpEnabled,
@@ -138,6 +139,7 @@ internal sealed class ModAutomationHost : IModAutomation, IDisposable
             UseRouterDns = s.UseRouterDns,
             RouterDnsAddress = s.RouterDnsAddress,
             DnsLeakGuard = s.DnsLeakGuard,
+            AdapterDns = s.AdapterDns.ToString(),
             AutoRepin = s.AutoRepin,
             PreferredServer = s.PreferredServer,
             WarpEnabled = s.WarpEnabled,
@@ -1250,6 +1252,23 @@ internal sealed class ModAutomationHost : IModAutomation, IDisposable
             changed.Add($"DnsLeakGuard={patch.DnsLeakGuard.Value}");
         }
 
+        bool applyAdapterDns = false;
+        if (!string.IsNullOrWhiteSpace(patch.AdapterDns))
+        {
+            if (!TryParseAdapterDnsMode(patch.AdapterDns, out var adapterMode))
+                return new ModActionResult(false, $"Неизвестный режим AdapterDns «{patch.AdapterDns}». Доступно: Keep, Automatic, Resolver.");
+
+            updated = updated with { AdapterDns = adapterMode };
+            changed.Add($"AdapterDns={adapterMode}");
+            applyAdapterDns = adapterMode != AdapterDnsMode.Keep;
+        }
+        else if (!string.IsNullOrWhiteSpace(patch.DnsServer) && updated.AdapterDns == AdapterDnsMode.Resolver)
+        {
+            // Как на вкладке DNS: если в адаптерах вписан выбранный резолвер,
+            // смена DnsServer обновляет адреса и на адаптерах.
+            applyAdapterDns = true;
+        }
+
         if (patch.AutoRepin.HasValue)
         {
             updated = updated with { AutoRepin = patch.AutoRepin.Value };
@@ -1477,7 +1496,25 @@ internal sealed class ModAutomationHost : IModAutomation, IDisposable
 
         updated.Save(AppSettings.DefaultPath);
         _log("обновлены настройки: " + string.Join(", ", changed));
-        return new ModActionResult(true, "Настройки сохранены: " + string.Join(", ", changed) + ".", NeedsRestart: true);
+
+        string adapterNote = string.Empty;
+        if (applyAdapterDns)
+        {
+            try
+            {
+                using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+                var dnsRes = AdapterDns.ApplyAsync(updated, cts.Token).GetAwaiter().GetResult();
+                var desc = dnsRes.Describe(updated.AdapterDns);
+                _log("AdapterDns: " + desc);
+                adapterNote = " DNS адаптеров: " + desc;
+            }
+            catch (Exception ex)
+            {
+                adapterNote = " Ошибка применения AdapterDns: " + ex.GetBaseException().Message;
+            }
+        }
+
+        return new ModActionResult(true, "Настройки сохранены: " + string.Join(", ", changed) + "." + adapterNote, NeedsRestart: true);
     }
 
     public ModActionResult SaveServerPool(
@@ -1777,6 +1814,51 @@ internal sealed class ModAutomationHost : IModAutomation, IDisposable
         return new ModDnsCheckResult(resolvers, spoofed, routerVerdict, notes, surveyRows);
     }
 
+    public ModAdapterDnsStatus GetAdapterDns()
+    {
+        var settings = AppSettings.Load(AppSettings.DefaultPath);
+        var resolverAddresses = AdapterDns.ResolverAddresses(settings, out var refusal);
+        var warning = AdapterDns.RouterIpv6Warning(settings, SystemResolvers.Discover());
+        var adapters = AdapterDns.Targets()
+            .Select(a => new ModDnsAdapterInfo(a.Index, a.Name, a.StaticV4, a.StaticV6, a.GlobalIpv6))
+            .ToList();
+
+        return new ModAdapterDnsStatus(
+            settings.AdapterDns.ToString(),
+            resolverAddresses,
+            refusal,
+            warning,
+            adapters);
+    }
+
+    public async Task<ModAdapterDnsApplyResult> SetAdapterDnsAsync(
+        string mode,
+        CancellationToken cancellationToken = default)
+    {
+        if (!TryParseAdapterDnsMode(mode, out var parsed))
+        {
+            var err = $"Неизвестный режим AdapterDns «{mode}». Доступно: Keep, Automatic, Resolver.";
+            return new ModAdapterDnsApplyResult(false, mode ?? string.Empty, [], [], err, err);
+        }
+
+        var current = AppSettings.Load(AppSettings.DefaultPath);
+        var updated = current with { AdapterDns = parsed };
+        updated.Save(AppSettings.DefaultPath);
+
+        if (parsed == AdapterDnsMode.Keep)
+        {
+            _log("AdapterDns переведён в «не трогать» (Keep)");
+            return new ModAdapterDnsApplyResult(true, parsed.ToString(), [], [], null, "Режим DNS адаптеров: «не трогать» (текущие адреса на адаптерах не изменялись).");
+        }
+
+        var result = await AdapterDns.ApplyAsync(updated, cancellationToken).ConfigureAwait(false);
+        var desc = result.Describe(parsed);
+        _log("AdapterDns: " + desc);
+
+        bool ok = result.Refused is null && result.Failed.Count == 0;
+        return new ModAdapterDnsApplyResult(ok, parsed.ToString(), result.Changed, result.Failed, result.Refused, desc);
+    }
+
     public async Task<ModYoutubeCheckResult> CheckYoutubeAsync(
         bool computeAutoTune = true,
         bool applyAutoTune = false,
@@ -2044,6 +2126,8 @@ internal sealed class ModAutomationHost : IModAutomation, IDisposable
 
         _log($"откат к снимку «{meta.Label}» ({meta.Id})");
 
+        await ReapplyAdapterDnsAfterRollbackAsync(cancellationToken).ConfigureAwait(false);
+
         if (restartEngines && EngineControl.IsRunning)
         {
             var outcome = await EngineControl.RestartAsync($"откат к «{meta.Label}»", cancellationToken).ConfigureAwait(false);
@@ -2061,11 +2145,11 @@ internal sealed class ModAutomationHost : IModAutomation, IDisposable
             TimeSpan.FromSeconds(timeoutSeconds),
             async meta =>
             {
+                using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(45));
+                await ReapplyAdapterDnsAfterRollbackAsync(cts.Token).ConfigureAwait(false);
+
                 if (EngineControl.IsRunning)
-                {
-                    using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(45));
                     await EngineControl.RestartAsync($"автооткат к «{meta.Label}»", cts.Token).ConfigureAwait(false);
-                }
             });
 
         return new ModPendingConfirmInfo(pending.SnapshotId, pending.Reason, pending.ExpiresAtUtc, pending.SecondsRemaining);
@@ -2400,6 +2484,42 @@ internal sealed class ModAutomationHost : IModAutomation, IDisposable
             default:
                 mode = default;
                 return false;
+        }
+    }
+
+    private static bool TryParseAdapterDnsMode(string? text, out AdapterDnsMode mode)
+    {
+        switch ((text ?? string.Empty).Trim().ToLowerInvariant())
+        {
+            case "keep" or "не трогать" or "off":
+                mode = AdapterDnsMode.Keep;
+                return true;
+            case "automatic" or "auto" or "автоматически" or "dhcp":
+                mode = AdapterDnsMode.Automatic;
+                return true;
+            case "resolver" or "selected" or "выбранный" or "выбранный резолвер":
+                mode = AdapterDnsMode.Resolver;
+                return true;
+            default:
+                mode = default;
+                return false;
+        }
+    }
+
+    private async Task ReapplyAdapterDnsAfterRollbackAsync(CancellationToken cancellationToken)
+    {
+        try
+        {
+            var restored = AppSettings.Load(AppSettings.DefaultPath);
+            if (restored.AdapterDns != AdapterDnsMode.Keep)
+            {
+                var res = await AdapterDns.ApplyAsync(restored, cancellationToken).ConfigureAwait(false);
+                _log("AdapterDns после отката: " + res.Describe(restored.AdapterDns));
+            }
+        }
+        catch (Exception ex)
+        {
+            _log("AdapterDns после отката: " + ex.GetBaseException().Message);
         }
     }
 }

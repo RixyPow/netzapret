@@ -18,6 +18,7 @@ public sealed class McpModTests
         public ModSetRuleRequest? LastRule { get; private set; }
         public (string Program, bool AutoFill, string? DomainsMode, string? AddressesMode)? LastProgram { get; private set; }
         public ModAbaTestRequest? LastAba { get; private set; }
+        public string? LastAdapterDnsMode { get; private set; }
         public bool AutoRollbackArmed { get; private set; }
         public bool Confirmed { get; private set; }
         public bool RolledBack { get; private set; }
@@ -111,6 +112,15 @@ public sealed class McpModTests
         public Task<ModDnsCheckResult> CheckDnsAsync(bool surveyProviders = false, bool checkRouter = false, CancellationToken cancellationToken = default) =>
             Task.FromResult(new ModDnsCheckResult(["8.8.4.4"], false, null, [], []));
 
+        public ModAdapterDnsStatus GetAdapterDns() =>
+            new(LastAdapterDnsMode ?? "Keep", ["8.8.4.4"], null, null, [new(1, "Wi-Fi", [], [], false)]);
+
+        public Task<ModAdapterDnsApplyResult> SetAdapterDnsAsync(string mode, CancellationToken cancellationToken = default)
+        {
+            LastAdapterDnsMode = mode;
+            return Task.FromResult(new ModAdapterDnsApplyResult(true, mode, ["Wi-Fi"], [], null, $"applied {mode}"));
+        }
+
         public Task<ModYoutubeCheckResult> CheckYoutubeAsync(bool computeAutoTune = true, bool applyAutoTune = false, CancellationToken cancellationToken = default) =>
             Task.FromResult(new ModYoutubeCheckResult(true, "ok", null, 10, 10, 8, [], false, null, applyAutoTune));
 
@@ -189,6 +199,8 @@ public sealed class McpModTests
         Assert.Contains("update_settings", tools);
         Assert.Contains("aba_test", tools);
         Assert.Contains("probe_site", tools);
+        Assert.Contains("get_adapter_dns", tools);
+        Assert.Contains("set_adapter_dns", tools);
         Assert.Contains("control_engines", tools);
         Assert.Contains("manage_snapshots", tools);
     }
@@ -217,6 +229,13 @@ public sealed class McpModTests
         var editDenied = await handler.HandleJsonAsync("""{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"update_settings","arguments":{"gameFilter":true}}}""", CancellationToken.None);
         Assert.True(JsonNode.Parse(editDenied!)!["result"]!["isError"]!.GetValue<bool>());
         Assert.Null(api.LastPatch);
+
+        // Правка AdapterDns тоже запрещена при выключенном управлении, а чтение разрешено.
+        var getAdapter = await handler.HandleJsonAsync("""{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"get_adapter_dns","arguments":{}}}""", CancellationToken.None);
+        Assert.False(JsonNode.Parse(getAdapter!)!["result"]!["isError"]!.GetValue<bool>());
+        var setAdapterDenied = await handler.HandleJsonAsync("""{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"set_adapter_dns","arguments":{"mode":"Resolver"}}}""", CancellationToken.None);
+        Assert.True(JsonNode.Parse(setAdapterDenied!)!["result"]!["isError"]!.GetValue<bool>());
+        Assert.Null(api.LastAdapterDnsMode);
     }
 
     [Fact]
@@ -262,6 +281,13 @@ public sealed class McpModTests
             CancellationToken.None);
         Assert.False(JsonNode.Parse(abaResp!)!["result"]!["isError"]!.GetValue<bool>());
         Assert.True(api.LastAba?.SettingsPatchB?.GameFilter);
+
+        // 5. Смена AdapterDns вызывает SetAdapterDnsAsync и взводит автооткат.
+        var adapterResp = await handler.HandleJsonAsync(
+            """{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"set_adapter_dns","arguments":{"mode":"Resolver"}}}""",
+            CancellationToken.None);
+        Assert.False(JsonNode.Parse(adapterResp!)!["result"]!["isError"]!.GetValue<bool>());
+        Assert.Equal("Resolver", api.LastAdapterDnsMode);
     }
 
     [Fact]

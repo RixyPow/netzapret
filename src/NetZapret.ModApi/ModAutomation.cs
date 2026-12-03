@@ -74,6 +74,9 @@ public sealed record ModStatusSnapshot
     /// <summary>Включена ли защита от утечки DNS (WFP порт 53).</summary>
     public bool DnsLeakGuard { get; init; }
 
+    /// <summary>Режим DNS сетевых адаптеров Windows (Keep, Automatic, Resolver).</summary>
+    public string AdapterDns { get; init; } = "Keep";
+
     /// <summary>Закреплённый вручную сервер VPN (или <c>null</c> для автоподбора).</summary>
     public string? PreferredServer { get; init; }
 
@@ -172,6 +175,9 @@ public sealed record ModSettingsSnapshot
 
     /// <summary>Защита от утечки DNS (WFP порт 53).</summary>
     public bool DnsLeakGuard { get; init; }
+
+    /// <summary>Что программа делает с DNS адаптеров Windows (Keep, Automatic, Resolver).</summary>
+    public string AdapterDns { get; init; } = "Keep";
 
     /// <summary>Автозамена мёртвых пинов раз в 6 часов.</summary>
     public bool AutoRepin { get; init; }
@@ -352,6 +358,9 @@ public sealed record ModSettingsPatch
 
     /// <summary>Защита от утечки DNS (WFP порт 53).</summary>
     public bool? DnsLeakGuard { get; init; }
+
+    /// <summary>DNS адаптеров Windows через штатный AdapterDns.ApplyAsync (Keep, Automatic, Resolver).</summary>
+    public string? AdapterDns { get; init; }
 
     /// <summary>Автозамена мёртвых пинов.</summary>
     public bool? AutoRepin { get; init; }
@@ -700,6 +709,31 @@ public sealed record ModDnsCheckResult(
     IReadOnlyList<string> Notes,
     IReadOnlyList<ModDnsSurveyRowInfo> Survey);
 
+/// <summary>Сетевой адаптер Windows, которому программа может вписывать DNS.</summary>
+public sealed record ModDnsAdapterInfo(
+    int Index,
+    string Name,
+    IReadOnlyList<string> StaticV4,
+    IReadOnlyList<string> StaticV6,
+    bool GlobalIpv6);
+
+/// <summary>Текущее состояние настройки DNS адаптеров Windows (<c>AdapterDns</c>).</summary>
+public sealed record ModAdapterDnsStatus(
+    string Mode,
+    IReadOnlyList<string> ResolverAddresses,
+    string? ResolverRefusal,
+    string? RouterIpv6Warning,
+    IReadOnlyList<ModDnsAdapterInfo> Adapters);
+
+/// <summary>Итог применения <c>AdapterDns.ApplyAsync</c> на адаптерах Windows.</summary>
+public sealed record ModAdapterDnsApplyResult(
+    bool Ok,
+    string Mode,
+    IReadOnlyList<string> Changed,
+    IReadOnlyList<string> Failed,
+    string? Refused,
+    string Message);
+
 /// <summary>Строка замера одного DNS-провайдера.</summary>
 public sealed record ModDnsSurveyRowInfo(
     string Name,
@@ -1034,6 +1068,13 @@ public interface IModAutomation
 
     /// <summary>Проверяет DNS: системные резолверы, подмену, (опционально) провайдеров и роутер.</summary>
     Task<ModDnsCheckResult> CheckDnsAsync(bool surveyProviders = false, bool checkRouter = false, CancellationToken cancellationToken = default);
+
+    /// <summary>Читает текущий режим <c>AdapterDns</c> и список целевых адаптеров Windows с их статическими DNS.</summary>
+    ModAdapterDnsStatus GetAdapterDns() => new("Keep", [], "Не поддерживается этой версией хоста.", null, []);
+
+    /// <summary>Задаёт режим <c>AdapterDns</c> (Keep, Automatic, Resolver) и применяет его через штатный <c>AdapterDns.ApplyAsync</c>.</summary>
+    Task<ModAdapterDnsApplyResult> SetAdapterDnsAsync(string mode, CancellationToken cancellationToken = default) =>
+        Task.FromResult(new ModAdapterDnsApplyResult(false, mode, [], [], "Не поддерживается этой версией хоста.", "Не поддерживается этой версией хоста."));
 
     /// <summary>Мерит зарубежные узлы видео YouTube и считает/применяет рекомендации автонастройки.</summary>
     Task<ModYoutubeCheckResult> CheckYoutubeAsync(bool computeAutoTune = true, bool applyAutoTune = false, CancellationToken cancellationToken = default);

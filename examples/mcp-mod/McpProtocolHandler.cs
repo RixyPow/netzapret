@@ -225,6 +225,7 @@ public sealed class McpProtocolHandler
                 ("hostFilter", "string", "Фильтр по домену или IP", false),
                 ("modeFilter", "string", "Фильтр по режиму маршрута", false))),
             ToolDef("get_network_snapshot", "Снимок сетевого окружения Windows: чужие обходы WinDivert, другие VPN, системный прокси, адаптеры, DNS, маршруты, порты.", EmptySchema()),
+            ToolDef("get_adapter_dns", "Текущий режим AdapterDns (Keep/Automatic/Resolver), целевые сетевые адаптеры Windows, их статические DNS IPv4/IPv6 и предупреждения.", EmptySchema()),
 
             // Тестирование сети и A/B/A
             ToolDef("probe_site", "Сетевая проба сайта: TCP, TLS, HTTP/Data, QUIC, ECH, DNS-подмена, IP пробы и почерки поломок (Signatures).", Schema(
@@ -279,7 +280,9 @@ public sealed class McpProtocolHandler
             ToolDef("save_own_list", "Создаёт или обновляет собственный список доменов/адресов в config/lists/own/ и опционально назначает ему маршрут.", BuildOwnListSchema()),
             ToolDef("remove_own_list", "Удаляет собственный список и его правило.", Schema(
                 ("name", "string", "Название списка", true))),
-            ToolDef("update_settings", "Изменяет любые настройки NetZapret: режим работы, выключатели движков, пресет winws2, Game Filter, ширину перехвата (CaptureWidth), подмены фейков (FakeSwap), автонастройку YouTube, DNS/DnsCrypt/роутер/DnsLeakGuard, сервер VPN/WARP/KillSwitch/TlsFragment/RealityMlkem/FakeIpMemory/SelectiveRouting, локальный прокси, TG Proxy и автопополнение игр/голоса.", BuildSettingsPatchSchema()),
+            ToolDef("update_settings", "Изменяет любые настройки NetZapret: режим работы, выключатели движков, пресет winws2, Game Filter, ширину перехвата (CaptureWidth), подмены фейков (FakeSwap), автонастройку YouTube, DNS/DnsCrypt/роутер/DnsLeakGuard/AdapterDns, сервер VPN/WARP/KillSwitch/TlsFragment/RealityMlkem/FakeIpMemory/SelectiveRouting, локальный прокси, TG Proxy и автопополнение игр/голоса.", BuildSettingsPatchSchema()),
+            ToolDef("set_adapter_dns", "Меняет режим DNS сетевых адаптеров Windows (Keep, Automatic, Resolver) и сразу применяет его через штатный AdapterDns.ApplyAsync (как на вкладке DNS).", Schema(
+                ("mode", "string", "Keep (не трогать), Automatic (автоматически / DHCP) или Resolver (вписать выбранный на вкладке DNS резолвер)", true))),
             ToolDef("manage_server_pool", "Создаёт, обновляет или удаляет пул серверов Selective Routing, либо исключает сервер из автоподбора.", BuildPoolSchema()),
             ToolDef("control_engines", "Запускает, останавливает или перезапускает движки NetZapret через общую очередь EngineControl.", Schema(
                 ("action", "string", "start, stop или restart", true),
@@ -354,6 +357,7 @@ public sealed class McpProtocolHandler
                     Str(args, "hostFilter"),
                     Str(args, "modeFilter")),
                 "get_network_snapshot" => new { snapshot = _api.GetNetworkSnapshot() },
+                "get_adapter_dns" => _api.GetAdapterDns(),
 
                 // Тестирование сети и A/B/A
                 "probe_site" => await _api.ProbeSiteAsync(
@@ -427,6 +431,7 @@ public sealed class McpProtocolHandler
                     Str(args, "server"))),
                 "remove_own_list" => WrapWithSnapshot("remove_own_list", settings, armRollback: false, () => _api.RemoveOwnList(Str(args, "name") ?? string.Empty)),
                 "update_settings" => WrapWithSnapshot("update_settings", settings, armRollback: IsRiskySettingsPatch(args), () => _api.UpdateSettings(ParseSettingsPatch(args))),
+                "set_adapter_dns" => await HandleSetAdapterDnsAsync(args, settings, cancellationToken).ConfigureAwait(false),
                 "manage_server_pool" => HandleManagePool(args, settings),
                 "control_engines" => await HandleControlEnginesAsync(args, settings, cancellationToken).ConfigureAwait(false),
                 "manage_snapshots" => await HandleManageSnapshotsAsync(args, cancellationToken).ConfigureAwait(false),
@@ -478,6 +483,32 @@ public sealed class McpProtocolHandler
             pendingAutoRollback = pending,
             hint = pending is not null
                 ? $"Взведён автооткат через {pending.SecondsRemaining} с. После перезапуска движков и проверки связи вызовите manage_snapshots(action=\"confirm\")."
+                : null,
+        };
+    }
+
+    private async Task<object> HandleSetAdapterDnsAsync(JsonObject args, McpSettings settings, CancellationToken cancellationToken)
+    {
+        var mode = Str(args, "mode") ?? string.Empty;
+        var snap = _api.CreateSnapshot($"MCP: set_adapter_dns({mode})");
+        var res = await _api.SetAdapterDnsAsync(mode, cancellationToken).ConfigureAwait(false);
+
+        ModPendingConfirmInfo? pending = null;
+        if (res.Ok && settings.AutoRollbackGuard && !string.Equals(res.Mode, "Keep", StringComparison.OrdinalIgnoreCase))
+            pending = _api.ArmAutoRollback(snap.Id, $"MCP: set_adapter_dns({res.Mode})", settings.AutoRollbackSeconds);
+
+        return new
+        {
+            res.Ok,
+            res.Mode,
+            res.Changed,
+            res.Failed,
+            res.Refused,
+            res.Message,
+            snapshotId = snap.Id,
+            pendingAutoRollback = pending,
+            hint = pending is not null
+                ? $"Взведён автооткат через {pending.SecondsRemaining} с. После проверки связи вызовите manage_snapshots(action=\"confirm\")."
                 : null,
         };
     }
@@ -658,7 +689,7 @@ public sealed class McpProtocolHandler
         "get_status" or "get_settings" or "run_doctor" or "where"
             or "list_services" or "list_user_rules" or "list_program_routes" or "list_own_lists"
             or "list_presets_and_recipes" or "list_servers_and_dns"
-            or "get_logs" or "get_watch" or "get_network_snapshot" => McpScope.Read,
+            or "get_logs" or "get_watch" or "get_network_snapshot" or "get_adapter_dns" => McpScope.Read,
 
         "check_youtube" when Bool(args, "applyAutoTune") == true => McpScope.Control,
         "fix_site" when Bool(args, "apply") == true => McpScope.Control,
@@ -703,6 +734,7 @@ public sealed class McpProtocolHandler
         || args.ContainsKey("dnsServer")
         || args.ContainsKey("dnsCrypt")
         || args.ContainsKey("useRouterDns")
+        || args.ContainsKey("adapterDns")
         || args.ContainsKey("preferredServer")
         || args.ContainsKey("clearPreferredServer")
         || args.ContainsKey("warpEnabled")
@@ -743,6 +775,7 @@ public sealed class McpProtocolHandler
         UseRouterDns = Bool(o, "useRouterDns"),
         RouterDnsAddress = Str(o, "routerDnsAddress"),
         DnsLeakGuard = Bool(o, "dnsLeakGuard"),
+        AdapterDns = Str(o, "adapterDns"),
         AutoRepin = Bool(o, "autoRepin"),
         PreferredServer = Str(o, "preferredServer"),
         ClearPreferredServer = Bool(o, "clearPreferredServer"),
@@ -1041,6 +1074,7 @@ public sealed class McpProtocolHandler
             ["useRouterDns"] = new JsonObject { ["type"] = "boolean" },
             ["routerDnsAddress"] = new JsonObject { ["type"] = "string" },
             ["dnsLeakGuard"] = new JsonObject { ["type"] = "boolean" },
+            ["adapterDns"] = new JsonObject { ["type"] = "string", ["description"] = "DNS адаптеров Windows через AdapterDns.ApplyAsync: Keep, Automatic, Resolver" },
             ["autoRepin"] = new JsonObject { ["type"] = "boolean" },
             ["preferredServer"] = new JsonObject { ["type"] = "string", ["description"] = "Тег сервера VPN" },
             ["clearPreferredServer"] = new JsonObject { ["type"] = "boolean", ["description"] = "Вернуться на автоподбор" },
