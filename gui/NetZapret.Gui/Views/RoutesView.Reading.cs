@@ -1,4 +1,7 @@
+using System.Windows.Media.Imaging;
+using System.Windows.Threading;
 using NetZapret.Core;
+using NetZapret.Core.Programs;
 using NetZapret.Core.Rules;
 using NetZapret.Core.Services;
 using NetZapret.Proxy;
@@ -22,7 +25,10 @@ internal sealed record RoutesData(
     IReadOnlyList<(ServiceDefinition Service, IReadOnlyList<ServiceRouting.PartStatus> Parts)> Services,
     IReadOnlyList<string> Pins,
     IReadOnlyDictionary<string, IReadOnlyList<string>> PinZones,
-    IReadOnlyList<RouteClash> Clashes);
+    IReadOnlyList<RouteClash> Clashes,
+    IReadOnlyDictionary<string, (IReadOnlyList<string> Zones, int AddressCount)> OwnListsInfo,
+    IReadOnlyDictionary<string, IReadOnlyList<string>> ProgramListLines,
+    IReadOnlyDictionary<string, BitmapSource?> ProgramIconsByKey);
 
 /// <summary>
 /// Пересборка «Маршрутов»: чтение в фоне, строки — в потоке окна.
@@ -76,14 +82,18 @@ public partial class RoutesView
     /// Первая сборка строк после запуска читала с диска и раскодировала сотню
     /// значков в потоке окна: одна операция на 0,78 с в тесте 13.10. Значки
     /// заморожены (SiteIcons.Decode) — раскодированные в фоне годятся окну.
-    /// Имя — то же, что берёт строка (Row).
+    /// Имя — то же, что берёт строка (Row) и свой список (OwnRows).
     /// </remarks>
     private static void WarmIcons(RoutesData data)
     {
         var hosts = data.Services
             .SelectMany(s => s.Parts)
             .Select(part => (part.Example ?? part.Part.Name).TrimStart('*', '.'))
-            .Concat(data.Rules.Entries.Where(e => e.Match == MatchKind.Domain).Select(e => e.Value.TrimStart('*', '.')));
+            .Concat(data.Rules.Entries
+                .Where(e => e.Match == MatchKind.Domain)
+                .Select(e => e.Value.TrimStart('*', '.')))
+            .Concat(data.OwnListsInfo
+                .Select(pair => pair.Value.Zones.FirstOrDefault() ?? OwnLists.NameOf(pair.Key)));
 
         foreach (var host in hosts.Distinct(StringComparer.OrdinalIgnoreCase))
         {
@@ -169,6 +179,18 @@ public partial class RoutesView
         if (_early is { IsCompletedSuccessfully: true } early)
         {
             _early = null;
+
+            // При самом первом показе даём кадру завершить InitializeComponent и
+            // смену видимости, чтобы раскладка карточек не накладывалась на них
+            // в один длинный синхронный тик (1,6 с в отчёте 03.12).
+            if (_cards.Count == 0)
+            {
+                await Dispatcher.Yield(DispatcherPriority.Render);
+
+                if (reading != _reading || !IsVisible)
+                    return;
+            }
+
             Apply(early.Result, statusBefore);
             statusBefore = Status.Text;
         }
@@ -228,6 +250,53 @@ public partial class RoutesView
             .Select(service => (service, ServiceRouting.Describe(service, engine, zapretRoot, userRules)))
             .ToList();
 
+        // Свои списки (OwnLists) читаем один раз в фоне и делим на домены и адреса:
+        // раньше OwnRows читал каждый из сотни файлов дважды прямо в потоке окна.
+        var ownListsInfo = new Dictionary<string, (IReadOnlyList<string> Zones, int AddressCount)>(StringComparer.OrdinalIgnoreCase);
+        foreach (var entry in userRules.Entries)
+        {
+            if (entry.Match != MatchKind.HostList || !OwnLists.IsOwn(entry.Value) || ProgramRoutes.IsProgramList(entry.Value))
+                continue;
+
+            if (ownListsInfo.ContainsKey(entry.Value))
+                continue;
+
+            var names = OwnLists.Names(entry.Value);
+            var ownZones = new List<string>(names.Count);
+            int addrCount = 0;
+
+            foreach (var n in names)
+            {
+                if (AddressInput.Normalize(n) is not null)
+                    addrCount++;
+                else
+                    ownZones.Add(n);
+            }
+
+            ownListsInfo[entry.Value] = (ownZones, addrCount);
+        }
+
+        // Списки доменов/адресов папок программ тоже читаем в фоне.
+        var programListLines = new Dictionary<string, IReadOnlyList<string>>(StringComparer.OrdinalIgnoreCase);
+        foreach (var program in settings.ProgramRoutes)
+        {
+            var domainsPath = ProgramRoutes.DomainsPath(program.Program);
+            if (!programListLines.ContainsKey(domainsPath))
+                programListLines[domainsPath] = ProgramRoutes.Entries(domainsPath);
+
+            var addressesPath = ProgramRoutes.AddressesPath(program.Program);
+            if (!programListLines.ContainsKey(addressesPath))
+                programListLines[addressesPath] = ProgramRoutes.Entries(addressesPath);
+        }
+
+        // Перебор ~250 процессов Windows (RunningPrograms.List) и извлечение/запись
+        // значков программ (SHGetFileInfo + PNG) — в фоне, без блокировки окна.
+        var programNames = settings.ProgramRoutes.Select(p => p.Program)
+            .Concat(userRules.Entries.Where(e => e.Match == MatchKind.Process).Select(e => e.Value))
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToList();
+        var programIcons = ResolveProgramIcons(programNames);
+
         IReadOnlyList<string> pins;
 
         try
@@ -254,7 +323,17 @@ public partial class RoutesView
                     .Select(e => RouteKeys.Make(RouteKeys.Own, e.Value)));
 
             foreach (var key in keys.Distinct(StringComparer.Ordinal))
-                pinZones[key] = RouteKeys.Zones(key, zapretRoot);
+            {
+                if (key.StartsWith(RouteKeys.Own + "|", StringComparison.Ordinal)
+                    && ownListsInfo.TryGetValue(key[(RouteKeys.Own.Length + 1)..], out var cachedOwn))
+                {
+                    pinZones[key] = cachedOwn.Zones;
+                }
+                else
+                {
+                    pinZones[key] = RouteKeys.Zones(key, zapretRoot);
+                }
+            }
         }
 
         IReadOnlyList<RouteClash> clashes;
@@ -270,10 +349,49 @@ public partial class RoutesView
 
         var data = new RoutesData(
             settings, zapretRoot, userRules, preset, zones, providers, engine, problems,
-            services, pins, pinZones, clashes);
+            services, pins, pinZones, clashes, ownListsInfo, programListLines, programIcons);
 
         WarmIcons(data);
 
         return data;
+    }
+
+    private static readonly object ProgramPathsLock = new();
+
+    private static Dictionary<string, BitmapSource?> ResolveProgramIcons(IReadOnlyList<string> values)
+    {
+        var icons = new Dictionary<string, BitmapSource?>(values.Count, StringComparer.OrdinalIgnoreCase);
+        if (values.Count == 0)
+            return icons;
+
+        Dictionary<string, string>? runningPaths = null;
+        bool needRunning = values.Any(v => !v.Contains('\\'));
+
+        if (needRunning)
+        {
+            lock (ProgramPathsLock)
+            {
+                if (_programPaths is null || DateTime.UtcNow - _programPathsAt > TimeSpan.FromSeconds(30))
+                {
+                    _programPaths = RunningPrograms.List()
+                        .GroupBy(program => program.Name, StringComparer.OrdinalIgnoreCase)
+                        .ToDictionary(group => group.Key, group => group.First().Path, StringComparer.OrdinalIgnoreCase);
+                    _programPathsAt = DateTime.UtcNow;
+                }
+
+                runningPaths = _programPaths;
+            }
+        }
+
+        foreach (var value in values)
+        {
+            icons[value] = value.Contains('\\')
+                ? ProgramIcons.Of(value)
+                : runningPaths is not null && runningPaths.TryGetValue(value, out var path)
+                    ? ProgramIcons.Remember(value, path)
+                    : ProgramIcons.Saved(value);
+        }
+
+        return icons;
     }
 }

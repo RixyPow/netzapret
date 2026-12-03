@@ -272,17 +272,29 @@ public partial class DesyncView : UserControl
                 }
 
                 ZapretPreset? activePreset = null;
+                string? activePresetPath = null;
                 if (settings.PresetName is { Length: > 0 } chosenName)
                 {
-                    if (!byName.TryGetValue(chosenName, out activePreset)
-                        && ZapretPaths.FindPreset(chosenName) is { } chosenFile)
+                    if (byName.TryGetValue(chosenName, out activePreset))
                     {
+                        activePresetPath = activePreset.FilePath;
+                    }
+                    else if (ZapretPaths.FindPreset(chosenName) is { } chosenFile)
+                    {
+                        activePresetPath = chosenFile;
                         try { activePreset = new PresetReader().Load(chosenFile); }
                         catch (Exception) { }
                     }
                 }
 
-                return (settings, paths, engineExists, providers, fakesAvailable, files, presets, byName, byPath, writtenTimes, activePreset, presetReadError);
+                // Списки рецептов и слотов подделок считаем в фоне — на потоке окна
+                // ставим только подписи счётчиков, а само визуальное дерево скрытых
+                // секций достраиваем лениво при раскрытии.
+                var catalogRows = CatalogRows.Build(activePreset, providers);
+                var fakeSlots = activePreset is null ? [] : FakeChoice.Slots(activePreset);
+                var gameFakeSlots = FakeChoice.GameFilterSlots();
+
+                return (settings, paths, engineExists, providers, fakesAvailable, files, presets, byName, byPath, writtenTimes, activePreset, activePresetPath, catalogRows, fakeSlots, gameFakeSlots, presetReadError);
             });
 
             if (gen != _reloadGen || !IsLoaded)
@@ -302,8 +314,8 @@ public partial class DesyncView : UserControl
             // пути — пустая папка, нечитаемый файл, — и каталог, собираемый
             // следом, в этих случаях не собирался бы вовсе. А он осмыслен
             // и без пресетов: это перечень того, что бывает.
-            ShowCatalog(settings, snap.activePreset, snap.providers);
-            ShowFakes(settings, snap.activePreset, snap.fakesAvailable);
+            ShowCatalog(settings, snap.activePreset, snap.providers, snap.catalogRows);
+            ShowFakes(settings, snap.activePreset, snap.fakesAvailable, snap.activePresetPath, snap.fakeSlots, snap.gameFakeSlots);
 
             if (snap.presetReadError is not null)
             {
@@ -607,6 +619,12 @@ public partial class DesyncView : UserControl
     private static void Show(UIElement header, bool visible) =>
         header.Visibility = visible ? Visibility.Visible : Visibility.Collapsed;
 
+    private IReadOnlyList<CatalogRow>? _pendingCatalogRows;
+    private bool _catalogDirty;
+
+    private (string Key, IReadOnlyList<FakeSlot> Slots, IReadOnlyList<FakeBlob> Available, IReadOnlyList<FakeSwap> Mine, IReadOnlyList<FakeSlot> GameSlots, IReadOnlyList<FakeSwap> GameSwaps)? _pendingFakes;
+    private bool _fakesDirty;
+
     /// <summary>
     /// Каталог рецептов и вердикт по каждому.
     /// </summary>
@@ -618,35 +636,54 @@ public partial class DesyncView : UserControl
     /// </para>
     /// <para>
     /// Ошибки чтения не срывают вкладку: без приёмов каталог остаётся
-    /// перечнем без вердиктов, и это честнее пустого места.
+    /// перечнем без вердиктов, и это честнее пустого места. Пока каталог
+    /// свёрнут, <see cref="Catalog"/> не заполняется до раскрытия.
     /// </para>
     /// </remarks>
     private void ShowCatalog(
         AppSettings settings,
         ZapretPreset? loadedPreset = null,
-        IReadOnlyDictionary<string, string>? loadedProviders = null)
+        IReadOnlyDictionary<string, string>? loadedProviders = null,
+        IReadOnlyList<CatalogRow>? prebuiltRows = null)
     {
         ZapretPreset? preset = loadedPreset;
         IReadOnlyDictionary<string, string> providers = loadedProviders
             ?? (_providers.Count > 0 ? _providers : new Dictionary<string, string>(StringComparer.Ordinal));
 
-        try
-        {
-            if (loadedProviders is null && providers.Count == 0 && ZapretPaths.Discover() is { } paths)
-                providers = LuaModules.Providers(LuaModules.Scan(paths.LuaDirectory));
+        IReadOnlyList<CatalogRow> rows;
 
-            if (preset is null && settings.PresetName is { Length: > 0 } name)
-                preset = ActivePreset(settings);
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        if (prebuiltRows is not null)
         {
-            // Пусть каталог будет без вердиктов.
+            rows = prebuiltRows;
+        }
+        else
+        {
+            try
+            {
+                if (loadedProviders is null && providers.Count == 0 && ZapretPaths.Discover() is { } paths)
+                    providers = LuaModules.Providers(LuaModules.Scan(paths.LuaDirectory));
+
+                if (preset is null && settings.PresetName is { Length: > 0 } name)
+                    preset = ActivePreset(settings);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                // Пусть каталог будет без вердиктов.
+            }
+
+            rows = CatalogRows.Build(preset, providers);
         }
 
-        var rows = CatalogRows.Build(preset, providers);
         int ready = rows.Count(r => r.Complaint.Length == 0);
 
-        Catalog.ItemsSource = rows;
+        _pendingCatalogRows = rows;
+        _catalogDirty = true;
+
+        if (Catalog.Visibility == Visibility.Visible)
+        {
+            Catalog.ItemsSource = rows;
+            _catalogDirty = false;
+        }
 
         // Где выбирается рецепт — в подсказке «i» у заголовка; здесь только счёт.
         CatalogNote.Text = preset is null
@@ -661,46 +698,57 @@ public partial class DesyncView : UserControl
     /// </summary>
     /// <remarks>
     /// Строки — кодом, а не шаблоном: у каждой свой список образцов, по протоколу
-    /// секции (FakeChoice.Fitting), и свой выбор из настроек.
+    /// секции (FakeChoice.Fitting), и свой выбор из настроек. Пока карточка свёрнута,
+    /// строки контролов не строятся до раскрытия (<see cref="OnFakesToggle"/>).
     /// </remarks>
     private void ShowFakes(
         AppSettings settings,
         ZapretPreset? loadedPreset = null,
-        IReadOnlyList<FakeBlob>? loadedAvailable = null)
+        IReadOnlyList<FakeBlob>? loadedAvailable = null,
+        string? knownPresetPath = null,
+        IReadOnlyList<FakeSlot>? loadedSlots = null,
+        IReadOnlyList<FakeSlot>? loadedGameSlots = null)
     {
-        FakesList.Children.Clear();
-
-        var path = settings.PresetName is { } name ? ZapretPaths.FindPreset(name) : null;
+        var path = knownPresetPath ?? (settings.PresetName is { } name ? ZapretPaths.FindPreset(name) : null);
 
         if (path is null)
         {
+            _pendingFakes = null;
+            _fakesDirty = false;
+            FakesList.Children.Clear();
             FakesNote.Text = "Пресет не выбран или не найден.";
             return;
         }
 
-        ZapretPreset preset;
+        ZapretPreset? preset = loadedPreset;
+        IReadOnlyList<FakeSlot> slots;
 
-        if (loadedPreset is not null)
+        if (loadedSlots is not null && preset is not null)
         {
-            preset = loadedPreset;
+            slots = loadedSlots;
         }
         else
         {
             try
             {
-                preset = ActivePreset(settings) ?? new PresetReader().Load(path);
+                preset ??= ActivePreset(settings) ?? new PresetReader().Load(path);
+                slots = FakeChoice.Slots(preset);
             }
             catch (Exception ex)
             {
+                _pendingFakes = null;
+                _fakesDirty = false;
+                FakesList.Children.Clear();
                 FakesNote.Text = "Пресет не читается: " + ex.GetBaseException().Message;
                 return;
             }
         }
 
         var key = Path.GetFileNameWithoutExtension(path);
-        var slots = FakeChoice.Slots(preset);
         var available = loadedAvailable ?? (_availableFakes.Count > 0 ? _availableFakes : FakeChoice.Available(ZapretPaths.Discover()?.Root));
         var mine = settings.FakeSwaps.Where(s => string.Equals(s.Preset, key, StringComparison.OrdinalIgnoreCase)).ToList();
+        var gameSlots = loadedGameSlots ?? FakeChoice.GameFilterSlots();
+        var games = settings.FakeSwaps.Where(s => s.Preset == FakeChoice.GameFilterKey).ToList();
 
         int changed = slots.Count(slot => mine.Any(s => s.Section == slot.Section && s.Slot == slot.Slot));
 
@@ -710,14 +758,27 @@ public partial class DesyncView : UserControl
                 ? $"Мест с подделкой: {slots.Count}. Все — как в пресете."
                 : $"Мест с подделкой: {slots.Count}, изменено: {changed}.";
 
-        foreach (var slot in slots)
-            FakesList.Children.Add(FakeRow(key, slot, available, mine));
+        _pendingFakes = (key, slots, available, mine, gameSlots, games);
+        _fakesDirty = true;
+
+        if (FakesCard.Visibility == Visibility.Visible)
+            PopulateFakes();
+    }
+
+    private void PopulateFakes()
+    {
+        FakesList.Children.Clear();
+        _fakesDirty = false;
+
+        if (_pendingFakes is not { } data)
+            return;
+
+        foreach (var slot in data.Slots)
+            FakesList.Children.Add(FakeRow(data.Key, slot, data.Available, data.Mine));
 
         // Секции game filter — одни на любой пресет, и выбор у них общий (№64).
-        var games = settings.FakeSwaps.Where(s => s.Preset == FakeChoice.GameFilterKey).ToList();
-
-        foreach (var slot in FakeChoice.GameFilterSlots())
-            FakesList.Children.Add(FakeRow(FakeChoice.GameFilterKey, slot, available, games));
+        foreach (var slot in data.GameSlots)
+            FakesList.Children.Add(FakeRow(FakeChoice.GameFilterKey, slot, data.Available, data.GameSwaps));
 
         NarrowFakes();
     }
@@ -833,6 +894,9 @@ public partial class DesyncView : UserControl
     {
         var open = FakesCard.Visibility != Visibility.Visible;
 
+        if (open && _fakesDirty)
+            PopulateFakes();
+
         FakesCard.Visibility = open ? Visibility.Visible : Visibility.Collapsed;
         Chevrons.Turn(FakesChevron, open);
     }
@@ -848,6 +912,12 @@ public partial class DesyncView : UserControl
     private void OnCatalogToggle(object sender, RoutedEventArgs e)
     {
         var open = Catalog.Visibility != Visibility.Visible;
+
+        if (open && _catalogDirty)
+        {
+            Catalog.ItemsSource = _pendingCatalogRows;
+            _catalogDirty = false;
+        }
 
         Catalog.Visibility = open ? Visibility.Visible : Visibility.Collapsed;
         Chevrons.Turn(CatalogChevron, open);

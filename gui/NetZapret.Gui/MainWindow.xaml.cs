@@ -141,6 +141,15 @@ public partial class MainWindow : Window
     /// <summary>Скрывает фоновые слои, когда у темы нет полноэкранной картинки или видео (убирает двойную перерисовку окна).</summary>
     private void SyncBackdrop()
     {
+        if (Dispatcher.HasShutdownStarted || Dispatcher.HasShutdownFinished)
+        {
+            Themes.Changed -= SyncBackdrop;
+            return;
+        }
+
+        if (!CheckAccess())
+            return;
+
         bool hasBackdrop = BackdropVideo.Current is not null
             || Application.Current?.TryFindResource("BackdropImage") is System.Windows.Media.ImageBrush;
         var vis = hasBackdrop ? Visibility.Visible : Visibility.Collapsed;

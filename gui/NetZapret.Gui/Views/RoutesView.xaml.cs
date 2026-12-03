@@ -623,7 +623,7 @@ public partial class RoutesView : UserControl
                 Folder = name,
             })));
 
-            placed.AddRange(ProgramParts(settings, userRules));
+            placed.AddRange(ProgramParts(settings, userRules, data.ProgramListLines, data.ProgramIconsByKey));
 
             foreach (var (service, described) in data.Services)
             {
@@ -661,7 +661,7 @@ public partial class RoutesView : UserControl
             // а отдельная карточка ничего этого не давала и вдобавок делила
             // список надвое по признаку, который человеку безразличен —
             // по тому, знали мы это имя заранее или нет.
-            placed.AddRange(OwnRows(userRules).Select(p => ((string?)null, p.Key, p)));
+            placed.AddRange(OwnRows(userRules, data.OwnListsInfo, data.ProgramIconsByKey).Select(p => ((string?)null, p.Key, p)));
 
             // Порядок человека (перетаскивание) — поверх порядка каталога.
             var ordered = RouteFolders.Order(placed, settings.RouteOrder);
@@ -888,6 +888,9 @@ public partial class RoutesView : UserControl
         }, token);
     }
 
+    private RuleEngine? _pendingOrderEngine;
+    private bool _orderDirty;
+
     /// <summary>
     /// Показывает правила в том порядке, в каком их вычисляет движок.
     /// </summary>
@@ -895,9 +898,32 @@ public partial class RoutesView : UserControl
     /// Список сервисов выше сгруппирован — так о маршрутах и думают, — но
     /// группировка прячет главное: побеждает правило, до которого очередь
     /// доходит раньше. Перекрытое в файле есть, а не применяется никогда,
-    /// и увидеть это можно только здесь.
+    /// и увидеть это можно только здесь. Пока панель свёрнута, строки
+    /// откладываются до раскрытия (<see cref="OnOrderToggle"/>).
     /// </remarks>
     private void ShowOrder(RuleEngine engine)
+    {
+        var ruleSet = engine.RuleSet;
+
+        // Кто побеждает и как переставлять — в подсказке «i» у заголовка.
+        OrderSummary.Text = $"{ruleSet.Rules.Count} правил, порядок: process → domain → ip → default.";
+
+        // Строкой — только когда порядок не действует. Про источник имён
+        // (fakeip) прежде писалось при любых доменных правилах — то есть
+        // всегда, и сделать с этим человек ничего не мог.
+        OrderNote.Text = ruleSet.Operating != OperatingMode.Selective
+            ? "В этом режиме правила не вычисляются — они показаны для справки."
+            : string.Empty;
+        OrderNote.Visibility = OrderNote.Text.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+
+        _pendingOrderEngine = engine;
+        _orderDirty = true;
+
+        if (OrderPanel.Visibility == Visibility.Visible)
+            FillOrder(engine);
+    }
+
+    private void FillOrder(RuleEngine engine)
     {
         var ruleSet = engine.RuleSet;
 
@@ -943,17 +969,7 @@ public partial class RoutesView : UserControl
             (Brush)FindResource(ColorOf(ruleSet.DefaultMode))));
 
         Order.ItemsSource = rows;
-
-        // Кто побеждает и как переставлять — в подсказке «i» у заголовка.
-        OrderSummary.Text = $"{ruleSet.Rules.Count} правил, порядок: process → domain → ip → default.";
-
-        // Строкой — только когда порядок не действует. Про источник имён
-        // (fakeip) прежде писалось при любых доменных правилах — то есть
-        // всегда, и сделать с этим человек ничего не мог.
-        OrderNote.Text = ruleSet.Operating != OperatingMode.Selective
-            ? "В этом режиме правила не вычисляются — они показаны для справки."
-            : string.Empty;
-        OrderNote.Visibility = OrderNote.Text.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+        _orderDirty = false;
     }
 
     private static string ColorOf(RoutingMode mode) => mode switch
@@ -1073,6 +1089,9 @@ public partial class RoutesView : UserControl
     private void OnOrderToggle(object sender, RoutedEventArgs e)
     {
         var open = OrderPanel.Visibility != Visibility.Visible;
+
+        if (open && _orderDirty && _pendingOrderEngine is not null)
+            FillOrder(_pendingOrderEngine);
 
         OrderPanel.Visibility = open ? Visibility.Visible : Visibility.Collapsed;
         Chevrons.Turn(OrderChevron, open);
@@ -1241,7 +1260,10 @@ public partial class RoutesView : UserControl
     /// она вместе с файлом.
     /// </para>
     /// </remarks>
-    private IReadOnlyList<PartRow> OwnRows(UserRulesFile userRules)
+    private IReadOnlyList<PartRow> OwnRows(
+        UserRulesFile userRules,
+        IReadOnlyDictionary<string, (IReadOnlyList<string> Zones, int AddressCount)> ownListsInfo,
+        IReadOnlyDictionary<string, BitmapSource?> programIcons)
     {
         var rows = new List<PartRow>();
 
@@ -1251,7 +1273,28 @@ public partial class RoutesView : UserControl
             || (e.Match == MatchKind.HostList && OwnLists.IsOwn(e.Value) && !ProgramRoutes.IsProgramList(e.Value))))
         {
             var listed = entry.Match == MatchKind.HostList;
-            var zones = RouteKeys.Zones("own|" + entry.Value, _zapretRoot);
+            IReadOnlyList<string> zones;
+            int addresses;
+
+            if (listed)
+            {
+                if (ownListsInfo.TryGetValue(entry.Value, out var info))
+                {
+                    zones = info.Zones;
+                    addresses = info.AddressCount;
+                }
+                else
+                {
+                    zones = [];
+                    addresses = 0;
+                }
+            }
+            else
+            {
+                zones = [entry.Value.TrimStart('*', '.')];
+                addresses = 0;
+            }
+
             var count = zones.Count;
 
             // У списка заголовок — его название, а имя для значка и проб —
@@ -1259,7 +1302,6 @@ public partial class RoutesView : UserControl
             // быть не обязано.
             var title = listed ? OwnLists.NameOf(entry.Value) : entry.Value.TrimStart('*', '.');
             var domain = listed ? zones.FirstOrDefault() ?? title : title;
-            var addresses = listed ? OwnLists.Names(entry.Value).Count(n => AddressInput.Normalize(n) is not null) : 0;
 
             var (color, choice) = entry.Off ? ("Muted", PartRow.Off) : entry.Mode switch
             {
@@ -1337,7 +1379,7 @@ public partial class RoutesView : UserControl
                 CanPin = false,
                 Own = true,
                 Letter = entry.Value.Length > 0 ? entry.Value[..1].ToUpperInvariant() : "·",
-                Icon = ProgramIcon(entry.Value),
+                Icon = programIcons.GetValueOrDefault(entry.Value),
                 Lead = 24,
             };
 
@@ -1453,14 +1495,21 @@ public partial class RoutesView : UserControl
     /// <summary>Ключ места пустой папки в порядке.</summary>
     private static string FolderPlace(string folder) => RouteFolders.Place(folder);
 
-    private IEnumerable<(string? Folder, string Key, PartRow Part)> ProgramParts(AppSettings settings, UserRulesFile userRules)
+    private IEnumerable<(string? Folder, string Key, PartRow Part)> ProgramParts(
+        AppSettings settings,
+        UserRulesFile userRules,
+        IReadOnlyDictionary<string, IReadOnlyList<string>> programListLines,
+        IReadOnlyDictionary<string, BitmapSource?> programIcons)
     {
         foreach (var program in settings.ProgramRoutes)
         {
+            var icon = programIcons.GetValueOrDefault(program.Program);
+
             foreach (var domains in new[] { true, false })
             {
                 var list = domains ? ProgramRoutes.DomainsPath(program.Program) : ProgramRoutes.AddressesPath(program.Program);
-                var part = ProgramPart(program.Program, list, domains, userRules);
+                var lines = programListLines.GetValueOrDefault(list) ?? [];
+                var part = ProgramPart(program.Program, list, domains, userRules, lines, icon);
 
                 yield return (program.Program, part.Key, part);
             }
@@ -1472,10 +1521,15 @@ public partial class RoutesView : UserControl
     /// работают тем же кодом, что у части сервиса. Рецепт спрашивается
     /// только у доменов — проба нужна по имени, у адресов его нет.
     /// </remarks>
-    private PartRow ProgramPart(string program, string list, bool domains, UserRulesFile userRules)
+    private PartRow ProgramPart(
+        string program,
+        string list,
+        bool domains,
+        UserRulesFile userRules,
+        IReadOnlyList<string> lines,
+        BitmapSource? icon)
     {
         var entry = userRules.Entries.FirstOrDefault(e => e.Match == MatchKind.HostList && e.Matches(list));
-        var lines = ProgramRoutes.Entries(list);
         var first = domains ? lines.FirstOrDefault() : null;
 
         var (color, choice) = entry is null || entry.Off ? ("Muted", PartRow.Off) : entry.Mode switch
@@ -1514,7 +1568,7 @@ public partial class RoutesView : UserControl
             CanPin = false,
             Movable = false,
             Letter = domains ? "@" : "#",
-            Icon = ProgramIcon(program),
+            Icon = icon,
             HomeFolder = program,
             Folder = program,
         };
@@ -1643,36 +1697,10 @@ public partial class RoutesView : UserControl
         return result;
     }
 
-    /// <summary>Пути запущенных программ по имени файла — для значков строк.</summary>
+    /// <summary>Пути запущенных программ по имени файла — кэш на полминуты, заполняется в фоне (<see cref="ResolveProgramIcons"/>).</summary>
     private static Dictionary<string, string>? _programPaths;
 
     private static DateTime _programPathsAt;
-
-    /// <summary>
-    /// Значок своей программы, как в Happ: из файла, если вписан путь, иначе —
-    /// из запущенного процесса с тем же именем. Не запущена — сохранённый
-    /// с прошлого раза (<see cref="ProgramIcons.Saved"/>), а не видели ни разу — буква.
-    /// </summary>
-    /// <remarks>
-    /// Список процессов запоминается на полминуты: раздел пересобирается
-    /// при каждой смене маршрута, и перебирать все процессы всякий раз —
-    /// лишняя работа в потоке окна.
-    /// </remarks>
-    private static BitmapSource? ProgramIcon(string value)
-    {
-        if (value.Contains('\\'))
-            return ProgramIcons.Of(value);
-
-        if (_programPaths is null || DateTime.UtcNow - _programPathsAt > TimeSpan.FromSeconds(30))
-        {
-            _programPaths = RunningPrograms.List()
-                .GroupBy(program => program.Name, StringComparer.OrdinalIgnoreCase)
-                .ToDictionary(group => group.Key, group => group.First().Path, StringComparer.OrdinalIgnoreCase);
-            _programPathsAt = DateTime.UtcNow;
-        }
-
-        return _programPaths.TryGetValue(value, out var path) ? ProgramIcons.Remember(value, path) : ProgramIcons.Saved(value);
-    }
 
     /// <summary>
     /// Имя программы из поля: «Fallout76.exe», «C:\Games\x.exe»; <c>null</c> — не программа.
