@@ -278,6 +278,42 @@ public static class ModUi
         return box;
     }
 
+    /// <summary>Поле ввода секрета (ссылки, ключа, пароля) с маскировкой.</summary>
+    public static PasswordBox PasswordBox(string? initialValue = null, string? tooltip = null, Action<string>? onChanged = null)
+    {
+        var box = new PasswordBox
+        {
+            Password = initialValue ?? string.Empty,
+            ToolTip = tooltip,
+        };
+        if (onChanged is not null)
+            box.PasswordChanged += (_, _) => onChanged(box.Password);
+        return box;
+    }
+
+    /// <summary>Выпадающий список в стиле темы.</summary>
+    public static ComboBox ComboBox(
+        IEnumerable<string> items,
+        int selectedIndex,
+        Action<int> onChanged,
+        string? tooltip = null)
+    {
+        var box = new ComboBox { ToolTip = tooltip };
+
+        foreach (var item in items)
+            box.Items.Add(item);
+
+        if (box.Items.Count > 0)
+            box.SelectedIndex = Math.Clamp(selectedIndex, 0, box.Items.Count - 1);
+
+        box.SelectionChanged += (_, _) =>
+        {
+            if (box.SelectedIndex >= 0)
+                onChanged(box.SelectedIndex);
+        };
+        return box;
+    }
+
     /// <summary>Строка настройки внутри карточки: заголовок и подпись слева, элемент управления справа.</summary>
     public static Grid Row(string title, UIElement rightControl, string? subtitle = null)
     {

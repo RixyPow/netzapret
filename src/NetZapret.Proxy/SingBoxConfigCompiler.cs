@@ -133,6 +133,18 @@ public sealed class SingBoxOptions
     /// <summary>Включён встроенный прокси Telegram (tg-ws-proxy): его соединения идут мимо туннеля.</summary>
     public bool TelegramProxy { get; init; }
 
+    /// <summary>
+    /// Имена процессов транспортных модов (например, <c>molt.exe</c>), чей собственный
+    /// исходящий трафик и DNS-запросы идут мимо TUN во избежание петли маршрутизации.
+    /// </summary>
+    public IReadOnlyList<string> DirectProcessNames { get; init; } = [];
+
+    /// <summary>
+    /// Внешние IP-адреса и подсети транспортных модов (например, VPS, edge или relay),
+    /// которые идут строго напрямую мимо TUN и исключаются из маршрутов TUN.
+    /// </summary>
+    public IReadOnlyList<string> DirectBypassIps { get; init; } = [];
+
     public bool RouterDns { get; init; }
     public string? RouterDnsInterface { get; init; }
 
@@ -1688,16 +1700,28 @@ public sealed class SingBoxConfigCompiler
             tun["route_address"] = unique;
         }
 
-        if (options.DesyncAddresses.Count > 0)
+        var excludedAddresses = new List<string>(options.DesyncAddresses.Count + options.DirectBypassIps.Count);
+        foreach (var cidr in options.DesyncAddresses)
+            excludedAddresses.Add(cidr);
+
+        foreach (var raw in options.DirectBypassIps)
         {
-            // Подсети из ipset-списков пресета. При выборочном перехвате они уже
-            // и так вне туннеля, но исключение остаётся страховкой: правило
-            // mode: proxy может случайно накрыть адрес, который чинит десинк.
+            if (TryNormalizeBypassIp(raw, out var normalized, out bool isLoopback) && !isLoopback)
+                excludedAddresses.Add(normalized);
+        }
+
+        if (excludedAddresses.Count > 0)
+        {
+            // Подсети из ipset-списков пресета и внешние адреса транспортных модов.
+            // При выборочном перехвате первые уже и так вне туннеля, но исключение
+            // остаётся страховкой: правило mode: proxy или «Всё через VPN» иначе
+            // могло бы зациклить внешний трафик транспортного мода в TUN.
             var excluded = new JsonArray();
-            foreach (var cidr in options.DesyncAddresses.Select(Prefix).Where(c => options.Ipv6 || !IsV6(c)).Distinct(StringComparer.OrdinalIgnoreCase))
+            foreach (var cidr in excludedAddresses.Select(Prefix).Where(c => options.Ipv6 || !IsV6(c)).Distinct(StringComparer.OrdinalIgnoreCase))
                 excluded.Add(cidr);
 
-            tun["route_exclude_address"] = excluded;
+            if (excluded.Count > 0)
+                tun["route_exclude_address"] = excluded;
         }
 
         return new JsonArray { tun };
@@ -1708,6 +1732,42 @@ public sealed class SingBoxConfigCompiler
     /// маршрут к ней Windows поставить не может — не просим.
     /// </summary>
     private static bool IsV6(string cidr) => cidr.Contains(':');
+
+    private static bool TryNormalizeBypassIp(string? raw, out string normalized, out bool isLoopback)
+    {
+        normalized = string.Empty;
+        isLoopback = false;
+
+        if (string.IsNullOrWhiteSpace(raw))
+            return false;
+
+        var trimmed = raw.Trim();
+        int slash = trimmed.IndexOf('/');
+
+        if (slash >= 0)
+        {
+            var hostPart = trimmed[..slash].Trim();
+            var prefixPart = trimmed[(slash + 1)..].Trim();
+
+            if (!IPAddress.TryParse(hostPart, out var ip) || !int.TryParse(prefixPart, out int prefix))
+                return false;
+
+            int maxPrefix = ip.AddressFamily == AddressFamily.InterNetworkV6 ? 128 : 32;
+            if (prefix < 0 || prefix > maxPrefix)
+                return false;
+
+            isLoopback = IPAddress.IsLoopback(ip);
+            normalized = $"{ip}/{prefix}";
+            return true;
+        }
+
+        if (!IPAddress.TryParse(trimmed, out var singleIp))
+            return false;
+
+        isLoopback = IPAddress.IsLoopback(singleIp);
+        normalized = $"{singleIp}/{(singleIp.AddressFamily == AddressFamily.InterNetworkV6 ? 128 : 32)}";
+        return true;
+    }
 
     private static JsonArray BuildOutbounds(
         IReadOnlyList<ProxyServer> servers,
@@ -2755,6 +2815,57 @@ public sealed class SingBoxConfigCompiler
                 ["process_name"] = new JsonArray { NetZapret.Core.DnsCrypt.ProcessName + ".exe" },
                 ["outbound"] = "direct",
             });
+        }
+
+        // Процессы транспортных модов (например, molt.exe) обязаны ходить мимо TUN
+        // раньше hijack-dns, иначе их соединения к своему серверу зациклятся в туннеле.
+        if (options.DirectProcessNames.Count > 0)
+        {
+            var procArray = new JsonArray();
+            foreach (var proc in options.DirectProcessNames
+                         .Where(p => !string.IsNullOrWhiteSpace(p))
+                         .Select(p => p.Trim())
+                         .Distinct(StringComparer.OrdinalIgnoreCase))
+            {
+                procArray.Add(proc);
+            }
+
+            if (procArray.Count > 0)
+            {
+                rules.Add(new JsonObject
+                {
+                    ["process_name"] = procArray,
+                    ["outbound"] = "direct",
+                });
+            }
+        }
+
+        // Внешние IP/подсети транспортных модов также идут напрямую на случай,
+        // если трафик всё же попал в sing-box (например, в режиме «Всё через VPN»).
+        if (options.DirectBypassIps.Count > 0)
+        {
+            var bypassIps = new JsonArray();
+            var seenIps = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+            foreach (var raw in options.DirectBypassIps)
+            {
+                if (TryNormalizeBypassIp(raw, out var normalized, out bool isLoopback)
+                    && !isLoopback
+                    && (options.Ipv6 || !IsV6(normalized))
+                    && seenIps.Add(normalized))
+                {
+                    bypassIps.Add(normalized);
+                }
+            }
+
+            if (bypassIps.Count > 0)
+            {
+                rules.Add(new JsonObject
+                {
+                    ["ip_cidr"] = bypassIps,
+                    ["outbound"] = "direct",
+                });
+            }
         }
 
         rules.Add(new JsonObject { ["protocol"] = "dns", ["action"] = "hijack-dns" });

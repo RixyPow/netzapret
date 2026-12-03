@@ -632,11 +632,13 @@ public partial class VpnView : UserControl
                 ? "Режим «Десинк» — туннель не поднимается"
                 : pinned ? "Закреплён — поднимется вместе с движками" : "Движки не запущены";
 
-        // Где сервер лежит: подписка пула или выход WARP.
+        // Где сервер лежит: подписка пула, выход WARP или выход транспортного мода.
         var found = tag is null
             ? default
             : _rows.SelectMany(r => r.Pooled.Select(s => (Owner: r.Entry.Name, Server: s)))
                 .Concat(Warp.Exits().Select(s => (Owner: "WARP", Server: s)))
+                .Concat(TunnelConfig.MapModExits(Mods.ModRuntime.Current.GetTunnelExits()).Servers
+                    .Select(s => (Owner: "Мод", Server: s)))
                 .FirstOrDefault(x => x.Server.Tag == tag);
 
         if (tag is null)
@@ -934,7 +936,8 @@ public partial class VpnView : UserControl
                 _health.KeepOnly(_rows
                     .SelectMany(r => r.AsGiven)
                     .Select(s => s.Tag)
-                    .Concat(Warp.Exits().Select(e => e.Tag)));
+                    .Concat(Warp.Exits().Select(e => e.Tag))
+                    .Concat(Mods.ModRuntime.Current.GetTunnelExits().Select(e => e.Tag)));
                 _health.Save();
             }
 

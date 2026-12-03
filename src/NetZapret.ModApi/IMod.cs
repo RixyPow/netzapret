@@ -144,6 +144,14 @@ public interface IModContext
     void RegisterSingBoxHook(Action<SingBoxHookContext> hook);
 
     /// <summary>
+    /// Регистрирует поставщик локального SOCKS5-выхода туннеля (для модов собственных протоколов).
+    /// Если поставщик возвращает <c>null</c>, выход в данный момент выключен или не настроен.
+    /// </summary>
+    void RegisterTunnelExit(Func<ModTunnelExit?> provider)
+    {
+    }
+
+    /// <summary>
     /// Регистрирует внешний процесс-службу под присмотр супервизора (<c>--supervisor</c>).
     /// Для правки аргументов <c>winws2</c> и фоновых задач реализуйте <see cref="ISupervisorMod"/>
     /// с флагом <c>"runInSupervisor": true</c> в <c>mod.json</c>.

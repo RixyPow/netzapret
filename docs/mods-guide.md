@@ -1,0 +1,617 @@
+# Руководство по разработке модов для NetZapret
+
+Моды позволяют расширять NetZapret без правки исходного кода программы: добавлять
+темы оформления, пресеты и Lua-модули для `winws2`, правила маршрутизации, новые
+разделы и кнопки в окне, проверки в «Диагностике», правки конфига `sing-box`,
+фоновые службы в супервизоре и **полноценные собственные транспортные протоколы**,
+работающие как родной выход туннеля.
+
+Рабочий шаблон проекта лежит в [`examples/sample-mod/`](../examples/sample-mod/).
+
+---
+
+## Содержание
+
+1. [Архитектура и жизненный цикл](#1-архитектура-и-жизненный-цикл)
+2. [Быстрый старт: первый мод](#2-быстрый-старт-первый-мод)
+3. [Контентные моды без C#](#3-контентные-моды-без-c)
+4. [Интерфейс окна (`IMod` и `ModUi`)](#4-интерфейс-окна-imod-и-modui)
+5. [Сеть, движки и собственные протоколы](#5-сеть-движки-и-собственные-протоколы)
+6. [Безопасность, целостность и секреты](#6-безопасность-целостность-и-секреты)
+7. [Отладка, упаковка и публикация в каталог](#7-отладка-упаковка-и-публикация-в-каталог)
+
+---
+
+## 1. Архитектура и жизненный цикл
+
+NetZapret работает в **двух процессах**, и моды учитывают это разделение:
+
+| Процесс | За что отвечает | Какие интерфейсы мода загружает |
+|---|---|---|
+| `NetZapret.exe` (окно) | Интерфейс WPF, трей, вкладки, сборка `runtime\singbox.json`, диагностика | `IMod` |
+| `NetZapret.exe --supervisor` (фоновый супервизор) | Запуск и контроль `sing-box`, `winws2`, служб модов, WFP Kill Switch | `ISupervisorMod` (если в `mod.json` указано `"runInSupervisor": true`) + декларативные службы из `RegisterSupervisorService` |
+
+Что важно учитывать при проектировании мода:
+
+- **Окно может закрываться в трей и открываться заново.** Сам мод при этом
+  остаётся загруженным в `ModRuntime`, а хост автоматически подставляет его
+  вкладки, кнопки и пункты трея в каждое новое окно. `CreateView` вкладки
+  вызывается заново при каждом открытии раздела.
+- **Изоляция зависимостей.** Каждый мод загружается в отдельный
+  `AssemblyLoadContext` (`ModLoadContext`). Контракт `NetZapret.ModApi` и
+  системные сборки WPF всегда берутся из хоста — класть `NetZapret.ModApi.dll`
+  в архив мода **нельзя**.
+- **Выгрузка `.dll` в .NET.** Если пользователь обновил или удалил уже
+  загруженный `.dll`-мод, файл на диске заменяется при следующем запуске окна
+  (отложенная установка/удаление). Папка `mods\<id>\data\` при обновлении
+  всегда сохраняется.
+- **Безопасный режим.** Ключ `NetZapret.exe --no-mods` отключает загрузку всех
+  модов. Если прошлый запуск программы аварийно оборвался во время `Initialize`
+  мода, предохранитель `ModCrashGuard` автоматически включит безопасный режим
+  при следующем старте и покажет имя проблемного мода.
+- **Изоляция ошибок.** Все вызовы мода из хоста обёрнуты в `try/catch`: сбой
+  одного мода записывается в журнал и отображается на его карточке, но не роняет
+  окно и не ломает сборку конфигов.
+
+---
+
+## 2. Быстрый старт: первый мод
+
+### Структура папки мода
+
+Готовый мод — папка `mods\<id>\` (или архив `.nzmod` / `.zip` с тем же
+содержимым в корне либо внутри одной общей папки):
+
+```text
+my-mod/
+├── mod.json            # обязательный манифест (UTF-8, до 64 КБ)
+├── MyMod.dll           # входная сборка C# (если мод с кодом)
+├── helper.exe          # необязательные вспомогательные файлы/бинарники
+├── themes/             # необязательные темы оформления
+├── presets/            # необязательные пресеты winws2 (*.txt)
+├── rules.yaml          # необязательные правила маршрутизации
+├── lists/              # необязательные списки доменов и подсетей
+├── blobs/              # необязательные бинарные (*.bin) и hex (*.hex) подделки
+├── lua/                # необязательные Lua-модули для winws2
+└── data/               # создаётся хостом для личных настроек мода (НЕ класть в архив!)
+```
+
+### Формат `mod.json`
+
+```json
+{
+  "id": "my-mod",
+  "name": "Мой мод",
+  "version": "1.0.0",
+  "author": "Имя автора",
+  "description": "Краткое описание того, что делает мод.",
+  "apiVersion": 1,
+  "entry": "MyMod.dll",
+  "runInSupervisor": false,
+  "homepage": "https://github.com/user/my-mod"
+}
+```
+
+Правила полей:
+
+- `id` — строчные латинские буквы, цифры и дефис (`a-z`, `0-9`, `-`), длина от 2
+  до 48 символов, начинается и заканчивается буквой или цифрой. Должен совпадать
+  с именем папки в `mods\`.
+- `name`, `version`, `author` — обязательные непустые строки.
+- `description` — до 2000 символов.
+- `apiVersion` — версия контракта `NetZapret.ModApi` (текущая: `1`).
+- `entry` — относительный путь к входной `.dll` внутри папки мода. Для чисто
+  контентного мода поле можно опустить.
+- `runInSupervisor` — `true`, если сборка реализует `ISupervisorMod` и должна
+  подключаться внутри `NetZapret.exe --supervisor`.
+- `homepage` — необязательная ссылка `https://` или `http://`.
+
+### Файл проекта `.csproj`
+
+NetZapret работает строго под **Windows x64 (.NET 8, WPF)**:
+
+```xml
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net8.0-windows</TargetFramework>
+    <PlatformTarget>x64</PlatformTarget>
+    <UseWPF>true</UseWPF>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <EnableDynamicLoading>true</EnableDynamicLoading>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <!--
+      Private=false и ExcludeAssets=runtime обязательны: NetZapret.ModApi.dll
+      всегда предоставляет сам NetZapret.exe.
+    -->
+    <Reference Include="NetZapret.ModApi">
+      <HintPath>путь\к\NetZapret.ModApi.dll</HintPath>
+      <Private>false</Private>
+      <ExcludeAssets>runtime</ExcludeAssets>
+    </Reference>
+  </ItemGroup>
+
+  <ItemGroup>
+    <None Include="mod.json" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+
+</Project>
+```
+
+> **Совет:** если ваш проект собирается внутри клона репозитория NetZapret,
+> вместо `<Reference>` используйте `<ProjectReference Include="..\..\src\NetZapret.ModApi\NetZapret.ModApi.csproj" Private="false" ExcludeAssets="runtime" />`.
+
+### Минимальный класс мода
+
+Класс должен быть `public`, неабстрактным, реализовывать `IMod` (и/или
+`ISupervisorMod`) и иметь открытый конструктор без параметров:
+
+```csharp
+using System.Windows;
+using System.Windows.Controls;
+using NetZapret.ModApi;
+
+namespace MyMod;
+
+public sealed class MyModEntry : IMod
+{
+    public void Initialize(IModContext context)
+    {
+        context.RegisterTab(new ModTab(
+            Id: "main",
+            Title: "Мой мод",
+            Glyph: "\uEA86",
+            CreateView: () =>
+            {
+                var panel = new StackPanel();
+                panel.Children.Add(ModUi.Title("Мой мод"));
+                panel.Children.Add(ModUi.Card(ModUi.Caption(
+                    $"Запущен на NetZapret {context.HostVersion}.")));
+                return ModUi.PageScroll(panel);
+            }));
+
+        context.Log("мод успешно запущен");
+    }
+}
+```
+
+---
+
+## 3. Контентные моды без C#
+
+Если вам не нужен исполняемый код на C#, просто опустите `entry` в `mod.json` и
+разложите нужные папки рядом с манифестом:
+
+### Темы оформления (`themes\<имя>\theme.json`)
+
+- Каждая подпапка с `theme.json` (до 512 КБ) автоматически появляется в разделе
+  «Оформление».
+- Фоновые изображения и ассеты храните рядом с `theme.json` внутри той же папки
+  темы (пути наружу папки темы и символические ссылки отклоняются).
+
+### Пресеты `winws2` (`presets\*.txt`)
+
+- Каждый `.txt` появляется в списке пресетов на вкладке «Десинк».
+- В аргументах пресетов модов **запрещены** опасные флаги `winws2`:
+  `--debug`, `--pidfile`, `--daemon`, `--uid`, `--gid`, `--user`, `--writeable`,
+  `--chroot`. Пресет с любым из них автоматически отклоняется при проверке.
+- Списки, блобы и Lua-модули, поставляемые этим же модом, синхронизируются в
+  рабочие папки Zapret с префиксом `mod-<id>-`. Например, файл
+  `mods\my-mod\lists\sites.txt` доступен пресету как `lists\mod-my-mod-sites.txt`.
+
+### Списки, подделки и Lua (`lists\`, `blobs\`, `lua\`)
+
+- `lists\*` — списки доменов и IP-подсетей; копируются как `lists\mod-<id>-<имя>`.
+- `blobs\*.bin` и `blobs\*.hex` — файлы подделок пакетов; копируются в папку
+  блобов как `mod-<id>-<имя>`.
+- `lua\*.lua` — модули Lua для `winws2`; копируются как `lua\mod-<id>-<имя>`.
+- При выключении или удалении мода все синхронизированные файлы `mod-<id>-*`
+  удаляются автоматически.
+
+### Правила маршрутизации (`rules.yaml`)
+
+- Формат совпадает с `config\rules.yaml`.
+- Приоритет: **пользовательские `config\rules.user.yaml` → правила активных модов → базовые правила NetZapret**.
+  Пользователь всегда может переопределить правило мода (в том числе выключить
+  его через `mode: off`).
+- Относительные пути к спискам (`lists/...`) внутри `rules.yaml` мода
+  разрешаются относительно папки самого мода (выход за пределы папки через `..`
+  заблокирован).
+
+---
+
+## 4. Интерфейс окна (`IMod` и `ModUi`)
+
+### Размещение вкладок (`RegisterTab` и `ModTabPlacement`)
+
+Вкладку можно поставить **в любое место бокового меню**, включая позиции прямо
+между встроенными разделами:
+
+```csharp
+context.RegisterTab(new ModTab(
+    Id: "panel",
+    Title: "Мой протокол",
+    Glyph: "\uE945",
+    CreateView: () => BuildPage(context))
+{
+    Icon = ModIcon.FromGeometry("M12,2 L4,5.5 V11.2 C4,16.5 7.4,21.2 12,22.5 C16.6,21.2 20,16.5 20,11.2 V5.5 Z"),
+    Placement = new ModTabPlacement(
+        AnchorSection: "vpn",
+        Position: ModTabPosition.After),
+    Tooltip = "Настройка и статус протокола",
+});
+```
+
+Полный ключ вкладки мода имеет вид `mod:<id-мода>:<id-вкладки>` (например,
+`mod:my-mod:panel`) — его можно передавать в `context.OpenSection(...)` и
+использовать как `AnchorSection` для соседней вкладки.
+
+**Встроенные ключи разделов для `AnchorSection`:**
+
+| Ключ | Раздел | Ключ | Раздел |
+|---|---|---|---|
+| `status` | Главная | `dns` | DNS |
+| `vpn` | VPN | `hosts` | Пины (hosts) |
+| `desync` | Десинк | `watch` | Наблюдение |
+| `routes` | Маршруты | `doctor` | Диагностика |
+| `tgproxy` | Прокси Telegram | `look` | Оформление |
+| `check` | Проверка блокировок | `mods` | Моды |
+| `speed` | Замер скорости | `more` | Ещё |
+
+Если `Placement` не задан (`null`) или `AnchorSection` равен `null`, вкладка
+попадает в отдельную группу внизу меню (`GroupTitle`, по умолчанию
+«Вкладки модов»), с сортировкой по `Order`.
+
+### Иконки (`ModIcon`) и точка-индикатор (`SetTabBadge`)
+
+- `ModIcon.FromGlyph("\uEA86")` — символ из шрифта `Segoe Fluent Icons` / `Segoe MDL2 Assets`.
+- `ModIcon.FromGeometry("M...")` — векторный SVG/XAML-путь (`StreamGeometry`);
+  автоматически перекрашивается под цвет текста/акцента текущей темы.
+- `ModIcon.FromImageFile(Path.Combine(context.Mod.Directory, "icon.png"))` — PNG/ICO
+  файл из папки мода (загружается с `BitmapCacheOption.OnLoad`, не блокируя файл).
+- `context.SetTabBadge("panel", true)` — включает или выключает акцентную
+  точку-индикатор на вкладке мода (удобно, когда требуется внимание пользователя).
+
+### Остальные точки расширения окна
+
+- **`RegisterRailButton(ModRailButton)`** — кнопка-действие в боковом меню без
+  отдельной страницы (поддерживает тот же `ModTabPlacement`).
+- **`RegisterHomeAction(ModHomeAction)`** — плитка быстрого действия на вкладке
+  «Главная».
+- **`RegisterTrayItem(ModTrayItem)`** — пункт в контекстном меню значка в трее
+  (поддерживает `Icon` и `IsDanger = true`).
+- **`RegisterSearchTask(ModSearchTask)`** — команда в быстром поиске `Ctrl+K`
+  (вкладки модов индексируются в `Ctrl+K` автоматически).
+- **`RegisterDoctorCheck(sectionTitle, () => items)`** — отдельная карточка
+  проверок на вкладке «Диагностика» с уровнями `ModDoctorLevel.Ok`, `Warn`, `Bad`.
+- **`IMod.CreateSettingsView()`** — компактная панель настроек, открываемая
+  кнопкой «Настройки» на карточке мода во вкладке «Моды».
+
+### Фабрика элементов `ModUi` и работа с темами
+
+Все элементы из `ModUi` привязаны к динамическим ресурсам NetZapret через
+`SetResourceReference`, поэтому автоматически перекрашиваются при смене темы
+(светлая, тёмная и любые пользовательские темы):
+
+- Текст: `ModUi.Title`, `ModUi.Caption`, `ModUi.Mono`.
+- Контейнеры: `ModUi.PageScroll`, `ModUi.Card`, `ModUi.Row(title, rightControl, subtitle)`.
+- Кнопки: `ModUi.PrimaryButton`, `ModUi.GhostButton`, `ModUi.DangerButton`,
+  `ModUi.IconButton`, `ModUi.Button(text, onClick, kind, icon, tooltip)`.
+- Ввод и статусы: `ModUi.Switch`, `ModUi.TextBox`, `ModUi.PasswordBox`
+  (для ссылок, ключей и паролей), `ModUi.ComboBox`, `ModUi.Badge`, `ModUi.Icon`.
+
+**Правила оформления, чтобы страница мода выглядела как родная:**
+
+1. **Не зашивайте цвета (`Brushes.Black`, `#FFFFFF`) в код.** Используйте
+   `SetResourceReference` с ключами темы NetZapret:
+   - фоны: `Chrome` (фон страницы), `Surface` (карточка), `Raised` (вложенная плашка);
+   - текст и статусы: `Text`, `Muted`, `Accent`, `OnAccent`, `Warn`, `Danger`;
+   - рамки: `CardEdge`, `Edge`.
+2. **Толщина рамок:** в NetZapret карточки используют `BorderThickness = 2`,
+   бейджи и кнопки `1.5`, без промежуточных полупикселей (`1` может мылиться
+   на дробном масштабе DPI). `ModUi.Card` и `ModUi.Badge` соблюдают это сами.
+3. **Подписка на смену темы и таймеры:** если вы подписались на
+   `context.ThemeChanged` или завели `DispatcherTimer` / `CancellationTokenSource`
+   внутри страницы вкладки — **обязательно отписывайтесь и останавливайте их в
+   событии `Unloaded` страницы**, чтобы не копить утечки при переключении вкладок.
+
+---
+
+## 5. Сеть, движки и собственные протоколы
+
+Моды могут влиять на реальную сетевую работу четырьмя способами:
+
+1. **Собственный протокол как родной выход туннеля** (`RegisterTunnelExit` + `ISupervisorMod`).
+2. **Правка JSON-конфига `sing-box`** (`RegisterSingBoxHook`).
+3. **Правка командной строки `winws2`** (`ISupervisorMod.ConfigureWinws`).
+4. **Фоновые процессы и задачи в супервизоре** (`CreateServices`, `RegisterSupervisorService`, `RunBackgroundAsync`).
+
+### Рецепт: добавить свой протокол туннеля
+
+Чтобы NetZapret умел заворачивать трафик через ваш собственный протокол
+(даже если у пользователя нет подписки VLESS/Shadowsocks и выключен WARP),
+достаточно двух шагов:
+
+#### Шаг 1. В `IMod.Initialize` зарегистрировать локальный SOCKS5-выход
+
+```csharp
+context.RegisterTunnelExit(() =>
+{
+    if (!_settings.Enabled || !_settings.HasValidProfile)
+        return null; // null означает «выход сейчас выключен»
+
+    return new ModTunnelExit
+    {
+        Tag = "myproto",                 // уникальный тег outbound в sing-box
+        Name = "MyProto (EU)",           // читаемое имя в UI и журнале
+        Host = "127.0.0.1",              // локальный SOCKS5-клиент мода
+        Port = _settings.SocksPort,      // например 10820
+        Username = _settings.SocksUser,  // рекомендуем случайные учётные данные
+        Password = _settings.SocksPass,
+        PreferByDefault = _settings.PreferByDefault,
+        // Критично от петли маршрутизации!
+        BypassProcessNames = ["myproto.exe"],
+        BypassHosts = [_profile.ServerHost, _profile.RelayHost],
+    };
+});
+```
+
+Что NetZapret сделает автоматически при сборке `runtime\singbox.json`:
+
+- Посчитает, что у пользователя **есть активный выход туннеля** (`HasTunnelExit == true`),
+  поэтому режимы «Гибрид» и «Всё через VPN» заработают без подписки и WARP.
+- Добавит в `outbounds` исходящий `type: "socks"`, `version: "5"` с тегом `Tag`,
+  учётными данными и защитой от случайного выбора того же порта служебными
+  входами `Clash API` / `health-in`.
+- Если `PreferByDefault == true` и пользователь не закрепил другой сервер (и не
+  включил WARP), поставит ваш выход значением `default` в селекторе `auto`.
+- Вставит правило `process_name -> direct` для всех `BypassProcessNames` **раньше
+  `hijack-dns`**, чтобы ни TCP/UDP, ни DNS-запросы клиентского процесса не
+  зациклились в TUN.
+- Разделит `BypassHosts` на IP/подсети и домены:
+  - внешние IP/CIDR попадут в `tun.route_exclude_address` и в раннее правило
+    `ip_cidr -> direct` (loopback `127.0.0.0/8` в `route_exclude_address`
+    не добавляется);
+  - домены добавятся в `PanelHosts`, чтобы разрешаться напрямую через bootstrap DNS.
+- Зарезервированные теги (`direct`, `block`, `dns-out`, `auto`, `auto-latency`,
+  `proxy-exit`, `dns-path`, `warp`) хост отклоняет.
+
+#### Шаг 2. В `ISupervisorMod.CreateServices` запустить клиентский процесс до `sing-box`
+
+Укажите `"runInSupervisor": true` в `mod.json` и реализуйте `ISupervisorMod`:
+
+```csharp
+public sealed class MyProtocolMod : IMod, ISupervisorMod
+{
+    public IReadOnlyList<ModProcessServiceSpec> CreateServices(ISupervisorModContext context)
+    {
+        var cfg = LoadSettings(context.Mod.DataDirectory);
+        if (!cfg.Enabled)
+            return [];
+
+        var clientConfigPath = WriteClientJson(context.Mod.DataDirectory, cfg);
+
+        return
+        [
+            new ModProcessServiceSpec
+            {
+                Name = "client",
+                ExecutablePath = "myproto.exe",         // относительно папки мода
+                WorkingDirectory = context.Mod.DataDirectory,
+                // Секреты только в файле конфига внутри data\, НЕ в аргументах!
+                Arguments = ["client", "--config", clientConfigPath],
+                ReadyTcpPort = cfg.SocksPort,           // супервизор дождётся открытия порта
+                StartBeforeEngines = true,              // поднять ДО sing-box!
+                AllowThroughKillSwitch = true,          // пропустить через WFP Kill Switch!
+            },
+        ];
+    }
+}
+```
+
+**Важные правила для клиентского процесса собственного протокола:**
+
+- **Выключайте собственные TUN и системный прокси** внутри вашего клиента
+  (`tun: false`, `sys_proxy: false`): перехват трафика и маршруты ведёт
+  `sing-box` NetZapret, два TUN-адаптера мешают друг другу.
+- **Выключайте встроенный обход RU-сегмента** в клиенте, если его дублирует
+  NetZapret (`bypass_ru: false`), иначе правила вкладки «Маршруты» не смогут
+  пустить выбранные домены через туннель.
+- **Выставляйте `StartBeforeEngines = true` и `ReadyTcpPort`**, чтобы `sing-box`
+  запускался, когда локальный SOCKS5 уже слушает порт.
+- **Выставляйте `AllowThroughKillSwitch = true`**, иначе при включённом
+  Kill Switch (WFP) клиентский процесс мода не сможет достучаться до своего
+  внешнего сервера.
+- После изменения настроек в UI вызовите `context.OfferEnginesRestart("причина")`,
+  чтобы пользователь мог применить правки одним нажатием.
+
+### Правка конфига `sing-box` (`RegisterSingBoxHook`)
+
+Подходит для добавления правил маршрутизации, кастомных DNS-записей, исходящих
+или тонкой настройки `runtime\singbox.json`:
+
+```csharp
+context.RegisterSingBoxHook(hook =>
+{
+    if (hook.DnsOnly)
+        return;
+
+    if (hook.Config["route"]?["rules"] is JsonArray rules)
+    {
+        rules.Add(new JsonObject
+        {
+            ["domain_suffix"] = new JsonArray { "example.internal" },
+            ["outbound"] = "direct",
+        });
+    }
+
+    hook.Log($"добавлено правило для режима {hook.Mode}");
+});
+```
+
+Если хук выбросит исключение, NetZapret откатит только правки этого мода и
+завершит сборку конфига.
+
+> **Важно про `System.Text.Json`:** если вы сами сериализуете `JsonObject` /
+> `JsonArray` в своём коде через `ToJsonString(options)`, обязательно передавайте
+> `TypeInfoResolver = new DefaultJsonTypeInfoResolver()` и
+> `Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping` — иначе `JsonArray { "..." }`
+> в .NET 8 бросит `InvalidOperationException`. В самом `ModRuntime.ApplySingBoxHooks`
+> хост уже использует эти настройки.
+
+### Правка аргументов `winws2` (`ISupervisorMod.ConfigureWinws`)
+
+```csharp
+public void ConfigureWinws(ISupervisorModContext context, WinwsHookContext winws)
+{
+    winws.Arguments.Add("--new");
+    winws.Arguments.Add("--filter-tcp=443");
+    winws.Arguments.Add("--hostlist-domains=example.test");
+    winws.Arguments.Add("--lua-desync=fake:blob=fake_default_tls:tcp_md5");
+}
+```
+
+Все аргументы, добавленные в `ConfigureWinws`, проверяются на запрещённые
+опасные флаги (`--debug`, `--pidfile`, `--daemon`, `--uid`, `--gid`, `--user`,
+`--writeable`, `--chroot`).
+
+### Фоновые процессы и `RunBackgroundAsync`
+
+- **Декларативная служба без `ISupervisorMod`:** если моду нужно просто запустить
+  внешний бинарник вместе с движками без динамической логики в супервизоре, можно
+  вызвать `context.RegisterSupervisorService(spec)` прямо из `IMod.Initialize`.
+  Хост запишет защищённый SHA-256 список служб и передаст его супервизору.
+- **Фоновый цикл в C#:** метод `ISupervisorMod.RunBackgroundAsync(ctx, ct)`
+  работает всё время, пока запущены движки, и получает отмену `ct` при их
+  остановке.
+- Вывод `stdout`/`stderr` каждой службы мода пишется в `runtime\mod-<id>-<имя>.log`
+  в кодировке UTF-8, а сам процесс включается в `ProcessJob` супервизора и
+  гарантированно завершается при остановке движков или аварийном выходе.
+
+---
+
+## 6. Безопасность, целостность и секреты
+
+NetZapret защищает пользователя от подмены файлов и утечки ключей на уровне
+загрузчика модов. Знание этих правил сэкономит часы отладки:
+
+### Контроль целостности (`IntegritySha256`)
+
+- NetZapret вычисляет единый `SHA-256` **по всем файлам внутри `mods\<id>\`,
+  кроме подпапки `data\`** (учитываются относительные пути и содержимое каждого
+  файла: `.dll`, `.exe`, `mod.json`, пресеты, Lua, списки и т. д.).
+- **Никогда не пишите изменяемые файлы в корень `mods\<id>\`!** Любая запись
+  вне `mods\<id>\data\` изменит `IntegritySha256`, и при следующем запуске
+  доверие к моду будет автоматически сброшено (а супервизор откажется его
+  загружать).
+- Все настройки, сгенерированные конфиги, кэши и телеметрию храните строго в
+  `context.Mod.DataDirectory` (`mods\<id>\data\`). Эта же папка сохраняется при
+  обновлении мода поверх старой версии.
+
+### Подтверждение доверия (`RequiresTrustConfirmation`)
+
+Перед включением стороннего (не из официального каталога) мода пользователь
+видит окно подтверждения, если мод содержит **хотя бы одно** из следующего:
+
+- сборку `.dll` (`entry`);
+- Lua-модули (`lua\*.lua`) — `winws2` поддерживает системные вызовы Lua;
+- пресеты (`presets\*.txt`);
+- правила маршрутизации (`rules.yaml`).
+
+Чистые темы оформления (`themes\`) и списки/блобы без кода включаются без
+дополнительного предупреждения (но при подмене файлов мода из каталога
+предупреждение всё равно сработает).
+
+### Ограничения архивов и путей
+
+Установщик и загрузчик отклоняют:
+
+- выход за пределы папки (`..`), абсолютные пути, двоеточия (`:` / NTFS ADS),
+  зарезервированные имена Windows (`CON`, `PRN`, `AUX`, `NUL`, `COM1`..`LPT9`);
+- символические ссылки и точки повторного анализа NTFS (`ReparsePoint` / junction);
+- сетевые UNC-пути (`\\server\share`) для `ExecutablePath` и `WorkingDirectory`;
+- манифесты `mod.json` крупнее 64 КБ, `theme.json` крупнее 512 КБ и архивы с
+  более чем 2048 записями;
+- загрузку из каталога по незащищённому `http://` или с понижением `https://` → `http://`.
+
+### Работа с секретами
+
+1. **Никогда не передавайте ключи, пароли и ссылки подписок в `Arguments`**
+   внешнего процесса — командная строка видна другим программам в системе и
+   может попасть в диагностику. Пишите конфиг с секретом в `data\client.json`
+   и передавайте в аргументах только путь к этому файлу.
+2. **Не печатайте секреты в `context.Log(...)` и в тексты исключений.** Хост
+   прогоняет логи через `LogSecrets.Scrub`, но сам мод обязан не отдавать сырые
+   ключи при разборе ссылок или ошибок.
+3. **Маскируйте поля ввода секретов в UI** с помощью `ModUi.PasswordBox`.
+4. **Защищайте локальный SOCKS5-порт учётными данными** (случайные логин/пароль
+   в `data\settings.json`), чтобы посторонние программы на `127.0.0.1` не могли
+   пользоваться вашим выходом без ведома пользователя.
+
+---
+
+## 7. Отладка, упаковка и публикация в каталог
+
+### Упаковка `.nzmod`
+
+Архив `.nzmod` — это обычный ZIP-архив (расширение `.nzmod` удобно для
+перетаскивания прямо на вкладку «Моды»). В корне архива должны лежать
+`mod.json`, ваша `.dll` (без `NetZapret.ModApi.dll`!) и дополнительные ресурсы
+вроде бинарников, тем или пресетов:
+
+```powershell
+# Пример упаковки папки stage\ в my-mod-1.0.0.nzmod
+Add-Type -AssemblyName System.IO.Compression.FileSystem
+[IO.Compression.ZipFile]::CreateFromDirectory(".\stage", ".\my-mod-1.0.0.nzmod", "Optimal", $false)
+(Get-FileHash ".\my-mod-1.0.0.nzmod" -Algorithm SHA256).Hash.ToLowerInvariant()
+```
+
+### Где смотреть логи при отладке
+
+- `runtime\gui.log` — журнал окна, загрузки модов (`[моды]`, `[<id-мода>]`),
+  ошибок вкладок и хуков `sing-box`.
+- `runtime\mod-<id>-<имя>.log` — `stdout`/`stderr` каждого фонового процесса мода.
+- `runtime\singbox.json` — итоговый конфиг `sing-box` после `RegisterTunnelExit`
+  и `RegisterSingBoxHook` (можно проверить командой `sing-box.exe check -c runtime\singbox.json`).
+- Вкладка «Моды» показывает ошибку последнего запуска прямо на карточке мода.
+- Если мод мешает старту окна — запустите `NetZapret.exe --no-mods` и отключите
+  или переустановите его.
+
+### Публикация в `mods/catalog.json`
+
+Чтобы мод появился во встроенном каталоге, приложите архив релиза по `https://`
+и точный 64-значный `sha256` файла в нижнем регистре:
+
+```json
+{
+  "id": "my-mod",
+  "name": "Мой мод",
+  "author": "Имя автора",
+  "trust": "approved",
+  "version": "1.0.0",
+  "apiVersion": 1,
+  "description": "Краткое описание мода.",
+  "downloadUrl": "https://github.com/user/my-mod/releases/download/v1.0.0/my-mod-1.0.0.nzmod",
+  "size": 12345,
+  "sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+  "sourceUrl": "https://github.com/user/my-mod"
+}
+```
+
+### Чеклист перед выпуском мода
+
+- [ ] Сборка выполнена в `Release` под `x64`, в архиве нет `NetZapret.ModApi.dll`,
+      `.pdb` и временной папки `data\`.
+- [ ] Все изменяемые файлы мод пишет строго в `context.Mod.DataDirectory`.
+- [ ] Интерфейс проверен в светлой и тёмной темах, нет зашитых цветов и утечек
+      таймеров/подписок при уходе со вкладки (`Unloaded`).
+- [ ] Секреты не попадают в аргументы запуска процессов, сообщения об ошибках и
+      журналы.
+- [ ] Если мод добавляет транспортный протокол: выставлены `StartBeforeEngines`,
+      `AllowThroughKillSwitch`, `BypassProcessNames` и `BypassHosts`, а внутри
+      клиента отключены собственные `tun` и системный прокси.
+- [ ] Проверена чистая установка из `.nzmod`, включение с подтверждением, работа
+      после перезапуска и обновление поверх старой версии (с сохранением `data\`).

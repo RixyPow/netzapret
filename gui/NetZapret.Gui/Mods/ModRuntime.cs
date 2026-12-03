@@ -1,7 +1,9 @@
 using System.IO;
 using System.Reflection;
+using System.Text.Encodings.Web;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using System.Text.Json.Serialization.Metadata;
 using System.Windows;
 using System.Windows.Controls;
 using NetZapret.Core.Mods;
@@ -671,7 +673,14 @@ internal sealed class ModRuntime
         return result;
     }
 
-    private static readonly JsonSerializerOptions SingBoxJsonOptions = new() { WriteIndented = true };
+    private static readonly JsonSerializerOptions SingBoxJsonOptions = new()
+    {
+        WriteIndented = true,
+        // Как в SingBoxConfigCompiler: сохраняем читаемость кириллицы/флагов в тегах
+        // и не падаем на JsonValueCustomized<T>, если хук мода использовал new JsonArray { "..." }.
+        Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
+        TypeInfoResolver = new DefaultJsonTypeInfoResolver(),
+    };
 
     /// <summary>Ищет зарегистрированную вкладку мода по полному ключу раздела.</summary>
     public RegisteredModTab? FindTab(string sectionKey)

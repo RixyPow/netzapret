@@ -1,10 +1,13 @@
 using System.IO.Compression;
 using System.Net;
 using System.Text;
+using System.Text.Json.Nodes;
 using NetZapret.Core.Connections;
 using NetZapret.Core.Mods;
 using NetZapret.Core.Rules;
 using NetZapret.Core.Themes;
+using NetZapret.Proxy;
+using NetZapret.Subscriptions;
 using NetZapret.Supervisor;
 using NetZapret.Zapret;
 using Xunit;
@@ -1029,6 +1032,113 @@ public sealed class ModsTests : IDisposable
         new ModsState().WithEnabled("junc-mod", enabled: true).Save(statePath);
         ModContent.SyncZapretAssets(zapretRoot, modsDir, statePath);
         Assert.False(File.Exists(Path.Combine(zapretRoot, "lists", "mod-junc-mod-secret.txt")));
+    }
+
+    [Fact]
+    public void LogSecretsScrubsMoltUriAndPrivateKeyFields()
+    {
+        const string fakePsk = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
+        const string fakeSpk = "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB";
+        var line = $"ошибка: molt://{fakePsk}@198.51.100.10:443?spk={fakeSpk}#Test gate_token=tok123 server_priv=priv456 reality_priv=rpriv789";
+
+        var scrubbed = LogSecrets.Scrub(line);
+
+        Assert.DoesNotContain(fakePsk, scrubbed, StringComparison.Ordinal);
+        Assert.DoesNotContain(fakeSpk, scrubbed, StringComparison.Ordinal);
+        Assert.DoesNotContain("tok123", scrubbed, StringComparison.Ordinal);
+        Assert.DoesNotContain("priv456", scrubbed, StringComparison.Ordinal);
+        Assert.DoesNotContain("rpriv789", scrubbed, StringComparison.Ordinal);
+        Assert.Contains("<ссылка прокси скрыта>", scrubbed, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void AppSettingsHasTunnelExitRecognizesActiveModTunnelCallback()
+    {
+        var previous = ModContent.HasTunnelExitCallback;
+        var prevDisabled = ModContent.Disabled;
+
+        try
+        {
+            ModContent.Disabled = false;
+            var emptySettings = new AppSettings();
+
+            ModContent.HasTunnelExitCallback = () => false;
+            Assert.False(emptySettings.HasTunnelExit);
+
+            ModContent.HasTunnelExitCallback = () => true;
+            Assert.True(emptySettings.HasTunnelExit);
+
+            ModContent.Disabled = true;
+            Assert.False(emptySettings.HasTunnelExit);
+        }
+        finally
+        {
+            ModContent.HasTunnelExitCallback = previous;
+            ModContent.Disabled = prevDisabled;
+        }
+    }
+
+    [Fact]
+    public void SingBoxCompilerBypassesModProcessesAndExternalIpsBeforeHijackDns()
+    {
+        var modServer = new ProxyServer
+        {
+            Protocol = ProxyProtocol.Socks,
+            SocksVersion = "5",
+            Tag = "custom-proto",
+            Host = "127.0.0.1",
+            Port = 10818,
+            Credential = "user1",
+            Password = "pass1",
+        };
+        var ruleSet = new RuleSet
+        {
+            Operating = OperatingMode.ProxyAll,
+            DefaultMode = RoutingMode.Proxy,
+            Rules = [],
+        };
+
+        var result = new SingBoxConfigCompiler().Compile(ruleSet, [modServer], new SingBoxOptions
+        {
+            Scope = TunnelScope.Everything,
+            PreferredServerTag = "custom-proto",
+            DirectProcessNames = ["proto-client.exe", "proto-client.exe"],
+            DirectBypassIps = ["198.51.100.25", "127.0.0.1", "not-an-ip", "203.0.113.0/24"],
+            PanelHosts = ["edge.example.test"],
+        });
+
+        var root = JsonNode.Parse(result.Json)!.AsObject();
+        var rules = root["route"]!["rules"]!.AsArray();
+
+        int procIdx = -1, ipIdx = -1, hijackIdx = -1;
+        for (int i = 0; i < rules.Count; i++)
+        {
+            if (rules[i] is not JsonObject r) continue;
+            if ((string?)r["action"] == "hijack-dns") hijackIdx = i;
+            if (r["process_name"] is JsonArray pa && pa.Any(x => (string?)x == "proto-client.exe") && (string?)r["outbound"] == "direct")
+                procIdx = i;
+            if (r["ip_cidr"] is JsonArray ia && ia.Any(x => (string?)x == "198.51.100.25/32") && (string?)r["outbound"] == "direct")
+                ipIdx = i;
+        }
+
+        Assert.True(hijackIdx > 0);
+        Assert.InRange(procIdx, 0, hijackIdx - 1);
+        Assert.InRange(ipIdx, 0, hijackIdx - 1);
+
+        var tunExcl = root["inbounds"]!.AsArray()[0]!["route_exclude_address"]!.AsArray()
+            .Select(x => (string?)x)
+            .ToList();
+        Assert.Contains("198.51.100.25/32", tunExcl);
+        Assert.Contains("203.0.113.0/24", tunExcl);
+        Assert.DoesNotContain(tunExcl, x => x is not null && x.StartsWith("127.", StringComparison.Ordinal));
+
+        var outbound = root["outbounds"]!.AsArray()
+            .OfType<JsonObject>()
+            .First(o => (string?)o["tag"] == "custom-proto");
+        Assert.Equal("socks", (string?)outbound["type"]);
+        Assert.Equal(10818, (int?)outbound["server_port"]);
+        Assert.Equal("user1", (string?)outbound["username"]);
+        Assert.Equal("pass1", (string?)outbound["password"]);
     }
 
     private static string FindRepoTheme(string id)

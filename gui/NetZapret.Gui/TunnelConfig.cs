@@ -1,6 +1,9 @@
 using System.IO;
+using System.Net;
+using System.Net.Sockets;
 using NetZapret.Core;
 using NetZapret.Core.Rules;
+using NetZapret.ModApi;
 using NetZapret.Proxy;
 using NetZapret.Subscriptions;
 using NetZapret.Supervisor;
@@ -34,15 +37,12 @@ internal static class TunnelConfig
         CancellationToken cancellationToken,
         (RuleSet RuleSet, string? ZapretRoot)? preloaded = null)
     {
-        // Выхода нет вовсе — ни подписки, ни WARP. Дальше идти незачем:
-        // конфиг вышел бы с пустой группой выходов, и движок держал бы TUN,
-        // не умея никуда доставить.
-        //
-        // Смотрим на оба источника, а не на одну ссылку: WARP заведён ровно
-        // затем, чтобы работать без подписки, и прежде он в одиночку
-        // не поднимался — отказ приходил раньше, чем кто-либо смотрел
-        // на выключатель.
-        if (!settings.HasTunnelExit)
+        var modExits = Mods.ModRuntime.Current.GetTunnelExits();
+
+        // Выхода нет вовсе — ни подписки, ни WARP, ни активных транспортных модов.
+        // Дальше идти незачем: конфиг вышел бы с пустой группой выходов, и движок
+        // держал бы TUN, не умея никуда доставить.
+        if (!settings.HasTunnelExit && modExits.Count == 0)
         {
             return new BuildOutcome(false,
                 "Ни подписки, ни WARP — заворачивать трафик некуда. "
@@ -97,12 +97,16 @@ internal static class TunnelConfig
                 reserved = pool.Parts.Count(p => p.FromReserve);
 
                 // Подписки были, а серверов нет ни от одной, и запаса тоже:
-                // собирать не из чего, и сказать надо, почему. Имена подписок,
-                // не ссылки: ссылка — пароль.
+                // собирать не из чего (если нет активных выходов от модов), и сказать надо, почему.
+                // Имена подписок, не ссылки: ссылка — пароль.
                 if ((sources.Count > 0 || book.PoolKeys.Count > 0) && fromSubscription.Count == 0)
                 {
-                    return new BuildOutcome(false, "Конфиг не собрался: ни подписки, ни ключи не дали серверов: "
-                        + string.Join("; ", pool.Parts.Select(p => $"«{p.Source.Name}» — {p.Error ?? "пусто"}")) + ".");
+                    var subProblem = string.Join("; ", pool.Parts.Select(p => $"«{p.Source.Name}» — {p.Error ?? "пусто"}"));
+
+                    if (modExits.Count == 0)
+                        return new BuildOutcome(false, "Конфиг не собрался: ни подписки, ни ключи не дали серверов: " + subProblem + ".");
+
+                    Journal.Write("подписка", $"подписки не дали серверов ({subProblem}), собираю конфиг с выходами модов");
                 }
 
                 // Что поставщик сказал заголовками (15.10): перенёс подписку —
@@ -130,7 +134,14 @@ internal static class TunnelConfig
                 }
             }
 
-            var servers = Warp.TunnelExits(settings, fromSubscription);
+            var baseServers = Warp.TunnelExits(settings, fromSubscription);
+            var modMapped = MapModExits(modExits);
+            var servers = (IReadOnlyList<ProxyServer>)[.. baseServers, .. modMapped.Servers];
+            var modServerTags = modMapped.Servers.Select(s => s.Tag).ToHashSet(StringComparer.Ordinal);
+
+            var preferredServerTag = Warp.PreferredExit(settings);
+            if (string.IsNullOrWhiteSpace(preferredServerTag) && modMapped.PreferredTag is not null)
+                preferredServerTag = modMapped.PreferredTag;
 
             var capture = AddressListReader.Expand(ruleSet.CaptureEntries, zapretRoot, out _);
 
@@ -165,8 +176,8 @@ internal static class TunnelConfig
             var keep = ServerPools.KeptDespiteDeath(settings.EnginePools, servers.Select(s => s.Tag), dead);
 
             var alive = servers
-                .Where(s => !dead.Contains(s.Tag) || s.Tag == Warp.PreferredExit(settings) || s.IsSelfRegistering
-                    || keep.Contains(s.Tag))
+                .Where(s => !dead.Contains(s.Tag) || s.Tag == preferredServerTag || s.IsSelfRegistering
+                    || modServerTags.Contains(s.Tag) || keep.Contains(s.Tag))
                 .ToList();
 
             int dropped = servers.Count - alive.Count;
@@ -224,6 +235,7 @@ internal static class TunnelConfig
                 settings.LocalProxyPort,
                 settings.TelegramProxyPort,
                 TgWsProxy.SocksPort(settings.TelegramProxySocksPort, settings.TelegramProxyPort),
+                .. modExits.Select(e => e.Port),
             ];
             bool singBoxRunning = SingBoxRunning();
             int clashPort = EnginePorts.Pick(TunnelStatus.DefaultClashPort, settings.ProxyConfigPath, busyPorts,
@@ -249,6 +261,8 @@ internal static class TunnelConfig
                 DnsServerPort = settings.DnsCryptActive is not null ? DnsCrypt.Port : null,
                 DnsCrypt = settings.DnsCryptActive is not null,
                 TelegramProxy = settings.TelegramProxy,
+                DirectProcessNames = modMapped.BypassProcessNames,
+                DirectBypassIps = modMapped.BypassIps,
                 RouterDns = settings.UseRouterDns,
                 RouterDnsInterface = routerDns.Interface?.Name,
 
@@ -265,9 +279,13 @@ internal static class TunnelConfig
 
                 // Все подписки из книги, а не одна действующая: переключаются
                 // на другую как раз тогда, когда выход текущей лёг.
+                // Домены транспортных модов тоже обходят туннель, чтобы их DNS не зациклился.
                 PanelHosts = SubscriptionHosts.From(
-                    [settings.SubscriptionUrl, .. SubscriptionBook.Load().Entries.Select(e => e.Url)]),
-                PreferredServerTag = Warp.PreferredExit(settings),
+                        [settings.SubscriptionUrl, .. SubscriptionBook.Load().Entries.Select(e => e.Url)])
+                    .Concat(modMapped.BypassDomains)
+                    .Distinct(StringComparer.OrdinalIgnoreCase)
+                    .ToList(),
+                PreferredServerTag = preferredServerTag,
 
                 // Без «Selective Routing» и при WARP пулов нет — их маршруты
                 // идут в пул по умолчанию.
@@ -343,9 +361,13 @@ internal static class TunnelConfig
 
             var note = settings.WarpEnabled
                 ? "Конфиг собран: туннель через WARP, подписки на паузе"
-                : $"Конфиг собран: {result.UsedServers.Count} серверов"
-                    + (sourceCount > 1 ? $" из {sourceCount} подписок" : string.Empty)
-                    + (keyCount > 0 ? $" и {keyCount} ключей" : string.Empty);
+                    + (modMapped.Servers.Count > 0 ? $" + выходов модов: {modMapped.Servers.Count}" : string.Empty)
+                : baseServers.Count == 0 && modMapped.Servers.Count > 0
+                    ? $"Конфиг собран: {modMapped.Servers.Count} выход(ов) от модов ({string.Join(", ", modExits.Select(e => string.IsNullOrWhiteSpace(e.Name) ? e.Tag : e.Name))})"
+                    : $"Конфиг собран: {result.UsedServers.Count} серверов"
+                        + (sourceCount > 1 ? $" из {sourceCount} подписок" : string.Empty)
+                        + (keyCount > 0 ? $" и {keyCount} ключей" : string.Empty)
+                        + (modMapped.Servers.Count > 0 ? $" (включая {modMapped.Servers.Count} от модов)" : string.Empty);
 
             if (reserved > 0)
                 note += $", {reserved} из запаса — " + (PhysicalNetwork.Up() ? "панель не ответила" : "нет сети");
@@ -397,8 +419,14 @@ internal static class TunnelConfig
                 return new BuildOutcome(false, "DNS через движок не поднят: резолверы Windows не нашлись.");
 
             var addresses = AddressOverrides.Merge(new Dictionary<string, string>(), AddressOverrides.Load());
+            int[] dnsBusyPorts =
+            [
+                settings.LocalProxyPort,
+                settings.TelegramProxyPort,
+                .. Mods.ModRuntime.Current.GetTunnelExits().Select(e => e.Port),
+            ];
             int clashPort = EnginePorts.Pick(TunnelStatus.DefaultClashPort, settings.ProxyConfigPath,
-                [settings.LocalProxyPort, settings.TelegramProxyPort], engineRunning: SingBoxRunning());
+                dnsBusyPorts, engineRunning: SingBoxRunning());
             var result = DnsEngine.Compile(settings, resolvers, addresses, EngineKeys.Generate(),
                 routerDns.Interface?.Name, $"127.0.0.1:{clashPort}");
 
@@ -640,6 +668,122 @@ internal static class TunnelConfig
             // всё работает ровно так, как работало до неё.
             OwnDesyncLists.Write([]);
         }
+    }
+
+    internal sealed record MappedModExits(
+        IReadOnlyList<ProxyServer> Servers,
+        string? PreferredTag,
+        IReadOnlyList<string> BypassProcessNames,
+        IReadOnlyList<string> BypassIps,
+        IReadOnlyList<string> BypassDomains);
+
+    /// <summary>
+    /// Переводит выходы транспортных модов в <see cref="ProxyServer"/> (SOCKS5)
+    /// и разделяет их списки обхода на имена процессов, IP/подсети и домены.
+    /// </summary>
+    internal static MappedModExits MapModExits(IReadOnlyList<ModTunnelExit> exits)
+    {
+        if (exits.Count == 0)
+            return new MappedModExits([], null, [], [], []);
+
+        var servers = new List<ProxyServer>(exits.Count);
+        var processes = new List<string>();
+        var ips = new List<string>();
+        var domains = new List<string>();
+        string? preferred = null;
+
+        foreach (var exit in exits)
+        {
+            servers.Add(new ProxyServer
+            {
+                Protocol = ProxyProtocol.Socks,
+                SocksVersion = "5",
+                Tag = exit.Tag,
+                Description = string.IsNullOrWhiteSpace(exit.Name) ? null : exit.Name.Trim(),
+                Host = exit.Host,
+                Port = (ushort)exit.Port,
+                Credential = exit.Username ?? string.Empty,
+                Password = exit.Password,
+            });
+
+            if (preferred is null && exit.PreferByDefault)
+                preferred = exit.Tag;
+
+            if (exit.BypassProcessNames is not null)
+            {
+                foreach (var proc in exit.BypassProcessNames)
+                {
+                    if (!string.IsNullOrWhiteSpace(proc))
+                        processes.Add(proc.Trim());
+                }
+            }
+
+            if (exit.BypassHosts is not null)
+            {
+                foreach (var raw in exit.BypassHosts)
+                {
+                    if (string.IsNullOrWhiteSpace(raw))
+                        continue;
+
+                    var candidate = raw.Trim();
+
+                    if (candidate.Contains("://", StringComparison.Ordinal)
+                        && Uri.TryCreate(candidate, UriKind.Absolute, out var uri)
+                        && !string.IsNullOrWhiteSpace(uri.Host))
+                    {
+                        candidate = uri.Host.Trim('[', ']');
+                    }
+
+                    if (IsIpOrCidr(candidate))
+                    {
+                        ips.Add(candidate);
+                    }
+                    else if (IsValidDomain(candidate))
+                    {
+                        domains.Add(candidate);
+                    }
+                }
+            }
+        }
+
+        return new MappedModExits(
+            servers,
+            preferred,
+            processes.Distinct(StringComparer.OrdinalIgnoreCase).ToList(),
+            ips.Distinct(StringComparer.OrdinalIgnoreCase).ToList(),
+            domains.Distinct(StringComparer.OrdinalIgnoreCase).ToList());
+    }
+
+    private static bool IsIpOrCidr(string candidate)
+    {
+        int slash = candidate.IndexOf('/');
+        if (slash >= 0)
+        {
+            var host = candidate[..slash].Trim();
+            var prefixText = candidate[(slash + 1)..].Trim();
+            if (!IPAddress.TryParse(host, out var ip) || !int.TryParse(prefixText, out int prefix))
+                return false;
+
+            int max = ip.AddressFamily == AddressFamily.InterNetworkV6 ? 128 : 32;
+            return prefix >= 0 && prefix <= max;
+        }
+
+        return IPAddress.TryParse(candidate, out _);
+    }
+
+    private static bool IsValidDomain(string candidate)
+    {
+        var clean = candidate.TrimEnd('.');
+        if (clean.Length is < 3 or > 253 || !clean.Contains('.'))
+            return false;
+
+        foreach (char c in clean)
+        {
+            if (char.IsWhiteSpace(c) || c is '/' or '\\' or ':' or '?' or '#' or '@')
+                return false;
+        }
+
+        return true;
     }
 
     private static void Note(string message) => Journal.Write("конфиг", message);

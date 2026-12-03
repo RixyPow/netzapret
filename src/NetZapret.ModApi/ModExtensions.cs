@@ -168,6 +168,59 @@ public sealed record ModProcessServiceSpec
 
     /// <summary>Сколько секунд ждать готовности при запуске.</summary>
     public int ReadyTimeoutSeconds { get; init; } = 10;
+
+    /// <summary>
+    /// Запустить эту службу до <c>sing-box</c> (нужно модам, которые поднимают
+    /// локальный SOCKS5-выход для туннеля, например собственным протоколам).
+    /// </summary>
+    public bool StartBeforeEngines { get; init; }
+
+    /// <summary>
+    /// Разрешить исполняемому файлу этой службы прямой выход через фильтры WFP
+    /// при включённом Kill Switch (чтобы клиентский процесс мода мог дойти до своего сервера).
+    /// </summary>
+    public bool AllowThroughKillSwitch { get; init; }
+}
+
+/// <summary>
+/// Локальный SOCKS5-выход туннеля, предоставляемый модом для <c>sing-box</c>.
+/// Позволяет добавлять собственные протоколы обхода и пользоваться режимами
+/// «Туннель» и «Гибрид» даже без сторонней подписки и без WARP.
+/// </summary>
+public sealed record ModTunnelExit
+{
+    /// <summary>Уникальный тег исходящего подключения в <c>sing-box</c> (например, <c>"molt"</c>).</summary>
+    public required string Tag { get; init; }
+
+    /// <summary>Читаемое название выхода для интерфейса и журналов.</summary>
+    public required string Name { get; init; }
+
+    /// <summary>Адрес локального SOCKS5-прокси мода (по умолчанию <c>"127.0.0.1"</c>).</summary>
+    public string Host { get; init; } = "127.0.0.1";
+
+    /// <summary>Порт локального SOCKS5-прокси мода (1..65535).</summary>
+    public required int Port { get; init; }
+
+    /// <summary>Необязательный логин SOCKS5.</summary>
+    public string? Username { get; init; }
+
+    /// <summary>Необязательный пароль SOCKS5.</summary>
+    public string? Password { get; init; }
+
+    /// <summary>Сделать этот выход предпочтительным по умолчанию, если пользователь не закрепил другой сервер.</summary>
+    public bool PreferByDefault { get; init; }
+
+    /// <summary>
+    /// Имена процессов мода (например, <c>"molt.exe"</c>), чей собственный исходящий
+    /// трафик должен идти напрямую мимо TUN во избежание петли маршрутизации.
+    /// </summary>
+    public IReadOnlyList<string> BypassProcessNames { get; init; } = [];
+
+    /// <summary>
+    /// Домены или IP серверов мода (VPS, CDN/Edge, ретранслятор), которые должны
+    /// идти мимо TUN и разрешаться напрямую через bootstrap DNS.
+    /// </summary>
+    public IReadOnlyList<string> BypassHosts { get; init; } = [];
 }
 
 /// <summary>Контекст для части мода, работающей внутри процесса супервизора (<c>--supervisor</c>).</summary>

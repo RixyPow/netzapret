@@ -22,7 +22,7 @@ public static class LogSecrets
 {
     /// <summary>Ссылки прокси целиком: в них ключ стоит до адреса.</summary>
     private static readonly Regex ProxyLink = new(
-        @"\b(?:vless|vmess|trojan|ss|ssr|hysteria2?|hy2|tuic|wireguard|wg|socks5?|anytls|naive\+https)://\S+",
+        @"\b(?:vless|vmess|trojan|ss|ssr|hysteria2?|hy2|tuic|wireguard|wg|socks5?|anytls|naive\+https|molt)://\S+",
         RegexOptions.Compiled | RegexOptions.IgnoreCase);
 
     /// <summary>
@@ -51,7 +51,7 @@ public static class LogSecrets
     /// Структура дампа — jc, s3, endpoint, allowed_ip — остаётся: по ней и разбирают.
     /// </remarks>
     private static readonly Regex KeyField = new(
-        @"(""?(?:password|passwd|private_?key|public_?key|pre_?shared_?key|header_?protection_?key|psk|short_id|shortId|uuid|token|secret|auth_str|obfs_password)""?\s*[:=]\s*)(""[^""]*""|[^\s,}\]]+)",
+        @"(""?(?:password|passwd|private_?key|public_?key|pre_?shared_?key|header_?protection_?key|psk|short_id|shortId|uuid|token|gate_?token|server_?priv|reality_?priv|secret|auth_str|obfs_password)""?\s*[:=]\s*)(""[^""]*""|[^\s,}\]]+)",
         RegexOptions.Compiled | RegexOptions.IgnoreCase);
 
     /// <summary>
@@ -65,7 +65,7 @@ public static class LogSecrets
     /// </remarks>
     private static readonly string[] KeyHints =
     [
-        "key", "secret", "pass", "psk", "short", "uuid", "token", "auth",
+        "key", "secret", "pass", "psk", "short", "uuid", "token", "auth", "priv",
     ];
 
     /// <summary>Строка (или кусок журнала) без секретов; где их нет — та же строка.</summary>

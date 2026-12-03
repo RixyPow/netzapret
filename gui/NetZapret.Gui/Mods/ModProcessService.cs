@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.IO;
 using System.Net.Sockets;
+using System.Text;
 using NetZapret.Core.Mods;
 using NetZapret.ModApi;
 using NetZapret.Supervisor;
@@ -45,6 +46,15 @@ internal sealed class ModProcessService : SupervisedService
 
     public override string Name => $"mod:{_modId}:{_spec.Name}";
 
+    /// <summary>Запускать эту службу до <c>sing-box</c> (для локальных транспортных прокси модов).</summary>
+    public bool StartBeforeEngines => _spec.StartBeforeEngines;
+
+    /// <summary>Разрешать процессу прямой выход через фильтры WFP при включённом Kill Switch.</summary>
+    public bool AllowThroughKillSwitch => _spec.AllowThroughKillSwitch;
+
+    /// <summary>Полный путь к исполняемому файлу службы.</summary>
+    public string ExecutableFullPath => _executableFullPath;
+
     // Пусто намеренно: FindOrphans ищет и снимает процессы только по голому имени файла.
     // Если мод запустил скрипт через python.exe/node.exe/cmd.exe, снятие по имени убило бы
     // чужие процессы пользователя; сами процессы служб модов завершаются через ProcessJob.
@@ -87,6 +97,8 @@ internal sealed class ModProcessService : SupervisedService
             CreateNoWindow = true,
             RedirectStandardOutput = true,
             RedirectStandardError = true,
+            StandardOutputEncoding = Encoding.UTF8,
+            StandardErrorEncoding = Encoding.UTF8,
         };
 
         foreach (var arg in _spec.Arguments)
@@ -100,6 +112,12 @@ internal sealed class ModProcessService : SupervisedService
 
         return psi;
     }
+
+    protected override bool IsFailureLine(string line) =>
+        base.IsFailureLine(line)
+        || line.Contains("ошибка:", StringComparison.OrdinalIgnoreCase)
+        || line.Contains("error:", StringComparison.OrdinalIgnoreCase)
+        || line.Contains("panic:", StringComparison.OrdinalIgnoreCase);
 
     public override async Task<ServiceCheck> CheckFunctionalAsync(CancellationToken cancellationToken)
     {

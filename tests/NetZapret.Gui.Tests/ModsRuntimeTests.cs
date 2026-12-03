@@ -1,6 +1,7 @@
 using System.IO;
 using System.IO.Compression;
 using System.Text;
+using System.Text.Json.Nodes;
 using System.Windows;
 using System.Windows.Controls;
 using NetZapret.Core;
@@ -9,6 +10,7 @@ using NetZapret.Core.Rules;
 using NetZapret.Gui.Mods;
 using NetZapret.Gui.Views;
 using NetZapret.ModApi;
+using NetZapret.Subscriptions;
 using NetZapret.Supervisor;
 using Xunit;
 
@@ -796,6 +798,133 @@ public sealed class ModsRuntimeTests
                 ExecutablePath = @"\\evil-server\share\payload.exe",
             });
             Assert.Contains("UNC", uncSvc.ValidatePrerequisites() ?? string.Empty, StringComparison.OrdinalIgnoreCase);
+        }
+        finally
+        {
+            try { Directory.Delete(temp, recursive: true); } catch (Exception) { }
+        }
+    }
+
+    [Fact]
+    public void TunnelConfigMapsModExitsAndSplitsBypassHostsCleanly()
+    {
+        var exits = new List<ModTunnelExit>
+        {
+            new()
+            {
+                Tag = "proto-a",
+                Name = "Протокол А",
+                Host = "127.0.0.1",
+                Port = 10818,
+                Username = "u1",
+                Password = "p1",
+                PreferByDefault = true,
+                BypassProcessNames = ["client-a.exe", "client-a.exe", "  "],
+                BypassHosts =
+                [
+                    "198.51.100.10",
+                    "203.0.113.0/24",
+                    "https://edge.example.test/ws",
+                    "relay.example.test",
+                    "bad host with spaces",
+                ],
+            },
+        };
+
+        var mapped = TunnelConfig.MapModExits(exits);
+
+        var srv = Assert.Single(mapped.Servers);
+        Assert.Equal(ProxyProtocol.Socks, srv.Protocol);
+        Assert.Equal("5", srv.SocksVersion);
+        Assert.Equal("proto-a", srv.Tag);
+        Assert.Equal((ushort)10818, srv.Port);
+        Assert.Equal("u1", srv.Credential);
+        Assert.Equal("p1", srv.Password);
+        Assert.Equal("proto-a", mapped.PreferredTag);
+        Assert.Equal(["client-a.exe"], mapped.BypassProcessNames);
+        Assert.Contains("198.51.100.10", mapped.BypassIps);
+        Assert.Contains("203.0.113.0/24", mapped.BypassIps);
+        Assert.Contains("edge.example.test", mapped.BypassDomains);
+        Assert.Contains("relay.example.test", mapped.BypassDomains);
+        Assert.DoesNotContain(mapped.BypassDomains, d => d.Contains(' '));
+    }
+
+    [Fact]
+    public void ModProcessServiceExposesTransportFlagsAndModUiCreatesPasswordAndCombo()
+    {
+        var temp = Path.Combine(Path.GetTempPath(), "nz-mod-svc-flags-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(temp);
+
+        try
+        {
+            var fakeExe = Path.Combine(temp, "client.exe");
+            File.WriteAllText(fakeExe, "stub");
+
+            var svc = new ModProcessService("proto-mod", temp, new ModProcessServiceSpec
+            {
+                Name = "client",
+                ExecutablePath = "client.exe",
+                StartBeforeEngines = true,
+                AllowThroughKillSwitch = true,
+                ReadyTcpPort = 10818,
+            });
+
+            Assert.True(svc.StartBeforeEngines);
+            Assert.True(svc.AllowThroughKillSwitch);
+            Assert.Equal(Path.GetFullPath(fakeExe), svc.ExecutableFullPath);
+            Assert.Null(svc.ValidatePrerequisites());
+
+            Sta.Run(() =>
+            {
+                string changedPass = string.Empty;
+                int changedIdx = -1;
+
+                var passBox = ModUi.PasswordBox("init-secret", "Подсказка", v => changedPass = v);
+                Assert.Equal("init-secret", passBox.Password);
+                passBox.Password = "updated-secret";
+                Assert.Equal("updated-secret", changedPass);
+
+                var combo = ModUi.ComboBox(["Авто", "Direct", "Edge"], selectedIndex: 1, idx => changedIdx = idx);
+                Assert.Equal(1, combo.SelectedIndex);
+                combo.SelectedIndex = 2;
+                Assert.Equal(2, changedIdx);
+            });
+        }
+        finally
+        {
+            try { Directory.Delete(temp, recursive: true); } catch (Exception) { }
+        }
+    }
+
+    [Fact]
+    public void ApplySingBoxHooksHandlesJsonArrayInitializerAndPreservesCyrillic()
+    {
+        var temp = Path.Combine(Path.GetTempPath(), "nz-mod-sb-json-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(temp);
+
+        try
+        {
+            var archivePath = CreateSampleArchive(temp);
+            var modsDir = Path.Combine(temp, "mods");
+            var statePath = Path.Combine(temp, "config", "mods.json");
+            var lockPath = Path.Combine(temp, "runtime", "mods-loading.lock");
+            var staging = Path.Combine(temp, "runtime", "staging");
+            var stagedServices = Path.Combine(temp, "runtime", "mods-services.json");
+
+            var runtime = new ModRuntime(modsDir, statePath, lockPath, staging, _ => { }, stagedServicesPath: stagedServices);
+            runtime.Startup(noMods: false);
+            Assert.True(runtime.InstallFromFile(archivePath).Ok);
+            Assert.True(runtime.Enable("sample-mod", confirmedByUser: true).Ok);
+
+            // SampleMod регистрирует SingBoxHook, который модифицирует JsonObject;
+            // проверяем, что кириллица в тегах сохраняется без \uXXXX-экранирования.
+            const string input = """{"outbounds":[{"tag":"🇩🇪 Германия","type":"direct"}],"route":{"rules":[]}}""";
+            var output = runtime.ApplySingBoxHooks(input, OperatingMode.Selective, dnsOnly: false);
+
+            Assert.Contains("Германия", output, StringComparison.Ordinal);
+            Assert.DoesNotContain(@"\u0413", output, StringComparison.Ordinal);
+            Assert.NotNull(JsonNode.Parse(output));
+            runtime.ShutdownAll();
         }
         finally
         {

@@ -149,7 +149,7 @@ internal static class SupervisorHost
     /// запереть человеку сеть из-за сбоя WFP хуже, чем работать без защиты,
     /// которую он к тому же увидит в журнале.
     /// </remarks>
-    private static List<string> WfpAllowedApps(string singBox)
+    private static List<string> WfpAllowedApps(string singBox, IReadOnlyList<string>? extraAllowedApps = null)
     {
         var apps = new List<string> { singBox };
 
@@ -166,6 +166,18 @@ internal static class SupervisorHost
         if (Path.Combine(AppContext.BaseDirectory, "nz.exe") is var nz && File.Exists(nz))
             apps.Add(nz);
 
+        if (extraAllowedApps is not null)
+        {
+            foreach (var extra in extraAllowedApps)
+            {
+                if (!string.IsNullOrWhiteSpace(extra) && File.Exists(extra)
+                    && !apps.Contains(extra, StringComparer.OrdinalIgnoreCase))
+                {
+                    apps.Add(extra);
+                }
+            }
+        }
+
         return apps;
     }
 
@@ -177,7 +189,7 @@ internal static class SupervisorHost
         return (v4, v6);
     }
 
-    private static KillSwitch? EngageKillSwitch(Options options)
+    private static KillSwitch? EngageKillSwitch(Options options, IReadOnlyList<string>? extraAllowedApps = null)
     {
         var settings = AppSettings.Load(AppSettings.DefaultPath);
 
@@ -199,7 +211,7 @@ internal static class SupervisorHost
 
         try
         {
-            var engaged = KillSwitch.Engage(KillSwitch.Plan(WfpAllowedApps(singBox), v4, v6));
+            var engaged = KillSwitch.Engage(KillSwitch.Plan(WfpAllowedApps(singBox, extraAllowedApps), v4, v6));
             Console.WriteLine($"Kill switch: трафик мимо туннеля заблокирован ({engaged.RuleCount} правил WFP), снимется с остановкой движков.");
             return engaged;
         }
@@ -223,7 +235,7 @@ internal static class SupervisorHost
 
         private DnsGuardKeeper(IReadOnlyList<KillSwitchRule> rules) => _rules = rules;
 
-        public static DnsGuardKeeper? TryStart(Options options)
+        public static DnsGuardKeeper? TryStart(Options options, IReadOnlyList<string>? extraAllowedApps = null)
         {
             if (options.NoProxy)
                 return null;
@@ -236,7 +248,7 @@ internal static class SupervisorHost
                 return null;
 
             var (v4, v6) = TunAddresses();
-            var keeper = new DnsGuardKeeper(KillSwitch.PlanDns(WfpAllowedApps(singBox), v4, v6));
+            var keeper = new DnsGuardKeeper(KillSwitch.PlanDns(WfpAllowedApps(singBox, extraAllowedApps), v4, v6));
             keeper.Engage(initial: true);
             return keeper;
         }
@@ -363,10 +375,20 @@ internal static class SupervisorHost
             // WARP уходило мимо десинка и замерзало (01.10).
             AddWinws(options, services, modHost);
 
+            // Внешние службы от включённых модов (ISupervisorMod + mods-services.json):
+            // транспортные прокси (StartBeforeEngines) поднимаются ДО sing-box.
+            var modServices = modHost.CreateServices(options.NoMods);
+
             // dnscrypt-proxy — до sing-box: его резолвер на первом же запросе
             // спросит 127.0.0.1, и до готовности прокси имена не разрешались бы.
             if (options.DnsCrypt is { } crypt)
                 AddDnsCrypt(services, crypt);
+
+            foreach (var svc in modServices)
+            {
+                if (svc is Mods.ModProcessService { StartBeforeEngines: true })
+                    services.Add(svc);
+            }
 
             if (!options.NoProxy && !TryAddSingBox(options, services))
                 return 2;
@@ -377,8 +399,11 @@ internal static class SupervisorHost
             if (options.TelegramProxy)
                 AddTelegramProxy(services);
 
-            // Внешние службы от включённых модов (ISupervisorMod + mods-services.json).
-            services.AddRange(modHost.CreateServices(options.NoMods));
+            foreach (var svc in modServices)
+            {
+                if (svc is not Mods.ModProcessService { StartBeforeEngines: true })
+                    services.Add(svc);
+            }
 
             if (services.Count == 0)
             {
@@ -439,8 +464,14 @@ internal static class SupervisorHost
             // закрывал Dnscache дорогу, и 0 из 9 доменных серверов не попадали
             // в исключения winws2 (02.12). Живут, пока жив надзор (динамические
             // сессии WFP), — см. KillSwitch.
-            using var killSwitch = EngageKillSwitch(options);
-            using var dnsGuard = killSwitch is null ? DnsGuardKeeper.TryStart(options) : null;
+            var modWfpApps = modServices
+                .OfType<Mods.ModProcessService>()
+                .Where(s => s.AllowThroughKillSwitch)
+                .Select(s => s.ExecutableFullPath)
+                .ToList();
+
+            using var killSwitch = EngageKillSwitch(options, modWfpApps);
+            using var dnsGuard = killSwitch is null ? DnsGuardKeeper.TryStart(options, modWfpApps) : null;
 
             // Журнал supervisor.log уже ведёт SharedLogWriter через Console.SetOut:
             // свой RollingLog в ProcessSupervisor открывал бы тот же файл вторым

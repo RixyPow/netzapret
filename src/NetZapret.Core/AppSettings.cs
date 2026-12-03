@@ -1734,7 +1734,11 @@ public sealed record AppSettings
     /// в одиночку не поднимался вовсе.
     /// </remarks>
     [JsonIgnore]
-    public bool HasTunnelExit => !string.IsNullOrWhiteSpace(SubscriptionUrl) || WarpEnabled || KeysEnabled;
+    public bool HasTunnelExit =>
+        !string.IsNullOrWhiteSpace(SubscriptionUrl)
+        || WarpEnabled
+        || KeysEnabled
+        || Mods.ModContent.HasActiveTunnelExits();
 
     /// <summary>
     /// Есть ли отдельные ключи в работе (0.9.0).
