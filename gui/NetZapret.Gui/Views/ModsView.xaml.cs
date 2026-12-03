@@ -478,7 +478,9 @@ public partial class ModsView : UserControl
 
         var icon = installed is not null
             ? ResolveModIcon(installed)
-            : ModIcon.FromGlyph(ModRuntime.DefaultModGlyph);
+            : !string.IsNullOrWhiteSpace(mod.Icon) && mod.Icon.Length <= 2
+                ? ModIcon.FromGlyph(mod.Icon)
+                : ModIcon.FromGlyph(ModRuntime.DefaultModGlyph);
 
         return new CatalogModRow
         {

@@ -41,6 +41,9 @@ public sealed record CatalogMod
     /// <summary>Ссылка на исходный код или страницу мода (только HTTPS).</summary>
     public string? SourceUrl { get; init; }
 
+    /// <summary>Необязательный значок мода в каталоге (символ системного шрифта значков Windows).</summary>
+    public string? Icon { get; init; }
+
     public bool IsCompatibleApi => ApiVersion == ModManifest.CurrentApiVersion;
 }
 
@@ -208,6 +211,7 @@ public static class ModsCatalog
                 Size = Math.Max(0, raw.Size),
                 Sha256 = sha256,
                 SourceUrl = ModManifest.SafeHttpsUrl(raw.SourceUrl),
+                Icon = string.IsNullOrWhiteSpace(raw.Icon) ? null : raw.Icon.Trim(),
             });
         }
 
@@ -312,5 +316,8 @@ public static class ModsCatalog
 
         [JsonPropertyName("sourceUrl")]
         public string? SourceUrl { get; init; }
+
+        [JsonPropertyName("icon")]
+        public string? Icon { get; init; }
     }
 }

@@ -1,4 +1,19 @@
 {
   "format": 1,
-  "mods": []
+  "mods": [
+    {
+      "id": "mcp",
+      "name": "MCP для ИИ-агентов",
+      "author": "RixyPow",
+      "trust": "official",
+      "version": "1.0.0",
+      "apiVersion": 1,
+      "description": "Локальный MCP-сервер (Streamable HTTP + stdio-мостик) для диагностики, сетевых тестов, блокчека, живого Наблюдения, A/B/A-сравнений и полного управления NetZapret из ИИ-агентов.",
+      "downloadUrl": "https://raw.githubusercontent.com/RixyPow/netzapret/master/docs/mods/mcp-1.0.0.nzmod",
+      "size": 128973,
+      "sha256": "476e586e425380ce42adc88e2eb47998aa4367358097b176fb71222e48adc8d3",
+      "sourceUrl": "https://github.com/RixyPow/netzapret/tree/master/examples/mcp-mod",
+      "icon": "\uE99A"
+    }
+  ]
 }

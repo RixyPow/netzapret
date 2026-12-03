@@ -1,9 +1,12 @@
+using System.IO;
 using System.Net;
 using System.Net.Http;
 using System.Net.Http.Headers;
 using System.Net.Sockets;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json.Nodes;
+using NetZapret.Core.Mods;
 using NetZapret.ModApi;
 using NetZapret.McpMod;
 using Xunit;
@@ -384,6 +387,37 @@ public sealed class McpModTests
             var text = parsed["result"]!["content"]![0]!["text"]!.GetValue<string>();
             Assert.Contains("Universal V13 Lite", text);
         }
+    }
+
+    [Fact]
+    public void Catalog_ContainsValidMcpEntryMatchingArchiveOnDisk()
+    {
+        var root = FindRepoRoot();
+        var catalogPath = Path.Combine(root, "mods", "catalog.json");
+        var archivePath = Path.Combine(root, "docs", "mods", "mcp-1.0.0.nzmod");
+
+        Assert.True(File.Exists(catalogPath));
+        Assert.True(File.Exists(archivePath));
+
+        var mods = ModsCatalog.Parse(File.ReadAllText(catalogPath, Encoding.UTF8));
+        var mcp = Assert.Single(mods, m => m.Id == "mcp");
+
+        Assert.Equal(ModTrust.Official, mcp.Trust);
+        Assert.Equal(ModManifest.CurrentApiVersion, mcp.ApiVersion);
+        Assert.Equal("\uE99A", mcp.Icon);
+        Assert.Equal(new FileInfo(archivePath).Length, mcp.Size);
+
+        var actualSha = Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(archivePath))).ToLowerInvariant();
+        Assert.Equal(actualSha, mcp.Sha256);
+    }
+
+    private static string FindRepoRoot()
+    {
+        var dir = new DirectoryInfo(AppContext.BaseDirectory);
+        while (dir is not null && !File.Exists(Path.Combine(dir.FullName, "NetZapret.sln")))
+            dir = dir.Parent;
+
+        return dir?.FullName ?? throw new InvalidOperationException("Не найден корень репозитория NetZapret.sln.");
     }
 
     private static int FindFreeLoopbackPort()
