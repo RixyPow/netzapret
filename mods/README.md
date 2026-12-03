@@ -7,7 +7,8 @@
 
 > **Полное руководство разработчика модов** (архитектура, UI, собственные
 > протоколы туннеля, супервизор, безопасность и отладка):
-> [`docs/mods-guide.md`](../docs/mods-guide.md).
+> [docs/mods-guide.md на GitHub](https://github.com/RixyPow/netzapret/blob/master/docs/mods-guide.md)
+> (в репозитории исходников — `docs/mods-guide.md`).
 
 ## Два уровня доверия
 
