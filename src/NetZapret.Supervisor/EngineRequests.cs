@@ -295,21 +295,35 @@ public static class EngineRequests
         if (!string.IsNullOrEmpty(directory))
             Directory.CreateDirectory(directory);
 
-        var temporary = path + ".tmp";
-        File.WriteAllText(temporary, json, new UTF8Encoding(false));
+        var temporary = $"{path}.{Guid.NewGuid():N}.tmp";
+        var moved = false;
 
-        // Тот же короткий повтор, что у файла состояния: вторая сторона читает
-        // файл раз в долю секунды и в этот миг держит его.
-        for (int attempt = 1; ; attempt++)
+        try
         {
-            try
+            File.WriteAllText(temporary, json, new UTF8Encoding(false));
+
+            // Тот же короткий повтор, что у файла состояния: вторая сторона читает
+            // файл раз в долю секунды и в этот миг держит его.
+            for (int attempt = 1; ; attempt++)
             {
-                File.Move(temporary, path, overwrite: true);
-                return;
+                try
+                {
+                    File.Move(temporary, path, overwrite: true);
+                    moved = true;
+                    return;
+                }
+                catch (Exception ex) when (SupervisorState.IsBusy(ex) && attempt < 5)
+                {
+                    Thread.Sleep(20 * attempt);
+                }
             }
-            catch (Exception ex) when (SupervisorState.IsBusy(ex) && attempt < 5)
+        }
+        finally
+        {
+            if (!moved)
             {
-                Thread.Sleep(20 * attempt);
+                try { File.Delete(temporary); }
+                catch (Exception) { }
             }
         }
     }

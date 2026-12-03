@@ -278,7 +278,7 @@ internal static class EngineControl
         {
             using var turn = await Gate.StopAsync(cancellationToken);
 
-            var result = await SupervisorHost.StopAsync(cancellationToken, Spawned);
+            var result = await Task.Run(() => SupervisorHost.StopAsync(cancellationToken, Spawned), cancellationToken);
             Volatile.Write(ref _spawned, 0);
 
             // Остановленный надзор мог держать прокси — теперь его место свободно.
@@ -312,7 +312,7 @@ internal static class EngineControl
 
         try
         {
-            await SupervisorHost.StopAsync(cancellationToken, Spawned);
+            await Task.Run(() => SupervisorHost.StopAsync(cancellationToken, Spawned), cancellationToken);
             Volatile.Write(ref _spawned, 0);
 
             // Пауза, а не гонка: супервизор освобождает TUN и снимает фильтр

@@ -49,8 +49,10 @@ internal static class StartupSweep
             return;
         }
 
-        _stop = new CancellationTokenSource();
-        var token = _stop.Token;
+        var cts = new CancellationTokenSource();
+        var prev = Interlocked.Exchange(ref _stop, cts);
+        prev?.Dispose();
+        var token = cts.Token;
         _running = Task.Run(() => RunAsync(token));
     }
 
@@ -65,19 +67,24 @@ internal static class StartupSweep
     /// </remarks>
     public static void Stop()
     {
-        if (_running is not { IsCompleted: false } running)
-            return;
+        var cts = Interlocked.Exchange(ref _stop, null);
 
-        _stop?.Cancel();
+        if (_running is { IsCompleted: false } running)
+        {
+            try { cts?.Cancel(); }
+            catch (ObjectDisposedException) { }
 
-        try
-        {
-            running.Wait(TimeSpan.FromSeconds(6));
+            try
+            {
+                running.Wait(TimeSpan.FromSeconds(6));
+            }
+            catch (Exception)
+            {
+                // Отмена и сбой замера на выходе не важны: важно, что он кончился.
+            }
         }
-        catch (Exception)
-        {
-            // Отмена и сбой замера на выходе не важны: важно, что он кончился.
-        }
+
+        cts?.Dispose();
     }
 
     private static async Task RunAsync(CancellationToken cancellationToken)
@@ -178,9 +185,22 @@ internal static class StartupSweep
         && state.IsSupervisorAlive()
         && state.Services.Any(s => s.Name == "sing-box");
 
-    /// <summary>Надзор жив, а движок туннеля ещё не здоров — поднимается.</summary>
-    private static bool Starting() =>
-        SupervisorHost.IsRunning()
-        && !(SupervisorState.Load(SupervisorState.DefaultPath) is { } state
-            && state.Services.Any(s => s.Name == "sing-box" && s.Health == ServiceHealth.Healthy));
+    /// <summary>Надзор жив, а движок туннеля ещё не дошёл до итогового состояния — поднимается.</summary>
+    private static bool Starting()
+    {
+        if (!SupervisorHost.IsRunning())
+            return false;
+
+        var state = SupervisorState.Load(SupervisorState.DefaultPath);
+        if (state is null || !state.IsSupervisorAlive())
+            return true;
+
+        var tun = state.Services.FirstOrDefault(s => s.Name == "sing-box");
+
+        // В режиме одного десинка службы sing-box нет — ждать 2 минуты незачем.
+        if (tun is null)
+            return false;
+
+        return tun.Health is ServiceHealth.Stopped or ServiceHealth.Dead;
+    }
 }

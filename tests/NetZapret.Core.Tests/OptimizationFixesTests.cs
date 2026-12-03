@@ -454,4 +454,86 @@ public sealed class OptimizationFixesTests
         await Task.WhenAll(writer, reader);
         Assert.True(cache.Count > 0);
     }
+
+    [Fact]
+    public async Task RollingLog_and_SharedLogWriter_tolerate_concurrent_writes_and_dispose()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), $"nz-log-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(dir);
+        try
+        {
+            var rollingPath = Path.Combine(dir, "rolling.log");
+            var rolling = new RollingLog(rollingPath, maxBytes: 128, generations: 1);
+
+            var writers = Enumerable.Range(0, 4).Select(id => Task.Run(() =>
+            {
+                for (int i = 0; i < 40; i++)
+                    rolling.AppendLine($"writer-{id}-line-{i}");
+            })).ToArray();
+
+            await Task.Delay(5);
+            rolling.Dispose();
+            await Task.WhenAll(writers);
+
+            var sharedPath = Path.Combine(dir, "shared.log");
+            var shared = SharedLogWriter.TryOpen(sharedPath);
+            Assert.NotNull(shared);
+
+            var sharedWriters = Enumerable.Range(0, 4).Select(id => Task.Run(() =>
+            {
+                for (int i = 0; i < 15; i++)
+                    shared!.WriteLine($"shared-{id}-{i}");
+            })).ToArray();
+
+            await Task.Delay(5);
+            shared!.Dispose();
+            await Task.WhenAll(sharedWriters);
+        }
+        finally
+        {
+            try { Directory.Delete(dir, recursive: true); } catch { }
+        }
+    }
+
+    [Fact]
+    public async Task EngineGate_cancels_waiting_starts_outside_lock_without_deadlock()
+    {
+        var gate = new EngineGate();
+        using var first = await gate.StartAsync(CancellationToken.None);
+
+        var callbackHit = false;
+        using var reg = first.Token.Register(() =>
+        {
+            // Обратный вызов отмены переходит обратно к StopToken через StartAsync,
+            // что при вызове Cancel() под замком _sync давало бы взаимную блокировку.
+            callbackHit = true;
+        });
+
+        var stopTask = gate.StopAsync(CancellationToken.None);
+        Assert.True(callbackHit);
+        Assert.True(first.Token.IsCancellationRequested);
+
+        first.Dispose();
+        using var stopTurn = await stopTask;
+    }
+
+    [Fact]
+    public async Task EngineLoad_handles_concurrent_sampling()
+    {
+        var load = new EngineLoad();
+        var state = new SupervisorState
+        {
+            SupervisorProcessId = Environment.ProcessId,
+            StartedAt = DateTimeOffset.Now,
+            Services = [new ServiceState { Name = "self", Health = ServiceHealth.Healthy, ProcessId = Environment.ProcessId }],
+        };
+
+        var tasks = Enumerable.Range(0, 4).Select(worker => Task.Run(() =>
+        {
+            for (int i = 0; i < 30; i++)
+                _ = load.Sample(state);
+        })).ToArray();
+
+        await Task.WhenAll(tasks);
+    }
 }

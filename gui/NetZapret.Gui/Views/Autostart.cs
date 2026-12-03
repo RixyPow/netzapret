@@ -190,13 +190,24 @@ internal static class Autostart
                 UseShellExecute = false,
                 CreateNoWindow = true,
                 RedirectStandardOutput = true,
+                RedirectStandardError = true,
             });
 
             if (process is null)
                 return false;
 
-            var xml = process.StandardOutput.ReadToEnd();
-            process.WaitForExit(10_000);
+            var stdoutTask = process.StandardOutput.ReadToEndAsync();
+            var stderrTask = process.StandardError.ReadToEndAsync();
+
+            if (!process.WaitForExit(10_000))
+            {
+                try { process.Kill(entireProcessTree: true); }
+                catch (Exception) { }
+                return false;
+            }
+
+            Task.WaitAll([stdoutTask, stderrTask], 2_000);
+            var xml = stdoutTask.IsCompletedSuccessfully ? stdoutTask.Result : string.Empty;
 
             if (xml.Length == 0)
                 return false;

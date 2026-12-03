@@ -60,6 +60,11 @@ public sealed class ProcessSupervisor
 
     /// <summary>С какого момента держится нынешнее состояние службы.</summary>
     private readonly Dictionary<string, DateTimeOffset> _since = new();
+
+    /// <summary>Когда можно запускать службу после паузы перезапуска (не блокирует проверку остальных служб).</summary>
+    private readonly Dictionary<string, long> _nextRestartAt = new();
+
+    private SupervisorState? _lastSavedState;
     private readonly RollingLog? _log;
 
     /// <summary>
@@ -149,7 +154,7 @@ public sealed class ProcessSupervisor
 
             while (!cancellationToken.IsCancellationRequested)
             {
-                await Task.Delay(_options.CheckInterval, cancellationToken);
+                await Task.Delay(NextTickDelay(), cancellationToken);
                 await CheckAllAsync(cancellationToken);
                 SaveState();
             }
@@ -160,18 +165,55 @@ public sealed class ProcessSupervisor
         }
         finally
         {
-            Log("останавливаю службы");
-
-            foreach (var service in _services)
+            try
             {
-                await service.StopAsync(CancellationToken.None);
-                SetHealth(service, ServiceHealth.Stopped);
-            }
+                Log("останавливаю службы");
 
-            SupervisorState.Clear(_options.StatePath);
-            Log("супервизор остановлен");
-            _log?.Dispose();
+                foreach (var service in _services)
+                {
+                    try
+                    {
+                        await service.StopAsync(CancellationToken.None);
+                    }
+                    catch (Exception ex)
+                    {
+                        Log($"{service.Name}: ошибка при остановке — {ex.GetBaseException().Message}");
+                    }
+
+                    SetHealth(service, ServiceHealth.Stopped);
+                }
+
+                SupervisorState.Clear(_options.StatePath);
+                Log("супервизор остановлен");
+            }
+            finally
+            {
+                _log?.Dispose();
+            }
         }
+    }
+
+    private TimeSpan NextTickDelay()
+    {
+        var delay = _options.CheckInterval;
+
+        if (_nextRestartAt.Count == 0)
+            return delay;
+
+        long now = Stopwatch.GetTimestamp();
+
+        foreach (var due in _nextRestartAt.Values)
+        {
+            var left = Stopwatch.GetElapsedTime(now, due);
+
+            if (left <= TimeSpan.Zero)
+                return TimeSpan.FromMilliseconds(20);
+
+            if (left < delay)
+                delay = left;
+        }
+
+        return delay;
     }
 
     private async Task StartServiceAsync(SupervisedService service, CancellationToken cancellationToken)
@@ -182,6 +224,7 @@ public sealed class ProcessSupervisor
 
         if (ok)
         {
+            _nextRestartAt.Remove(service.Name);
             SetHealth(service, ServiceHealth.Healthy);
             _degradedStreak[service.Name] = 0;
             Log($"{service.Name}: работает, PID {service.ProcessId}");
@@ -212,10 +255,22 @@ public sealed class ProcessSupervisor
             if (_health[service.Name] == ServiceHealth.Faulted)
                 continue;
 
+            // Служба ждёт паузу перед перезапуском — не блокируем проверку
+            // остальных служб, а запускаем её, когда срок вышел.
+            if (_nextRestartAt.TryGetValue(service.Name, out long due))
+            {
+                if (Stopwatch.GetTimestamp() < due)
+                    continue;
+
+                _nextRestartAt.Remove(service.Name);
+                await StartServiceAsync(service, cancellationToken);
+                continue;
+            }
+
             if (!service.IsProcessAlive)
             {
                 Log($"{service.Name}: процесс исчез");
-                await RestartAsync(service, cancellationToken);
+                await ScheduleRestartAsync(service, cancellationToken);
                 continue;
             }
 
@@ -257,14 +312,15 @@ public sealed class ProcessSupervisor
                 $"({_degradedStreak[service.Name]} из {_options.DegradedChecksBeforeRestart})");
 
             if (_degradedStreak[service.Name] >= _options.DegradedChecksBeforeRestart)
-                await RestartAsync(service, cancellationToken);
+                await ScheduleRestartAsync(service, cancellationToken);
         }
     }
 
-    private async Task RestartAsync(SupervisedService service, CancellationToken cancellationToken)
+    private async Task ScheduleRestartAsync(SupervisedService service, CancellationToken cancellationToken)
     {
         if (service.RestartCount >= _options.MaxRestarts)
         {
+            _nextRestartAt.Remove(service.Name);
             SetHealth(service, ServiceHealth.Faulted);
             Log($"{service.Name}: исчерпаны попытки перезапуска ({_options.MaxRestarts}), сдаюсь");
             return;
@@ -277,17 +333,16 @@ public sealed class ProcessSupervisor
         Log($"{service.Name}: перезапуск #{service.RestartCount} через {delay.TotalSeconds:0} с");
 
         await service.StopAsync(cancellationToken);
+        SetHealth(service, ServiceHealth.Dead);
 
-        try
+        if (delay <= TimeSpan.Zero)
         {
-            await Task.Delay(delay, cancellationToken);
-        }
-        catch (OperationCanceledException)
-        {
+            await StartServiceAsync(service, cancellationToken);
             return;
         }
 
-        await StartServiceAsync(service, cancellationToken);
+        long delta = (long)(delay.TotalSeconds * Stopwatch.Frequency);
+        _nextRestartAt[service.Name] = Stopwatch.GetTimestamp() + delta;
     }
 
     /// <summary>
@@ -346,9 +401,17 @@ public sealed class ProcessSupervisor
 
     private void SaveState()
     {
+        var current = BuildState();
+
+        // Без изменений файл не переписываем: раньше каждые 5 секунд рождались
+        // временный файл и File.Move по 17 тысяч раз в сутки на ровном месте.
+        if (SameState(_lastSavedState, current))
+            return;
+
         try
         {
-            BuildState().Save(_options.StatePath);
+            current.Save(_options.StatePath);
+            _lastSavedState = current;
         }
         catch (Exception ex) when (SupervisorState.IsBusy(ex))
         {
@@ -356,6 +419,25 @@ public sealed class ProcessSupervisor
             // И UnauthorizedAccessException тоже: прежде ловилось одно IOException,
             // и занятый окном файл ронял супервизор вместе с движками (19.09).
         }
+    }
+
+    private static bool SameState(SupervisorState? previous, SupervisorState current)
+    {
+        if (previous is null
+            || previous.SupervisorProcessId != current.SupervisorProcessId
+            || previous.StartedAt != current.StartedAt
+            || previous.Services.Count != current.Services.Count)
+        {
+            return false;
+        }
+
+        for (int i = 0; i < current.Services.Count; i++)
+        {
+            if (previous.Services[i] != current.Services[i])
+                return false;
+        }
+
+        return true;
     }
 
     private void Log(string message)

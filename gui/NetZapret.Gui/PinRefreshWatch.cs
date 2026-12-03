@@ -44,15 +44,15 @@ internal static class PinRefreshWatch
         {
             await Task.Delay(Tick).ConfigureAwait(false);
 
-            bool running = EngineControl.IsRunning;
-            bool ready = running && wasRunning;
-            wasRunning = running;
-
-            if (!ready || !AppSettings.Load(AppSettings.DefaultPath).AutoRepin || !PinRefresh.IsDue(DateTimeOffset.Now))
-                continue;
-
             try
             {
+                bool running = EngineControl.IsRunning;
+                bool ready = running && wasRunning;
+                wasRunning = running;
+
+                if (!ready || !AppSettings.Load(AppSettings.DefaultPath).AutoRepin || !PinRefresh.IsDue(DateTimeOffset.Now))
+                    continue;
+
                 // Срок смотрится ещё раз под замком проверки, и отметку ставит она же
                 // (и после неудачи): нажатая в это время кнопка уже проверила — следом
                 // второй залп не идёт.

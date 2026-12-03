@@ -29,6 +29,9 @@ internal static class UiStallWatch
 
     private static readonly TimeSpan Period = TimeSpan.FromMilliseconds(250);
 
+    /// <summary>Когда все окна скрыты в трей, опрашиваем реже — без лишних пробуждений потока окна.</summary>
+    private static readonly TimeSpan IdlePeriod = TimeSpan.FromSeconds(2);
+
     /// <summary>Порог опоздания самого сторожа, за которым машина явно уходила в сон.</summary>
     private static readonly TimeSpan SleepJump = TimeSpan.FromSeconds(30);
 
@@ -38,6 +41,7 @@ internal static class UiStallWatch
     public static string Section { get; set; } = "Главная";
 
     private static Thread? _thread;
+    private static volatile bool _anyVisible = true;
 
     public static void Start(Dispatcher dispatcher)
     {
@@ -53,18 +57,39 @@ internal static class UiStallWatch
         _thread.Start();
     }
 
+    private static bool AnyWindowVisible()
+    {
+        var app = System.Windows.Application.Current;
+        if (app is null)
+            return false;
+
+        foreach (System.Windows.Window window in app.Windows)
+        {
+            if (window.IsVisible)
+                return true;
+        }
+
+        return false;
+    }
+
     private static void Watch(Dispatcher dispatcher)
     {
         using var answered = new ManualResetEventSlim();
-        var signal = new Action(answered.Set);
+        var signal = new Action(() =>
+        {
+            _anyVisible = AnyWindowVisible();
+            answered.Set();
+        });
         var currentProcess = GetCurrentProcess();
+        var clock = new Stopwatch();
+        var tick = new Stopwatch();
 
         while (!dispatcher.HasShutdownStarted)
         {
-            Thread.Sleep(Period);
+            Thread.Sleep(_anyVisible ? Period : IdlePeriod);
 
             answered.Reset();
-            var clock = Stopwatch.StartNew();
+            clock.Restart();
 
             var cpuBefore = ProcessCpuTime(currentProcess);
             var sectionBefore = Section;
@@ -88,7 +113,7 @@ internal static class UiStallWatch
             // Каждое ожидание — секунда; если оно длилось дольше, опоздал уже
             // сам сторож. Его поток окном не занят, и опоздать он может, только
             // если стояла вся машина.
-            var tick = Stopwatch.StartNew();
+            tick.Restart();
             string? stack = null;
 
             while (!answered.Wait(TimeSpan.FromSeconds(1)))
@@ -99,8 +124,10 @@ internal static class UiStallWatch
                     ownLate = over;
 
                 // Секунда прошла, а окно всё стоит — снять, где оно стоит, пока
-                // стоит (UiStallStack). Время снимка — не опоздание сторожа.
-                stack ??= UiStallStack.Capture(dispatcher.Thread.ManagedThreadId);
+                // стоит (UiStallStack). После сна/гибернации снимок стека не нужен:
+                // он лишний раз тормозит поток окна.
+                if (ownLate < SleepJump)
+                    stack ??= UiStallStack.Capture(dispatcher.Thread.ManagedThreadId);
 
                 tick.Restart();
 

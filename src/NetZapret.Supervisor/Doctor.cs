@@ -49,6 +49,30 @@ public sealed record DoctorSection(string Title, IReadOnlyList<DoctorCheck> Line
 /// </remarks>
 public static class Doctor
 {
+    /// <summary>Общий снимок для одного запуска <see cref="Run"/> — без повторного чтения диска и процессов.</summary>
+    private sealed class DoctorContext
+    {
+        public SupervisorState? State { get; }
+        public bool SupervisorAlive { get; }
+        public HashSet<int> Ours { get; }
+        public ZapretPaths? ZapretPaths { get; }
+        public RuleEngine? ExpandedEngine { get; set; }
+        public IReadOnlyList<string>? Resolvers { get; set; }
+
+        public DoctorContext()
+        {
+            State = SupervisorState.Load(SupervisorState.DefaultPath);
+            SupervisorAlive = State is not null && State.IsSupervisorAlive();
+            Ours = SupervisorAlive
+                ? State!.Services
+                    .Where(s => s.ProcessId is not null)
+                    .Select(s => s.ProcessId!.Value)
+                    .ToHashSet()
+                : [];
+            ZapretPaths = NetZapret.Zapret.ZapretPaths.Discover();
+        }
+    }
+
     /// <param name="elevation">
     /// Проверять ли права. Они описывают процесс, который спрашивает, а не систему:
     /// nz и отчёт из него идут без администратора, и строка «обычные права» в отчёте
@@ -56,6 +80,7 @@ public static class Doctor
     /// </param>
     public static IReadOnlyList<DoctorSection> Run(AppSettings settings, bool elevation = true)
     {
+        var context = new DoctorContext();
         var sections = new List<DoctorSection>();
 
         if (elevation)
@@ -63,16 +88,16 @@ public static class Doctor
 
         sections.Add(new("Папка программы", Place(Path.GetFullPath("."))));
         sections.Add(new("Движки", Engines()));
-        sections.Add(new("Десинк", Zapret(settings)));
-        sections.Add(new("Правила", Rules(settings)));
+        sections.Add(new("Десинк", Zapret(settings, context)));
+        sections.Add(new("Правила", Rules(settings, context)));
         sections.Add(new("Конфиг туннеля", Proxy(settings)));
-        sections.Add(new("Другие VPN-клиенты", OtherVpns()));
-        sections.Add(new("Имена и hosts", Names(settings)));
+        sections.Add(new("Другие VPN-клиенты", OtherVpns(context)));
+        sections.Add(new("Имена и hosts", Names(settings, context)));
         sections.Add(new("Браузеры и сертификаты", Browsers()));
-        sections.Add(new("Супервизор", Supervisor()));
+        sections.Add(new("Супервизор", Supervisor(context)));
 
         if (settings.TelegramProxy)
-            sections.Add(new("Прокси Telegram", TelegramProxy(settings)));
+            sections.Add(new("Прокси Telegram", TelegramProxy(settings, state: context.State)));
 
         var mods = Mods();
         if (mods.Count > 0)
@@ -305,7 +330,10 @@ public static class Doctor
     /// резолвер нового роутера остаётся вне TUN до перезапуска движков.
     /// </para>
     /// </remarks>
-    public static IReadOnlyList<DoctorCheck> TunnelNames(AppSettings settings)
+    public static IReadOnlyList<DoctorCheck> TunnelNames(AppSettings settings) =>
+        TunnelNames(settings, context: null);
+
+    private static IReadOnlyList<DoctorCheck> TunnelNames(AppSettings settings, DoctorContext? context)
     {
         if (settings.Mode != OperatingMode.Selective || !settings.NeedsProxy)
             return [];
@@ -314,9 +342,10 @@ public static class Doctor
 
         try
         {
-            var state = SupervisorState.Load(SupervisorState.DefaultPath);
+            var state = context is not null ? context.State : SupervisorState.Load(SupervisorState.DefaultPath);
+            bool alive = context is not null ? context.SupervisorAlive : state is not null && state.IsSupervisorAlive();
 
-            if (state is null || !state.IsSupervisorAlive() || !state.Services.Any(s => s.Name == "sing-box"))
+            if (state is null || !alive || !state.Services.Any(s => s.Name == "sing-box"))
                 return [];
 
             var config = settings.ProxyConfigPath;
@@ -326,7 +355,7 @@ public static class Doctor
             if (fake.Count == 0 || routes is null)
                 return [];
 
-            var resolvers = SystemResolvers.Discover();
+            var resolvers = context?.Resolvers ?? SystemResolvers.Discover();
             var missed = TunnelNameCheck.Outside(resolvers, routes);
             var linkLocal = resolvers.Where(TunnelNameCheck.IsLinkLocal).ToList();
 
@@ -337,8 +366,12 @@ public static class Doctor
                     + "и имена «через VPN» могут пойти мимо туннеля. Перезапустите движки."));
             }
 
-            var engine = RuleSetLoader.LoadFor(settings);
-            RuleSetExpander.Expand(engine.RuleSet, ZapretPaths.Discover()?.Root);
+            var engine = context?.ExpandedEngine;
+            if (engine is null)
+            {
+                engine = RuleSetLoader.LoadFor(settings);
+                RuleSetExpander.Expand(engine.RuleSet, (context?.ZapretPaths ?? NetZapret.Zapret.ZapretPaths.Discover())?.Root);
+            }
 
             var pinned = HostsEditor.Parse()
                 .Where(e => e.Enabled)
@@ -430,9 +463,9 @@ public static class Doctor
         return lines;
     }
 
-    private static IReadOnlyList<DoctorCheck> Zapret(AppSettings settings)
+    private static IReadOnlyList<DoctorCheck> Zapret(AppSettings settings, DoctorContext context)
     {
-        var paths = ZapretPaths.Discover();
+        var paths = context.ZapretPaths;
 
         if (paths is null)
             return [Warn("Установка Zapret не найдена — десинк недоступен.")];
@@ -475,7 +508,7 @@ public static class Doctor
         // winws. Свой winws2 узнаём по номеру процесса из состояния надзора.
         try
         {
-            var others = OtherBypassScan.Find(Ours());
+            var others = OtherBypassScan.Find(context.Ours);
 
             if (others.Count == 0)
             {
@@ -501,13 +534,6 @@ public static class Doctor
         return lines;
     }
 
-    /// <summary>Номера процессов нашего надзора: свой winws2 и sing-box не чужие.</summary>
-    private static HashSet<int> Ours() =>
-        (SupervisorState.Load(SupervisorState.DefaultPath)?.Services ?? [])
-            .Where(s => s.ProcessId is not null)
-            .Select(s => s.ProcessId!.Value)
-            .ToHashSet();
-
     /// <summary>
     /// Чужой VPN рядом: поднятый туннель — поломка, запущенный клиент — оговорка.
     /// </summary>
@@ -516,13 +542,13 @@ public static class Doctor
     /// по 12 с, трафик шёл то в туннель, то мимо. Различие поломки и оговорки —
     /// в <see cref="OtherVpnScan"/>.
     /// </remarks>
-    private static IReadOnlyList<DoctorCheck> OtherVpns()
+    private static IReadOnlyList<DoctorCheck> OtherVpns(DoctorContext context)
     {
         var lines = new List<DoctorCheck>();
 
         try
         {
-            var clients = OtherVpnScan.Clients(Ours());
+            var clients = OtherVpnScan.Clients(context.Ours);
             var tunnels = OtherVpnScan.Tunnels(new SingBoxOptions().TunInterfaceName);
             var names = string.Join(", ", clients.Select(c => c.Name));
 
@@ -557,7 +583,7 @@ public static class Doctor
         return lines;
     }
 
-    private static IReadOnlyList<DoctorCheck> Rules(AppSettings settings)
+    private static IReadOnlyList<DoctorCheck> Rules(AppSettings settings, DoctorContext context)
     {
         var lines = new List<DoctorCheck>();
 
@@ -565,7 +591,8 @@ public static class Doctor
         {
             var engine = RuleSetLoader.LoadFor(settings);
 
-            var problems = RuleSetExpander.Expand(engine.RuleSet, ZapretPaths.Discover()?.Root);
+            var problems = RuleSetExpander.Expand(engine.RuleSet, context.ZapretPaths?.Root);
+            context.ExpandedEngine = engine;
 
             int own = engine.RuleSet.Rules.Count(r => r.Source == RuleSource.User);
 
@@ -649,7 +676,7 @@ public static class Doctor
         return lines;
     }
 
-    private static IReadOnlyList<DoctorCheck> Names(AppSettings settings)
+    private static IReadOnlyList<DoctorCheck> Names(AppSettings settings, DoctorContext context)
     {
         var lines = new List<DoctorCheck>
         {
@@ -662,12 +689,13 @@ public static class Doctor
                           : ".")),
         };
 
-        if (EngineDns(SupervisorState.Load(SupervisorState.DefaultPath)) is { } dns)
+        if (EngineDns(context.SupervisorAlive ? context.State : null) is { } dns)
             lines.Add(dns);
 
         try
         {
             var found = SystemResolvers.Discover();
+            context.Resolvers = found;
 
             lines.Add(found.Count > 0
                 ? Ok($"Резолверы системы: {string.Join(", ", found)}")
@@ -678,10 +706,31 @@ public static class Doctor
             lines.Add(Warn("Резолверы системы не читаются: " + ex.GetBaseException().Message));
         }
 
-        if (SystemDnsCheck.Applies(settings) && SystemDns() is { } system)
-            lines.Add(system);
+        // Обе сетевые проверки могут идти по нескольку секунд — когда применимы обе,
+        // запускаем их параллельно.
+        bool checkSystemDns = SystemDnsCheck.Applies(settings);
+        bool checkTunnelNames = settings.Mode == OperatingMode.Selective && settings.NeedsProxy
+            && context.SupervisorAlive && context.State is { } st && st.Services.Any(s => s.Name == "sing-box");
 
-        lines.AddRange(TunnelNames(settings));
+        if (checkSystemDns && checkTunnelNames)
+        {
+            var sysTask = Task.Run(SystemDns);
+            var tunTask = Task.Run(() => TunnelNames(settings, context));
+            Task.WaitAll(sysTask, tunTask);
+
+            if (sysTask.Result is { } system)
+                lines.Add(system);
+
+            lines.AddRange(tunTask.Result);
+        }
+        else
+        {
+            if (checkSystemDns && SystemDns() is { } system)
+                lines.Add(system);
+
+            if (checkTunnelNames)
+                lines.AddRange(TunnelNames(settings, context));
+        }
 
         try
         {
@@ -798,11 +847,36 @@ public static class Doctor
                 .Select(id => id!.Value)
                 .ToHashSet() ?? [];
 
-            var strays = new[] { "sing-box", "winws2", "winws" }
-                .SelectMany(System.Diagnostics.Process.GetProcessesByName)
-                .Where(p => !ours.Contains(p.Id))
-                .Select(p => $"{p.ProcessName} (PID {p.Id})")
-                .ToList();
+            var strays = new List<string>();
+            bool anySingBox = false;
+
+            foreach (var name in new[] { "sing-box", "winws2", "winws" })
+            {
+                var processes = System.Diagnostics.Process.GetProcessesByName(name);
+                try
+                {
+                    if (name == "sing-box" && processes.Length > 0)
+                        anySingBox = true;
+
+                    foreach (var p in processes)
+                    {
+                        try
+                        {
+                            if (!ours.Contains(p.Id))
+                                strays.Add($"{p.ProcessName} (PID {p.Id})");
+                        }
+                        catch (Exception ex) when (ex is InvalidOperationException or System.ComponentModel.Win32Exception)
+                        {
+                            // Процесс завершился во время перечисления.
+                        }
+                    }
+                }
+                finally
+                {
+                    foreach (var p in processes)
+                        p.Dispose();
+                }
+            }
 
             if (strays.Count == 0)
             {
@@ -810,8 +884,7 @@ public static class Doctor
                 // Без этой оговорки строка звала «сиротой» рабочий netzapret0
                 // рядом с «sing-box: работает» (владелец, 26.09): чужих движков
                 // здесь уже нет, значит живой — наш.
-                bool ownTun = System.Diagnostics.Process.GetProcessesByName("sing-box").Length > 0;
-                var ghost = ownTun ? null : Ghost();
+                var ghost = anySingBox ? null : Ghost();
 
                 return ghost is null
                     ? [Ok("Движков и адаптеров от прошлых запусков нет.")]
@@ -860,10 +933,10 @@ public static class Doctor
         }
     }
 
-    private static IReadOnlyList<DoctorCheck> Supervisor()
+    private static IReadOnlyList<DoctorCheck> Supervisor(DoctorContext context)
     {
-        var state = SupervisorState.Load(SupervisorState.DefaultPath);
-        bool alive = state is not null && state.IsSupervisorAlive();
+        var state = context.State;
+        bool alive = context.SupervisorAlive;
 
         var lines = new List<DoctorCheck>(Orphans(alive ? state : null));
 

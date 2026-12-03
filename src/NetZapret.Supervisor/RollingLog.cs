@@ -25,6 +25,7 @@ public sealed class RollingLog : IDisposable
 
     private StreamWriter? _writer;
     private long _written;
+    private long _nextRotateAt;
     private bool _disposed;
 
     /// <param name="maxBytes">Порог, после которого файл сменяется.</param>
@@ -38,20 +39,20 @@ public sealed class RollingLog : IDisposable
 
     public void AppendLine(string line)
     {
-        if (_disposed)
-            return;
-
         // Ключ на диск не ложится вовсе: движок печатает их и сам (дамп WireGuard
         // при отказе настройки, 05.11). Имя поля и строка остаются.
         line = LogSecrets.Scrub(line);
 
         lock (_sync)
         {
+            if (_disposed)
+                return;
+
             try
             {
                 EnsureWriter();
 
-                if (_written >= _maxBytes)
+                if (_written >= _maxBytes && Environment.TickCount64 >= _nextRotateAt)
                 {
                     Rotate();
                     EnsureWriter();
@@ -129,26 +130,29 @@ public sealed class RollingLog : IDisposable
                 File.Move(_path, Generation(1), overwrite: true);
             else if (File.Exists(_path))
                 File.Delete(_path);
-        }
-        catch (IOException)
-        {
-            // Не вышло сдвинуть — продолжаем писать в текущий файл.
-        }
 
-        _written = 0;
+            _written = 0;
+            _nextRotateAt = 0;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            // Не вышло сдвинуть (файл занят просмотрщиком или антивирусом) — продолжаем
+            // писать в текущий и откладываем следующую попытку ротации, чтобы не
+            // переоткрывать поток на каждой строке.
+            _nextRotateAt = Environment.TickCount64 + 30_000;
+        }
     }
 
     private string Generation(int index) => $"{_path}.{index}";
 
     public void Dispose()
     {
-        if (_disposed)
-            return;
-
-        _disposed = true;
-
         lock (_sync)
         {
+            if (_disposed)
+                return;
+
+            _disposed = true;
             _writer?.Dispose();
             _writer = null;
         }

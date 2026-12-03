@@ -90,8 +90,11 @@ public static class AutostartTask
     /// записи Microsoft. SID однозначен — так пишет пользователя сама Windows
     /// в выгруженных задачах.
     /// </remarks>
-    public static string CurrentUserId() =>
-        System.Security.Principal.WindowsIdentity.GetCurrent().User?.Value ?? Environment.UserName;
+    public static string CurrentUserId()
+    {
+        using var identity = System.Security.Principal.WindowsIdentity.GetCurrent();
+        return identity.User?.Value ?? Environment.UserName;
+    }
 
     public static string BuildXml(AutostartOptions options)
     {
@@ -167,7 +170,7 @@ public static class AutostartTask
             {
                 File.Delete(xmlPath);
             }
-            catch (IOException)
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
                 // Временный файл; неудача удаления ни на что не влияет.
             }
@@ -203,10 +206,24 @@ public static class AutostartTask
             if (process is null)
                 return (false, "не удалось запустить schtasks.exe");
 
-            var output = process.StandardOutput.ReadToEnd() + process.StandardError.ReadToEnd();
-            process.WaitForExit();
+            // Читаем оба потока параллельно и ограничиваем ожидание:
+            // последовательный ReadToEnd может взаимно заблокироваться при
+            // заполнении буфера stderr.
+            var stdoutTask = process.StandardOutput.ReadToEndAsync();
+            var stderrTask = process.StandardError.ReadToEndAsync();
 
-            return (process.ExitCode == 0, output.Trim());
+            if (!process.WaitForExit(10_000))
+            {
+                try { process.Kill(entireProcessTree: true); }
+                catch (Exception) { }
+                return (false, "schtasks.exe не ответил за 10 с");
+            }
+
+            Task.WaitAll([stdoutTask, stderrTask], 2_000);
+            var stdout = stdoutTask.IsCompletedSuccessfully ? stdoutTask.Result : string.Empty;
+            var stderr = stderrTask.IsCompletedSuccessfully ? stderrTask.Result : string.Empty;
+
+            return (process.ExitCode == 0, (stdout + stderr).Trim());
         }
         catch (Exception ex)
         {

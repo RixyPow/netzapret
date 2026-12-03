@@ -31,7 +31,7 @@ internal static class ReportMaker
 
             try
             {
-                Process.Start("explorer.exe", $"/select,\"{result.Path}\"");
+                Process.Start("explorer.exe", $"/select,\"{result.Path}\"")?.Dispose();
             }
             catch (Exception)
             {

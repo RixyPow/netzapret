@@ -33,6 +33,7 @@ public sealed class SharedLogWriter : TextWriter
     private readonly Mutex _mutex;
     private readonly object _local = new();
     private int _writesSinceTrim;
+    private bool _disposed;
 
     public override Encoding Encoding => Encoding.UTF8;
 
@@ -93,6 +94,9 @@ public sealed class SharedLogWriter : TextWriter
 
         lock (_local)
         {
+            if (_disposed)
+                return;
+
             bool held = false;
 
             try
@@ -147,7 +151,7 @@ public sealed class SharedLogWriter : TextWriter
                     {
                         _mutex.ReleaseMutex();
                     }
-                    catch (ApplicationException)
+                    catch (Exception ex) when (ex is ApplicationException or ObjectDisposedException)
                     {
                     }
                 }
@@ -168,37 +172,43 @@ public sealed class SharedLogWriter : TextWriter
     /// </remarks>
     private void Trim()
     {
-        bool held = false;
-
-        try
+        lock (_local)
         {
-            try
-            {
-                held = _mutex.WaitOne(TimeSpan.FromSeconds(5));
-            }
-            catch (AbandonedMutexException)
-            {
-                held = true;
-            }
-
-            if (!held)
+            if (_disposed)
                 return;
 
-            TrimLocked();
-        }
-        catch (Exception)
-        {
-        }
-        finally
-        {
-            if (held)
+            bool held = false;
+
+            try
             {
                 try
                 {
-                    _mutex.ReleaseMutex();
+                    held = _mutex.WaitOne(TimeSpan.FromSeconds(5));
                 }
-                catch (ApplicationException)
+                catch (AbandonedMutexException)
                 {
+                    held = true;
+                }
+
+                if (!held)
+                    return;
+
+                TrimLocked();
+            }
+            catch (Exception)
+            {
+            }
+            finally
+            {
+                if (held)
+                {
+                    try
+                    {
+                        _mutex.ReleaseMutex();
+                    }
+                    catch (Exception ex) when (ex is ApplicationException or ObjectDisposedException)
+                    {
+                    }
                 }
             }
         }
@@ -236,7 +246,16 @@ public sealed class SharedLogWriter : TextWriter
     protected override void Dispose(bool disposing)
     {
         if (disposing)
-            _mutex.Dispose();
+        {
+            lock (_local)
+            {
+                if (!_disposed)
+                {
+                    _disposed = true;
+                    _mutex.Dispose();
+                }
+            }
+        }
 
         base.Dispose(disposing);
     }

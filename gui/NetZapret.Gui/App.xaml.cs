@@ -602,6 +602,10 @@ public partial class App : Application
         // Замер при запуске мог ещё идти — его пробник не должен пережить окно.
         StartupSweep.Stop();
 
+        // Прокси Telegram без движков держит окно — гасим штатно, чтобы
+        // успеть почистить файл состояния и не ждать только Job-объекта.
+        TgWsProxyKeeper.Stop();
+
         _tray?.Dispose();
         SingleInstance.Release();
 
@@ -682,7 +686,22 @@ public partial class App : Application
     /// процессов отличался бы рабочим каталогом, правами или ключами,
     /// и разбор вёлся бы не над тем, что у человека.
     /// </remarks>
-    private async void RunStart() => Shutdown(await Headless.StartAsync(CancellationToken.None));
+    private async void RunStart()
+    {
+        int code = 1;
+        try
+        {
+            code = await Headless.StartAsync(CancellationToken.None);
+        }
+        catch (Exception ex)
+        {
+            Show(ex, fatal: true);
+        }
+        finally
+        {
+            Shutdown(code);
+        }
+    }
 
     /// <summary>Окно подмены файлов после закрытия прежней версии.</summary>
     private void RunApply(string[] args)
@@ -703,10 +722,21 @@ public partial class App : Application
 
     private async void RunStop()
     {
-        Journal.Write("движки", "остановка — ключ --stop");
-        await SupervisorHost.StopAsync(CancellationToken.None);
-
-        Shutdown(0);
+        int code = 0;
+        try
+        {
+            Journal.Write("движки", "остановка — ключ --stop");
+            await SupervisorHost.StopAsync(CancellationToken.None);
+        }
+        catch (Exception ex)
+        {
+            Show(ex, fatal: true);
+            code = 1;
+        }
+        finally
+        {
+            Shutdown(code);
+        }
     }
 
     /// <summary>
@@ -719,12 +749,23 @@ public partial class App : Application
     /// </remarks>
     private async void RunQuit()
     {
-        Journal.Write("движки", "остановка и выход окна — ключ --quit (build.cmd)");
-        await SupervisorHost.StopAsync(CancellationToken.None);
+        int code = 1;
+        try
+        {
+            Journal.Write("движки", "остановка и выход окна — ключ --quit (build.cmd)");
+            await SupervisorHost.StopAsync(CancellationToken.None);
 
-        bool gone = await Task.Run(() => SingleInstance.RequestQuit(TimeSpan.FromSeconds(10)));
-
-        Shutdown(gone ? 0 : 1);
+            bool gone = await Task.Run(() => SingleInstance.RequestQuit(TimeSpan.FromSeconds(10)));
+            code = gone ? 0 : 1;
+        }
+        catch (Exception ex)
+        {
+            Show(ex, fatal: true);
+        }
+        finally
+        {
+            Shutdown(code);
+        }
     }
 
     /// <summary>
@@ -737,11 +778,21 @@ public partial class App : Application
     /// </remarks>
     private async void RunAsSupervisor(string[] args)
     {
-        // Окно просит остановиться событием, а не только убивает (SupervisorStop):
-        // тогда службы гасятся своим порядком, sing-box — штатно.
-        var code = await SupervisorHost.RunAsync(args, NetZapret.Supervisor.SupervisorStop.Listen());
-
-        Shutdown(code);
+        int code = 1;
+        try
+        {
+            // Окно просит остановиться событием, а не только убивает (SupervisorStop):
+            // тогда службы гасятся своим порядком, sing-box — штатно.
+            code = await SupervisorHost.RunAsync(args, NetZapret.Supervisor.SupervisorStop.Listen());
+        }
+        catch (Exception ex)
+        {
+            Show(ex, fatal: true);
+        }
+        finally
+        {
+            Shutdown(code);
+        }
     }
 
     /// <summary>Показывать сбои некому: процесс работает без окна.</summary>
@@ -758,8 +809,13 @@ public partial class App : Application
     /// </remarks>
     private void ShowAndKeepRunning(object sender, DispatcherUnhandledExceptionEventArgs e)
     {
-        Show(e.Exception, fatal: false);
+        Show(e.Exception, fatal: _headless);
         e.Handled = true;
+
+        // Безоконному процессу (--supervisor, --start, --stop, --quit) незачем
+        // оставаться пустым зомби в памяти после необработанного сбоя.
+        if (_headless)
+            Shutdown(1);
     }
 
     /// <summary>О чём уже сказали.</summary>
@@ -776,8 +832,11 @@ public partial class App : Application
         if (error is null)
             return;
 
-        if (!Told.Add(error.GetType().Name + ": " + error.Message))
-            return;
+        lock (Told)
+        {
+            if (!Told.Add(error.GetType().Name + ": " + error.Message))
+                return;
+        }
 
         var text = fatal
             ? "Произошёл сбой, и окно закроется.\n\n"

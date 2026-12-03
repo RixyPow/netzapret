@@ -28,6 +28,7 @@ public sealed record EngineUse(string Name, double? Cores, long Memory);
 /// </remarks>
 public sealed class EngineLoad
 {
+    private readonly object _sync = new();
     private readonly Dictionary<int, (TimeSpan Cpu, long At)> _seen = [];
 
     /// <summary>Замер всех служб надзора; движки, которых нет, пропускаются.</summary>
@@ -36,28 +37,31 @@ public sealed class EngineLoad
         var result = new List<EngineUse>();
         var alive = new HashSet<int>();
 
-        foreach (var service in state?.Services ?? [])
+        lock (_sync)
         {
-            if (service.ProcessId is not { } pid)
-                continue;
+            foreach (var service in state?.Services ?? [])
+            {
+                if (service.ProcessId is not { } pid)
+                    continue;
 
-            // Процесс вышел между чтением состояния и замером — его просто нет.
-            if (Read(pid) is not { } read)
-                continue;
+                // Процесс вышел между чтением состояния и замером — его просто нет.
+                if (Read(pid) is not { } read)
+                    continue;
 
-            long now = Stopwatch.GetTimestamp();
+                long now = Stopwatch.GetTimestamp();
 
-            double? cores = _seen.TryGetValue(pid, out var was)
-                ? Share(read.Cpu - was.Cpu, Stopwatch.GetElapsedTime(was.At, now))
-                : null;
+                double? cores = _seen.TryGetValue(pid, out var was)
+                    ? Share(read.Cpu - was.Cpu, Stopwatch.GetElapsedTime(was.At, now))
+                    : null;
 
-            _seen[pid] = (read.Cpu, now);
-            alive.Add(pid);
-            result.Add(new EngineUse(service.Name, cores, read.Memory));
+                _seen[pid] = (read.Cpu, now);
+                alive.Add(pid);
+                result.Add(new EngineUse(service.Name, cores, read.Memory));
+            }
+
+            foreach (var gone in _seen.Keys.Where(pid => !alive.Contains(pid)).ToList())
+                _seen.Remove(gone);
         }
-
-        foreach (var gone in _seen.Keys.Where(pid => !alive.Contains(pid)).ToList())
-            _seen.Remove(gone);
 
         return result;
     }

@@ -49,11 +49,17 @@ public sealed class EngineGate
     /// <summary>Очередь на остановку; запуски, попросившие очереди раньше, отменяются.</summary>
     public async Task<Turn> StopAsync(CancellationToken cancellationToken)
     {
+        CancellationTokenSource previous;
+
         lock (_sync)
         {
-            _stop.Cancel();
+            previous = _stop;
             _stop = new CancellationTokenSource();
         }
+
+        // Отмену зовём вне замка, чтобы зарегистрированные обратные вызовы
+        // не могли упереться обратно в _sync и создать взаимную блокировку.
+        previous.Cancel();
 
         await _gate.WaitAsync(cancellationToken);
 

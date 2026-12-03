@@ -371,63 +371,73 @@ async Task<int> Watch(List<string> options)
         return 1;
     }
 
-    ConnectionWatch watch;
-
-    try
-    {
-        watch = ConnectionWatch.Start(AppSettings.Load(AppSettings.DefaultPath), journal ? ConnectionWatch.DefaultJournal : null);
-    }
-    catch (Exception ex)
-    {
-        Console.Error.WriteLine("наблюдение не началось: " + ex.GetBaseException().Message);
-        Console.Error.WriteLine("сессии ETW нужны права администратора — запустите nz из терминала администратора.");
-        return 1;
-    }
-
     using var stop = seconds is { } limit ? new CancellationTokenSource(TimeSpan.FromSeconds(limit)) : new CancellationTokenSource();
 
     // Ctrl+C — остановка, а не убийство: сессия ETW переживает процесс,
     // и брошенная останется в системе до перезагрузки.
-    Console.CancelKeyPress += (_, e) =>
+    ConsoleCancelEventHandler onCancel = (_, e) =>
     {
         e.Cancel = true;
-        stop.Cancel();
+        try { stop.Cancel(); }
+        catch (ObjectDisposedException) { }
     };
 
-    Console.WriteLine($"смотрю: режим «{watch.Mode}», правил {watch.RuleCount}"
-        + (journal ? $", журнал {ConnectionWatch.DefaultJournal}" : ", без журнала")
-        + (seconds is null ? "; Ctrl+C — остановить" : $"; {seconds} с"));
-    Console.WriteLine("«куда» — что сказали бы правила, а не что сделал движок");
-    Console.WriteLine();
+    Console.CancelKeyPress += onCancel;
 
-    int shown = 0;
-
-    await using (watch)
+    try
     {
-        await foreach (var entry in watch.ReadAsync(stop.Token))
+        ConnectionWatch watch;
+
+        try
         {
-            if (routed && !entry.Routed)
-                continue;
-
-            if (process is not null && !string.Equals(entry.Process, process, StringComparison.OrdinalIgnoreCase))
-                continue;
-
-            shown++;
-            Console.WriteLine($"{entry.Time.ToLocalTime():HH:mm:ss.fff}  {entry.ModeWord,-8}  {entry.Protocol}  {entry.Process,-24}  {entry.Endpoint,-40}  {entry.RuleShown}");
+            watch = ConnectionWatch.Start(AppSettings.Load(AppSettings.DefaultPath), journal ? ConnectionWatch.DefaultJournal : null);
         }
+        catch (Exception ex)
+        {
+            Console.Error.WriteLine("наблюдение не началось: " + ex.GetBaseException().Message);
+            Console.Error.WriteLine("сессии ETW нужны права администратора — запустите nz из терминала администратора.");
+            return 1;
+        }
+
+        int shown = 0;
+
+        await using (watch)
+        {
+            Console.WriteLine($"смотрю: режим «{watch.Mode}», правил {watch.RuleCount}"
+                + (journal ? $", журнал {ConnectionWatch.DefaultJournal}" : ", без журнала")
+                + (seconds is null ? "; Ctrl+C — остановить" : $"; {seconds} с"));
+            Console.WriteLine("«куда» — что сказали бы правила, а не что сделал движок");
+            Console.WriteLine();
+
+            await foreach (var entry in watch.ReadAsync(stop.Token))
+            {
+                if (routed && !entry.Routed)
+                    continue;
+
+                if (process is not null && !string.Equals(entry.Process, process, StringComparison.OrdinalIgnoreCase))
+                    continue;
+
+                shown++;
+                Console.WriteLine($"{entry.Time.ToLocalTime():HH:mm:ss.fff}  {entry.ModeWord,-8}  {entry.Protocol}  {entry.Process,-24}  {entry.Endpoint,-40}  {entry.RuleShown}");
+            }
+        }
+
+        Console.WriteLine();
+
+        // Кончилось без Ctrl+C и без срока — сессию погасили снаружи: окно,
+        // начиная наблюдение, забирает её себе (имя одно на машину).
+        if (!stop.IsCancellationRequested)
+            Console.WriteLine("наблюдение прервано снаружи: сессию забрало окно («Наблюдение» → «Начать») или остановила система");
+
+        Console.WriteLine($"соединений {watch.Total}, показано {shown}, под правило {watch.Matched}, имён узнано {watch.NamesKnown}"
+            + (watch.Dropped > 0 ? $", потеряно при переполнении {watch.Dropped}" : string.Empty));
+
+        return 0;
     }
-
-    Console.WriteLine();
-
-    // Кончилось без Ctrl+C и без срока — сессию погасили снаружи: окно,
-    // начиная наблюдение, забирает её себе (имя одно на машину).
-    if (!stop.IsCancellationRequested)
-        Console.WriteLine("наблюдение прервано снаружи: сессию забрало окно («Наблюдение» → «Начать») или остановила система");
-
-    Console.WriteLine($"соединений {watch.Total}, показано {shown}, под правило {watch.Matched}, имён узнано {watch.NamesKnown}"
-        + (watch.Dropped > 0 ? $", потеряно при переполнении {watch.Dropped}" : string.Empty));
-
-    return 0;
+    finally
+    {
+        Console.CancelKeyPress -= onCancel;
+    }
 }
 
 // Те же проверки, что раздел «Диагностика» окна и doctor.txt в отчёте.

@@ -34,6 +34,36 @@ internal static class RobloxServerWatch
     /// <summary>Последняя ошибка — чтобы не писать одну и ту же раз в полминуты.</summary>
     private static string? _lastFailure;
 
+    private static DateTime _settingsStamp;
+    private static bool _enabledCache;
+    private static DateTime _rulesStamp;
+    private static bool _routedCache;
+
+    private static bool IsEnabled()
+    {
+        var stamp = File.GetLastWriteTimeUtc(Core.AppSettings.DefaultPath);
+        if (stamp == _settingsStamp)
+            return _enabledCache;
+
+        _enabledCache = Core.AppSettings.Load(Core.AppSettings.DefaultPath).LearnRobloxServers;
+        _settingsStamp = stamp;
+        return _enabledCache;
+    }
+
+    private static bool IsRoutedToVpn()
+    {
+        if (!File.Exists(UserRulesFile.DefaultPath))
+            return false;
+
+        var stamp = File.GetLastWriteTimeUtc(UserRulesFile.DefaultPath);
+        if (stamp == _rulesStamp)
+            return _routedCache;
+
+        _routedCache = RobloxServerLearn.RoutedToVpn(RulesShare.Read(UserRulesFile.DefaultPath));
+        _rulesStamp = stamp;
+        return _routedCache;
+    }
+
     public static void Start()
     {
         if (_started)
@@ -78,14 +108,11 @@ internal static class RobloxServerWatch
 
     private static IReadOnlyList<string> Check()
     {
-        // Выключатель в «Настройках маршрутов» — читается на каждом круге, без перезапуска.
-        if (!Core.AppSettings.Load(Core.AppSettings.DefaultPath).LearnRobloxServers)
+        // Выключатель в «Настройках маршрутов» — перечитывается при смене файла.
+        if (!IsEnabled())
             return [];
 
-        if (!EngineControl.IsRunning || !File.Exists(UserRulesFile.DefaultPath))
-            return [];
-
-        if (!RobloxServerLearn.RoutedToVpn(RulesShare.Read(UserRulesFile.DefaultPath)))
+        if (!EngineControl.IsRunning || !IsRoutedToVpn())
             return [];
 
         var log = Tail.ReadNew(RobloxServerLearn.LogPaths());

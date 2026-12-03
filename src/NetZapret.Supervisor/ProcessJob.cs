@@ -24,13 +24,12 @@ namespace NetZapret.Supervisor;
 public sealed class ProcessJob : IDisposable
 {
     private IntPtr _handle;
-    private bool _disposed;
 
     public ProcessJob()
     {
-        _handle = CreateJobObjectW(IntPtr.Zero, null);
+        var handle = CreateJobObjectW(IntPtr.Zero, null);
 
-        if (_handle == IntPtr.Zero)
+        if (handle == IntPtr.Zero)
             return;
 
         var limits = new JOBOBJECT_EXTENDED_LIMIT_INFORMATION
@@ -47,7 +46,16 @@ public sealed class ProcessJob : IDisposable
         try
         {
             Marshal.StructureToPtr(limits, buffer, fDeleteOld: false);
-            SetInformationJobObject(_handle, JobObjectExtendedLimitInformation, buffer, (uint)size);
+
+            // Без успешного KILL_ON_JOB_CLOSE задание не гарантирует остановку
+            // дочерних движков при аварии — закрываем дескриптор сразу.
+            if (!SetInformationJobObject(handle, JobObjectExtendedLimitInformation, buffer, (uint)size))
+            {
+                CloseHandle(handle);
+                return;
+            }
+
+            _handle = handle;
         }
         finally
         {
@@ -56,7 +64,7 @@ public sealed class ProcessJob : IDisposable
     }
 
     /// <summary>Удалось ли создать задание. При неудаче поведение прежнее.</summary>
-    public bool IsAvailable => _handle != IntPtr.Zero;
+    public bool IsAvailable => Volatile.Read(ref _handle) != IntPtr.Zero;
 
     /// <summary>
     /// Включает процесс в задание.
@@ -64,12 +72,13 @@ public sealed class ProcessJob : IDisposable
     /// <returns><c>false</c>, если не вышло — тогда процесс просто остаётся сам по себе.</returns>
     public bool Assign(Process process)
     {
-        if (!IsAvailable)
+        var handle = Volatile.Read(ref _handle);
+        if (handle == IntPtr.Zero)
             return false;
 
         try
         {
-            return AssignProcessToJobObject(_handle, process.Handle);
+            return AssignProcessToJobObject(handle, process.Handle);
         }
         catch (Exception)
         {
@@ -80,16 +89,9 @@ public sealed class ProcessJob : IDisposable
 
     public void Dispose()
     {
-        if (_disposed)
-            return;
-
-        _disposed = true;
-
-        if (_handle != IntPtr.Zero)
-        {
-            CloseHandle(_handle);
-            _handle = IntPtr.Zero;
-        }
+        var handle = Interlocked.Exchange(ref _handle, IntPtr.Zero);
+        if (handle != IntPtr.Zero)
+            CloseHandle(handle);
     }
 
     private const int JobObjectExtendedLimitInformation = 9;

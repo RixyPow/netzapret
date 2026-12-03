@@ -1,3 +1,4 @@
+using System.Text;
 using System.Text.Json;
 namespace NetZapret.Supervisor;
 
@@ -7,14 +8,37 @@ public sealed record SubscriptionRefreshNotice(string Id, int SupervisorProcessI
     public static string DefaultPath => Path.Combine("runtime", "subscription-refresh.notice.json");
     public static void Write(int processId)
     {
-        string path = DefaultPath; Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-        string temp = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
+        string path = DefaultPath;
+        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        string temp = $"{path}.{Guid.NewGuid():N}.tmp";
+        var moved = false;
+
         try
         {
-            File.WriteAllText(temp, JsonSerializer.Serialize(new SubscriptionRefreshNotice(Guid.NewGuid().ToString("N"), processId)));
-            File.Move(temp, path, overwrite: true);
+            File.WriteAllText(temp, JsonSerializer.Serialize(new SubscriptionRefreshNotice(Guid.NewGuid().ToString("N"), processId)), new UTF8Encoding(false));
+
+            for (int attempt = 1; ; attempt++)
+            {
+                try
+                {
+                    File.Move(temp, path, overwrite: true);
+                    moved = true;
+                    return;
+                }
+                catch (Exception ex) when (SupervisorState.IsBusy(ex) && attempt < 5)
+                {
+                    Thread.Sleep(20 * attempt);
+                }
+            }
         }
-        finally { if (File.Exists(temp)) File.Delete(temp); }
+        finally
+        {
+            if (!moved)
+            {
+                try { File.Delete(temp); }
+                catch (Exception) { }
+            }
+        }
     }
     public static SubscriptionRefreshNotice? Load()
     {

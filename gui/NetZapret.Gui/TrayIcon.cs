@@ -75,8 +75,12 @@ internal sealed class TrayIcon : IDisposable
 
     /// <summary>Только что был двойной щелчок: следующее отпускание левой — его.</summary>
     private bool _doubled;
-    private readonly DispatcherTimer _refresh = new() { Interval = TimeSpan.FromSeconds(2) };
+    private static readonly TimeSpan ActiveInterval = TimeSpan.FromSeconds(2);
+    private static readonly TimeSpan IdleInterval = TimeSpan.FromSeconds(5);
+
+    private readonly DispatcherTimer _refresh = new() { Interval = IdleInterval };
     private ShellWatcher? _shell;
+    private bool _ownsIcon;
 
     /// <summary>Сколько раз ещё перевыставить значок после запуска.</summary>
     /// <remarks>
@@ -107,9 +111,12 @@ internal sealed class TrayIcon : IDisposable
         // меню WinForms не видит словаря ресурсов, и цвета ему приходилось
         // зашивать второй раз — первой тёмной палитрой, так что при любой
         // другой теме меню оставалось чужим (владелец 24.09).
+        var (initialIcon, ownsIcon) = InitialIcon();
+        _ownsIcon = ownsIcon;
+
         _icon = new NotifyIcon
         {
-            Icon = ThemedIcon() ?? OwnIcon(),
+            Icon = initialIcon,
             Text = "NetZapret",
             Visible = true,
         };
@@ -252,22 +259,34 @@ internal sealed class TrayIcon : IDisposable
         }
     }
 
+    private static (Icon Icon, bool Owned) InitialIcon()
+    {
+        if (ThemedIcon() is { } themed)
+            return (themed, true);
+
+        return OwnIcon();
+    }
+
     private void OnThemeChanged()
     {
-        if (ThemedIcon() is not { } next)
+        if (_disposed || ThemedIcon() is not { } next)
             return;
 
         var was = _icon.Icon;
+        bool owned = _ownsIcon;
         _icon.Icon = next;
-        was?.Dispose();
+        _ownsIcon = true;
+
+        if (owned)
+            was?.Dispose();
     }
 
-    private static Icon OwnIcon()
+    private static (Icon Icon, bool Owned) OwnIcon()
     {
         try
         {
             if (Environment.ProcessPath is { } exe && Icon.ExtractAssociatedIcon(exe) is { } own)
-                return own;
+                return (own, true);
         }
         catch (Exception)
         {
@@ -275,14 +294,63 @@ internal sealed class TrayIcon : IDisposable
             // и это выглядит как поломка, а не как отсутствие картинки.
         }
 
-        return SystemIcons.Application;
+        return (SystemIcons.Application, false);
     }
 
     private string? _subscriptionNotice;
     private string? _lastTip;
     private TrayStatus? _lastStatus;
     private int _updating;
+    private int _updateGen;
+    private int _quitting;
     private bool _disposed;
+
+    // Кэш файлов состояния и уведомлений по (mtime, size): после того как супервизор
+    // перестал переписывать неизменный supervisor.state.json каждые 5 с, трей в простое
+    // не перечитывает JSON с диска на каждом тике.
+    private readonly object _fileCacheSync = new();
+    private DateTime _stateStamp;
+    private long _stateLength = -1;
+    private SupervisorState? _cachedState;
+    private DateTime _noticeStamp;
+    private long _noticeLength = -1;
+    private SubscriptionRefreshNotice? _cachedNotice;
+
+    private (SupervisorState? State, SubscriptionRefreshNotice? Notice) ReadCachedFiles()
+    {
+        lock (_fileCacheSync)
+        {
+            var stateInfo = new FileInfo(SupervisorState.DefaultPath);
+            if (!stateInfo.Exists)
+            {
+                _stateStamp = default;
+                _stateLength = -1;
+                _cachedState = null;
+            }
+            else if (stateInfo.LastWriteTimeUtc != _stateStamp || stateInfo.Length != _stateLength)
+            {
+                _cachedState = SupervisorState.Load(SupervisorState.DefaultPath);
+                _stateStamp = stateInfo.LastWriteTimeUtc;
+                _stateLength = stateInfo.Length;
+            }
+
+            var noticeInfo = new FileInfo(SubscriptionRefreshNotice.DefaultPath);
+            if (!noticeInfo.Exists)
+            {
+                _noticeStamp = default;
+                _noticeLength = -1;
+                _cachedNotice = null;
+            }
+            else if (noticeInfo.LastWriteTimeUtc != _noticeStamp || noticeInfo.Length != _noticeLength)
+            {
+                _cachedNotice = SubscriptionRefreshNotice.Load();
+                _noticeStamp = noticeInfo.LastWriteTimeUtc;
+                _noticeLength = noticeInfo.Length;
+            }
+
+            return (_cachedState, _cachedNotice);
+        }
+    }
 
     private async void Update(bool immediate = false)
     {
@@ -306,16 +374,20 @@ internal sealed class TrayIcon : IDisposable
         if (!immediate && Interlocked.CompareExchange(ref _updating, 1, 0) != 0)
             return;
 
+        int gen = Interlocked.Increment(ref _updateGen);
         bool busy = _busy;
         bool stopping = _stopping;
         bool menuVisible = _menu is { IsVisible: true };
+
+        var desiredInterval = (menuVisible || busy) ? ActiveInterval : IdleInterval;
+        if (_refresh.Interval != desiredInterval)
+            _refresh.Interval = desiredInterval;
 
         try
         {
             var snapshot = await Task.Run(() =>
             {
-                var notice = SubscriptionRefreshNotice.Load();
-                var state = SupervisorState.Load(SupervisorState.DefaultPath);
+                var (state, notice) = ReadCachedFiles();
                 bool alive = state is not null && state.IsSupervisorAlive();
                 var status = TrayStatus.FromState(state, alive, busy, stopping);
 
@@ -329,7 +401,9 @@ internal sealed class TrayIcon : IDisposable
                 return (notice, state, alive, status, settings);
             });
 
-            if (_disposed)
+            // Если пока шёл опрос, уже пришёл более свежий Update (например immediate),
+            // старый снимок не должен затирать новое состояние.
+            if (_disposed || gen != Volatile.Read(ref _updateGen))
                 return;
 
             if (snapshot.notice is { } notice && notice.Id != _subscriptionNotice
@@ -565,7 +639,7 @@ internal sealed class TrayIcon : IDisposable
     {
         try
         {
-            System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo { FileName = url, UseShellExecute = true });
+            System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo { FileName = url, UseShellExecute = true })?.Dispose();
         }
         catch (Exception)
         {
@@ -639,6 +713,8 @@ internal sealed class TrayIcon : IDisposable
     /// Значка может не быть (окно запущено без трея) — тогда выход тот же,
     /// только без строки «Останавливаю…» в меню трея.
     /// </remarks>
+    private static int _exitingNoTray;
+
     public static async void Exit(bool stopEngines)
     {
         if (Current is { } tray)
@@ -646,6 +722,13 @@ internal sealed class TrayIcon : IDisposable
             tray.Quit(stopEngines);
             return;
         }
+
+        if (Interlocked.Exchange(ref _exitingNoTray, 1) != 0)
+            return;
+
+        // Ставим Exiting до StopAsync, иначе SyncTelegramProxy после остановки
+        // надзора успевает поднять tg-ws-proxy прямо посреди выхода.
+        App.Exiting = true;
 
         if (stopEngines)
         {
@@ -659,12 +742,18 @@ internal sealed class TrayIcon : IDisposable
             }
         }
 
-        App.Exiting = true;
         Application.Current.Shutdown();
     }
 
     private async void Quit(bool stopEngines)
     {
+        if (Interlocked.Exchange(ref _quitting, 1) != 0)
+            return;
+
+        // Выставляем до StopAsync — SyncTelegramProxy проверит флаг и не станет
+        // запускать прокси во время выхода.
+        App.Exiting = true;
+
         if (stopEngines)
         {
             _busy = true;
@@ -683,7 +772,6 @@ internal sealed class TrayIcon : IDisposable
             }
         }
 
-        App.Exiting = true;
         Application.Current.Shutdown();
     }
 
@@ -699,10 +787,18 @@ internal sealed class TrayIcon : IDisposable
         _refresh.Stop();
         _menu?.Close();
 
+        var icon = _icon.Icon;
+        bool owned = _ownsIcon;
+        _ownsIcon = false;
+
         // Скрыть до удаления обязательно: иначе значок остаётся висеть
         // в панели до наведения мышью, и программа выглядит незакрытой.
         _icon.Visible = false;
+        _icon.Icon = null;
         _icon.Dispose();
+
+        if (owned)
+            icon?.Dispose();
 
         // Окно наблюдателя — тоже окно, и оставленное висеть оно держит
         // процесс живым после того, как всё остальное закрыто.
