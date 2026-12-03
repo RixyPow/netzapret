@@ -56,7 +56,8 @@ VPN берёт то, что закрыто по стране, — а NetZapret �
 
 ## Скриншот главного меню
 
-<img width="1919" height="1018" alt="image" src="https://github.com/user-attachments/assets/ee204566-b41f-4f93-9728-da5405aece5f" />
+<img width="1544" height="913" alt="image" src="https://github.com/user-attachments/assets/c7935d26-d1be-4d6a-b341-464af37f9016" />
+
 
 ## Установка
 
