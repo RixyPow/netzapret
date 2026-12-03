@@ -1,0 +1,342 @@
+using System.IO;
+using System.Net;
+using System.Security.Cryptography;
+using System.Text;
+
+namespace NetZapret.McpMod;
+
+/// <summary>
+/// Лёгкий локальный Streamable HTTP сервер MCP строго на <c>127.0.0.1:&lt;port&gt;/mcp</c>.
+/// </summary>
+/// <remarks>
+/// Защищён Bearer-токеном (сравнение за постоянное время), проверкой заголовков <c>Host</c>
+/// и <c>Origin</c> (против CSRF и DNS rebinding из браузера) и ограничением размера тела запроса.
+/// </remarks>
+public sealed class McpHttpServer : IDisposable
+{
+    private const int MaxBodyBytes = 1024 * 1024;
+
+    private readonly McpProtocolHandler _protocol;
+    private readonly Func<McpSettings> _getSettings;
+    private readonly Action<string> _log;
+
+    private readonly object _sync = new();
+    private HttpListener? _listener;
+    private CancellationTokenSource? _cts;
+    private Task? _loop;
+    private int _boundPort;
+    private string? _lastError;
+
+    public McpHttpServer(
+        McpProtocolHandler protocol,
+        Func<McpSettings> getSettings,
+        Action<string> log)
+    {
+        _protocol = protocol;
+        _getSettings = getSettings;
+        _log = log;
+    }
+
+    public bool IsRunning
+    {
+        get
+        {
+            lock (_sync)
+                return _listener is { IsListening: true };
+        }
+    }
+
+    public int BoundPort
+    {
+        get
+        {
+            lock (_sync)
+                return _boundPort;
+        }
+    }
+
+    public string? LastError
+    {
+        get
+        {
+            lock (_sync)
+                return _lastError;
+        }
+    }
+
+    public string EndpointUrl => $"http://127.0.0.1:{(BoundPort > 0 ? BoundPort : _getSettings().Port)}/mcp";
+
+    public bool Start(int port, out string? error)
+    {
+        Stop();
+
+        var listener = new HttpListener();
+        listener.Prefixes.Add($"http://127.0.0.1:{port}/");
+
+        try
+        {
+            listener.Start();
+        }
+        catch (Exception ex)
+        {
+            listener.Close();
+            error = $"Не удалось открыть http://127.0.0.1:{port}/: {ex.GetBaseException().Message}";
+            lock (_sync)
+                _lastError = error;
+            _log(error);
+            return false;
+        }
+
+        var cts = new CancellationTokenSource();
+        lock (_sync)
+        {
+            _listener = listener;
+            _cts = cts;
+            _boundPort = port;
+            _lastError = null;
+            _loop = Task.Run(() => AcceptLoopAsync(listener, cts.Token));
+        }
+
+        _log($"MCP-сервер запущен на http://127.0.0.1:{port}/mcp");
+        error = null;
+        return true;
+    }
+
+    public void Stop()
+    {
+        HttpListener? listener;
+        CancellationTokenSource? cts;
+
+        lock (_sync)
+        {
+            listener = _listener;
+            cts = _cts;
+            _listener = null;
+            _cts = null;
+            _boundPort = 0;
+        }
+
+        if (cts is not null)
+        {
+            try { cts.Cancel(); } catch (ObjectDisposedException) { }
+            cts.Dispose();
+        }
+
+        if (listener is not null)
+        {
+            try { listener.Stop(); } catch (Exception) { }
+            try { listener.Close(); } catch (Exception) { }
+            _log("MCP-сервер остановлен");
+        }
+    }
+
+    private async Task AcceptLoopAsync(HttpListener listener, CancellationToken cancellationToken)
+    {
+        while (!cancellationToken.IsCancellationRequested && listener.IsListening)
+        {
+            HttpListenerContext ctx;
+            try
+            {
+                ctx = await listener.GetContextAsync().ConfigureAwait(false);
+            }
+            catch (HttpListenerException)
+            {
+                break;
+            }
+            catch (ObjectDisposedException)
+            {
+                break;
+            }
+            catch (Exception ex)
+            {
+                _log("ошибка приёма соединения MCP: " + ex.GetBaseException().Message);
+                continue;
+            }
+
+            _ = Task.Run(() => HandleContextAsync(ctx, cancellationToken), cancellationToken);
+        }
+    }
+
+    private async Task HandleContextAsync(HttpListenerContext ctx, CancellationToken cancellationToken)
+    {
+        var req = ctx.Request;
+        var res = ctx.Response;
+
+        try
+        {
+            res.Headers["Cache-Control"] = "no-store";
+            res.Headers["X-Content-Type-Options"] = "nosniff";
+
+            // 1. Защита от DNS rebinding: разрешён только локальный Host.
+            if (!IsAllowedHost(req.UserHostName))
+            {
+                await WriteTextAsync(res, 403, "Forbidden host.").ConfigureAwait(false);
+                return;
+            }
+
+            // 2. Защита от запросов с веб-страниц (CSRF / Origin check).
+            var origin = req.Headers["Origin"];
+            if (!string.IsNullOrEmpty(origin) && !IsAllowedOrigin(origin))
+            {
+                await WriteTextAsync(res, 403, "Forbidden origin.").ConfigureAwait(false);
+                return;
+            }
+
+            // 3. Проверка пути.
+            var path = req.Url?.AbsolutePath ?? "/";
+            if (!string.Equals(path, "/mcp", StringComparison.OrdinalIgnoreCase)
+                && !string.Equals(path, "/", StringComparison.OrdinalIgnoreCase))
+            {
+                await WriteTextAsync(res, 404, "Not found. Use POST /mcp.").ConfigureAwait(false);
+                return;
+            }
+
+            // 4. Авторизация по Bearer-токену за постоянное время.
+            var settings = _getSettings();
+            if (!IsAuthorized(req.Headers["Authorization"], settings.AuthToken))
+            {
+                res.Headers["WWW-Authenticate"] = "Bearer realm=\"netzapret-mcp\"";
+                await WriteTextAsync(res, 401, "Unauthorized.").ConfigureAwait(false);
+                return;
+            }
+
+            // 5. Разбор HTTP-методов Streamable HTTP MCP.
+            if (string.Equals(req.HttpMethod, "DELETE", StringComparison.OrdinalIgnoreCase))
+            {
+                res.StatusCode = 200;
+                res.Close();
+                return;
+            }
+
+            if (string.Equals(req.HttpMethod, "GET", StringComparison.OrdinalIgnoreCase))
+            {
+                res.StatusCode = 405;
+                res.Headers["Allow"] = "POST, DELETE";
+                res.Close();
+                return;
+            }
+
+            if (!string.Equals(req.HttpMethod, "POST", StringComparison.OrdinalIgnoreCase))
+            {
+                res.StatusCode = 405;
+                res.Headers["Allow"] = "POST, DELETE";
+                res.Close();
+                return;
+            }
+
+            if (req.ContentLength64 > MaxBodyBytes)
+            {
+                await WriteTextAsync(res, 413, "Payload too large.").ConfigureAwait(false);
+                return;
+            }
+
+            var body = await ReadBodyLimitedAsync(req.InputStream, MaxBodyBytes, cancellationToken).ConfigureAwait(false);
+            if (body is null)
+            {
+                await WriteTextAsync(res, 413, "Payload too large.").ConfigureAwait(false);
+                return;
+            }
+
+            var responseJson = await _protocol.HandleJsonAsync(body, cancellationToken).ConfigureAwait(false);
+
+            if (responseJson is null)
+            {
+                res.StatusCode = 202;
+                res.Close();
+                return;
+            }
+
+            var bytes = Encoding.UTF8.GetBytes(responseJson);
+            res.StatusCode = 200;
+            res.ContentType = "application/json; charset=utf-8";
+            res.ContentLength64 = bytes.Length;
+            await res.OutputStream.WriteAsync(bytes, cancellationToken).ConfigureAwait(false);
+            res.Close();
+        }
+        catch (Exception ex)
+        {
+            try
+            {
+                await WriteTextAsync(res, 500, "Internal error: " + ex.GetBaseException().Message).ConfigureAwait(false);
+            }
+            catch (Exception)
+            {
+            }
+        }
+    }
+
+    internal static bool IsAllowedHost(string? host)
+    {
+        if (string.IsNullOrWhiteSpace(host))
+            return false;
+
+        var h = host.Trim();
+        int colon = h.LastIndexOf(':');
+        if (colon > 0 && !h.StartsWith('['))
+            h = h[..colon];
+
+        return string.Equals(h, "127.0.0.1", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(h, "localhost", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(h, "[::1]", StringComparison.OrdinalIgnoreCase);
+    }
+
+    internal static bool IsAllowedOrigin(string origin)
+    {
+        if (!Uri.TryCreate(origin.Trim(), UriKind.Absolute, out var uri))
+            return false;
+
+        return uri.Scheme is "http" or "https"
+            && (string.Equals(uri.Host, "127.0.0.1", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(uri.Host, "localhost", StringComparison.OrdinalIgnoreCase));
+    }
+
+    internal static bool IsAuthorized(string? authHeader, string expectedToken)
+    {
+        if (string.IsNullOrWhiteSpace(authHeader) || string.IsNullOrWhiteSpace(expectedToken))
+            return false;
+
+        const string prefix = "Bearer ";
+        if (!authHeader.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
+            return false;
+
+        var provided = authHeader[prefix.Length..].Trim();
+        var a = Encoding.UTF8.GetBytes(provided);
+        var b = Encoding.UTF8.GetBytes(expectedToken);
+
+        return a.Length == b.Length && CryptographicOperations.FixedTimeEquals(a, b);
+    }
+
+    private static async Task<string?> ReadBodyLimitedAsync(Stream stream, int maxBytes, CancellationToken ct)
+    {
+        using var ms = new MemoryStream();
+        var buffer = new byte[8192];
+        int total = 0;
+
+        while (true)
+        {
+            int read = await stream.ReadAsync(buffer.AsMemory(0, buffer.Length), ct).ConfigureAwait(false);
+            if (read == 0)
+                break;
+
+            total += read;
+            if (total > maxBytes)
+                return null;
+
+            ms.Write(buffer, 0, read);
+        }
+
+        return Encoding.UTF8.GetString(ms.ToArray());
+    }
+
+    private static async Task WriteTextAsync(HttpListenerResponse res, int statusCode, string text)
+    {
+        var bytes = Encoding.UTF8.GetBytes(text);
+        res.StatusCode = statusCode;
+        res.ContentType = "text/plain; charset=utf-8";
+        res.ContentLength64 = bytes.Length;
+        await res.OutputStream.WriteAsync(bytes).ConfigureAwait(false);
+        res.Close();
+    }
+
+    public void Dispose() => Stop();
+}

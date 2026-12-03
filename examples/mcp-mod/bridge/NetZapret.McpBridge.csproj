@@ -1,0 +1,18 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    Лёгкий stdio-мостик без прав администратора для ИИ-клиентов,
+    которые поддерживают только stdio MCP (Claude Desktop и др.).
+    Пересылает JSON-RPC строки из stdin в локальный http://127.0.0.1:<port>/mcp.
+  -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net8.0-windows</TargetFramework>
+    <AssemblyName>NetZapret.McpBridge</AssemblyName>
+    <RootNamespace>NetZapret.McpBridge</RootNamespace>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <InvariantGlobalization>false</InvariantGlobalization>
+  </PropertyGroup>
+
+</Project>

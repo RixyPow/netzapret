@@ -48,6 +48,9 @@
     <ProjectReference Include="..\..\gui\NetZapret.Gui\NetZapret.Gui.csproj" />
     <!-- Пример мода собирается раньше тестов, но не попадает в ссылки тестовой сборки: тест грузит его через ModLoadContext. -->
     <ProjectReference Include="..\..\examples\sample-mod\SampleMod.csproj" ReferenceOutputAssembly="false" />
+    <!-- Официальный мод MCP тестируется напрямую (протокол JSON-RPC, права доступа, HTTP-сервер). -->
+    <ProjectReference Include="..\..\examples\mcp-mod\NetZapret.McpMod.csproj" />
+    <ProjectReference Include="..\..\examples\mcp-mod\bridge\NetZapret.McpBridge.csproj" ReferenceOutputAssembly="false" />
   </ItemGroup>
 
   <!--

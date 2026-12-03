@@ -189,4 +189,11 @@ public interface IModContext
 
     /// <summary>Показывает всплывающее предложение перезапустить движки (если они запущены).</summary>
     void OfferEnginesRestart(string reason);
+
+    /// <summary>
+    /// Полный фасад чтения, диагностики, тестирования сети, A/B/A-тестов
+    /// и управления NetZapret (без доступа к секретам и ключам VPN).
+    /// Возвращает <c>null</c> на старых версиях хоста.
+    /// </summary>
+    IModAutomation? Automation => null;
 }

@@ -1,0 +1,33 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    Официальный мод MCP-сервера для NetZapret.
+    Без внешних NuGet-зависимостей: чистый System.Text.Json + HttpListener,
+    чтобы .nzmod оставался лёгким и не конфликтовал со сборками хоста.
+  -->
+  <PropertyGroup>
+    <AssemblyName>NetZapret.McpMod</AssemblyName>
+    <RootNamespace>NetZapret.McpMod</RootNamespace>
+    <UseWPF>true</UseWPF>
+    <InvariantGlobalization>false</InvariantGlobalization>
+    <EnableDynamicLoading>true</EnableDynamicLoading>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\NetZapret.ModApi\NetZapret.ModApi.csproj">
+      <Private>false</Private>
+      <ExcludeAssets>runtime</ExcludeAssets>
+    </ProjectReference>
+  </ItemGroup>
+
+  <ItemGroup>
+    <Compile Remove="bridge\**" />
+    <None Remove="bridge\**" />
+    <None Include="mod.json" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="NetZapret.Gui.Tests" />
+  </ItemGroup>
+
+</Project>

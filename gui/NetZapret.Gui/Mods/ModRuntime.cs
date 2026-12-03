@@ -114,6 +114,7 @@ internal sealed class ModRuntime
 
     private readonly object _loadedSync = new();
     private readonly Dictionary<string, LoadedMod> _loaded = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Lazy<ModAutomationHost> _automation;
     private IReadOnlyList<ModEntryState> _entries = [];
     private bool _prepared;
 
@@ -137,6 +138,7 @@ internal sealed class ModRuntime
         _openSection = openSection;
         _offerRestart = offerRestart;
         _isDarkTheme = isDarkTheme ?? (() => Themes.IsDark);
+        _automation = new Lazy<ModAutomationHost>(() => new ModAutomationHost(_log));
     }
 
     static ModRuntime()
@@ -1146,6 +1148,9 @@ internal sealed class ModRuntime
                 _log($"ошибка остановки мода «{id}»: {LogSecrets.Scrub(ex.GetBaseException().Message)}");
             }
         }
+
+        if (_automation.IsValueCreated)
+            _automation.Value.Dispose();
     }
 
     private string? TryLoadAndStart(InstalledMod mod)
@@ -1959,6 +1964,8 @@ internal sealed class ModRuntime
 
             _runtime._offerRestart?.Invoke(reason);
         }
+
+        public IModAutomation Automation => _runtime._automation.Value;
 
         public void RaiseThemeChanged()
         {

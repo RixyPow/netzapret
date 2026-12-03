@@ -1,0 +1,1085 @@
+namespace NetZapret.ModApi;
+
+/// <summary>
+/// Результат выполнения команды управления или настройки через <see cref="IModAutomation"/>.
+/// </summary>
+/// <param name="Ok">Успешно ли выполнена операция.</param>
+/// <param name="Message">Человекочитаемое описание итога или ошибки.</param>
+/// <param name="NeedsRestart">Требуется ли перезапуск движков, чтобы правка вступила в силу.</param>
+/// <param name="SnapshotId">Идентификатор снимка для отката, если был создан.</param>
+public sealed record ModActionResult(
+    bool Ok,
+    string Message,
+    bool NeedsRestart = false,
+    string? SnapshotId = null);
+
+/// <summary>Состояние одной фоновой службы супервизора.</summary>
+public sealed record ModServiceStateInfo(
+    string Name,
+    string Status,
+    int? ProcessId,
+    int RestartCount,
+    double? CpuCores,
+    long? MemoryBytes,
+    string? Detail);
+
+/// <summary>Сводка текущего состояния NetZapret и его движков.</summary>
+public sealed record ModStatusSnapshot
+{
+    /// <summary>Версия NetZapret.</summary>
+    public required string Version { get; init; }
+
+    /// <summary>Режим работы (строка: Selective, ProxyAll, ProxyStrict, DesyncOnly, Bypass).</summary>
+    public required string Mode { get; init; }
+
+    /// <summary>Человекочитаемое описание активных движков.</summary>
+    public required string EnginesDescription { get; init; }
+
+    /// <summary>Включён ли десинк (winws2).</summary>
+    public required bool DesyncEnabled { get; init; }
+
+    /// <summary>Включён ли туннель (sing-box).</summary>
+    public required bool TunnelEnabled { get; init; }
+
+    /// <summary>Игнорируются ли исключения («всё через VPN»).</summary>
+    public required bool IgnoreExclusions { get; init; }
+
+    /// <summary>Выбранный пресет winws2.</summary>
+    public string? PresetName { get; init; }
+
+    /// <summary>Включён ли Game Filter.</summary>
+    public bool GameFilter { get; init; }
+
+    /// <summary>Ширина перехвата десинка (Preset, Sites, All).</summary>
+    public required string CaptureWidth { get; init; }
+
+    /// <summary>Жив ли фоновый супервизор.</summary>
+    public bool SupervisorAlive { get; init; }
+
+    /// <summary>Поднимаются ли движки прямо сейчас.</summary>
+    public bool EnginesStarting { get; init; }
+
+    /// <summary>Режим DNS (Auto, Direct, Tunnel).</summary>
+    public required string DnsVia { get; init; }
+
+    /// <summary>Основной резолвер DoH.</summary>
+    public required string DnsServer { get; init; }
+
+    /// <summary>Активен ли шифрованный DNS через dnscrypt-proxy.</summary>
+    public string? DnsCrypt { get; init; }
+
+    /// <summary>Включён ли DNS роутера.</summary>
+    public bool UseRouterDns { get; init; }
+
+    /// <summary>Включена ли защита от утечки DNS (WFP порт 53).</summary>
+    public bool DnsLeakGuard { get; init; }
+
+    /// <summary>Закреплённый вручную сервер VPN (или <c>null</c> для автоподбора).</summary>
+    public string? PreferredServer { get; init; }
+
+    /// <summary>Активный сейчас выход туннеля по данным супервизора/Clash API.</summary>
+    public string? ActiveExit { get; init; }
+
+    /// <summary>Включён ли WARP вместо подписок.</summary>
+    public bool WarpEnabled { get; init; }
+
+    /// <summary>Включён ли Kill Switch (режим «Туннель»).</summary>
+    public bool KillSwitch { get; init; }
+
+    /// <summary>Включены ли пулы Selective Routing.</summary>
+    public bool SelectiveRouting { get; init; }
+
+    /// <summary>Включён ли локальный прокси (HTTP/SOCKS5).</summary>
+    public bool LocalProxyOn { get; init; }
+
+    /// <summary>Включён ли прокси Telegram.</summary>
+    public bool TelegramProxy { get; init; }
+
+    /// <summary>Службы супервизора и их текущее состояние.</summary>
+    public IReadOnlyList<ModServiceStateInfo> Services { get; init; } = [];
+}
+
+/// <summary>Подмена одного фейка в секции пресета.</summary>
+public sealed record ModFakeSwapInfo(string Preset, string Section, int Slot, string Blob);
+
+/// <summary>Настройка автонастройки YouTube поверх пресета.</summary>
+public sealed record ModYoutubeTuneInfo(
+    bool Nodes,
+    bool Doubled,
+    int FarMs,
+    bool DropQuic,
+    string? Summary);
+
+/// <summary>Пул серверов Selective Routing.</summary>
+public sealed record ModServerPoolInfo(
+    string Id,
+    string Name,
+    IReadOnlyList<string> Servers,
+    string? Preferred);
+
+/// <summary>
+/// Безопасный снимок всех настроек NetZapret (без ссылок подписок и секретов).
+/// </summary>
+public sealed record ModSettingsSnapshot
+{
+    /// <summary>Режим работы (Selective, ProxyAll, ProxyStrict, DesyncOnly, Bypass).</summary>
+    public required string Mode { get; init; }
+
+    /// <summary>Включён ли десинк.</summary>
+    public bool DesyncEnabled { get; init; }
+
+    /// <summary>Включён ли туннель.</summary>
+    public bool TunnelEnabled { get; init; }
+
+    /// <summary>Игнорируются ли исключения.</summary>
+    public bool IgnoreExclusions { get; init; }
+
+    /// <summary>Выбранный пресет winws2.</summary>
+    public string? PresetName { get; init; }
+
+    /// <summary>Включён ли Game Filter поверх пресета.</summary>
+    public bool GameFilter { get; init; }
+
+    /// <summary>Ширина перехвата (Preset, Sites, All).</summary>
+    public required string CaptureWidth { get; init; }
+
+    /// <summary>Выбранные замены подделок секций пресета.</summary>
+    public IReadOnlyList<ModFakeSwapInfo> FakeSwaps { get; init; } = [];
+
+    /// <summary>Надстройка автонастройки YouTube (или <c>null</c>).</summary>
+    public ModYoutubeTuneInfo? YoutubeTune { get; init; }
+
+    /// <summary>Путь DNS (Auto, Direct, Tunnel).</summary>
+    public required string DnsVia { get; init; }
+
+    /// <summary>Основной DoH-сервер.</summary>
+    public required string DnsServer { get; init; }
+
+    /// <summary>Запасной DoH-сервер.</summary>
+    public string? SpareDnsServer { get; init; }
+
+    /// <summary>Автовыбор самого быстрого DNS.</summary>
+    public bool DnsAuto { get; init; }
+
+    /// <summary>Режим dnscrypt-proxy (или <c>null</c>).</summary>
+    public string? DnsCrypt { get; init; }
+
+    /// <summary>Использовать DNS роутера.</summary>
+    public bool UseRouterDns { get; init; }
+
+    /// <summary>Адрес DNS роутера.</summary>
+    public required string RouterDnsAddress { get; init; }
+
+    /// <summary>Защита от утечки DNS (WFP порт 53).</summary>
+    public bool DnsLeakGuard { get; init; }
+
+    /// <summary>Автозамена мёртвых пинов раз в 6 часов.</summary>
+    public bool AutoRepin { get; init; }
+
+    /// <summary>Закреплённый вручную сервер VPN.</summary>
+    public string? PreferredServer { get; init; }
+
+    /// <summary>Режим Cloudflare WARP.</summary>
+    public bool WarpEnabled { get; init; }
+
+    /// <summary>Обход напрямую при падении всех серверов туннеля.</summary>
+    public bool BypassWhenTunnelDead { get; init; }
+
+    /// <summary>Жёсткий Kill Switch (в режиме «Туннель»).</summary>
+    public bool KillSwitch { get; init; }
+
+    /// <summary>Исключать российские выходы из автоподбора.</summary>
+    public bool ForeignExitsOnly { get; init; }
+
+    /// <summary>Предпочитать стабильные серверы мигающим.</summary>
+    public bool StableFirst { get; init; }
+
+    /// <summary>Прятать VPN от российских приложений.</summary>
+    public bool HideVpnFromRussianApps { get; init; }
+
+    /// <summary>Подменять замолчавший ручной сервер из автоподбора.</summary>
+    public bool ReplaceSilentServer { get; init; }
+
+    /// <summary>Фрагментация TLS-рукопожатия до сервера VPN.</summary>
+    public required string TlsFragment { get; init; }
+
+    /// <summary>Принудительный постквантовый REALITY (X25519MLKEM768).</summary>
+    public bool RealityMlkem { get; init; }
+
+    /// <summary>Автовыбор постквантового REALITY по каждому серверу.</summary>
+    public bool RealityMlkemAuto { get; init; }
+
+    /// <summary>Сохранять таблицу fakeip между перезапусками.</summary>
+    public bool FakeIpMemory { get; init; }
+
+    /// <summary>Включён ли Selective Routing (пулы серверов).</summary>
+    public bool SelectiveRouting { get; init; }
+
+    /// <summary>Уводить маршруты мёртвого пула в пул по умолчанию.</summary>
+    public bool DeadPoolToDefault { get; init; }
+
+    /// <summary>Настроенные пулы серверов.</summary>
+    public IReadOnlyList<ModServerPoolInfo> Pools { get; init; } = [];
+
+    /// <summary>Серверы, исключённые из автоподбора.</summary>
+    public IReadOnlyList<string> AutoPickExcluded { get; init; } = [];
+
+    /// <summary>Включён ли локальный прокси HTTP/SOCKS5.</summary>
+    public bool LocalProxyOn { get; init; }
+
+    /// <summary>Порт локального прокси.</summary>
+    public int LocalProxyPort { get; init; }
+
+    /// <summary>Слушать локальный прокси на 0.0.0.0 (LAN).</summary>
+    public bool LocalProxyLan { get; init; }
+
+    /// <summary>Пул серверов для локального прокси.</summary>
+    public string? LocalProxyPool { get; init; }
+
+    /// <summary>В «Гибриде» вести через VPN только локальный прокси.</summary>
+    public bool HybridProxyOnly { get; init; }
+
+    /// <summary>Включён ли прокси Telegram Desktop.</summary>
+    public bool TelegramProxy { get; init; }
+
+    /// <summary>Порт прокси Telegram.</summary>
+    public int TelegramProxyPort { get; init; }
+
+    /// <summary>Держать прокси Telegram включённым без движков.</summary>
+    public bool TelegramProxyAlways { get; init; }
+
+    /// <summary>Автонастройка прокси Telegram перед запуском.</summary>
+    public bool TelegramProxyAuto { get; init; }
+
+    /// <summary>Прямые адреса DC2/DC4 для прокси Telegram.</summary>
+    public bool TelegramProxyDirect { get; init; }
+
+    /// <summary>Прямые адреса DC1/DC3/DC5 для прокси Telegram.</summary>
+    public bool TelegramProxyDirectOther { get; init; }
+
+    /// <summary>Вход SOCKS5 для прокси Telegram.</summary>
+    public bool TelegramProxySocks { get; init; }
+
+    /// <summary>Порт SOCKS5 для прокси Telegram.</summary>
+    public int TelegramProxySocksPort { get; init; }
+
+    /// <summary>Свои воркеры Cloudflare для прокси Telegram.</summary>
+    public string? TelegramProxyWorkerDomains { get; init; }
+
+    /// <summary>Автопополнение адресов голоса Discord.</summary>
+    public bool LearnDiscordVoice { get; init; }
+
+    /// <summary>Автопополнение игровых серверов Roblox.</summary>
+    public bool LearnRobloxServers { get; init; }
+
+    /// <summary>Автопополнение серверов ARC Raiders.</summary>
+    public bool LearnArcRaidersServers { get; init; }
+
+    /// <summary>Ведутся ли журналы движков.</summary>
+    public bool LogsEnabled { get; init; }
+}
+
+/// <summary>
+/// Частичное обновление настроек NetZapret (любое <c>null</c>-поле не изменяется).
+/// </summary>
+public sealed record ModSettingsPatch
+{
+    /// <summary>Режим работы (Selective, ProxyAll, ProxyStrict, DesyncOnly, Bypass).</summary>
+    public string? Mode { get; init; }
+
+    /// <summary>Включить/выключить десинк.</summary>
+    public bool? DesyncEnabled { get; init; }
+
+    /// <summary>Включить/выключить туннель.</summary>
+    public bool? TunnelEnabled { get; init; }
+
+    /// <summary>Игнорировать исключения («всё через VPN»).</summary>
+    public bool? IgnoreExclusions { get; init; }
+
+    /// <summary>Имя пресета winws2.</summary>
+    public string? PresetName { get; init; }
+
+    /// <summary>Включить/выключить Game Filter.</summary>
+    public bool? GameFilter { get; init; }
+
+    /// <summary>Ширина перехвата (Preset, Sites, All).</summary>
+    public string? CaptureWidth { get; init; }
+
+    /// <summary>Установить подмену фейка для слота секции пресета.</summary>
+    public ModFakeSwapInfo? SetFakeSwap { get; init; }
+
+    /// <summary>Снять подмену фейка для указанной секции (и слота, если задан).</summary>
+    public ModFakeSwapInfo? ClearFakeSwap { get; init; }
+
+    /// <summary>Сбросить все подмены фейков.</summary>
+    public bool? ClearAllFakeSwaps { get; init; }
+
+    /// <summary>Включить/выключить рецепт узлов видео YouTube.</summary>
+    public bool? YoutubeNodes { get; init; }
+
+    /// <summary>Вдвое расширить малое окно YouTube.</summary>
+    public bool? YoutubeDoubled { get; init; }
+
+    /// <summary>Порог далёких узлов YouTube, мс.</summary>
+    public int? YoutubeFarMs { get; init; }
+
+    /// <summary>Выбрасывать QUIC к узлам видео YouTube.</summary>
+    public bool? YoutubeDropQuic { get; init; }
+
+    /// <summary>Сбросить автонастройку YouTube целиком.</summary>
+    public bool? ClearYoutubeTune { get; init; }
+
+    /// <summary>Путь DNS (Auto, Direct, Tunnel).</summary>
+    public string? DnsVia { get; init; }
+
+    /// <summary>Основной DoH-сервер (IP).</summary>
+    public string? DnsServer { get; init; }
+
+    /// <summary>Запасной DoH-сервер (IP или пустая строка для авто).</summary>
+    public string? SpareDnsServer { get; init; }
+
+    /// <summary>Автовыбор самого быстрого DNS.</summary>
+    public bool? DnsAuto { get; init; }
+
+    /// <summary>Режим dnscrypt-proxy (ключ или пустая строка для выключения).</summary>
+    public string? DnsCrypt { get; init; }
+
+    /// <summary>Использовать DNS роутера.</summary>
+    public bool? UseRouterDns { get; init; }
+
+    /// <summary>Адрес DNS роутера.</summary>
+    public string? RouterDnsAddress { get; init; }
+
+    /// <summary>Защита от утечки DNS (WFP порт 53).</summary>
+    public bool? DnsLeakGuard { get; init; }
+
+    /// <summary>Автозамена мёртвых пинов.</summary>
+    public bool? AutoRepin { get; init; }
+
+    /// <summary>Закрепить конкретный сервер VPN по тегу.</summary>
+    public string? PreferredServer { get; init; }
+
+    /// <summary>Снять закрепление сервера и вернуться к автоподбору.</summary>
+    public bool? ClearPreferredServer { get; init; }
+
+    /// <summary>Включить/выключить Cloudflare WARP.</summary>
+    public bool? WarpEnabled { get; init; }
+
+    /// <summary>Обход напрямую при падении туннеля.</summary>
+    public bool? BypassWhenTunnelDead { get; init; }
+
+    /// <summary>Включить/выключить Kill Switch.</summary>
+    public bool? KillSwitch { get; init; }
+
+    /// <summary>Держать автоподбор подальше от российских выходов.</summary>
+    public bool? ForeignExitsOnly { get; init; }
+
+    /// <summary>Стабильные серверы перед мигающими.</summary>
+    public bool? StableFirst { get; init; }
+
+    /// <summary>Прятать VPN от российских приложений.</summary>
+    public bool? HideVpnFromRussianApps { get; init; }
+
+    /// <summary>Подменять замолчавший ручной сервер.</summary>
+    public bool? ReplaceSilentServer { get; init; }
+
+    /// <summary>Фрагментация TLS до сервера (Off, Soft, Strict и т. д.).</summary>
+    public string? TlsFragment { get; init; }
+
+    /// <summary>Принудительный постквантовый REALITY.</summary>
+    public bool? RealityMlkem { get; init; }
+
+    /// <summary>Автовыбор постквантового REALITY.</summary>
+    public bool? RealityMlkemAuto { get; init; }
+
+    /// <summary>Память fakeip между перезапусками.</summary>
+    public bool? FakeIpMemory { get; init; }
+
+    /// <summary>Включить/выключить Selective Routing (пулы серверов).</summary>
+    public bool? SelectiveRouting { get; init; }
+
+    /// <summary>Уводить мёртвый пул в пул по умолчанию.</summary>
+    public bool? DeadPoolToDefault { get; init; }
+
+    /// <summary>Локальный прокси HTTP/SOCKS5.</summary>
+    public bool? LocalProxyOn { get; init; }
+
+    /// <summary>Порт локального прокси.</summary>
+    public int? LocalProxyPort { get; init; }
+
+    /// <summary>Слушать локальный прокси из LAN.</summary>
+    public bool? LocalProxyLan { get; init; }
+
+    /// <summary>Пул локального прокси (пустая строка — по умолчанию).</summary>
+    public string? LocalProxyPool { get; init; }
+
+    /// <summary>VPN только через локальный прокси в «Гибриде».</summary>
+    public bool? HybridProxyOnly { get; init; }
+
+    /// <summary>Прокси Telegram Desktop.</summary>
+    public bool? TelegramProxy { get; init; }
+
+    /// <summary>Порт прокси Telegram.</summary>
+    public int? TelegramProxyPort { get; init; }
+
+    /// <summary>Держать прокси Telegram без движков.</summary>
+    public bool? TelegramProxyAlways { get; init; }
+
+    /// <summary>Автонастройка прокси Telegram.</summary>
+    public bool? TelegramProxyAuto { get; init; }
+
+    /// <summary>Прямой путь к DC2/DC4 для прокси Telegram.</summary>
+    public bool? TelegramProxyDirect { get; init; }
+
+    /// <summary>Прямой путь к DC1/DC3/DC5 для прокси Telegram.</summary>
+    public bool? TelegramProxyDirectOther { get; init; }
+
+    /// <summary>Вход SOCKS5 прокси Telegram.</summary>
+    public bool? TelegramProxySocks { get; init; }
+
+    /// <summary>Порт SOCKS5 прокси Telegram.</summary>
+    public int? TelegramProxySocksPort { get; init; }
+
+    /// <summary>Домены своих воркеров Cloudflare для прокси Telegram.</summary>
+    public string? TelegramProxyWorkerDomains { get; init; }
+
+    /// <summary>Автопополнение адресов голоса Discord.</summary>
+    public bool? LearnDiscordVoice { get; init; }
+
+    /// <summary>Автопополнение игровых серверов Roblox.</summary>
+    public bool? LearnRobloxServers { get; init; }
+
+    /// <summary>Автопополнение серверов ARC Raiders.</summary>
+    public bool? LearnArcRaidersServers { get; init; }
+
+    /// <summary>Вести ли журналы движков.</summary>
+    public bool? LogsEnabled { get; init; }
+}
+
+/// <summary>Сведения об одном пресете winws2.</summary>
+public sealed record ModPresetInfo(
+    string Name,
+    bool IsActive,
+    bool HasYoutubeVideoRecipe,
+    bool FromMod);
+
+/// <summary>Сведения о рецепте десинка из каталога.</summary>
+public sealed record ModRecipeInfo(
+    string Id,
+    string Title,
+    string What,
+    string Note,
+    bool UsesFakes,
+    IReadOnlyList<string> Steps);
+
+/// <summary>Слот подделки в секции пресета.</summary>
+public sealed record ModFakeSlotInfo(
+    string Section,
+    int Slot,
+    string Step,
+    string DefaultBlob,
+    string? DefaultBlobFile,
+    string? CurrentSwapBlob,
+    bool IsUdp,
+    string Hints);
+
+/// <summary>Доступный образец подделки (.bin или встроенный).</summary>
+public sealed record ModFakeBlobInfo(
+    string Id,
+    string Title,
+    string Kind,
+    bool BuiltIn,
+    string? Note);
+
+/// <summary>Сводка слотов подделок пресета и доступных образцов.</summary>
+public sealed record ModFakesCatalogInfo(
+    string PresetName,
+    IReadOnlyList<ModFakeSlotInfo> Slots,
+    IReadOnlyList<ModFakeBlobInfo> Blobs,
+    IReadOnlyList<ModFakeSwapInfo> ActiveSwaps);
+
+/// <summary>Безопасное описание сервера VPN (без ключей, ссылок и учётных данных).</summary>
+public sealed record ModServerInfo(
+    string Tag,
+    string Protocol,
+    string? Country,
+    string Source,
+    int? LatencyMs,
+    string HealthStatus,
+    bool IsPreferred,
+    bool IsActive,
+    bool ExcludedFromAutoPick,
+    IReadOnlyList<string> InPools);
+
+/// <summary>Сведения о провайдере DNS.</summary>
+public sealed record ModDnsProviderInfo(
+    string Name,
+    string Group,
+    string? DoHAddress,
+    string? TlsName,
+    bool ForTunnel,
+    string? Note);
+
+/// <summary>Сведения о части сервиса из каталога маршрутов.</summary>
+public sealed record ModServicePartInfo(
+    string ServiceName,
+    string PartName,
+    string ListPath,
+    bool ByAddress,
+    string Mode,
+    bool Off,
+    bool Explicit,
+    string DefaultMode,
+    bool DefaultOff,
+    string? Recipe,
+    string? Server,
+    string? Special,
+    string? Pin,
+    int EntryCount,
+    string? Example,
+    string? Note);
+
+/// <summary>Запись из пользовательского файла правил (<c>rules.user.yaml</c>).</summary>
+public sealed record ModUserRuleInfo(
+    int Index,
+    string Match,
+    string Value,
+    string Mode,
+    bool Off,
+    bool Enabled,
+    string? Recipe,
+    string? Server,
+    string? Special,
+    string? Pin);
+
+/// <summary>Запрос на добавление или изменение правила в <c>rules.user.yaml</c>.</summary>
+public sealed record ModSetRuleRequest
+{
+    /// <summary>Тип сопоставления: domain, process, ip, hostlist, ipset.</summary>
+    public required string Match { get; init; }
+
+    /// <summary>Значение правила (домен/маска, имя exe, IP/CIDR, путь к списку).</summary>
+    public required string Value { get; init; }
+
+    /// <summary>Режим: proxy (vpn), desync, direct, off.</summary>
+    public required string Mode { get; init; }
+
+    /// <summary>Идентификатор рецепта десинка (только при mode=desync).</summary>
+    public string? Recipe { get; init; }
+
+    /// <summary>Пул (<c>pool:id</c>) или тег сервера (только при mode=proxy).</summary>
+    public string? Server { get; init; }
+
+    /// <summary>Значение более широкого правила того же типа, перед которым встать.</summary>
+    public string? Before { get; init; }
+}
+
+/// <summary>Маршрут программы («папка программы» с автопополнением доменов и адресов).</summary>
+public sealed record ModProgramRouteInfo(
+    string Program,
+    bool AutoFill,
+    string DomainsListPath,
+    string DomainsMode,
+    bool DomainsOff,
+    string? DomainsRecipe,
+    string? DomainsServer,
+    IReadOnlyList<string> Domains,
+    string AddressesListPath,
+    string AddressesMode,
+    bool AddressesOff,
+    string? AddressesServer,
+    IReadOnlyList<string> Addresses);
+
+/// <summary>Свой список имён/адресов из <c>config/lists/own/</c>.</summary>
+public sealed record ModOwnListInfo(
+    string Name,
+    string ListPath,
+    string? Mode,
+    bool Off,
+    string? Recipe,
+    string? Server,
+    IReadOnlyList<string> Entries);
+
+/// <summary>Строка диагностики (<see cref="IModAutomation.RunDoctor"/>).</summary>
+public sealed record ModDoctorLineInfo(string Text, string Level);
+
+/// <summary>Раздел диагностики.</summary>
+public sealed record ModDoctorSectionInfo(string Title, IReadOnlyList<ModDoctorLineInfo> Lines);
+
+/// <summary>Итог полной диагностики NetZapret.</summary>
+public sealed record ModDoctorReport(
+    string Verdict,
+    int BadCount,
+    int WarnCount,
+    int OkCount,
+    IReadOnlyList<ModDoctorSectionInfo> Sections);
+
+/// <summary>Объяснение маршрута и пути DNS для цели.</summary>
+public sealed record ModWhereResult(
+    string Target,
+    IReadOnlyList<string> Lines);
+
+/// <summary>Сработавший почерк поломки (<c>Signatures</c>).</summary>
+public sealed record ModSignatureInfo(
+    string Title,
+    string Meaning,
+    string Advice,
+    string Level);
+
+/// <summary>Итог сетевой пробы одного домена/сайта.</summary>
+public sealed record ModProbeResult
+{
+    /// <summary>Проверяемый хост.</summary>
+    public required string Host { get; init; }
+
+    /// <summary>Режим пробы: auto, direct, desync, tunnel, pinned.</summary>
+    public required string ProbeMode { get; init; }
+
+    /// <summary>Открылся ли сайт (без блокировки и стены от роботов).</summary>
+    public bool Opens { get; init; }
+
+    /// <summary>За проверкой на робота (Cloudflare challenge и т. п.).</summary>
+    public bool BehindBotWall { get; init; }
+
+    /// <summary>Код классификации (<c>BlockKind</c>).</summary>
+    public required string Kind { get; init; }
+
+    /// <summary>Человекочитаемый вердикт.</summary>
+    public required string Verdict { get; init; }
+
+    /// <summary>Статус TCP-соединения.</summary>
+    public required string Tcp { get; init; }
+
+    /// <summary>Статус TLS-рукопожатия.</summary>
+    public required string Tls { get; init; }
+
+    /// <summary>Статус передачи данных после рукопожатия.</summary>
+    public required string Data { get; init; }
+
+    /// <summary>Статус QUIC (если проверялся).</summary>
+    public string? Quic { get; init; }
+
+    /// <summary>Признак подмены DNS.</summary>
+    public required string DnsSpoof { get; init; }
+
+    /// <summary>Разрешённые адреса.</summary>
+    public IReadOnlyList<string> Addresses { get; init; } = [];
+
+    /// <summary>Конкретный IP-адрес, с которым шла проба.</summary>
+    public string? AnsweredIp { get; init; }
+
+    /// <summary>Задержка рукопожатия/ответа, мс.</summary>
+    public double? ElapsedMs { get; init; }
+
+    /// <summary>Ушёл ли замер в туннель.</summary>
+    public bool Tunnelled { get; init; }
+
+    /// <summary>Ожидался ли туннель по правилам, но проба пошла мимо.</summary>
+    public bool TunnelMissed { get; init; }
+
+    /// <summary>Имя ECH из HTTPS-записи, если найдено.</summary>
+    public string? EchName { get; init; }
+
+    /// <summary>Принял ли сервер приветствие с общим именем ECH.</summary>
+    public bool EchHelloAccepted { get; init; }
+
+    /// <summary>Совпавшие почерки поломок.</summary>
+    public IReadOnlyList<ModSignatureInfo> Signatures { get; init; } = [];
+}
+
+/// <summary>Результат пакетной проверки нескольких хостов.</summary>
+public sealed record ModBatchProbeResult(
+    IReadOnlyList<ModProbeResult> Results,
+    IReadOnlyList<ModSignatureInfo> BatchSignatures);
+
+/// <summary>Результат проверки DNS.</summary>
+public sealed record ModDnsCheckResult(
+    IReadOnlyList<string> SystemResolvers,
+    bool? SystemSpoofed,
+    string? RouterCheckVerdict,
+    IReadOnlyList<string> Notes,
+    IReadOnlyList<ModDnsSurveyRowInfo> Survey);
+
+/// <summary>Строка замера одного DNS-провайдера.</summary>
+public sealed record ModDnsSurveyRowInfo(
+    string Name,
+    string Group,
+    double? DohMs,
+    double? DotMs,
+    double? UdpMs,
+    string? Problem);
+
+/// <summary>Итог проверки узлов видео YouTube и рекомендаций автонастройки.</summary>
+public sealed record ModYoutubeCheckResult(
+    bool Measured,
+    string Summary,
+    string? RecipeInfo,
+    int TotalNodes,
+    int TcpOkCount,
+    int QuicOkCount,
+    IReadOnlyList<string> DecisionReasons,
+    bool NothingLeftForDesync,
+    ModYoutubeTuneInfo? RecommendedTune,
+    bool Applied);
+
+/// <summary>Итог одиночной проверки одного сервера VPN.</summary>
+public sealed record ModServerProbeResult(
+    string ServerTag,
+    bool Ok,
+    double? LatencyMs,
+    string? ExitCountry,
+    string? ExitIp,
+    string Detail);
+
+/// <summary>Итог замера скорости.</summary>
+public sealed record ModSpeedTestResult(
+    bool ThroughTunnel,
+    double? PingMs,
+    double? JitterMs,
+    double? DownMbps,
+    double? UpMbps,
+    long DownBytes,
+    long UpBytes,
+    string? ExitCountry,
+    string? Node,
+    string? Problem);
+
+/// <summary>Шаг автоподбора маршрута сайта (<c>SiteFixer</c>).</summary>
+public sealed record ModSiteFixStepInfo(
+    string Path,
+    bool Works,
+    string Detail,
+    string? Recipe);
+
+/// <summary>Итог автоподбора маршрута сайта.</summary>
+public sealed record ModSiteFixResult(
+    string? Host,
+    bool Applied,
+    string? AppliedMode,
+    string? FoundMode,
+    string? Recipe,
+    string? RecipeId,
+    string? PinnedIp,
+    string? ClosedByOwnDesyncSection,
+    bool NeedsRestart,
+    string Summary,
+    string? Advice,
+    IReadOnlyList<ModSiteFixStepInfo> Steps);
+
+/// <summary>Итог чтения журнала (уже очищенного от секретов).</summary>
+public sealed record ModLogsResult(
+    string Source,
+    string? FilePath,
+    int TotalLinesReturned,
+    IReadOnlyList<string> Lines);
+
+/// <summary>Сводка по одной программе в журнале «Наблюдения».</summary>
+public sealed record ModWatchProgramSummary(
+    string Program,
+    int TotalConnections,
+    IReadOnlyList<string> TopDomains,
+    IReadOnlyList<string> TopAddresses,
+    IReadOnlyDictionary<string, int> ModeCounts);
+
+/// <summary>Итог чтения журнала «Наблюдения» (<c>runtime\watch.log</c>).</summary>
+public sealed record ModWatchResult(
+    bool LogExists,
+    int ReturnedEntries,
+    IReadOnlyList<string> Entries,
+    IReadOnlyList<ModWatchProgramSummary> ProgramSummaries);
+
+/// <summary>Сведения о сохранённом снимке настроек и правил.</summary>
+public sealed record ModSnapshotInfo(
+    string Id,
+    string Label,
+    DateTime CreatedAtUtc);
+
+/// <summary>Сведения об ожидающем подтверждения изменении с таймером автоотката.</summary>
+public sealed record ModPendingConfirmInfo(
+    string SnapshotId,
+    string Reason,
+    DateTime ExpiresAtUtc,
+    int SecondsRemaining);
+
+/// <summary>Временное изменение маршрута сервиса в фазе B A/B/A-теста.</summary>
+public sealed record ModAbaServiceChange(
+    string ServiceOrList,
+    string? PartName,
+    string Mode,
+    string? Recipe = null,
+    string? Server = null);
+
+/// <summary>Запрос на проведение атомарного A/B/A-теста с гарантированным откатом к A.</summary>
+public sealed record ModAbaTestRequest
+{
+    /// <summary>Человекочитаемое описание проверяемой гипотезы B.</summary>
+    public required string Hypothesis { get; init; }
+
+    /// <summary>Домены/сайты для сравнения (1..10). Можно оставить пустым, если включён <see cref="MeasureYoutube"/>.</summary>
+    public IReadOnlyList<string> Targets { get; init; } = [];
+
+    /// <summary>Сколько повторов пробы делать на каждой цели в каждой фазе (1..3).</summary>
+    public int Repeats { get; init; } = 1;
+
+    /// <summary>Режим пробы: auto, desync, tunnel.</summary>
+    public string ProbeMode { get; init; } = "auto";
+
+    /// <summary>Фиксировать ли IP-адреса, полученные в фазе A1, для фаз B и A2 (убирает шум DNS).</summary>
+    public bool PinResolvedIps { get; init; } = true;
+
+    /// <summary>Мерить ли узлы видео YouTube в каждой фазе.</summary>
+    public bool MeasureYoutube { get; init; }
+
+    /// <summary>Изменения настроек для фазы B (пресет, GameFilter, CaptureWidth, FakeSwap, DNS, режим, сервер и т. д.).</summary>
+    public ModSettingsPatch? SettingsPatchB { get; init; }
+
+    /// <summary>Временные пользовательские правила для фазы B.</summary>
+    public IReadOnlyList<ModSetRuleRequest> RuleChangesB { get; init; } = [];
+
+    /// <summary>Временные изменения маршрутов частей сервисов для фазы B.</summary>
+    public IReadOnlyList<ModAbaServiceChange> ServiceChangesB { get; init; } = [];
+
+    /// <summary>Пауза стабилизации после перезапуска движков, секунды (1..15).</summary>
+    public int WaitAfterRestartSeconds { get; init; } = 3;
+}
+
+/// <summary>Показатели одной цели в одной фазе A/B/A-теста.</summary>
+public sealed record ModAbaTargetPhaseResult(
+    string Host,
+    string? PinnedIp,
+    int Attempts,
+    int OpensCount,
+    double? MedianMs,
+    IReadOnlyList<string> Verdicts,
+    IReadOnlyList<string> Kinds);
+
+/// <summary>Сводка одной фазы (A1, B или A2) A/B/A-теста.</summary>
+public sealed record ModAbaPhaseResult(
+    string Phase,
+    DateTime StartedAtUtc,
+    IReadOnlyList<ModAbaTargetPhaseResult> Targets,
+    ModYoutubeCheckResult? Youtube);
+
+/// <summary>Итоговый отчёт A/B/A-теста (исходное состояние A всегда восстанавливается).</summary>
+public sealed record ModAbaTestResult
+{
+    /// <summary>Успешно ли завершён прогон (и выполнен откат).</summary>
+    public bool Ok { get; init; }
+
+    /// <summary>Проверяемая гипотеза.</summary>
+    public required string Hypothesis { get; init; }
+
+    /// <summary>Восстановлено ли исходное состояние A.</summary>
+    public bool RolledBackToA { get; init; }
+
+    /// <summary>Итоговый вывод: B_BETTER, B_WORSE, NO_DIFFERENCE, UNSTABLE_BASELINE, FAILED.</summary>
+    public required string Verdict { get; init; }
+
+    /// <summary>Подробное пояснение вердикта.</summary>
+    public required string Summary { get; init; }
+
+    /// <summary>Зафиксированные IP-адреса по хостам (если включён PinResolvedIps).</summary>
+    public IReadOnlyDictionary<string, string> PinnedIps { get; init; } = new Dictionary<string, string>();
+
+    /// <summary>Фаза A1 (до изменения).</summary>
+    public ModAbaPhaseResult? PhaseA1 { get; init; }
+
+    /// <summary>Фаза B (с применённым изменением).</summary>
+    public ModAbaPhaseResult? PhaseB { get; init; }
+
+    /// <summary>Фаза A2 (контрольный замер после отката к A).</summary>
+    public ModAbaPhaseResult? PhaseA2 { get; init; }
+
+    /// <summary>Ошибки/предупреждения во время прогона.</summary>
+    public IReadOnlyList<string> Warnings { get; init; } = [];
+}
+
+/// <summary>
+/// Полный безопасный фасад автоматизации NetZapret для модов: чтение состояния,
+/// диагностика, тестирование сети, A/B/A-тесты, управление правилами, программами,
+/// Game Filter, пресетами, фейками, DNS, серверами и движками.
+/// </summary>
+public interface IModAutomation
+{
+    // --- Чтение состояния и каталогов ---
+
+    /// <summary>Текущее состояние NetZapret, движков и нагрузки.</summary>
+    ModStatusSnapshot GetStatus();
+
+    /// <summary>Безопасный снимок настроек (без ссылок подписок и секретов).</summary>
+    ModSettingsSnapshot GetSettings();
+
+    /// <summary>Список всех доступных пресетов winws2.</summary>
+    IReadOnlyList<ModPresetInfo> ListPresets();
+
+    /// <summary>Каталог рецептов десинка.</summary>
+    IReadOnlyList<ModRecipeInfo> ListRecipes();
+
+    /// <summary>Слоты подделок пресета и доступные образцы фейков.</summary>
+    ModFakesCatalogInfo ListFakes(string? presetName = null);
+
+    /// <summary>Список серверов VPN из подписок и ключей (без секретов).</summary>
+    IReadOnlyList<ModServerInfo> ListServers();
+
+    /// <summary>Список доступных DNS-провайдеров.</summary>
+    IReadOnlyList<ModDnsProviderInfo> ListDnsProviders();
+
+    /// <summary>Доступные режимы шифрованного DNS (dnscrypt-proxy).</summary>
+    IReadOnlyList<string> ListDnsCryptModes();
+
+    /// <summary>Читает хвост журнала (supervisor, sing-box, winws2, tg-proxy, watch) с очисткой секретов.</summary>
+    ModLogsResult ReadLogs(string source, int maxLines = 120, string? filter = null);
+
+    /// <summary>Читает свежие записи «Наблюдения» и строит сводку по программам.</summary>
+    ModWatchResult ReadWatch(int maxEntries = 100, string? processFilter = null, string? hostFilter = null, string? modeFilter = null);
+
+    /// <summary>Снимок сетевого окружения (адаптеры, системный DNS, чужие VPN/обходы).</summary>
+    string GetNetworkSnapshot();
+
+    // --- Маршруты, правила, программы и свои списки ---
+
+    /// <summary>Список сервисов каталога и текущего маршрута каждой их части.</summary>
+    IReadOnlyList<ModServicePartInfo> ListServices(string? filter = null);
+
+    /// <summary>Список пользовательских правил из <c>rules.user.yaml</c> с их порядком.</summary>
+    IReadOnlyList<ModUserRuleInfo> ListUserRules();
+
+    /// <summary>Добавляет или изменяет пользовательское правило.</summary>
+    ModActionResult SetUserRule(ModSetRuleRequest request);
+
+    /// <summary>Удаляет пользовательское правило по индексу или паре «тип + значение».</summary>
+    ModActionResult RemoveUserRule(string? match = null, string? value = null, int? index = null);
+
+    /// <summary>Перемещает пользовательское правило в порядке вычисления.</summary>
+    ModActionResult MoveUserRule(int fromIndex, int toIndex);
+
+    /// <summary>Включает или выключает пользовательское правило по индексу.</summary>
+    ModActionResult ToggleUserRule(int index, bool? enabled = null);
+
+    /// <summary>Задаёт маршрут для части сервиса из каталога (или «default» для сброса).</summary>
+    ModActionResult SetServicePartRoute(string serviceOrList, string? partName, string mode, string? recipe = null, string? server = null);
+
+    /// <summary>Список маршрутов по программам (папок программ с доменами и адресами).</summary>
+    IReadOnlyList<ModProgramRouteInfo> ListProgramRoutes();
+
+    /// <summary>Создаёт маршрут по программе (два списка + автопополнение) и опционально задаёт режимы и начальные записи.</summary>
+    ModActionResult AddProgramRoute(
+        string programExe,
+        bool autoFill = true,
+        string? domainsMode = null,
+        string? addressesMode = null,
+        string? domainsRecipe = null,
+        string? server = null,
+        IReadOnlyList<string>? initialDomains = null,
+        IReadOnlyList<string>? initialAddresses = null);
+
+    /// <summary>Обновляет настройки и списки маршрута по программе.</summary>
+    ModActionResult UpdateProgramRoute(
+        string programExe,
+        bool? autoFill = null,
+        string? domainsMode = null,
+        string? addressesMode = null,
+        string? domainsRecipe = null,
+        string? server = null,
+        IReadOnlyList<string>? addDomains = null,
+        IReadOnlyList<string>? removeDomains = null,
+        IReadOnlyList<string>? addAddresses = null,
+        IReadOnlyList<string>? removeAddresses = null);
+
+    /// <summary>Удаляет маршрут по программе вместе с её списками.</summary>
+    ModActionResult RemoveProgramRoute(string programExe);
+
+    /// <summary>Список собственных списков из <c>config/lists/own/</c>.</summary>
+    IReadOnlyList<ModOwnListInfo> ListOwnLists();
+
+    /// <summary>Создаёт или обновляет собственный список и опционально назначает ему маршрут.</summary>
+    ModActionResult SaveOwnList(
+        string name,
+        IReadOnlyList<string> entries,
+        bool replace = false,
+        string? mode = null,
+        string? recipe = null,
+        string? server = null);
+
+    /// <summary>Удаляет собственный список и связанное правило.</summary>
+    ModActionResult RemoveOwnList(string name);
+
+    // --- Изменение настроек и пулов ---
+
+    /// <summary>Применяет частичное обновление настроек NetZapret (режим, пресет, Game Filter, DNS, VPN и др.).</summary>
+    ModActionResult UpdateSettings(ModSettingsPatch patch);
+
+    /// <summary>Создаёт или обновляет пул серверов Selective Routing.</summary>
+    ModActionResult SaveServerPool(string? poolId, string name, IReadOnlyList<string>? servers = null, string? preferredServer = null, bool clearPreferred = false);
+
+    /// <summary>Удаляет пул серверов Selective Routing.</summary>
+    ModActionResult RemoveServerPool(string poolId);
+
+    /// <summary>Исключает сервер из автоподбора или возвращает его обратно.</summary>
+    ModActionResult SetServerAutoPickExcluded(string serverTag, bool excluded);
+
+    // --- Диагностика и тестирование сети ---
+
+    /// <summary>Запускает полную диагностику NetZapret (<c>Doctor</c>).</summary>
+    ModDoctorReport RunDoctor();
+
+    /// <summary>Объясняет маршрут и путь DNS для домена, IP-адреса или имени программы.</summary>
+    ModWhereResult ExplainRoute(string target);
+
+    /// <summary>Проверяет доступность одного сайта (auto, direct, desync, tunnel или по фиксированному IP).</summary>
+    Task<ModProbeResult> ProbeSiteAsync(string host, string mode = "auto", string? pinnedIp = null, CancellationToken cancellationToken = default);
+
+    /// <summary>Пакетно проверяет список сайтов (до 20 шт.) с анализом общих почерков поломок.</summary>
+    Task<ModBatchProbeResult> ProbeBatchAsync(IReadOnlyList<string> hosts, string mode = "auto", CancellationToken cancellationToken = default);
+
+    /// <summary>Проверяет DNS: системные резолверы, подмену, (опционально) провайдеров и роутер.</summary>
+    Task<ModDnsCheckResult> CheckDnsAsync(bool surveyProviders = false, bool checkRouter = false, CancellationToken cancellationToken = default);
+
+    /// <summary>Мерит зарубежные узлы видео YouTube и считает/применяет рекомендации автонастройки.</summary>
+    Task<ModYoutubeCheckResult> CheckYoutubeAsync(bool computeAutoTune = true, bool applyAutoTune = false, CancellationToken cancellationToken = default);
+
+    /// <summary>Одиночно проверяет выбранный сервер VPN через <c>health-in</c> (с защитой от залпов).</summary>
+    Task<ModServerProbeResult> CheckServerAsync(string serverTag, CancellationToken cancellationToken = default);
+
+    /// <summary>Замеряет скорость интернета (напрямую или через туннель).</summary>
+    Task<ModSpeedTestResult> RunSpeedTestAsync(bool throughTunnel = false, int seconds = 5, CancellationToken cancellationToken = default);
+
+    /// <summary>Запускает штатный автоподбор маршрута сайта (<c>SiteFixer</c>).</summary>
+    Task<ModSiteFixResult> FixSiteAsync(string hostOrUrl, bool apply = false, CancellationToken cancellationToken = default);
+
+    // --- Движки, снимки, автооткат и A/B/A-тесты ---
+
+    /// <summary>Запускает движки NetZapret через общую очередь <c>EngineControl</c>.</summary>
+    Task<ModActionResult> StartEnginesAsync(string reason, CancellationToken cancellationToken = default);
+
+    /// <summary>Останавливает движки NetZapret.</summary>
+    Task<ModActionResult> StopEnginesAsync(string reason, CancellationToken cancellationToken = default);
+
+    /// <summary>Перезапускает движки NetZapret.</summary>
+    Task<ModActionResult> RestartEnginesAsync(string reason, CancellationToken cancellationToken = default);
+
+    /// <summary>Сохраняет снимок настроек, правил и своих списков для последующего отката.</summary>
+    ModSnapshotInfo CreateSnapshot(string label);
+
+    /// <summary>Возвращает список сохранённых снимков.</summary>
+    IReadOnlyList<ModSnapshotInfo> ListSnapshots();
+
+    /// <summary>Откатывает настройки и правила к указанному (или последнему) снимку.</summary>
+    Task<ModActionResult> RollbackSnapshotAsync(string? snapshotId = null, bool restartEngines = true, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Запускает таймер автоотката: если <see cref="ConfirmPendingChange"/> не будет вызван
+    /// за <paramref name="timeoutSeconds"/>, хост сам откатит настройки к <paramref name="snapshotId"/>
+    /// и перезапустит движки.
+    /// </summary>
+    ModPendingConfirmInfo ArmAutoRollback(string snapshotId, string reason, int timeoutSeconds = 90);
+
+    /// <summary>Возвращает активный таймер автоотката или <c>null</c>.</summary>
+    ModPendingConfirmInfo? GetPendingConfirmation();
+
+    /// <summary>Подтверждает изменения и отменяет таймер автоотката.</summary>
+    ModActionResult ConfirmPendingChange();
+
+    /// <summary>Проводит атомарный A/B/A-тест (A1 → B → откат к A → A2) с фиксацией IP и гарантированным откатом.</summary>
+    Task<ModAbaTestResult> RunAbaTestAsync(ModAbaTestRequest request, CancellationToken cancellationToken = default);
+}

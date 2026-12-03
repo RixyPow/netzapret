@@ -1,0 +1,1134 @@
+using System.Text.Encodings.Web;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using NetZapret.ModApi;
+
+namespace NetZapret.McpMod;
+
+/// <summary>Запись о вызове инструмента MCP для журнала в окне NetZapret.</summary>
+public sealed record McpCallRecord(
+    DateTime Timestamp,
+    string Method,
+    string? ToolName,
+    bool Ok,
+    long DurationMs,
+    string Summary);
+
+/// <summary>Уровень требуемых прав для MCP-инструмента.</summary>
+public enum McpScope
+{
+    Read,
+    NetworkTest,
+    Control,
+}
+
+/// <summary>
+/// Обработчик протокола MCP (JSON-RPC 2.0, спецификация 2025-03-26 / 2024-11-05)
+/// поверх <see cref="IModAutomation"/>.
+/// </summary>
+public sealed class McpProtocolHandler
+{
+    public const string ProtocolVersion = "2025-03-26";
+
+    private static readonly JsonSerializerOptions JsonOut = new()
+    {
+        WriteIndented = false,
+        Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
+        PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
+    };
+
+    private static readonly string AgentInstructions = """
+        Ты подключён к NetZapret на Windows через официальный MCP-мод.
+        Правила безопасной и точной диагностики и починки:
+        1. Сперва собери факты: вызови get_status, where (для домена/IP/программы), run_doctor и probe_site.
+        2. Если не работает приложение или игра — посмотри get_watch (журнал «Наблюдения»), чтобы увидеть реальные домены и голые IP, к которым оно стучится.
+        3. Правила по программе:
+           - В режиме «Гибрид» (Selective) правило process в sing-box не видит голые IP мимо TUN. Поэтому для игр и программ предпочтительно использовать add_program_route / update_program_route — это «папка программы» с двумя списками (домены и адреса) и автопополнением по «Наблюдению», работающая при любом перехвате.
+           - Обычное правило set_user_rule(match="process") полезно в полном «Туннеле» (ProxyAll / ProxyStrict).
+        4. Не угадывай пресеты, Game Filter, фейки или маршруты вслепую — проверяй гипотезы через aba_test (атомарный A1 → B → откат к A → A2 с фиксацией IP и гарантированным откатом).
+        5. Изменения делай по одному; после изменения настроек/правил вызови control_engines(action="restart") и перепроверь сайт через probe_site.
+        6. Если включена защита автоотката (AutoRollbackGuard), после рискованной правки и перезапуска обязательно проверь, что связь жива, и вызови confirm_change — иначе NetZapret сам откатит настройки.
+        7. Не дергай check_server пачками по десятку серверов подряд и не меняй рабочие маршруты, не относящиеся к проблеме пользователя.
+        """;
+
+    private readonly IModAutomation _api;
+    private readonly Func<McpSettings> _getSettings;
+    private readonly Action<McpCallRecord>? _onCall;
+    private readonly string _hostVersion;
+
+    public McpProtocolHandler(
+        IModAutomation api,
+        Func<McpSettings> getSettings,
+        string hostVersion = "1.0",
+        Action<McpCallRecord>? onCall = null)
+    {
+        _api = api;
+        _getSettings = getSettings;
+        _hostVersion = hostVersion;
+        _onCall = onCall;
+    }
+
+    /// <summary>
+    /// Обрабатывает одно JSON-RPC сообщение (объект или пакет) и возвращает JSON ответа
+    /// либо <c>null</c> для уведомлений без <c>id</c>.
+    /// </summary>
+    public async Task<string?> HandleJsonAsync(string requestJson, CancellationToken cancellationToken)
+    {
+        JsonNode? root;
+        try
+        {
+            root = JsonNode.Parse(requestJson);
+        }
+        catch (JsonException ex)
+        {
+            return ErrorResponse(null, -32700, "Некорректный JSON: " + ex.Message).ToJsonString(JsonOut);
+        }
+
+        if (root is JsonArray batch)
+        {
+            var responses = new JsonArray();
+            foreach (var item in batch)
+            {
+                if (item is JsonObject obj)
+                {
+                    var resp = await HandleSingleAsync(obj, cancellationToken).ConfigureAwait(false);
+                    if (resp is not null)
+                        responses.Add(resp);
+                }
+            }
+
+            return responses.Count == 0 ? null : responses.ToJsonString(JsonOut);
+        }
+
+        if (root is JsonObject single)
+        {
+            var resp = await HandleSingleAsync(single, cancellationToken).ConfigureAwait(false);
+            return resp?.ToJsonString(JsonOut);
+        }
+
+        return ErrorResponse(null, -32600, "Ожидался JSON-RPC объект или массив.").ToJsonString(JsonOut);
+    }
+
+    private async Task<JsonObject?> HandleSingleAsync(JsonObject req, CancellationToken cancellationToken)
+    {
+        var id = req["id"]?.DeepClone();
+        var method = req["method"]?.GetValue<string>();
+        var paramsObj = req["params"] as JsonObject;
+
+        if (string.IsNullOrWhiteSpace(method))
+            return id is null ? null : ErrorResponse(id, -32600, "Отсутствует поле method.");
+
+        // Уведомления (без id) не требуют ответа.
+        if (method.StartsWith("notifications/", StringComparison.Ordinal))
+            return null;
+
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+
+        try
+        {
+            JsonNode? result = method switch
+            {
+                "initialize" => HandleInitialize(),
+                "ping" => new JsonObject(),
+                "tools/list" => HandleToolsList(),
+                "tools/call" => await HandleToolCallAsync(paramsObj, cancellationToken).ConfigureAwait(false),
+                "resources/list" => HandleResourcesList(),
+                "resources/read" => HandleResourcesRead(paramsObj),
+                "prompts/list" => HandlePromptsList(),
+                "prompts/get" => HandlePromptsGet(paramsObj),
+                _ => null,
+            };
+
+            sw.Stop();
+
+            if (result is null)
+            {
+                _onCall?.Invoke(new McpCallRecord(DateTime.Now, method, null, false, sw.ElapsedMilliseconds, "неизвестный метод"));
+                return id is null ? null : ErrorResponse(id, -32601, $"Метод «{method}» не поддерживается.");
+            }
+
+            if (method != "tools/call")
+                _onCall?.Invoke(new McpCallRecord(DateTime.Now, method, null, true, sw.ElapsedMilliseconds, "ок"));
+
+            return id is null
+                ? null
+                : new JsonObject
+                {
+                    ["jsonrpc"] = "2.0",
+                    ["id"] = id,
+                    ["result"] = result,
+                };
+        }
+        catch (OperationCanceledException)
+        {
+            sw.Stop();
+            _onCall?.Invoke(new McpCallRecord(DateTime.Now, method, null, false, sw.ElapsedMilliseconds, "отменено"));
+            return id is null ? null : ErrorResponse(id, -32000, "Операция отменена.");
+        }
+        catch (Exception ex)
+        {
+            sw.Stop();
+            var msg = ex.GetBaseException().Message;
+            _onCall?.Invoke(new McpCallRecord(DateTime.Now, method, null, false, sw.ElapsedMilliseconds, msg));
+            return id is null ? null : ErrorResponse(id, -32603, msg);
+        }
+    }
+
+    private JsonObject HandleInitialize() => new()
+    {
+        ["protocolVersion"] = ProtocolVersion,
+        ["capabilities"] = new JsonObject
+        {
+            ["tools"] = new JsonObject { ["listChanged"] = false },
+            ["resources"] = new JsonObject { ["subscribe"] = false, ["listChanged"] = false },
+            ["prompts"] = new JsonObject { ["listChanged"] = false },
+        },
+        ["serverInfo"] = new JsonObject
+        {
+            ["name"] = "netzapret-mcp",
+            ["version"] = "1.0.0",
+            ["title"] = $"NetZapret {_hostVersion} MCP",
+        },
+        ["instructions"] = AgentInstructions,
+    };
+
+    // -------------------------------------------------------------------------
+    // Каталог инструментов
+    // -------------------------------------------------------------------------
+
+    private JsonObject HandleToolsList()
+    {
+        var tools = new JsonArray
+        {
+            // Чтение и диагностика
+            ToolDef("get_status", "Текущее состояние NetZapret: режим, пресет, Game Filter, DNS, активный сервер VPN, службы супервизора и нагрузка CPU/RAM.", EmptySchema()),
+            ToolDef("get_settings", "Полный безопасный снимок настроек NetZapret (без ссылок подписок и секретов).", EmptySchema()),
+            ToolDef("run_doctor", "Полная диагностика NetZapret (Doctor): права, движки, десинк, правила, конфиг туннеля, чужие VPN, hosts, браузеры, супервизор.", EmptySchema()),
+            ToolDef("where", "Объясняет, по какому правилу и через какой DNS пойдёт домен, IP-адрес или имя программы.", Schema(
+                ("target", "string", "Домен (discord.com), IP-адрес или имя программы (game.exe)", true))),
+            ToolDef("list_services", "Список сервисов и их частей из каталога маршрутов с текущим режимом, рецептом, пулом и заводским значением.", Schema(
+                ("filter", "string", "Необязательный фильтр по имени сервиса, части или списку", false))),
+            ToolDef("list_user_rules", "Список пользовательских правил из rules.user.yaml в порядке вычисления (с индексами).", EmptySchema()),
+            ToolDef("list_program_routes", "Список маршрутов по программам («папки программ» с автопополнением доменов и адресов).", EmptySchema()),
+            ToolDef("list_own_lists", "Список собственных пользовательских списков из config/lists/own/.", EmptySchema()),
+            ToolDef("list_presets_and_recipes", "Список всех пресетов winws2, каталога рецептов десинка и слотов/образцов фейков.", Schema(
+                ("presetName", "string", "Необязательное имя пресета для чтения слотов фейков (по умолчанию текущий)", false),
+                ("includeFakes", "boolean", "Включить ли список слотов и образцов подделок (по умолчанию true)", false))),
+            ToolDef("list_servers_and_dns", "Список серверов VPN (без ключей), пулов Selective Routing, DNS-провайдеров и режимов DnsCrypt.", EmptySchema()),
+            ToolDef("get_logs", "Читает хвост журнала (очищенный от секретов).", Schema(
+                ("source", "string", "Источник: supervisor, sing-box, winws2, tg-proxy, watch", true),
+                ("maxLines", "integer", "Сколько строк вернуть (1..500, по умолчанию 120)", false),
+                ("filter", "string", "Необязательная подстрока для фильтрации", false))),
+            ToolDef("get_watch", "Читает свежие записи «Наблюдения» (watch.log) и строит сводку по программам, их доменам и IP.", Schema(
+                ("maxEntries", "integer", "Сколько строк вернуть (1..500, по умолчанию 100)", false),
+                ("processFilter", "string", "Фильтр по имени программы (например, discord.exe)", false),
+                ("hostFilter", "string", "Фильтр по домену или IP", false),
+                ("modeFilter", "string", "Фильтр по режиму маршрута", false))),
+            ToolDef("get_network_snapshot", "Снимок сетевого окружения Windows: чужие обходы WinDivert, другие VPN, системный прокси, адаптеры, DNS, маршруты, порты.", EmptySchema()),
+
+            // Тестирование сети и A/B/A
+            ToolDef("probe_site", "Сетевая проба сайта: TCP, TLS, HTTP/Data, QUIC, ECH, DNS-подмена, IP пробы и почерки поломок (Signatures).", Schema(
+                ("host", "string", "Домен или URL сайта", true),
+                ("mode", "string", "Путь пробы: auto (по правилам), direct (мимо всего), desync (через десинк), tunnel (через VPN health-in)", false),
+                ("pinnedIp", "string", "Необязательный фиксированный IPv4/IPv6 для пробы строго к этому узлу", false))),
+            ToolDef("probe_batch", "Пакетная проверка до 20 сайтов с поиском общих почерков поломок.", SchemaArray("hosts", "Список доменов для проверки (1..20)", true, ("mode", "string", "auto, direct, desync или tunnel", false))),
+            ToolDef("check_dns", "Проверка системного DNS на подмену и (опционально) замер провайдеров DoH/DoT/UDP и DNS роутера.", Schema(
+                ("surveyProviders", "boolean", "Проверить доступность и задержку всех DNS-провайдеров (занимает ~5-10 с)", false),
+                ("checkRouter", "boolean", "Проверить DNS роутера на подмену", false))),
+            ToolDef("check_youtube", "Замер зарубежных узлов видео YouTube (TCP и QUIC) и расчёт/применение автонастройки YouTube.", Schema(
+                ("computeAutoTune", "boolean", "Посчитать рекомендации YoutubeTuner (по умолчанию true)", false),
+                ("applyAutoTune", "boolean", "Сразу сохранить рекомендованную настройку YouTube в settings (требует права управления)", false))),
+            ToolDef("check_server", "Одиночная проверка одного сервера VPN через health-in (возвращает задержку, страну и выходной IP; защита от залпов).", Schema(
+                ("serverTag", "string", "Точный тег сервера из list_servers_and_dns", true))),
+            ToolDef("speed_test", "Замер скорости интернета (Cloudflare, 4 потока): пинг, джиттер, скачивание, отдача.", Schema(
+                ("throughTunnel", "boolean", "Мерить через туннель VPN (расходует трафик подписки!)", false),
+                ("seconds", "integer", "Длительность фаз скачивания/отдачи (3..10 с, по умолчанию 5)", false))),
+            ToolDef("fix_site", "Штатный автоподбор маршрута сайта (SiteFixer): пробует прямой путь, рецепты десинка, VPN и пины.", Schema(
+                ("host", "string", "Домен или URL", true),
+                ("apply", "boolean", "Сразу записать найденный маршрут (true — требует права управления; false — только подбор)", false))),
+            ToolDef("aba_test", "Атомарный A/B/A-тест: замер A1 (с фиксацией IP) → применение гипотезы B и перезапуск → замер B → гарантированный откат к A → контрольный замер A2. Поддерживает любые настройки (пресет, Game Filter, CaptureWidth, FakeSwap, режим, сервер, DNS), временные правила и YouTube.", BuildAbaSchema()),
+
+            // Управление правилами, программами, настройками и движками
+            ToolDef("set_user_rule", "Добавляет или изменяет пользовательское правило в rules.user.yaml (домен, программа/процесс, IP/CIDR, hostlist, ipset).", Schema(
+                ("match", "string", "Тип: domain, process, ip, hostlist, ipset", true),
+                ("value", "string", "Значение: домен (example.com или *.example.com), имя exe, IP/CIDR или путь к списку", true),
+                ("mode", "string", "Режим: proxy (vpn), desync, direct, off", true),
+                ("recipe", "string", "Идентификатор рецепта десинка из каталога (только для desync)", false),
+                ("server", "string", "Тег сервера или пул pool:<id> (только для proxy)", false),
+                ("before", "string", "Значение более широкого правила того же типа, перед которым встать", false))),
+            ToolDef("remove_user_rule", "Удаляет пользовательское правило по индексу из list_user_rules или по паре match + value.", Schema(
+                ("index", "integer", "Индекс правила в rules.user.yaml", false),
+                ("match", "string", "Тип правила (если не указан index)", false),
+                ("value", "string", "Значение правила (если не указан index)", false))),
+            ToolDef("move_user_rule", "Меняет порядок пользовательского правила в rules.user.yaml.", Schema(
+                ("fromIndex", "integer", "Текущий индекс", true),
+                ("toIndex", "integer", "Новый индекс", true))),
+            ToolDef("toggle_user_rule", "Временно включает или выключает пользовательское правило (enabled: true/false).", Schema(
+                ("index", "integer", "Индекс правила", true),
+                ("enabled", "boolean", "Целевое состояние (если не задано — инвертирует)", false))),
+            ToolDef("set_service_route", "Меняет маршрут части сервиса из каталога (Discord, YouTube, Telegram, игры и др.) или сбрасывает к заводскому ('default').", Schema(
+                ("serviceOrList", "string", "Название сервиса (например 'Discord') или путь к списку ('config/lists/discord-media.txt')", true),
+                ("partName", "string", "Название части сервиса (например 'Голос'), если указано имя сервиса", false),
+                ("mode", "string", "proxy, desync, direct, off или default (сброс)", true),
+                ("recipe", "string", "Рецепт десинка (для desync)", false),
+                ("server", "string", "Пул pool:<id> или тег сервера (для proxy)", false))),
+            ToolDef("add_program_route", "Создаёт маршрут по программе («папка программы»): два списка (домены и адреса) + автопополнение по «Наблюдению», работает и в «Гибриде», и в «Туннеле».", BuildProgramRouteSchema(isAdd: true)),
+            ToolDef("update_program_route", "Обновляет маршрут программы: автопополнение, режимы доменов/адресов, добавление и удаление доменов/IP.", BuildProgramRouteSchema(isAdd: false)),
+            ToolDef("remove_program_route", "Удаляет маршрут программы вместе с её списками.", Schema(
+                ("program", "string", "Имя файла программы (например, game.exe)", true))),
+            ToolDef("save_own_list", "Создаёт или обновляет собственный список доменов/адресов в config/lists/own/ и опционально назначает ему маршрут.", BuildOwnListSchema()),
+            ToolDef("remove_own_list", "Удаляет собственный список и его правило.", Schema(
+                ("name", "string", "Название списка", true))),
+            ToolDef("update_settings", "Изменяет любые настройки NetZapret: режим работы, выключатели движков, пресет winws2, Game Filter, ширину перехвата (CaptureWidth), подмены фейков (FakeSwap), автонастройку YouTube, DNS/DnsCrypt/роутер/DnsLeakGuard, сервер VPN/WARP/KillSwitch/TlsFragment/RealityMlkem/FakeIpMemory/SelectiveRouting, локальный прокси, TG Proxy и автопополнение игр/голоса.", BuildSettingsPatchSchema()),
+            ToolDef("manage_server_pool", "Создаёт, обновляет или удаляет пул серверов Selective Routing, либо исключает сервер из автоподбора.", BuildPoolSchema()),
+            ToolDef("control_engines", "Запускает, останавливает или перезапускает движки NetZapret через общую очередь EngineControl.", Schema(
+                ("action", "string", "start, stop или restart", true),
+                ("reason", "string", "Краткая причина для журнала", false))),
+            ToolDef("manage_snapshots", "Управление снимками конфигурации и защитой автоотката: создать снимок, получить список, откатиться, подтвердить изменения или проверить активный таймер.", Schema(
+                ("action", "string", "create, list, rollback, confirm, status", true),
+                ("label", "string", "Подпись снимка (для action=create)", false),
+                ("snapshotId", "string", "ID снимка (для action=rollback; если не задан — последний)", false),
+                ("restartEngines", "boolean", "Перезапустить ли движки после отката (по умолчанию true)", false))),
+        };
+
+        return new JsonObject { ["tools"] = tools };
+    }
+
+    // -------------------------------------------------------------------------
+    // Исполнение инструментов
+    // -------------------------------------------------------------------------
+
+    private async Task<JsonObject> HandleToolCallAsync(JsonObject? p, CancellationToken cancellationToken)
+    {
+        var name = p?["name"]?.GetValue<string>()?.Trim();
+        var args = p?["arguments"] as JsonObject ?? new JsonObject();
+
+        if (string.IsNullOrWhiteSpace(name))
+            return ToolError("Не указано имя инструмента.");
+
+        var scope = GetToolScope(name, args);
+        var settings = _getSettings();
+
+        if (!IsScopeAllowed(scope, settings, out var denyMessage))
+        {
+            _onCall?.Invoke(new McpCallRecord(DateTime.Now, "tools/call", name, false, 0, "запрещено правами"));
+            return ToolError(denyMessage);
+        }
+
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+
+        try
+        {
+            object payload = name switch
+            {
+                // Чтение и диагностика
+                "get_status" => _api.GetStatus(),
+                "get_settings" => _api.GetSettings(),
+                "run_doctor" => _api.RunDoctor(),
+                "where" => _api.ExplainRoute(Str(args, "target") ?? string.Empty),
+                "list_services" => _api.ListServices(Str(args, "filter")),
+                "list_user_rules" => _api.ListUserRules(),
+                "list_program_routes" => _api.ListProgramRoutes(),
+                "list_own_lists" => _api.ListOwnLists(),
+                "list_presets_and_recipes" => new
+                {
+                    presets = _api.ListPresets(),
+                    recipes = _api.ListRecipes(),
+                    fakes = Bool(args, "includeFakes") != false ? _api.ListFakes(Str(args, "presetName")) : null,
+                },
+                "list_servers_and_dns" => new
+                {
+                    servers = _api.ListServers(),
+                    pools = _api.GetSettings().Pools,
+                    selectiveRouting = _api.GetSettings().SelectiveRouting,
+                    dnsProviders = _api.ListDnsProviders(),
+                    dnsCryptModes = _api.ListDnsCryptModes(),
+                },
+                "get_logs" => _api.ReadLogs(
+                    Str(args, "source") ?? "supervisor",
+                    Int(args, "maxLines") ?? 120,
+                    Str(args, "filter")),
+                "get_watch" => _api.ReadWatch(
+                    Int(args, "maxEntries") ?? 100,
+                    Str(args, "processFilter"),
+                    Str(args, "hostFilter"),
+                    Str(args, "modeFilter")),
+                "get_network_snapshot" => new { snapshot = _api.GetNetworkSnapshot() },
+
+                // Тестирование сети и A/B/A
+                "probe_site" => await _api.ProbeSiteAsync(
+                    Str(args, "host") ?? string.Empty,
+                    Str(args, "mode") ?? "auto",
+                    Str(args, "pinnedIp"),
+                    cancellationToken).ConfigureAwait(false),
+                "probe_batch" => await _api.ProbeBatchAsync(
+                    StrList(args, "hosts"),
+                    Str(args, "mode") ?? "auto",
+                    cancellationToken).ConfigureAwait(false),
+                "check_dns" => await _api.CheckDnsAsync(
+                    Bool(args, "surveyProviders") == true,
+                    Bool(args, "checkRouter") == true,
+                    cancellationToken).ConfigureAwait(false),
+                "check_youtube" => await _api.CheckYoutubeAsync(
+                    Bool(args, "computeAutoTune") != false,
+                    Bool(args, "applyAutoTune") == true,
+                    cancellationToken).ConfigureAwait(false),
+                "check_server" => await _api.CheckServerAsync(
+                    Str(args, "serverTag") ?? string.Empty,
+                    cancellationToken).ConfigureAwait(false),
+                "speed_test" => await _api.RunSpeedTestAsync(
+                    Bool(args, "throughTunnel") == true,
+                    Int(args, "seconds") ?? 5,
+                    cancellationToken).ConfigureAwait(false),
+                "fix_site" => await _api.FixSiteAsync(
+                    Str(args, "host") ?? string.Empty,
+                    Bool(args, "apply") == true,
+                    cancellationToken).ConfigureAwait(false),
+                "aba_test" => await _api.RunAbaTestAsync(ParseAbaRequest(args), cancellationToken).ConfigureAwait(false),
+
+                // Управление
+                "set_user_rule" => WrapWithSnapshot("set_user_rule", settings, armRollback: false, () => _api.SetUserRule(ParseRuleRequest(args))),
+                "remove_user_rule" => WrapWithSnapshot("remove_user_rule", settings, armRollback: false, () => _api.RemoveUserRule(Str(args, "match"), Str(args, "value"), Int(args, "index"))),
+                "move_user_rule" => WrapWithSnapshot("move_user_rule", settings, armRollback: false, () => _api.MoveUserRule(Int(args, "fromIndex") ?? -1, Int(args, "toIndex") ?? -1)),
+                "toggle_user_rule" => WrapWithSnapshot("toggle_user_rule", settings, armRollback: false, () => _api.ToggleUserRule(Int(args, "index") ?? -1, Bool(args, "enabled"))),
+                "set_service_route" => WrapWithSnapshot("set_service_route", settings, armRollback: false, () => _api.SetServicePartRoute(
+                    Str(args, "serviceOrList") ?? string.Empty,
+                    Str(args, "partName"),
+                    Str(args, "mode") ?? string.Empty,
+                    Str(args, "recipe"),
+                    Str(args, "server"))),
+                "add_program_route" => WrapWithSnapshot("add_program_route", settings, armRollback: false, () => _api.AddProgramRoute(
+                    Str(args, "program") ?? string.Empty,
+                    Bool(args, "autoFill") != false,
+                    Str(args, "domainsMode"),
+                    Str(args, "addressesMode"),
+                    Str(args, "domainsRecipe"),
+                    Str(args, "server"),
+                    StrList(args, "initialDomains"),
+                    StrList(args, "initialAddresses"))),
+                "update_program_route" => WrapWithSnapshot("update_program_route", settings, armRollback: false, () => _api.UpdateProgramRoute(
+                    Str(args, "program") ?? string.Empty,
+                    Bool(args, "autoFill"),
+                    Str(args, "domainsMode"),
+                    Str(args, "addressesMode"),
+                    Str(args, "domainsRecipe"),
+                    Str(args, "server"),
+                    StrList(args, "addDomains"),
+                    StrList(args, "removeDomains"),
+                    StrList(args, "addAddresses"),
+                    StrList(args, "removeAddresses"))),
+                "remove_program_route" => WrapWithSnapshot("remove_program_route", settings, armRollback: false, () => _api.RemoveProgramRoute(Str(args, "program") ?? string.Empty)),
+                "save_own_list" => WrapWithSnapshot("save_own_list", settings, armRollback: false, () => _api.SaveOwnList(
+                    Str(args, "name") ?? string.Empty,
+                    StrList(args, "entries"),
+                    Bool(args, "replace") == true,
+                    Str(args, "mode"),
+                    Str(args, "recipe"),
+                    Str(args, "server"))),
+                "remove_own_list" => WrapWithSnapshot("remove_own_list", settings, armRollback: false, () => _api.RemoveOwnList(Str(args, "name") ?? string.Empty)),
+                "update_settings" => WrapWithSnapshot("update_settings", settings, armRollback: IsRiskySettingsPatch(args), () => _api.UpdateSettings(ParseSettingsPatch(args))),
+                "manage_server_pool" => HandleManagePool(args, settings),
+                "control_engines" => await HandleControlEnginesAsync(args, settings, cancellationToken).ConfigureAwait(false),
+                "manage_snapshots" => await HandleManageSnapshotsAsync(args, cancellationToken).ConfigureAwait(false),
+
+                _ => throw new InvalidOperationException($"Неизвестный инструмент «{name}»."),
+            };
+
+            sw.Stop();
+            var jsonText = JsonSerializer.Serialize(payload, JsonOut);
+            _onCall?.Invoke(new McpCallRecord(DateTime.Now, "tools/call", name, true, sw.ElapsedMilliseconds, "ок"));
+
+            return new JsonObject
+            {
+                ["content"] = new JsonArray
+                {
+                    new JsonObject
+                    {
+                        ["type"] = "text",
+                        ["text"] = jsonText,
+                    },
+                },
+                ["isError"] = false,
+            };
+        }
+        catch (Exception ex)
+        {
+            sw.Stop();
+            var msg = ex.GetBaseException().Message;
+            _onCall?.Invoke(new McpCallRecord(DateTime.Now, "tools/call", name, false, sw.ElapsedMilliseconds, msg));
+            return ToolError(msg);
+        }
+    }
+
+    private object WrapWithSnapshot(string actionName, McpSettings settings, bool armRollback, Func<ModActionResult> execute)
+    {
+        var snap = _api.CreateSnapshot($"MCP: {actionName}");
+        var result = execute();
+
+        ModPendingConfirmInfo? pending = null;
+        if (result.Ok && armRollback && settings.AutoRollbackGuard)
+            pending = _api.ArmAutoRollback(snap.Id, $"MCP: {actionName}", settings.AutoRollbackSeconds);
+
+        return new
+        {
+            result.Ok,
+            result.Message,
+            result.NeedsRestart,
+            snapshotId = snap.Id,
+            pendingAutoRollback = pending,
+            hint = pending is not null
+                ? $"Взведён автооткат через {pending.SecondsRemaining} с. После перезапуска движков и проверки связи вызовите manage_snapshots(action=\"confirm\")."
+                : null,
+        };
+    }
+
+    private object HandleManagePool(JsonObject args, McpSettings settings)
+    {
+        var action = (Str(args, "action") ?? "save").Trim().ToLowerInvariant();
+        return action switch
+        {
+            "save" or "create" or "update" => WrapWithSnapshot("manage_server_pool:save", settings, armRollback: false, () => _api.SaveServerPool(
+                Str(args, "poolId"),
+                Str(args, "name") ?? string.Empty,
+                args.ContainsKey("servers") ? StrList(args, "servers") : null,
+                Str(args, "preferredServer"),
+                Bool(args, "clearPreferred") == true)),
+            "remove" or "delete" => WrapWithSnapshot("manage_server_pool:remove", settings, armRollback: false, () => _api.RemoveServerPool(Str(args, "poolId") ?? string.Empty)),
+            "exclude_server" => WrapWithSnapshot("manage_server_pool:exclude", settings, armRollback: false, () => _api.SetServerAutoPickExcluded(Str(args, "serverTag") ?? string.Empty, true)),
+            "include_server" => WrapWithSnapshot("manage_server_pool:include", settings, armRollback: false, () => _api.SetServerAutoPickExcluded(Str(args, "serverTag") ?? string.Empty, false)),
+            _ => new ModActionResult(false, $"Неизвестное действие «{action}». Доступно: save, remove, exclude_server, include_server."),
+        };
+    }
+
+    private async Task<object> HandleControlEnginesAsync(JsonObject args, McpSettings settings, CancellationToken cancellationToken)
+    {
+        var action = (Str(args, "action") ?? string.Empty).Trim().ToLowerInvariant();
+        var reason = Str(args, "reason") ?? "команда ИИ-агента";
+
+        ModPendingConfirmInfo? pending = _api.GetPendingConfirmation();
+        if (action == "restart" && settings.AutoRollbackGuard && pending is null)
+        {
+            var latest = _api.ListSnapshots().FirstOrDefault();
+            if (latest is not null && (DateTime.UtcNow - latest.CreatedAtUtc) < TimeSpan.FromMinutes(10))
+                pending = _api.ArmAutoRollback(latest.Id, "MCP: перезапуск движков", settings.AutoRollbackSeconds);
+        }
+
+        ModActionResult res = action switch
+        {
+            "start" => await _api.StartEnginesAsync(reason, cancellationToken).ConfigureAwait(false),
+            "stop" => await _api.StopEnginesAsync(reason, cancellationToken).ConfigureAwait(false),
+            "restart" => await _api.RestartEnginesAsync(reason, cancellationToken).ConfigureAwait(false),
+            _ => new ModActionResult(false, $"Неизвестное действие «{action}». Доступно: start, stop, restart."),
+        };
+
+        return new
+        {
+            res.Ok,
+            res.Message,
+            pendingAutoRollback = _api.GetPendingConfirmation(),
+        };
+    }
+
+    private async Task<object> HandleManageSnapshotsAsync(JsonObject args, CancellationToken cancellationToken)
+    {
+        var action = (Str(args, "action") ?? "list").Trim().ToLowerInvariant();
+        return action switch
+        {
+            "create" => _api.CreateSnapshot(Str(args, "label") ?? "MCP снимок"),
+            "list" => new { snapshots = _api.ListSnapshots(), pending = _api.GetPendingConfirmation() },
+            "status" => new { pending = _api.GetPendingConfirmation() },
+            "confirm" => _api.ConfirmPendingChange(),
+            "rollback" => await _api.RollbackSnapshotAsync(
+                Str(args, "snapshotId"),
+                Bool(args, "restartEngines") != false,
+                cancellationToken).ConfigureAwait(false),
+            _ => new ModActionResult(false, $"Неизвестное действие «{action}». Доступно: create, list, status, confirm, rollback."),
+        };
+    }
+
+    // -------------------------------------------------------------------------
+    // Ресурсы и промпты MCP
+    // -------------------------------------------------------------------------
+
+    private JsonObject HandleResourcesList() => new()
+    {
+        ["resources"] = new JsonArray
+        {
+            ResourceDef("netzapret://status", "Состояние NetZapret", "Текущий режим, пресет, движки и нагрузка."),
+            ResourceDef("netzapret://settings", "Настройки NetZapret", "Безопасный снимок настроек без секретов."),
+            ResourceDef("netzapret://rules/user", "Пользовательские правила", "Содержимое rules.user.yaml в порядке вычисления."),
+            ResourceDef("netzapret://routes/programs", "Маршруты программ", "Папки программ и их списки доменов/адресов."),
+            ResourceDef("netzapret://logs/supervisor", "Журнал супервизора", "Последние 100 строк supervisor.log (без секретов)."),
+        },
+    };
+
+    private JsonObject HandleResourcesRead(JsonObject? p)
+    {
+        var settings = _getSettings();
+        if (!settings.AllowReadAndDiagnostics)
+            throw new InvalidOperationException("Чтение и диагностика отключены в настройках мода MCP.");
+
+        var uri = p?["uri"]?.GetValue<string>() ?? string.Empty;
+        object data = uri switch
+        {
+            "netzapret://status" => _api.GetStatus(),
+            "netzapret://settings" => _api.GetSettings(),
+            "netzapret://rules/user" => _api.ListUserRules(),
+            "netzapret://routes/programs" => _api.ListProgramRoutes(),
+            "netzapret://logs/supervisor" => _api.ReadLogs("supervisor", 100),
+            _ => throw new InvalidOperationException($"Неизвестный ресурс «{uri}»."),
+        };
+
+        return new JsonObject
+        {
+            ["contents"] = new JsonArray
+            {
+                new JsonObject
+                {
+                    ["uri"] = uri,
+                    ["mimeType"] = "application/json",
+                    ["text"] = JsonSerializer.Serialize(data, JsonOut),
+                },
+            },
+        };
+    }
+
+    private JsonObject HandlePromptsList() => new()
+    {
+        ["prompts"] = new JsonArray
+        {
+            PromptDef("fix_service", "Пошаговая диагностика и починка сайта или сервиса в NetZapret.", ("target", "Домен или название сервиса (например discord.com)", true)),
+            PromptDef("fix_game", "Настройка обхода для игры: Наблюдение → папка программы → проверка Game Filter через A/B/A.", ("game_exe", "Имя исполняемого файла игры (например game.exe)", true)),
+            PromptDef("fix_youtube", "Диагностика узлов видео YouTube и настройка десинка/QUIC."),
+            PromptDef("compare_presets_aba", "Честное A/B/A-сравнение двух пресетов winws2 на выбранных сайтах.", ("targets", "Домены через запятую", true), ("preset_b", "Имя пресета B для сравнения", true)),
+        },
+    };
+
+    private static JsonObject HandlePromptsGet(JsonObject? p)
+    {
+        var name = p?["name"]?.GetValue<string>() ?? string.Empty;
+        var args = p?["arguments"] as JsonObject;
+
+        string text = name switch
+        {
+            "fix_service" =>
+                $"У пользователя перестал открываться «{Str(args, "target") ?? "сервис"}». " +
+                "1) Вызови get_status, where и probe_site(mode='auto'). " +
+                "2) Проверь get_watch, нет ли скрытых поддоменов или CDN. " +
+                "3) Если проблема в маршруте или рецепте — прогони fix_site(apply=false) или aba_test. " +
+                "4) Только после подтверждения замером примени минимальное исправление, перезапусти движки, перепроверь probe_site и подтверди через manage_snapshots(action='confirm').",
+            "fix_game" =>
+                $"Нужно настроить NetZapret для игры «{Str(args, "game_exe") ?? "game.exe"}». " +
+                "1) Вызови get_status и get_watch(processFilter=имя игры), чтобы увидеть все домены и IP серверов игры. " +
+                "2) Создай маршрут по программе через add_program_route с autoFill=true и найденными доменами/IP. " +
+                "3) Если игра рвёт UDP-матчи — проверь влияние Game Filter через aba_test(settingsPatchB={gameFilter:true}). " +
+                "4) Объясни пользователю, что настроено.",
+            "fix_youtube" =>
+                "Проведи диагностику YouTube: вызови get_status, where('youtube.com'), where('googlevideo.com') и check_youtube(computeAutoTune=true, applyAutoTune=false). " +
+                "На основе замера предложи и (если разрешено управление) примени оптимальную настройку YouTube или маршрут, затем перезамерь.",
+            "compare_presets_aba" =>
+                $"Проведи честный A/B/A-тест пресета «{Str(args, "preset_b") ?? ""}» против текущего на целях «{Str(args, "targets") ?? ""}» через aba_test (repeats=2, pinResolvedIps=true) и покажи сравнительную таблицу A1 / B / A2.",
+            _ => throw new InvalidOperationException($"Неизвестный промпт «{name}»."),
+        };
+
+        return new JsonObject
+        {
+            ["description"] = name,
+            ["messages"] = new JsonArray
+            {
+                new JsonObject
+                {
+                    ["role"] = "user",
+                    ["content"] = new JsonObject
+                    {
+                        ["type"] = "text",
+                        ["text"] = text,
+                    },
+                },
+            },
+        };
+    }
+
+    // -------------------------------------------------------------------------
+    // Права доступа и разбор аргументов
+    // -------------------------------------------------------------------------
+
+    public static McpScope GetToolScope(string toolName, JsonObject? args = null) => toolName switch
+    {
+        "get_status" or "get_settings" or "run_doctor" or "where"
+            or "list_services" or "list_user_rules" or "list_program_routes" or "list_own_lists"
+            or "list_presets_and_recipes" or "list_servers_and_dns"
+            or "get_logs" or "get_watch" or "get_network_snapshot" => McpScope.Read,
+
+        "check_youtube" when Bool(args, "applyAutoTune") == true => McpScope.Control,
+        "fix_site" when Bool(args, "apply") == true => McpScope.Control,
+
+        "probe_site" or "probe_batch" or "check_dns" or "check_youtube"
+            or "check_server" or "speed_test" or "fix_site" or "aba_test" => McpScope.NetworkTest,
+
+        "manage_snapshots" when Str(args, "action") is "list" or "status" => McpScope.Read,
+
+        _ => McpScope.Control,
+    };
+
+    private static bool IsScopeAllowed(McpScope scope, McpSettings settings, out string message)
+    {
+        switch (scope)
+        {
+            case McpScope.Read when !settings.AllowReadAndDiagnostics:
+                message = "Чтение и диагностика отключены в настройках мода MCP (вкладка «MCP» в окне NetZapret).";
+                return false;
+
+            case McpScope.NetworkTest when !settings.AllowNetworkTestsAndAba:
+                message = "Сетевые тесты и A/B/A отключены в настройках мода MCP (вкладка «MCP» в окне NetZapret).";
+                return false;
+
+            case McpScope.Control when !settings.AllowControlAndEdits:
+                message = "Изменение настроек, правил и управление движками отключены в настройках мода MCP. Включите тумблер «Управление и правки» на вкладке «MCP».";
+                return false;
+
+            default:
+                message = string.Empty;
+                return true;
+        }
+    }
+
+    private static bool IsRiskySettingsPatch(JsonObject args) =>
+        args.ContainsKey("mode")
+        || args.ContainsKey("desyncEnabled")
+        || args.ContainsKey("tunnelEnabled")
+        || args.ContainsKey("ignoreExclusions")
+        || args.ContainsKey("presetName")
+        || args.ContainsKey("dnsVia")
+        || args.ContainsKey("dnsServer")
+        || args.ContainsKey("dnsCrypt")
+        || args.ContainsKey("useRouterDns")
+        || args.ContainsKey("preferredServer")
+        || args.ContainsKey("clearPreferredServer")
+        || args.ContainsKey("warpEnabled")
+        || args.ContainsKey("killSwitch");
+
+    private static ModSetRuleRequest ParseRuleRequest(JsonObject o) => new()
+    {
+        Match = Str(o, "match") ?? string.Empty,
+        Value = Str(o, "value") ?? string.Empty,
+        Mode = Str(o, "mode") ?? string.Empty,
+        Recipe = Str(o, "recipe"),
+        Server = Str(o, "server"),
+        Before = Str(o, "before"),
+    };
+
+    private static ModSettingsPatch ParseSettingsPatch(JsonObject o) => new()
+    {
+        Mode = Str(o, "mode"),
+        DesyncEnabled = Bool(o, "desyncEnabled"),
+        TunnelEnabled = Bool(o, "tunnelEnabled"),
+        IgnoreExclusions = Bool(o, "ignoreExclusions"),
+        PresetName = o.ContainsKey("presetName") ? (Str(o, "presetName") ?? string.Empty) : null,
+        GameFilter = Bool(o, "gameFilter"),
+        CaptureWidth = Str(o, "captureWidth"),
+        SetFakeSwap = ParseFakeSwap(o["setFakeSwap"] as JsonObject),
+        ClearFakeSwap = ParseFakeSwap(o["clearFakeSwap"] as JsonObject),
+        ClearAllFakeSwaps = Bool(o, "clearAllFakeSwaps"),
+        YoutubeNodes = Bool(o, "youtubeNodes"),
+        YoutubeDoubled = Bool(o, "youtubeDoubled"),
+        YoutubeFarMs = Int(o, "youtubeFarMs"),
+        YoutubeDropQuic = Bool(o, "youtubeDropQuic"),
+        ClearYoutubeTune = Bool(o, "clearYoutubeTune"),
+        DnsVia = Str(o, "dnsVia"),
+        DnsServer = Str(o, "dnsServer"),
+        SpareDnsServer = o.ContainsKey("spareDnsServer") ? (Str(o, "spareDnsServer") ?? string.Empty) : null,
+        DnsAuto = Bool(o, "dnsAuto"),
+        DnsCrypt = o.ContainsKey("dnsCrypt") ? (Str(o, "dnsCrypt") ?? string.Empty) : null,
+        UseRouterDns = Bool(o, "useRouterDns"),
+        RouterDnsAddress = Str(o, "routerDnsAddress"),
+        DnsLeakGuard = Bool(o, "dnsLeakGuard"),
+        AutoRepin = Bool(o, "autoRepin"),
+        PreferredServer = Str(o, "preferredServer"),
+        ClearPreferredServer = Bool(o, "clearPreferredServer"),
+        WarpEnabled = Bool(o, "warpEnabled"),
+        BypassWhenTunnelDead = Bool(o, "bypassWhenTunnelDead"),
+        KillSwitch = Bool(o, "killSwitch"),
+        ForeignExitsOnly = Bool(o, "foreignExitsOnly"),
+        StableFirst = Bool(o, "stableFirst"),
+        HideVpnFromRussianApps = Bool(o, "hideVpnFromRussianApps"),
+        ReplaceSilentServer = Bool(o, "replaceSilentServer"),
+        TlsFragment = Str(o, "tlsFragment"),
+        RealityMlkem = Bool(o, "realityMlkem"),
+        RealityMlkemAuto = Bool(o, "realityMlkemAuto"),
+        FakeIpMemory = Bool(o, "fakeIpMemory"),
+        SelectiveRouting = Bool(o, "selectiveRouting"),
+        DeadPoolToDefault = Bool(o, "deadPoolToDefault"),
+        LocalProxyOn = Bool(o, "localProxyOn"),
+        LocalProxyPort = Int(o, "localProxyPort"),
+        LocalProxyLan = Bool(o, "localProxyLan"),
+        LocalProxyPool = o.ContainsKey("localProxyPool") ? (Str(o, "localProxyPool") ?? string.Empty) : null,
+        HybridProxyOnly = Bool(o, "hybridProxyOnly"),
+        TelegramProxy = Bool(o, "telegramProxy"),
+        TelegramProxyPort = Int(o, "telegramProxyPort"),
+        TelegramProxyAlways = Bool(o, "telegramProxyAlways"),
+        TelegramProxyAuto = Bool(o, "telegramProxyAuto"),
+        TelegramProxyDirect = Bool(o, "telegramProxyDirect"),
+        TelegramProxyDirectOther = Bool(o, "telegramProxyDirectOther"),
+        TelegramProxySocks = Bool(o, "telegramProxySocks"),
+        TelegramProxySocksPort = Int(o, "telegramProxySocksPort"),
+        TelegramProxyWorkerDomains = o.ContainsKey("telegramProxyWorkerDomains") ? (Str(o, "telegramProxyWorkerDomains") ?? string.Empty) : null,
+        LearnDiscordVoice = Bool(o, "learnDiscordVoice"),
+        LearnRobloxServers = Bool(o, "learnRobloxServers"),
+        LearnArcRaidersServers = Bool(o, "learnArcRaidersServers"),
+        LogsEnabled = Bool(o, "logsEnabled"),
+    };
+
+    private static ModFakeSwapInfo? ParseFakeSwap(JsonObject? o)
+    {
+        if (o is null)
+            return null;
+
+        return new ModFakeSwapInfo(
+            Str(o, "preset") ?? string.Empty,
+            Str(o, "section") ?? string.Empty,
+            Int(o, "slot") ?? 0,
+            Str(o, "blob") ?? string.Empty);
+    }
+
+    private static ModAbaTestRequest ParseAbaRequest(JsonObject o)
+    {
+        var rules = new List<ModSetRuleRequest>();
+        if (o["ruleChangesB"] is JsonArray rArr)
+        {
+            foreach (var item in rArr)
+            {
+                if (item is JsonObject ro)
+                    rules.Add(ParseRuleRequest(ro));
+            }
+        }
+
+        var services = new List<ModAbaServiceChange>();
+        if (o["serviceChangesB"] is JsonArray sArr)
+        {
+            foreach (var item in sArr)
+            {
+                if (item is JsonObject so)
+                {
+                    services.Add(new ModAbaServiceChange(
+                        Str(so, "serviceOrList") ?? string.Empty,
+                        Str(so, "partName"),
+                        Str(so, "mode") ?? string.Empty,
+                        Str(so, "recipe"),
+                        Str(so, "server")));
+                }
+            }
+        }
+
+        return new ModAbaTestRequest
+        {
+            Hypothesis = Str(o, "hypothesis") ?? "Проверка варианта B",
+            Targets = StrList(o, "targets"),
+            Repeats = Int(o, "repeats") ?? 1,
+            ProbeMode = Str(o, "probeMode") ?? "auto",
+            PinResolvedIps = Bool(o, "pinResolvedIps") != false,
+            MeasureYoutube = Bool(o, "measureYoutube") == true,
+            SettingsPatchB = o["settingsPatchB"] is JsonObject sp ? ParseSettingsPatch(sp) : null,
+            RuleChangesB = rules,
+            ServiceChangesB = services,
+            WaitAfterRestartSeconds = Int(o, "waitAfterRestartSeconds") ?? 3,
+        };
+    }
+
+    // -------------------------------------------------------------------------
+    // Построение JSON-схем и ответов
+    // -------------------------------------------------------------------------
+
+    private static JsonObject ErrorResponse(JsonNode? id, int code, string message) => new()
+    {
+        ["jsonrpc"] = "2.0",
+        ["id"] = id,
+        ["error"] = new JsonObject
+        {
+            ["code"] = code,
+            ["message"] = message,
+        },
+    };
+
+    private static JsonObject ToolError(string message) => new()
+    {
+        ["content"] = new JsonArray
+        {
+            new JsonObject
+            {
+                ["type"] = "text",
+                ["text"] = message,
+            },
+        },
+        ["isError"] = true,
+    };
+
+    private static JsonObject ToolDef(string name, string description, JsonObject inputSchema) => new()
+    {
+        ["name"] = name,
+        ["description"] = description,
+        ["inputSchema"] = inputSchema,
+    };
+
+    private static JsonObject ResourceDef(string uri, string name, string description) => new()
+    {
+        ["uri"] = uri,
+        ["name"] = name,
+        ["description"] = description,
+        ["mimeType"] = "application/json",
+    };
+
+    private static JsonObject PromptDef(string name, string description, params (string Name, string Desc, bool Required)[] args)
+    {
+        var arr = new JsonArray();
+        foreach (var (n, d, req) in args)
+        {
+            arr.Add(new JsonObject
+            {
+                ["name"] = n,
+                ["description"] = d,
+                ["required"] = req,
+            });
+        }
+
+        return new JsonObject
+        {
+            ["name"] = name,
+            ["description"] = description,
+            ["arguments"] = arr,
+        };
+    }
+
+    private static JsonObject EmptySchema() => new()
+    {
+        ["type"] = "object",
+        ["properties"] = new JsonObject(),
+    };
+
+    private static JsonObject Schema(params (string Name, string Type, string Desc, bool Required)[] fields)
+    {
+        var props = new JsonObject();
+        var req = new JsonArray();
+        foreach (var (n, t, d, r) in fields)
+        {
+            props[n] = new JsonObject { ["type"] = t, ["description"] = d };
+            if (r) req.Add(n);
+        }
+
+        var obj = new JsonObject { ["type"] = "object", ["properties"] = props };
+        if (req.Count > 0) obj["required"] = req;
+        return obj;
+    }
+
+    private static JsonObject SchemaArray(string arrayName, string arrayDesc, bool arrayRequired, params (string Name, string Type, string Desc, bool Required)[] extra)
+    {
+        var obj = Schema(extra);
+        var props = (JsonObject)obj["properties"]!;
+        props[arrayName] = new JsonObject
+        {
+            ["type"] = "array",
+            ["items"] = new JsonObject { ["type"] = "string" },
+            ["description"] = arrayDesc,
+        };
+        if (arrayRequired)
+        {
+            var req = obj["required"] as JsonArray ?? new JsonArray();
+            req.Add(arrayName);
+            obj["required"] = req;
+        }
+        return obj;
+    }
+
+    private static JsonObject BuildProgramRouteSchema(bool isAdd)
+    {
+        var props = new JsonObject
+        {
+            ["program"] = new JsonObject { ["type"] = "string", ["description"] = "Имя файла программы (например, game.exe)" },
+            ["autoFill"] = new JsonObject { ["type"] = "boolean", ["description"] = "Автопополнение доменов/IP из Наблюдения" },
+            ["domainsMode"] = new JsonObject { ["type"] = "string", ["description"] = "Режим для доменов программы: proxy, desync, direct, off" },
+            ["addressesMode"] = new JsonObject { ["type"] = "string", ["description"] = "Режим для IP-адресов программы: proxy, desync, direct, off" },
+            ["domainsRecipe"] = new JsonObject { ["type"] = "string", ["description"] = "Рецепт десинка для доменов (при domainsMode=desync)" },
+            ["server"] = new JsonObject { ["type"] = "string", ["description"] = "Пул pool:<id> или тег сервера (при mode=proxy)" },
+        };
+
+        if (isAdd)
+        {
+            props["initialDomains"] = new JsonObject { ["type"] = "array", ["items"] = new JsonObject { ["type"] = "string" }, ["description"] = "Начальные домены программы" };
+            props["initialAddresses"] = new JsonObject { ["type"] = "array", ["items"] = new JsonObject { ["type"] = "string" }, ["description"] = "Начальные IP/подсети программы" };
+        }
+        else
+        {
+            props["addDomains"] = new JsonObject { ["type"] = "array", ["items"] = new JsonObject { ["type"] = "string" }, ["description"] = "Домены для добавления" };
+            props["removeDomains"] = new JsonObject { ["type"] = "array", ["items"] = new JsonObject { ["type"] = "string" }, ["description"] = "Домены для удаления" };
+            props["addAddresses"] = new JsonObject { ["type"] = "array", ["items"] = new JsonObject { ["type"] = "string" }, ["description"] = "IP/CIDR для добавления" };
+            props["removeAddresses"] = new JsonObject { ["type"] = "array", ["items"] = new JsonObject { ["type"] = "string" }, ["description"] = "IP/CIDR для удаления" };
+        }
+
+        return new JsonObject
+        {
+            ["type"] = "object",
+            ["properties"] = props,
+            ["required"] = new JsonArray("program"),
+        };
+    }
+
+    private static JsonObject BuildOwnListSchema() => new()
+    {
+        ["type"] = "object",
+        ["properties"] = new JsonObject
+        {
+            ["name"] = new JsonObject { ["type"] = "string", ["description"] = "Название своего списка (латиница/цифры/дефис)" },
+            ["entries"] = new JsonObject { ["type"] = "array", ["items"] = new JsonObject { ["type"] = "string" }, ["description"] = "Домены и/или IP/CIDR" },
+            ["replace"] = new JsonObject { ["type"] = "boolean", ["description"] = "Перезаписать список целиком (false — дописать к существующим)" },
+            ["mode"] = new JsonObject { ["type"] = "string", ["description"] = "Режим маршрута: proxy, desync, direct, off" },
+            ["recipe"] = new JsonObject { ["type"] = "string", ["description"] = "Рецепт десинка (при mode=desync)" },
+            ["server"] = new JsonObject { ["type"] = "string", ["description"] = "Пул или тег сервера (при mode=proxy)" },
+        },
+        ["required"] = new JsonArray("name", "entries"),
+    };
+
+    private static JsonObject BuildPoolSchema() => new()
+    {
+        ["type"] = "object",
+        ["properties"] = new JsonObject
+        {
+            ["action"] = new JsonObject { ["type"] = "string", ["description"] = "save, remove, exclude_server, include_server" },
+            ["poolId"] = new JsonObject { ["type"] = "string", ["description"] = "ID пула (для обновления/удаления; для создания можно не указывать)" },
+            ["name"] = new JsonObject { ["type"] = "string", ["description"] = "Название пула (для action=save)" },
+            ["servers"] = new JsonObject { ["type"] = "array", ["items"] = new JsonObject { ["type"] = "string" }, ["description"] = "Теги серверов в пуле" },
+            ["preferredServer"] = new JsonObject { ["type"] = "string", ["description"] = "Закреплённый сервер в пуле" },
+            ["clearPreferred"] = new JsonObject { ["type"] = "boolean", ["description"] = "Вернуть автоподбор внутри пула" },
+            ["serverTag"] = new JsonObject { ["type"] = "string", ["description"] = "Тег сервера для exclude_server / include_server" },
+        },
+        ["required"] = new JsonArray("action"),
+    };
+
+    private static JsonObject BuildSettingsPatchSchema()
+    {
+        var p = new JsonObject
+        {
+            ["mode"] = new JsonObject { ["type"] = "string", ["description"] = "Selective, ProxyAll, ProxyStrict, DesyncOnly, Bypass" },
+            ["desyncEnabled"] = new JsonObject { ["type"] = "boolean" },
+            ["tunnelEnabled"] = new JsonObject { ["type"] = "boolean" },
+            ["ignoreExclusions"] = new JsonObject { ["type"] = "boolean" },
+            ["presetName"] = new JsonObject { ["type"] = "string", ["description"] = "Имя пресета winws2" },
+            ["gameFilter"] = new JsonObject { ["type"] = "boolean", ["description"] = "Включить/выключить Game Filter" },
+            ["captureWidth"] = new JsonObject { ["type"] = "string", ["description"] = "Preset, Sites или All" },
+            ["setFakeSwap"] = new JsonObject
+            {
+                ["type"] = "object",
+                ["description"] = "Подмена фейка: {preset, section, slot, blob}",
+                ["properties"] = new JsonObject
+                {
+                    ["preset"] = new JsonObject { ["type"] = "string" },
+                    ["section"] = new JsonObject { ["type"] = "string" },
+                    ["slot"] = new JsonObject { ["type"] = "integer" },
+                    ["blob"] = new JsonObject { ["type"] = "string" },
+                },
+            },
+            ["clearFakeSwap"] = new JsonObject { ["type"] = "object", ["description"] = "Снять подмену фейка: {preset, section, slot}" },
+            ["clearAllFakeSwaps"] = new JsonObject { ["type"] = "boolean" },
+            ["youtubeNodes"] = new JsonObject { ["type"] = "boolean" },
+            ["youtubeDoubled"] = new JsonObject { ["type"] = "boolean" },
+            ["youtubeFarMs"] = new JsonObject { ["type"] = "integer" },
+            ["youtubeDropQuic"] = new JsonObject { ["type"] = "boolean" },
+            ["clearYoutubeTune"] = new JsonObject { ["type"] = "boolean" },
+            ["dnsVia"] = new JsonObject { ["type"] = "string", ["description"] = "Auto, Direct, Tunnel" },
+            ["dnsServer"] = new JsonObject { ["type"] = "string", ["description"] = "IP-адрес основного DoH-сервера" },
+            ["spareDnsServer"] = new JsonObject { ["type"] = "string" },
+            ["dnsAuto"] = new JsonObject { ["type"] = "boolean" },
+            ["dnsCrypt"] = new JsonObject { ["type"] = "string", ["description"] = "dnscrypt, anonymized, odoh или пустая строка для выключения" },
+            ["useRouterDns"] = new JsonObject { ["type"] = "boolean" },
+            ["routerDnsAddress"] = new JsonObject { ["type"] = "string" },
+            ["dnsLeakGuard"] = new JsonObject { ["type"] = "boolean" },
+            ["autoRepin"] = new JsonObject { ["type"] = "boolean" },
+            ["preferredServer"] = new JsonObject { ["type"] = "string", ["description"] = "Тег сервера VPN" },
+            ["clearPreferredServer"] = new JsonObject { ["type"] = "boolean", ["description"] = "Вернуться на автоподбор" },
+            ["warpEnabled"] = new JsonObject { ["type"] = "boolean" },
+            ["bypassWhenTunnelDead"] = new JsonObject { ["type"] = "boolean" },
+            ["killSwitch"] = new JsonObject { ["type"] = "boolean" },
+            ["foreignExitsOnly"] = new JsonObject { ["type"] = "boolean" },
+            ["stableFirst"] = new JsonObject { ["type"] = "boolean" },
+            ["hideVpnFromRussianApps"] = new JsonObject { ["type"] = "boolean" },
+            ["replaceSilentServer"] = new JsonObject { ["type"] = "boolean" },
+            ["tlsFragment"] = new JsonObject { ["type"] = "string" },
+            ["realityMlkem"] = new JsonObject { ["type"] = "boolean" },
+            ["realityMlkemAuto"] = new JsonObject { ["type"] = "boolean" },
+            ["fakeIpMemory"] = new JsonObject { ["type"] = "boolean" },
+            ["selectiveRouting"] = new JsonObject { ["type"] = "boolean" },
+            ["deadPoolToDefault"] = new JsonObject { ["type"] = "boolean" },
+            ["localProxyOn"] = new JsonObject { ["type"] = "boolean" },
+            ["localProxyPort"] = new JsonObject { ["type"] = "integer" },
+            ["localProxyLan"] = new JsonObject { ["type"] = "boolean" },
+            ["localProxyPool"] = new JsonObject { ["type"] = "string" },
+            ["hybridProxyOnly"] = new JsonObject { ["type"] = "boolean" },
+            ["telegramProxy"] = new JsonObject { ["type"] = "boolean" },
+            ["telegramProxyPort"] = new JsonObject { ["type"] = "integer" },
+            ["telegramProxyAlways"] = new JsonObject { ["type"] = "boolean" },
+            ["telegramProxyAuto"] = new JsonObject { ["type"] = "boolean" },
+            ["telegramProxyDirect"] = new JsonObject { ["type"] = "boolean" },
+            ["telegramProxyDirectOther"] = new JsonObject { ["type"] = "boolean" },
+            ["telegramProxySocks"] = new JsonObject { ["type"] = "boolean" },
+            ["telegramProxySocksPort"] = new JsonObject { ["type"] = "integer" },
+            ["telegramProxyWorkerDomains"] = new JsonObject { ["type"] = "string" },
+            ["learnDiscordVoice"] = new JsonObject { ["type"] = "boolean" },
+            ["learnRobloxServers"] = new JsonObject { ["type"] = "boolean" },
+            ["learnArcRaidersServers"] = new JsonObject { ["type"] = "boolean" },
+            ["logsEnabled"] = new JsonObject { ["type"] = "boolean" },
+        };
+
+        return new JsonObject { ["type"] = "object", ["properties"] = p };
+    }
+
+    private static JsonObject BuildAbaSchema() => new()
+    {
+        ["type"] = "object",
+        ["properties"] = new JsonObject
+        {
+            ["hypothesis"] = new JsonObject { ["type"] = "string", ["description"] = "Что проверяем на фазе B (например, 'Включить Game Filter' или 'Пресет Universal V13 YT FIX')" },
+            ["targets"] = new JsonObject { ["type"] = "array", ["items"] = new JsonObject { ["type"] = "string" }, ["description"] = "Домены для сравнения (1..10)" },
+            ["repeats"] = new JsonObject { ["type"] = "integer", ["description"] = "Число повторов пробы в каждой фазе (1..3, по умолчанию 1)" },
+            ["probeMode"] = new JsonObject { ["type"] = "string", ["description"] = "auto, desync или tunnel" },
+            ["pinResolvedIps"] = new JsonObject { ["type"] = "boolean", ["description"] = "Фиксировать IP из A1 на фазы B и A2 (по умолчанию true)" },
+            ["measureYoutube"] = new JsonObject { ["type"] = "boolean", ["description"] = "Мерить узлы видео YouTube в каждой фазе" },
+            ["waitAfterRestartSeconds"] = new JsonObject { ["type"] = "integer", ["description"] = "Пауза стабилизации после перезапуска (1..15 с, по умолчанию 3)" },
+            ["settingsPatchB"] = BuildSettingsPatchSchema(),
+            ["ruleChangesB"] = new JsonObject
+            {
+                ["type"] = "array",
+                ["description"] = "Временные правила для фазы B (массив объектов как в set_user_rule)",
+                ["items"] = new JsonObject { ["type"] = "object" },
+            },
+            ["serviceChangesB"] = new JsonObject
+            {
+                ["type"] = "array",
+                ["description"] = "Временные маршруты частей сервисов для фазы B (массив объектов как в set_service_route)",
+                ["items"] = new JsonObject { ["type"] = "object" },
+            },
+        },
+        ["required"] = new JsonArray("hypothesis"),
+    };
+
+    private static string? Str(JsonObject? o, string key) =>
+        o?[key]?.GetValueKind() == JsonValueKind.String ? o[key]!.GetValue<string>() : null;
+
+    private static bool? Bool(JsonObject? o, string key) =>
+        o?[key]?.GetValueKind() is JsonValueKind.True or JsonValueKind.False ? o[key]!.GetValue<bool>() : null;
+
+    private static int? Int(JsonObject? o, string key) =>
+        o?[key]?.GetValueKind() == JsonValueKind.Number && o[key]!.AsValue().TryGetValue<int>(out var v) ? v : null;
+
+    private static IReadOnlyList<string> StrList(JsonObject? o, string key)
+    {
+        if (o?[key] is not JsonArray arr)
+            return [];
+
+        var list = new List<string>(arr.Count);
+        foreach (var item in arr)
+        {
+            if (item?.GetValueKind() == JsonValueKind.String)
+                list.Add(item.GetValue<string>());
+        }
+        return list;
+    }
+}

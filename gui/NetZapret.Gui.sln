@@ -22,6 +22,10 @@ Project("{9A19103F-16F7-4668-BE54-9A1E7A4F7556}") = "SampleMod", "..\examples\sa
 EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "NetZapret.Gui.Tests", "..\tests\NetZapret.Gui.Tests\NetZapret.Gui.Tests.csproj", "{34FA5D90-C8EB-4E17-A9E9-515F0982B0BA}"
 EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "NetZapret.McpMod", "..\examples\mcp-mod\NetZapret.McpMod.csproj", "{9FF49DEF-8DEF-4C24-B308-1065A9B465A7}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "NetZapret.McpBridge", "..\examples\mcp-mod\bridge\NetZapret.McpBridge.csproj", "{586D17E0-9D38-40EB-A771-A59DD965332E}"
+EndProject
 Global
 	GlobalSection(SolutionConfigurationPlatforms) = preSolution
 		Debug|Any CPU = Debug|Any CPU
@@ -68,6 +72,14 @@ Global
 		{34FA5D90-C8EB-4E17-A9E9-515F0982B0BA}.Debug|Any CPU.Build.0 = Debug|Any CPU
 		{34FA5D90-C8EB-4E17-A9E9-515F0982B0BA}.Release|Any CPU.ActiveCfg = Release|Any CPU
 		{34FA5D90-C8EB-4E17-A9E9-515F0982B0BA}.Release|Any CPU.Build.0 = Release|Any CPU
+		{9FF49DEF-8DEF-4C24-B308-1065A9B465A7}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{9FF49DEF-8DEF-4C24-B308-1065A9B465A7}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{9FF49DEF-8DEF-4C24-B308-1065A9B465A7}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{9FF49DEF-8DEF-4C24-B308-1065A9B465A7}.Release|Any CPU.Build.0 = Release|Any CPU
+		{586D17E0-9D38-40EB-A771-A59DD965332E}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{586D17E0-9D38-40EB-A771-A59DD965332E}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{586D17E0-9D38-40EB-A771-A59DD965332E}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{586D17E0-9D38-40EB-A771-A59DD965332E}.Release|Any CPU.Build.0 = Release|Any CPU
 	EndGlobalSection
 	GlobalSection(SolutionProperties) = preSolution
 		HideSolutionNode = FALSE
