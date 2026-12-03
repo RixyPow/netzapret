@@ -321,4 +321,114 @@ public sealed class GuiOptimizationTests
             try { File.Delete(marker); } catch { }
         }
     }
+
+    [Fact]
+    public void ModsView_rows_notify_property_changed_in_place_for_download_progress()
+    {
+        var catalogRow = new CatalogModRow
+        {
+            Id = "demo",
+            Name = "Demo",
+            VersionText = "v1.0.0",
+            MetaLine = "Test",
+            Description = "",
+            TrustLabel = "Одобрен",
+            TrustBrush = System.Windows.Media.Brushes.Gray,
+            ActionLabel = "Установить",
+            ActionEnabled = true,
+            IsAlreadyCurrent = false,
+        };
+
+        var catalogProps = new List<string?>();
+        catalogRow.PropertyChanged += (_, e) => catalogProps.Add(e.PropertyName);
+
+        catalogRow.ActionLabel = "Скачивание 42%…";
+        catalogRow.ActionLabel = "Скачивание 42%…";
+        Assert.Equal([nameof(CatalogModRow.ActionLabel)], catalogProps);
+
+        var installedRow = new InstalledModRow
+        {
+            Id = "demo",
+            Name = "Demo",
+            VersionText = "v1.0.0",
+            AuthorLine = "Test",
+            Description = "",
+            TrustLabel = "Одобрен",
+            TrustBrush = System.Windows.Media.Brushes.Gray,
+            StateLabel = "Включён",
+            StateBrush = System.Windows.Media.Brushes.Gray,
+            NoteBrush = System.Windows.Media.Brushes.Gray,
+            Enabled = true,
+            CanToggle = true,
+            CanDelete = true,
+            HasSettings = false,
+            UpdateLabel = "Обновить до 1.1.0",
+        };
+
+        var installedProps = new List<string?>();
+        installedRow.PropertyChanged += (_, e) => installedProps.Add(e.PropertyName);
+
+        installedRow.UpdateLabel = "Скачивание 75%…";
+        Assert.Contains(nameof(InstalledModRow.UpdateLabel), installedProps);
+        Assert.Contains(nameof(InstalledModRow.UpdateShown), installedProps);
+    }
+
+    [Fact]
+    public void Glass_ignores_borders_outside_Root_without_throwing()
+    {
+        Sta.Run(() =>
+        {
+            var prevRoot = Glass.Root;
+            var prevImage = Glass.Image;
+            var prevStretch = Glass.Stretch;
+
+            var mainWindow = new Window
+            {
+                Width = 200,
+                Height = 160,
+                Left = -6000,
+                Top = 0,
+                ShowInTaskbar = false,
+            };
+            var rootGrid = new Grid();
+            mainWindow.Content = rootGrid;
+
+            var secondaryWindow = new Window
+            {
+                Width = 200,
+                Height = 160,
+                Left = -6000,
+                Top = 200,
+                ShowInTaskbar = false,
+            };
+            var foreignBorder = new Border { Width = 100, Height = 50 };
+            Glass.SetIsOn(foreignBorder, true);
+            secondaryWindow.Content = foreignBorder;
+
+            try
+            {
+                var wb = new System.Windows.Media.Imaging.WriteableBitmap(
+                    16, 16, 96, 96, System.Windows.Media.PixelFormats.Bgra32, null);
+                wb.Freeze();
+
+                Glass.Root = rootGrid;
+                Glass.Set(wb, System.Windows.Media.Stretch.UniformToFill);
+
+                mainWindow.Show();
+                secondaryWindow.Show();
+
+                // Карточка во вторичном окне не является потомком Glass.Root —
+                // кисть фона от главного окна на неё ставиться не должна.
+                Assert.Null(foreignBorder.ReadLocalValue(Border.BackgroundProperty) as System.Windows.Media.ImageBrush);
+            }
+            finally
+            {
+                Glass.SetIsOn(foreignBorder, false);
+                secondaryWindow.Hide();
+                mainWindow.Hide();
+                Glass.Root = prevRoot;
+                Glass.Set(prevImage, prevStretch);
+            }
+        });
+    }
 }

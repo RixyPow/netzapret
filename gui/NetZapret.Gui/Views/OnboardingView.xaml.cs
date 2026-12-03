@@ -74,6 +74,8 @@ public partial class OnboardingView : UserControl
     public event EventHandler? Completed;
 
     private int _step = 1;
+    private bool _loadingSub;
+    private CancellationTokenSource? _subWork;
 
     public OnboardingView()
     {
@@ -83,6 +85,12 @@ public partial class OnboardingView : UserControl
             Progress.Children.Add(new Ellipse { Width = 14, Height = 14, StrokeThickness = 2, Margin = new Thickness(7, 0, 7, 0) });
 
         Loaded += (_, _) => Show(_step);
+        Unloaded += (_, _) =>
+        {
+            _subWork?.Cancel();
+            _subWork?.Dispose();
+            _subWork = null;
+        };
     }
 
     private StackPanel Panel(int step) => step switch
@@ -392,6 +400,9 @@ public partial class OnboardingView : UserControl
     /// </remarks>
     private async void OnModeDone(object sender, RoutedEventArgs e)
     {
+        if (_loadingSub)
+            return;
+
         try
         {
             var settings = AppSettings.Load(AppSettings.DefaultPath);
@@ -414,17 +425,8 @@ public partial class OnboardingView : UserControl
 
         if (SubLink.Password.Trim().Length > 0)
         {
-            ModeDone.IsEnabled = false;
-
-            try
-            {
-                if (!await LoadSubscriptionAsync() || !IsLoaded)
-                    return;
-            }
-            finally
-            {
-                ModeDone.IsEnabled = true;
-            }
+            if (!await LoadSubscriptionAsync() || !IsLoaded)
+                return;
         }
 
         Finish();
@@ -453,6 +455,9 @@ public partial class OnboardingView : UserControl
     /// </remarks>
     private async Task<bool> LoadSubscriptionAsync()
     {
+        if (_loadingSub)
+            return false;
+
         var raw = SubLink.Password.Trim();
 
         if (raw.Length == 0)
@@ -483,13 +488,24 @@ public partial class OnboardingView : UserControl
             return false;
         }
 
+        _loadingSub = true;
         VpnLoad.IsEnabled = false;
+        ModeDone.IsEnabled = false;
         VpnStatus.Text = "Загружаю список серверов…";
+
+        var prev = _subWork;
+        _subWork = new CancellationTokenSource();
+        prev?.Cancel();
+        prev?.Dispose();
+        var token = _subWork.Token;
 
         try
         {
             using var client = new SubscriptionClient();
-            var info = await client.FetchAsync(parsed, CancellationToken.None);
+            var info = await client.FetchAsync(parsed, token);
+
+            if (!IsLoaded || token.IsCancellationRequested)
+                return false;
 
             var book = SubscriptionBook.Load();
 
@@ -505,14 +521,24 @@ public partial class OnboardingView : UserControl
             VpnStatus.Text = $"Подписка подключена: серверов {usable}.";
             return true;
         }
+        catch (OperationCanceledException) when (token.IsCancellationRequested)
+        {
+            return false;
+        }
         catch (Exception ex)
         {
-            VpnStatus.Text = "Не удалось загрузить: " + ex.GetBaseException().Message;
+            if (IsLoaded)
+                VpnStatus.Text = "Не удалось загрузить: " + ex.GetBaseException().Message;
             return false;
         }
         finally
         {
-            VpnLoad.IsEnabled = true;
+            _loadingSub = false;
+            if (IsLoaded)
+            {
+                VpnLoad.IsEnabled = true;
+                ModeDone.IsEnabled = true;
+            }
         }
     }
 

@@ -568,6 +568,8 @@ public partial class RoutesView : UserControl
                 // Прерываем и подгрузку значков, и порционную достройку карточек на скрытой вкладке.
                 _fill++;
                 _icons?.Cancel();
+                _icons?.Dispose();
+                _icons = null;
             }
         };
     }
@@ -2875,7 +2877,7 @@ public partial class RoutesView : UserControl
             // Особый путь — своя запись: hosts, пометка в файле, прокси Telegram.
             if (window.Picked is PathPick.ServicePin or PathPick.RelayPin or PathPick.TgProxy)
             {
-                WriteSpecial(row, value, match, window, specials);
+                await WriteSpecialAsync(row, value, match, window, specials);
                 return;
             }
 
@@ -2927,6 +2929,11 @@ public partial class RoutesView : UserControl
                 Reload();
                 this.Offer("Маршрут изменён");
             }
+        }
+        catch (Exception ex)
+        {
+            if (IsLoaded)
+                Status.Text = "Не удалось открыть выбор пути: " + ex.GetBaseException().Message;
         }
         finally
         {
@@ -2982,7 +2989,7 @@ public partial class RoutesView : UserControl
     /// <summary>
     /// Записывает особый путь: сперва hosts (не встал — в файле ничего не меняется), затем правило.
     /// </summary>
-    private async void WriteSpecial(PartRow row, string value, MatchKind match, PathWindow window, PathSpecials specials)
+    private async Task WriteSpecialAsync(PartRow row, string value, MatchKind match, PathWindow window, PathSpecials specials)
     {
         try
         {
@@ -3027,6 +3034,10 @@ public partial class RoutesView : UserControl
                 PinHosts = hosts ?? UserRuleEntry.NoHosts,
             };
 
+            // IPv6 проверяем до снятия прежнего пина: если проверка упадёт, старый пин останется цел.
+            bool hasIpV6 = special is RouteSpecial.ServicePin or RouteSpecial.RelayPin
+                && await HostsEditor.HasIpV6Async(CancellationToken.None);
+
             // Прежний пин другого рода или другого посредника — прочь.
             if (old is { Special: RouteSpecial.ServicePin or RouteSpecial.RelayPin }
                 && (old.Special != special || !string.Equals(old.Pin, pin, StringComparison.OrdinalIgnoreCase) || hosts is not null))
@@ -3038,11 +3049,12 @@ public partial class RoutesView : UserControl
 
             if (special is RouteSpecial.ServicePin or RouteSpecial.RelayPin)
             {
-                var result = RoutePins.Apply(entry, await HostsEditor.HasIpV6Async(CancellationToken.None));
+                var result = RoutePins.Apply(entry, hasIpV6);
 
                 if (result?.Reverted is { } reverted)
                 {
-                    Status.Text = "hosts откатили сразу после записи — " + reverted + ". Маршрут не тронут.";
+                    if (IsLoaded)
+                        Status.Text = "hosts откатили сразу после записи — " + reverted + ". Маршрут не тронут.";
                     return;
                 }
 
@@ -3064,6 +3076,9 @@ public partial class RoutesView : UserControl
             file.SetSpecial(match, value, special, recipe, pin, hosts ?? (special == RouteSpecial.RelayPin ? old?.PinHosts : null), before: within);
             file.Save();
 
+            if (!IsLoaded)
+                return;
+
             Reload();
 
             Status.Text = $"Записано: «{row.Title}» → {RouteSpecials.Describe(special, pin)}.{note} Применится при следующем запуске движков.";
@@ -3071,11 +3086,13 @@ public partial class RoutesView : UserControl
         }
         catch (UnauthorizedAccessException)
         {
-            Status.Text = "hosts не записался: нужны права администратора. Маршрут не тронут.";
+            if (IsLoaded)
+                Status.Text = "hosts не записался: нужны права администратора. Маршрут не тронут.";
         }
         catch (Exception ex)
         {
-            Status.Text = "Не удалось записать: " + ex.GetBaseException().Message;
+            if (IsLoaded)
+                Status.Text = "Не удалось записать: " + ex.GetBaseException().Message;
         }
     }
 

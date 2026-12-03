@@ -12,8 +12,10 @@ using NetZapret.Gui.Mods;
 namespace NetZapret.Gui.Views;
 
 /// <summary>Строка одобренного или авторского мода в списке «Каталог».</summary>
-public sealed record CatalogModRow
+public sealed record CatalogModRow : System.ComponentModel.INotifyPropertyChanged
 {
+    public event System.ComponentModel.PropertyChangedEventHandler? PropertyChanged;
+
     public required string Id { get; init; }
 
     public required string Name { get; init; }
@@ -38,7 +40,20 @@ public sealed record CatalogModRow
 
     public Visibility ApiWarningShown => string.IsNullOrWhiteSpace(ApiWarning) ? Visibility.Collapsed : Visibility.Visible;
 
-    public required string ActionLabel { get; init; }
+    private string _actionLabel = string.Empty;
+
+    public required string ActionLabel
+    {
+        get => _actionLabel;
+        set
+        {
+            if (_actionLabel == value)
+                return;
+
+            _actionLabel = value;
+            PropertyChanged?.Invoke(this, new System.ComponentModel.PropertyChangedEventArgs(nameof(ActionLabel)));
+        }
+    }
 
     public required bool ActionEnabled { get; init; }
 
@@ -50,8 +65,10 @@ public sealed record CatalogModRow
 }
 
 /// <summary>Строка установленного мода в списке «Установленные».</summary>
-public sealed record InstalledModRow
+public sealed record InstalledModRow : System.ComponentModel.INotifyPropertyChanged
 {
+    public event System.ComponentModel.PropertyChangedEventHandler? PropertyChanged;
+
     public required string Id { get; init; }
 
     public required string Name { get; init; }
@@ -96,7 +113,21 @@ public sealed record InstalledModRow
 
     public Visibility SettingsShown => HasSettings ? Visibility.Visible : Visibility.Collapsed;
 
-    public string UpdateLabel { get; init; } = string.Empty;
+    private string _updateLabel = string.Empty;
+
+    public string UpdateLabel
+    {
+        get => _updateLabel;
+        set
+        {
+            if (_updateLabel == value)
+                return;
+
+            _updateLabel = value;
+            PropertyChanged?.Invoke(this, new System.ComponentModel.PropertyChangedEventArgs(nameof(UpdateLabel)));
+            PropertyChanged?.Invoke(this, new System.ComponentModel.PropertyChangedEventArgs(nameof(UpdateShown)));
+        }
+    }
 
     public Visibility UpdateShown => string.IsNullOrWhiteSpace(UpdateLabel) ? Visibility.Collapsed : Visibility.Visible;
 }
@@ -544,27 +575,36 @@ public partial class ModsView : UserControl
 
     private void OnRefresh(object sender, RoutedEventArgs e)
     {
+        if (!RefreshButton.IsEnabled)
+            return;
+
         var token = _life?.Token ?? CancellationToken.None;
         _ = RefreshAsync(token);
     }
 
     private async Task RefreshAsync(CancellationToken token)
     {
+        RefreshButton.IsEnabled = false;
+
         try
         {
             await _runtime.RescanAsync(token);
+
+            if (!token.IsCancellationRequested && IsLoaded)
+                await FetchCatalogAsync(token);
         }
         catch (OperationCanceledException)
         {
-            return;
         }
         catch (Exception)
         {
             // Ошибка сканирования не мешает обновить каталог.
         }
-
-        if (!token.IsCancellationRequested && IsLoaded)
-            await FetchCatalogAsync(token);
+        finally
+        {
+            if (!token.IsCancellationRequested && IsLoaded)
+                RefreshButton.IsEnabled = true;
+        }
     }
 
     private void OnOpenFolder(object sender, RoutedEventArgs e)
@@ -688,6 +728,38 @@ public partial class ModsView : UserControl
         await DownloadCatalogModAsync(mod);
     }
 
+    private void UpdateDownloadLabel(string modId, string label)
+    {
+        bool updated = false;
+
+        if (CatalogList.ItemsSource is IEnumerable<CatalogModRow> catalogRows)
+        {
+            foreach (var row in catalogRows)
+            {
+                if (string.Equals(row.Id, modId, StringComparison.OrdinalIgnoreCase))
+                {
+                    row.ActionLabel = label;
+                    updated = true;
+                }
+            }
+        }
+
+        if (InstalledList.ItemsSource is IEnumerable<InstalledModRow> installedRows)
+        {
+            foreach (var row in installedRows)
+            {
+                if (string.Equals(row.Id, modId, StringComparison.OrdinalIgnoreCase))
+                {
+                    row.UpdateLabel = label;
+                    updated = true;
+                }
+            }
+        }
+
+        if (!updated)
+            RenderAll();
+    }
+
     private async Task DownloadCatalogModAsync(CatalogMod mod)
     {
         if (_busyDownloads.ContainsKey(mod.Id))
@@ -709,7 +781,7 @@ public partial class ModsView : UserControl
                 _busyDownloads[mod.Id] = label;
 
                 if (IsLoaded)
-                    RenderAll();
+                    UpdateDownloadLabel(mod.Id, label);
             });
 
             var result = await _runtime.InstallFromCatalogAsync(mod, progress, token);
@@ -720,6 +792,11 @@ public partial class ModsView : UserControl
         catch (OperationCanceledException)
         {
             // Ушли со вкладки.
+        }
+        catch (Exception ex)
+        {
+            if (IsLoaded)
+                ShowStatus("Не удалось скачать мод: " + ex.GetBaseException().Message);
         }
         finally
         {

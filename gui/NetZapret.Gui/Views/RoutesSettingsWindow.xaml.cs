@@ -26,10 +26,12 @@ public partial class RoutesSettingsWindow : Window
     /// С 13.11 пин сервиса — особый путь в окне пути своей части (владелец 12.11);
     /// здесь остаются только решения, у которых части нет (RouteSpecialPaths.Homeless).
     /// </remarks>
-    private readonly IReadOnlyList<PinSolution> _solutions = NetZapret.Supervisor.RouteSpecialPaths.Homeless(ZapretPaths.Discover()?.Root);
+    private IReadOnlyList<PinSolution> _solutions = [];
 
     /// <summary>Есть ли IPv6; <c>null</c> — ещё не проверено.</summary>
     private bool? _ipV6;
+
+    private readonly CancellationTokenSource _life = new();
 
     public RoutesSettingsWindow()
     {
@@ -38,13 +40,43 @@ public partial class RoutesSettingsWindow : Window
         MaxHeight = Math.Min(MaxHeight, SystemParameters.WorkArea.Height - 40);
 
         Show(AppSettings.Load(AppSettings.DefaultPath));
-        ShowSolutions();
+
+        Closed += (_, _) =>
+        {
+            _life.Cancel();
+            _life.Dispose();
+        };
 
         Loaded += async (_, _) =>
         {
-            // До трёх секунд — соединение по IPv6 к резолверу Google.
-            _ipV6 = await HostsEditor.HasIpV6Async(CancellationToken.None);
-            ShowSolutions();
+            var token = _life.Token;
+
+            try
+            {
+                // Разбор списка «бездомных» решений с диска и 3-секундная проба IPv6 — в фоне.
+                var solutionsTask = Task.Run(() => NetZapret.Supervisor.RouteSpecialPaths.Homeless(ZapretPaths.Discover()?.Root), token);
+                var ipV6Task = HostsEditor.HasIpV6Async(token);
+
+                _solutions = await solutionsTask;
+                if (!IsLoaded || token.IsCancellationRequested)
+                    return;
+
+                ShowSolutions();
+
+                _ipV6 = await ipV6Task;
+                if (!IsLoaded || token.IsCancellationRequested)
+                    return;
+
+                ShowSolutions();
+            }
+            catch (OperationCanceledException)
+            {
+            }
+            catch (Exception ex)
+            {
+                if (IsLoaded)
+                    Status.Text = "Пины напрямую не прочитались: " + ex.GetBaseException().Message;
+            }
         };
     }
 

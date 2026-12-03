@@ -536,4 +536,133 @@ public sealed class OptimizationFixesTests
 
         await Task.WhenAll(tasks);
     }
+
+    [Fact]
+    public void SingBoxConfigCompiler_CompileProbeConfig_pins_resolved_address_for_Wireguard()
+    {
+        var wg = new ProxyServer
+        {
+            Protocol = ProxyProtocol.Wireguard,
+            Tag = "WG-Test",
+            Host = "wg.example.com",
+            Port = 51820,
+            Credential = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+            PeerPublicKey = "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB=",
+            LocalAddresses = ["10.0.0.2/32"],
+        };
+
+        var json = new SingBoxConfigCompiler().CompileProbeConfig(
+            wg,
+            listenPort: 18080,
+            logPath: null,
+            resolvedAddress: "203.0.113.42");
+
+        using var doc = System.Text.Json.JsonDocument.Parse(json);
+        var endpoint = doc.RootElement.GetProperty("endpoints").EnumerateArray().Single();
+        var peer = endpoint.GetProperty("peers").EnumerateArray().Single();
+        Assert.Equal("203.0.113.42", peer.GetProperty("address").GetString());
+    }
+
+    [Fact]
+    public void SingBoxConfigCompiler_AssignUniqueTags_reserves_internal_tags_and_handles_identical_records()
+    {
+        ProxyServer Make(string tag) => new()
+        {
+            Protocol = ProxyProtocol.Hysteria2,
+            Tag = tag,
+            Host = "same.example.com",
+            Port = 443,
+            Credential = "PLACEHOLDER",
+            Security = "tls",
+            Sni = "same.example.com",
+        };
+
+        // Два побайтово одинаковых ProxyServer + серверы с именами внутренних тегов.
+        var dup1 = Make("Duplicate");
+        var dup2 = Make("Duplicate");
+        var reserved1 = Make("auto-latency");
+        var reserved2 = Make(SingBoxOptions.DnsPathTag);
+        var reserved3 = Make(SingBoxOptions.ProxyExitTag);
+        var reservedPool = Make(NetZapret.Core.ServerPools.SelectorTag("p1"));
+
+        var engine = RuleSetLoader.Load("""
+            mode: selective
+            rules:
+              - match: domain
+                value: "example.com"
+                mode: proxy
+            """);
+        var result = new SingBoxConfigCompiler().Compile(
+            engine.RuleSet,
+            [dup1, dup2, reserved1, reserved2, reserved3, reservedPool],
+            new SingBoxOptions
+            {
+                Pools = [new NetZapret.Core.ServerPool("p1", "Pool 1", ["Duplicate"])],
+            });
+
+        using var doc = System.Text.Json.JsonDocument.Parse(result.Json);
+        var tags = doc.RootElement.GetProperty("outbounds").EnumerateArray()
+            .Select(o => o.GetProperty("tag").GetString()!)
+            .ToList();
+
+        // Ни одного дубля среди всех тегов outbound'ов.
+        Assert.Equal(tags.Count, tags.Distinct(StringComparer.OrdinalIgnoreCase).Count());
+        Assert.Contains("Duplicate", tags);
+        Assert.Contains("Duplicate #2", tags);
+        Assert.Contains("auto-latency #2", tags);
+        Assert.Contains(SingBoxOptions.DnsPathTag + " #2", tags);
+        Assert.Contains(SingBoxOptions.ProxyExitTag + " #2", tags);
+        Assert.Contains(NetZapret.Core.ServerPools.SelectorTag("p1") + " #2", tags);
+    }
+
+    [Fact]
+    public void SingBoxConfigCompiler_BuildRule_routes_complex_wildcard_globs_to_domain_regex()
+    {
+        var server = new ProxyServer
+        {
+            Protocol = ProxyProtocol.Hysteria2,
+            Tag = "NL",
+            Host = "nl.example.com",
+            Port = 443,
+            Credential = "PLACEHOLDER",
+            Security = "tls",
+            Sni = "nl.example.com",
+        };
+
+        var yaml = """
+            mode: selective
+            rules:
+              - match: domain
+                value: "*.plain.example.com"
+                mode: proxy
+              - match: domain
+                value: "*.mixed*.example.com"
+                mode: proxy
+              - match: domain
+                value: "cdn-?.example.com"
+                mode: proxy
+            """;
+
+        var engine = RuleSetLoader.Load(yaml);
+        var result = new SingBoxConfigCompiler().Compile(engine.RuleSet, [server], new SingBoxOptions());
+
+        using var doc = System.Text.Json.JsonDocument.Parse(result.Json);
+        var rules = doc.RootElement.GetProperty("route").GetProperty("rules").EnumerateArray().ToList();
+
+        Assert.Contains(rules, r =>
+            r.TryGetProperty("domain_suffix", out var suffixes)
+            && suffixes.EnumerateArray().Any(s => s.GetString() == "plain.example.com"));
+
+        Assert.DoesNotContain(rules, r =>
+            r.TryGetProperty("domain_suffix", out var suffixes)
+            && suffixes.EnumerateArray().Any(s => s.GetString()!.Contains('*')));
+
+        Assert.Contains(rules, r =>
+            r.TryGetProperty("domain_regex", out var regexes)
+            && regexes.EnumerateArray().Any(s => s.GetString()!.Contains(@"mixed.*\.example\.com", StringComparison.Ordinal)));
+
+        Assert.Contains(rules, r =>
+            r.TryGetProperty("domain_regex", out var regexes)
+            && regexes.EnumerateArray().Any(s => s.GetString() == @"^cdn-.\.example\.com$"));
+    }
 }

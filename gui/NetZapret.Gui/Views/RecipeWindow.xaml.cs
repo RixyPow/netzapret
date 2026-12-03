@@ -271,7 +271,12 @@ public partial class RecipeWindow : Window
             }
         }
 
-        Closed += (_, _) => _work?.Cancel();
+        Closed += (_, _) =>
+        {
+            _work?.Cancel();
+            _work?.Dispose();
+            _work = null;
+        };
     }
 
     private void OnPick(object sender, RoutedEventArgs e)

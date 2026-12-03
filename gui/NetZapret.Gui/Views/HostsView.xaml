@@ -342,26 +342,26 @@
                                                 <DockPanel LastChildFill="True">
                                                     <Border DockPanel.Dock="Right" CornerRadius="8" Padding="7,1,7,2" Margin="8,-3,0,-3"
                                                             Background="{DynamicResource Raised}" BorderBrush="{DynamicResource Border}"
-                                                            BorderThickness="1.5" VerticalAlignment="Center" ToolTip="{Binding ViaHint}">
+                                                            BorderThickness="1.5" VerticalAlignment="Center" ToolTip="{Binding ViaHint, Mode=OneTime}">
                                                         <Border.Style>
                                                             <Style TargetType="Border">
                                                                 <Style.Triggers>
-                                                                    <DataTrigger Binding="{Binding HasVia}" Value="False">
+                                                                    <DataTrigger Binding="{Binding HasVia, Mode=OneTime}" Value="False">
                                                                         <Setter Property="Visibility" Value="Collapsed" />
                                                                     </DataTrigger>
                                                                 </Style.Triggers>
                                                             </Style>
                                                         </Border.Style>
-                                                        <TextBlock Text="{Binding Via}" FontSize="11" Foreground="{DynamicResource Muted}" />
+                                                        <TextBlock Text="{Binding Via, Mode=OneTime}" FontSize="11" Foreground="{DynamicResource Muted}" />
                                                     </Border>
-                                                    <TextBlock Text="{Binding Name}" TextTrimming="CharacterEllipsis" ToolTip="{Binding Name}" />
+                                                    <TextBlock Text="{Binding Name, Mode=OneTime}" TextTrimming="CharacterEllipsis" ToolTip="{Binding Name, Mode=OneTime}" />
                                                 </DockPanel>
-                                                <TextBlock Text="{Binding Sub}" FontSize="11.5"
-                                                           Margin="0,2,0,0" TextTrimming="CharacterEllipsis" ToolTip="{Binding Sub}">
+                                                <TextBlock Text="{Binding Sub, Mode=OneTime}" FontSize="11.5"
+                                                           Margin="0,2,0,0" TextTrimming="CharacterEllipsis" ToolTip="{Binding Sub, Mode=OneTime}">
                                                     <TextBlock.Style>
                                                         <Style TargetType="TextBlock" BasedOn="{StaticResource Caption}">
                                                             <Style.Triggers>
-                                                                <DataTrigger Binding="{Binding HasSub}" Value="False">
+                                                                <DataTrigger Binding="{Binding HasSub, Mode=OneTime}" Value="False">
                                                                     <Setter Property="Visibility" Value="Collapsed" />
                                                                 </DataTrigger>
                                                             </Style.Triggers>
@@ -370,19 +370,19 @@
                                                 </TextBlock>
                                             </StackPanel>
 
-                                            <TextBlock Grid.Column="3" Text="{Binding Address}" Style="{StaticResource Mono}"
+                                            <TextBlock Grid.Column="3" Text="{Binding Address, Mode=OneTime}" Style="{StaticResource Mono}"
                                                        VerticalAlignment="Center" TextTrimming="CharacterEllipsis" Margin="0,0,10,0" />
 
-                                            <TextBlock Grid.Column="4" Text="{Binding Source}" ToolTip="{Binding SourceHint}"
+                                            <TextBlock Grid.Column="4" Text="{Binding Source, Mode=OneTime}" ToolTip="{Binding SourceHint, Mode=OneTime}"
                                                        Foreground="{DynamicResource Muted}"
                                                        VerticalAlignment="Center" TextTrimming="CharacterEllipsis" Margin="0,0,10,0" />
 
-                                            <TextBlock Grid.Column="5" Text="{Binding Kind}" ToolTip="{Binding KindHint}"
+                                            <TextBlock Grid.Column="5" Text="{Binding Kind, Mode=OneTime}" ToolTip="{Binding KindHint, Mode=OneTime}"
                                                        Foreground="{DynamicResource Muted}"
                                                        VerticalAlignment="Center" TextTrimming="CharacterEllipsis" Margin="0,0,10,0" />
 
                                             <ToggleButton Grid.Column="6" Style="{StaticResource Switch}"
-                                                          IsChecked="{Binding Row.Enabled, Mode=OneWay}"
+                                                          IsChecked="{Binding Row.Enabled, Mode=OneTime}"
                                                           Click="OnToggle" HorizontalAlignment="Left"
                                                           ToolTip="Выключенная запись остаётся в файле под решёткой и возвращается этим же выключателем" />
 
@@ -480,15 +480,15 @@
                             <ItemsControl x:Name="Sources">
                                 <ItemsControl.ItemTemplate>
                                     <DataTemplate>
-                                        <Border Padding="6,4" CornerRadius="6" Cursor="Hand" Background="{Binding Back}"
+                                        <Border Padding="6,4" CornerRadius="6" Cursor="Hand" Background="{Binding Back, Mode=OneTime}"
                                                 MouseLeftButtonUp="OnSourceClick" ToolTip="Показать только эти записи">
                                             <Grid>
                                                 <Grid.ColumnDefinitions>
                                                     <ColumnDefinition Width="*" />
                                                     <ColumnDefinition Width="Auto" />
                                                 </Grid.ColumnDefinitions>
-                                                <TextBlock Text="{Binding Name}" TextTrimming="CharacterEllipsis" />
-                                                <TextBlock Grid.Column="1" Text="{Binding Count}" FontWeight="SemiBold" Margin="8,0,0,0" />
+                                                <TextBlock Text="{Binding Name, Mode=OneTime}" TextTrimming="CharacterEllipsis" />
+                                                <TextBlock Grid.Column="1" Text="{Binding Count, Mode=OneTime}" FontWeight="SemiBold" Margin="8,0,0,0" />
                                             </Grid>
                                         </Border>
                                     </DataTemplate>

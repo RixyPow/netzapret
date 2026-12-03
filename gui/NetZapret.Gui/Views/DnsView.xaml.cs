@@ -571,7 +571,11 @@ public partial class DnsView : UserControl
             _fillGen++;
             _surveyFillGen++;
             _work?.Cancel();
+            _work?.Dispose();
+            _work = null;
             _logos?.Cancel();
+            _logos?.Dispose();
+            _logos = null;
         };
     }
 
@@ -1817,7 +1821,8 @@ public partial class DnsView : UserControl
         SurveyHead.Visibility = Visibility.Visible;
 
         var previousWork = _work;
-        _work = new CancellationTokenSource();
+        var work = new CancellationTokenSource();
+        _work = work;
         previousWork?.Cancel();
         previousWork?.Dispose();
 
@@ -1847,19 +1852,22 @@ public partial class DnsView : UserControl
         // Шифрованные обзор не меряет — это dnscrypt-proxy, а не адрес DoH;
         // их меряет свой замер, параллельно (DnsCryptProbe).
         var active = AppSettings.Load(AppSettings.DefaultPath).DnsCryptActive;
-        var token = _work.Token;
+        var token = work.Token;
         var measured = new List<DnsCryptLatency>();
         var crypt = Task.WhenAll(DnsCrypt.Modes.Select(async mode =>
         {
             try
             {
                 var result = await Task.Run(() => DnsCryptProbe.MeasureAsync(mode, mode == active, token), token);
-                measured.Add(result);
-                FillCrypt(choices, result);
+                lock (measured)
+                    measured.Add(result);
+
+                if (ReferenceEquals(_work, work) && IsLoaded)
+                    FillCrypt(choices, result);
             }
-            catch (OperationCanceledException)
+            catch (Exception)
             {
-                // Отмена обзора уходом с вкладки — не оставлять необработанное исключение задачи.
+                // Отмена обзора или сбой пробы dnscrypt-proxy не должны ронять обзор.
             }
         }));
 
@@ -1867,6 +1875,9 @@ public partial class DnsView : UserControl
         {
             var progress = new Progress<DnsSurveyRow>(row =>
             {
+                if (!ReferenceEquals(_work, work) || !IsLoaded)
+                    return;
+
                 if (place.TryGetValue(row.Provider.Name, out var at))
                 {
                     var updated = SurveyRow.From(row);
@@ -1887,7 +1898,10 @@ public partial class DnsView : UserControl
                     ShowVerdict(choice, ResolverVerdicts.Judge(row, DateTime.Now));
             });
 
-            var all = await DnsSurvey.SurveyAllAsync(providers, progress, _work.Token);
+            var all = await DnsSurvey.SurveyAllAsync(providers, progress, token);
+
+            if (!ReferenceEquals(_work, work) || !IsLoaded)
+                return;
 
             // Порядок — как в списке провайдеров: обновляем на месте только отличающиеся строки,
             // чтобы не перестраивать таблицу из сорока с лишним записей целиком.
@@ -1916,6 +1930,9 @@ public partial class DnsView : UserControl
 
             await crypt;
 
+            if (!ReferenceEquals(_work, work) || !IsLoaded)
+                return;
+
             var intercepted = all.Where(r => r.Spoofed > 0).Select(r => r.Provider.Name).ToList();
 
             SaySurvey(intercepted.Count == 0
@@ -1923,33 +1940,46 @@ public partial class DnsView : UserControl
                 : $"По UDP подменяют ответы: {string.Join(", ", intercepted)}. "
                   + "Обычный DNS к ним перехвачен по дороге — пользуйтесь DoH или DoT.");
 
-            _last = new LastSurvey(all, SurveyStatus.Text, DateTime.Now) { Crypt = measured };
-            ShowVerdicts(await Task.Run(() => ResolverVerdicts.Remember(all, _last.At)));
+            List<DnsCryptLatency> cryptSnapshot;
+            lock (measured)
+                cryptSnapshot = [.. measured];
+
+            _last = new LastSurvey(all, SurveyStatus.Text, DateTime.Now) { Crypt = cryptSnapshot };
+            var remembered = await Task.Run(() => ResolverVerdicts.Remember(all, _last.At));
+            if (ReferenceEquals(_work, work) && IsLoaded)
+                ShowVerdicts(remembered);
         }
         catch (OperationCanceledException)
         {
-            SaySurvey("Обзор прерван.");
+            if (ReferenceEquals(_work, work) && IsLoaded)
+                SaySurvey("Обзор прерван.");
 
-            // Прерван уходом с вкладки — что успели, то и запомнили.
-            if (done.Count > 0)
+            // Прерван уходом с вкладки — что успели, то и запомнили (не затирая новый обзор).
+            if (done.Count > 0 && (_work is null || ReferenceEquals(_work, work)))
             {
                 var snapshot = done.ToList();
                 var at = DateTime.Now;
                 _last = new LastSurvey(snapshot, $"Обзор прерван: проверено {snapshot.Count} из {providers.Count}.", at);
-                ShowVerdicts(await Task.Run(() => ResolverVerdicts.Remember(snapshot, at)));
+                var remembered = await Task.Run(() => ResolverVerdicts.Remember(snapshot, at));
+                if (ReferenceEquals(_work, work) && IsLoaded)
+                    ShowVerdicts(remembered);
             }
         }
         catch (Exception ex)
         {
-            SaySurvey("Обзор не удался: " + ex.GetBaseException().Message);
+            if (ReferenceEquals(_work, work) && IsLoaded)
+                SaySurvey("Обзор не удался: " + ex.GetBaseException().Message);
 
             // В три строки карточки длинное сообщение исключения не влезает.
             Journal.Write("DNS", "обзор резолверов не удался: " + ex.GetBaseException().Message);
         }
         finally
         {
-            ShowSurveyWhen();
-            SurveyButton.IsEnabled = true;
+            if (ReferenceEquals(_work, work) && IsLoaded)
+            {
+                ShowSurveyWhen();
+                SurveyButton.IsEnabled = true;
+            }
         }
     }
 
@@ -1963,32 +1993,51 @@ public partial class DnsView : UserControl
     private async void OnPins(object sender, RoutedEventArgs e)
     {
         PinsButton.IsEnabled = false;
-
-        var state = SupervisorState.Load(SupervisorState.DefaultPath);
-        bool engines = state is not null && state.IsSupervisorAlive();
-
         SayPins("Проверяю: по одному соединению на первый адрес каждого имени и вопрос посредникам…");
 
         try
         {
             // Кнопка — тоже проверка: плановая после неё начнёт отсчёт заново
             // (отметку ставит сама проверка, под своим замком).
-            var result = await Task.Run(() => PinRefresh.RunAsync(CancellationToken.None, byHand: true));
+            var (engines, result) = await Task.Run(async () =>
+            {
+                var state = SupervisorState.Load(SupervisorState.DefaultPath);
+                bool alive = state is not null && state.IsSupervisorAlive();
+                var refresh = await PinRefresh.RunAsync(CancellationToken.None, byHand: true).ConfigureAwait(false);
+                return (alive, refresh);
+            });
 
             PinRefreshWatch.Write("кнопкой", result);
 
-            SayPins(Describe(result)
-                + (engines ? string.Empty : " Движки не подняты — часть посредников без десинка не отвечает, и мёртвыми могли показаться живые."));
+            if (IsLoaded)
+            {
+                SayPins(Describe(result)
+                    + (engines ? string.Empty : " Движки не подняты — часть посредников без десинка не отвечает, и мёртвыми могли показаться живые."));
+            }
         }
         catch (Exception ex)
         {
-            SayPins("Проверка не удалась: " + ex.GetBaseException().Message);
+            if (IsLoaded)
+                SayPins("Проверка не удалась: " + ex.GetBaseException().Message);
             Journal.Write("пин", "проверка адресов не удалась: " + ex.GetBaseException().Message);
         }
         finally
         {
-            PinsButton.IsEnabled = true;
-            ShowPinWatch(AppSettings.Load(AppSettings.DefaultPath).AutoRepin, PinRefresh.Watch());
+            if (IsLoaded)
+            {
+                PinsButton.IsEnabled = true;
+                try
+                {
+                    var (autoRepin, watch) = await Task.Run(() =>
+                        (AppSettings.Load(AppSettings.DefaultPath).AutoRepin, PinRefresh.Watch()));
+
+                    if (IsLoaded)
+                        ShowPinWatch(autoRepin, watch);
+                }
+                catch (Exception)
+                {
+                }
+            }
         }
     }
 

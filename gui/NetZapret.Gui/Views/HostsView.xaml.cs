@@ -66,6 +66,7 @@ public partial class HostsView : UserControl
     private bool _narrow;
 
     private bool _sideOpen;
+    private int _reloadGen;
 
     public HostsView()
     {
@@ -75,46 +76,80 @@ public partial class HostsView : UserControl
         PathText.Text = HostsFile.DefaultPath;
 
         Loaded += (_, _) => Reload();
-        Unloaded += (_, _) => _work?.Cancel();
+        Unloaded += (_, _) =>
+        {
+            _reloadGen++;
+            _work?.Cancel();
+            _work?.Dispose();
+            _work = null;
+        };
     }
 
-    private void Reload()
+    private async void Reload()
     {
-        if (HostsEditor.WhoReplaced() is { } who)
-        {
-            ReplacedCard.Visibility = Visibility.Visible;
-            ReplacedTitle.Text = $"Файл hosts переписан: {who}";
-        }
-        else
-        {
-            ReplacedCard.Visibility = Visibility.Collapsed;
-        }
-
-        ShowRepeats();
+        int gen = ++_reloadGen;
+        var selected = _all.Where(l => l.Selected).Select(Key).ToHashSet();
+        var healthSnapshot = new Dictionary<string, HostsHealth>(_health, StringComparer.OrdinalIgnoreCase);
 
         try
         {
-            // Выбор переживает перечитывание: выключили выбранное — оно
-            // и осталось выбранным, можно тут же включить обратно.
-            var selected = _all.Where(l => l.Selected).Select(Key).ToHashSet();
+            var snap = await Task.Run(() =>
+            {
+                var who = HostsEditor.WhoReplaced();
 
-            _all = HostsTable.Read()
-                .Select(row => new HostsLine(row)
+                HostsDuplicateReport? repeats;
+                try { repeats = HostsDuplicates.Find(); }
+                catch (Exception) { repeats = null; }
+
+                List<HostsLine> lines;
+                string? error = null;
+                try
                 {
-                    Health = _health.GetValueOrDefault(row.Address),
-                    Selected = selected.Contains((row.Line, row.Name)),
-                })
-                .ToList();
+                    lines = HostsTable.Read()
+                        .Select(row => new HostsLine(row)
+                        {
+                            Health = healthSnapshot.GetValueOrDefault(row.Address),
+                            Selected = selected.Contains((row.Line, row.Name)),
+                        })
+                        .ToList();
+                }
+                catch (Exception ex)
+                {
+                    lines = [];
+                    error = ex.GetBaseException().Message;
+                }
+
+                return (who, repeats, lines, error);
+            });
+
+            if (gen != _reloadGen || !IsLoaded)
+                return;
+
+            if (snap.who is { } who)
+            {
+                ReplacedCard.Visibility = Visibility.Visible;
+                ReplacedTitle.Text = $"Файл hosts переписан: {who}";
+            }
+            else
+            {
+                ReplacedCard.Visibility = Visibility.Collapsed;
+            }
+
+            ApplyRepeats(snap.repeats);
+
+            _all = snap.lines;
+            if (snap.error is not null)
+                Say("Файл не читается: " + snap.error);
+
+            ShowCounts();
+            ShowSources();
+            Filter();
         }
         catch (Exception ex)
         {
-            _all = [];
-            Say("Файл не читается: " + ex.GetBaseException().Message);
+            if (gen == _reloadGen && IsLoaded)
+                Say("Файл не читается: " + ex.GetBaseException().Message);
         }
-
-        ShowCounts();
-        ShowSources();
-        Filter();
     }
 
     private static (int, string) Key(HostsLine line) => (line.Row.Line, line.Row.Name);
@@ -589,12 +624,17 @@ public partial class HostsView : UserControl
     {
         try
         {
-            _repeats = HostsDuplicates.Find();
+            ApplyRepeats(HostsDuplicates.Find());
         }
         catch (Exception)
         {
-            _repeats = null;
+            ApplyRepeats(null);
         }
+    }
+
+    private void ApplyRepeats(HostsDuplicateReport? repeats)
+    {
+        _repeats = repeats;
 
         if (_repeats is not { Any: true } report)
         {

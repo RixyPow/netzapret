@@ -413,6 +413,16 @@ public partial class CheckView : UserControl
         {
             Collected.CollectionChanged -= OnCollected;
 
+            // Отвязываем ListCollectionView от статической Collected, чтобы
+            // закрытая вкладка не оставалась в памяти до очистки WeakEventManager.
+            if (_view is not null)
+            {
+                _view.Filter = null;
+                _view = null;
+            }
+
+            Rows.ItemsSource = null;
+
             if (_shown == this)
                 _shown = null;
         };
@@ -724,7 +734,7 @@ public partial class CheckView : UserControl
             // Прерванная проверка тоже пишется: набранное до остановки —
             // такой же замер, а переделывать его ради файла значит потратить
             // ещё столько же времени.
-            if (SaveReport(running, interrupted) is { } note)
+            if (await SaveReportAsync(running, interrupted) is { } note)
                 Say(_status + "  " + note);
         }
     }
@@ -754,7 +764,7 @@ public partial class CheckView : UserControl
     private const int KeepReports = 20;
 
     /// <summary>
-    /// Записывает отчёт и возвращает, чем это кончилось.
+    /// Записывает отчёт в фоне и возвращает, чем это кончилось.
     /// </summary>
     /// <remarks>
     /// <para>
@@ -768,23 +778,29 @@ public partial class CheckView : UserControl
     /// проверками, а не во время одной.
     /// </para>
     /// </remarks>
-    private string? SaveReport(bool enginesRunning, bool interrupted)
+    private async Task<string?> SaveReportAsync(bool enginesRunning, bool interrupted)
     {
         if (Collected.Count == 0)
             return null;
 
         try
         {
+            // Текст собираем в потоке окна из Collected, а запись на диск и чистку
+            // старых отчётов выносим в пул.
+            var text = BuildReport(enginesRunning, interrupted);
             var full = Path.GetFullPath(Path.Combine(
                 "reports", $"blockcheck-{DateTime.Now:yyyy-MM-dd-HHmm}.txt"));
 
-            Directory.CreateDirectory(Path.GetDirectoryName(full)!);
+            await Task.Run(() =>
+            {
+                Directory.CreateDirectory(Path.GetDirectoryName(full)!);
 
-            // Без метки порядка байтов: файл читают и Windows, и веб-формы,
-            // куда его прикладывают.
-            File.WriteAllText(full, BuildReport(enginesRunning, interrupted), new UTF8Encoding(false));
+                // Без метки порядка байтов: файл читают и Windows, и веб-формы,
+                // куда его прикладывают.
+                File.WriteAllText(full, text, new UTF8Encoding(false));
 
-            KeepRecentReports();
+                KeepRecentReports();
+            });
 
             return $"Отчёт: {full}";
         }
@@ -2543,7 +2559,7 @@ public partial class CheckView : UserControl
     /// <summary>Значок сайта: из памяти сразу, с диска или сети — когда придёт.</summary>
     private static void LoadIcon(CheckRow row)
     {
-        if (SiteIcons.Cached(row.Host) is { } cached)
+        if (SiteIcons.FromMemory(row.Host) is { } cached)
         {
             row.Icon = cached;
             return;

@@ -648,7 +648,7 @@ public sealed class SingBoxConfigCompiler
         var usable = servers.Where(s => s.IsUsableOutbound).ToList();
         var skipped = servers.Where(s => !s.IsUsableOutbound).ToList();
 
-        var tags = AssignUniqueTags(usable);
+        var tags = AssignUniqueTags(usable, options);
 
         var root = new JsonObject
         {
@@ -861,9 +861,20 @@ public sealed class SingBoxConfigCompiler
         // Endpoint проверяется ровно так же, как исходящий: разница только
         // в том, каким разделом он описан. Без этого «Замерить все» молча
         // объявляло бы WARP мёртвым — конфиг проверки собирался бы с исходящим,
-        // которого для WireGuard не бывает.
+        // которого для WireGuard не бывает. Для WireGuard также подставляем
+        // заранее разрешённый адрес, если он передан (у MASQUE узла нет).
         if (server.IsEndpoint)
-            root["endpoints"] = BuildEndpoints(new[] { server }, new Dictionary<ProxyServer, string> { [server] = "probe-out" });
+        {
+            var probeServer = server.Protocol == ProxyProtocol.Wireguard
+                && !string.IsNullOrEmpty(resolvedAddress)
+                && !string.Equals(resolvedAddress, server.Host, StringComparison.OrdinalIgnoreCase)
+                    ? server with { Host = resolvedAddress }
+                    : server;
+
+            root["endpoints"] = BuildEndpoints(
+                [probeServer],
+                new Dictionary<ProxyServer, string>(ReferenceEqualityComparer.Instance) { [probeServer] = "probe-out" });
+        }
 
         return root.ToJsonString(SerializerOptions);
     }
@@ -942,10 +953,26 @@ public sealed class SingBoxConfigCompiler
     /// Теги должны быть уникальны — sing-box адресует outbound'ы по ним, а имена
     /// серверов в подписках повторяются.
     /// </summary>
-    private static Dictionary<ProxyServer, string> AssignUniqueTags(IReadOnlyList<ProxyServer> servers)
+    private static Dictionary<ProxyServer, string> AssignUniqueTags(IReadOnlyList<ProxyServer> servers, SingBoxOptions options)
     {
-        var tags = new Dictionary<ProxyServer, string>();
-        var used = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "direct", "auto" };
+        // Сравнение по ссылке: две одинаковые по полям записи ProxyServer не должны
+        // перезаписывать друг друга в словаре тегов.
+        var tags = new Dictionary<ProxyServer, string>(ReferenceEqualityComparer.Instance);
+        var used = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+        {
+            "direct",
+            "auto",
+            options.SelectorTag,
+            LatencyTag,
+            SingBoxOptions.DnsPathTag,
+            SingBoxOptions.ProxyExitTag,
+        };
+
+        foreach (var pool in options.Pools)
+        {
+            used.Add(ServerPools.SelectorTag(pool.Id));
+            used.Add(ServerPools.LatencyTag(pool.Id));
+        }
 
         foreach (var server in servers)
         {
@@ -3161,13 +3188,14 @@ public sealed class SingBoxConfigCompiler
             {
                 var value = rule.Value;
 
-                if (value.StartsWith("*.", StringComparison.Ordinal))
+                if (value.StartsWith("*.", StringComparison.Ordinal) && value.IndexOfAny(['*', '?'], 2) < 0)
                 {
                     // domain_suffix в sing-box покрывает и сам домен, что совпадает
                     // с семантикой маски "*.example.com" в правилах NetZapret.
+                    // Если после префикса "*." ещё есть * или ?, это уже шаблон для regex.
                     node["domain_suffix"] = new JsonArray { value[2..] };
                 }
-                else if (value.Contains('*'))
+                else if (value.IndexOfAny(['*', '?']) >= 0)
                 {
                     node["domain_regex"] = new JsonArray { GlobToRegex(value) };
                 }

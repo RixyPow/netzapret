@@ -22,6 +22,7 @@ public partial class YoutubeTuneWindow : Window
     /// <summary>Что стояло до «Применить» — к нему откатывается; не применяли — пресет как есть.</summary>
     private YoutubeTune? _previous;
     private bool _applied;
+    private bool _busy;
     private CancellationTokenSource? _work;
 
     /// <summary>Настройку записали или сняли — «Десинку» обновить карточку.</summary>
@@ -32,7 +33,29 @@ public partial class YoutubeTuneWindow : Window
         InitializeComponent();
         ShowRollback();
         Loaded += (_, _) => OnMeasure(this, new RoutedEventArgs());
-        Closed += (_, _) => _work?.Cancel();
+        Closed += (_, _) =>
+        {
+            _work?.Cancel();
+            _work?.Dispose();
+            _work = null;
+        };
+    }
+
+    private void SetBusy(bool busy)
+    {
+        _busy = busy;
+        if (busy)
+        {
+            Apply.IsEnabled = false;
+            Remeasure.IsEnabled = false;
+            Rollback.IsEnabled = false;
+        }
+        else if (IsLoaded)
+        {
+            Remeasure.IsEnabled = true;
+            Rollback.IsEnabled = true;
+            ShowRollback();
+        }
     }
 
     /// <summary>Полоса шагов: до <paramref name="current"/> — пройдены.</summary>
@@ -75,15 +98,17 @@ public partial class YoutubeTuneWindow : Window
 
     private async void OnMeasure(object sender, RoutedEventArgs e)
     {
+        if (_busy)
+            return;
+
         var previousWork = _work;
         _work = new CancellationTokenSource();
         previousWork?.Cancel();
         previousWork?.Dispose();
         var token = _work.Token;
 
+        SetBusy(true);
         ShowSteps(0);
-        Apply.IsEnabled = false;
-        Remeasure.IsEnabled = false;
         Body.Children.Clear();
         Status.Text = "Замеряю десять зарубежных узлов видео и кэш провайдера: пинг, TCP и QUIC через обход, ответ мимо обхода. Около 20 секунд…";
 
@@ -134,13 +159,13 @@ public partial class YoutubeTuneWindow : Window
         }
         finally
         {
-            Remeasure.IsEnabled = true;
+            SetBusy(false);
         }
     }
 
     private async void OnApply(object sender, RoutedEventArgs e)
     {
-        if (_before is not { } before || _tune is not { } tune)
+        if (_busy || _before is not { } before || _tune is not { } tune)
             return;
 
         if (_work is null || _work.IsCancellationRequested)
@@ -155,8 +180,7 @@ public partial class YoutubeTuneWindow : Window
         _previous = previous;
         _applied = true;
 
-        Apply.IsEnabled = false;
-        Remeasure.IsEnabled = false;
+        SetBusy(true);
         ShowSteps(2);
 
         try
@@ -256,10 +280,7 @@ public partial class YoutubeTuneWindow : Window
         }
         finally
         {
-            Remeasure.IsEnabled = true;
-
-            if (IsLoaded)
-                ShowRollback();
+            SetBusy(false);
         }
     }
 
@@ -269,10 +290,12 @@ public partial class YoutubeTuneWindow : Window
 
     private async void OnRollback(object sender, RoutedEventArgs e)
     {
+        if (_busy)
+            return;
+
         var back = _applied ? _previous : null;
 
-        Rollback.IsEnabled = false;
-        Apply.IsEnabled = false;
+        SetBusy(true);
 
         try
         {
@@ -302,10 +325,7 @@ public partial class YoutubeTuneWindow : Window
         }
         finally
         {
-            Rollback.IsEnabled = true;
-
-            if (IsLoaded)
-                ShowRollback();
+            SetBusy(false);
         }
     }
 

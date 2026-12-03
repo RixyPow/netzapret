@@ -20,11 +20,13 @@ public partial class TgProxyView : UserControl
     private bool _seen;
     private bool _wantPulse;
     private string? _lastToneBrush;
+    private int _stateGen;
 
     public TgProxyView()
     {
         InitializeComponent();
         Loaded += (_, _) => _ = ShowStateAsync();
+        Unloaded += (_, _) => _stateGen++;
 
         // Мерцание только пока вкладка на экране (и не в свёрнутом/скрытом окне).
         OnScreen.Watch(this, seen =>
@@ -38,22 +40,31 @@ public partial class TgProxyView : UserControl
 
     private async Task ShowStateAsync()
     {
-        // Настройки, адрес в локальной сети, состояние надзора и итог автонастройки
-        // читаются одним заходом в фоне: раньше ShowState трижды читал AppSettings,
-        // трижды звал LocalAddress() и дёргал IsSupervisorAlive() на потоке окна.
-        var snap = await Task.Run(() =>
+        int gen = ++_stateGen;
+
+        try
         {
-            var settings = AppSettings.Load(AppSettings.DefaultPath);
-            var lan = settings.TelegramProxyLan ? NetZapret.Core.PhysicalNetwork.LocalAddress() : null;
-            var look = Describe(settings);
-            var tuning = NetZapret.Proxy.TgProxyTune.Load();
-            return (settings, lan, look, tuning);
-        });
+            // Настройки, адрес в локальной сети, состояние надзора и итог автонастройки
+            // читаются одним заходом в фоне: раньше ShowState трижды читал AppSettings,
+            // трижды звал LocalAddress() и дёргал IsSupervisorAlive() на потоке окна.
+            var snap = await Task.Run(() =>
+            {
+                var settings = AppSettings.Load(AppSettings.DefaultPath);
+                var lan = settings.TelegramProxyLan ? NetZapret.Core.PhysicalNetwork.LocalAddress() : null;
+                var look = Describe(settings);
+                var tuning = NetZapret.Proxy.TgProxyTune.Load();
+                return (settings, lan, look, tuning);
+            });
 
-        if (!IsLoaded)
-            return;
+            if (gen != _stateGen || !IsLoaded)
+                return;
 
-        ApplyState(snap.settings, snap.lan, snap.look, snap.tuning);
+            ApplyState(snap.settings, snap.lan, snap.look, snap.tuning);
+        }
+        catch (Exception)
+        {
+            // Фоновое обновление статуса не должно ронять вкладку.
+        }
     }
 
     private void ApplyState(

@@ -138,8 +138,17 @@ public partial class RoutesView
     /// </remarks>
     public static void Release()
     {
-        if (_shared?.Parent is System.Windows.Controls.ContentControl host)
-            host.Content = null;
+        if (_shared is { } shared)
+        {
+            shared._reading++;
+            shared._fill++;
+            shared._icons?.Cancel();
+            shared._icons?.Dispose();
+            shared._icons = null;
+
+            if (shared.Parent is System.Windows.Controls.ContentControl host)
+                host.Content = null;
+        }
 
         _shared = null;
         _early = null;
@@ -172,13 +181,13 @@ public partial class RoutesView
         }
         catch (Exception ex)
         {
-            if (reading == _reading)
+            if (reading == _reading && IsVisible)
                 Status.Text = "Правила не читаются: " + ex.GetBaseException().Message;
 
             return;
         }
 
-        if (reading != _reading)
+        if (reading != _reading || !IsVisible)
             return;
 
         Apply(data, statusBefore);

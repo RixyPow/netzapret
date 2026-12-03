@@ -503,7 +503,8 @@ internal static class SupervisorHost
                 $"Служб под присмотром: {services.Count} " +
                 $"({string.Join(", ", services.Select(s => s.Name))})");
 
-            modHost.StartBackground(cancellationToken);
+            using var modStop = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            modHost.StartBackground(modStop.Token);
 
             try
             {
@@ -511,6 +512,7 @@ internal static class SupervisorHost
             }
             finally
             {
+                modStop.Cancel();
                 await modHost.StopBackgroundAsync(TimeSpan.FromSeconds(3));
             }
 
@@ -523,7 +525,14 @@ internal static class SupervisorHost
         }
         finally
         {
-            log?.Dispose();
+            if (log is not null)
+            {
+                // Снимаем Console.Out/Error до Dispose, иначе запоздалые записи
+                // из фоновых потоков попадут в уже освобождённый SharedLogWriter.
+                Console.SetOut(TextWriter.Null);
+                Console.SetError(TextWriter.Null);
+                log.Dispose();
+            }
         }
     }
 

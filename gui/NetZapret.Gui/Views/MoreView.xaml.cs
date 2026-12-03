@@ -33,8 +33,14 @@ public partial class MoreView : UserControl
         {
             Reload();
             ShowAutostart();
+            _ = ShowDownloadsAsync();
         };
-        Unloaded += (_, _) => _check?.Cancel();
+        Unloaded += (_, _) =>
+        {
+            _check?.Cancel();
+            _check?.Dispose();
+            _check = null;
+        };
     }
 
     /// <summary>
@@ -364,7 +370,7 @@ public partial class MoreView : UserControl
         }
     }
 
-    private void OnResetSettings(object sender, RoutedEventArgs e)
+    private async void OnResetSettings(object sender, RoutedEventArgs e)
     {
         if (EnginesRunning())
         {
@@ -384,24 +390,40 @@ public partial class MoreView : UserControl
             return;
         }
 
+        var button = sender as FrameworkElement;
+        if (button is not null)
+            button.IsEnabled = false;
+
         try
         {
-            var subscription = AppSettings.Load(AppSettings.DefaultPath).SubscriptionUrl;
+            await Task.Run(() =>
+            {
+                var subscription = AppSettings.Load(AppSettings.DefaultPath).SubscriptionUrl;
 
-            SetAside(AppSettings.DefaultPath);
-            SetAside(UserRulesFile.DefaultPath);
+                SetAside(AppSettings.DefaultPath);
+                SetAside(UserRulesFile.DefaultPath);
 
-            if (Directory.Exists("runtime"))
-                Directory.Delete("runtime", recursive: true);
+                if (Directory.Exists("runtime"))
+                    Directory.Delete("runtime", recursive: true);
 
-            (AppSettings.Fresh with { SubscriptionUrl = subscription }).Save(AppSettings.DefaultPath);
+                (AppSettings.Fresh with { SubscriptionUrl = subscription }).Save(AppSettings.DefaultPath);
+            });
+
+            if (!IsLoaded)
+                return;
 
             Reload();
             Status.Text = "Настройки сброшены, подписка сохранена. Прежние лежат рядом с .bak.";
         }
         catch (Exception ex)
         {
-            Status.Text = "Не вышло: " + ex.GetBaseException().Message;
+            if (IsLoaded)
+                Status.Text = "Не вышло: " + ex.GetBaseException().Message;
+        }
+        finally
+        {
+            if (button is not null && IsLoaded)
+                button.IsEnabled = true;
         }
     }
 
@@ -442,7 +464,7 @@ public partial class MoreView : UserControl
     /// действующий конфиг остаётся. Без него не запуститься, а собрать заново
     /// можно лишь с подпиской под рукой.
     /// </remarks>
-    private void OnClean(object sender, RoutedEventArgs e)
+    private async void OnClean(object sender, RoutedEventArgs e)
     {
         if (EnginesRunning())
         {
@@ -450,54 +472,71 @@ public partial class MoreView : UserControl
             return;
         }
 
+        var button = sender as FrameworkElement;
+        if (button is not null)
+            button.IsEnabled = false;
+
         try
         {
-            const string runtime = "runtime";
-
-            if (!Directory.Exists(runtime))
+            var result = await Task.Run<(bool Exists, int Removed, long Freed)>(() =>
             {
-                Status.Text = "Каталог runtime пуст или не существует — убирать нечего.";
+                const string runtime = "runtime";
+
+                if (!Directory.Exists(runtime))
+                    return (false, 0, 0);
+
+                var keep = Path.GetFullPath(Path.Combine(runtime, "singbox.json"));
+
+                var removed = 0;
+                long freed = 0;
+
+                foreach (var file in Directory.EnumerateFiles(runtime, "*", SearchOption.AllDirectories))
+                {
+                    if (string.Equals(Path.GetFullPath(file), keep, StringComparison.OrdinalIgnoreCase))
+                        continue;
+
+                    var extension = Path.GetExtension(file);
+
+                    bool removable = extension is ".json" or ".log"
+                        || Path.GetFileName(file).Contains(".log.", StringComparison.OrdinalIgnoreCase);
+
+                    if (!removable)
+                        continue;
+
+                    try
+                    {
+                        long size = new FileInfo(file).Length;
+                        File.Delete(file);
+
+                        removed++;
+                        freed += size;
+                    }
+                    catch (Exception)
+                    {
+                        // Один занятый файл не повод бросать уборку на половине.
+                    }
+                }
+
+                return (true, removed, freed);
+            });
+
+            if (!IsLoaded)
                 return;
-            }
 
-            var keep = Path.GetFullPath(Path.Combine(runtime, "singbox.json"));
-
-            var removed = 0;
-            long freed = 0;
-
-            foreach (var file in Directory.EnumerateFiles(runtime, "*", SearchOption.AllDirectories))
-            {
-                if (string.Equals(Path.GetFullPath(file), keep, StringComparison.OrdinalIgnoreCase))
-                    continue;
-
-                var extension = Path.GetExtension(file);
-
-                bool removable = extension is ".json" or ".log"
-                    || Path.GetFileName(file).Contains(".log.", StringComparison.OrdinalIgnoreCase);
-
-                if (!removable)
-                    continue;
-
-                try
-                {
-                    long size = new FileInfo(file).Length;
-                    File.Delete(file);
-
-                    removed++;
-                    freed += size;
-                }
-                catch (Exception)
-                {
-                    // Один занятый файл не повод бросать уборку на половине.
-                }
-            }
-
-            Status.Text = $"Удалено файлов: {removed}, освобождено {freed / 1024.0:0.#} КБ. "
-                + "Действующий конфиг сохранён.";
+            Status.Text = !result.Exists
+                ? "Каталог runtime пуст или не существует — убирать нечего."
+                : $"Удалено файлов: {result.Removed}, освобождено {result.Freed / 1024.0:0.#} КБ. "
+                  + "Действующий конфиг сохранён.";
         }
         catch (Exception ex)
         {
-            Status.Text = "Не вышло: " + ex.GetBaseException().Message;
+            if (IsLoaded)
+                Status.Text = "Не вышло: " + ex.GetBaseException().Message;
+        }
+        finally
+        {
+            if (button is not null && IsLoaded)
+                button.IsEnabled = true;
         }
     }
 
@@ -591,8 +630,6 @@ public partial class MoreView : UserControl
         SupportLink.Tag = About.Support;
 
         Components.ItemsSource = About.Components;
-
-        _ = ShowDownloadsAsync();
     }
 
     /// <summary>Скачиваний на GitHub — спрашиваем один раз за запуск окна.</summary>
@@ -600,9 +637,16 @@ public partial class MoreView : UserControl
 
     private async Task ShowDownloadsAsync()
     {
-        _downloads ??= await DownloadStats.TotalAsync(CancellationToken.None);
+        if (_downloads is not { } total)
+        {
+            _downloads = await DownloadStats.TotalAsync(CancellationToken.None);
+            if (_downloads is not { } fetched)
+                return;
 
-        if (!IsLoaded || _downloads is not { } total)
+            total = fetched;
+        }
+
+        if (!IsLoaded)
             return;
 
         DownloadsValue.Text = $"Скачано с GitHub: {total:N0} раз — с обновлениями из программы. "

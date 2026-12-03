@@ -58,6 +58,13 @@ public partial class SubscriptionAddWindow : Window
             else
                 UrlBox.Focus();
         };
+
+        Closed += (_, _) =>
+        {
+            _lookup?.Cancel();
+            _lookup?.Dispose();
+            _lookup = null;
+        };
     }
 
     private bool KeysChosen => KindBox.SelectedIndex == 1;
@@ -289,16 +296,19 @@ public partial class SubscriptionAddWindow : Window
     /// </remarks>
     private async Task LookupAsync(string url)
     {
-        _lookup?.Cancel();
+        var previous = _lookup;
         var cancel = _lookup = new CancellationTokenSource();
+        previous?.Cancel();
+        previous?.Dispose();
+        var token = cancel.Token;
         _askedUrl = url;
 
         try
         {
             using var client = new SubscriptionClient();
-            var info = await client.FetchAsync(new Uri(url), cancel.Token);
+            var info = await client.FetchAsync(new Uri(url), token);
 
-            if (cancel.IsCancellationRequested)
+            if (token.IsCancellationRequested || !IsLoaded)
                 return;
 
             var title = info.Title?.Trim();
@@ -315,13 +325,13 @@ public partial class SubscriptionAddWindow : Window
             Show((string.IsNullOrEmpty(title) ? "Подписка отвечает" : $"Подписка «{title}»")
                 + $": серверов {usable}. Нажмите «Добавить».");
         }
-        catch (OperationCanceledException) when (cancel.IsCancellationRequested)
+        catch (OperationCanceledException) when (token.IsCancellationRequested)
         {
             // Спросили о другой ссылке или закрыли окно — ответ уже не нужен.
         }
         catch (Exception ex)
         {
-            if (!cancel.IsCancellationRequested)
+            if (!token.IsCancellationRequested && IsLoaded)
                 Say("Панель не ответила: " + PanelError.Describe(ex) + ". Добавить всё равно можно — программа переспросит сама.");
         }
     }

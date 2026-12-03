@@ -403,6 +403,8 @@ public partial class VpnView : UserControl
             _reshowTimer?.Stop();
             _work?.Cancel();
             _reading?.Cancel();
+            _reading?.Dispose();
+            _reading = null;
         };
 
         _exitTimer.Tick += async (_, _) =>
@@ -465,12 +467,13 @@ public partial class VpnView : UserControl
             return;
 
         _asking = true;
-        (bool Running, string? Server, bool Automatic, bool DesyncOnly, string? StandInRemark, bool WarpRegFailing, IReadOnlyList<ExitSeen> Recent) snap;
+        (bool Running, string? Server, bool Automatic, bool DesyncOnly, string? StandInRemark, bool WarpRegFailing, IReadOnlyList<ExitSeen> Recent, AppSettings Settings) snap;
 
         try
         {
             snap = await Task.Run(async () =>
             {
+                var settings = AppSettings.Load(AppSettings.DefaultPath);
                 var state = SupervisorState.Load(SupervisorState.DefaultPath);
                 bool alive = state is not null && state.IsSupervisorAlive();
                 bool running = alive && state!.Services.Any(s => s.Name == "sing-box");
@@ -483,12 +486,16 @@ public partial class VpnView : UserControl
                     ? await TunnelStatus.CurrentExitAsync(CancellationToken.None).ConfigureAwait(false)
                     : (null, false);
 
-                bool warpFailing = running && AppSettings.Load(AppSettings.DefaultPath).WarpEnabled
+                bool warpFailing = running && settings.WarpEnabled
                     && Warp.RegistrationFailing(EngineLog.DefaultPath);
 
                 var recent = ExitHistory.Recent(5);
-                return (running, server, automatic, desyncOnly, remark, warpFailing, recent);
+                return (running, server, automatic, desyncOnly, remark, warpFailing, recent, settings);
             });
+        }
+        catch (Exception)
+        {
+            return;
         }
         finally
         {
@@ -505,11 +512,11 @@ public partial class VpnView : UserControl
             || _live.WarpRegFailing != snap.WarpRegFailing;
         _live = (snap.Running, snap.Server, snap.Automatic, snap.DesyncOnly, snap.StandInRemark, snap.WarpRegFailing);
 
-        // «Сейчас» у строки выхода — переезжает вместе с ним.
+        // «Сейчас» у строки выхода — переезжает вместе с ним; настройки уже прочитаны в фоне.
         if (moved)
-            Reshow();
+            Reshow(snap.Settings);
         else
-            ShowCurrent();
+            ShowCurrent(snap.Settings);
 
         // Сам выход и расхождение с выбором — в карточке выше (ShowCurrent):
         // здесь одна короткая строка, чтобы карточка ленты не прыгала по высоте
@@ -578,9 +585,9 @@ public partial class VpnView : UserControl
             _probe = (tag, delay is not null, delay?.TotalMilliseconds, DateTimeOffset.Now);
             ShowCurrent();
         }
-        catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or IOException)
+        catch (Exception)
         {
-            // Движок не ответил на сам вопрос — о выходе это ничего не говорит.
+            // Движок не ответил или настройки не прочитались — о выходе это ничего не говорит.
         }
         finally
         {
@@ -952,6 +959,11 @@ public partial class VpnView : UserControl
         {
             if (gen == _loadGen && IsLoaded)
                 Status.Text = "Чтение прервано.";
+        }
+        catch (Exception ex)
+        {
+            if (gen == _loadGen && IsLoaded)
+                Status.Text = "Не удалось прочитать подписки: " + ex.GetBaseException().Message;
         }
         finally
         {
@@ -1561,9 +1573,9 @@ public partial class VpnView : UserControl
     }
 
     /// <summary>Пересобирает строки серверов, не перечитывая подписки.</summary>
-    private void Reshow()
+    private void Reshow(AppSettings? loadedSettings = null)
     {
-        var settings = AppSettings.Load(AppSettings.DefaultPath);
+        var settings = loadedSettings ?? AppSettings.Load(AppSettings.DefaultPath);
         _stableFirst = settings.StableFirst;
 
         // Выходы WARP живут в карточке, а не в списке, и общий обход строк
@@ -1696,6 +1708,10 @@ public partial class VpnView : UserControl
 
             if (Stamp() != before)
                 Reshow();
+        }
+        catch (Exception)
+        {
+            // Ошибка чтения замеров или ответа движка не должна ронять таймер вкладки.
         }
         finally
         {
@@ -1876,14 +1892,25 @@ public partial class VpnView : UserControl
 
         if (window.Changed)
         {
-            await LoadAsync();
+            try
+            {
+                await LoadAsync();
 
-            // Как с «Главной» (StatusView): всё в этом окне применяется при
-            // следующем запуске движков. С вкладки VPN перезапуск не
-            // предлагался — обсуждение №55: выключатели меняли, а движки
-            // работали по-старому, строку «Применится при следующем запуске»
-            // в окне не заметили.
-            this.Offer("Настройки туннеля изменены");
+                if (!IsLoaded)
+                    return;
+
+                // Как с «Главной» (StatusView): всё в этом окне применяется при
+                // следующем запуске движков. С вкладки VPN перезапуск не
+                // предлагался — обсуждение №55: выключатели меняли, а движки
+                // работали по-старому, строку «Применится при следующем запуске»
+                // в окне не заметили.
+                this.Offer("Настройки туннеля изменены");
+            }
+            catch (Exception ex)
+            {
+                if (IsLoaded)
+                    Status.Text = "Не удалось обновить вкладку: " + ex.GetBaseException().Message;
+            }
         }
     }
 
@@ -2320,17 +2347,33 @@ public partial class VpnView : UserControl
         row.Detail = "читаю…";
         Redraw();
 
-        var settings = AppSettings.Load(AppSettings.DefaultPath);
-        bool fresh = await FillAsync(row, settings, CancellationToken.None, force: true);
+        try
+        {
+            var settings = AppSettings.Load(AppSettings.DefaultPath);
+            bool fresh = await FillAsync(row, settings, _reading?.Token ?? CancellationToken.None, force: true);
 
-        // Метки пула зависят от соседей — пересчитываем для всех.
-        ApplyPool(settings);
+            if (!IsLoaded)
+                return;
 
-        // «Перечитана» — только если панель и правда ответила (01.10: при 502
-        // писалось «перечитана», а под ней — «серверы из запаса»).
-        Status.Text = fresh
-            ? $"«{name}» перечитана."
-            : $"«{name}» не перечиталась — оставлен прежний список, причина в строке подписки.";
+            // Метки пула зависят от соседей — пересчитываем для всех.
+            ApplyPool(settings);
+
+            // «Перечитана» — только если панель и правда ответила (01.10: при 502
+            // писалось «перечитана», а под ней — «серверы из запаса»).
+            Status.Text = fresh
+                ? $"«{name}» перечитана."
+                : $"«{name}» не перечиталась — оставлен прежний список, причина в строке подписки.";
+        }
+        catch (OperationCanceledException)
+        {
+            if (IsLoaded)
+                Status.Text = $"Обновление «{name}» прервано.";
+        }
+        catch (Exception ex)
+        {
+            if (IsLoaded)
+                Status.Text = $"Не удалось обновить «{name}»: " + ex.GetBaseException().Message;
+        }
     }
 
     /// <summary>
@@ -3065,6 +3108,11 @@ public partial class VpnView : UserControl
                 ? string.Join(", ", known.Select(p => $"{p.Tag}: {p.Health!.LatencyMs:0} мс"))
                 : "WARP не отозвался. Туннель поднимается не мгновенно — если движки "
                   + "только что запущены, повторите через полминуты.";
+        }
+        catch (Exception ex)
+        {
+            if (IsLoaded)
+                Status.Text = "Не удалось замерить WARP: " + ex.GetBaseException().Message;
         }
         finally
         {

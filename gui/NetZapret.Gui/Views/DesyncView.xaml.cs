@@ -859,7 +859,15 @@ public partial class DesyncView : UserControl
 
         try
         {
-            Status.Text = PresetModules.Connect(file, module) switch
+            var result = PresetModules.Connect(file, module);
+            if (result == PresetModules.Result.Connected)
+            {
+                // Сбрасываем кэш пресета: файл на диске уже изменился, и каталог
+                // ниже должен перечитать новые --lua-init.
+                _loadedPresets.Remove(name);
+            }
+
+            Status.Text = result switch
             {
                 PresetModules.Result.Connected =>
                     $"Модуль {module} подключён. Рецепты из него заработают после перезапуска движков.",

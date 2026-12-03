@@ -262,7 +262,10 @@ public partial class PinWindow : Window
         Closed += (_, _) =>
         {
             _nowCancel?.Cancel();
+            _nowCancel?.Dispose();
+            _nowCancel = null;
             _life.Cancel();
+            _life.Dispose();
         };
     }
 
@@ -611,7 +614,7 @@ public partial class PinWindow : Window
 
     private async void OnSource(object sender, RoutedEventArgs e)
     {
-        if (sender is not Button { Tag: string id })
+        if (sender is not Button { Tag: string id } || _life.IsCancellationRequested || !IsLoaded)
             return;
 
         IsEnabled = false;

@@ -115,7 +115,8 @@ public static class Glass
             if (!_attached)
                 return;
 
-            bool active = border.IsVisible && Image is not null && Root is not null && Root.IsAncestorOf(border);
+            bool active = border.IsVisible && Image is not null && Root is not null
+                && Root.Dispatcher == border.Dispatcher && Root.IsAncestorOf(border);
             Track(active);
 
             if (active && _brush is not null)
@@ -146,10 +147,20 @@ public static class Glass
 
         private void Refresh()
         {
+            if (border.Dispatcher.HasShutdownStarted || border.Dispatcher.HasShutdownFinished)
+            {
+                _attached = false;
+                Changed -= Refresh;
+                return;
+            }
+
+            if (!border.CheckAccess())
+                return;
+
             // Вторичные окна (редактор тем, настройки, подбор пинов и т. п.) не лежат
             // внутри Root главного окна: без проверки IsAncestorOf кисть стекла
             // оставалась с дефолтным 1×1 Viewport и портила фон их карточек.
-            if (Image is null || Root is null || !Root.IsAncestorOf(border))
+            if (Image is null || Root is null || Root.Dispatcher != border.Dispatcher || !Root.IsAncestorOf(border))
             {
                 Track(false);
                 Restore();
@@ -179,7 +190,8 @@ public static class Glass
         /// <summary>Сдвигает кисть так, чтобы кусок стекла совпал с фоном под карточкой.</summary>
         private void OnLayout(object? sender, EventArgs e)
         {
-            if (_brush is null || Root is null || !border.IsVisible || !Root.IsAncestorOf(border))
+            if (_brush is null || Root is null || !border.IsVisible
+                || Root.Dispatcher != border.Dispatcher || !Root.IsAncestorOf(border))
                 return;
 
             Point at;

@@ -174,7 +174,10 @@ public partial class WatchView : UserControl
 
     private readonly ObservableCollection<WatchRow> _rows = [];
     private readonly DispatcherTimer _flush = new() { Interval = FlushInterval };
+    private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<Button, DispatcherTimer> _answerTimers = new();
+    private bool _seen;
     private int _ticks;
+    private int _detailsGen;
 
     /// <summary>Проверка имени из меню строки — одна за раз.</summary>
     private CancellationTokenSource? _probe;
@@ -191,8 +194,8 @@ public partial class WatchView : UserControl
             lock (Gate)
                 _open = this;
 
-            if (_brushes.Count == 0)
-                _brushes = Palette();
+            // Обновляем палитру при каждом заходе, чтобы смена темы не оставляла старые кисти.
+            _brushes = Palette();
 
             Search.Text = _search;
             ShowFilters();
@@ -202,26 +205,25 @@ public partial class WatchView : UserControl
 
             ShowPower(_watch is not null);
             Say(_watch is null ? _note : AutoNote());
+            SyncFlushTimer();
         };
 
-        // Перерисовка по таймеру — только пока вкладка на экране (не свёрнута и не в трее).
+        // Перерисовка по таймеру — только пока вкладка на экране и идёт наблюдение.
         OnScreen.Watch(this, seen =>
         {
+            _seen = seen;
+
             if (seen)
-            {
                 Flush();
-                _flush.Start();
-            }
-            else
-            {
-                _flush.Stop();
-            }
+
+            SyncFlushTimer();
         });
 
         // Уход с вкладки сеанс не трогает: раздел только перестаёт рисовать.
         Unloaded += (_, _) =>
         {
             _flush.Stop();
+            _detailsGen++;
             _probe?.Cancel();
             _probe?.Dispose();
             _probe = null;
@@ -234,6 +236,14 @@ public partial class WatchView : UserControl
                 _pending.Clear();
             }
         };
+    }
+
+    private void SyncFlushTimer()
+    {
+        if (_seen && _watch is not null)
+            _flush.Start();
+        else
+            _flush.Stop();
     }
 
     private Dictionary<WatchRoute, Brush> Palette() => new()
@@ -313,8 +323,14 @@ public partial class WatchView : UserControl
         }
         finally
         {
-            PowerButton.IsEnabled = true;
+            if (IsLoaded)
+                PowerButton.IsEnabled = true;
         }
+
+        if (!IsLoaded)
+            return;
+
+        SyncFlushTimer();
 
         if (!started || _watch is not { } watch)
         {
@@ -604,13 +620,14 @@ public partial class WatchView : UserControl
     }
 
     private static void Interrupted(string why) =>
-        Application.Current?.Dispatcher.Invoke(() =>
+        Application.Current?.Dispatcher.BeginInvoke(() =>
         {
             StopSession();
             _note = "Наблюдение прервалось: " + why + ".";
 
             if (_open is { } view)
             {
+                view.SyncFlushTimer();
                 view.ShowPower(false);
                 view.Say(_note);
                 view.ShowCounters();
@@ -1138,16 +1155,22 @@ public partial class WatchView : UserControl
     /// <summary>«Почему так» — то же объяснение, что nz where (RouteWhy).</summary>
     private async Task WhyAsync(string target)
     {
+        int gen = ++_detailsGen;
+        _probe?.Cancel();
+
         ShowDetails($"Почему так: {target}", "Смотрю правила, hosts и DNS…");
 
         try
         {
             var lines = await Task.Run(() => RouteWhy.Explain(target));
-            ShowDetails($"Почему так: {target}", string.Join(Environment.NewLine, lines));
+
+            if (gen == _detailsGen && IsLoaded)
+                ShowDetails($"Почему так: {target}", string.Join(Environment.NewLine, lines));
         }
         catch (Exception ex)
         {
-            ShowDetails($"Почему так: {target}", "Не вышло: " + ex.GetBaseException().Message);
+            if (gen == _detailsGen && IsLoaded)
+                ShowDetails($"Почему так: {target}", "Не вышло: " + ex.GetBaseException().Message);
         }
     }
 
@@ -1163,6 +1186,7 @@ public partial class WatchView : UserControl
         var target = entry.Host ?? entry.Ip;
         var title = $"Проверка: {target}";
 
+        int gen = ++_detailsGen;
         var prevProbe = _probe;
         _probe = new CancellationTokenSource();
         prevProbe?.Cancel();
@@ -1182,7 +1206,7 @@ public partial class WatchView : UserControl
                 + Environment.NewLine
                 + $"TCP: {report.Tcp.Describe()} · TLS: {report.Tls.Describe()} · данные: {report.DescribeData()}";
 
-            if (!token.IsCancellationRequested && IsLoaded)
+            if (gen == _detailsGen && !token.IsCancellationRequested && IsLoaded)
                 ShowDetails(title, text);
         }
         catch (OperationCanceledException)
@@ -1191,7 +1215,7 @@ public partial class WatchView : UserControl
         }
         catch (Exception ex)
         {
-            if (IsLoaded)
+            if (gen == _detailsGen && IsLoaded)
                 ShowDetails(title, "Не вышло: " + ex.GetBaseException().Message);
         }
     }
@@ -1280,12 +1304,16 @@ public partial class WatchView : UserControl
     {
         button.Content = text;
 
+        if (_answerTimers.TryGetValue(button, out var prev))
+            prev.Stop();
+
         var back = new DispatcherTimer { Interval = TimeSpan.FromSeconds(2) };
         back.Tick += (_, _) =>
         {
             back.Stop();
             button.Content = caption;
         };
+        _answerTimers.AddOrUpdate(button, back);
         back.Start();
     }
 
@@ -1301,8 +1329,13 @@ public partial class WatchView : UserControl
     /// </remarks>
     private static void StopSession(bool wait = false)
     {
-        _work?.Cancel();
-        _work = null;
+        var prevWork = Interlocked.Exchange(ref _work, null);
+        try { prevWork?.Cancel(); }
+        catch (ObjectDisposedException) { }
+        prevWork?.Dispose();
+
+        if (_open is { } openView)
+            openView.SyncFlushTimer();
 
         if (_watch is { } watch)
         {

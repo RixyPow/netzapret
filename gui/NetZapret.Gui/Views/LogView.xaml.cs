@@ -112,7 +112,7 @@ public partial class LogView : UserControl
                 + (errorsOnly ? " с ошибками." : ".");
 
             // Вниз, к свежему: журнал читают ради последнего, а не первого.
-            Scroller.ScrollToBottom();
+            Text.ScrollToEnd();
         }
         catch (Exception ex)
         {

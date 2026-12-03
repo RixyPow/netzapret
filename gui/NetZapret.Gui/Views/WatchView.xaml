@@ -8,19 +8,19 @@
         <!-- Строка «кто шумит»: имя, полоска длины по числу, число; щелчок — отбор. -->
         <DataTemplate x:Key="WatchTopLine">
             <Grid Margin="0,2" Cursor="Hand" Background="Transparent" MouseLeftButtonUp="OnTopClick"
-                  ToolTip="{Binding Hint}">
+                  ToolTip="{Binding Hint, Mode=OneTime}">
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="*" />
                     <ColumnDefinition Width="Auto" />
                     <ColumnDefinition Width="44" />
                 </Grid.ColumnDefinitions>
-                <TextBlock Text="{Binding Name}" TextTrimming="CharacterEllipsis" Margin="0,0,8,0" />
+                <TextBlock Text="{Binding Name, Mode=OneTime}" TextTrimming="CharacterEllipsis" Margin="0,0,8,0" />
                 <Border Grid.Column="1" Height="5" CornerRadius="2.5" Background="{DynamicResource Raised}" VerticalAlignment="Center"
-                        Width="{Binding Track}">
+                        Width="{Binding Track, Mode=OneTime}">
                     <Border Height="5" CornerRadius="2.5" Background="{DynamicResource Accent}"
-                            HorizontalAlignment="Left" Width="{Binding Bar}" />
+                            HorizontalAlignment="Left" Width="{Binding Bar, Mode=OneTime}" />
                 </Border>
-                <TextBlock Grid.Column="2" Text="{Binding Count}" HorizontalAlignment="Right" />
+                <TextBlock Grid.Column="2" Text="{Binding Count, Mode=OneTime}" HorizontalAlignment="Right" />
             </Grid>
         </DataTemplate>
 
@@ -284,30 +284,30 @@
                                             <ColumnDefinition Width="36" />
                                         </Grid.ColumnDefinitions>
 
-                                        <TextBlock Grid.Column="0" Text="{Binding Time}" Style="{StaticResource Mono}"
+                                        <TextBlock Grid.Column="0" Text="{Binding Time, Mode=OneTime}" Style="{StaticResource Mono}"
                                                    Foreground="{DynamicResource Muted}" VerticalAlignment="Center" />
 
                                         <!-- Залитый кружок — известно точно, полый — ответ правил. -->
                                         <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center"
-                                                    ToolTip="{Binding CertaintyHint}">
-                                            <Ellipse Width="9" Height="9" Stroke="{Binding Colour}" StrokeThickness="1.6"
-                                                     Fill="{Binding Dot}" Margin="0,0,7,0" VerticalAlignment="Center" />
-                                            <TextBlock Text="{Binding Mode}" Foreground="{Binding Colour}" />
+                                                    ToolTip="{Binding CertaintyHint, Mode=OneTime}">
+                                            <Ellipse Width="9" Height="9" Stroke="{Binding Colour, Mode=OneTime}" StrokeThickness="1.6"
+                                                     Fill="{Binding Dot, Mode=OneTime}" Margin="0,0,7,0" VerticalAlignment="Center" />
+                                            <TextBlock Text="{Binding Mode, Mode=OneTime}" Foreground="{Binding Colour, Mode=OneTime}" />
                                         </StackPanel>
 
-                                        <TextBlock Grid.Column="2" Text="{Binding Process}" VerticalAlignment="Center"
+                                        <TextBlock Grid.Column="2" Text="{Binding Process, Mode=OneTime}" VerticalAlignment="Center"
                                                    TextTrimming="CharacterEllipsis" Margin="0,0,10,0"
                                                    Cursor="Hand" ToolTip="Только эта программа"
                                                    MouseLeftButtonUp="OnProcessClick" />
 
                                         <StackPanel Grid.Column="3" Margin="0,0,10,0" VerticalAlignment="Center">
-                                            <TextBlock Text="{Binding Endpoint}" TextTrimming="CharacterEllipsis" />
-                                            <TextBlock Text="{Binding AddressLine}" Visibility="{Binding AddressShown}"
+                                            <TextBlock Text="{Binding Endpoint, Mode=OneTime}" TextTrimming="CharacterEllipsis" />
+                                            <TextBlock Text="{Binding AddressLine, Mode=OneTime}" Visibility="{Binding AddressShown, Mode=OneTime}"
                                                        Style="{StaticResource Mono}" FontSize="11"
                                                        Foreground="{DynamicResource Muted}" TextTrimming="CharacterEllipsis" />
                                         </StackPanel>
 
-                                        <TextBlock Grid.Column="4" Text="{Binding RuleName}" ToolTip="{Binding Rule}"
+                                        <TextBlock Grid.Column="4" Text="{Binding RuleName, Mode=OneTime}" ToolTip="{Binding Rule, Mode=OneTime}"
                                                    Style="{StaticResource Caption}" VerticalAlignment="Center"
                                                    TextTrimming="CharacterEllipsis" />
 
@@ -381,10 +381,10 @@
                                             <ColumnDefinition Width="Auto" />
                                             <ColumnDefinition Width="32" />
                                         </Grid.ColumnDefinitions>
-                                        <Ellipse Width="9" Height="9" Fill="{Binding Brush}" Margin="0,0,8,0" VerticalAlignment="Center" />
-                                        <TextBlock Grid.Column="1" Text="{Binding Word}" />
-                                        <TextBlock Grid.Column="2" Text="{Binding Count}" FontWeight="SemiBold" Margin="8,0,0,0" />
-                                        <TextBlock Grid.Column="3" Text="{Binding Share}" Style="{StaticResource Caption}"
+                                        <Ellipse Width="9" Height="9" Fill="{Binding Brush, Mode=OneTime}" Margin="0,0,8,0" VerticalAlignment="Center" />
+                                        <TextBlock Grid.Column="1" Text="{Binding Word, Mode=OneTime}" />
+                                        <TextBlock Grid.Column="2" Text="{Binding Count, Mode=OneTime}" FontWeight="SemiBold" Margin="8,0,0,0" />
+                                        <TextBlock Grid.Column="3" Text="{Binding Share, Mode=OneTime}" Style="{StaticResource Caption}"
                                                    HorizontalAlignment="Right" VerticalAlignment="Center" />
                                     </Grid>
                                 </DataTemplate>

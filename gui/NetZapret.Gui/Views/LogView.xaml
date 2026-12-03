@@ -51,16 +51,13 @@
                    Margin="4,18,0,10" TextWrapping="Wrap" />
 
         <gui:Card Grid.Row="2" Style="{StaticResource Card}" Padding="0">
-            <ScrollViewer x:Name="Scroller" VerticalScrollBarVisibility="Auto"
-                          HorizontalScrollBarVisibility="Auto" Padding="16,12">
-                <TextBox x:Name="Text" Style="{x:Null}"
-                         Background="Transparent" BorderThickness="0"
-                         Foreground="{DynamicResource Text}"
-                         FontFamily="{DynamicResource MonoFont}" FontSize="12"
-                         IsReadOnly="True" TextWrapping="NoWrap"
-                         VerticalScrollBarVisibility="Disabled"
-                         HorizontalScrollBarVisibility="Disabled" />
-            </ScrollViewer>
+            <TextBox x:Name="Text" Style="{x:Null}"
+                     Background="Transparent" BorderThickness="0" Padding="16,12"
+                     Foreground="{DynamicResource Text}"
+                     FontFamily="{DynamicResource MonoFont}" FontSize="12"
+                     IsReadOnly="True" TextWrapping="NoWrap"
+                     VerticalScrollBarVisibility="Auto"
+                     HorizontalScrollBarVisibility="Auto" />
         </gui:Card>
     </Grid>
 </UserControl>

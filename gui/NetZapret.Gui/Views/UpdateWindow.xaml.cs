@@ -111,7 +111,11 @@ public partial class UpdateWindow : Window
             ShowReleases(all.Where(r => !UpdateCheck.IsNewer(r.Version, latest.Version)).ToList());
         };
 
-        Closed += (_, _) => _work.Cancel();
+        Closed += (_, _) =>
+        {
+            _work.Cancel();
+            _work.Dispose();
+        };
 
         AutoUpdateSwitch.IsChecked = AppSettings.Load(AppSettings.DefaultPath).AutoInstallUpdates;
     }

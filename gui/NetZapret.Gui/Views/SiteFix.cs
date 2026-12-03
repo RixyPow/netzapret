@@ -32,12 +32,29 @@ internal static class SiteFix
         button.Content = "Проверяю…";
         fix.Start();
 
-        var progress = new Progress<string>(fix.Now);
-        var stepDone = new Progress<SiteFixStep>(fix.Add);
+        using var cts = new CancellationTokenSource();
+        var token = cts.Token;
+
+        void OnUnloaded(object sender, RoutedEventArgs e) => cts.Cancel();
+        owner.Unloaded += OnUnloaded;
+
+        var progress = new Progress<string>(text =>
+        {
+            if (owner.IsLoaded && !token.IsCancellationRequested)
+                fix.Now(text);
+        });
+        var stepDone = new Progress<SiteFixStep>(step =>
+        {
+            if (owner.IsLoaded && !token.IsCancellationRequested)
+                fix.Add(step);
+        });
 
         try
         {
-            var result = await Task.Run(() => SiteFixer.FixAsync(input, progress, CancellationToken.None, stepDone));
+            var result = await Task.Run(() => SiteFixer.FixAsync(input, progress, token, stepDone), token);
+
+            if (!owner.IsLoaded || token.IsCancellationRequested)
+                return null;
 
             Show(result, fix);
 
@@ -54,15 +71,25 @@ internal static class SiteFix
 
             return result.Host;
         }
+        catch (OperationCanceledException)
+        {
+            return null;
+        }
         catch (Exception ex)
         {
-            fix.Outcome(FixProgress.Glyphs.Warning, "Warn", "Проверка не удалась", ex.GetBaseException().Message);
+            if (owner.IsLoaded)
+                fix.Outcome(FixProgress.Glyphs.Warning, "Warn", "Проверка не удалась", ex.GetBaseException().Message);
             return null;
         }
         finally
         {
-            button.IsEnabled = true;
-            button.Content = label;
+            owner.Unloaded -= OnUnloaded;
+
+            if (owner.IsLoaded)
+            {
+                button.IsEnabled = true;
+                button.Content = label;
+            }
         }
     }
 

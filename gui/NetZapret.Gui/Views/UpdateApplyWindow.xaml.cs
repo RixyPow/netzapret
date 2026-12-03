@@ -107,44 +107,79 @@ public partial class UpdateApplyWindow : Window
 
     private async Task RunAsync()
     {
+        if (_busy)
+            return;
+
         _busy = true;
+        ShowInfo("Жду завершения программы…");
 
-        _steps[0].Show(StepState.Done, _options.Downloaded);
-        _steps[1].Show(StepState.Done, "sing-box, winws2");
-        _steps[2].Show(StepState.Running, "Жду, пока программа отпустит свои файлы");
+        try
+        {
+            _steps[0].Show(StepState.Done, _options.Downloaded);
+            _steps[1].Show(StepState.Done, "sing-box, winws2");
+            _steps[2].Show(StepState.Running, "Жду, пока программа отпустит свои файлы");
 
-        bool exited = await UpdateApplier.WaitForExitAsync(_options.ProcessId, TimeSpan.FromMinutes(1), CancellationToken.None);
+            bool exited = await UpdateApplier.WaitForExitAsync(_options.ProcessId, TimeSpan.FromMinutes(1), CancellationToken.None);
 
-        if (!exited)
+            if (!exited)
+            {
+                _busy = false;
+                _steps[2].Show(StepState.Failed, "Не закрылась за минуту");
+                ShowError("Программа не закрылась",
+                    "NetZapret всё ещё работает — заменить его файлы нельзя.",
+                    "Закройте его через трей («Выход») и нажмите «Повторить». Файлы ещё не тронуты.",
+                    retry: true, rollBack: false, asIs: false, retryWait: true);
+                return;
+            }
+
+            await Task.Run(_applier.StopLeftovers);
+            _steps[2].Show(StepState.Done, "Все файлы освобождены");
+        }
+        catch (Exception ex)
         {
             _busy = false;
-            _steps[2].Show(StepState.Failed, "Не закрылась за минуту");
-            ShowError("Программа не закрылась",
-                "NetZapret всё ещё работает — заменить его файлы нельзя.",
-                "Закройте его через трей («Выход») и нажмите «Повторить». Файлы ещё не тронуты.",
+            _steps[2].Show(StepState.Failed, ex.GetBaseException().Message);
+            ShowError("Не удалось подготовить замену",
+                ex.GetBaseException().Message,
+                "Нажмите «Повторить» или закройте NetZapret вручную.",
                 retry: true, rollBack: false, asIs: false, retryWait: true);
             return;
         }
 
-        await Task.Run(_applier.StopLeftovers);
-        _steps[2].Show(StepState.Done, "Все файлы освобождены");
-
+        _busy = false;
         await CopyAsync();
     }
 
     private async Task CopyAsync()
     {
+        if (_busy)
+            return;
+
         _busy = true;
         ShowInfo("Не закрывайте окно — это займёт несколько секунд.");
         _steps[3].Show(StepState.Running, null);
         _steps[3].Progress(_applier.Done, _applier.Total);
 
-        // В поток окна явно: Progress берёт контекст при создании, а он бывает
-        // пустым (снимок из теста 12.10 упал на этом), и тогда отчёт шёл бы
-        // в пул — мимо окна.
-        var progress = new Progress<ApplyProgress>(p =>
-            Dispatcher.BeginInvoke(() => _steps[3].Progress(p.Done, p.Total)));
-        var failure = await Task.Run(() => _applier.CopyAsync(progress, CancellationToken.None));
+        ApplyFailure? failure;
+        try
+        {
+            // В поток окна явно: Progress берёт контекст при создании, а он бывает
+            // пустым (снимок из теста 12.10 упал на этом), и тогда отчёт шёл бы
+            // в пул — мимо окна.
+            var progress = new Progress<ApplyProgress>(p =>
+                Dispatcher.BeginInvoke(() => _steps[3].Progress(p.Done, p.Total)));
+            failure = await Task.Run(() => _applier.CopyAsync(progress, CancellationToken.None));
+        }
+        catch (Exception ex)
+        {
+            _busy = false;
+            _steps[3].Show(StepState.Failed, null);
+            ShowError("Не удалось заменить файлы",
+                ex.GetBaseException().Message,
+                $"Нажмите «Повторить»; не поможет — «Вернуть {_options.From}».",
+                retry: true, rollBack: _applier.CanRollBack, asIs: true);
+            return;
+        }
 
         _busy = false;
 
@@ -176,6 +211,9 @@ public partial class UpdateApplyWindow : Window
 
     private async void OnRetry(object sender, RoutedEventArgs e)
     {
+        if (_busy)
+            return;
+
         if (RetryButton.Tag is true)
         {
             RetryButton.Tag = null;
@@ -188,12 +226,29 @@ public partial class UpdateApplyWindow : Window
 
     private async void OnRollBack(object sender, RoutedEventArgs e)
     {
+        if (_busy)
+            return;
+
         _busy = true;
         ShowInfo($"Возвращаю файлы {_options.From}…");
 
-        int failed = await Task.Run(_applier.RollBack);
-
-        _busy = false;
+        int failed;
+        try
+        {
+            failed = await Task.Run(_applier.RollBack);
+        }
+        catch (Exception ex)
+        {
+            ShowError("Откат не завершился",
+                ex.GetBaseException().Message,
+                "Перезагрузите Windows и скачайте архив прежней версии с GitHub — это вернёт её целиком.",
+                retry: false, rollBack: false, asIs: true);
+            return;
+        }
+        finally
+        {
+            _busy = false;
+        }
 
         if (failed > 0)
         {
@@ -254,6 +309,7 @@ public partial class UpdateApplyWindow : Window
         DonePanel.Visibility = Visibility.Visible;
 
         // Секунды, чтобы глаз успел прочитать итог; «Открыть сейчас» — не ждать.
+        _closing?.Stop();
         _closing = new DispatcherTimer { Interval = TimeSpan.FromSeconds(4) };
         _closing.Tick += (_, _) => LaunchAndClose();
         _closing.Start();

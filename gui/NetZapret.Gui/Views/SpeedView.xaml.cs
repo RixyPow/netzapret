@@ -199,6 +199,8 @@ public partial class SpeedView : UserControl
 
     private bool _seen;
     private bool _looking;
+    private int _quotaGen;
+    private TimeSpan? _lastFrameAt;
     private string? _lastStrokeKey;
 
     /// <summary>
@@ -235,6 +237,10 @@ public partial class SpeedView : UserControl
             _exit = exit;
 
             return changed;
+        }
+        catch (Exception)
+        {
+            return false;
         }
         finally
         {
@@ -292,6 +298,7 @@ public partial class SpeedView : UserControl
     /// </remarks>
     private async Task ShowQuotaAsync(bool wanted)
     {
+        int gen = ++_quotaGen;
         QuotaBox.Visibility = Visibility.Collapsed;
 
         if (!wanted)
@@ -302,8 +309,8 @@ public partial class SpeedView : UserControl
 
         var warning = await Task.Run(() => QuotaWarning(exit, spent));
 
-        // Пока считали, путь могли сменить.
-        if (!IsLoaded || !_tunnel || warning is null)
+        // Пока считали, путь могли сменить или пришёл более свежий запрос.
+        if (gen != _quotaGen || !IsLoaded || !_tunnel || warning is null)
             return;
 
         QuotaText.Text = warning;
@@ -868,6 +875,7 @@ public partial class SpeedView : UserControl
             return;
 
         _moving = true;
+        _lastFrameAt = null;
         CompositionTarget.Rendering += OnFrame;
     }
 
@@ -877,6 +885,7 @@ public partial class SpeedView : UserControl
             return;
 
         _moving = false;
+        _lastFrameAt = null;
         CompositionTarget.Rendering -= OnFrame;
     }
 
@@ -886,7 +895,26 @@ public partial class SpeedView : UserControl
     /// </summary>
     private void OnFrame(object? sender, EventArgs e)
     {
-        double next = Motion.Enabled ? _shown + (_target - _shown) * 0.16 : _target;
+        double factor = 0.16;
+
+        if (e is RenderingEventArgs frame)
+        {
+            var at = frame.RenderingTime;
+            if (_lastFrameAt is { } prev)
+            {
+                double dt = (at - prev).TotalSeconds;
+                if (dt <= 0)
+                    return;
+
+                // Шаг по времени кадра: на 60 Гц даёт те же ~0.16, на 144/240 Гц
+                // скорость стрелки не ускоряется в разы.
+                factor = 1 - Math.Exp(-10.5 * Math.Min(dt, 0.1));
+            }
+
+            _lastFrameAt = at;
+        }
+
+        double next = Motion.Enabled ? _shown + (_target - _shown) * factor : _target;
 
         if (Math.Abs(next - _target) < 0.05)
             next = _target;

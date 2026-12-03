@@ -132,6 +132,7 @@ public partial class ThemeEditorWindow : Window
     public ThemeEditorWindow(Theme from, string? editing)
     {
         InitializeComponent();
+        HomeMini.LostMouseCapture += (_, _) => _dragging = false;
 
         _from = from;
         _homeWide = from.HomeFullWidth;

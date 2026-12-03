@@ -218,7 +218,7 @@ public partial class UpdatePanel : UserControl
         finally
         {
             if (IsLoaded)
-                UpdateButton.IsEnabled = true;
+                UpdateButton.IsEnabled = !UpdateRun.Busy;
         }
     }
 
@@ -294,6 +294,9 @@ public partial class UpdatePanel : UserControl
                 return;
         }
 
+        if (!IsLoaded)
+            return;
+
         // Карточка встаёт на время установки в любом виде: ход закачки и ошибки — здесь.
         _installing = true;
         Visibility = Visibility.Visible;
@@ -301,20 +304,33 @@ public partial class UpdatePanel : UserControl
         InstallButton.Visibility = Visibility.Visible;
         InstallButton.IsEnabled = false;
         UpdateButton.IsEnabled = false;
+        BringIntoView();
 
         try
         {
+            // Прогресс обновляет текст и кнопку без повторных BringIntoView на каждый процент.
             await UpdateRun.InstallAsync(
                 _release,
-                new Progress<string>(text => Say(text)),
-                new Progress<double>(share => InstallButton.Content = $"{share * 100:0} %"));
+                new Progress<string>(text =>
+                {
+                    if (IsLoaded)
+                        SetMessage(text, failed: false);
+                }),
+                new Progress<double>(share =>
+                {
+                    if (IsLoaded)
+                        InstallButton.Content = $"{share * 100:0} %";
+                }));
         }
         catch (Exception ex)
         {
-            Say("Обновиться не вышло: " + ex.GetBaseException().Message, failed: true);
-            InstallButton.Content = "Обновить";
-            InstallButton.IsEnabled = true;
-            UpdateButton.IsEnabled = true;
+            if (IsLoaded)
+            {
+                Say("Обновиться не вышло: " + ex.GetBaseException().Message, failed: true);
+                InstallButton.Content = "Обновить";
+                InstallButton.IsEnabled = true;
+                UpdateButton.IsEnabled = true;
+            }
         }
     }
 }

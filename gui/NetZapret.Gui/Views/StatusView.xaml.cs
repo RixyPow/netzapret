@@ -1274,15 +1274,27 @@ public partial class StatusView : UserControl
         {
             BeginStarting();
 
-            var outcome = await EngineControl.RestartAsync("меню у «Остановить» на «Главной»", CancellationToken.None);
-
-            if (!IsLoaded)
-                return;
-
-            if (!outcome.Ok)
+            try
             {
+                var outcome = await EngineControl.RestartAsync("меню у «Остановить» на «Главной»", CancellationToken.None);
+
+                if (!IsLoaded)
+                    return;
+
+                if (!outcome.Ok)
+                {
+                    EndStarting();
+                    ShowProblem(outcome.Message);
+                    Update();
+                }
+            }
+            catch (Exception ex)
+            {
+                if (!IsLoaded)
+                    return;
+
                 EndStarting();
-                ShowProblem(outcome.Message);
+                ShowProblem("Перезапустить не вышло: " + ex.GetBaseException().Message);
                 Update();
             }
         };

@@ -250,7 +250,7 @@
                 -->
                 <DataTemplate DataType="{x:Type views:ServerRow}">
                     <gui:Card Style="{StaticResource Card}" Margin="20,0,0,6" Padding="14,9"
-                            BorderBrush="{Binding Edge}" Opacity="{Binding Fade}"
+                            BorderBrush="{Binding Edge, Mode=OneTime}" Opacity="{Binding Fade, Mode=OneTime}"
                             PreviewMouseLeftButtonDown="OnServerPress" MouseMove="OnServerDrag">
                         <Grid>
                             <Grid.ColumnDefinitions>
@@ -266,7 +266,7 @@
                             </Grid.ColumnDefinitions>
 
                             <Ellipse Grid.Column="0" Width="9" Height="9" Margin="2,0,14,0"
-                                     VerticalAlignment="Center" Fill="{Binding Color}" />
+                                     VerticalAlignment="Center" Fill="{Binding Color, Mode=OneTime}" />
 
                             <!--
                                 Флаг картинкой, а если такой нет — буквы кода.
@@ -281,10 +281,10 @@
                                     влезала в неё: низ и правый край флага срезались (Польша с узкой
                                     красной полосой, Чехия с треугольником не по центру).
                                 -->
-                                <Grid Width="38" Height="27" Visibility="{Binding FlagShown}">
+                                <Grid Width="38" Height="27" Visibility="{Binding FlagShown, Mode=OneTime}">
                                     <Border Margin="1" CornerRadius="3" RenderOptions.BitmapScalingMode="HighQuality">
                                         <Border.Background>
-                                            <ImageBrush ImageSource="{Binding Flag}" Stretch="UniformToFill" />
+                                            <ImageBrush ImageSource="{Binding Flag, Mode=OneTime}" Stretch="UniformToFill" />
                                         </Border.Background>
                                     </Border>
                                     <Border CornerRadius="4" BorderBrush="{DynamicResource Border}" BorderThickness="1.5" />
@@ -293,8 +293,8 @@
                                 <Border Background="{DynamicResource Raised}"
                                         BorderBrush="{DynamicResource Border}" BorderThickness="1.5"
                                         CornerRadius="5" Padding="5,3" HorizontalAlignment="Center"
-                                        Visibility="{Binding CountryShown}">
-                                    <TextBlock Text="{Binding Country}" FontSize="11" FontWeight="SemiBold"
+                                        Visibility="{Binding CountryShown, Mode=OneTime}">
+                                    <TextBlock Text="{Binding Country, Mode=OneTime}" FontSize="11" FontWeight="SemiBold"
                                                Foreground="{DynamicResource Muted}" />
                                 </Border>
                             </Grid>
@@ -306,21 +306,21 @@
                                         <ColumnDefinition Width="*" />
                                     </Grid.ColumnDefinitions>
 
-                                    <TextBlock Grid.Column="0" Text="{Binding Name}" FontSize="14.5" FontWeight="SemiBold"
+                                    <TextBlock Grid.Column="0" Text="{Binding Name, Mode=OneTime}" FontSize="14.5" FontWeight="SemiBold"
                                                TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
 
                                     <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
                                         <!-- Через этот сервер трафик идёт прямо сейчас — по движку, не по настройке. -->
                                         <Border CornerRadius="8" Padding="8,1" Margin="10,0,0,0" VerticalAlignment="Center"
                                                 BorderBrush="{DynamicResource AccentFill}" BorderThickness="1.5"
-                                                Visibility="{Binding NowShown}"
+                                                Visibility="{Binding NowShown, Mode=OneTime}"
                                                 ToolTip="Через этот сервер трафик идёт сейчас">
                                             <TextBlock Text="Сейчас" FontSize="12" Foreground="{DynamicResource Text}" />
                                         </Border>
 
                                         <Border CornerRadius="8" Padding="8,1" Margin="8,0,0,0" VerticalAlignment="Center"
                                                 BorderBrush="{DynamicResource Border}" BorderThickness="1.5"
-                                                Visibility="{Binding ExcludedShown}"
+                                                Visibility="{Binding ExcludedShown, Mode=OneTime}"
                                                 ToolTip="Автоподбор его не берёт; выбрать руками можно. Вернуть — в «⋯»">
                                             <TextBlock Text="вне подбора" FontSize="12" Foreground="{DynamicResource Muted}" />
                                         </Border>
@@ -328,28 +328,28 @@
                                         <!-- Копия другой записи под чужим именем (TRUST, 03.11: восемь «стран» — один узел). -->
                                         <Border CornerRadius="8" Padding="8,1" Margin="8,0,0,0" VerticalAlignment="Center"
                                                 BorderBrush="{DynamicResource Danger}" BorderThickness="1.5"
-                                                Visibility="{Binding CopyShown}"
-                                                ToolTip="{Binding CopyTip}">
+                                                Visibility="{Binding CopyShown, Mode=OneTime}"
+                                                ToolTip="{Binding CopyTip, Mode=OneTime}">
                                             <TextBlock Text="fake server" FontSize="12" Foreground="{DynamicResource Danger}" />
                                         </Border>
                                     </StackPanel>
                                 </Grid>
 
                                 <!-- Описание от панели (27.10, отчёт DxHell): «Для WiFi (не тратит ГБ)» — по нему и выбирают сервер. -->
-                                <TextBlock Text="{Binding Description}" Style="{StaticResource Caption}"
+                                <TextBlock Text="{Binding Description, Mode=OneTime}" Style="{StaticResource Caption}"
                                            Margin="0,3,0,0" TextTrimming="CharacterEllipsis"
-                                           Visibility="{Binding DescriptionShown}" />
+                                           Visibility="{Binding DescriptionShown, Mode=OneTime}" />
 
-                                <TextBlock Text="{Binding Detail}" Style="{StaticResource Caption}"
+                                <TextBlock Text="{Binding Detail, Mode=OneTime}" Style="{StaticResource Caption}"
                                            Margin="0,3,0,0" TextTrimming="CharacterEllipsis"
                                            Visibility="{Binding NarrowShown, RelativeSource={RelativeSource AncestorType=views:VpnView}}" />
                             </StackPanel>
 
-                            <TextBlock Grid.Column="3" Text="{Binding Latency}" Width="104"
+                            <TextBlock Grid.Column="3" Text="{Binding Latency, Mode=OneTime}" Width="104"
                                        FontSize="15" FontWeight="SemiBold" TextAlignment="Right"
                                        TextTrimming="CharacterEllipsis"
                                        VerticalAlignment="Center" Margin="0,0,16,0"
-                                       Foreground="{Binding Color}" ToolTip="{Binding Latency}" />
+                                       Foreground="{Binding Color, Mode=OneTime}" ToolTip="{Binding Latency, Mode=OneTime}" />
 
                             <!--
                                 Полоски — надёжность (доля ответов из последних
@@ -357,13 +357,13 @@
                             -->
                             <StackPanel Grid.Column="4" Orientation="Horizontal" VerticalAlignment="Center"
                                         Width="74" Margin="0,0,14,0" Background="Transparent"
-                                        ToolTip="{Binding ReliabilityTip}">
-                                <Rectangle Width="5" Height="7" RadiusX="1.5" RadiusY="1.5" Margin="0,0,3,0" VerticalAlignment="Bottom" Fill="{Binding Bar1}" />
-                                <Rectangle Width="5" Height="10" RadiusX="1.5" RadiusY="1.5" Margin="0,0,3,0" VerticalAlignment="Bottom" Fill="{Binding Bar2}" />
-                                <Rectangle Width="5" Height="13" RadiusX="1.5" RadiusY="1.5" Margin="0,0,3,0" VerticalAlignment="Bottom" Fill="{Binding Bar3}" />
-                                <Rectangle Width="5" Height="16" RadiusX="1.5" RadiusY="1.5" Margin="0,0,3,0" VerticalAlignment="Bottom" Fill="{Binding Bar4}" />
-                                <Rectangle Width="5" Height="19" RadiusX="1.5" RadiusY="1.5" Margin="0,0,7,0" VerticalAlignment="Bottom" Fill="{Binding Bar5}" />
-                                <TextBlock Text="{Binding Reliability}" FontSize="11" VerticalAlignment="Bottom"
+                                        ToolTip="{Binding ReliabilityTip, Mode=OneTime}">
+                                <Rectangle Width="5" Height="7" RadiusX="1.5" RadiusY="1.5" Margin="0,0,3,0" VerticalAlignment="Bottom" Fill="{Binding Bar1, Mode=OneTime}" />
+                                <Rectangle Width="5" Height="10" RadiusX="1.5" RadiusY="1.5" Margin="0,0,3,0" VerticalAlignment="Bottom" Fill="{Binding Bar2, Mode=OneTime}" />
+                                <Rectangle Width="5" Height="13" RadiusX="1.5" RadiusY="1.5" Margin="0,0,3,0" VerticalAlignment="Bottom" Fill="{Binding Bar3, Mode=OneTime}" />
+                                <Rectangle Width="5" Height="16" RadiusX="1.5" RadiusY="1.5" Margin="0,0,3,0" VerticalAlignment="Bottom" Fill="{Binding Bar4, Mode=OneTime}" />
+                                <Rectangle Width="5" Height="19" RadiusX="1.5" RadiusY="1.5" Margin="0,0,7,0" VerticalAlignment="Bottom" Fill="{Binding Bar5, Mode=OneTime}" />
+                                <TextBlock Text="{Binding Reliability, Mode=OneTime}" FontSize="11" VerticalAlignment="Bottom"
                                            Foreground="{DynamicResource Muted}" />
                             </StackPanel>
 
@@ -372,25 +372,25 @@
                                   Visibility="{Binding WideShown, RelativeSource={RelativeSource AncestorType=views:VpnView}}">
                                 <Border CornerRadius="13" Padding="11,4" HorizontalAlignment="Left" VerticalAlignment="Center"
                                         BorderBrush="{DynamicResource Border}" BorderThickness="1.5"
-                                        Background="{DynamicResource Raised}" Visibility="{Binding ChipShown}">
-                                    <TextBlock Text="{Binding Chip}" FontSize="12" TextTrimming="CharacterEllipsis" />
+                                        Background="{DynamicResource Raised}" Visibility="{Binding ChipShown, Mode=OneTime}">
+                                    <TextBlock Text="{Binding Chip, Mode=OneTime}" FontSize="12" TextTrimming="CharacterEllipsis" />
                                 </Border>
                             </Grid>
 
                             <StackPanel Grid.Column="6" Width="200" Margin="0,0,14,0" VerticalAlignment="Center"
                                         Visibility="{Binding WideShown, RelativeSource={RelativeSource AncestorType=views:VpnView}}">
-                                <TextBlock Text="{Binding Address}" Style="{StaticResource Mono}" TextTrimming="CharacterEllipsis" />
-                                <TextBlock Text="{Binding Sub}" Style="{StaticResource Caption}" Margin="0,3,0,0"
+                                <TextBlock Text="{Binding Address, Mode=OneTime}" Style="{StaticResource Mono}" TextTrimming="CharacterEllipsis" />
+                                <TextBlock Text="{Binding Sub, Mode=OneTime}" Style="{StaticResource Caption}" Margin="0,3,0,0"
                                            TextTrimming="CharacterEllipsis" />
                             </StackPanel>
 
                             <Grid Grid.Column="7" Width="108" Margin="0,0,8,0">
                                 <Button Style="{StaticResource Primary}" Content="Выбран" Padding="14,7"
                                         IsHitTestVisible="False" Focusable="False"
-                                        Visibility="{Binding ChosenShown}" />
+                                        Visibility="{Binding ChosenShown, Mode=OneTime}" />
                                 <Button Style="{StaticResource Ghost}" Content="Выбрать" Padding="14,7"
-                                        Visibility="{Binding ChooseShown}"
-                                        Tag="{Binding Tag}" Click="OnChoose" />
+                                        Visibility="{Binding ChooseShown, Mode=OneTime}"
+                                        Tag="{Binding Tag, Mode=OneTime}" Click="OnChoose" />
                             </Grid>
 
                             <!--
@@ -399,7 +399,7 @@
                             -->
                             <Button Grid.Column="8" Style="{StaticResource IconGhost}" Content="&#xE712;"
                                     ToolTip="Ещё: автоподбор, замер, адрес" VerticalAlignment="Center"
-                                    Tag="{Binding Tag}" Click="OnServerMenu" />
+                                    Tag="{Binding Tag, Mode=OneTime}" Click="OnServerMenu" />
                         </Grid>
                     </gui:Card>
                 </DataTemplate>
@@ -581,29 +581,29 @@
 
                                             <Grid Grid.Column="0" Margin="0,0,10,0" VerticalAlignment="Center">
                                                 <!-- Флаг фоном, рамка поверх — как в строке списка выше. -->
-                                                <Grid Width="26" Height="18" Visibility="{Binding FlagShown}">
+                                                <Grid Width="26" Height="18" Visibility="{Binding FlagShown, Mode=OneTime}">
                                                     <Border Margin="1" CornerRadius="2" RenderOptions.BitmapScalingMode="HighQuality">
                                                         <Border.Background>
-                                                            <ImageBrush ImageSource="{Binding Flag}" Stretch="UniformToFill" />
+                                                            <ImageBrush ImageSource="{Binding Flag, Mode=OneTime}" Stretch="UniformToFill" />
                                                         </Border.Background>
                                                     </Border>
                                                     <Border CornerRadius="3" BorderBrush="{DynamicResource Border}" BorderThickness="1.5" />
                                                 </Grid>
-                                                <TextBlock Text="{Binding Mark}" FontFamily="{Binding MarkFont}" FontSize="{Binding MarkSize}"
-                                                           FontWeight="SemiBold" Foreground="{Binding MarkBrush}" Width="24"
+                                                <TextBlock Text="{Binding Mark, Mode=OneTime}" FontFamily="{Binding MarkFont, Mode=OneTime}" FontSize="{Binding MarkSize, Mode=OneTime}"
+                                                           FontWeight="SemiBold" Foreground="{Binding MarkBrush, Mode=OneTime}" Width="24"
                                                            TextAlignment="Center" VerticalAlignment="Center"
-                                                           Visibility="{Binding MarkShown}" />
-                                                <Image Source="{Binding Logo}" Width="24" VerticalAlignment="Center"
-                                                       Visibility="{Binding LogoShown}" />
+                                                           Visibility="{Binding MarkShown, Mode=OneTime}" />
+                                                <Image Source="{Binding Logo, Mode=OneTime}" Width="24" VerticalAlignment="Center"
+                                                       Visibility="{Binding LogoShown, Mode=OneTime}" />
                                             </Grid>
 
-                                            <TextBlock Grid.Column="1" Text="{Binding Name}" TextTrimming="CharacterEllipsis"
-                                                       VerticalAlignment="Center" FontWeight="{Binding Weight}" />
+                                            <TextBlock Grid.Column="1" Text="{Binding Name, Mode=OneTime}" TextTrimming="CharacterEllipsis"
+                                                       VerticalAlignment="Center" FontWeight="{Binding Weight, Mode=OneTime}" />
 
-                                            <TextBlock Grid.Column="2" Text="{Binding Latency}" Style="{StaticResource Mono}"
+                                            <TextBlock Grid.Column="2" Text="{Binding Latency, Mode=OneTime}" Style="{StaticResource Mono}"
                                                        Margin="8,0,10,0" VerticalAlignment="Center" />
 
-                                            <Ellipse Grid.Column="3" Width="7" Height="7" Fill="{Binding Color}"
+                                            <Ellipse Grid.Column="3" Width="7" Height="7" Fill="{Binding Color, Mode=OneTime}"
                                                      VerticalAlignment="Center" />
                                         </Grid>
                                     </DataTemplate>
@@ -666,29 +666,29 @@
                                     <ItemsControl.ItemTemplate>
                                         <DataTemplate>
                                             <Button Style="{StaticResource Choice}" Width="116" Margin="0,0,8,0" Padding="8,12"
-                                                    BorderBrush="{Binding Edge}" Background="{Binding Fill}"
-                                                    ToolTip="{Binding Tip}" Tag="{Binding Tag}" Click="OnQuick">
+                                                    BorderBrush="{Binding Edge, Mode=OneTime}" Background="{Binding Fill, Mode=OneTime}"
+                                                    ToolTip="{Binding Tip, Mode=OneTime}" Tag="{Binding Tag, Mode=OneTime}" Click="OnQuick">
                                                 <StackPanel HorizontalAlignment="Center">
                                                     <Grid Height="24" HorizontalAlignment="Center">
                                                         <!-- Флаг фоном, рамка поверх — как в строке списка. -->
-                                                        <Grid Width="34" Height="24" Visibility="{Binding FlagShown}">
+                                                        <Grid Width="34" Height="24" Visibility="{Binding FlagShown, Mode=OneTime}">
                                                             <Border Margin="1" CornerRadius="2" RenderOptions.BitmapScalingMode="HighQuality">
                                                                 <Border.Background>
-                                                                    <ImageBrush ImageSource="{Binding Flag}" Stretch="UniformToFill" />
+                                                                    <ImageBrush ImageSource="{Binding Flag, Mode=OneTime}" Stretch="UniformToFill" />
                                                                 </Border.Background>
                                                             </Border>
                                                             <Border CornerRadius="3" BorderBrush="{DynamicResource Border}" BorderThickness="1.5" />
                                                         </Grid>
-                                                        <TextBlock Text="{Binding Mark}" FontFamily="{Binding MarkFont}" FontSize="16"
-                                                                   FontWeight="SemiBold" Foreground="{Binding Soft}"
+                                                        <TextBlock Text="{Binding Mark, Mode=OneTime}" FontFamily="{Binding MarkFont, Mode=OneTime}" FontSize="16"
+                                                                   FontWeight="SemiBold" Foreground="{Binding Soft, Mode=OneTime}"
                                                                    VerticalAlignment="Center" HorizontalAlignment="Center"
-                                                                   Visibility="{Binding MarkShown}" />
+                                                                   Visibility="{Binding MarkShown, Mode=OneTime}" />
                                                     </Grid>
 
-                                                    <TextBlock Text="{Binding Title}" Margin="0,8,0,0" FontWeight="SemiBold" Foreground="{Binding Ink}"
+                                                    <TextBlock Text="{Binding Title, Mode=OneTime}" Margin="0,8,0,0" FontWeight="SemiBold" Foreground="{Binding Ink, Mode=OneTime}"
                                                                TextAlignment="Center" TextTrimming="CharacterEllipsis" />
-                                                    <TextBlock Text="{Binding Latency}" Style="{StaticResource Mono}" Margin="0,3,0,0"
-                                                               TextAlignment="Center" Foreground="{Binding Color}" />
+                                                    <TextBlock Text="{Binding Latency, Mode=OneTime}" Style="{StaticResource Mono}" Margin="0,3,0,0"
+                                                               TextAlignment="Center" Foreground="{Binding Color, Mode=OneTime}" />
                                                 </StackPanel>
                                             </Button>
                                         </DataTemplate>

@@ -33,9 +33,19 @@ public partial class ColorPickerWindow : Window
         Title = title;
 
         (_h, _s, _v) = ColorMath.ToHsv(start);
-        OldSwatch.Background = new SolidColorBrush(ToColor(start));
+        OldSwatch.Background = FrozenBrush(ToColor(start));
+
+        Square.LostMouseCapture += (_, _) => _drag = false;
+        HueBar.LostMouseCapture += (_, _) => _drag = false;
 
         Loaded += (_, _) => Show(updateFields: true);
+    }
+
+    private static SolidColorBrush FrozenBrush(Color color)
+    {
+        var b = new SolidColorBrush(color);
+        b.Freeze();
+        return b;
     }
 
     private ThemeColor Current => ColorMath.FromHsv(_h, _s, _v, _old.A);
@@ -46,7 +56,7 @@ public partial class ColorPickerWindow : Window
         Chosen = color;
 
         HueStop.Color = ToColor(ColorMath.FromHsv(_h, 1, 1));
-        NewSwatch.Background = new SolidColorBrush(ToColor(color));
+        NewSwatch.Background = FrozenBrush(ToColor(color));
 
         Canvas.SetLeft(SquareMark, _s * Square.ActualWidth - SquareMark.Width / 2);
         Canvas.SetTop(SquareMark, (1 - _v) * Square.ActualHeight - SquareMark.Height / 2);
