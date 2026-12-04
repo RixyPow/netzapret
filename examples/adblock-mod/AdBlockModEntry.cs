@@ -1,0 +1,1101 @@
+using System.IO;
+using System.Net.Http;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Input;
+using NetZapret.ModApi;
+
+namespace NetZapret.AdBlockMod;
+
+/// <summary>
+/// Точка входа официального мода AdBlock (DNS) для NetZapret.
+/// Блокирует рекламу и трекеры на уровне DNS внутри <c>sing-box</c> через локальные
+/// бинарные <c>rule_set</c> с поддержкой исключений для сайтов и горячей перезагрузки без разрыва VPN.
+/// </summary>
+public sealed class AdBlockModEntry : IMod
+{
+    private const string TabId = "adblock";
+
+    // Векторный щит с перечёркнутым кругом — перекрашивается под активную тему NetZapret.
+    private const string ShieldSvg =
+        "M 12,2 L 4,5.2 V 11.4 C 4,16.5 7.4,21 12,22.4 C 16.6,21 20,16.5 20,11.4 V 5.2 Z " +
+        "M 12,7.2 A 4.8,4.8 0 1 0 12,16.8 A 4.8,4.8 0 1 0 12,7.2 Z " +
+        "M 9.1,10.2 L 13.8,14.9 A 3.3,3.3 0 0 1 9.1,10.2 Z " +
+        "M 14.9,13.8 L 10.2,9.1 A 3.3,3.3 0 0 1 14.9,13.8 Z";
+
+    private readonly AdBlockCompiler _compiler = new();
+    private readonly SemaphoreSlim _workGate = new(1, 1);
+
+    private IModContext? _context;
+    private AdBlockSettings _settings = new();
+    private HttpClient? _http;
+    private CancellationTokenSource? _lifetimeCts;
+    private bool _isUpdating;
+    private string? _lastStatusNote;
+
+    private event Action? UiRefreshRequested;
+
+    /// <summary>Отключает фоновый таймер автообновления (используется в модульных тестах).</summary>
+    internal bool DisableAutoUpdateLoop { get; set; }
+
+    internal AdBlockCompiler Compiler => _compiler;
+
+    internal AdBlockSettings CurrentSettings => _settings;
+
+    public void Initialize(IModContext context)
+    {
+        _context = context;
+        _settings = AdBlockSettings.Load(context.Mod.DataDirectory);
+        _http = new HttpClient { Timeout = TimeSpan.FromSeconds(30) };
+        _lifetimeCts = new CancellationTokenSource();
+
+        // Сразу готовим валидные файлы rule_set на диске и индекс в памяти, чтобы хук
+        // sing-box сработал при первом же запуске движков (включая --tray и --start).
+        _compiler.EnsureHookFiles(context.Mod.DataDirectory, _settings.BlockInRoute);
+        var built = _compiler.RebuildAll(context.Mod.DataDirectory, _settings, log: context.Log);
+        if (built.Ok)
+        {
+            _settings = _settings with
+            {
+                CompiledBlockedCount = built.BlockedCount,
+                CompiledListAllowedCount = built.ListAllowedCount,
+            };
+        }
+
+        context.RegisterSingBoxHook(hook =>
+        {
+            var files = _compiler.EnsureHookFiles(context.Mod.DataDirectory, _settings.BlockInRoute);
+            AdBlockSingBoxHook.Apply(hook, files);
+        });
+
+        var shieldIcon = ModIcon.FromGeometry(ShieldSvg);
+
+        context.RegisterTab(new ModTab(
+            Id: TabId,
+            Title: "AdBlock",
+            Glyph: "\uEA18",
+            CreateView: BuildView)
+        {
+            Icon = shieldIcon,
+            Placement = new ModTabPlacement(AnchorSection: "dns", Position: ModTabPosition.After),
+            Tooltip = "DNS-блокировка рекламы и трекеров внутри sing-box с исключениями для сайтов",
+        });
+
+        context.RegisterSearchTask(new ModSearchTask(
+            Id: "open-adblock",
+            Title: "AdBlock (DNS) — списки и исключения для сайтов",
+            Keywords: "adblock реклама блокировка dns исключения белый список adguard oisd",
+            OnSelect: () => context.OpenSection($"mod:{context.Mod.Id}:{TabId}"),
+            SectionLabel: "AdBlock",
+            Icon: shieldIcon));
+
+        context.RegisterTrayItem(new ModTrayItem(
+            Id: "open-adblock",
+            Title: "Открыть AdBlock (DNS)",
+            OnClick: () => context.OpenSection($"mod:{context.Mod.Id}:{TabId}"),
+            Icon: shieldIcon));
+
+        context.RegisterTrayItem(new ModTrayItem(
+            Id: "toggle-adblock",
+            Title: "Вкл / выкл AdBlock",
+            OnClick: () => _ = ToggleEnabledAsync(!_settings.Enabled),
+            Icon: ModIcon.FromGlyph("\uE7E8")));
+
+        context.RegisterDoctorCheck("AdBlock (DNS)", RunDoctorCheck);
+        UpdateBadge();
+
+        // Если движки уже запущены, а мод включили только что — мягко предложим перезапуск один раз,
+        // чтобы sing-box подхватил ссылки на локальные rule_set (дальше всё будет горячим).
+        if (!IsHookActiveInCurrentConfig() && context.Automation?.GetStatus().SupervisorAlive == true)
+            context.OfferEnginesRestart("подключение AdBlock (DNS) в конфиг sing-box");
+
+        if (!DisableAutoUpdateLoop)
+            StartBackgroundAutoUpdateLoop(_lifetimeCts.Token);
+
+        context.Log($"загружен (вкл={_settings.Enabled}, доменов={_settings.CompiledBlockedCount}, исключений={_settings.Exceptions.Count})");
+    }
+
+    public void Shutdown()
+    {
+        try { _lifetimeCts?.Cancel(); } catch (Exception) { }
+        _lifetimeCts?.Dispose();
+        _lifetimeCts = null;
+
+        _http?.Dispose();
+        _http = null;
+    }
+
+    public FrameworkElement CreateSettingsView() => BuildView();
+
+    private IReadOnlyList<ModDoctorItem> RunDoctorCheck()
+    {
+        var items = new List<ModDoctorItem>();
+
+        if (!_settings.Enabled)
+        {
+            items.Add(new("AdBlock (DNS) выключен.", ModDoctorLevel.Ok));
+            return items;
+        }
+
+        if (_settings.CompiledBlockedCount == 0)
+        {
+            items.Add(new("AdBlock включён, но списки фильтров ещё не загружены — нажмите «Обновить списки» на вкладке AdBlock.", ModDoctorLevel.Warn));
+        }
+        else
+        {
+            items.Add(new(
+                $"Активно правил блокировки: {_settings.CompiledBlockedCount:N0}, пользовательских исключений: {_settings.Exceptions.Count}.",
+                ModDoctorLevel.Ok));
+        }
+
+        if (!IsHookActiveInCurrentConfig())
+        {
+            items.Add(new(
+                "Текущий runtime\\singbox.json собран без AdBlock — перезапустите движки один раз (дальнейшие правки применяются горячо).",
+                ModDoctorLevel.Warn));
+        }
+        else
+        {
+            items.Add(new("Хук AdBlock подключён в runtime\\singbox.json (горячее обновление активно).", ModDoctorLevel.Ok));
+        }
+
+        if (!string.IsNullOrWhiteSpace(_settings.LastError))
+            items.Add(new($"Последняя ошибка обновления: {_settings.LastError}", ModDoctorLevel.Warn));
+
+        return items;
+    }
+
+    private void StartBackgroundAutoUpdateLoop(CancellationToken ct)
+    {
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                // Небольшая задержка после старта окна, чтобы движки успели подняться.
+                await Task.Delay(TimeSpan.FromSeconds(12), ct).ConfigureAwait(false);
+
+                while (!ct.IsCancellationRequested)
+                {
+                    if (_settings.Enabled && _settings.AutoUpdate && IsUpdateDue())
+                        await UpdateListsAsync(ct).ConfigureAwait(false);
+
+                    await Task.Delay(TimeSpan.FromMinutes(30), ct).ConfigureAwait(false);
+                }
+            }
+            catch (OperationCanceledException)
+            {
+            }
+            catch (Exception ex)
+            {
+                _context?.Log("ошибка цикла автообновления: " + ex.GetBaseException().Message);
+            }
+        }, ct);
+    }
+
+    private bool IsUpdateDue()
+    {
+        if (!_settings.Sources.Any(s => s.Enabled))
+            return false;
+
+        if (_settings.LastUpdatedUtc is null || _settings.CompiledBlockedCount == 0)
+            return true;
+
+        return DateTimeOffset.UtcNow - _settings.LastUpdatedUtc.Value >= TimeSpan.FromHours(_settings.UpdateIntervalHours);
+    }
+
+    private async Task ToggleEnabledAsync(bool enabled)
+    {
+        if (_context is null)
+            return;
+
+        await _workGate.WaitAsync().ConfigureAwait(false);
+        try
+        {
+            var next = _settings with { Enabled = enabled };
+            var built = _compiler.RebuildAll(_context.Mod.DataDirectory, next, log: _context.Log);
+            _settings = next with
+            {
+                CompiledBlockedCount = built.BlockedCount,
+                CompiledListAllowedCount = built.ListAllowedCount,
+                LastError = built.Ok ? next.LastError : built.Error,
+            };
+            _settings.Save(_context.Mod.DataDirectory);
+
+            _lastStatusNote = enabled
+                ? (IsHookActiveInCurrentConfig()
+                    ? "AdBlock включён горячо (sing-box подхватит за 1–2 с без разрыва VPN)."
+                    : "AdBlock включён. Перезапустите движки один раз для подключения к sing-box.")
+                : "AdBlock временно выключен (без перезапуска движков).";
+
+            if (enabled && !IsHookActiveInCurrentConfig())
+                _context.OfferEnginesRestart("включение AdBlock (DNS)");
+        }
+        finally
+        {
+            _workGate.Release();
+            NotifyUi();
+        }
+    }
+
+    private async Task UpdateListsAsync(CancellationToken ct = default)
+    {
+        if (_context is null || _http is null)
+            return;
+
+        await _workGate.WaitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            _isUpdating = true;
+            _lastStatusNote = "Загружаются списки фильтров…";
+            NotifyUi();
+
+            var (fetchedSettings, _, _, summary) = await _compiler
+                .FetchSourcesAsync(_context.Mod.DataDirectory, _settings, _http, _context.Log, ct)
+                .ConfigureAwait(false);
+
+            var built = _compiler.RebuildAll(_context.Mod.DataDirectory, fetchedSettings, log: _context.Log);
+            _settings = fetchedSettings with
+            {
+                CompiledBlockedCount = built.BlockedCount,
+                CompiledListAllowedCount = built.ListAllowedCount,
+                LastError = built.Ok ? fetchedSettings.LastError : built.Error,
+            };
+            _settings.Save(_context.Mod.DataDirectory);
+
+            _lastStatusNote = built.Ok
+                ? summary + (IsHookActiveInCurrentConfig()
+                    ? $" Загружено {built.BlockedCount:N0} правил (применено горячо без перезапуска VPN)."
+                    : $" Загружено {built.BlockedCount:N0} правил. Перезапустите движки один раз.")
+                : $"Ошибка сборки: {built.Error}";
+
+            if (built.Ok && !IsHookActiveInCurrentConfig() && _context.Automation?.GetStatus().SupervisorAlive == true)
+                _context.OfferEnginesRestart("подключение обновлённых списков AdBlock");
+        }
+        catch (OperationCanceledException)
+        {
+        }
+        catch (Exception ex)
+        {
+            _lastStatusNote = "Ошибка обновления: " + ex.GetBaseException().Message;
+            _context.Log(_lastStatusNote);
+        }
+        finally
+        {
+            _isUpdating = false;
+            _workGate.Release();
+            NotifyUi();
+        }
+    }
+
+    private async Task AddExceptionsAsync(string rawInput)
+    {
+        if (_context is null)
+            return;
+
+        var domains = AdBlockListParser.ParseUserInput(rawInput);
+        if (domains.Count == 0)
+        {
+            _lastStatusNote = "Не удалось распознать домен. Пример: example.com или https://site.ru/page";
+            NotifyUi();
+            return;
+        }
+
+        await _workGate.WaitAsync().ConfigureAwait(false);
+        try
+        {
+            var merged = new List<string>(_settings.Exceptions);
+            int added = 0;
+
+            foreach (var d in domains)
+            {
+                if (!merged.Contains(d, StringComparer.OrdinalIgnoreCase))
+                {
+                    merged.Add(d);
+                    added++;
+                }
+            }
+
+            if (added == 0)
+            {
+                _lastStatusNote = "Указанные домены уже есть в исключениях.";
+                return;
+            }
+
+            var next = (_settings with { Exceptions = merged }).Normalize();
+            var built = _compiler.RebuildAllowlistOnly(_context.Mod.DataDirectory, next, log: _context.Log);
+            _settings = next;
+            _settings.Save(_context.Mod.DataDirectory);
+
+            _lastStatusNote = built.Ok
+                ? $"Добавлено в исключения: {string.Join(", ", domains)} (применено горячо без перезапуска VPN)."
+                : $"Сохранено, но не удалось пересобрать исключения: {built.Error}";
+        }
+        finally
+        {
+            _workGate.Release();
+            NotifyUi();
+        }
+    }
+
+    private async Task RemoveExceptionAsync(string domain)
+    {
+        if (_context is null)
+            return;
+
+        await _workGate.WaitAsync().ConfigureAwait(false);
+        try
+        {
+            var nextList = _settings.Exceptions
+                .Where(d => !string.Equals(d, domain, StringComparison.OrdinalIgnoreCase))
+                .ToList();
+
+            var next = (_settings with { Exceptions = nextList }).Normalize();
+            var built = _compiler.RebuildAllowlistOnly(_context.Mod.DataDirectory, next, log: _context.Log);
+            _settings = next;
+            _settings.Save(_context.Mod.DataDirectory);
+
+            _lastStatusNote = built.Ok
+                ? $"Исключение «{domain}» удалено (применено горячо)."
+                : $"Ошибка пересборки исключений: {built.Error}";
+        }
+        finally
+        {
+            _workGate.Release();
+            NotifyUi();
+        }
+    }
+
+    private async Task ClearExceptionsAsync()
+    {
+        if (_context is null || _settings.Exceptions.Count == 0)
+            return;
+
+        await _workGate.WaitAsync().ConfigureAwait(false);
+        try
+        {
+            var next = (_settings with { Exceptions = [] }).Normalize();
+            _compiler.RebuildAllowlistOnly(_context.Mod.DataDirectory, next, log: _context.Log);
+            _settings = next;
+            _settings.Save(_context.Mod.DataDirectory);
+            _lastStatusNote = "Все пользовательские исключения очищены (применено горячо).";
+        }
+        finally
+        {
+            _workGate.Release();
+            NotifyUi();
+        }
+    }
+
+    private async Task AddCustomBlockedAsync(string rawInput)
+    {
+        if (_context is null)
+            return;
+
+        var domains = AdBlockListParser.ParseUserInput(rawInput);
+        if (domains.Count == 0)
+        {
+            _lastStatusNote = "Не удалось распознать домен для блокировки.";
+            NotifyUi();
+            return;
+        }
+
+        await _workGate.WaitAsync().ConfigureAwait(false);
+        try
+        {
+            var merged = new List<string>(_settings.CustomBlocked);
+            int added = 0;
+
+            foreach (var d in domains)
+            {
+                if (!merged.Contains(d, StringComparer.OrdinalIgnoreCase))
+                {
+                    merged.Add(d);
+                    added++;
+                }
+            }
+
+            if (added == 0)
+            {
+                _lastStatusNote = "Указанные домены уже в чёрном списке.";
+                return;
+            }
+
+            var next = (_settings with { CustomBlocked = merged }).Normalize();
+            var built = _compiler.RebuildAll(_context.Mod.DataDirectory, next, log: _context.Log);
+            _settings = next with
+            {
+                CompiledBlockedCount = built.BlockedCount,
+                CompiledListAllowedCount = built.ListAllowedCount,
+            };
+            _settings.Save(_context.Mod.DataDirectory);
+
+            _lastStatusNote = built.Ok
+                ? $"Добавлено в чёрный список: {string.Join(", ", domains)} (применено горячо)."
+                : $"Ошибка сборки: {built.Error}";
+        }
+        finally
+        {
+            _workGate.Release();
+            NotifyUi();
+        }
+    }
+
+    private async Task RemoveCustomBlockedAsync(string domain)
+    {
+        if (_context is null)
+            return;
+
+        await _workGate.WaitAsync().ConfigureAwait(false);
+        try
+        {
+            var nextList = _settings.CustomBlocked
+                .Where(d => !string.Equals(d, domain, StringComparison.OrdinalIgnoreCase))
+                .ToList();
+
+            var next = (_settings with { CustomBlocked = nextList }).Normalize();
+            var built = _compiler.RebuildAll(_context.Mod.DataDirectory, next, log: _context.Log);
+            _settings = next with
+            {
+                CompiledBlockedCount = built.BlockedCount,
+                CompiledListAllowedCount = built.ListAllowedCount,
+            };
+            _settings.Save(_context.Mod.DataDirectory);
+
+            _lastStatusNote = $"Домен «{domain}» удалён из чёрного списка (применено горячо).";
+        }
+        finally
+        {
+            _workGate.Release();
+            NotifyUi();
+        }
+    }
+
+    private async Task ToggleSourceAsync(string sourceId, bool enabled)
+    {
+        if (_context is null)
+            return;
+
+        bool needsDownload = false;
+        await _workGate.WaitAsync().ConfigureAwait(false);
+        try
+        {
+            var nextSources = _settings.Sources
+                .Select(s => string.Equals(s.Id, sourceId, StringComparison.OrdinalIgnoreCase)
+                    ? s with { Enabled = enabled }
+                    : s)
+                .ToList();
+
+            var next = (_settings with { Sources = nextSources }).Normalize();
+            needsDownload = enabled && !File.Exists(AdBlockCompiler.SourceCachePath(_context.Mod.DataDirectory, sourceId));
+
+            var built = _compiler.RebuildAll(_context.Mod.DataDirectory, next, log: _context.Log);
+            _settings = next with
+            {
+                CompiledBlockedCount = built.BlockedCount,
+                CompiledListAllowedCount = built.ListAllowedCount,
+            };
+            _settings.Save(_context.Mod.DataDirectory);
+
+            _lastStatusNote = needsDownload
+                ? "Список включён — идёт загрузка…"
+                : $"Списки пересобраны ({built.BlockedCount:N0} правил, применено горячо).";
+        }
+        finally
+        {
+            _workGate.Release();
+            NotifyUi();
+        }
+
+        if (needsDownload)
+            await UpdateListsAsync().ConfigureAwait(false);
+    }
+
+    private async Task AddCustomSourceAsync(string name, string url)
+    {
+        if (_context is null)
+            return;
+
+        var trimmedUrl = url.Trim();
+        if (!Uri.TryCreate(trimmedUrl, UriKind.Absolute, out var uri) ||
+            !string.Equals(uri.Scheme, "https", StringComparison.OrdinalIgnoreCase))
+        {
+            _lastStatusNote = "Ссылка на список должна начинаться с https://";
+            NotifyUi();
+            return;
+        }
+
+        var displayName = string.IsNullOrWhiteSpace(name) ? uri.Host : name.Trim();
+        var id = "custom-" + Guid.NewGuid().ToString("N")[..8];
+
+        await _workGate.WaitAsync().ConfigureAwait(false);
+        try
+        {
+            var nextSources = new List<AdBlockSource>(_settings.Sources)
+            {
+                new()
+                {
+                    Id = id,
+                    Name = displayName,
+                    Url = trimmedUrl,
+                    Note = trimmedUrl,
+                    Enabled = true,
+                    BuiltIn = false,
+                },
+            };
+
+            _settings = (_settings with { Sources = nextSources }).Normalize();
+            _settings.Save(_context.Mod.DataDirectory);
+            _lastStatusNote = $"Добавлен источник «{displayName}» — загружаю…";
+        }
+        finally
+        {
+            _workGate.Release();
+            NotifyUi();
+        }
+
+        await UpdateListsAsync().ConfigureAwait(false);
+    }
+
+    private async Task RemoveCustomSourceAsync(string sourceId)
+    {
+        if (_context is null)
+            return;
+
+        await _workGate.WaitAsync().ConfigureAwait(false);
+        try
+        {
+            var nextSources = _settings.Sources
+                .Where(s => !string.Equals(s.Id, sourceId, StringComparison.OrdinalIgnoreCase))
+                .ToList();
+
+            var cachePath = AdBlockCompiler.SourceCachePath(_context.Mod.DataDirectory, sourceId);
+            try
+            {
+                if (File.Exists(cachePath))
+                    File.Delete(cachePath);
+            }
+            catch (Exception)
+            {
+            }
+
+            var next = (_settings with { Sources = nextSources }).Normalize();
+            var built = _compiler.RebuildAll(_context.Mod.DataDirectory, next, log: _context.Log);
+            _settings = next with
+            {
+                CompiledBlockedCount = built.BlockedCount,
+                CompiledListAllowedCount = built.ListAllowedCount,
+            };
+            _settings.Save(_context.Mod.DataDirectory);
+            _lastStatusNote = $"Источник удалён ({built.BlockedCount:N0} правил, применено горячо).";
+        }
+        finally
+        {
+            _workGate.Release();
+            NotifyUi();
+        }
+    }
+
+    private void SaveToggleOnly(AdBlockSettings next, bool offerRestart = false, string? restartReason = null)
+    {
+        _settings = next.Normalize();
+        if (_context is not null)
+            _settings.Save(_context.Mod.DataDirectory);
+
+        if (offerRestart && !string.IsNullOrEmpty(restartReason))
+            _context?.OfferEnginesRestart(restartReason);
+
+        NotifyUi();
+    }
+
+    private void UpdateBadge()
+    {
+        if (_context is null)
+            return;
+
+        bool attention = _settings.Enabled && (_settings.CompiledBlockedCount == 0 || !string.IsNullOrWhiteSpace(_settings.LastError));
+        _context.SetTabBadge(TabId, attention);
+    }
+
+    private void NotifyUi()
+    {
+        UpdateBadge();
+        UiRefreshRequested?.Invoke();
+    }
+
+    private static bool IsHookActiveInCurrentConfig()
+    {
+        string[] candidates =
+        [
+            Path.Combine(Directory.GetCurrentDirectory(), "runtime", "singbox.json"),
+            Path.Combine(AppContext.BaseDirectory, "runtime", "singbox.json"),
+        ];
+
+        foreach (var path in candidates)
+        {
+            if (AdBlockSingBoxHook.IsActiveInConfigFile(path))
+                return true;
+        }
+
+        return false;
+    }
+
+    // -------------------------------------------------------------------------
+    // Пользовательский интерфейс (WPF + ModUi)
+    // -------------------------------------------------------------------------
+
+    private FrameworkElement BuildView()
+    {
+        var root = new StackPanel();
+
+        // Шапка страницы.
+        var header = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+        var icon = ModUi.Icon(ModIcon.FromGeometry(ShieldSvg), 22, "Accent");
+        icon.Margin = new Thickness(0, 0, 12, 0);
+        header.Children.Add(icon);
+        header.Children.Add(ModUi.Title("AdBlock (DNS)"));
+        root.Children.Add(header);
+
+        var subtitle = ModUi.Caption(
+            "Блокирует рекламные и трекерные домены прямо внутри sing-box (ответ NXDOMAIN до fakeip). " +
+            "Работает вместе с DnsLeakGuard и DnsVia=Tunnel; списки и исключения применяются горячо без разрыва VPN.");
+        subtitle.Margin = new Thickness(0, 4, 0, 16);
+        root.Children.Add(subtitle);
+
+        // --- Карточка 1: Статус и управление ---
+        var statusBody = new StackPanel();
+        var statusHeader = new WrapPanel { Margin = new Thickness(0, 0, 0, 10) };
+        var statusBadgeHost = new ContentControl { Margin = new Thickness(0, 0, 10, 4) };
+        var statsText = ModUi.Caption(string.Empty);
+        statsText.VerticalAlignment = VerticalAlignment.Center;
+        statsText.Margin = new Thickness(0, 0, 0, 4);
+        statusHeader.Children.Add(statusBadgeHost);
+        statusHeader.Children.Add(statsText);
+        statusBody.Children.Add(statusHeader);
+
+        var noteText = ModUi.Caption(string.Empty);
+        noteText.Margin = new Thickness(0, 0, 0, 10);
+        noteText.Visibility = Visibility.Collapsed;
+        statusBody.Children.Add(noteText);
+
+        var enableSwitch = ModUi.Switch(_settings.Enabled, on => _ = ToggleEnabledAsync(on));
+        statusBody.Children.Add(ModUi.Row(
+            "Включить AdBlock (DNS)",
+            enableSwitch,
+            "Отвечает NXDOMAIN на домены из фильтров (A, AAAA, HTTPS, SVCB)."));
+
+        var autoUpdateSwitch = ModUi.Switch(_settings.AutoUpdate, on =>
+            SaveToggleOnly(_settings with { AutoUpdate = on }));
+        var autoRow = ModUi.Row(
+            "Автообновление списков",
+            autoUpdateSwitch,
+            $"Раз в {_settings.UpdateIntervalHours} ч в фоне — без перезапуска движков.");
+        autoRow.Margin = new Thickness(0, 12, 0, 0);
+        statusBody.Children.Add(autoRow);
+
+        var routeBlockSwitch = ModUi.Switch(_settings.BlockInRoute, on =>
+            SaveToggleOnly(_settings with { BlockInRoute = on }, offerRestart: true, restartReason: "правило AdBlock в route.rules"));
+        var routeRow = ModUi.Row(
+            "Дополнительно резать кэшированные FakeIP (route.rules)",
+            routeBlockSwitch,
+            "Опционально: добавляет reject в route.rules для уже закэшированных браузером адресов 198.18.x.y.");
+        routeRow.Margin = new Thickness(0, 12, 0, 0);
+        statusBody.Children.Add(routeRow);
+
+        var actionBtns = new WrapPanel { Margin = new Thickness(0, 14, 0, 0) };
+        var updateBtn = ModUi.PrimaryButton("Обновить списки сейчас", () => _ = UpdateListsAsync(), ModIcon.FromGlyph("\uE72C"));
+        updateBtn.Margin = new Thickness(0, 0, 8, 6);
+        actionBtns.Children.Add(updateBtn);
+
+        var restartBtn = ModUi.GhostButton("Перезапустить движки", () =>
+        {
+            if (_context?.Automation is { } auto)
+            {
+                _lastStatusNote = "Перезапуск движков…";
+                NotifyUi();
+                _ = Task.Run(async () =>
+                {
+                    var res = await auto.RestartEnginesAsync("подключение AdBlock (DNS)").ConfigureAwait(false);
+                    _lastStatusNote = res.Message;
+                    NotifyUi();
+                });
+            }
+            else
+            {
+                _context?.OfferEnginesRestart("подключение AdBlock (DNS)");
+            }
+        }, ModIcon.FromGlyph("\uE777"), "Нужно один раз после первой установки, если движки уже были запущены");
+        restartBtn.Margin = new Thickness(0, 0, 8, 6);
+        actionBtns.Children.Add(restartBtn);
+        statusBody.Children.Add(actionBtns);
+
+        var statusCard = ModUi.Card(statusBody);
+        statusCard.Margin = new Thickness(0, 0, 0, 14);
+        root.Children.Add(statusCard);
+
+        // --- Карточка 2: Исключения для сайтов (белый список) ---
+        var exBody = new StackPanel();
+        var exHeader = new DockPanel { Margin = new Thickness(0, 0, 0, 6) };
+        var clearExBtn = ModUi.DangerButton("Очистить все", () => _ = ClearExceptionsAsync());
+        DockPanel.SetDock(clearExBtn, Dock.Right);
+        exHeader.Children.Add(clearExBtn);
+
+        var exTitle = new TextBlock
+        {
+            Text = "Исключения для сайтов (белый список)",
+            FontWeight = FontWeights.SemiBold,
+            VerticalAlignment = VerticalAlignment.Center,
+        };
+        exHeader.Children.Add(exTitle);
+        exBody.Children.Add(exHeader);
+
+        exBody.Children.Add(ModUi.Caption(
+            "Укажите домен, поддомен или полную ссылку (можно несколько через пробел или запятую). " +
+            "Исключение распространяется на сам домен и его поддомены, сохраняя обычный маршрут NetZapret (VPN или напрямую)."));
+
+        var exInputRow = new Grid { Margin = new Thickness(0, 10, 0, 10) };
+        exInputRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        exInputRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+        var exInput = ModUi.TextBox(string.Empty, "Например: yandex.ru, pubads.g.doubleclick.net или https://site.com/page");
+        exInput.Margin = new Thickness(0, 0, 8, 0);
+        Grid.SetColumn(exInput, 0);
+        exInputRow.Children.Add(exInput);
+
+        void SubmitException()
+        {
+            var text = exInput.Text;
+            exInput.Text = string.Empty;
+            _ = AddExceptionsAsync(text);
+        }
+
+        exInput.KeyDown += (_, e) =>
+        {
+            if (e.Key == Key.Enter)
+            {
+                e.Handled = true;
+                SubmitException();
+            }
+        };
+
+        var addExBtn = ModUi.PrimaryButton("Добавить", SubmitException, ModIcon.FromGlyph("\uE710"));
+        Grid.SetColumn(addExBtn, 1);
+        exInputRow.Children.Add(addExBtn);
+        exBody.Children.Add(exInputRow);
+
+        var exListPanel = new StackPanel();
+        exBody.Children.Add(exListPanel);
+
+        var exCard = ModUi.Card(exBody);
+        exCard.Margin = new Thickness(0, 0, 0, 14);
+        root.Children.Add(exCard);
+
+        // --- Карточка 3: Быстрая проверка домена ---
+        var checkBody = new StackPanel();
+        checkBody.Children.Add(new TextBlock
+        {
+            Text = "Проверка домена",
+            FontWeight = FontWeights.SemiBold,
+            Margin = new Thickness(0, 0, 0, 4),
+        });
+        checkBody.Children.Add(ModUi.Caption(
+            "Проверьте, блокируется ли нужный домен, и при необходимости сразу добавьте его в исключения."));
+
+        var checkInputRow = new Grid { Margin = new Thickness(0, 10, 0, 8) };
+        checkInputRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        checkInputRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+        var checkInput = ModUi.TextBox(string.Empty, "Введите домен или ссылку для проверки");
+        checkInput.Margin = new Thickness(0, 0, 8, 0);
+        Grid.SetColumn(checkInput, 0);
+        checkInputRow.Children.Add(checkInput);
+
+        var checkResultPanel = new StackPanel { Visibility = Visibility.Collapsed, Margin = new Thickness(0, 4, 0, 0) };
+        var checkBadgeHost = new ContentControl { HorizontalAlignment = HorizontalAlignment.Left, Margin = new Thickness(0, 0, 0, 6) };
+        var checkDesc = ModUi.Caption(string.Empty);
+        var checkQuickActionHost = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 8, 0, 0) };
+        checkResultPanel.Children.Add(checkBadgeHost);
+        checkResultPanel.Children.Add(checkDesc);
+        checkResultPanel.Children.Add(checkQuickActionHost);
+
+        void RunCheck()
+        {
+            var res = _compiler.CheckDomain(checkInput.Text);
+            checkResultPanel.Visibility = Visibility.Visible;
+            checkDesc.Text = res.Description;
+            checkQuickActionHost.Children.Clear();
+
+            var (badgeText, tone) = res.Verdict switch
+            {
+                AdBlockVerdict.BlockedByFilterList or AdBlockVerdict.BlockedByCustomRule => ("Заблокирован", ModBadgeTone.Danger),
+                AdBlockVerdict.AllowedByUserException or AdBlockVerdict.AllowedByListException => ("В исключениях", ModBadgeTone.Accent),
+                AdBlockVerdict.NotMatched => ("Разрешён", ModBadgeTone.Neutral),
+                AdBlockVerdict.Disabled => ("AdBlock выключен", ModBadgeTone.Warn),
+                _ => ("Некорректный ввод", ModBadgeTone.Warn),
+            };
+            checkBadgeHost.Content = ModUi.Badge(badgeText, tone);
+
+            if (res.Verdict is AdBlockVerdict.BlockedByFilterList or AdBlockVerdict.BlockedByCustomRule)
+            {
+                var target = res.NormalizedDomain;
+                checkQuickActionHost.Children.Add(ModUi.GhostButton(
+                    $"Добавить «{target}» в исключения",
+                    () => _ = AddExceptionsAsync(target).ContinueWith(_ => root.Dispatcher.BeginInvoke(RunCheck))));
+            }
+            else if (res.Verdict == AdBlockVerdict.AllowedByUserException && res.MatchedRule is { } matched)
+            {
+                checkQuickActionHost.Children.Add(ModUi.GhostButton(
+                    $"Убрать «{matched}» из исключений",
+                    () => _ = RemoveExceptionAsync(matched).ContinueWith(_ => root.Dispatcher.BeginInvoke(RunCheck))));
+            }
+        }
+
+        checkInput.KeyDown += (_, e) =>
+        {
+            if (e.Key == Key.Enter)
+            {
+                e.Handled = true;
+                RunCheck();
+            }
+        };
+
+        var checkBtn = ModUi.GhostButton("Проверить", RunCheck, ModIcon.FromGlyph("\uE721"));
+        Grid.SetColumn(checkBtn, 1);
+        checkInputRow.Children.Add(checkBtn);
+        checkBody.Children.Add(checkInputRow);
+        checkBody.Children.Add(checkResultPanel);
+
+        var checkCard = ModUi.Card(checkBody);
+        checkCard.Margin = new Thickness(0, 0, 0, 14);
+        root.Children.Add(checkCard);
+
+        // --- Карточка 4: Списки фильтров ---
+        var srcBody = new StackPanel();
+        srcBody.Children.Add(new TextBlock
+        {
+            Text = "Списки фильтров",
+            FontWeight = FontWeights.SemiBold,
+            Margin = new Thickness(0, 0, 0, 4),
+        });
+        srcBody.Children.Add(ModUi.Caption(
+            "Поддерживаются форматы AdGuard/ABP (||domain^, @@||...^), hosts (0.0.0.0) и списки доменов по строкам."));
+
+        var srcListPanel = new StackPanel { Margin = new Thickness(0, 10, 0, 10) };
+        srcBody.Children.Add(srcListPanel);
+
+        // Добавление своего HTTPS-источника.
+        var customSrcGrid = new Grid { Margin = new Thickness(0, 6, 0, 0) };
+        customSrcGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(160) });
+        customSrcGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        customSrcGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+        var srcNameBox = ModUi.TextBox(string.Empty, "Название своего списка (необязательно)");
+        srcNameBox.Margin = new Thickness(0, 0, 8, 0);
+        Grid.SetColumn(srcNameBox, 0);
+        customSrcGrid.Children.Add(srcNameBox);
+
+        var srcUrlBox = ModUi.TextBox(string.Empty, "https://... (ссылка на текстовый фильтр)");
+        srcUrlBox.Margin = new Thickness(0, 0, 8, 0);
+        Grid.SetColumn(srcUrlBox, 1);
+        customSrcGrid.Children.Add(srcUrlBox);
+
+        var addSrcBtn = ModUi.GhostButton("Добавить URL", () =>
+        {
+            var n = srcNameBox.Text;
+            var u = srcUrlBox.Text;
+            srcNameBox.Text = string.Empty;
+            srcUrlBox.Text = string.Empty;
+            _ = AddCustomSourceAsync(n, u);
+        }, ModIcon.FromGlyph("\uE710"));
+        Grid.SetColumn(addSrcBtn, 2);
+        customSrcGrid.Children.Add(addSrcBtn);
+        srcBody.Children.Add(customSrcGrid);
+
+        var srcCard = ModUi.Card(srcBody);
+        srcCard.Margin = new Thickness(0, 0, 0, 14);
+        root.Children.Add(srcCard);
+
+        // --- Карточка 5: Свои заблокированные домены ---
+        var blkBody = new StackPanel();
+        blkBody.Children.Add(new TextBlock
+        {
+            Text = "Свои заблокированные домены",
+            FontWeight = FontWeights.SemiBold,
+            Margin = new Thickness(0, 0, 0, 4),
+        });
+        blkBody.Children.Add(ModUi.Caption(
+            "Дополнительные домены, которые нужно заблокировать сверх общих фильтров."));
+
+        var blkInputRow = new Grid { Margin = new Thickness(0, 10, 0, 10) };
+        blkInputRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        blkInputRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+        var blkInput = ModUi.TextBox(string.Empty, "Например: tracker.example.com");
+        blkInput.Margin = new Thickness(0, 0, 8, 0);
+        Grid.SetColumn(blkInput, 0);
+        blkInputRow.Children.Add(blkInput);
+
+        void SubmitBlocked()
+        {
+            var text = blkInput.Text;
+            blkInput.Text = string.Empty;
+            _ = AddCustomBlockedAsync(text);
+        }
+
+        blkInput.KeyDown += (_, e) =>
+        {
+            if (e.Key == Key.Enter)
+            {
+                e.Handled = true;
+                SubmitBlocked();
+            }
+        };
+
+        var addBlkBtn = ModUi.GhostButton("Заблокировать", SubmitBlocked, ModIcon.FromGlyph("\uE710"));
+        Grid.SetColumn(addBlkBtn, 1);
+        blkInputRow.Children.Add(addBlkBtn);
+        blkBody.Children.Add(blkInputRow);
+
+        var blkListPanel = new StackPanel();
+        blkBody.Children.Add(blkListPanel);
+
+        var blkCard = ModUi.Card(blkBody);
+        root.Children.Add(blkCard);
+
+        void Refresh()
+        {
+            bool hookInConfig = IsHookActiveInCurrentConfig();
+
+            enableSwitch.IsChecked = _settings.Enabled;
+            autoUpdateSwitch.IsChecked = _settings.AutoUpdate;
+            routeBlockSwitch.IsChecked = _settings.BlockInRoute;
+            updateBtn.IsEnabled = !_isUpdating;
+            restartBtn.Visibility = hookInConfig ? Visibility.Collapsed : Visibility.Visible;
+
+            if (_isUpdating)
+            {
+                statusBadgeHost.Content = ModUi.Badge("Обновление…", ModBadgeTone.Warn);
+            }
+            else if (!_settings.Enabled)
+            {
+                statusBadgeHost.Content = ModUi.Badge("Выключен", ModBadgeTone.Neutral);
+            }
+            else if (_settings.CompiledBlockedCount == 0)
+            {
+                statusBadgeHost.Content = ModUi.Badge("Списки не загружены", ModBadgeTone.Warn);
+            }
+            else if (!hookInConfig)
+            {
+                statusBadgeHost.Content = ModUi.Badge("Нужен перезапуск движков", ModBadgeTone.Warn);
+            }
+            else
+            {
+                statusBadgeHost.Content = ModUi.Badge("Активен", ModBadgeTone.Accent);
+            }
+
+            var updatedStr = _settings.LastUpdatedUtc is { } dt
+                ? $"обновлено {dt.ToLocalTime():dd.MM HH:mm}"
+                : "списки ещё не скачивались";
+            statsText.Text =
+                $"Правил: {_settings.CompiledBlockedCount:N0} · Исключений: {_settings.Exceptions.Count} · {updatedStr}";
+
+            var shownNote = !string.IsNullOrWhiteSpace(_lastStatusNote)
+                ? _lastStatusNote
+                : _settings.LastError;
+            if (!string.IsNullOrWhiteSpace(shownNote))
+            {
+                noteText.Text = shownNote;
+                noteText.Visibility = Visibility.Visible;
+            }
+            else
+            {
+                noteText.Visibility = Visibility.Collapsed;
+            }
+
+            // Перерисовываем список исключений.
+            clearExBtn.Visibility = _settings.Exceptions.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+            exListPanel.Children.Clear();
+            if (_settings.Exceptions.Count == 0)
+            {
+                exListPanel.Children.Add(ModUi.Caption("Исключений пока нет. Если AdBlock сломал нужный сайт — добавьте его домен выше."));
+            }
+            else
+            {
+                foreach (var domain in _settings.Exceptions)
+                {
+                    var captured = domain;
+                    var row = new DockPanel { Margin = new Thickness(0, 4, 0, 4) };
+                    var removeBtn = ModUi.GhostButton("Убрать", () => _ = RemoveExceptionAsync(captured));
+                    removeBtn.Padding = new Thickness(10, 4, 10, 4);
+                    DockPanel.SetDock(removeBtn, Dock.Right);
+                    row.Children.Add(removeBtn);
+
+                    var label = ModUi.Mono(captured);
+                    label.VerticalAlignment = VerticalAlignment.Center;
+                    row.Children.Add(label);
+                    exListPanel.Children.Add(row);
+                }
+            }
+
+            // Перерисовываем список источников.
+            srcListPanel.Children.Clear();
+            foreach (var src in _settings.Sources)
+            {
+                var captured = src;
+                var right = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+
+                if (!captured.BuiltIn)
+                {
+                    var delBtn = ModUi.DangerButton("Удалить", () => _ = RemoveCustomSourceAsync(captured.Id));
+                    delBtn.Padding = new Thickness(10, 4, 10, 4);
+                    delBtn.Margin = new Thickness(0, 0, 10, 0);
+                    right.Children.Add(delBtn);
+                }
+
+                right.Children.Add(ModUi.Switch(captured.Enabled, on => _ = ToggleSourceAsync(captured.Id, on)));
+
+                var subParts = new List<string>();
+                if (!string.IsNullOrWhiteSpace(captured.Note))
+                    subParts.Add(captured.Note);
+                if (captured.LastDomainCount > 0)
+                    subParts.Add($"{captured.LastDomainCount:N0} доменов");
+                if (!string.IsNullOrWhiteSpace(captured.LastError))
+                    subParts.Add("ошибка: " + captured.LastError);
+
+                var row = ModUi.Row(captured.Name, right, string.Join(" · ", subParts));
+                row.Margin = new Thickness(0, 0, 0, 10);
+                srcListPanel.Children.Add(row);
+            }
+
+            // Перерисовываем свой чёрный список.
+            blkListPanel.Children.Clear();
+            if (_settings.CustomBlocked.Count == 0)
+            {
+                blkListPanel.Children.Add(ModUi.Caption("Своих правил блокировки нет."));
+            }
+            else
+            {
+                foreach (var domain in _settings.CustomBlocked)
+                {
+                    var captured = domain;
+                    var row = new DockPanel { Margin = new Thickness(0, 4, 0, 4) };
+                    var removeBtn = ModUi.GhostButton("Убрать", () => _ = RemoveCustomBlockedAsync(captured));
+                    removeBtn.Padding = new Thickness(10, 4, 10, 4);
+                    DockPanel.SetDock(removeBtn, Dock.Right);
+                    row.Children.Add(removeBtn);
+
+                    var label = ModUi.Mono(captured);
+                    label.VerticalAlignment = VerticalAlignment.Center;
+                    row.Children.Add(label);
+                    blkListPanel.Children.Add(row);
+                }
+            }
+        }
+
+        void OnRefresh() => root.Dispatcher.BeginInvoke(Refresh);
+        UiRefreshRequested += OnRefresh;
+        root.Unloaded += (_, _) => UiRefreshRequested -= OnRefresh;
+
+        Refresh();
+        return ModUi.PageScroll(root);
+    }
+}

@@ -1,0 +1,410 @@
+using System.Diagnostics;
+using System.IO;
+using System.IO.Compression;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json.Nodes;
+using NetZapret.AdBlockMod;
+using NetZapret.Core;
+using NetZapret.Core.Mods;
+using NetZapret.Core.Rules;
+using NetZapret.Gui.Mods;
+using NetZapret.ModApi;
+using NetZapret.Proxy;
+using NetZapret.Subscriptions;
+using Xunit;
+
+namespace NetZapret.Gui.Tests;
+
+public sealed class AdBlockModTests
+{
+    [Fact]
+    public void Parser_HandlesAdGuardHostsWildcardAndSkipsUnsafeRules()
+    {
+        const string filter = """
+            ! Заголовок AdGuard DNS
+            # Комментарий hosts
+            [Adblock Plus 2.0]
+            ||doubleclick.net^
+            ||ads.example.com^$important
+            @@||pubads.g.doubleclick.net^
+            ||site.com/ads/banner.js^
+            ||tracker.net^$third-party
+            example.org##.ad-banner
+            0.0.0.0 metrics.test.org # inline comment
+            127.0.0.1 localhost
+            :: telemetry.sample.io
+            *.pixel.cdn.net
+            plain-ad.example.net
+            1.2.3.4
+            """;
+
+        var parsed = AdBlockListParser.ParseFilterText(filter);
+
+        Assert.Contains("doubleclick.net", parsed.Blocked);
+        Assert.Contains("ads.example.com", parsed.Blocked);
+        Assert.Contains("metrics.test.org", parsed.Blocked);
+        Assert.Contains("telemetry.sample.io", parsed.Blocked);
+        Assert.Contains("pixel.cdn.net", parsed.Blocked);
+        Assert.Contains("plain-ad.example.net", parsed.Blocked);
+
+        // Исключения из списка.
+        Assert.Contains("pubads.g.doubleclick.net", parsed.Allowed);
+
+        // Правила с путями, HTTP-модификаторами, косметикой, localhost и IP не попадают в DNS-бан.
+        Assert.DoesNotContain("site.com", parsed.Blocked);
+        Assert.DoesNotContain("tracker.net", parsed.Blocked);
+        Assert.DoesNotContain("example.org", parsed.Blocked);
+        Assert.DoesNotContain("localhost", parsed.Blocked);
+        Assert.DoesNotContain("1.2.3.4", parsed.Blocked);
+    }
+
+    [Fact]
+    public void Parser_NormalizesUserUrlsAndCollapsesSubdomains()
+    {
+        var parsed = AdBlockListParser.ParseUserInput(
+            "https://Sub.Example.COM:443/path?x=1, *.yandex.ru;  ||ads.test.org^  invalid  192.168.1.1");
+
+        Assert.Equal(["sub.example.com", "yandex.ru", "ads.test.org"], parsed);
+
+        var collapsed = AdBlockListParser.CollapseSubdomains(new HashSet<string>(StringComparer.Ordinal)
+        {
+            "doubleclick.net",
+            "a.doubleclick.net",
+            "b.c.doubleclick.net",
+            "other.net",
+        });
+
+        Assert.Equal(["doubleclick.net", "other.net"], collapsed);
+    }
+
+    [Fact]
+    public void Compiler_SiteExceptionsOverrideBlockedParentAndSubdomains()
+    {
+        var temp = CreateTempDir();
+        try
+        {
+            var singBox = FindSingBoxExe();
+            var compiler = new AdBlockCompiler();
+
+            Directory.CreateDirectory(AdBlockCompiler.ListsDirectory(temp));
+            File.WriteAllText(
+                AdBlockCompiler.SourceCachePath(temp, "adguard-dns"),
+                "||doubleclick.net^\n||mc.yandex.ru^\n@@||ok.doubleclick.net^\n",
+                new UTF8Encoding(false));
+
+            var settings = new AdBlockSettings
+            {
+                Enabled = true,
+                Exceptions = ["yandex.ru", "pubads.g.doubleclick.net"],
+                CustomBlocked = ["manual-ad.test"],
+            }.Normalize();
+
+            var built = compiler.RebuildAll(temp, settings, singBox);
+            Assert.True(built.Ok, built.Error);
+            Assert.Equal("binary", built.Format);
+            Assert.True(File.Exists(AdBlockCompiler.BlockSrsPath(temp)));
+            Assert.True(File.Exists(AdBlockCompiler.AllowSrsPath(temp)));
+
+            // 1. Заблокированный домен и его прочие поддомены — блокируются.
+            Assert.Equal(AdBlockVerdict.BlockedByFilterList, compiler.CheckDomain("other.doubleclick.net").Verdict);
+            Assert.Equal(AdBlockVerdict.BlockedByCustomRule, compiler.CheckDomain("sub.manual-ad.test").Verdict);
+
+            // 2. Пользовательское исключение на поддомен пробивает бан родительского домена.
+            var subEx = compiler.CheckDomain("https://pubads.g.doubleclick.net/gampad/ads");
+            Assert.Equal(AdBlockVerdict.AllowedByUserException, subEx.Verdict);
+            Assert.Equal("pubads.g.doubleclick.net", subEx.MatchedRule);
+
+            // 3. Пользовательское исключение на родительский сайт открывает его поддомены.
+            var parentEx = compiler.CheckDomain("mc.yandex.ru");
+            Assert.Equal(AdBlockVerdict.AllowedByUserException, parentEx.Verdict);
+            Assert.Equal("yandex.ru", parentEx.MatchedRule);
+
+            // 4. Встроенное исключение из фильтра работает тоже.
+            Assert.Equal(AdBlockVerdict.AllowedByListException, compiler.CheckDomain("ok.doubleclick.net").Verdict);
+
+            // 5. Быстрая пересборка только исключений не переписывает adblock.srs.
+            var blockMtimeBefore = File.GetLastWriteTimeUtc(AdBlockCompiler.BlockSrsPath(temp));
+            var nextSettings = (settings with { Exceptions = ["yandex.ru"] }).Normalize();
+            var allowOnly = compiler.RebuildAllowlistOnly(temp, nextSettings, singBox);
+            Assert.True(allowOnly.Ok, allowOnly.Error);
+            Assert.Equal(blockMtimeBefore, File.GetLastWriteTimeUtc(AdBlockCompiler.BlockSrsPath(temp)));
+            Assert.Equal(AdBlockVerdict.BlockedByFilterList, compiler.CheckDomain("pubads.g.doubleclick.net").Verdict);
+
+            // 6. Выключение AdBlock записывает пустой 14-байтный .srs для горячего снятия без рестарта.
+            var disabled = compiler.RebuildAll(temp, nextSettings with { Enabled = false }, singBox);
+            Assert.True(disabled.Ok, disabled.Error);
+            Assert.Equal(AdBlockCompiler.EmptySrsBytes, File.ReadAllBytes(AdBlockCompiler.BlockSrsPath(temp)));
+            Assert.Equal(AdBlockVerdict.Disabled, compiler.CheckDomain("other.doubleclick.net").Verdict);
+        }
+        finally
+        {
+            TryDelete(temp);
+        }
+    }
+
+    [Fact]
+    public void SingBoxHook_ProducesValidConfigPassingSingBoxCheck_InHybridAndDnsOnly()
+    {
+        var temp = CreateTempDir();
+        try
+        {
+            var singBox = FindSingBoxExe();
+            var compiler = new AdBlockCompiler();
+
+            Directory.CreateDirectory(AdBlockCompiler.ListsDirectory(temp));
+            File.WriteAllText(
+                AdBlockCompiler.SourceCachePath(temp, "adguard-dns"),
+                "||doubleclick.net^\n||ads.example.test^\n",
+                new UTF8Encoding(false));
+
+            var settings = new AdBlockSettings
+            {
+                Enabled = true,
+                BlockInRoute = true,
+                Exceptions = ["allowed.ads.example.test"],
+            }.Normalize();
+
+            var built = compiler.RebuildAll(temp, settings, singBox);
+            Assert.True(built.Ok, built.Error);
+
+            var files = compiler.EnsureHookFiles(temp, blockInRoute: true, singBox);
+
+            // 1. Режим «Гибрид» (DnsOnly = false): проверяем порядок правил до fakeip и sing-box check.
+            var rules = new RuleSet
+            {
+                Operating = OperatingMode.Selective,
+                DefaultMode = RoutingMode.Desync,
+                Rules = [new RoutingRule { Match = MatchKind.Domain, Value = "discord.com", Mode = RoutingMode.Proxy }],
+            };
+            var server = new ProxyServer
+            {
+                Tag = "test-vless",
+                Protocol = ProxyProtocol.Vless,
+                Host = "1.1.1.1",
+                Port = 443,
+                Credential = "11111111-1111-1111-1111-111111111111",
+            };
+            var hybrid = new SingBoxConfigCompiler().Compile(rules, [server], new SingBoxOptions
+            {
+                Scope = TunnelScope.ProxyOnly,
+                DnsServerAddresses = ["8.8.8.8/32"],
+                AddressOverrides = new Dictionary<string, string> { ["pinned.example"] = "1.2.3.4" },
+                Keys = EngineKeys.Generate(),
+            });
+
+            var hybridRoot = (JsonObject)JsonNode.Parse(hybrid.Json)!;
+            var logs = new List<string>();
+            Assert.True(AdBlockSingBoxHook.Apply(new SingBoxHookContext(hybridRoot, "Selective", false, logs.Add), files));
+
+            var dnsRules = hybridRoot["dns"]!["rules"]!.AsArray();
+            int canaryIdx = FindRuleIndex(dnsRules, r => r["domain"] is JsonArray a && a.Any(x => (string?)x == "use-application-dns.net"));
+            int overrideIdx = FindRuleIndex(dnsRules, r => (string?)r["server"] == "pinned");
+            int adblockIdx = FindRuleIndex(dnsRules, r => (string?)r["type"] == "logical" && (string?)r["action"] == "predefined");
+            int fakeIdx = FindRuleIndex(dnsRules, r => (string?)r["server"] == "fake");
+
+            Assert.True(canaryIdx >= 0);
+            Assert.True(overrideIdx > canaryIdx);
+            Assert.True(adblockIdx > overrideIdx, "Правило AdBlock должно стоять после use-application-dns.net и pinned.");
+            Assert.True(adblockIdx < fakeIdx, "Правило AdBlock должно стоять строго до fakeip.");
+
+            // У правила AdBlock не должно быть query_type — чтобы NXDOMAIN покрывал A, AAAA, HTTPS и SVCB.
+            Assert.Null(((JsonObject)dnsRules[adblockIdx]!)["query_type"]);
+
+            // Проверяем route.rules (reject для хвостов FakeIP стоит после hijack-dns).
+            var routeRules = hybridRoot["route"]!["rules"]!.AsArray();
+            int hijackIdx = FindRuleIndex(routeRules, r => (string?)r["action"] == "hijack-dns");
+            int routeRejectIdx = FindRuleIndex(routeRules, r => (string?)r["type"] == "logical" && (string?)r["action"] == "reject");
+            Assert.True(routeRejectIdx > hijackIdx);
+
+            // Гоняем реальный sing-box check на собранном конфиге.
+            var hybridPath = Path.Combine(temp, "hybrid.json");
+            File.WriteAllText(hybridPath, hybridRoot.ToJsonString(), new UTF8Encoding(false));
+            AssertSingBoxCheckPasses(singBox, hybridPath);
+
+            // 2. Режим DnsOnly («Десинк» с DNS-движком): правило DNS тоже подключается и проходит sing-box check.
+            var dnsOnlyCompiled = DnsEngine.Compile(
+                new AppSettings(),
+                ["8.8.8.8/32"],
+                new Dictionary<string, string>(),
+                EngineKeys.Generate());
+
+            var dnsOnlyRoot = (JsonObject)JsonNode.Parse(dnsOnlyCompiled.Json)!;
+            Assert.True(AdBlockSingBoxHook.Apply(new SingBoxHookContext(dnsOnlyRoot, "DesyncOnly", true, logs.Add), files));
+
+            var dnsOnlyPath = Path.Combine(temp, "dnsonly.json");
+            File.WriteAllText(dnsOnlyPath, dnsOnlyRoot.ToJsonString(), new UTF8Encoding(false));
+            AssertSingBoxCheckPasses(singBox, dnsOnlyPath);
+        }
+        finally
+        {
+            TryDelete(temp);
+        }
+    }
+
+    [Fact]
+    public void AdBlockMod_LoadsInModRuntimeAndBuildsUiWithoutErrors()
+    {
+        var temp = CreateTempDir();
+        try
+        {
+            var root = FindRepoRoot();
+            var archivePath = Path.Combine(root, "docs", "mods", "adblock-1.0.0.nzmod");
+            Assert.True(File.Exists(archivePath), $"Не найден архив мода: {archivePath}");
+
+            var modsDir = Path.Combine(temp, "mods");
+            var statePath = Path.Combine(temp, "config", "mods.json");
+            var lockPath = Path.Combine(temp, "runtime", "mods-loading.lock");
+            var staging = Path.Combine(temp, "runtime", "staging");
+            var stagedServices = Path.Combine(temp, "runtime", "mods-services.json");
+            var logs = new List<string>();
+
+            Sta.Run(() =>
+            {
+                var runtime = new ModRuntime(
+                    modsDirectory: modsDir,
+                    statePath: statePath,
+                    crashLockPath: lockPath,
+                    stagingRoot: staging,
+                    log: logs.Add,
+                    openSection: _ => { },
+                    isDarkTheme: () => true,
+                    stagedServicesPath: stagedServices);
+
+                runtime.Startup(noMods: false);
+
+                var installed = runtime.InstallFromFile(archivePath);
+                Assert.True(installed.Ok, installed.Message);
+
+                var enabled = runtime.Enable("adblock", confirmedByUser: true);
+                Assert.True(enabled.Ok, enabled.Message);
+
+                var tab = Assert.Single(runtime.ActiveTabs);
+                Assert.Equal("mod:adblock:adblock", tab.SectionKey);
+                Assert.Equal("dns", tab.Placement?.AnchorSection);
+                Assert.Equal(ModTabPosition.After, tab.Placement?.Position);
+
+                var view = runtime.CreateTabView(tab);
+                Assert.NotNull(view);
+
+                var doctor = runtime.RunDoctorChecks();
+                Assert.Contains(doctor, s => s.Title == "AdBlock (DNS)");
+
+                runtime.ShutdownAll();
+            });
+        }
+        finally
+        {
+            TryDelete(temp);
+        }
+    }
+
+    [Fact]
+    public void Catalog_ContainsValidAdBlockEntryMatchingArchiveOnDisk()
+    {
+        var root = FindRepoRoot();
+        var catalogPath = Path.Combine(root, "mods", "catalog.json");
+        var archivePath = Path.Combine(root, "docs", "mods", "adblock-1.0.0.nzmod");
+
+        Assert.True(File.Exists(catalogPath));
+        Assert.True(File.Exists(archivePath));
+
+        var mods = ModsCatalog.Parse(File.ReadAllText(catalogPath, Encoding.UTF8));
+        var adblock = Assert.Single(mods, m => m.Id == "adblock");
+
+        Assert.Equal(ModTrust.Official, adblock.Trust);
+        Assert.Equal(ModManifest.CurrentApiVersion, adblock.ApiVersion);
+        Assert.Equal("\uEA18", adblock.Icon);
+        Assert.Equal(new FileInfo(archivePath).Length, adblock.Size);
+
+        var actualSha = Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(archivePath))).ToLowerInvariant();
+        Assert.Equal(actualSha, adblock.Sha256);
+
+        // В архиве не должно быть NetZapret.ModApi.dll, отладочных .pdb и папки data\.
+        using var zip = ZipFile.OpenRead(archivePath);
+        Assert.Contains(zip.Entries, e => e.FullName == "mod.json");
+        Assert.Contains(zip.Entries, e => e.FullName == "NetZapret.AdBlockMod.dll");
+        Assert.DoesNotContain(zip.Entries, e => e.FullName.Contains("NetZapret.ModApi.dll", StringComparison.OrdinalIgnoreCase));
+        Assert.DoesNotContain(zip.Entries, e => e.FullName.EndsWith(".pdb", StringComparison.OrdinalIgnoreCase));
+    }
+
+    private static int FindRuleIndex(JsonArray rules, Func<JsonObject, bool> predicate)
+    {
+        for (int i = 0; i < rules.Count; i++)
+        {
+            if (rules[i] is JsonObject obj && predicate(obj))
+                return i;
+        }
+
+        return -1;
+    }
+
+    private static void AssertSingBoxCheckPasses(string singBoxExe, string configPath)
+    {
+        var psi = new ProcessStartInfo
+        {
+            FileName = singBoxExe,
+            UseShellExecute = false,
+            CreateNoWindow = true,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            StandardOutputEncoding = Encoding.UTF8,
+            StandardErrorEncoding = Encoding.UTF8,
+        };
+        psi.ArgumentList.Add("check");
+        psi.ArgumentList.Add("-c");
+        psi.ArgumentList.Add(configPath);
+
+        using var proc = Process.Start(psi)!;
+        var stdout = proc.StandardOutput.ReadToEnd();
+        var stderr = proc.StandardError.ReadToEnd();
+        Assert.True(proc.WaitForExit(15_000), "sing-box check не завершился за 15 с.");
+        Assert.True(proc.ExitCode == 0, $"sing-box check вернул {proc.ExitCode}: {stdout} {stderr}");
+    }
+
+    private static string FindRepoRoot()
+    {
+        var dir = new DirectoryInfo(AppContext.BaseDirectory);
+        while (dir is not null && !File.Exists(Path.Combine(dir.FullName, "NetZapret.sln")))
+            dir = dir.Parent;
+
+        return dir?.FullName ?? throw new InvalidOperationException("Не найден корень репозитория NetZapret.sln.");
+    }
+
+    private static string FindSingBoxExe()
+    {
+        var root = FindRepoRoot();
+        var inBuild = Path.Combine(root, "build", "engines", "sing-box", "sing-box.exe");
+        if (File.Exists(inBuild))
+            return inBuild;
+
+        var toolsDir = Path.Combine(root, "tools");
+        if (Directory.Exists(toolsDir))
+        {
+            var found = Directory.EnumerateFiles(toolsDir, "sing-box.exe", SearchOption.AllDirectories).FirstOrDefault();
+            if (found is not null)
+                return found;
+        }
+
+        throw new FileNotFoundException("Не найден sing-box.exe для проверки конфига в тесте.");
+    }
+
+    private static string CreateTempDir()
+    {
+        var path = Path.Combine(Path.GetTempPath(), "nz-adblock-test-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(path);
+        return path;
+    }
+
+    private static void TryDelete(string path)
+    {
+        try
+        {
+            if (Directory.Exists(path))
+                Directory.Delete(path, recursive: true);
+        }
+        catch (Exception)
+        {
+        }
+    }
+}

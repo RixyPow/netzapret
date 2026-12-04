@@ -1,0 +1,31 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    Официальный мод DNS-блокировщика рекламы (AdBlock) для NetZapret.
+    Работает через локальные бинарные rule_set (.srs) в sing-box без второго
+    фонового процесса и с горячей перезагрузкой списков и исключений без разрыва VPN.
+  -->
+  <PropertyGroup>
+    <AssemblyName>NetZapret.AdBlockMod</AssemblyName>
+    <RootNamespace>NetZapret.AdBlockMod</RootNamespace>
+    <UseWPF>true</UseWPF>
+    <InvariantGlobalization>false</InvariantGlobalization>
+    <EnableDynamicLoading>true</EnableDynamicLoading>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\NetZapret.ModApi\NetZapret.ModApi.csproj">
+      <Private>false</Private>
+      <ExcludeAssets>runtime</ExcludeAssets>
+    </ProjectReference>
+  </ItemGroup>
+
+  <ItemGroup>
+    <None Include="mod.json" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="NetZapret.Gui.Tests" />
+  </ItemGroup>
+
+</Project>

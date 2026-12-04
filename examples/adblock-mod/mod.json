@@ -1,0 +1,11 @@
+{
+  "id": "adblock",
+  "name": "AdBlock (DNS)",
+  "version": "1.0.0",
+  "author": "RixyPow",
+  "description": "Системный DNS-блокировщик рекламы и трекеров внутри sing-box: списки AdGuard/OISD/StevenBlack/HaGeZi, исключения для сайтов, свои правила и горячее обновление без перезапуска VPN.",
+  "apiVersion": 1,
+  "entry": "NetZapret.AdBlockMod.dll",
+  "runInSupervisor": false,
+  "icon": "\uEA18"
+}

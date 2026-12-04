@@ -26,6 +26,8 @@ Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "NetZapret.McpMod", "..\exam
 EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "NetZapret.McpBridge", "..\examples\mcp-mod\bridge\NetZapret.McpBridge.csproj", "{586D17E0-9D38-40EB-A771-A59DD965332E}"
 EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "NetZapret.AdBlockMod", "..\examples\adblock-mod\NetZapret.AdBlockMod.csproj", "{7C4E91B2-3A5F-4D88-9F12-6E31A8C04B2D}"
+EndProject
 Global
 	GlobalSection(SolutionConfigurationPlatforms) = preSolution
 		Debug|Any CPU = Debug|Any CPU
@@ -80,6 +82,10 @@ Global
 		{586D17E0-9D38-40EB-A771-A59DD965332E}.Debug|Any CPU.Build.0 = Debug|Any CPU
 		{586D17E0-9D38-40EB-A771-A59DD965332E}.Release|Any CPU.ActiveCfg = Release|Any CPU
 		{586D17E0-9D38-40EB-A771-A59DD965332E}.Release|Any CPU.Build.0 = Release|Any CPU
+		{7C4E91B2-3A5F-4D88-9F12-6E31A8C04B2D}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{7C4E91B2-3A5F-4D88-9F12-6E31A8C04B2D}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{7C4E91B2-3A5F-4D88-9F12-6E31A8C04B2D}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{7C4E91B2-3A5F-4D88-9F12-6E31A8C04B2D}.Release|Any CPU.Build.0 = Release|Any CPU
 	EndGlobalSection
 	GlobalSection(SolutionProperties) = preSolution
 		HideSolutionNode = FALSE
