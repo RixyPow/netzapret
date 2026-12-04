@@ -620,8 +620,8 @@ public partial class MoreView : UserControl
         AuthorValue.Text = $"NetZapret {UpdateCheck.Current}. Автор — {About.Author}; идеи и отчёты об ошибках "
             + "приносят участники обсуждений и issues на GitHub. Лицензия MIT, программа бесплатна.";
 
-        // Описание — README на GitHub: он и есть документация, другой нет.
-        DocsLink.Tag = About.Repository + "#readme";
+        // Открытая вики NetZapret на GitHub (с 04.12 вместо README).
+        WikiLink.Tag = About.Wiki;
         RepositoryLink.Tag = About.Repository;
         IssuesLink.Tag = About.Issues;
         DiscussionsLink.Tag = About.Discussions;

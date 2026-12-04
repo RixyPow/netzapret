@@ -304,10 +304,11 @@
                 </Grid.RowDefinitions>
 
                 <!--
-                    Шапка: заголовок, справа — ссылки «Документация», «GitHub»,
+                    Шапка: заголовок, справа — ссылки «Вики», «GitHub»,
                     «Telegram» и выбор вида. Ссылки — в обоих видах: с 28.09 они
                     здесь, потому что в «Ещё» канал не находили; из простого вида
-                    их убрали 11.11 и в тот же вечер вернули по слову владельца.
+                    их убрали 11.11 и в тот же вечер вернули. С 04.12 «Документация»
+                    заменена на «Вики» со ссылкой на открытый репозиторий вики.
                 -->
                 <Grid Grid.Row="0">
                     <Grid.ColumnDefinitions>
@@ -320,12 +321,12 @@
                                VerticalAlignment="Center" Margin="0,0,16,0" />
 
                     <StackPanel Grid.Column="1" x:Name="HeaderLinks" Orientation="Horizontal" VerticalAlignment="Center">
-                        <Button Style="{StaticResource Ghost}" Click="OnDocs" Margin="0,0,8,0"
-                                ToolTip="Описание программы на GitHub">
+                        <Button Style="{StaticResource Ghost}" Click="OnWiki" Margin="0,0,8,0"
+                                ToolTip="Вики NetZapret: устройство, разбор проблем и руководство по модам">
                             <StackPanel Orientation="Horizontal">
                                 <TextBlock Style="{StaticResource LineGlyph}" Text="&#xE82D;" Margin="0,0,8,0"
                                            Foreground="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" />
-                                <TextBlock Text="Документация" VerticalAlignment="Center" />
+                                <TextBlock Text="Вики" VerticalAlignment="Center" />
                             </StackPanel>
                         </Button>
                         <Button Style="{StaticResource Ghost}" Click="OnGitHub" Margin="0,0,8,0"

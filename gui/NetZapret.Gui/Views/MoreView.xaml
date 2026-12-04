@@ -232,12 +232,12 @@
                                    Margin="0,6,0,0" Visibility="Collapsed" />
 
                         <WrapPanel Margin="0,10,0,0">
-                            <!-- Документация — README на GitHub; с 11.11 здесь, а не в шапке «Главной». -->
-                            <Button x:Name="DocsLink" Style="{StaticResource Ghost}" Click="OnLink" Margin="0,0,8,8">
+                            <!-- Вики NetZapret на GitHub (с 04.12 вместо «Документация» на README). -->
+                            <Button x:Name="WikiLink" Style="{StaticResource Ghost}" Click="OnLink" Margin="0,0,8,8">
                                 <StackPanel Orientation="Horizontal">
                                     <TextBlock Style="{StaticResource LineGlyph}" Text="&#xE82D;" Margin="0,0,8,0"
                                                Foreground="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" />
-                                    <TextBlock Text="Документация" VerticalAlignment="Center" />
+                                    <TextBlock Text="Вики" VerticalAlignment="Center" />
                                 </StackPanel>
                             </Button>
                             <Button x:Name="RepositoryLink" Style="{StaticResource Ghost}" Click="OnLink" Margin="0,0,8,8">

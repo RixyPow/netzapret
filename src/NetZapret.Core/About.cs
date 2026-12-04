@@ -26,6 +26,8 @@ public static class About
 
     public const string Repository = "https://github.com/" + UpdateCheck.Repository;
 
+    public const string Wiki = "https://github.com/" + Author + "/netzapret-wiki";
+
     public const string Issues = Repository + "/issues";
 
     public const string Discussions = Repository + "/discussions";

@@ -72,8 +72,8 @@ public partial class StatusView : UserControl
 
     private void OnGitHub(object sender, RoutedEventArgs e) => OpenLink(About.Repository);
 
-    /// <summary>Описание — README на GitHub: он и есть документация, другой нет.</summary>
-    private void OnDocs(object sender, RoutedEventArgs e) => OpenLink(About.Repository + "#readme");
+    /// <summary>Открытая вики NetZapret на GitHub (с 04.12 вместо README).</summary>
+    private void OnWiki(object sender, RoutedEventArgs e) => OpenLink(About.Wiki);
 
     private static void OpenLink(string url) => _ = Task.Run(() =>
     {
