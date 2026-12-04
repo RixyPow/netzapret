@@ -70,6 +70,15 @@ internal static class StartupUpdate
             if (!UpdateNotice.ShouldInstallAtStart(release, AppSettings.Load(AppSettings.DefaultPath)))
                 return;
 
+            var vanguardBefore = NetZapret.Core.Diagnostics.VanguardScan.Detect();
+            if (vanguardBefore.Active)
+            {
+                Journal.Write("обновление",
+                    $"при запуске: активен Riot Vanguard ({vanguardBefore.GameProcess ?? "vgc.exe"}) — "
+                    + "автообновление отложено, предложу окном");
+                return;
+            }
+
             Journal.Write("обновление", $"при запуске найдена {release!.Version} — ставлю сама: выбрано автообновление");
 
             bool started = await UpdateRun.InstallAsync(
@@ -82,6 +91,17 @@ internal static class StartupUpdate
                     {
                         Journal.Write("обновление",
                             $"при запуске: {release.Version} скачивалась {clock.Elapsed.TotalMinutes:0} мин — "
+                            + "не ставлю без спроса, предложу окном");
+                        return false;
+                    }
+
+                    // Пока качался архив, человек мог запустить игру с Vanguard —
+                    // гасить движки без спроса посреди игры нельзя (отчёт 04.12).
+                    var vanguardNow = NetZapret.Core.Diagnostics.VanguardScan.Detect();
+                    if (vanguardNow.Active)
+                    {
+                        Journal.Write("обновление",
+                            $"при запуске: во время закачки запустился Riot Vanguard ({vanguardNow.GameProcess ?? "vgc.exe"}) — "
                             + "не ставлю без спроса, предложу окном");
                         return false;
                     }

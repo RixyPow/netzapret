@@ -45,6 +45,17 @@ public static class WinDivertDriver
     public static IReadOnlyList<string> ServiceNames { get; } = ["Monkey", "WinDivert"];
 
     /// <summary>
+    /// Код выхода winws2, когда WinDivert вернул ERROR_FILE_NOT_FOUND (2):
+    /// «The system cannot find the file specified».
+    /// </summary>
+    /// <remarks>
+    /// Либо файл <c>Monkey64.sys</c> действительно удалён (антивирус), либо файл
+    /// на месте, но Windows не даёт открыть/перезагрузить драйвер — так бывает,
+    /// когда образ застрял в памяти ядра или заблокирован после запуска Riot Vanguard (04.12).
+    /// </remarks>
+    public const int FileNotFound = 2;
+
+    /// <summary>
     /// Код выхода winws2, когда WinDivert не открыл своё устройство:
     /// ERROR_NO_SUCH_DEVICE, «A device which does not exist was specified».
     /// </summary>
@@ -63,12 +74,19 @@ public static class WinDivertDriver
     /// </remarks>
     public const int FilterInUse = unchecked((int)0x8032000A);
 
+    /// <summary>
+    /// Отказ драйвера, который повторными перезапусками процесса не чинится:
+    /// файл <c>Monkey64.sys</c> на диске есть, но Windows не даёт его открыть (код 2).
+    /// </summary>
+    public static bool IsPermanentError(int exitCode, bool driverFilePresent) =>
+        exitCode == FileNotFound && driverFilePresent;
+
     /// <summary>Что значит код выхода winws2 и что делать; <c>null</c> — объяснения нет.</summary>
     /// <remarks>
     /// <para>
-    /// 433 (обсуждение №33, 22.10) и FWP_E_IN_USE (№47, 29.10): сам код человеку
-    /// ничего не говорит, а «Диагностика» показывала про упавший winws2 одно
-    /// «остановлен».
+    /// 433 (обсуждение №33, 22.10), FWP_E_IN_USE (№47, 29.10) и код 2 при наличии
+    /// <c>Monkey64.sys</c> (отчёт 04.12): сам код человеку ничего не говорит, а «Диагностика»
+    /// показывала про упавший winws2 одно «остановлен».
     /// </para>
     /// <para>
     /// Найден рядом другой обход — он и назван, с процессом или службой
@@ -78,8 +96,35 @@ public static class WinDivertDriver
     /// </para>
     /// </remarks>
     /// <param name="nearby">Чужие обходы рядом (<see cref="Core.Diagnostics.OtherBypassScan"/>).</param>
-    public static string? Explain(int exitCode, IReadOnlyList<Core.Diagnostics.OtherBypass>? nearby = null)
+    /// <param name="driverFilePresent">Лежит ли <c>Monkey64.sys</c> рядом с <c>winws2.exe</c> (для разбора кода 2).</param>
+    /// <param name="vanguard">Состояние Riot Vanguard (для подсказки при коде 2).</param>
+    public static string? Explain(
+        int exitCode,
+        IReadOnlyList<Core.Diagnostics.OtherBypass>? nearby = null,
+        bool driverFilePresent = false,
+        Core.Diagnostics.VanguardState? vanguard = null)
     {
+        if (exitCode == FileNotFound)
+        {
+            if (!driverFilePresent)
+            {
+                return "файл драйвера WinDivert (Monkey64.sys) не найден — возможно, его удалил антивирус. "
+                    + "Добавьте папку программы в исключения Defender и распакуйте архив заново";
+            }
+
+            if (vanguard?.Present == true)
+            {
+                return "драйвер перехвата WinDivert (Monkey64.sys) на месте, но Windows не дала его открыть — "
+                    + "рядом обнаружен Riot Vanguard. После запуска Valorant античит может не давать "
+                    + "перезагрузить драйвер: нужна полная перезагрузка компьютера "
+                    + "(именно «Перезагрузка», не «Завершение работы»)";
+            }
+
+            return "драйвер перехвата WinDivert (Monkey64.sys) на месте, но Windows не дала его открыть — "
+                + "прежняя копия драйвера могла застрять в памяти после остановки. "
+                + "Поможет полная перезагрузка компьютера (именно «Перезагрузка», не «Завершение работы»)";
+        }
+
         if (exitCode == FilterInUse)
         {
             return "Windows не дала драйверу перехвата WinDivert открыть фильтр: прежний ещё не освобождён. "

@@ -113,4 +113,46 @@ public sealed class UpdateApplierTests : IDisposable
 
         Assert.True(await UpdateApplier.WaitForExitAsync(finished.Id, TimeSpan.FromSeconds(2), CancellationToken.None));
     }
+
+    /// <summary>
+    /// Неизменный драйвер ядра (.sys) не выгружается и не перезаписывается — даже если файл
+    /// занят в памяти (отчёт 04.12: три сбоя ERROR 32 на одинаковом Monkey64.sys).
+    /// </summary>
+    [Fact]
+    public async Task IdenticalDriverFileIsSkippedEvenWhenReadLocked()
+    {
+        var rel = Path.Combine("engines", "zapret", "exe", "Monkey64.sys");
+        Write(Source, rel, "same-driver-image");
+        Write(Target, rel, "same-driver-image");
+
+        Assert.False(UpdateApplier.NeedsDriverUnload(Source, Target));
+
+        var applier = new UpdateApplier(Source, Target, Backup);
+
+        // Имитируем блокировку .sys ядром: чтение разрешено, перезапись даёт ERROR 32.
+        using (new FileStream(Path.Combine(Target, rel), FileMode.Open, FileAccess.Read, FileShare.Read))
+            Assert.Null(await applier.CopyAsync(null, CancellationToken.None));
+
+        Assert.Equal("новый", Read("a.txt"));
+        Assert.Equal("same-driver-image", Read(rel));
+        Assert.False(File.Exists(Path.Combine(Backup, rel)));
+        Assert.Contains("не изменился", File.ReadAllText(Path.Combine(Target, UpdateInstaller.LogFile)));
+    }
+
+    [Fact]
+    public async Task ChangedDriverFileRequiresUnloadAndIsReplaced()
+    {
+        var rel = Path.Combine("engines", "zapret", "exe", "Monkey64.sys");
+        Write(Source, rel, "new-driver-v2");
+        Write(Target, rel, "old-driver-v1");
+
+        Assert.True(UpdateApplier.NeedsDriverUnload(Source, Target));
+
+        var applier = new UpdateApplier(Source, Target, Backup);
+        Assert.Null(await applier.CopyAsync(null, CancellationToken.None));
+        Assert.Equal("new-driver-v2", Read(rel));
+
+        Assert.Equal(0, applier.RollBack());
+        Assert.Equal("old-driver-v1", Read(rel));
+    }
 }

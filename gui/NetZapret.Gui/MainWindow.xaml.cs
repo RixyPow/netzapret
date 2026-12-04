@@ -885,6 +885,9 @@ public partial class MainWindow : Window
     /// </remarks>
     private async void OnToastRestart(object sender, RoutedEventArgs e)
     {
+        if (!VanguardGuard.ConfirmRestart())
+            return;
+
         ToastAct.IsEnabled = false;
         ToastTitle.Text = "Перезапускаю движки…";
         _toastTimer.Stop();

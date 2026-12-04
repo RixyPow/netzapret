@@ -625,7 +625,15 @@ internal static class SupervisorHost
     /// посреди подъёма его не находила.
     /// </para>
     /// </remarks>
-    public static async Task<string> StopAsync(CancellationToken cancellationToken, int? spawned = null)
+    /// <param name="unloadDriver">
+    /// Выгружать ли драйвер перехвата WinDivert (<c>sc stop Monkey</c>).
+    /// При явной остановке и выходе — <c>true</c>, чтобы освободить файл драйвера
+    /// (жалоба 23.09). При перезапуске — <c>false</c>: новый winws2 откроет уже
+    /// загруженный <c>\Device\WinDivert</c> без повторного <c>StartService</c>,
+    /// который под Riot Vanguard нередко падает с кодом 2 до перезагрузки ПК (04.12).
+    /// </param>
+    public static async Task<string> StopAsync(
+        CancellationToken cancellationToken, int? spawned = null, bool unloadDriver = true)
     {
         var statePath = SupervisorState.DefaultPath;
         var targets = Supervisors(spawned);
@@ -635,13 +643,18 @@ internal static class SupervisorHost
 
         SupervisorState.Clear(statePath);
 
+        var head = targets.Count == 0 ? "Супервизор не запущен." : "Остановлено.";
+
+        if (!unloadDriver)
+            return head;
+
         // Драйвер выгружается и без супервизора: WinDivert от прошлого
         // запуска может держать файл до перезагрузки. Замер 23.09: движки
         // опущены, служба Monkey — RUNNING. Без этого папку программы нельзя
         // было удалить до перезагрузки (жалоба 23.09).
         var driver = await WinDivertDriver.TryUnloadAsync(cancellationToken);
 
-        return (targets.Count == 0 ? "Супервизор не запущен. " : "Остановлено. ") + driver;
+        return head + " " + driver;
     }
 
     /// <summary>Живые супервизоры: из файла состояния, из замка, запущенный окном.</summary>

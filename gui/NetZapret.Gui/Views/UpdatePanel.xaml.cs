@@ -277,14 +277,33 @@ public partial class UpdatePanel : UserControl
         if (_release is null || UpdateRun.Busy)
             return;
 
+        var vanguardWarning = VanguardGuard.CurrentWarning();
+
         if (askFirst)
         {
-            var answer = MessageBox.Show(
-                $"Обновить до {_release.Version}?\n\n"
+            var body = $"Обновить до {_release.Version}?\n\n"
                 + "Сперва скачается архив — обход в это время работает. Потом движки "
                 + "остановятся, программа закроется, "
                 + "файлы заменятся и она откроется снова.\n\n"
-                + "Настройки, свои маршруты и подставленные адреса сохранятся.",
+                + "Настройки, свои маршруты и подставленные адреса сохранятся.";
+
+            if (vanguardWarning is not null)
+                body += "\n\nВнимание: " + vanguardWarning;
+
+            var answer = MessageBox.Show(
+                body,
+                "NetZapret",
+                MessageBoxButton.YesNo,
+                MessageBoxImage.Warning,
+                MessageBoxResult.No);
+
+            if (answer != MessageBoxResult.Yes)
+                return;
+        }
+        else if (vanguardWarning is not null)
+        {
+            var answer = MessageBox.Show(
+                vanguardWarning + "\n\nПродолжить установку обновления сейчас?",
                 "NetZapret",
                 MessageBoxButton.YesNo,
                 MessageBoxImage.Warning,

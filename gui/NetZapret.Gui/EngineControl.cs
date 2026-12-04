@@ -275,7 +275,8 @@ internal static class EngineControl
     /// «Выход» посреди перезапуска гасил прежний супервизор, а запуск,
     /// дождавшись подписки, поднимал новый уже после выхода.
     /// </remarks>
-    public static async Task<string> StopAsync(string who, CancellationToken cancellationToken)
+    public static async Task<string> StopAsync(
+        string who, CancellationToken cancellationToken, bool unloadDriver = true)
     {
         Journal.Write("движки", $"остановка — {who}");
         Interlocked.Increment(ref _stopping);
@@ -284,7 +285,8 @@ internal static class EngineControl
         {
             using var turn = await Gate.StopAsync(cancellationToken);
 
-            var result = await Task.Run(() => SupervisorHost.StopAsync(cancellationToken, Spawned), cancellationToken);
+            var result = await Task.Run(
+                () => SupervisorHost.StopAsync(cancellationToken, Spawned, unloadDriver), cancellationToken);
             Volatile.Write(ref _spawned, 0);
 
             // Остановленный надзор мог держать прокси — теперь его место свободно.
@@ -318,7 +320,11 @@ internal static class EngineControl
 
         try
         {
-            await Task.Run(() => SupervisorHost.StopAsync(cancellationToken, Spawned), cancellationToken);
+            // На перезапуске драйвер Monkey не выгружаем: через секунды его снова
+            // откроет новый winws2, а лишний цикл sc stop → StartService под Riot
+            // Vanguard способен запереть Monkey64.sys до перезагрузки ПК (отчёт 04.12).
+            await Task.Run(
+                () => SupervisorHost.StopAsync(cancellationToken, Spawned, unloadDriver: false), cancellationToken);
             Volatile.Write(ref _spawned, 0);
 
             // Пауза, а не гонка: супервизор освобождает TUN и снимает фильтр

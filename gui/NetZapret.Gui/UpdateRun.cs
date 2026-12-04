@@ -124,10 +124,12 @@ internal static class UpdateRun
                 return false;
             }
 
-            Report("Останавливаю движки…");
-            await EngineControl.StopAsync("обновление программы", CancellationToken.None);
-
             var installedAt = Path.GetFullPath(".");
+            bool unloadDriver = UpdateApplier.NeedsDriverUnload(plan.StagedAt, installedAt);
+
+            Report("Останавливаю движки…");
+            await EngineControl.StopAsync("обновление программы", CancellationToken.None, unloadDriver);
+
             var script = UpdateInstaller.WriteApplyScript(plan, installedAt);
 
             // Что дописано руками в наши списки, переносится в новые — сказать

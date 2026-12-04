@@ -1290,6 +1290,9 @@ public partial class StatusView : UserControl
         var restart = new MenuItem { Header = "Перезапустить", IsEnabled = EngineControl.IsRunning };
         restart.Click += async (_, _) =>
         {
+            if (!VanguardGuard.ConfirmRestart())
+                return;
+
             BeginStarting();
 
             try

@@ -247,6 +247,7 @@ public abstract class SupervisedService : IDisposable
         // её на место ставит OnReadyAsync.
         ForgetRunState();
         _fatal = null;
+        PermanentStartFailure = false;
 
         try
         {
@@ -311,8 +312,9 @@ public abstract class SupervisedService : IDisposable
                 {
                 }
 
+                PermanentStartFailure = IsPermanentStartFailure(Process.ExitCode, _fatal);
                 LastError = ExitReason(Process.ExitCode, _fatal)
-                    + (Advice(Process.ExitCode) is { } advice ? " — " + advice : string.Empty);
+                    + (Advice(Process.ExitCode, _fatal) is { } advice ? " — " + advice : string.Empty);
                 return (false, true);
             }
 
@@ -395,7 +397,17 @@ public abstract class SupervisedService : IDisposable
     internal void NoteRestart() => RestartCount++;
 
     /// <summary>Служба снова здорова: прежняя причина больше не действует.</summary>
-    internal void Recovered() => LastError = null;
+    internal void Recovered()
+    {
+        LastError = null;
+        PermanentStartFailure = false;
+    }
+
+    /// <summary>
+    /// Последний старт сорвался по причине, которую повторными перезапусками процесса
+    /// не вылечить (например, застрявший в памяти ядра драйвер Wintun или WinDivert).
+    /// </summary>
+    public bool PermanentStartFailure { get; private set; }
 
     private Task StartOutputPump(StreamReader reader) =>
         Task.Run(async () =>
@@ -423,8 +435,11 @@ public abstract class SupervisedService : IDisposable
     /// <summary>Строка вывода, называющая причину отказа: у sing-box — FATAL.</summary>
     protected virtual bool IsFailureLine(string line) => line.Contains("FATAL", StringComparison.Ordinal);
 
-    /// <summary>Что значит код выхода движка и что делать; <c>null</c> — сказать нечего.</summary>
-    protected virtual string? Advice(int exitCode) => null;
+    /// <summary>Что значит код выхода или строка отказа движка и что делать; <c>null</c> — сказать нечего.</summary>
+    protected virtual string? Advice(int exitCode, string? fatal) => null;
+
+    /// <summary>Повторять ли старт до <see cref="SupervisorOptions.MaxRestarts"/> или остановиться раньше.</summary>
+    protected virtual bool IsPermanentStartFailure(int exitCode, string? fatal) => false;
 
     /// <summary>
     /// Почему процесс вышел на старте — словами движка, а не одним кодом.
@@ -1151,6 +1166,39 @@ public sealed class SingBoxService : SupervisedService
     /// его сорок секунд — значит задержать весь цикл присмотра на столько же.
     /// </remarks>
     private static readonly HttpClient Talk = new() { Timeout = TimeSpan.FromSeconds(15) };
+
+    /// <summary>
+    /// Упал ли sing-box из-за застрявшего в памяти ядра драйвера Wintun (Code 38):
+    /// «The driver could not be loaded because a previous version of the driver is still in memory».
+    /// </summary>
+    public static bool IsDriverStuckInMemory(string? fatal) =>
+        fatal is not null
+        && fatal.Contains("previous version of the driver is still in memory", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>Пояснение к фатальному отказу sing-box; <c>null</c> — сказать сверх строки движка нечего.</summary>
+    public static string? ExplainFatal(string? fatal, Core.Diagnostics.VanguardState? vanguard = null)
+    {
+        if (!IsDriverStuckInMemory(fatal))
+            return null;
+
+        if (vanguard?.Present == true)
+        {
+            return "драйвер туннеля Wintun застрял в памяти ядра — рядом обнаружен Riot Vanguard. "
+                + "После запуска Valorant античит может мешать выгрузке драйвера при перезапуске движков: "
+                + "нужна полная перезагрузка компьютера (именно «Перезагрузка», не «Завершение работы»)";
+        }
+
+        return "драйвер туннеля Wintun застрял в памяти ядра — прежняя версия не выгрузилась. "
+            + "Поможет полная перезагрузка компьютера (именно «Перезагрузка», не «Завершение работы»)";
+    }
+
+    protected override string? Advice(int exitCode, string? fatal) =>
+        IsDriverStuckInMemory(fatal)
+            ? ExplainFatal(fatal, Core.Diagnostics.VanguardScan.Detect())
+            : null;
+
+    protected override bool IsPermanentStartFailure(int exitCode, string? fatal) =>
+        IsDriverStuckInMemory(fatal);
 
     protected override void OnStopped()
     {
@@ -2557,9 +2605,30 @@ public sealed class WinwsService : SupervisedService
 
     protected override bool IsFailureLine(string line) => base.IsFailureLine(line) || IsFailure(line);
 
-    protected override string? Advice(int exitCode) =>
-        NetZapret.Zapret.WinDivertDriver.Explain(exitCode,
-            exitCode == NetZapret.Zapret.WinDivertDriver.NoSuchDevice ? Nearby() : null);
+    protected override string? Advice(int exitCode, string? fatal)
+    {
+        var nearby = exitCode == NetZapret.Zapret.WinDivertDriver.NoSuchDevice ? Nearby() : null;
+        bool driverPresent = exitCode == NetZapret.Zapret.WinDivertDriver.FileNotFound && DriverFilePresent();
+        var vanguard = driverPresent ? Core.Diagnostics.VanguardScan.Detect() : null;
+
+        return NetZapret.Zapret.WinDivertDriver.Explain(exitCode, nearby, driverPresent, vanguard);
+    }
+
+    protected override bool IsPermanentStartFailure(int exitCode, string? fatal) =>
+        NetZapret.Zapret.WinDivertDriver.IsPermanentError(exitCode, DriverFilePresent());
+
+    private bool DriverFilePresent()
+    {
+        try
+        {
+            var dir = Path.GetDirectoryName(_executablePath) ?? _workingDirectory;
+            return File.Exists(Path.Combine(dir, "Monkey64.sys"));
+        }
+        catch (Exception)
+        {
+            return false;
+        }
+    }
 
     /// <summary>
     /// Чужие обходы рядом — только при отказе WinDivert: перебор процессов

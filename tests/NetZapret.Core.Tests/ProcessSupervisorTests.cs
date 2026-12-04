@@ -365,6 +365,51 @@ public sealed class ProcessSupervisorTests : IDisposable
 
         await Stop(cts, run);
     }
+
+    /// <summary>Служба, всегда падающая с постоянным отказом драйвера.</summary>
+    private sealed class StuckDriverService : SupervisedService
+    {
+        public override string Name => "драйвер";
+
+        public override IReadOnlyList<string> EngineProcessNames => [];
+
+        public override string? ValidatePrerequisites() => null;
+
+        public override Task<ServiceCheck> CheckFunctionalAsync(CancellationToken cancellationToken) =>
+            Task.FromResult(ServiceCheck.Broken);
+
+        protected override bool IsPermanentStartFailure(int exitCode, string? fatal) => true;
+
+        protected override string? Advice(int exitCode, string? fatal) => "нужна полная перезагрузка компьютера";
+
+        protected override ProcessStartInfo BuildStartInfo() => new("cmd.exe", "/c exit 2")
+        {
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            UseShellExecute = false,
+            CreateNoWindow = true,
+        };
+    }
+
+    /// <summary>
+    /// При заблокированном драйвере супервизор сдаётся после одного повтора,
+    /// а не тратит пять попыток по 15–32 секунды впустую (отчёт 04.12).
+    /// </summary>
+    [Fact]
+    public async Task PermanentDriverFailureStopsAfterOneRetry()
+    {
+        var service = new StuckDriverService();
+        var options = Options(maxRestarts: 5);
+        using var cts = new CancellationTokenSource();
+
+        var run = new ProcessSupervisor([service], options).RunAsync(cts.Token);
+        var state = await WaitFor(options, s => s.Health == ServiceHealth.Faulted, "ранний отказ при застрявшем драйвере");
+
+        Assert.Equal(ProcessSupervisor.PermanentFailureRetries, state.RestartCount);
+        Assert.Contains("нужна полная перезагрузка компьютера", state.LastError);
+
+        await Stop(cts, run);
+    }
 }
 
 /// <summary>Состояние службы словами — одно для окна, трея и nz status.</summary>

@@ -127,4 +127,79 @@ public sealed class EngineExitReasonTests
     [InlineData(null, false)]
     public void OnlyOurDriverIsOurs(string? imagePath, bool ours) =>
         Assert.Equal(ours, NetZapret.Zapret.WinDivertDriver.IsOurs(imagePath, @"C:\NetZapret\engines"));
+
+    /// <summary>
+    /// Код 2 у winws2: отличает удалённый антивирусом файл от застрявшего в памяти
+    /// драйвера при наличии Monkey64.sys на диске (отчёт 04.12).
+    /// </summary>
+    [Fact]
+    public void Code2DistinguishesMissingFileFromStuckDriverAndVanguard()
+    {
+        var missing = NetZapret.Zapret.WinDivertDriver.Explain(2, driverFilePresent: false);
+        Assert.NotNull(missing);
+        Assert.Contains("не найден", missing);
+        Assert.Contains("Defender", missing);
+
+        var stuckNoVanguard = NetZapret.Zapret.WinDivertDriver.Explain(2, driverFilePresent: true, vanguard: null);
+        Assert.NotNull(stuckNoVanguard);
+        Assert.Contains("перезагрузка", stuckNoVanguard);
+        Assert.DoesNotContain("Vanguard", stuckNoVanguard);
+
+        var vanguard = new Diagnostics.VanguardState(true, "VALORANT-Win64-Shipping", true, true);
+        var stuckVanguard = NetZapret.Zapret.WinDivertDriver.Explain(2, driverFilePresent: true, vanguard: vanguard);
+        Assert.NotNull(stuckVanguard);
+        Assert.Contains("Riot Vanguard", stuckVanguard);
+        Assert.Contains("перезагрузка", stuckVanguard);
+
+        Assert.True(NetZapret.Zapret.WinDivertDriver.IsPermanentError(2, driverFilePresent: true));
+        Assert.False(NetZapret.Zapret.WinDivertDriver.IsPermanentError(2, driverFilePresent: false));
+        Assert.False(NetZapret.Zapret.WinDivertDriver.IsPermanentError(433, driverFilePresent: true));
+    }
+
+    /// <summary>Code 38 у sing-box (Wintun застрял в памяти) распознаётся и объясняется.</summary>
+    [Fact]
+    public void SingBoxWintunStuckInMemoryIsExplained()
+    {
+        const string fatal = "FATAL[0015] start service: start inbound: start inbound/tun[tun-in]: "
+            + "configure tun interface: The driver could not be loaded because a previous version of the driver is still in memory.";
+
+        Assert.True(SingBoxService.IsDriverStuckInMemory(fatal));
+        Assert.False(SingBoxService.IsDriverStuckInMemory("FATAL[0000] address already in use"));
+        Assert.Null(SingBoxService.ExplainFatal("FATAL[0000] address already in use"));
+
+        var plain = SingBoxService.ExplainFatal(fatal);
+        Assert.NotNull(plain);
+        Assert.Contains("Wintun", plain);
+        Assert.Contains("перезагрузка", plain);
+        Assert.DoesNotContain("Vanguard", plain);
+
+        var withVanguard = SingBoxService.ExplainFatal(
+            fatal, new Diagnostics.VanguardState(false, null, false, DriverInstalled: true));
+        Assert.NotNull(withVanguard);
+        Assert.Contains("Riot Vanguard", withVanguard);
+        Assert.Contains("Wintun", withVanguard);
+    }
+
+    [Fact]
+    public void VanguardScanClassifiesGameServiceAndDriver()
+    {
+        var none = Diagnostics.VanguardScan.Classify(["explorer", "steam"], driverInstalled: false);
+        Assert.False(none.Present);
+        Assert.False(none.Active);
+        Assert.Equal("не найден", none.Describe());
+
+        var driverOnly = Diagnostics.VanguardScan.Classify(["explorer"], driverInstalled: true);
+        Assert.True(driverOnly.Present);
+        Assert.False(driverOnly.Active);
+        Assert.Contains("драйвер vgk установлен", driverOnly.Describe());
+
+        var playing = Diagnostics.VanguardScan.Classify(
+            ["explorer", "valorant-win64-shipping.exe", "vgc"], driverInstalled: true);
+        Assert.True(playing.GameRunning);
+        Assert.Equal("VALORANT-Win64-Shipping", playing.GameProcess);
+        Assert.True(playing.ServiceRunning);
+        Assert.True(playing.Active);
+        Assert.Contains("VALORANT-Win64-Shipping", playing.Describe());
+        Assert.Contains("vgc", playing.Describe());
+    }
 }

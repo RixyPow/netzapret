@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Security.Cryptography;
 using System.Text;
 
 namespace NetZapret.Core.Updates;
@@ -140,24 +141,95 @@ public sealed class UpdateApplier
             }
         }
 
-        foreach (var service in UpdateInstaller.DriverServices)
+        if (NeedsDriverUnload(_source, _target))
         {
-            try
+            foreach (var service in UpdateInstaller.DriverServices)
             {
-                using var sc = Process.Start(new ProcessStartInfo("sc.exe", $"stop {service}")
+                try
                 {
-                    UseShellExecute = false,
-                    CreateNoWindow = true,
-                    RedirectStandardOutput = true,
-                    RedirectStandardError = true,
-                });
+                    using var sc = Process.Start(new ProcessStartInfo("sc.exe", $"stop {service}")
+                    {
+                        UseShellExecute = false,
+                        CreateNoWindow = true,
+                        RedirectStandardOutput = true,
+                        RedirectStandardError = true,
+                    });
 
-                sc?.WaitForExit(5000);
+                    sc?.WaitForExit(5000);
+                }
+                catch (Exception)
+                {
+                    // Службы нет — нечего и выгружать.
+                }
             }
-            catch (Exception)
+        }
+        else
+        {
+            Log("драйверы (.sys) в обновлении не изменились — выгрузка не нужна");
+        }
+    }
+
+    /// <summary>
+    /// Нужна ли выгрузка драйвера ядра перед подменой: <c>true</c>, если в обновлении
+    /// есть <c>.sys</c>-файл, которого ещё нет в установке или который отличается побайтно.
+    /// </summary>
+    /// <remarks>
+    /// Драйвер WinDivert (<c>Monkey64.sys</c>) не меняется от релиза к релизу, но Windows
+    /// держит его файл, пока образ в памяти ядра (и под Riot Vanguard выгрузка может
+    /// запереть его до перезагрузки: отчёт 04.12 — три сбоя <c>ERROR 32</c> при одинаковом
+    /// <c>Monkey64.sys</c>). Не трогать неизменный <c>.sys</c> безопаснее, чем дёргать
+    /// <c>sc stop Monkey</c> на каждом обновлении.
+    /// </remarks>
+    public static bool NeedsDriverUnload(string source, string target)
+    {
+        if (!Directory.Exists(source))
+            return false;
+
+        try
+        {
+            foreach (var srcFile in Directory.EnumerateFiles(source, "*.sys", SearchOption.AllDirectories))
             {
-                // Службы нет — нечего и выгружать.
+                var rel = Path.GetRelativePath(source, srcFile);
+                var dstFile = Path.Combine(target, rel);
+
+                if (!File.Exists(dstFile) || !SameContent(srcFile, dstFile))
+                    return true;
             }
+
+            return false;
+        }
+        catch (Exception)
+        {
+            // Не удалось сверить — безопаснее попробовать выгрузить, как раньше.
+            return true;
+        }
+    }
+
+    private static bool IsDriverFile(string relativePath) =>
+        relativePath.EndsWith(".sys", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>Побайтное совпадение двух файлов (длина + SHA-256), без блокировки на запись.</summary>
+    internal static bool SameContent(string sourcePath, string targetPath)
+    {
+        try
+        {
+            var srcInfo = new FileInfo(sourcePath);
+            var dstInfo = new FileInfo(targetPath);
+
+            if (!srcInfo.Exists || !dstInfo.Exists || srcInfo.Length != dstInfo.Length)
+                return false;
+
+            using var src = new FileStream(sourcePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            using var dst = new FileStream(targetPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+
+            var srcHash = SHA256.HashData(src);
+            var dstHash = SHA256.HashData(dst);
+
+            return CryptographicOperations.FixedTimeEquals(srcHash, dstHash);
+        }
+        catch (Exception)
+        {
+            return false;
         }
     }
 
@@ -179,6 +251,17 @@ public sealed class UpdateApplier
 
             var from = Path.Combine(_source, file);
             var to = Path.Combine(_target, file);
+
+            // Неизменный драйвер ядра (.sys) не перезаписываем и не трогаем в откате:
+            // пока драйвер загружен, перезапись даёт ERROR 32 без всякой пользы (04.12).
+            if (IsDriverFile(file) && SameContent(from, to))
+            {
+                Log($"драйвер {file} не изменился — оставлен как есть");
+                _done.Add(file);
+                progress?.Report(new ApplyProgress(_done.Count, _files.Count, file));
+                continue;
+            }
+
             Exception? last = null;
 
             for (int attempt = 1; attempt <= Attempts; attempt++)

@@ -68,6 +68,8 @@ public static class NetworkSnapshot
 
         Section(text, "Драйверы WinDivert", WinDivertDrivers);
 
+        Section(text, "Античит ядра", () => [VanguardScan.Detect().Describe()]);
+
         Section(text, "VPN-клиенты рядом", () => Clients(ours));
 
         Section(text, "Системный прокси Windows", SystemProxy);

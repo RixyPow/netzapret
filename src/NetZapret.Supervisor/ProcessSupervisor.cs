@@ -224,6 +224,13 @@ public sealed class ProcessSupervisor
         return delay;
     }
 
+    /// <summary>
+    /// Сколько повторов делать при постоянном отказе драйвера (например, Wintun Code 38
+    /// или код 2 у winws2 при наличии <c>Monkey64.sys</c>): один повтор на случай гонки
+    /// освобождения, дальше сдаваться сразу, а не крутить 5 попыток по 15–32 секунды (04.12).
+    /// </summary>
+    public const int PermanentFailureRetries = 1;
+
     private async Task StartServiceAsync(SupervisedService service, CancellationToken cancellationToken)
     {
         Log($"{service.Name}: запуск");
@@ -252,8 +259,17 @@ public sealed class ProcessSupervisor
         // 9090 держал PID 35440, о котором он не знал.
         await service.StopAsync(CancellationToken.None);
 
-        SetHealth(service, ServiceHealth.Dead);
         Log($"{service.Name}: не запустился — {service.LastError}");
+
+        if (service.PermanentStartFailure && service.RestartCount >= PermanentFailureRetries)
+        {
+            _nextRestartAt.Remove(service.Name);
+            SetHealth(service, ServiceHealth.Faulted);
+            Log($"{service.Name}: драйвер заблокирован системой — повторные перезапуски не помогут, сдаюсь");
+            return;
+        }
+
+        SetHealth(service, ServiceHealth.Dead);
     }
 
     private async Task CheckAllAsync(CancellationToken cancellationToken)
@@ -326,6 +342,14 @@ public sealed class ProcessSupervisor
 
     private async Task ScheduleRestartAsync(SupervisedService service, CancellationToken cancellationToken)
     {
+        if (service.PermanentStartFailure && service.RestartCount >= PermanentFailureRetries)
+        {
+            _nextRestartAt.Remove(service.Name);
+            SetHealth(service, ServiceHealth.Faulted);
+            Log($"{service.Name}: драйвер заблокирован системой — повторные перезапуски не помогут, сдаюсь");
+            return;
+        }
+
         if (service.RestartCount >= _options.MaxRestarts)
         {
             _nextRestartAt.Remove(service.Name);
