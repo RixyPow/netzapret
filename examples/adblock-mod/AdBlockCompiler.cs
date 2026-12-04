@@ -371,7 +371,7 @@ internal sealed class AdBlockCompiler
                     AdBlockVerdict.AllowedByUserException,
                     domain,
                     userEx,
-                    $"Разрешён вашим исключением «{userEx}» (не блокируется, сохраняет обычный маршрут NetZapret).");
+                    $"Разрешён вашим исключением «{AdBlockListParser.FormatForDisplay(userEx)}» (не блокируется, сохраняет обычный маршрут NetZapret).");
             }
 
             if (AdBlockListParser.MatchSuffix(domain, _allowedFromLists) is { } listEx)
@@ -380,7 +380,7 @@ internal sealed class AdBlockCompiler
                     AdBlockVerdict.AllowedByListException,
                     domain,
                     listEx,
-                    $"Разрешён исключением из фильтра «{listEx}».");
+                    $"Разрешён исключением из фильтра «{AdBlockListParser.FormatForDisplay(listEx)}».");
             }
 
             if (AdBlockListParser.MatchSuffix(domain, _customBlocked) is { } customRule)
@@ -389,7 +389,7 @@ internal sealed class AdBlockCompiler
                     AdBlockVerdict.BlockedByCustomRule,
                     domain,
                     customRule,
-                    $"Заблокирован вашим правилом «{customRule}» (ответ NXDOMAIN).");
+                    $"Заблокирован вашим правилом «{AdBlockListParser.FormatForDisplay(customRule)}» (ответ NXDOMAIN).");
             }
 
             if (AdBlockListParser.MatchSuffix(domain, _blockedFromLists) is { } listRule)
@@ -398,7 +398,7 @@ internal sealed class AdBlockCompiler
                     AdBlockVerdict.BlockedByFilterList,
                     domain,
                     listRule,
-                    $"Заблокирован фильтром по домену «{listRule}» (ответ NXDOMAIN).");
+                    $"Заблокирован фильтром по домену «{AdBlockListParser.FormatForDisplay(listRule)}» (ответ NXDOMAIN).");
             }
 
             return new AdBlockCheckResult(

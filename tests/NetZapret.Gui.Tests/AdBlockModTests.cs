@@ -79,6 +79,21 @@ public sealed class AdBlockModTests
     }
 
     [Fact]
+    public void Parser_PreservesCyrillicDomainsForDisplayAndPunycodeForDns()
+    {
+        Assert.True(AdBlockListParser.TryNormalizeDomain("гос.рф", out var ascii));
+        Assert.Equal("xn--c1awj.xn--p1ai", ascii);
+        Assert.Equal("гос.рф", AdBlockListParser.FormatForDisplay(ascii));
+
+        Assert.True(AdBlockListParser.TryNormalizeDomain("https://ГОС.РФ/test?a=1", out var fromUrl));
+        Assert.Equal("xn--c1awj.xn--p1ai", fromUrl);
+        Assert.Equal("гос.рф", AdBlockListParser.FormatForDisplay(fromUrl));
+
+        // Обычные ASCII-домены не изменяются.
+        Assert.Equal("yandex.ru", AdBlockListParser.FormatForDisplay("yandex.ru"));
+    }
+
+    [Fact]
     public void Compiler_SiteExceptionsOverrideBlockedParentAndSubdomains()
     {
         var temp = CreateTempDir();
@@ -249,7 +264,7 @@ public sealed class AdBlockModTests
         try
         {
             var root = FindRepoRoot();
-            var archivePath = Path.Combine(root, "docs", "mods", "adblock-1.0.0.nzmod");
+            var archivePath = Path.Combine(root, "docs", "mods", "adblock-1.0.1.nzmod");
             Assert.True(File.Exists(archivePath), $"Не найден архив мода: {archivePath}");
 
             var modsDir = Path.Combine(temp, "mods");
@@ -304,7 +319,7 @@ public sealed class AdBlockModTests
     {
         var root = FindRepoRoot();
         var catalogPath = Path.Combine(root, "mods", "catalog.json");
-        var archivePath = Path.Combine(root, "docs", "mods", "adblock-1.0.0.nzmod");
+        var archivePath = Path.Combine(root, "docs", "mods", "adblock-1.0.1.nzmod");
 
         Assert.True(File.Exists(catalogPath));
         Assert.True(File.Exists(archivePath));

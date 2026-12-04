@@ -327,7 +327,7 @@ public sealed class AdBlockModEntry : IMod
             _settings.Save(_context.Mod.DataDirectory);
 
             _lastStatusNote = built.Ok
-                ? $"Добавлено в исключения: {string.Join(", ", domains)} (применено горячо без перезапуска VPN)."
+                ? $"Добавлено в исключения: {string.Join(", ", domains.Select(AdBlockListParser.FormatForDisplay))} (применено горячо без перезапуска VPN)."
                 : $"Сохранено, но не удалось пересобрать исключения: {built.Error}";
         }
         finally
@@ -355,7 +355,7 @@ public sealed class AdBlockModEntry : IMod
             _settings.Save(_context.Mod.DataDirectory);
 
             _lastStatusNote = built.Ok
-                ? $"Исключение «{domain}» удалено (применено горячо)."
+                ? $"Исключение «{AdBlockListParser.FormatForDisplay(domain)}» удалено (применено горячо)."
                 : $"Ошибка пересборки исключений: {built.Error}";
         }
         finally
@@ -430,7 +430,7 @@ public sealed class AdBlockModEntry : IMod
             _settings.Save(_context.Mod.DataDirectory);
 
             _lastStatusNote = built.Ok
-                ? $"Добавлено в чёрный список: {string.Join(", ", domains)} (применено горячо)."
+                ? $"Добавлено в чёрный список: {string.Join(", ", domains.Select(AdBlockListParser.FormatForDisplay))} (применено горячо)."
                 : $"Ошибка сборки: {built.Error}";
         }
         finally
@@ -461,7 +461,7 @@ public sealed class AdBlockModEntry : IMod
             };
             _settings.Save(_context.Mod.DataDirectory);
 
-            _lastStatusNote = $"Домен «{domain}» удалён из чёрного списка (применено горячо).";
+            _lastStatusNote = $"Домен «{AdBlockListParser.FormatForDisplay(domain)}» удалён из чёрного списка (применено горячо).";
         }
         finally
         {
@@ -837,14 +837,16 @@ public sealed class AdBlockModEntry : IMod
             if (res.Verdict is AdBlockVerdict.BlockedByFilterList or AdBlockVerdict.BlockedByCustomRule)
             {
                 var target = res.NormalizedDomain;
+                var display = AdBlockListParser.FormatForDisplay(target);
                 checkQuickActionHost.Children.Add(ModUi.GhostButton(
-                    $"Добавить «{target}» в исключения",
+                    $"Добавить «{display}» в исключения",
                     () => _ = AddExceptionsAsync(target).ContinueWith(_ => root.Dispatcher.BeginInvoke(RunCheck))));
             }
             else if (res.Verdict == AdBlockVerdict.AllowedByUserException && res.MatchedRule is { } matched)
             {
+                var display = AdBlockListParser.FormatForDisplay(matched);
                 checkQuickActionHost.Children.Add(ModUi.GhostButton(
-                    $"Убрать «{matched}» из исключений",
+                    $"Убрать «{display}» из исключений",
                     () => _ = RemoveExceptionAsync(matched).ContinueWith(_ => root.Dispatcher.BeginInvoke(RunCheck))));
             }
         }
@@ -1023,14 +1025,17 @@ public sealed class AdBlockModEntry : IMod
                 foreach (var domain in _settings.Exceptions)
                 {
                     var captured = domain;
+                    var display = AdBlockListParser.FormatForDisplay(captured);
                     var row = new DockPanel { Margin = new Thickness(0, 4, 0, 4) };
                     var removeBtn = ModUi.GhostButton("Убрать", () => _ = RemoveExceptionAsync(captured));
                     removeBtn.Padding = new Thickness(10, 4, 10, 4);
                     DockPanel.SetDock(removeBtn, Dock.Right);
                     row.Children.Add(removeBtn);
 
-                    var label = ModUi.Mono(captured);
+                    var label = ModUi.Mono(display);
                     label.VerticalAlignment = VerticalAlignment.Center;
+                    if (!string.Equals(display, captured, StringComparison.Ordinal))
+                        label.ToolTip = $"DNS (Punycode): {captured}";
                     row.Children.Add(label);
                     exListPanel.Children.Add(row);
                 }
@@ -1077,14 +1082,17 @@ public sealed class AdBlockModEntry : IMod
                 foreach (var domain in _settings.CustomBlocked)
                 {
                     var captured = domain;
+                    var display = AdBlockListParser.FormatForDisplay(captured);
                     var row = new DockPanel { Margin = new Thickness(0, 4, 0, 4) };
                     var removeBtn = ModUi.GhostButton("Убрать", () => _ = RemoveCustomBlockedAsync(captured));
                     removeBtn.Padding = new Thickness(10, 4, 10, 4);
                     DockPanel.SetDock(removeBtn, Dock.Right);
                     row.Children.Add(removeBtn);
 
-                    var label = ModUi.Mono(captured);
+                    var label = ModUi.Mono(display);
                     label.VerticalAlignment = VerticalAlignment.Center;
+                    if (!string.Equals(display, captured, StringComparison.Ordinal))
+                        label.ToolTip = $"DNS (Punycode): {captured}";
                     row.Children.Add(label);
                     blkListPanel.Children.Add(row);
                 }

@@ -110,6 +110,29 @@ internal static class AdBlockListParser
     }
 
     /// <summary>
+    /// Преобразует ASCII-домен с Punycode (<c>xn--c1awj.xn--p1ai</c>) обратно в читаемый
+    /// Unicode-вид (<c>гос.рф</c>) для отображения пользователю в интерфейсе.
+    /// Для DNS и <c>sing-box</c> внутри по-прежнему используется ASCII Punycode.
+    /// </summary>
+    public static string FormatForDisplay(string domain)
+    {
+        if (string.IsNullOrWhiteSpace(domain) ||
+            !domain.Contains("xn--", StringComparison.OrdinalIgnoreCase))
+        {
+            return domain;
+        }
+
+        try
+        {
+            return Idn.GetUnicode(domain);
+        }
+        catch (Exception)
+        {
+            return domain;
+        }
+    }
+
+    /// <summary>
     /// Разбирает пользовательский ввод, в котором может быть сразу несколько доменов
     /// через пробел, запятую, точку с запятой или перенос строки.
     /// </summary>
