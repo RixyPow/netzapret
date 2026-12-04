@@ -198,6 +198,11 @@ internal static class EngineControl
             if (!built.Ok)
                 note += built.Message + " ";
         }
+        else if (!settings.NeedsProxy)
+        {
+            // Ни туннель, ни DNS-движок не поднимаются — DNS-моды не должны держать фоновый процесс.
+            Mods.ModRuntime.Current.PrepareActiveDnsResolver(null);
+        }
 
         // Списки десинка — при каждом его запуске, с туннелем или без.
         // Прежде они писались одной сборкой туннеля, и с выключенным

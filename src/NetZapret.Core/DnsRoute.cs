@@ -52,6 +52,30 @@ public static class DnsRoutes
             return $"{DnsCrypt.Describe(crypt).Title}: резолвер движка спрашивает dnscrypt-proxy на {DnsCrypt.Address}:{DnsCrypt.Port}, "
                 + "а тот — серверы DNSCrypt шифрованным запросом напрямую, мимо VPN. Подменить или закрыть ответ по имени "
                 + "по дороге нельзя. Путь через туннель и автовыбор при этом не действуют.";
+        if (settings.ModDnsActive is { } modDns)
+        {
+            if (modDns.IsLoopback)
+                return $"{modDns.Name} (мод): резолвер движка отправляет запросы локальному прокси мода "
+                    + $"({modDns.ProtocolLabel} {modDns.EndpointDisplay}), а тот обрабатывает их сам, мимо VPN. "
+                    + "Путь через туннель и автовыбор при этом не действуют.";
+
+            if (!settings.NeedsProxy && settings.NeedsDesync)
+                return $"{modDns.Name} (мод, {modDns.ProtocolLabel} {modDns.EndpointDisplay}): туннель не поднимается, "
+                    + "поэтому запросы Windows забирает движок без выхода и отправляет их на резолвер мода напрямую.";
+
+            return settings.DnsVia switch
+            {
+                DnsRoute.Tunnel =>
+                    $"{modDns.Name} (мод, {modDns.ProtocolLabel} {modDns.EndpointDisplay}): запросы идут внутри туннеля. "
+                    + "Пока туннель не поднялся или лёг, имена не разрешаются.",
+                DnsRoute.Direct =>
+                    $"{modDns.Name} (мод, {modDns.ProtocolLabel} {modDns.EndpointDisplay}): запросы идут напрямую "
+                    + "к выбранному резолверу мода.",
+                _ =>
+                    $"{modDns.Name} (мод, {modDns.ProtocolLabel} {modDns.EndpointDisplay}): запросы идут напрямую, "
+                    + "а при отказе прямого пути надзор переводит их через туннель.",
+            };
+        }
         if (!settings.NeedsProxy && settings.NeedsDesync)
         {
             return settings.DnsVia == DnsRoute.Tunnel

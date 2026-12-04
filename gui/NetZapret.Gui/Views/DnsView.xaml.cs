@@ -257,6 +257,7 @@ public sealed class ResolverGroup
         DnsGroup.Open => ("Без фильтрации", "и малоизвестные — реже попадают под блокировки"),
         DnsGroup.Filtering => ("С фильтрацией", "отсекают рекламу, вредоносное или сайты 18+"),
         DnsGroup.Encrypted => ("Шифрованные", "DNSCrypt и ODoH: запрос не подменить и не закрыть по имени"),
+        DnsGroup.Mod => ("От модов", "резолверы, добавленные установленными модами"),
         _ => ("Свои", string.Empty),
     };
 }
@@ -435,6 +436,11 @@ public partial class DnsView : UserControl
     /// <summary>Приставка ключа выбора у шифрованных (<see cref="DnsCrypt"/>).</summary>
     public const string CryptTag = "dnscrypt:";
 
+    /// <summary>Приставка ключа выбора у DNS-резолверов от модов (<see cref="CustomDnsResolvers"/>).</summary>
+    public const string ModDnsTag = "moddns:";
+
+    private readonly Action _onModsChanged;
+
     /// <summary>Все карточки резолверов подряд — разделы только для показа.</summary>
     private IReadOnlyList<ResolverRow> _rows = [];
 
@@ -564,9 +570,20 @@ public partial class DnsView : UserControl
             }
         });
 
-        Loaded += (_, _) => Reload();
+        _onModsChanged = () => _ = Dispatcher.BeginInvoke(() =>
+        {
+            if (IsLoaded)
+                Reload(clearStatus: false);
+        });
+
+        Loaded += (_, _) =>
+        {
+            Mods.ModRuntime.Current.Changed += _onModsChanged;
+            Reload();
+        };
         Unloaded += (_, _) =>
         {
+            Mods.ModRuntime.Current.Changed -= _onModsChanged;
             _loadGen++;
             _fillGen++;
             _surveyFillGen++;
@@ -778,7 +795,8 @@ public partial class DnsView : UserControl
                 Name = p.Name,
                 Address = p.TlsAddress ?? p.Udp[0],
                 Note = p.Note ?? string.Empty,
-                Chosen = !settings.UseRouterDns && settings.DnsCryptActive is null && p.Choosable
+                Chosen = !settings.UseRouterDns && settings.DnsCryptActive is null && settings.ModDnsActive is null
+                    && p.Choosable
                     && DnsProviderAddresses.Matches(p, settings.DnsServer),
                 Own = p.Own,
                 Choosable = p.Choosable,
@@ -806,6 +824,23 @@ public partial class DnsView : UserControl
                 Latency = "своим движком",
             });
         }));
+
+        // Пользовательские DNS-резолверы, зарегистрированные активными модами.
+        var activeModDns = settings.ModDnsActive;
+
+        foreach (var custom in CustomDnsResolvers.All)
+        {
+            shown.Add((Group: DnsGroup.Mod, Row: new ResolverRow
+            {
+                Name = custom.Name,
+                Address = ModDnsTag + custom.Id,
+                Display = $"{custom.ProtocolLabel} · {custom.EndpointDisplay}",
+                Note = string.IsNullOrWhiteSpace(custom.Note) ? $"мод {custom.ModId}" : custom.Note,
+                Chosen = activeModDns is not null
+                    && string.Equals(activeModDns.Id, custom.Id, StringComparison.OrdinalIgnoreCase),
+                Latency = custom.IsLoopback ? "модом" : custom.ProtocolLabel,
+            }));
+        }
 
         var rows = shown.Select(x => x.Row).ToList();
 
@@ -932,6 +967,8 @@ public partial class DnsView : UserControl
             ChosenName.Text = $"Роутер · {settings.RouterDnsAddress}:53 · UDP/LAN";
         else if (settings.DnsCryptActive is { } crypt)
             ChosenName.Text = $"{DnsCrypt.Describe(crypt).Title} · dnscrypt-proxy {DnsCrypt.Address}:{DnsCrypt.Port}";
+        else if (settings.ModDnsActive is { } modDns)
+            ChosenName.Text = $"{modDns.Name} · {modDns.ProtocolLabel} {modDns.EndpointDisplay} · мод";
         else if (settings.DnsAuto)
             ChosenName.Text += " · автовыбор";
         var fallback = RouterDnsConnection.ConfigWarning(settings);
@@ -962,7 +999,7 @@ public partial class DnsView : UserControl
         }
         RouterDnsSwitch.IsChecked = settings.UseRouterDns;
         RouterDnsIp.Text = settings.RouterDnsAddress;
-        TunnelMode.IsEnabled = !settings.UseRouterDns;
+        TunnelMode.IsEnabled = !settings.UseRouterDns && settings.ModDnsActive is not { IsLoopback: true };
 
         // Автовыбор при DNS роутера хранится, но не действует (RouterDnsSettings.Select).
         AutoDnsSwitch.IsChecked = settings.DnsAuto && !settings.UseRouterDns;
@@ -1003,7 +1040,7 @@ public partial class DnsView : UserControl
     private void ShowSpareDns(AppSettings settings, IReadOnlyList<DnsProvider>? all = null)
     {
         var providers = all ?? (_allProviders.Count > 0 ? _allProviders : DnsSurvey.All);
-        var primaryAddress = !settings.UseRouterDns && settings.DnsCryptActive is null
+        var primaryAddress = !settings.UseRouterDns && settings.DnsCryptActive is null && settings.ModDnsActive is null
             ? FindProviderByAddress(providers, settings.DnsServer)?.TlsAddress ?? settings.DnsServer
             : null;
 
@@ -1463,6 +1500,7 @@ public partial class DnsView : UserControl
     {
         var row = rows.FirstOrDefault(r => r.Address == result.Provider.TlsAddress)
             ?? rows.FirstOrDefault(r => !r.Address.StartsWith(CryptTag, StringComparison.Ordinal)
+                && !r.Address.StartsWith(ModDnsTag, StringComparison.Ordinal)
                 && string.Equals(r.Name, result.Provider.Name, StringComparison.Ordinal));
 
         if (row is null)
@@ -1555,17 +1593,22 @@ public partial class DnsView : UserControl
             // выбор обычного резолвера вернёт DoH. Если выбранный совпал с
             // запасным, запасной сбрасывается на авто.
             var providers = _allProviders.Count > 0 ? _allProviders : DnsSurvey.All;
-            var sameAsSpare = !address.StartsWith(CryptTag, StringComparison.Ordinal)
+            bool isCrypt = address.StartsWith(CryptTag, StringComparison.Ordinal);
+            bool isModDns = address.StartsWith(ModDnsTag, StringComparison.Ordinal);
+            var sameAsSpare = !isCrypt && !isModDns
                 && FindProviderByAddress(providers, address) is { } primaryProvider
                 && settings.SpareDnsServer is not null
                 && DnsProviderAddresses.Matches(primaryProvider, settings.SpareDnsServer);
 
-            settings = address.StartsWith(CryptTag, StringComparison.Ordinal)
-                ? settings with { DnsCrypt = address[CryptTag.Length..], DnsAuto = false, UseRouterDns = false }
+            settings = isCrypt
+                ? settings with { DnsCrypt = address[CryptTag.Length..], ModDns = null, DnsAuto = false, UseRouterDns = false }
+                : isModDns
+                    ? settings with { ModDns = address[ModDnsTag.Length..], DnsCrypt = null, DnsAuto = false, UseRouterDns = false }
                 : settings with
                 {
                     DnsServer = address,
                     DnsCrypt = null,
+                    ModDns = null,
                     DnsAuto = false,
                     UseRouterDns = false,
                     SpareDnsServer = sameAsSpare ? null : settings.SpareDnsServer,
@@ -1743,9 +1786,9 @@ public partial class DnsView : UserControl
             // переворот сохранённого.
             var next = settings with { DnsAuto = settings.UseRouterDns || !settings.DnsAuto, UseRouterDns = false };
 
-            // Автовыбор меряет только DoH — шифрованный режим он снимает.
+            // Автовыбор меряет только DoH — шифрованный режим и DNS мода он снимает.
             if (next.DnsAuto)
-                next = next with { DnsCrypt = null };
+                next = next with { DnsCrypt = null, ModDns = null };
 
             next.Save(AppSettings.DefaultPath);
             ShowChosen(next);
@@ -1779,7 +1822,7 @@ public partial class DnsView : UserControl
     {
         var settings = AppSettings.Load(AppSettings.DefaultPath);
 
-        if (!settings.DnsAuto || settings.UseRouterDns)
+        if (!settings.DnsAuto || settings.UseRouterDns || settings.DnsCryptActive is not null || settings.ModDnsActive is not null)
             return;
 
         if (DnsSurvey.Fastest(all) is not { TlsAddress: { } address } best)
@@ -1919,6 +1962,9 @@ public partial class DnsView : UserControl
 
             foreach (var choice in choices)
             {
+                if (choice.Address.StartsWith(ModDnsTag, StringComparison.Ordinal))
+                    continue;
+
                 choice.Latency = "…";
                 choice.Key = "Faint";
             }
@@ -1962,6 +2008,7 @@ public partial class DnsView : UserControl
 
                 var choice = choices.FirstOrDefault(r => r.Address == ResolverVerdicts.Key(row.Provider))
                     ?? choices.FirstOrDefault(r => !r.Address.StartsWith(CryptTag, StringComparison.Ordinal)
+                        && !r.Address.StartsWith(ModDnsTag, StringComparison.Ordinal)
                         && string.Equals(r.Name, row.Provider.Name, StringComparison.Ordinal));
 
                 if (choice is not null)

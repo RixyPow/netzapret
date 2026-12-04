@@ -308,6 +308,68 @@ public sealed record ModProtocolHandler
     public Action<IReadOnlyList<ModActiveKey>>? OnPrepareActiveKeys { get; init; }
 }
 
+/// <summary>
+/// Сведения об активном DNS-резолвере мода, выбранном пользователем в текущем запуске движков.
+/// </summary>
+/// <param name="Id">Локальный идентификатор резолвера, переданный при регистрации.</param>
+/// <param name="Host">Нормализованный адрес сервера, на который <c>sing-box</c> отправляет DNS-запросы.</param>
+/// <param name="Port">Порт сервера, если задан (<c>null</c> — стандартный порт протокола).</param>
+public sealed record ModActiveDns(string Id, string Host, int? Port);
+
+/// <summary>
+/// Описание пользовательского DNS-резолвера, который мод добавляет на вкладку «DNS» (в раздел «От модов»).
+/// Подходит как для локальных DNS-прокси (например, <c>127.0.0.1:53531</c> по UDP/TCP со службой
+/// под супервизором), так и для внешних серверов DoH / DoT / DoQ / DoH3.
+/// </summary>
+public sealed record ModDnsResolver
+{
+    /// <summary>Идентификатор резолвера в пределах мода (латиница, цифры, дефис, подчёркивание).</summary>
+    public required string Id { get; init; }
+
+    /// <summary>Отображаемое название резолвера в списке на вкладке «DNS».</summary>
+    public required string Name { get; init; }
+
+    /// <summary>Краткое пояснение или теги через запятую (как у встроенных резолверов).</summary>
+    public string? Note { get; init; }
+
+    /// <summary>
+    /// Тип апстрима в <c>sing-box</c>: <c>"udp"</c>, <c>"tcp"</c>, <c>"https"</c> (DoH),
+    /// <c>"tls"</c> (DoT), <c>"quic"</c> (DoQ) или <c>"h3"</c> (DoH3). По умолчанию <c>"udp"</c>.
+    /// </summary>
+    public string Type { get; init; } = "udp";
+
+    /// <summary>IP-адрес или домен сервера; для локального DNS-прокси — <c>"127.0.0.1"</c>.</summary>
+    public string Host { get; init; } = "127.0.0.1";
+
+    /// <summary>Порт сервера (1..65535); <c>null</c> — стандартный порт протокола.</summary>
+    public int? Port { get; init; }
+
+    /// <summary>Имя в TLS-сертификате / SNI (для <c>https</c>, <c>tls</c>, <c>quic</c>, <c>h3</c>).</summary>
+    public string? ServerName { get; init; }
+
+    /// <summary>Путь DoH (для <c>https</c> и <c>h3</c>); <c>null</c> — <c>"/dns-query"</c>.</summary>
+    public string? Path { get; init; }
+
+    /// <summary>
+    /// Имена локальных процессов DNS-прокси мода (например, <c>["smartdns.exe"]</c>),
+    /// чей собственный исходящий трафик обязан идти напрямую мимо TUN до <c>hijack-dns</c>.
+    /// </summary>
+    public IReadOnlyList<string> BypassProcessNames { get; init; } = [];
+
+    /// <summary>
+    /// Внешние IP/подсети или домены апстримов DNS-мода, которые должны идти напрямую мимо TUN.
+    /// </summary>
+    public IReadOnlyList<string> BypassHosts { get; init; } = [];
+
+    /// <summary>
+    /// Вызывается перед каждым запуском движков (и при выключении мода): получает <see cref="ModActiveDns"/>,
+    /// если этот резолвер реально выбран в работу, либо <c>null</c>, если выбран другой резолвер
+    /// или режим без DNS-движка. Удобно вызывать <see cref="IModContext.RegisterSupervisorService"/> /
+    /// <see cref="IModContext.UnregisterSupervisorService"/>, чтобы не держать фоновый процесс впустую.
+    /// </summary>
+    public Action<ModActiveDns?>? OnPrepareActive { get; init; }
+}
+
 /// <summary>Контекст для части мода, работающей внутри процесса супервизора (<c>--supervisor</c>).</summary>
 public interface ISupervisorModContext
 {

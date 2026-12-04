@@ -175,11 +175,29 @@ public interface IModContext
     IReadOnlyList<string> GetVpnKeys(string scheme) => [];
 
     /// <summary>
+    /// Регистрирует пользовательский DNS-резолвер для вкладки «DNS» (раздел «От модов»).
+    /// Поддерживает как локальные DNS-прокси (<c>127.0.0.1:port</c> по UDP/TCP),
+    /// так и внешние серверы DoH / DoT / DoQ / DoH3.
+    /// </summary>
+    void RegisterDnsResolver(ModDnsResolver resolver)
+    {
+    }
+
+    /// <summary>
     /// Регистрирует внешний процесс-службу под присмотр супервизора (<c>--supervisor</c>).
     /// Для правки аргументов <c>winws2</c> и фоновых задач реализуйте <see cref="ISupervisorMod"/>
     /// с флагом <c>"runInSupervisor": true</c> в <c>mod.json</c>.
     /// </summary>
     void RegisterSupervisorService(ModProcessServiceSpec service);
+
+    /// <summary>
+    /// Снимает ранее зарегистрированную этим модом службу супервизора по её имени.
+    /// Удобно вызывать из <see cref="ModDnsResolver.OnPrepareActive"/> или
+    /// <see cref="ModProtocolHandler.OnPrepareActiveKeys"/>, когда мод не выбран в работу.
+    /// </summary>
+    void UnregisterSupervisorService(string serviceName)
+    {
+    }
 
     /// <summary>Пишет сообщение в журнал NetZapret с пометкой мода.</summary>
     void Log(string message);

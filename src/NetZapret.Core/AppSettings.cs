@@ -300,6 +300,23 @@ public sealed record AppSettings
     [JsonIgnore]
     public DnsCryptMode? DnsCryptActive => UseRouterDns ? null : NetZapret.Core.DnsCrypt.Parse(DnsCrypt);
 
+    /// <summary>
+    /// Пользовательский DNS-резолвер от активного мода (<see cref="CustomDnsResolvers"/>):
+    /// квалифицированный ключ вида <c>&lt;modId&gt;:&lt;resolverId&gt;</c>;
+    /// <c>null</c> — обычный резолвер из <see cref="DnsServer"/>. DNS роутера и <see cref="DnsCrypt"/> сильнее.
+    /// </summary>
+    public string? ModDns { get; init; }
+
+    /// <summary>
+    /// Активный DNS-резолвер от мода, если выбран, мод сейчас загружен и выбор не перебит DNS роутера или <see cref="DnsCrypt"/>.
+    /// Если мод выключен или удалён, возвращает <c>null</c>, и программа безопасно возвращается на <see cref="DnsServer"/>.
+    /// </summary>
+    [JsonIgnore]
+    public CustomDnsResolver? ModDnsActive =>
+        UseRouterDns || DnsCryptActive is not null || string.IsNullOrWhiteSpace(ModDns)
+            ? null
+            : CustomDnsResolvers.Find(ModDns);
+
     /// <summary>Адрес Google, который работает по DoH и там, где 8.8.8.8 закрыт.</summary>
     public const string GoogleDns = "8.8.4.4";
 
@@ -1797,7 +1814,8 @@ public sealed record AppSettings
     /// </para>
     /// </remarks>
     [JsonIgnore]
-    public bool NeedsDnsEngine => !NeedsProxy && NeedsDesync && (UseRouterDns || DnsCryptActive is not null || DnsVia == DnsRoute.Tunnel);
+    public bool NeedsDnsEngine => !NeedsProxy && NeedsDesync
+        && (UseRouterDns || DnsCryptActive is not null || ModDnsActive is not null || DnsVia == DnsRoute.Tunnel);
 
     public string DescribeServer() => PreferredServer ?? "авто (по задержке)";
 

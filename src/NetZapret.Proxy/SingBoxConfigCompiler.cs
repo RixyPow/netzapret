@@ -130,6 +130,15 @@ public sealed class SingBoxOptions
     /// <summary>Апстрим — dnscrypt-proxy на петле: его собственные запросы идут мимо туннеля.</summary>
     public bool DnsCrypt { get; init; }
 
+    /// <summary>
+    /// Апстрим — локальный DNS-прокси на петле от мода: как и <see cref="DnsCrypt"/>,
+    /// не идёт через туннель и не заводит <c>dns-path</c> / <c>bootstrap</c>,
+    /// а обход своих процессов задаёт через <see cref="DirectProcessNames"/>.
+    /// </summary>
+    public bool LocalDnsProxy { get; init; }
+
+    internal bool IsLocalDnsUpstream => DnsCrypt || LocalDnsProxy;
+
     /// <summary>Включён встроенный прокси Telegram (tg-ws-proxy): его соединения идут мимо туннеля.</summary>
     public bool TelegramProxy { get; init; }
 
@@ -233,7 +242,7 @@ public sealed class SingBoxOptions
 
     /// <summary>Есть ли в этом конфиге ступень TCP (<see cref="DnsTcpTag"/>).</summary>
     internal bool DnsTcpStep =>
-        !RouterDns && DnsViaAuto && !DnsThroughTunnel && DnsServerType == "https"
+        !RouterDns && !IsLocalDnsUpstream && DnsViaAuto && !DnsThroughTunnel && DnsServerType == "https"
         && System.Net.IPAddress.TryParse(DnsServer, out _);
 
     /// <summary>
@@ -1057,27 +1066,39 @@ public sealed class SingBoxConfigCompiler
         {
             remote["server_port"] = port;
         }
-        if (options.DnsServerType == "https")
+        if (options.DnsServerType is "https" or "tls" or "quic" or "h3")
         {
             if (!string.IsNullOrEmpty(options.DnsServerName))
                 remote["tls"] = new JsonObject { ["server_name"] = options.DnsServerName };
 
-            if (!string.IsNullOrEmpty(options.DnsServerPath) && options.DnsServerPath != "/dns-query")
+            if (options.DnsServerType is "https" or "h3"
+                && !string.IsNullOrEmpty(options.DnsServerPath)
+                && options.DnsServerPath != "/dns-query")
+            {
                 remote["path"] = options.DnsServerPath;
+            }
         }
 
         // Через туннель — только если ему есть куда вести. Иначе detour
         // указывал бы на селектор без единого сервера, и разрешение имён
         // умерло бы целиком.
-        // dnscrypt-proxy на петле — тоже только напрямую: через туннель до 127.0.0.1
-        // не добраться, а его серверы он выбирает и шифрует сам.
-        bool throughTunnel = !options.RouterDns && !options.DnsCrypt && options.DnsThroughTunnel && haveServers;
+        // Локальный DNS-прокси на петле (dnscrypt-proxy или мод) — тоже только напрямую:
+        // через туннель до 127.0.0.1 не добраться, а свои апстримы он выбирает сам.
+        bool throughTunnel = !options.RouterDns && !options.IsLocalDnsUpstream && options.DnsThroughTunnel && haveServers;
 
         // «Авто» — через переключатель пути DNS, который ставит надзор.
-        bool viaPath = !options.RouterDns && !options.DnsCrypt && options.DnsViaAuto && !options.DnsThroughTunnel && haveServers;
+        bool viaPath = !options.RouterDns && !options.IsLocalDnsUpstream && options.DnsViaAuto && !options.DnsThroughTunnel && haveServers;
 
-        // Имена серверов подписки и панелей — мимо туннеля в обоих случаях.
-        bool bootstrap = throughTunnel || viaPath;
+        // Если адрес DNS-сервера задан доменным именем (например, от внешнего DNS-мода),
+        // sing-box требует отдельный domain_resolver для разрешения самого имени сервера.
+        bool serverNeedsResolve = !options.RouterDns && !options.IsLocalDnsUpstream
+            && !IPAddress.TryParse(options.DnsServer, out _);
+
+        // Имена серверов подписки, панелей и доменного DNS-сервера — мимо туннеля.
+        bool bootstrap = throughTunnel || viaPath || serverNeedsResolve;
+
+        if (serverNeedsResolve)
+            remote["domain_resolver"] = BootstrapTag;
 
         if (throughTunnel)
             remote["detour"] = options.SelectorTag;
@@ -1973,7 +1994,7 @@ public sealed class SingBoxConfigCompiler
         // дальше куда поставит надзор. Обрывать идущие соединения при
         // переключении обязательно: DoH держит одно соединение HTTP/2
         // часами, и без обрыва запросы так и шли бы прежним путём.
-        if (!options.RouterDns && !options.DnsCrypt && options.DnsViaAuto && !options.DnsThroughTunnel && tags.Count > 0)
+        if (!options.RouterDns && !options.IsLocalDnsUpstream && options.DnsViaAuto && !options.DnsThroughTunnel && tags.Count > 0)
         {
             outbounds.Add(new JsonObject
             {
@@ -3147,7 +3168,11 @@ public sealed class SingBoxConfigCompiler
             // Для этого и заведён bootstrap.
             ["default_domain_resolver"] = new JsonObject
             {
-                ["server"] = !options.RouterDns && !options.DnsCrypt && (options.DnsThroughTunnel || options.DnsViaAuto) && haveServers ? BootstrapTag : "remote",
+                ["server"] = !options.RouterDns && !options.IsLocalDnsUpstream
+                    && (((options.DnsThroughTunnel || options.DnsViaAuto) && haveServers)
+                        || !IPAddress.TryParse(options.DnsServer, out _))
+                    ? BootstrapTag
+                    : "remote",
 
                 // Сперва IPv4, IPv6 — запасным. Журнал владельца 25.09: сотни
                 // «dial tcp [2001:4860:…]:443: unreachable network» за 1 мс —

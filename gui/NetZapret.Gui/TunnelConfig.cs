@@ -48,6 +48,7 @@ internal static class TunnelConfig
         if (!settings.HasTunnelExit && modExits.Count == 0)
         {
             Mods.ModRuntime.Current.PrepareActiveProtocolKeys(EmptyActiveProtocolKeys);
+            Mods.ModRuntime.Current.PrepareActiveDnsResolver(null);
             return new BuildOutcome(false,
                 "Ни подписки, ни WARP — заворачивать трафик некуда. "
                 + "Добавьте ссылку в разделе «VPN» либо включите там же бесплатный WARP.");
@@ -110,6 +111,7 @@ internal static class TunnelConfig
                     if (modExits.Count == 0)
                     {
                         Mods.ModRuntime.Current.PrepareActiveProtocolKeys(EmptyActiveProtocolKeys);
+                        Mods.ModRuntime.Current.PrepareActiveDnsResolver(null);
                         return new BuildOutcome(false, "Конфиг не собрался: ни подписки, ни ключи не дали серверов: " + subProblem + ".");
                     }
 
@@ -148,12 +150,16 @@ internal static class TunnelConfig
             if (string.IsNullOrWhiteSpace(preferredServerTag) && modMapped.PreferredTag is not null)
                 preferredServerTag = modMapped.PreferredTag;
 
+            var modDns = ResolveActiveModDns(settings);
+            Mods.ModRuntime.Current.PrepareActiveDnsResolver(modDns.Active?.Id);
+
             int[] baseBusyPorts =
             [
                 settings.LocalProxyPort,
                 settings.TelegramProxyPort,
                 TgWsProxy.SocksPort(settings.TelegramProxySocksPort, settings.TelegramProxyPort),
                 .. modExits.Select(e => e.Port),
+                .. (modDns.ReservedPort is { } modDnsPort ? new[] { modDnsPort } : []),
             ];
 
             // Ключи пользовательских протоколов модов (RegisterProtocol) включаются в конфиг
@@ -179,16 +185,28 @@ internal static class TunnelConfig
 
             var bypassProcessNames = modMapped.BypassProcessNames
                 .Concat(resolvedProtocols.BypassProcessNames)
+                .Concat(modDns.BypassProcessNames)
                 .Distinct(StringComparer.OrdinalIgnoreCase)
                 .ToList();
             var bypassIps = modMapped.BypassIps
                 .Concat(resolvedProtocols.BypassIps)
+                .Concat(modDns.BypassIps)
                 .Distinct(StringComparer.OrdinalIgnoreCase)
                 .ToList();
             var bypassDomains = modMapped.BypassDomains
                 .Concat(resolvedProtocols.BypassDomains)
+                .Concat(modDns.BypassDomains)
                 .Distinct(StringComparer.OrdinalIgnoreCase)
                 .ToList();
+
+            if (modDns.Active is { } activeModDns)
+            {
+                Journal.Write("моды",
+                    $"DNS-резолвер мода «{activeModDns.ModId}»: {activeModDns.Name} "
+                    + $"({activeModDns.ProtocolLabel} {activeModDns.EndpointDisplay}); "
+                    + $"обход процессов: {(modDns.BypassProcessNames.Count > 0 ? string.Join(", ", modDns.BypassProcessNames) : "нет")}; "
+                    + $"обход IP: {modDns.BypassIps.Count}, доменов: {modDns.BypassDomains.Count}");
+            }
 
             if (modMapped.Servers.Count > 0 || resolvedProtocols.ActiveTags.Count > 0 || resolvedProtocols.InactiveCount > 0)
             {
@@ -318,10 +336,17 @@ internal static class TunnelConfig
                 Ipv6 = !NetZapret.Core.Diagnostics.WindowsIpv6.Disabled(),
                 DnsServerAddresses = narrow ? SystemResolvers.Discover() : Array.Empty<string>(),
                 DnsServer = settings.UseRouterDns ? settings.RouterDnsAddress
-                    : settings.DnsCryptActive is not null ? DnsCrypt.Address : dnsServer,
-                DnsServerType = settings.UseRouterDns || settings.DnsCryptActive is not null ? "udp" : "https",
-                DnsServerPort = settings.DnsCryptActive is not null ? DnsCrypt.Port : null,
+                    : settings.DnsCryptActive is not null ? DnsCrypt.Address
+                    : modDns.Active is not null ? modDns.Active.Host
+                    : dnsServer,
+                DnsServerType = settings.UseRouterDns || settings.DnsCryptActive is not null ? "udp"
+                    : modDns.Active is not null ? modDns.Active.Type
+                    : "https",
+                DnsServerPort = settings.DnsCryptActive is not null ? DnsCrypt.Port
+                    : modDns.Active is not null ? modDns.Active.Port
+                    : null,
                 DnsCrypt = settings.DnsCryptActive is not null,
+                LocalDnsProxy = modDns.Active is { IsLoopback: true },
                 TelegramProxy = settings.TelegramProxy,
                 DirectProcessNames = bypassProcessNames,
                 DirectBypassIps = bypassIps,
@@ -329,16 +354,21 @@ internal static class TunnelConfig
                 RouterDns = settings.UseRouterDns,
                 RouterDnsInterface = routerDns.Interface?.Name,
 
-                // Имя сертификата и путь — у провайдера из списка выбора.
+                // Имя сертификата и путь — у провайдера из списка выбора либо у DNS-резолвера мода.
                 // Адрес, вписанный руками, идёт как прежде: без имени.
-                DnsServerName = dnsProvider?.TlsName,
-                DnsServerPath = dnsProvider?.DohPath,
-                DnsThroughTunnel = !settings.UseRouterDns && settings.DnsCryptActive is null && settings.DnsVia == DnsRoute.Tunnel,
-                DnsViaAuto = !settings.UseRouterDns && settings.DnsCryptActive is null && settings.DnsVia == DnsRoute.Auto,
+                DnsServerName = modDns.Active is not null ? modDns.Active.ServerName : dnsProvider?.TlsName,
+                DnsServerPath = modDns.Active is not null ? modDns.Active.Path : dnsProvider?.DohPath,
+                DnsThroughTunnel = !settings.UseRouterDns && settings.DnsCryptActive is null
+                    && modDns.Active is not { IsLoopback: true } && settings.DnsVia == DnsRoute.Tunnel,
+                DnsViaAuto = !settings.UseRouterDns && settings.DnsCryptActive is null
+                    && modDns.Active is not { IsLoopback: true } && settings.DnsVia == DnsRoute.Auto,
 
                 // Выбранный резолвер замолчит — надзор переведёт имена на запасной
                 // (25.10: умер Comss DNS, и при «напрямую» висело всё).
-                DnsSpare = DnsSpare.For(dnsServer, settings.SpareDnsServer),
+                // Локальный DNS-прокси мода сам отвечает за свои апстримы.
+                DnsSpare = modDns.Active is { IsLoopback: true }
+                    ? null
+                    : DnsSpare.For(modDns.Active?.Host ?? dnsServer, settings.SpareDnsServer),
 
                 // Все подписки из книги, а не одна действующая: переключаются
                 // на другую как раз тогда, когда выход текущей лёг.
@@ -478,7 +508,20 @@ internal static class TunnelConfig
             // Без адресов резолверов движку нечего ловить: TUN поднялся бы
             // впустую, а Windows спрашивала бы мимо него.
             if (resolvers.Count == 0)
+            {
+                Mods.ModRuntime.Current.PrepareActiveDnsResolver(null);
                 return new BuildOutcome(false, "DNS через движок не поднят: резолверы Windows не нашлись.");
+            }
+
+            var modDns = ResolveActiveModDns(settings);
+            Mods.ModRuntime.Current.PrepareActiveDnsResolver(modDns.Active?.Id);
+
+            if (modDns.Active is { } activeModDns)
+            {
+                Journal.Write("моды",
+                    $"DNS-резолвер мода «{activeModDns.ModId}» (режим без туннеля): {activeModDns.Name} "
+                    + $"({activeModDns.ProtocolLabel} {activeModDns.EndpointDisplay})");
+            }
 
             var addresses = AddressOverrides.Merge(new Dictionary<string, string>(), AddressOverrides.Load());
             int[] dnsBusyPorts =
@@ -486,11 +529,13 @@ internal static class TunnelConfig
                 settings.LocalProxyPort,
                 settings.TelegramProxyPort,
                 .. Mods.ModRuntime.Current.GetTunnelExits().Select(e => e.Port),
+                .. (modDns.ReservedPort is { } modDnsPort ? new[] { modDnsPort } : []),
             ];
             int clashPort = EnginePorts.Pick(TunnelStatus.DefaultClashPort, settings.ProxyConfigPath,
                 dnsBusyPorts, engineRunning: SingBoxRunning());
             var result = DnsEngine.Compile(settings, resolvers, addresses, EngineKeys.Generate(),
-                routerDns.Interface?.Name, $"127.0.0.1:{clashPort}");
+                routerDns.Interface?.Name, $"127.0.0.1:{clashPort}",
+                modDns.BypassProcessNames, modDns.BypassIps, modDns.BypassDomains);
 
             var json = Mods.ModRuntime.Current.ApplySingBoxHooks(result.Json, settings.Engines.Mode, dnsOnly: true);
             SingBoxConfigCompiler.WriteToFile(settings.ProxyConfigPath, json);
@@ -498,7 +543,11 @@ internal static class TunnelConfig
 
             return new BuildOutcome(true, settings.UseRouterDns
                 ? $"DNS через движок: UDP/53 к роутеру {settings.RouterDnsAddress} через LAN."
-                : $"DNS через движок: запросы Windows к {string.Join(", ", resolvers)} уходят на {settings.DnsServer} по DoH.", routerDns.Warning);
+                : settings.DnsCryptActive is { } crypt
+                    ? $"DNS через движок: {DnsCrypt.Describe(crypt).Title} через dnscrypt-proxy ({DnsCrypt.Address}:{DnsCrypt.Port})."
+                : modDns.Active is { } chosenModDns
+                    ? $"DNS через движок: запросы Windows уходят на {chosenModDns.Name} (мод, {chosenModDns.ProtocolLabel} {chosenModDns.EndpointDisplay})."
+                    : $"DNS через движок: запросы Windows к {string.Join(", ", resolvers)} уходят на {settings.DnsServer} по DoH.", routerDns.Warning);
         }
         catch (Exception ex)
         {
@@ -1061,6 +1110,33 @@ internal static class TunnelConfig
         }
 
         return true;
+    }
+
+    internal sealed record ResolvedModDns(
+        CustomDnsResolver? Active,
+        IReadOnlyList<string> BypassProcessNames,
+        IReadOnlyList<string> BypassIps,
+        IReadOnlyList<string> BypassDomains,
+        int? ReservedPort);
+
+    /// <summary>
+    /// Разбирает выбранный пользователем DNS-резолвер от мода (если он активен)
+    /// и подготавливает его списки обхода TUN и зарезервированный локальный порт.
+    /// </summary>
+    internal static ResolvedModDns ResolveActiveModDns(AppSettings settings)
+    {
+        if (settings.ModDnsActive is not { } active)
+            return new ResolvedModDns(null, [], [], [], null);
+
+        var (ips, domains) = CustomDnsResolvers.SplitBypassHosts(active.BypassHosts);
+        int? reservedPort = active.IsLoopback && active.Port is >= 1 and <= 65535 ? active.Port : null;
+
+        return new ResolvedModDns(
+            active,
+            active.BypassProcessNames,
+            ips,
+            domains,
+            reservedPort);
     }
 
     private static void Note(string message) => Journal.Write("конфиг", message);

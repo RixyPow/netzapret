@@ -8,6 +8,7 @@ using System.Text.Json.Nodes;
 using System.Text.Json.Serialization.Metadata;
 using System.Windows;
 using System.Windows.Controls;
+using NetZapret.Core;
 using NetZapret.Core.Mods;
 using NetZapret.Core.Rules;
 using NetZapret.Core.Updates;
@@ -164,6 +165,43 @@ internal sealed class ModRuntime
         var previous = Current;
         Current = next;
         return previous;
+    }
+
+    /// <summary>Подключает экземпляр <see cref="IMod"/> напрямую в памяти для модульных тестов.</summary>
+    internal void LoadInProcessForTest(string modId, string modDir, IMod instance)
+    {
+        var dataDir = Path.Combine(modDir, "data");
+        Directory.CreateDirectory(dataDir);
+
+        var manifest = new ModManifest
+        {
+            Id = modId,
+            Name = modId,
+            Version = "1.0.0",
+            Author = "Test",
+            ApiVersion = ModApiVersion.Current,
+        };
+        var installed = new InstalledMod
+        {
+            FolderName = modId,
+            Directory = modDir,
+            Manifest = manifest,
+        };
+
+        var loaded = new LoadedMod(null, instance.GetType());
+        var context = new ModHostContext(this, installed, loaded);
+        loaded.Context = context;
+        loaded.Instance = instance;
+
+        lock (_loadedSync)
+            _loaded[modId] = loaded;
+
+        instance.Initialize(context);
+
+        lock (_loadedSync)
+            loaded.Active = true;
+
+        SyncStagedSupervisorServices();
     }
 
     /// <summary>Работаем в безопасном режиме — моды не загружались.</summary>
@@ -522,6 +560,7 @@ internal sealed class ModRuntime
         LoadedMod? toStop = null;
         IMod? instanceToStop = null;
         List<ModProtocolHandler> protocolsToStop = [];
+        List<(string FullId, ModDnsResolver Resolver)> dnsToStop = [];
 
         lock (_loadedSync)
         {
@@ -530,10 +569,12 @@ internal sealed class ModRuntime
                 toStop = loaded;
                 instanceToStop = loaded.Instance;
                 protocolsToStop = [.. loaded.ProtocolHandlers];
+                dnsToStop = loaded.DnsResolvers.Select(d => (d.FullId, d.Resolver)).ToList();
                 hadEngineHooks = loaded.SingBoxHooks.Count > 0
                     || loaded.SupervisorServices.Count > 0
                     || loaded.TunnelExitProviders.Count > 0
                     || loaded.ProtocolHandlers.Count > 0
+                    || loaded.DnsResolvers.Count > 0
                     || loaded.IsSupervisorOnly;
                 loaded.Active = false;
                 loaded.Instance = null;
@@ -547,6 +588,12 @@ internal sealed class ModRuntime
         {
             CustomKeyProtocols.Unregister(proto.Scheme);
             try { proto.OnPrepareActiveKeys?.Invoke([]); } catch (Exception) { }
+        }
+
+        foreach (var (fullId, dnsResolver) in dnsToStop)
+        {
+            CustomDnsResolvers.Unregister(fullId);
+            try { dnsResolver.OnPrepareActive?.Invoke(null); } catch (Exception) { }
         }
 
         if (!hadEngineHooks)
@@ -1043,6 +1090,52 @@ internal sealed class ModRuntime
             SyncStagedSupervisorServices();
     }
 
+    /// <summary>
+    /// Сообщает всем активным DNS-модам, какой их резолвер реально выбран в этом запуске движков
+    /// (или <c>null</c>, если выбран обычный DoH / <c>dnscrypt-proxy</c> / DNS роутера / режим без DNS-движка).
+    /// </summary>
+    public void PrepareActiveDnsResolver(string? activeFullId)
+    {
+        List<(string ModId, string FullId, string LocalId, string NormalizedHost, ModDnsResolver Resolver)> resolvers;
+
+        lock (_loadedSync)
+        {
+            resolvers = _loaded
+                .Where(kv => kv.Value.Active && kv.Value.DnsResolvers.Count > 0)
+                .SelectMany(kv => kv.Value.DnsResolvers.Select(d => (kv.Key, d.FullId, d.LocalId, d.NormalizedHost, d.Resolver)))
+                .ToList();
+        }
+
+        if (resolvers.Count == 0)
+            return;
+
+        foreach (var (modId, fullId, localId, host, resolver) in resolvers)
+        {
+            if (resolver.OnPrepareActive is null)
+                continue;
+
+            var active = !string.IsNullOrWhiteSpace(activeFullId)
+                && string.Equals(fullId, activeFullId.Trim(), StringComparison.OrdinalIgnoreCase)
+                ? new ModActiveDns(localId, host, resolver.Port)
+                : null;
+
+            try
+            {
+                resolver.OnPrepareActive(active);
+            }
+            catch (Exception ex)
+            {
+                var text = LogSecrets.Scrub(ex.GetBaseException().Message);
+                _log($"ошибка подготовки DNS-резолвера «{localId}» мода «{modId}»: {text}");
+                RecordRuntimeError(modId, $"DNS {localId}: {text}");
+            }
+        }
+
+        // Если DNS-мод зарегистрировал или снял фоновую службу в OnPrepareActive,
+        // синхронизируем mods-services.json и его SHA-256 до старта супервизора.
+        SyncStagedSupervisorServices();
+    }
+
     /// <summary>Выполняет все проверки «Диагностики», зарегистрированные активными модами.</summary>
     public IReadOnlyList<DoctorSection> RunDoctorChecks()
     {
@@ -1121,6 +1214,7 @@ internal sealed class ModRuntime
     public void ShutdownAll()
     {
         List<(string Id, IMod? Instance)> toStop;
+        List<ModDnsResolver> dnsToStop = [];
 
         lock (_loadedSync)
         {
@@ -1132,12 +1226,18 @@ internal sealed class ModRuntime
                     continue;
 
                 toStop.Add((id, loaded.Instance));
+                dnsToStop.AddRange(loaded.DnsResolvers.Select(d => d.Resolver));
                 loaded.Active = false;
                 loaded.Instance = null;
                 loaded.ClearRegistrations();
                 loaded.Context?.ClearThemeHandlers();
                 loaded.Context = null;
             }
+        }
+
+        foreach (var dns in dnsToStop)
+        {
+            try { dns.OnPrepareActive?.Invoke(null); } catch (Exception) { }
         }
 
         foreach (var (id, instance) in toStop)
@@ -1281,7 +1381,8 @@ internal sealed class ModRuntime
                 && (loaded.SingBoxHooks.Count > 0
                     || loaded.SupervisorServices.Count > 0
                     || loaded.TunnelExitProviders.Count > 0
-                    || loaded.ProtocolHandlers.Count > 0);
+                    || loaded.ProtocolHandlers.Count > 0
+                    || loaded.DnsResolvers.Count > 0);
         }
     }
 
@@ -1548,10 +1649,15 @@ internal sealed class ModRuntime
 
         public List<ModProtocolHandler> ProtocolHandlers { get; } = [];
 
+        public List<(string FullId, string LocalId, string NormalizedHost, ModDnsResolver Resolver)> DnsResolvers { get; } = [];
+
         public void ClearRegistrations()
         {
             foreach (var proto in ProtocolHandlers)
                 CustomKeyProtocols.Unregister(proto.Scheme);
+
+            foreach (var dns in DnsResolvers)
+                CustomDnsResolvers.Unregister(dns.FullId);
 
             Tabs.Clear();
             RailButtons.Clear();
@@ -1563,6 +1669,7 @@ internal sealed class ModRuntime
             SupervisorServices.Clear();
             TunnelExitProviders.Clear();
             ProtocolHandlers.Clear();
+            DnsResolvers.Clear();
         }
     }
 
@@ -1768,6 +1875,64 @@ internal sealed class ModRuntime
 
             if (sync)
                 _runtime.SyncStagedSupervisorServices();
+        }
+
+        public void UnregisterSupervisorService(string serviceName)
+        {
+            if (string.IsNullOrWhiteSpace(serviceName))
+                return;
+
+            var trimmedName = serviceName.Trim();
+            bool sync;
+
+            lock (_runtime._loadedSync)
+            {
+                int removed = _loaded.SupervisorServices.RemoveAll(s =>
+                    string.Equals(s.Spec.Name.Trim(), trimmedName, StringComparison.OrdinalIgnoreCase));
+                sync = removed > 0 && _loaded.Active;
+            }
+
+            if (sync)
+                _runtime.SyncStagedSupervisorServices();
+        }
+
+        public void RegisterDnsResolver(ModDnsResolver resolver)
+        {
+            if (resolver is null)
+                return;
+
+            if (!CustomDnsResolvers.TryRegister(
+                    _installed.Id,
+                    resolver.Id,
+                    resolver.Name,
+                    resolver.Note,
+                    resolver.Type,
+                    resolver.Host,
+                    resolver.Port,
+                    resolver.ServerName,
+                    resolver.Path,
+                    resolver.BypassProcessNames,
+                    resolver.BypassHosts,
+                    out var registered,
+                    out var error)
+                || registered is null)
+            {
+                _runtime._log($"мод «{_installed.Id}»: DNS-резолвер отклонён — {error ?? "некорректные параметры"}");
+                return;
+            }
+
+            bool notify;
+            lock (_runtime._loadedSync)
+            {
+                _loaded.DnsResolvers.RemoveAll(d => string.Equals(d.FullId, registered.Id, StringComparison.OrdinalIgnoreCase));
+                _loaded.DnsResolvers.Add((registered.Id, registered.LocalId, registered.Host, resolver));
+                notify = _loaded.Active;
+            }
+
+            _runtime._log($"мод «{_installed.Id}» зарегистрировал DNS-резолвер «{registered.Name}» ({registered.ProtocolLabel} {registered.EndpointDisplay})");
+
+            if (notify)
+                _runtime.Changed?.Invoke();
         }
 
         public void RegisterTunnelExit(Func<ModTunnelExit?> provider)

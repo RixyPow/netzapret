@@ -112,6 +112,14 @@
   с автоматическим обходом своего процесса (`BypassProcessNames`) и своих
   серверов (`BypassHosts`: IP/CIDR + домены). Режимы «Гибрид» и «Всё через VPN»
   работают с таким выходом даже без подписки и WARP.
+- **Пользовательский DNS-резолвер на вкладке «DNS» (`RegisterDnsResolver`).**
+  Добавляет резолвер мода в раздел «От модов» на вкладке «DNS» — локальный
+  DNS-прокси (`127.0.0.1:port` по UDP/TCP с фоновой службой через
+  `RegisterSupervisorService` / `UnregisterSupervisorService`) либо внешний
+  сервер `https` (DoH), `tls` (DoT), `quic` (DoQ) или `h3` (DoH3).
+  Перед каждым запуском движков хост вызывает `OnPrepareActive`, чтобы фоновый
+  DNS-процесс мода запускался только при активном выборе, а `BypassProcessNames`
+  и `BypassHosts` автоматически обходят TUN и `hijack-dns`.
 - **Хук `sing-box` (`RegisterSingBoxHook`).** Позволяет изменять JSON-дерево
   `runtime\singbox.json` перед записью. При исключении изменения мода
   откатываются, сборка конфига продолжается.

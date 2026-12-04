@@ -322,13 +322,14 @@ context.RegisterTab(new ModTab(
 
 ## 5. Сеть, движки и собственные протоколы
 
-Моды могут влиять на реальную сетевую работу пятью способами:
+Моды могут влиять на реальную сетевую работу шестью способами:
 
 1. **Собственная схема ключей на вкладке «VPN» (`RegisterProtocol` + `ISupervisorMod`)** — *рекомендуемый способ для протоколов*.
 2. **Постоянный выход туннеля (`RegisterTunnelExit` + `ISupervisorMod`)** — для отдельных локальных шлюзов вне «Отдельных ключей».
-3. **Правка JSON-конфига `sing-box`** (`RegisterSingBoxHook`).
-4. **Правка командной строки `winws2`** (`ISupervisorMod.ConfigureWinws`).
-5. **Фоновые процессы и задачи в супервизоре** (`CreateServices`, `RegisterSupervisorService`, `RunBackgroundAsync`).
+3. **Пользовательский DNS-резолвер на вкладке «DNS» (`RegisterDnsResolver`)** — локальные DNS-прокси и внешние серверы DoH / DoT / DoQ / DoH3.
+4. **Правка JSON-конфига `sing-box`** (`RegisterSingBoxHook`).
+5. **Правка командной строки `winws2`** (`ISupervisorMod.ConfigureWinws`).
+6. **Фоновые процессы и задачи в супервизоре** (`CreateServices`, `RegisterSupervisorService` / `UnregisterSupervisorService`, `RunBackgroundAsync`).
 
 ### Рекомендуемый рецепт: свой протокол как «Отдельные ключи» на вкладке «VPN» (`RegisterProtocol`)
 
@@ -480,6 +481,63 @@ context.RegisterTunnelExit(() =>
 - После изменения настроек в UI вызовите `context.OfferEnginesRestart("причина")`,
   чтобы пользователь мог применить правки одним нажатием.
 
+### Пользовательский DNS-резолвер (`RegisterDnsResolver`)
+
+Мод может добавить на вкладку «DNS» (в раздел **«От модов»**) собственный
+резолвер — как локальный DNS-прокси (например, `SmartDNS`, `AdGuardHome`,
+свою обёртку `dnscrypt-proxy` на `127.0.0.1:53531`), так и внешний сервер
+по протоколам `udp`, `tcp`, `https` (DoH), `tls` (DoT), `quic` (DoQ) или
+`h3` (DoH3).
+
+```csharp
+context.RegisterDnsResolver(new ModDnsResolver
+{
+    Id = "smartdns",
+    Name = "SmartDNS локальный",
+    Note = "свой кэш, фильтрация",
+    Type = "udp",                // udp | tcp | https | tls | quic | h3
+    Host = "127.0.0.1",          // localhost нормализуется в 127.0.0.1
+    Port = 53531,
+    BypassProcessNames = ["smartdns.exe"],
+    BypassHosts = ["9.9.9.9", "dns.quad9.net"],
+    // Вызывается перед каждым запуском движков и при выключении мода.
+    // Если выбран другой резолвер (или «Десинк» без DNS-движка) — приходит null.
+    OnPrepareActive = active =>
+    {
+        if (active is not null)
+        {
+            context.RegisterSupervisorService(new ModProcessServiceSpec
+            {
+                Name = "smartdns",
+                ExecutablePath = "smartdns.exe",
+                WorkingDirectory = context.Mod.DataDirectory,
+                Arguments = ["-c", Path.Combine(context.Mod.DataDirectory, "smartdns.conf")],
+                StartBeforeEngines = true,      // поднять до sing-box (как dnscrypt-proxy)
+                AllowThroughKillSwitch = true,  // пропустить через WFP Kill Switch и DnsLeakGuard
+            });
+        }
+        else
+        {
+            context.UnregisterSupervisorService("smartdns");
+        }
+    },
+});
+```
+
+Как это работает в NetZapret:
+
+- При выборе резолвера мода на вкладке «DNS» в «Десинке» автоматически
+  поднимается DNS-движок `sing-box` без VPN-выхода (`NeedsDnsEngine`), а в
+  «Гибриде» и «Туннеле» `remote` DNS переключается на резолвер мода.
+- Для локального DNS-прокси на `127.0.0.1` / `::1` (`IsLoopback`) путь через
+  туннель и автопереключение `dns-path` отключаются (как для встроенного
+  `dnscrypt-proxy`), а `BypassProcessNames` и `BypassHosts` идут напрямую
+  до `hijack-dns`, чтобы демон мода не зацикливался в TUN.
+- Для внешних серверов (`https`/`tls`/`quic`/`h3` по внешнему IP или домену)
+  полностью работает выбор пути DNS («авто» / «напрямую» / «через туннель»).
+- Если мод выключен или удалён, NetZapret автоматически и безопасно откатывается
+  на обычный `DnsServer` без потери сети.
+
 ### Правка конфига `sing-box` (`RegisterSingBoxHook`)
 
 Подходит для добавления правил маршрутизации, кастомных DNS-записей, исходящих
@@ -534,7 +592,9 @@ public void ConfigureWinws(ISupervisorModContext context, WinwsHookContext winws
 
 - **Декларативная служба без `ISupervisorMod`:** если моду нужно просто запустить
   внешний бинарник вместе с движками без динамической логики в супервизоре, можно
-  вызвать `context.RegisterSupervisorService(spec)` прямо из `IMod.Initialize`.
+  вызвать `context.RegisterSupervisorService(spec)` (и снять его при необходимости
+  через `context.UnregisterSupervisorService(name)`, например внутри
+  `OnPrepareActive` / `OnPrepareActiveKeys`).
   Хост запишет защищённый SHA-256 список служб и передаст его супервизору.
 - **Фоновый цикл в C#:** метод `ISupervisorMod.RunBackgroundAsync(ctx, ct)`
   работает всё время, пока запущены движки, и получает отмену `ct` при их

@@ -51,10 +51,31 @@ public static class DnsEngine
         AppSettings settings,
         IReadOnlyList<string> systemResolvers,
         IReadOnlyDictionary<string, string> addressOverrides,
-        EngineKeys keys, string? routerInterface = null, string? clashApiListen = null)
+        EngineKeys keys,
+        string? routerInterface = null,
+        string? clashApiListen = null,
+        IReadOnlyList<string>? directProcessNames = null,
+        IReadOnlyList<string>? directBypassIps = null,
+        IReadOnlyList<string>? directBypassDomains = null)
     {
         var provider = DnsSurvey.ByAddress(settings.DnsServer);
         var dnsServer = provider?.TlsAddress ?? settings.DnsServer;
+        var modDns = settings.ModDnsActive;
+
+        IReadOnlyList<string> bypassProcesses = directProcessNames ?? [];
+        IReadOnlyList<string> bypassIps = directBypassIps ?? [];
+        IReadOnlyList<string> bypassDomains = directBypassDomains ?? [];
+
+        if (modDns is not null)
+        {
+            var (modIps, modDomains) = CustomDnsResolvers.SplitBypassHosts(modDns.BypassHosts);
+            bypassProcesses = bypassProcesses.Concat(modDns.BypassProcessNames)
+                .Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+            bypassIps = bypassIps.Concat(modIps)
+                .Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+            bypassDomains = bypassDomains.Concat(modDomains)
+                .Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+        }
 
         return new SingBoxConfigCompiler().Compile(NoRoutes, [], new SingBoxOptions
         {
@@ -63,18 +84,31 @@ public static class DnsEngine
             Ipv6 = !NetZapret.Core.Diagnostics.WindowsIpv6.Disabled(),
             DnsServerAddresses = systemResolvers,
             DnsServer = settings.UseRouterDns ? settings.RouterDnsAddress
-                : settings.DnsCryptActive is not null ? DnsCrypt.Address : dnsServer,
-            DnsServerType = settings.UseRouterDns || settings.DnsCryptActive is not null ? "udp" : "https",
-            DnsServerPort = settings.DnsCryptActive is not null ? DnsCrypt.Port : null,
+                : settings.DnsCryptActive is not null ? DnsCrypt.Address
+                : modDns is not null ? modDns.Host
+                : dnsServer,
+            DnsServerType = settings.UseRouterDns || settings.DnsCryptActive is not null ? "udp"
+                : modDns is not null ? modDns.Type
+                : "https",
+            DnsServerPort = settings.DnsCryptActive is not null ? DnsCrypt.Port
+                : modDns is not null ? modDns.Port
+                : null,
             DnsCrypt = settings.DnsCryptActive is not null,
+            LocalDnsProxy = modDns is { IsLoopback: true },
+            DirectProcessNames = bypassProcesses,
+            DirectBypassIps = bypassIps,
+            DirectBypassDomains = bypassDomains,
             RouterDns = settings.UseRouterDns,
             RouterDnsInterface = settings.UseRouterDns
                 ? routerInterface ?? RouterDnsConnection.Find(settings.RouterDnsAddress).Name : null,
-            DnsServerName = provider?.TlsName,
-            DnsServerPath = provider?.DohPath,
+            DnsServerName = modDns is not null ? modDns.ServerName : provider?.TlsName,
+            DnsServerPath = modDns is not null ? modDns.Path : provider?.DohPath,
 
             // Без туннеля резолвер и есть вся работа движка: молчит — молчит всё (25.10).
-            DnsSpare = DnsSpare.For(dnsServer, settings.SpareDnsServer),
+            // Локальный DNS-прокси мода сам отвечает за свои апстримы, поэтому запасной DoH ему не нужен.
+            DnsSpare = modDns is { IsLoopback: true }
+                ? null
+                : DnsSpare.For(modDns?.Host ?? dnsServer, settings.SpareDnsServer),
 
             // Туннеля нет: «через туннель» в настройках здесь означает
             // «через движок», а сам запрос к резолверу идёт напрямую.

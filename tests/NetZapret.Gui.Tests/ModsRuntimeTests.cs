@@ -1083,4 +1083,150 @@ public sealed class ModsRuntimeTests
             try { Directory.Delete(temp, recursive: true); } catch (Exception) { }
         }
     }
+
+    [Fact]
+    public void ModDnsResolverLifecyclePreparesActiveOnlyTogglesSupervisorServiceAndShowsInDnsView()
+    {
+        var temp = Path.Combine(Path.GetTempPath(), "nz-mod-dns-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(temp);
+        const string modId = "dns-lifecycle-mod";
+
+        try
+        {
+            var modsDir = Path.Combine(temp, "mods");
+            var modDir = Path.Combine(modsDir, modId);
+            Directory.CreateDirectory(modDir);
+            File.WriteAllText(Path.Combine(modDir, "my-dns.exe"), "stub");
+
+            var statePath = Path.Combine(temp, "config", "mods.json");
+            var lockPath = Path.Combine(temp, "runtime", "mods-loading.lock");
+            var staging = Path.Combine(temp, "runtime", "staging");
+            var stagedServices = Path.Combine(temp, "runtime", "mods-services.json");
+
+            var runtime = new ModRuntime(modsDir, statePath, lockPath, staging, _ => { }, stagedServicesPath: stagedServices);
+            var dnsMod = new StubDnsMod();
+            runtime.LoadInProcessForTest(modId, modDir, dnsMod);
+
+            var localFullId = $"{modId}:local";
+            var remoteFullId = $"{modId}:remote-dot";
+            Assert.NotNull(CustomDnsResolvers.Find(localFullId));
+            Assert.NotNull(CustomDnsResolvers.Find(remoteFullId));
+
+            // 1. TunnelConfig.ResolveActiveModDns и аргументы супервизора для локального и внешнего резолвера.
+            var localSettings = new AppSettings
+            {
+                Mode = OperatingMode.Selective,
+                WarpEnabled = true,
+                DnsVia = DnsRoute.Auto,
+                ModDns = localFullId,
+            };
+            var resolvedLocal = TunnelConfig.ResolveActiveModDns(localSettings);
+            Assert.Equal(localFullId, resolvedLocal.Active?.Id);
+            Assert.Equal(53532, resolvedLocal.ReservedPort);
+            Assert.Equal(["my-dns.exe"], resolvedLocal.BypassProcessNames);
+            Assert.Contains("9.9.9.9", resolvedLocal.BypassIps);
+            Assert.Contains("dns.example.test", resolvedLocal.BypassDomains);
+
+            var localArgs = SupervisorHost.BuildArguments(localSettings);
+            Assert.DoesNotContain("--dns-via-auto", localArgs);
+            Assert.DoesNotContain("--dnscrypt", localArgs);
+
+            var remoteSettings = localSettings with { ModDns = remoteFullId };
+            var resolvedRemote = TunnelConfig.ResolveActiveModDns(remoteSettings);
+            Assert.Null(resolvedRemote.ReservedPort);
+            Assert.Contains("--dns-via-auto", SupervisorHost.BuildArguments(remoteSettings));
+
+            var desyncOnlyModDns = new AppSettings
+            {
+                Mode = OperatingMode.DesyncOnly,
+                DnsVia = DnsRoute.Direct,
+                ModDns = localFullId,
+            };
+            Assert.Contains("--dns-only", SupervisorHost.BuildArguments(desyncOnlyModDns));
+
+            // 2. PrepareActiveDnsResolver активирует только выбранный резолвер и регистрирует его службу в mods-services.json.
+            runtime.PrepareActiveDnsResolver(localFullId);
+            Assert.NotNull(dnsMod.LastLocalActive);
+            Assert.Equal("local", dnsMod.LastLocalActive!.Id);
+            Assert.Equal("127.0.0.1", dnsMod.LastLocalActive.Host);
+            Assert.Equal(53532, dnsMod.LastLocalActive.Port);
+            Assert.Null(dnsMod.LastRemoteActive);
+            Assert.True(File.Exists(stagedServices));
+            Assert.NotNull(runtime.LastStagedServicesSha256);
+            Assert.Single(JsonNode.Parse(File.ReadAllText(stagedServices))!.AsArray());
+
+            // 3. При переключении на обычный DNS (active = null) служба мода снимается через UnregisterSupervisorService.
+            runtime.PrepareActiveDnsResolver(null);
+            Assert.Null(dnsMod.LastLocalActive);
+            Assert.False(File.Exists(stagedServices));
+            Assert.Null(runtime.LastStagedServicesSha256);
+
+            // 4. Вкладка «DNS» описывает группу DnsGroup.Mod как «От модов».
+            var (groupTitle, groupCaption) = ResolverGroup.Describe(NetZapret.Proxy.DnsGroup.Mod);
+            Assert.Equal("От модов", groupTitle);
+            Assert.False(string.IsNullOrWhiteSpace(groupCaption));
+
+            // 5. Выключение мода снимает оба резолвера из реестра.
+            runtime.Disable(modId);
+            Assert.Null(CustomDnsResolvers.Find(localFullId));
+            Assert.Null(CustomDnsResolvers.Find(remoteFullId));
+            runtime.ShutdownAll();
+        }
+        finally
+        {
+            CustomDnsResolvers.UnregisterByMod(modId);
+            try { Directory.Delete(temp, recursive: true); } catch (Exception) { }
+        }
+    }
+
+    private sealed class StubDnsMod : IMod
+    {
+        public ModActiveDns? LastLocalActive { get; private set; }
+
+        public ModActiveDns? LastRemoteActive { get; private set; }
+
+        public void Initialize(IModContext context)
+        {
+            context.RegisterDnsResolver(new ModDnsResolver
+            {
+                Id = "local",
+                Name = "Мой локальный DNS",
+                Note = "свой кэш, шифрование",
+                Type = "udp",
+                Host = "127.0.0.1",
+                Port = 53532,
+                BypassProcessNames = ["my-dns.exe"],
+                BypassHosts = ["9.9.9.9", "dns.example.test"],
+                OnPrepareActive = active =>
+                {
+                    LastLocalActive = active;
+                    if (active is not null)
+                    {
+                        context.RegisterSupervisorService(new ModProcessServiceSpec
+                        {
+                            Name = "my-dns",
+                            ExecutablePath = "my-dns.exe",
+                            StartBeforeEngines = true,
+                            AllowThroughKillSwitch = true,
+                        });
+                    }
+                    else
+                    {
+                        context.UnregisterSupervisorService("my-dns");
+                    }
+                },
+            });
+
+            context.RegisterDnsResolver(new ModDnsResolver
+            {
+                Id = "remote-dot",
+                Name = "Мой DoT",
+                Type = "tls",
+                Host = "9.9.9.9",
+                Port = 853,
+                ServerName = "dns.quad9.net",
+                OnPrepareActive = active => LastRemoteActive = active,
+            });
+        }
+    }
 }

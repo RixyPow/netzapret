@@ -190,6 +190,12 @@ public static class AdapterDns
             return [];
         }
 
+        if (settings.ModDnsActive is { } modDns)
+        {
+            refusal = $"Выбран DNS-резолвер мода «{modDns.Name}» — в системный адаптер его не вписать.";
+            return [];
+        }
+
         var provider = DnsSurvey.ByAddress(settings.DnsServer);
         var addresses = provider?.Udp
             .Where(a => IPAddress.TryParse(a, out var ip) && ip.AddressFamily == AddressFamily.InterNetwork)
@@ -208,7 +214,7 @@ public static class AdapterDns
     /// <summary>IPv6-адреса обычного DNS у выбранного резолвера, если они есть.</summary>
     public static IReadOnlyList<string> ResolverAddressesV6(AppSettings settings)
     {
-        if (settings.UseRouterDns || settings.DnsCryptActive is not null)
+        if (settings.UseRouterDns || settings.DnsCryptActive is not null || settings.ModDnsActive is not null)
             return [];
 
         var provider = DnsSurvey.ByAddress(settings.DnsServer);

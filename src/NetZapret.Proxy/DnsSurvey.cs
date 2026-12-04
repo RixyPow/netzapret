@@ -77,6 +77,9 @@ public enum DnsGroup
 
     /// <summary>DNSCrypt и ODoH через <c>dnscrypt-proxy</c>.</summary>
     Encrypted,
+
+    /// <summary>Пользовательские DNS-резолверы, зарегистрированные активными модами.</summary>
+    Mod,
     Own,
 }
 

@@ -41,17 +41,20 @@ public static class DnsNow
 
         var resolver = settings.UseRouterDns ? $"роутер {settings.RouterDnsAddress}"
             : settings.DnsCryptActive is { } crypt ? DnsCrypt.Describe(crypt).Title + " через dnscrypt-proxy"
+            : settings.ModDnsActive is { } modDns ? $"{modDns.Name} (мод)"
             : DnsSpare.Describe(settings.DnsServer);
 
         var path = engine.Name == DnsEngine.ServiceName ? "движком, напрямую"
+            : settings.ModDnsActive is { IsLoopback: true } || settings.DnsCryptActive is not null || settings.UseRouterDns ? "напрямую"
             : settings.DnsVia == DnsRoute.Tunnel ? "через туннель"
             : "напрямую";
 
         var said = $"Сейчас: {resolver}, {path}.";
 
         // Выбран другой, а движок ещё со старым — сказать, у кого спрашивают на деле.
+        var expectedServer = settings.ModDnsActive?.Host ?? settings.DnsServer;
         if (!settings.UseRouterDns && settings.DnsCryptActive is null && engineResolver is { Length: > 0 }
-            && !string.Equals(engineResolver, settings.DnsServer, StringComparison.OrdinalIgnoreCase))
+            && !string.Equals(engineResolver, expectedServer, StringComparison.OrdinalIgnoreCase))
         {
             said = $"Сейчас: {DnsSpare.Describe(engineResolver)}, {path}; выбранный — после перезапуска движков.";
         }

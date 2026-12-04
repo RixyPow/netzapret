@@ -120,7 +120,8 @@ internal static class SupervisorHost
         if (settings.NeedsDesync)
             arguments += $" --preset \"{settings.PresetName}\"";
 
-        if (settings.NeedsProxy && !settings.UseRouterDns && settings.DnsCryptActive is null && settings.DnsVia == DnsRoute.Auto)
+        if (settings.NeedsProxy && !settings.UseRouterDns && settings.DnsCryptActive is null
+            && settings.ModDnsActive is not { IsLoopback: true } && settings.DnsVia == DnsRoute.Auto)
             arguments += " --dns-via-auto";
 
         // Резолвер движка — dnscrypt-proxy на петле: без движка он не нужен никому.

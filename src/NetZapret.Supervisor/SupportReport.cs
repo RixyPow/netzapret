@@ -374,6 +374,7 @@ public static class SupportReport
         text.AppendLine($"Перехват: {NetZapret.Zapret.PresetCapture.Word(settings.Capture)}; game filter: {YesNo(settings.GameFilter)}");
         text.AppendLine((settings.UseRouterDns ? $"DNS: роутер {settings.RouterDnsAddress}:53, UDP/LAN"
             : settings.DnsCryptActive is { } crypt ? $"DNS: {DnsCrypt.Describe(crypt).Title} (dnscrypt-proxy)"
+            : settings.ModDnsActive is { } modDns ? $"DNS: {modDns.Name} (мод, {modDns.ProtocolLabel} {modDns.EndpointDisplay})"
             : $"DNS: {settings.DnsServer}, {DnsRoutes.Word(settings.DnsVia)}"
               + (settings.SpareDnsServer is { } spare && settings.DnsVia != DnsRoute.Tunnel ? $", запасной {spare}" : string.Empty))
             + (settings.NeedsDnsEngine ? " (туннеля нет — отвечает движок без выхода)" : string.Empty));

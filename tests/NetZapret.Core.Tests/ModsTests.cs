@@ -1362,6 +1362,227 @@ public sealed class ModsTests : IDisposable
         Assert.False(Directory.Exists(modDir));
     }
 
+    [Fact]
+    public void CustomDnsResolversValidatesRegistersAndIntegratesWithSettingsCompilerDnsEngineAndDiagnostics()
+    {
+        const string modId = "test-dns-mod";
+
+        // 1. Валидация отклоняет некорректные параметры.
+        Assert.False(CustomDnsResolvers.TryRegister(modId, "bad id!", "Bad", null, "udp", "127.0.0.1", 53531, null, null, null, null, out _, out _));
+        Assert.False(CustomDnsResolvers.TryRegister(modId, "ok", "", null, "udp", "127.0.0.1", 53531, null, null, null, null, out _, out _));
+        Assert.False(CustomDnsResolvers.TryRegister(modId, "ok", "BadType", null, "socks5", "127.0.0.1", 53531, null, null, null, null, out _, out _));
+        Assert.False(CustomDnsResolvers.TryRegister(modId, "ok", "BadPort", null, "udp", "127.0.0.1", 70000, null, null, null, null, out _, out _));
+        Assert.False(CustomDnsResolvers.TryRegister(modId, "ok", "BadHost", null, "udp", "not a host", 53531, null, null, null, null, out _, out _));
+
+        try
+        {
+            // 2. Регистрация локального DNS-прокси (localhost нормализуется в 127.0.0.1) и внешнего DoT/DoQ.
+            Assert.True(CustomDnsResolvers.TryRegister(
+                modId,
+                "local-proxy",
+                "SmartDNS локальный",
+                "свой кэш, без утечек",
+                "udp",
+                "localhost",
+                53531,
+                null,
+                null,
+                ["smartdns.exe", "smartdns.exe"],
+                ["9.9.9.9", "https://dns.example.test/dns-query"],
+                out var local,
+                out var localErr), localErr);
+
+            Assert.NotNull(local);
+            Assert.Equal($"{modId}:local-proxy", local!.Id);
+            Assert.Equal("127.0.0.1", local.Host);
+            Assert.True(local.IsLoopback);
+            Assert.True(local.IsIpAddress);
+            Assert.Equal("UDP", local.ProtocolLabel);
+            Assert.Equal("127.0.0.1:53531", local.EndpointDisplay);
+            Assert.Equal(["smartdns.exe"], local.BypassProcessNames);
+
+            Assert.True(CustomDnsResolvers.TryRegister(
+                modId,
+                "remote-dot",
+                "Quad9 DoT (мод)",
+                "DoT по имени",
+                "tls",
+                "dns.quad9.net",
+                853,
+                "dns.quad9.net",
+                null,
+                null,
+                null,
+                out var remoteDot,
+                out var dotErr), dotErr);
+
+            Assert.NotNull(remoteDot);
+            Assert.False(remoteDot!.IsLoopback);
+            Assert.False(remoteDot.IsIpAddress);
+            Assert.Equal("DoT", remoteDot.ProtocolLabel);
+
+            // 3. Приоритет в AppSettings: UseRouterDns > DnsCrypt > ModDns > DnsServer.
+            var desyncWithMod = new AppSettings
+            {
+                Mode = OperatingMode.DesyncOnly,
+                DnsVia = DnsRoute.Direct,
+                ModDns = local.Id,
+            };
+            Assert.Equal(local.Id, desyncWithMod.ModDnsActive?.Id);
+            Assert.True(desyncWithMod.NeedsDnsEngine);
+
+            Assert.Null((desyncWithMod with { DnsCrypt = "dnscrypt" }).ModDnsActive);
+            Assert.Null((desyncWithMod with { UseRouterDns = true }).ModDnsActive);
+
+            // 4. DnsEngine.Compile для локального прокси мода (режим без туннеля):
+            //    remote = udp 127.0.0.1:53531, без remote-spare, процессы и хосты мода идут мимо TUN до hijack-dns.
+            var dnsOnly = DnsEngine.Compile(desyncWithMod, ["192.168.1.1/32"], new Dictionary<string, string>(), EngineKeys.Generate());
+            var dnsRoot = JsonNode.Parse(dnsOnly.Json)!.AsObject();
+            var dnsServers = dnsRoot["dns"]!["servers"]!.AsArray().OfType<JsonObject>().ToList();
+            var remoteNode = dnsServers.Single(s => (string?)s["tag"] == "remote");
+            Assert.Equal("udp", (string?)remoteNode["type"]);
+            Assert.Equal("127.0.0.1", (string?)remoteNode["server"]);
+            Assert.Equal(53531, (int?)remoteNode["server_port"]);
+            Assert.Null(remoteNode["detour"]);
+            Assert.DoesNotContain(dnsServers, s => (string?)s["tag"] == SingBoxOptions.DnsSpareTag);
+
+            var dnsRules = dnsRoot["route"]!["rules"]!.AsArray().OfType<JsonObject>().ToList();
+            int procIdx = dnsRules.FindIndex(r => r["process_name"] is JsonArray a && a.Any(x => (string?)x == "smartdns.exe"));
+            int ipIdx = dnsRules.FindIndex(r => r["ip_cidr"] is JsonArray a && a.Any(x => (string?)x == "9.9.9.9/32"));
+            int domIdx = dnsRules.FindIndex(r => r["domain"] is JsonArray a && a.Any(x => (string?)x == "dns.example.test"));
+            int hijackIdx = dnsRules.FindIndex(r => (string?)r["action"] == "hijack-dns");
+            Assert.True(hijackIdx > 0);
+            Assert.InRange(procIdx, 0, hijackIdx - 1);
+            Assert.InRange(ipIdx, 0, hijackIdx - 1);
+            Assert.InRange(domIdx, 0, hijackIdx - 1);
+            Assert.DoesNotContain(dnsRules, r => r["process_name"] is JsonArray a && a.Any(x => (string?)x == "dnscrypt-proxy.exe"));
+
+            // 5. SingBoxConfigCompiler для туннеля:
+            //    (а) локальный прокси (LocalDnsProxy = true) не создаёт dns-path/bootstrap/dnscrypt-proxy.exe;
+            //    (б) внешний DoT по имени добавляет tls.server_name, domain_resolver = bootstrap и detour = auto.
+            var dummyVless = new ProxyServer
+            {
+                Protocol = ProxyProtocol.Vless,
+                Tag = "Node-1",
+                Host = "198.51.100.10",
+                Port = 443,
+                Credential = "11111111-1111-1111-1111-111111111111",
+                Security = "tls",
+                Transport = "tcp",
+            };
+            var tunnelRules = new RuleSet { Operating = OperatingMode.ProxyAll, DefaultMode = RoutingMode.Proxy, Rules = [] };
+
+            var localCompiled = new SingBoxConfigCompiler().Compile(tunnelRules, [dummyVless], new SingBoxOptions
+            {
+                Scope = TunnelScope.Everything,
+                DnsServer = local.Host,
+                DnsServerType = local.Type,
+                DnsServerPort = local.Port,
+                LocalDnsProxy = true,
+                DnsViaAuto = true,
+                DirectProcessNames = local.BypassProcessNames,
+            });
+            var localRoot = JsonNode.Parse(localCompiled.Json)!.AsObject();
+            Assert.DoesNotContain(localRoot["outbounds"]!.AsArray().OfType<JsonObject>(), o => (string?)o["tag"] == SingBoxOptions.DnsPathTag);
+            Assert.Equal("remote", (string?)localRoot["route"]!["default_domain_resolver"]!["server"]);
+
+            var dotCompiled = new SingBoxConfigCompiler().Compile(tunnelRules, [dummyVless], new SingBoxOptions
+            {
+                Scope = TunnelScope.Everything,
+                DnsServer = remoteDot.Host,
+                DnsServerType = remoteDot.Type,
+                DnsServerPort = remoteDot.Port,
+                DnsServerName = remoteDot.ServerName,
+                DnsThroughTunnel = true,
+            });
+            var dotRoot = JsonNode.Parse(dotCompiled.Json)!.AsObject();
+            var dotServers = dotRoot["dns"]!["servers"]!.AsArray().OfType<JsonObject>().ToList();
+            var dotRemote = dotServers.Single(s => (string?)s["tag"] == "remote");
+            Assert.Equal("tls", (string?)dotRemote["type"]);
+            Assert.Equal("dns.quad9.net", (string?)dotRemote["server"]);
+            Assert.Equal(853, (int?)dotRemote["server_port"]);
+            Assert.Equal("dns.quad9.net", (string?)dotRemote["tls"]!["server_name"]);
+            Assert.Equal("bootstrap", (string?)dotRemote["domain_resolver"]);
+            Assert.Equal("auto", (string?)dotRemote["detour"]);
+            Assert.Contains(dotServers, s => (string?)s["tag"] == "bootstrap");
+
+            // 6. Если рядом с репозиторием есть sing-box.exe — прогоняем настоящий sing-box check на всех 3 конфигах.
+            if (FindRepoSingBox() is { } singBoxExe)
+            {
+                AssertSingBoxCheckPasses(singBoxExe, dnsOnly.Json, "mod-dns-only.json");
+                AssertSingBoxCheckPasses(singBoxExe, localCompiled.Json, "mod-dns-local-tunnel.json");
+                AssertSingBoxCheckPasses(singBoxExe, dotCompiled.Json, "mod-dns-dot-tunnel.json");
+            }
+
+            // 7. Диагностика, AdapterDns и DnsNow корректно описывают DNS мода.
+            Assert.Contains("SmartDNS локальный", DnsRoutes.Explain(desyncWithMod));
+            Assert.Empty(AdapterDns.ResolverAddresses(desyncWithMod, out var refusal));
+            Assert.NotNull(refusal);
+
+            var aliveState = new SupervisorState
+            {
+                SupervisorProcessId = Environment.ProcessId,
+                StartedAt = DateTimeOffset.UtcNow,
+                Services = [new ServiceState { Name = DnsEngine.ServiceName, Health = ServiceHealth.Healthy }],
+            };
+            var nowMatching = DnsNow.Describe(desyncWithMod, aliveState, "127.0.0.1");
+            Assert.Contains("SmartDNS локальный (мод)", nowMatching);
+            Assert.DoesNotContain("после перезапуска", nowMatching);
+
+            var nowStale = DnsNow.Describe(desyncWithMod, aliveState, "8.8.4.4");
+            Assert.Contains("после перезапуска", nowStale);
+        }
+        finally
+        {
+            CustomDnsResolvers.UnregisterByMod(modId);
+        }
+
+        // 8. После снятия регистрации мода настройки безопасно откатываются на обычный DNS.
+        var afterDisable = new AppSettings
+        {
+            Mode = OperatingMode.DesyncOnly,
+            DnsVia = DnsRoute.Direct,
+            ModDns = $"{modId}:local-proxy",
+        };
+        Assert.Null(afterDisable.ModDnsActive);
+        Assert.False(afterDisable.NeedsDnsEngine);
+    }
+
+    private static string? FindRepoSingBox()
+    {
+        for (var dir = new DirectoryInfo(AppContext.BaseDirectory); dir is not null; dir = dir.Parent)
+        {
+            var toolsDir = Path.Combine(dir.FullName, "tools");
+            if (!Directory.Exists(toolsDir))
+                continue;
+
+            var found = Directory.GetFiles(toolsDir, "sing-box.exe", SearchOption.AllDirectories).FirstOrDefault();
+            if (found is not null)
+                return found;
+        }
+
+        return null;
+    }
+
+    private void AssertSingBoxCheckPasses(string singBoxExe, string json, string fileName)
+    {
+        var path = Path.Combine(_root, fileName);
+        File.WriteAllText(path, json, new UTF8Encoding(false));
+
+        using var proc = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(singBoxExe, $"check -c \"{path}\"")
+        {
+            CreateNoWindow = true,
+            UseShellExecute = false,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+        })!;
+        var stdout = proc.StandardOutput.ReadToEnd();
+        var stderr = proc.StandardError.ReadToEnd();
+        proc.WaitForExit();
+
+        Assert.True(proc.ExitCode == 0, $"sing-box check отклонил {fileName}: {stderr} {stdout}");
+    }
+
     private static string FindRepoTheme(string id)
     {
         for (var dir = new DirectoryInfo(AppContext.BaseDirectory); dir is not null; dir = dir.Parent)
