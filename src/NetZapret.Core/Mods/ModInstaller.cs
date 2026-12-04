@@ -449,7 +449,8 @@ public static class ModInstaller
         string? modsDirectory = null,
         string? statePath = null,
         string? stagingRoot = null,
-        Func<string, bool>? skipId = null)
+        Func<string, bool>? skipId = null,
+        IDictionary<string, string>? failedById = null)
     {
         var modsRoot = Path.GetFullPath(modsDirectory ?? ModDiscovery.DefaultDirectory);
         CleanupStaleTrash(modsRoot);
@@ -474,10 +475,13 @@ public static class ModInstaller
             if (TryDeleteDirectoryAtomic(dir, out var deleteErr))
             {
                 next = next.WithoutMod(id);
+                failedById?.Remove(id);
                 log.Add($"удалён мод {id}");
             }
             else
             {
+                if (failedById is not null)
+                    failedById[id] = deleteErr ?? "файлы заняты";
                 log.Add($"не удалось удалить мод {id} (файлы заняты): {deleteErr}");
             }
         }
@@ -537,12 +541,15 @@ public static class ModInstaller
                 bool enableNow = pending.EnableAfterInstall
                     && (pending.Trust != ModTrust.Unverified || !inspected.RequiresTrustConfirmation);
                 next = next.WithInstalled(id, inspected.IntegritySha256, pending.Trust, enableNow);
+                failedById?.Remove(id);
                 log.Add($"применено обновление мода {id} ({inspected.Manifest?.Version})");
             }
             catch (Exception ex)
             {
                 // При временной блокировке файлов оставляем запись в PendingInstalls,
                 // чтобы следующий запуск повторил подмену, а не потерял обновление.
+                if (failedById is not null)
+                    failedById[id] = ex.Message;
                 log.Add($"ошибка отложенного обновления {id}: {ex.Message}");
             }
         }
@@ -673,63 +680,134 @@ public static class ModInstaller
     }
 
     /// <summary>
-    /// Атомарно заменяет содержимое папки мода новым, не трогая личную папку <c>data\</c>.
-    /// Если любой файл в <paramref name="targetDir"/> занят другим процессом,
-    /// исходная папка остаётся полностью нетронутой.
+    /// Атомарно заменяет содержимое папки мода новым, не перемещая саму папку
+    /// <paramref name="targetDir"/> и не трогая личную подпапку <c>data\</c>.
+    /// Если любой файл кода в <paramref name="targetDir"/> занят другим процессом,
+    /// все перенесённые файлы откатываются назад и папка остаётся нетронутой.
     /// </summary>
+    /// <remarks>
+    /// До 05.12 метод переименовывал всю папку <paramref name="targetDir"/> целиком через
+    /// <c>Directory.Move</c> и затем возвращал <c>data\</c> обратно. В Windows любой открытый
+    /// хэндл на подпапку <c>data\</c> (например, <c>sing-box</c> с локальным <c>rule_set</c> и
+    /// <c>ReadDirectoryChangesW</c> на <c>mods\&lt;id&gt;\data\</c>) запрещает переименование
+    /// родительской папки <c>mods\&lt;id&gt;\</c> с ошибкой <c>Access Denied</c>, даже когда сама
+    /// сборка <c>.dll</c> и <c>mod.json</c> полностью свободны. Замена на месте вне <c>data\</c>
+    /// позволяет обновлять моды при работающем обходе без единого разрыва VPN.
+    /// </remarks>
     private static void ReplacePreservingData(string sourceDir, string targetDir)
     {
         // Если целевая папка сама оказалась символической ссылкой, удаляем только ссылку, не заходя внутрь.
         if (Directory.Exists(targetDir) && ModDiscovery.IsReparsePoint(targetDir))
             Directory.Delete(targetDir, recursive: false);
 
+        if (!Directory.Exists(targetDir))
+        {
+            CopyDirectory(sourceDir, targetDir);
+            return;
+        }
+
         var parent = Path.GetDirectoryName(Path.GetFullPath(targetDir)) ?? Path.GetTempPath();
         var folderName = Path.GetFileName(targetDir.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar));
         var backupDir = Path.Combine(parent, $".replacing-{folderName}-{Guid.NewGuid():N}");
-        bool movedExisting = false;
+
+        var movedItems = new List<(string OriginalPath, string BackupPath, bool IsDirectory)>();
+        var copiedItems = new List<(string Path, bool IsDirectory)>();
 
         try
         {
-            if (Directory.Exists(targetDir))
+            // 1. Убираем во временный отстойник все старые файлы и подпапки мода, КРОМЕ data\.
+            //    Саму targetDir и подпапку data\ не перемещаем и не трогаем.
+            foreach (var entry in Directory.EnumerateFileSystemEntries(targetDir))
             {
-                // Directory.Move в Windows мгновенно откажет до изменения хоть одного файла,
-                // если .dll или .exe внутри targetDir удерживается работающим процессом.
-                Directory.Move(targetDir, backupDir);
-                movedExisting = true;
-            }
+                var name = Path.GetFileName(entry);
+                if (string.Equals(name, "data", StringComparison.OrdinalIgnoreCase))
+                    continue;
 
-            CopyDirectory(sourceDir, targetDir);
+                bool isDir = Directory.Exists(entry);
+                Directory.CreateDirectory(backupDir);
+                var backupPath = Path.Combine(backupDir, name);
 
-            if (movedExisting)
-            {
-                var oldData = Path.Combine(backupDir, "data");
-                if (Directory.Exists(oldData) && !ModDiscovery.IsReparsePoint(oldData))
+                if (isDir)
                 {
-                    var restoredData = Path.Combine(targetDir, "data");
-                    TryDeleteDirectorySafe(restoredData);
-                    Directory.Move(oldData, restoredData);
+                    if (ModDiscovery.IsReparsePoint(entry))
+                    {
+                        Directory.Delete(entry, recursive: false);
+                    }
+                    else
+                    {
+                        Directory.Move(entry, backupPath);
+                        movedItems.Add((entry, backupPath, true));
+                    }
                 }
-
-                TryDeleteDirectorySafe(backupDir);
-                movedExisting = false;
+                else
+                {
+                    File.Move(entry, backupPath);
+                    movedItems.Add((entry, backupPath, false));
+                }
             }
+
+            // 2. Копируем новые файлы и подпапки мода из распакованного архива (кроме data\).
+            foreach (var entry in Directory.EnumerateFileSystemEntries(sourceDir))
+            {
+                var name = Path.GetFileName(entry);
+                if (string.Equals(name, "data", StringComparison.OrdinalIgnoreCase))
+                    continue;
+
+                bool isDir = Directory.Exists(entry);
+                var destPath = Path.Combine(targetDir, name);
+
+                if (isDir)
+                {
+                    CopyDirectory(entry, destPath);
+                    copiedItems.Add((destPath, true));
+                }
+                else
+                {
+                    if (ModDiscovery.IsReparsePoint(entry))
+                        throw new InvalidOperationException("В файлах мода обнаружена символическая ссылка.");
+
+                    File.Copy(entry, destPath, overwrite: true);
+                    copiedItems.Add((destPath, false));
+                }
+            }
+
+            // 3. Обновление прошло — убираем резервную копию старых файлов.
+            TryDeleteDirectorySafe(backupDir);
+            movedItems.Clear();
         }
         catch
         {
-            // Откатываем прежнюю папку на место, если копирование не удалось.
-            if (movedExisting && Directory.Exists(backupDir))
+            // Откатываем частично скопированные новые элементы и возвращаем прежние на место.
+            foreach (var (path, isDir) in copiedItems)
             {
+                if (isDir)
+                    TryDeleteDirectorySafe(path);
+                else
+                    TryDeleteFile(path);
+            }
+
+            for (int i = movedItems.Count - 1; i >= 0; i--)
+            {
+                var (originalPath, backupPath, isDir) = movedItems[i];
                 try
                 {
-                    TryDeleteDirectorySafe(targetDir);
-                    if (!Directory.Exists(targetDir))
-                        Directory.Move(backupDir, targetDir);
+                    if (isDir)
+                    {
+                        if (Directory.Exists(backupPath) && !Directory.Exists(originalPath))
+                            Directory.Move(backupPath, originalPath);
+                    }
+                    else
+                    {
+                        if (File.Exists(backupPath) && !File.Exists(originalPath))
+                            File.Move(backupPath, originalPath);
+                    }
                 }
                 catch (Exception)
                 {
                 }
             }
 
+            TryDeleteDirectorySafe(backupDir);
             throw;
         }
     }

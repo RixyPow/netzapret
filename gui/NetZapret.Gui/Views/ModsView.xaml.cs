@@ -319,7 +319,8 @@ public partial class ModsView : UserControl
 
         if (RestartBanner.Visibility == Visibility.Visible)
         {
-            bool lockedByBackground = entries.Any(e => (e.PendingDelete || e.PendingInstall) && !e.LoadedInMemory);
+            bool lockedByBackground = entries.Any(e =>
+                (e.PendingDelete || e.PendingInstall) && (!e.LoadedInMemory || e.PendingError is not null));
             RestartBannerText.Text = lockedByBackground
                 ? "Файлы отложенного мода сейчас заняты работающим обходом. Остановите движки на «Главной» и нажмите «Обновить» (или перезапустите окно после остановки)."
                 : "Часть изменений загруженных модов применится после перезапуска окна. Работающий обход и соединения при этом не прервутся.";
@@ -516,9 +517,10 @@ public partial class ModsView : UserControl
 
         if (entry.PendingDelete)
         {
-            stateLabel = entry.LoadedInMemory ? "Удалится при перезапуске" : "Ожидает остановки движков";
+            bool blocked = !entry.LoadedInMemory || entry.PendingError is not null;
+            stateLabel = blocked ? "Ожидает остановки движков" : "Удалится при перезапуске";
             stateColor = "Warn";
-            if (!entry.LoadedInMemory)
+            if (blocked)
             {
                 note = "Файлы мода заняты работающим обходом. Остановите движки на «Главной» и нажмите «Обновить» или «Удалить» ещё раз.";
                 noteColor = "Warn";
@@ -526,11 +528,12 @@ public partial class ModsView : UserControl
         }
         else if (entry.PendingInstall)
         {
-            stateLabel = entry.LoadedInMemory ? "Обновится при перезапуске" : "Обновление ждёт остановки движков";
-            stateColor = "Accent";
-            if (!entry.LoadedInMemory)
+            bool blocked = !entry.LoadedInMemory || entry.PendingError is not null;
+            stateLabel = blocked ? "Обновление ждёт остановки движков" : "Обновится при перезапуске";
+            stateColor = blocked ? "Warn" : "Accent";
+            if (blocked)
             {
-                note = "Файлы мода заняты работающим обходом. Остановите движки на «Главной» и нажмите «Обновить».";
+                note = "Файлы мода заняты работающим обходом. Остановите движки на «Главной» и нажмите «Обновить» (или перезапустите окно после остановки).";
                 noteColor = "Warn";
             }
         }

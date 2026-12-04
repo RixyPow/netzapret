@@ -1363,6 +1363,62 @@ public sealed class ModsTests : IDisposable
     }
 
     [Fact]
+    public void PendingUpdateSucceedsWhileSingBoxWatchesAndReadsDataDirectoryWithoutTouchingData()
+    {
+        var modsDir = Path.Combine(_root, "mods");
+        var statePath = Path.Combine(_root, "config", "mods.json");
+        var staging = Path.Combine(_root, "runtime", "staging");
+
+        var v1Zip = CreateModZip(
+            "watch-v1.nzmod",
+            "watch-mod",
+            "1.0.0",
+            "Main.dll",
+            "dll-v1",
+            extraEntries: [("extra/old.txt", "old-extra")]);
+        var v2Zip = CreateModZip(
+            "watch-v2.nzmod",
+            "watch-mod",
+            "1.0.1",
+            "Main.dll",
+            "dll-v2",
+            extraEntries: [("extra/new.txt", "new-extra")]);
+
+        Assert.True(ModInstaller.InstallFromArchive(v1Zip, ModTrust.Official, false, true, null, modsDir, statePath, staging).Ok);
+
+        var modDir = Path.Combine(modsDir, "watch-mod");
+        var dataDir = Path.Combine(modDir, "data");
+        Directory.CreateDirectory(dataDir);
+        var srsPath = Path.Combine(dataDir, "rules.srs");
+        File.WriteAllText(srsPath, "binary-srs-data");
+
+        // Имитируем работающий sing-box с локальным rule_set:
+        // ReadDirectoryChangesW (FileSystemWatcher) на mods\<id>\data\ + открытый хэндл на файл внутри data\.
+        // В Windows это блокирует Directory.Move родительской папки mods\<id>\, но НЕ должно мешать обновлению мода.
+        using var watcher = new FileSystemWatcher(dataDir) { EnableRaisingEvents = true };
+        using var srsHandle = new FileStream(srsPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+
+        // 1. Ставим обновление v1.0.1 в отложенное (как для загруженного в окне мода).
+        var staged = ModInstaller.InstallFromArchive(v2Zip, ModTrust.Official, isCurrentlyLoaded: true, enableAfterInstall: true, null, modsDir, statePath, staging);
+        Assert.True(staged.Ok, staged.Message);
+        Assert.True(staged.RestartRequired);
+        Assert.True(ModsState.Load(statePath).PendingInstalls.ContainsKey("watch-mod"));
+
+        // 2. Имитируем перезапуск окна при работающем sing-box: ApplyPending должен обновиться с первого раза!
+        var failed = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        var log = ModInstaller.ApplyPending(modsDir, statePath, staging, failedById: failed);
+
+        Assert.Empty(failed);
+        Assert.Contains(log, l => l.Contains("применено обновление мода watch-mod (1.0.1)", StringComparison.Ordinal));
+        Assert.Empty(ModsState.Load(statePath).PendingInstalls);
+        Assert.Equal("1.0.1", ModDiscovery.InspectFolder(modDir, "watch-mod").Manifest?.Version);
+        Assert.Equal("dll-v2", File.ReadAllText(Path.Combine(modDir, "Main.dll")));
+        Assert.False(File.Exists(Path.Combine(modDir, "extra", "old.txt")));
+        Assert.Equal("new-extra", File.ReadAllText(Path.Combine(modDir, "extra", "new.txt")));
+        Assert.Equal("binary-srs-data", File.ReadAllText(srsPath));
+    }
+
+    [Fact]
     public void CustomDnsResolversValidatesRegistersAndIntegratesWithSettingsCompilerDnsEngineAndDiagnostics()
     {
         const string modId = "test-dns-mod";

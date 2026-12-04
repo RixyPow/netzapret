@@ -72,6 +72,9 @@ internal sealed record ModEntryState
 
     public required bool PendingInstall { get; init; }
 
+    /// <summary>Причина, по которой отложенное обновление/удаление не удалось применить при старте.</summary>
+    public string? PendingError { get; init; }
+
     public string? RuntimeError { get; init; }
 
     public IReadOnlyList<RegisteredModTab> Tabs { get; init; } = [];
@@ -118,6 +121,7 @@ internal sealed class ModRuntime
 
     private readonly object _loadedSync = new();
     private readonly Dictionary<string, LoadedMod> _loaded = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, string> _pendingFailures = new(StringComparer.OrdinalIgnoreCase);
     private readonly Lazy<ModAutomationHost> _automation;
     private IReadOnlyList<ModEntryState> _entries = [];
     private bool _prepared;
@@ -307,7 +311,15 @@ internal sealed class ModRuntime
 
         _prepared = true;
 
-        var pendingLog = ModInstaller.ApplyPending(_modsDirectory, _statePath, _stagingRoot);
+        var pendingFailed = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        var pendingLog = ModInstaller.ApplyPending(_modsDirectory, _statePath, _stagingRoot, failedById: pendingFailed);
+
+        lock (_loadedSync)
+        {
+            _pendingFailures.Clear();
+            foreach (var (id, err) in pendingFailed)
+                _pendingFailures[id] = err;
+        }
 
         foreach (var line in pendingLog)
             _log(line);
@@ -431,7 +443,27 @@ internal sealed class ModRuntime
         if (!hasUnloadedPending)
             return;
 
-        var pendingLogs = ModInstaller.ApplyPending(_modsDirectory, _statePath, _stagingRoot, skipId: IsLoadedInMemory);
+        var pendingFailed = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        lock (_loadedSync)
+        {
+            foreach (var (id, err) in _pendingFailures)
+                pendingFailed[id] = err;
+        }
+
+        var pendingLogs = ModInstaller.ApplyPending(
+            _modsDirectory,
+            _statePath,
+            _stagingRoot,
+            skipId: IsLoadedInMemory,
+            failedById: pendingFailed);
+
+        lock (_loadedSync)
+        {
+            _pendingFailures.Clear();
+            foreach (var (id, err) in pendingFailed)
+                _pendingFailures[id] = err;
+        }
+
         foreach (var line in pendingLogs)
             _log(line);
 
@@ -1490,6 +1522,11 @@ internal sealed class ModRuntime
                     HasSettingsView = loaded is { Active: true, HasSettingsView: true },
                     PendingDelete = state.PendingDeletes.Contains(mod.Id, StringComparer.OrdinalIgnoreCase),
                     PendingInstall = state.PendingInstalls.ContainsKey(mod.Id),
+                    PendingError = (state.PendingDeletes.Contains(mod.Id, StringComparer.OrdinalIgnoreCase)
+                        || state.PendingInstalls.ContainsKey(mod.Id))
+                        && _pendingFailures.TryGetValue(mod.Id, out var pendingErr)
+                            ? pendingErr
+                            : null,
                     RuntimeError = loaded?.RuntimeError,
                     Tabs = loaded is { Active: true } ? loaded.Tabs.ToList() : [],
                     PrimaryIcon = loaded is { Active: true }
