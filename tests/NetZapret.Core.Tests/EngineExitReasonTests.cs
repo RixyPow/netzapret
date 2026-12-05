@@ -202,4 +202,106 @@ public sealed class EngineExitReasonTests
         Assert.Contains("VALORANT-Win64-Shipping", playing.Describe());
         Assert.Contains("vgc", playing.Describe());
     }
+
+    [Theory]
+    [InlineData(5, "NZ-WD-005", true)]
+    [InlineData(87, "NZ-WD-087", true)]
+    [InlineData(577, "NZ-WD-577", true)]
+    [InlineData(654, "NZ-WD-654", true)]
+    [InlineData(1058, "NZ-WD-1058", true)]
+    [InlineData(1072, "NZ-WD-1072", true)]
+    [InlineData(1275, "NZ-WD-1275", true)]
+    [InlineData(1753, "NZ-WD-1753", true)]
+    [InlineData(unchecked((int)0x8032000A), "NZ-WD-WFP-INUSE", false)]
+    [InlineData(unchecked((int)0x80320009), "NZ-WD-WFP-INUSE", false)]
+    [InlineData(unchecked((int)0x80320001), "NZ-WD-WFP-LAYER", false)]
+    [InlineData(unchecked((int)0x80320003), "NZ-WD-WFP-LAYER", false)]
+    [InlineData(unchecked((int)0x80320004), "NZ-WD-WFP-LAYER", false)]
+    public void ExtendedWinDivertCodesAreDiagnosed(int exitCode, string expectedCode, bool expectedPermanent)
+    {
+        var diag = NetZapret.Zapret.WinDivertDriver.Diagnose(exitCode, fromDriver: true);
+        Assert.NotNull(diag);
+        Assert.Equal(expectedCode, diag.Code);
+        Assert.Equal(expectedPermanent, diag.Permanent);
+        Assert.False(string.IsNullOrWhiteSpace(diag.Advice));
+    }
+
+    /// <summary>
+    /// Защита от ложного диагноза кода 2/5/87: если winws2 не печатал «windivert: … error»,
+    /// отказ чтения списка или параметра не приписывается драйверу WinDivert.
+    /// </summary>
+    [Fact]
+    public void SmallExitCodesWithoutWinDivertLineAreNotMisdiagnosedAsDriverStuck()
+    {
+        Assert.Null(NetZapret.Zapret.WinDivertDriver.Diagnose(2, driverFilePresent: true, fromDriver: false));
+        Assert.Null(NetZapret.Zapret.WinDivertDriver.Diagnose(5, fromDriver: false));
+        Assert.Null(NetZapret.Zapret.WinDivertDriver.Diagnose(87, fromDriver: false));
+
+        var configErr = EngineErrors.DiagnoseWinws(2, "cannot open lists/missing.txt", driverFilePresent: true, fromDriver: false);
+        Assert.NotNull(configErr);
+        Assert.Equal("NZ-WD-CONFIG", configErr.Code);
+
+        var dupErr = EngineErrors.DiagnoseWinws(1, "A copy of winws2 is already running with the same filter");
+        Assert.NotNull(dupErr);
+        Assert.Equal("NZ-WD-DUP", dupErr.Code);
+    }
+
+    [Theory]
+    [InlineData("FATAL[0001] start service: start inbound/tun[tun-in]: configure tun interface: The driver could not be loaded because a previous version of the driver is still in memory.", "NZ-SB-WINTUN-MEM", true)]
+    [InlineData("FATAL[0000] start service: start inbound/tun[tun-in]: configure tun interface: Cannot create a file when that file already exists.", "NZ-SB-TUN-EXISTS", false)]
+    [InlineData("FATAL[0000] start service: start inbound/tun[tun-in]: configure tun interface: Access is denied.", "NZ-SB-WINTUN-LOAD", true)]
+    [InlineData("FATAL[0000] start service: listen tcp 127.0.0.1:9090: bind: Only one usage of each socket address is normally permitted.", "NZ-SB-PORT-INUSE", false)]
+    [InlineData("FATAL[0000] start service: listen tcp 127.0.0.1:9090: bind: An attempt was made to access a socket in a way forbidden by its access permissions.", "NZ-SB-PORT-FORBIDDEN", false)]
+    [InlineData("FATAL[0000] start service: open cache runtime/engine-cache.db: bbolt timeout", "NZ-SB-CACHE", false)]
+    [InlineData("FATAL[0000] start service: no available network interface", "NZ-SB-NO-IFACE", false)]
+    [InlineData("FATAL[0000] decode config: initialize outbound[2]: unknown outbound", "NZ-SB-CONFIG", true)]
+    public void SingBoxFatalCodesAreClassified(string fatal, string expectedCode, bool expectedPermanent)
+    {
+        var match = EngineErrors.DiagnoseSingBox(1, fatal);
+        Assert.NotNull(match);
+        Assert.Equal(expectedCode, match.Code);
+        Assert.Equal(expectedPermanent, match.Permanent);
+    }
+
+    [Fact]
+    public void SystemNtstatusAndAuxServiceCodesAreClassified()
+    {
+        var dll = EngineErrors.DiagnoseSystemExit(EngineErrors.StatusDllNotFound);
+        Assert.NotNull(dll);
+        Assert.Equal("NZ-SYS-DLL", dll.Code);
+        Assert.True(dll.Permanent);
+
+        var access = EngineErrors.DiagnoseSystemExit(EngineErrors.StatusAccessDenied);
+        Assert.NotNull(access);
+        Assert.Equal("NZ-SYS-ACCESS", access.Code);
+
+        var crash = EngineErrors.DiagnoseSystemExit(EngineErrors.StatusAccessViolation);
+        Assert.NotNull(crash);
+        Assert.Equal("NZ-SYS-CRASH", crash.Code);
+        Assert.Contains("0xC0000005", crash.Title);
+
+        Assert.Equal("-2144206838 (0x8032000A)", EngineErrors.FormatExitCode(NetZapret.Zapret.WinDivertDriver.FilterInUse));
+        Assert.Equal("433", EngineErrors.FormatExitCode(433));
+
+        var tgPort = EngineErrors.DiagnoseAuxService(TgWsProxyService.ServiceName, 1, "Error: os error 10048");
+        Assert.NotNull(tgPort);
+        Assert.Equal("NZ-PORT-INUSE", tgPort.Code);
+
+        var dnsPort = EngineErrors.DiagnoseAuxService(DnsCryptService.ServiceName, 1, "[FATAL] bind: forbidden by its access permissions");
+        Assert.NotNull(dnsPort);
+        Assert.Equal("NZ-PORT-FORBIDDEN", dnsPort.Code);
+
+        var dnsNoServer = EngineErrors.DiagnoseAuxService(DnsCryptService.ServiceName, 1, "[FATAL] No servers configured");
+        Assert.NotNull(dnsNoServer);
+        Assert.Equal("NZ-DNS-NO-SERVER", dnsNoServer.Code);
+
+        var statusWithCode = EngineHealth.Status(new ServiceState
+        {
+            Name = "winws2",
+            Health = ServiceHealth.Faulted,
+            LastError = "процесс завершился с кодом 1753",
+            LastErrorCode = "NZ-WD-1753",
+        });
+        Assert.Contains("[NZ-WD-1753]", statusWithCode);
+    }
 }

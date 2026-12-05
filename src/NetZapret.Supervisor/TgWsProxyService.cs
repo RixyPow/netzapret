@@ -95,6 +95,13 @@ public sealed class TgWsProxyService : SupervisedService
     /// <summary>Сколько ждать строки «Listening on», прежде чем судить по одному процессу.</summary>
     public static readonly TimeSpan ListenGrace = TimeSpan.FromSeconds(10);
 
+    protected override bool IsFailureLine(string line) =>
+        base.IsFailureLine(line)
+        || line.Contains("ERROR", StringComparison.Ordinal)
+        || line.Contains("Error:", StringComparison.OrdinalIgnoreCase)
+        || line.Contains("panicked at", StringComparison.OrdinalIgnoreCase)
+        || line.Contains("os error", StringComparison.OrdinalIgnoreCase);
+
     protected override void Observe(string line)
     {
         if (line.Contains(TgWsProxy.ListeningMarker, StringComparison.OrdinalIgnoreCase))

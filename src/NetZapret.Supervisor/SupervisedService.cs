@@ -111,6 +111,12 @@ public abstract class SupervisedService : IDisposable
 
     public string? LastError { get; protected set; }
 
+    /// <summary>Короткий стабильный код последней ошибки (<see cref="EngineErrors"/>).</summary>
+    public string? LastErrorCode { get; protected set; }
+
+    /// <summary>Код выхода процесса при последнем падении на старте.</summary>
+    public int? LastExitCode { get; protected set; }
+
     /// <summary>
     /// Что стоит знать о службе, которая работает; <c>null</c> — нечего.
     /// </summary>
@@ -237,6 +243,8 @@ public abstract class SupervisedService : IDisposable
         if (problem is not null)
         {
             LastError = problem;
+            LastErrorCode = EngineErrors.EngineMissing;
+            LastExitCode = null;
             return (false, false);
         }
 
@@ -247,6 +255,8 @@ public abstract class SupervisedService : IDisposable
         // её на место ставит OnReadyAsync.
         ForgetRunState();
         _fatal = null;
+        LastErrorCode = null;
+        LastExitCode = null;
         PermanentStartFailure = false;
 
         try
@@ -266,12 +276,14 @@ public abstract class SupervisedService : IDisposable
         catch (Exception ex)
         {
             LastError = ex.GetBaseException().Message;
+            LastErrorCode = EngineErrors.StartFailed;
             return (false, false);
         }
 
         if (Process is null)
         {
             LastError = "процесс не запустился";
+            LastErrorCode = EngineErrors.StartFailed;
             return (false, false);
         }
 
@@ -312,9 +324,14 @@ public abstract class SupervisedService : IDisposable
                 {
                 }
 
-                PermanentStartFailure = IsPermanentStartFailure(Process.ExitCode, _fatal);
-                LastError = ExitReason(Process.ExitCode, _fatal)
-                    + (Advice(Process.ExitCode, _fatal) is { } advice ? " — " + advice : string.Empty);
+                int exitCode = Process.ExitCode;
+                LastExitCode = exitCode;
+                var diagnosis = DiagnoseExit(exitCode, _fatal);
+                LastErrorCode = diagnosis?.Code;
+                PermanentStartFailure = diagnosis?.Permanent == true || IsPermanentStartFailure(exitCode, _fatal);
+                var advice = diagnosis?.Advice ?? Advice(exitCode, _fatal);
+                LastError = ExitReason(exitCode, _fatal)
+                    + (advice is not null ? " — " + advice : string.Empty);
                 return (false, true);
             }
 
@@ -329,6 +346,8 @@ public abstract class SupervisedService : IDisposable
                     continue;
 
                 LastError = null;
+                LastErrorCode = null;
+                LastExitCode = null;
                 await OnReadyAsync(cancellationToken);
                 return (true, false);
             }
@@ -337,6 +356,7 @@ public abstract class SupervisedService : IDisposable
         }
 
         LastError = "функциональная проверка не прошла за отведённое время";
+        LastErrorCode = EngineErrors.StartTimeout;
         return (false, false);
     }
 
@@ -400,6 +420,8 @@ public abstract class SupervisedService : IDisposable
     internal void Recovered()
     {
         LastError = null;
+        LastErrorCode = null;
+        LastExitCode = null;
         PermanentStartFailure = false;
     }
 
@@ -440,6 +462,10 @@ public abstract class SupervisedService : IDisposable
 
     /// <summary>Повторять ли старт до <see cref="SupervisorOptions.MaxRestarts"/> или остановиться раньше.</summary>
     protected virtual bool IsPermanentStartFailure(int exitCode, string? fatal) => false;
+
+    /// <summary>Полный разбор кода выхода и строки отказа в едином справочнике <see cref="EngineErrors"/>.</summary>
+    protected virtual EngineErrorMatch? DiagnoseExit(int exitCode, string? fatal) =>
+        EngineErrors.DiagnoseAuxService(Name, exitCode, fatal);
 
     /// <summary>
     /// Почему процесс вышел на старте — словами движка, а не одним кодом.
@@ -1192,13 +1218,17 @@ public sealed class SingBoxService : SupervisedService
             + "Поможет полная перезагрузка компьютера (именно «Перезагрузка», не «Завершение работы»)";
     }
 
+    protected override EngineErrorMatch? DiagnoseExit(int exitCode, string? fatal)
+    {
+        var vanguard = IsDriverStuckInMemory(fatal) ? Core.Diagnostics.VanguardScan.Detect() : null;
+        return EngineErrors.DiagnoseSingBox(exitCode, fatal, vanguard);
+    }
+
     protected override string? Advice(int exitCode, string? fatal) =>
-        IsDriverStuckInMemory(fatal)
-            ? ExplainFatal(fatal, Core.Diagnostics.VanguardScan.Detect())
-            : null;
+        DiagnoseExit(exitCode, fatal)?.Advice;
 
     protected override bool IsPermanentStartFailure(int exitCode, string? fatal) =>
-        IsDriverStuckInMemory(fatal);
+        DiagnoseExit(exitCode, fatal)?.Permanent == true;
 
     protected override void OnStopped()
     {
@@ -2603,19 +2633,28 @@ public sealed class WinwsService : SupervisedService
         line.StartsWith("windivert:", StringComparison.OrdinalIgnoreCase)
         && line.Contains("error", StringComparison.OrdinalIgnoreCase);
 
-    protected override bool IsFailureLine(string line) => base.IsFailureLine(line) || IsFailure(line);
+    protected override bool IsFailureLine(string line) =>
+        base.IsFailureLine(line) || IsFailure(line) || EngineErrors.IsWinwsConfigFailure(line);
 
-    protected override string? Advice(int exitCode, string? fatal)
+    protected override EngineErrorMatch? DiagnoseExit(int exitCode, string? fatal)
     {
+        bool fromDriver = NetZapret.Zapret.WinDivertDriver.IsDriverFailureLine(fatal);
         var nearby = exitCode == NetZapret.Zapret.WinDivertDriver.NoSuchDevice ? Nearby() : null;
-        bool driverPresent = exitCode == NetZapret.Zapret.WinDivertDriver.FileNotFound && DriverFilePresent();
-        var vanguard = driverPresent ? Core.Diagnostics.VanguardScan.Detect() : null;
+        bool driverPresent = exitCode == NetZapret.Zapret.WinDivertDriver.FileNotFound && fromDriver && DriverFilePresent();
+        var vanguard = (driverPresent
+            || exitCode is NetZapret.Zapret.WinDivertDriver.PriorUnloadFailed
+                or NetZapret.Zapret.WinDivertDriver.ServiceMarkedForDelete)
+            ? Core.Diagnostics.VanguardScan.Detect()
+            : null;
 
-        return NetZapret.Zapret.WinDivertDriver.Explain(exitCode, nearby, driverPresent, vanguard);
+        return EngineErrors.DiagnoseWinws(exitCode, fatal, nearby, driverPresent, vanguard, fromDriver);
     }
 
+    protected override string? Advice(int exitCode, string? fatal) =>
+        DiagnoseExit(exitCode, fatal)?.Advice;
+
     protected override bool IsPermanentStartFailure(int exitCode, string? fatal) =>
-        NetZapret.Zapret.WinDivertDriver.IsPermanentError(exitCode, DriverFilePresent());
+        DiagnoseExit(exitCode, fatal)?.Permanent == true;
 
     private bool DriverFilePresent()
     {

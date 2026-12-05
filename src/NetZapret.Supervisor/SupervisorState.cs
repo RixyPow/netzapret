@@ -166,6 +166,12 @@ public sealed record ServiceState
 
     public string? LastError { get; init; }
 
+    /// <summary>Короткий стабильный код последней ошибки (<see cref="EngineErrors"/>), например <c>NZ-WD-433</c>.</summary>
+    public string? LastErrorCode { get; init; }
+
+    /// <summary>Код выхода процесса при последнем падении на старте; <c>null</c>, если процесс не падал.</summary>
+    public int? LastExitCode { get; init; }
+
     /// <summary>Что стоит знать о работающей службе (SupervisedService.Remark); <c>null</c> — нечего.</summary>
     public string? Remark { get; init; }
 

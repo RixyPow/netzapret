@@ -244,6 +244,18 @@ public static class SupportReport
         if (ModsSummary(root) is { } mods)
             parts.Add(("mods.txt", mods));
 
+        // Сводка кодов ошибок по текущему состоянию и журналам отчёта: даже если
+        // пользователь уже перезагрузил ПК и движки сейчас здоровы, сбои из прошлых
+        // запусков и обновлений сразу видны в summary.txt и подробно — в errors.txt.
+        var errorLogs = parts.Where(p => IsErrorScanLog(p.Name));
+        var errorFindings = EngineErrors.ScanReport(state, tgState, errorLogs);
+        var errorSummary = EngineErrors.FormatSummaryBlock(errorFindings);
+
+        if (errorSummary.Length > 0)
+            parts[0] = (parts[0].Name, parts[0].Text + errorSummary);
+
+        parts.Insert(1, ("errors.txt", EngineErrors.FormatReport(state, tgState, errorFindings)));
+
         var folder = directory ?? At(root, DefaultDirectory);
         Directory.CreateDirectory(folder);
 
@@ -423,6 +435,13 @@ public static class SupportReport
 
                 text.AppendLine();
 
+                if (!string.IsNullOrWhiteSpace(service.LastErrorCode) || service.LastExitCode is not null)
+                {
+                    var codeText = !string.IsNullOrWhiteSpace(service.LastErrorCode) ? service.LastErrorCode : "неизвестный";
+                    var exitText = service.LastExitCode is { } ec ? $" (выход {EngineErrors.FormatExitCode(ec)})" : string.Empty;
+                    text.AppendLine($"    код ошибки: {codeText}{exitText}");
+                }
+
                 if (!string.IsNullOrWhiteSpace(service.LastError))
                     text.AppendLine($"    последняя ошибка: {service.LastError}");
 
@@ -451,6 +470,13 @@ public static class SupportReport
 
                 text.AppendLine();
 
+                if (!string.IsNullOrWhiteSpace(service.LastErrorCode) || service.LastExitCode is not null)
+                {
+                    var codeText = !string.IsNullOrWhiteSpace(service.LastErrorCode) ? service.LastErrorCode : "неизвестный";
+                    var exitText = service.LastExitCode is { } ec ? $" (выход {EngineErrors.FormatExitCode(ec)})" : string.Empty;
+                    text.AppendLine($"    код ошибки: {codeText}{exitText}");
+                }
+
                 if (!string.IsNullOrWhiteSpace(service.LastError))
                     text.AppendLine($"    последняя ошибка: {service.LastError}");
             }
@@ -460,6 +486,13 @@ public static class SupportReport
     }
 
     private static string YesNo(bool value) => value ? "да" : "нет";
+
+    private static bool IsErrorScanLog(string entryName) =>
+        entryName.EndsWith(".log", StringComparison.OrdinalIgnoreCase)
+        && !entryName.StartsWith("watch", StringComparison.OrdinalIgnoreCase)
+        && !entryName.StartsWith("youtube-tune", StringComparison.OrdinalIgnoreCase)
+        && !entryName.StartsWith("probe/", StringComparison.OrdinalIgnoreCase)
+        && !entryName.StartsWith("reach/", StringComparison.OrdinalIgnoreCase);
 
     /// <summary>Часть отчёта, которая может не собраться: тогда — почему, а не пропуск архива.</summary>
     /// <summary>Замер узлов видео YouTube текстом; срок — минута, чтобы отчёт не повис на сети.</summary>

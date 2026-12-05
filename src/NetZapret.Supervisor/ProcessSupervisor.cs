@@ -259,7 +259,8 @@ public sealed class ProcessSupervisor
         // 9090 держал PID 35440, о котором он не знал.
         await service.StopAsync(CancellationToken.None);
 
-        Log($"{service.Name}: не запустился — {service.LastError}");
+        var codeTag = !string.IsNullOrWhiteSpace(service.LastErrorCode) ? $"[{service.LastErrorCode}] " : string.Empty;
+        Log($"{service.Name}: не запустился — {codeTag}{service.LastError}");
 
         if (service.PermanentStartFailure && service.RestartCount >= PermanentFailureRetries)
         {
@@ -424,6 +425,8 @@ public sealed class ProcessSupervisor
             StartedAt = s.StartedAt,
             RestartCount = s.RestartCount,
             LastError = s.LastError,
+            LastErrorCode = s.LastErrorCode,
+            LastExitCode = s.LastExitCode,
             Remark = s.Remark,
             DnsNotice = s.DnsNotice,
             DnsDown = s.DnsDown,

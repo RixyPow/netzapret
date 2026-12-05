@@ -578,6 +578,104 @@ public sealed class SupportReportTests : IDisposable
         Assert.Contains("http=<учётка скрыта>@127.0.0.1:8080;https=<учётка скрыта>@127.0.0.1:8443", cleaned);
     }
 
+    /// <summary>
+    /// Коды ошибок из состояния служб и исторических журналов попадают в errors.txt и summary.txt
+    /// даже после восстановления движков, а обычные сетевые ERROR в sing-box не создают шума.
+    /// </summary>
+    [Fact]
+    public void ReportIncludesErrorCodesFromStateAndLogsAndRedactsSecrets()
+    {
+        var state = new SupervisorState
+        {
+            SupervisorProcessId = Environment.ProcessId,
+            StartedAt = DateTimeOffset.Now,
+            Services =
+            [
+                new ServiceState
+                {
+                    Name = "winws2",
+                    Health = ServiceHealth.Faulted,
+                    LastErrorCode = "NZ-WD-WFP-INUSE",
+                    LastExitCode = NetZapret.Zapret.WinDivertDriver.FilterInUse,
+                    LastError = "процесс завершился с кодом -2144206838: windivert: error opening filter",
+                },
+                new ServiceState
+                {
+                    Name = "sing-box",
+                    Health = ServiceHealth.Healthy,
+                },
+            ],
+        };
+        state.Save(Path.Combine(_root, "runtime", "supervisor.state.json"));
+
+        File.WriteAllText(Path.Combine(_root, "runtime", "sing-box.log"),
+            "ERROR[0012] connection: dial tcp 1.2.3.4:443: i/o timeout\n"
+            + $"FATAL[0015] start service: configure tun interface: The driver could not be loaded because a previous version of the driver is still in memory. {Subscription}\n");
+
+        File.WriteAllText(Path.Combine(_root, "runtime", "winws2.log"),
+            "windivert: error opening filter: The system cannot find the file specified.\n"
+            + "windivert: error opening filter: There are no more endpoints available from the endpoint mapper.\n");
+
+        File.WriteAllText(Path.Combine(_root, "runtime", "update.log"),
+            "2026/12/04 10:59:11 ERROR 32 (0x00000020) Copying File engines\\zapret\\exe\\Monkey64.sys\n");
+
+        File.WriteAllText(Path.Combine(_root, "runtime", "tg-ws-proxy.log"),
+            "Error: failed to bind 127.0.0.1:1443 (os error 10048)\n");
+
+        File.WriteAllText(Path.Combine(_root, "config", "netzapret.json"),
+            $"{{ \"SubscriptionUrl\": \"{Subscription}\" }}");
+
+        var result = SupportReport.Create("1.7.2 (1)", root: _root);
+
+        Assert.Contains("errors.txt", result.Files);
+
+        using var archive = ZipFile.OpenRead(result.Path);
+        using var summaryReader = new StreamReader(archive.GetEntry("summary.txt")!.Open(), Encoding.UTF8);
+        using var errorsReader = new StreamReader(archive.GetEntry("errors.txt")!.Open(), Encoding.UTF8);
+
+        var summary = summaryReader.ReadToEnd();
+        var errors = errorsReader.ReadToEnd();
+
+        Assert.Contains("код ошибки: NZ-WD-WFP-INUSE (выход -2144206838 (0x8032000A))", summary);
+        Assert.Contains("Коды ошибок в отчёте", summary);
+        Assert.Contains("[NZ-SB-WINTUN-MEM]", summary);
+        Assert.Contains("[NZ-WD-002]", summary);
+        Assert.Contains("[NZ-WD-1753]", summary);
+        Assert.Contains("[NZ-UPD-LOCKED]", summary);
+        Assert.Contains("[NZ-PORT-INUSE]", summary);
+
+        Assert.Contains("[NZ-WD-WFP-INUSE]", errors);
+        Assert.Contains("[NZ-SB-WINTUN-MEM]", errors);
+        Assert.Contains("[NZ-WD-002]", errors);
+        Assert.Contains("[NZ-WD-1753]", errors);
+        Assert.Contains("[NZ-UPD-LOCKED]", errors);
+        Assert.Contains("[NZ-PORT-INUSE]", errors);
+        Assert.DoesNotContain("i/o timeout", errors);
+        Assert.DoesNotContain("Zx9TOKEN", errors);
+        Assert.DoesNotContain("Zx9TOKEN", summary);
+    }
+
+    [Fact]
+    public void CleanReportStillWritesErrorsTxtWithoutNoise()
+    {
+        File.WriteAllText(Path.Combine(_root, "runtime", "winws2.log"), "windivert initialized. capture is started.\n");
+        File.WriteAllText(Path.Combine(_root, "runtime", "sing-box.log"), "INFO[0001] sing-box started\n");
+
+        var result = SupportReport.Create("1.7.2 (1)", root: _root);
+
+        Assert.Contains("errors.txt", result.Files);
+
+        using var archive = ZipFile.OpenRead(result.Path);
+        using var summaryReader = new StreamReader(archive.GetEntry("summary.txt")!.Open(), Encoding.UTF8);
+        using var errorsReader = new StreamReader(archive.GetEntry("errors.txt")!.Open(), Encoding.UTF8);
+
+        var summary = summaryReader.ReadToEnd();
+        var errors = errorsReader.ReadToEnd();
+
+        Assert.DoesNotContain("Коды ошибок в отчёте", summary);
+        Assert.Contains("Известных кодов ошибок в состоянии движков и журналах не найдено.", errors);
+    }
+
     private static string ReadAll(string zip)
     {
         using var archive = ZipFile.OpenRead(zip);

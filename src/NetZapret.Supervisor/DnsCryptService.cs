@@ -70,6 +70,11 @@ public sealed class DnsCryptService : SupervisedService
 
     private volatile bool _ready;
 
+    protected override bool IsFailureLine(string line) =>
+        base.IsFailureLine(line)
+        || line.Contains("[CRITICAL]", StringComparison.OrdinalIgnoreCase)
+        || line.Contains("bind:", StringComparison.OrdinalIgnoreCase);
+
     protected override void Observe(string line)
     {
         if (line.Contains(DnsCrypt.ReadyMarker, StringComparison.OrdinalIgnoreCase))

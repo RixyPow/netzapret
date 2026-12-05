@@ -1,0 +1,701 @@
+using System.Text;
+using System.Text.RegularExpressions;
+using NetZapret.Core.Diagnostics;
+using NetZapret.Zapret;
+
+namespace NetZapret.Supervisor;
+
+/// <summary>Распознанный код ошибки движка или системы.</summary>
+/// <param name="Code">Короткий стабильный код для окна, диагностики и отчёта (например, <c>NZ-SB-WINTUN-MEM</c>).</param>
+/// <param name="Title">Краткое название причины для сводки и <c>errors.txt</c>.</param>
+/// <param name="Advice">Понятное пояснение и что делать.</param>
+/// <param name="Permanent">Повторными перезапусками процесса не чинится — супервизору достаточно 1 повтора.</param>
+public sealed record EngineErrorMatch(string Code, string Title, string Advice, bool Permanent);
+
+/// <summary>Найденный код ошибки при разборе состояния и журналов отчёта.</summary>
+public sealed record ReportErrorFinding(
+    string Code,
+    string Title,
+    string Advice,
+    int Count,
+    IReadOnlyList<string> Sources,
+    string? Sample);
+
+/// <summary>
+/// Единый справочник и классификатор кодов ошибок движков для окна, диагностики и отчёта.
+/// </summary>
+/// <remarks>
+/// <para>
+/// Стабильный код вида <c>NZ-…</c> избавляет от гадания по сырым кодам Windows (вроде
+/// <c>-2144206838</c>, <c>-1073741515</c>, <c>1753</c>) и однотипному «код 1» у sing-box:
+/// один и тот же код попадает в состояние службы, «Диагностику», сводку <c>summary.txt</c>
+/// и сводку ошибок <c>errors.txt</c> в архиве отчёта.
+/// </para>
+/// <para>
+/// Историческое сканирование журналов в <see cref="ScanReport"/> позволяет увидеть сбой
+/// даже тогда, когда пользователь уже перезагрузил компьютер и снял отчёт после восстановления
+/// (как в отчёте 04.12 с Riot Vanguard: Wintun Code 38 + WinDivert код 2 + ERROR 32 в update.log).
+/// </para>
+/// </remarks>
+public static class EngineErrors
+{
+    public const string EngineMissing = "NZ-ENGINE-MISSING";
+    public const string StartFailed = "NZ-START-FAIL";
+    public const string StartTimeout = "NZ-START-TIMEOUT";
+
+    // Системные NTSTATUS-коды запуска/падения любого процесса Windows.
+    public const int StatusDllNotFound = unchecked((int)0xC0000135);
+    public const int StatusAccessDenied = unchecked((int)0xC0000022);
+    public const int StatusAccessViolation = unchecked((int)0xC0000005);
+    public const int StatusHeapCorruption = unchecked((int)0xC0000374);
+    public const int StatusStackBufferOverrun = unchecked((int)0xC0000409);
+
+    private static readonly Regex ExitCodeInLog = new(
+        @"процесс завершился с кодом (?<code>-?\d+)",
+        RegexOptions.Compiled | RegexOptions.CultureInvariant);
+
+    /// <summary>Форматирует код выхода процесса; для отрицательных NTSTATUS/HRESULT добавляет hex.</summary>
+    public static string FormatExitCode(int code) =>
+        code < 0 ? $"{code} (0x{unchecked((uint)code):X8})" : code.ToString();
+
+    /// <summary>Общие системные коды выхода процессов Windows (DLL, права, падения памяти).</summary>
+    public static EngineErrorMatch? DiagnoseSystemExit(int exitCode) => exitCode switch
+    {
+        StatusDllNotFound => new EngineErrorMatch(
+            "NZ-SYS-DLL",
+            "Отсутствует библиотека DLL (0xC0000135)",
+            "не хватает системной или локальной библиотеки DLL (например, WinDivert.dll, wintun.dll или компонентов Windows). "
+                + "Проверьте карантин антивируса, добавьте папку NetZapret в исключения Defender и распакуйте архив заново",
+            Permanent: true),
+
+        StatusAccessDenied => new EngineErrorMatch(
+            "NZ-SYS-ACCESS",
+            "Система или антивирус запретили запуск движка (0xC0000022)",
+            "Windows или антивирус заблокировали запуск исполняемого файла движка — добавьте папку NetZapret "
+                + "в исключения Defender и запускайте программу от имени администратора",
+            Permanent: true),
+
+        StatusAccessViolation or StatusHeapCorruption or StatusStackBufferOverrun => new EngineErrorMatch(
+            "NZ-SYS-CRASH",
+            $"Аварийное падение процесса движка (0x{unchecked((uint)exitCode):X8})",
+            "процесс движка аварийно завершился из-за ошибки памяти — попробуйте перезапустить движки; "
+                + "если повторяется, пришлите отчёт для разбора",
+            Permanent: false),
+
+        _ => null,
+    };
+
+    /// <summary>Распознаёт причину выхода <c>winws2</c>.</summary>
+    public static EngineErrorMatch? DiagnoseWinws(
+        int exitCode,
+        string? fatal,
+        IReadOnlyList<OtherBypass>? nearby = null,
+        bool driverFilePresent = false,
+        VanguardState? vanguard = null,
+        bool? fromDriver = null)
+    {
+        if (DiagnoseSystemExit(exitCode) is { } system)
+            return system;
+
+        if (fatal is not null && fatal.Contains("already running with the same filter", StringComparison.OrdinalIgnoreCase))
+        {
+            return new EngineErrorMatch(
+                "NZ-WD-DUP",
+                "WinDivert: уже запущена другая копия winws2 с тем же фильтром",
+                "рядом уже работает другой процесс winws2 с тем же фильтром перехвата — "
+                    + "остановите движки, закройте лишний winws2.exe в диспетчере задач (или Zapret GUI) и запустите снова",
+                Permanent: false);
+        }
+
+        bool isDriver = fromDriver ?? (fatal is null ? (bool?)null : WinDivertDriver.IsDriverFailureLine(fatal)) ?? true;
+
+        if (WinDivertDriver.Diagnose(exitCode, nearby, driverFilePresent, vanguard, isDriver) is { } wd)
+            return new EngineErrorMatch(wd.Code, wd.Title, wd.Advice, wd.Permanent);
+
+        if (fatal is not null && IsWinwsConfigFailure(fatal))
+        {
+            return new EngineErrorMatch(
+                "NZ-WD-CONFIG",
+                "winws2: ошибка пресета, списка или параметра запуска",
+                "winws2 не смог прочитать файл списка, Lua-модуль или параметр пресета — проверьте целостность "
+                    + "папки установки (или выберите встроенный пресет)",
+                Permanent: true);
+        }
+
+        return null;
+    }
+
+    /// <summary>Относится ли строка вывода winws2 к ошибке чтения списков, Lua или параметров.</summary>
+    public static bool IsWinwsConfigFailure(string line) =>
+        line.Contains("cannot open", StringComparison.OrdinalIgnoreCase)
+        || line.Contains("could not open", StringComparison.OrdinalIgnoreCase)
+        || line.Contains("error loading", StringComparison.OrdinalIgnoreCase)
+        || line.Contains("invalid option", StringComparison.OrdinalIgnoreCase)
+        || line.Contains("unrecognized option", StringComparison.OrdinalIgnoreCase)
+        || line.Contains("unknown option", StringComparison.OrdinalIgnoreCase)
+        || line.Contains("already running with the same filter", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>Распознаёт причину фатального выхода <c>sing-box</c>.</summary>
+    public static EngineErrorMatch? DiagnoseSingBox(int exitCode, string? fatal, VanguardState? vanguard = null)
+    {
+        if (DiagnoseSystemExit(exitCode) is { } system)
+            return system;
+
+        if (string.IsNullOrWhiteSpace(fatal))
+            return null;
+
+        if (SingBoxService.IsDriverStuckInMemory(fatal))
+        {
+            var advice = SingBoxService.ExplainFatal(fatal, vanguard)
+                ?? "драйвер туннеля Wintun застрял в памяти ядра — нужна полная перезагрузка компьютера";
+            return new EngineErrorMatch(
+                "NZ-SB-WINTUN-MEM",
+                "sing-box: драйвер Wintun застрял в памяти ядра (Code 38)",
+                advice,
+                Permanent: true);
+        }
+
+        if (fatal.Contains("Cannot create a file when that file already exists", StringComparison.OrdinalIgnoreCase))
+        {
+            return new EngineErrorMatch(
+                "NZ-SB-TUN-EXISTS",
+                "sing-box: адаптер TUN уже занят (Cannot create a file when that file already exists)",
+                "адаптер TUN ещё занят прежним процессом sing-box — остановите движки, проверьте в диспетчере задач "
+                    + "оставшийся sing-box.exe и запустите снова",
+                Permanent: false);
+        }
+
+        if (ContainsAny(fatal, "configure tun interface", "inbound/tun", "wintun"))
+        {
+            if (ContainsAny(fatal, "Access is denied", "blocked from loading", "digital signature",
+                "cannot find the file", "Failed to setup adapter", "The system cannot find"))
+            {
+                return new EngineErrorMatch(
+                    "NZ-SB-WINTUN-LOAD",
+                    "sing-box: не удалось поднять адаптер Wintun",
+                    "Windows не дала создать адаптер TUN (Wintun) — проверьте права администратора, наличие wintun.dll "
+                        + "в папке engines\\sing-box и исключения антивируса; если повторяется — перезагрузите компьютер",
+                    Permanent: true);
+            }
+        }
+
+        if (ContainsAny(fatal, "address already in use", "Only one usage of each socket address"))
+        {
+            return new EngineErrorMatch(
+                "NZ-SB-PORT-INUSE",
+                "sing-box: локальный порт уже занят другой программой",
+                "локальный порт туннеля (Clash API, прокси или DNS) занят другой программой — перезапустите движки "
+                    + "для подбора свободного порта или закройте конфликтующую программу",
+                Permanent: false);
+        }
+
+        if (fatal.Contains("forbidden by its access permissions", StringComparison.OrdinalIgnoreCase))
+        {
+            return new EngineErrorMatch(
+                "NZ-SB-PORT-FORBIDDEN",
+                "sing-box: порт зарезервирован Windows / Hyper-V / WinNAT (WSAEACCES)",
+                "выбранный локальный порт зарезервирован системой (Hyper-V / WinNAT / брандмауэр) — перезапустите "
+                    + "движки или смените порт в настройках",
+                Permanent: false);
+        }
+
+        if (ContainsAny(fatal, "open cache", "engine-cache.db", "bbolt"))
+        {
+            return new EngineErrorMatch(
+                "NZ-SB-CACHE",
+                "sing-box: ошибка файла кэша подставных адресов",
+                "файл runtime\\engine-cache.db занят или повреждён — остановите движки, удалите runtime\\engine-cache.db "
+                    + "и запустите снова",
+                Permanent: false);
+        }
+
+        if (ContainsAny(fatal, "no available network interface", "default interface not found"))
+        {
+            return new EngineErrorMatch(
+                "NZ-SB-NO-IFACE",
+                "sing-box: не найден активный сетевой адаптер",
+                "в системе нет активного сетевого подключения — проверьте Wi-Fi или кабель и запустите движки снова",
+                Permanent: false);
+        }
+
+        if (ContainsAny(fatal, "decode config", "parse config", "initialize outbound", "initialize inbound",
+            "initialize dns", "unknown outbound"))
+        {
+            return new EngineErrorMatch(
+                "NZ-SB-CONFIG",
+                "sing-box: ошибка конфигурации туннеля",
+                "sing-box отклонил собранный конфиг (чаще всего из-за неподдерживаемого параметра сервера подписки "
+                    + "или режима DNS) — проверьте вкладку VPN и DNS или пришлите отчёт",
+                Permanent: true);
+        }
+
+        return null;
+    }
+
+    /// <summary>Распознаёт общие причины выхода прочих служб (dnscrypt, tg-ws-proxy, моды).</summary>
+    public static EngineErrorMatch? DiagnoseAuxService(string serviceName, int exitCode, string? fatal)
+    {
+        if (DiagnoseSystemExit(exitCode) is { } system)
+            return system;
+
+        if (string.IsNullOrWhiteSpace(fatal))
+            return null;
+
+        if (ContainsAny(fatal, "address already in use", "Only one usage of each socket address", "os error 10048"))
+        {
+            return new EngineErrorMatch(
+                "NZ-PORT-INUSE",
+                $"{serviceName}: локальный порт уже занят (WSAEADDRINUSE)",
+                $"порт службы {serviceName} занят другой программой — освободите порт или смените его в настройках",
+                Permanent: false);
+        }
+
+        if (ContainsAny(fatal, "forbidden by its access permissions", "os error 10013"))
+        {
+            return new EngineErrorMatch(
+                "NZ-PORT-FORBIDDEN",
+                $"{serviceName}: порт зарезервирован Windows / Hyper-V (WSAEACCES)",
+                $"порт службы {serviceName} зарезервирован системой (Hyper-V / WinNAT) — смените порт в настройках",
+                Permanent: true);
+        }
+
+        if (string.Equals(serviceName, DnsCryptService.ServiceName, StringComparison.OrdinalIgnoreCase)
+            && ContainsAny(fatal, "No servers configured", "Unable to retrieve", "Failed to load", "cannot be resolved"))
+        {
+            return new EngineErrorMatch(
+                "NZ-DNS-NO-SERVER",
+                "dnscrypt-proxy: не удалось загрузить или проверить серверы DNS",
+                "dnscrypt-proxy не смог получить список или сертификаты серверов — проверьте доступ в сеть "
+                    + "или переключитесь на другой резолвер на вкладке DNS",
+                Permanent: false);
+        }
+
+        return null;
+    }
+
+    /// <summary>Краткое описание по коду ошибки (для кодов из состояния или журналов).</summary>
+    public static (string Title, string Advice) DescribeKnownCode(string code) => code switch
+    {
+        EngineMissing => (
+            "Не найден исполняемый файл движка",
+            "файл движка отсутствует в папке engines — проверьте карантин Defender и распакуйте архив заново"),
+        StartFailed => (
+            "Не удалось запустить процесс движка",
+            "Windows не дала стартовать процесс — проверьте права администратора и исключения антивируса"),
+        StartTimeout => (
+            "Движок не прошёл проверку готовности за отведённое время",
+            "служба запустилась, но не ответила вовремя — проверьте её журнал в отчёте"),
+        "NZ-UPD-LOCKED" => (
+            "Обновление: файл занят другим процессом (ERROR 32)",
+            "файл движка или драйвера удерживался во время подмены — остановите движки (или перезагрузите ПК) и обновите снова"),
+        "NZ-UPD-ACCESS" => (
+            "Обновление: отказано в доступе при замене файла (ERROR 5)",
+            "антивирус или нехватка прав помешали замене файлов — добавьте папку NetZapret в исключения Defender"),
+        "NZ-UPD-FAILED" => (
+            "Обновление завершилось с ошибкой",
+            "часть файлов не заменилась — подробности в update.log и update-failed.log"),
+        "NZ-GUI-CRASH" => (
+            "Необработанное исключение окна NetZapret",
+            "в logs/gui.log зафиксировано падение интерфейса — подробности в gui.log"),
+        _ => (code, string.Empty),
+    };
+
+    /// <summary>
+    /// Собирает список найденных кодов ошибок по состоянию надзора и выдержкам журналов отчёта.
+    /// </summary>
+    public static IReadOnlyList<ReportErrorFinding> ScanReport(
+        SupervisorState? state,
+        SupervisorState? tgState,
+        IEnumerable<(string Name, string Text)> logs)
+    {
+        var acc = new Dictionary<string, Accumulator>(StringComparer.OrdinalIgnoreCase);
+
+        void Record(string code, string title, string advice, string source, string? sample)
+        {
+            if (!acc.TryGetValue(code, out var bucket))
+            {
+                bucket = new Accumulator(code, title, advice);
+                acc[code] = bucket;
+            }
+            else
+            {
+                if (string.IsNullOrEmpty(bucket.Advice) && !string.IsNullOrEmpty(advice))
+                    bucket.Advice = advice;
+            }
+
+            bucket.Count++;
+            bucket.Sources.Add(source);
+            if (!string.IsNullOrWhiteSpace(sample))
+                bucket.Sample = TrimSample(sample);
+        }
+
+        // 1. Текущие ошибки из supervisor.state.json и tg-ws-proxy-state.json.
+        foreach (var (source, st) in new[] { ("supervisor.state.json", state), ("tg-ws-proxy-state.json", tgState) })
+        {
+            if (st is null)
+                continue;
+
+            foreach (var svc in st.Services)
+            {
+                if (string.IsNullOrWhiteSpace(svc.LastErrorCode) && string.IsNullOrWhiteSpace(svc.LastError))
+                    continue;
+
+                if (!string.IsNullOrWhiteSpace(svc.LastErrorCode))
+                {
+                    var (title, advice) = ResolveTitleAdvice(svc.LastErrorCode, svc.Name, svc.LastExitCode, svc.LastError);
+                    var sample = svc.LastExitCode is { } ec
+                        ? $"{svc.Name} (выход {FormatExitCode(ec)}): {svc.LastError}"
+                        : $"{svc.Name}: {svc.LastError}";
+                    Record(svc.LastErrorCode, title, advice, source, sample);
+                }
+                else if (DiagnoseFromText(svc.Name, svc.LastExitCode, svc.LastError!) is { } inferred)
+                {
+                    Record(inferred.Code, inferred.Title, inferred.Advice, source, $"{svc.Name}: {svc.LastError}");
+                }
+            }
+        }
+
+        // 2. Исторические ошибки из журналов отчёта (даже если после перезагрузки движки уже здоровы).
+        foreach (var (name, text) in logs)
+        {
+            if (string.IsNullOrEmpty(text))
+                continue;
+
+            var lower = name.ToLowerInvariant();
+            bool isUpdateFailed = lower == "update-failed.log";
+            bool foundSpecificInUpdateFailed = false;
+            string? firstUpdateFailedLine = null;
+
+            foreach (var raw in text.Split('\n'))
+            {
+                var line = raw.Trim();
+                if (line.Length == 0)
+                    continue;
+
+                if (isUpdateFailed && firstUpdateFailedLine is null)
+                    firstUpdateFailedLine = line;
+
+                var match = MatchLogLine(lower, line);
+                if (match is null)
+                    continue;
+
+                if (isUpdateFailed)
+                    foundSpecificInUpdateFailed = true;
+
+                Record(match.Code, match.Title, match.Advice, name, line);
+            }
+
+            if (isUpdateFailed && !foundSpecificInUpdateFailed && firstUpdateFailedLine is not null)
+            {
+                var (title, advice) = DescribeKnownCode("NZ-UPD-FAILED");
+                Record("NZ-UPD-FAILED", title, advice, name, firstUpdateFailedLine);
+            }
+        }
+
+        return acc.Values
+            .OrderByDescending(b => b.Sources.Any(s => s.EndsWith(".json", StringComparison.OrdinalIgnoreCase)))
+            .ThenByDescending(b => b.Count)
+            .ThenBy(b => b.Code, StringComparer.Ordinal)
+            .Select(b => new ReportErrorFinding(
+                b.Code,
+                b.Title,
+                b.Advice,
+                b.Count,
+                b.Sources.OrderBy(s => s, StringComparer.OrdinalIgnoreCase).ToList(),
+                b.Sample))
+            .ToList();
+    }
+
+    /// <summary>Форматирует подробный файл <c>errors.txt</c> для архива отчёта.</summary>
+    public static string FormatReport(
+        SupervisorState? state,
+        SupervisorState? tgState,
+        IReadOnlyList<ReportErrorFinding> findings)
+    {
+        var sb = new StringBuilder();
+        sb.AppendLine("Сводка кодов ошибок NetZapret");
+        sb.AppendLine();
+
+        var activeServices = (state?.Services ?? [])
+            .Concat(tgState?.Services ?? [])
+            .Where(s => s.Health != ServiceHealth.Healthy && (!string.IsNullOrWhiteSpace(s.LastErrorCode) || !string.IsNullOrWhiteSpace(s.LastError)))
+            .ToList();
+
+        if (activeServices.Count > 0)
+        {
+            sb.AppendLine("Текущие ошибки служб:");
+            foreach (var svc in activeServices)
+            {
+                var codePart = !string.IsNullOrWhiteSpace(svc.LastErrorCode) ? $"[{svc.LastErrorCode}] " : string.Empty;
+                var exitPart = svc.LastExitCode is { } ec ? $" (выход {FormatExitCode(ec)})" : string.Empty;
+                sb.AppendLine($"- {svc.Name} ({svc.Health}): {codePart}{svc.LastError ?? "без текста"}{exitPart}");
+            }
+
+            sb.AppendLine();
+        }
+
+        if (findings.Count == 0)
+        {
+            sb.AppendLine("Известных кодов ошибок в состоянии движков и журналах не найдено.");
+            return sb.ToString();
+        }
+
+        sb.AppendLine($"Распознанные коды ошибок (всего уникальных: {findings.Count}):");
+        sb.AppendLine();
+
+        foreach (var f in findings)
+        {
+            sb.AppendLine($"[{f.Code}] {f.Title}");
+            sb.AppendLine($"  Встретилось: {f.Count} ({string.Join(", ", f.Sources)})");
+
+            if (!string.IsNullOrWhiteSpace(f.Advice))
+                sb.AppendLine($"  Что значит: {f.Advice}");
+
+            if (!string.IsNullOrWhiteSpace(f.Sample))
+                sb.AppendLine($"  Пример строки: {f.Sample}");
+
+            sb.AppendLine();
+        }
+
+        return sb.ToString();
+    }
+
+    /// <summary>Короткий блок найденных кодов ошибок для <c>summary.txt</c>; пусто, если ошибок нет.</summary>
+    public static string FormatSummaryBlock(IReadOnlyList<ReportErrorFinding> findings)
+    {
+        if (findings.Count == 0)
+            return string.Empty;
+
+        var sb = new StringBuilder();
+        sb.AppendLine();
+        sb.AppendLine("Коды ошибок в отчёте (подробности — в errors.txt):");
+
+        foreach (var f in findings)
+            sb.AppendLine($"  [{f.Code}] {f.Title} ({f.Count}×: {string.Join(", ", f.Sources)})");
+
+        return sb.ToString();
+    }
+
+    private static (string Title, string Advice) ResolveTitleAdvice(string code, string serviceName, int? exitCode, string? lastError)
+    {
+        if (exitCode is { } ec)
+        {
+            EngineErrorMatch? match = serviceName switch
+            {
+                "winws2" => DiagnoseWinws(ec, lastError, driverFilePresent: true),
+                "sing-box" or Proxy.DnsEngine.ServiceName => DiagnoseSingBox(ec, lastError),
+                _ => DiagnoseAuxService(serviceName, ec, lastError),
+            };
+
+            if (match is not null && string.Equals(match.Code, code, StringComparison.OrdinalIgnoreCase))
+                return (match.Title, match.Advice);
+        }
+
+        if (!string.IsNullOrWhiteSpace(lastError) && MatchLogLine(serviceName, lastError) is { } fromText
+            && string.Equals(fromText.Code, code, StringComparison.OrdinalIgnoreCase))
+        {
+            return (fromText.Title, fromText.Advice);
+        }
+
+        return DescribeKnownCode(code);
+    }
+
+    internal static EngineErrorMatch? MatchLogLine(string logNameLower, string line)
+    {
+        // Обновления (update.log / update-failed.log)
+        if (logNameLower.StartsWith("update", StringComparison.Ordinal))
+        {
+            if (ContainsAny(line, "ERROR 32", "being used by another process", "занят другим процессом"))
+            {
+                var (t, a) = DescribeKnownCode("NZ-UPD-LOCKED");
+                return new EngineErrorMatch("NZ-UPD-LOCKED", t, a, Permanent: false);
+            }
+
+            if (ContainsAny(line, "ERROR 5", "Access is denied", "Отказано в доступе"))
+            {
+                var (t, a) = DescribeKnownCode("NZ-UPD-ACCESS");
+                return new EngineErrorMatch("NZ-UPD-ACCESS", t, a, Permanent: false);
+            }
+
+            if (line.Contains("Update failed", StringComparison.OrdinalIgnoreCase))
+            {
+                var (t, a) = DescribeKnownCode("NZ-UPD-FAILED");
+                return new EngineErrorMatch("NZ-UPD-FAILED", t, a, Permanent: false);
+            }
+
+            return null;
+        }
+
+        // Падения GUI (logs/gui.log)
+        if (logNameLower == "gui.log")
+        {
+            if (ContainsAny(line, "Exception", "Unhandled", "Необработанное"))
+            {
+                var (t, a) = DescribeKnownCode("NZ-GUI-CRASH");
+                return new EngineErrorMatch("NZ-GUI-CRASH", t, a, Permanent: false);
+            }
+
+            return null;
+        }
+
+        // Журнал winws2
+        if (logNameLower.StartsWith("winws2", StringComparison.Ordinal))
+        {
+            if (WinDivertDriver.IsDriverFailureLine(line))
+                return MatchWinDivertMessage(line);
+
+            if (line.Contains("already running with the same filter", StringComparison.OrdinalIgnoreCase))
+                return DiagnoseWinws(1, line);
+
+            if (IsWinwsConfigFailure(line))
+                return DiagnoseWinws(1, line);
+
+            return null;
+        }
+
+        // Журнал sing-box (или dns-only sing-box)
+        if (logNameLower.StartsWith("sing-box", StringComparison.Ordinal) || logNameLower == Proxy.DnsEngine.ServiceName)
+        {
+            // Обычные сетевые ошибки соединений (ERROR dial tcp …) не являются фатальными ошибками движка.
+            if (!line.Contains("FATAL", StringComparison.OrdinalIgnoreCase)
+                && !ContainsAny(line, "start service:", "configure tun interface:", "previous version of the driver is still in memory"))
+            {
+                return null;
+            }
+
+            return DiagnoseSingBox(1, line);
+        }
+
+        // Журнал dnscrypt-proxy
+        if (logNameLower.StartsWith("dnscrypt", StringComparison.Ordinal))
+        {
+            if (!ContainsAny(line, "[FATAL]", "[CRITICAL]", "FATAL", "bind:"))
+                return null;
+
+            return DiagnoseAuxService(DnsCryptService.ServiceName, 1, line);
+        }
+
+        // Журналы tg-ws-proxy и служб модов
+        if (logNameLower.StartsWith("tg-ws-proxy", StringComparison.Ordinal) || logNameLower.StartsWith("mods/", StringComparison.Ordinal))
+        {
+            var svc = logNameLower.StartsWith("tg-ws-proxy", StringComparison.Ordinal) ? TgWsProxyService.ServiceName : "mod";
+            return DiagnoseAuxService(svc, 1, line);
+        }
+
+        // Журнал supervisor.log: парсит коды выхода и фатальные строки служб.
+        if (logNameLower.StartsWith("supervisor", StringComparison.Ordinal))
+        {
+            if (line.Contains("функциональная проверка не прошла за отведённое время", StringComparison.OrdinalIgnoreCase))
+            {
+                var (t, a) = DescribeKnownCode(StartTimeout);
+                return new EngineErrorMatch(StartTimeout, t, a, Permanent: false);
+            }
+
+            if (WinDivertDriver.IsDriverFailureLine(line))
+                return MatchWinDivertMessage(line);
+
+            if (SingBoxService.IsDriverStuckInMemory(line)
+                || line.Contains("Cannot create a file when that file already exists", StringComparison.OrdinalIgnoreCase))
+            {
+                return DiagnoseSingBox(1, line);
+            }
+
+            var m = ExitCodeInLog.Match(line);
+            if (m.Success && int.TryParse(m.Groups["code"].Value, out int code))
+            {
+                if (DiagnoseSystemExit(code) is { } sys)
+                    return sys;
+
+                bool mentionsWinws = line.Contains("winws2", StringComparison.OrdinalIgnoreCase);
+                if (mentionsWinws)
+                    return DiagnoseWinws(code, line, driverFilePresent: true, fromDriver: WinDivertDriver.IsDriverFailureLine(line));
+
+                if (line.Contains("sing-box", StringComparison.OrdinalIgnoreCase)
+                    || line.Contains(Proxy.DnsEngine.ServiceName, StringComparison.OrdinalIgnoreCase))
+                {
+                    return DiagnoseSingBox(code, line);
+                }
+
+                var auxName = line.Contains(DnsCryptService.ServiceName, StringComparison.OrdinalIgnoreCase)
+                    ? DnsCryptService.ServiceName
+                    : line.Contains(TgWsProxyService.ServiceName, StringComparison.OrdinalIgnoreCase)
+                        ? TgWsProxyService.ServiceName
+                        : "служба";
+
+                return DiagnoseAuxService(auxName, code, line);
+            }
+        }
+
+        return null;
+    }
+
+    private static EngineErrorMatch? DiagnoseFromText(string serviceName, int? exitCode, string lastError)
+    {
+        int code = exitCode ?? 0;
+
+        if (string.Equals(serviceName, "winws2", StringComparison.OrdinalIgnoreCase))
+        {
+            return DiagnoseWinws(code, lastError, driverFilePresent: true,
+                fromDriver: WinDivertDriver.IsDriverFailureLine(lastError))
+                ?? (WinDivertDriver.IsDriverFailureLine(lastError) ? MatchWinDivertMessage(lastError) : null);
+        }
+
+        if (string.Equals(serviceName, "sing-box", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(serviceName, Proxy.DnsEngine.ServiceName, StringComparison.OrdinalIgnoreCase))
+        {
+            return DiagnoseSingBox(code, lastError);
+        }
+
+        return DiagnoseAuxService(serviceName, code, lastError);
+    }
+
+    private static EngineErrorMatch? MatchWinDivertMessage(string line)
+    {
+        int code = line switch
+        {
+            _ when ContainsAny(line, "cannot find the file specified", "не удается найти указанный файл") => WinDivertDriver.FileNotFound,
+            _ when ContainsAny(line, "Access is denied", "Отказано в доступе") => WinDivertDriver.AccessDenied,
+            _ when ContainsAny(line, "parameter is incorrect", "Параметр задан неверно") => WinDivertDriver.InvalidParameter,
+            _ when ContainsAny(line, "device which does not exist", "Указано несуществующее устройство") => WinDivertDriver.NoSuchDevice,
+            _ when ContainsAny(line, "digital signature", "цифровую подпись") => WinDivertDriver.InvalidImageHash,
+            _ when ContainsAny(line, "previous version of the driver is still in memory", "предыдущая версия драйвера") => WinDivertDriver.PriorUnloadFailed,
+            _ when ContainsAny(line, "service cannot be started", "disabled") => WinDivertDriver.ServiceDisabled,
+            _ when ContainsAny(line, "marked for deletion", "помечена для удаления") => WinDivertDriver.ServiceMarkedForDelete,
+            _ when ContainsAny(line, "blocked from loading", "заблокирована") => WinDivertDriver.DriverBlocked,
+            _ when ContainsAny(line, "no more endpoints available", "конечных точек") => WinDivertDriver.EndpointNotRegistered,
+            _ when ContainsAny(line, "referenced by other objects", "0x8032000a", "FWP_E_IN_USE", "already exists") => WinDivertDriver.FilterInUse,
+            _ when ContainsAny(line, "callout does not exist", "filter does not exist", "layer does not exist") => WinDivertDriver.CalloutNotFound,
+            _ => 0,
+        };
+
+        if (code == 0)
+            return null;
+
+        var diag = WinDivertDriver.Diagnose(code, driverFilePresent: true, fromDriver: true);
+        return diag is null ? null : new EngineErrorMatch(diag.Code, diag.Title, diag.Advice, diag.Permanent);
+    }
+
+    private static bool ContainsAny(string text, params string[] needles)
+    {
+        foreach (var needle in needles)
+        {
+            if (text.Contains(needle, StringComparison.OrdinalIgnoreCase))
+                return true;
+        }
+
+        return false;
+    }
+
+    private static string TrimSample(string line) =>
+        line.Length <= 220 ? line : line[..219] + "…";
+
+    private sealed class Accumulator(string code, string title, string advice)
+    {
+        public string Code { get; } = code;
+        public string Title { get; } = title;
+        public string Advice { get; set; } = advice;
+        public int Count { get; set; }
+        public HashSet<string> Sources { get; } = new(StringComparer.OrdinalIgnoreCase);
+        public string? Sample { get; set; }
+    }
+}

@@ -121,13 +121,15 @@ public static class EngineHealth
             return service.Remark is { Length: > 0 } remark ? $"{works} · {remark}" : works;
         }
 
+        var code = service.LastErrorCode is { Length: > 0 } c ? $"[{c}] " : string.Empty;
+
         var text = service.Health switch
         {
-            ServiceHealth.Degraded => service.LastError is { Length: > 0 } error ? error : "запущен, но не отвечает",
-            ServiceHealth.Dead => service.LastError is { Length: > 0 } died ? $"процесс умер: {died}" : "процесс умер",
+            ServiceHealth.Degraded => service.LastError is { Length: > 0 } error ? code + error : code + "запущен, но не отвечает",
+            ServiceHealth.Dead => service.LastError is { Length: > 0 } died ? $"процесс умер: {code}{died}" : $"процесс умер{(code.Length > 0 ? $": {code.TrimEnd()}" : string.Empty)}",
             ServiceHealth.Faulted => service.LastError is { Length: > 0 } last
-                ? $"не поднимается, попытки исчерпаны: {last}"
-                : "не поднимается: попытки перезапуска исчерпаны",
+                ? $"не поднимается, попытки исчерпаны: {code}{last}"
+                : $"не поднимается: попытки перезапуска исчерпаны{(code.Length > 0 ? $" ({code.TrimEnd()})" : string.Empty)}",
             _ => "остановлен",
         };
 

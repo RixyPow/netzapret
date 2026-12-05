@@ -950,6 +950,8 @@ public static class Doctor
 
         foreach (var service in state!.Services)
         {
+            var code = service.LastErrorCode is { Length: > 0 } c ? $"[{c}] " : string.Empty;
+
             lines.Add(service.Health switch
             {
                 ServiceHealth.Healthy => Ok($"{service.Name}: работает."),
@@ -957,14 +959,18 @@ public static class Doctor
                 // Самый коварный случай: процесс жив, а проверка не проходит.
                 // Назвать его «работает» значит уверять в исправности молчащей
                 // трубы.
-                ServiceHealth.Degraded => Warn($"{service.Name}: запущен, но не отвечает."),
-                ServiceHealth.Dead => Bad($"{service.Name}: процесс умер."),
+                ServiceHealth.Degraded => Warn(service.LastError is { Length: > 0 } err
+                    ? $"{service.Name}: {code}{err}"
+                    : $"{service.Name}: запущен, но не отвечает."),
+                ServiceHealth.Dead => Bad(service.LastError is { Length: > 0 } died
+                    ? $"{service.Name}: процесс умер — {code}{died}"
+                    : $"{service.Name}: процесс умер."),
 
                 // Попытки исчерпаны — поломка, и с причиной: до 22.10 здесь было
                 // «остановлен» оговоркой, а winws2 из обсуждения №33 шесть раз
                 // подряд падал с кодом 433, и «Диагностика» об этом молчала.
                 ServiceHealth.Faulted => Bad(service.LastError is { Length: > 0 } last
-                    ? $"{service.Name}: не поднимается — {last}"
+                    ? $"{service.Name}: не поднимается — {code}{last}"
                     : $"{service.Name}: не поднимается, попытки перезапуска исчерпаны."),
                 _ => Warn($"{service.Name}: остановлен."),
             });

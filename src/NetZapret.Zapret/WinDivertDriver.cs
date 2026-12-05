@@ -39,96 +39,230 @@ namespace NetZapret.Zapret;
 /// откладывает выгрузку, и новые открытия его устройства Windows отвергает.
 /// </para>
 /// </remarks>
+/// <summary>Распознанная ошибка драйвера WinDivert / WFP.</summary>
+/// <param name="Code">Короткий стабильный код для окна и отчёта (например, <c>NZ-WD-433</c>).</param>
+/// <param name="Title">Краткое название причины для сводки и <c>errors.txt</c>.</param>
+/// <param name="Advice">Понятное пояснение и совет для человека.</param>
+/// <param name="Permanent">Не чинится повторным запуском процесса — супервизору достаточно 1 повтора.</param>
+public sealed record WinDivertDiagnosis(string Code, string Title, string Advice, bool Permanent);
+
 public static class WinDivertDriver
 {
     /// <summary>Имена службы: нынешнее и исходное WinDivert.</summary>
     public static IReadOnlyList<string> ServiceNames { get; } = ["Monkey", "WinDivert"];
 
-    /// <summary>
-    /// Код выхода winws2, когда WinDivert вернул ERROR_FILE_NOT_FOUND (2):
-    /// «The system cannot find the file specified».
-    /// </summary>
-    /// <remarks>
-    /// Либо файл <c>Monkey64.sys</c> действительно удалён (антивирус), либо файл
-    /// на месте, но Windows не даёт открыть/перезагрузить драйвер — так бывает,
-    /// когда образ застрял в памяти ядра или заблокирован после запуска Riot Vanguard (04.12).
-    /// </remarks>
+    /// <summary>ERROR_FILE_NOT_FOUND (2): файл драйвера не найден или образ застрял в памяти ядра (04.12).</summary>
     public const int FileNotFound = 2;
 
-    /// <summary>
-    /// Код выхода winws2, когда WinDivert не открыл своё устройство:
-    /// ERROR_NO_SUCH_DEVICE, «A device which does not exist was specified».
-    /// </summary>
+    /// <summary>ERROR_ACCESS_DENIED (5): нет прав администратора или доступ к драйверу заблокирован.</summary>
+    public const int AccessDenied = 5;
+
+    /// <summary>ERROR_INVALID_PARAMETER (87): неверный синтаксис фильтра WinDivert.</summary>
+    public const int InvalidParameter = 87;
+
+    /// <summary>ERROR_NO_SUCH_DEVICE (433): устройство WinDivert недоступно (чаще всего занято другим обходом).</summary>
     public const int NoSuchDevice = 433;
 
+    /// <summary>ERROR_INVALID_IMAGE_HASH (577): Windows не проверила цифровую подпись драйвера.</summary>
+    public const int InvalidImageHash = 577;
+
+    /// <summary>ERROR_DRIVER_FAILED_PRIOR_UNLOAD (654): прежняя версия драйвера ещё в памяти ядра.</summary>
+    public const int PriorUnloadFailed = 654;
+
+    /// <summary>ERROR_SERVICE_DISABLED (1058): служба драйвера или базовая служба фильтрации отключена.</summary>
+    public const int ServiceDisabled = 1058;
+
+    /// <summary>ERROR_SERVICE_MARKED_FOR_DELETE (1072): служба драйвера помечена на удаление до перезагрузки.</summary>
+    public const int ServiceMarkedForDelete = 1072;
+
+    /// <summary>ERROR_DRIVER_BLOCKED (1275): загрузка драйвера заблокирована политикой Windows / HVCI.</summary>
+    public const int DriverBlocked = 1275;
+
+    /// <summary>EPT_S_NOT_REGISTERED (1753): остановлена или отключена системная служба базовой фильтрации (BFE).</summary>
+    public const int EndpointNotRegistered = 1753;
+
+    /// <summary>FWP_E_CALLOUT_NOT_FOUND (0x80320001): не найден callout фильтра WFP.</summary>
+    public const int CalloutNotFound = unchecked((int)0x80320001);
+
+    /// <summary>FWP_E_FILTER_NOT_FOUND (0x80320003): не найден объект фильтра WFP.</summary>
+    public const int FilterNotFound = unchecked((int)0x80320003);
+
+    /// <summary>FWP_E_LAYER_NOT_FOUND (0x80320004): не найден слой фильтра WFP.</summary>
+    public const int LayerNotFound = unchecked((int)0x80320004);
+
+    /// <summary>FWP_E_ALREADY_EXISTS (0x80320009): фильтр WFP с таким идентификатором уже существует.</summary>
+    public const int FilterAlreadyExists = unchecked((int)0x80320009);
+
     /// <summary>
-    /// Код выхода winws2, когда Windows не дала WinDivert открыть фильтр:
-    /// FWP_E_IN_USE (0x8032000A), «The object is referenced by other objects
-    /// so cannot be deleted» — объекты фильтрации Windows (WFP) ещё заняты.
+    /// FWP_E_IN_USE (0x8032000A): объекты фильтрации Windows (WFP) ещё заняты (обсуждение №47, 29.10).
     /// </summary>
-    /// <remarks>
-    /// Обсуждение №47 (29.10): посреди игры десинк упал, на «Главной» осталось
-    /// «процесс завершился с кодом -2144206838: windivert: error opening filter: …».
-    /// Это уже отказ при подъёме заново; почему winws2 упал в первый раз
-    /// и чем был занят фильтр, не установлено — отчёта нет.
-    /// </remarks>
     public const int FilterInUse = unchecked((int)0x8032000A);
 
-    /// <summary>
-    /// Отказ драйвера, который повторными перезапусками процесса не чинится:
-    /// файл <c>Monkey64.sys</c> на диске есть, но Windows не даёт его открыть (код 2).
-    /// </summary>
-    public static bool IsPermanentError(int exitCode, bool driverFilePresent) =>
-        exitCode == FileNotFound && driverFilePresent;
+    /// <summary>Принадлежит ли строка вывода winws2 именно ошибке открытия WinDivert.</summary>
+    public static bool IsDriverFailureLine(string? line) =>
+        line is not null
+        && line.Contains("windivert:", StringComparison.OrdinalIgnoreCase)
+        && line.Contains("error", StringComparison.OrdinalIgnoreCase);
 
-    /// <summary>Что значит код выхода winws2 и что делать; <c>null</c> — объяснения нет.</summary>
-    /// <remarks>
-    /// <para>
-    /// 433 (обсуждение №33, 22.10), FWP_E_IN_USE (№47, 29.10) и код 2 при наличии
-    /// <c>Monkey64.sys</c> (отчёт 04.12): сам код человеку ничего не говорит, а «Диагностика»
-    /// показывала про упавший winws2 одно «остановлен».
-    /// </para>
-    /// <para>
-    /// Найден рядом другой обход — он и назван, с процессом или службой
-    /// (владелец 24.10: «WinDivert занят другим обходом (GoodbyeDPI)»). У знакомого
-    /// владельца 22.10 так и было: работал goodbyedpi.exe, а его служба с
-    /// автозапуском подняла бы его снова после перезагрузки.
-    /// </para>
-    /// </remarks>
-    /// <param name="nearby">Чужие обходы рядом (<see cref="Core.Diagnostics.OtherBypassScan"/>).</param>
-    /// <param name="driverFilePresent">Лежит ли <c>Monkey64.sys</c> рядом с <c>winws2.exe</c> (для разбора кода 2).</param>
-    /// <param name="vanguard">Состояние Riot Vanguard (для подсказки при коде 2).</param>
-    public static string? Explain(
+    /// <summary>
+    /// Распознаёт код выхода winws2 как ошибку WinDivert/WFP; <c>null</c> — код неизвестен
+    /// или малый код (2/5/87) пришёл не от WinDivert (<paramref name="fromDriver"/> == <c>false</c>).
+    /// </summary>
+    public static WinDivertDiagnosis? Diagnose(
         int exitCode,
         IReadOnlyList<Core.Diagnostics.OtherBypass>? nearby = null,
         bool driverFilePresent = false,
-        Core.Diagnostics.VanguardState? vanguard = null)
+        Core.Diagnostics.VanguardState? vanguard = null,
+        bool? fromDriver = null)
     {
+        // Малые коды Win32 (2, 5, 87) пересекаются с обычными кодами выхода CLI-программ:
+        // если winws2 не печатал «windivert: … error», не приписываем отказ драйверу.
+        if (fromDriver == false && exitCode is FileNotFound or AccessDenied or InvalidParameter)
+            return null;
+
         if (exitCode == FileNotFound)
         {
             if (!driverFilePresent)
             {
-                return "файл драйвера WinDivert (Monkey64.sys) не найден — возможно, его удалил антивирус. "
-                    + "Добавьте папку программы в исключения Defender и распакуйте архив заново";
+                return new WinDivertDiagnosis(
+                    "NZ-WD-002",
+                    "WinDivert: не найден файл Monkey64.sys (код 2)",
+                    "файл драйвера WinDivert (Monkey64.sys) не найден — возможно, его удалил антивирус. "
+                        + "Добавьте папку программы в исключения Defender и распакуйте архив заново",
+                    Permanent: false);
             }
 
             if (vanguard?.Present == true)
             {
-                return "драйвер перехвата WinDivert (Monkey64.sys) на месте, но Windows не дала его открыть — "
-                    + "рядом обнаружен Riot Vanguard. После запуска Valorant античит может не давать "
-                    + "перезагрузить драйвер: нужна полная перезагрузка компьютера "
-                    + "(именно «Перезагрузка», не «Завершение работы»)";
+                return new WinDivertDiagnosis(
+                    "NZ-WD-002",
+                    "WinDivert: драйвер заблокирован в памяти / Riot Vanguard (код 2)",
+                    "драйвер перехвата WinDivert (Monkey64.sys) на месте, но Windows не дала его открыть — "
+                        + "рядом обнаружен Riot Vanguard. После запуска Valorant античит может не давать "
+                        + "перезагрузить драйвер: нужна полная перезагрузка компьютера "
+                        + "(именно «Перезагрузка», не «Завершение работы»)",
+                    Permanent: true);
             }
 
-            return "драйвер перехвата WinDivert (Monkey64.sys) на месте, но Windows не дала его открыть — "
-                + "прежняя копия драйвера могла застрять в памяти после остановки. "
-                + "Поможет полная перезагрузка компьютера (именно «Перезагрузка», не «Завершение работы»)";
+            return new WinDivertDiagnosis(
+                "NZ-WD-002",
+                "WinDivert: драйвер не открылся при наличии Monkey64.sys (код 2)",
+                "драйвер перехвата WinDivert (Monkey64.sys) на месте, но Windows не дала его открыть — "
+                    + "прежняя копия драйвера могла застрять в памяти после остановки. "
+                    + "Поможет полная перезагрузка компьютера (именно «Перезагрузка», не «Завершение работы»)",
+                Permanent: true);
         }
 
-        if (exitCode == FilterInUse)
+        if (exitCode == AccessDenied)
         {
-            return "Windows не дала драйверу перехвата WinDivert открыть фильтр: прежний ещё не освобождён. "
-                + "Остановите движки, подождите секунд десять и запустите снова; не поможет — перезагрузите компьютер";
+            return new WinDivertDiagnosis(
+                "NZ-WD-005",
+                "WinDivert: отказано в доступе (код 5)",
+                "нет доступа к драйверу перехвата WinDivert: убедитесь, что NetZapret запущен от имени "
+                    + "администратора, а антивирус не блокирует winws2.exe и Monkey64.sys",
+                Permanent: true);
+        }
+
+        if (exitCode == InvalidParameter)
+        {
+            return new WinDivertDiagnosis(
+                "NZ-WD-087",
+                "WinDivert: неверный фильтр перехвата (код 87)",
+                "WinDivert отклонил строку фильтра перехвата — проверьте выбранный пресет или пользовательский фильтр",
+                Permanent: true);
+        }
+
+        if (exitCode == InvalidImageHash)
+        {
+            return new WinDivertDiagnosis(
+                "NZ-WD-577",
+                "WinDivert: Windows отклонила подпись драйвера (код 577)",
+                "Windows не смогла проверить цифровую подпись Monkey64.sys — файл драйвера мог быть повреждён "
+                    + "или заблокирован политикой безопасности (Secure Boot). Перераспакуйте архив NetZapret "
+                    + "и перезагрузите компьютер",
+                Permanent: true);
+        }
+
+        if (exitCode == PriorUnloadFailed)
+        {
+            var hint = vanguard?.Present == true
+                ? "прежняя версия драйвера WinDivert застряла в памяти ядра — рядом обнаружен Riot Vanguard. "
+                    + "Нужна полная перезагрузка компьютера (именно «Перезагрузка», не «Завершение работы»)"
+                : "прежняя версия драйвера WinDivert осталась в памяти ядра и не выгрузилась. "
+                    + "Поможет полная перезагрузка компьютера (именно «Перезагрузка», не «Завершение работы»)";
+
+            return new WinDivertDiagnosis(
+                "NZ-WD-654",
+                "WinDivert: прежняя версия драйвера осталась в памяти (код 654)",
+                hint,
+                Permanent: true);
+        }
+
+        if (exitCode == ServiceDisabled)
+        {
+            return new WinDivertDiagnosis(
+                "NZ-WD-1058",
+                "WinDivert: служба драйвера или BFE отключена (код 1058)",
+                "служба драйвера Monkey/WinDivert или системная служба фильтрации Windows (BFE) отключена — "
+                    + "включите службу базовой фильтрации (BFE) и перезагрузите компьютер",
+                Permanent: true);
+        }
+
+        if (exitCode == ServiceMarkedForDelete)
+        {
+            var hint = vanguard?.Present == true
+                ? "служба драйвера WinDivert помечена на удаление, но прежний экземпляр ещё держится в памяти "
+                    + "(рядом обнаружен Riot Vanguard). Нужна полная перезагрузка компьютера "
+                    + "(именно «Перезагрузка», не «Завершение работы»)"
+                : "служба драйвера WinDivert помечена на удаление, но прежний экземпляр ещё держится в памяти. "
+                    + "Закройте сторонние обходы и сделайте полную перезагрузку компьютера "
+                    + "(именно «Перезагрузка», не «Завершение работы»)";
+
+            return new WinDivertDiagnosis(
+                "NZ-WD-1072",
+                "WinDivert: служба драйвера помечена на удаление (код 1072)",
+                hint,
+                Permanent: true);
+        }
+
+        if (exitCode == DriverBlocked)
+        {
+            return new WinDivertDiagnosis(
+                "NZ-WD-1275",
+                "WinDivert: загрузка драйвера заблокирована Windows (код 1275)",
+                "загрузка драйвера Monkey64.sys заблокирована системой безопасности Windows "
+                    + "(защита ядра / «Целостность памяти» HVCI, список уязвимых драйверов или антивирус)",
+                Permanent: true);
+        }
+
+        if (exitCode == EndpointNotRegistered)
+        {
+            return new WinDivertDiagnosis(
+                "NZ-WD-1753",
+                "WinDivert: остановлена служба базовой фильтрации BFE (код 1753)",
+                "в Windows остановлена или отключена «Служба базовой фильтрации» (BFE), без которой WinDivert "
+                    + "не работает — запустите службу BFE в services.msc и повторите запуск движков",
+                Permanent: true);
+        }
+
+        if (exitCode == FilterInUse || exitCode == FilterAlreadyExists)
+        {
+            return new WinDivertDiagnosis(
+                "NZ-WD-WFP-INUSE",
+                "WinDivert: фильтр WFP занят прежним запуском (0x8032000A/09)",
+                "Windows не дала драйверу перехвата WinDivert открыть фильтр: прежний ещё не освобождён. "
+                    + "Остановите движки, подождите секунд десять и запустите снова; не поможет — перезагрузите компьютер",
+                Permanent: false);
+        }
+
+        if (exitCode is CalloutNotFound or FilterNotFound or LayerNotFound)
+        {
+            return new WinDivertDiagnosis(
+                "NZ-WD-WFP-LAYER",
+                "WinDivert: отсутствует слой или callout WFP",
+                "драйвер WinDivert не нашёл нужный слой фильтрации Windows (WFP) — остановите движки, "
+                    + "подождите несколько секунд и запустите снова; если повторяется — перезагрузите компьютер",
+                Permanent: false);
         }
 
         if (exitCode != NoSuchDevice)
@@ -139,9 +273,13 @@ public static class WinDivertDriver
 
         if (running.Count == 0)
         {
-            return "драйвер перехвата WinDivert не открылся. Так бывает, когда рядом работает "
-                + "другой обход на WinDivert (GoodbyeDPI, Zapret) или драйвер завис после остановки: "
-                + "закройте другой обход, перезагрузите компьютер и запустите снова";
+            return new WinDivertDiagnosis(
+                "NZ-WD-433",
+                "WinDivert: устройство недоступно / занято другим обходом (код 433)",
+                "драйвер перехвата WinDivert не открылся. Так бывает, когда рядом работает "
+                    + "другой обход на WinDivert (GoodbyeDPI, Zapret) или драйвер завис после остановки: "
+                    + "закройте другой обход, перезагрузите компьютер и запустите снова",
+                Permanent: false);
         }
 
         var names = string.Join(", ", running.Select(b => b.Name).Distinct());
@@ -156,8 +294,27 @@ public static class WinDivertDriver
                 + "её стоит отключить";
         }
 
-        return text;
+        return new WinDivertDiagnosis(
+            "NZ-WD-433",
+            "WinDivert: устройство занято другим обходом (код 433)",
+            text,
+            Permanent: false);
     }
+
+    /// <summary>
+    /// Отказ драйвера, который повторными перезапусками процесса не чинится.
+    /// </summary>
+    public static bool IsPermanentError(int exitCode, bool driverFilePresent, bool? fromDriver = null) =>
+        Diagnose(exitCode, driverFilePresent: driverFilePresent, fromDriver: fromDriver)?.Permanent == true;
+
+    /// <summary>Что значит код выхода winws2 и что делать; <c>null</c> — объяснения нет.</summary>
+    public static string? Explain(
+        int exitCode,
+        IReadOnlyList<Core.Diagnostics.OtherBypass>? nearby = null,
+        bool driverFilePresent = false,
+        Core.Diagnostics.VanguardState? vanguard = null,
+        bool? fromDriver = null) =>
+        Diagnose(exitCode, nearby, driverFilePresent, vanguard, fromDriver)?.Advice;
 
     /// <summary>Процессы, которые держат драйвер: наш движок и движок Zapret GUI.</summary>
     public static IReadOnlyList<string> Users { get; } = ["winws2", "winws"];
