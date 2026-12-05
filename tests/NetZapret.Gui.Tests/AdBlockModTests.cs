@@ -264,7 +264,7 @@ public sealed class AdBlockModTests
         try
         {
             var root = FindRepoRoot();
-            var archivePath = Path.Combine(root, "docs", "mods", "adblock-1.0.1.nzmod");
+            var archivePath = Path.Combine(root, "docs", "mods", "adblock-1.0.2.nzmod");
             Assert.True(File.Exists(archivePath), $"Не найден архив мода: {archivePath}");
 
             var modsDir = Path.Combine(temp, "mods");
@@ -305,6 +305,28 @@ public sealed class AdBlockModTests
                 var doctor = runtime.RunDoctorChecks();
                 Assert.Contains(doctor, s => s.Title == "AdBlock (DNS)");
 
+                // Проверяем мост автоматизации модов (для MCP): 5 зарегистрированных действий.
+                var actions = runtime.ActiveAutomationActions.Where(a => a.ModId == "adblock").Select(a => a.Action.Id).ToHashSet();
+                Assert.Contains("status", actions);
+                Assert.Contains("check_domain", actions);
+                Assert.Contains("allow_domain", actions);
+                Assert.Contains("remove_allowed", actions);
+                Assert.Contains("set_enabled", actions);
+
+                var statusRes = runtime.InvokeAutomationActionAsync("adblock", "status", new Dictionary<string, string?>(), CancellationToken.None).GetAwaiter().GetResult();
+                Assert.True(statusRes.Ok, statusRes.Message);
+                Assert.NotNull(statusRes.DataJson);
+
+                var allowRes = runtime.InvokeAutomationActionAsync("adblock", "allow_domain", new Dictionary<string, string?> { ["domain"] = "example.test" }, CancellationToken.None).GetAwaiter().GetResult();
+                Assert.True(allowRes.Ok, allowRes.Message);
+
+                var checkRes = runtime.InvokeAutomationActionAsync("adblock", "check_domain", new Dictionary<string, string?> { ["domain"] = "sub.example.test" }, CancellationToken.None).GetAwaiter().GetResult();
+                Assert.True(checkRes.Ok, checkRes.Message);
+                Assert.Contains("AllowedByUserException", checkRes.DataJson);
+
+                var removeRes = runtime.InvokeAutomationActionAsync("adblock", "remove_allowed", new Dictionary<string, string?> { ["domain"] = "example.test" }, CancellationToken.None).GetAwaiter().GetResult();
+                Assert.True(removeRes.Ok, removeRes.Message);
+
                 runtime.ShutdownAll();
             });
         }
@@ -319,7 +341,7 @@ public sealed class AdBlockModTests
     {
         var root = FindRepoRoot();
         var catalogPath = Path.Combine(root, "mods", "catalog.json");
-        var archivePath = Path.Combine(root, "docs", "mods", "adblock-1.0.1.nzmod");
+        var archivePath = Path.Combine(root, "docs", "mods", "adblock-1.0.2.nzmod");
 
         Assert.True(File.Exists(catalogPath));
         Assert.True(File.Exists(archivePath));
@@ -327,6 +349,7 @@ public sealed class AdBlockModTests
         var mods = ModsCatalog.Parse(File.ReadAllText(catalogPath, Encoding.UTF8));
         var adblock = Assert.Single(mods, m => m.Id == "adblock");
 
+        Assert.Equal("1.0.2", adblock.Version);
         Assert.Equal(ModTrust.Official, adblock.Trust);
         Assert.Equal(ModManifest.CurrentApiVersion, adblock.ApiVersion);
         Assert.Equal("\uEA18", adblock.Icon);

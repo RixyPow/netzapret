@@ -1,0 +1,942 @@
+using System.Diagnostics;
+using System.IO;
+using System.Text;
+using System.Text.RegularExpressions;
+using NetZapret.Core;
+using NetZapret.Core.Mods;
+using NetZapret.Core.Rules;
+using NetZapret.Core.Services;
+using NetZapret.Core.Updates;
+using NetZapret.ModApi;
+using NetZapret.Proxy;
+using NetZapret.Supervisor;
+using NetZapret.Zapret;
+
+namespace NetZapret.Gui.Mods;
+
+internal sealed partial class ModAutomationHost
+{
+    private static readonly Regex HostsBackupNamePattern = new(
+        @"^hosts\.netzapret-\d{8}-\d{6}(-\d+)?\.bak$",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled);
+
+    // -------------------------------------------------------------------------
+    // Свои DNS-резолверы и DoH-посредники
+    // -------------------------------------------------------------------------
+
+    public IReadOnlyList<ModCustomDnsInfo> ListCustomDns() =>
+        CustomDns.Load()
+            .Select(p => new ModCustomDnsInfo(
+                p.Name,
+                p.Udp.Count > 0 ? p.Udp[0] : (p.TlsAddress ?? string.Empty),
+                p.Udp.Count > 1 ? p.Udp[1] : null,
+                p.TlsName,
+                p.DohPath,
+                p.Intermediary,
+                p.Note))
+            .ToList();
+
+    public async Task<ModActionResult> SaveCustomDnsAsync(
+        string? name,
+        string? address,
+        string? secondary = null,
+        string? dohName = null,
+        string? dohPath = null,
+        bool intermediary = false,
+        CancellationToken cancellationToken = default)
+    {
+        DnsProvider? provider;
+        string? problem;
+
+        if (intermediary && string.IsNullOrWhiteSpace(address))
+        {
+            (provider, problem) = await CustomDns
+                .BuildIntermediaryAsync(name, dohName, address: null, cancellationToken)
+                .ConfigureAwait(false);
+        }
+        else
+        {
+            (provider, problem) = CustomDns.Build(name, address, dohName, dohPath, secondary, intermediary);
+        }
+
+        if (provider is null)
+            return new ModActionResult(false, problem ?? "Не удалось разобрать параметры DNS-резолвера.");
+
+        CustomDns.Save(provider);
+        _log($"сохранён свой DNS «{provider.Name}» ({provider.Udp[0]}, intermediary={provider.Intermediary})");
+        return new ModActionResult(
+            true,
+            $"Свой DNS «{provider.Name}» ({provider.Udp[0]}"
+            + (provider.TlsName is not null ? $", DoH {provider.TlsName}{provider.DohPath}" : string.Empty)
+            + (provider.Intermediary ? ", посредник для пинов" : string.Empty)
+            + ") сохранён.",
+            NeedsRestart: false);
+    }
+
+    public ModActionResult RemoveCustomDns(string address)
+    {
+        var trimmed = address?.Trim() ?? string.Empty;
+        if (trimmed.Length == 0)
+            return new ModActionResult(false, "Не указан первичный IP-адрес удаляемого DNS-резолвера.");
+
+        if (!CustomDns.Remove(trimmed))
+            return new ModActionResult(false, $"Свой DNS с адресом «{trimmed}» не найден в config/dns.user.json.");
+
+        _log($"удалён свой DNS ({trimmed})");
+        return new ModActionResult(true, $"Свой DNS «{trimmed}» удалён.", NeedsRestart: false);
+    }
+
+    // -------------------------------------------------------------------------
+    // Бекапы hosts
+    // -------------------------------------------------------------------------
+
+    public IReadOnlyList<ModHostsBackupInfo> ListHostsBackups()
+    {
+        var dir = Path.GetDirectoryName(HostsFile.DefaultPath);
+        if (string.IsNullOrEmpty(dir) || !Directory.Exists(dir))
+            return [];
+
+        try
+        {
+            return Directory.EnumerateFiles(dir, "hosts.netzapret-*.bak", SearchOption.TopDirectoryOnly)
+                .Select(path => new FileInfo(path))
+                .Where(fi => HostsBackupNamePattern.IsMatch(fi.Name))
+                .OrderByDescending(fi => fi.LastWriteTimeUtc)
+                .Take(50)
+                .Select(fi => new ModHostsBackupInfo(fi.Name, fi.Length, fi.LastWriteTimeUtc))
+                .ToList();
+        }
+        catch (Exception)
+        {
+            return [];
+        }
+    }
+
+    public async Task<ModActionResult> RestoreHostsBackupAsync(
+        string fileName,
+        CancellationToken cancellationToken = default)
+    {
+        var cleanName = fileName?.Trim() ?? string.Empty;
+        if (!HostsBackupNamePattern.IsMatch(cleanName))
+            return new ModActionResult(false, "Некорректное имя файла резервной копии hosts. Ожидается формат hosts.netzapret-ГГГГММДД-ЧЧММСС.bak.");
+
+        var hostsPath = HostsFile.DefaultPath;
+        var dir = Path.GetDirectoryName(hostsPath);
+        if (string.IsNullOrEmpty(dir))
+            return new ModActionResult(false, "Не удалось определить каталог системного файла hosts.");
+
+        var sourcePath = Path.Combine(dir, cleanName);
+        if (!File.Exists(sourcePath))
+            return new ModActionResult(false, $"Резервная копия «{cleanName}» не найдена.");
+
+        try
+        {
+            string? safetyBackup = null;
+            if (File.Exists(hostsPath))
+            {
+                var stamp = DateTime.Now.ToString("yyyyMMdd-HHmmss");
+                safetyBackup = $"hosts.netzapret-{stamp}.bak";
+                var backupPath = Path.Combine(dir, safetyBackup);
+                for (int i = 2; File.Exists(backupPath); i++)
+                {
+                    safetyBackup = $"hosts.netzapret-{stamp}-{i}.bak";
+                    backupPath = Path.Combine(dir, safetyBackup);
+                }
+
+                File.Copy(hostsPath, backupPath, overwrite: false);
+            }
+
+            File.Copy(sourcePath, hostsPath, overwrite: true);
+            await HostsEditor.FlushDnsAsync().ConfigureAwait(false);
+            _log($"hosts восстановлен из {cleanName} (страховочная копия: {safetyBackup ?? "нет"})");
+            return new ModActionResult(
+                true,
+                $"Файл hosts восстановлен из «{cleanName}»"
+                + (safetyBackup is not null ? $" (предыдущее состояние сохранено в «{safetyBackup}»)." : ".")
+                + " Кэш DNS сброшен.",
+                NeedsRestart: true);
+        }
+        catch (Exception ex)
+        {
+            return new ModActionResult(false, "Не удалось восстановить hosts: " + ex.GetBaseException().Message);
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // Особые маршруты сервисов и расширенный SiteFixer
+    // -------------------------------------------------------------------------
+
+    public ModActionResult SetServicePartSpecialRoute(
+        string serviceOrList,
+        string? partName,
+        string special,
+        string? pin = null,
+        string? recipe = null)
+    {
+        if (string.IsNullOrWhiteSpace(serviceOrList))
+            return new ModActionResult(false, "Не указан сервис или список.");
+
+        var parsedSpecial = RouteSpecials.Parse(special);
+        if (parsedSpecial == RouteSpecial.None)
+            return new ModActionResult(false, $"Неизвестный особый маршрут «{special}». Доступно: service-pin, relay-pin, tg-proxy.");
+
+        var found = FindServicePart(serviceOrList, partName);
+        if (found is null)
+            return new ModActionResult(false, $"Сервис/часть «{serviceOrList}» {(partName is null ? "" : $"/ «{partName}» ")}не найдена в каталоге.");
+
+        var match = found.Value.Part.ByAddress ? MatchKind.IpSet : MatchKind.HostList;
+        return SetUserRule(new ModSetRuleRequest
+        {
+            Match = FormatMatchKind(match),
+            Value = found.Value.Part.List,
+            Mode = FormatRoutingMode(RouteSpecials.ModeOf(parsedSpecial)),
+            Special = RouteSpecials.Word(parsedSpecial),
+            Pin = pin,
+            Recipe = recipe,
+            Before = found.Value.Part.Within,
+        });
+    }
+
+    public async Task<ModSiteFixResult> FixSiteExtendedAsync(
+        string? hostOrUrl,
+        string? serviceOrList = null,
+        bool telegram = false,
+        bool apply = false,
+        CancellationToken cancellationToken = default)
+    {
+        if (telegram)
+        {
+            var tg = await SiteFixer.PickTelegramAsync(null, cancellationToken).ConfigureAwait(false);
+            return MapSiteFixResult(tg, applied: false);
+        }
+
+        if (string.IsNullOrWhiteSpace(serviceOrList))
+            return await FixSiteAsync(hostOrUrl ?? string.Empty, apply, cancellationToken).ConfigureAwait(false);
+
+        var found = FindServicePart(serviceOrList, partName: null);
+        if (found is null)
+        {
+            return new ModSiteFixResult(
+                hostOrUrl,
+                false,
+                null,
+                null,
+                null,
+                null,
+                null,
+                null,
+                false,
+                $"Сервис/список «{serviceOrList}» не найден в каталоге.",
+                null,
+                []);
+        }
+
+        var part = found.Value.Part;
+        var host = !string.IsNullOrWhiteSpace(hostOrUrl) ? hostOrUrl.Trim() : part.Probe;
+        if (string.IsNullOrWhiteSpace(host) && !part.ByAddress)
+        {
+            var zapretRoot = ZapretPaths.Discover()?.Root;
+            host = HostListReader.Read(part.List, zapretRoot, out _)
+                .FirstOrDefault(h => !string.IsNullOrWhiteSpace(h) && !h.Contains('*') && h.Contains('.'));
+        }
+
+        if (string.IsNullOrWhiteSpace(host))
+        {
+            return new ModSiteFixResult(
+                null,
+                false,
+                null,
+                null,
+                null,
+                null,
+                null,
+                null,
+                false,
+                $"Для части «{found.Value.ServiceName} / {part.Name}» нет домена для пробы — передайте host явно.",
+                null,
+                []);
+        }
+
+        var pick = await SiteFixer
+            .PickAsync(host, recipes: !part.ByAddress, null, cancellationToken, list: part.List)
+            .ConfigureAwait(false);
+
+        bool applied = false;
+        string? appliedMode = null;
+        bool needsRestart = pick.NeedsRestart;
+
+        if (apply)
+        {
+            if (pick.Special != RouteSpecial.None && RouteSpecials.Word(pick.Special) is { } specialWord)
+            {
+                var r = SetServicePartSpecialRoute(
+                    part.List,
+                    null,
+                    specialWord,
+                    pin: pick.PinSource,
+                    recipe: pick.RecipeId);
+                applied = r.Ok;
+                appliedMode = specialWord;
+                needsRestart = needsRestart || r.NeedsRestart;
+            }
+            else if (pick.Found is { } foundMode)
+            {
+                var r = SetServicePartRoute(part.List, null, FormatRoutingMode(foundMode), recipe: pick.RecipeId);
+                applied = r.Ok;
+                appliedMode = FormatRoutingMode(foundMode);
+                needsRestart = needsRestart || r.NeedsRestart;
+            }
+        }
+
+        return new ModSiteFixResult(
+            pick.Host,
+            applied,
+            appliedMode,
+            pick.Found is { } fm ? FormatRoutingMode(fm) : null,
+            pick.Recipe,
+            pick.RecipeId,
+            pick.Pinned,
+            pick.Ours,
+            needsRestart,
+            pick.Summary,
+            pick.Advice,
+            pick.Steps.Select(s => new ModSiteFixStepInfo(s.Path, s.Works, s.Detail, s.Recipe)).ToList());
+    }
+
+    // -------------------------------------------------------------------------
+    // Инспекция пресетов, winws2 --dry-run и управление файлами пресетов
+    // -------------------------------------------------------------------------
+
+    public ModPresetInspectResult InspectPreset(string? presetName = null, string? matchHost = null)
+    {
+        var settings = AppSettings.Load(AppSettings.DefaultPath);
+        var name = string.IsNullOrWhiteSpace(presetName)
+            ? (settings.PresetName ?? AppSettings.DefaultPresetName)
+            : presetName.Trim();
+
+        var path = ZapretPaths.FindPreset(name);
+        if (path is null)
+            return new ModPresetInspectResult(false, $"Пресет «{name}» не найден.", name, null, false, [], [], null, null);
+
+        try
+        {
+            var preset = new PresetReader().Load(path);
+            var zapretRoot = ZapretPaths.Discover()?.Root;
+            var missing = zapretRoot is not null ? WinwsCommandLine.FindMissingFiles(preset, zapretRoot) : [];
+            bool shipped = PresetFiles.Shipped(path);
+
+            var sections = preset.Sections
+                .Select((s, i) => new ModPresetSectionInfo(
+                    i + 1,
+                    string.IsNullOrWhiteSpace(s.Name) ? $"Секция #{i + 1}" : s.Name,
+                    s.HostListPaths,
+                    s.IpSetPaths,
+                    s.DesyncRecipes,
+                    s.IsPassThrough))
+                .ToList();
+
+            string? normalizedHost = null;
+            string? matchedSection = null;
+            if (!string.IsNullOrWhiteSpace(matchHost))
+            {
+                normalizedHost = SiteFixer.HostOf(matchHost) ?? matchHost.Trim().ToLowerInvariant();
+                if (normalizedHost.Length > 0)
+                {
+                    var match = PresetZones.Build(preset, zapretRoot).MatchFor(normalizedHost);
+                    matchedSection = match is null
+                        ? "ни одна секция пресета не ловит этот домен"
+                        : $"#{match.Ordinal} {match.Name}" + (match.IsPassThrough ? " (pass)" : match.Recipes.Count > 0 ? $" [{string.Join(", ", match.Recipes)}]" : string.Empty);
+                }
+            }
+
+            return new ModPresetInspectResult(
+                true,
+                $"Пресет «{preset.Name}»: секций {sections.Count}, отсутствующих списков {missing.Count}.",
+                preset.Name,
+                Path.GetFileName(path),
+                shipped,
+                missing,
+                sections,
+                normalizedHost,
+                matchedSection);
+        }
+        catch (Exception ex)
+        {
+            return new ModPresetInspectResult(false, "Ошибка разбора пресета: " + ex.GetBaseException().Message, name, Path.GetFileName(path), false, [], [], null, null);
+        }
+    }
+
+    public async Task<ModWinwsDryRunResult> DryRunWinwsAsync(
+        string? presetName = null,
+        CancellationToken cancellationToken = default)
+    {
+        var settings = AppSettings.Load(AppSettings.DefaultPath);
+        var name = string.IsNullOrWhiteSpace(presetName)
+            ? (settings.PresetName ?? AppSettings.DefaultPresetName)
+            : presetName.Trim();
+
+        var presetPath = ZapretPaths.FindPreset(name);
+        if (presetPath is null)
+            return new ModWinwsDryRunResult(false, -1, name, 0, $"Пресет «{name}» не найден.");
+
+        var zapret = ZapretPaths.Discover();
+        if (zapret is null || !File.Exists(zapret.ExecutablePath))
+            return new ModWinwsDryRunResult(false, -1, name, 0, "winws2.exe не найден — сухая проверка невозможна.");
+
+        if (ZapretPaths.IsFromMod(presetPath) && ModDiscovery.FindDangerousWinwsFlag(presetPath) is { } badFlag)
+            return new ModWinwsDryRunResult(false, -1, name, 0, $"Пресет мода отклонён: содержит запрещённый ключ {badFlag}.");
+
+        try
+        {
+            var preset = AddressSectionsOff.Strip(new PresetReader().Load(presetPath), AddressSectionsOff.Read(), out _);
+            preset = YoutubeAddon.Apply(preset, settings.Youtube);
+
+            var exclude = File.Exists(WinwsCommandLine.DefaultExcludeListPath)
+                ? Path.GetFullPath(WinwsCommandLine.DefaultExcludeListPath)
+                : null;
+            var keep = File.Exists(WinwsCommandLine.DefaultKeepListPath)
+                ? Path.GetFullPath(WinwsCommandLine.DefaultKeepListPath)
+                : null;
+            var own = OwnDesyncLists.Read();
+            var udpOff = UdpOffDesync.Read();
+            var lans = LocalNetworks.VirtualLans;
+
+            var built = WinwsCommandLine
+                .Build(preset, exclude, own, settings.GameFilter, null, null, udpOff, null, settings.Capture, keep, lans)
+                .ToList();
+            FakeChoice.Apply(built, Path.GetFileNameWithoutExtension(presetPath), settings.FakeSwaps);
+
+            var psi = new ProcessStartInfo
+            {
+                FileName = zapret.ExecutablePath,
+                WorkingDirectory = zapret.Root,
+                UseShellExecute = false,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+                CreateNoWindow = true,
+                StandardOutputEncoding = Encoding.UTF8,
+                StandardErrorEncoding = Encoding.UTF8,
+            };
+
+            psi.ArgumentList.Add("--dry-run");
+            foreach (var arg in built)
+                psi.ArgumentList.Add(arg);
+
+            using var proc = Process.Start(psi);
+            if (proc is null)
+                return new ModWinwsDryRunResult(false, -1, name, built.Count, "Не удалось запустить winws2.exe.");
+
+            using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            timeoutCts.CancelAfter(TimeSpan.FromSeconds(12));
+
+            var stdoutTask = proc.StandardOutput.ReadToEndAsync(timeoutCts.Token);
+            var stderrTask = proc.StandardError.ReadToEndAsync(timeoutCts.Token);
+
+            try
+            {
+                await proc.WaitForExitAsync(timeoutCts.Token).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException)
+            {
+                try { proc.Kill(entireProcessTree: true); } catch (Exception) { }
+                return new ModWinwsDryRunResult(false, -1, name, built.Count, "Таймаут winws2 --dry-run (12 с).");
+            }
+
+            var combined = (await stdoutTask.ConfigureAwait(false)) + "\n" + (await stderrTask.ConfigureAwait(false));
+            var scrubbed = LogSecrets.Scrub(combined.Trim());
+            if (scrubbed.Length > 12_000)
+                scrubbed = scrubbed[..12_000] + "\n… (вывод обрезан)";
+
+            return new ModWinwsDryRunResult(proc.ExitCode == 0, proc.ExitCode, name, built.Count, scrubbed);
+        }
+        catch (Exception ex)
+        {
+            return new ModWinwsDryRunResult(false, -1, name, 0, "Ошибка запуска winws2 --dry-run: " + LogSecrets.Scrub(ex.GetBaseException().Message));
+        }
+    }
+
+    public ModActionResult ManagePresetFile(string action, string presetName, string? newName = null)
+    {
+        if (string.IsNullOrWhiteSpace(presetName))
+            return new ModActionResult(false, "Не указано имя исходного пресета.");
+
+        var sourcePath = ZapretPaths.FindPreset(presetName.Trim());
+        if (sourcePath is null)
+            return new ModActionResult(false, $"Пресет «{presetName}» не найден.");
+
+        var presetDir = ZapretPaths.PresetDirectory;
+        var key = (action ?? string.Empty).Trim().ToLowerInvariant();
+
+        try
+        {
+            switch (key)
+            {
+                case "duplicate" or "copy":
+                {
+                    var targetName = string.IsNullOrWhiteSpace(newName)
+                        ? PresetFiles.CopyName(presetDir, Path.GetFileNameWithoutExtension(sourcePath))
+                        : newName.Trim();
+
+                    var file = PresetFiles.DuplicateFromPath(sourcePath, presetDir, targetName);
+                    _log($"пресет «{presetName}» скопирован в «{file}»");
+                    return new ModActionResult(true, $"Создана копия пресета: «{Path.GetFileNameWithoutExtension(file)}» ({file}).", NeedsRestart: false);
+                }
+                case "rename":
+                {
+                    if (string.IsNullOrWhiteSpace(newName))
+                        return new ModActionResult(false, "Для переименования пресета укажите newName.");
+
+                    if (ZapretPaths.IsFromMod(sourcePath))
+                        return new ModActionResult(false, "Пресет из папки мода нельзя переименовать — сделайте копию (duplicate).");
+
+                    var oldName = Path.GetFileNameWithoutExtension(sourcePath);
+                    var dir = Path.GetDirectoryName(sourcePath)!;
+                    var file = PresetFiles.Rename(dir, Path.GetFileName(sourcePath), newName.Trim());
+                    var finalName = Path.GetFileNameWithoutExtension(file);
+
+                    var settings = AppSettings.Load(AppSettings.DefaultPath);
+                    var renamedSettings = PresetFiles.Renamed(settings, oldName, finalName);
+                    if (!Equals(renamedSettings, settings))
+                        renamedSettings.Save(AppSettings.DefaultPath);
+
+                    _log($"пресет «{oldName}» переименован в «{finalName}»");
+                    return new ModActionResult(true, $"Пресет «{oldName}» переименован в «{finalName}».", NeedsRestart: false);
+                }
+                default:
+                    return new ModActionResult(false, $"Неизвестное действие «{action}». Доступно: duplicate, rename.");
+            }
+        }
+        catch (Exception ex)
+        {
+            return new ModActionResult(false, ex.GetBaseException().Message);
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // Живой туннель через Clash API (без залпов к продавцам)
+    // -------------------------------------------------------------------------
+
+    public async Task<ModLiveTunnelState> GetLiveTunnelStateAsync(CancellationToken cancellationToken = default)
+    {
+        var state = SupervisorState.Load(SupervisorState.DefaultPath);
+        if (state is null || !state.IsSupervisorAlive())
+            return new ModLiveTunnelState(false, null, 0, 0, [], "Движки не запущены — Clash API недоступен.");
+
+        var settings = AppSettings.Load(AppSettings.DefaultPath);
+        using var clash = new ClashApi();
+        using var cts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        cts.CancelAfter(TimeSpan.FromSeconds(5));
+
+        bool alive = await clash.AliveAsync(cts.Token).ConfigureAwait(false);
+        if (!alive)
+            return new ModLiveTunnelState(false, null, 0, 0, [], "sing-box не отвечает на Clash API (возможно, туннель выключен).");
+
+        var mode = await clash.ModeAsync(cts.Token).ConfigureAwait(false);
+        var totals = await clash.TotalsAsync(cts.Token).ConfigureAwait(false);
+        var history = await clash.HistoryAsync(cts.Token).ConfigureAwait(false)
+            ?? new Dictionary<string, (double Ms, DateTimeOffset At)>();
+
+        var groupNames = new List<string> { "proxy", "auto" };
+        foreach (var pool in settings.Pools)
+            groupNames.Add(ServerPools.RuleServer(pool.Id));
+
+        var groups = new List<ModLiveGroupInfo>();
+        foreach (var group in groupNames.Distinct(StringComparer.OrdinalIgnoreCase))
+        {
+            var selected = await clash.SelectedAsync(group, cts.Token).ConfigureAwait(false);
+            var members = await clash.MembersAsync(group, cts.Token).ConfigureAwait(false);
+            if (selected is null && members is null)
+                continue;
+
+            var memberList = members ?? [];
+            var delays = new Dictionary<string, double>(StringComparer.Ordinal);
+            foreach (var member in memberList)
+            {
+                if (history.TryGetValue(member, out var entry))
+                    delays[member] = Math.Round(entry.Ms, 1);
+            }
+
+            groups.Add(new ModLiveGroupInfo(
+                group,
+                selected,
+                memberList.Count,
+                memberList.Take(40).ToList(),
+                delays));
+        }
+
+        return new ModLiveTunnelState(
+            true,
+            mode,
+            totals?.Up ?? 0,
+            totals?.Down ?? 0,
+            groups,
+            null);
+    }
+
+    public async Task<ModActionResult> SelectLiveServerAsync(
+        string group,
+        string serverTag,
+        CancellationToken cancellationToken = default)
+    {
+        var grp = string.IsNullOrWhiteSpace(group) ? "proxy" : group.Trim();
+        var tag = serverTag?.Trim() ?? string.Empty;
+        if (tag.Length == 0)
+            return new ModActionResult(false, "Не указан тег сервера для переключения.");
+
+        var state = SupervisorState.Load(SupervisorState.DefaultPath);
+        if (state is null || !state.IsSupervisorAlive())
+            return new ModActionResult(false, "Движки не запущены — живое переключение через Clash API недоступно.");
+
+        using var clash = new ClashApi();
+        using var cts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        cts.CancelAfter(TimeSpan.FromSeconds(5));
+
+        var members = await clash.MembersAsync(grp, cts.Token).ConfigureAwait(false);
+        if (members is null)
+            return new ModActionResult(false, $"Группа «{grp}» не найдена в работающем sing-box.");
+
+        if (!members.Contains(tag, StringComparer.Ordinal))
+            return new ModActionResult(false, $"Сервер «{tag}» не входит в группу «{grp}».");
+
+        bool ok = await clash.SelectAsync(grp, tag, cts.Token).ConfigureAwait(false);
+        if (!ok)
+            return new ModActionResult(false, $"sing-box отклонил переключение группы «{grp}» на «{tag}».");
+
+        _log($"Clash API: группа «{grp}» переключена на «{tag}» на лету");
+        return new ModActionResult(
+            true,
+            $"Группа «{grp}» переключена на «{tag}» без перезапуска движков (действует до перезапуска, если не закреплять в настройках).",
+            NeedsRestart: false);
+    }
+
+    // -------------------------------------------------------------------------
+    // Отчёт поддержки, пакеты маршрутов, обновления и каталог модов
+    // -------------------------------------------------------------------------
+
+    public Task<ModSupportReportResult> CreateSupportReportAsync(CancellationToken cancellationToken = default) =>
+        Task.Run(() =>
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            try
+            {
+                var created = SupportReport.Create(UpdateCheck.Current, machine: true);
+                long size = File.Exists(created.Path) ? new FileInfo(created.Path).Length : 0;
+                _log($"собран отчёт поддержки: {Path.GetFileName(created.Path)} ({created.Files.Count} файлов)");
+                return new ModSupportReportResult(
+                    true,
+                    created.Path,
+                    size,
+                    created.Files,
+                    $"Архив поддержки собран (без секретов и ссылок подписок): {created.Path}");
+            }
+            catch (Exception ex)
+            {
+                return new ModSupportReportResult(false, null, 0, [], "Не удалось собрать отчёт поддержки: " + LogSecrets.Scrub(ex.GetBaseException().Message));
+            }
+        }, cancellationToken);
+
+    public ModRouteBundleResult ExportRouteBundle(string serviceOrFolder, string? fileName = null)
+    {
+        var query = serviceOrFolder?.Trim() ?? string.Empty;
+        if (query.Length == 0)
+            return new ModRouteBundleResult(false, "Укажите название сервиса, папки маршрутов, программы (*.exe) или своего списка.", null, null, [], null);
+
+        var settings = AppSettings.Load(AppSettings.DefaultPath);
+        var rules = UserRulesFile.Load(UserRulesFile.DefaultPath);
+
+        var routes = new List<(MatchKind Match, string Value)>();
+        string? folder = null;
+
+        // 1. Сервис каталога.
+        var catalogService = ServiceCatalog.All.FirstOrDefault(s => string.Equals(s.Name, query, StringComparison.OrdinalIgnoreCase));
+        if (catalogService is not null)
+        {
+            folder = catalogService.Name;
+            routes.AddRange(catalogService.Parts.Select(p => (p.ByAddress ? MatchKind.IpSet : MatchKind.HostList, p.List)));
+        }
+
+        // 2. Программа (папка *.exe).
+        if (routes.Count == 0 && ProgramRoutes.Normalize(query) is { } prog
+            && settings.ProgramRoutes.Any(p => string.Equals(p.Program, prog, StringComparison.OrdinalIgnoreCase)))
+        {
+            folder = prog;
+            routes.Add((MatchKind.HostList, ProgramRoutes.DomainsPath(prog)));
+            routes.Add((MatchKind.HostList, ProgramRoutes.AddressesPath(prog)));
+        }
+
+        // 3. Пользовательский список из config/lists/own/.
+        if (routes.Count == 0)
+        {
+            var ownName = OwnLists.IsOwn(query) ? OwnLists.NameOf(query) : OwnLists.Normalize(query);
+            if (ownName is not null && OwnLists.Exists(ownName))
+                routes.Add((MatchKind.HostList, OwnLists.PathFor(ownName)));
+        }
+
+        // 4. Папка маршрутов из AppSettings.RouteFolders.
+        if (routes.Count == 0)
+        {
+            var folderKeys = settings.RouteFolders
+                .Where(kv => string.Equals(kv.Value.Trim(), query, StringComparison.OrdinalIgnoreCase))
+                .Select(kv => kv.Key)
+                .ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+            if (folderKeys.Count > 0)
+            {
+                folder = query;
+                foreach (var entry in rules.Entries)
+                {
+                    if (folderKeys.Contains(RouteFolders.KeyOf(entry.Match, entry.Value)))
+                        routes.Add((entry.Match, entry.Value));
+                }
+            }
+        }
+
+        // 5. Конкретное правило из rules.user.yaml (домен/IP/список).
+        if (routes.Count == 0)
+        {
+            var direct = rules.Entries.FirstOrDefault(e =>
+                string.Equals(e.Value, query, StringComparison.OrdinalIgnoreCase)
+                || string.Equals(e.Value, "*." + query.TrimStart('*', '.'), StringComparison.OrdinalIgnoreCase));
+            if (direct is not null)
+                routes.Add((direct.Match, direct.Value));
+        }
+
+        if (routes.Count == 0)
+            return new ModRouteBundleResult(false, $"Не найдено маршрутов для «{query}».", null, null, [], null);
+
+        var bundle = RouteBundles.Export(routes, folder, rules, settings);
+        if (bundle.Routes.Count == 0)
+            return new ModRouteBundleResult(false, $"Для «{query}» не нашлось переносимых маршрутов.", null, null, [], null);
+
+        var safeBase = SanitizeExportFileName(string.IsNullOrWhiteSpace(fileName) ? query : fileName);
+        if (!safeBase.EndsWith(".yaml", StringComparison.OrdinalIgnoreCase) && !safeBase.EndsWith(".yml", StringComparison.OrdinalIgnoreCase))
+            safeBase += ".yaml";
+
+        var reportsDir = Path.GetFullPath(SupportReport.DefaultDirectory);
+        var fullPath = Path.Combine(reportsDir, safeBase);
+        RouteBundles.Write(bundle, fullPath);
+
+        var yaml = File.ReadAllText(fullPath, Encoding.UTF8);
+        if (yaml.Length > 8000)
+            yaml = yaml[..8000] + "\n# … (предпросмотр обрезан)";
+
+        var steps = bundle.Routes
+            .Select(r => new ModRouteBundleStepInfo(RouteBundles.NameOf(r), "export", r.DescribeMode(), null))
+            .ToList();
+
+        _log($"экспортирован пакет маршрутов «{bundle.Caption}» → {safeBase}");
+        return new ModRouteBundleResult(
+            true,
+            $"Экспортирован пакет «{bundle.Caption}» ({bundle.Routes.Count} маршрутов) в {fullPath}.",
+            fullPath,
+            bundle.Caption,
+            steps,
+            yaml);
+    }
+
+    public ModRouteBundleResult ImportRouteBundle(string filePath, bool apply = false)
+    {
+        var raw = filePath?.Trim() ?? string.Empty;
+        if (raw.Length == 0)
+            return new ModRouteBundleResult(false, "Не указан путь к файлу пакета маршрутов (.yaml).", null, null, [], null);
+
+        var full = Path.GetFullPath(raw);
+        if (!File.Exists(full))
+            return new ModRouteBundleResult(false, $"Файл «{full}» не найден.", full, null, [], null);
+
+        if (!RouteBundles.Looks(full))
+            return new ModRouteBundleResult(false, "Файл не похож на пакет маршрутов NetZapret (нет метки export: netzapret-route).", full, null, [], null);
+
+        try
+        {
+            var bundle = RouteBundles.Read(full);
+            var rules = UserRulesFile.Load(UserRulesFile.DefaultPath);
+            var settings = AppSettings.Load(AppSettings.DefaultPath);
+            var plan = RouteBundles.Plan(bundle, rules, settings, recipeKnown: r => RecipeCatalog.Find(r) is not null);
+
+            var steps = plan.Steps
+                .Select(s => new ModRouteBundleStepInfo(s.Name, s.Action.ToString(), s.Route.DescribeMode(), s.Note))
+                .ToList();
+
+            if (!apply)
+            {
+                return new ModRouteBundleResult(
+                    true,
+                    plan.Nothing
+                        ? $"Пакет «{bundle.Caption}»: все маршруты уже совпадают, изменений не требуется."
+                        : $"План импорта «{bundle.Caption}»: шагов {steps.Count}. Вызовите с apply=true для применения.",
+                    full,
+                    bundle.Caption,
+                    steps,
+                    null);
+            }
+
+            var applied = RouteBundles.Apply(plan);
+            _log($"импортирован пакет маршрутов «{bundle.Caption}» (добавлено {applied.Added}, заменено {applied.Replaced})");
+            return new ModRouteBundleResult(
+                true,
+                $"Импортирован пакет «{bundle.Caption}»: добавлено {applied.Added}, заменено {applied.Replaced}."
+                + (applied.Backup is not null ? $" Резервная копия: {applied.Backup}." : string.Empty),
+                full,
+                bundle.Caption,
+                steps,
+                null);
+        }
+        catch (Exception ex)
+        {
+            return new ModRouteBundleResult(false, "Не удалось импортировать пакет маршрутов: " + ex.GetBaseException().Message, full, null, [], null);
+        }
+    }
+
+    public async Task<ModUpdatesStatus> CheckUpdatesAndCatalogAsync(CancellationToken cancellationToken = default)
+    {
+        var current = UpdateCheck.Current;
+        var releaseTask = UpdateCheck.LatestAsync(cancellationToken);
+        var catalogTask = ModsCatalog.FetchAsync(cancellationToken);
+
+        await Task.WhenAll(releaseTask, catalogTask).ConfigureAwait(false);
+
+        var latest = await releaseTask.ConfigureAwait(false);
+        var catalog = await catalogTask.ConfigureAwait(false);
+        var installedById = ModRuntime.Current.Entries
+            .ToDictionary(e => e.Installed.Id, e => e.Installed.Manifest?.Version, StringComparer.OrdinalIgnoreCase);
+
+        var mods = catalog.Mods.Select(m =>
+        {
+            installedById.TryGetValue(m.Id, out var installedVer);
+            bool hasUpdate = !string.IsNullOrWhiteSpace(installedVer) && UpdateCheck.IsNewer(m.Version, installedVer);
+
+            return new ModCatalogEntryInfo(
+                m.Id,
+                m.Name,
+                m.Author,
+                m.Trust.ToString(),
+                m.Version,
+                installedVer,
+                hasUpdate,
+                m.IsCompatibleApi,
+                m.Size,
+                m.Description,
+                m.SourceUrl);
+        }).ToList();
+
+        bool appHasUpdate = latest is not null && UpdateCheck.IsNewer(latest.Version, current);
+        string? releaseUrl = latest is not null ? $"https://github.com/{UpdateCheck.Repository}/releases/tag/{latest.Tag}" : null;
+
+        return new ModUpdatesStatus(
+            current,
+            latest?.Version,
+            appHasUpdate,
+            releaseUrl,
+            catalog.Source.ToString(),
+            mods,
+            catalog.Warning);
+    }
+
+    public async Task<ModActionResult> InstallCatalogModAsync(
+        string modId,
+        CancellationToken cancellationToken = default)
+    {
+        if (string.IsNullOrWhiteSpace(modId))
+            return new ModActionResult(false, "Не указан id мода для установки из каталога.");
+
+        var id = modId.Trim();
+        var catalog = await ModsCatalog.FetchAsync(cancellationToken).ConfigureAwait(false);
+        var mod = catalog.Mods.FirstOrDefault(m => string.Equals(m.Id, id, StringComparison.OrdinalIgnoreCase));
+        if (mod is null)
+            return new ModActionResult(false, $"Мод «{id}» не найден в официальном каталоге модов.");
+
+        if (!mod.IsCompatibleApi)
+            return new ModActionResult(false, $"Мод «{mod.Name}» требует API версии {mod.ApiVersion} (текущая {ModManifest.CurrentApiVersion}).");
+
+        if (mod.Trust == ModTrust.Unverified)
+            return new ModActionResult(false, $"Мод «{mod.Name}» не имеет статуса Official/Approved в каталоге.");
+
+        var res = await ModRuntime.Current.InstallFromCatalogAsync(mod, progress: null, cancellationToken).ConfigureAwait(false);
+        return new ModActionResult(res.Ok, res.Message, NeedsRestart: res.RestartRequired);
+    }
+
+    // -------------------------------------------------------------------------
+    // Мост автоматизации других модов
+    // -------------------------------------------------------------------------
+
+    public IReadOnlyList<ModRegisteredActionInfo> ListModActions() =>
+        ModRuntime.Current.ActiveAutomationActions
+            .Select(a => new ModRegisteredActionInfo(
+                a.ModId,
+                a.ModName,
+                a.Action.Id,
+                a.Action.Title,
+                a.Action.Description,
+                a.Action.RequiresControl,
+                a.Action.Parameters ?? []))
+            .ToList();
+
+    public Task<ModAutomationActionResult> InvokeModActionAsync(
+        string modId,
+        string actionId,
+        IReadOnlyDictionary<string, string?> arguments,
+        CancellationToken cancellationToken = default)
+    {
+        if (string.IsNullOrWhiteSpace(modId) || string.IsNullOrWhiteSpace(actionId))
+            return Task.FromResult(new ModAutomationActionResult(false, "Необходимо указать modId и actionId."));
+
+        return ModRuntime.Current.InvokeAutomationActionAsync(
+            modId.Trim(),
+            actionId.Trim(),
+            arguments ?? new Dictionary<string, string?>(StringComparer.OrdinalIgnoreCase),
+            cancellationToken);
+    }
+
+    // -------------------------------------------------------------------------
+    // Вспомогательные методы Extended2
+    // -------------------------------------------------------------------------
+
+    private static (string ServiceName, ServicePart Part)? FindServicePart(string serviceOrList, string? partName)
+    {
+        var query = serviceOrList.Trim();
+        foreach (var srv in ServiceCatalog.All)
+        {
+            foreach (var part in srv.Parts)
+            {
+                if (string.Equals(part.List, query, StringComparison.OrdinalIgnoreCase))
+                    return (srv.Name, part);
+
+                if (string.Equals(srv.Name, query, StringComparison.OrdinalIgnoreCase)
+                    && (string.IsNullOrWhiteSpace(partName)
+                        || string.Equals(part.Name, partName.Trim(), StringComparison.OrdinalIgnoreCase)))
+                {
+                    return (srv.Name, part);
+                }
+            }
+        }
+
+        return null;
+    }
+
+    private static ModSiteFixResult MapSiteFixResult(SiteFixResult result, bool applied) =>
+        new(
+            result.Host,
+            applied,
+            result.Applied is { } am ? FormatRoutingMode(am) : null,
+            result.Found is { } fm ? FormatRoutingMode(fm) : null,
+            result.Recipe,
+            result.RecipeId,
+            result.Pinned,
+            result.Ours,
+            result.NeedsRestart,
+            result.Summary,
+            result.Advice,
+            result.Steps.Select(s => new ModSiteFixStepInfo(s.Path, s.Works, s.Detail, s.Recipe)).ToList());
+
+    private static string SanitizeExportFileName(string raw)
+    {
+        var invalid = Path.GetInvalidFileNameChars();
+        var sb = new StringBuilder(raw.Length);
+        foreach (var c in raw.Trim())
+            sb.Append(invalid.Contains(c) || c is '/' or '\\' ? '_' : c);
+
+        var cleaned = sb.ToString().Trim('.', ' ');
+        return cleaned.Length == 0 ? $"route-{DateTime.Now:yyyyMMdd-HHmmss}" : cleaned;
+    }
+}

@@ -24,6 +24,8 @@ public sealed class McpModEntry : IMod
 
     private readonly object _logSync = new();
     private readonly List<McpCallRecord> _calls = [];
+    private int _totalCalls;
+    private int _errorCalls;
     private event Action? UiRefreshRequested;
 
     public void Initialize(IModContext context)
@@ -98,6 +100,9 @@ public sealed class McpModEntry : IMod
     {
         lock (_logSync)
         {
+            _totalCalls++;
+            if (!record.Ok)
+                _errorCalls++;
             _calls.Insert(0, record);
             if (_calls.Count > MaxCallLog)
                 _calls.RemoveAt(_calls.Count - 1);
@@ -305,6 +310,22 @@ public sealed class McpModEntry : IMod
         stdioBtn.Margin = new Thickness(0, 0, 8, 8);
         copyRow.Children.Add(stdioBtn);
 
+        var claudeCliBtn = ModUi.GhostButton("Команда Claude Code", () =>
+        {
+            CopyText(BuildClaudeCodeCliCommand());
+            copyStatus.Text = "Команда подключения для Claude Code CLI скопирована в буфер обмена.";
+        });
+        claudeCliBtn.Margin = new Thickness(0, 0, 8, 8);
+        copyRow.Children.Add(claudeCliBtn);
+
+        var codexCliBtn = ModUi.GhostButton("Команда Codex CLI", () =>
+        {
+            CopyText(BuildCodexCliCommand());
+            copyStatus.Text = "Команда подключения для Codex CLI скопирована в буфер обмена.";
+        });
+        codexCliBtn.Margin = new Thickness(0, 0, 8, 8);
+        copyRow.Children.Add(codexCliBtn);
+
         var rollbackLastBtn = ModUi.DangerButton("Откатить последний снимок", () =>
         {
             copyStatus.Text = "Выполняется откат к последнему снимку…";
@@ -328,15 +349,20 @@ public sealed class McpModEntry : IMod
         // --- Журнал вызовов ИИ-агента ---
         var logBody = new StackPanel();
         var logHeader = new DockPanel { Margin = new Thickness(0, 0, 0, 8) };
-        var clearLogBtn = ModUi.GhostButton("Очистить", () =>
+        var clearLogBtn = ModUi.GhostButton("Очистить журнал", () =>
         {
             lock (_logSync)
+            {
                 _calls.Clear();
+                _totalCalls = 0;
+                _errorCalls = 0;
+            }
             NotifyUi();
         });
         DockPanel.SetDock(clearLogBtn, Dock.Right);
         logHeader.Children.Add(clearLogBtn);
-        logHeader.Children.Add(new TextBlock { Text = "Последние вызовы ИИ-агента", FontWeight = FontWeights.SemiBold, VerticalAlignment = VerticalAlignment.Center });
+        var logHeaderTitle = new TextBlock { Text = "Последние вызовы ИИ-агента", FontWeight = FontWeights.SemiBold, VerticalAlignment = VerticalAlignment.Center };
+        logHeader.Children.Add(logHeaderTitle);
         logBody.Children.Add(logHeader);
 
         var logText = ModUi.Mono("Вызовов пока не было.");
@@ -376,8 +402,18 @@ public sealed class McpModEntry : IMod
             }
 
             List<McpCallRecord> snap;
+            int totalCalls;
+            int errorCalls;
             lock (_logSync)
+            {
                 snap = [.. _calls];
+                totalCalls = _totalCalls;
+                errorCalls = _errorCalls;
+            }
+
+            logHeaderTitle.Text = totalCalls == 0
+                ? "Последние вызовы ИИ-агента"
+                : $"Последние вызовы ИИ-агента · всего {totalCalls}, ошибок {errorCalls}";
 
             logText.Text = snap.Count == 0
                 ? "Вызовов пока не было."
@@ -441,6 +477,19 @@ public sealed class McpModEntry : IMod
             Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
             TypeInfoResolver = new DefaultJsonTypeInfoResolver(),
         });
+    }
+
+    private string BuildClaudeCodeCliCommand()
+    {
+        var url = _server?.EndpointUrl ?? $"http://127.0.0.1:{_settings.Port}/mcp";
+        return $"claude mcp add --transport http netzapret \"{url}\" --header \"Authorization: Bearer {_settings.AuthToken}\"";
+    }
+
+    private string BuildCodexCliCommand()
+    {
+        var bridgePath = Path.Combine(_context?.Mod.Directory ?? ".", "NetZapret.McpBridge.exe");
+        var settingsPath = McpSettings.SettingsPath(_context?.Mod.DataDirectory ?? ".");
+        return $"codex mcp add netzapret -- \"{bridgePath}\" --settings \"{settingsPath}\"";
     }
 
     private static void CopyText(string text)

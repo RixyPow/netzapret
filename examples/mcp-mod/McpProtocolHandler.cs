@@ -1,3 +1,4 @@
+using System.Runtime.CompilerServices;
 using System.Text.Encodings.Web;
 using System.Text.Json;
 using System.Text.Json.Nodes;
@@ -40,22 +41,24 @@ public sealed class McpProtocolHandler
     };
 
     private static readonly string AgentInstructions = """
-        Ты подключён к NetZapret на Windows через официальный MCP-мод.
+        Ты подключён к NetZapret на Windows через официальный MCP-мод (v1.1.0).
         Правила безопасной и точной диагностики и починки:
-        1. Сперва собери факты: вызови get_status, where (для домена/IP/программы), run_doctor, list_services, list_user_rules, get_hosts_and_pins и probe_site / probe_batch. Для массовой проверки сервисов используй run_blockcheck.
-        2. Не выдумывай и не добавляй домены «по памяти». Чтобы увидеть реальные поддомены, CDN и голые IP сервиса, приложения или игры — смотри состав в list_services, журнал get_watch или запусти живой захват ETW через capture_watch / control_watch.
-        3. Лестница починки — от простого к туннелю (VPN всегда последним!):
-           - Сначала проверь, не выключен ли сервис (off) и не мешает ли битый пин в hosts (get_hosts_and_pins, check_and_refresh_pins(action="check")).
+        1. Сперва собери факты: вызови get_status, where (для домена/IP/программы), run_doctor, list_services, list_user_rules, get_hosts_and_pins, list_mod_actions и probe_site / probe_batch. Для массовой проверки сервисов используй run_blockcheck.
+        2. Если сайт не разрешается по DNS или блокируется до соединения — проверь активные моды (например, list_mod_actions → invoke_mod_action для adblock:check_domain и, при ложном срабатывании, adblock:allow_domain без перезапуска VPN).
+        3. Не выдумывай и не добавляй домены «по памяти». Чтобы увидеть реальные поддомены, CDN и голые IP сервиса, приложения или игры — смотри состав в list_services, журнал get_watch или запусти живой захват ETW через capture_watch / control_watch.
+        4. Лестница починки — от простого к туннелю (VPN всегда последним!):
+           - Сначала проверь, не выключен ли сервис (off), не блокирует ли домен AdBlock и не мешает ли битый пин в hosts (get_hosts_and_pins, check_and_refresh_pins(action="check"), restore_hosts_backup).
+           - Проверь, какая секция пресета ловит домен (inspect_preset(matchHost=...)) и валиден ли пресет (inspect_preset(action="dry_run")).
            - Затем пробуй десинк и перебор рецептов (list_presets_and_recipes, fix_site(apply=false), aba_test с serviceChangesB — включая seqovl-4pda, multidisorder, hostfakesplit и др.).
            - Если главный домен открывается, а падает поддомен/CDN или конкретный IP из DNS-пула, прогоняй fix_site и рецепты десинка с pinnedIp именно по проблемному адресу: обрыв на штатном рецепте нередко пробивается другим рецептом десинка без VPN.
-           - Если десинк не помог — проверь пины (check_and_refresh_pins(action="pick", apply=false) / manage_hosts_pins).
+           - Если десинк не помог — проверь пины (check_and_refresh_pins(action="pick", apply=false) / manage_hosts_pins / set_service_route с special="service-pin"|"relay-pin").
            - Переводи сервис в VPN (tunnel) только после замера, показавшего, что десинк и пины не помогают (либо мешает геоблок самого сервиса).
-        4. Правила по программе и играм:
+        5. Правила по программе и играм:
            - В режиме «Гибрид» (Selective) правило process в sing-box не видит голые IP мимо TUN. Поэтому для игр и программ предпочтительно использовать add_program_route / update_program_route — это «папка программы» с двумя списками (домены и адреса) и автопополнением по «Наблюдению», работающая при любом перехвате.
            - Обычное правило set_user_rule(match="process") полезно в полном «Туннеле» (ProxyAll / ProxyStrict).
-        5. Не угадывай пресеты, Game Filter, фейки или рецепты вслепую — проверяй гипотезы через aba_test (атомарный A1 → B → откат к A → A2 с фиксацией IP и гарантированным откатом).
-        6. Изменения делай по одному; после изменения настроек/правил вызови control_engines(action="restart"), перепроверь проблемные хосты через probe_site / probe_batch и обязательно подтверди правку через manage_snapshots(action="confirm") — иначе при включённом AutoRollbackGuard NetZapret сам откатит конфиг по таймеру.
-        7. Не дёргай check_server пачками по десятку серверов подряд, не меняй рабочие маршруты, не относящиеся к задаче, и пользуйся штатными инструментами для TG Proxy (get_tg_proxy_status / control_tg_proxy) и модов (list_mods / set_mod_enabled).
+        6. Не угадывай пресеты, Game Filter, фейки или рецепты вслепую — проверяй гипотезы через aba_test (атомарный A1 → B → откат к A → A2 с фиксацией IP и гарантированным откатом). Для мгновенной проверки другого VPN-сервера без перезапуска движков используй get_live_tunnel и select_live_server.
+        7. Изменения делай по одному; после изменения настроек/правил вызови control_engines(action="restart"), перепроверь проблемные хосты через probe_site / probe_batch и обязательно подтверди правку через manage_snapshots(action="confirm") — иначе при включённом AutoRollbackGuard NetZapret сам откатит конфиг по таймеру.
+        8. Не дёргай check_server пачками по десятку серверов подряд, не меняй рабочие маршруты, не относящиеся к задаче, и пользуйся штатными инструментами для TG Proxy (get_tg_proxy_status / control_tg_proxy), своих DNS (manage_custom_dns), пакетов маршрутов (manage_route_bundles), обновлений (check_updates), отчёта поддержки (create_support_report) и модов (list_mods / set_mod_enabled / list_mod_actions / invoke_mod_action).
         """;
 
     private readonly IModAutomation _api;
@@ -172,6 +175,13 @@ public sealed class McpProtocolHandler
             _onCall?.Invoke(new McpCallRecord(DateTime.Now, method, null, false, sw.ElapsedMilliseconds, "отменено"));
             return id is null ? null : ErrorResponse(id, -32000, "Операция отменена.");
         }
+        catch (Exception ex) when (ex is MissingMethodException or TypeLoadException)
+        {
+            sw.Stop();
+            const string upgradeMsg = "Эта возможность требует NetZapret 1.7.2 или новее.";
+            _onCall?.Invoke(new McpCallRecord(DateTime.Now, method, null, false, sw.ElapsedMilliseconds, "требуется 1.7.2+"));
+            return id is null ? null : ErrorResponse(id, -32603, upgradeMsg);
+        }
         catch (Exception ex)
         {
             sw.Stop();
@@ -193,7 +203,7 @@ public sealed class McpProtocolHandler
         ["serverInfo"] = new JsonObject
         {
             ["name"] = "netzapret-mcp",
-            ["version"] = "1.0.0",
+            ["version"] = "1.1.0",
             ["title"] = $"NetZapret {_hostVersion} MCP",
         },
         ["instructions"] = AgentInstructions,
@@ -236,6 +246,14 @@ public sealed class McpProtocolHandler
             ToolDef("get_hosts_and_pins", "Читает системный файл hosts (включая блок NetZapret), текущие пины с профилями посредников, готовые решения пинов и список DoH-посредников.", EmptySchema()),
             ToolDef("get_tg_proxy_status", "Состояние прокси Telegram Desktop (без секрета и ссылок tg://): настройки, запущен ли, порты, итог последней автонастройки доменов Cloudflare.", EmptySchema()),
             ToolDef("list_mods", "Список всех установленных модов NetZapret, их состояние (включён/активен/доверен), ошибки и ожидающие обновления.", EmptySchema()),
+            ToolDef("list_mod_actions", "Список действий автоматизации, зарегистрированных активными модами NetZapret (например, проверка и исключение доменов в AdBlock (DNS)).", EmptySchema()),
+            ToolDef("get_live_tunnel", "Живое состояние работающего sing-box через Clash API: выбранные узлы в proxy/auto/пулах, трафик и кэшированные задержки (без лишних сетевых проверок к серверам).", EmptySchema()),
+            ToolDef("inspect_preset", "Разбор секций пресета winws2, поиск секции для конкретного домена (matchHost), сухая проверка winws2 --dry-run (без перезапуска движков), а также копирование/переименование пользовательских пресетов.", Schema(
+                ("action", "string", "inspect (по умолчанию), dry_run, duplicate или rename", false),
+                ("presetName", "string", "Имя пресета (по умолчанию активный)", false),
+                ("matchHost", "string", "Для action=inspect: проверить, какая секция пресета перехватит этот домен", false),
+                ("newName", "string", "Для action=duplicate/rename: новое имя пресета", false))),
+            ToolDef("create_support_report", "Собирает диагностический архив поддержки в reports\\netzapret-report-*.zip (логи, Doctor, сеть, hosts, правила — строго без ссылок подписок и ключей).", EmptySchema()),
 
             // Тестирование сети и A/B/A
             ToolDef("probe_site", "Сетевая проба сайта: TCP, TLS, HTTP/Data, QUIC, ECH, DNS-подмена, IP пробы и почерки поломок (Signatures).", Schema(
@@ -261,19 +279,26 @@ public sealed class McpProtocolHandler
             ToolDef("speed_test", "Замер скорости интернета (Cloudflare, 4 потока): пинг, джиттер, скачивание, отдача.", Schema(
                 ("throughTunnel", "boolean", "Мерить через туннель VPN (расходует трафик подписки!)", false),
                 ("seconds", "integer", "Длительность фаз скачивания/отдачи (3..10 с, по умолчанию 5)", false))),
-            ToolDef("fix_site", "Штатный автоподбор маршрута сайта (SiteFixer): пробует прямой путь, рецепты десинка, VPN и пины.", Schema(
-                ("host", "string", "Домен или URL", true),
+            ToolDef("fix_site", "Штатный автоподбор маршрута сайта (SiteFixer): пробует прямой путь, рецепты десинка, VPN и пины. Поддерживает привязку к списку сервиса (serviceOrList) и проверку Telegram (telegram=true).", Schema(
+                ("host", "string", "Домен или URL (можно не указывать при telegram=true или заданном serviceOrList)", false),
+                ("serviceOrList", "string", "Необязательное имя сервиса или путь к списку для подбора маршрута части сервиса (с учётом решений пинов)", false),
+                ("telegram", "boolean", "Проверить маршрут для приложения Telegram (TG Proxy / прямые DC / мосты Cloudflare)", false),
                 ("apply", "boolean", "Сразу записать найденный маршрут (true — требует права управления; false — только подбор)", false))),
+            ToolDef("check_updates", "Проверяет наличие новой версии NetZapret на GitHub и онлайн-каталог официальных/одобренных модов (action=check), либо скачивает и устанавливает мод из каталога с проверкой SHA-256 (action=install_mod).", Schema(
+                ("action", "string", "check (по умолчанию) или install_mod", false),
+                ("modId", "string", "Для action=install_mod: идентификатор мода из каталога", false))),
             ToolDef("aba_test", "Атомарный A/B/A-тест: замер A1 (с фиксацией IP) → применение гипотезы B и перезапуск → замер B → гарантированный откат к A → контрольный замер A2. Поддерживает любые настройки (пресет, Game Filter, CaptureWidth, FakeSwap, режим, сервер, DNS), временные правила и YouTube.", BuildAbaSchema()),
 
             // Управление правилами, программами, настройками и движками
-            ToolDef("set_user_rule", "Добавляет или изменяет пользовательское правило в rules.user.yaml (домен, программа/процесс, IP/CIDR, hostlist, ipset).", Schema(
+            ToolDef("set_user_rule", "Добавляет или изменяет пользовательское правило в rules.user.yaml (домен, программа/процесс, IP/CIDR, hostlist, ipset), включая особые маршруты (service-pin, relay-pin, tg-proxy).", Schema(
                 ("match", "string", "Тип: domain, process, ip, hostlist, ipset", true),
                 ("value", "string", "Значение: домен (example.com или *.example.com), имя exe, IP/CIDR или путь к списку", true),
                 ("mode", "string", "Режим: proxy (vpn), desync, direct, off", true),
                 ("recipe", "string", "Идентификатор рецепта десинка из каталога (только для desync)", false),
                 ("server", "string", "Тег сервера или пул pool:<id> (только для proxy)", false),
-                ("before", "string", "Значение более широкого правила того же типа, перед которым встать", false))),
+                ("before", "string", "Значение более широкого правила того же типа, перед которым встать", false),
+                ("special", "string", "Особый маршрут: service-pin, relay-pin или tg-proxy", false),
+                ("pin", "string", "Подпись источника пина или решения для особого маршрута", false))),
             ToolDef("remove_user_rule", "Удаляет пользовательское правило по индексу из list_user_rules или по паре match + value.", Schema(
                 ("index", "integer", "Индекс правила в rules.user.yaml", false),
                 ("match", "string", "Тип правила (если не указан index)", false),
@@ -284,12 +309,14 @@ public sealed class McpProtocolHandler
             ToolDef("toggle_user_rule", "Временно включает или выключает пользовательское правило (enabled: true/false).", Schema(
                 ("index", "integer", "Индекс правила", true),
                 ("enabled", "boolean", "Целевое состояние (если не задано — инвертирует)", false))),
-            ToolDef("set_service_route", "Меняет маршрут части сервиса из каталога (Discord, YouTube, Telegram, игры и др.) или сбрасывает к заводскому ('default').", Schema(
+            ToolDef("set_service_route", "Меняет маршрут части сервиса из каталога (Discord, YouTube, Telegram, игры и др.), назначает особый маршрут (service-pin/relay-pin/tg-proxy) или сбрасывает к заводскому ('default').", Schema(
                 ("serviceOrList", "string", "Название сервиса (например 'Discord') или путь к списку ('config/lists/discord-media.txt')", true),
                 ("partName", "string", "Название части сервиса (например 'Голос'), если указано имя сервиса", false),
-                ("mode", "string", "proxy, desync, direct, off или default (сброс)", true),
+                ("mode", "string", "proxy, desync, direct, off или default (сброс; при заданном special можно опустить)", false),
                 ("recipe", "string", "Рецепт десинка (для desync)", false),
-                ("server", "string", "Пул pool:<id> или тег сервера (для proxy)", false))),
+                ("server", "string", "Пул pool:<id> или тег сервера (для proxy)", false),
+                ("special", "string", "Особый маршрут: service-pin, relay-pin или tg-proxy", false),
+                ("pin", "string", "Подпись источника пина или решения для особого маршрута", false))),
             ToolDef("add_program_route", "Создаёт маршрут по программе («папка программы»): два списка (домены и адреса) + автопополнение по «Наблюдению», работает и в «Гибриде», и в «Туннеле».", BuildProgramRouteSchema(isAdd: true)),
             ToolDef("update_program_route", "Обновляет маршрут программы: автопополнение, режимы доменов/адресов, добавление и удаление доменов/IP.", BuildProgramRouteSchema(isAdd: false)),
             ToolDef("remove_program_route", "Удаляет маршрут программы вместе с её списками.", Schema(
@@ -320,6 +347,26 @@ public sealed class McpProtocolHandler
                 ("label", "string", "Подпись снимка (для action=create)", false),
                 ("snapshotId", "string", "ID снимка (для action=rollback; если не задан — последний)", false),
                 ("restartEngines", "boolean", "Перезапустить ли движки после отката (по умолчанию true)", false))),
+            ToolDef("manage_custom_dns", "Управление пользовательскими DNS-резолверами и DoH-посредниками в config/dns.user.json (list, save, remove).", Schema(
+                ("action", "string", "list (по умолчанию), save или remove", true),
+                ("name", "string", "Для action=save: отображаемое имя резолвера/посредника", false),
+                ("address", "string", "IPv4/IPv6 адрес (для save; для посредника с dohName можно опустить — определится по честному DNS; для remove — обязателен)", false),
+                ("secondary", "string", "Для action=save: второй IP-адрес", false),
+                ("dohName", "string", "Для action=save: домен или полная ссылка DoH (например https://dns.example.com/dns-query)", false),
+                ("dohPath", "string", "Для action=save: путь DoH (по умолчанию /dns-query)", false),
+                ("intermediary", "boolean", "Для action=save: зарегистрировать также как DoH-посредник для «Пина посредника»", false))),
+            ToolDef("restore_hosts_backup", "Показывает список резервных копий hosts.netzapret-*.bak (action=list) или восстанавливает системный hosts из выбранного бекапа с предварительной копией и сбросом DNS (action=restore).", Schema(
+                ("action", "string", "list (по умолчанию) или restore", true),
+                ("fileName", "string", "Для action=restore: точное имя файла бекапа hosts.netzapret-*.bak", false))),
+            ToolDef("select_live_server", "Мгновенно переключает активный сервер VPN в группе Clash API (proxy, auto или pool:<id>) без перезапуска движков.", Schema(
+                ("group", "string", "Имя группы Clash API (например proxy, auto или pool:<id>; по умолчанию proxy)", false),
+                ("serverTag", "string", "Точный тег сервера из get_live_tunnel / list_servers_and_dns", true))),
+            ToolDef("manage_route_bundles", "Экспорт и импорт пакетов маршрутов NetZapret (RouteBundle YAML без секретов и ключей): export, import_preview, import_apply.", Schema(
+                ("action", "string", "export, import_preview или import_apply", true),
+                ("serviceOrFolder", "string", "Для action=export: имя сервиса каталога, программы (*.exe), папки маршрутов, своего списка или правила", false),
+                ("fileName", "string", "Для action=export: имя выходного .yaml файла в папке reports\\", false),
+                ("filePath", "string", "Для import_preview/import_apply: путь к файлу пакета маршрутов (.yaml)", false))),
+            ToolDef("invoke_mod_action", "Вызывает зарегистрированное действие автоматизации другого активного мода из list_mod_actions (например, adblock:check_domain, adblock:allow_domain).", BuildInvokeModActionSchema()),
         };
 
         return new JsonObject { ["tools"] = tools };
@@ -337,7 +384,7 @@ public sealed class McpProtocolHandler
         if (string.IsNullOrWhiteSpace(name))
             return ToolError("Не указано имя инструмента.");
 
-        var scope = GetToolScope(name, args);
+        var scope = ResolveToolScope(name, args);
         var settings = _getSettings();
 
         if (!IsScopeAllowed(scope, settings, out var denyMessage))
@@ -389,6 +436,10 @@ public sealed class McpProtocolHandler
                 "get_hosts_and_pins" => _api.GetHostsAndPins(),
                 "get_tg_proxy_status" => _api.GetTgProxyStatus(),
                 "list_mods" => _api.ListMods(),
+                "list_mod_actions" => InvokeListModActions(),
+                "get_live_tunnel" => await InvokeGetLiveTunnelAsync(cancellationToken).ConfigureAwait(false),
+                "inspect_preset" => await HandleInspectPresetAsync(args, cancellationToken).ConfigureAwait(false),
+                "create_support_report" => await InvokeCreateSupportReportAsync(cancellationToken).ConfigureAwait(false),
 
                 // Тестирование сети и A/B/A
                 "probe_site" => await _api.ProbeSiteAsync(
@@ -428,10 +479,8 @@ public sealed class McpProtocolHandler
                     Bool(args, "throughTunnel") == true,
                     Int(args, "seconds") ?? 5,
                     cancellationToken).ConfigureAwait(false),
-                "fix_site" => await _api.FixSiteAsync(
-                    Str(args, "host") ?? string.Empty,
-                    Bool(args, "apply") == true,
-                    cancellationToken).ConfigureAwait(false),
+                "fix_site" => await HandleFixSiteAsync(args, cancellationToken).ConfigureAwait(false),
+                "check_updates" => await HandleCheckUpdatesAsync(args, cancellationToken).ConfigureAwait(false),
                 "aba_test" => await _api.RunAbaTestAsync(ParseAbaRequest(args), cancellationToken).ConfigureAwait(false),
 
                 // Управление
@@ -439,12 +488,7 @@ public sealed class McpProtocolHandler
                 "remove_user_rule" => WrapWithSnapshot("remove_user_rule", settings, armRollback: false, () => _api.RemoveUserRule(Str(args, "match"), Str(args, "value"), Int(args, "index"))),
                 "move_user_rule" => WrapWithSnapshot("move_user_rule", settings, armRollback: false, () => _api.MoveUserRule(Int(args, "fromIndex") ?? -1, Int(args, "toIndex") ?? -1)),
                 "toggle_user_rule" => WrapWithSnapshot("toggle_user_rule", settings, armRollback: false, () => _api.ToggleUserRule(Int(args, "index") ?? -1, Bool(args, "enabled"))),
-                "set_service_route" => WrapWithSnapshot("set_service_route", settings, armRollback: false, () => _api.SetServicePartRoute(
-                    Str(args, "serviceOrList") ?? string.Empty,
-                    Str(args, "partName"),
-                    Str(args, "mode") ?? string.Empty,
-                    Str(args, "recipe"),
-                    Str(args, "server"))),
+                "set_service_route" => HandleSetServiceRoute(args, settings),
                 "add_program_route" => WrapWithSnapshot("add_program_route", settings, armRollback: false, () => _api.AddProgramRoute(
                     Str(args, "program") ?? string.Empty,
                     Bool(args, "autoFill") != false,
@@ -486,6 +530,14 @@ public sealed class McpProtocolHandler
                 "manage_server_pool" => HandleManagePool(args, settings),
                 "control_engines" => await HandleControlEnginesAsync(args, settings, cancellationToken).ConfigureAwait(false),
                 "manage_snapshots" => await HandleManageSnapshotsAsync(args, cancellationToken).ConfigureAwait(false),
+                "manage_custom_dns" => await HandleManageCustomDnsAsync(args, cancellationToken).ConfigureAwait(false),
+                "restore_hosts_backup" => await HandleRestoreHostsBackupAsync(args, cancellationToken).ConfigureAwait(false),
+                "select_live_server" => await InvokeSelectLiveServerAsync(
+                    Str(args, "group") ?? "proxy",
+                    Str(args, "serverTag") ?? string.Empty,
+                    cancellationToken).ConfigureAwait(false),
+                "manage_route_bundles" => HandleManageRouteBundles(args, settings),
+                "invoke_mod_action" => await InvokeModActionAsync(args, cancellationToken).ConfigureAwait(false),
 
                 _ => throw new InvalidOperationException($"Неизвестный инструмент «{name}»."),
             };
@@ -506,6 +558,13 @@ public sealed class McpProtocolHandler
                 },
                 ["isError"] = false,
             };
+        }
+        catch (Exception ex) when (ex is MissingMethodException or TypeLoadException or NotSupportedException)
+        {
+            sw.Stop();
+            const string upgradeMsg = "Этот инструмент требует NetZapret 1.7.2 или новее. Обновите NetZapret (все базовые инструменты 1.7.1 продолжают работать).";
+            _onCall?.Invoke(new McpCallRecord(DateTime.Now, "tools/call", name, false, sw.ElapsedMilliseconds, "требуется 1.7.2+"));
+            return ToolError(upgradeMsg);
         }
         catch (Exception ex)
         {
@@ -686,6 +745,209 @@ public sealed class McpProtocolHandler
     }
 
     // -------------------------------------------------------------------------
+    // Изолированные обработчики инструментов NetZapret 1.7.2+ (NoInlining для
+    // обратной совместимости с NetZapret 1.7.1, где этих методов нет в ModApi)
+    // -------------------------------------------------------------------------
+
+    private Task<ModSiteFixResult> HandleFixSiteAsync(JsonObject args, CancellationToken cancellationToken)
+    {
+        var host = Str(args, "host") ?? string.Empty;
+        var serviceOrList = Str(args, "serviceOrList");
+        bool telegram = Bool(args, "telegram") == true;
+        bool apply = Bool(args, "apply") == true;
+
+        if (telegram || !string.IsNullOrWhiteSpace(serviceOrList))
+            return InvokeFixSiteExtendedAsync(host, serviceOrList, telegram, apply, cancellationToken);
+
+        return _api.FixSiteAsync(host, apply, cancellationToken);
+    }
+
+    private object HandleSetServiceRoute(JsonObject args, McpSettings settings)
+    {
+        var serviceOrList = Str(args, "serviceOrList") ?? string.Empty;
+        var partName = Str(args, "partName");
+        var special = Str(args, "special");
+        var pin = Str(args, "pin");
+        var recipe = Str(args, "recipe");
+
+        if (!string.IsNullOrWhiteSpace(special))
+        {
+            return WrapWithSnapshot(
+                "set_service_route:special",
+                settings,
+                armRollback: false,
+                () => InvokeSetServicePartSpecialRoute(serviceOrList, partName, special, pin, recipe));
+        }
+
+        return WrapWithSnapshot("set_service_route", settings, armRollback: false, () => _api.SetServicePartRoute(
+            serviceOrList,
+            partName,
+            Str(args, "mode") ?? string.Empty,
+            recipe,
+            Str(args, "server")));
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private Task<ModSiteFixResult> InvokeFixSiteExtendedAsync(string host, string? serviceOrList, bool telegram, bool apply, CancellationToken cancellationToken) =>
+        _api.FixSiteExtendedAsync(host, serviceOrList, telegram, apply, cancellationToken);
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private ModActionResult InvokeSetServicePartSpecialRoute(string serviceOrList, string? partName, string special, string? pin, string? recipe) =>
+        _api.SetServicePartSpecialRoute(serviceOrList, partName, special, pin, recipe);
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private object InvokeListModActions() => _api.ListModActions();
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private async Task<object> InvokeGetLiveTunnelAsync(CancellationToken cancellationToken) =>
+        await _api.GetLiveTunnelStateAsync(cancellationToken).ConfigureAwait(false);
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private async Task<object> InvokeSelectLiveServerAsync(string group, string serverTag, CancellationToken cancellationToken) =>
+        await _api.SelectLiveServerAsync(group, serverTag, cancellationToken).ConfigureAwait(false);
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private async Task<object> InvokeCreateSupportReportAsync(CancellationToken cancellationToken) =>
+        await _api.CreateSupportReportAsync(cancellationToken).ConfigureAwait(false);
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private async Task<object> HandleInspectPresetAsync(JsonObject args, CancellationToken cancellationToken)
+    {
+        var action = (Str(args, "action") ?? "inspect").Trim().ToLowerInvariant();
+        var presetName = Str(args, "presetName");
+        return action switch
+        {
+            "inspect" => _api.InspectPreset(presetName, Str(args, "matchHost")),
+            "dry_run" or "dryrun" => await _api.DryRunWinwsAsync(presetName, cancellationToken).ConfigureAwait(false),
+            "duplicate" or "copy" or "rename" => _api.ManagePresetFile(action, presetName ?? string.Empty, Str(args, "newName")),
+            _ => new ModActionResult(false, $"Неизвестное действие «{action}». Доступно: inspect, dry_run, duplicate, rename."),
+        };
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private async Task<object> HandleManageCustomDnsAsync(JsonObject args, CancellationToken cancellationToken)
+    {
+        var action = (Str(args, "action") ?? "list").Trim().ToLowerInvariant();
+        return action switch
+        {
+            "list" => _api.ListCustomDns(),
+            "save" or "add" => await _api.SaveCustomDnsAsync(
+                Str(args, "name"),
+                Str(args, "address"),
+                Str(args, "secondary"),
+                Str(args, "dohName"),
+                Str(args, "dohPath"),
+                Bool(args, "intermediary") == true,
+                cancellationToken).ConfigureAwait(false),
+            "remove" or "delete" => _api.RemoveCustomDns(Str(args, "address") ?? string.Empty),
+            _ => new ModActionResult(false, $"Неизвестное действие «{action}». Доступно: list, save, remove."),
+        };
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private async Task<object> HandleRestoreHostsBackupAsync(JsonObject args, CancellationToken cancellationToken)
+    {
+        var action = (Str(args, "action") ?? "list").Trim().ToLowerInvariant();
+        return action switch
+        {
+            "list" => _api.ListHostsBackups(),
+            "restore" => await _api.RestoreHostsBackupAsync(Str(args, "fileName") ?? string.Empty, cancellationToken).ConfigureAwait(false),
+            _ => new ModActionResult(false, $"Неизвестное действие «{action}». Доступно: list, restore."),
+        };
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private object HandleManageRouteBundles(JsonObject args, McpSettings settings)
+    {
+        var action = (Str(args, "action") ?? string.Empty).Trim().ToLowerInvariant();
+        switch (action)
+        {
+            case "export":
+                return _api.ExportRouteBundle(Str(args, "serviceOrFolder") ?? string.Empty, Str(args, "fileName"));
+            case "import_preview" or "preview":
+                return _api.ImportRouteBundle(Str(args, "filePath") ?? string.Empty, apply: false);
+            case "import_apply" or "apply":
+            {
+                var snap = _api.CreateSnapshot("MCP: import_route_bundle");
+                var res = _api.ImportRouteBundle(Str(args, "filePath") ?? string.Empty, apply: true);
+                return new
+                {
+                    res.Ok,
+                    res.Message,
+                    res.FilePath,
+                    res.Caption,
+                    res.Steps,
+                    snapshotId = snap.Id,
+                };
+            }
+            default:
+                return new ModActionResult(false, $"Неизвестное действие «{action}». Доступно: export, import_preview, import_apply.");
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private async Task<object> HandleCheckUpdatesAsync(JsonObject args, CancellationToken cancellationToken)
+    {
+        var action = (Str(args, "action") ?? "check").Trim().ToLowerInvariant();
+        return action switch
+        {
+            "check" => await _api.CheckUpdatesAndCatalogAsync(cancellationToken).ConfigureAwait(false),
+            "install_mod" or "install" or "update_mod" => await _api.InstallCatalogModAsync(Str(args, "modId") ?? string.Empty, cancellationToken).ConfigureAwait(false),
+            _ => new ModActionResult(false, $"Неизвестное действие «{action}». Доступно: check, install_mod."),
+        };
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private async Task<object> InvokeModActionAsync(JsonObject args, CancellationToken cancellationToken)
+    {
+        var modId = Str(args, "modId") ?? string.Empty;
+        var actionId = Str(args, "actionId") ?? string.Empty;
+        var mapped = new Dictionary<string, string?>(StringComparer.OrdinalIgnoreCase);
+
+        if (args["arguments"] is JsonObject argObj)
+        {
+            foreach (var kv in argObj)
+            {
+                if (kv.Value is null)
+                    mapped[kv.Key] = null;
+                else if (kv.Value.GetValueKind() == JsonValueKind.String)
+                    mapped[kv.Key] = kv.Value.GetValue<string>();
+                else
+                    mapped[kv.Key] = kv.Value.ToJsonString();
+            }
+        }
+
+        return await _api.InvokeModActionAsync(modId, actionId, mapped, cancellationToken).ConfigureAwait(false);
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private McpScope ResolveInvokeModActionScope(JsonObject args)
+    {
+        try
+        {
+            var modId = Str(args, "modId");
+            var actionId = Str(args, "actionId");
+            if (string.IsNullOrWhiteSpace(modId) || string.IsNullOrWhiteSpace(actionId))
+                return McpScope.Control;
+
+            var match = _api.ListModActions().FirstOrDefault(a =>
+                string.Equals(a.ModId, modId.Trim(), StringComparison.OrdinalIgnoreCase)
+                && string.Equals(a.ActionId, actionId.Trim(), StringComparison.OrdinalIgnoreCase));
+
+            return match is { RequiresControl: false } ? McpScope.Read : McpScope.Control;
+        }
+        catch (Exception)
+        {
+            return McpScope.Control;
+        }
+    }
+
+    private McpScope ResolveToolScope(string toolName, JsonObject args) =>
+        string.Equals(toolName, "invoke_mod_action", StringComparison.Ordinal)
+            ? ResolveInvokeModActionScope(args)
+            : GetToolScope(toolName, args);
+
+    // -------------------------------------------------------------------------
     // Ресурсы и промпты MCP
     // -------------------------------------------------------------------------
 
@@ -698,6 +960,8 @@ public sealed class McpProtocolHandler
             ResourceDef("netzapret://rules/user", "Пользовательские правила", "Содержимое rules.user.yaml в порядке вычисления."),
             ResourceDef("netzapret://routes/programs", "Маршруты программ", "Папки программ и их списки доменов/адресов."),
             ResourceDef("netzapret://logs/supervisor", "Журнал супервизора", "Последние 100 строк supervisor.log (без секретов)."),
+            ResourceDef("netzapret://dns/custom", "Свои DNS и DoH-посредники", "Пользовательские резолверы из config/dns.user.json."),
+            ResourceDef("netzapret://mods/actions", "Действия активных модов", "Действия автоматизации, зарегистрированные активными модами (например, AdBlock)."),
         },
     };
 
@@ -715,6 +979,8 @@ public sealed class McpProtocolHandler
             "netzapret://rules/user" => _api.ListUserRules(),
             "netzapret://routes/programs" => _api.ListProgramRoutes(),
             "netzapret://logs/supervisor" => _api.ReadLogs("supervisor", 100),
+            "netzapret://dns/custom" => InvokeListCustomDnsResource(),
+            "netzapret://mods/actions" => InvokeListModActions(),
             _ => throw new InvalidOperationException($"Неизвестный ресурс «{uri}»."),
         };
 
@@ -752,9 +1018,9 @@ public sealed class McpProtocolHandler
         {
             "fix_service" =>
                 $"У пользователя перестал открываться «{Str(args, "target") ?? "сервис"}». " +
-                "1) Вызови get_status, list_services, list_user_rules, get_hosts_and_pins, where и probe_site(mode='auto'). " +
-                "2) Проверь get_watch или capture_watch, чтобы увидеть реальные поддомены и CDN (не выдумывай домены по памяти). " +
-                "3) Иди по лестнице: сперва проверь выключенный маршрут и битые пины hosts → затем десинк и перебор рецептов (fix_site(apply=false) и aba_test с serviceChangesB, включая проверку проблемных CDN-адресов через pinnedIp, например seqovl-4pda / multidisorder) → затем пины (check_and_refresh_pins(action='pick', apply=false)) → и только если десинк и пины замером не помогли, предлагай VPN (tunnel). " +
+                "1) Вызови get_status, list_services, list_user_rules, get_hosts_and_pins, list_mod_actions, where и probe_site(mode='auto'). " +
+                "2) Проверь, не блокирует ли домен активный AdBlock (invoke_mod_action для adblock:check_domain), и проверь get_watch / capture_watch, чтобы увидеть реальные поддомены и CDN (не выдумывай домены по памяти). " +
+                "3) Проверь секцию пресета (inspect_preset(matchHost=...)), затем иди по лестнице: выключенный маршрут / битые пины hosts → десинк и перебор рецептов (fix_site(apply=false) и aba_test с serviceChangesB, включая проблемные CDN-адреса через pinnedIp, например seqovl-4pda / multidisorder) → пины (check_and_refresh_pins(action='pick', apply=false)) → и только если десинк и пины замером не помогли, предлагай VPN (tunnel). " +
                 "4) После подтверждения замером примени минимальное исправление, перезапусти движки (control_engines), перепроверь проблемные хосты через probe_site и подтверди через manage_snapshots(action='confirm').",
             "fix_game" =>
                 $"Нужно настроить NetZapret для игры «{Str(args, "game_exe") ?? "game.exe"}». " +
@@ -798,7 +1064,14 @@ public sealed class McpProtocolHandler
             or "list_services" or "list_user_rules" or "list_program_routes" or "list_own_lists"
             or "list_presets_and_recipes" or "list_servers_and_dns"
             or "get_logs" or "get_watch" or "get_network_snapshot" or "get_adapter_dns"
-            or "get_hosts_and_pins" or "get_tg_proxy_status" or "list_mods" => McpScope.Read,
+            or "get_hosts_and_pins" or "get_tg_proxy_status" or "list_mods"
+            or "list_mod_actions" or "get_live_tunnel" or "create_support_report" => McpScope.Read,
+
+        "inspect_preset" when (Str(args, "action") ?? "inspect").ToLowerInvariant() is "inspect" or "dry_run" or "dryrun" => McpScope.Read,
+        "manage_custom_dns" when (Str(args, "action") ?? "list").Equals("list", StringComparison.OrdinalIgnoreCase) => McpScope.Read,
+        "restore_hosts_backup" when (Str(args, "action") ?? "list").Equals("list", StringComparison.OrdinalIgnoreCase) => McpScope.Read,
+        "manage_route_bundles" when (Str(args, "action") ?? string.Empty).ToLowerInvariant() is "export" or "import_preview" or "preview" => McpScope.Read,
+        "check_updates" when (Str(args, "action") ?? "check").Equals("check", StringComparison.OrdinalIgnoreCase) => McpScope.NetworkTest,
 
         "control_watch" when (Str(args, "action") ?? "status").Equals("status", StringComparison.OrdinalIgnoreCase) => McpScope.Read,
         "check_youtube" when Bool(args, "applyAutoTune") == true => McpScope.Control,
@@ -853,15 +1126,31 @@ public sealed class McpProtocolHandler
         || args.ContainsKey("warpEnabled")
         || args.ContainsKey("killSwitch");
 
-    private static ModSetRuleRequest ParseRuleRequest(JsonObject o) => new()
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private object InvokeListCustomDnsResource() => _api.ListCustomDns();
+
+    private static ModSetRuleRequest ParseRuleRequest(JsonObject o)
     {
-        Match = Str(o, "match") ?? string.Empty,
-        Value = Str(o, "value") ?? string.Empty,
-        Mode = Str(o, "mode") ?? string.Empty,
-        Recipe = Str(o, "recipe"),
-        Server = Str(o, "server"),
-        Before = Str(o, "before"),
-    };
+        var req = new ModSetRuleRequest
+        {
+            Match = Str(o, "match") ?? string.Empty,
+            Value = Str(o, "value") ?? string.Empty,
+            Mode = Str(o, "mode") ?? string.Empty,
+            Recipe = Str(o, "recipe"),
+            Server = Str(o, "server"),
+            Before = Str(o, "before"),
+        };
+
+        var special = Str(o, "special");
+        var pin = Str(o, "pin");
+        return !string.IsNullOrWhiteSpace(special) || !string.IsNullOrWhiteSpace(pin)
+            ? ApplySpecialRuleFields(req, special, pin)
+            : req;
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static ModSetRuleRequest ApplySpecialRuleFields(ModSetRuleRequest req, string? special, string? pin) =>
+        req with { Special = special, Pin = pin };
 
     private static ModSettingsPatch ParseSettingsPatch(JsonObject o) => new()
     {
@@ -1295,6 +1584,18 @@ public sealed class McpProtocolHandler
             ["lineNumbers"] = new JsonObject { ["type"] = "array", ["items"] = new JsonObject { ["type"] = "integer" }, ["description"] = "Для enable_lines/disable_lines/remove_lines: номера строк hosts" },
         },
         ["required"] = new JsonArray("action"),
+    };
+
+    private static JsonObject BuildInvokeModActionSchema() => new()
+    {
+        ["type"] = "object",
+        ["properties"] = new JsonObject
+        {
+            ["modId"] = new JsonObject { ["type"] = "string", ["description"] = "Идентификатор активного мода из list_mod_actions (например, adblock)" },
+            ["actionId"] = new JsonObject { ["type"] = "string", ["description"] = "Идентификатор действия из list_mod_actions (например, check_domain, allow_domain)" },
+            ["arguments"] = new JsonObject { ["type"] = "object", ["description"] = "Словарь аргументов действия (ключи из описания параметров в list_mod_actions)" },
+        },
+        ["required"] = new JsonArray("modId", "actionId"),
     };
 
     private static IReadOnlyDictionary<string, IReadOnlyList<string>> ParseHostIpMap(JsonObject? obj)

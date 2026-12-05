@@ -7,6 +7,7 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json.Nodes;
 using NetZapret.Core.Mods;
+using NetZapret.Gui.Mods;
 using NetZapret.ModApi;
 using NetZapret.McpMod;
 using Xunit;
@@ -22,6 +23,11 @@ public sealed class McpModTests
         public (string Program, bool AutoFill, string? DomainsMode, string? AddressesMode)? LastProgram { get; private set; }
         public ModAbaTestRequest? LastAba { get; private set; }
         public string? LastAdapterDnsMode { get; private set; }
+        public (string Group, string Tag)? LastLiveSelect { get; private set; }
+        public (string ModId, string ActionId, IReadOnlyDictionary<string, string?> Args)? LastModAction { get; private set; }
+        public (string ServiceOrList, string Special, string? Pin)? LastSpecialRoute { get; private set; }
+        public (string? Host, string? ServiceOrList, bool Telegram)? LastFixExtended { get; private set; }
+        public string? LastSavedCustomDns { get; private set; }
         public bool AutoRollbackArmed { get; private set; }
         public bool Confirmed { get; private set; }
         public bool RolledBack { get; private set; }
@@ -175,6 +181,80 @@ public sealed class McpModTests
                 Summary = "B лучше",
             });
         }
+
+        public IReadOnlyList<ModCustomDnsInfo> ListCustomDns() =>
+            [new("MyDNS", "1.2.3.4", null, "dns.example.com", "/dns-query", true, "свой")];
+
+        public Task<ModActionResult> SaveCustomDnsAsync(string? name, string? address, string? secondary = null, string? dohName = null, string? dohPath = null, bool intermediary = false, CancellationToken cancellationToken = default)
+        {
+            LastSavedCustomDns = $"{name}:{address}:{dohName}:{intermediary}";
+            return Task.FromResult(new ModActionResult(true, "custom dns saved"));
+        }
+
+        public ModActionResult RemoveCustomDns(string address) => new(true, $"removed {address}");
+
+        public IReadOnlyList<ModHostsBackupInfo> ListHostsBackups() =>
+            [new("hosts.netzapret-20261205-010000.bak", 1024, DateTime.UtcNow)];
+
+        public Task<ModActionResult> RestoreHostsBackupAsync(string fileName, CancellationToken cancellationToken = default) =>
+            Task.FromResult(new ModActionResult(true, $"restored {fileName}", NeedsRestart: true));
+
+        public ModActionResult SetServicePartSpecialRoute(string serviceOrList, string? partName, string special, string? pin = null, string? recipe = null)
+        {
+            LastSpecialRoute = (serviceOrList, special, pin);
+            return new(true, $"special {special} set", NeedsRestart: true);
+        }
+
+        public Task<ModSiteFixResult> FixSiteExtendedAsync(string? hostOrUrl, string? serviceOrList = null, bool telegram = false, bool apply = false, CancellationToken cancellationToken = default)
+        {
+            LastFixExtended = (hostOrUrl, serviceOrList, telegram);
+            return Task.FromResult(new ModSiteFixResult(hostOrUrl, apply, null, "desync", null, null, null, null, false, telegram ? "tg ok" : "ext ok", null, []));
+        }
+
+        public ModPresetInspectResult InspectPreset(string? presetName = null, string? matchHost = null) =>
+            new(true, "ok", presetName ?? "Universal V13 Lite", "Universal V13 Lite.txt", true, [], [new(1, "YouTube", ["lists/youtube.txt"], [], ["fake"], false)], matchHost, matchHost is null ? null : "#1 YouTube");
+
+        public Task<ModWinwsDryRunResult> DryRunWinwsAsync(string? presetName = null, CancellationToken cancellationToken = default) =>
+            Task.FromResult(new ModWinwsDryRunResult(true, 0, presetName ?? "Universal V13 Lite", 42, "dry-run ok"));
+
+        public ModActionResult ManagePresetFile(string action, string presetName, string? newName = null) =>
+            new(true, $"{action} {presetName} -> {newName}");
+
+        public Task<ModLiveTunnelState> GetLiveTunnelStateAsync(CancellationToken cancellationToken = default) =>
+            Task.FromResult(new ModLiveTunnelState(true, "rule", 1000, 2000, [new("proxy", "DE-1", 2, ["DE-1", "NL-1"], new Dictionary<string, double> { ["DE-1"] = 42 })], null));
+
+        public Task<ModActionResult> SelectLiveServerAsync(string group, string serverTag, CancellationToken cancellationToken = default)
+        {
+            LastLiveSelect = (group, serverTag);
+            return Task.FromResult(new ModActionResult(true, $"selected {serverTag} in {group}"));
+        }
+
+        public Task<ModSupportReportResult> CreateSupportReportAsync(CancellationToken cancellationToken = default) =>
+            Task.FromResult(new ModSupportReportResult(true, "reports\\netzapret-report-test.zip", 4096, ["summary.txt"], "ok"));
+
+        public ModRouteBundleResult ExportRouteBundle(string serviceOrFolder, string? fileName = null) =>
+            new(true, "exported", "reports\\discord.yaml", $"папка «{serviceOrFolder}»", [new("Discord", "export", "VPN", null)], "export: netzapret-route");
+
+        public ModRouteBundleResult ImportRouteBundle(string filePath, bool apply = false) =>
+            new(true, apply ? "applied" : "preview", filePath, "папка «Discord»", [new("Discord", "Replace", "VPN", null)], null);
+
+        public Task<ModUpdatesStatus> CheckUpdatesAndCatalogAsync(CancellationToken cancellationToken = default) =>
+            Task.FromResult(new ModUpdatesStatus("1.7.2", "1.7.2", false, null, "Online", [new("adblock", "AdBlock (DNS)", "RixyPow", "Official", "1.0.2", "1.0.1", true, true, 38000, "desc", null)], null));
+
+        public Task<ModActionResult> InstallCatalogModAsync(string modId, CancellationToken cancellationToken = default) =>
+            Task.FromResult(new ModActionResult(true, $"installed {modId}"));
+
+        public IReadOnlyList<ModRegisteredActionInfo> ListModActions() =>
+        [
+            new("adblock", "AdBlock (DNS)", "check_domain", "Проверить домен", "Проверка домена в AdBlock", false, [new("domain", "string", "Домен", true)]),
+            new("adblock", "AdBlock (DNS)", "allow_domain", "Добавить исключение", "Белый список AdBlock", true, [new("domain", "string", "Домен", true)]),
+        ];
+
+        public Task<ModAutomationActionResult> InvokeModActionAsync(string modId, string actionId, IReadOnlyDictionary<string, string?> arguments, CancellationToken cancellationToken = default)
+        {
+            LastModAction = (modId, actionId, arguments);
+            return Task.FromResult(new ModAutomationActionResult(true, $"invoked {modId}:{actionId}", "{\"ok\":true}"));
+        }
     }
 
     [Fact]
@@ -188,10 +268,12 @@ public sealed class McpModTests
         Assert.NotNull(initJson);
         var init = JsonNode.Parse(initJson)!;
         Assert.Equal(McpProtocolHandler.ProtocolVersion, init["result"]!["protocolVersion"]!.GetValue<string>());
+        Assert.Equal("1.1.0", init["result"]!["serverInfo"]!["version"]!.GetValue<string>());
         var instructions = init["result"]!["instructions"]!.GetValue<string>();
         Assert.Contains("add_program_route", instructions);
         Assert.Contains("VPN всегда последним", instructions);
         Assert.Contains("seqovl-4pda", instructions);
+        Assert.Contains("list_mod_actions", instructions);
         Assert.Contains("manage_snapshots(action=\"confirm\")", instructions);
         Assert.DoesNotContain("confirm_change", instructions);
 
@@ -200,6 +282,7 @@ public sealed class McpModTests
             .Select(t => t!["name"]!.GetValue<string>())
             .ToHashSet();
 
+        Assert.Equal(57, tools.Count);
         Assert.Contains("get_status", tools);
         Assert.Contains("add_program_route", tools);
         Assert.Contains("update_program_route", tools);
@@ -221,6 +304,16 @@ public sealed class McpModTests
         Assert.Contains("set_mod_enabled", tools);
         Assert.Contains("control_engines", tools);
         Assert.Contains("manage_snapshots", tools);
+        Assert.Contains("manage_custom_dns", tools);
+        Assert.Contains("restore_hosts_backup", tools);
+        Assert.Contains("inspect_preset", tools);
+        Assert.Contains("get_live_tunnel", tools);
+        Assert.Contains("select_live_server", tools);
+        Assert.Contains("create_support_report", tools);
+        Assert.Contains("manage_route_bundles", tools);
+        Assert.Contains("check_updates", tools);
+        Assert.Contains("list_mod_actions", tools);
+        Assert.Contains("invoke_mod_action", tools);
     }
 
     [Fact]
@@ -255,11 +348,25 @@ public sealed class McpModTests
         Assert.True(JsonNode.Parse(setAdapterDenied!)!["result"]!["isError"]!.GetValue<bool>());
         Assert.Null(api.LastAdapterDnsMode);
 
-        // Новые права: чтение hosts/tg/mods разрешено, а правки hosts/модов/старт watch и блокчек — запрещены.
-        foreach (var readTool in new[] { "get_hosts_and_pins", "get_tg_proxy_status", "list_mods" })
+        // Новые права: чтение hosts/tg/mods/live/preset/actions разрешено, а правки и сетевые проверки — запрещены.
+        foreach (var readCall in new[]
         {
-            var r = await handler.HandleJsonAsync("{\"jsonrpc\":\"2.0\",\"id\":10,\"method\":\"tools/call\",\"params\":{\"name\":\"" + readTool + "\",\"arguments\":{}}}", CancellationToken.None);
-            Assert.False(JsonNode.Parse(r!)!["result"]!["isError"]!.GetValue<bool>());
+            """{"jsonrpc":"2.0","id":10,"method":"tools/call","params":{"name":"get_hosts_and_pins","arguments":{}}}""",
+            """{"jsonrpc":"2.0","id":10,"method":"tools/call","params":{"name":"get_tg_proxy_status","arguments":{}}}""",
+            """{"jsonrpc":"2.0","id":10,"method":"tools/call","params":{"name":"list_mods","arguments":{}}}""",
+            """{"jsonrpc":"2.0","id":10,"method":"tools/call","params":{"name":"list_mod_actions","arguments":{}}}""",
+            """{"jsonrpc":"2.0","id":10,"method":"tools/call","params":{"name":"get_live_tunnel","arguments":{}}}""",
+            """{"jsonrpc":"2.0","id":10,"method":"tools/call","params":{"name":"inspect_preset","arguments":{"action":"inspect","matchHost":"youtube.com"}}}""",
+            """{"jsonrpc":"2.0","id":10,"method":"tools/call","params":{"name":"inspect_preset","arguments":{"action":"dry_run"}}}""",
+            """{"jsonrpc":"2.0","id":10,"method":"tools/call","params":{"name":"manage_custom_dns","arguments":{"action":"list"}}}""",
+            """{"jsonrpc":"2.0","id":10,"method":"tools/call","params":{"name":"restore_hosts_backup","arguments":{"action":"list"}}}""",
+            """{"jsonrpc":"2.0","id":10,"method":"tools/call","params":{"name":"create_support_report","arguments":{}}}""",
+            """{"jsonrpc":"2.0","id":10,"method":"tools/call","params":{"name":"manage_route_bundles","arguments":{"action":"export","serviceOrFolder":"Discord"}}}""",
+            """{"jsonrpc":"2.0","id":10,"method":"tools/call","params":{"name":"invoke_mod_action","arguments":{"modId":"adblock","actionId":"check_domain","arguments":{"domain":"ads.example.com"}}}}""",
+        })
+        {
+            var r = await handler.HandleJsonAsync(readCall, CancellationToken.None);
+            Assert.False(JsonNode.Parse(r!)!["result"]!["isError"]!.GetValue<bool>(), readCall + " -> " + r);
         }
 
         foreach (var denied in new[]
@@ -269,10 +376,18 @@ public sealed class McpModTests
             """{"jsonrpc":"2.0","id":13,"method":"tools/call","params":{"name":"manage_hosts_pins","arguments":{"action":"unpin","names":["example.com"]}}}""",
             """{"jsonrpc":"2.0","id":14,"method":"tools/call","params":{"name":"set_mod_enabled","arguments":{"modId":"molt","enabled":false}}}""",
             """{"jsonrpc":"2.0","id":15,"method":"tools/call","params":{"name":"control_watch","arguments":{"action":"start"}}}""",
+            """{"jsonrpc":"2.0","id":16,"method":"tools/call","params":{"name":"select_live_server","arguments":{"group":"proxy","serverTag":"NL-1"}}}""",
+            """{"jsonrpc":"2.0","id":17,"method":"tools/call","params":{"name":"manage_custom_dns","arguments":{"action":"save","name":"Test","address":"1.1.1.1"}}}""",
+            """{"jsonrpc":"2.0","id":18,"method":"tools/call","params":{"name":"restore_hosts_backup","arguments":{"action":"restore","fileName":"hosts.netzapret-20261205-010000.bak"}}}""",
+            """{"jsonrpc":"2.0","id":19,"method":"tools/call","params":{"name":"inspect_preset","arguments":{"action":"duplicate","presetName":"Universal V13 Lite"}}}""",
+            """{"jsonrpc":"2.0","id":20,"method":"tools/call","params":{"name":"manage_route_bundles","arguments":{"action":"import_apply","filePath":"reports\\discord.yaml"}}}""",
+            """{"jsonrpc":"2.0","id":21,"method":"tools/call","params":{"name":"check_updates","arguments":{"action":"check"}}}""",
+            """{"jsonrpc":"2.0","id":22,"method":"tools/call","params":{"name":"check_updates","arguments":{"action":"install_mod","modId":"adblock"}}}""",
+            """{"jsonrpc":"2.0","id":23,"method":"tools/call","params":{"name":"invoke_mod_action","arguments":{"modId":"adblock","actionId":"allow_domain","arguments":{"domain":"site.ru"}}}}""",
         })
         {
             var r = await handler.HandleJsonAsync(denied, CancellationToken.None);
-            Assert.True(JsonNode.Parse(r!)!["result"]!["isError"]!.GetValue<bool>());
+            Assert.True(JsonNode.Parse(r!)!["result"]!["isError"]!.GetValue<bool>(), "Expected deny for: " + denied);
         }
     }
 
@@ -326,6 +441,53 @@ public sealed class McpModTests
             CancellationToken.None);
         Assert.False(JsonNode.Parse(adapterResp!)!["result"]!["isError"]!.GetValue<bool>());
         Assert.Equal("Resolver", api.LastAdapterDnsMode);
+
+        // 6. Новые инструменты v1.1.0: живой сервер, свой DNS, особые маршруты, fix_site(telegram), invoke_mod_action.
+        var liveResp = await handler.HandleJsonAsync(
+            """{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"select_live_server","arguments":{"group":"proxy","serverTag":"NL-1"}}}""",
+            CancellationToken.None);
+        Assert.False(JsonNode.Parse(liveResp!)!["result"]!["isError"]!.GetValue<bool>());
+        Assert.Equal(("proxy", "NL-1"), api.LastLiveSelect);
+
+        var dnsResp = await handler.HandleJsonAsync(
+            """{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"manage_custom_dns","arguments":{"action":"save","name":"Relay","dohName":"https://dns.example.com/dns-query","intermediary":true}}}""",
+            CancellationToken.None);
+        Assert.False(JsonNode.Parse(dnsResp!)!["result"]!["isError"]!.GetValue<bool>());
+        Assert.Contains("Relay", api.LastSavedCustomDns);
+
+        var specResp = await handler.HandleJsonAsync(
+            """{"jsonrpc":"2.0","id":8,"method":"tools/call","params":{"name":"set_service_route","arguments":{"serviceOrList":"Instagram","special":"service-pin","pin":"Meta"}}}""",
+            CancellationToken.None);
+        Assert.False(JsonNode.Parse(specResp!)!["result"]!["isError"]!.GetValue<bool>());
+        Assert.Equal(("Instagram", "service-pin", "Meta"), api.LastSpecialRoute);
+
+        var tgFixResp = await handler.HandleJsonAsync(
+            """{"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"fix_site","arguments":{"telegram":true,"apply":false}}}""",
+            CancellationToken.None);
+        Assert.False(JsonNode.Parse(tgFixResp!)!["result"]!["isError"]!.GetValue<bool>());
+        Assert.True(api.LastFixExtended?.Telegram);
+
+        var modActResp = await handler.HandleJsonAsync(
+            """{"jsonrpc":"2.0","id":10,"method":"tools/call","params":{"name":"invoke_mod_action","arguments":{"modId":"adblock","actionId":"allow_domain","arguments":{"domain":"site.ru"}}}}""",
+            CancellationToken.None);
+        Assert.False(JsonNode.Parse(modActResp!)!["result"]!["isError"]!.GetValue<bool>());
+        Assert.Equal("adblock", api.LastModAction?.ModId);
+        Assert.Equal("allow_domain", api.LastModAction?.ActionId);
+        Assert.Equal("site.ru", api.LastModAction?.Args["domain"]);
+
+        var updResp = await handler.HandleJsonAsync(
+            """{"jsonrpc":"2.0","id":11,"method":"tools/call","params":{"name":"check_updates","arguments":{"action":"install_mod","modId":"adblock"}}}""",
+            CancellationToken.None);
+        Assert.False(JsonNode.Parse(updResp!)!["result"]!["isError"]!.GetValue<bool>());
+    }
+
+    [Fact]
+    public void AutomationHost_SetModEnabled_ReturnsFalseForUnknownModId()
+    {
+        using var host = new ModAutomationHost(_ => { });
+        var result = host.SetModEnabled("nonexistent-mod-id-xyz", enabled: false);
+        Assert.False(result.Ok);
+        Assert.Contains("не найден", result.Message);
     }
 
     [Fact]
@@ -394,7 +556,7 @@ public sealed class McpModTests
     {
         var root = FindRepoRoot();
         var catalogPath = Path.Combine(root, "mods", "catalog.json");
-        var archivePath = Path.Combine(root, "docs", "mods", "mcp-1.0.0.nzmod");
+        var archivePath = Path.Combine(root, "docs", "mods", "mcp-1.1.0.nzmod");
 
         Assert.True(File.Exists(catalogPath));
         Assert.True(File.Exists(archivePath));
@@ -402,6 +564,7 @@ public sealed class McpModTests
         var mods = ModsCatalog.Parse(File.ReadAllText(catalogPath, Encoding.UTF8));
         var mcp = Assert.Single(mods, m => m.Id == "mcp");
 
+        Assert.Equal("1.1.0", mcp.Version);
         Assert.Equal(ModTrust.Official, mcp.Trust);
         Assert.Equal(ModManifest.CurrentApiVersion, mcp.ApiVersion);
         Assert.Equal("\uE99A", mcp.Icon);

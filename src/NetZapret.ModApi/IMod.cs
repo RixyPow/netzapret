@@ -214,4 +214,12 @@ public interface IModContext
     /// Возвращает <c>null</c> на старых версиях хоста.
     /// </summary>
     IModAutomation? Automation => null;
+
+    /// <summary>
+    /// Регистрирует действие мода для автоматизации (например, для вызова из MCP-мода
+    /// ИИ-агентом: проверка домена в AdBlock, добавление исключения и т. п.).
+    /// </summary>
+    void RegisterAutomationAction(ModAutomationAction action)
+    {
+    }
 }

@@ -581,6 +581,12 @@ public sealed record ModSetRuleRequest
 
     /// <summary>Значение более широкого правила того же типа, перед которым встать.</summary>
     public string? Before { get; init; }
+
+    /// <summary>Особый маршрут: <c>service-pin</c>, <c>relay-pin</c>, <c>tg-proxy</c> (необязательно).</summary>
+    public string? Special { get; init; }
+
+    /// <summary>Подпись источника пина или решения для особого маршрута (необязательно).</summary>
+    public string? Pin { get; init; }
 }
 
 /// <summary>Маршрут программы («папка программы» с автопополнением доменов и адресов).</summary>
@@ -1379,4 +1385,257 @@ public interface IModAutomation
         bool enableProgramLearning = true,
         CancellationToken cancellationToken = default) =>
         Task.FromResult(new ModWatchCaptureResult(false, "Не поддерживается этой версией хоста.", 0, 0, [], [], []));
+
+    // --- Свои DNS-резолверы и DoH-посредники (1.7.2+) ---
+
+    /// <summary>Возвращает список пользовательских DNS-резолверов и DoH-посредников из <c>config/dns.user.json</c>.</summary>
+    IReadOnlyList<ModCustomDnsInfo> ListCustomDns() => [];
+
+    /// <summary>Добавляет или обновляет пользовательский DNS-резолвер или DoH-посредник (с автоопределением IPv4 для DoH).</summary>
+    Task<ModActionResult> SaveCustomDnsAsync(
+        string? name,
+        string? address,
+        string? secondary = null,
+        string? dohName = null,
+        string? dohPath = null,
+        bool intermediary = false,
+        CancellationToken cancellationToken = default) =>
+        Task.FromResult(new ModActionResult(false, "Не поддерживается этой версией хоста."));
+
+    /// <summary>Удаляет пользовательский DNS-резолвер по первичному IPv4-адресу.</summary>
+    ModActionResult RemoveCustomDns(string address) =>
+        new(false, "Не поддерживается этой версией хоста.");
+
+    // --- Бекапы hosts и особые маршруты (1.7.2+) ---
+
+    /// <summary>Возвращает список резервных копий <c>hosts.netzapret-*.bak</c>.</summary>
+    IReadOnlyList<ModHostsBackupInfo> ListHostsBackups() => [];
+
+    /// <summary>Восстанавливает системный <c>hosts</c> из резервной копии NetZapret (с предварительным бекапом и сбросом DNS).</summary>
+    Task<ModActionResult> RestoreHostsBackupAsync(string fileName, CancellationToken cancellationToken = default) =>
+        Task.FromResult(new ModActionResult(false, "Не поддерживается этой версией хоста."));
+
+    /// <summary>Задаёт особый маршрут (<c>service-pin</c>, <c>relay-pin</c>, <c>tg-proxy</c>) для части сервиса из каталога.</summary>
+    ModActionResult SetServicePartSpecialRoute(
+        string serviceOrList,
+        string? partName,
+        string special,
+        string? pin = null,
+        string? recipe = null) =>
+        new(false, "Не поддерживается этой версией хоста.");
+
+    /// <summary>Расширенный автоподбор маршрута (<c>SiteFixer</c>): с учётом списка сервиса либо режима Telegram.</summary>
+    Task<ModSiteFixResult> FixSiteExtendedAsync(
+        string? hostOrUrl,
+        string? serviceOrList = null,
+        bool telegram = false,
+        bool apply = false,
+        CancellationToken cancellationToken = default) =>
+        FixSiteAsync(hostOrUrl ?? string.Empty, apply, cancellationToken);
+
+    // --- Инспекция пресетов, winws2 --dry-run и копирование пресетов (1.7.2+) ---
+
+    /// <summary>Разбирает секции пресета <c>winws2</c> и определяет, какая секция поймает указанный домен.</summary>
+    ModPresetInspectResult InspectPreset(string? presetName = null, string? matchHost = null) =>
+        new(false, "Не поддерживается этой версией хоста.", string.Empty, null, false, [], [], null, null);
+
+    /// <summary>Запускает <c>winws2 --dry-run</c> для проверки пресета и рецептов без перезапуска движков.</summary>
+    Task<ModWinwsDryRunResult> DryRunWinwsAsync(string? presetName = null, CancellationToken cancellationToken = default) =>
+        Task.FromResult(new ModWinwsDryRunResult(false, -1, string.Empty, 0, "Не поддерживается этой версией хоста."));
+
+    /// <summary>Копирует или переименовывает файл пользовательского пресета (<c>duplicate</c>, <c>rename</c>).</summary>
+    ModActionResult ManagePresetFile(string action, string presetName, string? newName = null) =>
+        new(false, "Не поддерживается этой версией хоста.");
+
+    // --- Живой туннель через Clash API (1.7.2+) ---
+
+    /// <summary>Читает состояние работающего <c>sing-box</c> через Clash API (выбранные узлы, трафик, сохранённые задержки без залпов).</summary>
+    Task<ModLiveTunnelState> GetLiveTunnelStateAsync(CancellationToken cancellationToken = default) =>
+        Task.FromResult(new ModLiveTunnelState(false, null, 0, 0, [], "Не поддерживается этой версией хоста."));
+
+    /// <summary>Переключает активный сервер в группе Clash API на лету без перезапуска движков.</summary>
+    Task<ModActionResult> SelectLiveServerAsync(string group, string serverTag, CancellationToken cancellationToken = default) =>
+        Task.FromResult(new ModActionResult(false, "Не поддерживается этой версией хоста."));
+
+    // --- Отчёт поддержки, экспорт/импорт маршрутов и обновления (1.7.2+) ---
+
+    /// <summary>Собирает диагностический архив поддержки в <c>reports\netzapret-report-*.zip</c> (очищенный от секретов).</summary>
+    Task<ModSupportReportResult> CreateSupportReportAsync(CancellationToken cancellationToken = default) =>
+        Task.FromResult(new ModSupportReportResult(false, null, 0, [], "Не поддерживается этой версией хоста."));
+
+    /// <summary>Экспортирует маршрут, сервис или папку маршрутов в пакет <c>RouteBundle</c> в папке <c>reports\</c>.</summary>
+    ModRouteBundleResult ExportRouteBundle(string serviceOrFolder, string? fileName = null) =>
+        new(false, "Не поддерживается этой версией хоста.", null, null, [], null);
+
+    /// <summary>Читает пакет <c>RouteBundle</c> (при <paramref name="apply"/> = <c>false</c> показывает план, при <c>true</c> применяет).</summary>
+    ModRouteBundleResult ImportRouteBundle(string filePath, bool apply = false) =>
+        new(false, "Не поддерживается этой версией хоста.", null, null, [], null);
+
+    /// <summary>Проверяет обновления NetZapret на GitHub и онлайн-каталог официальных/одобренных модов.</summary>
+    Task<ModUpdatesStatus> CheckUpdatesAndCatalogAsync(CancellationToken cancellationToken = default) =>
+        Task.FromResult(new ModUpdatesStatus(string.Empty, null, false, null, "empty", [], "Не поддерживается этой версией хоста."));
+
+    /// <summary>Скачивает и устанавливает (или обновляет) официальный/одобренный мод из каталога с проверкой SHA-256.</summary>
+    Task<ModActionResult> InstallCatalogModAsync(string modId, CancellationToken cancellationToken = default) =>
+        Task.FromResult(new ModActionResult(false, "Не поддерживается этой версией хоста."));
+
+    // --- Мост автоматизации других модов (1.7.2+) ---
+
+    /// <summary>Возвращает список действий автоматизации, зарегистрированных активными модами (например, AdBlock).</summary>
+    IReadOnlyList<ModRegisteredActionInfo> ListModActions() => [];
+
+    /// <summary>Вызывает зарегистрированное действие другого активного мода с переданными аргументами.</summary>
+    Task<ModAutomationActionResult> InvokeModActionAsync(
+        string modId,
+        string actionId,
+        IReadOnlyDictionary<string, string?> arguments,
+        CancellationToken cancellationToken = default) =>
+        Task.FromResult(new ModAutomationActionResult(false, "Не поддерживается этой версией хоста."));
 }
+
+// =============================================================================
+// Модели расширений автоматизации (1.7.2+)
+// =============================================================================
+
+/// <summary>Описание параметра действия автоматизации, регистрируемого модом.</summary>
+public sealed record ModAutomationParam(
+    string Name,
+    string Type,
+    string Description,
+    bool Required = false);
+
+/// <summary>Результат выполнения действия автоматизации другого мода.</summary>
+public sealed record ModAutomationActionResult(
+    bool Ok,
+    string Message,
+    string? DataJson = null,
+    bool NeedsRestart = false);
+
+/// <summary>Действие автоматизации, регистрируемое модом через <see cref="IModContext.RegisterAutomationAction"/>.</summary>
+public sealed record ModAutomationAction(
+    string Id,
+    string Title,
+    string Description,
+    bool RequiresControl,
+    Func<IReadOnlyDictionary<string, string?>, CancellationToken, Task<ModAutomationActionResult>> Execute,
+    IReadOnlyList<ModAutomationParam>? Parameters = null);
+
+/// <summary>Метаданные зарегистрированного действия активного мода.</summary>
+public sealed record ModRegisteredActionInfo(
+    string ModId,
+    string ModName,
+    string ActionId,
+    string Title,
+    string Description,
+    bool RequiresControl,
+    IReadOnlyList<ModAutomationParam> Parameters);
+
+/// <summary>Пользовательский DNS-резолвер или DoH-посредник из <c>config/dns.user.json</c>.</summary>
+public sealed record ModCustomDnsInfo(
+    string Name,
+    string PrimaryAddress,
+    string? SecondaryAddress,
+    string? DohName,
+    string? DohPath,
+    bool Intermediary,
+    string? Note);
+
+/// <summary>Резервная копия системного файла <c>hosts</c>.</summary>
+public sealed record ModHostsBackupInfo(
+    string FileName,
+    long SizeBytes,
+    DateTime LastWriteUtc);
+
+/// <summary>Описание одной секции пресета <c>winws2</c>.</summary>
+public sealed record ModPresetSectionInfo(
+    int Ordinal,
+    string Name,
+    IReadOnlyList<string> HostLists,
+    IReadOnlyList<string> IpSets,
+    IReadOnlyList<string> Recipes,
+    bool IsPassThrough);
+
+/// <summary>Результат инспекции пресета <c>winws2</c> и сопоставления домена.</summary>
+public sealed record ModPresetInspectResult(
+    bool Ok,
+    string Message,
+    string PresetName,
+    string? FileName,
+    bool Shipped,
+    IReadOnlyList<string> MissingFiles,
+    IReadOnlyList<ModPresetSectionInfo> Sections,
+    string? MatchedHost,
+    string? MatchedSection);
+
+/// <summary>Результат сухой проверки <c>winws2 --dry-run</c>.</summary>
+public sealed record ModWinwsDryRunResult(
+    bool Ok,
+    int ExitCode,
+    string PresetName,
+    int ArgumentCount,
+    string Output);
+
+/// <summary>Состояние одной группы/селектора работающего <c>sing-box</c> через Clash API.</summary>
+public sealed record ModLiveGroupInfo(
+    string Group,
+    string? Selected,
+    int MemberCount,
+    IReadOnlyList<string> TopMembers,
+    IReadOnlyDictionary<string, double> CachedDelaysMs);
+
+/// <summary>Живое состояние туннеля из Clash API без отправки лишних проверок к серверам.</summary>
+public sealed record ModLiveTunnelState(
+    bool Alive,
+    string? ClashMode,
+    long UploadBytes,
+    long DownloadBytes,
+    IReadOnlyList<ModLiveGroupInfo> Groups,
+    string? Note);
+
+/// <summary>Итог сборки архива поддержки <c>SupportReport</c>.</summary>
+public sealed record ModSupportReportResult(
+    bool Ok,
+    string? ArchivePath,
+    long SizeBytes,
+    IReadOnlyList<string> IncludedFiles,
+    string Message);
+
+/// <summary>Один шаг плана импорта пакета маршрутов <c>RouteBundle</c>.</summary>
+public sealed record ModRouteBundleStepInfo(
+    string Route,
+    string Action,
+    string Mode,
+    string? Note);
+
+/// <summary>Итог экспорта или импорта пакета маршрутов <c>RouteBundle</c>.</summary>
+public sealed record ModRouteBundleResult(
+    bool Ok,
+    string Message,
+    string? FilePath,
+    string? Caption,
+    IReadOnlyList<ModRouteBundleStepInfo> Steps,
+    string? PreviewYaml);
+
+/// <summary>Запись мода из онлайн-каталога с сопоставлением установленной версии.</summary>
+public sealed record ModCatalogEntryInfo(
+    string Id,
+    string Name,
+    string Author,
+    string Trust,
+    string CatalogVersion,
+    string? InstalledVersion,
+    bool HasUpdate,
+    bool CompatibleApi,
+    long SizeBytes,
+    string Description,
+    string? SourceUrl);
+
+/// <summary>Сводка обновлений NetZapret и онлайн-каталога модов.</summary>
+public sealed record ModUpdatesStatus(
+    string CurrentVersion,
+    string? LatestVersion,
+    bool UpdateAvailable,
+    string? ReleaseUrl,
+    string CatalogSource,
+    IReadOnlyList<ModCatalogEntryInfo> CatalogMods,
+    string? Warning);

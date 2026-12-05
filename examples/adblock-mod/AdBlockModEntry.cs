@@ -1,5 +1,8 @@
 using System.IO;
 using System.Net.Http;
+using System.Runtime.CompilerServices;
+using System.Text.Json;
+using System.Text.Json.Serialization.Metadata;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
@@ -102,6 +105,7 @@ public sealed class AdBlockModEntry : IMod
             Icon: ModIcon.FromGlyph("\uE7E8")));
 
         context.RegisterDoctorCheck("AdBlock (DNS)", RunDoctorCheck);
+        TryRegisterAutomationActions(context);
         UpdateBadge();
 
         // Если движки уже запущены, а мод включили только что — мягко предложим перезапуск один раз,
@@ -126,6 +130,132 @@ public sealed class AdBlockModEntry : IMod
     }
 
     public FrameworkElement CreateSettingsView() => BuildView();
+
+    // Изолированный метод с NoInlining нужен для обратной совместимости с NetZapret 1.7.1,
+    // где RegisterAutomationAction ещё нет в IModContext.
+    private void TryRegisterAutomationActions(IModContext context)
+    {
+        try
+        {
+            RegisterAutomationActionsCore(context);
+        }
+        catch (MissingMethodException)
+        {
+        }
+        catch (TypeLoadException)
+        {
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void RegisterAutomationActionsCore(IModContext context)
+    {
+        var jsonOpts = new JsonSerializerOptions
+        {
+            PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
+            TypeInfoResolver = new DefaultJsonTypeInfoResolver(),
+        };
+
+        context.RegisterAutomationAction(new ModAutomationAction(
+            Id: "status",
+            Title: "Состояние AdBlock (DNS)",
+            Description: "Возвращает статус DNS-блокировщика: включён ли, активен ли хук в singbox.json, число правил, исключения и чёрный список.",
+            RequiresControl: false,
+            Execute: (_, _) =>
+            {
+                var payload = new
+                {
+                    enabled = _settings.Enabled,
+                    hookActive = IsHookActiveInCurrentConfig(),
+                    compiledBlockedCount = _settings.CompiledBlockedCount,
+                    compiledListAllowedCount = _settings.CompiledListAllowedCount,
+                    exceptionsCount = _settings.Exceptions.Count,
+                    customBlockedCount = _settings.CustomBlocked.Count,
+                    exceptions = _settings.Exceptions,
+                    customBlocked = _settings.CustomBlocked,
+                    lastUpdatedUtc = _settings.LastUpdatedUtc,
+                    lastError = _settings.LastError,
+                };
+                return Task.FromResult(new ModAutomationActionResult(
+                    true,
+                    $"AdBlock {(_settings.Enabled ? "включён" : "выключен")}: правил {_settings.CompiledBlockedCount:N0}, исключений {_settings.Exceptions.Count}.",
+                    JsonSerializer.Serialize(payload, jsonOpts)));
+            }));
+
+        context.RegisterAutomationAction(new ModAutomationAction(
+            Id: "check_domain",
+            Title: "Проверить домен в AdBlock",
+            Description: "Проверяет, блокирует ли AdBlock (DNS) указанный домен или URL и какое правило срабатывает.",
+            RequiresControl: false,
+            Parameters: [new ModAutomationParam("domain", "string", "Домен или URL для проверки.", Required: true)],
+            Execute: (args, _) =>
+            {
+                args.TryGetValue("domain", out var raw);
+                var check = _compiler.CheckDomain(raw ?? string.Empty);
+                var payload = new
+                {
+                    verdict = check.Verdict.ToString(),
+                    domain = check.NormalizedDomain,
+                    matchedRule = check.MatchedRule,
+                    description = check.Description,
+                };
+                return Task.FromResult(new ModAutomationActionResult(
+                    check.Verdict != AdBlockVerdict.Invalid,
+                    check.Description,
+                    JsonSerializer.Serialize(payload, jsonOpts)));
+            }));
+
+        context.RegisterAutomationAction(new ModAutomationAction(
+            Id: "allow_domain",
+            Title: "Добавить домен в исключения AdBlock",
+            Description: "Добавляет домен (или несколько через запятую/пробел) в белый список AdBlock с горячей перезагрузкой без перезапуска VPN.",
+            RequiresControl: true,
+            Parameters: [new ModAutomationParam("domain", "string", "Домен, поддомен или URL для добавления в исключения.", Required: true)],
+            Execute: async (args, _) =>
+            {
+                args.TryGetValue("domain", out var raw);
+                if (string.IsNullOrWhiteSpace(raw) || AdBlockListParser.ParseUserInput(raw).Count == 0)
+                    return new ModAutomationActionResult(false, "Не удалось распознать домен для добавления в исключения.");
+
+                await AddExceptionsAsync(raw).ConfigureAwait(false);
+                return new ModAutomationActionResult(true, _lastStatusNote ?? "Исключение добавлено горячо.");
+            }));
+
+        context.RegisterAutomationAction(new ModAutomationAction(
+            Id: "remove_allowed",
+            Title: "Удалить домен из исключений AdBlock",
+            Description: "Убирает домен из пользовательского белого списка AdBlock (горячо без перезапуска VPN).",
+            RequiresControl: true,
+            Parameters: [new ModAutomationParam("domain", "string", "Домен для удаления из исключений.", Required: true)],
+            Execute: async (args, _) =>
+            {
+                args.TryGetValue("domain", out var raw);
+                var parsed = AdBlockListParser.ParseUserInput(raw ?? string.Empty);
+                var target = parsed.Count > 0 ? parsed[0] : (raw?.Trim() ?? string.Empty);
+                if (string.IsNullOrWhiteSpace(target))
+                    return new ModAutomationActionResult(false, "Укажите домен для удаления из исключений.");
+
+                await RemoveExceptionAsync(target).ConfigureAwait(false);
+                return new ModAutomationActionResult(true, _lastStatusNote ?? "Исключение удалено горячо.");
+            }));
+
+        context.RegisterAutomationAction(new ModAutomationAction(
+            Id: "set_enabled",
+            Title: "Включить или выключить AdBlock (DNS)",
+            Description: "Горячо включает или временно отключает блокировку AdBlock без разрыва VPN.",
+            RequiresControl: true,
+            Parameters: [new ModAutomationParam("enabled", "boolean", "true — включить, false — выключить.", Required: true)],
+            Execute: async (args, _) =>
+            {
+                args.TryGetValue("enabled", out var raw);
+                if (!bool.TryParse(raw?.Trim(), out bool enabled))
+                    return new ModAutomationActionResult(false, "Параметр enabled должен быть true или false.");
+
+                await ToggleEnabledAsync(enabled).ConfigureAwait(false);
+                bool needsRestart = enabled && !IsHookActiveInCurrentConfig();
+                return new ModAutomationActionResult(true, _lastStatusNote ?? (enabled ? "AdBlock включён." : "AdBlock выключен."), NeedsRestart: needsRestart);
+            }));
+    }
 
     private IReadOnlyList<ModDoctorItem> RunDoctorCheck()
     {

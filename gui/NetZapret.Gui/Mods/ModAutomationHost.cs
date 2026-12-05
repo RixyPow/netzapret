@@ -675,6 +675,27 @@ internal sealed partial class ModAutomationHost : IModAutomation, IDisposable
             return new ModActionResult(true, $"Правило {FormatMatchKind(match)}:{value} выключено (mode: off).", NeedsRestart: true);
         }
 
+        if (!string.IsNullOrWhiteSpace(request.Special))
+        {
+            var special = RouteSpecials.Parse(request.Special);
+            if (special == RouteSpecial.None)
+                return new ModActionResult(false, $"Неизвестный особый маршрут «{request.Special}». Доступно: service-pin, relay-pin, tg-proxy.");
+
+            string? specialRecipe = null;
+            if (RouteSpecials.ModeOf(special) == RoutingMode.Desync && !string.IsNullOrWhiteSpace(request.Recipe))
+            {
+                var found = RecipeCatalog.Find(request.Recipe.Trim());
+                if (found is null)
+                    return new ModActionResult(false, $"Рецепт «{request.Recipe}» не найден в каталоге рецептов.");
+                specialRecipe = found.Id;
+            }
+
+            file.SetSpecial(match, value, special, recipe: specialRecipe, pin: request.Pin, hosts: null, before: request.Before);
+            file.Save();
+            _log($"особое правило {FormatMatchKind(match)}:{value} → {RouteSpecials.Describe(special, request.Pin)}");
+            return new ModActionResult(true, $"Записано особое правило {FormatMatchKind(match)}:{value} → {RouteSpecials.Describe(special, request.Pin)}.", NeedsRestart: true);
+        }
+
         if (!TryParseRoutingMode(modeKey, out var mode))
             return new ModActionResult(false, $"Неизвестный режим «{request.Mode}». Доступно: proxy (vpn), desync, direct, off.");
 

@@ -1,9 +1,9 @@
 {
   "id": "mcp",
   "name": "MCP для ИИ-агентов",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "author": "RixyPow",
-  "description": "Локальный MCP-сервер (Streamable HTTP + stdio-мостик) для диагностики, сетевых тестов, A/B/A-сравнений и полного управления NetZapret из ИИ-агентов.",
+  "description": "Локальный MCP-сервер (57 инструментов, Streamable HTTP + stdio-мостик) для диагностики, сетевых тестов, A/B/A-сравнений, живого управления туннелем/пресетами/DNS и взаимодействия с активными модами (AdBlock и др.).",
   "apiVersion": 1,
   "entry": "NetZapret.McpMod.dll",
   "runInSupervisor": false,

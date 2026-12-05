@@ -49,6 +49,9 @@ internal sealed record RegisteredSearchTask(string ModId, string ModName, ModSea
 /// <summary>Регистрация проверки мода в «Диагностике».</summary>
 internal sealed record RegisteredDoctorCheck(string ModId, string ModName, string SectionTitle, Func<IReadOnlyList<ModDoctorItem>> Run);
 
+/// <summary>Регистрация действия автоматизации мода (доступно из MCP-мода).</summary>
+internal sealed record RegisteredAutomationAction(string ModId, string ModName, ModAutomationAction Action);
+
 /// <summary>Состояние одного установленного мода в текущем запуске программы.</summary>
 internal sealed record ModEntryState
 {
@@ -260,6 +263,59 @@ internal sealed class ModRuntime
         {
             lock (_loadedSync)
                 return _loaded.Values.Where(l => l.Active).SelectMany(l => l.RailButtons).ToList();
+        }
+    }
+
+    /// <summary>Все действия автоматизации, зарегистрированные активными модами (для MCP и др.).</summary>
+    public IReadOnlyList<RegisteredAutomationAction> ActiveAutomationActions
+    {
+        get
+        {
+            lock (_loadedSync)
+                return _loaded.Values.Where(l => l.Active).SelectMany(l => l.AutomationActions).ToList();
+        }
+    }
+
+    /// <summary>Вызывает зарегистрированное действие автоматизации активного мода с изоляцией исключений.</summary>
+    public async Task<ModAutomationActionResult> InvokeAutomationActionAsync(
+        string modId,
+        string actionId,
+        IReadOnlyDictionary<string, string?> arguments,
+        CancellationToken cancellationToken)
+    {
+        RegisteredAutomationAction? found;
+        lock (_loadedSync)
+        {
+            found = _loaded.Values
+                .Where(l => l.Active)
+                .SelectMany(l => l.AutomationActions)
+                .FirstOrDefault(a =>
+                    string.Equals(a.ModId, modId, StringComparison.OrdinalIgnoreCase)
+                    && string.Equals(a.Action.Id, actionId, StringComparison.OrdinalIgnoreCase));
+        }
+
+        if (found is null)
+            return new ModAutomationActionResult(false, $"Действие «{modId}:{actionId}» не найдено среди активных модов.");
+
+        try
+        {
+            var safeArgs = arguments ?? new Dictionary<string, string?>(StringComparer.OrdinalIgnoreCase);
+            var res = await found.Action.Execute(safeArgs, cancellationToken).ConfigureAwait(false);
+            return res with
+            {
+                Message = LogSecrets.Scrub(res.Message ?? string.Empty),
+                DataJson = res.DataJson is null ? null : LogSecrets.Scrub(res.DataJson),
+            };
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            var msg = LogSecrets.Scrub(ex.GetBaseException().Message);
+            _log($"ошибка действия автоматизации «{modId}:{actionId}»: {msg}");
+            return new ModAutomationActionResult(false, "Ошибка действия мода: " + msg);
         }
     }
 
@@ -1688,6 +1744,8 @@ internal sealed class ModRuntime
 
         public List<(string FullId, string LocalId, string NormalizedHost, ModDnsResolver Resolver)> DnsResolvers { get; } = [];
 
+        public List<RegisteredAutomationAction> AutomationActions { get; } = [];
+
         public void ClearRegistrations()
         {
             foreach (var proto in ProtocolHandlers)
@@ -1707,6 +1765,7 @@ internal sealed class ModRuntime
             TunnelExitProviders.Clear();
             ProtocolHandlers.Clear();
             DnsResolvers.Clear();
+            AutomationActions.Clear();
         }
     }
 
@@ -2176,6 +2235,25 @@ internal sealed class ModRuntime
         }
 
         public IModAutomation Automation => _runtime._automation.Value;
+
+        public void RegisterAutomationAction(ModAutomationAction action)
+        {
+            if (action is null
+                || string.IsNullOrWhiteSpace(action.Id)
+                || string.IsNullOrWhiteSpace(action.Title)
+                || action.Execute is null)
+            {
+                return;
+            }
+
+            var normalized = action with { Id = action.Id.Trim(), Title = action.Title.Trim() };
+            lock (_runtime._loadedSync)
+            {
+                _loaded.AutomationActions.RemoveAll(a =>
+                    string.Equals(a.Action.Id, normalized.Id, StringComparison.OrdinalIgnoreCase));
+                _loaded.AutomationActions.Add(new RegisteredAutomationAction(_installed.Id, Mod.Name, normalized));
+            }
+        }
 
         public void RaiseThemeChanged()
         {

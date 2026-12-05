@@ -490,6 +490,10 @@ internal sealed partial class ModAutomationHost
         if (!enabled && string.Equals(id, "mcp", StringComparison.OrdinalIgnoreCase) && !allowSelfDisable)
             return new ModActionResult(false, "Самоотключение мода «mcp» заблокировано по умолчанию (передайте allowSelfDisable=true, если это действительно нужно).");
 
+        bool exists = ModRuntime.Current.Entries.Any(e => string.Equals(e.Installed.Id, id, StringComparison.OrdinalIgnoreCase));
+        if (!exists)
+            return new ModActionResult(false, $"Мод «{id}» не найден среди установленных.");
+
         if (enabled)
         {
             // Не обходим ModTrustWindow для неподтверждённых сторонних сборок (.dll):
