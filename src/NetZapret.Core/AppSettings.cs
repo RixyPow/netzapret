@@ -1815,7 +1815,8 @@ public sealed record AppSettings
     /// </remarks>
     [JsonIgnore]
     public bool NeedsDnsEngine => !NeedsProxy && NeedsDesync
-        && (UseRouterDns || DnsCryptActive is not null || ModDnsActive is not null || DnsVia == DnsRoute.Tunnel);
+        && (UseRouterDns || DnsCryptActive is not null || ModDnsActive is not null
+            || DnsVia == DnsRoute.Tunnel || CustomDnsResolvers.AnyModRequiresDnsEngine);
 
     public string DescribeServer() => PreferredServer ?? "авто (по задержке)";
 

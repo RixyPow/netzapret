@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.IO;
 using System.Net.Http;
 using System.Runtime.CompilerServices;
@@ -34,7 +35,9 @@ public sealed class AdBlockModEntry : IMod
     private HttpClient? _http;
     private CancellationTokenSource? _lifetimeCts;
     private bool _isUpdating;
+    private bool _hostSupportsNeedsDnsEngine;
     private string? _lastStatusNote;
+    private string? _browserDohWarning;
 
     private event Action? UiRefreshRequested;
 
@@ -105,13 +108,14 @@ public sealed class AdBlockModEntry : IMod
             Icon: ModIcon.FromGlyph("\uE7E8")));
 
         context.RegisterDoctorCheck("AdBlock (DNS)", RunDoctorCheck);
+        TrySetNeedsDnsEngine(context, _settings.Enabled);
         TryRegisterAutomationActions(context);
         UpdateBadge();
 
-        // Если движки уже запущены, а мод включили только что — мягко предложим перезапуск один раз,
-        // чтобы sing-box подхватил ссылки на локальные rule_set (дальше всё будет горячим).
-        if (!IsHookActiveInCurrentConfig() && context.Automation?.GetStatus().SupervisorAlive == true)
-            context.OfferEnginesRestart("подключение AdBlock (DNS) в конфиг sing-box");
+        // Если движки уже запущены, а DNS-движок или хук ещё не активны — мягко предложим перезапуск.
+        var engineState = EvaluateEngineState();
+        if (_settings.Enabled && engineState.SupervisorAlive && (!engineState.DnsEngineRunning || !engineState.HookInConfig))
+            context.OfferEnginesRestart("подключение AdBlock (DNS) в движок sing-box");
 
         if (!DisableAutoUpdateLoop)
             StartBackgroundAutoUpdateLoop(_lifetimeCts.Token);
@@ -159,14 +163,17 @@ public sealed class AdBlockModEntry : IMod
         context.RegisterAutomationAction(new ModAutomationAction(
             Id: "status",
             Title: "Состояние AdBlock (DNS)",
-            Description: "Возвращает статус DNS-блокировщика: включён ли, активен ли хук в singbox.json, число правил, исключения и чёрный список.",
+            Description: "Возвращает статус DNS-блокировщика: включён ли, активен ли хук в singbox.json, запущен ли DNS-движок, число правил, исключения и чёрный список.",
             RequiresControl: false,
             Execute: (_, _) =>
             {
+                var engine = EvaluateEngineState();
                 var payload = new
                 {
                     enabled = _settings.Enabled,
-                    hookActive = IsHookActiveInCurrentConfig(),
+                    supervisorAlive = engine.SupervisorAlive,
+                    dnsEngineRunning = engine.DnsEngineRunning,
+                    hookActive = engine.HookInConfig,
                     compiledBlockedCount = _settings.CompiledBlockedCount,
                     compiledListAllowedCount = _settings.CompiledListAllowedCount,
                     exceptionsCount = _settings.Exceptions.Count,
@@ -178,7 +185,7 @@ public sealed class AdBlockModEntry : IMod
                 };
                 return Task.FromResult(new ModAutomationActionResult(
                     true,
-                    $"AdBlock {(_settings.Enabled ? "включён" : "выключен")}: правил {_settings.CompiledBlockedCount:N0}, исключений {_settings.Exceptions.Count}.",
+                    $"AdBlock {(_settings.Enabled ? "включён" : "выключен")}: правил {_settings.CompiledBlockedCount:N0}, исключений {_settings.Exceptions.Count}, DNS-движок {(engine.DnsEngineRunning ? "работает" : "не запущен")}.",
                     JsonSerializer.Serialize(payload, jsonOpts)));
             }));
 
@@ -257,6 +264,49 @@ public sealed class AdBlockModEntry : IMod
             }));
     }
 
+    private void TrySetNeedsDnsEngine(IModContext context, bool required)
+    {
+        try
+        {
+            SetNeedsDnsEngineCore(context, required);
+            _hostSupportsNeedsDnsEngine = true;
+        }
+        catch (MissingMethodException)
+        {
+        }
+        catch (TypeLoadException)
+        {
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static void SetNeedsDnsEngineCore(IModContext context, bool required) =>
+        context.SetNeedsDnsEngine(required);
+
+    private readonly record struct EngineRuntimeState(
+        bool HasAutomation,
+        bool SupervisorAlive,
+        bool DnsEngineRunning,
+        bool HookInConfig);
+
+    private EngineRuntimeState EvaluateEngineState()
+    {
+        bool hookInConfig = IsHookActiveInCurrentConfig();
+        var status = _context?.Automation?.GetStatus();
+        if (status is null)
+            return new EngineRuntimeState(false, false, false, hookInConfig);
+
+        bool dnsEngineRunning = status.SupervisorAlive && status.Services.Any(s =>
+            (string.Equals(s.Name, "sing-box", StringComparison.OrdinalIgnoreCase) ||
+             string.Equals(s.Name, "DNS", StringComparison.OrdinalIgnoreCase)) &&
+            s.ProcessId is > 0 &&
+            !s.Status.StartsWith("остановлен", StringComparison.OrdinalIgnoreCase) &&
+            !s.Status.StartsWith("процесс умер", StringComparison.OrdinalIgnoreCase) &&
+            !s.Status.StartsWith("не поднимается", StringComparison.OrdinalIgnoreCase));
+
+        return new EngineRuntimeState(true, status.SupervisorAlive, dnsEngineRunning, hookInConfig);
+    }
+
     private IReadOnlyList<ModDoctorItem> RunDoctorCheck()
     {
         var items = new List<ModDoctorItem>();
@@ -278,7 +328,16 @@ public sealed class AdBlockModEntry : IMod
                 ModDoctorLevel.Ok));
         }
 
-        if (!IsHookActiveInCurrentConfig())
+        var engine = EvaluateEngineState();
+        if (engine.HasAutomation && !engine.SupervisorAlive)
+        {
+            items.Add(new("Движки NetZapret остановлены — запустите обход на «Главной», чтобы работала DNS-блокировка.", ModDoctorLevel.Warn));
+        }
+        else if (engine.HasAutomation && !engine.DnsEngineRunning)
+        {
+            items.Add(new("В режиме «Десинк» DNS-движок sing-box не запущен — AdBlock не видит запросы. Нажмите «Включить DNS-движок и перезапустить» на вкладке AdBlock.", ModDoctorLevel.Warn));
+        }
+        else if (!engine.HookInConfig)
         {
             items.Add(new(
                 "Текущий runtime\\singbox.json собран без AdBlock — перезапустите движки один раз (дальнейшие правки применяются горячо).",
@@ -286,7 +345,7 @@ public sealed class AdBlockModEntry : IMod
         }
         else
         {
-            items.Add(new("Хук AdBlock подключён в runtime\\singbox.json (горячее обновление активно).", ModDoctorLevel.Ok));
+            items.Add(new("DNS-движок работает и хук AdBlock подключён в runtime\\singbox.json (горячее обновление активно).", ModDoctorLevel.Ok));
         }
 
         if (!string.IsNullOrWhiteSpace(_settings.LastError))
@@ -341,6 +400,7 @@ public sealed class AdBlockModEntry : IMod
         await _workGate.WaitAsync().ConfigureAwait(false);
         try
         {
+            TrySetNeedsDnsEngine(_context, enabled);
             var next = _settings with { Enabled = enabled };
             var built = _compiler.RebuildAll(_context.Mod.DataDirectory, next, log: _context.Log);
             _settings = next with
@@ -351,13 +411,14 @@ public sealed class AdBlockModEntry : IMod
             };
             _settings.Save(_context.Mod.DataDirectory);
 
+            var engine = EvaluateEngineState();
             _lastStatusNote = enabled
-                ? (IsHookActiveInCurrentConfig()
+                ? (engine.DnsEngineRunning && engine.HookInConfig
                     ? "AdBlock включён горячо (sing-box подхватит за 1–2 с без разрыва VPN)."
-                    : "AdBlock включён. Перезапустите движки один раз для подключения к sing-box.")
+                    : "AdBlock включён. Перезапустите движки один раз, чтобы подключить DNS-движок и sing-box.")
                 : "AdBlock временно выключен (без перезапуска движков).";
 
-            if (enabled && !IsHookActiveInCurrentConfig())
+            if (enabled && (!engine.DnsEngineRunning || !engine.HookInConfig))
                 _context.OfferEnginesRestart("включение AdBlock (DNS)");
         }
         finally
@@ -392,13 +453,14 @@ public sealed class AdBlockModEntry : IMod
             };
             _settings.Save(_context.Mod.DataDirectory);
 
+            var engine = EvaluateEngineState();
             _lastStatusNote = built.Ok
-                ? summary + (IsHookActiveInCurrentConfig()
+                ? summary + (engine.DnsEngineRunning && engine.HookInConfig
                     ? $" Загружено {built.BlockedCount:N0} правил (применено горячо без перезапуска VPN)."
                     : $" Загружено {built.BlockedCount:N0} правил. Перезапустите движки один раз.")
                 : $"Ошибка сборки: {built.Error}";
 
-            if (built.Ok && !IsHookActiveInCurrentConfig() && _context.Automation?.GetStatus().SupervisorAlive == true)
+            if (built.Ok && engine.SupervisorAlive && (!engine.DnsEngineRunning || !engine.HookInConfig))
                 _context.OfferEnginesRestart("подключение обновлённых списков AdBlock");
         }
         catch (OperationCanceledException)
@@ -769,6 +831,117 @@ public sealed class AdBlockModEntry : IMod
         return false;
     }
 
+    private async Task EnableDnsEngineAndRestartAsync()
+    {
+        if (_context?.Automation is not { } auto)
+        {
+            _context?.OfferEnginesRestart("подключение DNS-движка для AdBlock");
+            return;
+        }
+
+        _lastStatusNote = "Запускаю DNS-движок sing-box…";
+        NotifyUi();
+
+        try
+        {
+            if (!_hostSupportsNeedsDnsEngine)
+            {
+                // На NetZapret 1.7.1–1.7.2 без SetNeedsDnsEngine переводим DNS в движок штатным параметром.
+                var patchResult = await Task.Run(() => auto.UpdateSettings(new ModSettingsPatch { DnsVia = "Tunnel" })).ConfigureAwait(false);
+                if (!patchResult.Ok)
+                {
+                    _lastStatusNote = patchResult.Message;
+                    return;
+                }
+            }
+
+            var res = await auto.RestartEnginesAsync("подключение DNS-движка для AdBlock").ConfigureAwait(false);
+            _lastStatusNote = res.Message;
+        }
+        catch (Exception ex)
+        {
+            _lastStatusNote = "Не удалось перезапустить движки: " + ex.GetBaseException().Message;
+        }
+        finally
+        {
+            NotifyUi();
+        }
+    }
+
+    private async Task FlushWindowsDnsCacheAsync()
+    {
+        _lastStatusNote = "Сбрасываю кэш DNS Windows…";
+        NotifyUi();
+
+        try
+        {
+            var (ok, detail) = await Task.Run(() =>
+            {
+                var psi = new ProcessStartInfo
+                {
+                    FileName = "ipconfig.exe",
+                    Arguments = "/flushdns",
+                    UseShellExecute = false,
+                    CreateNoWindow = true,
+                    RedirectStandardOutput = true,
+                    RedirectStandardError = true,
+                };
+
+                using var proc = Process.Start(psi);
+                if (proc is null)
+                    return (false, "Не удалось запустить ipconfig.exe.");
+
+                if (!proc.WaitForExit(5000))
+                {
+                    try { proc.Kill(entireProcessTree: true); } catch (Exception) { }
+                    return (false, "ipconfig /flushdns превысил таймаут 5 с.");
+                }
+
+                return proc.ExitCode == 0
+                    ? (true, "Кэш DNS Windows сброшен. Если реклама осталась на открытой вкладке — перезапустите браузер.")
+                    : (false, $"ipconfig /flushdns вернул код {proc.ExitCode}.");
+            }).ConfigureAwait(false);
+
+            _lastStatusNote = detail;
+            _context?.Log(ok ? "кэш DNS Windows сброшен" : detail);
+        }
+        catch (Exception ex)
+        {
+            _lastStatusNote = "Не удалось сбросить кэш DNS: " + ex.GetBaseException().Message;
+        }
+        finally
+        {
+            NotifyUi();
+        }
+    }
+
+    private void StartBrowserDohCheckOnce()
+    {
+        if (DisableAutoUpdateLoop || _context?.Automation is not { } auto)
+            return;
+
+        _ = Task.Run(() =>
+        {
+            try
+            {
+                var report = auto.RunDoctor();
+                var dohLines = report.Sections
+                    .SelectMany(s => s.Lines)
+                    .Where(l => string.Equals(l.Level, "Warn", StringComparison.OrdinalIgnoreCase)
+                        && l.Text.Contains("резолвит имена сам, через свой DNS", StringComparison.OrdinalIgnoreCase))
+                    .Select(l => l.Text)
+                    .Distinct(StringComparer.Ordinal)
+                    .ToList();
+
+                _browserDohWarning = dohLines.Count > 0 ? string.Join("\n", dohLines) : null;
+                UiRefreshRequested?.Invoke();
+            }
+            catch (Exception)
+            {
+            }
+        });
+    }
+
     // -------------------------------------------------------------------------
     // Пользовательский интерфейс (WPF + ModUi)
     // -------------------------------------------------------------------------
@@ -786,10 +959,17 @@ public sealed class AdBlockModEntry : IMod
         root.Children.Add(header);
 
         var subtitle = ModUi.Caption(
-            "Блокирует рекламные и трекерные домены прямо внутри sing-box (ответ NXDOMAIN до fakeip). " +
-            "Работает вместе с DnsLeakGuard и DnsVia=Tunnel; списки и исключения применяются горячо без разрыва VPN.");
-        subtitle.Margin = new Thickness(0, 4, 0, 16);
+            "Блокирует рекламные и трекерные домены на уровне DNS внутри sing-box (ответ NXDOMAIN до fakeip). " +
+            "Работает по всей системе, но не убирает рекламу с домена самого сайта (например, проксированную рекламу Яндекса на сайте, внутри ya.ru/dzen.ru/YouTube) и пустые HTML-блоки — для них в браузере нужен uBlock Origin / расширение AdGuard.");
+        subtitle.Margin = new Thickness(0, 4, 0, 14);
         root.Children.Add(subtitle);
+
+        // Предупреждение о собственном DoH в браузере (скрыто, если всё в порядке).
+        var dohWarnText = ModUi.Caption(string.Empty);
+        var dohWarnCard = ModUi.Card(dohWarnText, borderBrushKey: "Warn");
+        dohWarnCard.Margin = new Thickness(0, 0, 0, 14);
+        dohWarnCard.Visibility = Visibility.Collapsed;
+        root.Children.Add(dohWarnCard);
 
         // --- Карточка 1: Статус и управление ---
         var statusBody = new StackPanel();
@@ -835,6 +1015,16 @@ public sealed class AdBlockModEntry : IMod
         var updateBtn = ModUi.PrimaryButton("Обновить списки сейчас", () => _ = UpdateListsAsync(), ModIcon.FromGlyph("\uE72C"));
         updateBtn.Margin = new Thickness(0, 0, 8, 6);
         actionBtns.Children.Add(updateBtn);
+
+        var flushBtn = ModUi.GhostButton("Сбросить кэш DNS", () => _ = FlushWindowsDnsCacheAsync(), ModIcon.FromGlyph("\uE74D"),
+            "Сбросить системный кэш DNS (ipconfig /flushdns), чтобы старые ответы не обходили AdBlock");
+        flushBtn.Margin = new Thickness(0, 0, 8, 6);
+        actionBtns.Children.Add(flushBtn);
+
+        var enableDnsBtn = ModUi.PrimaryButton("Включить DNS-движок и перезапустить", () => _ = EnableDnsEngineAndRestartAsync(),
+            ModIcon.FromGlyph("\uE777"), "В режиме «Десинк» поднимает sing-box только ради DNS и применяет AdBlock");
+        enableDnsBtn.Margin = new Thickness(0, 0, 8, 6);
+        actionBtns.Children.Add(enableDnsBtn);
 
         var restartBtn = ModUi.GhostButton("Перезапустить движки", () =>
         {
@@ -1095,14 +1285,19 @@ public sealed class AdBlockModEntry : IMod
 
         void Refresh()
         {
-            bool hookInConfig = IsHookActiveInCurrentConfig();
+            var engine = EvaluateEngineState();
 
             enableSwitch.IsChecked = _settings.Enabled;
             autoUpdateSwitch.IsChecked = _settings.AutoUpdate;
             routeBlockSwitch.IsChecked = _settings.BlockInRoute;
             updateBtn.IsEnabled = !_isUpdating;
-            restartBtn.Visibility = hookInConfig ? Visibility.Collapsed : Visibility.Visible;
 
+            bool needEnableDnsBtn = _settings.Enabled && engine.HasAutomation && engine.SupervisorAlive && !engine.DnsEngineRunning;
+            bool needRestartBtn = _settings.Enabled && !needEnableDnsBtn && !engine.HookInConfig;
+            enableDnsBtn.Visibility = needEnableDnsBtn ? Visibility.Visible : Visibility.Collapsed;
+            restartBtn.Visibility = needRestartBtn ? Visibility.Visible : Visibility.Collapsed;
+
+            string? engineHint = null;
             if (_isUpdating)
             {
                 statusBadgeHost.Content = ModUi.Badge("Обновление…", ModBadgeTone.Warn);
@@ -1115,13 +1310,34 @@ public sealed class AdBlockModEntry : IMod
             {
                 statusBadgeHost.Content = ModUi.Badge("Списки не загружены", ModBadgeTone.Warn);
             }
-            else if (!hookInConfig)
+            else if (engine.HasAutomation && !engine.SupervisorAlive)
+            {
+                statusBadgeHost.Content = ModUi.Badge("Движки остановлены", ModBadgeTone.Warn);
+                engineHint = "Запустите обход на вкладке «Главная», чтобы DNS-блокировка заработала.";
+            }
+            else if (engine.HasAutomation && !engine.DnsEngineRunning)
+            {
+                statusBadgeHost.Content = ModUi.Badge("Движок DNS не запущен", ModBadgeTone.Warn);
+                engineHint = "В режиме «Десинк» sing-box не запущен, поэтому AdBlock не видит DNS-запросы. Нажмите кнопку ниже, чтобы поднять DNS-движок без VPN.";
+            }
+            else if (!engine.HookInConfig)
             {
                 statusBadgeHost.Content = ModUi.Badge("Нужен перезапуск движков", ModBadgeTone.Warn);
+                engineHint = "Конфиг sing-box собран без AdBlock — перезапустите движки один раз.";
             }
             else
             {
                 statusBadgeHost.Content = ModUi.Badge("Активен", ModBadgeTone.Accent);
+            }
+
+            if (!string.IsNullOrWhiteSpace(_browserDohWarning))
+            {
+                dohWarnText.Text = _browserDohWarning + "\nОтключите «Безопасный DNS» (DoH) в браузере — иначе он отправляет запросы мимо sing-box и AdBlock их не видит.";
+                dohWarnCard.Visibility = Visibility.Visible;
+            }
+            else
+            {
+                dohWarnCard.Visibility = Visibility.Collapsed;
             }
 
             var updatedStr = _settings.LastUpdatedUtc is { } dt
@@ -1132,7 +1348,7 @@ public sealed class AdBlockModEntry : IMod
 
             var shownNote = !string.IsNullOrWhiteSpace(_lastStatusNote)
                 ? _lastStatusNote
-                : _settings.LastError;
+                : engineHint ?? _settings.LastError;
             if (!string.IsNullOrWhiteSpace(shownNote))
             {
                 noteText.Text = shownNote;
@@ -1234,6 +1450,7 @@ public sealed class AdBlockModEntry : IMod
         root.Unloaded += (_, _) => UiRefreshRequested -= OnRefresh;
 
         Refresh();
+        StartBrowserDohCheckOnce();
         return ModUi.PageScroll(root);
     }
 }

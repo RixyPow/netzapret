@@ -205,6 +205,7 @@ public sealed class AdBlockModTests
                 Scope = TunnelScope.ProxyOnly,
                 DnsServerAddresses = ["8.8.8.8/32"],
                 AddressOverrides = new Dictionary<string, string> { ["pinned.example"] = "1.2.3.4" },
+                DirectBypassDomains = ["relay.mod.example"],
                 Keys = EngineKeys.Generate(),
             });
 
@@ -215,12 +216,14 @@ public sealed class AdBlockModTests
             var dnsRules = hybridRoot["dns"]!["rules"]!.AsArray();
             int canaryIdx = FindRuleIndex(dnsRules, r => r["domain"] is JsonArray a && a.Any(x => (string?)x == "use-application-dns.net"));
             int overrideIdx = FindRuleIndex(dnsRules, r => (string?)r["server"] == "pinned");
+            int bypassIdx = FindRuleIndex(dnsRules, r => r["domain"] is JsonArray a && a.Any(x => (string?)x == "relay.mod.example"));
             int adblockIdx = FindRuleIndex(dnsRules, r => (string?)r["type"] == "logical" && (string?)r["action"] == "predefined");
             int fakeIdx = FindRuleIndex(dnsRules, r => (string?)r["server"] == "fake");
 
             Assert.True(canaryIdx >= 0);
             Assert.True(overrideIdx > canaryIdx);
-            Assert.True(adblockIdx > overrideIdx, "Правило AdBlock должно стоять после use-application-dns.net и pinned.");
+            Assert.True(bypassIdx > overrideIdx);
+            Assert.True(adblockIdx > bypassIdx, "Правило AdBlock должно стоять после use-application-dns.net, pinned и DirectBypassDomains.");
             Assert.True(adblockIdx < fakeIdx, "Правило AdBlock должно стоять строго до fakeip.");
 
             // У правила AdBlock не должно быть query_type — чтобы NXDOMAIN покрывал A, AAAA, HTTPS и SVCB.
@@ -264,7 +267,7 @@ public sealed class AdBlockModTests
         try
         {
             var root = FindRepoRoot();
-            var archivePath = Path.Combine(root, "docs", "mods", "adblock-1.0.2.nzmod");
+            var archivePath = Path.Combine(root, "docs", "mods", "adblock-1.0.3.nzmod");
             Assert.True(File.Exists(archivePath), $"Не найден архив мода: {archivePath}");
 
             var modsDir = Path.Combine(temp, "mods");
@@ -293,6 +296,7 @@ public sealed class AdBlockModTests
 
                 var enabled = runtime.Enable("adblock", confirmedByUser: true);
                 Assert.True(enabled.Ok, enabled.Message);
+                Assert.True(CustomDnsResolvers.AnyModRequiresDnsEngine);
 
                 var tab = Assert.Single(runtime.ActiveTabs);
                 Assert.Equal("mod:adblock:adblock", tab.SectionKey);
@@ -328,12 +332,52 @@ public sealed class AdBlockModTests
                 Assert.True(removeRes.Ok, removeRes.Message);
 
                 runtime.ShutdownAll();
+                Assert.False(CustomDnsResolvers.AnyModRequiresDnsEngine);
             });
         }
         finally
         {
+            CustomDnsResolvers.SetDnsEngineRequired("adblock", false);
             TryDelete(temp);
         }
+    }
+
+    [Fact]
+    public void Settings_NormalizeMigratesBrokenOisdAndHageziUrls()
+    {
+        var legacy = new AdBlockSettings
+        {
+            Sources =
+            [
+                new AdBlockSource
+                {
+                    Id = "oisd-small",
+                    Name = "OISD Small",
+                    Url = "https://small.oisd.nl/domainswild2",
+                    Enabled = true,
+                    BuiltIn = true,
+                    LastError = "Удаленный хост принудительно разорвал существующее подключение",
+                },
+                new AdBlockSource
+                {
+                    Id = "hagezi-light",
+                    Name = "HaGeZi Multi Light",
+                    Url = "https://cdn.jsdelivr.net/gh/hagezi/dns-blocklists@latest/domains/light.txt",
+                    Enabled = true,
+                    BuiltIn = true,
+                    LastError = "HTTP 403 Forbidden",
+                },
+            ],
+        };
+
+        var migrated = legacy.Normalize();
+        var oisd = Assert.Single(migrated.Sources, s => s.Id == "oisd-small");
+        var hagezi = Assert.Single(migrated.Sources, s => s.Id == "hagezi-light");
+
+        Assert.Equal("https://raw.githubusercontent.com/sjhgvr/oisd/main/domainswild2_small.txt", oisd.Url);
+        Assert.Null(oisd.LastError);
+        Assert.Equal("https://raw.githubusercontent.com/hagezi/dns-blocklists/main/wildcard/light-onlydomains.txt", hagezi.Url);
+        Assert.Null(hagezi.LastError);
     }
 
     [Fact]
@@ -341,7 +385,7 @@ public sealed class AdBlockModTests
     {
         var root = FindRepoRoot();
         var catalogPath = Path.Combine(root, "mods", "catalog.json");
-        var archivePath = Path.Combine(root, "docs", "mods", "adblock-1.0.2.nzmod");
+        var archivePath = Path.Combine(root, "docs", "mods", "adblock-1.0.3.nzmod");
 
         Assert.True(File.Exists(catalogPath));
         Assert.True(File.Exists(archivePath));
@@ -349,7 +393,7 @@ public sealed class AdBlockModTests
         var mods = ModsCatalog.Parse(File.ReadAllText(catalogPath, Encoding.UTF8));
         var adblock = Assert.Single(mods, m => m.Id == "adblock");
 
-        Assert.Equal("1.0.2", adblock.Version);
+        Assert.Equal("1.0.3", adblock.Version);
         Assert.Equal(ModTrust.Official, adblock.Trust);
         Assert.Equal(ModManifest.CurrentApiVersion, adblock.ApiVersion);
         Assert.Equal("\uEA18", adblock.Icon);

@@ -178,10 +178,12 @@ internal static class AdBlockSingBoxHook
             // Пропускаем в самом начале:
             // 1) сигнал Firefox (use-application-dns.net -> predefined NXDOMAIN);
             // 2) подставленные адреса (server == "pinned");
-            // 3) служебный bootstrap-резолв (DirectBypassDomains транспортных модов).
+            // 3) служебный bootstrap-резолв (DirectBypassDomains транспортных модов);
+            // 4) прямое точное правило DirectBypassDomains (без bootstrap).
             if (IsFirefoxCanaryRule(rule) ||
                 string.Equals((string?)rule["server"], "pinned", StringComparison.Ordinal) ||
-                string.Equals((string?)rule["server"], "bootstrap", StringComparison.Ordinal))
+                string.Equals((string?)rule["server"], "bootstrap", StringComparison.Ordinal) ||
+                (rule.ContainsKey("domain") && !rule.ContainsKey("domain_suffix") && string.Equals((string?)rule["server"], "remote", StringComparison.Ordinal)))
             {
                 insertAt = i + 1;
                 continue;

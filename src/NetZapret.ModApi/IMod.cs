@@ -222,4 +222,12 @@ public interface IModContext
     void RegisterAutomationAction(ModAutomationAction action)
     {
     }
+
+    /// <summary>
+    /// Сообщает хосту, что этому моду нужен DNS-движок <c>sing-box</c> даже в режиме «Десинк»
+    /// без VPN (например, для DNS-фильтрации AdBlock через <see cref="RegisterSingBoxHook"/>).
+    /// </summary>
+    void SetNeedsDnsEngine(bool required)
+    {
+    }
 }

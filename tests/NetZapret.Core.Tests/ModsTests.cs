@@ -1604,6 +1604,35 @@ public sealed class ModsTests : IDisposable
         Assert.False(afterDisable.NeedsDnsEngine);
     }
 
+    [Fact]
+    public void CustomDnsEngineRequirementTurnsOnDnsEngineInDesyncAutoAndClearsCleanly()
+    {
+        var modId = "adblock-req-" + Guid.NewGuid().ToString("N")[..8];
+        var desyncAuto = new AppSettings
+        {
+            Mode = OperatingMode.DesyncOnly,
+            DnsVia = DnsRoute.Auto,
+        };
+
+        Assert.False(desyncAuto.NeedsDnsEngine);
+
+        try
+        {
+            CustomDnsResolvers.SetDnsEngineRequired(modId, true);
+
+            Assert.True(CustomDnsResolvers.AnyModRequiresDnsEngine);
+            Assert.True(desyncAuto.NeedsDnsEngine);
+            Assert.Contains("активного DNS-мода", DnsRoutes.Explain(desyncAuto));
+        }
+        finally
+        {
+            CustomDnsResolvers.SetDnsEngineRequired(modId, false);
+        }
+
+        Assert.False(CustomDnsResolvers.AnyModRequiresDnsEngine);
+        Assert.False(desyncAuto.NeedsDnsEngine);
+    }
+
     private static string? FindRepoSingBox()
     {
         for (var dir = new DirectoryInfo(AppContext.BaseDirectory); dir is not null; dir = dir.Parent)

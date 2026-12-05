@@ -91,6 +91,7 @@ public static class CustomDnsResolvers
 {
     private static readonly object Sync = new();
     private static readonly List<CustomDnsResolver> Items = [];
+    private static readonly HashSet<string> DnsEngineMods = new(StringComparer.OrdinalIgnoreCase);
 
     private static readonly Regex ValidLocalId = new(@"^[a-z0-9][a-z0-9\-_]{0,47}$", RegexOptions.Compiled);
 
@@ -255,6 +256,35 @@ public static class CustomDnsResolvers
         {
             lock (Sync)
                 return [.. Items];
+        }
+    }
+
+    /// <summary>
+    /// Отмечает, требуется ли активному моду <paramref name="modId"/> запущенный DNS-движок
+    /// <c>sing-box</c> даже в режиме «Десинк» без VPN (например, для AdBlock-фильтрации).
+    /// </summary>
+    public static void SetDnsEngineRequired(string modId, bool required)
+    {
+        if (string.IsNullOrWhiteSpace(modId))
+            return;
+
+        var trimmed = modId.Trim();
+        lock (Sync)
+        {
+            if (required)
+                DnsEngineMods.Add(trimmed);
+            else
+                DnsEngineMods.Remove(trimmed);
+        }
+    }
+
+    /// <summary>Есть ли хотя бы один активный мод, которому нужен DNS-движок <c>sing-box</c>.</summary>
+    public static bool AnyModRequiresDnsEngine
+    {
+        get
+        {
+            lock (Sync)
+                return DnsEngineMods.Count > 0;
         }
     }
 

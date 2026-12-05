@@ -195,7 +195,7 @@ internal sealed class ModRuntime
             Manifest = manifest,
         };
 
-        var loaded = new LoadedMod(null, instance.GetType());
+        var loaded = new LoadedMod(null, instance.GetType()) { ModId = modId };
         var context = new ModHostContext(this, installed, loaded);
         loaded.Context = context;
         loaded.Instance = instance;
@@ -663,6 +663,7 @@ internal sealed class ModRuntime
                     || loaded.TunnelExitProviders.Count > 0
                     || loaded.ProtocolHandlers.Count > 0
                     || loaded.DnsResolvers.Count > 0
+                    || loaded.NeedsDnsEngine
                     || loaded.IsSupervisorOnly;
                 loaded.Active = false;
                 loaded.Instance = null;
@@ -671,6 +672,8 @@ internal sealed class ModRuntime
                 loaded.Context = null;
             }
         }
+
+        CustomDnsResolvers.SetDnsEngineRequired(modId, false);
 
         foreach (var proto in protocolsToStop)
         {
@@ -1371,19 +1374,19 @@ internal sealed class ModRuntime
                     if (mod.Manifest.RunInSupervisor && HasSupervisorModType(assembly))
                     {
                         lock (_loadedSync)
-                            _loaded[mod.Id] = new LoadedMod(context, null) { Active = true, IsSupervisorOnly = true };
+                            _loaded[mod.Id] = new LoadedMod(context, null) { ModId = mod.Id, Active = true, IsSupervisorOnly = true };
                         _log($"мод «{mod.Id}» v{mod.Manifest.Version} работает только в супервизоре");
                         return null;
                     }
 
                     var missing = "В сборке не найден публичный класс, реализующий IMod с конструктором без параметров.";
                     lock (_loadedSync)
-                        _loaded[mod.Id] = new LoadedMod(context, null) { RuntimeError = missing };
+                        _loaded[mod.Id] = new LoadedMod(context, null) { ModId = mod.Id, RuntimeError = missing };
                     _log($"мод «{mod.Id}»: {missing}");
                     return missing;
                 }
 
-                loaded = new LoadedMod(context, modType);
+                loaded = new LoadedMod(context, modType) { ModId = mod.Id };
                 lock (_loadedSync)
                     _loaded[mod.Id] = loaded;
             }
@@ -1446,7 +1449,7 @@ internal sealed class ModRuntime
                 }
                 else
                 {
-                    _loaded[mod.Id] = new LoadedMod(null, null) { RuntimeError = message };
+                    _loaded[mod.Id] = new LoadedMod(null, null) { ModId = mod.Id, RuntimeError = message };
                 }
             }
 
@@ -1470,7 +1473,8 @@ internal sealed class ModRuntime
                     || loaded.SupervisorServices.Count > 0
                     || loaded.TunnelExitProviders.Count > 0
                     || loaded.ProtocolHandlers.Count > 0
-                    || loaded.DnsResolvers.Count > 0);
+                    || loaded.DnsResolvers.Count > 0
+                    || loaded.NeedsDnsEngine);
         }
     }
 
@@ -1716,7 +1720,11 @@ internal sealed class ModRuntime
 
         public bool Active { get; set; }
 
+        public string? ModId { get; init; }
+
         public bool IsSupervisorOnly { get; init; }
+
+        public bool NeedsDnsEngine { get; set; }
 
         public bool HasSettingsView { get; set; }
 
@@ -1753,6 +1761,10 @@ internal sealed class ModRuntime
 
             foreach (var dns in DnsResolvers)
                 CustomDnsResolvers.Unregister(dns.FullId);
+
+            if (!string.IsNullOrWhiteSpace(ModId))
+                CustomDnsResolvers.SetDnsEngineRequired(ModId, false);
+            NeedsDnsEngine = false;
 
             Tabs.Clear();
             RailButtons.Clear();
@@ -2253,6 +2265,14 @@ internal sealed class ModRuntime
                     string.Equals(a.Action.Id, normalized.Id, StringComparison.OrdinalIgnoreCase));
                 _loaded.AutomationActions.Add(new RegisteredAutomationAction(_installed.Id, Mod.Name, normalized));
             }
+        }
+
+        public void SetNeedsDnsEngine(bool required)
+        {
+            lock (_runtime._loadedSync)
+                _loaded.NeedsDnsEngine = required;
+
+            CustomDnsResolvers.SetDnsEngineRequired(_installed.Id, required);
         }
 
         public void RaiseThemeChanged()

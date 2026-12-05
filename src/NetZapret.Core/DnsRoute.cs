@@ -78,6 +78,9 @@ public static class DnsRoutes
         }
         if (!settings.NeedsProxy && settings.NeedsDesync)
         {
+            if (settings.DnsVia != DnsRoute.Tunnel && CustomDnsResolvers.AnyModRequiresDnsEngine)
+                return "Туннель не поднимается, но запросы Windows забирает движок без выхода (для активного DNS-мода, например AdBlock) и спрашивает выбранный резолвер по DoH напрямую. VPN при этом не работает.";
+
             return settings.DnsVia == DnsRoute.Tunnel
                 ? "Туннель не поднимается, поэтому запросы Windows забирает движок без выхода "
                   + "и спрашивает выбранный резолвер по DoH напрямую. Так открытый DNS, который "

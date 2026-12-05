@@ -81,7 +81,7 @@ internal sealed record AdBlockSettings
         {
             Id = "oisd-small",
             Name = "OISD Small",
-            Url = "https://small.oisd.nl/domainswild2",
+            Url = "https://raw.githubusercontent.com/sjhgvr/oisd/main/domainswild2_small.txt",
             Note = "Лёгкий список с минимумом ложных срабатываний",
             Enabled = false,
             BuiltIn = true,
@@ -90,7 +90,7 @@ internal sealed record AdBlockSettings
         {
             Id = "hagezi-light",
             Name = "HaGeZi Multi Light",
-            Url = "https://cdn.jsdelivr.net/gh/hagezi/dns-blocklists@latest/domains/light.txt",
+            Url = "https://raw.githubusercontent.com/hagezi/dns-blocklists/main/wildcard/light-onlydomains.txt",
             Note = "Аккуратная базовая фильтрация рекламы и телеметрии",
             Enabled = false,
             BuiltIn = true,
@@ -140,6 +140,12 @@ internal sealed record AdBlockSettings
         File.Move(tmp, path, overwrite: true);
     }
 
+    private static readonly Dictionary<string, string> MigratedSourceUrls = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ["https://small.oisd.nl/domainswild2"] = "https://raw.githubusercontent.com/sjhgvr/oisd/main/domainswild2_small.txt",
+        ["https://cdn.jsdelivr.net/gh/hagezi/dns-blocklists@latest/domains/light.txt"] = "https://raw.githubusercontent.com/hagezi/dns-blocklists/main/wildcard/light-onlydomains.txt",
+    };
+
     public AdBlockSettings Normalize()
     {
         var sources = Sources is { Count: > 0 } ? Sources : DefaultSources();
@@ -152,7 +158,19 @@ internal sealed record AdBlockSettings
                 continue;
             if (!seenIds.Add(src.Id))
                 continue;
-            cleanSources.Add(src);
+
+            if (MigratedSourceUrls.TryGetValue(src.Url.Trim(), out var updatedUrl))
+            {
+                cleanSources.Add(src with
+                {
+                    Url = updatedUrl,
+                    LastError = null,
+                });
+            }
+            else
+            {
+                cleanSources.Add(src);
+            }
         }
 
         if (cleanSources.Count == 0)
