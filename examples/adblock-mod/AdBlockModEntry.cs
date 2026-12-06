@@ -292,9 +292,37 @@ public sealed class AdBlockModEntry : IMod
     private EngineRuntimeState EvaluateEngineState()
     {
         bool hookInConfig = IsHookActiveInCurrentConfig();
-        var status = _context?.Automation?.GetStatus();
+        var (hasAutomation, supervisorAlive, dnsEngineRunning) = TryReadAutomationEngineState(_context);
+        return new EngineRuntimeState(hasAutomation, supervisorAlive, dnsEngineRunning, hookInConfig);
+    }
+
+    private static (bool HasAutomation, bool SupervisorAlive, bool DnsEngineRunning) TryReadAutomationEngineState(IModContext? context)
+    {
+        if (context is null)
+            return default;
+
+        try
+        {
+            return ReadAutomationEngineStateCore(context);
+        }
+        catch (MissingMethodException)
+        {
+            return default;
+        }
+        catch (TypeLoadException)
+        {
+            return default;
+        }
+    }
+
+    // Изоляция NoInlining защищает от сбоя JIT/загрузки типов на NetZapret 1.7.0,
+    // где свойства IModContext.Automation ещё нет в контракте.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static (bool HasAutomation, bool SupervisorAlive, bool DnsEngineRunning) ReadAutomationEngineStateCore(IModContext context)
+    {
+        var status = context.Automation?.GetStatus();
         if (status is null)
-            return new EngineRuntimeState(false, false, false, hookInConfig);
+            return default;
 
         bool dnsEngineRunning = status.SupervisorAlive && status.Services.Any(s =>
             (string.Equals(s.Name, "sing-box", StringComparison.OrdinalIgnoreCase) ||
@@ -304,7 +332,7 @@ public sealed class AdBlockModEntry : IMod
             !s.Status.StartsWith("процесс умер", StringComparison.OrdinalIgnoreCase) &&
             !s.Status.StartsWith("не поднимается", StringComparison.OrdinalIgnoreCase));
 
-        return new EngineRuntimeState(true, status.SupervisorAlive, dnsEngineRunning, hookInConfig);
+        return (true, status.SupervisorAlive, dnsEngineRunning);
     }
 
     private IReadOnlyList<ModDoctorItem> RunDoctorCheck()
@@ -860,9 +888,12 @@ public sealed class AdBlockModEntry : IMod
 
     private async Task EnableDnsEngineAndRestartAsync()
     {
-        if (_context?.Automation is not { } auto)
+        if (_context is null)
+            return;
+
+        if (!TryHasAutomation(_context))
         {
-            _context?.OfferEnginesRestart("подключение DNS-движка для AdBlock");
+            _context.OfferEnginesRestart("подключение DNS-движка для AdBlock");
             return;
         }
 
@@ -871,19 +902,15 @@ public sealed class AdBlockModEntry : IMod
 
         try
         {
-            if (!_hostSupportsNeedsDnsEngine)
+            var (handled, note) = await TryEnableDnsAndRestartViaAutomationAsync(_context, applyDnsViaTunnel: !_hostSupportsNeedsDnsEngine).ConfigureAwait(false);
+            if (!handled)
             {
-                // На NetZapret 1.7.1–1.7.2 без SetNeedsDnsEngine переводим DNS в движок штатным параметром.
-                var patchResult = await Task.Run(() => auto.UpdateSettings(new ModSettingsPatch { DnsVia = "Tunnel" })).ConfigureAwait(false);
-                if (!patchResult.Ok)
-                {
-                    _lastStatusNote = patchResult.Message;
-                    return;
-                }
+                _lastStatusNote = null;
+                _context.OfferEnginesRestart("подключение DNS-движка для AdBlock");
+                return;
             }
 
-            var res = await auto.RestartEnginesAsync("подключение DNS-движка для AdBlock").ConfigureAwait(false);
-            _lastStatusNote = res.Message;
+            _lastStatusNote = note;
         }
         catch (Exception ex)
         {
@@ -893,6 +920,124 @@ public sealed class AdBlockModEntry : IMod
         {
             NotifyUi();
         }
+    }
+
+    private async Task TryRestartEnginesAsync(string reason)
+    {
+        if (_context is null)
+            return;
+
+        if (!TryHasAutomation(_context))
+        {
+            _context.OfferEnginesRestart(reason);
+            return;
+        }
+
+        _lastStatusNote = "Перезапуск движков…";
+        NotifyUi();
+
+        try
+        {
+            var (handled, note) = await TryRestartEnginesViaAutomationAsync(_context, reason).ConfigureAwait(false);
+            if (!handled)
+            {
+                _lastStatusNote = null;
+                _context.OfferEnginesRestart(reason);
+                return;
+            }
+
+            _lastStatusNote = note;
+        }
+        catch (Exception ex)
+        {
+            _lastStatusNote = "Не удалось перезапустить движки: " + ex.GetBaseException().Message;
+        }
+        finally
+        {
+            NotifyUi();
+        }
+    }
+
+    private static bool TryHasAutomation(IModContext? context)
+    {
+        if (context is null)
+            return false;
+
+        try
+        {
+            return HasAutomationCore(context);
+        }
+        catch (MissingMethodException)
+        {
+            return false;
+        }
+        catch (TypeLoadException)
+        {
+            return false;
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static bool HasAutomationCore(IModContext context) => context.Automation is not null;
+
+    private static async Task<(bool Handled, string? Note)> TryEnableDnsAndRestartViaAutomationAsync(IModContext context, bool applyDnsViaTunnel)
+    {
+        try
+        {
+            return await EnableDnsAndRestartViaAutomationCoreAsync(context, applyDnsViaTunnel).ConfigureAwait(false);
+        }
+        catch (MissingMethodException)
+        {
+            return (false, null);
+        }
+        catch (TypeLoadException)
+        {
+            return (false, null);
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static async Task<(bool Handled, string? Note)> EnableDnsAndRestartViaAutomationCoreAsync(IModContext context, bool applyDnsViaTunnel)
+    {
+        if (context.Automation is not { } auto)
+            return (false, null);
+
+        if (applyDnsViaTunnel)
+        {
+            // На NetZapret 1.7.1–1.7.2 без SetNeedsDnsEngine переводим DNS в движок штатным параметром.
+            var patchResult = await Task.Run(() => auto.UpdateSettings(new ModSettingsPatch { DnsVia = "Tunnel" })).ConfigureAwait(false);
+            if (!patchResult.Ok)
+                return (true, patchResult.Message);
+        }
+
+        var res = await auto.RestartEnginesAsync("подключение DNS-движка для AdBlock").ConfigureAwait(false);
+        return (true, res.Message);
+    }
+
+    private static async Task<(bool Handled, string? Note)> TryRestartEnginesViaAutomationAsync(IModContext context, string reason)
+    {
+        try
+        {
+            return await RestartEnginesViaAutomationCoreAsync(context, reason).ConfigureAwait(false);
+        }
+        catch (MissingMethodException)
+        {
+            return (false, null);
+        }
+        catch (TypeLoadException)
+        {
+            return (false, null);
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static async Task<(bool Handled, string? Note)> RestartEnginesViaAutomationCoreAsync(IModContext context, string reason)
+    {
+        if (context.Automation is not { } auto)
+            return (false, null);
+
+        var res = await auto.RestartEnginesAsync(reason).ConfigureAwait(false);
+        return (true, res.Message);
     }
 
     private async Task FlushWindowsDnsCacheAsync()
@@ -963,29 +1108,53 @@ public sealed class AdBlockModEntry : IMod
 
     private void StartBrowserDohCheckOnce()
     {
-        if (DisableAutoUpdateLoop || _context?.Automation is not { } auto)
+        if (DisableAutoUpdateLoop || _context is null)
             return;
 
+        var ctx = _context;
         _ = Task.Run(() =>
         {
-            try
-            {
-                var report = auto.RunDoctor();
-                var dohLines = report.Sections
-                    .SelectMany(s => s.Lines)
-                    .Where(l => string.Equals(l.Level, "Warn", StringComparison.OrdinalIgnoreCase)
-                        && l.Text.Contains("резолвит имена сам, через свой DNS", StringComparison.OrdinalIgnoreCase))
-                    .Select(l => l.Text)
-                    .Distinct(StringComparer.Ordinal)
-                    .ToList();
-
-                _browserDohWarning = dohLines.Count > 0 ? string.Join("\n", dohLines) : null;
-                UiRefreshRequested?.Invoke();
-            }
-            catch (Exception)
-            {
-            }
+            _browserDohWarning = TryReadBrowserDohWarning(ctx);
+            UiRefreshRequested?.Invoke();
         });
+    }
+
+    private static string? TryReadBrowserDohWarning(IModContext context)
+    {
+        try
+        {
+            return ReadBrowserDohWarningCore(context);
+        }
+        catch (MissingMethodException)
+        {
+            return null;
+        }
+        catch (TypeLoadException)
+        {
+            return null;
+        }
+        catch (Exception)
+        {
+            return null;
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static string? ReadBrowserDohWarningCore(IModContext context)
+    {
+        if (context.Automation is not { } auto)
+            return null;
+
+        var report = auto.RunDoctor();
+        var dohLines = report.Sections
+            .SelectMany(s => s.Lines)
+            .Where(l => string.Equals(l.Level, "Warn", StringComparison.OrdinalIgnoreCase)
+                && l.Text.Contains("резолвит имена сам, через свой DNS", StringComparison.OrdinalIgnoreCase))
+            .Select(l => l.Text)
+            .Distinct(StringComparer.Ordinal)
+            .ToList();
+
+        return dohLines.Count > 0 ? string.Join("\n", dohLines) : null;
     }
 
     // -------------------------------------------------------------------------
@@ -1073,23 +1242,8 @@ public sealed class AdBlockModEntry : IMod
         actionBtns.Children.Add(enableDnsBtn);
 
         var restartBtn = ModUi.GhostButton("Перезапустить движки", () =>
-        {
-            if (_context?.Automation is { } auto)
-            {
-                _lastStatusNote = "Перезапуск движков…";
-                NotifyUi();
-                _ = Task.Run(async () =>
-                {
-                    var res = await auto.RestartEnginesAsync("подключение AdBlock (DNS)").ConfigureAwait(false);
-                    _lastStatusNote = res.Message;
-                    NotifyUi();
-                });
-            }
-            else
-            {
-                _context?.OfferEnginesRestart("подключение AdBlock (DNS)");
-            }
-        }, ModIcon.FromGlyph("\uE777"), "Нужно один раз после первой установки, если движки уже были запущены");
+            _ = TryRestartEnginesAsync("подключение AdBlock (DNS)"),
+            ModIcon.FromGlyph("\uE777"), "Нужно один раз после первой установки, если движки уже были запущены");
         restartBtn.Margin = new Thickness(0, 0, 8, 6);
         actionBtns.Children.Add(restartBtn);
         statusBody.Children.Add(actionBtns);

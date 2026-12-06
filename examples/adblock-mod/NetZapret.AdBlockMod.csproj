@@ -6,6 +6,7 @@
     фонового процесса и с горячей перезагрузкой списков и исключений без разрыва VPN.
   -->
   <PropertyGroup>
+    <Version>1.0.5</Version>
     <AssemblyName>NetZapret.AdBlockMod</AssemblyName>
     <RootNamespace>NetZapret.AdBlockMod</RootNamespace>
     <UseWPF>true</UseWPF>

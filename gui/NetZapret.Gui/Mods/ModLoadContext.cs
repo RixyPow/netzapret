@@ -40,9 +40,11 @@ internal sealed class ModLoadContext : AssemblyLoadContext
         if (string.IsNullOrEmpty(name))
             return null;
 
-        // Контракт модов обязан совпадать со сборкой хоста.
+        // Контракт модов всегда берётся из уже загруженной сборки хоста независимо от
+        // AssemblyVersion в AssemblyRef мода (моды эпохи 1.7.0–1.7.2 ссылаются на 1.7.x.0,
+        // новые — на 1.0.0.0; реальная совместимость контролируется через ModApiVersion.Current).
         if (string.Equals(name, "NetZapret.ModApi", StringComparison.OrdinalIgnoreCase))
-            return null;
+            return typeof(NetZapret.ModApi.IMod).Assembly;
 
         // Внутренние сборки самой программы и WPF моду не отдаём из его папки.
         if (IsStrictlyHostShared(name))

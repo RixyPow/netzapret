@@ -295,7 +295,7 @@ public sealed class AdBlockModTests
         try
         {
             var root = FindRepoRoot();
-            var archivePath = Path.Combine(root, "docs", "mods", "adblock-1.0.4.nzmod");
+            var archivePath = Path.Combine(root, "docs", "mods", "adblock-1.0.5.nzmod");
             Assert.True(File.Exists(archivePath), $"Не найден архив мода: {archivePath}");
 
             var modsDir = Path.Combine(temp, "mods");
@@ -413,7 +413,7 @@ public sealed class AdBlockModTests
     {
         var root = FindRepoRoot();
         var catalogPath = Path.Combine(root, "mods", "catalog.json");
-        var archivePath = Path.Combine(root, "docs", "mods", "adblock-1.0.4.nzmod");
+        var archivePath = Path.Combine(root, "docs", "mods", "adblock-1.0.5.nzmod");
 
         Assert.True(File.Exists(catalogPath));
         Assert.True(File.Exists(archivePath));
@@ -421,7 +421,7 @@ public sealed class AdBlockModTests
         var mods = ModsCatalog.Parse(File.ReadAllText(catalogPath, Encoding.UTF8));
         var adblock = Assert.Single(mods, m => m.Id == "adblock");
 
-        Assert.Equal("1.0.4", adblock.Version);
+        Assert.Equal("1.0.5", adblock.Version);
         Assert.Equal(ModTrust.Official, adblock.Trust);
         Assert.Equal(ModManifest.CurrentApiVersion, adblock.ApiVersion);
         Assert.Equal("\uEA18", adblock.Icon);
@@ -429,6 +429,7 @@ public sealed class AdBlockModTests
 
         var actualSha = Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(archivePath))).ToLowerInvariant();
         Assert.Equal(actualSha, adblock.Sha256);
+        Assert.Equal(new Version(1, 0, 0, 0), typeof(IMod).Assembly.GetName().Version);
 
         // В архиве не должно быть NetZapret.ModApi.dll, отладочных .pdb и папки data\.
         using var zip = ZipFile.OpenRead(archivePath);
@@ -436,6 +437,23 @@ public sealed class AdBlockModTests
         Assert.Contains(zip.Entries, e => e.FullName == "NetZapret.AdBlockMod.dll");
         Assert.DoesNotContain(zip.Entries, e => e.FullName.Contains("NetZapret.ModApi.dll", StringComparison.OrdinalIgnoreCase));
         Assert.DoesNotContain(zip.Entries, e => e.FullName.EndsWith(".pdb", StringComparison.OrdinalIgnoreCase));
+
+        // Сборка мода должна ссылаться на закреплённую AssemblyVersion контракта 1.0.0.0,
+        // чтобы загружаться на любой выпущенной версии NetZapret (1.7.0–1.7.3+).
+        var tempExtract = CreateTempDir();
+        try
+        {
+            zip.ExtractToDirectory(tempExtract);
+            var entryPath = Path.Combine(tempExtract, "NetZapret.AdBlockMod.dll");
+            var alc = new ModLoadContext("adblock-verify-" + Guid.NewGuid().ToString("N"), entryPath);
+            var asm = alc.LoadModAssembly(entryPath);
+            var modApiRef = Assert.Single(asm.GetReferencedAssemblies(), a => string.Equals(a.Name, "NetZapret.ModApi", StringComparison.OrdinalIgnoreCase));
+            Assert.Equal(new Version(1, 0, 0, 0), modApiRef.Version);
+        }
+        finally
+        {
+            TryDelete(tempExtract);
+        }
     }
 
     private static int FindRuleIndex(JsonArray rules, Func<JsonObject, bool> predicate)

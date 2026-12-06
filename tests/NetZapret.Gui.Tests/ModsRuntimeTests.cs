@@ -1179,6 +1179,61 @@ public sealed class ModsRuntimeTests
         }
     }
 
+    [Fact]
+    public void McpModBuiltAgainstOlderModApiVersionLoadsCleanlyInCurrentRuntime()
+    {
+        var temp = Path.Combine(Path.GetTempPath(), "nz-mod-compat-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(temp);
+
+        try
+        {
+            var root = FindRepoRoot();
+            var archivePath = Path.Combine(root, "docs", "mods", "mcp-1.1.0.nzmod");
+            Assert.True(File.Exists(archivePath), $"Не найден архив мода: {archivePath}");
+
+            var modsDir = Path.Combine(temp, "mods");
+            var statePath = Path.Combine(temp, "config", "mods.json");
+            var lockPath = Path.Combine(temp, "runtime", "mods-loading.lock");
+            var staging = Path.Combine(temp, "runtime", "staging");
+            var stagedServices = Path.Combine(temp, "runtime", "mods-services.json");
+            var logs = new List<string>();
+
+            Sta.Run(() =>
+            {
+                var runtime = new ModRuntime(
+                    modsDirectory: modsDir,
+                    statePath: statePath,
+                    crashLockPath: lockPath,
+                    stagingRoot: staging,
+                    log: logs.Add,
+                    openSection: _ => { },
+                    isDarkTheme: () => true,
+                    stagedServicesPath: stagedServices);
+
+                runtime.Startup(noMods: false);
+
+                var installed = runtime.InstallFromFile(archivePath);
+                Assert.True(installed.Ok, installed.Message);
+
+                var enabled = runtime.Enable("mcp", confirmedByUser: true);
+                Assert.True(enabled.Ok, enabled.Message);
+
+                var entry = Assert.Single(runtime.Entries);
+                Assert.True(entry.Active);
+                Assert.Null(entry.RuntimeError);
+
+                var tab = Assert.Single(runtime.ActiveTabs);
+                Assert.NotNull(runtime.CreateTabView(tab));
+
+                runtime.ShutdownAll();
+            });
+        }
+        finally
+        {
+            try { Directory.Delete(temp, recursive: true); } catch (Exception) { }
+        }
+    }
+
     private sealed class StubDnsMod : IMod
     {
         public ModActiveDns? LastLocalActive { get; private set; }

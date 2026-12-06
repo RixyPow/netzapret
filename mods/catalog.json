@@ -20,12 +20,12 @@
       "name": "AdBlock (DNS)",
       "author": "RixyPow",
       "trust": "official",
-      "version": "1.0.4",
+      "version": "1.0.5",
       "apiVersion": 1,
       "description": "Системный DNS-блокировщик рекламы и трекеров внутри sing-box: списки AdGuard/OISD/StevenBlack/HaGeZi, исключения для сайтов, свои правила, интеграция с MCP и горячее обновление без перезапуска VPN.",
-      "downloadUrl": "https://raw.githubusercontent.com/RixyPow/netzapret/master/docs/mods/adblock-1.0.4.nzmod",
-      "size": 48437,
-      "sha256": "880b4c224a52d6cf234903694e8277a4ff5f9339bc978c4f63ecb1d285faf006",
+      "downloadUrl": "https://raw.githubusercontent.com/RixyPow/netzapret/master/docs/mods/adblock-1.0.5.nzmod",
+      "size": 49815,
+      "sha256": "5cc91add1ac29de59f732bcbb68b202c13a62c30fccab2501bad7f33ec86b1e5",
       "sourceUrl": "https://github.com/RixyPow/netzapret/tree/master/examples/adblock-mod",
       "icon": "\uEA18"
     }

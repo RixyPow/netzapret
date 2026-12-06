@@ -5,8 +5,15 @@
     Отдельной маленькой сборкой намеренно: внутренности NetZapret.Gui закрыты
     (internal) и свободно меняются, а этот контракт версионируется явно
     (ModApiVersion.Current) и остаётся стабильным между выпусками.
+
+    AssemblyVersion закреплён на 1.0.0.0 в соответствии с ModApiVersion.Current = 1:
+    если наследовать Version из Directory.Build.props (1.7.3+), моды, собранные
+    после поднятия версии программы, получают AssemblyRef 1.7.3.0 и падают с
+    FileNotFoundException на уже выпущенных версиях NetZapret (например 1.7.2 с 1.7.2.0).
+    FileVersion и InformationalVersion по-прежнему приходят из Directory.Build.props.
   -->
   <PropertyGroup>
+    <AssemblyVersion>1.0.0.0</AssemblyVersion>
     <UseWPF>true</UseWPF>
     <InvariantGlobalization>false</InvariantGlobalization>
     <GenerateDocumentationFile>true</GenerateDocumentationFile>
