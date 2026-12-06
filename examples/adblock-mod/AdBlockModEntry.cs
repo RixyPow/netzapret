@@ -418,6 +418,9 @@ public sealed class AdBlockModEntry : IMod
                     : "AdBlock включён. Перезапустите движки один раз, чтобы подключить DNS-движок и sing-box.")
                 : "AdBlock временно выключен (без перезапуска движков).";
 
+            if (built.Ok)
+                FlushDnsCacheQuietInBackground();
+
             if (enabled && (!engine.DnsEngineRunning || !engine.HookInConfig))
                 _context.OfferEnginesRestart("включение AdBlock (DNS)");
         }
@@ -459,6 +462,9 @@ public sealed class AdBlockModEntry : IMod
                     ? $" Загружено {built.BlockedCount:N0} правил (применено горячо без перезапуска VPN)."
                     : $" Загружено {built.BlockedCount:N0} правил. Перезапустите движки один раз.")
                 : $"Ошибка сборки: {built.Error}";
+
+            if (built.Ok)
+                FlushDnsCacheQuietInBackground();
 
             if (built.Ok && engine.SupervisorAlive && (!engine.DnsEngineRunning || !engine.HookInConfig))
                 _context.OfferEnginesRestart("подключение обновлённых списков AdBlock");
@@ -521,6 +527,9 @@ public sealed class AdBlockModEntry : IMod
             _lastStatusNote = built.Ok
                 ? $"Добавлено в исключения: {string.Join(", ", domains.Select(AdBlockListParser.FormatForDisplay))} (применено горячо без перезапуска VPN)."
                 : $"Сохранено, но не удалось пересобрать исключения: {built.Error}";
+
+            if (built.Ok)
+                FlushDnsCacheQuietInBackground();
         }
         finally
         {
@@ -549,6 +558,9 @@ public sealed class AdBlockModEntry : IMod
             _lastStatusNote = built.Ok
                 ? $"Исключение «{AdBlockListParser.FormatForDisplay(domain)}» удалено (применено горячо)."
                 : $"Ошибка пересборки исключений: {built.Error}";
+
+            if (built.Ok)
+                FlushDnsCacheQuietInBackground();
         }
         finally
         {
@@ -566,10 +578,13 @@ public sealed class AdBlockModEntry : IMod
         try
         {
             var next = (_settings with { Exceptions = [] }).Normalize();
-            _compiler.RebuildAllowlistOnly(_context.Mod.DataDirectory, next, log: _context.Log);
+            var built = _compiler.RebuildAllowlistOnly(_context.Mod.DataDirectory, next, log: _context.Log);
             _settings = next;
             _settings.Save(_context.Mod.DataDirectory);
             _lastStatusNote = "Все пользовательские исключения очищены (применено горячо).";
+
+            if (built.Ok)
+                FlushDnsCacheQuietInBackground();
         }
         finally
         {
@@ -624,6 +639,9 @@ public sealed class AdBlockModEntry : IMod
             _lastStatusNote = built.Ok
                 ? $"Добавлено в чёрный список: {string.Join(", ", domains.Select(AdBlockListParser.FormatForDisplay))} (применено горячо)."
                 : $"Ошибка сборки: {built.Error}";
+
+            if (built.Ok)
+                FlushDnsCacheQuietInBackground();
         }
         finally
         {
@@ -654,6 +672,9 @@ public sealed class AdBlockModEntry : IMod
             _settings.Save(_context.Mod.DataDirectory);
 
             _lastStatusNote = $"Домен «{AdBlockListParser.FormatForDisplay(domain)}» удалён из чёрного списка (применено горячо).";
+
+            if (built.Ok)
+                FlushDnsCacheQuietInBackground();
         }
         finally
         {
@@ -691,6 +712,9 @@ public sealed class AdBlockModEntry : IMod
             _lastStatusNote = needsDownload
                 ? "Список включён — идёт загрузка…"
                 : $"Списки пересобраны ({built.BlockedCount:N0} правил, применено горячо).";
+
+            if (!needsDownload && built.Ok)
+                FlushDnsCacheQuietInBackground();
         }
         finally
         {
@@ -779,6 +803,9 @@ public sealed class AdBlockModEntry : IMod
             };
             _settings.Save(_context.Mod.DataDirectory);
             _lastStatusNote = $"Источник удалён ({built.BlockedCount:N0} правил, применено горячо).";
+
+            if (built.Ok)
+                FlushDnsCacheQuietInBackground();
         }
         finally
         {
@@ -875,33 +902,7 @@ public sealed class AdBlockModEntry : IMod
 
         try
         {
-            var (ok, detail) = await Task.Run(() =>
-            {
-                var psi = new ProcessStartInfo
-                {
-                    FileName = "ipconfig.exe",
-                    Arguments = "/flushdns",
-                    UseShellExecute = false,
-                    CreateNoWindow = true,
-                    RedirectStandardOutput = true,
-                    RedirectStandardError = true,
-                };
-
-                using var proc = Process.Start(psi);
-                if (proc is null)
-                    return (false, "Не удалось запустить ipconfig.exe.");
-
-                if (!proc.WaitForExit(5000))
-                {
-                    try { proc.Kill(entireProcessTree: true); } catch (Exception) { }
-                    return (false, "ipconfig /flushdns превысил таймаут 5 с.");
-                }
-
-                return proc.ExitCode == 0
-                    ? (true, "Кэш DNS Windows сброшен. Если реклама осталась на открытой вкладке — перезапустите браузер.")
-                    : (false, $"ipconfig /flushdns вернул код {proc.ExitCode}.");
-            }).ConfigureAwait(false);
-
+            var (ok, detail) = await Task.Run(RunIpconfigFlushDns).ConfigureAwait(false);
             _lastStatusNote = detail;
             _context?.Log(ok ? "кэш DNS Windows сброшен" : detail);
         }
@@ -913,6 +914,51 @@ public sealed class AdBlockModEntry : IMod
         {
             NotifyUi();
         }
+    }
+
+    private void FlushDnsCacheQuietInBackground()
+    {
+        if (DisableAutoUpdateLoop)
+            return;
+
+        _ = Task.Run(() =>
+        {
+            try
+            {
+                var (ok, detail) = RunIpconfigFlushDns();
+                _context?.Log(ok ? "кэш DNS Windows сброшен автоматически" : detail);
+            }
+            catch (Exception)
+            {
+            }
+        });
+    }
+
+    private static (bool Ok, string Message) RunIpconfigFlushDns()
+    {
+        var psi = new ProcessStartInfo
+        {
+            FileName = "ipconfig.exe",
+            Arguments = "/flushdns",
+            UseShellExecute = false,
+            CreateNoWindow = true,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+        };
+
+        using var proc = Process.Start(psi);
+        if (proc is null)
+            return (false, "Не удалось запустить ipconfig.exe.");
+
+        if (!proc.WaitForExit(5000))
+        {
+            try { proc.Kill(entireProcessTree: true); } catch (Exception) { }
+            return (false, "ipconfig /flushdns превысил таймаут 5 с.");
+        }
+
+        return proc.ExitCode == 0
+            ? (true, "Кэш DNS Windows сброшен. Если реклама осталась на открытой вкладке — перезапустите браузер.")
+            : (false, $"ipconfig /flushdns вернул код {proc.ExitCode}.");
     }
 
     private void StartBrowserDohCheckOnce()

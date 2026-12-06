@@ -99,7 +99,7 @@ public sealed class AdBlockModTests
         var temp = CreateTempDir();
         try
         {
-            var singBox = FindSingBoxExe();
+            var singBox = TryFindSingBoxExe();
             var compiler = new AdBlockCompiler();
 
             Directory.CreateDirectory(AdBlockCompiler.ListsDirectory(temp));
@@ -117,9 +117,19 @@ public sealed class AdBlockModTests
 
             var built = compiler.RebuildAll(temp, settings, singBox);
             Assert.True(built.Ok, built.Error);
-            Assert.Equal("binary", built.Format);
-            Assert.True(File.Exists(AdBlockCompiler.BlockSrsPath(temp)));
-            Assert.True(File.Exists(AdBlockCompiler.AllowSrsPath(temp)));
+
+            if (singBox is not null)
+            {
+                Assert.Equal("binary", built.Format);
+                Assert.True(File.Exists(AdBlockCompiler.BlockSrsPath(temp)));
+                Assert.True(File.Exists(AdBlockCompiler.AllowSrsPath(temp)));
+            }
+            else
+            {
+                Assert.Equal("source", built.Format);
+                Assert.True(File.Exists(AdBlockCompiler.BlockJsonPath(temp)));
+                Assert.True(File.Exists(AdBlockCompiler.AllowJsonPath(temp)));
+            }
 
             // 1. Заблокированный домен и его прочие поддомены — блокируются.
             Assert.Equal(AdBlockVerdict.BlockedByFilterList, compiler.CheckDomain("other.doubleclick.net").Verdict);
@@ -138,18 +148,27 @@ public sealed class AdBlockModTests
             // 4. Встроенное исключение из фильтра работает тоже.
             Assert.Equal(AdBlockVerdict.AllowedByListException, compiler.CheckDomain("ok.doubleclick.net").Verdict);
 
-            // 5. Быстрая пересборка только исключений не переписывает adblock.srs.
-            var blockMtimeBefore = File.GetLastWriteTimeUtc(AdBlockCompiler.BlockSrsPath(temp));
+            // 5. Быстрая пересборка только исключений не переписывает основной файл блокировки.
+            var blockFile = singBox is not null ? AdBlockCompiler.BlockSrsPath(temp) : AdBlockCompiler.BlockJsonPath(temp);
+            var blockMtimeBefore = File.GetLastWriteTimeUtc(blockFile);
             var nextSettings = (settings with { Exceptions = ["yandex.ru"] }).Normalize();
             var allowOnly = compiler.RebuildAllowlistOnly(temp, nextSettings, singBox);
             Assert.True(allowOnly.Ok, allowOnly.Error);
-            Assert.Equal(blockMtimeBefore, File.GetLastWriteTimeUtc(AdBlockCompiler.BlockSrsPath(temp)));
+            Assert.Equal(blockMtimeBefore, File.GetLastWriteTimeUtc(blockFile));
             Assert.Equal(AdBlockVerdict.BlockedByFilterList, compiler.CheckDomain("pubads.g.doubleclick.net").Verdict);
 
-            // 6. Выключение AdBlock записывает пустой 14-байтный .srs для горячего снятия без рестарта.
+            // 6. Выключение AdBlock записывает пустой список для горячего снятия без рестарта.
             var disabled = compiler.RebuildAll(temp, nextSettings with { Enabled = false }, singBox);
             Assert.True(disabled.Ok, disabled.Error);
-            Assert.Equal(AdBlockCompiler.EmptySrsBytes, File.ReadAllBytes(AdBlockCompiler.BlockSrsPath(temp)));
+            if (singBox is not null)
+            {
+                Assert.Equal(AdBlockCompiler.EmptySrsBytes, File.ReadAllBytes(AdBlockCompiler.BlockSrsPath(temp)));
+            }
+            else
+            {
+                var emptyJson = JsonNode.Parse(File.ReadAllText(AdBlockCompiler.BlockJsonPath(temp), Encoding.UTF8))!;
+                Assert.Empty(emptyJson["rules"]!.AsArray());
+            }
             Assert.Equal(AdBlockVerdict.Disabled, compiler.CheckDomain("other.doubleclick.net").Verdict);
         }
         finally
@@ -164,7 +183,7 @@ public sealed class AdBlockModTests
         var temp = CreateTempDir();
         try
         {
-            var singBox = FindSingBoxExe();
+            var singBox = TryFindSingBoxExe();
             var compiler = new AdBlockCompiler();
 
             Directory.CreateDirectory(AdBlockCompiler.ListsDirectory(temp));
@@ -235,10 +254,13 @@ public sealed class AdBlockModTests
             int routeRejectIdx = FindRuleIndex(routeRules, r => (string?)r["type"] == "logical" && (string?)r["action"] == "reject");
             Assert.True(routeRejectIdx > hijackIdx);
 
-            // Гоняем реальный sing-box check на собранном конфиге.
-            var hybridPath = Path.Combine(temp, "hybrid.json");
-            File.WriteAllText(hybridPath, hybridRoot.ToJsonString(), new UTF8Encoding(false));
-            AssertSingBoxCheckPasses(singBox, hybridPath);
+            // Гоняем реальный sing-box check на собранном конфиге (если sing-box.exe есть рядом с репо).
+            if (singBox is not null)
+            {
+                var hybridPath = Path.Combine(temp, "hybrid.json");
+                File.WriteAllText(hybridPath, hybridRoot.ToJsonString(), new UTF8Encoding(false));
+                AssertSingBoxCheckPasses(singBox, hybridPath);
+            }
 
             // 2. Режим DnsOnly («Десинк» с DNS-движком): правило DNS тоже подключается и проходит sing-box check.
             var dnsOnlyCompiled = DnsEngine.Compile(
@@ -250,9 +272,15 @@ public sealed class AdBlockModTests
             var dnsOnlyRoot = (JsonObject)JsonNode.Parse(dnsOnlyCompiled.Json)!;
             Assert.True(AdBlockSingBoxHook.Apply(new SingBoxHookContext(dnsOnlyRoot, "DesyncOnly", true, logs.Add), files));
 
-            var dnsOnlyPath = Path.Combine(temp, "dnsonly.json");
-            File.WriteAllText(dnsOnlyPath, dnsOnlyRoot.ToJsonString(), new UTF8Encoding(false));
-            AssertSingBoxCheckPasses(singBox, dnsOnlyPath);
+            var dnsOnlyRules = dnsOnlyRoot["dns"]!["rules"]!.AsArray();
+            Assert.Contains(dnsOnlyRules, r => r is JsonObject o && (string?)o["type"] == "logical" && (string?)o["action"] == "predefined");
+
+            if (singBox is not null)
+            {
+                var dnsOnlyPath = Path.Combine(temp, "dnsonly.json");
+                File.WriteAllText(dnsOnlyPath, dnsOnlyRoot.ToJsonString(), new UTF8Encoding(false));
+                AssertSingBoxCheckPasses(singBox, dnsOnlyPath);
+            }
         }
         finally
         {
@@ -267,7 +295,7 @@ public sealed class AdBlockModTests
         try
         {
             var root = FindRepoRoot();
-            var archivePath = Path.Combine(root, "docs", "mods", "adblock-1.0.3.nzmod");
+            var archivePath = Path.Combine(root, "docs", "mods", "adblock-1.0.4.nzmod");
             Assert.True(File.Exists(archivePath), $"Не найден архив мода: {archivePath}");
 
             var modsDir = Path.Combine(temp, "mods");
@@ -385,7 +413,7 @@ public sealed class AdBlockModTests
     {
         var root = FindRepoRoot();
         var catalogPath = Path.Combine(root, "mods", "catalog.json");
-        var archivePath = Path.Combine(root, "docs", "mods", "adblock-1.0.3.nzmod");
+        var archivePath = Path.Combine(root, "docs", "mods", "adblock-1.0.4.nzmod");
 
         Assert.True(File.Exists(catalogPath));
         Assert.True(File.Exists(archivePath));
@@ -393,7 +421,7 @@ public sealed class AdBlockModTests
         var mods = ModsCatalog.Parse(File.ReadAllText(catalogPath, Encoding.UTF8));
         var adblock = Assert.Single(mods, m => m.Id == "adblock");
 
-        Assert.Equal("1.0.3", adblock.Version);
+        Assert.Equal("1.0.4", adblock.Version);
         Assert.Equal(ModTrust.Official, adblock.Trust);
         Assert.Equal(ModManifest.CurrentApiVersion, adblock.ApiVersion);
         Assert.Equal("\uEA18", adblock.Icon);
@@ -453,7 +481,7 @@ public sealed class AdBlockModTests
         return dir?.FullName ?? throw new InvalidOperationException("Не найден корень репозитория NetZapret.sln.");
     }
 
-    private static string FindSingBoxExe()
+    private static string? TryFindSingBoxExe()
     {
         var root = FindRepoRoot();
         var inBuild = Path.Combine(root, "build", "engines", "sing-box", "sing-box.exe");
@@ -468,7 +496,7 @@ public sealed class AdBlockModTests
                 return found;
         }
 
-        throw new FileNotFoundException("Не найден sing-box.exe для проверки конфига в тесте.");
+        return null;
     }
 
     private static string CreateTempDir()
