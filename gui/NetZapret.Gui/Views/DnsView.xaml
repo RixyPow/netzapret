@@ -33,7 +33,7 @@
                 <TextBlock Text="DNS" Style="{StaticResource Title}" />
             </StackPanel>
 
-            <Grid Margin="0,20,0,0">
+            <Grid Margin="0,20,0,0" Grid.IsSharedSizeScope="True">
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="*" />
                     <ColumnDefinition Width="14" />
@@ -217,8 +217,21 @@
                             <TextBlock Style="{StaticResource TileGlyph}" Text="&#xE968;" />
                         </Border>
 
-                        <StackPanel Grid.Column="1">
-                            <StackPanel Orientation="Horizontal">
+                        <!--
+                            Четыре яруса с общей высотой (SharedSizeGroup) в паре с «Резолверами
+                            системы» справа: заголовки, текущее значение, выпадающие списки и
+                            нижняя строка («Сейчас» / «Защита от утечки DNS») стоят вровень (07.12).
+                        -->
+                        <Grid Grid.Column="1">
+                            <Grid.RowDefinitions>
+                                <RowDefinition Height="Auto" SharedSizeGroup="DnsRowHead" />
+                                <RowDefinition Height="Auto" SharedSizeGroup="DnsRowValue" />
+                                <RowDefinition Height="Auto" SharedSizeGroup="DnsRowPick" />
+                                <RowDefinition Height="Auto" SharedSizeGroup="DnsRowFoot" />
+                                <RowDefinition Height="Auto" />
+                            </Grid.RowDefinitions>
+
+                            <StackPanel Grid.Row="0" Orientation="Horizontal">
                                 <!--
                                     «Апстрим туннеля» — до 08.11: первый же пункт под ним —
                                     «напрямую», мимо туннеля, и название путало (обсуждение
@@ -229,8 +242,8 @@
                                                 Content="Речь только о резолвере, которого спрашивает sing-box. DNS самой Windows здесь не меняется — для него выбор в карточке «Резолверы системы».&#x0a;&#x0a;АВТО — напрямую по DoH; если DoH перекрыли — тот же резолвер по TCP, затем запасной резолвер, а при живом туннеле — через туннель. Строка «Сейчас» под списком говорит, что выбрано на деле. Запасной резолвер выбирается списком справа (автоматически — Google или Cloudflare).&#x0a;&#x0a;ЧЕРЕЗ ТУННЕЛЬ — запрос уходит внутри зашифрованного потока к серверу подписки. Оператору он неотличим от прочего трафика, перекрыть его отдельно нельзя. Цена: пока туннель не поднялся, имена не разрешаются вовсе — включая те, что открывались одним десинком.&#x0a;&#x0a;НАПРЯМУЮ — запрос уходит к выбранному резолверу своим соединением, по DoH. Работает независимо от туннеля, но виден оператору как обращение к известному резолверу, и его можно перекрыть. В августе 2026 несколько российских операторов так и сделали." />
                             </StackPanel>
 
-                            <TextBlock x:Name="ChosenName" FontSize="15" FontWeight="SemiBold"
-                                       Margin="0,4,0,0" TextTrimming="CharacterEllipsis" />
+                            <TextBlock Grid.Row="1" x:Name="ChosenName" FontSize="15" FontWeight="SemiBold"
+                                       Margin="0,10,0,0" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
 
                             <!--
                                 Список, а не выключатель. Кнопка подписывалась
@@ -242,7 +255,7 @@
                                 в два ряда карточка раздувалась и оставляла
                                 пустой низ у соседних «Резолверов системы» (20.11).
                             -->
-                            <Grid Margin="0,10,0,0">
+                            <Grid Grid.Row="2" Margin="0,10,0,0">
                                 <Grid.ColumnDefinitions>
                                     <ColumnDefinition Width="Auto" MinWidth="136" />
                                     <ColumnDefinition Width="8" />
@@ -274,16 +287,16 @@
                                 на две строки — под пояснением пути, которое ушло в «i», — и
                                 карточка стояла с пустым низом.
                             -->
-                            <Grid Margin="0,10,0,0">
+                            <Grid Grid.Row="3" Margin="0,10,0,0" VerticalAlignment="Center">
                                 <TextBlock Style="{StaticResource Caption}" Text="1" Visibility="Hidden" />
                                 <TextBlock x:Name="DnsNowLine" Style="{StaticResource Caption}" TextTrimming="CharacterEllipsis"
                                            ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}"
                                            Foreground="{DynamicResource Text}" />
                             </Grid>
 
-                            <TextBlock x:Name="TunnelHint" Style="{StaticResource Caption}"
+                            <TextBlock Grid.Row="4" x:Name="TunnelHint" Style="{StaticResource Caption}"
                                        Margin="0,6,0,0" TextWrapping="Wrap" Visibility="Collapsed" />
-                        </StackPanel>
+                        </Grid>
                     </Grid>
                 </gui:Card>
 
@@ -292,6 +305,8 @@
                     До 08.11 — только показ: настройки адаптеров мы не трогали.
                     С 08.11 (обсуждение №55) — выбор человека, по умолчанию
                     «не трогать»; записанное остаётся и после выхода (AdapterDns).
+                    С 07.12 сюда же встроена «Защита от утечки DNS» — нижней
+                    строкой с выключателем, вровень со строкой «Сейчас» слева.
                 -->
                 <gui:Card Grid.Row="2" Grid.Column="2" Style="{StaticResource Card}">
                     <Grid>
@@ -304,35 +319,67 @@
                             <TextBlock Style="{StaticResource TileGlyph}" Text="&#xE7F8;" />
                         </Border>
 
-                        <StackPanel Grid.Column="1">
-                            <StackPanel Orientation="Horizontal">
+                        <Grid Grid.Column="1">
+                            <Grid.RowDefinitions>
+                                <RowDefinition Height="Auto" SharedSizeGroup="DnsRowHead" />
+                                <RowDefinition Height="Auto" SharedSizeGroup="DnsRowValue" />
+                                <RowDefinition Height="Auto" SharedSizeGroup="DnsRowPick" />
+                                <RowDefinition Height="Auto" SharedSizeGroup="DnsRowFoot" />
+                                <RowDefinition Height="Auto" />
+                            </Grid.RowDefinitions>
+
+                            <StackPanel Grid.Row="0" Orientation="Horizontal">
                                 <TextBlock Text="Резолверы системы" FontWeight="SemiBold" VerticalAlignment="Center" />
                                 <ContentControl Style="{StaticResource Info}" Margin="2,0,0,0"
                                                 Content="Кого спрашивает Windows. Их выдаёт сеть или задаёт адаптер. Пока работает туннель или DNS через движок, запросы к ним забирает движок и спрашивает выбранный резолвер; без движка Windows спрашивает их сама.&#x0a;&#x0a;НЕ ТРОГАТЬ — что вписано в свойствах адаптера, то и стоит.&#x0a;&#x0a;АВТОМАТИЧЕСКИ — DNS выдаёт сеть: обычно роутер, а за ним провайдер.&#x0a;&#x0a;ВЫБРАННЫЙ РЕЗОЛВЕР — в адаптер вписываются обычные адреса резолвера, выбранного ниже. Без движка Windows спрашивает его открытым UDP, а такой запрос оператор может завернуть на свой резолвер.&#x0a;&#x0a;Записанное остаётся и после выхода из программы, как правка руками. Вернуть — «автоматически» или вписать свои адреса в свойствах адаптера.&#x0a;&#x0a;После записи нужен перезапуск движков: резолверы Windows движок читает при запуске и только их заводит в туннель." />
                             </StackPanel>
 
-                            <Border Margin="0,10,0,0" CornerRadius="9" Padding="10,7"
+                            <Border Grid.Row="1" Margin="0,10,0,0" CornerRadius="9" Padding="10,6"
+                                    VerticalAlignment="Center"
                                     Background="{DynamicResource Raised}" BorderBrush="{DynamicResource Border}" BorderThickness="1.5">
                                 <TextBlock x:Name="SystemValue" Style="{StaticResource Mono}" TextWrapping="Wrap" />
                             </Border>
 
-                            <ComboBox x:Name="AdapterDnsChoice" Margin="0,10,0,0" HorizontalAlignment="Stretch"
+                            <ComboBox Grid.Row="2" x:Name="AdapterDnsChoice" Margin="0,10,0,0" HorizontalAlignment="Stretch"
                                       SelectionChanged="OnAdapterDns">
                                 <ComboBoxItem Content="не трогать DNS адаптеров" Tag="Keep" />
                                 <ComboBoxItem Content="автоматически — от сети (роутер)" Tag="Automatic" />
                                 <ComboBoxItem x:Name="AdapterDnsResolverItem" Content="выбранный резолвер" Tag="Resolver" />
                             </ComboBox>
 
+                            <Grid Grid.Row="3" Margin="0,10,0,0" VerticalAlignment="Center">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="Auto" />
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="Auto" />
+                                </Grid.ColumnDefinitions>
+
+                                <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center">
+                                    <TextBlock Text="Защита от утечки DNS" VerticalAlignment="Center" />
+                                    <ContentControl Style="{StaticResource Info}" Margin="2,0,0,0"
+                                                    Content="Блокирует открытые запросы Windows на порт 53 мимо туннеля фильтрами WFP, пока работает движок (в «Гибриде», «Туннеле» и «Десинке» с путём «через туннель»). Закрывает параллельную отправку имён роутеру и провайдеру (SMHNR).&#x0a;&#x0a;С остановкой движков фильтры снимаются сами; настройки Windows и реестр не меняются.&#x0a;&#x0a;Оговорка: если не включён «DNS роутера», локальные имена домашней сети вида .lan у роутера открываться не будут." />
+                                </StackPanel>
+
+                                <TextBlock Grid.Column="1" x:Name="DnsLeakGuardWord" Style="{StaticResource Caption}"
+                                           VerticalAlignment="Center" HorizontalAlignment="Right" Margin="8,0,10,0"
+                                           TextTrimming="CharacterEllipsis"
+                                           ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}" />
+
+                                <ToggleButton Grid.Column="2" x:Name="DnsLeakGuardSwitch" Style="{StaticResource Switch}"
+                                              VerticalAlignment="Center" Click="OnDnsLeakGuard" />
+                            </Grid>
+
                             <!--
-                                Строка — только с итогом записи или отказом. До 08.11 под
-                                подсказку о выборе всегда держались две строки (иначе
-                                карточка прыгала на 5–20 точек); подсказка ушла в «i», и
-                                распорка оставила бы пустой низ — у соседней карточки
-                                «DNS движка» тоже одна строка.
+                                Строки предупреждений — только когда есть что сказать (итог записи
+                                адаптеров или включённый DoH в браузере); в покое обе Collapsed.
                             -->
-                            <TextBlock x:Name="AdapterDnsHint" Style="{StaticResource Caption}" Margin="0,10,0,0"
-                                       TextWrapping="Wrap" Visibility="Collapsed" />
-                        </StackPanel>
+                            <StackPanel Grid.Row="4">
+                                <TextBlock x:Name="AdapterDnsHint" Style="{StaticResource Caption}" Margin="0,8,0,0"
+                                           TextWrapping="Wrap" Visibility="Collapsed" />
+                                <TextBlock x:Name="BrowserDohWarning" Style="{StaticResource Caption}" Margin="0,8,0,0"
+                                           Foreground="{DynamicResource Warn}" TextWrapping="Wrap" Visibility="Collapsed" />
+                            </StackPanel>
+                        </Grid>
                     </Grid>
                 </gui:Card>
             </Grid>
@@ -386,54 +433,7 @@
                 </StackPanel>
             </gui:Card>
 
-            <gui:Card Style="{StaticResource Card}" Margin="0,16,0,0">
-                <StackPanel>
-                    <Grid>
-                        <Grid.ColumnDefinitions>
-                            <ColumnDefinition Width="*" />
-                            <ColumnDefinition Width="Auto" />
-                            <ColumnDefinition Width="Auto" />
-                        </Grid.ColumnDefinitions>
-                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,16,0">
-                            <TextBlock Text="Защита от утечки DNS" FontWeight="SemiBold" FontSize="16" VerticalAlignment="Center" />
-                            <ContentControl Style="{StaticResource Info}" Margin="2,0,0,0"
-                                            Content="Блокирует открытые запросы Windows на порт 53 мимо туннеля фильтрами WFP, пока работает движок (в «Гибриде», «Туннеле» и «Десинке» с путём «через туннель»). Закрывает параллельную отправку имён роутеру и провайдеру (SMHNR).&#x0a;&#x0a;С остановкой движков фильтры снимаются сами; настройки Windows и реестр не меняются.&#x0a;&#x0a;Оговорка: если не включён «DNS роутера», локальные имена домашней сети вида .lan у роутера открываться не будут." />
-                        </StackPanel>
-                        <TextBlock Grid.Column="1" x:Name="DnsLeakGuardWord" Style="{StaticResource Caption}"
-                                   VerticalAlignment="Center" Margin="0,0,10,0" />
-                        <ToggleButton Grid.Column="2" x:Name="DnsLeakGuardSwitch" Style="{StaticResource Switch}"
-                                      VerticalAlignment="Center" Click="OnDnsLeakGuard" />
-                    </Grid>
-                    <TextBlock x:Name="BrowserDohWarning" Style="{StaticResource Caption}" Margin="0,8,0,0"
-                               Foreground="{DynamicResource Warn}" TextWrapping="Wrap" Visibility="Collapsed" />
-                </StackPanel>
-            </gui:Card>
-
-            <gui:Card Style="{StaticResource Card}" Margin="0,16,0,0">
-                <StackPanel>
-                    <Grid>
-                        <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
-                        <StackPanel Margin="0,0,16,0">
-                            <StackPanel Orientation="Horizontal">
-                                <TextBlock Text="DNS роутера / OpenWRT" FontWeight="SemiBold" FontSize="16" VerticalAlignment="Center" />
-                                <ContentControl Style="{StaticResource Info}" Margin="2,0,0,0"
-                                                Content="Движок спрашивает роутер обычным DNS в домашней сети, без DoH и без VPN. Пока включено, автовыбор резолвера и путь DNS не действуют.&#x0a;&#x0a;Только для роутера со своим DoH/DoT (https-dns-proxy, stubby). Если он пересылает обычный DNS провайдеру, YouTube и домены под десинком могут получить NXDOMAIN или заглушку. Перед включением программа проверит роутер." />
-                            </StackPanel>
-                        </StackPanel>
-                        <ToggleButton Grid.Column="1" x:Name="RouterDnsSwitch" Style="{StaticResource Switch}"
-                                      VerticalAlignment="Center" Click="OnRouterDnsToggle" />
-                    </Grid>
-                    <WrapPanel Margin="0,14,0,0">
-                        <TextBox x:Name="RouterDnsIp" Width="170" Margin="0,0,8,6" VerticalContentAlignment="Center"
-                                 ToolTip="LAN IPv4 роутера, например 192.168.1.1" />
-                        <Button x:Name="RouterDnsUse" Style="{StaticResource Ghost}" Content="Использовать" Click="OnRouterDnsUse" Margin="0,0,8,6" />
-                        <Button x:Name="RouterDnsTest" Style="{StaticResource Ghost}" Content="Проверить роутер" Click="OnRouterDnsTest" Margin="0,0,0,6" />
-                    </WrapPanel>
-                    <TextBlock x:Name="RouterDnsStatus" Style="{StaticResource Caption}" Margin="0,6,0,0" TextWrapping="Wrap" />
-                </StackPanel>
-            </gui:Card>
-
-            <StackPanel Orientation="Horizontal" Margin="2,22,0,0">
+            <StackPanel Orientation="Horizontal" Margin="2,20,0,0">
                 <TextBlock Text="Резолверы туннеля" FontWeight="SemiBold" FontSize="16" VerticalAlignment="Center" />
                 <ContentControl Style="{StaticResource Info}" Margin="2,0,0,0"
                                 Content="Нажмите на строку, чтобы туннель спрашивал этого резолвера. Задержка — по DoH из обзора выше." />
@@ -627,6 +627,31 @@
                                    TextWrapping="Wrap" Visibility="Collapsed" />
                     </StackPanel>
                 </Grid>
+            </gui:Card>
+
+            <!-- Редкая настройка для роутера со своим DoH/DoT — внизу страницы, чтобы не забирать место над списком резолверов (07.12). -->
+            <gui:Card Style="{StaticResource Card}" Margin="0,14,0,0">
+                <StackPanel>
+                    <Grid>
+                        <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
+                        <StackPanel Margin="0,0,16,0">
+                            <StackPanel Orientation="Horizontal">
+                                <TextBlock Text="DNS роутера / OpenWRT" FontWeight="SemiBold" FontSize="16" VerticalAlignment="Center" />
+                                <ContentControl Style="{StaticResource Info}" Margin="2,0,0,0"
+                                                Content="Движок спрашивает роутер обычным DNS в домашней сети, без DoH и без VPN. Пока включено, автовыбор резолвера и путь DNS не действуют.&#x0a;&#x0a;Только для роутера со своим DoH/DoT (https-dns-proxy, stubby). Если он пересылает обычный DNS провайдеру, YouTube и домены под десинком могут получить NXDOMAIN или заглушку. Перед включением программа проверит роутер." />
+                            </StackPanel>
+                        </StackPanel>
+                        <ToggleButton Grid.Column="1" x:Name="RouterDnsSwitch" Style="{StaticResource Switch}"
+                                      VerticalAlignment="Center" Click="OnRouterDnsToggle" />
+                    </Grid>
+                    <WrapPanel Margin="0,14,0,0">
+                        <TextBox x:Name="RouterDnsIp" Width="170" Margin="0,0,8,6" VerticalContentAlignment="Center"
+                                 ToolTip="LAN IPv4 роутера, например 192.168.1.1" />
+                        <Button x:Name="RouterDnsUse" Style="{StaticResource Ghost}" Content="Использовать" Click="OnRouterDnsUse" Margin="0,0,8,6" />
+                        <Button x:Name="RouterDnsTest" Style="{StaticResource Ghost}" Content="Проверить роутер" Click="OnRouterDnsTest" Margin="0,0,0,6" />
+                    </WrapPanel>
+                    <TextBlock x:Name="RouterDnsStatus" Style="{StaticResource Caption}" Margin="0,6,0,0" TextWrapping="Wrap" />
+                </StackPanel>
             </gui:Card>
 
         </StackPanel>
