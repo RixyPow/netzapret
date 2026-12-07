@@ -376,6 +376,7 @@ public static class ServiceCatalog
                 {
                     Name = "Превью",
                     List = "config/lists/i-ytimg.txt",
+                    Within = "config/lists/youtube.txt",
                 },
                 new ServicePart
                 {
@@ -489,6 +490,7 @@ public static class ServiceCatalog
                 {
                     Name = "Превью предметов",
                     List = "config/lists/roblox-cdn.txt",
+                    Within = "config/lists/roblox.txt",
 
                     // Прежде здесь стояло «имя оборвано в DNS». Замер 2026-09-03
                     // это опроверг: Roblox перевёл имя на Akamai, цепочка
@@ -690,6 +692,7 @@ public static class ServiceCatalog
                 {
                     Name = "Вход — API Google",
                     List = "config/lists/virustotal-google-api.txt",
+                    Within = "config/lists/google.txt",
                     Note = "Только пин, не VPN: браузер не пускает страницу к адресам туннеля.",
                 },
             ],
@@ -967,6 +970,7 @@ public static class ServiceCatalog
                 {
                     Name = "Картинки и видео",
                     List = "config/lists/bluesky-cdn.txt",
+                    Within = "config/lists/bluesky.txt",
                     Note = "узлы 79.127.134.x мертвы — прибейте живой; маршрут — как у «Приложения»",
                 },
             ],

@@ -1,3 +1,4 @@
+using NetZapret.Core.Connections;
 using NetZapret.Core.Rules;
 using NetZapret.Core.Services;
 using Xunit;
@@ -153,6 +154,121 @@ public sealed class ServicePartOrderTests
         finally
         {
             File.Delete(path);
+        }
+    }
+
+    /// <summary>
+    /// Узкая часть, все имена которой целиком лежат в зонах более широкого списка
+    /// каталога, обязана указывать <see cref="ServicePart.Within"/>: иначе её правило
+    /// молча перекроет широкий список (07.12 — YouTube «Превью» внутри youtube.txt).
+    /// </summary>
+    [Fact]
+    public void Every_narrow_part_inside_a_wider_list_declares_within()
+    {
+        var root = RepoRoot();
+        var hostParts = ServiceCatalog.All
+            .SelectMany(s => s.Parts)
+            .Where(p => !p.ByAddress && !p.Bulk)
+            .GroupBy(p => p.List, StringComparer.OrdinalIgnoreCase)
+            .Select(g => g.First())
+            .Select(p => (Part: p, Domains: ReadDomains(root, p.List)))
+            .Where(x => x.Domains.Count > 0)
+            .ToList();
+
+        foreach (var narrow in hostParts)
+        {
+            foreach (var wide in hostParts)
+            {
+                if (string.Equals(narrow.Part.List, wide.Part.List, StringComparison.OrdinalIgnoreCase))
+                    continue;
+
+                bool allCovered = narrow.Domains.All(d =>
+                    wide.Domains.Any(z => d.Equals(z, StringComparison.OrdinalIgnoreCase)
+                        || d.EndsWith("." + z, StringComparison.OrdinalIgnoreCase)));
+
+                if (!allCovered)
+                    continue;
+
+                // Пропускаем случай, если оба списка взаимно покрывают друг друга.
+                bool wideCovered = wide.Domains.All(d =>
+                    narrow.Domains.Any(z => d.Equals(z, StringComparison.OrdinalIgnoreCase)
+                        || d.EndsWith("." + z, StringComparison.OrdinalIgnoreCase)));
+
+                if (wideCovered)
+                    continue;
+
+                Assert.True(
+                    narrow.Part.Within is not null,
+                    $"Часть «{narrow.Part.Name}» ({narrow.Part.List}) целиком лежит внутри {wide.Part.List}, но не задаёт Within");
+            }
+        }
+
+        static List<string> ReadDomains(string root, string list) =>
+            File.ReadAllLines(Path.Combine(root, list))
+                .Select(l => l.Trim().TrimStart('.'))
+                .Where(l => l.Length > 0 && !l.StartsWith('#') && !l.StartsWith('!') && !l.Contains('*'))
+                .ToList();
+    }
+
+    /// <summary>
+    /// Превью YouTube (i-ytimg.txt) встают раньше «Интерфейса» (youtube.txt с ytimg.com):
+    /// i.ytimg.com и i9.ytimg.com идут путём «Превью», а скрипты s.ytimg.com остаются в «Интерфейсе».
+    /// </summary>
+    [Fact]
+    public void Youtube_thumbnails_are_ordered_before_interface()
+    {
+        var part = Assert.Single(ServiceCatalog.All.SelectMany(s => s.Parts),
+            p => p.List == "config/lists/i-ytimg.txt");
+        Assert.Equal("config/lists/youtube.txt", part.Within);
+
+        var root = RepoRoot();
+        var userPath = Path.Combine(Path.GetTempPath(), $"netzapret-yt-rules-{Guid.NewGuid():N}.yaml");
+
+        try
+        {
+            // Записываем в «старом» сломанном порядке: сначала youtube.txt, потом i-ytimg.txt.
+            // PartOrder при сборке обязан сам поднять узкую часть «Превью» выше «Интерфейса».
+            File.WriteAllText(userPath, """
+                rules:
+                  - match: hostlist
+                    value: "config/lists/youtube.txt"
+                    mode: desync
+                  - match: hostlist
+                    value: "config/lists/i-ytimg.txt"
+                    mode: proxy
+                """);
+
+            var engine = RuleSetLoader.LoadLayered(Path.Combine(root, "config", "rules.yaml"), userPath, OperatingMode.Selective);
+
+            foreach (var rule in engine.RuleSet.Rules.Where(r => r.Match == MatchKind.HostList))
+            {
+                var listPath = Path.Combine(root, rule.Value);
+                if (!File.Exists(listPath))
+                    continue;
+
+                var domains = File.ReadAllLines(listPath)
+                    .Select(l => l.Trim())
+                    .Where(l => l.Length > 0 && !l.StartsWith('#'))
+                    .ToArray();
+
+                rule.LoadHostList(domains);
+            }
+
+            static ConnectionEvent Host(string name) => new()
+            {
+                Timestamp = DateTimeOffset.UnixEpoch,
+                Protocol = ProtocolKind.Tcp,
+                RemotePort = 443,
+                Hostname = name,
+            };
+
+            Assert.Equal(RoutingMode.Proxy, engine.Evaluate(Host("i.ytimg.com")).Mode);
+            Assert.Equal(RoutingMode.Proxy, engine.Evaluate(Host("i9.ytimg.com")).Mode);
+            Assert.Equal(RoutingMode.Desync, engine.Evaluate(Host("s.ytimg.com")).Mode);
+        }
+        finally
+        {
+            File.Delete(userPath);
         }
     }
 }
