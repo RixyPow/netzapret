@@ -1,5 +1,5 @@
 # Preset: Universal V13 YT FIX
-# BuiltinVersion: 2.26
+# BuiltinVersion: 2.27
 # IconColor: #f85149
 # Description: Universal V13 Lite и рецепт для зарубежных узлов видео YouTube — тех, с которых идут редкие и старые ролики, которых нет в кэше провайдера. Узлу, у которого фильтр срезал ответ, следующие соединения идут с малым окном в начале: первый пакет ответа приходит двумя байтами и проходит. Такое соединение медленнее, около 7 Мбит/с; остальные идут как в V13 Lite.
 
@@ -13,6 +13,8 @@
 --lua-init=@lua/fakemultidisorder.lua
 # YT FIX (10.11): nz_first2 — наш модуль, config/lua/video.lua в исходниках.
 --lua-init=@lua/nz-video.lua
+# YT FIX (07.12): quic_upgrade (Flowseal 2.0.0, MIT) — config/lua/quic-upgrade.lua.
+--lua-init=@lua/nz-quic-upgrade.lua
 
 --ctrack-disable=0
 --ipcache-lifetime=8400
@@ -307,6 +309,9 @@
 --out-range=-n8
 --payload=all
 --lua-desync=fake:blob=quic_google:ip_autottl=-2,3-20:ip6_autottl=-2,3-20:repeats=10:payload=all
+# 07.12: подделка QUIC v2 после fake (Flowseal 2.0.0). Замер A/B/A SevenSky:
+# 120/120 QUIC по зарубежным узлам против 127/150 без него; без fake не работает.
+--lua-desync=quic_upgrade
 
 --new
 
@@ -324,6 +329,7 @@
 --out-range=-n8
 --payload=all
 --lua-desync=fake:blob=quic_google:ip_autottl=-2,3-20:ip6_autottl=-2,3-20:repeats=10:payload=all
+--lua-desync=quic_upgrade
 
 --new
 

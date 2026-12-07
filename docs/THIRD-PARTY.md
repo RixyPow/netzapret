@@ -13,7 +13,7 @@ NetZapret не работает сам по себе: он управляет д
 | wintun.dll | проприетарная, © WireGuard LLC | см. wintun.net |
 | Zapret 2 (winws2 и его библиотека lua; winws2 — родная сборка loop-uh, с 07.10) | MIT, © 2016–2024 bol-van | `engines/zapret/LICENSE.txt` |
 | Zapret GUI (сценарии lua, списки, пресеты, каталог адресов) | MIT, © 2025–2026 censorliber; автор — loop-uh | `engines/zapret/LICENSE-ZapretGUI.txt` |
-| zapret-discord-youtube (game filter, список ipset-all) | MIT, © 2024–2026 Flowseal, © 2016–2026 bol-van | `engines/zapret/LICENSE-Flowseal.txt` |
+| zapret-discord-youtube (game filter, список ipset-all, модуль quic-upgrade.lua) | MIT, © 2024–2026 Flowseal, © 2016–2026 bol-van | `engines/zapret/LICENSE-Flowseal.txt` |
 | tg-ws-proxy-rs (прокси вкладки «TG Proxy», с 07.10) — порт tg-ws-proxy Flowseal | MIT, © 2026 valnesfjord; MIT, © 2026 Flowseal | `engines/tg-ws-proxy/LICENSE`, `engines/tg-ws-proxy/LICENSE-Flowseal-tg-ws-proxy.txt` |
 | dnscrypt-proxy (шифрованные резолверы вкладки DNS, с 04.11) | ISC, © 2018–2026 Frank Denis | `engines/dnscrypt/LICENSE` |
 | WinDivert | LGPL v3 либо GPL v2 | `engines/zapret/LICENSE-WinDivert.txt` |
@@ -270,7 +270,7 @@ KVN эти имена блокирует, мы пускаем напрямую.
 
 Сборка **zapret-discord-youtube**, автор — **Flowseal**:
 [github.com/Flowseal/zapret-discord-youtube](https://github.com/Flowseal/zapret-discord-youtube).
-Отсюда взято три вещи:
+Отсюда взято пять вещей:
 
 * **game filter** — выключатель на вкладке «Десинк». У Flowseal это
   выключатель в `service.bat`: он открывает двум последним секциям каждого
@@ -291,7 +291,12 @@ KVN эти имена блокирует, мы пускаем напрямую.
   awswaf.com, steam-chat.com, steamstatic.com, teamspeak.com и QUIC lemana.pro,
   steam-chat.com, steamstatic.com. Лежат в `config/blobs/`, едут как
   `engines/zapret/bin/nz-*.bin`; сверены хэшами с `bin/` его репозитория 21.10.
-  Ими пользуются рецепты каталога «Приветствие … (Flowseal)».
+  Ими пользуются рецепты каталога «Приветствие … (Flowseal)»;
+* **модуль `lua/quic-upgrade.lua`** из его выпуска 2.0.0 (03.12): подделка
+  заголовка QUIC v2 с настоящими Connection IDs перед первым `QUIC v1 Initial`.
+  Лежит в `config/lua/quic-upgrade.lua`, едет как
+  `engines/zapret/lua/nz-quic-upgrade.lua`, используется в пресете
+  «Universal V13 YT FIX» в паре после `fake`.
 
 **MIT License, Copyright (c) 2016–2026 bol-van, Copyright (c) 2024–2026
 Flowseal** — обе строки стоят в его
