@@ -5,7 +5,7 @@
 
 Пресеты и их формат — из [Zapret GUI](https://wiki.zapret.moe/), автор —
 loop-uh, лицензия MIT. Часть лежит здесь без изменений, часть изменена,
-Universal V8–V13, V11 Lite, V12 Lite и V13 Lite собраны уже в этом проекте из тех же секций. Разбор —
+Universal V8–V14, V11 Lite, V12 Lite, V13 Lite и V14 Lite собраны уже в этом проекте из тех же секций. Разбор —
 в [docs/THIRD-PARTY.md](../docs/THIRD-PARTY.md).
 
 Universal V12 и V12 Lite (с 19.10) — V11 и V11 Lite с секцией «Hetzner TCP»
@@ -18,6 +18,11 @@ Universal V13 и V13 Lite (с 10.11) — V12 и V12 Lite, у секции «Twit
 новая секция «Twitter/X (по имени)» перед ней: x.com и t.co переехали на
 Cloudflare, вне `ipset-twitter`. V13 Lite — по умолчанию; с V12 Lite на V13 Lite
 и с V12 на V13 настройки переводятся один раз, с выбранными подделками секций.
+
+Universal V14 и V14 Lite (с 07.12) — V13 и V13 Lite со встроенным YT FIX
+в обоих вариантах (`nz-video.lua` с удвоением окна до 131 КБ для зарубежных
+узлов YouTube + `nz-quic-upgrade.lua` из Flowseal 2.0.0 в QUIC-секциях
+YouTube) и отдельной секцией «discord.com (QUIC по имени)» выше «Discord UDP».
 
 Universal V13 YT FIX (с 10.11) — V13 Lite и рецепт для зарубежных узлов видео
 YouTube: с них идут редкие и старые ролики, которых нет в кэше провайдера,

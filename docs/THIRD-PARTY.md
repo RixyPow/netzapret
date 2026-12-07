@@ -195,7 +195,7 @@ MIT разрешает распространение в любом виде, в
   `strategy-lock-manager.lua`, `strategy-stats.lua`, `zapret-16kb.lua`,
   `zapret-multishake.lua`, `zapret-rst-flood.lua`, `zapret-wgobfs.lua` —
   и файл со стратегиями `circular-config.txt` рядом с ними (пять устаревших
-  `strategies-*-source.txt` убраны с копии 21.1.7.313). Наши пресеты Universal V10, V11, V11 Lite, V12, V12 Lite, V13 и V13 Lite грузят пять из этих
+  `strategies-*-source.txt` убраны с копии 21.1.7.313). Наши пресеты Universal V10, V11, V11 Lite, V12, V12 Lite, V13, V13 Lite, V13 YT FIX, V14 и V14 Lite грузят пять из этих
   модулей: на одном winws2 от bol-van они бы не поднялись;
 * **списки доменов и адресов** в `engines/zapret/lists/` — мы их не изменяем
   и не дополняем, только читаем. Один из них, `ipset-all.txt`, в установку
@@ -295,8 +295,8 @@ KVN эти имена блокирует, мы пускаем напрямую.
 * **модуль `lua/quic-upgrade.lua`** из его выпуска 2.0.0 (03.12): подделка
   заголовка QUIC v2 с настоящими Connection IDs перед первым `QUIC v1 Initial`.
   Лежит в `config/lua/quic-upgrade.lua`, едет как
-  `engines/zapret/lua/nz-quic-upgrade.lua`, используется в пресете
-  «Universal V13 YT FIX» в паре после `fake`.
+  `engines/zapret/lua/nz-quic-upgrade.lua`, используется в пресетах
+  «Universal V14» и «Universal V14 Lite» в паре после `fake`.
 
 **MIT License, Copyright (c) 2016–2026 bol-van, Copyright (c) 2024–2026
 Flowseal** — обе строки стоят в его

@@ -1,5 +1,5 @@
 # Preset: Universal V13 Lite
-# BuiltinVersion: 2.27
+# BuiltinVersion: 2.26
 # IconColor: #d29922
 # Description: Universal V12 Lite, у Twitter/X — наложение приветствием 4pda.to вместо multidisorder, по адресам X и по именам (x.com и t.co переехали на Cloudflare, вне списка адресов). Всё прочее — как в V12 Lite.
 
@@ -346,20 +346,6 @@
 --out-range=-n8
 --payload=stun,discord_ip_discovery
 --lua-desync=fake:blob=quic_google:ip_autottl=-2,3-20:ip6_autottl=-2,3-20:payload=all:repeats=10
-
---new
-
-# 07.12: QUIC по имени для Discord (CDN/картинки/сайт на Cloudflare).
-# Без неё UDP 443 к Discord уходил в «Discord UDP» (udplen) и висел на таймаутах:
-# замер A/B/A 07.12 (SevenSky, HTTP/3 к cdn/media/images-ext-1) — 0 из 15 без секции,
-# 15 из 15 (63–349 мс) с ней. Стоит ВЫШЕ «Discord UDP».
---name=discord.com (QUIC по имени)
---filter-udp=443
---filter-l7=quic
---hostlist=lists/discord.txt
---out-range=-n8
---payload=all
---lua-desync=fake:blob=quic_google:ip_autottl=-2,3-20:ip6_autottl=-2,3-20:repeats=10:payload=all
 
 --new
 
