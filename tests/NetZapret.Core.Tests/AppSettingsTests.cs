@@ -213,12 +213,12 @@ public sealed class AppSettingsTests : IDisposable
 
     /// <summary>
     /// С V11 Lite на V12 Lite переводят один раз (19.10); прочие пресеты и выключенный десинк не трогают.
-    /// Следом идёт перевод 10.11, и V12 Lite едет дальше, на V13 Lite.
+    /// Следом идут переводы 10.11 и 07.12, и V12 Lite едет дальше, на V14 Lite.
     /// </summary>
     [Theory]
-    [InlineData("""{ "PresetV11Lite": true, "PresetName": "Universal V11 Lite" }""", "Universal V13 Lite")]
-    [InlineData("""{ "PresetV11Lite": true, "PresetName": "universal v11 lite" }""", "Universal V13 Lite")]
-    [InlineData("""{ "PresetV11Lite": true, "PresetV13": true, "PresetName": "Universal V11 Lite" }""", "Universal V12 Lite")]
+    [InlineData("""{ "PresetV11Lite": true, "PresetName": "Universal V11 Lite" }""", "Universal V14 Lite")]
+    [InlineData("""{ "PresetV11Lite": true, "PresetName": "universal v11 lite" }""", "Universal V14 Lite")]
+    [InlineData("""{ "PresetV11Lite": true, "PresetV13": true, "PresetV14": true, "PresetName": "Universal V11 Lite" }""", "Universal V12 Lite")]
     [InlineData("""{ "PresetV11Lite": true, "PresetName": "Universal V11" }""", "Universal V11")]
     [InlineData("""{ "PresetV11Lite": true, "PresetName": "white sni (circular)" }""", "white sni (circular)")]
     [InlineData("""{ "PresetV11Lite": true, "PresetName": null }""", null)]
@@ -235,11 +235,14 @@ public sealed class AppSettingsTests : IDisposable
 
     /// <summary>
     /// С V12 Lite на V13 Lite и с V12 на V13 переводят один раз (10.11); прочие пресеты и выключенный десинк не трогают.
+    /// Без флага PresetV14 перевод 07.12 везёт V13 дальше — на V14 / V14 Lite.
     /// </summary>
     [Theory]
-    [InlineData("""{ "PresetV11Lite": true, "PresetV12Lite": true, "PresetName": "Universal V12 Lite" }""", "Universal V13 Lite")]
-    [InlineData("""{ "PresetV11Lite": true, "PresetV12Lite": true, "PresetName": "universal v12 lite" }""", "Universal V13 Lite")]
-    [InlineData("""{ "PresetV11Lite": true, "PresetV12Lite": true, "PresetName": "Universal V12" }""", "Universal V13")]
+    [InlineData("""{ "PresetV11Lite": true, "PresetV12Lite": true, "PresetName": "Universal V12 Lite" }""", "Universal V14 Lite")]
+    [InlineData("""{ "PresetV11Lite": true, "PresetV12Lite": true, "PresetName": "universal v12 lite" }""", "Universal V14 Lite")]
+    [InlineData("""{ "PresetV11Lite": true, "PresetV12Lite": true, "PresetName": "Universal V12" }""", "Universal V14")]
+    [InlineData("""{ "PresetV11Lite": true, "PresetV12Lite": true, "PresetV14": true, "PresetName": "Universal V12 Lite" }""", "Universal V13 Lite")]
+    [InlineData("""{ "PresetV11Lite": true, "PresetV12Lite": true, "PresetV14": true, "PresetName": "Universal V12" }""", "Universal V13")]
     [InlineData("""{ "PresetV11Lite": true, "PresetV12Lite": true, "PresetName": "Universal V11" }""", "Universal V11")]
     [InlineData("""{ "PresetV11Lite": true, "PresetV12Lite": true, "PresetName": "white sni (circular)" }""", "white sni (circular)")]
     [InlineData("""{ "PresetV11Lite": true, "PresetV12Lite": true, "PresetName": null }""", null)]
@@ -263,7 +266,7 @@ public sealed class AppSettingsTests : IDisposable
     {
         File.WriteAllText(_path, """
             {
-              "PresetV11Lite": true, "PresetV12Lite": true, "PresetName": "Universal V12 Lite",
+              "PresetV11Lite": true, "PresetV12Lite": true, "PresetV14": true, "PresetName": "Universal V12 Lite",
               "FakeSwaps": [
                 { "Preset": "Universal V12 Lite", "Section": "discord.media (voice RTC)", "Slot": 0, "Blob": "tls_clienthello_5ka_ru.bin" },
                 { "Preset": "Universal V12", "Section": "Голосовые звонки/чаты", "Slot": 1, "Blob": "stun2.bin" },
@@ -294,6 +297,70 @@ public sealed class AppSettingsTests : IDisposable
         (AppSettings.Load(_path) with { PresetName = "Universal V12 Lite" }).Save(_path);
 
         Assert.Equal("Universal V12 Lite", AppSettings.Load(_path).PresetName);
+    }
+
+    /// <summary>
+    /// С V13 и V13 YT FIX переводят на V14, с V13 Lite — на V14 Lite один раз (07.12);
+    /// прочие пресеты и выключенный десинк не трогают.
+    /// </summary>
+    [Theory]
+    [InlineData("""{ "PresetV11Lite": true, "PresetV12Lite": true, "PresetV13": true, "PresetName": "Universal V13" }""", "Universal V14")]
+    [InlineData("""{ "PresetV11Lite": true, "PresetV12Lite": true, "PresetV13": true, "PresetName": "Universal V13 YT FIX" }""", "Universal V14")]
+    [InlineData("""{ "PresetV11Lite": true, "PresetV12Lite": true, "PresetV13": true, "PresetName": "universal v13 yt fix" }""", "Universal V14")]
+    [InlineData("""{ "PresetV11Lite": true, "PresetV12Lite": true, "PresetV13": true, "PresetName": "Universal V13 Lite" }""", "Universal V14 Lite")]
+    [InlineData("""{ "PresetV11Lite": true, "PresetV12Lite": true, "PresetV13": true, "PresetName": "universal v13 lite" }""", "Universal V14 Lite")]
+    [InlineData("""{ "PresetV11Lite": true, "PresetV12Lite": true, "PresetV13": true, "PresetName": "Universal V12" }""", "Universal V12")]
+    [InlineData("""{ "PresetV11Lite": true, "PresetV12Lite": true, "PresetV13": true, "PresetName": "white sni (circular)" }""", "white sni (circular)")]
+    [InlineData("""{ "PresetV11Lite": true, "PresetV12Lite": true, "PresetV13": true, "PresetName": null }""", null)]
+    [InlineData("""{ "PresetV11Lite": true, "PresetV12Lite": true, "PresetV13": true, "PresetV14": true, "PresetName": "Universal V13 YT FIX" }""", "Universal V13 YT FIX")]
+    public void V13IsMovedToV14Once(string json, string? expected)
+    {
+        File.WriteAllText(_path, json);
+
+        var read = AppSettings.Load(_path);
+
+        Assert.Equal(expected, read.PresetName);
+        Assert.True(read.PresetV14);
+    }
+
+    /// <summary>
+    /// Подделки секций V13 / V13 YT FIX копируются на V14 (с приоритетом активного пресета),
+    /// а V13 Lite — на V14 Lite; уже выбранные у V14 не перезаписываются.
+    /// </summary>
+    [Fact]
+    public void FakeSwapsFollowTheMoveToV14()
+    {
+        File.WriteAllText(_path, """
+            {
+              "PresetV11Lite": true, "PresetV12Lite": true, "PresetV13": true, "PresetName": "Universal V13 YT FIX",
+              "FakeSwaps": [
+                { "Preset": "Universal V13 Lite", "Section": "discord.media (voice RTC)", "Slot": 0, "Blob": "tls_clienthello_5ka_ru.bin" },
+                { "Preset": "Universal V13 YT FIX", "Section": "Голосовые звонки/чаты", "Slot": 1, "Blob": "stun2.bin" },
+                { "Preset": "Universal V13", "Section": "Голосовые звонки/чаты", "Slot": 1, "Blob": "quic_initial_5ka_ru.bin" },
+                { "Preset": "Universal V13", "Section": "Голосовые звонки/чаты", "Slot": 0, "Blob": "quic_initial_5ka_ru.bin" },
+                { "Preset": "Universal V14", "Section": "Голосовые звонки/чаты", "Slot": 0, "Blob": "ACTIVE_DISCORD_UDP.bin" }
+              ]
+            }
+            """);
+
+        var swaps = AppSettings.Load(_path).FakeSwaps;
+
+        Assert.Contains(new FakeSwap("Universal V14 Lite", "discord.media (voice RTC)", 0, "tls_clienthello_5ka_ru.bin"), swaps);
+        Assert.Contains(new FakeSwap("Universal V14", "Голосовые звонки/чаты", 1, "stun2.bin"), swaps);
+        Assert.DoesNotContain(new FakeSwap("Universal V14", "Голосовые звонки/чаты", 1, "quic_initial_5ka_ru.bin"), swaps);
+        Assert.Contains(new FakeSwap("Universal V14", "Голосовые звонки/чаты", 0, "ACTIVE_DISCORD_UDP.bin"), swaps);
+        Assert.DoesNotContain(new FakeSwap("Universal V14", "Голосовые звонки/чаты", 0, "quic_initial_5ka_ru.bin"), swaps);
+    }
+
+    /// <summary>Вернувшийся на V13 YT FIX после перевода на нём и остаётся.</summary>
+    [Fact]
+    public void V13YtFixChosenAfterTheMoveStays()
+    {
+        File.WriteAllText(_path, """{ "PresetV11Lite": true, "PresetV12Lite": true, "PresetV13": true, "PresetName": "Universal V13 YT FIX" }""");
+
+        (AppSettings.Load(_path) with { PresetName = "Universal V13 YT FIX" }).Save(_path);
+
+        Assert.Equal("Universal V13 YT FIX", AppSettings.Load(_path).PresetName);
     }
 
     /// <summary>Вернувшийся на V11 Lite после перевода на нём и остаётся.</summary>

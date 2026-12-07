@@ -16,13 +16,15 @@ Flowseal (у него — для list-general и ipset-all). Секция и с�
 Universal V13 и V13 Lite (с 10.11) — V12 и V12 Lite, у секции «Twitter/X»
 вместо multidisorder тот же рецепт наложения приветствием 4pda.to, и им же —
 новая секция «Twitter/X (по имени)» перед ней: x.com и t.co переехали на
-Cloudflare, вне `ipset-twitter`. V13 Lite — по умолчанию; с V12 Lite на V13 Lite
-и с V12 на V13 настройки переводятся один раз, с выбранными подделками секций.
+Cloudflare, вне `ipset-twitter`. С V12 Lite на V13 Lite и с V12 на V13
+настройки переводились один раз, с выбранными подделками секций.
 
 Universal V14 и V14 Lite (с 07.12) — V13 и V13 Lite со встроенным YT FIX
 в обоих вариантах (`nz-video.lua` с удвоением окна до 131 КБ для зарубежных
 узлов YouTube + `nz-quic-upgrade.lua` из Flowseal 2.0.0 в QUIC-секциях
 YouTube) и отдельной секцией «discord.com (QUIC по имени)» выше «Discord UDP».
+V14 Lite — по умолчанию; настройки с V13 и V13 YT FIX переводятся один раз
+на V14, с V13 Lite — на V14 Lite (с выбранными подделками секций).
 
 Universal V13 YT FIX (с 10.11) — V13 Lite и рецепт для зарубежных узлов видео
 YouTube: с них идут редкие и старые ролики, которых нет в кэше провайдера,

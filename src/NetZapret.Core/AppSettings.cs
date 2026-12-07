@@ -132,8 +132,8 @@ public sealed record AppSettings
     /// <summary>Название пресета Zapret; <c>null</c> — не запускать десинк.</summary>
     /// <remarks>
     /// <para>
-    /// По умолчанию — Universal V13 Lite: он идёт в сборке и покрывает больше всего
-    /// случаев. Пустое значение означало бы, что при первом запуске десинк
+    /// По умолчанию — Universal V14 Lite: он идёт в сборке и покрывает больше всего
+    /// случаев (включая YT FIX для зарубежных узлов YouTube и QUIC для Discord). Пустое значение означало бы, что при первом запуске десинк
     /// молча не работает, а человек об этом узнаёт по неоткрывающимся сайтам.
     /// Если такого пресета нет, обзор состояния скажет об этом прямо.
     /// </para>
@@ -176,17 +176,24 @@ public sealed record AppSettings
     /// тем рецептом через живой десинк — 17 запросов к X из 18.
     /// </para>
     /// <para>
+    /// Был V13 Lite, стал V14 Lite (07.12): встроенный YT FIX (малое окно с удвоением
+    /// до 131 КБ и quic_upgrade из Flowseal 2.0.0 в QUIC-секциях YouTube — A/B/A 120/120
+    /// против 127/150) и секция «discord.com (QUIC по имени)» выше «Discord UDP» (15/15
+    /// против 0/15). Полный V14 — те же правки поверх полного UDP от V13.
+    /// </para>
+    /// <para>
     /// Смена касается только новых установок. Настройки переживают обновление
     /// намеренно — в них работа человека, — поэтому у тех, кто уже запускался,
     /// останется прежний выбор, и меняется он в меню. Исключения — разовые
-    /// переводы по слову владельца: всех на V11 Lite (<see cref="PresetOnce"/>,
-    /// 03.10), с V11 Lite на V12 Lite (<see cref="LiteToV12Once"/>, 19.10)
-    /// и с V12 на V13 (<see cref="V12ToV13Once"/>, 10.11).
+    /// переводы: всех на V11 Lite (<see cref="PresetOnce"/>, 03.10), с V11 Lite
+    /// на V12 Lite (<see cref="LiteToV12Once"/>, 19.10), с V12 на V13
+    /// (<see cref="V12ToV13Once"/>, 10.11) и с V13 / V13 YT FIX на V14,
+    /// с V13 Lite на V14 Lite (<see cref="V13ToV14Once"/>, 07.12).
     /// </para>
     /// </remarks>
     public string? PresetName { get; init; } = DefaultPresetName;
 
-    public const string DefaultPresetName = "Universal V13 Lite";
+    public const string DefaultPresetName = "Universal V14 Lite";
 
     /// <summary>Тег сервера либо <c>null</c> для автоподбора по задержке.</summary>
     public string? PreferredServer { get; init; }
@@ -1442,6 +1449,68 @@ public sealed record AppSettings
     }
 
     /// <summary>
+    /// Переведён ли пресет с V13 на V14 разовым переводом (07.12); <c>null</c> — настройки старше.
+    /// </summary>
+    public bool? PresetV14 { get; init; }
+
+    /// <summary>Пары разового перевода 07.12: с чего — на что.</summary>
+    private static readonly (string From, string To)[] V14Moves =
+    [
+        ("Universal V13 Lite", "Universal V14 Lite"),
+        ("Universal V13", "Universal V14"),
+        ("Universal V13 YT FIX", "Universal V14"),
+    ];
+
+    /// <summary>
+    /// Разовый перевод с Universal V13 и V13 YT FIX на V14, а с V13 Lite на V14 Lite (07.12).
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// В V14 и V14 Lite встроен YT FIX (<c>nz-video.lua</c> с удвоением окна до 131 КБ и
+    /// <c>nz-quic-upgrade.lua</c>) и секция «discord.com (QUIC по имени)» выше «Discord UDP».
+    /// Подделки секций (<see cref="FakeSwaps"/>) копируются на целевой пресет (приоритет у
+    /// активного пресета, если у пользователя были подделки сразу у V13 и V13 YT FIX); прежние
+    /// остаются. Прочие пресеты и выключенный десинк не трогаются. Один раз: вернувшийся на
+    /// V13 на нём и остаётся.
+    /// </para>
+    /// </remarks>
+    private static AppSettings V13ToV14Once(AppSettings read)
+    {
+        if (read.PresetV14 == true)
+            return read;
+
+        var name = read.PresetName;
+
+        foreach (var (from, to) in V14Moves)
+        {
+            if (string.Equals(read.PresetName, from, StringComparison.OrdinalIgnoreCase))
+                name = to;
+        }
+
+        var swaps = read.FakeSwaps.ToList();
+
+        // Активный пресет копируем первым, чтобы его подделки победили старые при слиянии V13 и V13 YT FIX в V14.
+        var orderedMoves = V14Moves.OrderByDescending(m =>
+            string.Equals(read.PresetName, m.From, StringComparison.OrdinalIgnoreCase));
+
+        foreach (var (from, to) in orderedMoves)
+        {
+            foreach (var swap in read.FakeSwaps.Where(s => string.Equals(s.Preset, from, StringComparison.OrdinalIgnoreCase)))
+            {
+                bool taken = swaps.Any(s =>
+                    string.Equals(s.Preset, to, StringComparison.OrdinalIgnoreCase)
+                    && s.Section == swap.Section
+                    && s.Slot == swap.Slot);
+
+                if (!taken)
+                    swaps.Add(swap with { Preset = to });
+            }
+        }
+
+        return read with { PresetName = name, FakeSwaps = swaps, PresetV14 = true };
+    }
+
+    /// <summary>
     /// «Selective Routing» для настроек старше 21.10: включён, если пулы уже заведены.
     /// </summary>
     /// <remarks>
@@ -1536,7 +1605,7 @@ public sealed record AppSettings
     /// и следующее чтение перевело бы их ещё раз: включённый человеком game
     /// filter молча выключился бы.
     /// </remarks>
-    public static AppSettings Fresh => new() { WarpIsPath = true, GameFilterReset = true, PresetV11Lite = true, PresetV12Lite = true, PresetV13 = true, RealityMlkemReset = true };
+    public static AppSettings Fresh => new() { WarpIsPath = true, GameFilterReset = true, PresetV11Lite = true, PresetV12Lite = true, PresetV13 = true, PresetV14 = true, RealityMlkemReset = true };
 
     /// <summary>Есть ли выход кроме WARP: подписка или отдельные ключи.</summary>
     [JsonIgnore]
@@ -1597,14 +1666,14 @@ public sealed record AppSettings
             // Mullvad тоже: его убрали из списка 10.10, и выбравший его
             // остался бы с DoH на адрес без имени для сертификата — туннель
             // без имён.
-            return RealityMlkemOnce(WithoutServerDescriptions(SelectiveRoutingOnce(HomeWideOnce(V12ToV13Once(LiteToV12Once(PresetOnce(GameFilterOnce(WarpAsPath(read with
+            return RealityMlkemOnce(WithoutServerDescriptions(SelectiveRoutingOnce(HomeWideOnce(V13ToV14Once(V12ToV13Once(LiteToV12Once(PresetOnce(GameFilterOnce(WarpAsPath(read with
             {
                 Mode = read.Engines.Mode,
                 DnsServer = read.DnsServer is "8.8.8.8" or MullvadDns ? GoogleDns : read.DnsServer,
                 SpareDnsServer = string.IsNullOrWhiteSpace(read.SpareDnsServer) || read.SpareDnsServer == MullvadDns
                     ? null
                     : read.SpareDnsServer.Trim() is "8.8.8.8" ? GoogleDns : read.SpareDnsServer.Trim(),
-            })))))))));
+            }))))))))));
         }
         catch (Exception)
         {
