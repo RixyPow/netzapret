@@ -182,6 +182,63 @@ public sealed class AmneziaKeyTests
 
         Assert.Empty(found.Keys);
         Assert.Contains("сервиса Amnezia", found.Problem);
+        Assert.Contains("официальном приложении AmneziaVPN", found.Problem);
+    }
+
+    /// <summary>
+    /// Issue #94: ключи AmneziaVPN Premium/Free кодируются с сигнатурой 000000FF вместо
+    /// 4-байтовой длины qCompress (apiUtils.cpp). Раньше Unpack обрывал распаковку на
+    /// 255-м байте и падал с «не читается», не доходя до распознавания Premium-ключа.
+    /// </summary>
+    [Fact]
+    public void A_signed_000000FF_premium_key_longer_than_255_bytes_is_recognized()
+    {
+        var root = new JsonObject
+        {
+            ["api_endpoint"] = "https://gw.amnezia.org/v1",
+            ["auth_data"] = new JsonObject
+            {
+                ["token"] = new string('x', 400),
+                ["installation_uuid"] = "00000000-0000-0000-0000-000000000000",
+            },
+            ["description"] = "Amnezia Premium",
+            ["service_type"] = "amnezia-premium",
+        };
+        var json = Encoding.UTF8.GetBytes(root.ToJsonString());
+        Assert.True(json.Length > 255);
+
+        using var packed = new MemoryStream();
+        packed.Write([0x00, 0x00, 0x00, 0xFF]);
+        using (var zlib = new ZLibStream(packed, CompressionLevel.Optimal, leaveOpen: true))
+            zlib.Write(json);
+
+        var key = "vpn://" + Convert.ToBase64String(packed.ToArray()).TrimEnd('=').Replace('+', '-').Replace('/', '_');
+
+        var found = KeyImport.FromText(key);
+
+        Assert.Empty(found.Keys);
+        Assert.Contains("сервиса Amnezia", found.Problem);
+        Assert.Contains("официальном приложении AmneziaVPN", found.Problem);
+        Assert.DoesNotContain("xxxxx", found.Problem);
+    }
+
+    /// <summary>Сигнатура 000000FF с обычным self-hosted контейнером AWG тоже распаковывается и работает.</summary>
+    [Fact]
+    public void A_signed_000000FF_self_hosted_awg_key_is_parsed()
+    {
+        var json = Encoding.UTF8.GetBytes(Awg(new JsonObject { ["config"] = Conf }).ToJsonString());
+        Assert.True(json.Length > 255);
+
+        using var packed = new MemoryStream();
+        packed.Write([0x00, 0x00, 0x00, 0xFF]);
+        using (var zlib = new ZLibStream(packed, CompressionLevel.Optimal, leaveOpen: true))
+            zlib.Write(json);
+
+        var key = "vpn://" + Convert.ToBase64String(packed.ToArray()).TrimEnd('=').Replace('+', '-').Replace('/', '_');
+
+        var server = Single(key);
+        Assert.Equal("AmneziaWG", server.ProtocolName);
+        Assert.Equal("203.0.113.7", server.Host);
     }
 
     /// <summary>Ключ — пароль: ни в причине отказа, ни где-то ещё его текста нет.</summary>

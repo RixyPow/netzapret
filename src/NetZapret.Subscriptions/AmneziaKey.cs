@@ -90,9 +90,15 @@ public static class AmneziaKey
         if (root["containers"] is not JsonArray { Count: > 0 } containers)
         {
             // У ключей Amnezia Premium и Free серверов внутри нет: клиент
-            // получает их от сервиса Amnezia по выданному доступу.
-            throw new FormatException(root.ContainsKey("api_config") || root.ContainsKey("auth_data")
-                ? "это ключ сервиса Amnezia (Premium или Free): серверы он получает у Amnezia, внутри их нет"
+            // получает их от закрытого шлюза Amnezia (libagw) по выданному доступу.
+            bool serviceKey = root.ContainsKey("api_config")
+                || root.ContainsKey("auth_data")
+                || root.ContainsKey("api_endpoint")
+                || root.ContainsKey("service_type")
+                || root.ContainsKey("subscription");
+
+            throw new FormatException(serviceKey
+                ? "это ключ сервиса Amnezia (Premium или Free) — внутри нет готового конфига сервера, он работает только в официальном приложении AmneziaVPN"
                 : "в ключе vpn:// нет ни одного сервера");
         }
 
@@ -304,14 +310,25 @@ public static class AmneziaKey
     }
 
     /// <summary>
-    /// <c>qUncompress</c> Qt: длина big-endian и поток zlib; <c>null</c> — не сжато, и почему.
+    /// <c>qUncompress</c> Qt (длина big-endian и поток zlib) либо новый формат Amnezia
+    /// с сигнатурой <c>00 00 00 FF</c> (без длины, zlib до конца потока); <c>null</c> — не сжато, и почему.
     /// </summary>
     /// <remarks>
+    /// <para>
     /// Почему — словами для человека (обсуждение №48, 31.10): его ключ не прочёлся
     /// с общим «ни сжатого, ни простого JSON», а сам ключ — пароль, и просить
     /// его нельзя. Разный сбой — разная беда: длина в заголовке не та — это не
     /// qCompress; распаковалось меньше заявленного — ключ обрезан при копировании
     /// (вставка разбивает его по переносам строк).
+    /// </para>
+    /// <para>
+    /// Сигнатура <c>00 00 00 FF</c> (<c>AMNEZIA_CONFIG_SIGNATURE</c> в <c>apiUtils.cpp</c>
+    /// клиента AmneziaVPN, выпуск 07.12, issue #94): клиент отрезает 4 байта длины
+    /// у <c>qCompress</c> и ставит на их место <c>00 00 00 FF</c>. Прежде <see cref="Unpack"/>
+    /// читал это как длину 255, обрывал распаковку на 255-м байте и падал с «не объект JSON»
+    /// ещё до проверки на ключ Amnezia Premium/Free. Распаковка до конца потока безопасно
+    /// покрывает и обычный 255-байтный <c>qCompress</c>.
+    /// </para>
     /// </remarks>
     private static byte[]? Unpack(byte[] bytes, out string why)
     {
@@ -322,6 +339,7 @@ public static class AmneziaKey
         }
 
         long length = (long)bytes[0] << 24 | (long)bytes[1] << 16 | (long)bytes[2] << 8 | bytes[3];
+        bool signature = length == 0xFF;
 
         if (length is 0 or > MaxUnpacked)
         {
@@ -334,6 +352,9 @@ public static class AmneziaKey
             why = $"заявлено {length} байт, но после длины {bytes[4]:X2} {bytes[5]:X2}, а поток zlib начинается с 78";
             return null;
         }
+
+        if (signature)
+            return UnpackToEnd(bytes, out why);
 
         var output = new byte[length];
         int read = 0;
@@ -366,6 +387,48 @@ public static class AmneziaKey
 
         why = string.Empty;
         return output;
+    }
+
+    /// <summary>Распаковывает поток zlib после 4-байтовой сигнатуры <c>00 00 00 FF</c> до конца (не больше <see cref="MaxUnpacked"/>).</summary>
+    private static byte[]? UnpackToEnd(byte[] bytes, out string why)
+    {
+        using var output = new MemoryStream();
+        var buffer = new byte[8192];
+
+        try
+        {
+            using var zlib = new ZLibStream(new MemoryStream(bytes, 4, bytes.Length - 4), CompressionMode.Decompress);
+
+            while (true)
+            {
+                int got = zlib.Read(buffer, 0, buffer.Length);
+
+                if (got == 0)
+                    break;
+
+                if (output.Length + got > MaxUnpacked)
+                {
+                    why = $"распакованный поток больше предела {MaxUnpacked} байт";
+                    return null;
+                }
+
+                output.Write(buffer, 0, got);
+            }
+        }
+        catch (InvalidDataException)
+        {
+            why = $"сигнатура 000000FF, поток zlib битый после {output.Length}";
+            return null;
+        }
+
+        if (output.Length == 0)
+        {
+            why = "сигнатура 000000FF, поток zlib пустой";
+            return null;
+        }
+
+        why = string.Empty;
+        return output.ToArray();
     }
 
     /// <summary>Строка или число поля как текст (без учёта регистра имени поля); пустое — <c>null</c>.</summary>
