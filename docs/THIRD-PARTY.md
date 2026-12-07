@@ -112,9 +112,10 @@ Kaspersky, `Not-a-virus:UDS:NetTool.Win64.CloudTunnel.a`: средство
 
 `engines/zapret/exe/winws2.exe` — с 07.10 родная сборка под Windows от loop-uh
 (автора Zapret GUI): [zapret2-fork](https://git.zapret.moe/zapretdiscordyoutube/zapret2-fork),
-с 02.12 — выпуск `v1.0.8-103-g63c6fe1-native`
-(SHA-256 `0f57497472324332240c5b5c42514a022ca897b50057a2bf4adf69af6c152a3e`,
-сверен с описанием выпуска), в 1.6.5–1.6.7 — `v1.0.7-34-gfd8ae05-native-3-g0de505f-native-113-gbb02010-native`
+с 07.12 — выпуск `v1.0.8-128-g43b95e9-native`
+(SHA-256 `0bb4c5913a45b4e1157c6c9596e15c0ef57f439eb607327999ee346831314e28`,
+сверен с описанием выпуска), в 1.7.0–1.7.2 — `v1.0.8-103-g63c6fe1-native`
+(`0f574974…6c152a3e`), в 1.6.5–1.6.7 — `v1.0.7-34-gfd8ae05-native-3-g0de505f-native-113-gbb02010-native`
 (`d3f878ee…53a1c1f`), в 1.6.4 — `…-native-101-g928984d-native` (`90cfe5f8…b92a63ba`),
 в 1.6.3 — `…-native-67-ge2bb3c5-native` (`673fac55…94f40869c`),
 в 1.6.2 — `…-native-39-g3be561a-native` (`cbf227e8…ba40354e`),
@@ -308,8 +309,8 @@ Flowseal** — обе строки стоят в его
 [github.com/valnesfjord/tg-ws-proxy-rs](https://github.com/valnesfjord/tg-ws-proxy-rs),
 порт на Rust программы **tg-ws-proxy** того же **Flowseal**:
 [github.com/Flowseal/tg-ws-proxy](https://github.com/Flowseal/tg-ws-proxy).
-Едет как есть, исполняемым файлом выпуска 2.7.3 (`engines/tg-ws-proxy/tg-ws-proxy.exe`,
-архив сверен с их `SHA256SUMS` и `digest` GitHub: `0115f6b3…33778d84`; в 1.6.4–1.6.7 стоял 2.7.2, в 1.4.0–1.6.2 — 2.7.0); запускает его наш надзор. Список доменов
+Едет как есть, исполняемым файлом выпуска 2.8.2 (`engines/tg-ws-proxy/tg-ws-proxy.exe`,
+архив сверен с их `SHA256SUMS` и `digest` GitHub: `c2d00f38…426c791e`; в 1.7.0–1.7.2 стоял 2.7.3, в 1.6.4–1.6.7 — 2.7.2, в 1.4.0–1.6.2 — 2.7.0); запускает его наш надзор. Список доменов
 за Cloudflare, через которые прокси ведёт Telegram, ведёт проект Flowseal:
 прокси берёт его из `.github/cfproxy-domains.txt` репозитория tg-ws-proxy,
 а не ответил GitHub — из копии, зашитой в сам прокси.
