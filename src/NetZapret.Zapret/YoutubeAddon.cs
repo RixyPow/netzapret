@@ -24,6 +24,12 @@ public static class YoutubeAddon
     /// <summary>Модуль, который несёт шаг <c>nz_first2</c>.</summary>
     public const string LuaInit = "--lua-init=@lua/nz-video.lua";
 
+    /// <summary>Модуль, который несёт шаг <c>quic_upgrade</c> (Flowseal 2.0.0, MIT).</summary>
+    public const string QuicUpgradeLuaInit = "--lua-init=@lua/nz-quic-upgrade.lua";
+
+    /// <summary>Имя шага усиления QUIC (ставится после <c>fake</c> в QUIC-секциях YouTube).</summary>
+    public const string QuicUpgradeStep = "quic_upgrade";
+
     /// <summary>Сети узлов видео, где множитель окна можно занизить: их подтверждения в перехвате.</summary>
     public static IReadOnlyList<(string From, string To)> MainNets { get; } =
         [("74.125.0.0", "74.125.255.255"), ("173.194.0.0", "173.194.255.255")];
@@ -73,7 +79,31 @@ public static class YoutubeAddon
         }
 
         if (tune.DropQuic)
+        {
             sections.Insert(0, DropQuicSection());
+        }
+        else if (tune.QuicUpgrade)
+        {
+            bool hasQuicUpgrade = globals.Concat(sections.SelectMany(s => s.RawArguments))
+                .Any(a => a.StartsWith("--lua-desync=" + QuicUpgradeStep, StringComparison.Ordinal));
+
+            if (!hasQuicUpgrade)
+            {
+                bool applied = false;
+
+                for (int i = 0; i < sections.Count; i++)
+                {
+                    if (!IsVideoQuicSection(sections[i]))
+                        continue;
+
+                    sections[i] = WithTrailingStep(sections[i], QuicUpgradeStep);
+                    applied = true;
+                }
+
+                if (applied && !globals.Contains(QuicUpgradeLuaInit))
+                    globals.Add(QuicUpgradeLuaInit);
+            }
+        }
 
         return preset with { GlobalArguments = globals, Sections = sections };
     }
@@ -88,13 +118,17 @@ public static class YoutubeAddon
     /// различаться может только выброс QUIC. Без этого 14.11 «рецепт, окно вдвое» → «ничего»
     /// на YT FIX сочлось сменой строки, и окно снова перезапустило движки.
     /// </param>
-    public static bool SameLine(YoutubeTune? a, YoutubeTune? b, bool presetHasRecipe = false)
+    /// <param name="presetHasQuicUpgrade">
+    /// Шаг <c>quic_upgrade</c> уже есть в пресете (Universal V14 / V14 Lite): флаг
+    /// <see cref="YoutubeTune.QuicUpgrade"/> строку не меняет.
+    /// </param>
+    public static bool SameLine(YoutubeTune? a, YoutubeTune? b, bool presetHasRecipe = false, bool presetHasQuicUpgrade = false)
     {
-        (bool, bool, int, bool) Key(YoutubeTune? t) => t is { Active: true }
+        (bool, bool, int, bool, bool) Key(YoutubeTune? t) => t is { Active: true }
             ? presetHasRecipe
-                ? (false, false, 0, t.DropQuic)
-                : (t.Nodes, t.Nodes && t.Doubled, t.Nodes ? t.FarMs : 0, t.DropQuic)
-            : (false, false, 0, false);
+                ? (false, false, 0, t.DropQuic, !presetHasQuicUpgrade && !t.DropQuic && t.QuicUpgrade)
+                : (t.Nodes, t.Nodes && t.Doubled, t.Nodes ? t.FarMs : 0, t.DropQuic, !presetHasQuicUpgrade && !t.DropQuic && t.QuicUpgrade)
+            : (false, false, 0, false, false);
 
         return Key(a) == Key(b);
     }
@@ -109,6 +143,8 @@ public static class YoutubeAddon
 
         if (tune.DropQuic)
             parts.Add("QUIC к узлам видео выброшен");
+        else if (tune.QuicUpgrade)
+            parts.Add("QUIC усилен (quic_upgrade)");
 
         return parts.Count == 0 ? "ничего не меняется" : string.Join("; ", parts);
     }
@@ -149,6 +185,25 @@ public static class YoutubeAddon
         && section.DesyncRecipes.Count > 0
         && section.RawArguments.Any(a => a.StartsWith("--filter-tcp=", StringComparison.Ordinal))
         && section.HostListPaths.Any(p => Bare(p) is "googlevideo.txt" or "youtube.txt");
+
+    /// <summary>
+    /// QUIC-секция YouTube с <c>fake</c>: <c>quic_upgrade</c> работает только в паре после
+    /// <c>fake</c> (замер 07.12: без <c>fake</c> — 0 из 30).
+    /// </summary>
+    public static bool IsVideoQuicSection(ZapretSection section) =>
+        !section.IsPassThrough
+        && section.RawArguments.Any(a => a.StartsWith("--filter-udp=443", StringComparison.Ordinal))
+        && section.DesyncRecipes.Any(r => r.StartsWith("fake:", StringComparison.Ordinal) || r == "fake")
+        && (section.HostListPaths.Any(p => Bare(p) is "googlevideo.txt" or "youtube.txt")
+            || section.IpSetPaths.Any(p => Bare(p) is "ipset-youtube.txt"));
+
+    private static ZapretSection WithTrailingStep(ZapretSection section, string step)
+    {
+        var raw = section.RawArguments.ToList();
+        raw.Add("--lua-desync=" + step);
+
+        return section with { RawArguments = raw, DesyncRecipes = [.. section.DesyncRecipes, step] };
+    }
 
     private static string Bare(string path)
     {

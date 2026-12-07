@@ -190,7 +190,7 @@ public partial class YoutubeTuneWindow : Window
 
             // Строка winws2 та же — движки не трогаем и не перемеряем: разница двух прогонов
             // одной строки — только разброс.
-            if (YoutubeAddon.SameLine(previous, tune, VideoNodesRun.PresetHasRecipe(currentSettings)))
+            if (YoutubeAddon.SameLine(previous, tune, VideoNodesRun.PresetHasRecipe(currentSettings), VideoNodesRun.PresetHasQuicUpgrade(currentSettings)))
             {
                 ShowSteps(3);
                 Status.Text = "Записано. В работе десинка ничего не меняется — движки не перезапускались.";
@@ -305,7 +305,7 @@ public partial class YoutubeTuneWindow : Window
             _applied = false;
 
             var said = back is { Active: true } ? $"возвращено прежнее: {YoutubeAddon.Describe(back)}" : "автонастройка снята — пресет как есть";
-            if (YoutubeAddon.SameLine(current.Youtube, back, VideoNodesRun.PresetHasRecipe(current)))
+            if (YoutubeAddon.SameLine(current.Youtube, back, VideoNodesRun.PresetHasRecipe(current), VideoNodesRun.PresetHasQuicUpgrade(current)))
             {
                 Status.Text = $"Откат: {said}. В работе десинка ничего не меняется — движки не перезапускались.";
                 return;

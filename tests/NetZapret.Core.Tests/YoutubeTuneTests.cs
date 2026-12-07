@@ -39,6 +39,7 @@ public sealed class YoutubeTuneTests
         Assert.True(tune.Doubled);
         Assert.Equal(41, tune.FarMs);
         Assert.False(tune.DropQuic);
+        Assert.True(tune.QuicUpgrade);
         Assert.False(decision.NothingLeft);
     }
 
@@ -55,6 +56,7 @@ public sealed class YoutubeTuneTests
         Assert.True(tune.Nodes);
         Assert.True(tune.Doubled);
         Assert.True(tune.DropQuic);
+        Assert.False(tune.QuicUpgrade);
         Assert.False(decision.NothingLeft);
     }
 
@@ -68,6 +70,7 @@ public sealed class YoutubeTuneTests
         Assert.False(tune.Nodes);
         Assert.False(tune.Doubled);
         Assert.False(tune.DropQuic);
+        Assert.False(tune.QuicUpgrade);
         Assert.False(tune.Active);
     }
 
@@ -88,22 +91,39 @@ public sealed class YoutubeTuneTests
     }
 
     /// <summary>
-    /// Рецепт в самом пресете (YT FIX): не обещать того, что надстройка не применит (14.11 —
-    /// три решения на экране, строка winws2 та же).
+    /// Рецепт и quic_upgrade в самом пресете (V14 / V14 Lite): не обещать того, что надстройка
+    /// не применит (14.11 — три решения на экране, строка winws2 та же).
     /// </summary>
     [Fact]
     public void APresetWithItsOwnRecipeIsNotPromisedAnything()
     {
         var decision = YoutubeTuner.Decide(Report(
             Node(42, 3, 2), Node(43, 2, 2), Node(22, 3, 1), Node(22, 2, 1), Node(22, 2, 3),
-            Node(43, 3, 3, NodeFilter.Open), Node(43, 2, 3, NodeFilter.Open)), recipeOn: true, presetHasRecipe: true);
+            Node(43, 3, 3, NodeFilter.Open), Node(43, 2, 3, NodeFilter.Open)), recipeOn: true, presetHasRecipe: true, presetHasQuicUpgrade: true);
 
         var tune = Assert.IsType<YoutubeTune>(decision.Tune);
         Assert.False(tune.Nodes);
         Assert.False(tune.Doubled);
+        Assert.False(tune.QuicUpgrade);
         Assert.False(tune.Active);
         Assert.Contains(decision.Choices, c => c.Verdict == "уже в пресете");
+        Assert.Contains(decision.Choices, c => c.Verdict == "усилен в пресете");
         Assert.DoesNotContain(decision.Choices, c => c.What == "Малое окно");
+    }
+
+    /// <summary>Пресет с рецептом, но без quic_upgrade (V13 YT FIX) при потерях QUIC получает только QuicUpgrade.</summary>
+    [Fact]
+    public void YtFixWithoutQuicUpgradeGetsOnlyQuicUpgrade()
+    {
+        var decision = YoutubeTuner.Decide(Report(
+            Node(42, 3, 2), Node(43, 2, 2), Node(22, 3, 2), Node(22, 2, 2), Node(22, 2, 3),
+            Node(43, 3, 3, NodeFilter.Open), Node(43, 2, 3, NodeFilter.Open)), recipeOn: true, presetHasRecipe: true, presetHasQuicUpgrade: false);
+
+        var tune = Assert.IsType<YoutubeTune>(decision.Tune);
+        Assert.False(tune.Nodes);
+        Assert.False(tune.DropQuic);
+        Assert.True(tune.QuicUpgrade);
+        Assert.True(tune.Active);
     }
 
     [Fact]
@@ -171,6 +191,27 @@ public sealed class YoutubeTuneTests
         Assert.Contains("--ipset-ip=74.125.0.0/16,173.194.0.0/16,209.85.128.0/17,172.217.0.0/16", preset.Sections[0].RawArguments);
     }
 
+    /// <summary>Надстройка QuicUpgrade добавляет nz-quic-upgrade.lua и шаг после fake в QUIC-секции YouTube, но не дублирует в V14.</summary>
+    [Fact]
+    public void QuicUpgradeAddonAppliesToV13AndSkipsV14()
+    {
+        if (Repository() is null)
+            return;
+
+        var v13 = YoutubeAddon.Apply(Shipped("Universal V13 Lite"), new YoutubeTune { QuicUpgrade = true });
+        Assert.Contains(YoutubeAddon.QuicUpgradeLuaInit, v13.GlobalArguments);
+        var quicSections = v13.Sections.Where(YoutubeAddon.IsVideoQuicSection).ToList();
+        Assert.Equal(2, quicSections.Count);
+        Assert.All(quicSections, s => Assert.Equal(YoutubeAddon.QuicUpgradeStep, s.DesyncRecipes[^1]));
+
+        // V14 Lite уже несёт quic_upgrade: надстройка не дублирует ни --lua-init, ни шаг.
+        var v14Original = Shipped("Universal V14 Lite");
+        var v14 = YoutubeAddon.Apply(v14Original, new YoutubeTune { QuicUpgrade = true });
+        Assert.Equal(v14Original.GlobalArguments, v14.GlobalArguments);
+        Assert.All(v14.Sections.Where(YoutubeAddon.IsVideoQuicSection),
+            s => Assert.Single(s.DesyncRecipes, r => r == YoutubeAddon.QuicUpgradeStep));
+    }
+
     /// <summary>
     /// Если после применения перестал отвечать живой кэш провайдера (№63, Aclerr, 14.11:
     /// rostelecom-ovb5 жил на QUIC 3 из 3 и стал 0 из 3), перезамер обязан откатить настройку,
@@ -230,6 +271,8 @@ public sealed class YoutubeTuneTests
         // YT FIX: рецепт пресета, надстройка его не трогает — «рецепт, окно вдвое» и «ничего» одно.
         Assert.True(YoutubeAddon.SameLine(new YoutubeTune { Nodes = true, Doubled = true, FarMs = 41 }, new YoutubeTune(), presetHasRecipe: true));
         Assert.False(YoutubeAddon.SameLine(new YoutubeTune { Nodes = true }, new YoutubeTune { DropQuic = true }, presetHasRecipe: true));
+        Assert.False(YoutubeAddon.SameLine(null, new YoutubeTune { QuicUpgrade = true }, presetHasRecipe: true, presetHasQuicUpgrade: false));
+        Assert.True(YoutubeAddon.SameLine(null, new YoutubeTune { QuicUpgrade = true }, presetHasRecipe: true, presetHasQuicUpgrade: true));
     }
 
     /// <summary>

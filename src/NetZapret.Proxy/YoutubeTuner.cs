@@ -67,11 +67,19 @@ public static class YoutubeTuner
     /// <param name="report">Замер узлов видео.</param>
     /// <param name="recipeOn">Рецепт узлов уже работал во время замера (пресет YT FIX или надстройка).</param>
     /// <param name="presetHasRecipe">
-    /// Рецепт — в самом пресете (YT FIX). Надстройка его не трогает (YoutubeAddon), и обещать
+    /// Рецепт — в самом пресете (YT FIX / V14). Надстройка его не трогает (YoutubeAddon), и обещать
     /// «окно вдвое шире» или свой порог далёких нельзя: решает пресет. 14.11 автонастройка
     /// на YT FIX показала владельцу три решения, а в строке winws2 не поменялось ничего.
     /// </param>
-    public static YoutubeDecision Decide(VideoNodesReport report, bool recipeOn, bool presetHasRecipe = false)
+    /// <param name="presetHasQuicUpgrade">
+    /// Шаг <c>quic_upgrade</c> уже стоит в пресете (Universal V14 / V14 Lite): обещать его
+    /// повторно надстройкой не нужно.
+    /// </param>
+    public static YoutubeDecision Decide(
+        VideoNodesReport report,
+        bool recipeOn,
+        bool presetHasRecipe = false,
+        bool presetHasQuicUpgrade = false)
     {
         var measured = report.Measured;
 
@@ -144,9 +152,12 @@ public static class YoutubeTuner
                 + (distant > 0 ? $"; таких узлов {distant} из {pings.Count}" : "; таких нет"), distant > 0);
         }
 
-        // QUIC: плеер пробует его первым. Мёртвый у узлов под фильтром — выбросить, чтобы плеер
-        // не ждал; не мерился (Windows без QUIC) — не трогать, судить не по чему.
+        // QUIC: плеер пробует его первым. Мёртвый у узлов под фильтром (< 50 %) — выбросить,
+        // чтобы плеер не ждал; живой, но с потерями (< 100 %) — усилить подделкой QUIC v2
+        // (quic_upgrade из Flowseal 2.0.0: замер 07.12 поднял 127/150 до 120/120); не мерился —
+        // не трогать, судить не по чему.
         bool dropQuic = false;
+        bool quicUpgrade = false;
         var quicNodes = (filtered.Count > 0 ? filtered : measured).Where(n => n.QuicTries > 0).ToList();
 
         if (quicNodes.Count == 0)
@@ -158,9 +169,25 @@ public static class YoutubeTuner
             int quic = quicNodes.Sum(n => n.Quic), quicTries = quicNodes.Sum(n => n.QuicTries);
             dropQuic = quic < quicTries * QuicFloor;
             if (dropQuic)
+            {
                 Say("QUIC к узлам видео", "выбросить", $"проходит {quic} из {quicTries}, плеер ждал бы его и потом шёл по TCP", true);
+            }
+            else if (quic < quicTries)
+            {
+                if (presetHasQuicUpgrade)
+                {
+                    Say("QUIC к узлам видео", "усилен в пресете", $"проходит {quic} из {quicTries}, шаг quic_upgrade уже есть в пресете", false);
+                }
+                else
+                {
+                    quicUpgrade = true;
+                    Say("QUIC к узлам видео", "усилить (quic_upgrade)", $"проходит {quic} из {quicTries} — есть потери; подделка QUIC v2 после fake поднимает прохождение", true);
+                }
+            }
             else
+            {
                 Say("QUIC", "не трогать", $"проходит {quic} из {quicTries}, видео пойдёт по нему", false);
+            }
         }
 
         // Последний шаг — только когда рецепт уже работал и не помог: узлы под фильтром
@@ -183,6 +210,7 @@ public static class YoutubeTuner
                 Doubled = doubled,
                 FarMs = far,
                 DropQuic = dropQuic,
+                QuicUpgrade = quicUpgrade,
                 Measured = DateTime.Now,
                 Summary = report.Totals,
             },

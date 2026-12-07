@@ -88,15 +88,22 @@ public static class VideoNodesRun
     /// <summary>Работал ли рецепт узлов во время замера: в пресете (YT FIX) или надстройкой.</summary>
     public static bool RecipeOn(AppSettings settings) => settings.Youtube is { Nodes: true } || PresetHasRecipe(settings);
 
-    /// <summary>Рецепт узлов — в самом пресете (YT FIX): надстройка его не трогает.</summary>
-    public static bool PresetHasRecipe(AppSettings settings)
+    /// <summary>Рецепт узлов — в самом пресете (YT FIX / V14): надстройка его не трогает.</summary>
+    public static bool PresetHasRecipe(AppSettings settings) =>
+        PresetHasStep(settings, "--lua-desync=nz_first2");
+
+    /// <summary>Шаг <c>quic_upgrade</c> — в самом пресете (V14 / V14 Lite): надстройка его не трогает.</summary>
+    public static bool PresetHasQuicUpgrade(AppSettings settings) =>
+        PresetHasStep(settings, "--lua-desync=" + Zapret.YoutubeAddon.QuicUpgradeStep);
+
+    private static bool PresetHasStep(AppSettings settings, string prefix)
     {
         try
         {
             return settings.PresetName is { Length: > 0 } name
                 && Zapret.ZapretPaths.FindPreset(name) is { } presetPath
                 && File.ReadLines(presetPath)
-                    .Any(line => line.TrimStart().StartsWith("--lua-desync=nz_first2", StringComparison.Ordinal));
+                    .Any(line => line.TrimStart().StartsWith(prefix, StringComparison.Ordinal));
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
@@ -126,7 +133,7 @@ public static class VideoNodesRun
             return (report, null, "десинк не работает — настраивать нечего; запустите движки");
         }
 
-        var decision = YoutubeTuner.Decide(report, RecipeOn(settings), PresetHasRecipe(settings));
+        var decision = YoutubeTuner.Decide(report, RecipeOn(settings), PresetHasRecipe(settings), PresetHasQuicUpgrade(settings));
         YoutubeTuneLog.Measured(settings, report, decision, who);
         return (report, decision, null);
     }
@@ -140,7 +147,7 @@ public static class VideoNodesRun
         settings.Save(file);
 
         if (path is null)
-            YoutubeTuneLog.Saved(before.Youtube, tune, !Zapret.YoutubeAddon.SameLine(before.Youtube, tune, PresetHasRecipe(settings)), who);
+            YoutubeTuneLog.Saved(before.Youtube, tune, !Zapret.YoutubeAddon.SameLine(before.Youtube, tune, PresetHasRecipe(settings), PresetHasQuicUpgrade(settings)), who);
 
         return settings;
     }

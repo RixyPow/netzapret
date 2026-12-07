@@ -25,6 +25,12 @@ public sealed record YoutubeTune
     /// <summary>QUIC к узлам видео выбрасывать: плеер сразу идёт по TCP, не ждёт.</summary>
     public bool DropQuic { get; init; }
 
+    /// <summary>
+    /// Усилить QUIC YouTube подделкой заголовка QUIC v2 после <c>fake</c>
+    /// (<c>nz-quic-upgrade.lua</c>, Flowseal 2.0.0) — когда QUIC живой, но с потерями.
+    /// </summary>
+    public bool QuicUpgrade { get; init; }
+
     /// <summary>Когда мерили.</summary>
     public DateTime? Measured { get; init; }
 
@@ -32,5 +38,5 @@ public sealed record YoutubeTune
     public string? Summary { get; init; }
 
     /// <summary>Меняет ли настройка что-нибудь в строке winws2.</summary>
-    public bool Active => Nodes || DropQuic;
+    public bool Active => Nodes || DropQuic || QuicUpgrade;
 }

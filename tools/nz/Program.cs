@@ -700,7 +700,7 @@ async Task<int> YoutubeTune(List<string> options)
     var previous = settings.Youtube;
     VideoNodesRun.Save(tune, who: "nz youtube tune apply");
 
-    if (NetZapret.Zapret.YoutubeAddon.SameLine(previous, tune, VideoNodesRun.PresetHasRecipe(settings)))
+    if (NetZapret.Zapret.YoutubeAddon.SameLine(previous, tune, VideoNodesRun.PresetHasRecipe(settings), VideoNodesRun.PresetHasQuicUpgrade(settings)))
     {
         Console.WriteLine("записано; в работе десинка ничего не меняется — движки не перезапускаю");
         return 0;

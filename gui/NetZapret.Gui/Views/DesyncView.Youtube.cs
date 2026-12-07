@@ -73,7 +73,7 @@ public partial class DesyncView
             ShowYoutube(saved);
 
             // Строка winws2 та же (у пресета свой рецепт) — движки не трогаем.
-            if (YoutubeAddon.SameLine(before.Youtube, null, VideoNodesRun.PresetHasRecipe(before)))
+            if (YoutubeAddon.SameLine(before.Youtube, null, VideoNodesRun.PresetHasRecipe(before), VideoNodesRun.PresetHasQuicUpgrade(before)))
                 return;
 
             YoutubeState.Text = "Автонастройка снята — пресет как есть. Перезапуск движков…";
