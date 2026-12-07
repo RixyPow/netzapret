@@ -394,6 +394,28 @@
 
                             <StackPanel Grid.Column="0" VerticalAlignment="Center" Margin="0,0,16,0">
                                 <StackPanel Orientation="Horizontal">
+                                    <TextBlock Text="Откатиться на прошлую версию" FontWeight="SemiBold" VerticalAlignment="Center" />
+                                    <ContentControl Style="{StaticResource Info}" Margin="2,0,0,0"
+                                                    Content="Скачивает выбранный прошлый выпуск (от 1.5.0) с GitHub и заменяет файлы программы. Подписки, настройки, свои маршруты и пины сохранятся; перед откатом создаётся копия netzapret.json.bak.&#x0a;&#x0a;Автообновление выключится, чтобы программа не обновилась обратно. Моды, требующие более свежую версию, после отката не запустятся." />
+                                </StackPanel>
+                                <TextBlock x:Name="RollbackValue" Style="{StaticResource Caption}" Margin="0,5,0,0"
+                                           TextWrapping="Wrap" Visibility="Collapsed" />
+                            </StackPanel>
+
+                            <Button Grid.Column="1" x:Name="RollbackButton" Style="{StaticResource Ghost}"
+                                    Content="Выбрать версию" Click="OnRollback" VerticalAlignment="Center" />
+                        </Grid>
+
+                        <Border Height="1" Background="{DynamicResource Border}" Margin="0,16,0,16" />
+
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+
+                            <StackPanel Grid.Column="0" VerticalAlignment="Center" Margin="0,0,16,0">
+                                <StackPanel Orientation="Horizontal">
                                     <TextBlock Text="Сбросить настройки до заводских" FontWeight="SemiBold" VerticalAlignment="Center" />
                                     <ContentControl Style="{StaticResource Info}" Margin="2,0,0,0"
                                                     Content="Режим, пресет, выбранный сервер, свои маршруты и рабочие файлы. Ссылка подписки остаётся. Прежние настройки лягут рядом с расширением .bak." />

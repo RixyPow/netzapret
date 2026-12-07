@@ -71,15 +71,17 @@ public partial class UpdatePanel : UserControl
             _installing = true;
             Visibility = Visibility.Visible;
 
-            var version = UpdateRun.ActiveRelease?.Version ?? _release?.Version ?? string.Empty;
+            var active = UpdateRun.ActiveRelease ?? _release;
+            var version = active?.Version ?? string.Empty;
+            bool rollback = active is not null && UpdateRollback.IsDowngrade(UpdateCheck.Current, active.Version);
             VersionValue.Text = version.Length > 0
                 ? $"{UpdateCheck.Current} → {version}"
                 : "Текущая версия: " + UpdateCheck.Current;
 
-            SetMessage(UpdateRun.StatusText ?? "Скачиваю обновление…", failed: false);
+            SetMessage(UpdateRun.StatusText ?? (rollback ? "Скачиваю версию…" : "Скачиваю обновление…"), failed: false);
             InstallButton.Visibility = Visibility.Visible;
             InstallButton.IsEnabled = false;
-            InstallButton.Content = UpdateRun.Fraction is { } share ? $"{share * 100:0} %" : "Обновляется…";
+            InstallButton.Content = UpdateRun.Fraction is { } share ? $"{share * 100:0} %" : rollback ? "Откат…" : "Обновляется…";
             UpdateButton.IsEnabled = false;
             return;
         }
@@ -89,11 +91,16 @@ public partial class UpdatePanel : UserControl
             _installing = true;
             Visibility = Visibility.Visible;
 
-            if (_release is null && UpdateNotice.Available is { } found)
-                _release = found;
+            if (_release is null)
+                _release = UpdateRun.LastFailedRelease ?? UpdateNotice.Available;
 
-            SetMessage("Обновиться не вышло: " + error, failed: true);
-            InstallButton.Content = "Обновить";
+            bool rollback = _release is not null && UpdateRollback.IsDowngrade(UpdateCheck.Current, _release.Version);
+
+            if (_release is not null)
+                VersionValue.Text = $"{UpdateCheck.Current} → {_release.Version}";
+
+            SetMessage((rollback ? "Откатиться не вышло: " : "Обновиться не вышло: ") + error, failed: true);
+            InstallButton.Content = rollback ? "Откатиться" : "Обновить";
             InstallButton.Visibility = _release is null ? Visibility.Collapsed : Visibility.Visible;
             InstallButton.IsEnabled = true;
             UpdateButton.IsEnabled = true;
@@ -235,6 +242,13 @@ public partial class UpdatePanel : UserControl
         _ = InstallAsync(askFirst);
     }
 
+    /// <summary>Установка конкретной версии (в том числе отката из «Ещё»).</summary>
+    public void Install(ReleaseInfo release, bool askFirst = true)
+    {
+        _release = release;
+        _ = InstallAsync(askFirst);
+    }
+
     /// <summary>
     /// Ход обновления — строкой под номером версии, рядом с кнопками.
     /// </summary>
@@ -277,15 +291,23 @@ public partial class UpdatePanel : UserControl
         if (_release is null || UpdateRun.Busy)
             return;
 
+        bool rollback = UpdateRollback.IsDowngrade(UpdateCheck.Current, _release.Version);
         var vanguardWarning = VanguardGuard.CurrentWarning();
 
         if (askFirst)
         {
-            var body = $"Обновить до {_release.Version}?\n\n"
-                + "Сперва скачается архив — обход в это время работает. Потом движки "
-                + "остановятся, программа закроется, "
-                + "файлы заменятся и она откроется снова.\n\n"
-                + "Настройки, свои маршруты и подставленные адреса сохранятся.";
+            var body = rollback
+                ? $"Откатиться с {UpdateCheck.Current} на {_release.Version}?\n\n"
+                    + "Сперва скачается архив с GitHub — обход в это время работает. Потом движки "
+                    + "остановятся, программа закроется, файлы заменятся и она откроется снова.\n\n"
+                    + "Настройки, подписки, свои маршруты и пины сохранятся, а рядом с netzapret.json "
+                    + "ляжет копия netzapret.json.bak. Автообновление выключится, чтобы программа не "
+                    + "обновилась обратно при следующем запуске."
+                : $"Обновить до {_release.Version}?\n\n"
+                    + "Сперва скачается архив — обход в это время работает. Потом движки "
+                    + "остановятся, программа закроется, "
+                    + "файлы заменятся и она откроется снова.\n\n"
+                    + "Настройки, свои маршруты и подставленные адреса сохранятся.";
 
             if (vanguardWarning is not null)
                 body += "\n\nВнимание: " + vanguardWarning;
@@ -303,7 +325,7 @@ public partial class UpdatePanel : UserControl
         else if (vanguardWarning is not null)
         {
             var answer = MessageBox.Show(
-                vanguardWarning + "\n\nПродолжить установку обновления сейчас?",
+                vanguardWarning + (rollback ? "\n\nПродолжить откат сейчас?" : "\n\nПродолжить установку обновления сейчас?"),
                 "NetZapret",
                 MessageBoxButton.YesNo,
                 MessageBoxImage.Warning,
@@ -345,8 +367,8 @@ public partial class UpdatePanel : UserControl
         {
             if (IsLoaded)
             {
-                Say("Обновиться не вышло: " + ex.GetBaseException().Message, failed: true);
-                InstallButton.Content = "Обновить";
+                Say((rollback ? "Откатиться не вышло: " : "Обновиться не вышло: ") + ex.GetBaseException().Message, failed: true);
+                InstallButton.Content = rollback ? "Откатиться" : "Обновить";
                 InstallButton.IsEnabled = true;
                 UpdateButton.IsEnabled = true;
             }

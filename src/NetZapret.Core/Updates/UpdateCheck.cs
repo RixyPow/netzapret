@@ -146,6 +146,15 @@ public static class UpdateCheck
     }
 
     /// <summary>
+    /// Нижняя граница версий для отката из окна: с 1.5.0 форматы настроек,
+    /// подписок и маршрутов совместимы с текущим окном и сохраняются целиком.
+    /// </summary>
+    public const string MinRollbackVersion = "1.5.0";
+
+    /// <summary>Сколько последних прошлых выпусков предлагать для отката.</summary>
+    public const int MaxRollbackVersions = 15;
+
+    /// <summary>
     /// Выпуски новее установленного и не новее найденного — от нового к старому.
     /// </summary>
     public static IReadOnlyList<ReleaseInfo> Between(IEnumerable<ReleaseInfo> releases, string current, string latest) =>
@@ -155,6 +164,31 @@ public static class UpdateCheck
             .Select(g => g.First())
             .OrderByDescending(r => r.Version, Order)
             .ToList();
+
+    /// <summary>
+    /// Прошлые стабильные выпуски, пригодные для отката из программы:
+    /// строго старше <paramref name="current"/>, не старше <paramref name="minVersion"/>,
+    /// с готовым архивом — от свежих к более старым, не больше <paramref name="limit"/>.
+    /// </summary>
+    public static IReadOnlyList<ReleaseInfo> RollbackCandidates(
+        IEnumerable<ReleaseInfo> releases,
+        string current,
+        string minVersion = MinRollbackVersion,
+        int limit = MaxRollbackVersions)
+    {
+        if (limit <= 0)
+            return [];
+
+        return releases
+            .Where(r => !string.IsNullOrWhiteSpace(r.ArchiveUrl)
+                && IsOlder(r.Version, current)
+                && !IsOlder(r.Version, minVersion))
+            .GroupBy(r => r.Version, StringComparer.OrdinalIgnoreCase)
+            .Select(g => g.First())
+            .OrderByDescending(r => r.Version, Order)
+            .Take(limit)
+            .ToList();
+    }
 
     /// <summary>Один выпуск из ответа GitHub; архива нет — пустая ссылка.</summary>
     private static ReleaseInfo? Read(JsonElement root)
@@ -230,6 +264,10 @@ public static class UpdateCheck
     /// </remarks>
     public static bool IsNewer(string candidate, string current) =>
         Parse(candidate) is { } newer && Parse(current) is { } running && Compare(newer, running) > 0;
+
+    /// <summary>Старше ли выпуск, чем идущий сейчас; неразобранная версия не считается старше.</summary>
+    public static bool IsOlder(string candidate, string current) =>
+        Parse(candidate) is { } older && Parse(current) is { } running && Compare(older, running) < 0;
 
     /// <summary>
     /// Порядок версий от старой к новой — для лент выпусков; неразобранные — первыми.

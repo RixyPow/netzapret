@@ -63,6 +63,10 @@ public static class UpdateInstaller
     public static IReadOnlyList<string> Preserved { get; } =
     [
         Path.Combine("config", "netzapret.json"),
+        Path.Combine("config", "subscriptions.json"),
+        Path.Combine("config", "warp.json"),
+        Path.Combine("config", "dns.user.json"),
+        Path.Combine("config", "preset-order.json"),
         Path.Combine("config", "mods.json"),
         Path.Combine("config", "rules.user.yaml"),
         Path.Combine("config", "addresses.yaml"),
@@ -127,12 +131,18 @@ public static class UpdateInstaller
     /// туннеля.
     /// </para>
     /// </remarks>
+    /// <param name="carryListEdits">
+    /// Переносить ли ручные дописки в наших списках в распакованный выпуск.
+    /// Для обычного обновления — <c>true</c>; при откате на прошлую версию — <c>false</c>,
+    /// чтобы новые домены свежих выпусков не подмешивались в старые списки.
+    /// </param>
     public static async Task<UpdatePlan> StageAsync(
         ReleaseInfo release,
         IProgress<double>? progress,
         CancellationToken cancellationToken,
         System.Net.IWebProxy? tunnel = null,
-        IProgress<string>? note = null)
+        IProgress<string>? note = null,
+        bool carryListEdits = true)
     {
         var staging = PrepareStaging(StagingDirectory);
 
@@ -174,17 +184,20 @@ public static class UpdateInstaller
         var root = await UnpackAsync(archive, staging, cancellationToken).ConfigureAwait(false);
 
         // Дописанное человеком в наши списки — в списки новой версии, пока
-        // подмена их не перезаписала (ListCarry). Не вышло — обновляемся
-        // как прежде: правки пропадут, но обновление не встанет.
-        IReadOnlyDictionary<string, int> carried;
+        // подмена их не перезаписала (ListCarry). При откате перенос пропускается:
+        // иначе домены из новой версии поехали бы поверх старых списков.
+        IReadOnlyDictionary<string, int> carried = new Dictionary<string, int>();
 
-        try
+        if (carryListEdits)
         {
-            carried = CarryListEdits(Path.GetFullPath("."), root);
-        }
-        catch (Exception)
-        {
-            carried = new Dictionary<string, int>();
+            try
+            {
+                carried = CarryListEdits(Path.GetFullPath("."), root);
+            }
+            catch (Exception)
+            {
+                carried = new Dictionary<string, int>();
+            }
         }
 
         return new UpdatePlan

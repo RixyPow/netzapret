@@ -46,14 +46,19 @@ public partial class UpdateWindow : Window
 
     private readonly ReleaseInfo _latest;
     private readonly CancellationTokenSource _work = new();
+    private readonly bool _rollback;
+    private ReleaseInfo _selectedRelease;
 
     /// <summary>
     /// Выпуск новее установленного; <c>false</c> — окно открыто кнопкой
-    /// «Проверить» при последней версии.
+    /// «Проверить» при последней версии или в режиме отката.
     /// </summary>
     private readonly bool _newer;
 
     public UpdateChoice Choice { get; private set; } = UpdateChoice.Later;
+
+    /// <summary>Выпуск, выбранный для установки (в режиме отката — выбранная в ленте версия).</summary>
+    public ReleaseInfo ChosenRelease => _rollback ? _selectedRelease : _latest;
 
     /// <remarks>
     /// Открывается и при последней версии — кнопкой «Проверить» (владелец,
@@ -67,6 +72,8 @@ public partial class UpdateWindow : Window
         InitializeComponent();
 
         _latest = latest;
+        _selectedRelease = latest;
+        _rollback = false;
         _newer = UpdateCheck.IsNewer(latest.Version, UpdateCheck.Current);
         MaxHeight = SystemParameters.WorkArea.Height - 40;
 
@@ -142,6 +149,49 @@ public partial class UpdateWindow : Window
         };
 
         AutoUpdateSwitch.IsChecked = AppSettings.Load(AppSettings.DefaultPath).AutoInstallUpdates;
+    }
+
+    /// <summary>
+    /// Открывает окно в режиме выбора прошлой версии для отката (из «Ещё → Обслуживание»).
+    /// </summary>
+    public static UpdateWindow ForRollback(IReadOnlyList<ReleaseInfo> candidates)
+    {
+        if (candidates.Count == 0)
+            throw new ArgumentException("Список версий для отката пуст.", nameof(candidates));
+
+        return new UpdateWindow(candidates);
+    }
+
+    private UpdateWindow(IReadOnlyList<ReleaseInfo> candidates)
+    {
+        InitializeComponent();
+
+        _rollback = true;
+        _newer = false;
+        _latest = candidates[0];
+        _selectedRelease = candidates[0];
+        MaxHeight = SystemParameters.WorkArea.Height - 40;
+
+        Title = "Откат на прошлую версию";
+        Heading.Text = "Откат на прошлую версию";
+        NotesTab.Content = "О версии";
+        AutoUpdatePanel.Visibility = Visibility.Collapsed;
+        SkipButton.Visibility = Visibility.Collapsed;
+        LaterButton.Content = "Отмена";
+
+        if (UpdateRun.Busy)
+        {
+            InstallButton.IsEnabled = false;
+            InstallButton.ToolTip = "Установка другой версии уже идёт.";
+        }
+
+        ShowReleases(candidates);
+
+        Closed += (_, _) =>
+        {
+            _work.Cancel();
+            _work.Dispose();
+        };
     }
 
     /// <summary>Автообновление — в настройки сразу (AppSettings.AutoInstallUpdates, 12.11).</summary>
@@ -589,7 +639,7 @@ public partial class UpdateWindow : Window
     }
 
     /// <summary>Показывает чейнджлог версии и отмечает её в ленте — с «Подробностей» тоже.</summary>
-    private void Select(string version)
+    internal void Select(string version)
     {
         if (_releases.FirstOrDefault(r => string.Equals(r.Version, version, StringComparison.OrdinalIgnoreCase)) is not { } release)
             return;
@@ -598,6 +648,20 @@ public partial class UpdateWindow : Window
         {
             NotesTab.IsChecked = true;
             OnTab(NotesTab, new RoutedEventArgs());
+        }
+
+        _selectedRelease = release;
+
+        if (_rollback)
+        {
+            BadgeVersion.Text = "v" + release.Version;
+            BadgeDate.Text = release.Published is { } published
+                ? published.ToLocalTime().ToString("d MMMM yyyy", Russian)
+                : string.Empty;
+            BadgeDate.Visibility = BadgeDate.Text.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
+            Subtitle.Text = $"Установлена {UpdateCheck.Current}  ·  выбрана {release.Version}";
+            InstallButtonText.Text = $"Откатиться на {release.Version}";
+            ShowDetails(release);
         }
 
         ShowNotes(release);
@@ -774,8 +838,11 @@ public partial class UpdateWindow : Window
     }
 
     /// <summary>«Подробности»: что скачается и что будет с настройками.</summary>
-    private void ShowDetails()
+    private void ShowDetails(ReleaseInfo? target = null)
     {
+        var release = target ?? _latest;
+        Details.Children.Clear();
+
         void Line(string label, string value)
         {
             var row = new Grid { Margin = new Thickness(0, 0, 0, 10) };
@@ -794,15 +861,15 @@ public partial class UpdateWindow : Window
         }
 
         Line("Установлена", UpdateCheck.Current);
-        Line(_newer ? "Новая" : "Последняя на GitHub", _latest.Version
-            + (_latest.Published is { } when ? ", вышла " + when.ToLocalTime().ToString("d MMMM yyyy", Russian) : string.Empty));
+        Line(_rollback ? "Выбрана для отката" : _newer ? "Новая" : "Последняя на GitHub", release.Version
+            + (release.Published is { } when ? ", вышла " + when.ToLocalTime().ToString("d MMMM yyyy", Russian) : string.Empty));
 
-        var archive = Uri.TryCreate(_latest.ArchiveUrl, UriKind.Absolute, out var url)
+        var archive = Uri.TryCreate(release.ArchiveUrl, UriKind.Absolute, out var url)
             ? Uri.UnescapeDataString(url.Segments[^1])
             : "архив выпуска";
 
-        Line("Архив", _latest.ArchiveSize > 0
-            ? $"{archive}, {_latest.ArchiveSize / 1024.0 / 1024.0:0} МБ"
+        Line("Архив", release.ArchiveSize > 0
+            ? $"{archive}, {release.ArchiveSize / 1024.0 / 1024.0:0} МБ"
             : archive);
 
         Line("Источник", $"GitHub, {UpdateCheck.Repository}");
@@ -811,8 +878,19 @@ public partial class UpdateWindow : Window
             + "архив идёт через него. Потом движки остановятся, программа закроется, файлы заменятся, "
             + "и она откроется снова. Соединения оборвутся на эти секунды.");
 
-        Line("Что сохранится", "Настройки и подписки, свои маршруты, подставленные адреса (addresses.yaml), "
-            + "свой каталог адресов (catalog.yaml). Строки, дописанные вами в списки, переносятся в новые списки.");
+        if (_rollback)
+        {
+            Line("Что сохранится", "Настройки (рядом ляжет копия netzapret.json.bak), подписки, свои маршруты, "
+                + "подставленные адреса (addresses.yaml) и свой каталог адресов (catalog.yaml).");
+            Line("Автообновление", "Выключится, а текущая версия отметится как пропущенная — программа не "
+                + "обновится обратно при следующем запуске.");
+            Line("Оговорка", "Моды, требующие более свежую версию NetZapret, после отката не запустятся.");
+        }
+        else
+        {
+            Line("Что сохранится", "Настройки и подписки, свои маршруты, подставленные адреса (addresses.yaml), "
+                + "свой каталог адресов (catalog.yaml). Строки, дописанные вами в списки, переносятся в новые списки.");
+        }
 
         Line("Что заменится", "Программа, движки, пресеты, списки, базовые правила, снимок каталога Zapret "
             + "и пины напрямую.");
@@ -826,7 +904,7 @@ public partial class UpdateWindow : Window
         DetailsScroll.Visibility = notes ? Visibility.Collapsed : Visibility.Visible;
     }
 
-    private void OnBrowser(object sender, RoutedEventArgs e) => Open(UpdateNotice.PageOf(_latest));
+    private void OnBrowser(object sender, RoutedEventArgs e) => Open(UpdateNotice.PageOf(ChosenRelease));
 
     private void OnTelegram(object sender, RoutedEventArgs e) => Open(Telegram);
 

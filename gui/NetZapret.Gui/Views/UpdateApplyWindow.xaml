@@ -23,7 +23,7 @@
 
         <StackPanel Grid.Row="0">
             <TextBlock x:Name="Heading" Style="{StaticResource Title}" Text="NetZapret" />
-            <TextBlock Text="Обновление" FontSize="15" FontWeight="SemiBold" Margin="0,2,0,0"
+            <TextBlock x:Name="SubHeading" Text="Обновление" FontSize="15" FontWeight="SemiBold" Margin="0,2,0,0"
                        Foreground="{DynamicResource Muted}" />
         </StackPanel>
 

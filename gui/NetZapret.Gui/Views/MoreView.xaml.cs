@@ -40,6 +40,9 @@ public partial class MoreView : UserControl
             _check?.Cancel();
             _check?.Dispose();
             _check = null;
+            _rollback?.Cancel();
+            _rollback?.Dispose();
+            _rollback = null;
         };
     }
 
@@ -294,6 +297,7 @@ public partial class MoreView : UserControl
     }
 
     private CancellationTokenSource? _check;
+    private CancellationTokenSource? _rollback;
 
     /// <summary>
     /// Спрашивает GitHub и открывает окно обновления — и когда ставить нечего.
@@ -347,6 +351,73 @@ public partial class MoreView : UserControl
     {
         CheckValue.Text = text;
         CheckValue.Visibility = Visibility.Visible;
+    }
+
+    /// <summary>
+    /// Загружает список прошлых выпусков с GitHub (от 1.5.0, до 15 версий) и открывает окно выбора версии.
+    /// </summary>
+    private async void OnRollback(object sender, RoutedEventArgs e)
+    {
+        if (UpdateRun.Busy)
+        {
+            SayRollback("Установка другой версии уже идёт — ход на «Главной».");
+            return;
+        }
+
+        var previous = _rollback;
+        _rollback = new CancellationTokenSource();
+        previous?.Cancel();
+        previous?.Dispose();
+        var token = _rollback.Token;
+
+        RollbackButton.IsEnabled = false;
+        SayRollback("Загружаю список версий с GitHub…");
+
+        try
+        {
+            var releases = await UpdateCheck.ReleasesAsync(token);
+
+            if (!IsLoaded || token.IsCancellationRequested)
+                return;
+
+            if (releases.Count == 0)
+            {
+                SayRollback("Не удалось получить список версий: GitHub не ответил.");
+                return;
+            }
+
+            var candidates = UpdateCheck.RollbackCandidates(releases, UpdateCheck.Current);
+
+            if (candidates.Count == 0)
+            {
+                SayRollback($"Подходящих прошлых версий (от {UpdateCheck.MinRollbackVersion}) не нашлось.");
+                return;
+            }
+
+            RollbackValue.Text = string.Empty;
+            RollbackValue.Visibility = Visibility.Collapsed;
+
+            (Window.GetWindow(this) as MainWindow)?.ShowRollbackWindow(candidates);
+        }
+        catch (OperationCanceledException)
+        {
+        }
+        catch (Exception ex)
+        {
+            if (IsLoaded)
+                SayRollback("Не удалось загрузить список: " + ex.GetBaseException().Message);
+        }
+        finally
+        {
+            if (IsLoaded)
+                RollbackButton.IsEnabled = true;
+        }
+    }
+
+    private void SayRollback(string text)
+    {
+        RollbackValue.Text = text;
+        RollbackValue.Visibility = Visibility.Visible;
     }
 
     private void OnUpdatesSwitch(object sender, RoutedEventArgs e)

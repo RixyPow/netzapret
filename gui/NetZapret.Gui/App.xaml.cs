@@ -447,6 +447,9 @@ public partial class App : Application
             return StartOnLogonAsync();
         });
         await StartupUpdate.RunAsync(tray: true);
+
+        if (!Exiting)
+            _ = Task.Run(ReconcileAutostartResolversAsync);
     }
 
     /// <summary>
@@ -524,6 +527,26 @@ public partial class App : Application
                 if (state?.IsSupervisorAlive() == true)
                     await EngineControl.StopAsync("автозапуск при входе: прежние движки", CancellationToken.None).ConfigureAwait(false);
 
+                // На холодном входе USB Wi-Fi / DHCP поднимаются позже задачи планировщика:
+                // если собрать конфиг гибрида до появления системных DNS, они не попадут
+                // в route_address TUN, а защита от утечки DNS (WFP) потом заблокирует
+                // прямые запросы к ним (отчёт 06.12). Если сеть уже готова — 0 мс ожидания.
+                if (attempt == 0)
+                {
+                    var currentSettings = AppSettings.Load(AppSettings.DefaultPath);
+                    if (currentSettings.NeedsProxy || currentSettings.NeedsDnsEngine)
+                    {
+                        var waited = System.Diagnostics.Stopwatch.StartNew();
+                        var discovered = await Proxy.SystemResolvers.WaitForAnyAsync(
+                            TimeSpan.FromSeconds(15), TimeSpan.FromSeconds(1), CancellationToken.None).ConfigureAwait(false);
+
+                        if (discovered.Count > 0 && waited.Elapsed >= TimeSpan.FromMilliseconds(500))
+                            Note($"автозапуск: дождался резолверов системы ({discovered.Count}) за {waited.Elapsed.TotalSeconds:0.#} с");
+                        else if (discovered.Count == 0)
+                            Note("автозапуск: за 15 с резолверы системы не появились — запускаю как есть");
+                    }
+                }
+
                 var outcome = await EngineControl.StartAsync("автозапуск при входе", CancellationToken.None).ConfigureAwait(false);
 
                 if (!outcome.Ok)
@@ -549,6 +572,49 @@ public partial class App : Application
         }
 
         Note("автозапуск: движки поднять не удалось. Откройте окно и запустите руками.");
+    }
+
+    /// <summary>
+    /// Однократная допроверка после автозапуска: если медленный адаптер (USB Wi-Fi,
+    /// ZeroTier) получил свои DNS уже после сборки <c>singbox.json</c>, пересобирает
+    /// маршруты TUN одним мягким перезапуском (без выгрузки драйвера Monkey).
+    /// </summary>
+    private static async Task ReconcileAutostartResolversAsync()
+    {
+        try
+        {
+            await Task.Delay(TimeSpan.FromSeconds(20)).ConfigureAwait(false);
+
+            if (Exiting || UpdateRun.Busy || StartupUpdate.Holding)
+                return;
+
+            if (!EngineHealth.Running(State()))
+                return;
+
+            var settings = AppSettings.Load(AppSettings.DefaultPath);
+            if (!settings.NeedsProxy && !settings.NeedsDnsEngine)
+                return;
+
+            var missed = Proxy.SystemResolvers.MissedByConfig(settings.ProxyConfigPath);
+            if (missed.Count == 0)
+                return;
+
+            var vanguard = Core.Diagnostics.VanguardScan.Detect();
+            if (vanguard.Active)
+            {
+                Note($"автозапуск: появились резолверы системы мимо туннеля ({string.Join(", ", missed)}), "
+                    + $"но активен Riot Vanguard ({vanguard.GameProcess ?? "vgc.exe"}) — перезапуск отложен");
+                return;
+            }
+
+            Note($"автозапуск: после старта появились резолверы системы мимо туннеля ({string.Join(", ", missed)}) — "
+                + "перезапускаю движки для пересборки маршрутов DNS");
+            await EngineControl.RestartAsync("автозапуск: новые резолверы системы", CancellationToken.None).ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            Note("автозапуск: проверка резолверов после старта не вышла: " + ex.GetBaseException().Message);
+        }
     }
 
     /// <summary>

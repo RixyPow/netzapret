@@ -299,6 +299,26 @@ public partial class MainWindow : Window
         }
     }
 
+    /// <summary>Окно выбора прошлой версии для отката (из «Ещё → Обслуживание»).</summary>
+    public void ShowRollbackWindow(IReadOnlyList<ReleaseInfo> candidates)
+    {
+        if (candidates.Count == 0)
+            return;
+
+        var window = UpdateWindow.ForRollback(candidates);
+        window.Owner = this;
+        window.ShowDialog();
+
+        if (window.Choice != UpdateChoice.Install)
+            return;
+
+        var chosen = window.ChosenRelease;
+        Open("status");
+        Dispatcher.BeginInvoke(new Action(() =>
+            (Section.Content as StatusView)?.Updates.Install(chosen, askFirst: true)),
+            DispatcherPriority.Loaded);
+    }
+
     /// <summary>
     /// Подменяет «Главную» мастером первого запуска, пока он не пройден.
     /// </summary>

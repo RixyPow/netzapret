@@ -218,4 +218,93 @@ public sealed class UpdateWindowTests
             }
         });
     }
+
+    [Fact]
+    public void RollbackModeLetsUserSwitchTargetVersionAndHidesAutoUpdate()
+    {
+        ReleaseInfo[] candidates =
+        [
+            new()
+            {
+                Version = "1.7.1",
+                Tag = "v1.7.1",
+                ArchiveUrl = "https://example/NetZapret-1.7.1.zip",
+                ArchiveSize = 124_000_000,
+                Notes = "## Новое:\n\n**Первая.** Текст 1.7.1.",
+            },
+            new()
+            {
+                Version = "1.6.5",
+                Tag = "v1.6.5",
+                ArchiveUrl = "https://example/NetZapret-1.6.5.zip",
+                ArchiveSize = 120_000_000,
+                Notes = "## Исправления:\n\n**Вторая.** Текст 1.6.5.",
+            },
+        ];
+
+        Sta.Run(() =>
+        {
+            var window = UpdateWindow.ForRollback(candidates);
+
+            Assert.Equal("Откат на прошлую версию", window.Title);
+            Assert.Equal("Откат на прошлую версию", window.Heading.Text);
+            Assert.Equal(System.Windows.Visibility.Collapsed, window.AutoUpdatePanel.Visibility);
+            Assert.Equal(System.Windows.Visibility.Collapsed, window.SkipButton.Visibility);
+            Assert.Equal("Отмена", window.LaterButton.Content);
+            Assert.True(window.OffersInstall);
+            Assert.Equal("1.7.1", window.ChosenRelease.Version);
+            Assert.Equal("Откатиться на 1.7.1", window.InstallButtonText.Text);
+            Assert.Equal("v1.7.1", window.BadgeVersion.Text);
+            Assert.Equal(2, window.Timeline.Children.Count);
+
+            window.Select("1.6.5");
+
+            Assert.Equal("1.6.5", window.ChosenRelease.Version);
+            Assert.Equal("Откатиться на 1.6.5", window.InstallButtonText.Text);
+            Assert.Equal("v1.6.5", window.BadgeVersion.Text);
+            Assert.Contains("1.6.5", window.Subtitle.Text);
+
+            window.Close();
+        });
+    }
+
+    [Fact]
+    public void UpdatePanelShowsRollbackWordingOnActiveAndFailedDowngrade()
+    {
+        var older = new ReleaseInfo
+        {
+            Version = "1.6.5",
+            Tag = "v1.6.5",
+            ArchiveUrl = "https://example/NetZapret-1.6.5.zip",
+            ArchiveSize = 120_000_000,
+        };
+
+        Sta.Run(() =>
+        {
+            try
+            {
+                UpdateRun.SetStateForTest(older, "Скачиваю 1.6.5… 55 %", 0.55);
+                var panel = new UpdatePanel();
+                panel.ShowView(advanced: false);
+
+                Assert.Equal($"{UpdateCheck.Current} → 1.6.5", panel.VersionValue.Text);
+                Assert.Equal("55 %", panel.InstallButton.Content);
+                Assert.False(panel.InstallButton.IsEnabled);
+
+                UpdateRun.SetStateForTest(older, null, null);
+                panel.SyncRunState();
+                Assert.Equal("Откат…", panel.InstallButton.Content);
+
+                UpdateRun.SetStateForTest(older, null, null, error: "таймаут");
+                panel.SyncRunState();
+                Assert.Equal("Откатиться не вышло: таймаут", panel.UpdateValue.Text);
+                Assert.Equal("Откатиться", panel.InstallButton.Content);
+                Assert.True(panel.InstallButton.IsEnabled);
+            }
+            finally
+            {
+                UpdateRun.SetStateForTest(null, null, null, null);
+            }
+        });
+    }
 }

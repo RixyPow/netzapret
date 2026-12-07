@@ -63,6 +63,64 @@ public static class SystemResolvers
     }
 
     /// <summary>
+    /// Ждёт появления хотя бы одного системного резолвера (поднятие Wi-Fi/Ethernet
+    /// после входа в Windows) не дольше <paramref name="timeout"/>.
+    /// </summary>
+    /// <remarks>
+    /// Если сеть уже готова — возвращает сразу без ожидания. При холодном автозапуске
+    /// до поднятия USB Wi-Fi или виртуального адаптера (отчёт 06.12) конфиг гибрида
+    /// раньше собирался с пустым списком резолверов, а «Защита от утечки DNS» потом
+    /// резала запросы к появившимся позже DNS мимо туннеля.
+    /// </remarks>
+    public static async Task<IReadOnlyList<string>> WaitForAnyAsync(
+        TimeSpan timeout,
+        TimeSpan pollInterval,
+        CancellationToken cancellationToken,
+        Func<IReadOnlyList<string>>? discover = null)
+    {
+        var probe = discover ?? Discover;
+        var found = probe();
+
+        if (found.Count > 0 || timeout <= TimeSpan.Zero)
+            return found;
+
+        var step = pollInterval > TimeSpan.Zero ? pollInterval : TimeSpan.FromMilliseconds(250);
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+
+        while (clock.Elapsed < timeout)
+        {
+            var remaining = timeout - clock.Elapsed;
+            var wait = remaining < step ? remaining : step;
+
+            if (wait > TimeSpan.Zero)
+                await Task.Delay(wait, cancellationToken).ConfigureAwait(false);
+
+            found = probe();
+
+            if (found.Count > 0)
+                return found;
+        }
+
+        return found;
+    }
+
+    /// <summary>
+    /// Резолверы системы, которых нет в <c>route_address</c> действующего конфига TUN;
+    /// пусто, если конфиг забирает весь трафик или все резолверы уже заведены в туннель.
+    /// </summary>
+    public static IReadOnlyList<string> MissedByConfig(
+        string configPath,
+        Func<IReadOnlyList<string>>? discover = null)
+    {
+        var (routes, _) = TunnelEndpoints.TunRoutes(configPath);
+
+        if (routes is null || routes.Count == 0)
+            return [];
+
+        return TunnelNameCheck.Outside((discover ?? Discover)(), routes);
+    }
+
+    /// <summary>
     /// Адрес резолвера префиксом — без номера адаптера.
     /// </summary>
     /// <remarks>

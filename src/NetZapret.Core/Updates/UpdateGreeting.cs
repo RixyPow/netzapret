@@ -21,11 +21,12 @@ namespace NetZapret.Core.Updates;
 /// </remarks>
 public static class UpdateGreeting
 {
-    /// <summary>Показать ли уведомление при этом запуске.</summary>
+    /// <summary>Показать ли уведомление при этом запуске (только при переходе вверх, не при откате).</summary>
     /// <param name="current">Версия, запущенная сейчас.</param>
     public static bool Due(AppSettings settings, string current) =>
         settings.OnboardingDone
-        && !string.Equals(settings.LastRunVersion, current, StringComparison.Ordinal);
+        && !string.Equals(settings.LastRunVersion, current, StringComparison.Ordinal)
+        && (settings.LastRunVersion is null || UpdateCheck.IsNewer(current, settings.LastRunVersion));
 
     /// <summary>Настройки с запомненной версией — после показа или его пропуска.</summary>
     public static AppSettings Seen(AppSettings settings, string current) =>

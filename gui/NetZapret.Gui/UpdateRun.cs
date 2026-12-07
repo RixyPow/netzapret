@@ -40,6 +40,9 @@ internal static class UpdateRun
     /// <summary>Ошибка последней неудавшейся установки; сбрасывается при следующем запуске.</summary>
     public static string? LastError { get; private set; }
 
+    /// <summary>Выпуск, на котором завершилась последняя ошибка установки — для повтора на карточке.</summary>
+    public static ReleaseInfo? LastFailedRelease { get; private set; }
+
     /// <summary>
     /// Изменилось состояние или прогресс установки.
     /// </summary>
@@ -51,13 +54,14 @@ internal static class UpdateRun
     public static event Action? StateChanged;
 
     /// <summary>Выставляет состояние вручную — только для проверок окна.</summary>
-    internal static void SetStateForTest(ReleaseInfo? release, string? status, double? fraction, string? error = null)
+    internal static void SetStateForTest(ReleaseInfo? release, string? status, double? fraction, string? error = null, bool? busy = null)
     {
-        Busy = release is not null;
-        ActiveRelease = release;
+        Busy = busy ?? (release is not null && error is null);
+        ActiveRelease = Busy ? release : null;
         StatusText = status;
         Fraction = fraction;
         LastError = error;
+        LastFailedRelease = error is not null ? release : null;
         StateChanged?.Invoke();
     }
 
@@ -88,6 +92,7 @@ internal static class UpdateRun
         StatusText = $"Скачиваю {release.Version}…";
         Fraction = 0;
         LastError = null;
+        LastFailedRelease = null;
         StateChanged?.Invoke();
 
         void Report(string text)
@@ -113,10 +118,18 @@ internal static class UpdateRun
 
             var note = new Progress<string>(_ => via = " через туннель");
 
+            bool rollback = UpdateRollback.IsDowngrade(UpdateCheck.Current, release.Version);
+
             // Подготовка архива включает чистку отстойника, SHA-256 ~110 МБ
             // и распаковку — всё это целиком в фоне, чтобы окно не замирало.
             var plan = await Task.Run(() =>
-                UpdateInstaller.StageAsync(release, progress, CancellationToken.None, TunnelForDownload(), note));
+                UpdateInstaller.StageAsync(
+                    release,
+                    progress,
+                    CancellationToken.None,
+                    TunnelForDownload(),
+                    note,
+                    carryListEdits: !rollback));
 
             if (stillWanted is not null && !stillWanted())
             {
@@ -124,11 +137,30 @@ internal static class UpdateRun
                 return false;
             }
 
+            if (rollback)
+            {
+                try
+                {
+                    var backup = UpdateRollback.BackupSettingsFile(AppSettings.DefaultPath);
+                    var prepared = UpdateRollback.PrepareSettings(
+                        AppSettings.Load(AppSettings.DefaultPath), UpdateCheck.Current, release.Version);
+                    prepared.Save(AppSettings.DefaultPath);
+
+                    Journal.Write("обновление",
+                        $"откат {UpdateCheck.Current} → {release.Version}: автообновление выключено, "
+                        + (backup is not null ? "копия настроек сохранена в netzapret.json.bak" : "файла настроек не было"));
+                }
+                catch (Exception ex)
+                {
+                    Journal.Write("обновление", "не удалось подготовить настройки к откату: " + ex.GetBaseException().Message);
+                }
+            }
+
             var installedAt = Path.GetFullPath(".");
             bool unloadDriver = UpdateApplier.NeedsDriverUnload(plan.StagedAt, installedAt);
 
             Report("Останавливаю движки…");
-            await EngineControl.StopAsync("обновление программы", CancellationToken.None, unloadDriver);
+            await EngineControl.StopAsync(rollback ? "откат программы" : "обновление программы", CancellationToken.None, unloadDriver);
 
             var script = UpdateInstaller.WriteApplyScript(plan, installedAt);
 
@@ -167,6 +199,7 @@ internal static class UpdateRun
         catch (Exception ex)
         {
             LastError = ex.GetBaseException().Message;
+            LastFailedRelease = release;
             throw;
         }
         finally

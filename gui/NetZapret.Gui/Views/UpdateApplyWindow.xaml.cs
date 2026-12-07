@@ -69,6 +69,7 @@ public partial class UpdateApplyWindow : Window
 
     private readonly ApplyOptions _options;
     private readonly UpdateApplier _applier;
+    private readonly bool _rollback;
     private readonly List<StepRow> _steps = [];
     private bool _busy;
     private DispatcherTimer? _closing;
@@ -78,14 +79,24 @@ public partial class UpdateApplyWindow : Window
         InitializeComponent();
 
         _options = options;
+        _rollback = UpdateRollback.IsDowngrade(options.From, options.To);
         _applier = new UpdateApplier(options.Source, options.Target,
             System.IO.Path.Combine(options.Target, UpdateInstaller.StagingDirectory, "backup"));
 
+        Title = _rollback ? "NetZapret — Откат версии" : "NetZapret — Обновление";
+        SubHeading.Text = _rollback ? "Откат версии" : "Обновление";
         Heading.Text = $"NetZapret {options.From} → {options.To}";
-        NotesTitle.Text = $"Что нового в {options.To}";
+        NotesTitle.Text = _rollback ? $"О версии {options.To}" : $"Что нового в {options.To}";
         RollBackButton.Content = $"Вернуть {options.From}";
 
-        string[] titles = ["Скачано", "Движки остановлены", "Программа закрыта", "Замена файлов", "Запуск новой версии"];
+        string[] titles =
+        [
+            "Скачано",
+            "Движки остановлены",
+            "Программа закрыта",
+            "Замена файлов",
+            _rollback ? "Запуск выбранной версии" : "Запуск новой версии",
+        ];
 
         for (int i = 0; i < titles.Length; i++)
             _steps.Add(StepRow.Add(Steps, $"{i + 1}. {titles[i]}", withProgress: i == 3));
@@ -206,7 +217,7 @@ public partial class UpdateApplyWindow : Window
         _steps[3].Progress(_applier.Total, _applier.Total);
         _steps[4].Show(StepState.Done, "Подготовка завершена");
 
-        ShowDone($"Обновлено до {_options.To}", "Запускаю программу…", success: true);
+        ShowDone(_rollback ? $"Установлена {_options.To}" : $"Обновлено до {_options.To}", "Запускаю программу…", success: true);
     }
 
     private async void OnRetry(object sender, RoutedEventArgs e)
@@ -260,7 +271,9 @@ public partial class UpdateApplyWindow : Window
         }
 
         _steps[3].Show(StepState.Failed, $"Возвращена {_options.From}");
-        ShowDone($"Возвращена {_options.From}", "Обновление отменено, файлы прежние. Запускаю программу…", success: false);
+        ShowDone($"Возвращена {_options.From}",
+            _rollback ? "Откат отменён, файлы прежние. Запускаю программу…" : "Обновление отменено, файлы прежние. Запускаю программу…",
+            success: false);
     }
 
     private void OnAsIs(object sender, RoutedEventArgs e) => LaunchAndClose();
