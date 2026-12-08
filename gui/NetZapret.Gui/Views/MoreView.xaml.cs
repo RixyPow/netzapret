@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.IO;
+using System.Text;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
@@ -158,18 +159,33 @@ public partial class MoreView : UserControl
         });
     }
 
+    internal static ProcessStartInfo BuildExclusionQueryStartInfo() => new()
+    {
+        FileName = "powershell",
+        ArgumentList =
+        {
+            "-NoProfile",
+            "-Command",
+            // PowerShell 5.1 при перенаправленном stdout пишет пути в OEM (CP866),
+            // а WinExe без консоли читает поток как UTF-8 — кириллица в пути
+            // превращалась в знаки замены, и IsExcluded всегда возвращал false (09.12).
+            "[Console]::OutputEncoding = [Text.Encoding]::UTF8; (Get-MpPreference).ExclusionPath -join [char]10",
+        },
+        UseShellExecute = false,
+        CreateNoWindow = true,
+        RedirectStandardOutput = true,
+        StandardOutputEncoding = new UTF8Encoding(false),
+    };
+
+    internal static bool ContainsExclusionPath(string output, string path) =>
+        output.Split('\n').Any(line => string.Equals(
+            line.Trim().TrimEnd('\\'), path.TrimEnd('\\'), StringComparison.OrdinalIgnoreCase));
+
     private static bool IsExcluded(string path)
     {
         try
         {
-            using var process = Process.Start(new ProcessStartInfo
-            {
-                FileName = "powershell",
-                Arguments = "-NoProfile -Command \"(Get-MpPreference).ExclusionPath -join [char]10\"",
-                UseShellExecute = false,
-                CreateNoWindow = true,
-                RedirectStandardOutput = true,
-            });
+            using var process = Process.Start(BuildExclusionQueryStartInfo());
 
             if (process is null)
                 return false;
@@ -177,8 +193,7 @@ public partial class MoreView : UserControl
             var output = process.StandardOutput.ReadToEnd();
             process.WaitForExit(10_000);
 
-            return output.Split('\n').Any(line => string.Equals(
-                line.Trim().TrimEnd('\\'), path.TrimEnd('\\'), StringComparison.OrdinalIgnoreCase));
+            return ContainsExclusionPath(output, path);
         }
         catch (Exception)
         {
