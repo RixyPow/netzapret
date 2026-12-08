@@ -305,7 +305,7 @@ public partial class TunnelSettingsWindow : Window
     /// Значение, которого нет в списке (правлено руками в файле), ставит
     /// ближайшее — иначе список показал бы пустоту при работающей настройке.
     /// </remarks>
-    private void ShowChecks(AppSettings settings)
+    internal void ShowChecks(AppSettings settings)
     {
         _showingChecks = true;
 
@@ -321,6 +321,12 @@ public partial class TunnelSettingsWindow : Window
 
             FragmentChoice.SelectedItem = FragmentChoice.Items.OfType<System.Windows.Controls.ComboBoxItem>()
                 .FirstOrDefault(i => (string)i.Tag == settings.TlsFragment.ToString()) ?? FragmentChoice.Items[0];
+
+            TunStackChoice.SelectedItem = TunStackChoice.Items.OfType<System.Windows.Controls.ComboBoxItem>()
+                .FirstOrDefault(i => (string)i.Tag == settings.TunStack.ToString()) ?? TunStackChoice.Items[0];
+
+            TunnelIpv6Choice.SelectedItem = TunnelIpv6Choice.Items.OfType<System.Windows.Controls.ComboBoxItem>()
+                .FirstOrDefault(i => (string)i.Tag == settings.TunnelIpv6.ToString()) ?? TunnelIpv6Choice.Items[0];
 
             // Адрес проверки: два известных — пунктами, прочее — «свой адрес»
             // с полем; пустой или негодный в файле — Cloudflare, как и считает Ping.
@@ -542,6 +548,42 @@ public partial class TunnelSettingsWindow : Window
                 TlsFragment.Records => "Приветствие TLS серверу пойдёт несколькими записями.",
                 TlsFragment.Packets => "Приветствие TLS серверу пойдёт несколькими пакетами — подключение станет медленнее.",
                 _ => "Фрагментация выключена: рукопожатие с сервером как есть.",
+            });
+    }
+
+    private void OnTunStack(object sender, System.Windows.Controls.SelectionChangedEventArgs e)
+    {
+        if (_showingChecks || !IsLoaded
+            || TunStackChoice.SelectedItem is not System.Windows.Controls.ComboBoxItem { Tag: string tag }
+            || !Enum.TryParse<TunStack>(tag, out var stack))
+        {
+            return;
+        }
+
+        Save(s => s with { TunStack = stack },
+            stack switch
+            {
+                TunStack.Mixed => "Стек TUN — Mixed (TCP через системный стек, UDP через gVisor).",
+                TunStack.System => "Стек TUN — System (системный стек Windows для TCP и UDP).",
+                _ => "Стек TUN — gVisor (по умолчанию).",
+            });
+    }
+
+    private void OnTunnelIpv6(object sender, System.Windows.Controls.SelectionChangedEventArgs e)
+    {
+        if (_showingChecks || !IsLoaded
+            || TunnelIpv6Choice.SelectedItem is not System.Windows.Controls.ComboBoxItem { Tag: string tag }
+            || !Enum.TryParse<TunnelIpv6Mode>(tag, out var mode))
+        {
+            return;
+        }
+
+        Save(s => s with { TunnelIpv6 = mode },
+            mode switch
+            {
+                TunnelIpv6Mode.On => "IPv6 в туннеле включён (если не запрещён в реестре Windows).",
+                TunnelIpv6Mode.Off => "IPv6 в туннеле выключен: TUN и FakeIP работают только по IPv4.",
+                _ => "IPv6 в туннеле — авто (по реестру и активному сетевому адаптеру Windows).",
             });
     }
 

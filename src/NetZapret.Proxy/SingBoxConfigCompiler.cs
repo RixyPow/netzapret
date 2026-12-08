@@ -38,6 +38,9 @@ public sealed class SingBoxOptions
     /// </remarks>
     public int TunMtu { get; init; } = 1400;
 
+    /// <summary>Стек TUN-адаптера: <c>gvisor</c>, <c>mixed</c> или <c>system</c>.</summary>
+    public TunStack TunStack { get; init; } = TunStack.Gvisor;
+
     /// <summary>Адрес TUN-интерфейса для IPv6.</summary>
     /// <remarks>
     /// Без него <c>auto_route</c> не ставит ни одного маршрута IPv6, и всё,
@@ -1738,7 +1741,7 @@ public sealed class SingBoxConfigCompiler
             // IPv6. Запрет DNS мимо туннеля, если понадобится, — своим фильтром
             // с исключениями, как KillSwitch.
             ["strict_route"] = false,
-            ["stack"] = "gvisor",
+            ["stack"] = TunStacks.ForSingBox(options.TunStack),
 
             // Адаптеру TUN — только DNS по IPv4 (TunDnsAddress). Без ключа
             // sing-tun ставит ему и IPv6-адрес DNS, а Java берёт DNS со всех
@@ -2189,6 +2192,10 @@ public sealed class SingBoxConfigCompiler
                 // VLESS Encryption: без него сервер, который его требует, рвёт рукопожатие.
                 if (VlessEncryption.ForSingBox(server.Encryption) is { Length: > 0 } encryption)
                     outbound["encryption"] = encryption;
+                // XUDP по умолчанию (issue #102): без него sing-box рвёт игровые UDP-потоки
+                // через VLESS с «listen packet connection: context canceled».
+                if (VlessPacketEncoding.ForSingBox(server.PacketEncoding) is { Length: > 0 } packetEncoding)
+                    outbound["packet_encoding"] = packetEncoding;
                 break;
 
             case ProxyProtocol.Vmess:

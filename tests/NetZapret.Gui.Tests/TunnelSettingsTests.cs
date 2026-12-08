@@ -173,4 +173,40 @@ public sealed class TunnelSettingsTests
             }
         });
     }
+
+    [Fact]
+    public void Tun_stack_and_ipv6_choices_reflect_settings()
+    {
+        Sta.Run(() =>
+        {
+            var window = new TunnelSettingsWindow();
+
+            try
+            {
+                window.ShowChecks(new AppSettings());
+                Assert.Equal("Gvisor", ((System.Windows.Controls.ComboBoxItem)window.TunStackChoice.SelectedItem).Tag);
+                Assert.Equal("Auto", ((System.Windows.Controls.ComboBoxItem)window.TunnelIpv6Choice.SelectedItem).Tag);
+
+                window.ShowChecks(new AppSettings
+                {
+                    TunStack = TunStack.System,
+                    TunnelIpv6 = TunnelIpv6Mode.Off,
+                });
+                Assert.Equal("System", ((System.Windows.Controls.ComboBoxItem)window.TunStackChoice.SelectedItem).Tag);
+                Assert.Equal("Off", ((System.Windows.Controls.ComboBoxItem)window.TunnelIpv6Choice.SelectedItem).Tag);
+
+                window.ShowChecks(new AppSettings
+                {
+                    TunStack = TunStack.Mixed,
+                    TunnelIpv6 = TunnelIpv6Mode.On,
+                });
+                Assert.Equal("Mixed", ((System.Windows.Controls.ComboBoxItem)window.TunStackChoice.SelectedItem).Tag);
+                Assert.Equal("On", ((System.Windows.Controls.ComboBoxItem)window.TunnelIpv6Choice.SelectedItem).Tag);
+            }
+            finally
+            {
+                window.Close();
+            }
+        });
+    }
 }

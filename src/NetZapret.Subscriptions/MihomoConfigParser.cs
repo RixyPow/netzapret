@@ -170,6 +170,8 @@ public static class MihomoConfigParser
             Credential = uuid,
             Flow = Text(map, "flow"),
             Encryption = Text(map, "encryption"),
+            PacketEncoding = VlessPacketEncoding.Normalize(
+                Text(map, "packet-encoding") ?? Text(map, "packet_encoding") ?? Text(map, "packetEncoding")),
             Transport = transport,
             TransportRefusal = StreamTransports.Problem(transport),
             Path = path,

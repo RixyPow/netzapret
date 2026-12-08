@@ -1,0 +1,7 @@
+# Albion Online: лаунчер, статус серверов, вход и античит BattlEye (issue #102, 09.12).
+#
+# Выключена по умолчанию (DefaultOff): в игре вживую не проверялась.
+# Игровой трафик (UDP 5055) идёт также по голым адресам — см. albion-network.txt.
+albiononline.com
+albion.zone
+albion1.battleye.com

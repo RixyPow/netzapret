@@ -128,6 +128,12 @@ public sealed record ProxyServer
     /// <summary>Шифрование VLESS (<c>encryption</c>); пусто или «none» — без него. См. <see cref="VlessEncryption"/>.</summary>
     public string? Encryption { get; init; }
 
+    /// <summary>
+    /// Кодирование UDP-пакетов VLESS (<c>packet_encoding</c>): <c>xudp</c>, <c>packetaddr</c>
+    /// или <c>none</c>; <c>null</c> — по умолчанию <c>xudp</c> (<see cref="VlessPacketEncoding"/>).
+    /// </summary>
+    public string? PacketEncoding { get; init; }
+
     /// <summary>Публичный ключ REALITY (<c>pbk</c>).</summary>
     public string? RealityPublicKey { get; init; }
 

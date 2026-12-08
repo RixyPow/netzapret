@@ -186,11 +186,13 @@ internal static class SupervisorHost
         return apps;
     }
 
-    private static (System.Net.IPAddress V4, System.Net.IPAddress? V6) TunAddresses()
+    private static (System.Net.IPAddress V4, System.Net.IPAddress? V6) TunAddresses(AppSettings settings)
     {
         var tun = new SingBoxOptions();
         var v4 = System.Net.IPAddress.Parse(tun.TunAddress.Split('/')[0]);
-        var v6 = NetZapret.Core.Diagnostics.WindowsIpv6.Disabled() ? null : System.Net.IPAddress.Parse(tun.TunAddressV6.Split('/')[0]);
+        var v6 = NetZapret.Core.Diagnostics.WindowsIpv6.Effective(settings.TunnelIpv6)
+            ? System.Net.IPAddress.Parse(tun.TunAddressV6.Split('/')[0])
+            : null;
         return (v4, v6);
     }
 
@@ -212,7 +214,7 @@ internal static class SupervisorHost
         if (Engines.FindSingBox() is not { } singBox)
             return null;
 
-        var (v4, v6) = TunAddresses();
+        var (v4, v6) = TunAddresses(settings);
 
         try
         {
@@ -252,7 +254,7 @@ internal static class SupervisorHost
             if (Engines.FindSingBox() is not { } singBox)
                 return null;
 
-            var (v4, v6) = TunAddresses();
+            var (v4, v6) = TunAddresses(settings);
             var keeper = new DnsGuardKeeper(KillSwitch.PlanDns(WfpAllowedApps(singBox, extraAllowedApps), v4, v6));
             keeper.Engage(initial: true);
             return keeper;

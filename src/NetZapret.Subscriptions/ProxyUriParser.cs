@@ -104,6 +104,9 @@ public static class ProxyUriParser
             Alpn = SplitAlpn(Get(q, "alpn")),
             Flow = Get(q, "flow"),
             Encryption = Get(q, "encryption"),
+            PacketEncoding = protocol == ProxyProtocol.Vless
+                ? VlessPacketEncoding.Normalize(Get(q, "packetEncoding") ?? Get(q, "packet_encoding") ?? Get(q, "packet-encoding"))
+                : null,
             RealityPublicKey = Get(q, "pbk"),
             RealityShortId = Get(q, "sid"),
             Path = Get(q, "path"),

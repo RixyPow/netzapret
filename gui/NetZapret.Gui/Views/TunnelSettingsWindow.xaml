@@ -640,6 +640,61 @@
                     <ToggleButton Grid.Column="2" x:Name="FakeIpMemory" Style="{StaticResource Switch}"
                                   Click="OnFakeIpMemory" VerticalAlignment="Center" />
                 </Grid>
+
+                <Border Style="{StaticResource RowLine}" />
+
+                <!--
+                    Стек TUN (issue #102, 09.12): по умолчанию gVisor; части UDP-игр
+                    (Photon/Unity, Albion Online) может помогать системный стек Windows
+                    или Mixed.
+                -->
+                <Grid Margin="16,13">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+
+                    <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,12,0">
+                        <TextBlock Text="Стек TUN" VerticalAlignment="Center" />
+
+                        <ContentControl Style="{StaticResource Info}" Margin="2,0,0,0"
+                                        Content="Какой сетевой стек обрабатывает трафик внутри TUN-адаптера sing-box.&#x0a;&#x0a;«gVisor» — по умолчанию, меньше конфликтов с фильтрами Windows. «Mixed» — системный TCP и UDP через gVisor. «System» — системный стек Windows для TCP и UDP: может снижать задержку и помогать в UDP-играх, если на gVisor рвутся соединения. Применяется при следующем запуске движков." />
+                    </StackPanel>
+
+                    <ComboBox Grid.Column="1" x:Name="TunStackChoice" Width="180" SelectionChanged="OnTunStack">
+                        <ComboBoxItem Content="gVisor (по умолчанию)" Tag="Gvisor" />
+                        <ComboBoxItem Content="Mixed (TCP системный)" Tag="Mixed" />
+                        <ComboBoxItem Content="System (системный)" Tag="System" />
+                    </ComboBox>
+                </Grid>
+
+                <Border Style="{StaticResource RowLine}" />
+
+                <!--
+                    Режим IPv6 в TUN (issue #102, 09.12): в «авто» проверяются реестр
+                    и активные сетевые адаптеры; «выключен» убирает адрес IPv6 на TUN
+                    и подставные адреса fc00::/18 (FakeIPv6), что помогает играм,
+                    которые стучатся в IPv6 без маршрута у провайдера.
+                -->
+                <Grid Margin="16,13">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+
+                    <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,12,0">
+                        <TextBlock Text="IPv6 в туннеле" VerticalAlignment="Center" />
+
+                        <ContentControl Style="{StaticResource Info}" Margin="2,0,0,0"
+                                        Content="Выдавать ли TUN-адаптеру адрес IPv6 и подставные адреса fc00::/18 (FakeIPv6).&#x0a;&#x0a;«Авто» — включает IPv6, только если он не запрещён в реестре Windows и включён на активном сетевом адаптере. «Выключен (только IPv4)» — убирает подставные адреса IPv6: помогает играм (Unity/Photon и др.), которые пытаются подключаться по IPv6 без рабочего IPv6 у провайдера. Применяется при следующем запуске движков." />
+                    </StackPanel>
+
+                    <ComboBox Grid.Column="1" x:Name="TunnelIpv6Choice" Width="180" SelectionChanged="OnTunnelIpv6">
+                        <ComboBoxItem Content="авто (как в Windows)" Tag="Auto" />
+                        <ComboBoxItem Content="включён" Tag="On" />
+                        <ComboBoxItem Content="выключен (только IPv4)" Tag="Off" />
+                    </ComboBox>
+                </Grid>
                 </StackPanel>
             </gui:Card>
 

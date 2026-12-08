@@ -872,6 +872,34 @@ public static class ServiceCatalog
             ],
         },
 
+        // Albion Online (issue #102, 09.12): вход и игровые серверы (UDP 5055, Photon)
+        // живут на albion.zone и сети 5.188.125.0/24, лаунчер — albiononline.com,
+        // античит BattlEye — albion1.battleye.com. Выключено до выбора человека:
+        // в игре вживую не проверялось.
+        new ServiceDefinition
+        {
+            Name = "Albion Online",
+            Parts =
+            [
+                new ServicePart
+                {
+                    Name = "Вход и лаунчер",
+                    List = "config/lists/albion.txt",
+                    Probe = "live.albiononline.com",
+                    Note = "вход, статус серверов, лаунчер и BattlEye; для игры через VPN укажите тот же путь и для адресов ниже",
+                    DefaultOff = true,
+                },
+                new ServicePart
+                {
+                    Name = "Игровые серверы (адреса)",
+                    List = "config/lists/albion-network.txt",
+                    ByAddress = true,
+                    Note = "игровой трафик (UDP 5055) на серверы Albion; сюда тот же путь, что у «Входа и лаунчера»",
+                    DefaultOff = true,
+                },
+            ],
+        },
+
         new ServiceDefinition
         {
             Name = "Игры",

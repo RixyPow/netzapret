@@ -138,6 +138,9 @@ internal static class SingBoxOutboundReader
             AllowInsecure = Flag(tls, "insecure"),
             Flow = Empty(Text(outbound, "flow")),
             Encryption = Empty(Text(outbound, "encryption")),
+            PacketEncoding = kind == ProxyProtocol.Vless
+                ? VlessPacketEncoding.Normalize(Empty(Text(outbound, "packet_encoding")))
+                : null,
             RealityPublicKey = Empty(Text(reality, "public_key")),
             RealityShortId = Empty(Text(reality, "short_id")),
             Path = Empty(Text(transportSection, "path")),

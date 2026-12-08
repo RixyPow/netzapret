@@ -843,6 +843,12 @@ public sealed record AppSettings
     /// <summary>Фрагментация рукопожатия TLS с сервером (<see cref="Core.TlsFragment"/>).</summary>
     public TlsFragment TlsFragment { get; init; }
 
+    /// <summary>Стек TUN-адаптера sing-box: <c>gvisor</c> (по умолчанию), <c>mixed</c> или <c>system</c>.</summary>
+    public TunStack TunStack { get; init; } = TunStack.Gvisor;
+
+    /// <summary>Режим IPv6 внутри туннеля и FakeIP (<see cref="TunnelIpv6Mode"/>): по умолчанию <c>Auto</c>.</summary>
+    public TunnelIpv6Mode TunnelIpv6 { get; init; } = TunnelIpv6Mode.Auto;
+
     /// <summary>
     /// Принудительный постквантовый обмен ключами (<c>X25519MLKEM768</c>) для всех серверов REALITY.
     /// </summary>

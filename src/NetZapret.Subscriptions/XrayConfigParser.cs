@@ -261,6 +261,13 @@ public static class XrayConfigParser
             Alpn = alpn,
             Flow = flow,
             Encryption = encryption,
+            PacketEncoding = kind == ProxyProtocol.Vless
+                ? VlessPacketEncoding.Normalize(
+                    Empty(Text(outbound, "packetEncoding"))
+                    ?? Empty(Text(outbound, "packet_encoding"))
+                    ?? Empty(Text(settings, "packetEncoding"))
+                    ?? Empty(Text(settings, "packet_encoding")))
+                : null,
             AllowInsecure = Flag(tls, "allowInsecure") || Flag(tls, "insecure"),
             RealityPublicKey = publicKey,
             RealityShortId = shortId,

@@ -333,7 +333,8 @@ internal static class TunnelConfig
             {
                 ClashApiListen = $"127.0.0.1:{clashPort}",
                 Scope = narrow ? TunnelScope.ProxyOnly : TunnelScope.Everything,
-                Ipv6 = !NetZapret.Core.Diagnostics.WindowsIpv6.Disabled(),
+                TunStack = settings.TunStack,
+                Ipv6 = NetZapret.Core.Diagnostics.WindowsIpv6.Effective(settings.TunnelIpv6),
                 DnsServerAddresses = narrow ? SystemResolvers.Discover() : Array.Empty<string>(),
                 DnsServer = settings.UseRouterDns ? settings.RouterDnsAddress
                     : settings.DnsCryptActive is not null ? DnsCrypt.Address
