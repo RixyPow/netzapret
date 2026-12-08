@@ -1,5 +1,6 @@
 using System.Net;
 using System.Runtime.InteropServices;
+using System.Text;
 using NetZapret.Core;
 using NetZapret.Core.Rules;
 using NetZapret.Proxy;
@@ -26,6 +27,7 @@ public sealed class KillSwitchTests
     [Fact]
     public void Native_structures_have_the_sizes_of_the_sdk()
     {
+        Assert.Equal(16, Marshal.SizeOf<KillSwitch.Native.ByteBlob>());
         Assert.Equal(16, Marshal.SizeOf<KillSwitch.Native.Value>());
         Assert.Equal(40, Marshal.SizeOf<KillSwitch.Native.FilterCondition>());
         Assert.Equal(72, Marshal.SizeOf<KillSwitch.Native.Session>());
@@ -162,6 +164,60 @@ public sealed class KillSwitchTests
 
         var denied = Assert.Throws<InvalidOperationException>(() => KillSwitch.DryRun(rules));
         Assert.Contains("0x00000005", denied.Message);
+    }
+
+    [Fact]
+    public void Downcase_app_id_blob_returns_null_when_already_lowercase()
+    {
+        var ascii = Encoding.Unicode.GetBytes(@"\device\harddiskvolume3\netzapret\netzapret.exe" + "\0");
+        Assert.Null(KillSwitch.DowncaseAppIdBlob(ascii));
+    }
+
+    [Fact]
+    public void Downcase_app_id_blob_folds_uppercase_cyrillic_and_keeps_nul_terminator()
+    {
+        var raw = Encoding.Unicode.GetBytes(@"\device\harddiskvolume3\Проги(Не удалять)\ДС\netzapret.exe" + "\0");
+        var lowered = KillSwitch.DowncaseAppIdBlob(raw);
+
+        Assert.NotNull(lowered);
+        Assert.Equal(raw.Length, lowered.Length);
+        Assert.Equal(@"\device\harddiskvolume3\проги(не удалять)\дс\netzapret.exe" + "\0", Encoding.Unicode.GetString(lowered));
+    }
+
+    [Fact]
+    public void Resolve_app_id_blobs_adds_lowercased_variant_for_uppercase_cyrillic_path()
+    {
+        var asciiExe = Path.Combine(Environment.SystemDirectory, "cmd.exe");
+        var asciiBlobs = KillSwitch.ResolveAppIdBlobs(asciiExe);
+        Assert.Single(asciiBlobs);
+
+        var dir = Path.Combine(Path.GetTempPath(), $"NetZapret_Тест_ДС_{Guid.NewGuid():N}");
+        Directory.CreateDirectory(dir);
+        var exe = Path.Combine(dir, "NetZapret.exe");
+        File.WriteAllBytes(exe, []);
+
+        try
+        {
+            var blobs = KillSwitch.ResolveAppIdBlobs(exe);
+            Assert.Equal(2, blobs.Count);
+
+            var first = Encoding.Unicode.GetString(blobs[0]);
+            var second = Encoding.Unicode.GetString(blobs[1]);
+
+            Assert.EndsWith("\0", first);
+            Assert.EndsWith("\0", second);
+            Assert.Contains(@"\netzapret_тест_дс_", first, StringComparison.Ordinal);
+            Assert.Equal(first.ToLowerInvariant(), first);
+            Assert.Contains("Тест_ДС", second, StringComparison.Ordinal);
+
+            if (IsAdministrator())
+                KillSwitch.DryRun(KillSwitch.PlanDns([exe], TunV4, TunV6));
+        }
+        finally
+        {
+            try { Directory.Delete(dir, recursive: true); }
+            catch (IOException) { }
+        }
     }
 
     private static bool IsAdministrator()

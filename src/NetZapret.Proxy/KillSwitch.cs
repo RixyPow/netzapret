@@ -1,6 +1,7 @@
 using System.Net;
 using System.Net.Sockets;
 using System.Runtime.InteropServices;
+using System.Text;
 
 namespace NetZapret.Proxy;
 
@@ -59,7 +60,7 @@ public sealed class KillSwitch : IDisposable
     private KillSwitch(IntPtr engine) => _engine = engine;
 
     /// <summary>Сколько правил поставлено.</summary>
-    public int RuleCount { get; private init; }
+    public int RuleCount { get; private set; }
 
     /// <summary>
     /// Правила kill switch: что пропустить и что заблокировать.
@@ -179,7 +180,7 @@ public sealed class KillSwitch : IDisposable
 
         Check(Native.FwpmEngineOpen0(IntPtr.Zero, Native.RpcAuthnWinNt, IntPtr.Zero, ref session, out var engine), "открыть WFP");
 
-        var killSwitch = new KillSwitch(engine) { RuleCount = rules.Count };
+        var killSwitch = new KillSwitch(engine);
 
         try
         {
@@ -194,8 +195,33 @@ public sealed class KillSwitch : IDisposable
 
             Check(Native.FwpmSubLayerAdd0(engine, ref subLayer, IntPtr.Zero), "добавить подслой");
 
+            int added = 0;
+
             foreach (var rule in rules)
             {
+                if (rule.Condition is KillSwitchCondition.App app)
+                {
+                    foreach (var blob in ResolveAppIdBlobs(app.Path))
+                    {
+                        var appFilter = new Native.Filter
+                        {
+                            Key = Guid.NewGuid(),
+                            Display = memory.Display(title + ": " + rule.Name, null),
+                            LayerKey = rule.V6 ? Native.LayerConnectV6 : Native.LayerConnectV4,
+                            SubLayerKey = subLayer.Key,
+                            Weight = new Native.Value { Type = Native.TypeUInt8, Raw = rule.Weight },
+                            Action = new Native.Action { Type = rule.Permit ? Native.ActionPermit : Native.ActionBlock },
+                            NumFilterConditions = 1,
+                            FilterCondition = memory.ByteBlobCondition(Native.ConditionAppId, blob),
+                        };
+
+                        Check(Native.FwpmFilterAdd0(engine, ref appFilter, IntPtr.Zero, out _), "добавить правило «" + rule.Name + "»");
+                        added++;
+                    }
+
+                    continue;
+                }
+
                 var filter = new Native.Filter
                 {
                     Key = Guid.NewGuid(),
@@ -213,7 +239,10 @@ public sealed class KillSwitch : IDisposable
                 }
 
                 Check(Native.FwpmFilterAdd0(engine, ref filter, IntPtr.Zero, out _), "добавить правило «" + rule.Name + "»");
+                added++;
             }
+
+            killSwitch.RuleCount = added;
 
             if (commit)
                 Check(Native.FwpmTransactionCommit0(engine), "применить правила");
@@ -228,6 +257,58 @@ public sealed class KillSwitch : IDisposable
         }
 
         return killSwitch;
+    }
+
+    /// <summary>
+    /// Варианты <c>ALE_APP_ID</c> программы для WFP: с приведением всего Unicode к нижнему регистру
+    /// и исходный ответ <c>FwpmGetAppIdFromFileName0</c>, если они различаются.
+    /// </summary>
+    /// <remarks>
+    /// Замер 08.12 на Windows (<c>fwpuclnt.dll</c>): <c>FwpmGetAppIdFromFileName0</c> переводит
+    /// в нижний регистр только ASCII-латиницу и оставляет заглавную кириллицу как на диске
+    /// (<c>\device\...\Тест_ДС\netzapret.exe</c>), даже если передать путь строчными буквами.
+    /// Ядро Windows при проверке <c>ALE_APP_ID</c> сворачивает весь путь через
+    /// <c>RtlDowncaseUnicodeString</c> и сравнивает байты строго на равенство — из-за этого
+    /// в папках вроде <c>D:\ДС\NetZapret</c> и <c>E:\Проги(Не удалять)\NetZapret</c>
+    /// разрешающие правила WFP не срабатывали ни на <c>NetZapret.exe</c>, ни на <c>sing-box.exe</c>.
+    /// На чистых ASCII-путях возвращается один исходный вариант.
+    /// </remarks>
+    internal static IReadOnlyList<byte[]> ResolveAppIdBlobs(string path)
+    {
+        Check(Native.FwpmGetAppIdFromFileName0(path, out var ptr), "найти программу " + path);
+
+        try
+        {
+            var native = Marshal.PtrToStructure<Native.ByteBlob>(ptr);
+            if (native.Size == 0 || native.Size > 65536 || native.Data == IntPtr.Zero)
+                throw new InvalidOperationException($"kill switch: пустой идентификатор программы {path}");
+
+            var raw = new byte[native.Size];
+            Marshal.Copy(native.Data, raw, 0, raw.Length);
+
+            return DowncaseAppIdBlob(raw) is { } lowered ? [lowered, raw] : [raw];
+        }
+        finally
+        {
+            Native.FwpmFreeMemory0(ref ptr);
+        }
+    }
+
+    /// <summary>
+    /// Переводит UTF-16LE строку внутри <c>FWP_BYTE_BLOB</c> в нижний регистр по правилам Unicode;
+    /// <c>null</c>, если байты уже в нижнем регистре или структура не является UTF-16LE.
+    /// </summary>
+    internal static byte[]? DowncaseAppIdBlob(ReadOnlySpan<byte> blob)
+    {
+        if (blob.Length < 2 || (blob.Length & 1) != 0)
+            return null;
+
+        var text = Encoding.Unicode.GetString(blob);
+        var lowered = text.ToLowerInvariant();
+
+        return string.Equals(text, lowered, StringComparison.Ordinal)
+            ? null
+            : Encoding.Unicode.GetBytes(lowered);
     }
 
     /// <summary>Снимает правила: закрывает динамическую сессию.</summary>
@@ -249,7 +330,6 @@ public sealed class KillSwitch : IDisposable
     private sealed class Unmanaged : IDisposable
     {
         private readonly List<IntPtr> _blocks = [];
-        private readonly List<IntPtr> _appIds = [];
 
         public Native.DisplayData Display(string name, string? description) => new()
         {
@@ -257,20 +337,32 @@ public sealed class KillSwitch : IDisposable
             Description = description is null ? IntPtr.Zero : Keep(Marshal.StringToHGlobalUni(description)),
         };
 
+        public IntPtr ByteBlobCondition(Guid fieldKey, byte[] bytes)
+        {
+            var data = Keep(Marshal.AllocHGlobal(bytes.Length));
+            Marshal.Copy(bytes, 0, data, bytes.Length);
+
+            var blob = Keep(Marshal.AllocHGlobal(Marshal.SizeOf<Native.ByteBlob>()));
+            Marshal.StructureToPtr(new Native.ByteBlob { Size = (uint)bytes.Length, Data = data }, blob, false);
+
+            var native = new Native.FilterCondition
+            {
+                FieldKey = fieldKey,
+                MatchType = Native.MatchEqual,
+                Value = new Native.Value { Type = Native.TypeByteBlob, Pointer = blob },
+            };
+
+            var pointer = Keep(Marshal.AllocHGlobal(Marshal.SizeOf<Native.FilterCondition>()));
+            Marshal.StructureToPtr(native, pointer, false);
+            return pointer;
+        }
+
         public IntPtr Condition(KillSwitchCondition condition, bool v6)
         {
             var native = new Native.FilterCondition();
 
             switch (condition)
             {
-                case KillSwitchCondition.App app:
-                    Check(Native.FwpmGetAppIdFromFileName0(app.Path, out var blob), "найти программу " + app.Path);
-                    _appIds.Add(blob);
-                    native.FieldKey = Native.ConditionAppId;
-                    native.MatchType = Native.MatchEqual;
-                    native.Value = new Native.Value { Type = Native.TypeByteBlob, Pointer = blob };
-                    break;
-
                 case KillSwitchCondition.LocalAddress local:
                     native.FieldKey = Native.ConditionLocalAddress;
                     native.MatchType = Native.MatchEqual;
@@ -343,12 +435,6 @@ public sealed class KillSwitch : IDisposable
         {
             foreach (var block in _blocks)
                 Marshal.FreeHGlobal(block);
-
-            for (int i = 0; i < _appIds.Count; i++)
-            {
-                var blob = _appIds[i];
-                Native.FwpmFreeMemory0(ref blob);
-            }
         }
     }
 
