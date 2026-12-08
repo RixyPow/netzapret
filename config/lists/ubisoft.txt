@@ -7,3 +7,5 @@ ubisoftconnect.com
 uplay.com
 ubisoftclub.com
 ubi.com
+# Дополнение 08.12: бэкенд-сервисы Ubisoft (в игре не проверено).
+ubiservices.com

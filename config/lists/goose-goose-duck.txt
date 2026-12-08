@@ -1,0 +1,5 @@
+# Goose Goose Duck (Gaggle Studios).
+#
+# Выключена по умолчанию (DefaultOff, 08.12): в игре не проверялась.
+# gaggle.fun покрывает api.gaggle.fun и cdn.gaggle.fun.
+gaggle.fun

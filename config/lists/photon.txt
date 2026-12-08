@@ -10,3 +10,5 @@
 exitgames.com
 photonengine.io
 photonengine.com
+# Дополнение 08.12: дополнительная зона Photon Engine (в игре не проверено).
+photonengine.net

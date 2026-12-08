@@ -1,0 +1,9 @@
+# Easy Anti-Cheat (Apex Legends, Fortnite, Dead by Daylight и др.).
+#
+# Выключена по умолчанию (DefaultOff, 08.12): античиты плохо переносят
+# и десинк, и туннель, трогать стоит только при сбое загрузки самого античита.
+# easyanticheat.net покрывает content., cert. и download.easyanticheat.net.
+# В игре не проверялась.
+easyanticheat.net
+easy.ac
+eac-cdn.com

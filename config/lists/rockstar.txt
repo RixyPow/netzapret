@@ -1,2 +1,4 @@
 # Rockstar Games и Social Club.
 rockstargames.com
+# Дополнение 08.12: короткий домен Rockstar Games (в игре не проверено).
+rsg.sc

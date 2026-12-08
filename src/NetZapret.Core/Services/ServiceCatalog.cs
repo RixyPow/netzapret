@@ -911,6 +911,55 @@ public static class ServiceCatalog
                     Note = "без mojang.com игра запускается только в оффлайне — похоже на слетевшую учётку",
                 },
                 new ServicePart { Name = "HoYoverse: Genshin и Honkai", List = "config/lists/hoyoverse.txt" },
+
+                // Новые игровые сервисы (08.12): выключены до выбора человека,
+                // чтобы ничего не ломать по умолчанию — в играх не проверялись.
+                new ServicePart
+                {
+                    Name = "Aion 2 и NCSoft Purple",
+                    List = "config/lists/aion-plaync.txt",
+                    Note = "Aion 2, лаунчер Purple и сайты NCSoft",
+                    DefaultOff = true,
+                },
+                new ServicePart
+                {
+                    Name = "Easy Anti-Cheat",
+                    List = "config/lists/easyanticheat.txt",
+                    Note = "античит Apex Legends, Fortnite, Dead by Daylight и др.; трогать с осторожностью — античиты плохо переносят десинк и VPN",
+                    DefaultOff = true,
+                },
+                new ServicePart
+                {
+                    Name = "Dead by Daylight",
+                    List = "config/lists/dbd.txt",
+                    Note = "серверы Behaviour Interactive; античит — отдельно в Easy Anti-Cheat",
+                    DefaultOff = true,
+                },
+                new ServicePart
+                {
+                    Name = "Goose Goose Duck",
+                    List = "config/lists/goose-goose-duck.txt",
+                    DefaultOff = true,
+                },
+                new ServicePart
+                {
+                    Name = "Nexon и Blue Archive",
+                    List = "config/lists/nexon.txt",
+                    DefaultOff = true,
+                },
+                new ServicePart
+                {
+                    Name = "Arknights и Yostar",
+                    List = "config/lists/arknights.txt",
+                    DefaultOff = true,
+                },
+                new ServicePart
+                {
+                    Name = "MTG Arena",
+                    List = "config/lists/mtg-arena.txt",
+                    Note = "Magic: The Gathering Arena и сервисы Wizards of the Coast",
+                    DefaultOff = true,
+                },
             ],
         },
 

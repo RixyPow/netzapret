@@ -1,0 +1,7 @@
+# Dead by Daylight (Behaviour Interactive).
+#
+# Выключена по умолчанию (DefaultOff, 08.12): в игре не проверялась.
+# bhvrdbd.com покрывает live., cdn. и региональные steam.*.bhvrdbd.com;
+# античит игры вынесен отдельно в Easy Anti-Cheat.
+bhvrdbd.com
+bhvr.com

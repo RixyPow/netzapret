@@ -1,0 +1,6 @@
+# Magic: The Gathering Arena (Wizards of the Coast).
+#
+# Выключена по умолчанию (DefaultOff, 08.12): в игре не проверялась.
+# wizards.com покрывает magic.wizards.com и mtgarena.downloads.wizards.com.
+mtgarena.com
+wizards.com

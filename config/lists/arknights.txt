@@ -1,0 +1,6 @@
+# Arknights (Yostar / Hypergryph).
+#
+# Выключена по умолчанию (DefaultOff, 08.12): в игре не проверялась.
+arknights.global
+yostar.net
+ak.hypergryph.com

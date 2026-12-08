@@ -1,0 +1,6 @@
+# Nexon и Blue Archive.
+#
+# Выключена по умолчанию (DefaultOff, 08.12): в игре не проверялась.
+# nexon.com покрывает bluearchive.nexon.com и bluearchiveglobal.nexon.com.
+nexon.com
+nexon.net

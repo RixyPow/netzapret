@@ -302,4 +302,73 @@ public sealed class ShippedRulesTests
         var ai = Assert.Single(ServiceCatalog.All, s => s.Name == "Нейросети");
         Assert.DoesNotContain(ai.Parts, p => p.List is "config/lists/gemini.txt" or "config/lists/antigravity.txt");
     }
+
+    /// <summary>
+    /// Новые игровые сервисы (08.12) лежат в полке «Игры» выключенными по умолчанию,
+    /// а их списки существуют и непусты; дополнение EA покрывает rtm.tnt-ea.com и Apex CDN.
+    /// </summary>
+    [Fact]
+    public void Added_game_services_are_default_off_and_ea_covers_tnt_and_apex_cdn()
+    {
+        var config = Config();
+        if (config is null)
+            return;
+
+        var root = Path.GetDirectoryName(config)!;
+        var games = Assert.Single(ServiceCatalog.All, s => s.Name == "Игры");
+
+        foreach (var list in new[]
+        {
+            "config/lists/aion-plaync.txt",
+            "config/lists/easyanticheat.txt",
+            "config/lists/dbd.txt",
+            "config/lists/goose-goose-duck.txt",
+            "config/lists/nexon.txt",
+            "config/lists/arknights.txt",
+            "config/lists/mtg-arena.txt",
+        })
+        {
+            var part = Assert.Single(games.Parts, p => p.List == list);
+            Assert.True(part.DefaultOff, $"{part.Name} обязан быть выключен по умолчанию");
+
+            var full = Path.Combine(root, list);
+            Assert.True(File.Exists(full), $"нет {list}");
+            var entries = File.ReadAllLines(full).Select(l => l.Trim()).Where(l => l.Length > 0 && !l.StartsWith('#')).ToList();
+            Assert.NotEmpty(entries);
+        }
+
+        // При явном выборе пути «EA и Origin» правило бьёт базовое *.akamaihd.net и берёт tnt-ea.com.
+        var user = Path.Combine(Path.GetTempPath(), $"rules-ea-{Guid.NewGuid():N}.yaml");
+
+        try
+        {
+            File.WriteAllText(user, """
+                rules:
+                  - match: hostlist
+                    value: "config/lists/ea.txt"
+                    mode: proxy
+                """);
+
+            var layered = RuleSetLoader.LoadLayered(Path.Combine(config, "rules.yaml"), user);
+            NetZapret.Zapret.RuleSetExpander.Expand(layered.RuleSet, root);
+
+            static Connections.ConnectionEvent To(string host) => new()
+            {
+                Timestamp = DateTimeOffset.UnixEpoch,
+                Protocol = Connections.ProtocolKind.Tcp,
+                RemoteAddress = System.Net.IPAddress.Parse("203.0.113.7"),
+                RemotePort = 443,
+                Hostname = host,
+            };
+
+            Assert.Equal(RoutingMode.Proxy, layered.Evaluate(To("rtm.tnt-ea.com")).Mode);
+            Assert.Equal(RoutingMode.Proxy, layered.Evaluate(To("battlefield.com")).Mode);
+            Assert.Equal(RoutingMode.Proxy, layered.Evaluate(To("apexlegends-a.akamaihd.net")).Mode);
+            Assert.Equal(RoutingMode.Direct, layered.Evaluate(To("other-site.akamaihd.net")).Mode);
+        }
+        finally
+        {
+            File.Delete(user);
+        }
+    }
 }

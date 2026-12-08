@@ -1,0 +1,7 @@
+# Aion 2, Aion и лаунчер NCSoft Purple.
+#
+# Выключена по умолчанию (DefaultOff, 08.12): в игре не проверялась,
+# заведена как готовый маршрут на случай, если лаунчер или игра не открываются.
+# plaync.com покрывает aion2.plaync.com, purple.plaync.com, id.plaync.com и др.
+plaync.com
+nc.com

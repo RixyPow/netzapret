@@ -12,3 +12,15 @@ origin.com
 # им пользуется не только Apex.
 apexlegends.com
 respawn.com
+
+# Дополнение 08.12 по разбору сборки zapret 2.0 (в игре не проверено):
+# tnt-ea.com — официальный служебный домен EA (в т. ч. rtm.tnt-ea.com,
+# director.tnt-ea.com: телеметрия, RTM и инициализация EA App и Apex);
+# battlefield.com и battlelog.com — игры EA;
+# apexlegends-a.akamaihd.net — узкий CDN-хост ассетов/патчей Apex Legends
+# (по умолчанию перекрыт *.akamaihd.net → напрямую в config/rules.yaml, а при
+# явном выборе пути для «EA и Origin» пойдёт вместе с EA).
+tnt-ea.com
+battlefield.com
+battlelog.com
+apexlegends-a.akamaihd.net

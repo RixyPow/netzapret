@@ -5,3 +5,6 @@
 xbox.com
 xboxlive.com
 xboxservices.com
+# Дополнение 08.12: домены Xbox Game Pass (в игре не проверено).
+gamepass.com
+xboxgamepass.com
