@@ -671,6 +671,18 @@ public sealed record AppSettings
     public bool HideVpnFromRussianApps { get; init; }
 
     /// <summary>
+    /// Программы, чей трафик в sing-box идёт напрямую мимо VPN-сервера
+    /// (<c>process_name → direct</c>, <see cref="Rules.TunnelBypassPrograms"/>).
+    /// </summary>
+    /// <remarks>
+    /// Надстройка поверх папок программ «Маршрутов» (<see cref="ProgramRoutes"/>):
+    /// не требует списков IP и перезапусков при новых пирах (торренты, загрузчики),
+    /// работает в «Туннеле» и «Гибриде» без полного перехвата в «Гибриде»,
+    /// на winws2 (десинк) не влияет.
+    /// </remarks>
+    public List<string> TunnelBypassPrograms { get; init; } = [];
+
+    /// <summary>
     /// Туннель через Cloudflare WARP вместо подписок (с 01.10 — выбор пути).
     /// </summary>
     /// <remarks>

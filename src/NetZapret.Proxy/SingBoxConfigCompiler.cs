@@ -3081,6 +3081,28 @@ public sealed class SingBoxConfigCompiler
             _ => Array.Empty<RoutingRule>(),
         };
 
+        // Программы, выведенные из VPN целиком («Настройки туннеля» → «Программы мимо VPN»,
+        // TunnelBypassPrograms): ставятся единым правилом до PinnedProxyAddresses, чтобы
+        // и прибитые в hosts домены не уводили исключённую программу в VPN. В ProxyStrict
+        // applicable пуст — правило не пишется, как и прочие исключения.
+        var bypassProcessNames = new JsonArray();
+        var seenBypassProcesses = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        foreach (var rule in applicable)
+        {
+            if (IsSettingProcessBypass(rule) && seenBypassProcesses.Add(rule.Value))
+                bypassProcessNames.Add(rule.Value);
+        }
+
+        if (bypassProcessNames.Count > 0)
+        {
+            rules.Add(new JsonObject
+            {
+                ["process_name"] = bypassProcessNames,
+                ["outbound"] = "direct",
+            });
+        }
+
         // Раньше пользовательских правил: адрес прибит в hosts именно потому,
         // что домен иначе не разрешается, и общее правило по подсети не должно
         // перехватить его первым.
@@ -3129,6 +3151,9 @@ public sealed class SingBoxConfigCompiler
 
         foreach (var rule in applicable)
         {
+            if (IsSettingProcessBypass(rule))
+                continue;
+
             var node = BuildRule(rule, tags, options, haveServers);
             if (node is not null)
                 rules.Add(node);
@@ -3254,6 +3279,14 @@ public sealed class SingBoxConfigCompiler
         var host = (slash >= 0 ? cidrOrAddress[..slash] : cidrOrAddress).Trim();
         return IPAddress.TryParse(host, out var ip) && LocalNetworks.IsLocal(ip);
     }
+
+    private static bool IsSettingProcessBypass(RoutingRule rule) =>
+        rule.Match == MatchKind.Process
+        && rule.Mode == RoutingMode.Direct
+        && rule.Source == RuleSource.Setting
+        && !string.IsNullOrWhiteSpace(rule.Value)
+        && !rule.Value.Contains('\\')
+        && !rule.Value.Contains('/');
 
     private static JsonObject? BuildRule(
         RoutingRule rule,

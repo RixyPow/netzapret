@@ -177,6 +177,15 @@ public static class RuleSetLoader
 
         var hiding = settings.HideVpnFromRussianApps ? VpnHiding.Rules() : [];
 
+        // Исключения программ из VPN действуют только в режимах с туннелем:
+        // в «Десинке» туннеля нет, а winws2 процессы не различает, и правило
+        // вводило бы в заблуждение «Наблюдение» и nz where. В ProxyStrict
+        // правила и так не применяются (RuleEngine и SingBoxConfigCompiler).
+        var bypassPrograms = raw.Operating is OperatingMode.Selective or OperatingMode.ProxyAll
+            && settings.TunnelBypassPrograms.Count > 0
+                ? TunnelBypassPrograms.Rules(settings.TunnelBypassPrograms)
+                : [];
+
         // Правила включённых модов (mods\<id>\rules.yaml): ниже выбора человека,
         // но выше базовых правил. Пользовательское «mode: off» подавляет и их.
         var (rawModRules, modCapture) = modSources.Count > 0 ? LoadModRules(modSources) : ([], []);
@@ -184,8 +193,9 @@ public static class RuleSetLoader
             ? rawModRules
             : rawModRules.Where(r => !raw.Silenced.Contains(RuleKey(r))).ToList();
 
-        var allRules = new List<RoutingRule>(raw.Own.Count + hiding.Count + modRules.Count + raw.BaseKept.Count + 8);
+        var allRules = new List<RoutingRule>(raw.Own.Count + bypassPrograms.Count + hiding.Count + modRules.Count + raw.BaseKept.Count + 8);
         allRules.AddRange(raw.Own);
+        allRules.AddRange(bypassPrograms);
         allRules.AddRange(hiding);
         allRules.AddRange(modRules);
         allRules.AddRange(raw.BaseKept);

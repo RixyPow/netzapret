@@ -36,6 +36,9 @@ public static class RouteWhy
             $"при выключателях: {Word(engines.Effective(decision.Mode, tunnelUp))}  ({engines.Describe()})",
         };
 
+        if (decision.Rule is { Match: MatchKind.Process, Source: RuleSource.Setting } && settings.NeedsDesync)
+            lines.Add("десинк:           процессы не различает (исключение действует только на VPN)");
+
         if (connection.Hostname is { } host && settings.NeedsDesync)
         {
             var exclusions = HostsFile.DescribeDesyncExclusions(engine.RuleSet, tunnelUp: tunnelUp);

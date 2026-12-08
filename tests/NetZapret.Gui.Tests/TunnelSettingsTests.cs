@@ -128,4 +128,49 @@ public sealed class TunnelSettingsTests
         Assert.True(settings.Engines.TunnelTakesAll);
         Assert.True(settings.Engines.IgnoreExclusions);
     }
+
+    [Fact]
+    public void Bypass_programs_block_shows_entries_and_warnings()
+    {
+        Sta.Run(() =>
+        {
+            var window = new TunnelSettingsWindow();
+
+            try
+            {
+                window.ShowBypassPrograms(new AppSettings { Mode = OperatingMode.ProxyAll, TunnelBypassPrograms = [] });
+                Assert.Equal(System.Windows.Visibility.Collapsed, window.BypassProgramsList.Visibility);
+                Assert.Equal(System.Windows.Visibility.Collapsed, window.BypassProgramsLine.Visibility);
+
+                window.ShowBypassPrograms(new AppSettings
+                {
+                    Mode = OperatingMode.ProxyAll,
+                    TunnelBypassPrograms = ["uTorrent.exe", "qbittorrent.exe"],
+                });
+                Assert.Equal(System.Windows.Visibility.Visible, window.BypassProgramsList.Visibility);
+                Assert.Equal(2, window.BypassProgramsList.Items.Count);
+                Assert.Equal(System.Windows.Visibility.Collapsed, window.BypassProgramsLine.Visibility);
+
+                window.ShowBypassPrograms(new AppSettings
+                {
+                    Mode = OperatingMode.DesyncOnly,
+                    TunnelBypassPrograms = ["uTorrent.exe"],
+                });
+                Assert.Equal(System.Windows.Visibility.Visible, window.BypassProgramsLine.Visibility);
+                Assert.Contains("туннель выключен", window.BypassProgramsLine.Text);
+
+                window.ShowBypassPrograms(new AppSettings
+                {
+                    Mode = OperatingMode.ProxyStrict,
+                    TunnelBypassPrograms = ["uTorrent.exe"],
+                });
+                Assert.Equal(System.Windows.Visibility.Visible, window.BypassProgramsLine.Visibility);
+                Assert.Contains("Игнорировать исключения", window.BypassProgramsLine.Text);
+            }
+            finally
+            {
+                window.Close();
+            }
+        });
+    }
 }

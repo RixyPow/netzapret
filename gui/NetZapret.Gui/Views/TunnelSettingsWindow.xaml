@@ -145,6 +145,90 @@
             </gui:Card>
 
             <!--
+                Исключения программ из VPN на уровне sing-box (process_name → direct,
+                TunnelBypassPrograms): надстройка поверх папок программ «Маршрутов»
+                для торрентов и загрузчиков — без списков IP и перезапусков при новых пирах.
+            -->
+            <TextBlock Text="ПРОГРАММЫ МИМО VPN" Style="{StaticResource GroupHead}" Margin="4,20,0,7" />
+
+            <gui:Card Style="{StaticResource SettingsGroup}">
+                <StackPanel>
+                    <Grid Margin="16,12">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+
+                        <StackPanel Grid.Column="0" VerticalAlignment="Center" Margin="0,0,12,0">
+                            <StackPanel Orientation="Horizontal">
+                                <TextBlock Text="Программы мимо VPN" VerticalAlignment="Center" TextWrapping="Wrap" />
+
+                                <ContentControl Style="{StaticResource Info}" Margin="2,0,0,0"
+                                                Content="Выбранные программы целиком идут напрямую мимо VPN-сервера (правило процесса в sing-box) — без списков адресов и перезапусков при новых IP. Подходит для торрентов и загрузчиков.&#x0a;&#x0a;Действует в «Туннеле» и «Гибриде»; не действует при «Игнорировать исключения». На десинк (winws2) не влияет: для торрентов при десинке переключите «Десинк» → «Перехват» → «Только сайты». Применяется при следующем запуске движков." />
+                            </StackPanel>
+
+                            <TextBlock x:Name="BypassProgramsLine" Style="{StaticResource Caption}"
+                                       Margin="0,4,0,0" TextWrapping="Wrap" />
+                        </StackPanel>
+
+                        <Button Grid.Column="1" x:Name="BypassProgramAdd" Style="{StaticResource Ghost}"
+                                Content="Добавить" gui:ButtonGlyph.Menu="True"
+                                Click="OnAddBypassProgram" VerticalAlignment="Center" />
+                    </Grid>
+
+                    <Grid x:Name="BypassProgramOwnRow" Margin="16,0,16,12" Visibility="Collapsed">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+
+                        <TextBox x:Name="BypassProgramBox" gui:Hint.Text="например, uTorrent.exe"
+                                 KeyDown="OnBypassProgramKey" />
+                        <Button Grid.Column="1" Style="{StaticResource Ghost}" Content="Сохранить"
+                                Click="OnBypassProgramOwn" Margin="8,0,0,0" />
+                    </Grid>
+
+                    <ItemsControl x:Name="BypassProgramsList" Visibility="Collapsed">
+                        <ItemsControl.ItemTemplate>
+                            <DataTemplate>
+                                <StackPanel>
+                                    <Border Style="{StaticResource RowLine}" />
+
+                                    <Grid Margin="16,8">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="Auto" />
+                                            <ColumnDefinition Width="*" />
+                                            <ColumnDefinition Width="Auto" />
+                                        </Grid.ColumnDefinitions>
+
+                                        <Grid Grid.Column="0" Width="18" Height="18" Margin="0,0,10,0"
+                                              VerticalAlignment="Center">
+                                            <Image Source="{Binding Icon}" Width="16" Height="16"
+                                                   Visibility="{Binding IconShown}"
+                                                   RenderOptions.BitmapScalingMode="HighQuality" />
+                                            <TextBlock FontFamily="{StaticResource IconFont}" Text="&#xE71D;"
+                                                       FontSize="14" Foreground="{DynamicResource Muted}"
+                                                       HorizontalAlignment="Center" VerticalAlignment="Center"
+                                                       Visibility="{Binding GlyphShown}" />
+                                        </Grid>
+
+                                        <TextBlock Grid.Column="1" Text="{Binding Name}"
+                                                   VerticalAlignment="Center" TextTrimming="CharacterEllipsis"
+                                                   ToolTip="{Binding Name}" />
+
+                                        <Button Grid.Column="2" Style="{StaticResource IconGhost}"
+                                                Content="&#xE711;" Margin="8,0,0,0" VerticalAlignment="Center"
+                                                ToolTip="Убрать из исключений"
+                                                Tag="{Binding Name}" Click="OnRemoveBypassProgram" />
+                                    </Grid>
+                                </StackPanel>
+                            </DataTemplate>
+                        </ItemsControl.ItemTemplate>
+                    </ItemsControl>
+                </StackPanel>
+            </gui:Card>
+
+            <!--
                 Что показывать на вкладке VPN (владелец 06.11): WARP и локальный
                 прокси нужны не всем. Сами выключатели пути — в карточках
                 на вкладке, здесь только показ; спрятанное выключается.
