@@ -7,7 +7,7 @@
 [![Телеграм-канал](https://img.shields.io/badge/%D1%82%D0%B5%D0%BB%D0%B5%D0%B3%D1%80%D0%B0%D0%BC-%D0%BA%D0%B0%D0%BD%D0%B0%D0%BB-26A5E4?logo=telegram&logoColor=white)](https://t.me/netzapret23)
 [![Вики](https://img.shields.io/badge/%D0%B2%D0%B8%D0%BA%D0%B8-%D0%B1%D0%B0%D0%B7%D0%B0%20%D0%B7%D0%BD%D0%B0%D0%BD%D0%B8%D0%B9-6E56CF?logo=bookstack&logoColor=white)](https://github.com/RixyPow/netzapret-wiki)
 [![Поддержать](https://img.shields.io/badge/%D0%BF%D0%BE%D0%B4%D0%B4%D0%B5%D1%80%D0%B6%D0%B0%D1%82%D1%8C-Tribute-26A5E4)](https://t.me/tribute/app?startapp=g6vq)
-[![VirusTotal](https://img.shields.io/badge/VirusTotal-1.2.0-394EFF?logo=virustotal&logoColor=white)](https://www.virustotal.com/gui/file/b9f5c473912b50ddc46e6e2558de4bd87a733e43607d1b7c5509f820ef3c0c46?nocache=1)
+[![VirusTotal](https://img.shields.io/badge/VirusTotal-1.8.0-394EFF?logo=virustotal&logoColor=white)](https://www.virustotal.com/gui/file/d436f0c77e738a80bb9a89213901c7c19f32ff2fb8f99c619ac8382d175cbd8f?nocache=1)
 
 **Для тех, кому мало одного Zapret.** Десинк чинит то, что тормозит провайдер,
 VPN берёт то, что закрыто по стране, — а NetZapret решает, что куда, для каждого
@@ -839,20 +839,20 @@ DoH — 65–73 мс. Вкладка «DNS» говорит это рядом с
 
 ## Антивирусы
 
-Значок в шапке ведёт на отчёт VirusTotal по архиву 1.2.0
-(SHA-256 `b9f5c473912b50ddc46e6e2558de4bd87a733e43607d1b7c5509f820ef3c0c46`).
+Значок в шапке ведёт на отчёт VirusTotal по архиву 1.8.0
+(SHA-256 `d436f0c77e738a80bb9a89213901c7c19f32ff2fb8f99c619ac8382d175cbd8f`).
 Хэш архива каждой версии стоит в примечаниях к выпуску: сверьте со скачанным
 файлом.
 
-Срабатывают на средства обхода, а не на вредоносный код. Архив 1.2.0 даёт
-3 срабатывания из 65. Два — на **WinDivert**, драйвер перехвата пакетов: без
-него обход DPI невозможен, и та же картина у Zapret и GoodbyeDPI. Третье — на
-средство туннелирования:
+Срабатывают на средства обхода и эвристику, а не на вредоносный код. Архив
+1.8.0 даёт 3 срабатывания из 62 (остальные 59 движков нарушений не находят):
 
-- **Elastic** — `Windows.Rootkit.WinDivert`.
-- **VBA32** — `Riskware.Win64.WinDivert`.
+- **Elastic** — `Windows.Rootkit.WinDivert`: срабатывание на **WinDivert**,
+  драйвер перехвата пакетов. Без него обход DPI невозможен, и та же картина
+  у Zapret и GoodbyeDPI.
 - **Kaspersky** — `Not-a-virus:UDS:NetTool.Win64.CloudTunnel.a`: сам
   Kaspersky пишет «не вирус» и относит находку к сетевым инструментам.
+- **Bkav Pro** — `W32.Malware.71214812`: общее эвристическое срабатывание.
 
 Чтобы Defender не трогал движки, папку программы можно добавить в его
 исключения — кнопкой в «Ещё». Сам Defender программа не выключает и не трогает

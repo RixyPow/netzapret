@@ -101,12 +101,12 @@ GPLv3 прямо оговаривает такой случай: объедин�
 файл. Если такое положение не устраивает — не включайте Zapret в архив
 и оставьте его отдельной установкой.
 
-На WinDivert приходится большая часть срабатываний антивирусов: архив 1.2.0
-на VirusTotal (28.10) даёт 3 из 65, из них два — на WinDivert (Elastic —
-`Windows.Rootkit.WinDivert`, VBA32 — `Riskware.Win64.WinDivert`). Третье —
-Kaspersky, `Not-a-virus:UDS:NetTool.Win64.CloudTunnel.a`: средство
-туннелирования, и Kaspersky прямо пишет, что это не вирус. Подробнее —
-раздел «Антивирусы» в README.
+На драйвер перехвата и средства обхода приходятся срабатывания антивирусов:
+архив 1.8.0 на VirusTotal (08.12) даёт 3 из 62 — Elastic на WinDivert
+(`Windows.Rootkit.WinDivert`), Kaspersky на средство туннелирования
+(`Not-a-virus:UDS:NetTool.Win64.CloudTunnel.a`, где прямо указано, что это не
+вирус) и общее эвристическое срабатывание Bkav Pro (`W32.Malware.71214812`).
+Подробнее — раздел «Антивирусы» в README.
 
 ## Zapret
 
