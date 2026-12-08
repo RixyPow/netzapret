@@ -149,10 +149,17 @@ public sealed class Lift
         for (int i = 0; i < _layers.Length; i++)
         {
             var (y, blur, spread, _) = _layers[i];
-            var shape = new Rect(-spread, y - spread, size.Width + 2 * spread, size.Height + 2 * spread);
 
-            if (shape.Width <= 0 || shape.Height <= 0)
+            // При отрицательном spread (второй слой светлой темы: -6) у карточки
+            // меньше 12 px размер уходит в минус — проверять до конструктора Rect,
+            // иначе WPF бросает ArgumentException (issue #101).
+            double width = size.Width + 2 * spread;
+            double height = size.Height + 2 * spread;
+
+            if (width <= 0 || height <= 0)
                 continue;
+
+            var shape = new Rect(-spread, y - spread, width, height);
 
             // Скругление — по половине размера ключом кисти: у узкой плашки
             // радиус упирается в её высоту.

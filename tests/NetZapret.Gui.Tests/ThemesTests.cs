@@ -339,4 +339,27 @@ public sealed class ThemesTests
             Assert.Equal(0, lightest, 3);
         });
     }
+
+    /// <summary>
+    /// Issue #101: в светлой теме второй слой тени имеет spread = -6, и карточка
+    /// шириной или высотой меньше 12 px роняла Lift.Draw на new Rect с отрицательным размером.
+    /// </summary>
+    [Theory]
+    [InlineData(0, 0)]
+    [InlineData(100, 4)]
+    [InlineData(4, 100)]
+    [InlineData(12, 12)]
+    [InlineData(200, 40)]
+    public void LiftDrawSurvivesSmallCards(double width, double height)
+    {
+        Sta.Run(() =>
+        {
+            var lift = Lift.For(Colors.Black, 0.9);
+            Assert.NotNull(lift);
+
+            var visual = new DrawingVisual();
+            using var dc = visual.RenderOpen();
+            lift!.Draw(dc, new Size(width, height), radius: 10);
+        });
+    }
 }
