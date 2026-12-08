@@ -11,5 +11,5 @@
 - [ ] `dotnet test` и `dotnet test gui/NetZapret.Gui.sln` проходят
 - [ ] обе части собираются с `-warnaserror` (так собирает CI)
 - [ ] логика — в `src/`, а не в окне
-- [ ] в изменениях нет ссылок на подписки, `config\netzapret.json` и содержимого `runtime\`
+- [ ] в изменениях нет ссылок на подписки, отдельных ключей, `config\subscriptions.json`, `config\subscriptions\`, `config\warp.json`, `config\netzapret.json` и содержимого `runtime\`
 - [ ] правленые `.cmd` — ASCII и CRLF

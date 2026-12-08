@@ -8,8 +8,11 @@ body:
         Для «сайт не открывается» есть отдельный шаблон — там спрашивается
         то, что нужно именно для такого разбора.
 
-        **Не вставляйте ссылку на подписку** и `config\netzapret.json`.
-        Ссылка равнозначна паролю.
+        **Не вставляйте ссылки на подписки, отдельные ключи**, файлы
+        `config\subscriptions.json`, `config\subscriptions\`, `config\warp.json`,
+        `config\netzapret.json` и содержимое `runtime\`. Архив из
+        **«Диагностика» → «Собрать отчёт»** (`reports\netzapret-report-*.zip`)
+        прикладывать можно: программа сама вычищает из него секреты.
 
   - type: textarea
     id: what
@@ -24,8 +27,8 @@ body:
     attributes:
       label: Как повторить
       placeholder: |
-        1. Меню → «Имена и адреса»
-        2. Выбрать «Закрепить пин»
+        1. Раздел «Маршруты» → открыть сервис
+        2. Выбрать «Пин посредника»
         3. …
     validations:
       required: true
@@ -33,17 +36,19 @@ body:
   - type: textarea
     id: logs
     attributes:
-      label: Сообщение об ошибке
+      label: Отчёт для разбора или сообщение об ошибке
       description: |
-        Если программа что-то напечатала — целиком, включая стек вызовов.
-        Журналы лежат в `logs\` рядом с программой.
-      render: text
+        Перетащите сюда архив из **«Диагностика» → «Собрать отчёт»**
+        (`reports\netzapret-report-*.zip`) — в нём журналы, настройки и
+        диагностика без секретов. Если окно не открывается, вставьте текст
+        ошибки целиком или журнал из `logs\gui.log`.
 
   - type: input
     id: version
     attributes:
       label: Версия NetZapret
-      placeholder: 0.4.8
+      description: Видна в левом верхнем углу окна и в «Ещё» → «О программе».
+      placeholder: 1.8.0
     validations:
       required: true
 
