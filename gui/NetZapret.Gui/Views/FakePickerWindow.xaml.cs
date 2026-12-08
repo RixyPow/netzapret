@@ -29,7 +29,7 @@ public partial class FakePickerWindow : Window
         InitializeComponent();
 
         Head.Text = $"Подделка для «{slot.Section}»";
-        Step.Text = (slot.Udp ? "UDP · " : "TCP · ") + slot.Step;
+        Step.Text = slot.StepLabel;
 
         var items = new List<FakePickItem>
         {

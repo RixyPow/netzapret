@@ -107,6 +107,11 @@ public static class GameFilter
 
         arguments.InsertRange(0, head);
 
+        // Перевод секций GameFilter из Flowseal/zapret-discord-youtube 2.0.0
+        // (general (ALT11).bat, 03.12; перенесено 08.12): TCP разделён по виду
+        // полезной нагрузки (tls_client_hello, http_req, unknown), tcp_ts=-600000,
+        // seqovl=661 — точно под размер tls_clienthello_www_sferum_ru.bin (661 Б;
+        // прежние 664 остались от max_ru.bin). Вживую в играх не проверялось.
         arguments.AddRange(
         [
             "--new",
@@ -116,10 +121,17 @@ public static class GameFilter
             $"--ipset={OwnList}",
             "--ipset-exclude=lists/ipset-exclude.txt",
             "--out-range=-n4",
-            "--payload=all",
-            $"--lua-desync=fake:blob={BlobStun}:tcp_ts=-1000:repeats=8:payload=all",
-            $"--lua-desync=fake:blob={BlobTls}:tcp_ts=-1000:repeats=8:payload=all",
-            $"--lua-desync=multisplit:pos=1:seqovl=664:seqovl_pattern={BlobTls}:payload=all",
+            "--payload=tls_client_hello",
+            $"--lua-desync=fake:blob={BlobStun}:tcp_ts=-600000:repeats=8",
+            $"--lua-desync=fake:blob={BlobTls}:tcp_ts=-600000:repeats=8",
+            $"--lua-desync=multisplit:pos=1:seqovl=661:seqovl_pattern={BlobTls}",
+            "--payload=http_req",
+            $"--lua-desync=fake:blob={BlobTls}:tcp_ts=-600000:repeats=8",
+            $"--lua-desync=multisplit:pos=1:seqovl=661:seqovl_pattern={BlobTls}",
+            "--payload=unknown",
+            $"--lua-desync=fake:blob={BlobStun}:tcp_ts=-600000:repeats=8:payload=all",
+            $"--lua-desync=fake:blob={BlobTls}:tcp_ts=-600000:repeats=8:payload=all",
+            $"--lua-desync=multisplit:pos=1:seqovl=661:seqovl_pattern={BlobTls}:payload=all",
 
             "--new",
             $"--name={UdpName}",

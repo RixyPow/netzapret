@@ -27,7 +27,16 @@ public sealed record FakeBlob(string Id, FakeKind Kind, bool BuiltIn, string? No
 /// <param name="BlobFile">Файл, которым пресет объявил этот образец; <c>null</c> — встроенный.</param>
 /// <param name="Hints">Списки и фильтры секции — для поиска: у «Голосовых звонков/чатов» слова
 /// «discord» нет в имени, а есть в <c>--filter-l7=stun,discord</c>.</param>
-public sealed record FakeSlot(string Section, int Slot, string Step, string Blob, string? BlobFile, bool Udp, string Hints = "");
+/// <param name="Payload">Вид полезной нагрузки (<c>--payload=</c>), если в секции их несколько (как у game filter TCP с 2.0.0).</param>
+public sealed record FakeSlot(string Section, int Slot, string Step, string Blob, string? BlobFile, bool Udp, string Hints = "", string? Payload = null)
+{
+    /// <summary>Подпись шага с протоколом и видом полезной нагрузки для окна.</summary>
+    public string StepLabel =>
+        (Udp ? "UDP" : "TCP")
+        + (string.IsNullOrEmpty(Payload) ? string.Empty : $" ({Payload})")
+        + " · "
+        + Step;
+}
 
 /// <summary>
 /// Выбор подделки у секции пресета — без правки файла пресета.
@@ -300,14 +309,32 @@ public static class FakeChoice
 
             var section = arguments.Skip(start + 1).Take(end - start - 1).ToList();
             var name = section.FirstOrDefault(a => a.StartsWith("--name=", StringComparison.Ordinal))?["--name=".Length..];
+            bool multiPayload = section.Count(a => a.StartsWith("--payload=", StringComparison.Ordinal)) > 1;
+            string? payload = null;
             int slot = 0;
 
-            foreach (var step in section.Where(a => a.StartsWith("--lua-desync=", StringComparison.Ordinal)).Select(a => a["--lua-desync=".Length..]))
+            foreach (var arg in section)
             {
+                if (arg.StartsWith("--payload=", StringComparison.Ordinal))
+                {
+                    payload = arg["--payload=".Length..];
+                    continue;
+                }
+
+                if (!arg.StartsWith("--lua-desync=", StringComparison.Ordinal))
+                    continue;
+
+                var step = arg["--lua-desync=".Length..];
+
                 if (name is null || BlobOf(step) is not { } blob)
                     continue;
 
-                result.Add(new FakeSlot(name, slot++, step, blob, declared.GetValueOrDefault(blob), IsUdp(section), "game filter ipset-all игры"));
+                var label = multiPayload ? payload : null;
+                var hints = string.IsNullOrEmpty(label)
+                    ? "game filter ipset-all игры"
+                    : $"game filter ipset-all игры {label}";
+
+                result.Add(new FakeSlot(name, slot++, step, blob, declared.GetValueOrDefault(blob), IsUdp(section), hints, label));
             }
 
             start = end;

@@ -795,7 +795,7 @@ public partial class DesyncView : UserControl
         words.Children.Add(new TextBlock { Text = slot.Section, FontWeight = FontWeights.SemiBold, TextTrimming = TextTrimming.CharacterEllipsis });
         words.Children.Add(new TextBlock
         {
-            Text = (slot.Udp ? "UDP · " : "TCP · ") + slot.Step,
+            Text = slot.StepLabel,
             Style = (Style)FindResource("Caption"),
             TextTrimming = TextTrimming.CharacterEllipsis,
             ToolTip = slot.Step,

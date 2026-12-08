@@ -125,25 +125,38 @@ public sealed class FakeChoiceTests
     }
 
     /// <summary>
-    /// Game filter (№64): три места — две подделки TCP и одна UDP; выбор у них
+    /// Game filter (№64; с 08.12 — Flowseal 2.0.0): пять мест в TCP
+    /// (tls_client_hello ×2, http_req ×1, unknown ×2) и одно в UDP; выбор у них
     /// один на любой пресет и подставляется в его секции.
     /// </summary>
     [Fact]
     public void Game_filter_slots_take_a_choice_under_any_preset()
     {
         var slots = FakeChoice.GameFilterSlots();
+        var tcp = slots.Where(s => s.Section == GameFilter.TcpName && !s.Udp).ToList();
 
-        Assert.Equal(2, slots.Count(s => s.Section == GameFilter.TcpName && !s.Udp));
+        Assert.Equal(5, tcp.Count);
+        Assert.Equal(
+            ["tls_client_hello", "tls_client_hello", "http_req", "unknown", "unknown"],
+            tcp.Select(s => s.Payload));
+        Assert.StartsWith("TCP (http_req) · ", tcp[2].StepLabel);
+
         var udp = Assert.Single(slots, s => s.Section == GameFilter.UdpName);
         Assert.True(udp.Udp);
+        Assert.Null(udp.Payload);
         Assert.Equal("ACTIVE_GAME_UDP.bin", udp.BlobFile);
 
         var before = WinwsCommandLine.Build(V12Lite(), gameFilter: true).ToList();
         var after = before.ToList();
 
-        int replaced = FakeChoice.Apply(after, "Universal V12 Lite", [new(FakeChoice.GameFilterKey, GameFilter.UdpName, 0, "stun2.bin")]);
+        int replaced = FakeChoice.Apply(after, "Universal V12 Lite",
+        [
+            new(FakeChoice.GameFilterKey, GameFilter.TcpName, 2, "tls_clienthello_4pda_to.bin"),
+            new(FakeChoice.GameFilterKey, GameFilter.UdpName, 0, "stun2.bin"),
+        ]);
 
-        Assert.Equal(1, replaced);
+        Assert.Equal(2, replaced);
+        Assert.Contains("--lua-desync=fake:blob=nz_fake_tls_clienthello_4pda_to:tcp_ts=-600000:repeats=8", after);
         Assert.Contains("--lua-desync=fake:blob=nz_fake_stun2:repeats=10:payload=all", after);
         Assert.DoesNotContain("--lua-desync=fake:blob=nz_game_udp:repeats=10:payload=all", after);
 
@@ -152,6 +165,50 @@ public sealed class FakeChoiceTests
         var same = plain.ToList();
         Assert.Equal(0, FakeChoice.Apply(same, "Universal V12 Lite", [new(FakeChoice.GameFilterKey, GameFilter.UdpName, 0, "stun2.bin")]));
         Assert.Equal(plain, same);
+    }
+
+    /// <summary>
+    /// Четыре образца пакетов Google из Flowseal 2.0.0 лежат в config/blobs/
+    /// и распознаются по виду без ложных предупреждений.
+    /// </summary>
+    [Fact]
+    public void Flowseal_200_google_blobs_are_shipped_and_classified()
+    {
+        var blobsDir = Path.Combine(RepoRoot(), "config", "blobs");
+        var expected = new (string File, FakeKind Kind)[]
+        {
+            ("quic_initial_www_google_com_2.bin", FakeKind.Quic),
+            ("quic_initial_www_google_com_3.bin", FakeKind.Quic),
+            ("tls_clienthello_www_google_com_2.bin", FakeKind.Tls),
+            ("tls_clienthello_www_google_com_3.bin", FakeKind.Tls),
+        };
+
+        var tempRoot = Path.Combine(Path.GetTempPath(), $"nz-blobs-{Guid.NewGuid():N}");
+        var binDir = Path.Combine(tempRoot, "bin");
+        Directory.CreateDirectory(binDir);
+
+        try
+        {
+            foreach (var (file, _) in expected)
+            {
+                var source = Path.Combine(blobsDir, file);
+                Assert.True(File.Exists(source), $"нет {source}");
+                File.Copy(source, Path.Combine(binDir, "nz-" + file));
+            }
+
+            var available = FakeChoice.Available(tempRoot);
+
+            foreach (var (file, kind) in expected)
+            {
+                var item = Assert.Single(available, b => b.Id == "nz-" + file);
+                Assert.Equal(kind, item.Kind);
+                Assert.Null(item.Note);
+            }
+        }
+        finally
+        {
+            Directory.Delete(tempRoot, recursive: true);
+        }
     }
 
     private static ZapretPreset V12Lite() =>

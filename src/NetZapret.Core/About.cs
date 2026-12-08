@@ -76,11 +76,11 @@ public static class About
             "https://git.zapret.moe/zapretdiscordyoutube/zapretgui",
             "https://wiki.zapret.moe/"),
 
-        // Game filter — перенос его выключателя и секций ALT11 (GameFilter);
-        // список ipset-all и три образца пакетов сверены с его репозиторием
-        // 30.09 — совпадают целиком.
+        // Game filter — перенос его выключателя и секций ALT11 (GameFilter, с 08.12 —
+        // правки 2.0.0); список ipset-all и три образца пакетов сверены с его репозиторием
+        // 30.09, приветствия V3nilla из 1.10.4, модуль quic-upgrade.lua и 4 образца Google — из 2.0.0.
         new("zapret-discord-youtube",
-            "Game filter: секции игр, список адресов ipset-all, образцы пакетов к ним и приветствия V3nilla из 1.10.4 — автор Flowseal",
+            "Game filter: секции игр (2.0.0), список ipset-all, образцы пакетов (1.10.4 и 2.0.0) и quic-upgrade.lua — автор Flowseal",
             "MIT",
             "https://github.com/Flowseal/zapret-discord-youtube"),
 

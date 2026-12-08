@@ -13,7 +13,7 @@ NetZapret не работает сам по себе: он управляет д
 | wintun.dll | проприетарная, © WireGuard LLC | см. wintun.net |
 | Zapret 2 (winws2 и его библиотека lua; winws2 — родная сборка loop-uh, с 07.10) | MIT, © 2016–2024 bol-van | `engines/zapret/LICENSE.txt` |
 | Zapret GUI (сценарии lua, списки, пресеты, каталог адресов) | MIT, © 2025–2026 censorliber; автор — loop-uh | `engines/zapret/LICENSE-ZapretGUI.txt` |
-| zapret-discord-youtube (game filter, список ipset-all, модуль quic-upgrade.lua) | MIT, © 2024–2026 Flowseal, © 2016–2026 bol-van | `engines/zapret/LICENSE-Flowseal.txt` |
+| zapret-discord-youtube (game filter, список ipset-all, образцы пакетов, модуль quic-upgrade.lua) | MIT, © 2024–2026 Flowseal, © 2016–2026 bol-van | `engines/zapret/LICENSE-Flowseal.txt` |
 | tg-ws-proxy-rs (прокси вкладки «TG Proxy», с 07.10) — порт tg-ws-proxy Flowseal | MIT, © 2026 valnesfjord; MIT, © 2026 Flowseal | `engines/tg-ws-proxy/LICENSE`, `engines/tg-ws-proxy/LICENSE-Flowseal-tg-ws-proxy.txt` |
 | dnscrypt-proxy (шифрованные резолверы вкладки DNS, с 04.11) | ISC, © 2018–2026 Frank Denis | `engines/dnscrypt/LICENSE` |
 | WinDivert | LGPL v3 либо GPL v2 | `engines/zapret/LICENSE-WinDivert.txt` |
@@ -270,14 +270,15 @@ KVN эти имена блокирует, мы пускаем напрямую.
 
 Сборка **zapret-discord-youtube**, автор — **Flowseal**:
 [github.com/Flowseal/zapret-discord-youtube](https://github.com/Flowseal/zapret-discord-youtube).
-Отсюда взято пять вещей:
+Отсюда взято шесть вещей:
 
 * **game filter** — выключатель на вкладке «Десинк». У Flowseal это
   выключатель в `service.bat`: он открывает двум последним секциям каждого
   `.bat` порты 1024–65535. У нас те же две секции дописываются к любому
   пресету (`GameFilter` в коде). Отбор по `ipset-all` и `ipset-exclude`,
-  обрезка на четвёртом пакете, рецепты — перевод секций его `general (ALT11).bat`
-  на язык Zapret 2;
+  обрезка на четвёртом пакете, рецепты — секции его `general (ALT11).bat`
+  для Zapret 2 (с 08.12 обновлены по выпуску 2.0.0: разделены
+  `tls_client_hello`, `http_req` и `unknown`, `tcp_ts=-600000`, `seqovl=661`);
 * **список адресов** `engines/zapret/lists/ipset-all.txt` — облака, хостинги
   и Cloudflare, по которым game filter отбирает трафик. Сверка 30.09: все
   33 048 записей нашего файла совпадают с `lists/ipset-all.txt.backup`
@@ -292,6 +293,13 @@ KVN эти имена блокирует, мы пускаем напрямую.
   steam-chat.com, steamstatic.com. Лежат в `config/blobs/`, едут как
   `engines/zapret/bin/nz-*.bin`; сверены хэшами с `bin/` его репозитория 21.10.
   Ими пользуются рецепты каталога «Приветствие … (Flowseal)»;
+* **четыре образца пакетов Google из его выпуска 2.0.0** (03.12, добавлены 08.12):
+  `quic_initial_www_google_com_2.bin` (1250 Б, QUIC v1),
+  `quic_initial_www_google_com_3.bin` (1200 Б, QUIC GREASE),
+  `tls_clienthello_www_google_com_2.bin` (717 Б) и
+  `tls_clienthello_www_google_com_3.bin` (600 Б). Лежат в `config/blobs/`,
+  едут как `engines/zapret/bin/nz-*.bin` (не перекрывая одноимённый файл
+  Zapret GUI) и доступны в «Подделках секций» на вкладке «Десинк»;
 * **модуль `lua/quic-upgrade.lua`** из его выпуска 2.0.0 (03.12): подделка
   заголовка QUIC v2 с настоящими Connection IDs перед первым `QUIC v1 Initial`.
   Лежит в `config/lua/quic-upgrade.lua`, едет как

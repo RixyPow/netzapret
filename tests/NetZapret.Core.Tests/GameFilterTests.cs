@@ -142,6 +142,27 @@ public sealed class GameFilterTests
         Assert.Contains("137.221.78.0/24", own);
     }
 
+    /// <summary>
+    /// Правки Flowseal 2.0.0 (08.12, ALT11): TCP-секция разделена на tls_client_hello,
+    /// http_req и unknown, tcp_ts=-600000, seqovl=661 ровно под tls_clienthello_www_sferum_ru.bin.
+    /// </summary>
+    [Fact]
+    public void TcpSectionFollowsFlowseal200PayloadsAndSeqovl()
+    {
+        var on = WinwsCommandLine.Build(new PresetReader().Load(ShippedPresetPath()), gameFilter: true).ToList();
+        var tcp = on.Skip(on.IndexOf($"--name={GameFilter.TcpName}")).TakeWhile((a, i) => i == 0 || a != "--new").ToList();
+
+        Assert.Contains("--payload=tls_client_hello", tcp);
+        Assert.Contains("--payload=http_req", tcp);
+        Assert.Contains("--payload=unknown", tcp);
+        Assert.Contains("--lua-desync=fake:blob=nz_game_stun:tcp_ts=-600000:repeats=8", tcp);
+        Assert.Contains("--lua-desync=fake:blob=nz_game_tls:tcp_ts=-600000:repeats=8", tcp);
+        Assert.Contains("--lua-desync=multisplit:pos=1:seqovl=661:seqovl_pattern=nz_game_tls", tcp);
+        Assert.Contains("--lua-desync=fake:blob=nz_game_stun:tcp_ts=-600000:repeats=8:payload=all", tcp);
+        Assert.Contains("--lua-desync=multisplit:pos=1:seqovl=661:seqovl_pattern=nz_game_tls:payload=all", tcp);
+        Assert.DoesNotContain(tcp, a => a.Contains("seqovl=664", StringComparison.Ordinal));
+    }
+
     private static string ShippedPresetPath() =>
         Path.Combine(Repository()!, "presets", "Universal V12 Lite.txt");
 }
