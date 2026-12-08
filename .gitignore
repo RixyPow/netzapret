@@ -39,6 +39,9 @@ tools/nz/bin/
 # Пост о выпуске в Telegram — наш скрипт, его зовёт workflow telegram-release.
 # 26.09 правило tools/* спрятало его, и workflow ушёл в коммит без скрипта.
 !tools/telegram/
+!tools/report-worker/
+tools/report-worker/.wrangler/
+tools/report-worker/node_modules/
 tools/nz/obj/
 
 # Рантайм-артефакты диспетчера

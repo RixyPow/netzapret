@@ -540,6 +540,16 @@ public static class SupportReport
         text.AppendLine();
         text.AppendLine($"Установка: {Path.GetFullPath(At(root, "."))}");
 
+        // Оператор связи (только ASN и имя сети, без IP-адреса и региона):
+        // помогает сразу отличать провайдерские блокировки при разборе отчёта.
+        var ispLine = Section(() =>
+        {
+            bool killSwitchOn = settings.KillSwitchActive && state?.IsSupervisorAlive() == true;
+            var (info, reason) = Task.Run(() => IspLookup.DetectAsync(killSwitchOn)).GetAwaiter().GetResult();
+            return info is not null ? info.Format() : (reason ?? "не определён");
+        });
+        text.AppendLine($"Оператор: {ispLine.Trim()}");
+
         if (state is not null && state.IsSupervisorAlive())
         {
             if (state.Services.FirstOrDefault(s => s.Name == "sing-box") is { } singBoxService)

@@ -1,0 +1,74 @@
+using System.Net;
+using NetZapret.Proxy;
+using Xunit;
+
+namespace NetZapret.Core.Tests;
+
+public sealed class IspLookupTests
+{
+    [Theory]
+    [InlineData("95.165.10.20", "95.165.10.20")]
+    [InlineData("  \"95.165.10.20\"\r\n", "95.165.10.20")]
+    [InlineData("'77.88.8.8'", "77.88.8.8")]
+    public void ParsePublicIpv4_accepts_plain_and_quoted_public_addresses(string input, string expected)
+    {
+        var ip = IspLookup.ParsePublicIpv4(input);
+        Assert.Equal(IPAddress.Parse(expected), ip);
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("")]
+    [InlineData("not-an-ip")]
+    [InlineData("127.0.0.1")]
+    [InlineData("10.0.0.1")]
+    [InlineData("172.16.5.1")]
+    [InlineData("192.168.1.1")]
+    [InlineData("169.254.1.1")]
+    [InlineData("100.64.0.1")]
+    [InlineData("198.18.4.62")]
+    [InlineData("198.19.255.1")]
+    [InlineData("224.0.0.1")]
+    [InlineData("2001:4860:4860::8888")]
+    public void ParsePublicIpv4_rejects_private_fakeip_and_invalid_values(string? input)
+    {
+        Assert.Null(IspLookup.ParsePublicIpv4(input));
+    }
+
+    [Theory]
+    [InlineData("12389 | 95.165.0.0/16 | RU | ripencc | 2005-03-01", "AS12389", "RU")]
+    [InlineData("8359 42610 | 213.87.0.0/16 | ru | ripencc | 2001-01-01", "AS8359", "RU")]
+    [InlineData("15169 | 8.8.8.0/24 | | arin | 2000-03-30", "AS15169", null)]
+    public void ParseOriginRecord_extracts_asn_and_country(string input, string expectedAsn, string? expectedCountry)
+    {
+        var parsed = IspLookup.ParseOriginRecord(input);
+        Assert.NotNull(parsed);
+        Assert.Equal(expectedAsn, parsed.Value.Asn);
+        Assert.Equal(expectedCountry, parsed.Value.Country);
+    }
+
+    [Theory]
+    [InlineData("12389 | RU | ripencc | 1999-03-08 | ROSTELECOM-AS, RU", "ROSTELECOM-AS")]
+    [InlineData("8359 | RU | ripencc | 1997-01-01 | MTS  PJSC  MTS, RU", "MTS PJSC MTS")]
+    [InlineData("41733 | RU | ripencc | 2006-10-18 | ERTH-PERM-AS", "ERTH-PERM-AS")]
+    public void ParseAsnName_extracts_provider_name_without_country_suffix(string input, string expected)
+    {
+        Assert.Equal(expected, IspLookup.ParseAsnName(input));
+    }
+
+    [Fact]
+    public void Format_combines_asn_name_and_country_without_any_ip()
+    {
+        Assert.Equal("AS12389 · ROSTELECOM-AS (RU)", new IspInfo("AS12389", "ROSTELECOM-AS", "RU").Format());
+        Assert.Equal("AS12389 · ROSTELECOM-AS", new IspInfo("AS12389", "ROSTELECOM-AS", null).Format());
+        Assert.Equal("AS12389 (RU)", new IspInfo("AS12389", "AS12389", "RU").Format());
+    }
+
+    [Fact]
+    public async Task DetectAsync_skips_network_when_kill_switch_is_active()
+    {
+        var (info, reason) = await IspLookup.DetectAsync(killSwitchActive: true);
+        Assert.Null(info);
+        Assert.Contains("Kill switch", reason, StringComparison.OrdinalIgnoreCase);
+    }
+}

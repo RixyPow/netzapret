@@ -1,0 +1,236 @@
+using System.Diagnostics;
+using System.IO;
+using System.Net;
+using System.Windows;
+using System.Windows.Media;
+using NetZapret.Core;
+using NetZapret.Supervisor;
+
+namespace NetZapret.Gui.Views;
+
+/// <summary>
+/// Форма отправки собранного отчёта разработчику: описание проблемы,
+/// необязательный контакт, «Не показывать больше» и отправка через воркер
+/// (напрямую, а при недоступности — через работающий туннель).
+/// </summary>
+public partial class ReportSendWindow : Window
+{
+    private readonly SupportReportResult _report;
+    private readonly IWebProxy? _tunnelProxy;
+    private readonly string? _endpointOverride;
+    private readonly string _settingsPath;
+    private CancellationTokenSource? _sendCts;
+    private bool _sending;
+    private bool _preferenceSaved;
+
+    /// <summary>Успешно ли отправлен отчёт.</summary>
+    public bool Sent { get; private set; }
+
+    /// <summary>Итоговое сообщение отправки (для строки статуса вызывающего раздела).</summary>
+    public string? OutcomeMessage { get; private set; }
+
+    /// <summary>Отмечена ли галочка «Не показывать больше».</summary>
+    public bool SuppressFuturePrompts => DontShowAgain.IsChecked == true;
+
+    public ReportSendWindow(
+        SupportReportResult report,
+        IWebProxy? tunnelProxy,
+        string? endpointOverride = null,
+        string? settingsPath = null)
+    {
+        InitializeComponent();
+
+        _report = report;
+        _tunnelProxy = tunnelProxy;
+        _endpointOverride = endpointOverride;
+        _settingsPath = settingsPath ?? AppSettings.DefaultPath;
+
+        MaxHeight = SystemParameters.WorkArea.Height - 40;
+
+        var fileName = Path.GetFileName(report.Path);
+        var sizeLabel = FormatSize(report.Path);
+        ArchiveNote.Text = $"Архив {fileName}{sizeLabel} уже сохранён в папке reports.";
+
+        var meta = ReportSender.ExtractMeta(report.Path);
+        var ispNote = string.IsNullOrWhiteSpace(meta.Isp) ? "оператор (без IP)" : $"оператор: {meta.Isp}";
+        PrivacyNote.Text = $"Уйдёт: описание, журналы, маршруты, диагностика, {ispNote}. "
+            + "Ссылки подписок, ключи серверов и домашний IP в отчёт не входят.";
+
+        Closing += OnWindowClosing;
+    }
+
+    protected override System.Windows.Automation.Peers.AutomationPeer OnCreateAutomationPeer() =>
+        WindowAutomation.PeerFor(this);
+
+    private void OnDescriptionChanged(object sender, System.Windows.Controls.TextChangedEventArgs e)
+    {
+        if (_sending || Sent)
+            return;
+
+        SendButton.IsEnabled = !string.IsNullOrWhiteSpace(DescriptionBox.Text);
+    }
+
+    private void OnOpenArchive(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            Process.Start("explorer.exe", $"/select,\"{_report.Path}\"")?.Dispose();
+        }
+        catch (Exception ex)
+        {
+            SayStatus("Не удалось открыть проводник: " + ex.GetBaseException().Message, "Danger");
+        }
+    }
+
+    private async void OnSend(object sender, RoutedEventArgs e)
+    {
+        if (_sending || Sent)
+            return;
+
+        var description = DescriptionBox.Text.Trim();
+        if (description.Length == 0)
+        {
+            SayStatus("Опишите проблему перед отправкой.", "Danger");
+            return;
+        }
+
+        _sending = true;
+        SetInputsEnabled(false);
+        SendButton.Content = "Отправляю…";
+        SayStatus("Отправляю отчёт разработчику…", "Muted");
+
+        _sendCts?.Dispose();
+        _sendCts = new CancellationTokenSource();
+        var token = _sendCts.Token;
+
+        try
+        {
+            var submission = new ReportSubmission(
+                ArchivePath: _report.Path,
+                Description: description,
+                Contact: ContactBox.Text);
+
+            var progress = new Progress<string>(text =>
+            {
+                if (IsLoaded && !token.IsCancellationRequested)
+                    SayStatus(text, "Muted");
+            });
+
+            var result = await Task.Run(
+                () => ReportSender.SendAsync(submission, _tunnelProxy, progress, token, _endpointOverride),
+                token);
+
+            if (!IsLoaded)
+                return;
+
+            OutcomeMessage = result.Message;
+
+            if (result.Sent)
+            {
+                Sent = true;
+                SayStatus(result.Message, "Accent");
+                SendButton.Content = "Отправлено";
+                SendButton.IsEnabled = false;
+                CloseButton.Content = "Закрыть";
+                CloseButton.IsEnabled = true;
+                SavePreferenceIfRequested();
+            }
+            else
+            {
+                SayStatus(result.Message, "Danger");
+                SendButton.Content = "Повторить";
+                SetInputsEnabled(true);
+                SendButton.IsEnabled = !string.IsNullOrWhiteSpace(DescriptionBox.Text);
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            if (IsLoaded)
+            {
+                SayStatus("Отправка отменена.", "Muted");
+                SendButton.Content = "Отправить";
+                SetInputsEnabled(true);
+                SendButton.IsEnabled = !string.IsNullOrWhiteSpace(DescriptionBox.Text);
+            }
+        }
+        catch (Exception ex)
+        {
+            if (IsLoaded)
+            {
+                SayStatus("Ошибка отправки: " + ex.GetBaseException().Message, "Danger");
+                SendButton.Content = "Повторить";
+                SetInputsEnabled(true);
+                SendButton.IsEnabled = !string.IsNullOrWhiteSpace(DescriptionBox.Text);
+            }
+        }
+        finally
+        {
+            _sending = false;
+        }
+    }
+
+    private void OnClose(object sender, RoutedEventArgs e)
+    {
+        SavePreferenceIfRequested();
+        DialogResult = Sent;
+    }
+
+    private void OnWindowClosing(object? sender, System.ComponentModel.CancelEventArgs e)
+    {
+        _sendCts?.Cancel();
+        _sendCts?.Dispose();
+        _sendCts = null;
+        SavePreferenceIfRequested();
+    }
+
+    private void SetInputsEnabled(bool enabled)
+    {
+        DescriptionBox.IsEnabled = enabled;
+        ContactBox.IsEnabled = enabled;
+        SendButton.IsEnabled = enabled;
+    }
+
+    private void SayStatus(string text, string brushKey)
+    {
+        StatusText.Text = text;
+        StatusText.Foreground = (Brush)Application.Current.FindResource(brushKey);
+        StatusText.Visibility = Visibility.Visible;
+    }
+
+    internal void SavePreferenceIfRequested()
+    {
+        if (_preferenceSaved || DontShowAgain.IsChecked != true)
+            return;
+
+        _preferenceSaved = true;
+
+        try
+        {
+            var current = AppSettings.Load(_settingsPath);
+            if (current.OfferReportSend)
+                (current with { OfferReportSend = false }).Save(_settingsPath);
+        }
+        catch (Exception)
+        {
+            // Не удалось сохранить галочку — не мешаем закрытию окна.
+        }
+    }
+
+    private static string FormatSize(string path)
+    {
+        try
+        {
+            var bytes = new FileInfo(path).Length;
+            return bytes switch
+            {
+                >= 1024 * 1024 => $" ({bytes / (1024.0 * 1024.0):0.0} МБ)",
+                >= 1024 => $" ({bytes / 1024.0:0} КБ)",
+                _ => $" ({bytes} Б)",
+            };
+        }
+        catch (IOException)
+        {
+            return string.Empty;
+        }
+    }
+}

@@ -1,5 +1,8 @@
 using System.Diagnostics;
 using System.IO;
+using System.Net;
+using System.Windows;
+using NetZapret.Core;
 using NetZapret.Supervisor;
 
 namespace NetZapret.Gui.Views;
@@ -11,32 +14,37 @@ namespace NetZapret.Gui.Views;
 /// С 11.11 кнопка есть и внизу простой «Главной» («Собрать отчёт для разбора»):
 /// за отчётом приходят, когда что-то не так, и идти за ним в «Диагностику» —
 /// лишний шаг. Сборка и вычистка — в библиотеке (<see cref="SupportReport"/>),
-/// ссылки подписок она находит сама; здесь только запуск в фоне и проводник.
+/// ссылки подписок она находит сама; здесь запуск в фоне, предложение отправить
+/// разработчику (<see cref="ReportSendWindow"/>) и проводник.
 /// </remarks>
 internal static class ReportMaker
 {
     /// <summary>
-    /// Собирает отчёт и показывает его в проводнике.
+    /// Собирает отчёт, при включённой настройке предлагает отправить его разработчику,
+    /// а при отказе (или отключённом окне) показывает архив в проводнике.
     /// </summary>
     /// <returns>Итог словами: где отчёт и что внутри — или почему не собрался.</returns>
-    /// <remarks>
-    /// Проводник открывается с выделенным файлом — чтобы его сразу можно было
-    /// перетащить в чат.
-    /// </remarks>
-    public static async Task<string> MakeAsync()
+    public static async Task<string> MakeAsync(Window? owner = null)
     {
         try
         {
             var result = await Task.Run(() => SupportReport.Create(MainWindow.Version(), machine: true));
+            var offer = await Task.Run(() => AppSettings.Load(AppSettings.DefaultPath).OfferReportSend);
 
-            try
+            if (offer && owner is not null && owner.IsLoaded)
             {
-                Process.Start("explorer.exe", $"/select,\"{result.Path}\"")?.Dispose();
+                var tunnel = await Task.Run(TunnelForReport);
+                var dialog = new ReportSendWindow(result, tunnel)
+                {
+                    Owner = owner,
+                };
+                dialog.ShowDialog();
+
+                if (dialog.Sent && !string.IsNullOrWhiteSpace(dialog.OutcomeMessage))
+                    return dialog.OutcomeMessage;
             }
-            catch (Exception)
-            {
-                // Проводник не открылся — путь назван в итоге, файл на месте.
-            }
+
+            RevealInExplorer(result.Path);
 
             return $"Отчёт готов: {Path.GetFileName(result.Path)} — в папке reports. "
                 + $"Внутри: {string.Join(", ", result.Files)}.";
@@ -44,6 +52,39 @@ internal static class ReportMaker
         catch (Exception ex)
         {
             return "Отчёт не собрался: " + ex.Message;
+        }
+    }
+
+    private static void RevealInExplorer(string path)
+    {
+        try
+        {
+            Process.Start("explorer.exe", $"/select,\"{path}\"")?.Dispose();
+        }
+        catch (Exception)
+        {
+            // Проводник не открылся — путь назван в итоге, файл на месте.
+        }
+    }
+
+    /// <summary>
+    /// Вход работающего туннеля (<c>health-in</c>) для запасной отправки отчёта,
+    /// если воркер недоступен напрямую; <c>null</c> — туннель не поднят.
+    /// </summary>
+    private static IWebProxy? TunnelForReport()
+    {
+        try
+        {
+            var settings = AppSettings.Load(AppSettings.DefaultPath);
+
+            if (!settings.NeedsProxy || !settings.HasTunnelExit || !EngineControl.IsRunning)
+                return null;
+
+            return Proxy.EngineKeys.Current()?.Proxy(Proxy.EnginePorts.CurrentHealthPort());
+        }
+        catch (Exception)
+        {
+            return null;
         }
     }
 }

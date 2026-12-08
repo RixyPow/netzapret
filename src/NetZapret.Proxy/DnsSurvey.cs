@@ -373,7 +373,7 @@ public static class DnsSurvey
     public static int? PhysicalInterface() => Core.PhysicalNetwork.Interface();
 
     /// <summary>Привязывает сокет к адаптеру: исходящие пойдут через него, мимо TUN.</summary>
-    private static void Bind(Socket socket, int? index)
+    internal static void Bind(Socket socket, int? index)
     {
         if (index is not { } value)
             return;

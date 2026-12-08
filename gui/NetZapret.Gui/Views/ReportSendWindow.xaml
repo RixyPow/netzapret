@@ -1,0 +1,106 @@
+<Window x:Class="NetZapret.Gui.Views.ReportSendWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:gui="clr-namespace:NetZapret.Gui"
+        Title="Отправить отчёт разработчику?"
+        Width="600" Height="560" MinWidth="460" MinHeight="440"
+        WindowStartupLocation="CenterOwner"
+        ShowInTaskbar="False"
+        Background="{DynamicResource Backdrop}">
+
+    <!--
+        Всплывающая форма после «Собрать отчёт» (08.12): предлагает отправить
+        собранный архив и описание проблемы разработчику через воркер
+        (с откатом через туннель). Растягивается на любое окно, без MaxWidth.
+    -->
+    <Grid LayoutTransform="{DynamicResource UiScaleTransform}" Margin="24,22,24,22">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="*" />
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
+        </Grid.RowDefinitions>
+
+        <Grid Grid.Row="0">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="Auto" />
+                <ColumnDefinition Width="*" />
+            </Grid.ColumnDefinitions>
+
+            <Border Grid.Column="0" Style="{StaticResource IconTile}" Margin="0,0,14,0" VerticalAlignment="Center">
+                <TextBlock Style="{StaticResource TileGlyph}" Text="&#xE724;" />
+            </Border>
+
+            <StackPanel Grid.Column="1" VerticalAlignment="Center">
+                <TextBlock Text="Хотите отправить отчёт разработчику?" Style="{StaticResource Title}" FontSize="20"
+                           TextWrapping="Wrap" />
+                <TextBlock x:Name="ArchiveNote" Style="{StaticResource Caption}" Margin="0,4,0,0"
+                           TextWrapping="Wrap" />
+            </StackPanel>
+        </Grid>
+
+        <gui:Card Grid.Row="1" Style="{StaticResource Card}" Margin="0,16,0,0">
+            <Grid>
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto" />
+                    <RowDefinition Height="*" MinHeight="96" />
+                    <RowDefinition Height="Auto" />
+                    <RowDefinition Height="Auto" />
+                    <RowDefinition Height="Auto" />
+                </Grid.RowDefinitions>
+
+                <TextBlock Grid.Row="0" Text="Опишите проблему" FontWeight="SemiBold" />
+
+                <TextBox Grid.Row="1" x:Name="DescriptionBox" Margin="0,8,0,0"
+                         AcceptsReturn="True" TextWrapping="Wrap"
+                         VerticalScrollBarVisibility="Auto"
+                         VerticalContentAlignment="Top"
+                         MaxLength="2000"
+                         TextChanged="OnDescriptionChanged"
+                         gui:Hint.Text="Что именно не работает, с какого времени, открывается ли в инкогнито или через другой пресет…" />
+
+                <StackPanel Grid.Row="2" Margin="0,14,0,0">
+                    <TextBlock Text="Контакт для ответа (необязательно)" FontWeight="SemiBold" />
+                    <TextBox x:Name="ContactBox" Margin="0,6,0,0" MaxLength="120"
+                             gui:Hint.Text="@ник в Telegram или GitHub — если нужен ответ" />
+                </StackPanel>
+
+                <Border Grid.Row="3" Height="1" Background="{DynamicResource Border}" Margin="0,14,0,12" />
+
+                <Grid Grid.Row="4">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+
+                    <TextBlock Grid.Column="0" x:Name="PrivacyNote" Style="{StaticResource Caption}"
+                               TextWrapping="Wrap" VerticalAlignment="Center" Margin="0,0,12,0" />
+
+                    <Button Grid.Column="1" x:Name="OpenArchiveButton" Style="{StaticResource Ghost}"
+                            Content="Показать архив" Click="OnOpenArchive" VerticalAlignment="Center" />
+                </Grid>
+            </Grid>
+        </gui:Card>
+
+        <TextBlock Grid.Row="2" x:Name="StatusText" Style="{StaticResource Caption}"
+                   Margin="4,12,4,0" TextWrapping="Wrap" Visibility="Collapsed" />
+
+        <Grid Grid.Row="3" Margin="0,16,0,0">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*" />
+                <ColumnDefinition Width="Auto" />
+            </Grid.ColumnDefinitions>
+
+            <CheckBox Grid.Column="0" x:Name="DontShowAgain" VerticalAlignment="Center" Margin="0,0,12,0"
+                      Content="Не показывать больше"
+                      ToolTip="Включить обратно можно в разделе «Ещё» → «Разбор неисправностей»." />
+
+            <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+                <Button x:Name="CloseButton" Style="{StaticResource Ghost}" Content="Не отправлять"
+                        IsCancel="True" Margin="0,0,8,0" Click="OnClose" />
+                <Button x:Name="SendButton" Style="{StaticResource Primary}" Content="Отправить"
+                        IsEnabled="False" Click="OnSend" />
+            </StackPanel>
+        </Grid>
+    </Grid>
+</Window>

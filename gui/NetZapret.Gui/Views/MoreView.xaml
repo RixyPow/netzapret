@@ -72,6 +72,34 @@
                 </gui:Card>
 
                 <!--
+                    Предложение отправить отчёт разработчику после «Собрать отчёт» (08.12):
+                    если человек отметил «Не показывать больше» в форме, здесь включается обратно.
+                -->
+                <gui:Card Style="{StaticResource Card}" Margin="0,12,0,0">
+                    <Grid>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+
+                        <StackPanel Grid.Column="0" VerticalAlignment="Center" Margin="0,0,16,0">
+                            <StackPanel Orientation="Horizontal">
+                                <TextBlock Text="Предлагать отправить отчёт разработчику" FontWeight="SemiBold" VerticalAlignment="Center" />
+                                <ContentControl Style="{StaticResource Info}" Margin="2,0,0,0"
+                                                Content="После нажатия «Собрать отчёт» открывается окно с описанием проблемы и отправкой архива разработчику. Отправка выполняется только по кнопке «Отправить»; ссылки подписок, ключи и домашний IP в отчёт не входят." />
+                            </StackPanel>
+                        </StackPanel>
+
+                        <TextBlock Grid.Column="1" x:Name="OfferReportSendWord" Style="{StaticResource Caption}"
+                                   VerticalAlignment="Center" Margin="0,0,10,0" />
+
+                        <ToggleButton Grid.Column="2" x:Name="OfferReportSendSwitch" Style="{StaticResource Switch}"
+                                      Click="OnOfferReportSendSwitch" VerticalAlignment="Center" />
+                    </Grid>
+                </gui:Card>
+
+                <!--
                     Автозапуск — здесь с 11.11: на «Главной» он стоял карточкой с 30.09,
                     а включают его один раз. Что он поднимает — режим с «Главной».
                 -->

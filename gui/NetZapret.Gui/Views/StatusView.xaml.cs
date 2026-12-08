@@ -2271,7 +2271,7 @@ public partial class StatusView : UserControl
 
         try
         {
-            var said = await ReportMaker.MakeAsync();
+            var said = await ReportMaker.MakeAsync(Window.GetWindow(this));
 
             if (!IsLoaded)
                 return;

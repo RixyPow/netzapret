@@ -84,6 +84,7 @@ public partial class MoreView : UserControl
 
         ShowUpdates(settings);
         ShowUiAutomation(settings);
+        ShowOfferReportSend(settings);
 
         RootValue.Text = Path.GetFullPath(".");
 
@@ -293,6 +294,36 @@ public partial class MoreView : UserControl
         {
             Status.Text = "Не удалось записать: " + ex.GetBaseException().Message;
             ShowUiAutomation(AppSettings.Load(AppSettings.DefaultPath));
+        }
+    }
+
+    /// <summary>«Предлагать отправить отчёт разработчику» — тумблер и слово рядом.</summary>
+    private void ShowOfferReportSend(AppSettings settings)
+    {
+        OfferReportSendSwitch.IsChecked = settings.OfferReportSend;
+        OfferReportSendWord.Text = settings.OfferReportSend ? "вкл." : "выкл.";
+    }
+
+    private void OnOfferReportSendSwitch(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            var next = AppSettings.Load(AppSettings.DefaultPath) with
+            {
+                OfferReportSend = OfferReportSendSwitch.IsChecked == true,
+            };
+
+            next.Save(AppSettings.DefaultPath);
+            ShowOfferReportSend(next);
+
+            Status.Text = next.OfferReportSend
+                ? "Записано: после сборки отчёта снова будет открываться окно отправки разработчику."
+                : "Записано: окно отправки отчёта отключено — архив будет просто сохраняться в папку reports.";
+        }
+        catch (Exception ex)
+        {
+            Status.Text = "Не удалось записать: " + ex.GetBaseException().Message;
+            ShowOfferReportSend(AppSettings.Load(AppSettings.DefaultPath));
         }
     }
 

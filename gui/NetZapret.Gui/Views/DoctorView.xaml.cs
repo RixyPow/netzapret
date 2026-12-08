@@ -516,7 +516,7 @@ public partial class DoctorView : UserControl
 
         try
         {
-            var text = await ReportMaker.MakeAsync();
+            var text = await ReportMaker.MakeAsync(Window.GetWindow(this));
 
             if (IsLoaded)
                 ReportValue.Text = text;
