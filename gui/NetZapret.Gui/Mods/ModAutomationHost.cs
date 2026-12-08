@@ -129,7 +129,7 @@ internal sealed partial class ModAutomationHost : IModAutomation, IDisposable
             CaptureWidth = s.Capture.ToString(),
             FakeSwaps = s.FakeSwaps.Select(f => new ModFakeSwapInfo(f.Preset, f.Section, f.Slot, f.Blob)).ToList(),
             YoutubeTune = s.Youtube is { } yt
-                ? new ModYoutubeTuneInfo(yt.Nodes, yt.Doubled, yt.FarMs, yt.DropQuic, yt.Summary)
+                ? new ModYoutubeTuneInfo(yt.Nodes, yt.Doubled, yt.FarMs, yt.DropQuic, yt.Summary) { QuicUpgrade = yt.QuicUpgrade }
                 : null,
             DnsVia = s.DnsVia.ToString(),
             DnsServer = s.DnsServer,
@@ -175,6 +175,19 @@ internal sealed partial class ModAutomationHost : IModAutomation, IDisposable
             LearnRobloxServers = s.LearnRobloxServers,
             LearnArcRaidersServers = s.LearnArcRaidersServers,
             LogsEnabled = s.LogsEnabled,
+            TunnelBypassPrograms = TunnelBypassPrograms.Clean(s.TunnelBypassPrograms),
+            WarpCard = s.WarpCardShown,
+            LocalProxyCard = s.LocalProxyCardShown,
+            VerifyTraffic = s.VerifyTraffic,
+            ExitCheckSeconds = s.ExitCheckSeconds,
+            FullCheckMinutes = s.FullCheckMinutes,
+            AutoPickPerEntry = s.AutoPickPerEntry,
+            PingUrl = Ping.UrlOf(s),
+            PingTimeoutSeconds = s.PingTimeoutSeconds,
+            MeasureOnStart = s.MeasureOnStart,
+            RefreshSubscriptionWhenNoLiveExits = s.RefreshSubscriptionWhenNoLiveExits,
+            ServerMemoryDays = s.ServerMemoryDays,
+            OfferReportSend = s.OfferReportSend,
         };
     }
 
@@ -1097,13 +1110,73 @@ internal sealed partial class ModAutomationHost : IModAutomation, IDisposable
     public ModActionResult UpdateSettings(ModSettingsPatch patch)
     {
         var current = AppSettings.Load(AppSettings.DefaultPath);
+        var (updated, changed, applyAdapterDns, clearServerMemory, error) = ApplySettingsPatch(current, patch);
+        if (error is not null || updated is null)
+            return new ModActionResult(false, error ?? "Некорректные параметры настроек.");
+
+        if (changed.Count == 0 && !clearServerMemory)
+            return new ModActionResult(true, "Изменений в настройках не передано.", NeedsRestart: false);
+
+        if (changed.Count > 0)
+        {
+            updated.Save(AppSettings.DefaultPath);
+            _log("обновлены настройки: " + string.Join(", ", changed));
+        }
+
+        string extraNote = string.Empty;
+        if (clearServerMemory)
+        {
+            try
+            {
+                ServerMemory.ClearAll();
+                _log("очищена память замеров серверов");
+                extraNote += " Память замеров серверов очищена.";
+            }
+            catch (Exception ex)
+            {
+                extraNote += " Ошибка очистки памяти замеров: " + ex.GetBaseException().Message;
+            }
+        }
+
+        if (applyAdapterDns)
+        {
+            try
+            {
+                using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+                var dnsRes = AdapterDns.ApplyAsync(updated, cts.Token).GetAwaiter().GetResult();
+                var desc = dnsRes.Describe(updated.AdapterDns);
+                _log("AdapterDns: " + desc);
+                extraNote += " DNS адаптеров: " + desc;
+            }
+            catch (Exception ex)
+            {
+                extraNote += " Ошибка применения AdapterDns: " + ex.GetBaseException().Message;
+            }
+        }
+
+        var summary = changed.Count > 0
+            ? "Настройки сохранены: " + string.Join(", ", changed) + "." + extraNote
+            : extraNote.Trim();
+
+        return new ModActionResult(true, summary, NeedsRestart: true);
+    }
+
+    internal static (AppSettings? Updated, List<string> Changed, bool ApplyAdapterDns, bool ClearServerMemory, string? Error) ApplySettingsPatch(
+        AppSettings current,
+        ModSettingsPatch patch)
+    {
         var updated = current;
         var changed = new List<string>();
+        bool applyAdapterDns = false;
+        bool clearServerMemory = patch.ClearServerMemory == true;
+
+        static (AppSettings?, List<string>, bool, bool, string?) Fail(string message) =>
+            (null, [], false, false, message);
 
         if (!string.IsNullOrWhiteSpace(patch.Mode))
         {
             if (!Enum.TryParse<OperatingMode>(patch.Mode.Trim(), ignoreCase: true, out var parsedMode))
-                return new ModActionResult(false, $"Неизвестный режим «{patch.Mode}». Доступно: Selective, ProxyAll, ProxyStrict, DesyncOnly, Bypass.");
+                return Fail($"Неизвестный режим «{patch.Mode}». Доступно: Selective, ProxyAll, ProxyStrict, DesyncOnly, Bypass.");
 
             updated = updated.With(EngineChoice.FromMode(parsedMode));
             changed.Add($"Mode={parsedMode}");
@@ -1125,7 +1198,7 @@ internal sealed partial class ModAutomationHost : IModAutomation, IDisposable
         {
             var name = patch.PresetName.Trim();
             if (name.Length > 0 && ZapretPaths.FindPreset(name) is null)
-                return new ModActionResult(false, $"Пресет «{name}» не найден.");
+                return Fail($"Пресет «{name}» не найден.");
 
             updated = updated with { PresetName = name.Length == 0 ? null : name };
             changed.Add($"Preset={name}");
@@ -1140,7 +1213,7 @@ internal sealed partial class ModAutomationHost : IModAutomation, IDisposable
         if (!string.IsNullOrWhiteSpace(patch.CaptureWidth))
         {
             if (!Enum.TryParse<CaptureWidth>(patch.CaptureWidth.Trim(), ignoreCase: true, out var cw))
-                return new ModActionResult(false, $"Неизвестная ширина перехвата «{patch.CaptureWidth}». Доступно: Preset, Sites, All.");
+                return Fail($"Неизвестная ширина перехвата «{patch.CaptureWidth}». Доступно: Preset, Sites, All.");
 
             updated = updated with { Capture = cw };
             changed.Add($"Capture={cw}");
@@ -1180,7 +1253,8 @@ internal sealed partial class ModAutomationHost : IModAutomation, IDisposable
             updated = updated with { Youtube = null };
             changed.Add("Youtube=null");
         }
-        else if (patch.YoutubeNodes.HasValue || patch.YoutubeDoubled.HasValue || patch.YoutubeFarMs.HasValue || patch.YoutubeDropQuic.HasValue)
+        else if (patch.YoutubeNodes.HasValue || patch.YoutubeDoubled.HasValue || patch.YoutubeFarMs.HasValue
+            || patch.YoutubeDropQuic.HasValue || patch.YoutubeQuicUpgrade.HasValue)
         {
             var baseYt = updated.Youtube ?? new YoutubeTune();
             updated = updated with
@@ -1191,6 +1265,7 @@ internal sealed partial class ModAutomationHost : IModAutomation, IDisposable
                     Doubled = patch.YoutubeDoubled ?? baseYt.Doubled,
                     FarMs = patch.YoutubeFarMs.HasValue ? Math.Clamp(patch.YoutubeFarMs.Value, 5, 500) : baseYt.FarMs,
                     DropQuic = patch.YoutubeDropQuic ?? baseYt.DropQuic,
+                    QuicUpgrade = patch.YoutubeQuicUpgrade ?? baseYt.QuicUpgrade,
                     Measured = DateTime.Now,
                 },
             };
@@ -1200,7 +1275,7 @@ internal sealed partial class ModAutomationHost : IModAutomation, IDisposable
         if (!string.IsNullOrWhiteSpace(patch.DnsVia))
         {
             if (!Enum.TryParse<DnsRoute>(patch.DnsVia.Trim(), ignoreCase: true, out var route))
-                return new ModActionResult(false, $"Неизвестный путь DNS «{patch.DnsVia}». Доступно: Auto, Direct, Tunnel.");
+                return Fail($"Неизвестный путь DNS «{patch.DnsVia}». Доступно: Auto, Direct, Tunnel.");
 
             updated = updated with { DnsVia = route };
             changed.Add($"DnsVia={route}");
@@ -1210,7 +1285,7 @@ internal sealed partial class ModAutomationHost : IModAutomation, IDisposable
         {
             var addr = patch.DnsServer.Trim();
             if (!IPAddress.TryParse(addr, out _))
-                return new ModActionResult(false, $"DnsServer должен быть IP-адресом, а не «{addr}».");
+                return Fail($"DnsServer должен быть IP-адресом, а не «{addr}».");
 
             updated = updated with { DnsServer = addr, DnsAuto = false };
             changed.Add($"DnsServer={addr}");
@@ -1220,7 +1295,7 @@ internal sealed partial class ModAutomationHost : IModAutomation, IDisposable
         {
             var spare = patch.SpareDnsServer.Trim();
             if (spare.Length > 0 && !IPAddress.TryParse(spare, out _))
-                return new ModActionResult(false, $"SpareDnsServer должен быть IP-адресом или пустой строкой.");
+                return Fail("SpareDnsServer должен быть IP-адресом или пустой строкой.");
 
             updated = updated with { SpareDnsServer = spare.Length == 0 ? null : spare };
             changed.Add($"SpareDns={spare}");
@@ -1247,7 +1322,7 @@ internal sealed partial class ModAutomationHost : IModAutomation, IDisposable
             }
             else
             {
-                return new ModActionResult(false, $"Неизвестный режим DnsCrypt «{key}». Доступно: dnscrypt, anonymized, odoh или пустая строка.");
+                return Fail($"Неизвестный режим DnsCrypt «{key}». Доступно: dnscrypt, anonymized, odoh или пустая строка.");
             }
         }
 
@@ -1261,7 +1336,7 @@ internal sealed partial class ModAutomationHost : IModAutomation, IDisposable
         {
             var routerIp = patch.RouterDnsAddress.Trim();
             if (!IPAddress.TryParse(routerIp, out _))
-                return new ModActionResult(false, $"Некорректный IP роутера «{routerIp}».");
+                return Fail($"Некорректный IP роутера «{routerIp}».");
 
             updated = updated with { RouterDnsAddress = routerIp };
             changed.Add($"RouterDns={routerIp}");
@@ -1273,11 +1348,10 @@ internal sealed partial class ModAutomationHost : IModAutomation, IDisposable
             changed.Add($"DnsLeakGuard={patch.DnsLeakGuard.Value}");
         }
 
-        bool applyAdapterDns = false;
         if (!string.IsNullOrWhiteSpace(patch.AdapterDns))
         {
             if (!TryParseAdapterDnsMode(patch.AdapterDns, out var adapterMode))
-                return new ModActionResult(false, $"Неизвестный режим AdapterDns «{patch.AdapterDns}». Доступно: Keep, Automatic, Resolver.");
+                return Fail($"Неизвестный режим AdapterDns «{patch.AdapterDns}». Доступно: Keep, Automatic, Resolver.");
 
             updated = updated with { AdapterDns = adapterMode };
             changed.Add($"AdapterDns={adapterMode}");
@@ -1307,9 +1381,21 @@ internal sealed partial class ModAutomationHost : IModAutomation, IDisposable
             changed.Add($"PreferredServer={updated.PreferredServer}");
         }
 
+        if (patch.WarpCard.HasValue)
+        {
+            updated = patch.WarpCard.Value
+                ? updated with { WarpCard = true }
+                : updated with { WarpCard = false, WarpEnabled = false };
+            changed.Add($"WarpCard={patch.WarpCard.Value}");
+        }
+
         if (patch.WarpEnabled.HasValue)
         {
-            updated = updated with { WarpEnabled = patch.WarpEnabled.Value };
+            updated = updated with
+            {
+                WarpEnabled = patch.WarpEnabled.Value,
+                WarpCard = patch.WarpEnabled.Value ? true : updated.WarpCard,
+            };
             changed.Add($"Warp={patch.WarpEnabled.Value}");
         }
 
@@ -1343,6 +1429,58 @@ internal sealed partial class ModAutomationHost : IModAutomation, IDisposable
             changed.Add($"HideVpnFromRussianApps={patch.HideVpnFromRussianApps.Value}");
         }
 
+        if (patch.TunnelBypassPrograms is not null)
+        {
+            var cleaned = new List<string>();
+            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var raw in patch.TunnelBypassPrograms)
+            {
+                if (TunnelBypassPrograms.Normalize(raw) is not { } normalized)
+                    return Fail($"«{raw}» не похоже на имя программы (*.exe) для списка «Программы мимо VPN».");
+
+                if (seen.Add(normalized))
+                    cleaned.Add(normalized);
+            }
+
+            updated = updated with { TunnelBypassPrograms = cleaned };
+            changed.Add($"TunnelBypassPrograms=[{cleaned.Count}]");
+        }
+
+        if (patch.AddTunnelBypassPrograms is { Count: > 0 })
+        {
+            var added = new List<string>();
+            foreach (var raw in patch.AddTunnelBypassPrograms)
+            {
+                var next = TunnelBypassPrograms.TryAdd(updated, raw, out var normalized, out bool alreadyExists);
+                if (normalized is null)
+                    return Fail($"«{raw}» не похоже на имя программы (*.exe) для списка «Программы мимо VPN».");
+
+                if (!alreadyExists && next is not null)
+                {
+                    updated = next;
+                    added.Add(normalized);
+                }
+            }
+
+            if (added.Count > 0)
+                changed.Add("TunnelBypassPrograms+=(" + string.Join(", ", added) + ")");
+        }
+
+        if (patch.RemoveTunnelBypassPrograms is { Count: > 0 })
+        {
+            var removed = new List<string>();
+            foreach (var raw in patch.RemoveTunnelBypassPrograms)
+            {
+                var beforeCount = TunnelBypassPrograms.Clean(updated.TunnelBypassPrograms).Count;
+                updated = TunnelBypassPrograms.Remove(updated, raw);
+                if (TunnelBypassPrograms.Clean(updated.TunnelBypassPrograms).Count < beforeCount)
+                    removed.Add(TunnelBypassPrograms.Normalize(raw) ?? raw.Trim());
+            }
+
+            if (removed.Count > 0)
+                changed.Add("TunnelBypassPrograms-=(" + string.Join(", ", removed) + ")");
+        }
+
         if (patch.ReplaceSilentServer.HasValue)
         {
             updated = updated with { ReplaceSilentServer = patch.ReplaceSilentServer.Value };
@@ -1352,7 +1490,7 @@ internal sealed partial class ModAutomationHost : IModAutomation, IDisposable
         if (!string.IsNullOrWhiteSpace(patch.TlsFragment))
         {
             if (!Enum.TryParse<TlsFragment>(patch.TlsFragment.Trim(), ignoreCase: true, out var frag))
-                return new ModActionResult(false, $"Неизвестный режим TlsFragment «{patch.TlsFragment}».");
+                return Fail($"Неизвестный режим TlsFragment «{patch.TlsFragment}». Доступно: Off, Records, Packets.");
 
             updated = updated with { TlsFragment = frag };
             changed.Add($"TlsFragment={frag}");
@@ -1386,6 +1524,98 @@ internal sealed partial class ModAutomationHost : IModAutomation, IDisposable
             changed.Add($"FakeIpMemory={patch.FakeIpMemory.Value}");
         }
 
+        if (patch.VerifyTraffic.HasValue)
+        {
+            updated = updated with { VerifyTraffic = patch.VerifyTraffic.Value };
+            changed.Add($"VerifyTraffic={patch.VerifyTraffic.Value}");
+        }
+
+        if (patch.ExitCheckSeconds.HasValue)
+        {
+            int sec = patch.ExitCheckSeconds.Value;
+            if (sec < 0 || sec > 600 || (sec > 0 && sec < 5))
+                return Fail("ExitCheckSeconds должен быть 0 (выкл.) или в диапазоне 5..600 секунд (типовые: 0, 15, 30, 60, 120).");
+
+            updated = updated with { ExitCheckSeconds = sec };
+            changed.Add($"ExitCheckSeconds={sec}");
+        }
+
+        if (patch.FullCheckMinutes.HasValue)
+        {
+            int min = patch.FullCheckMinutes.Value;
+            if (min < 1 || min > 1440)
+                return Fail("FullCheckMinutes должен быть в диапазоне 1..1440 минут (типовые: 1, 5, 15, 30, 60).");
+
+            updated = updated with { FullCheckMinutes = min };
+            changed.Add($"FullCheckMinutes={min}");
+        }
+
+        if (patch.AutoPickPerEntry.HasValue)
+        {
+            int perEntry = patch.AutoPickPerEntry.Value;
+            if (perEntry < 0 || perEntry > 20)
+                return Fail("AutoPickPerEntry должен быть 0 (все) или в диапазоне 1..20 (типовые: 1, 2, 3, 0).");
+
+            updated = updated with { AutoPickPerEntry = perEntry };
+            changed.Add($"AutoPickPerEntry={perEntry}");
+        }
+
+        if (patch.PingUrl is not null)
+        {
+            var rawUrl = patch.PingUrl.Trim();
+            if (rawUrl.Length == 0 || string.Equals(rawUrl, "cloudflare", StringComparison.OrdinalIgnoreCase))
+            {
+                updated = updated with { PingUrl = null };
+                changed.Add("PingUrl=Cloudflare");
+            }
+            else if (string.Equals(rawUrl, "google", StringComparison.OrdinalIgnoreCase))
+            {
+                updated = updated with { PingUrl = Ping.Google };
+                changed.Add("PingUrl=Google");
+            }
+            else if (Ping.IsUrl(rawUrl))
+            {
+                updated = updated with { PingUrl = string.Equals(rawUrl, Ping.Cloudflare, StringComparison.OrdinalIgnoreCase) ? null : rawUrl };
+                changed.Add($"PingUrl={rawUrl}");
+            }
+            else
+            {
+                return Fail("PingUrl должен быть cloudflare, google, пустой строкой или полным адресом http(s)://… (например http://cp.cloudflare.com/generate_204).");
+            }
+        }
+
+        if (patch.PingTimeoutSeconds.HasValue)
+        {
+            int wait = patch.PingTimeoutSeconds.Value;
+            if (wait < 1 || wait > 30)
+                return Fail("PingTimeoutSeconds должен быть в диапазоне 1..30 секунд (типовые: 2, 3, 5, 10).");
+
+            updated = updated with { PingTimeoutSeconds = wait };
+            changed.Add($"PingTimeoutSeconds={wait}");
+        }
+
+        if (patch.MeasureOnStart.HasValue)
+        {
+            updated = updated with { MeasureOnStart = patch.MeasureOnStart.Value };
+            changed.Add($"MeasureOnStart={patch.MeasureOnStart.Value}");
+        }
+
+        if (patch.RefreshSubscriptionWhenNoLiveExits.HasValue)
+        {
+            updated = updated with { RefreshSubscriptionWhenNoLiveExits = patch.RefreshSubscriptionWhenNoLiveExits.Value };
+            changed.Add($"RefreshSubscriptionWhenNoLiveExits={patch.RefreshSubscriptionWhenNoLiveExits.Value}");
+        }
+
+        if (patch.ServerMemoryDays.HasValue)
+        {
+            int days = patch.ServerMemoryDays.Value;
+            if (days < 0 || days > 365)
+                return Fail("ServerMemoryDays должен быть 0 (не забывать) или в диапазоне 1..365 дней (типовые: 1, 7, 30, 0).");
+
+            updated = updated with { ServerMemoryDays = days };
+            changed.Add($"ServerMemoryDays={days}");
+        }
+
         if (patch.SelectiveRouting.HasValue)
         {
             updated = updated with { SelectiveRouting = patch.SelectiveRouting.Value };
@@ -1398,6 +1628,14 @@ internal sealed partial class ModAutomationHost : IModAutomation, IDisposable
             changed.Add($"DeadPoolToDefault={patch.DeadPoolToDefault.Value}");
         }
 
+        if (patch.LocalProxyCard.HasValue)
+        {
+            updated = patch.LocalProxyCard.Value
+                ? updated with { LocalProxyCard = true }
+                : updated with { LocalProxyCard = false, LocalProxyOn = false };
+            changed.Add($"LocalProxyCard={patch.LocalProxyCard.Value}");
+        }
+
         if (patch.LocalProxyOn.HasValue)
         {
             updated = updated with
@@ -1408,10 +1646,14 @@ internal sealed partial class ModAutomationHost : IModAutomation, IDisposable
             changed.Add($"LocalProxyOn={patch.LocalProxyOn.Value}");
         }
 
-        if (patch.LocalProxyPort is >= 1024 and <= 65535)
+        if (patch.LocalProxyPort.HasValue)
         {
-            updated = updated with { LocalProxyPort = patch.LocalProxyPort.Value };
-            changed.Add($"LocalProxyPort={patch.LocalProxyPort.Value}");
+            int port = patch.LocalProxyPort.Value;
+            if (LocalProxy.Problem(port, updated) is { } problem)
+                return Fail(problem);
+
+            updated = updated with { LocalProxyPort = port };
+            changed.Add($"LocalProxyPort={port}");
         }
 
         if (patch.LocalProxyLan.HasValue)
@@ -1512,30 +1754,13 @@ internal sealed partial class ModAutomationHost : IModAutomation, IDisposable
             changed.Add($"LogsEnabled={patch.LogsEnabled.Value}");
         }
 
-        if (changed.Count == 0)
-            return new ModActionResult(true, "Изменений в настройках не передано.", NeedsRestart: false);
-
-        updated.Save(AppSettings.DefaultPath);
-        _log("обновлены настройки: " + string.Join(", ", changed));
-
-        string adapterNote = string.Empty;
-        if (applyAdapterDns)
+        if (patch.OfferReportSend.HasValue)
         {
-            try
-            {
-                using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
-                var dnsRes = AdapterDns.ApplyAsync(updated, cts.Token).GetAwaiter().GetResult();
-                var desc = dnsRes.Describe(updated.AdapterDns);
-                _log("AdapterDns: " + desc);
-                adapterNote = " DNS адаптеров: " + desc;
-            }
-            catch (Exception ex)
-            {
-                adapterNote = " Ошибка применения AdapterDns: " + ex.GetBaseException().Message;
-            }
+            updated = updated with { OfferReportSend = patch.OfferReportSend.Value };
+            changed.Add($"OfferReportSend={patch.OfferReportSend.Value}");
         }
 
-        return new ModActionResult(true, "Настройки сохранены: " + string.Join(", ", changed) + "." + adapterNote, NeedsRestart: true);
+        return (updated, changed, applyAdapterDns, clearServerMemory, null);
     }
 
     public ModActionResult SaveServerPool(

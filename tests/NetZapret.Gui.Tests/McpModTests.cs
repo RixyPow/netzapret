@@ -1,4 +1,5 @@
 using System.IO;
+using System.IO.Compression;
 using System.Net;
 using System.Net.Http;
 using System.Net.Http.Headers;
@@ -6,7 +7,9 @@ using System.Net.Sockets;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json.Nodes;
+using NetZapret.Core;
 using NetZapret.Core.Mods;
+using NetZapret.Core.Rules;
 using NetZapret.Gui.Mods;
 using NetZapret.ModApi;
 using NetZapret.McpMod;
@@ -28,6 +31,9 @@ public sealed class McpModTests
         public (string ServiceOrList, string Special, string? Pin)? LastSpecialRoute { get; private set; }
         public (string? Host, string? ServiceOrList, bool Telegram)? LastFixExtended { get; private set; }
         public string? LastSavedCustomDns { get; private set; }
+        public (string Description, string? Contact, string? ArchivePath)? LastSentReport { get; private set; }
+        public bool TunnelSettingsRead { get; private set; }
+        public bool ServerMemoryCleared { get; private set; }
         public bool AutoRollbackArmed { get; private set; }
         public bool Confirmed { get; private set; }
         public bool RolledBack { get; private set; }
@@ -255,6 +261,54 @@ public sealed class McpModTests
             LastModAction = (modId, actionId, arguments);
             return Task.FromResult(new ModAutomationActionResult(true, $"invoked {modId}:{actionId}", "{\"ok\":true}"));
         }
+
+        public Task<ModReportSendResult> SendSupportReportAsync(
+            string description,
+            string? contact = null,
+            string? archivePath = null,
+            CancellationToken cancellationToken = default)
+        {
+            LastSentReport = (description, contact, archivePath);
+            return Task.FromResult(new ModReportSendResult(
+                Sent: true,
+                ViaTunnel: false,
+                ArchivePath: archivePath ?? "reports\\netzapret-report-auto.zip",
+                TicketId: "T-20261209-1",
+                Version: "NetZapret 1.8.1",
+                Mode: "Гибрид",
+                Isp: "AS12345 TestISP (RU)",
+                ErrorCodes: "NZ-TLS-01",
+                Message: "Отчёт отправлен разработчику. Номер обращения: T-20261209-1."));
+        }
+
+        public ModTunnelSettingsSnapshot GetTunnelSettings()
+        {
+            TunnelSettingsRead = true;
+            return new ModTunnelSettingsSnapshot
+            {
+                Mode = "Selective",
+                TunnelEnabled = true,
+                TunnelBypassPrograms = ["steam.exe"],
+                TlsFragment = "Records",
+                VerifyTraffic = true,
+                ExitCheckSeconds = 60,
+                FullCheckMinutes = 20,
+                AutoPickPerEntry = 2,
+                PingUrl = Ping.Cloudflare,
+                PingTimeoutSeconds = 5,
+                MeasureOnStart = true,
+                RefreshSubscriptionWhenNoLiveExits = true,
+                ServerMemoryDays = 7,
+                ServerMemoryCount = 12,
+                Notes = [],
+            };
+        }
+
+        public ModActionResult ClearServerMemory()
+        {
+            ServerMemoryCleared = true;
+            return new(true, "memory cleared", NeedsRestart: true);
+        }
     }
 
     [Fact]
@@ -268,12 +322,14 @@ public sealed class McpModTests
         Assert.NotNull(initJson);
         var init = JsonNode.Parse(initJson)!;
         Assert.Equal(McpProtocolHandler.ProtocolVersion, init["result"]!["protocolVersion"]!.GetValue<string>());
-        Assert.Equal("1.1.0", init["result"]!["serverInfo"]!["version"]!.GetValue<string>());
+        Assert.Equal("1.2.0", init["result"]!["serverInfo"]!["version"]!.GetValue<string>());
         var instructions = init["result"]!["instructions"]!.GetValue<string>();
         Assert.Contains("add_program_route", instructions);
         Assert.Contains("VPN всегда последним", instructions);
         Assert.Contains("seqovl-4pda", instructions);
         Assert.Contains("list_mod_actions", instructions);
+        Assert.Contains("manage_tunnel_settings", instructions);
+        Assert.Contains("send_support_report", instructions);
         Assert.Contains("manage_snapshots(action=\"confirm\")", instructions);
         Assert.DoesNotContain("confirm_change", instructions);
 
@@ -282,7 +338,7 @@ public sealed class McpModTests
             .Select(t => t!["name"]!.GetValue<string>())
             .ToHashSet();
 
-        Assert.Equal(57, tools.Count);
+        Assert.Equal(59, tools.Count);
         Assert.Contains("get_status", tools);
         Assert.Contains("add_program_route", tools);
         Assert.Contains("update_program_route", tools);
@@ -314,6 +370,20 @@ public sealed class McpModTests
         Assert.Contains("check_updates", tools);
         Assert.Contains("list_mod_actions", tools);
         Assert.Contains("invoke_mod_action", tools);
+        Assert.Contains("send_support_report", tools);
+        Assert.Contains("manage_tunnel_settings", tools);
+
+        var resJson = await handler.HandleJsonAsync("""{"jsonrpc":"2.0","id":3,"method":"resources/list"}""", CancellationToken.None);
+        var resources = JsonNode.Parse(resJson!)!["result"]!["resources"]!.AsArray()
+            .Select(r => r!["uri"]!.GetValue<string>())
+            .ToHashSet();
+        Assert.Contains("netzapret://tunnel/settings", resources);
+
+        var promptsJson = await handler.HandleJsonAsync("""{"jsonrpc":"2.0","id":4,"method":"prompts/list"}""", CancellationToken.None);
+        var prompts = JsonNode.Parse(promptsJson!)!["result"]!["prompts"]!.AsArray()
+            .Select(p => p!["name"]!.GetValue<string>())
+            .ToHashSet();
+        Assert.Contains("send_bug_report", prompts);
     }
 
     [Fact]
@@ -363,6 +433,7 @@ public sealed class McpModTests
             """{"jsonrpc":"2.0","id":10,"method":"tools/call","params":{"name":"create_support_report","arguments":{}}}""",
             """{"jsonrpc":"2.0","id":10,"method":"tools/call","params":{"name":"manage_route_bundles","arguments":{"action":"export","serviceOrFolder":"Discord"}}}""",
             """{"jsonrpc":"2.0","id":10,"method":"tools/call","params":{"name":"invoke_mod_action","arguments":{"modId":"adblock","actionId":"check_domain","arguments":{"domain":"ads.example.com"}}}}""",
+            """{"jsonrpc":"2.0","id":10,"method":"tools/call","params":{"name":"manage_tunnel_settings","arguments":{"action":"get"}}}""",
         })
         {
             var r = await handler.HandleJsonAsync(readCall, CancellationToken.None);
@@ -384,6 +455,10 @@ public sealed class McpModTests
             """{"jsonrpc":"2.0","id":21,"method":"tools/call","params":{"name":"check_updates","arguments":{"action":"check"}}}""",
             """{"jsonrpc":"2.0","id":22,"method":"tools/call","params":{"name":"check_updates","arguments":{"action":"install_mod","modId":"adblock"}}}""",
             """{"jsonrpc":"2.0","id":23,"method":"tools/call","params":{"name":"invoke_mod_action","arguments":{"modId":"adblock","actionId":"allow_domain","arguments":{"domain":"site.ru"}}}}""",
+            """{"jsonrpc":"2.0","id":24,"method":"tools/call","params":{"name":"send_support_report","arguments":{"description":"YouTube не открывается"}}}""",
+            """{"jsonrpc":"2.0","id":25,"method":"tools/call","params":{"name":"manage_tunnel_settings","arguments":{"action":"update","verifyTraffic":false}}}""",
+            """{"jsonrpc":"2.0","id":26,"method":"tools/call","params":{"name":"manage_tunnel_settings","arguments":{"action":"add_bypass_program","program":"game.exe"}}}""",
+            """{"jsonrpc":"2.0","id":27,"method":"tools/call","params":{"name":"manage_tunnel_settings","arguments":{"action":"clear_server_memory"}}}""",
         })
         {
             var r = await handler.HandleJsonAsync(denied, CancellationToken.None);
@@ -479,6 +554,255 @@ public sealed class McpModTests
             """{"jsonrpc":"2.0","id":11,"method":"tools/call","params":{"name":"check_updates","arguments":{"action":"install_mod","modId":"adblock"}}}""",
             CancellationToken.None);
         Assert.False(JsonNode.Parse(updResp!)!["result"]!["isError"]!.GetValue<bool>());
+
+        // 7. Новые инструменты v1.2.0: отправка отчёта разработчику и полное управление настройками туннеля.
+        var sendResp = await handler.HandleJsonAsync(
+            """{"jsonrpc":"2.0","id":12,"method":"tools/call","params":{"name":"send_support_report","arguments":{"description":"Discord голос не подключается, NZ-TLS-01","contact":"@tester"}}}""",
+            CancellationToken.None);
+        Assert.False(JsonNode.Parse(sendResp!)!["result"]!["isError"]!.GetValue<bool>());
+        Assert.Equal(("Discord голос не подключается, NZ-TLS-01", "@tester", (string?)null), api.LastSentReport);
+        Assert.Contains("T-20261209-1", sendResp);
+
+        var tunGetResp = await handler.HandleJsonAsync(
+            """{"jsonrpc":"2.0","id":13,"method":"tools/call","params":{"name":"manage_tunnel_settings","arguments":{"action":"get"}}}""",
+            CancellationToken.None);
+        Assert.False(JsonNode.Parse(tunGetResp!)!["result"]!["isError"]!.GetValue<bool>());
+        Assert.True(api.TunnelSettingsRead);
+        Assert.Contains("steam.exe", tunGetResp);
+
+        var tunResResp = await handler.HandleJsonAsync(
+            """{"jsonrpc":"2.0","id":14,"method":"resources/read","params":{"uri":"netzapret://tunnel/settings"}}""",
+            CancellationToken.None);
+        Assert.Contains("steam.exe", tunResResp);
+
+        var tunBypassResp = await handler.HandleJsonAsync(
+            """{"jsonrpc":"2.0","id":15,"method":"tools/call","params":{"name":"manage_tunnel_settings","arguments":{"action":"add_bypass_program","program":"valorant.exe"}}}""",
+            CancellationToken.None);
+        Assert.False(JsonNode.Parse(tunBypassResp!)!["result"]!["isError"]!.GetValue<bool>());
+        Assert.Equal(["valorant.exe"], api.LastPatch?.AddTunnelBypassPrograms);
+
+        var tunRemResp = await handler.HandleJsonAsync(
+            """{"jsonrpc":"2.0","id":16,"method":"tools/call","params":{"name":"manage_tunnel_settings","arguments":{"action":"remove_bypass_program","program":"steam.exe"}}}""",
+            CancellationToken.None);
+        Assert.False(JsonNode.Parse(tunRemResp!)!["result"]!["isError"]!.GetValue<bool>());
+        Assert.Equal(["steam.exe"], api.LastPatch?.RemoveTunnelBypassPrograms);
+
+        // Вложенный объект settings + плоские аргументы + автооткат при рискованном tlsFragment.
+        var tunUpdResp = await handler.HandleJsonAsync(
+            """{"jsonrpc":"2.0","id":17,"method":"tools/call","params":{"name":"manage_tunnel_settings","arguments":{"action":"update","tlsFragment":"Packets","settings":{"verifyTraffic":false,"exitCheckSeconds":45,"fullCheckMinutes":30,"autoPickPerEntry":4,"pingUrl":"google","pingTimeoutSeconds":8,"measureOnStart":false,"refreshSubscriptionWhenNoLiveExits":false,"serverMemoryDays":14}}}}""",
+            CancellationToken.None);
+        Assert.False(JsonNode.Parse(tunUpdResp!)!["result"]!["isError"]!.GetValue<bool>());
+        Assert.Equal("Packets", api.LastPatch?.TlsFragment);
+        Assert.False(api.LastPatch?.VerifyTraffic);
+        Assert.Equal(45, api.LastPatch?.ExitCheckSeconds);
+        Assert.Equal(30, api.LastPatch?.FullCheckMinutes);
+        Assert.Equal(4, api.LastPatch?.AutoPickPerEntry);
+        Assert.Equal("google", api.LastPatch?.PingUrl);
+        Assert.Equal(8, api.LastPatch?.PingTimeoutSeconds);
+        Assert.False(api.LastPatch?.MeasureOnStart);
+        Assert.False(api.LastPatch?.RefreshSubscriptionWhenNoLiveExits);
+        Assert.Equal(14, api.LastPatch?.ServerMemoryDays);
+
+        var clearMemResp = await handler.HandleJsonAsync(
+            """{"jsonrpc":"2.0","id":18,"method":"tools/call","params":{"name":"manage_tunnel_settings","arguments":{"action":"clear_server_memory"}}}""",
+            CancellationToken.None);
+        Assert.False(JsonNode.Parse(clearMemResp!)!["result"]!["isError"]!.GetValue<bool>());
+        Assert.True(api.ServerMemoryCleared);
+
+        var promptResp = await handler.HandleJsonAsync(
+            """{"jsonrpc":"2.0","id":19,"method":"prompts/get","params":{"name":"send_bug_report","arguments":{"symptom":"не грузится YouTube"}}}""",
+            CancellationToken.None);
+        Assert.Contains("send_support_report", promptResp);
+        Assert.Contains("не грузится YouTube", promptResp);
+    }
+
+    [Fact]
+    public void AutomationHost_ApplySettingsPatch_ValidatesAndAppliesAllTunnelSettings()
+    {
+        var initial = new AppSettings
+        {
+            Mode = OperatingMode.Selective,
+            WarpCard = true,
+            WarpEnabled = true,
+            LocalProxyCard = true,
+            LocalProxyOn = true,
+            LocalProxyPort = 10808,
+            TelegramProxyPort = 10888,
+            TunnelBypassPrograms = ["steam.exe"],
+        };
+
+        // 1. Обновление всех туннельных параметров, включая обход по программам и пинг.
+        var (updated, changed, _, clearMemory, err) = ModAutomationHost.ApplySettingsPatch(initial, new ModSettingsPatch
+        {
+            AddTunnelBypassPrograms = ["discord.exe", "STEAM.EXE"],
+            RemoveTunnelBypassPrograms = ["steam.exe"],
+            WarpCard = false,
+            LocalProxyCard = false,
+            VerifyTraffic = false,
+            ExitCheckSeconds = 90,
+            FullCheckMinutes = 25,
+            AutoPickPerEntry = 5,
+            PingUrl = "google",
+            PingTimeoutSeconds = 9,
+            MeasureOnStart = false,
+            RefreshSubscriptionWhenNoLiveExits = false,
+            ServerMemoryDays = 21,
+            ClearServerMemory = true,
+            TlsFragment = "Records",
+            RealityMlkem = true,
+            RealityMlkemAuto = false,
+            FakeIpMemory = true,
+            OfferReportSend = false,
+            YoutubeQuicUpgrade = true,
+        });
+
+        Assert.Null(err);
+        Assert.NotNull(updated);
+        Assert.True(clearMemory);
+        Assert.NotEmpty(changed);
+        Assert.Equal(["discord.exe"], updated!.TunnelBypassPrograms);
+        Assert.False(updated.WarpCard);
+        Assert.False(updated.WarpEnabled);
+        Assert.False(updated.LocalProxyCard);
+        Assert.False(updated.LocalProxyOn);
+        Assert.False(updated.VerifyTraffic);
+        Assert.Equal(90, updated.ExitCheckSeconds);
+        Assert.Equal(25, updated.FullCheckMinutes);
+        Assert.Equal(5, updated.AutoPickPerEntry);
+        Assert.Equal(Ping.Google, updated.PingUrl);
+        Assert.Equal(9, updated.PingTimeoutSeconds);
+        Assert.False(updated.MeasureOnStart);
+        Assert.False(updated.RefreshSubscriptionWhenNoLiveExits);
+        Assert.Equal(21, updated.ServerMemoryDays);
+        Assert.Equal(TlsFragment.Records, updated.TlsFragment);
+        Assert.True(updated.RealityMlkem);
+        Assert.False(updated.RealityMlkemAuto);
+        Assert.True(updated.FakeIpMemory);
+        Assert.False(updated.OfferReportSend);
+        Assert.True(updated.Youtube?.QuicUpgrade);
+
+        // 2. Замена и полная очистка списка программ мимо туннеля + сброс PingUrl.
+        var (cleared, _, _, _, err2) = ModAutomationHost.ApplySettingsPatch(updated, new ModSettingsPatch
+        {
+            TunnelBypassPrograms = [],
+            PingUrl = string.Empty,
+        });
+        Assert.Null(err2);
+        Assert.Empty(cleared!.TunnelBypassPrograms);
+        Assert.Null(cleared.PingUrl);
+
+        // 3. Проверки валидации: некорректное имя программы, диапазон, URL, конфликт порта прокси.
+        Assert.NotNull(ModAutomationHost.ApplySettingsPatch(initial, new ModSettingsPatch { AddTunnelBypassPrograms = ["not-a-program"] }).Error);
+        Assert.NotNull(ModAutomationHost.ApplySettingsPatch(initial, new ModSettingsPatch { ExitCheckSeconds = 3 }).Error);
+        Assert.NotNull(ModAutomationHost.ApplySettingsPatch(initial, new ModSettingsPatch { FullCheckMinutes = 0 }).Error);
+        Assert.NotNull(ModAutomationHost.ApplySettingsPatch(initial, new ModSettingsPatch { AutoPickPerEntry = 99 }).Error);
+        Assert.NotNull(ModAutomationHost.ApplySettingsPatch(initial, new ModSettingsPatch { PingTimeoutSeconds = 0 }).Error);
+        Assert.NotNull(ModAutomationHost.ApplySettingsPatch(initial, new ModSettingsPatch { PingUrl = "ftp://bad.invalid" }).Error);
+        Assert.NotNull(ModAutomationHost.ApplySettingsPatch(initial, new ModSettingsPatch { ServerMemoryDays = 400 }).Error);
+        Assert.NotNull(ModAutomationHost.ApplySettingsPatch(initial, new ModSettingsPatch { LocalProxyPort = 10888 }).Error);
+
+        // 4. Снимок туннеля формирует контекстные предупреждения (как окно «Настройки туннеля»).
+        var snap = ModAutomationHost.BuildTunnelSettingsSnapshot(
+            initial with { Mode = OperatingMode.ProxyStrict, ReplaceSilentServer = true, ExitCheckSeconds = 0, SelectiveRouting = true, WarpEnabled = true, HybridProxyOnly = true },
+            memoryCount: 7);
+        Assert.Equal(7, snap.ServerMemoryCount);
+        Assert.Contains(snap.Notes, n => n.Contains("Программы мимо VPN", StringComparison.Ordinal));
+        Assert.Contains(snap.Notes, n => n.Contains("Selective Routing", StringComparison.Ordinal));
+        Assert.Contains(snap.Notes, n => n.Contains("ExitCheckSeconds", StringComparison.Ordinal));
+        Assert.Contains(snap.Notes, n => n.Contains("VPN только через прокси", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task AutomationHost_SendSupportReport_ValidatesPathsScrubsSecretsAndPostsToEndpoint()
+    {
+        var tempReports = Path.Combine(Path.GetTempPath(), "nz-mcp-report-test-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tempReports);
+        var outsideFile = Path.Combine(Path.GetTempPath(), "nz-outside-" + Guid.NewGuid().ToString("N") + ".zip");
+
+        int port = FindFreeLoopbackPort();
+        var endpointUrl = $"http://127.0.0.1:{port}/report";
+        using var listener = new HttpListener();
+        listener.Prefixes.Add($"http://127.0.0.1:{port}/");
+        listener.Start();
+
+        string? receivedBody = null;
+        string? receivedClientHeader = null;
+        var serverTask = Task.Run(async () =>
+        {
+            var ctx = await listener.GetContextAsync();
+            receivedClientHeader = ctx.Request.Headers["X-NetZapret-Client"];
+            using (var reader = new StreamReader(ctx.Request.InputStream, Encoding.UTF8))
+                receivedBody = await reader.ReadToEndAsync();
+
+            var bytes = Encoding.UTF8.GetBytes("""{"id":"NZ-RPT-42"}""");
+            ctx.Response.StatusCode = 200;
+            ctx.Response.ContentType = "application/json";
+            await ctx.Response.OutputStream.WriteAsync(bytes);
+            ctx.Response.Close();
+        });
+
+        try
+        {
+            var validArchive = Path.Combine(tempReports, "netzapret-report-20261209-120000.zip");
+            using (var zip = ZipFile.Open(validArchive, ZipArchiveMode.Create))
+            {
+                using (var sw = new StreamWriter(zip.CreateEntry("summary.txt").Open(), Encoding.UTF8))
+                    sw.WriteLine("NetZapret 1.8.1\nРежим: Гибрид\nОператор: AS12345 ExampleNet (RU)");
+                using (var sw = new StreamWriter(zip.CreateEntry("errors.txt").Open(), Encoding.UTF8))
+                    sw.WriteLine("Код ошибки: NZ-TEST-01");
+            }
+
+            File.Copy(validArchive, outsideFile, overwrite: true);
+            var wrongNameInReports = Path.Combine(tempReports, "secret-backup.zip");
+            File.Copy(validArchive, wrongNameInReports, overwrite: true);
+
+            using var host = new ModAutomationHost(_ => { })
+            {
+                ReportEndpointOverride = endpointUrl,
+                ReportsDirectoryOverride = tempReports,
+            };
+
+            // 1. Пустое описание отклоняется до сетевого запроса.
+            var emptyRes = await host.SendSupportReportAsync("   ", archivePath: Path.GetFileName(validArchive));
+            Assert.False(emptyRes.Sent);
+
+            // 2. Файл вне папки reports\ и файл с не-отчётным именем отклоняются.
+            var outsideRes = await host.SendSupportReportAsync("Тест", archivePath: outsideFile);
+            Assert.False(outsideRes.Sent);
+            Assert.Contains("netzapret-report-*.zip", outsideRes.Message);
+
+            var traversalRes = await host.SendSupportReportAsync("Тест", archivePath: "..\\config\\subscriptions.json");
+            Assert.False(traversalRes.Sent);
+
+            var wrongNameRes = await host.SendSupportReportAsync("Тест", archivePath: "secret-backup.zip");
+            Assert.False(wrongNameRes.Sent);
+
+            // 3. Корректный архив отправляется, а секрет из описания затирается до отправки.
+            var okRes = await host.SendSupportReportAsync(
+                description: "Не открывается сайт. Ключ vless://11111111-2222-3333-4444-555555555555@1.2.3.4:443?pbk=secret#tag",
+                contact: "@devtest",
+                archivePath: Path.GetFileName(validArchive));
+
+            await serverTask.WaitAsync(TimeSpan.FromSeconds(5));
+
+            Assert.True(okRes.Sent, okRes.Message);
+            Assert.False(okRes.ViaTunnel);
+            Assert.Equal("NZ-RPT-42", okRes.TicketId);
+            Assert.Equal("NZ-TEST-01", okRes.ErrorCodes);
+            Assert.Equal("1", receivedClientHeader);
+            Assert.NotNull(receivedBody);
+            Assert.Contains("Не открывается сайт", receivedBody);
+            Assert.Contains("@devtest", receivedBody);
+            Assert.Contains("NZ-TEST-01", receivedBody);
+            Assert.DoesNotContain("11111111-2222-3333-4444-555555555555", receivedBody);
+            Assert.DoesNotContain("vless://", receivedBody);
+        }
+        finally
+        {
+            listener.Stop();
+            try { Directory.Delete(tempReports, recursive: true); } catch { }
+            try { File.Delete(outsideFile); } catch { }
+        }
     }
 
     [Fact]
@@ -556,7 +880,7 @@ public sealed class McpModTests
     {
         var root = FindRepoRoot();
         var catalogPath = Path.Combine(root, "mods", "catalog.json");
-        var archivePath = Path.Combine(root, "docs", "mods", "mcp-1.1.0.nzmod");
+        var archivePath = Path.Combine(root, "docs", "mods", "mcp-1.2.0.nzmod");
 
         Assert.True(File.Exists(catalogPath));
         Assert.True(File.Exists(archivePath));
@@ -564,7 +888,7 @@ public sealed class McpModTests
         var mods = ModsCatalog.Parse(File.ReadAllText(catalogPath, Encoding.UTF8));
         var mcp = Assert.Single(mods, m => m.Id == "mcp");
 
-        Assert.Equal("1.1.0", mcp.Version);
+        Assert.Equal("1.2.0", mcp.Version);
         Assert.Equal(ModTrust.Official, mcp.Trust);
         Assert.Equal(ModManifest.CurrentApiVersion, mcp.ApiVersion);
         Assert.Equal("\uE99A", mcp.Icon);

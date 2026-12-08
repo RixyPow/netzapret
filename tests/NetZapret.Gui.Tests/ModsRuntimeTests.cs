@@ -1188,7 +1188,7 @@ public sealed class ModsRuntimeTests
         try
         {
             var root = FindRepoRoot();
-            var archivePath = Path.Combine(root, "docs", "mods", "mcp-1.1.0.nzmod");
+            var archivePath = Path.Combine(root, "docs", "mods", "mcp-1.2.0.nzmod");
             Assert.True(File.Exists(archivePath), $"Не найден архив мода: {archivePath}");
 
             var modsDir = Path.Combine(temp, "mods");
@@ -1214,6 +1214,14 @@ public sealed class ModsRuntimeTests
 
                 var installed = runtime.InstallFromFile(archivePath);
                 Assert.True(installed.Ok, installed.Message);
+
+                // Проверяем, что ModLoadContext всегда отдаёт контракт хоста даже для старых
+                // модов эпохи 1.7.0–1.7.2 со ссылкой на AssemblyVersion=1.7.2.0.
+                var installedDll = Path.Combine(modsDir, "mcp", "NetZapret.McpMod.dll");
+                var compatCtx = new ModLoadContext("mcp-compat-check", installedDll);
+                var legacyResolved = compatCtx.LoadFromAssemblyName(
+                    new System.Reflection.AssemblyName("NetZapret.ModApi, Version=1.7.2.0, Culture=neutral, PublicKeyToken=null"));
+                Assert.Same(typeof(IMod).Assembly, legacyResolved);
 
                 var enabled = runtime.Enable("mcp", confirmedByUser: true);
                 Assert.True(enabled.Ok, enabled.Message);

@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.IO;
+using System.Net;
 using System.Text;
 using System.Text.RegularExpressions;
 using NetZapret.Core;
@@ -19,6 +20,16 @@ internal sealed partial class ModAutomationHost
     private static readonly Regex HostsBackupNamePattern = new(
         @"^hosts\.netzapret-\d{8}-\d{6}(-\d+)?\.bak$",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled);
+
+    private static readonly Regex SupportReportNamePattern = new(
+        @"^netzapret-report-[A-Za-z0-9._-]+\.zip$",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled);
+
+    /// <summary>Переопределение URL приёмника отчётов для модульных тестов.</summary>
+    internal string? ReportEndpointOverride { get; set; }
+
+    /// <summary>Переопределение каталога отчётов для модульных тестов.</summary>
+    internal string? ReportsDirectoryOverride { get; set; }
 
     // -------------------------------------------------------------------------
     // Свои DNS-резолверы и DoH-посредники
@@ -886,6 +897,283 @@ internal sealed partial class ModAutomationHost
             actionId.Trim(),
             arguments ?? new Dictionary<string, string?>(StringComparer.OrdinalIgnoreCase),
             cancellationToken);
+    }
+
+    // -------------------------------------------------------------------------
+    // Отправка отчёта разработчику и сводка настроек туннеля (1.8.1+)
+    // -------------------------------------------------------------------------
+
+    public async Task<ModReportSendResult> SendSupportReportAsync(
+        string description,
+        string? contact = null,
+        string? archivePath = null,
+        CancellationToken cancellationToken = default)
+    {
+        var cleanDesc = LogSecrets.Scrub(description ?? string.Empty).Trim();
+        if (cleanDesc.Length == 0)
+        {
+            return new ModReportSendResult(
+                false,
+                false,
+                archivePath,
+                null,
+                null,
+                null,
+                null,
+                null,
+                "Опишите проблему хотя бы в нескольких словах (что не работает, какие симптомы и что уже пробовали).");
+        }
+
+        var cleanContact = string.IsNullOrWhiteSpace(contact)
+            ? null
+            : LogSecrets.Scrub(contact).Trim();
+
+        var reportsDir = Path.GetFullPath(ReportsDirectoryOverride ?? SupportReport.DefaultDirectory);
+        string targetArchive;
+
+        if (string.IsNullOrWhiteSpace(archivePath))
+        {
+            var created = await CreateSupportReportAsync(cancellationToken).ConfigureAwait(false);
+            if (!created.Ok || string.IsNullOrWhiteSpace(created.ArchivePath))
+            {
+                return new ModReportSendResult(
+                    false,
+                    false,
+                    null,
+                    null,
+                    null,
+                    null,
+                    null,
+                    null,
+                    created.Message);
+            }
+
+            targetArchive = created.ArchivePath;
+        }
+        else
+        {
+            var raw = archivePath.Trim();
+            string resolved;
+            try
+            {
+                resolved = Path.IsPathRooted(raw)
+                    ? Path.GetFullPath(raw)
+                    : raw.IndexOfAny(['/', '\\']) < 0
+                        ? Path.GetFullPath(Path.Combine(reportsDir, raw))
+                        : Path.GetFullPath(raw);
+            }
+            catch (Exception)
+            {
+                return new ModReportSendResult(false, false, raw, null, null, null, null, null, "Некорректный путь к файлу отчёта.");
+            }
+
+            var normalizedReportsDir = reportsDir.TrimEnd(Path.DirectorySeparatorChar);
+            var resolvedDir = Path.GetDirectoryName(resolved)?.TrimEnd(Path.DirectorySeparatorChar);
+            var fileName = Path.GetFileName(resolved);
+
+            // Защита от утечки произвольных файлов: разрешаем отправлять только архивы отчётов
+            // NetZapret из папки reports\ (они уже очищены от ссылок подписок и ключей).
+            if (!string.Equals(resolvedDir, normalizedReportsDir, StringComparison.OrdinalIgnoreCase)
+                || !SupportReportNamePattern.IsMatch(fileName))
+            {
+                return new ModReportSendResult(
+                    false,
+                    false,
+                    null,
+                    null,
+                    null,
+                    null,
+                    null,
+                    null,
+                    "Отправлять можно только очищенные архивы netzapret-report-*.zip из папки reports\\.");
+            }
+
+            if (!File.Exists(resolved))
+            {
+                return new ModReportSendResult(
+                    false,
+                    false,
+                    resolved,
+                    null,
+                    null,
+                    null,
+                    null,
+                    null,
+                    $"Архив отчёта «{fileName}» не найден в папке reports\\.");
+            }
+
+            targetArchive = resolved;
+        }
+
+        var meta = ReportSender.ExtractMeta(targetArchive);
+        var tunnelProxy = BuildTunnelProxyForReport();
+
+        try
+        {
+            var sent = await ReportSender.SendAsync(
+                new ReportSubmission(
+                    ArchivePath: targetArchive,
+                    Description: cleanDesc,
+                    Contact: cleanContact,
+                    Version: meta.Version,
+                    Mode: meta.Mode,
+                    Isp: meta.Isp,
+                    ErrorCodes: meta.ErrorCodes),
+                tunnelProxy: tunnelProxy,
+                progress: null,
+                cancellationToken: cancellationToken,
+                endpoint: ReportEndpointOverride).ConfigureAwait(false);
+
+            _log(sent.Sent
+                ? $"отчёт поддержки отправлен разработчику ({Path.GetFileName(targetArchive)}, ticket={sent.TicketId ?? "нет"}, viaTunnel={sent.ViaTunnel})"
+                : $"отправка отчёта поддержки не удалась ({Path.GetFileName(targetArchive)}): {LogSecrets.Scrub(sent.Message)}");
+
+            return new ModReportSendResult(
+                sent.Sent,
+                sent.ViaTunnel,
+                targetArchive,
+                sent.TicketId,
+                meta.Version,
+                meta.Mode,
+                meta.Isp,
+                meta.ErrorCodes,
+                LogSecrets.Scrub(sent.Message));
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            var msg = "Не удалось отправить отчёт разработчику: " + LogSecrets.Scrub(ex.GetBaseException().Message);
+            _log(msg);
+            return new ModReportSendResult(false, false, targetArchive, null, meta.Version, meta.Mode, meta.Isp, meta.ErrorCodes, msg);
+        }
+    }
+
+    public ModTunnelSettingsSnapshot GetTunnelSettings()
+    {
+        var s = AppSettings.Load(AppSettings.DefaultPath);
+        int memoryCount = 0;
+        DateTimeOffset? oldest = null;
+
+        try
+        {
+            var cache = ServerHealthCache.Load();
+            memoryCount = cache.Count;
+            oldest = cache.OldestCheck();
+        }
+        catch (Exception)
+        {
+        }
+
+        return BuildTunnelSettingsSnapshot(s, memoryCount, oldest);
+    }
+
+    internal static ModTunnelSettingsSnapshot BuildTunnelSettingsSnapshot(
+        AppSettings s,
+        int memoryCount = 0,
+        DateTimeOffset? oldestCheckUtc = null)
+    {
+        var engines = s.Engines;
+        var bypassPrograms = TunnelBypassPrograms.Clean(s.TunnelBypassPrograms);
+        bool selective = s.SelectiveRouting == true;
+        var notes = new List<string>();
+
+        if (!engines.Tunnel)
+            notes.Add("Туннель сейчас выключен — настройки туннеля и «Программы мимо VPN» вступят в силу при включении туннеля.");
+
+        if (engines.IgnoreExclusions)
+        {
+            if (s.HideVpnFromRussianApps)
+                notes.Add("«Прятать VPN от российских приложений» не действует при включённом «Игнорировать исключения».");
+            if (bypassPrograms.Count > 0)
+                notes.Add("«Программы мимо VPN» не действуют при включённом «Игнорировать исключения».");
+        }
+
+        if (selective && s.WarpEnabled)
+            notes.Add("Selective Routing (пулы серверов) не действует при включённом Cloudflare WARP.");
+
+        if (s.ReplaceSilentServer && s.ExitCheckSeconds <= 0)
+            notes.Add("«Замена выбранному серверу» не сработает, пока «Проверять подключённый сервер» (ExitCheckSeconds) выключена (0).");
+
+        if (s.HybridProxyOnly && !s.HybridProxyOnlyActive)
+            notes.Add("«VPN только через прокси» сейчас не действует (нужен режим «Гибрид» и включённый локальный прокси).");
+
+        return new ModTunnelSettingsSnapshot
+        {
+            Mode = s.Mode.ToString(),
+            TunnelEnabled = engines.Tunnel,
+            IgnoreExclusions = engines.IgnoreExclusions,
+            HideVpnFromRussianApps = s.HideVpnFromRussianApps,
+            SelectiveRouting = selective,
+            TunnelBypassPrograms = bypassPrograms,
+            PreferredServer = s.PreferredServer,
+            WarpEnabled = s.WarpEnabled,
+            WarpCard = s.WarpCardShown,
+            LocalProxyCard = s.LocalProxyCardShown,
+            LocalProxyOn = s.LocalProxyOn,
+            LocalProxyPort = s.LocalProxyPort,
+            LocalProxyLan = s.LocalProxyLan,
+            LocalProxyPool = s.LocalProxyPool,
+            HybridProxyOnly = s.HybridProxyOnly,
+            ReplaceSilentServer = s.ReplaceSilentServer,
+            DeadPoolToDefault = s.DeadPoolToDefault,
+            BypassWhenTunnelDead = s.BypassWhenTunnelDead,
+            KillSwitch = s.KillSwitch,
+            ForeignExitsOnly = s.ForeignExitsOnly,
+            StableFirst = s.StableFirst,
+            TlsFragment = s.TlsFragment.ToString(),
+            RealityMlkemAuto = s.RealityMlkemAuto,
+            RealityMlkem = s.RealityMlkem,
+            FakeIpMemory = s.FakeIpMemory,
+            VerifyTraffic = s.VerifyTraffic,
+            ExitCheckSeconds = s.ExitCheckSeconds,
+            FullCheckMinutes = s.FullCheckMinutes,
+            AutoPickPerEntry = s.AutoPickPerEntry,
+            PingUrl = Ping.UrlOf(s),
+            PingTimeoutSeconds = s.PingTimeoutSeconds,
+            MeasureOnStart = s.MeasureOnStart,
+            RefreshSubscriptionWhenNoLiveExits = s.RefreshSubscriptionWhenNoLiveExits,
+            ServerMemoryDays = s.ServerMemoryDays,
+            ServerMemoryCount = memoryCount,
+            ServerMemoryOldestCheckUtc = oldestCheckUtc,
+            Pools = s.Pools.Select(p => new ModServerPoolInfo(p.Id, p.Name, p.Servers, p.Preferred)).ToList(),
+            Notes = notes,
+        };
+    }
+
+    public ModActionResult ClearServerMemory()
+    {
+        try
+        {
+            ServerMemory.ClearAll();
+            _log("очищена память замеров серверов");
+            return new ModActionResult(
+                true,
+                "Память замеров серверов очищена: задержки появятся со следующим замером, нестабильные вернутся в автоподбор при следующем запуске движков.",
+                NeedsRestart: true);
+        }
+        catch (Exception ex)
+        {
+            return new ModActionResult(false, "Не удалось очистить память замеров: " + ex.GetBaseException().Message);
+        }
+    }
+
+    private static IWebProxy? BuildTunnelProxyForReport()
+    {
+        try
+        {
+            var settings = AppSettings.Load(AppSettings.DefaultPath);
+            if (!settings.NeedsProxy || !settings.HasTunnelExit || !EngineControl.IsRunning)
+                return null;
+
+            return EngineKeys.Current()?.Proxy(EnginePorts.CurrentHealthPort());
+        }
+        catch (Exception)
+        {
+            return null;
+        }
     }
 
     // -------------------------------------------------------------------------

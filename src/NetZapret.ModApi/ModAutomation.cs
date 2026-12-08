@@ -111,7 +111,11 @@ public sealed record ModYoutubeTuneInfo(
     bool Doubled,
     int FarMs,
     bool DropQuic,
-    string? Summary);
+    string? Summary)
+{
+    /// <summary>Усиление QUIC к YouTube (<c>quic_upgrade</c>).</summary>
+    public bool QuicUpgrade { get; init; }
+}
 
 /// <summary>Пул серверов Selective Routing.</summary>
 public sealed record ModServerPoolInfo(
@@ -283,6 +287,45 @@ public sealed record ModSettingsSnapshot
 
     /// <summary>Ведутся ли журналы движков.</summary>
     public bool LogsEnabled { get; init; }
+
+    /// <summary>Программы, чей трафик в <c>sing-box</c> идёт напрямую мимо VPN (<c>process_name → direct</c>).</summary>
+    public IReadOnlyList<string> TunnelBypassPrograms { get; init; } = [];
+
+    /// <summary>Показана ли карточка Cloudflare WARP на вкладке VPN.</summary>
+    public bool WarpCard { get; init; } = true;
+
+    /// <summary>Показана ли карточка локального прокси на вкладке VPN.</summary>
+    public bool LocalProxyCard { get; init; }
+
+    /// <summary>Проверять ли реальный проход трафика через туннель (а не только открытость порта).</summary>
+    public bool VerifyTraffic { get; init; }
+
+    /// <summary>Интервал проверки подключённого сервера сторожем, секунды (0 — не проверять).</summary>
+    public int ExitCheckSeconds { get; init; } = 30;
+
+    /// <summary>Интервал общего замера серверов автоподбора, минуты.</summary>
+    public int FullCheckMinutes { get; init; } = 5;
+
+    /// <summary>Сколько серверов с одного входа (адрес:порт) берёт автоподбор (0 — все).</summary>
+    public int AutoPickPerEntry { get; init; } = 2;
+
+    /// <summary>Адрес URL для проверки серверов (<c>PingUrl</c>, по умолчанию Cloudflare).</summary>
+    public string PingUrl { get; init; } = "http://cp.cloudflare.com/generate_204";
+
+    /// <summary>Сколько секунд замер ждёт ответа сервера.</summary>
+    public int PingTimeoutSeconds { get; init; } = 5;
+
+    /// <summary>Замерять ли все серверы автоматически при запуске программы.</summary>
+    public bool MeasureOnStart { get; init; }
+
+    /// <summary>Перечитывать ли подписку автоматически, когда не осталось живых серверов.</summary>
+    public bool RefreshSubscriptionWhenNoLiveExits { get; init; }
+
+    /// <summary>Забывать проверки серверов старше указанного числа дней (0 — не забывать).</summary>
+    public int ServerMemoryDays { get; init; } = 7;
+
+    /// <summary>Предлагать ли отправку собранного отчёта разработчику в окне.</summary>
+    public bool OfferReportSend { get; init; } = true;
 }
 
 /// <summary>
@@ -331,6 +374,9 @@ public sealed record ModSettingsPatch
 
     /// <summary>Выбрасывать QUIC к узлам видео YouTube.</summary>
     public bool? YoutubeDropQuic { get; init; }
+
+    /// <summary>Усиление QUIC к YouTube (<c>quic_upgrade</c>).</summary>
+    public bool? YoutubeQuicUpgrade { get; init; }
 
     /// <summary>Сбросить автонастройку YouTube целиком.</summary>
     public bool? ClearYoutubeTune { get; init; }
@@ -463,6 +509,54 @@ public sealed record ModSettingsPatch
 
     /// <summary>Вести ли журналы движков.</summary>
     public bool? LogsEnabled { get; init; }
+
+    /// <summary>Полностью заменить список программ мимо VPN (<c>TunnelBypassPrograms</c>, имена <c>*.exe</c>).</summary>
+    public IReadOnlyList<string>? TunnelBypassPrograms { get; init; }
+
+    /// <summary>Добавить программы (<c>*.exe</c>) в список «Программы мимо VPN».</summary>
+    public IReadOnlyList<string>? AddTunnelBypassPrograms { get; init; }
+
+    /// <summary>Убрать программы (<c>*.exe</c>) из списка «Программы мимо VPN».</summary>
+    public IReadOnlyList<string>? RemoveTunnelBypassPrograms { get; init; }
+
+    /// <summary>Показать/спрятать карточку Cloudflare WARP на вкладке VPN (при <c>false</c> также выключает WARP).</summary>
+    public bool? WarpCard { get; init; }
+
+    /// <summary>Показать/спрятать карточку локального прокси на вкладке VPN (при <c>false</c> также выключает прокси).</summary>
+    public bool? LocalProxyCard { get; init; }
+
+    /// <summary>Проверять ли реальный проход трафика через туннель.</summary>
+    public bool? VerifyTraffic { get; init; }
+
+    /// <summary>Интервал проверки подключённого сервера сторожем, секунды (0 — выкл., 5..600).</summary>
+    public int? ExitCheckSeconds { get; init; }
+
+    /// <summary>Интервал общего замера серверов автоподбора, минуты (1..1440).</summary>
+    public int? FullCheckMinutes { get; init; }
+
+    /// <summary>Сколько серверов с одного входа берёт автоподбор (0 — все, 1..20).</summary>
+    public int? AutoPickPerEntry { get; init; }
+
+    /// <summary>Адрес проверки серверов (<c>cloudflare</c>, <c>google</c>, пустая строка для сброса, либо URL <c>http(s)://…</c>).</summary>
+    public string? PingUrl { get; init; }
+
+    /// <summary>Сколько секунд замер ждёт ответа сервера (1..30).</summary>
+    public int? PingTimeoutSeconds { get; init; }
+
+    /// <summary>Замерять ли все серверы автоматически при запуске программы.</summary>
+    public bool? MeasureOnStart { get; init; }
+
+    /// <summary>Перечитывать ли подписку при отсутствии живых выходов.</summary>
+    public bool? RefreshSubscriptionWhenNoLiveExits { get; init; }
+
+    /// <summary>Забывать проверки серверов старше указанного числа дней (0 — не забывать, 1..365).</summary>
+    public int? ServerMemoryDays { get; init; }
+
+    /// <summary>Очистить всю память замеров серверов (<c>ServerMemory.ClearAll</c>).</summary>
+    public bool? ClearServerMemory { get; init; }
+
+    /// <summary>Предлагать ли отправку собранного отчёта разработчику в окне.</summary>
+    public bool? OfferReportSend { get; init; }
 }
 
 /// <summary>Сведения об одном пресете winws2.</summary>
@@ -1491,6 +1585,27 @@ public interface IModAutomation
         IReadOnlyDictionary<string, string?> arguments,
         CancellationToken cancellationToken = default) =>
         Task.FromResult(new ModAutomationActionResult(false, "Не поддерживается этой версией хоста."));
+
+    // --- Отправка отчёта разработчику и сводка настроек туннеля (1.8.1+) ---
+
+    /// <summary>
+    /// Собирает (либо использует существующий в <c>reports\</c>) очищенный архив поддержки и отправляет его
+    /// разработчику через штатный <c>ReportSender</c> вместе с описанием проблемы и необязательным контактом.
+    /// </summary>
+    Task<ModReportSendResult> SendSupportReportAsync(
+        string description,
+        string? contact = null,
+        string? archivePath = null,
+        CancellationToken cancellationToken = default) =>
+        Task.FromResult(new ModReportSendResult(false, false, archivePath, null, null, null, null, null, "Не поддерживается этой версией хоста."));
+
+    /// <summary>Возвращает полную сводку окна «Настройки туннеля», включая программы мимо VPN, параметры проверки серверов и память замеров.</summary>
+    ModTunnelSettingsSnapshot GetTunnelSettings() =>
+        new() { Mode = "Selective", TlsFragment = "Off", PingUrl = "http://cp.cloudflare.com/generate_204" };
+
+    /// <summary>Очищает всю память замеров серверов (<c>ServerMemory.ClearAll</c>).</summary>
+    ModActionResult ClearServerMemory() =>
+        new(false, "Не поддерживается этой версией хоста.");
 }
 
 // =============================================================================
@@ -1639,3 +1754,133 @@ public sealed record ModUpdatesStatus(
     string CatalogSource,
     IReadOnlyList<ModCatalogEntryInfo> CatalogMods,
     string? Warning);
+
+/// <summary>Итог сборки и отправки диагностического отчёта разработчику.</summary>
+public sealed record ModReportSendResult(
+    bool Sent,
+    bool ViaTunnel,
+    string? ArchivePath,
+    string? TicketId,
+    string? Version,
+    string? Mode,
+    string? Isp,
+    string? ErrorCodes,
+    string Message);
+
+/// <summary>Полный снимок раздела «Настройки туннеля» (включая программы мимо VPN, проверку серверов и память замеров).</summary>
+public sealed record ModTunnelSettingsSnapshot
+{
+    /// <summary>Режим работы (Selective, ProxyAll, ProxyStrict, DesyncOnly, Bypass).</summary>
+    public required string Mode { get; init; }
+
+    /// <summary>Включён ли туннель.</summary>
+    public bool TunnelEnabled { get; init; }
+
+    /// <summary>Игнорировать исключения («всё через VPN»).</summary>
+    public bool IgnoreExclusions { get; init; }
+
+    /// <summary>Прятать VPN от российских приложений.</summary>
+    public bool HideVpnFromRussianApps { get; init; }
+
+    /// <summary>Включён ли Selective Routing (пулы серверов).</summary>
+    public bool SelectiveRouting { get; init; }
+
+    /// <summary>Программы мимо VPN (<c>process_name → direct</c> в <c>sing-box</c>).</summary>
+    public IReadOnlyList<string> TunnelBypassPrograms { get; init; } = [];
+
+    /// <summary>Закреплённый вручную сервер VPN (или <c>null</c> для автоподбора).</summary>
+    public string? PreferredServer { get; init; }
+
+    /// <summary>Включён ли Cloudflare WARP.</summary>
+    public bool WarpEnabled { get; init; }
+
+    /// <summary>Показана ли карточка Cloudflare WARP на вкладке VPN.</summary>
+    public bool WarpCard { get; init; } = true;
+
+    /// <summary>Показана ли карточка локального прокси на вкладке VPN.</summary>
+    public bool LocalProxyCard { get; init; }
+
+    /// <summary>Включён ли локальный прокси HTTP/SOCKS5.</summary>
+    public bool LocalProxyOn { get; init; }
+
+    /// <summary>Порт локального прокси.</summary>
+    public int LocalProxyPort { get; init; }
+
+    /// <summary>Слушать локальный прокси на 0.0.0.0 (LAN).</summary>
+    public bool LocalProxyLan { get; init; }
+
+    /// <summary>Пул серверов для локального прокси.</summary>
+    public string? LocalProxyPool { get; init; }
+
+    /// <summary>В «Гибриде» вести через VPN только локальный прокси.</summary>
+    public bool HybridProxyOnly { get; init; }
+
+    /// <summary>Подменять замолчавший ручной сервер из автоподбора.</summary>
+    public bool ReplaceSilentServer { get; init; }
+
+    /// <summary>Уводить маршруты мёртвого пула в пул по умолчанию.</summary>
+    public bool DeadPoolToDefault { get; init; }
+
+    /// <summary>Обход напрямую при падении всех серверов туннеля.</summary>
+    public bool BypassWhenTunnelDead { get; init; }
+
+    /// <summary>Жёсткий Kill Switch (в режиме «Туннель»).</summary>
+    public bool KillSwitch { get; init; }
+
+    /// <summary>Исключать российские выходы из автоподбора.</summary>
+    public bool ForeignExitsOnly { get; init; }
+
+    /// <summary>Предпочитать стабильные серверы мигающим.</summary>
+    public bool StableFirst { get; init; }
+
+    /// <summary>Фрагментация TLS-рукопожатия до сервера VPN (Off, Records, Packets).</summary>
+    public required string TlsFragment { get; init; }
+
+    /// <summary>Автовыбор постквантового REALITY по каждому серверу.</summary>
+    public bool RealityMlkemAuto { get; init; }
+
+    /// <summary>Принудительный постквантовый REALITY (X25519MLKEM768).</summary>
+    public bool RealityMlkem { get; init; }
+
+    /// <summary>Сохранять таблицу fakeip между перезапусками.</summary>
+    public bool FakeIpMemory { get; init; }
+
+    /// <summary>Проверять ли реальный проход трафика через туннель.</summary>
+    public bool VerifyTraffic { get; init; }
+
+    /// <summary>Интервал проверки подключённого сервера сторожем, секунды (0 — выкл.).</summary>
+    public int ExitCheckSeconds { get; init; }
+
+    /// <summary>Интервал общего замера серверов автоподбора, минуты.</summary>
+    public int FullCheckMinutes { get; init; }
+
+    /// <summary>Сколько серверов с одного входа берёт автоподбор (0 — все).</summary>
+    public int AutoPickPerEntry { get; init; }
+
+    /// <summary>Адрес URL для проверки серверов.</summary>
+    public required string PingUrl { get; init; }
+
+    /// <summary>Таймаут ожидания ответа сервера при замере, секунды.</summary>
+    public int PingTimeoutSeconds { get; init; }
+
+    /// <summary>Замерять ли все серверы при запуске программы.</summary>
+    public bool MeasureOnStart { get; init; }
+
+    /// <summary>Перечитывать ли подписку при отсутствии живых серверов.</summary>
+    public bool RefreshSubscriptionWhenNoLiveExits { get; init; }
+
+    /// <summary>Забывать проверки серверов старше указанного числа дней (0 — не забывать).</summary>
+    public int ServerMemoryDays { get; init; }
+
+    /// <summary>Сколько серверов сейчас сохранено в памяти замеров (<c>server-health.json</c>).</summary>
+    public int ServerMemoryCount { get; init; }
+
+    /// <summary>Время самой давней проверки в памяти замеров (UTC), если есть.</summary>
+    public DateTimeOffset? ServerMemoryOldestCheckUtc { get; init; }
+
+    /// <summary>Настроенные пулы серверов Selective Routing.</summary>
+    public IReadOnlyList<ModServerPoolInfo> Pools { get; init; } = [];
+
+    /// <summary>Пояснения о настройках, которые сейчас перекрыты другими флагами (как в окне «Настройки туннеля»).</summary>
+    public IReadOnlyList<string> Notes { get; init; } = [];
+}

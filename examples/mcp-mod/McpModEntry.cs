@@ -246,7 +246,7 @@ public sealed class McpModEntry : IMod
         var ctrlRow = ModUi.Row(
             "3. Управление и правки (автопочинка)",
             ModUi.Switch(_settings.AllowControlAndEdits, on => SaveSettings(_settings with { AllowControlAndEdits = on })),
-            "Добавление правил (в т. ч. по программам), Game Filter, пресеты, фейки, DNS, серверы, перезапуск движков.");
+            "Добавление правил (в т. ч. по программам), настройки туннеля и обхода по программам, Game Filter, пресеты, фейки, DNS, серверы, отправка отчётов разработчику, перезапуск движков.");
         ctrlRow.Margin = new Thickness(0, 12, 0, 0);
         permsBody.Children.Add(ctrlRow);
 

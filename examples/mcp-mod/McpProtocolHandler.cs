@@ -41,7 +41,7 @@ public sealed class McpProtocolHandler
     };
 
     private static readonly string AgentInstructions = """
-        Ты подключён к NetZapret на Windows через официальный MCP-мод (v1.1.0).
+        Ты подключён к NetZapret на Windows через официальный MCP-мод (v1.2.0).
         Правила безопасной и точной диагностики и починки:
         1. Сперва собери факты: вызови get_status, where (для домена/IP/программы), run_doctor, list_services, list_user_rules, get_hosts_and_pins, list_mod_actions и probe_site / probe_batch. Для массовой проверки сервисов используй run_blockcheck.
         2. Если сайт не разрешается по DNS или блокируется до соединения — проверь активные моды (например, list_mod_actions → invoke_mod_action для adblock:check_domain и, при ложном срабатывании, adblock:allow_domain без перезапуска VPN).
@@ -55,10 +55,12 @@ public sealed class McpProtocolHandler
            - Переводи сервис в VPN (tunnel) только после замера, показавшего, что десинк и пины не помогают (либо мешает геоблок самого сервиса).
         5. Правила по программе и играм:
            - В режиме «Гибрид» (Selective) правило process в sing-box не видит голые IP мимо TUN. Поэтому для игр и программ предпочтительно использовать add_program_route / update_program_route — это «папка программы» с двумя списками (домены и адреса) и автопополнением по «Наблюдению», работающая при любом перехвате.
+           - Если программу нужно полностью пустить мимо VPN-туннеля (прямой обход в sing-box) — используй manage_tunnel_settings(action="add_bypass_program", program="game.exe").
            - Обычное правило set_user_rule(match="process") полезно в полном «Туннеле» (ProxyAll / ProxyStrict).
         6. Не угадывай пресеты, Game Filter, фейки или рецепты вслепую — проверяй гипотезы через aba_test (атомарный A1 → B → откат к A → A2 с фиксацией IP и гарантированным откатом). Для мгновенной проверки другого VPN-сервера без перезапуска движков используй get_live_tunnel и select_live_server.
         7. Изменения делай по одному; после изменения настроек/правил вызови control_engines(action="restart"), перепроверь проблемные хосты через probe_site / probe_batch и обязательно подтверди правку через manage_snapshots(action="confirm") — иначе при включённом AutoRollbackGuard NetZapret сам откатит конфиг по таймеру.
-        8. Не дёргай check_server пачками по десятку серверов подряд, не меняй рабочие маршруты, не относящиеся к задаче, и пользуйся штатными инструментами для TG Proxy (get_tg_proxy_status / control_tg_proxy), своих DNS (manage_custom_dns), пакетов маршрутов (manage_route_bundles), обновлений (check_updates), отчёта поддержки (create_support_report) и модов (list_mods / set_mod_enabled / list_mod_actions / invoke_mod_action).
+        8. Не дёргай check_server пачками по десятку серверов подряд, не меняй рабочие маршруты, не относящиеся к задаче, и пользуйся штатными инструментами для «Настроек туннеля» (manage_tunnel_settings), TG Proxy (get_tg_proxy_status / control_tg_proxy), своих DNS (manage_custom_dns), пакетов маршрутов (manage_route_bundles), обновлений (check_updates), локального архива (create_support_report) и модов (list_mods / set_mod_enabled / list_mod_actions / invoke_mod_action).
+        9. Отправка отчёта разработчику (send_support_report): сначала собери факты (get_status, run_doctor, пробы проблемных хостов, get_logs при ошибках), затем самостоятельно составь структурированное техническое описание проблемы на русском языке в поле description (до 2000 символов: симптомы, режим/пресет, коды ошибок NZ-*, результаты замеров и что уже пробовали — строго без ссылок подписок, ключей VPN, паролей и токенов). Если пользователь уже прямо попросил отправить отчёт — отправляй сразу; иначе сначала покажи составленное описание и спроси подтверждение (и контакт, только если человек сам хочет получить ответ). Обязательно сообщи пользователю выданный ticketId.
         """;
 
     private readonly IModAutomation _api;
@@ -178,8 +180,8 @@ public sealed class McpProtocolHandler
         catch (Exception ex) when (ex is MissingMethodException or TypeLoadException)
         {
             sw.Stop();
-            const string upgradeMsg = "Эта возможность требует NetZapret 1.7.2 или новее.";
-            _onCall?.Invoke(new McpCallRecord(DateTime.Now, method, null, false, sw.ElapsedMilliseconds, "требуется 1.7.2+"));
+            const string upgradeMsg = "Эта возможность требует более новой версии NetZapret (1.8.1 или новее).";
+            _onCall?.Invoke(new McpCallRecord(DateTime.Now, method, null, false, sw.ElapsedMilliseconds, "требуется 1.8.1+"));
             return id is null ? null : ErrorResponse(id, -32603, upgradeMsg);
         }
         catch (Exception ex)
@@ -203,7 +205,7 @@ public sealed class McpProtocolHandler
         ["serverInfo"] = new JsonObject
         {
             ["name"] = "netzapret-mcp",
-            ["version"] = "1.1.0",
+            ["version"] = "1.2.0",
             ["title"] = $"NetZapret {_hostVersion} MCP",
         },
         ["instructions"] = AgentInstructions,
@@ -367,6 +369,11 @@ public sealed class McpProtocolHandler
                 ("fileName", "string", "Для action=export: имя выходного .yaml файла в папке reports\\", false),
                 ("filePath", "string", "Для import_preview/import_apply: путь к файлу пакета маршрутов (.yaml)", false))),
             ToolDef("invoke_mod_action", "Вызывает зарегистрированное действие автоматизации другого активного мода из list_mod_actions (например, adblock:check_domain, adblock:allow_domain).", BuildInvokeModActionSchema()),
+            ToolDef("send_support_report", "Собирает диагностический архив (или использует указанный из reports\\netzapret-report-*.zip) и отправляет его разработчику NetZapret вместе с составленным агентом описанием проблемы (строго без секретов и ключей; при необходимости автоматически повторяет отправку через туннель).", Schema(
+                ("description", "string", "Техническое описание проблемы, составленное агентом (до 2000 символов, без ссылок подписок и ключей): симптомы, режим/пресет, коды NZ-*, результаты проверок и что уже пробовали", true),
+                ("contact", "string", "Необязательный контакт для ответа (Telegram/GitHub/email, до 120 символов) — передавать только если пользователь сам попросил", false),
+                ("archivePath", "string", "Необязательный путь или имя уже собранного архива строго из reports\\netzapret-report-*.zip; если не указан — собирает свежий архив автоматически", false))),
+            ToolDef("manage_tunnel_settings", "Чтение и полное изменение «Настроек туннеля» (аналог окна «Настройки туннеля»): обход туннеля по программам (*.exe), WARP, локальный прокси, TLS-фрагментация, Reality ML-KEM, FakeIP, Kill Switch, отказ туннеля, проверка трафика/узлов, интервалы сторожа и проверок, адрес и таймаут пинга, память серверов и очистка истории проверок.", BuildTunnelSettingsToolSchema()),
         };
 
         return new JsonObject { ["tools"] = tools };
@@ -538,6 +545,8 @@ public sealed class McpProtocolHandler
                     cancellationToken).ConfigureAwait(false),
                 "manage_route_bundles" => HandleManageRouteBundles(args, settings),
                 "invoke_mod_action" => await InvokeModActionAsync(args, cancellationToken).ConfigureAwait(false),
+                "send_support_report" => await InvokeSendSupportReportAsync(args, cancellationToken).ConfigureAwait(false),
+                "manage_tunnel_settings" => HandleManageTunnelSettings(args, settings),
 
                 _ => throw new InvalidOperationException($"Неизвестный инструмент «{name}»."),
             };
@@ -562,8 +571,8 @@ public sealed class McpProtocolHandler
         catch (Exception ex) when (ex is MissingMethodException or TypeLoadException or NotSupportedException)
         {
             sw.Stop();
-            const string upgradeMsg = "Этот инструмент требует NetZapret 1.7.2 или новее. Обновите NetZapret (все базовые инструменты 1.7.1 продолжают работать).";
-            _onCall?.Invoke(new McpCallRecord(DateTime.Now, "tools/call", name, false, sw.ElapsedMilliseconds, "требуется 1.7.2+"));
+            const string upgradeMsg = "Этот инструмент или параметр требует более новой версии NetZapret (1.8.1 или новее). Обновите NetZapret (все базовые инструменты продолжают работать).";
+            _onCall?.Invoke(new McpCallRecord(DateTime.Now, "tools/call", name, false, sw.ElapsedMilliseconds, "требуется 1.8.1+"));
             return ToolError(upgradeMsg);
         }
         catch (Exception ex)
@@ -921,6 +930,102 @@ public sealed class McpProtocolHandler
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
+    private Task<ModReportSendResult> InvokeSendSupportReportAsync(JsonObject args, CancellationToken cancellationToken) =>
+        _api.SendSupportReportAsync(
+            Str(args, "description") ?? string.Empty,
+            Str(args, "contact"),
+            Str(args, "archivePath"),
+            cancellationToken);
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private object InvokeGetTunnelSettings() => _api.GetTunnelSettings();
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private ModActionResult InvokeClearServerMemory() => _api.ClearServerMemory();
+
+    private object HandleManageTunnelSettings(JsonObject args, McpSettings settings)
+    {
+        var action = (Str(args, "action") ?? "get").Trim().ToLowerInvariant();
+        switch (action)
+        {
+            case "get":
+                return InvokeGetTunnelSettings();
+
+            case "clear_server_memory":
+            case "clear_memory":
+                return InvokeClearServerMemory();
+
+            case "add_bypass_program":
+            case "remove_bypass_program":
+            {
+                var programs = new List<string>();
+                var single = Str(args, "program");
+                if (!string.IsNullOrWhiteSpace(single))
+                    programs.Add(single);
+                foreach (var p in StrList(args, "programs"))
+                {
+                    if (!string.IsNullOrWhiteSpace(p))
+                        programs.Add(p);
+                }
+
+                if (programs.Count == 0)
+                    return new ModActionResult(false, "Укажите имя файла программы (*.exe) в поле program.");
+
+                var arr = new JsonArray();
+                foreach (var p in programs)
+                    arr.Add(p);
+
+                var patchKey = action == "add_bypass_program"
+                    ? "addTunnelBypassPrograms"
+                    : "removeTunnelBypassPrograms";
+                var patchObj = new JsonObject { [patchKey] = arr };
+
+                return WrapWithSnapshot(
+                    $"manage_tunnel_settings:{action}",
+                    settings,
+                    armRollback: false,
+                    () => _api.UpdateSettings(ParseSettingsPatch(patchObj)));
+            }
+
+            case "update":
+            case "set":
+            {
+                var patchObj = ExtractTunnelPatchObject(args);
+                if (patchObj.Count == 0)
+                    return new ModActionResult(false, "Не передано ни одного параметра настроек туннеля для изменения.");
+
+                return WrapWithSnapshot(
+                    "manage_tunnel_settings",
+                    settings,
+                    armRollback: IsRiskySettingsPatch(patchObj),
+                    () => _api.UpdateSettings(ParseSettingsPatch(patchObj)));
+            }
+
+            default:
+                return new ModActionResult(false, $"Неизвестное действие «{action}». Доступно: get, update, add_bypass_program, remove_bypass_program, clear_server_memory.");
+        }
+    }
+
+    private static JsonObject ExtractTunnelPatchObject(JsonObject args)
+    {
+        var patchObj = new JsonObject();
+        if (args["settings"] is JsonObject nested)
+        {
+            foreach (var kv in nested)
+                patchObj[kv.Key] = kv.Value?.DeepClone();
+        }
+
+        foreach (var kv in args)
+        {
+            if (kv.Key is "action" or "program" or "programs" or "settings")
+                continue;
+            patchObj[kv.Key] = kv.Value?.DeepClone();
+        }
+
+        return patchObj;
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
     private McpScope ResolveInvokeModActionScope(JsonObject args)
     {
         try
@@ -962,6 +1067,7 @@ public sealed class McpProtocolHandler
             ResourceDef("netzapret://logs/supervisor", "Журнал супервизора", "Последние 100 строк supervisor.log (без секретов)."),
             ResourceDef("netzapret://dns/custom", "Свои DNS и DoH-посредники", "Пользовательские резолверы из config/dns.user.json."),
             ResourceDef("netzapret://mods/actions", "Действия активных модов", "Действия автоматизации, зарегистрированные активными модами (например, AdBlock)."),
+            ResourceDef("netzapret://tunnel/settings", "Настройки туннеля", "Полный снимок «Настроек туннеля», включая обход по программам, проверки узлов, память серверов и предупреждения."),
         },
     };
 
@@ -981,6 +1087,7 @@ public sealed class McpProtocolHandler
             "netzapret://logs/supervisor" => _api.ReadLogs("supervisor", 100),
             "netzapret://dns/custom" => InvokeListCustomDnsResource(),
             "netzapret://mods/actions" => InvokeListModActions(),
+            "netzapret://tunnel/settings" => InvokeGetTunnelSettings(),
             _ => throw new InvalidOperationException($"Неизвестный ресурс «{uri}»."),
         };
 
@@ -1006,6 +1113,7 @@ public sealed class McpProtocolHandler
             PromptDef("fix_game", "Настройка обхода для игры: Наблюдение → папка программы → проверка Game Filter через A/B/A.", ("game_exe", "Имя исполняемого файла игры (например game.exe)", true)),
             PromptDef("fix_youtube", "Диагностика узлов видео YouTube и настройка десинка/QUIC."),
             PromptDef("compare_presets_aba", "Честное A/B/A-сравнение двух пресетов winws2 на выбранных сайтах.", ("targets", "Домены через запятую", true), ("preset_b", "Имя пресета B для сравнения", true)),
+            PromptDef("send_bug_report", "Сбор диагностики, самостоятельное заполнение описания проблемы и отправка отчёта разработчику NetZapret.", ("symptom", "Что не работает со слов пользователя (необязательно)", false)),
         },
     };
 
@@ -1033,6 +1141,12 @@ public sealed class McpProtocolHandler
                 "На основе замера предложи и (если разрешено управление) примени оптимальную настройку YouTube или маршрут, затем перезамерь.",
             "compare_presets_aba" =>
                 $"Проведи честный A/B/A-тест пресета «{Str(args, "preset_b") ?? ""}» против текущего на целях «{Str(args, "targets") ?? ""}» через aba_test (repeats=2, pinResolvedIps=true) и покажи сравнительную таблицу A1 / B / A2.",
+            "send_bug_report" =>
+                $"Нужно подготовить и отправить отчёт о проблеме разработчику NetZapret{(string.IsNullOrWhiteSpace(Str(args, "symptom")) ? string.Empty : $" («{Str(args, "symptom")}»)")}. " +
+                "1) Собери факты: вызови get_status, run_doctor, manage_tunnel_settings(action='get'), get_logs(source='supervisor', maxLines=60) и, если указан проблемный сайт/сервис, probe_site. " +
+                "2) Самостоятельно составь чёткое, краткое техническое описание проблемы на русском (до 2000 знаков) для поля description: что именно не работает, текущий режим/пресет/туннель, найденные коды ошибок NZ-* и почерки Signatures, что уже пробовали и какой был результат. Никаких ссылок подписок, ключей VPN, токенов и личных данных! " +
+                "3) Если пользователь ещё не подтвердил отправку — покажи составленное описание и спроси подтверждение (и контакт для ответа, только если человек сам захочет оставить его). " +
+                "4) Вызови send_support_report(description=..., contact=...) и сообщи пользователю выданный ticketId и способ доставки (напрямую или через туннель).",
             _ => throw new InvalidOperationException($"Неизвестный промпт «{name}»."),
         };
 
@@ -1068,6 +1182,7 @@ public sealed class McpProtocolHandler
             or "list_mod_actions" or "get_live_tunnel" or "create_support_report" => McpScope.Read,
 
         "inspect_preset" when (Str(args, "action") ?? "inspect").ToLowerInvariant() is "inspect" or "dry_run" or "dryrun" => McpScope.Read,
+        "manage_tunnel_settings" when (Str(args, "action") ?? "get").Equals("get", StringComparison.OrdinalIgnoreCase) => McpScope.Read,
         "manage_custom_dns" when (Str(args, "action") ?? "list").Equals("list", StringComparison.OrdinalIgnoreCase) => McpScope.Read,
         "restore_hosts_backup" when (Str(args, "action") ?? "list").Equals("list", StringComparison.OrdinalIgnoreCase) => McpScope.Read,
         "manage_route_bundles" when (Str(args, "action") ?? string.Empty).ToLowerInvariant() is "export" or "import_preview" or "preview" => McpScope.Read,
@@ -1124,6 +1239,14 @@ public sealed class McpProtocolHandler
         || args.ContainsKey("preferredServer")
         || args.ContainsKey("clearPreferredServer")
         || args.ContainsKey("warpEnabled")
+        || args.ContainsKey("warpCard")
+        || args.ContainsKey("localProxyCard")
+        || args.ContainsKey("bypassWhenTunnelDead")
+        || args.ContainsKey("hybridProxyOnly")
+        || args.ContainsKey("tlsFragment")
+        || args.ContainsKey("realityMlkem")
+        || args.ContainsKey("realityMlkemAuto")
+        || args.ContainsKey("fakeIpMemory")
         || args.ContainsKey("killSwitch");
 
     [MethodImpl(MethodImplOptions.NoInlining)]
@@ -1152,67 +1275,118 @@ public sealed class McpProtocolHandler
     private static ModSetRuleRequest ApplySpecialRuleFields(ModSetRuleRequest req, string? special, string? pin) =>
         req with { Special = special, Pin = pin };
 
-    private static ModSettingsPatch ParseSettingsPatch(JsonObject o) => new()
+    private static ModSettingsPatch ParseSettingsPatch(JsonObject o)
     {
-        Mode = Str(o, "mode"),
-        DesyncEnabled = Bool(o, "desyncEnabled"),
-        TunnelEnabled = Bool(o, "tunnelEnabled"),
-        IgnoreExclusions = Bool(o, "ignoreExclusions"),
-        PresetName = o.ContainsKey("presetName") ? (Str(o, "presetName") ?? string.Empty) : null,
-        GameFilter = Bool(o, "gameFilter"),
-        CaptureWidth = Str(o, "captureWidth"),
-        SetFakeSwap = ParseFakeSwap(o["setFakeSwap"] as JsonObject),
-        ClearFakeSwap = ParseFakeSwap(o["clearFakeSwap"] as JsonObject),
-        ClearAllFakeSwaps = Bool(o, "clearAllFakeSwaps"),
-        YoutubeNodes = Bool(o, "youtubeNodes"),
-        YoutubeDoubled = Bool(o, "youtubeDoubled"),
-        YoutubeFarMs = Int(o, "youtubeFarMs"),
-        YoutubeDropQuic = Bool(o, "youtubeDropQuic"),
-        ClearYoutubeTune = Bool(o, "clearYoutubeTune"),
-        DnsVia = Str(o, "dnsVia"),
-        DnsServer = Str(o, "dnsServer"),
-        SpareDnsServer = o.ContainsKey("spareDnsServer") ? (Str(o, "spareDnsServer") ?? string.Empty) : null,
-        DnsAuto = Bool(o, "dnsAuto"),
-        DnsCrypt = o.ContainsKey("dnsCrypt") ? (Str(o, "dnsCrypt") ?? string.Empty) : null,
-        UseRouterDns = Bool(o, "useRouterDns"),
-        RouterDnsAddress = Str(o, "routerDnsAddress"),
-        DnsLeakGuard = Bool(o, "dnsLeakGuard"),
-        AdapterDns = Str(o, "adapterDns"),
-        AutoRepin = Bool(o, "autoRepin"),
-        PreferredServer = Str(o, "preferredServer"),
-        ClearPreferredServer = Bool(o, "clearPreferredServer"),
-        WarpEnabled = Bool(o, "warpEnabled"),
-        BypassWhenTunnelDead = Bool(o, "bypassWhenTunnelDead"),
-        KillSwitch = Bool(o, "killSwitch"),
-        ForeignExitsOnly = Bool(o, "foreignExitsOnly"),
-        StableFirst = Bool(o, "stableFirst"),
-        HideVpnFromRussianApps = Bool(o, "hideVpnFromRussianApps"),
-        ReplaceSilentServer = Bool(o, "replaceSilentServer"),
-        TlsFragment = Str(o, "tlsFragment"),
-        RealityMlkem = Bool(o, "realityMlkem"),
-        RealityMlkemAuto = Bool(o, "realityMlkemAuto"),
-        FakeIpMemory = Bool(o, "fakeIpMemory"),
-        SelectiveRouting = Bool(o, "selectiveRouting"),
-        DeadPoolToDefault = Bool(o, "deadPoolToDefault"),
-        LocalProxyOn = Bool(o, "localProxyOn"),
-        LocalProxyPort = Int(o, "localProxyPort"),
-        LocalProxyLan = Bool(o, "localProxyLan"),
-        LocalProxyPool = o.ContainsKey("localProxyPool") ? (Str(o, "localProxyPool") ?? string.Empty) : null,
-        HybridProxyOnly = Bool(o, "hybridProxyOnly"),
-        TelegramProxy = Bool(o, "telegramProxy"),
-        TelegramProxyPort = Int(o, "telegramProxyPort"),
-        TelegramProxyAlways = Bool(o, "telegramProxyAlways"),
-        TelegramProxyAuto = Bool(o, "telegramProxyAuto"),
-        TelegramProxyDirect = Bool(o, "telegramProxyDirect"),
-        TelegramProxyDirectOther = Bool(o, "telegramProxyDirectOther"),
-        TelegramProxySocks = Bool(o, "telegramProxySocks"),
-        TelegramProxySocksPort = Int(o, "telegramProxySocksPort"),
-        TelegramProxyWorkerDomains = o.ContainsKey("telegramProxyWorkerDomains") ? (Str(o, "telegramProxyWorkerDomains") ?? string.Empty) : null,
-        LearnDiscordVoice = Bool(o, "learnDiscordVoice"),
-        LearnRobloxServers = Bool(o, "learnRobloxServers"),
-        LearnArcRaidersServers = Bool(o, "learnArcRaidersServers"),
-        LogsEnabled = Bool(o, "logsEnabled"),
-    };
+        var patch = new ModSettingsPatch
+        {
+            Mode = Str(o, "mode"),
+            DesyncEnabled = Bool(o, "desyncEnabled"),
+            TunnelEnabled = Bool(o, "tunnelEnabled"),
+            IgnoreExclusions = Bool(o, "ignoreExclusions"),
+            PresetName = o.ContainsKey("presetName") ? (Str(o, "presetName") ?? string.Empty) : null,
+            GameFilter = Bool(o, "gameFilter"),
+            CaptureWidth = Str(o, "captureWidth"),
+            SetFakeSwap = ParseFakeSwap(o["setFakeSwap"] as JsonObject),
+            ClearFakeSwap = ParseFakeSwap(o["clearFakeSwap"] as JsonObject),
+            ClearAllFakeSwaps = Bool(o, "clearAllFakeSwaps"),
+            YoutubeNodes = Bool(o, "youtubeNodes"),
+            YoutubeDoubled = Bool(o, "youtubeDoubled"),
+            YoutubeFarMs = Int(o, "youtubeFarMs"),
+            YoutubeDropQuic = Bool(o, "youtubeDropQuic"),
+            ClearYoutubeTune = Bool(o, "clearYoutubeTune"),
+            DnsVia = Str(o, "dnsVia"),
+            DnsServer = Str(o, "dnsServer"),
+            SpareDnsServer = o.ContainsKey("spareDnsServer") ? (Str(o, "spareDnsServer") ?? string.Empty) : null,
+            DnsAuto = Bool(o, "dnsAuto"),
+            DnsCrypt = o.ContainsKey("dnsCrypt") ? (Str(o, "dnsCrypt") ?? string.Empty) : null,
+            UseRouterDns = Bool(o, "useRouterDns"),
+            RouterDnsAddress = Str(o, "routerDnsAddress"),
+            DnsLeakGuard = Bool(o, "dnsLeakGuard"),
+            AdapterDns = Str(o, "adapterDns"),
+            AutoRepin = Bool(o, "autoRepin"),
+            PreferredServer = Str(o, "preferredServer"),
+            ClearPreferredServer = Bool(o, "clearPreferredServer"),
+            WarpEnabled = Bool(o, "warpEnabled"),
+            BypassWhenTunnelDead = Bool(o, "bypassWhenTunnelDead"),
+            KillSwitch = Bool(o, "killSwitch"),
+            ForeignExitsOnly = Bool(o, "foreignExitsOnly"),
+            StableFirst = Bool(o, "stableFirst"),
+            HideVpnFromRussianApps = Bool(o, "hideVpnFromRussianApps"),
+            ReplaceSilentServer = Bool(o, "replaceSilentServer"),
+            TlsFragment = Str(o, "tlsFragment"),
+            RealityMlkem = Bool(o, "realityMlkem"),
+            RealityMlkemAuto = Bool(o, "realityMlkemAuto"),
+            FakeIpMemory = Bool(o, "fakeIpMemory"),
+            SelectiveRouting = Bool(o, "selectiveRouting"),
+            DeadPoolToDefault = Bool(o, "deadPoolToDefault"),
+            LocalProxyOn = Bool(o, "localProxyOn"),
+            LocalProxyPort = Int(o, "localProxyPort"),
+            LocalProxyLan = Bool(o, "localProxyLan"),
+            LocalProxyPool = o.ContainsKey("localProxyPool") ? (Str(o, "localProxyPool") ?? string.Empty) : null,
+            HybridProxyOnly = Bool(o, "hybridProxyOnly"),
+            TelegramProxy = Bool(o, "telegramProxy"),
+            TelegramProxyPort = Int(o, "telegramProxyPort"),
+            TelegramProxyAlways = Bool(o, "telegramProxyAlways"),
+            TelegramProxyAuto = Bool(o, "telegramProxyAuto"),
+            TelegramProxyDirect = Bool(o, "telegramProxyDirect"),
+            TelegramProxyDirectOther = Bool(o, "telegramProxyDirectOther"),
+            TelegramProxySocks = Bool(o, "telegramProxySocks"),
+            TelegramProxySocksPort = Int(o, "telegramProxySocksPort"),
+            TelegramProxyWorkerDomains = o.ContainsKey("telegramProxyWorkerDomains") ? (Str(o, "telegramProxyWorkerDomains") ?? string.Empty) : null,
+            LearnDiscordVoice = Bool(o, "learnDiscordVoice"),
+            LearnRobloxServers = Bool(o, "learnRobloxServers"),
+            LearnArcRaidersServers = Bool(o, "learnArcRaidersServers"),
+            LogsEnabled = Bool(o, "logsEnabled"),
+        };
+
+        return HasExtendedSettingsPatch181(o)
+            ? ApplyExtendedSettingsPatch181(patch, o)
+            : patch;
+    }
+
+    private static bool HasExtendedSettingsPatch181(JsonObject o) =>
+        o.ContainsKey("youtubeQuicUpgrade")
+        || o.ContainsKey("tunnelBypassPrograms")
+        || o.ContainsKey("addTunnelBypassPrograms")
+        || o.ContainsKey("removeTunnelBypassPrograms")
+        || o.ContainsKey("warpCard")
+        || o.ContainsKey("localProxyCard")
+        || o.ContainsKey("verifyTraffic")
+        || o.ContainsKey("exitCheckSeconds")
+        || o.ContainsKey("fullCheckMinutes")
+        || o.ContainsKey("autoPickPerEntry")
+        || o.ContainsKey("pingUrl")
+        || o.ContainsKey("pingTimeoutSeconds")
+        || o.ContainsKey("measureOnStart")
+        || o.ContainsKey("refreshSubscriptionWhenNoLiveExits")
+        || o.ContainsKey("serverMemoryDays")
+        || o.ContainsKey("clearServerMemory")
+        || o.ContainsKey("offerReportSend");
+
+    // Изолируем поля 1.8.1+, чтобы JIT-компиляция ParseSettingsPatch на старых сборках
+    // NetZapret 1.7.1–1.8.0 не падала с MissingMethodException при правке базовых настроек.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static ModSettingsPatch ApplyExtendedSettingsPatch181(ModSettingsPatch patch, JsonObject o) =>
+        patch with
+        {
+            YoutubeQuicUpgrade = Bool(o, "youtubeQuicUpgrade"),
+            TunnelBypassPrograms = o.ContainsKey("tunnelBypassPrograms") ? StrList(o, "tunnelBypassPrograms") : null,
+            AddTunnelBypassPrograms = o.ContainsKey("addTunnelBypassPrograms") ? StrList(o, "addTunnelBypassPrograms") : null,
+            RemoveTunnelBypassPrograms = o.ContainsKey("removeTunnelBypassPrograms") ? StrList(o, "removeTunnelBypassPrograms") : null,
+            WarpCard = Bool(o, "warpCard"),
+            LocalProxyCard = Bool(o, "localProxyCard"),
+            VerifyTraffic = Bool(o, "verifyTraffic"),
+            ExitCheckSeconds = Int(o, "exitCheckSeconds"),
+            FullCheckMinutes = Int(o, "fullCheckMinutes"),
+            AutoPickPerEntry = Int(o, "autoPickPerEntry"),
+            PingUrl = o.ContainsKey("pingUrl") ? (Str(o, "pingUrl") ?? string.Empty) : null,
+            PingTimeoutSeconds = Int(o, "pingTimeoutSeconds"),
+            MeasureOnStart = Bool(o, "measureOnStart"),
+            RefreshSubscriptionWhenNoLiveExits = Bool(o, "refreshSubscriptionWhenNoLiveExits"),
+            ServerMemoryDays = Int(o, "serverMemoryDays"),
+            ClearServerMemory = Bool(o, "clearServerMemory"),
+            OfferReportSend = Bool(o, "offerReportSend"),
+        };
 
     private static ModFakeSwapInfo? ParseFakeSwap(JsonObject? o)
     {
@@ -1467,6 +1641,7 @@ public sealed class McpProtocolHandler
             ["youtubeDoubled"] = new JsonObject { ["type"] = "boolean" },
             ["youtubeFarMs"] = new JsonObject { ["type"] = "integer" },
             ["youtubeDropQuic"] = new JsonObject { ["type"] = "boolean" },
+            ["youtubeQuicUpgrade"] = new JsonObject { ["type"] = "boolean", ["description"] = "Скрывать заголовок Alt-Svc для YouTube, чтобы браузер не переключался обратно на QUIC" },
             ["clearYoutubeTune"] = new JsonObject { ["type"] = "boolean" },
             ["dnsVia"] = new JsonObject { ["type"] = "string", ["description"] = "Auto, Direct, Tunnel" },
             ["dnsServer"] = new JsonObject { ["type"] = "string", ["description"] = "IP-адрес основного DoH-сервера" },
@@ -1480,19 +1655,34 @@ public sealed class McpProtocolHandler
             ["autoRepin"] = new JsonObject { ["type"] = "boolean" },
             ["preferredServer"] = new JsonObject { ["type"] = "string", ["description"] = "Тег сервера VPN" },
             ["clearPreferredServer"] = new JsonObject { ["type"] = "boolean", ["description"] = "Вернуться на автоподбор" },
+            ["tunnelBypassPrograms"] = new JsonObject { ["type"] = "array", ["items"] = new JsonObject { ["type"] = "string" }, ["description"] = "Полный список программ (*.exe), идущих мимо туннеля напрямую (пустой массив очищает список)" },
+            ["addTunnelBypassPrograms"] = new JsonObject { ["type"] = "array", ["items"] = new JsonObject { ["type"] = "string" }, ["description"] = "Добавить программы (*.exe) в прямой обход туннеля" },
+            ["removeTunnelBypassPrograms"] = new JsonObject { ["type"] = "array", ["items"] = new JsonObject { ["type"] = "string" }, ["description"] = "Убрать программы (*.exe) из прямого обхода туннеля" },
+            ["warpCard"] = new JsonObject { ["type"] = "boolean", ["description"] = "Показывать карточку WARP в туннеле (false также выключает WARP)" },
             ["warpEnabled"] = new JsonObject { ["type"] = "boolean" },
+            ["localProxyCard"] = new JsonObject { ["type"] = "boolean", ["description"] = "Показывать карточку локального прокси (false также выключает локальный прокси)" },
             ["bypassWhenTunnelDead"] = new JsonObject { ["type"] = "boolean" },
             ["killSwitch"] = new JsonObject { ["type"] = "boolean" },
             ["foreignExitsOnly"] = new JsonObject { ["type"] = "boolean" },
             ["stableFirst"] = new JsonObject { ["type"] = "boolean" },
             ["hideVpnFromRussianApps"] = new JsonObject { ["type"] = "boolean" },
             ["replaceSilentServer"] = new JsonObject { ["type"] = "boolean" },
-            ["tlsFragment"] = new JsonObject { ["type"] = "string" },
+            ["verifyTraffic"] = new JsonObject { ["type"] = "boolean", ["description"] = "Проверять, что через выбранный сервер реально идёт трафик (проба в начале и сторожем)" },
+            ["tlsFragment"] = new JsonObject { ["type"] = "string", ["description"] = "Фрагментация TLS до сервера: Off, Records или Packets" },
             ["realityMlkem"] = new JsonObject { ["type"] = "boolean" },
             ["realityMlkemAuto"] = new JsonObject { ["type"] = "boolean" },
             ["fakeIpMemory"] = new JsonObject { ["type"] = "boolean" },
             ["selectiveRouting"] = new JsonObject { ["type"] = "boolean" },
             ["deadPoolToDefault"] = new JsonObject { ["type"] = "boolean" },
+            ["exitCheckSeconds"] = new JsonObject { ["type"] = "integer", ["description"] = "Интервал сторожа активного сервера в секундах (0 — выключен, или 5..600)" },
+            ["fullCheckMinutes"] = new JsonObject { ["type"] = "integer", ["description"] = "Интервал полной проверки серверов в минутах (1..1440)" },
+            ["autoPickPerEntry"] = new JsonObject { ["type"] = "integer", ["description"] = "Сколько серверов с одинаковым входом проверять при автоподборе (0 — без ограничения, или 1..20)" },
+            ["pingUrl"] = new JsonObject { ["type"] = "string", ["description"] = "URL проверки задержки серверов: cloudflare, google, пустая строка (сброс на Cloudflare) или http(s)://..." },
+            ["pingTimeoutSeconds"] = new JsonObject { ["type"] = "integer", ["description"] = "Таймаут одной проверки задержки сервера в секундах (1..30)" },
+            ["measureOnStart"] = new JsonObject { ["type"] = "boolean", ["description"] = "Мерить серверы сразу при старте туннеля" },
+            ["refreshSubscriptionWhenNoLiveExits"] = new JsonObject { ["type"] = "boolean", ["description"] = "Обновлять подписки автоматически, если не осталось живых серверов" },
+            ["serverMemoryDays"] = new JsonObject { ["type"] = "integer", ["description"] = "Сколько дней помнить историю проверок серверов (0 — не запоминать, или 1..365)" },
+            ["clearServerMemory"] = new JsonObject { ["type"] = "boolean", ["description"] = "Очистить сохранённую историю проверок серверов" },
             ["localProxyOn"] = new JsonObject { ["type"] = "boolean" },
             ["localProxyPort"] = new JsonObject { ["type"] = "integer" },
             ["localProxyLan"] = new JsonObject { ["type"] = "boolean" },
@@ -1511,9 +1701,63 @@ public sealed class McpProtocolHandler
             ["learnRobloxServers"] = new JsonObject { ["type"] = "boolean" },
             ["learnArcRaidersServers"] = new JsonObject { ["type"] = "boolean" },
             ["logsEnabled"] = new JsonObject { ["type"] = "boolean" },
+            ["offerReportSend"] = new JsonObject { ["type"] = "boolean", ["description"] = "Предлагать отправку диагностического отчёта при сбоях в окне" },
         };
 
         return new JsonObject { ["type"] = "object", ["properties"] = p };
+    }
+
+    private static JsonObject BuildTunnelSettingsToolSchema()
+    {
+        var p = new JsonObject
+        {
+            ["action"] = new JsonObject { ["type"] = "string", ["description"] = "get (прочитать настройки туннеля и заметки), update (изменить указанные поля), add_bypass_program (добавить *.exe в прямой обход), remove_bypass_program (убрать *.exe из обхода), clear_server_memory (очистить историю проверок серверов)" },
+            ["program"] = new JsonObject { ["type"] = "string", ["description"] = "Для add_bypass_program / remove_bypass_program: имя файла программы (например, game.exe)" },
+            ["programs"] = new JsonObject { ["type"] = "array", ["items"] = new JsonObject { ["type"] = "string" }, ["description"] = "Необязательный список программ (*.exe) для add_bypass_program / remove_bypass_program" },
+            ["settings"] = new JsonObject { ["type"] = "object", ["description"] = "Необязательный вложенный объект с полями настроек туннеля для action=update (те же поля можно передавать прямо на верхнем уровне)" },
+            ["preferredServer"] = new JsonObject { ["type"] = "string", ["description"] = "Закрепить конкретный сервер VPN по тегу" },
+            ["clearPreferredServer"] = new JsonObject { ["type"] = "boolean", ["description"] = "Снять закрепление сервера и вернуться к автоподбору" },
+            ["tunnelBypassPrograms"] = new JsonObject { ["type"] = "array", ["items"] = new JsonObject { ["type"] = "string" }, ["description"] = "Полностью заменить список программ (*.exe), идущих мимо туннеля (пустой массив очищает список)" },
+            ["addTunnelBypassPrograms"] = new JsonObject { ["type"] = "array", ["items"] = new JsonObject { ["type"] = "string" }, ["description"] = "Добавить программы (*.exe) в обход туннеля" },
+            ["removeTunnelBypassPrograms"] = new JsonObject { ["type"] = "array", ["items"] = new JsonObject { ["type"] = "string" }, ["description"] = "Убрать программы (*.exe) из обхода туннеля" },
+            ["warpCard"] = new JsonObject { ["type"] = "boolean", ["description"] = "Показывать карточку WARP (false также выключает WARP)" },
+            ["warpEnabled"] = new JsonObject { ["type"] = "boolean", ["description"] = "Включить/выключить WARP как запасной/основной выход" },
+            ["localProxyCard"] = new JsonObject { ["type"] = "boolean", ["description"] = "Показывать карточку локального прокси (false также выключает локальный прокси)" },
+            ["localProxyOn"] = new JsonObject { ["type"] = "boolean", ["description"] = "Включить/выключить локальный HTTP/SOCKS прокси" },
+            ["localProxyPort"] = new JsonObject { ["type"] = "integer", ["description"] = "Порт локального прокси (1024..65535, не совпадает с портом TG Proxy)" },
+            ["localProxyLan"] = new JsonObject { ["type"] = "boolean", ["description"] = "Принимать подключения к локальному прокси из локальной сети" },
+            ["localProxyPool"] = new JsonObject { ["type"] = "string", ["description"] = "ID пула серверов для локального прокси (пустая строка — общий выход)" },
+            ["hybridProxyOnly"] = new JsonObject { ["type"] = "boolean", ["description"] = "В «Гибриде» не поднимать системный TUN, работать только через локальный прокси" },
+            ["bypassWhenTunnelDead"] = new JsonObject { ["type"] = "boolean", ["description"] = "При падении туннеля пускать трафик напрямую вместо блокировки" },
+            ["killSwitch"] = new JsonObject { ["type"] = "boolean", ["description"] = "Блокировать трафик, если туннель упал (только в полном «Туннеле»)" },
+            ["foreignExitsOnly"] = new JsonObject { ["type"] = "boolean", ["description"] = "Использовать только зарубежные выходы VPN" },
+            ["stableFirst"] = new JsonObject { ["type"] = "boolean", ["description"] = "При автоподборе предпочитать стабильные узлы с меньшим разбросом задержки" },
+            ["hideVpnFromRussianApps"] = new JsonObject { ["type"] = "boolean", ["description"] = "Скрывать VPN от российских сервисов и приложений (напрямую мимо туннеля)" },
+            ["replaceSilentServer"] = new JsonObject { ["type"] = "boolean", ["description"] = "Автоматически менять молчащий сервер при потере отдачи" },
+            ["verifyTraffic"] = new JsonObject { ["type"] = "boolean", ["description"] = "Проверять, что через активный сервер реально проходит трафик" },
+            ["tlsFragment"] = new JsonObject { ["type"] = "string", ["description"] = "Фрагментация TLS до сервера VPN: Off, Records или Packets" },
+            ["realityMlkem"] = new JsonObject { ["type"] = "boolean", ["description"] = "Включить постквантовый обмен ключами ML-KEM для Reality" },
+            ["realityMlkemAuto"] = new JsonObject { ["type"] = "boolean", ["description"] = "Автоматически включать ML-KEM для совместимых Reality-узлов" },
+            ["fakeIpMemory"] = new JsonObject { ["type"] = "boolean", ["description"] = "Держать таблицу FakeIP в памяти (быстрее, без записи на диск)" },
+            ["selectiveRouting"] = new JsonObject { ["type"] = "boolean", ["description"] = "Включить пулы серверов (Selective Routing)" },
+            ["deadPoolToDefault"] = new JsonObject { ["type"] = "boolean", ["description"] = "Перенаправлять мёртвый пул на основной выход VPN" },
+            ["exitCheckSeconds"] = new JsonObject { ["type"] = "integer", ["description"] = "Интервал сторожа активного сервера в секундах (0 — выключен, или 5..600)" },
+            ["fullCheckMinutes"] = new JsonObject { ["type"] = "integer", ["description"] = "Интервал полной проверки серверов в минутах (1..1440)" },
+            ["autoPickPerEntry"] = new JsonObject { ["type"] = "integer", ["description"] = "Сколько серверов с одинаковым входом проверять при автоподборе (0 — без ограничения, 1..20)" },
+            ["pingUrl"] = new JsonObject { ["type"] = "string", ["description"] = "URL проверки задержки серверов: cloudflare, google, пустая строка (сброс на Cloudflare) или http(s)://..." },
+            ["pingTimeoutSeconds"] = new JsonObject { ["type"] = "integer", ["description"] = "Таймаут проверки задержки сервера в секундах (1..30)" },
+            ["measureOnStart"] = new JsonObject { ["type"] = "boolean", ["description"] = "Мерить серверы сразу при старте туннеля" },
+            ["refreshSubscriptionWhenNoLiveExits"] = new JsonObject { ["type"] = "boolean", ["description"] = "Автоматически обновлять подписки, если не осталось живых серверов" },
+            ["serverMemoryDays"] = new JsonObject { ["type"] = "integer", ["description"] = "Сколько дней хранить память о проверках серверов (0 — выключено, 1..365)" },
+            ["clearServerMemory"] = new JsonObject { ["type"] = "boolean", ["description"] = "Очистить сохранённую историю проверок серверов" },
+        };
+
+        return new JsonObject
+        {
+            ["type"] = "object",
+            ["properties"] = p,
+            ["required"] = new JsonArray("action"),
+        };
     }
 
     private static JsonObject BuildAbaSchema() => new()
