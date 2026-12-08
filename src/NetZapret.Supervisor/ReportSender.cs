@@ -36,10 +36,10 @@ public sealed record ReportSendResult(bool Sent, bool ViaTunnel, string Message,
 public static partial class ReportSender
 {
     /// <summary>
-    /// Адрес Cloudflare Worker приёмника отчётов. Заполняется после развёртывания
-    /// <c>tools/report-worker</c> на своём домене или <c>workers.dev</c>.
+    /// Адрес Cloudflare Worker приёмника отчётов (<c>tools/report-worker</c>).
+    /// Переопределяется переменной окружения <see cref="EndpointEnvVar"/> при отладке.
     /// </summary>
-    public const string DefaultEndpoint = "";
+    public const string DefaultEndpoint = "https://reports.abaztu9.workers.dev/report";
 
     /// <summary>Переменная окружения для переопределения адреса приёмника при отладке.</summary>
     public const string EndpointEnvVar = "NETZAPRET_REPORT_ENDPOINT";
@@ -56,7 +56,7 @@ public static partial class ReportSender
     /// <summary>Итоговый адрес приёмника с учётом явного аргумента и переменной окружения.</summary>
     public static string? ResolveEndpoint(string? explicitEndpoint = null)
     {
-        var raw = !string.IsNullOrWhiteSpace(explicitEndpoint)
+        var raw = explicitEndpoint is not null
             ? explicitEndpoint
             : Environment.GetEnvironmentVariable(EndpointEnvVar) is { Length: > 0 } fromEnv
                 ? fromEnv
@@ -269,23 +269,34 @@ public static partial class ReportSender
         using var http = new HttpClient(handler) { Timeout = timeout };
         http.DefaultRequestHeaders.UserAgent.ParseAdd("NetZapret");
 
-        using var form = new MultipartFormDataContent();
-        form.Add(new StringContent(submission.Description, Encoding.UTF8), "description");
+        // Cloudflare Workers (workerd) в request.formData() отклоняет boundary в кавычках
+        // (по умолчанию .NET шлёт boundary="guid") и требует кавычки вокруг name/filename
+        // в Content-Disposition (RFC 7578). Проверено вживую 08.12 на workers.dev.
+        var boundary = "nz-" + Guid.NewGuid().ToString("N");
+        using var form = new MultipartFormDataContent(boundary);
+        form.Headers.ContentType = MediaTypeHeaderValue.Parse($"multipart/form-data; boundary={boundary}");
+
+        AddFormField(form, "description", submission.Description);
 
         if (submission.Contact is not null)
-            form.Add(new StringContent(submission.Contact, Encoding.UTF8), "contact");
+            AddFormField(form, "contact", submission.Contact);
         if (submission.Version is not null)
-            form.Add(new StringContent(submission.Version, Encoding.UTF8), "version");
+            AddFormField(form, "version", submission.Version);
         if (submission.Mode is not null)
-            form.Add(new StringContent(submission.Mode, Encoding.UTF8), "mode");
+            AddFormField(form, "mode", submission.Mode);
         if (submission.Isp is not null)
-            form.Add(new StringContent(submission.Isp, Encoding.UTF8), "isp");
+            AddFormField(form, "isp", submission.Isp);
         if (submission.ErrorCodes is not null)
-            form.Add(new StringContent(submission.ErrorCodes, Encoding.UTF8), "errors");
+            AddFormField(form, "errors", submission.ErrorCodes);
 
         var fileContent = new ByteArrayContent(archiveBytes);
         fileContent.Headers.ContentType = new MediaTypeHeaderValue("application/zip");
-        form.Add(fileContent, "report", fileName);
+        fileContent.Headers.ContentDisposition = new ContentDispositionHeaderValue("form-data")
+        {
+            Name = "\"report\"",
+            FileName = $"\"{SanitizeHeaderFileName(fileName)}\"",
+        };
+        form.Add(fileContent);
 
         using var request = new HttpRequestMessage(HttpMethod.Post, endpoint) { Content = form };
         request.Headers.Add("X-NetZapret-Client", "1");
@@ -326,6 +337,31 @@ public static partial class ReportSender
         {
             return new PostOutcome(false, true, ShortError(ex), null);
         }
+    }
+
+    private static void AddFormField(MultipartFormDataContent form, string name, string value)
+    {
+        var part = new StringContent(value, Encoding.UTF8);
+        part.Headers.ContentDisposition = new ContentDispositionHeaderValue("form-data")
+        {
+            Name = $"\"{name}\"",
+        };
+        form.Add(part);
+    }
+
+    private static string SanitizeHeaderFileName(string? fileName)
+    {
+        var raw = string.IsNullOrWhiteSpace(fileName) ? "report.zip" : Path.GetFileName(fileName);
+        var sb = new StringBuilder(raw.Length);
+        foreach (var ch in raw)
+        {
+            if (ch is >= '0' and <= '9' or >= 'a' and <= 'z' or >= 'A' and <= 'Z' or '.' or '_' or '-')
+                sb.Append(ch);
+            else
+                sb.Append('_');
+        }
+
+        return sb.Length == 0 ? "report.zip" : sb.ToString();
     }
 
     private static string? ParseTicketId(string body)

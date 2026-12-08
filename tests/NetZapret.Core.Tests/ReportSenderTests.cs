@@ -66,6 +66,8 @@ public sealed class ReportSenderTests : IDisposable
             endpoint: "http://127.0.0.1:9/report");
         Assert.False(badZip.Sent);
         Assert.Contains("ZIP", badZip.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.True(ReportSender.IsConfigured());
+        Assert.Equal(ReportSender.DefaultEndpoint, ReportSender.ResolveEndpoint());
     }
 
     [Fact]
@@ -76,11 +78,13 @@ public sealed class ReportSenderTests : IDisposable
             errors: "NZ-WD-433");
 
         string? capturedBody = null;
+        string? capturedContentType = null;
         string? clientHeader = null;
 
         await using var server = StartStubServer(async (ctx) =>
         {
             clientHeader = ctx.Request.Headers["X-NetZapret-Client"];
+            capturedContentType = ctx.Request.ContentType;
             using var reader = new StreamReader(ctx.Request.InputStream, Encoding.UTF8);
             capturedBody = await reader.ReadToEndAsync();
 
@@ -101,7 +105,12 @@ public sealed class ReportSenderTests : IDisposable
         Assert.Equal("NZ-A1B2C3", result.TicketId);
         Assert.Contains("NZ-A1B2C3", result.Message);
         Assert.Equal("1", clientHeader);
+        Assert.NotNull(capturedContentType);
+        Assert.StartsWith("multipart/form-data; boundary=nz-", capturedContentType, StringComparison.Ordinal);
+        Assert.DoesNotContain("\"", capturedContentType, StringComparison.Ordinal);
         Assert.NotNull(capturedBody);
+        Assert.Contains("name=\"description\"", capturedBody);
+        Assert.Contains("name=\"report\"; filename=\"netzapret-report-test.zip\"", capturedBody);
         Assert.Contains("Не грузит голос Discord", capturedBody);
         Assert.Contains("@user123", capturedBody);
         Assert.Contains("AS8359 · MTS (RU)", capturedBody);
