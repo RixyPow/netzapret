@@ -206,6 +206,13 @@ public sealed class UpdateWindowTests
                 Assert.Equal("42 %", panel.InstallButton.Content);
                 Assert.Equal("Скачиваю 9.9.9… 42 %", panel.UpdateValue.Text);
                 Assert.False(panel.UpdateButton.IsEnabled);
+                Assert.Equal(System.Windows.Visibility.Visible, panel.CancelButton.Visibility);
+                Assert.True(panel.CancelButton.IsEnabled);
+
+                // На этапе остановки движков (CanCancel = false) кнопка «Отмена» прячется.
+                UpdateRun.SetStateForTest(release, "Останавливаю движки…", null, canCancel: false);
+                panel.SyncRunState();
+                Assert.Equal(System.Windows.Visibility.Collapsed, panel.CancelButton.Visibility);
 
                 // В окне «Доступно обновление» кнопка «Обновить» тоже погашена.
                 var window = new UpdateWindow(release);

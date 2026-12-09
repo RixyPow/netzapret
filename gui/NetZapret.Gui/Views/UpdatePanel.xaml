@@ -53,6 +53,8 @@
                         Content="Проверить" Click="OnCheckUpdate" Visibility="Collapsed" />
                 <Button x:Name="InstallButton" Style="{StaticResource Primary}"
                         Content="Обновить" Click="OnInstallUpdate" Padding="18,9" Visibility="Collapsed" />
+                <Button x:Name="CancelButton" Style="{StaticResource Ghost}"
+                        Content="Отмена" Click="OnCancelUpdate" Margin="0,4,0,0" Visibility="Collapsed" />
             </StackPanel>
         </Grid>
     </gui:Card>

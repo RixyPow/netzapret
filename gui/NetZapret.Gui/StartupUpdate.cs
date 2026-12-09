@@ -81,6 +81,15 @@ internal static class StartupUpdate
 
             Journal.Write("обновление", $"при запуске найдена {release!.Version} — ставлю сама: выбрано автообновление");
 
+            // Если движки прямо сейчас поднимаются (например, при открытии окна),
+            // ждём недолго их старта, чтобы при медленном GitHub туннель уже был готов.
+            if (!tray && EngineControl.Coming && !EngineControl.IsRunning)
+            {
+                var waitUntil = DateTime.UtcNow.AddSeconds(20);
+                while (EngineControl.Coming && !EngineControl.IsRunning && DateTime.UtcNow < waitUntil)
+                    await Task.Delay(300);
+            }
+
             bool started = await UpdateRun.InstallAsync(
                 release,
                 new Progress<string>(Show),

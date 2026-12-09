@@ -28,6 +28,11 @@ internal static class UpdateRun
     /// <summary>Установка идёт — вторую не начинать и окно обновления не предлагать.</summary>
     public static bool Busy { get; private set; }
 
+    /// <summary>Идёт стадия скачивания, которую человек может безопасно отменить.</summary>
+    public static bool CanCancel { get; private set; }
+
+    private static CancellationTokenSource? _activeCancel;
+
     /// <summary>Выпуск, который сейчас скачивается; <c>null</c> — установка не идёт.</summary>
     public static ReleaseInfo? ActiveRelease { get; private set; }
 
@@ -53,10 +58,31 @@ internal static class UpdateRun
     /// </remarks>
     public static event Action? StateChanged;
 
+    /// <summary>Отменяет идущую загрузку обновления, пока не началась остановка движков и подмена.</summary>
+    public static void Cancel()
+    {
+        var cts = Volatile.Read(ref _activeCancel);
+        if (cts is null || !CanCancel)
+            return;
+
+        CanCancel = false;
+        StatusText = "Отменяю загрузку…";
+        StateChanged?.Invoke();
+
+        try
+        {
+            cts.Cancel();
+        }
+        catch (ObjectDisposedException)
+        {
+        }
+    }
+
     /// <summary>Выставляет состояние вручную — только для проверок окна.</summary>
-    internal static void SetStateForTest(ReleaseInfo? release, string? status, double? fraction, string? error = null, bool? busy = null)
+    internal static void SetStateForTest(ReleaseInfo? release, string? status, double? fraction, string? error = null, bool? busy = null, bool? canCancel = null)
     {
         Busy = busy ?? (release is not null && error is null);
+        CanCancel = canCancel ?? Busy;
         ActiveRelease = Busy ? release : null;
         StatusText = status;
         Fraction = fraction;
@@ -87,7 +113,11 @@ internal static class UpdateRun
         if (Busy)
             return false;
 
+        using var cancelSource = new CancellationTokenSource();
+        Volatile.Write(ref _activeCancel, cancelSource);
+
         Busy = true;
+        CanCancel = true;
         ActiveRelease = release;
         StatusText = $"Скачиваю {release.Version}…";
         Fraction = 0;
@@ -106,30 +136,58 @@ internal static class UpdateRun
         {
             string via = string.Empty;
 
-            var progress = new Progress<double>(share =>
+            var detailed = new Progress<UpdateDownloadProgress>(p =>
             {
-                Fraction = share;
-                var line = $"Скачиваю {release.Version}{via}… {share * 100:0} %";
+                if (cancelSource.IsCancellationRequested)
+                    return;
+
+                if (p.ViaTunnel)
+                    via = " через туннель";
+
+                Fraction = p.Fraction;
+                var speed = UpdateDownloadProgress.FormatSpeed(p.BytesPerSecond);
+                var speedSuffix = speed.Length > 0 ? $" · {speed}" : string.Empty;
+                var line = $"Скачиваю {release.Version}{via}… {p.Fraction * 100:0} %{speedSuffix}";
                 StatusText = line;
                 say.Report(line);
-                fraction?.Report(share);
+                fraction?.Report(p.Fraction);
                 StateChanged?.Invoke();
             });
 
-            var note = new Progress<string>(_ => via = " через туннель");
+            var note = new Progress<string>(_ =>
+            {
+                if (cancelSource.IsCancellationRequested)
+                    return;
+
+                via = " через туннель";
+                var share = Fraction ?? 0;
+                var line = share > 0
+                    ? $"Скачиваю {release.Version}{via}… {share * 100:0} %"
+                    : $"Скачиваю {release.Version}{via}…";
+                StatusText = line;
+                say.Report(line);
+                StateChanged?.Invoke();
+            });
 
             bool rollback = UpdateRollback.IsDowngrade(UpdateCheck.Current, release.Version);
 
-            // Подготовка архива включает чистку отстойника, SHA-256 ~110 МБ
+            // Подготовка архива включает чистку отстойника, SHA-256 ~120 МБ
             // и распаковку — всё это целиком в фоне, чтобы окно не замирало.
             var plan = await Task.Run(() =>
                 UpdateInstaller.StageAsync(
                     release,
-                    progress,
-                    CancellationToken.None,
-                    TunnelForDownload(),
+                    progress: null,
+                    cancelSource.Token,
+                    tunnel: null,
                     note,
-                    carryListEdits: !rollback));
+                    carryListEdits: !rollback,
+                    detailedProgress: detailed,
+                    tunnelProvider: TunnelForDownload));
+
+            // Дальше начинается остановка движков и подмена — отменять уже нельзя.
+            CanCancel = false;
+            Volatile.Write(ref _activeCancel, null);
+            StateChanged?.Invoke();
 
             if (stillWanted is not null && !stillWanted())
             {
@@ -223,6 +281,13 @@ internal static class UpdateRun
             Application.Current.Shutdown();
             return true;
         }
+        catch (OperationCanceledException) when (cancelSource.IsCancellationRequested)
+        {
+            StatusText = null;
+            Journal.Write("обновление", $"загрузка {release.Version} отменена пользователем");
+            _ = Task.Run(UpdateInstaller.CleanUp);
+            return false;
+        }
         catch (Exception ex)
         {
             LastError = ex.GetBaseException().Message;
@@ -231,7 +296,9 @@ internal static class UpdateRun
         }
         finally
         {
+            Volatile.Write(ref _activeCancel, null);
             Busy = false;
+            CanCancel = false;
             ActiveRelease = null;
             Fraction = null;
             StateChanged?.Invoke();

@@ -147,7 +147,9 @@ public static class UpdateInstaller
         CancellationToken cancellationToken,
         System.Net.IWebProxy? tunnel = null,
         IProgress<string>? note = null,
-        bool carryListEdits = true)
+        bool carryListEdits = true,
+        IProgress<UpdateDownloadProgress>? detailedProgress = null,
+        Func<System.Net.IWebProxy?>? tunnelProvider = null)
     {
         var staging = PrepareStaging(StagingDirectory);
 
@@ -155,18 +157,20 @@ public static class UpdateInstaller
         // занятым (см. PrepareStaging), и писать поверх него было бы нельзя.
         var archive = Path.Combine(staging, $"release-{Guid.NewGuid():N}.zip");
 
-        var (fast, actualSha) = await DownloadAsync(release, archive, progress, proxy: null, giveUpIfSlow: tunnel is not null, cancellationToken).ConfigureAwait(false);
+        Func<System.Net.IWebProxy?>? resolveTunnel = tunnelProvider is not null
+            ? () => tunnel ?? tunnelProvider()
+            : tunnel is not null
+                ? () => tunnel
+                : null;
 
-        if (!fast)
-        {
-            note?.Report("напрямую GitHub не отдал или отдаёт медленно — качаю через туннель");
-            progress?.Report(0);
-
-            // Недокачанный остаётся в отстойнике — его уберёт следующая уборка.
-            archive = Path.Combine(staging, $"release-{Guid.NewGuid():N}.zip");
-
-            (_, actualSha) = await DownloadAsync(release, archive, progress, tunnel, giveUpIfSlow: false, cancellationToken).ConfigureAwait(false);
-        }
+        var actualSha = await UpdateDownloader.DownloadReleaseAsync(
+            release,
+            archive,
+            progress,
+            detailedProgress,
+            note,
+            resolveTunnel,
+            cancellationToken).ConfigureAwait(false);
 
         var actual = new FileInfo(archive).Length;
 
@@ -371,132 +375,17 @@ public static class UpdateInstaller
                 Path.Combine(installedAt, "engines", "zapret", "lists")),
             Path.Combine(stagedAt, "config", "lists"));
 
-    /// <summary>Когда судить о скорости прямой закачки.</summary>
+    /// <summary>Окно оценки скорости прямой закачки (скользящее, на всём протяжении загрузки).</summary>
     public static readonly TimeSpan SlowJudgeAfter = TimeSpan.FromSeconds(15);
 
     /// <summary>
     /// Медленнее этого напрямую — уходим в туннель.
     /// </summary>
     /// <remarks>
-    /// Архив около 110 МБ: на 200 КБ/с это девять минут, медленнее — дольше,
+    /// Архив около 120 МБ: на 200 КБ/с это десять минут, медленнее — дольше,
     /// чем человек согласен ждать с кнопкой «Обновить».
     /// </remarks>
     public const long SlowBytesPerSecond = 200 * 1024;
-
-    /// <summary>Скачанное — общее для потока закачки и сторожа скорости.</summary>
-    private sealed class Counter
-    {
-        public long Bytes;
-    }
-
-    /// <returns><c>Fast = false</c> — бросили: напрямую медленнее <see cref="SlowBytesPerSecond"/>.</returns>
-    private static async Task<(bool Fast, string Sha256)> DownloadAsync(
-        ReleaseInfo release,
-        string destination,
-        IProgress<double>? progress,
-        System.Net.IWebProxy? proxy,
-        bool giveUpIfSlow,
-        CancellationToken cancellationToken)
-    {
-        using var handler = proxy is null
-            ? new HttpClientHandler { UseProxy = false }
-            : new HttpClientHandler { Proxy = proxy, UseProxy = true };
-        using var http = new HttpClient(handler) { Timeout = TimeSpan.FromMinutes(10) };
-        http.DefaultRequestHeaders.Add("User-Agent", "NetZapret");
-
-        // Сторож скорости — таймером, а не в цикле чтения: на заморозке
-        // чтение не возвращается вовсе, и судить в цикле было бы некому.
-        // Отдельный watchdogCts отменяется в finally, чтобы 15-секундный таймер
-        // не жил после завершения закачки и не вызывал slow.Cancel() на освобождённом CTS.
-        using var slow = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        using var watchdog = CancellationTokenSource.CreateLinkedTokenSource(slow.Token);
-        var done = new Counter();
-
-        if (giveUpIfSlow)
-        {
-            _ = Task.Delay(SlowJudgeAfter, watchdog.Token).ContinueWith(
-                waited =>
-                {
-                    if (!waited.IsCanceled
-                        && Interlocked.Read(ref done.Bytes) < SlowBytesPerSecond * (long)SlowJudgeAfter.TotalSeconds)
-                    {
-                        try
-                        {
-                            slow.Cancel();
-                        }
-                        catch (ObjectDisposedException)
-                        {
-                        }
-                    }
-                },
-                TaskScheduler.Default);
-        }
-
-        try
-        {
-            using var response = await http.GetAsync(
-                release.ArchiveUrl,
-                HttpCompletionOption.ResponseHeadersRead,
-                slow.Token).ConfigureAwait(false);
-
-            response.EnsureSuccessStatusCode();
-
-            var total = response.Content.Headers.ContentLength ?? release.ArchiveSize;
-
-            using var hasher = System.Security.Cryptography.IncrementalHash.CreateHash(
-                System.Security.Cryptography.HashAlgorithmName.SHA256);
-
-            await using var source = await response.Content.ReadAsStreamAsync(slow.Token).ConfigureAwait(false);
-            await using var target = File.Create(destination);
-
-            var buffer = new byte[81920];
-            double lastReported = -1;
-            long lastReportedAt = 0;
-
-            while (true)
-            {
-                int read = await source.ReadAsync(buffer, slow.Token).ConfigureAwait(false);
-
-                if (read == 0)
-                    break;
-
-                hasher.AppendData(buffer, 0, read);
-                await target.WriteAsync(buffer.AsMemory(0, read), slow.Token).ConfigureAwait(false);
-                long now = Interlocked.Add(ref done.Bytes, read);
-
-                if (total > 0 && progress is not null)
-                {
-                    double share = Math.Clamp((double)now / total, 0, 1);
-                    long tick = Environment.TickCount64;
-
-                    // Прогресс уходит в очередь окна: 110 МБ по 80 КБ дали бы
-                    // ~1400 перерисовок; шага в полпроцента или раз в 100 мс достаточно.
-                    if (share >= 1 || share - lastReported >= 0.005 || tick - lastReportedAt >= 100)
-                    {
-                        lastReported = share;
-                        lastReportedAt = tick;
-                        progress.Report(share);
-                    }
-                }
-            }
-
-            if (total > 0 && progress is not null && lastReported < 1)
-                progress.Report(1);
-
-            return (true, Convert.ToHexString(hasher.GetHashAndReset()));
-        }
-        catch (Exception ex) when (giveUpIfSlow && !cancellationToken.IsCancellationRequested
-            && (ex is OperationCanceledException or IOException or HttpRequestException))
-        {
-            // И медленная отдача, и быстрый обрыв/RST/TLS/DNS/403 напрямую —
-            // повод переключиться на закачку через туннель, если он доступен.
-            return (false, string.Empty);
-        }
-        finally
-        {
-            watchdog.Cancel();
-        }
-    }
 
     /// <summary>
     /// Пишет сценарий, который заменит файлы после выхода программы.

@@ -1,0 +1,520 @@
+using System.Collections.Concurrent;
+using System.IO.Compression;
+using System.Net;
+using System.Net.Sockets;
+using System.Security.Cryptography;
+using System.Text;
+using NetZapret.Core.Updates;
+using Xunit;
+
+namespace NetZapret.Core.Tests;
+
+/// <summary>
+/// Проверка многопоточной докачки по Range, скользящего сторожа скорости,
+/// таймаута тишины и отмены в <see cref="UpdateDownloader"/>.
+/// </summary>
+[Collection("UpdateDownloader")]
+public sealed class UpdateDownloaderTests : IDisposable
+{
+    private readonly string _root = Path.Combine(Path.GetTempPath(), $"netzapret-dl-{Guid.NewGuid():N}");
+
+    private readonly TimeSpan _origStall = UpdateDownloader.ReadStallTimeout;
+    private readonly int _origConnections = UpdateDownloader.ParallelConnections;
+    private readonly long _origMinSize = UpdateDownloader.ParallelMinSize;
+    private readonly long _origChunkSize = UpdateDownloader.ChunkSize;
+    private readonly int _origRetries = UpdateDownloader.MaxRetries;
+    private readonly TimeSpan _origSlowWindow = UpdateDownloader.SlowWindow;
+    private readonly long _origSlowBps = UpdateDownloader.SlowBytesPerSecond;
+
+    public UpdateDownloaderTests()
+    {
+        Directory.CreateDirectory(_root);
+    }
+
+    public void Dispose()
+    {
+        UpdateDownloader.ReadStallTimeout = _origStall;
+        UpdateDownloader.ParallelConnections = _origConnections;
+        UpdateDownloader.ParallelMinSize = _origMinSize;
+        UpdateDownloader.ChunkSize = _origChunkSize;
+        UpdateDownloader.MaxRetries = _origRetries;
+        UpdateDownloader.SlowWindow = _origSlowWindow;
+        UpdateDownloader.SlowBytesPerSecond = _origSlowBps;
+
+        try
+        {
+            Directory.Delete(_root, recursive: true);
+        }
+        catch (IOException)
+        {
+        }
+    }
+
+    private byte[] CreatePayload(int sizeBytes, out string sha256)
+    {
+        var data = new byte[sizeBytes];
+        new Random(42).NextBytes(data);
+        sha256 = Convert.ToHexString(SHA256.HashData(data));
+        return data;
+    }
+
+    private ReleaseInfo ReleaseFor(string url, long size, string? sha256 = null) => new()
+    {
+        Version = "9.9.9",
+        Tag = "v9.9.9",
+        ArchiveUrl = url,
+        ArchiveSize = size,
+        ArchiveSha256 = sha256,
+    };
+
+    /// <summary>Многопоточная закачка по HTTP Range скачивает чанки параллельно и собирает точный файл.</summary>
+    [Fact]
+    public async Task Parallel_range_download_splits_into_chunks_and_matches_sha256()
+    {
+        UpdateDownloader.ParallelMinSize = 128 * 1024;
+        UpdateDownloader.ChunkSize = 128 * 1024;
+        UpdateDownloader.ParallelConnections = 4;
+
+        var payload = CreatePayload(512 * 1024, out var expectedSha);
+        int rangeRequests = 0;
+        int active = 0;
+        int maxConcurrent = 0;
+
+        await using var server = new MiniHttpServer(async (ctx, ct) =>
+        {
+            if (ctx.Range is { } r)
+            {
+                if (r.End > 0)
+                    Interlocked.Increment(ref rangeRequests);
+
+                int now = Interlocked.Increment(ref active);
+                UpdateMax(ref maxConcurrent, now);
+                try
+                {
+                    if (r.End > 0)
+                        await Task.Delay(60, ct);
+
+                    await ctx.SendPartialAsync(payload, r.Start, r.End, etag: "\"v1\"", ct);
+                }
+                finally
+                {
+                    Interlocked.Decrement(ref active);
+                }
+            }
+            else
+            {
+                await ctx.SendOkAsync(payload, ct);
+            }
+        });
+
+        var dest = Path.Combine(_root, "parallel.zip");
+        var actualSha = await UpdateDownloader.DownloadReleaseAsync(
+            ReleaseFor(server.Url, payload.Length, expectedSha),
+            dest,
+            progress: null,
+            detailedProgress: null,
+            note: null,
+            tunnelProvider: null,
+            CancellationToken.None);
+
+        Assert.Equal(expectedSha, actualSha, ignoreCase: true);
+        Assert.Equal(payload, File.ReadAllBytes(dest));
+        Assert.True(rangeRequests >= 4, $"ожидалось >= 4 чанковых запросов Range, получено {rangeRequests}");
+        Assert.True(maxConcurrent >= 2, $"ожидалась параллельная закачка (>=2 потоков), было {maxConcurrent}");
+    }
+
+    /// <summary>При обрыве TCP посередине чанка загрузчик докачивает с точного смещения, а не с нуля.</summary>
+    [Fact]
+    public async Task Mid_chunk_disconnect_resumes_from_exact_offset()
+    {
+        UpdateDownloader.ParallelMinSize = 64 * 1024;
+        UpdateDownloader.ChunkSize = 128 * 1024;
+        UpdateDownloader.ParallelConnections = 2;
+        UpdateDownloader.MaxRetries = 3;
+
+        var payload = CreatePayload(256 * 1024, out var expectedSha);
+        int droppedOnce = 0;
+        var seenOffsets = new ConcurrentBag<long>();
+
+        await using var server = new MiniHttpServer(async (ctx, ct) =>
+        {
+            var r = ctx.Range!.Value;
+            if (r.End > 0)
+                seenOffsets.Add(r.Start);
+
+            // На первом полном запросе первого чанка (0..131071) отдаём половину и рвём сокет.
+            if (r.Start == 0 && r.End > 0 && Interlocked.CompareExchange(ref droppedOnce, 1, 0) == 0)
+            {
+                int half = 64 * 1024;
+                await ctx.SendTruncatedPartialAsync(payload, r.Start, r.End, bytesToSend: half, etag: "\"v1\"", ct);
+                return;
+            }
+
+            await ctx.SendPartialAsync(payload, r.Start, r.End, etag: "\"v1\"", ct);
+        });
+
+        var dest = Path.Combine(_root, "resume.zip");
+        var actualSha = await UpdateDownloader.DownloadReleaseAsync(
+            ReleaseFor(server.Url, payload.Length, expectedSha),
+            dest,
+            progress: null,
+            detailedProgress: null,
+            note: null,
+            tunnelProvider: null,
+            CancellationToken.None);
+
+        Assert.Equal(expectedSha, actualSha, ignoreCase: true);
+        Assert.Equal(payload, File.ReadAllBytes(dest));
+        Assert.Contains(64 * 1024, seenOffsets);
+    }
+
+    /// <summary>
+    /// Скользящий сторож скорости ловит просадку ПОСЛЕ быстрого старта и переключается на туннель,
+    /// сохраняя уже скачанные напрямую чанки без повторной закачки.
+    /// </summary>
+    [Fact]
+    public async Task Rolling_watchdog_switches_to_tunnel_after_fast_start_and_keeps_downloaded_chunks()
+    {
+        UpdateDownloader.ParallelMinSize = 64 * 1024;
+        UpdateDownloader.ChunkSize = 64 * 1024;
+        UpdateDownloader.ParallelConnections = 2;
+        UpdateDownloader.SlowWindow = TimeSpan.FromMilliseconds(350);
+        UpdateDownloader.SlowBytesPerSecond = 80 * 1024;
+        UpdateDownloader.ReadStallTimeout = TimeSpan.FromSeconds(5);
+
+        var payload = CreatePayload(256 * 1024, out var expectedSha);
+        var proxyOffsets = new ConcurrentBag<long>();
+
+        // Прямой сервер: первые два чанка (0..64К, 64К..128К) отдаёт мгновенно (быстрее порога),
+        // а на следующих чанках (>= 128 КБ) начинает ползти по 512 Б каждые 100 мс (~5 КБ/с).
+        await using var directServer = new MiniHttpServer(async (ctx, ct) =>
+        {
+            var r = ctx.Range!.Value;
+            if (r.End == 0 || r.Start < 128 * 1024)
+            {
+                await ctx.SendPartialAsync(payload, r.Start, r.End, etag: "\"same\"", ct);
+                return;
+            }
+
+            await ctx.SendSlowPartialAsync(payload, r.Start, r.End, chunkBytes: 512, delayMs: 120, etag: "\"same\"", ct);
+        });
+
+        // Прокси-туннель: перехватывает HTTP-запрос с абсолютным URI и отдаёт быстро.
+        await using var tunnelProxy = new MiniHttpServer(async (ctx, ct) =>
+        {
+            var r = ctx.Range!.Value;
+            if (r.End > 0)
+                proxyOffsets.Add(r.Start);
+
+            await ctx.SendPartialAsync(payload, r.Start, r.End, etag: "\"same\"", ct);
+        });
+
+        string? switchNote = null;
+        var note = new SyncProgress<string>(s => switchNote = s);
+
+        var dest = Path.Combine(_root, "fallback.zip");
+        var actualSha = await UpdateDownloader.DownloadReleaseAsync(
+            ReleaseFor(directServer.Url, payload.Length, expectedSha),
+            dest,
+            progress: null,
+            detailedProgress: null,
+            note,
+            tunnelProvider: () => new WebProxy(tunnelProxy.Url),
+            CancellationToken.None);
+
+        Assert.Equal(expectedSha, actualSha, ignoreCase: true);
+        Assert.Equal(payload, File.ReadAllBytes(dest));
+        Assert.NotNull(switchNote);
+        Assert.Contains("туннель", switchNote!, StringComparison.OrdinalIgnoreCase);
+
+        // Первые два чанка уже были скачаны напрямую и не должны перекачиваться через туннель.
+        Assert.DoesNotContain(0L, proxyOffsets);
+        Assert.DoesNotContain(64L * 1024, proxyOffsets);
+        Assert.NotEmpty(proxyOffsets);
+    }
+
+    /// <summary>Если сервер замолчал после отдачи заголовков, закачка не висит вечно, а падает по ReadStallTimeout.</summary>
+    [Fact]
+    public async Task Stalled_body_read_times_out_instead_of_hanging_forever()
+    {
+        UpdateDownloader.ReadStallTimeout = TimeSpan.FromMilliseconds(350);
+        UpdateDownloader.MaxRetries = 0;
+
+        await using var server = new MiniHttpServer(async (ctx, ct) =>
+        {
+            // Отдаём 200 OK с Content-Length и замолкаем, не закрывая сокет.
+            var headers = "HTTP/1.1 200 OK\r\nContent-Length: 100000\r\nConnection: close\r\n\r\n";
+            await ctx.Stream.WriteAsync(Encoding.ASCII.GetBytes(headers), ct);
+            await ctx.Stream.WriteAsync(new byte[1024], ct);
+            await ctx.Stream.FlushAsync(ct);
+            await Task.Delay(TimeSpan.FromSeconds(10), ct);
+        });
+
+        var dest = Path.Combine(_root, "stalled.zip");
+        var started = DateTime.UtcNow;
+
+        await Assert.ThrowsAsync<TimeoutException>(() => UpdateDownloader.DownloadReleaseAsync(
+            ReleaseFor(server.Url, 100_000),
+            dest,
+            progress: null,
+            detailedProgress: null,
+            note: null,
+            tunnelProvider: null,
+            CancellationToken.None));
+
+        Assert.True(DateTime.UtcNow - started < TimeSpan.FromSeconds(4));
+    }
+
+    /// <summary>Отмена пользователем прерывает закачку и удаляет недокачанный временный файл.</summary>
+    [Fact]
+    public async Task Cancellation_aborts_download_and_removes_partial_file()
+    {
+        UpdateDownloader.ParallelMinSize = 64 * 1024;
+        UpdateDownloader.ChunkSize = 64 * 1024;
+        UpdateDownloader.ParallelConnections = 2;
+
+        var payload = CreatePayload(256 * 1024, out _);
+
+        await using var server = new MiniHttpServer(async (ctx, ct) =>
+        {
+            var r = ctx.Range!.Value;
+            if (r.End == 0)
+                await ctx.SendPartialAsync(payload, 0, 0, etag: "\"c1\"", ct);
+            else
+                await ctx.SendSlowPartialAsync(payload, r.Start, r.End, chunkBytes: 1024, delayMs: 80, etag: "\"c1\"", ct);
+        });
+
+        using var cts = new CancellationTokenSource(TimeSpan.FromMilliseconds(250));
+        var dest = Path.Combine(_root, "canceled.zip");
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => UpdateDownloader.DownloadReleaseAsync(
+            ReleaseFor(server.Url, payload.Length),
+            dest,
+            progress: null,
+            detailedProgress: null,
+            note: null,
+            tunnelProvider: null,
+            cts.Token));
+
+        Assert.False(File.Exists(dest));
+    }
+
+    /// <summary>Если сервер не поддерживает Range (отвечает 200 OK на Range: 0-0), файл скачивается одним потоком за один запрос.</summary>
+    [Fact]
+    public async Task Server_without_range_support_downloads_in_single_request()
+    {
+        var payload = CreatePayload(96 * 1024, out var expectedSha);
+        int requests = 0;
+
+        await using var server = new MiniHttpServer(async (ctx, ct) =>
+        {
+            Interlocked.Increment(ref requests);
+            await ctx.SendOkAsync(payload, ct);
+        });
+
+        var dest = Path.Combine(_root, "single200.zip");
+        var actualSha = await UpdateDownloader.DownloadReleaseAsync(
+            ReleaseFor(server.Url, payload.Length, expectedSha),
+            dest,
+            progress: null,
+            detailedProgress: null,
+            note: null,
+            tunnelProvider: null,
+            CancellationToken.None);
+
+        Assert.Equal(expectedSha, actualSha, ignoreCase: true);
+        Assert.Equal(payload, File.ReadAllBytes(dest));
+        Assert.Equal(1, requests);
+    }
+
+    [Theory]
+    [InlineData(0, "")]
+    [InlineData(-5, "")]
+    [InlineData(512, "< 1 КБ/с")]
+    [InlineData(256_000, "250 КБ/с")]
+    [InlineData(5_033_165, "4,8 МБ/с")]
+    public void FormatSpeed_renders_russian_units(double bps, string expected) =>
+        Assert.Equal(expected, UpdateDownloadProgress.FormatSpeed(bps));
+
+    private static void UpdateMax(ref int target, int candidate)
+    {
+        int current;
+        while ((current = Volatile.Read(ref target)) < candidate)
+        {
+            if (Interlocked.CompareExchange(ref target, candidate, current) == current)
+                break;
+        }
+    }
+
+    private sealed class SyncProgress<T>(Action<T> onReport) : IProgress<T>
+    {
+        public void Report(T value) => onReport(value);
+    }
+
+    /// <summary>Простой локальный HTTP/1.1-сервер на TcpListener без прав администратора.</summary>
+    private sealed class MiniHttpServer : IAsyncDisposable
+    {
+        private readonly TcpListener _listener;
+        private readonly CancellationTokenSource _cts = new();
+        private readonly Task _acceptLoop;
+
+        public string Url { get; }
+
+        public MiniHttpServer(Func<RequestContext, CancellationToken, Task> handler)
+        {
+            _listener = new TcpListener(IPAddress.Loopback, 0);
+            _listener.Start();
+            int port = ((IPEndPoint)_listener.LocalEndpoint).Port;
+            Url = $"http://127.0.0.1:{port}/release.zip";
+            _acceptLoop = AcceptAsync(handler);
+        }
+
+        private async Task AcceptAsync(Func<RequestContext, CancellationToken, Task> handler)
+        {
+            try
+            {
+                while (!_cts.IsCancellationRequested)
+                {
+                    var client = await _listener.AcceptTcpClientAsync(_cts.Token).ConfigureAwait(false);
+                    _ = Task.Run(async () =>
+                    {
+                        using (client)
+                        {
+                            try
+                            {
+                                using var stream = client.GetStream();
+                                var ctx = await ReadRequestAsync(stream, _cts.Token).ConfigureAwait(false);
+                                if (ctx is not null)
+                                    await handler(ctx, _cts.Token).ConfigureAwait(false);
+                            }
+                            catch (Exception)
+                            {
+                                // Клиент оборвал соединение — для тестов отмены и таймаута это нормально.
+                            }
+                        }
+                    });
+                }
+            }
+            catch (Exception)
+            {
+            }
+        }
+
+        private static async Task<RequestContext?> ReadRequestAsync(NetworkStream stream, CancellationToken ct)
+        {
+            var sb = new StringBuilder();
+            var buf = new byte[1];
+            while (sb.Length < 16384)
+            {
+                int read = await stream.ReadAsync(buf, ct).ConfigureAwait(false);
+                if (read == 0)
+                    return null;
+
+                sb.Append((char)buf[0]);
+                if (sb.Length >= 4
+                    && sb[^4] == '\r' && sb[^3] == '\n'
+                    && sb[^2] == '\r' && sb[^1] == '\n')
+                {
+                    break;
+                }
+            }
+
+            (long Start, long End)? range = null;
+            foreach (var line in sb.ToString().Split("\r\n", StringSplitOptions.RemoveEmptyEntries))
+            {
+                if (line.StartsWith("Range:", StringComparison.OrdinalIgnoreCase))
+                {
+                    var spec = line["Range:".Length..].Trim();
+                    if (spec.StartsWith("bytes=", StringComparison.OrdinalIgnoreCase))
+                    {
+                        var parts = spec["bytes=".Length..].Split('-');
+                        long start = long.Parse(parts[0]);
+                        long end = parts.Length > 1 && parts[1].Length > 0 ? long.Parse(parts[1]) : -1;
+                        range = (start, end);
+                    }
+                }
+            }
+
+            return new RequestContext(stream, range);
+        }
+
+        public async ValueTask DisposeAsync()
+        {
+            _cts.Cancel();
+            _listener.Stop();
+            try
+            {
+                await _acceptLoop.ConfigureAwait(false);
+            }
+            catch (Exception)
+            {
+            }
+
+            _cts.Dispose();
+        }
+    }
+
+    private sealed class RequestContext(NetworkStream stream, (long Start, long End)? range)
+    {
+        public NetworkStream Stream => stream;
+        public (long Start, long End)? Range => range;
+
+        public async Task SendOkAsync(byte[] payload, CancellationToken ct)
+        {
+            var headers = $"HTTP/1.1 200 OK\r\nContent-Length: {payload.Length}\r\nConnection: close\r\n\r\n";
+            await stream.WriteAsync(Encoding.ASCII.GetBytes(headers), ct);
+            await stream.WriteAsync(payload, ct);
+            await stream.FlushAsync(ct);
+        }
+
+        public async Task SendPartialAsync(byte[] payload, long start, long end, string? etag, CancellationToken ct)
+        {
+            long actualEnd = end < 0 || end >= payload.Length ? payload.Length - 1 : end;
+            int length = (int)(actualEnd - start + 1);
+            var etagHeader = etag is not null ? $"ETag: {etag}\r\n" : string.Empty;
+            var headers = $"HTTP/1.1 206 Partial Content\r\nAccept-Ranges: bytes\r\n{etagHeader}"
+                + $"Content-Range: bytes {start}-{actualEnd}/{payload.Length}\r\n"
+                + $"Content-Length: {length}\r\nConnection: close\r\n\r\n";
+
+            await stream.WriteAsync(Encoding.ASCII.GetBytes(headers), ct);
+            await stream.WriteAsync(payload.AsMemory((int)start, length), ct);
+            await stream.FlushAsync(ct);
+        }
+
+        public async Task SendTruncatedPartialAsync(byte[] payload, long start, long end, int bytesToSend, string? etag, CancellationToken ct)
+        {
+            long actualEnd = end < 0 || end >= payload.Length ? payload.Length - 1 : end;
+            int length = (int)(actualEnd - start + 1);
+            var etagHeader = etag is not null ? $"ETag: {etag}\r\n" : string.Empty;
+            var headers = $"HTTP/1.1 206 Partial Content\r\nAccept-Ranges: bytes\r\n{etagHeader}"
+                + $"Content-Range: bytes {start}-{actualEnd}/{payload.Length}\r\n"
+                + $"Content-Length: {length}\r\nConnection: close\r\n\r\n";
+
+            await stream.WriteAsync(Encoding.ASCII.GetBytes(headers), ct);
+            await stream.WriteAsync(payload.AsMemory((int)start, Math.Min(bytesToSend, length)), ct);
+            await stream.FlushAsync(ct);
+        }
+
+        public async Task SendSlowPartialAsync(byte[] payload, long start, long end, int chunkBytes, int delayMs, string? etag, CancellationToken ct)
+        {
+            long actualEnd = end < 0 || end >= payload.Length ? payload.Length - 1 : end;
+            int length = (int)(actualEnd - start + 1);
+            var etagHeader = etag is not null ? $"ETag: {etag}\r\n" : string.Empty;
+            var headers = $"HTTP/1.1 206 Partial Content\r\nAccept-Ranges: bytes\r\n{etagHeader}"
+                + $"Content-Range: bytes {start}-{actualEnd}/{payload.Length}\r\n"
+                + $"Content-Length: {length}\r\nConnection: close\r\n\r\n";
+
+            await stream.WriteAsync(Encoding.ASCII.GetBytes(headers), ct);
+            int sent = 0;
+            while (sent < length)
+            {
+                int step = Math.Min(chunkBytes, length - sent);
+                await stream.WriteAsync(payload.AsMemory((int)start + sent, step), ct);
+                await stream.FlushAsync(ct);
+                sent += step;
+                if (sent < length)
+                    await Task.Delay(delayMs, ct);
+            }
+        }
+    }
+}

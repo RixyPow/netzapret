@@ -82,6 +82,8 @@ public partial class UpdatePanel : UserControl
             InstallButton.Visibility = Visibility.Visible;
             InstallButton.IsEnabled = false;
             InstallButton.Content = UpdateRun.Fraction is { } share ? $"{share * 100:0} %" : rollback ? "Откат…" : "Обновляется…";
+            CancelButton.Visibility = UpdateRun.CanCancel ? Visibility.Visible : Visibility.Collapsed;
+            CancelButton.IsEnabled = UpdateRun.CanCancel;
             UpdateButton.IsEnabled = false;
             return;
         }
@@ -103,6 +105,7 @@ public partial class UpdatePanel : UserControl
             InstallButton.Content = rollback ? "Откатиться" : "Обновить";
             InstallButton.Visibility = _release is null ? Visibility.Collapsed : Visibility.Visible;
             InstallButton.IsEnabled = true;
+            CancelButton.Visibility = Visibility.Collapsed;
             UpdateButton.IsEnabled = true;
             return;
         }
@@ -112,6 +115,7 @@ public partial class UpdatePanel : UserControl
             _installing = false;
             InstallButton.Content = "Обновить";
             InstallButton.IsEnabled = true;
+            CancelButton.Visibility = Visibility.Collapsed;
             UpdateButton.IsEnabled = true;
             ShowView(_advanced);
         }
@@ -286,6 +290,12 @@ public partial class UpdatePanel : UserControl
     /// </remarks>
     private void OnInstallUpdate(object sender, RoutedEventArgs e) => _ = InstallAsync(askFirst: true);
 
+    private void OnCancelUpdate(object sender, RoutedEventArgs e)
+    {
+        CancelButton.IsEnabled = false;
+        UpdateRun.Cancel();
+    }
+
     private async Task InstallAsync(bool askFirst)
     {
         if (_release is null || UpdateRun.Busy)
@@ -344,13 +354,15 @@ public partial class UpdatePanel : UserControl
         VersionValue.Text = $"{UpdateCheck.Current} → {_release.Version}";
         InstallButton.Visibility = Visibility.Visible;
         InstallButton.IsEnabled = false;
+        CancelButton.Visibility = Visibility.Visible;
+        CancelButton.IsEnabled = true;
         UpdateButton.IsEnabled = false;
         BringIntoView();
 
         try
         {
             // Прогресс обновляет текст и кнопку без повторных BringIntoView на каждый процент.
-            await UpdateRun.InstallAsync(
+            bool started = await UpdateRun.InstallAsync(
                 _release,
                 new Progress<string>(text =>
                 {
@@ -362,6 +374,9 @@ public partial class UpdatePanel : UserControl
                     if (IsLoaded)
                         InstallButton.Content = $"{share * 100:0} %";
                 }));
+
+            if (!started && IsLoaded && !UpdateRun.Busy && UpdateRun.LastError is null)
+                SyncRunState();
         }
         catch (Exception ex)
         {
@@ -370,6 +385,7 @@ public partial class UpdatePanel : UserControl
                 Say((rollback ? "Откатиться не вышло: " : "Обновиться не вышло: ") + ex.GetBaseException().Message, failed: true);
                 InstallButton.Content = rollback ? "Откатиться" : "Обновить";
                 InstallButton.IsEnabled = true;
+                CancelButton.Visibility = Visibility.Collapsed;
                 UpdateButton.IsEnabled = true;
             }
         }
