@@ -610,6 +610,36 @@
                 <Border Style="{StaticResource RowLine}" />
 
                 <!--
+                    FakeIP в режиме «Туннель» (issue #102, 09.12): по умолчанию включён,
+                    при выключении в полном TUN отдаются настоящие IP от резолвера
+                    (доменные исключения работают по SNI/HTTP и спискам адресов).
+                -->
+                <Grid Margin="16,13">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+
+                    <StackPanel Grid.Column="0" VerticalAlignment="Center" Margin="0,0,12,0">
+                        <StackPanel Orientation="Horizontal">
+                            <TextBlock Text="Подставные адреса (FakeIP) в «Туннеле»" VerticalAlignment="Center" />
+
+                            <ContentControl Style="{StaticResource Info}" Margin="2,0,0,0"
+                                            Content="В режиме «Туннель» (полный перехват) движок по умолчанию выдаёт доменам подставные адреса 198.18.x.x (FakeIP).&#x0a;&#x0a;Если выключить, в режиме «Туннель» программы будут получать настоящие IP-адреса от DNS-резолвера (доменные исключения продолжат работать по SNI/HTTP и адресным спискам). Помогает играм (Photon/Unity, Albion Online и др.), которые зависают на подставных адресах 198.18.x.x.&#x0a;&#x0a;На режим «Гибрид» не влияет: там FakeIP нужен для выборочного перехвата. Применяется при следующем запуске движков." />
+                        </StackPanel>
+                    </StackPanel>
+
+                    <TextBlock Grid.Column="1" x:Name="FakeIpInFullTunnelWord" Style="{StaticResource Caption}"
+                               VerticalAlignment="Center" Margin="0,0,10,0" />
+
+                    <ToggleButton Grid.Column="2" x:Name="FakeIpInFullTunnel" Style="{StaticResource Switch}"
+                                  Click="OnFakeIpInFullTunnel" VerticalAlignment="Center" />
+                </Grid>
+
+                <Border Style="{StaticResource RowLine}" />
+
+                <!--
                     Память подставных адресов (20.10). Имена «через VPN» получают
                     от движка подставные адреса 198.18.x с TTL 600 с, а при
                     перезапуске движок раздаёт их заново: github.com был

@@ -441,6 +441,7 @@ internal static class TunnelConfig
                     ? health.RealityMlkemTags()
                     : new HashSet<string>(StringComparer.Ordinal),
                 StoreFakeIp = settings.FakeIpMemory,
+                FakeIpInFullTunnel = settings.FakeIpInFullTunnel,
                 AutoPickPerEntry = Math.Max(0, settings.AutoPickPerEntry),
                 KnownLatency = health.Latencies(),
             });

@@ -850,6 +850,19 @@ public sealed record AppSettings
     public TunnelIpv6Mode TunnelIpv6 { get; init; } = TunnelIpv6Mode.Auto;
 
     /// <summary>
+    /// Выдавать подставные адреса (FakeIP, <c>198.18.0.0/15</c>) в режиме «Туннель» (полный перехват).
+    /// </summary>
+    /// <remarks>
+    /// По умолчанию включено (как прежде). При выключении в режимах «Туннель» и
+    /// «Без исключений» (где TUN и так забирает 0.0.0.0/0) движок отдаёт настоящие IP
+    /// от DNS-резолвера — доменные исключения продолжают работать через <c>action: sniff</c>
+    /// и адресные списки (<c>ipset-ru</c>). Помогает играм (Photon/Unity, Albion Online,
+    /// issue #102), которые не работают с подставными адресами 198.18.x.x. На «Гибрид»
+    /// (выборочный TUN) не влияет.
+    /// </remarks>
+    public bool FakeIpInFullTunnel { get; init; } = true;
+
+    /// <summary>
     /// Принудительный постквантовый обмен ключами (<c>X25519MLKEM768</c>) для всех серверов REALITY.
     /// </summary>
     /// <remarks>

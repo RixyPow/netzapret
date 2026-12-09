@@ -117,6 +117,12 @@ public sealed class SingBoxOptions
     public bool StoreFakeIp { get; init; }
 
     /// <summary>
+    /// Выдавать подставные адреса (FakeIP) в режиме полного туннеля (<see cref="TunnelScope.Everything"/>).
+    /// По умолчанию <c>true</c>; при <c>false</c> в полном TUN отдаются настоящие IP от DNS-резолвера.
+    /// </summary>
+    public bool FakeIpInFullTunnel { get; init; } = true;
+
+    /// <summary>
     /// Апстрим DNS. Указывается адресом, а не именем: имя потребовало бы
     /// отдельного резолвера для его собственного разрешения.
     /// </summary>
@@ -705,8 +711,10 @@ public sealed class SingBoxConfigCompiler
         // со старыми в кэше упирается в отказ. Иначе файл не заводится:
         // он переживает удаление программы и хранит ещё и выбор в селекторе.
         bool masque = usable.Any(s => s.IsSelfRegistering);
+        bool useFakeIp = options.Scope == TunnelScope.ProxyOnly || options.FakeIpInFullTunnel;
+        bool storeFakeIp = options.StoreFakeIp && useFakeIp;
 
-        if (masque || options.StoreFakeIp)
+        if (masque || storeFakeIp)
         {
             var cache = Path.GetFullPath(options.CachePath);
 
@@ -726,7 +734,7 @@ public sealed class SingBoxConfigCompiler
             if (masque)
                 cacheFile["store_masque_config"] = true;
 
-            if (options.StoreFakeIp)
+            if (storeFakeIp)
                 cacheFile["store_fakeip"] = true;
 
             ((JsonObject)root["experimental"]!)["cache_file"] = cacheFile;
@@ -1108,17 +1116,23 @@ public sealed class SingBoxConfigCompiler
         else if (viaPath)
             remote["detour"] = SingBoxOptions.DnsPathTag;
 
-        var fake = new JsonObject
+        bool useFakeIp = options.Scope == TunnelScope.ProxyOnly || options.FakeIpInFullTunnel;
+        var servers = new JsonArray { remote };
+
+        if (useFakeIp)
         {
-            ["tag"] = "fake",
-            ["type"] = "fakeip",
-            ["inet4_range"] = options.FakeIpV4Range,
-        };
+            var fake = new JsonObject
+            {
+                ["tag"] = "fake",
+                ["type"] = "fakeip",
+                ["inet4_range"] = options.FakeIpV4Range,
+            };
 
-        if (options.Ipv6)
-            fake["inet6_range"] = options.FakeIpV6Range;
+            if (options.Ipv6)
+                fake["inet6_range"] = options.FakeIpV6Range;
 
-        var servers = new JsonArray { remote, fake };
+            servers.Add(fake);
+        }
 
         // Ступень «по TCP» для «авто»: тот же адрес, порт 53, без detour —
         // прямым путём. Включается правилом по режиму в конце списка
@@ -1239,16 +1253,19 @@ public sealed class SingBoxConfigCompiler
 
         if (options.RouterDns)
         {
-            // Сохраняем порядок доменных правил: прямым доменам нужны реальные ответы роутера,
-            // в том числе прямым исключениям полного туннеля; проксируемым оставляем FakeIP.
-            foreach (var rule in OrderedDomainRules(ruleSet, haveServers)) rules.Add(rule);
+            if (useFakeIp)
+            {
+                // Сохраняем порядок доменных правил: прямым доменам нужны реальные ответы роутера,
+                // в том числе прямым исключениям полного туннеля; проксируемым оставляем FakeIP.
+                foreach (var rule in OrderedDomainRules(ruleSet, haveServers)) rules.Add(rule);
+            }
 
             // Панели подписок — до общего fakeip полного перехвата, иначе при мёртвом
             // выходе обновление подписки уходит в тот же мёртвый туннель (26.11).
             if (directPanels.Count > 0)
                 rules.Add(PanelDnsRule(directPanels, bootstrap ? BootstrapTag : "remote"));
 
-            if (options.Scope != TunnelScope.ProxyOnly && haveServers
+            if (useFakeIp && options.Scope != TunnelScope.ProxyOnly && haveServers
                 && ruleSet.Operating is OperatingMode.ProxyAll or OperatingMode.ProxyStrict)
                 rules.Add(new JsonObject { ["query_type"] = new JsonArray { "A", "AAAA" }, ["server"] = "fake" });
         }
@@ -1281,11 +1298,14 @@ public sealed class SingBoxConfigCompiler
             if (directPanels.Count > 0)
                 rules.Add(PanelDnsRule(directPanels, bootstrap ? BootstrapTag : "remote"));
 
-            rules.Add(new JsonObject
+            if (useFakeIp)
             {
-                ["query_type"] = new JsonArray { "A", "AAAA" },
-                ["server"] = "fake",
-            });
+                rules.Add(new JsonObject
+                {
+                    ["query_type"] = new JsonArray { "A", "AAAA" },
+                    ["server"] = "fake",
+                });
+            }
         }
 
         // Панели подписок — мимо туннеля, иначе при мёртвом выходе за новыми
@@ -1326,6 +1346,11 @@ public sealed class SingBoxConfigCompiler
 
         dns["rules"] = rules;
         dns["final"] = "remote";
+
+        // Без FakeIP и без IPv6 на TUN не отдаём реальные AAAA от DoH,
+        // иначе приложения получают IPv6, по которому TUN не ходит.
+        if (!useFakeIp && !options.Ipv6)
+            dns["strategy"] = "ipv4_only";
 
         return dns;
     }

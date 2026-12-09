@@ -186,6 +186,8 @@ public sealed class TunnelSettingsTests
                 window.ShowChecks(new AppSettings());
                 Assert.Equal("Gvisor", ((System.Windows.Controls.ComboBoxItem)window.TunStackChoice.SelectedItem).Tag);
                 Assert.Equal("Auto", ((System.Windows.Controls.ComboBoxItem)window.TunnelIpv6Choice.SelectedItem).Tag);
+                Assert.True(new AppSettings().FakeIpInFullTunnel);
+                Assert.NotNull(window.FakeIpInFullTunnel);
 
                 window.ShowChecks(new AppSettings
                 {

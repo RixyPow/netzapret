@@ -324,4 +324,82 @@ public sealed class TunnelUdpAndIpv6Tests
         Assert.Equal("config/lists/albion-network.txt", network.List);
         Assert.True(network.ByAddress);
     }
+
+    [Fact]
+    public void FakeIpInFullTunnelCanBeDisabledAndPassesSingBoxCheck()
+    {
+        Assert.True(new AppSettings().FakeIpInFullTunnel);
+
+        var proxyAll = RuleSetLoader.Load("""
+            mode: proxy
+            rules:
+              - match: domain
+                value: "*.ru"
+                mode: direct
+            """).RuleSet;
+
+        var server = new ProxyServer
+        {
+            Protocol = ProxyProtocol.Vless,
+            Tag = "vless-test",
+            Host = "198.51.100.10",
+            Port = 443,
+            Credential = "11111111-1111-1111-1111-111111111111",
+            Security = "tls",
+            Sni = "test.example",
+        };
+
+        // По умолчанию FakeIP в полном туннеле включён.
+        var defaultResult = new SingBoxConfigCompiler().Compile(proxyAll, [server], new SingBoxOptions
+        {
+            Scope = TunnelScope.Everything,
+            StoreFakeIp = true,
+        });
+        using (var doc = JsonDocument.Parse(defaultResult.Json))
+        {
+            var dns = doc.RootElement.GetProperty("dns");
+            Assert.Contains(dns.GetProperty("servers").EnumerateArray(), s => s.GetProperty("tag").GetString() == "fake");
+            Assert.Contains(dns.GetProperty("rules").EnumerateArray(), r => r.TryGetProperty("server", out var srv) && srv.GetString() == "fake");
+            Assert.True(doc.RootElement.GetProperty("experimental").GetProperty("cache_file").GetProperty("store_fakeip").GetBoolean());
+        }
+        var (okDefault, saidDefault) = SingBoxCheck.Run(defaultResult.Json);
+        Assert.True(okDefault, $"sing-box check (FakeIP on) не пройден: {saidDefault}");
+
+        // При FakeIpInFullTunnel = false и Ipv6 = false: нет fake-сервера, нет fake-правил,
+        // нет store_fakeip, и стоит strategy = ipv4_only.
+        var realIpResult = new SingBoxConfigCompiler().Compile(proxyAll, [server], new SingBoxOptions
+        {
+            Scope = TunnelScope.Everything,
+            FakeIpInFullTunnel = false,
+            Ipv6 = false,
+            StoreFakeIp = true,
+            PanelHosts = ["panel.example.org"],
+            DnsViaAuto = true,
+        });
+        using (var doc = JsonDocument.Parse(realIpResult.Json))
+        {
+            var dns = doc.RootElement.GetProperty("dns");
+            Assert.DoesNotContain(dns.GetProperty("servers").EnumerateArray(), s => s.GetProperty("tag").GetString() == "fake");
+            Assert.DoesNotContain(dns.GetProperty("rules").EnumerateArray(), r => r.TryGetProperty("server", out var srv) && srv.GetString() == "fake");
+            Assert.Equal("ipv4_only", dns.GetProperty("strategy").GetString());
+            Assert.False(doc.RootElement.GetProperty("experimental").TryGetProperty("cache_file", out _));
+        }
+        var (okReal, saidReal) = SingBoxCheck.Run(realIpResult.Json);
+        Assert.True(okReal, $"sing-box check (FakeIP off, IPv4) не пройден: {saidReal}");
+
+        // В «Гибриде» (ProxyOnly) FakeIpInFullTunnel = false не отключает выборочный FakeIP.
+        var hybridResult = new SingBoxConfigCompiler().Compile(MinimalSelective, [server], new SingBoxOptions
+        {
+            Scope = TunnelScope.ProxyOnly,
+            FakeIpInFullTunnel = false,
+        });
+        using (var doc = JsonDocument.Parse(hybridResult.Json))
+        {
+            var dns = doc.RootElement.GetProperty("dns");
+            Assert.Contains(dns.GetProperty("servers").EnumerateArray(), s => s.GetProperty("tag").GetString() == "fake");
+            Assert.Contains(dns.GetProperty("rules").EnumerateArray(), r => r.TryGetProperty("server", out var srv) && srv.GetString() == "fake");
+        }
+        var (okHybrid, saidHybrid) = SingBoxCheck.Run(hybridResult.Json);
+        Assert.True(okHybrid, $"sing-box check (Hybrid + FakeIpInFullTunnel=false) не пройден: {saidHybrid}");
+    }
 }

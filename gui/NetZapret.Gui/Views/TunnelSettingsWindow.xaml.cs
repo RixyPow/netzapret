@@ -149,6 +149,9 @@ public partial class TunnelSettingsWindow : Window
         Word(RealityMlkemWord, settings.RealityMlkem);
         RealityMlkem.IsChecked = settings.RealityMlkem;
 
+        Word(FakeIpInFullTunnelWord, settings.FakeIpInFullTunnel);
+        FakeIpInFullTunnel.IsChecked = settings.FakeIpInFullTunnel;
+
         Word(FakeIpMemoryWord, settings.FakeIpMemory);
         FakeIpMemory.IsChecked = settings.FakeIpMemory;
 
@@ -504,6 +507,12 @@ public partial class TunnelSettingsWindow : Window
                 ? "Для всех серверов REALITY принудительно включён X25519MLKEM768 (автовыбор выключен)."
                 : "Принудительный постквантовый REALITY выключен: используется короткое рукопожатие без X25519MLKEM768.");
     }
+
+    private void OnFakeIpInFullTunnel(object sender, RoutedEventArgs e) =>
+        Save(s => s with { FakeIpInFullTunnel = FakeIpInFullTunnel.IsChecked == true },
+            FakeIpInFullTunnel.IsChecked == true
+                ? "В режиме «Туннель» снова используются подставные адреса (FakeIP)."
+                : "В режиме «Туннель» FakeIP выключен: программы получат настоящие IP от DNS-резолвера.");
 
     private void OnFakeIpMemory(object sender, RoutedEventArgs e) =>
         Save(s => s with { FakeIpMemory = FakeIpMemory.IsChecked == true },
