@@ -213,6 +213,14 @@ public abstract class SupervisedService : IDisposable
     /// <returns><c>true</c> — поправлено, пробовать снова.</returns>
     protected virtual bool RepairAfterFailedStart(string? fatal) => false;
 
+    /// <summary>
+    /// Асинхронный вариант <see cref="RepairAfterFailedStart"/> (например, выгрузка
+    /// застрявшего драйвера WinDivert при <c>0x8032000A</c> перед повтором запуска).
+    /// </summary>
+    protected virtual Task<bool> RepairAfterFailedStartAsync(
+        string? fatal, int repairs, CancellationToken cancellationToken) =>
+        Task.FromResult(RepairAfterFailedStart(fatal));
+
     /// <summary>Сколько раз за один старт чинить и пробовать снова.</summary>
     /// <remarks>
     /// В публичной подписке кривых ключей бывает несколько, и каждый — свой
@@ -226,8 +234,11 @@ public abstract class SupervisedService : IDisposable
         {
             var (started, died) = await StartOnceAsync(readinessTimeout, cancellationToken);
 
-            if (started || !died || repairs >= MaxStartRepairs || !RepairAfterFailedStart(_fatal))
+            if (started || !died || repairs >= MaxStartRepairs
+                || !await RepairAfterFailedStartAsync(_fatal, repairs, cancellationToken).ConfigureAwait(false))
+            {
                 return started;
+            }
 
             Process?.Dispose();
             Process = null;
@@ -2700,6 +2711,13 @@ public sealed class WinwsService : SupervisedService
     private readonly IReadOnlyList<string> _arguments;
     private readonly string _workingDirectory;
 
+    /// <summary>Переопределение выгрузки драйвера WinDivert для тестов.</summary>
+    internal Func<CancellationToken, Task<Zapret.WinDivertDriver.UnloadResult>> UnloadDriverAsync { get; init; } =
+        Zapret.WinDivertDriver.TryUnloadDetailedAsync;
+
+    /// <summary>Пауза после выгрузки драйвера, чтобы BFE/WFP освободил callout.</summary>
+    internal TimeSpan UnloadSettleDelay { get; init; } = TimeSpan.FromMilliseconds(800);
+
     public WinwsService(string executablePath, IReadOnlyList<string> arguments, string workingDirectory)
     {
         _executablePath = executablePath;
@@ -2781,6 +2799,55 @@ public sealed class WinwsService : SupervisedService
     protected override void ForgetRunState() => _capturing = false;
 
     /// <summary>
+    /// Мягкая остановка через Ctrl+C до жёсткого Kill (issue #105, 09.12):
+    /// winws2 успевает штатно закрыть хэндл WinDivert и снять фильтр WFP, вместо
+    /// того чтобы оставлять залипший объект в драйвере Monkey64.sys (0x8032000A,
+    /// FWP_E_IN_USE). Не вышел за две секунды — Kill, как раньше.
+    /// </summary>
+    protected override Task<bool> StopGentlyAsync(Process process, CancellationToken cancellationToken) =>
+        ConsoleInterrupt.StopAsync(process, TimeSpan.FromSeconds(2), cancellationToken);
+
+    /// <summary>Стоит ли пробовать сброс драйвера WinDivert после отказа старта.</summary>
+    public static bool ShouldAttemptDriverReset(int? exitCode, int repairs) =>
+        repairs == 0
+        && exitCode is Zapret.WinDivertDriver.FilterInUse or Zapret.WinDivertDriver.FilterAlreadyExists;
+
+    /// <summary>
+    /// При отказе с FWP_E_IN_USE / FWP_E_ALREADY_EXISTS (issue #105, 09.12)
+    /// один раз пробует выгрузить наш зависший драйвер Monkey (не трогая чужие)
+    /// и повторить запуск winws2 с чистой сессией WFP.
+    /// </summary>
+    protected override async Task<bool> RepairAfterFailedStartAsync(
+        string? fatal, int repairs, CancellationToken cancellationToken)
+    {
+        if (!ShouldAttemptDriverReset(LastExitCode, repairs))
+            return false;
+
+        Note("фильтр WFP занят (0x8032000A/09) — пробую выгрузить драйвер WinDivert и повторить запуск");
+
+        Zapret.WinDivertDriver.UnloadResult result;
+        try
+        {
+            result = await UnloadDriverAsync(cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            Note($"выгрузка драйвера не удалась: {ex.GetBaseException().Message}");
+            return false;
+        }
+
+        Note(result.Message);
+
+        if (!result.Unloaded)
+            return false;
+
+        if (UnloadSettleDelay > TimeSpan.Zero)
+            await Task.Delay(UnloadSettleDelay, cancellationToken).ConfigureAwait(false);
+
+        return true;
+    }
+
+    /// <summary>
     /// Строка winws2 о том, почему перехват не начался: «windivert: error opening filter: …».
     /// </summary>
     /// <remarks>
@@ -2803,7 +2870,9 @@ public sealed class WinwsService : SupervisedService
         bool driverPresent = exitCode == NetZapret.Zapret.WinDivertDriver.FileNotFound && fromDriver && DriverFilePresent();
         var vanguard = (driverPresent
             || exitCode is NetZapret.Zapret.WinDivertDriver.PriorUnloadFailed
-                or NetZapret.Zapret.WinDivertDriver.ServiceMarkedForDelete)
+                or NetZapret.Zapret.WinDivertDriver.ServiceMarkedForDelete
+                or NetZapret.Zapret.WinDivertDriver.FilterInUse
+                or NetZapret.Zapret.WinDivertDriver.FilterAlreadyExists)
             ? Core.Diagnostics.VanguardScan.Detect()
             : null;
 

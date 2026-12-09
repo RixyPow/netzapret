@@ -247,6 +247,18 @@ public static class WinDivertDriver
 
         if (exitCode == FilterInUse || exitCode == FilterAlreadyExists)
         {
+            if (vanguard?.Present == true)
+            {
+                return new WinDivertDiagnosis(
+                    "NZ-WD-WFP-INUSE",
+                    "WinDivert: фильтр WFP занят / Riot Vanguard (0x8032000A/09)",
+                    "Windows не дала драйверу перехвата WinDivert открыть фильтр: прежний объект WFP остался "
+                        + "занят в драйвере Monkey, рядом обнаружен Riot Vanguard. Античит может не давать "
+                        + "выгрузить или заново открыть драйвер: нужна полная перезагрузка компьютера "
+                        + "(именно «Перезагрузка», не «Завершение работы»)",
+                    Permanent: true);
+            }
+
             return new WinDivertDiagnosis(
                 "NZ-WD-WFP-INUSE",
                 "WinDivert: фильтр WFP занят прежним запуском (0x8032000A/09)",
@@ -319,6 +331,9 @@ public static class WinDivertDriver
     /// <summary>Процессы, которые держат драйвер: наш движок и движок Zapret GUI.</summary>
     public static IReadOnlyList<string> Users { get; } = ["winws2", "winws"];
 
+    /// <summary>Результат попытки выгрузить драйвер WinDivert.</summary>
+    public readonly record struct UnloadResult(bool Unloaded, string Message);
+
     /// <summary>
     /// Выгружает драйвер, если им никто не пользуется.
     /// </summary>
@@ -327,7 +342,13 @@ public static class WinDivertDriver
     /// Нужны права администратора. Окно их имеет всегда, а без них
     /// <c>sc stop</c> вернёт отказ, и мы честно его назовём.
     /// </remarks>
-    public static async Task<string> TryUnloadAsync(CancellationToken cancellationToken)
+    public static async Task<string> TryUnloadAsync(CancellationToken cancellationToken) =>
+        (await TryUnloadDetailedAsync(cancellationToken).ConfigureAwait(false)).Message;
+
+    /// <summary>
+    /// Выгружает наш драйвер WinDivert и возвращает признак, удалось ли реально остановить службу.
+    /// </summary>
+    public static async Task<UnloadResult> TryUnloadDetailedAsync(CancellationToken cancellationToken)
     {
         // Движок, которого только что погасили, может ещё завершаться:
         // убит супервизор вместе с деревом, а ждали только его самого.
@@ -339,7 +360,7 @@ public static class WinDivertDriver
         var alive = Running();
 
         if (alive.Count > 0)
-            return $"Драйвер перехвата оставлен: им пользуется {string.Join(", ", alive)}.";
+            return new UnloadResult(false, $"Драйвер перехвата оставлен: им пользуется {string.Join(", ", alive)}.");
 
         var engines = Path.Combine(AppContext.BaseDirectory, ZapretPaths.BundleDirectory);
         var stopped = new List<string>();
@@ -368,13 +389,15 @@ public static class WinDivertDriver
         }
 
         if (errors.Count > 0)
-            return string.Join(" ", errors);
+            return new UnloadResult(false, string.Join(" ", errors));
 
         var others = foreign.Count > 0 ? $" Чужие драйверы не тронуты: {string.Join(", ", foreign)}." : string.Empty;
 
-        return (stopped.Count > 0
+        var message = (stopped.Count > 0
             ? $"Драйвер перехвата выгружен ({string.Join(", ", stopped)}): файлы движка свободны."
             : "Драйвер перехвата не был загружен.") + others;
+
+        return new UnloadResult(stopped.Count > 0, message);
     }
 
     /// <summary>Путь драйвера службы из реестра (только чтение); <c>null</c> — службы нет.</summary>

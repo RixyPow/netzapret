@@ -89,6 +89,118 @@ public sealed class EngineExitReasonTests
         Assert.Contains("перезагрузите", text);
     }
 
+    [Fact]
+    public void FilterInUseWithVanguardMentionsRebootAndIsPermanent()
+    {
+        var vanguard = new Diagnostics.VanguardState(false, null, false, DriverInstalled: true);
+        var diag = NetZapret.Zapret.WinDivertDriver.Diagnose(
+            NetZapret.Zapret.WinDivertDriver.FilterInUse,
+            vanguard: vanguard);
+
+        Assert.NotNull(diag);
+        Assert.Equal("NZ-WD-WFP-INUSE", diag!.Code);
+        Assert.True(diag.Permanent);
+        Assert.Contains("Riot Vanguard", diag.Advice);
+        Assert.Contains("Перезагрузка", diag.Advice);
+    }
+
+    [Theory]
+    [InlineData(unchecked((int)0x8032000A), 0, true)]
+    [InlineData(unchecked((int)0x80320009), 0, true)]
+    [InlineData(unchecked((int)0x8032000A), 1, false)]
+    [InlineData(433, 0, false)]
+    [InlineData(2, 0, false)]
+    [InlineData(null, 0, false)]
+    public void WinwsShouldAttemptDriverResetOnlyOnceOnFilterInUse(int? exitCode, int repairs, bool expected)
+    {
+        Assert.Equal(expected, WinwsService.ShouldAttemptDriverReset(exitCode, repairs));
+    }
+
+    [Fact]
+    public async Task WinwsServiceUnloadsDriverAndRecoversOnFilterInUse()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), $"nz-winws-reset-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(dir);
+        var marker = Path.Combine(dir, "unloaded.flag");
+        var script = Path.Combine(dir, "fake-winws.cmd");
+        File.WriteAllText(script,
+            "@echo off\r\n"
+            + $"if exist \"{marker}\" (\r\n"
+            + "  echo windivert initialized. capture is started.\r\n"
+            + "  ping -n 30 127.0.0.1 >nul\r\n"
+            + "  exit /b 0\r\n"
+            + ") else (\r\n"
+            + "  echo windivert: error opening filter: The object is referenced by other objects so cannot be deleted. 1>&2\r\n"
+            + "  exit /b -2144206838\r\n"
+            + ")\r\n");
+
+        int unloadCalls = 0;
+        var cmdExe = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), "cmd.exe");
+        var service = new WinwsService(cmdExe, ["/c", script], dir)
+        {
+            UnloadSettleDelay = TimeSpan.Zero,
+            UnloadDriverAsync = _ =>
+            {
+                unloadCalls++;
+                File.WriteAllText(marker, "ok");
+                return Task.FromResult(new NetZapret.Zapret.WinDivertDriver.UnloadResult(
+                    true, "Драйвер перехвата выгружен (Monkey): файлы движка свободны."));
+            },
+        };
+
+        try
+        {
+            bool started = await service.StartAsync(TimeSpan.FromSeconds(10), CancellationToken.None);
+            Assert.True(started, $"Ожидали успешный старт после сброса драйвера, ошибка: {service.LastError}");
+            Assert.Equal(1, unloadCalls);
+        }
+        finally
+        {
+            await service.StopAsync(CancellationToken.None);
+            service.Dispose();
+            try { Directory.Delete(dir, recursive: true); } catch { }
+        }
+    }
+
+    [Fact]
+    public async Task WinwsServiceDoesNotRetryWhenDriverUnloadFails()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), $"nz-winws-nounload-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(dir);
+        var script = Path.Combine(dir, "fake-winws.cmd");
+        File.WriteAllText(script,
+            "@echo off\r\n"
+            + "echo windivert: error opening filter: The object is referenced by other objects so cannot be deleted. 1>&2\r\n"
+            + "exit /b -2144206838\r\n");
+
+        int unloadCalls = 0;
+        var cmdExe = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), "cmd.exe");
+        var service = new WinwsService(cmdExe, ["/c", script], dir)
+        {
+            UnloadSettleDelay = TimeSpan.Zero,
+            UnloadDriverAsync = _ =>
+            {
+                unloadCalls++;
+                return Task.FromResult(new NetZapret.Zapret.WinDivertDriver.UnloadResult(
+                    false, "Драйвер Monkey не выгружен: sc stop вернул 1052."));
+            },
+        };
+
+        try
+        {
+            bool started = await service.StartAsync(TimeSpan.FromSeconds(5), CancellationToken.None);
+            Assert.False(started);
+            Assert.Equal(1, unloadCalls);
+            Assert.Equal("NZ-WD-WFP-INUSE", service.LastErrorCode);
+        }
+        finally
+        {
+            await service.StopAsync(CancellationToken.None);
+            service.Dispose();
+            try { Directory.Delete(dir, recursive: true); } catch { }
+        }
+    }
+
     /// <summary>
     /// Найденный рядом обход назван по имени и с процессом, а служба с автозапуском —
     /// отдельно (владелец 24.10; случай знакомого 22.10: goodbyedpi.exe и служба GoodbyeDPI).
