@@ -71,6 +71,7 @@ public sealed class McpModEntry : IMod
 
     public void Shutdown()
     {
+        UiRefreshRequested = null;
         _server?.Dispose();
         _server = null;
     }
@@ -182,9 +183,10 @@ public sealed class McpModEntry : IMod
         errorCaption.Visibility = Visibility.Collapsed;
         statusCardBody.Children.Add(errorCaption);
 
+        var enabledSwitch = ModUi.Switch(_settings.Enabled, on => SaveSettings(_settings with { Enabled = on }, restartServerIfNeeded: true));
         statusCardBody.Children.Add(ModUi.Row(
             "Включить локальный MCP-сервер",
-            ModUi.Switch(_settings.Enabled, on => SaveSettings(_settings with { Enabled = on }, restartServerIfNeeded: true)),
+            enabledSwitch,
             "Слушает только 127.0.0.1 с проверкой Bearer-токена и заголовков Host/Origin."));
 
         var portBox = ModUi.TextBox(_settings.Port.ToString(), "Порт 1024..65535");
@@ -231,28 +233,32 @@ public sealed class McpModEntry : IMod
 
         // --- Права доступа и предохранители ---
         var permsBody = new StackPanel();
+        var readSwitch = ModUi.Switch(_settings.AllowReadAndDiagnostics, on => SaveSettings(_settings with { AllowReadAndDiagnostics = on }));
         permsBody.Children.Add(ModUi.Row(
             "1. Чтение и диагностика",
-            ModUi.Switch(_settings.AllowReadAndDiagnostics, on => SaveSettings(_settings with { AllowReadAndDiagnostics = on })),
+            readSwitch,
             "Статус, настройки (без ключей), Doctor, where, маршруты, очищенные логи и «Наблюдение»."));
 
+        var netSwitch = ModUi.Switch(_settings.AllowNetworkTestsAndAba, on => SaveSettings(_settings with { AllowNetworkTestsAndAba = on }));
         var netRow = ModUi.Row(
             "2. Тестирование сети и A/B/A-тесты",
-            ModUi.Switch(_settings.AllowNetworkTestsAndAba, on => SaveSettings(_settings with { AllowNetworkTestsAndAba = on })),
+            netSwitch,
             "Пробы сайтов, DNS, YouTube, SpeedTest и атомарные A/B/A-тесты с автооткатом (кратко перезапускают движки).");
         netRow.Margin = new Thickness(0, 12, 0, 0);
         permsBody.Children.Add(netRow);
 
+        var ctrlSwitch = ModUi.Switch(_settings.AllowControlAndEdits, on => SaveSettings(_settings with { AllowControlAndEdits = on }));
         var ctrlRow = ModUi.Row(
             "3. Управление и правки (автопочинка)",
-            ModUi.Switch(_settings.AllowControlAndEdits, on => SaveSettings(_settings with { AllowControlAndEdits = on })),
+            ctrlSwitch,
             "Добавление правил (в т. ч. по программам), настройки туннеля и обхода по программам, Game Filter, пресеты, фейки, DNS, серверы, отправка отчётов разработчику, перезапуск движков.");
         ctrlRow.Margin = new Thickness(0, 12, 0, 0);
         permsBody.Children.Add(ctrlRow);
 
+        var guardSwitch = ModUi.Switch(_settings.AutoRollbackGuard, on => SaveSettings(_settings with { AutoRollbackGuard = on }));
         var guardRow = ModUi.Row(
             "Автооткат при потере связи с ИИ",
-            ModUi.Switch(_settings.AutoRollbackGuard, on => SaveSettings(_settings with { AutoRollbackGuard = on })),
+            guardSwitch,
             $"Если после рискованной правки агент не подтвердит связь за {_settings.AutoRollbackSeconds} с, NetZapret сам вернёт прежние настройки.");
         guardRow.Margin = new Thickness(0, 12, 0, 0);
         permsBody.Children.Add(guardRow);
@@ -270,8 +276,18 @@ public sealed class McpModEntry : IMod
         {
             _ = Task.Run(async () =>
             {
-                await _api.RollbackSnapshotAsync(null, restartEngines: true);
-                NotifyUi();
+                try
+                {
+                    await _api.RollbackSnapshotAsync(null, restartEngines: true);
+                }
+                catch (Exception ex)
+                {
+                    _context?.Log("ошибка отката снимка: " + ex.GetBaseException().Message);
+                }
+                finally
+                {
+                    NotifyUi();
+                }
             });
         });
         rollbackNowBtn.Margin = new Thickness(8, 0, 0, 0);
@@ -331,9 +347,20 @@ public sealed class McpModEntry : IMod
             copyStatus.Text = "Выполняется откат к последнему снимку…";
             _ = Task.Run(async () =>
             {
-                var r = await _api.RollbackSnapshotAsync(null, restartEngines: true);
-                _ = root.Dispatcher.BeginInvoke(() => copyStatus.Text = r.Message);
-                NotifyUi();
+                try
+                {
+                    var r = await _api.RollbackSnapshotAsync(null, restartEngines: true);
+                    _ = root.Dispatcher.BeginInvoke(() => copyStatus.Text = r.Message);
+                }
+                catch (Exception ex)
+                {
+                    var msg = "Ошибка отката: " + ex.GetBaseException().Message;
+                    _ = root.Dispatcher.BeginInvoke(() => copyStatus.Text = msg);
+                }
+                finally
+                {
+                    NotifyUi();
+                }
             });
         });
         rollbackLastBtn.Margin = new Thickness(0, 0, 0, 8);
@@ -373,6 +400,14 @@ public sealed class McpModEntry : IMod
 
         void Refresh()
         {
+            enabledSwitch.IsChecked = _settings.Enabled;
+            readSwitch.IsChecked = _settings.AllowReadAndDiagnostics;
+            netSwitch.IsChecked = _settings.AllowNetworkTestsAndAba;
+            ctrlSwitch.IsChecked = _settings.AllowControlAndEdits;
+            guardSwitch.IsChecked = _settings.AutoRollbackGuard;
+            if (!portBox.IsKeyboardFocusWithin)
+                portBox.Text = _settings.Port.ToString();
+
             bool running = _server?.IsRunning == true;
             statusBadgeHost.Content = running
                 ? ModUi.Badge("Работает", ModBadgeTone.Accent)
@@ -422,7 +457,12 @@ public sealed class McpModEntry : IMod
         }
 
         void OnRefresh() => root.Dispatcher.BeginInvoke(Refresh);
-        UiRefreshRequested += OnRefresh;
+        root.Loaded += (_, _) =>
+        {
+            UiRefreshRequested -= OnRefresh;
+            UiRefreshRequested += OnRefresh;
+            Refresh();
+        };
         root.Unloaded += (_, _) => UiRefreshRequested -= OnRefresh;
 
         Refresh();

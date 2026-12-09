@@ -182,12 +182,13 @@ internal static class AdBlockListParser
         if (first is '!' or '#' or '[')
             return;
 
-        // Отрезаем хвостовой комментарий hosts (# ...).
+        // Комментарий hosts (# ...) допускается только после пробела или табуляции.
+        // Любой # без предшествующего пробела — косметика/скриптлет ABP/AdGuard (##, #@#, #?#, #$#, #%#, #div)
+        // или якорь URL — такую строку пропускаем целиком, чтобы не заблокировать сам домен сайта.
         int hash = span.IndexOf('#');
         if (hash >= 0)
         {
-            // Косметические правила ABP/AdGuard содержат ## / #@# / #?# — пропускаем целиком.
-            if (hash + 1 < span.Length && span[hash + 1] is '#' or '@' or '?' or '$')
+            if (hash == 0 || span[hash - 1] is not (' ' or '\t'))
                 return;
 
             span = span[..hash].Trim();
@@ -379,30 +380,52 @@ internal static class AdBlockListParser
 
     private static bool IsValidDomainName(string domain)
     {
-        var labels = domain.Split('.');
-        if (labels.Length < 2)
-            return false;
+        var span = domain.AsSpan();
+        int labels = 0;
+        int start = 0;
+        int lastStart = 0;
+        int lastLen = 0;
 
-        foreach (var label in labels)
+        for (int i = 0; i <= span.Length; i++)
         {
-            if (label.Length is 0 or > 63)
-                return false;
-            if (label[0] == '-' || label[^1] == '-')
+            if (i < span.Length && span[i] != '.')
+                continue;
+
+            int len = i - start;
+            if (len is 0 or > 63)
                 return false;
 
-            foreach (char c in label)
+            if (span[start] == '-' || span[i - 1] == '-')
+                return false;
+
+            for (int j = start; j < i; j++)
             {
+                char c = span[j];
                 bool ok = (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c is '-' or '_';
                 if (!ok)
                     return false;
             }
+
+            labels++;
+            lastStart = start;
+            lastLen = len;
+            start = i + 1;
         }
 
-        // Последняя метка (TLD) не может состоять только из цифр.
-        var tld = labels[^1];
-        if (tld.Length < 2 || tld.All(char.IsDigit))
+        if (labels < 2 || lastLen < 2)
             return false;
 
-        return true;
+        // Последняя метка (TLD) не может состоять только из цифр.
+        bool allDigits = true;
+        for (int j = lastStart; j < lastStart + lastLen; j++)
+        {
+            if (!char.IsDigit(span[j]))
+            {
+                allDigits = false;
+                break;
+            }
+        }
+
+        return !allDigits;
     }
 }

@@ -295,7 +295,7 @@ public sealed class AdBlockModTests
         try
         {
             var root = FindRepoRoot();
-            var archivePath = Path.Combine(root, "docs", "mods", "adblock-1.0.5.nzmod");
+            var archivePath = Path.Combine(root, "docs", "mods", "adblock-1.0.6.nzmod");
             Assert.True(File.Exists(archivePath), $"Не найден архив мода: {archivePath}");
 
             var modsDir = Path.Combine(temp, "mods");
@@ -413,7 +413,7 @@ public sealed class AdBlockModTests
     {
         var root = FindRepoRoot();
         var catalogPath = Path.Combine(root, "mods", "catalog.json");
-        var archivePath = Path.Combine(root, "docs", "mods", "adblock-1.0.5.nzmod");
+        var archivePath = Path.Combine(root, "docs", "mods", "adblock-1.0.6.nzmod");
 
         Assert.True(File.Exists(catalogPath));
         Assert.True(File.Exists(archivePath));
@@ -421,7 +421,7 @@ public sealed class AdBlockModTests
         var mods = ModsCatalog.Parse(File.ReadAllText(catalogPath, Encoding.UTF8));
         var adblock = Assert.Single(mods, m => m.Id == "adblock");
 
-        Assert.Equal("1.0.5", adblock.Version);
+        Assert.Equal("1.0.6", adblock.Version);
         Assert.Equal(ModTrust.Official, adblock.Trust);
         Assert.Equal(ModManifest.CurrentApiVersion, adblock.ApiVersion);
         Assert.Equal("\uEA18", adblock.Icon);
@@ -465,6 +465,117 @@ public sealed class AdBlockModTests
         }
 
         return -1;
+    }
+
+    [Fact]
+    public void Parser_SkipsScriptletAndCosmeticRulesWithoutBlockingSiteDomain()
+    {
+        const string filter = """
+            youtube.com#%#//scriptlet('set-constant', 'ytInitialPlayerResponse.adPlacements', 'undefined')
+            vk.com#div.ad_block
+            yandex.ru##.direct-ad
+            0.0.0.0 ad.tracker.test # hosts comment
+            """;
+
+        var parsed = AdBlockListParser.ParseFilterText(filter);
+
+        Assert.Contains("ad.tracker.test", parsed.Blocked);
+        Assert.DoesNotContain("youtube.com", parsed.Blocked);
+        Assert.DoesNotContain("vk.com", parsed.Blocked);
+        Assert.DoesNotContain("yandex.ru", parsed.Blocked);
+    }
+
+    [Fact]
+    public void Compiler_EnsureUpToDate_SkipsRecompilationWhenStampMatches()
+    {
+        var temp = CreateTempDir();
+        try
+        {
+            var singBox = TryFindSingBoxExe();
+            var compiler = new AdBlockCompiler();
+
+            Directory.CreateDirectory(AdBlockCompiler.ListsDirectory(temp));
+            File.WriteAllText(
+                AdBlockCompiler.SourceCachePath(temp, "adguard-dns"),
+                "||ads.example.test^\n",
+                new UTF8Encoding(false));
+
+            var settings = new AdBlockSettings { Enabled = true }.Normalize();
+            var first = compiler.EnsureUpToDate(temp, settings, singBox);
+            Assert.True(first.Ok, first.Error);
+
+            var blockFile = singBox is not null ? AdBlockCompiler.BlockSrsPath(temp) : AdBlockCompiler.BlockJsonPath(temp);
+            var mtimeBefore = File.GetLastWriteTimeUtc(blockFile);
+
+            // Повторный вызов на свежем экземпляре компилятора (имитация нового запуска окна)
+            // должен поднять индекс в памяти, не переписывая .srs/.json и не вызывая sing-box compile.
+            var freshCompiler = new AdBlockCompiler();
+            var second = freshCompiler.EnsureUpToDate(temp, settings, singBox);
+            Assert.True(second.Ok, second.Error);
+            Assert.Equal(mtimeBefore, File.GetLastWriteTimeUtc(blockFile));
+            Assert.Equal(AdBlockVerdict.BlockedByFilterList, freshCompiler.CheckDomain("sub.ads.example.test").Verdict);
+        }
+        finally
+        {
+            TryDelete(temp);
+        }
+    }
+
+    [Fact]
+    public void SingBoxHook_BlockInRoute_InsertsAfterHealthInAndPrivateIp()
+    {
+        var temp = CreateTempDir();
+        try
+        {
+            var singBox = TryFindSingBoxExe();
+            var compiler = new AdBlockCompiler();
+            var settings = new AdBlockSettings { Enabled = true, BlockInRoute = true }.Normalize();
+            Assert.True(compiler.RebuildAll(temp, settings, singBox).Ok);
+            var files = compiler.EnsureHookFiles(temp, blockInRoute: true, singBox);
+
+            var rules = new RuleSet
+            {
+                Operating = OperatingMode.Selective,
+                DefaultMode = RoutingMode.Desync,
+                Rules = [new RoutingRule { Match = MatchKind.Domain, Value = "discord.com", Mode = RoutingMode.Proxy }],
+            };
+            var server = new ProxyServer
+            {
+                Tag = "test-vless",
+                Protocol = ProxyProtocol.Vless,
+                Host = "1.1.1.1",
+                Port = 443,
+                Credential = "11111111-1111-1111-1111-111111111111",
+            };
+            var compiled = new SingBoxConfigCompiler().Compile(rules, [server], new SingBoxOptions
+            {
+                Scope = TunnelScope.Everything,
+                HealthInbound = true,
+                TelegramProxy = true,
+                DnsServerAddresses = ["8.8.8.8/32"],
+                Keys = EngineKeys.Generate(),
+            });
+
+            var root = (JsonObject)JsonNode.Parse(compiled.Json)!;
+            Assert.True(AdBlockSingBoxHook.Apply(new SingBoxHookContext(root, "Selective", false, _ => { }), files));
+
+            var routeRules = root["route"]!["rules"]!.AsArray();
+            int healthIdx = FindRuleIndex(routeRules, r => r["inbound"] is JsonArray a && a.Any(x => (string?)x == "health-in"));
+            int privIdx = FindRuleIndex(routeRules, r => r["ip_is_private"] is JsonValue v && v.TryGetValue<bool>(out var b) && b);
+            int tgIdx = FindRuleIndex(routeRules, r => r["process_name"] is JsonArray a && a.Any(x => (string?)x == "tg-ws-proxy.exe"));
+            int rejectIdx = FindRuleIndex(routeRules, r => (string?)r["type"] == "logical" && (string?)r["action"] == "reject");
+
+            Assert.True(healthIdx >= 0);
+            Assert.True(privIdx >= 0);
+            Assert.True(tgIdx >= 0);
+            Assert.True(rejectIdx > healthIdx, "AdBlock reject в route.rules не должен перекрывать health-in.");
+            Assert.True(rejectIdx > privIdx, "AdBlock reject в route.rules не должен перекрывать ip_is_private.");
+            Assert.True(rejectIdx > tgIdx, "AdBlock reject в route.rules не должен перекрывать tg-ws-proxy.exe.");
+        }
+        finally
+        {
+            TryDelete(temp);
+        }
     }
 
     private static void AssertSingBoxCheckPasses(string singBoxExe, string configPath)

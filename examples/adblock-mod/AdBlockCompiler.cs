@@ -1,11 +1,9 @@
 using System.Diagnostics;
 using System.IO;
 using System.Net.Http;
+using System.Security.Cryptography;
 using System.Text;
-using System.Text.Encodings.Web;
 using System.Text.Json;
-using System.Text.Json.Nodes;
-using System.Text.Json.Serialization.Metadata;
 
 namespace NetZapret.AdBlockMod;
 
@@ -52,18 +50,13 @@ internal sealed class AdBlockCompiler
 
     private const int MaxListBytes = 32 * 1024 * 1024;
 
-    private static readonly JsonSerializerOptions JsonOptions = new()
-    {
-        WriteIndented = false,
-        Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
-        TypeInfoResolver = new DefaultJsonTypeInfoResolver(),
-    };
-
     private readonly object _indexSync = new();
+    private readonly object _hookFileSync = new();
     private HashSet<string> _blockedFromLists = new(StringComparer.Ordinal);
     private HashSet<string> _allowedFromLists = new(StringComparer.Ordinal);
     private HashSet<string> _customBlocked = new(StringComparer.Ordinal);
     private HashSet<string> _userExceptions = new(StringComparer.Ordinal);
+    private int _collapsedBlockedCount;
     private bool _enabled = true;
 
     public static string ListsDirectory(string dataDir) => Path.Combine(dataDir, "lists");
@@ -78,6 +71,8 @@ internal sealed class AdBlockCompiler
     public static string BlockJsonPath(string dataDir) => Path.Combine(dataDir, "adblock.json");
 
     public static string AllowJsonPath(string dataDir) => Path.Combine(dataDir, "adblock-allow.json");
+
+    public static string StampPath(string dataDir) => Path.Combine(dataDir, "adblock.stamp");
 
     /// <summary>Ищет <c>sing-box.exe</c> в штатных каталогах NetZapret.</summary>
     public static string? FindSingBoxExe()
@@ -112,38 +107,41 @@ internal sealed class AdBlockCompiler
     /// </summary>
     public AdBlockHookFiles EnsureHookFiles(string dataDir, bool blockInRoute, string? singBoxExe = null)
     {
-        Directory.CreateDirectory(dataDir);
-        singBoxExe ??= FindSingBoxExe();
-
-        var blockSrs = BlockSrsPath(dataDir);
-        var allowSrs = AllowSrsPath(dataDir);
-
-        if (singBoxExe is not null || (File.Exists(blockSrs) && File.Exists(allowSrs)))
+        lock (_hookFileSync)
         {
-            if (!File.Exists(blockSrs))
-                WriteBytesAtomic(blockSrs, EmptySrsBytes);
-            if (!File.Exists(allowSrs))
-                WriteBytesAtomic(allowSrs, EmptySrsBytes);
+            Directory.CreateDirectory(dataDir);
+            singBoxExe ??= FindSingBoxExe();
 
-            return new AdBlockHookFiles(blockSrs, allowSrs, "binary", blockInRoute);
+            var blockSrs = BlockSrsPath(dataDir);
+            var allowSrs = AllowSrsPath(dataDir);
+
+            if (singBoxExe is not null || (File.Exists(blockSrs) && File.Exists(allowSrs)))
+            {
+                if (!File.Exists(blockSrs))
+                    WriteBytesAtomic(blockSrs, EmptySrsBytes);
+                if (!File.Exists(allowSrs))
+                    WriteBytesAtomic(allowSrs, EmptySrsBytes);
+
+                return new AdBlockHookFiles(blockSrs, allowSrs, "binary", blockInRoute);
+            }
+
+            // Резервный режим без sing-box.exe: source JSON (формат поддерживается движком напрямую).
+            var blockJson = BlockJsonPath(dataDir);
+            var allowJson = AllowJsonPath(dataDir);
+            if (!File.Exists(blockJson))
+                WriteSourceJsonAtomic(blockJson, []);
+            if (!File.Exists(allowJson))
+                WriteSourceJsonAtomic(allowJson, []);
+
+            return new AdBlockHookFiles(blockJson, allowJson, "source", blockInRoute);
         }
-
-        // Резервный режим без sing-box.exe: source JSON (формат поддерживается движком напрямую).
-        var blockJson = BlockJsonPath(dataDir);
-        var allowJson = AllowJsonPath(dataDir);
-        if (!File.Exists(blockJson))
-            WriteSourceJsonAtomic(blockJson, []);
-        if (!File.Exists(allowJson))
-            WriteSourceJsonAtomic(allowJson, []);
-
-        return new AdBlockHookFiles(blockJson, allowJson, "source", blockInRoute);
     }
 
     /// <summary>
     /// Загружает по HTTPS все включённые источники списков в <c>data\lists\</c>.
     /// При временной недоступности одного источника сохраняет его прошлый кэш и продолжает.
     /// </summary>
-    public async Task<(AdBlockSettings UpdatedSettings, int Succeeded, int Failed, string Summary)> FetchSourcesAsync(
+    public async Task<(AdBlockSettings UpdatedSettings, int Succeeded, int Failed, string Summary, IReadOnlyDictionary<string, ParsedFilterList> PreParsed)> FetchSourcesAsync(
         string dataDir,
         AdBlockSettings settings,
         HttpClient httpClient,
@@ -153,6 +151,7 @@ internal sealed class AdBlockCompiler
         Directory.CreateDirectory(ListsDirectory(dataDir));
 
         var updatedSources = new List<AdBlockSource>(settings.Sources.Count);
+        var preParsed = new Dictionary<string, ParsedFilterList>(StringComparer.OrdinalIgnoreCase);
         int succeeded = 0;
         int failed = 0;
         string? firstError = null;
@@ -189,6 +188,7 @@ internal sealed class AdBlockCompiler
 
                 var text = await ReadLimitedUtf8Async(resp.Content, MaxListBytes, cancellationToken).ConfigureAwait(false);
                 var parsed = AdBlockListParser.ParseFilterText(text);
+                preParsed[source.Id] = parsed;
 
                 var cachePath = SourceCachePath(dataDir, source.Id);
                 WriteTextAtomic(cachePath, text);
@@ -232,7 +232,33 @@ internal sealed class AdBlockCompiler
                     ? $"Не удалось загрузить списки ({firstError})."
                     : "Нет включённых источников списков.";
 
-        return (next, succeeded, failed, summary);
+        return (next, succeeded, failed, summary, preParsed);
+    }
+
+    /// <summary>
+    /// Проверяет актуальность уже собранных файлов <c>rule_set</c> по штампу источников и настроек.
+    /// Если файлы уже свежие — только прогревает индекс в памяти без повторного запуска <c>sing-box compile</c>
+    /// и записи многомегабайтного JSON на диск (убирает фризы старта окна).
+    /// </summary>
+    public AdBlockBuildResult EnsureUpToDate(
+        string dataDir,
+        AdBlockSettings settings,
+        string? singBoxExe = null,
+        Action<string>? log = null)
+    {
+        Directory.CreateDirectory(dataDir);
+        singBoxExe ??= FindSingBoxExe();
+
+        var expectedStamp = ComputeStamp(dataDir, settings, singBoxExe is not null);
+        if (HasMatchingCompiledFiles(dataDir, expectedStamp, singBoxExe is not null))
+        {
+            var (blockedCount, listAllowedCount, userExCount) = LoadIndexFromDisk(dataDir, settings, preParsed: null, log);
+            var format = singBoxExe is not null ? "binary" : "source";
+            log?.Invoke($"rule_set актуален ({format}): блокировок={blockedCount}, исключений={listAllowedCount + userExCount} (без перекомпиляции)");
+            return new AdBlockBuildResult(true, format, blockedCount, listAllowedCount, userExCount, null);
+        }
+
+        return RebuildAll(dataDir, settings, singBoxExe, log);
     }
 
     /// <summary>
@@ -243,11 +269,53 @@ internal sealed class AdBlockCompiler
         string dataDir,
         AdBlockSettings settings,
         string? singBoxExe = null,
-        Action<string>? log = null)
+        Action<string>? log = null,
+        IReadOnlyDictionary<string, ParsedFilterList>? preParsed = null)
     {
         Directory.CreateDirectory(dataDir);
         singBoxExe ??= FindSingBoxExe();
 
+        var (collapsedBlocked, collapsedAllowed, listAllowedCount, userExceptionsCount) =
+            BuildAndStoreIndex(dataDir, settings, preParsed, log);
+
+        // Если AdBlock выключен — пишем пустой список блокировки, чтобы sing-box
+        // горячо снял фильтрацию без перезапуска движков и разрыва VPN.
+        var activeBlocked = settings.Enabled ? collapsedBlocked : [];
+        var activeAllowed = settings.Enabled ? collapsedAllowed : [];
+
+        var result = WriteRuleSets(
+            dataDir,
+            activeBlocked,
+            activeAllowed,
+            collapsedBlocked.Count,
+            listAllowedCount,
+            userExceptionsCount,
+            singBoxExe,
+            log);
+
+        if (result.Ok)
+            TryWriteStamp(dataDir, ComputeStamp(dataDir, settings, singBoxExe is not null));
+
+        return result;
+    }
+
+    private (int BlockedCount, int ListAllowedCount, int UserExceptionsCount) LoadIndexFromDisk(
+        string dataDir,
+        AdBlockSettings settings,
+        IReadOnlyDictionary<string, ParsedFilterList>? preParsed,
+        Action<string>? log)
+    {
+        var (collapsedBlocked, _, listAllowedCount, userExceptionsCount) =
+            BuildAndStoreIndex(dataDir, settings, preParsed, log);
+        return (collapsedBlocked.Count, listAllowedCount, userExceptionsCount);
+    }
+
+    private (List<string> CollapsedBlocked, List<string> CollapsedAllowed, int ListAllowedCount, int UserExceptionsCount) BuildAndStoreIndex(
+        string dataDir,
+        AdBlockSettings settings,
+        IReadOnlyDictionary<string, ParsedFilterList>? preParsed,
+        Action<string>? log)
+    {
         var listBlocked = new HashSet<string>(StringComparer.Ordinal);
         var listAllowed = new HashSet<string>(StringComparer.Ordinal);
 
@@ -255,6 +323,13 @@ internal sealed class AdBlockCompiler
         {
             if (!source.Enabled)
                 continue;
+
+            if (preParsed is not null && preParsed.TryGetValue(source.Id, out var ready))
+            {
+                listBlocked.UnionWith(ready.Blocked);
+                listAllowed.UnionWith(ready.Allowed);
+                continue;
+            }
 
             var cachePath = SourceCachePath(dataDir, source.Id);
             if (!File.Exists(cachePath))
@@ -276,30 +351,49 @@ internal sealed class AdBlockCompiler
         var customBlocked = new HashSet<string>(settings.CustomBlocked, StringComparer.Ordinal);
         var userExceptions = new HashSet<string>(settings.Exceptions, StringComparer.Ordinal);
 
-        var combinedBlocked = new HashSet<string>(listBlocked, StringComparer.Ordinal);
-        combinedBlocked.UnionWith(customBlocked);
+        // Избегаем повторного прогона CollapseSubdomains на 100k–200k доменов,
+        // когда пользовательские списки пусты (самый частый случай).
+        List<string> collapsedBlocked;
+        HashSet<string> collapsedListBlocked;
+        if (customBlocked.Count == 0)
+        {
+            collapsedBlocked = AdBlockListParser.CollapseSubdomains(listBlocked);
+            collapsedListBlocked = new HashSet<string>(collapsedBlocked, StringComparer.Ordinal);
+        }
+        else
+        {
+            collapsedListBlocked = new HashSet<string>(AdBlockListParser.CollapseSubdomains(listBlocked), StringComparer.Ordinal);
+            var combinedBlocked = new HashSet<string>(collapsedListBlocked, StringComparer.Ordinal);
+            combinedBlocked.UnionWith(customBlocked);
+            collapsedBlocked = AdBlockListParser.CollapseSubdomains(combinedBlocked);
+        }
 
-        var combinedAllowed = new HashSet<string>(listAllowed, StringComparer.Ordinal);
-        combinedAllowed.UnionWith(userExceptions);
-
-        var collapsedBlocked = AdBlockListParser.CollapseSubdomains(combinedBlocked);
-        var collapsedAllowed = AdBlockListParser.CollapseSubdomains(combinedAllowed);
+        List<string> collapsedAllowed;
+        HashSet<string> collapsedListAllowed;
+        if (userExceptions.Count == 0)
+        {
+            collapsedAllowed = AdBlockListParser.CollapseSubdomains(listAllowed);
+            collapsedListAllowed = new HashSet<string>(collapsedAllowed, StringComparer.Ordinal);
+        }
+        else
+        {
+            collapsedListAllowed = new HashSet<string>(AdBlockListParser.CollapseSubdomains(listAllowed), StringComparer.Ordinal);
+            var combinedAllowed = new HashSet<string>(collapsedListAllowed, StringComparer.Ordinal);
+            combinedAllowed.UnionWith(userExceptions);
+            collapsedAllowed = AdBlockListParser.CollapseSubdomains(combinedAllowed);
+        }
 
         lock (_indexSync)
         {
-            _blockedFromLists = new HashSet<string>(AdBlockListParser.CollapseSubdomains(listBlocked), StringComparer.Ordinal);
-            _allowedFromLists = new HashSet<string>(AdBlockListParser.CollapseSubdomains(listAllowed), StringComparer.Ordinal);
+            _blockedFromLists = collapsedListBlocked;
+            _allowedFromLists = collapsedListAllowed;
             _customBlocked = customBlocked;
             _userExceptions = userExceptions;
+            _collapsedBlockedCount = collapsedBlocked.Count;
             _enabled = settings.Enabled;
         }
 
-        // Если AdBlock выключен — пишем пустой список блокировки, чтобы sing-box
-        // горячо снял фильтрацию без перезапуска движков и разрыва VPN.
-        var activeBlocked = settings.Enabled ? collapsedBlocked : [];
-        var activeAllowed = settings.Enabled ? collapsedAllowed : [];
-
-        return WriteRuleSets(dataDir, activeBlocked, activeAllowed, collapsedBlocked.Count, listAllowed.Count, userExceptions.Count, singBoxExe, log);
+        return (collapsedBlocked, collapsedAllowed, listAllowed.Count, userExceptions.Count);
     }
 
     /// <summary>
@@ -323,7 +417,9 @@ internal sealed class AdBlockCompiler
             listAllowed = new HashSet<string>(_allowedFromLists, StringComparer.Ordinal);
             _userExceptions = new HashSet<string>(settings.Exceptions, StringComparer.Ordinal);
             _enabled = settings.Enabled;
-            blockedCount = _blockedFromLists.Count + _customBlocked.Count;
+            blockedCount = _collapsedBlockedCount > 0
+                ? _collapsedBlockedCount
+                : _blockedFromLists.Count + _customBlocked.Count;
         }
 
         var combinedAllowed = new HashSet<string>(listAllowed, StringComparer.Ordinal);
@@ -343,6 +439,7 @@ internal sealed class AdBlockCompiler
                 format = "binary";
             }
 
+            TryWriteStamp(dataDir, ComputeStamp(dataDir, settings, singBoxExe is not null));
             log?.Invoke($"обновлены исключения ({settings.Exceptions.Count} пользовательских, всего {collapsedAllowed.Count})");
             return new AdBlockBuildResult(true, format, blockedCount, listAllowed.Count, settings.Exceptions.Count, null);
         }
@@ -454,12 +551,9 @@ internal sealed class AdBlockCompiler
             return;
         }
 
-        var tmpSrs = targetSrsPath + ".tmp";
+        var tmpSrs = UniqueTmpPath(targetSrsPath);
         try
         {
-            if (File.Exists(tmpSrs))
-                File.Delete(tmpSrs);
-
             var psi = new ProcessStartInfo
             {
                 FileName = singBoxExe,
@@ -492,56 +586,75 @@ internal sealed class AdBlockCompiler
             var std = stdoutTask.GetAwaiter().GetResult().Trim();
 
             if (proc.ExitCode != 0 || !File.Exists(tmpSrs))
-                throw new InvalidOperationException($"sing-box compile вернул код {proc.ExitCode}: {(string.IsNullOrEmpty(err) ? std : err)}");
+            {
+                var detail = !string.IsNullOrEmpty(err) ? err : !string.IsNullOrEmpty(std) ? std : $"пустой вывод (json={new FileInfo(sourceJsonPath).Length} Б, доменов={domainCount})";
+                throw new InvalidOperationException($"sing-box compile вернул код {proc.ExitCode}: {detail}");
+            }
 
-            File.Move(tmpSrs, targetSrsPath, overwrite: true);
+            MoveWithRetry(tmpSrs, targetSrsPath);
         }
         finally
         {
-            try
-            {
-                if (File.Exists(tmpSrs))
-                    File.Delete(tmpSrs);
-            }
-            catch (Exception)
-            {
-            }
+            TryDeleteQuiet(tmpSrs);
         }
     }
 
     private static void WriteSourceJsonAtomic(string targetPath, IReadOnlyList<string> domainSuffixes)
     {
-        var rules = new JsonArray();
-        if (domainSuffixes.Count > 0)
-        {
-            var arr = new JsonArray();
-            foreach (var d in domainSuffixes)
-                arr.Add(d);
+        var dir = Path.GetDirectoryName(targetPath);
+        if (!string.IsNullOrEmpty(dir))
+            Directory.CreateDirectory(dir);
 
-            rules.Add(new JsonObject
+        var tmp = UniqueTmpPath(targetPath);
+        try
+        {
+            using (var fs = new FileStream(tmp, FileMode.Create, FileAccess.Write, FileShare.None, bufferSize: 64 * 1024))
+            using (var writer = new Utf8JsonWriter(fs, new JsonWriterOptions { Indented = false }))
             {
-                ["domain_suffix"] = arr,
-            });
+                writer.WriteStartObject();
+                writer.WriteNumber("version", 3);
+                writer.WritePropertyName("rules");
+                writer.WriteStartArray();
+
+                if (domainSuffixes.Count > 0)
+                {
+                    writer.WriteStartObject();
+                    writer.WritePropertyName("domain_suffix");
+                    writer.WriteStartArray();
+                    for (int i = 0; i < domainSuffixes.Count; i++)
+                        writer.WriteStringValue(domainSuffixes[i]);
+                    writer.WriteEndArray();
+                    writer.WriteEndObject();
+                }
+
+                writer.WriteEndArray();
+                writer.WriteEndObject();
+            }
+
+            MoveWithRetry(tmp, targetPath);
         }
-
-        var root = new JsonObject
+        finally
         {
-            ["version"] = 3,
-            ["rules"] = rules,
-        };
-
-        WriteTextAtomic(targetPath, root.ToJsonString(JsonOptions));
+            TryDeleteQuiet(tmp);
+        }
     }
 
-    private static void WriteTextAtomic(string path, string content)
+    internal static void WriteTextAtomic(string path, string content)
     {
         var dir = Path.GetDirectoryName(path);
         if (!string.IsNullOrEmpty(dir))
             Directory.CreateDirectory(dir);
 
-        var tmp = path + ".tmp";
-        File.WriteAllText(tmp, content, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
-        File.Move(tmp, path, overwrite: true);
+        var tmp = UniqueTmpPath(path);
+        try
+        {
+            File.WriteAllText(tmp, content, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
+            MoveWithRetry(tmp, path);
+        }
+        finally
+        {
+            TryDeleteQuiet(tmp);
+        }
     }
 
     private static void WriteBytesAtomic(string path, byte[] bytes)
@@ -550,9 +663,112 @@ internal sealed class AdBlockCompiler
         if (!string.IsNullOrEmpty(dir))
             Directory.CreateDirectory(dir);
 
-        var tmp = path + ".tmp";
-        File.WriteAllBytes(tmp, bytes);
-        File.Move(tmp, path, overwrite: true);
+        var tmp = UniqueTmpPath(path);
+        try
+        {
+            File.WriteAllBytes(tmp, bytes);
+            MoveWithRetry(tmp, path);
+        }
+        finally
+        {
+            TryDeleteQuiet(tmp);
+        }
+    }
+
+    private static string UniqueTmpPath(string targetPath) =>
+        $"{targetPath}.{Guid.NewGuid():N}.tmp";
+
+    private static void MoveWithRetry(string tmpPath, string targetPath)
+    {
+        for (int attempt = 0; ; attempt++)
+        {
+            try
+            {
+                File.Move(tmpPath, targetPath, overwrite: true);
+                return;
+            }
+            catch (Exception ex) when (attempt < 5 && ex is IOException or UnauthorizedAccessException)
+            {
+                Thread.Sleep(40 * (attempt + 1));
+            }
+        }
+    }
+
+    private static void TryDeleteQuiet(string path)
+    {
+        try
+        {
+            if (File.Exists(path))
+                File.Delete(path);
+        }
+        catch (Exception)
+        {
+        }
+    }
+
+    private static string ComputeStamp(string dataDir, AdBlockSettings settings, bool binary)
+    {
+        var sb = new StringBuilder(512);
+        sb.Append("v1|").Append(binary ? 'B' : 'S').Append('|').Append(settings.Enabled ? '1' : '0').Append('\n');
+
+        foreach (var src in settings.Sources.OrderBy(s => s.Id, StringComparer.OrdinalIgnoreCase))
+        {
+            if (!src.Enabled)
+                continue;
+
+            var cachePath = SourceCachePath(dataDir, src.Id);
+            var info = new FileInfo(cachePath);
+            sb.Append("S:").Append(src.Id).Append(':');
+            if (info.Exists)
+                sb.Append(info.Length).Append(':').Append(info.LastWriteTimeUtc.Ticks);
+            else
+                sb.Append("missing");
+            sb.Append('\n');
+        }
+
+        foreach (var ex in settings.Exceptions)
+            sb.Append("E:").Append(ex).Append('\n');
+
+        foreach (var cb in settings.CustomBlocked)
+            sb.Append("C:").Append(cb).Append('\n');
+
+        var hash = SHA256.HashData(Encoding.UTF8.GetBytes(sb.ToString()));
+        return Convert.ToHexString(hash);
+    }
+
+    private static bool HasMatchingCompiledFiles(string dataDir, string expectedStamp, bool binary)
+    {
+        try
+        {
+            var stampPath = StampPath(dataDir);
+            if (!File.Exists(stampPath))
+                return false;
+
+            var actualStamp = File.ReadAllText(stampPath, Encoding.UTF8).Trim();
+            if (!string.Equals(actualStamp, expectedStamp, StringComparison.Ordinal))
+                return false;
+
+            var blockPath = binary ? BlockSrsPath(dataDir) : BlockJsonPath(dataDir);
+            var allowPath = binary ? AllowSrsPath(dataDir) : AllowJsonPath(dataDir);
+            var bInfo = new FileInfo(blockPath);
+            var aInfo = new FileInfo(allowPath);
+            return bInfo.Exists && bInfo.Length > 0 && aInfo.Exists && aInfo.Length > 0;
+        }
+        catch (Exception)
+        {
+            return false;
+        }
+    }
+
+    private static void TryWriteStamp(string dataDir, string stamp)
+    {
+        try
+        {
+            WriteTextAtomic(StampPath(dataDir), stamp);
+        }
+        catch (Exception)
+        {
+        }
     }
 
     private static async Task<string> ReadLimitedUtf8Async(HttpContent content, int maxBytes, CancellationToken ct)

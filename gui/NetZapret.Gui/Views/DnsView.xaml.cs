@@ -578,6 +578,7 @@ public partial class DnsView : UserControl
 
         Loaded += (_, _) =>
         {
+            Mods.ModRuntime.Current.Changed -= _onModsChanged;
             Mods.ModRuntime.Current.Changed += _onModsChanged;
             Reload();
         };

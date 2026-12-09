@@ -123,6 +123,7 @@ internal sealed class ModRuntime
     private readonly Func<bool> _isDarkTheme;
 
     private readonly object _loadedSync = new();
+    private readonly object _lifecycleSync = new();
     private readonly Dictionary<string, LoadedMod> _loaded = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, string> _pendingFailures = new(StringComparer.OrdinalIgnoreCase);
     private readonly Lazy<ModAutomationHost> _automation;
@@ -541,187 +542,216 @@ internal sealed class ModRuntime
     /// </summary>
     public ModToggleResult Enable(string modId, bool confirmedByUser, string? expectedIntegritySha256 = null)
     {
-        var folder = Path.Combine(_modsDirectory, modId);
+        ModToggleResult result;
+        bool notifyChanged = false;
+        bool notifyTabs = false;
+        string? restartReason = null;
 
-        if (!Directory.Exists(folder))
-            return new ModToggleResult(false, false, "Папка мода не найдена.");
-
-        var mod = ModDiscovery.InspectFolder(folder, modId);
-
-        if (mod.Problem is not null || mod.Manifest is null)
-            return new ModToggleResult(false, false, mod.Problem ?? "Мод повреждён и не может быть загружен.");
-
-        var state = ModsState.Load(_statePath);
-
-        if (state.PendingDeletes.Contains(modId, StringComparer.OrdinalIgnoreCase))
-            return new ModToggleResult(false, false, "Мод ожидает удаления — перезапустите окно.");
-
-        bool needsConfirmation = mod.RequiresTrustConfirmation || state.IsTamperedCatalogMod(modId, mod.IntegritySha256);
-
-        if (needsConfirmation)
+        lock (_lifecycleSync)
         {
-            if (string.IsNullOrEmpty(mod.IntegritySha256))
-                return new ModToggleResult(false, false, "Не удалось вычислить контрольную сумму файлов мода.");
+            var folder = Path.Combine(_modsDirectory, modId);
 
-            bool alreadyTrusted = state.IsHashTrusted(modId, mod.IntegritySha256);
+            if (!Directory.Exists(folder))
+                return new ModToggleResult(false, false, "Папка мода не найдена.");
 
-            if (!alreadyTrusted)
+            var mod = ModDiscovery.InspectFolder(folder, modId);
+
+            if (mod.Problem is not null || mod.Manifest is null)
+                return new ModToggleResult(false, false, mod.Problem ?? "Мод повреждён и не может быть загружен.");
+
+            var state = ModsState.Load(_statePath);
+
+            if (state.PendingDeletes.Contains(modId, StringComparer.OrdinalIgnoreCase))
+                return new ModToggleResult(false, false, "Мод ожидает удаления — перезапустите окно.");
+
+            bool needsConfirmation = mod.RequiresTrustConfirmation || state.IsTamperedCatalogMod(modId, mod.IntegritySha256);
+
+            if (needsConfirmation)
             {
-                if (!confirmedByUser)
-                    return new ModToggleResult(false, NeedsConfirmation: true, "Требуется подтверждение включения стороннего мода.");
+                if (string.IsNullOrEmpty(mod.IntegritySha256))
+                    return new ModToggleResult(false, false, "Не удалось вычислить контрольную сумму файлов мода.");
 
-                // Защита от TOCTOU: между показом окна подтверждения и нажатием «Подтвердить»
-                // файлы мода на диске не должны были измениться.
-                if (!string.IsNullOrWhiteSpace(expectedIntegritySha256)
-                    && !string.Equals(mod.IntegritySha256, expectedIntegritySha256, StringComparison.OrdinalIgnoreCase))
+                bool alreadyTrusted = state.IsHashTrusted(modId, mod.IntegritySha256);
+
+                if (!alreadyTrusted)
                 {
-                    RefreshSnapshots();
-                    Changed?.Invoke();
-                    return new ModToggleResult(false, false, "Файлы мода изменились во время подтверждения — откройте подтверждение ещё раз.");
+                    if (!confirmedByUser)
+                        return new ModToggleResult(false, NeedsConfirmation: true, "Требуется подтверждение включения стороннего мода.");
+
+                    // Защита от TOCTOU: между показом окна подтверждения и нажатием «Подтвердить»
+                    // файлы мода на диске не должны были измениться.
+                    if (!string.IsNullOrWhiteSpace(expectedIntegritySha256)
+                        && !string.Equals(mod.IntegritySha256, expectedIntegritySha256, StringComparison.OrdinalIgnoreCase))
+                    {
+                        RefreshSnapshots();
+                        notifyChanged = true;
+                        result = new ModToggleResult(false, false, "Файлы мода изменились во время подтверждения — откройте подтверждение ещё раз.");
+                        goto Done;
+                    }
                 }
             }
-        }
 
-        // Контентный мод без .dll (темы, списки, подделки, либо подтверждённые Lua/пресеты/маршруты).
-        if (!mod.HasCode)
-        {
-            state.WithEnabled(modId, enabled: true, trustedEntrySha256: needsConfirmation ? mod.IntegritySha256 : null).Save(_statePath);
+            // Контентный мод без .dll (темы, списки, подделки, либо подтверждённые Lua/пресеты/маршруты).
+            if (!mod.HasCode)
+            {
+                state.WithEnabled(modId, enabled: true, trustedEntrySha256: needsConfirmation ? mod.IntegritySha256 : null).Save(_statePath);
+                SyncZapretAssetsQuiet();
+                RefreshSnapshots();
+                notifyChanged = true;
+
+                _log($"включён контентный мод «{modId}» ({mod.Content.Describe()})");
+
+                if (mod.Content.HasRules || mod.Content.PresetsCount > 0 || mod.Content.ListsCount > 0 || mod.Content.BlobsCount > 0 || mod.Content.LuaCount > 0)
+                    restartReason = $"Контент мода «{mod.DisplayName}» включён";
+
+                result = new ModToggleResult(true, false, $"Контентный мод «{mod.DisplayName}» включён.");
+                goto Done;
+            }
+
+            if (mod.EntryPath is null || mod.EntrySha256 is null)
+                return new ModToggleResult(false, false, "Файл сборки мода не найден.");
+
+            state.WithEnabled(modId, enabled: true, trustedEntrySha256: mod.IntegritySha256).Save(_statePath);
+
+            if (SafeMode)
+            {
+                RestartRecommended = true;
+                RefreshSnapshots();
+                notifyChanged = true;
+                result = new ModToggleResult(true, false, "Мод включён в настройках и запустится после обычного перезапуска окна.");
+                goto Done;
+            }
+
+            var error = TryLoadAndStart(mod);
             SyncZapretAssetsQuiet();
+            SyncStagedSupervisorServices();
             RefreshSnapshots();
-            Changed?.Invoke();
+            notifyChanged = true;
+            notifyTabs = true;
 
-            _log($"включён контентный мод «{modId}» ({mod.Content.Describe()})");
+            if (error is null && NeedsEngineRestart(mod))
+                restartReason = $"Мод «{mod.DisplayName}» включён";
 
-            if (mod.Content.HasRules || mod.Content.PresetsCount > 0 || mod.Content.ListsCount > 0 || mod.Content.BlobsCount > 0 || mod.Content.LuaCount > 0)
-                _offerRestart?.Invoke($"Контент мода «{mod.DisplayName}» включён");
-
-            return new ModToggleResult(true, false, $"Контентный мод «{mod.DisplayName}» включён.");
+            result = error is null
+                ? new ModToggleResult(true, false, $"Мод «{mod.DisplayName}» включён.")
+                : new ModToggleResult(false, false, $"Ошибка запуска мода: {error}");
         }
 
-        if (mod.EntryPath is null || mod.EntrySha256 is null)
-            return new ModToggleResult(false, false, "Файл сборки мода не найден.");
-
-        state.WithEnabled(modId, enabled: true, trustedEntrySha256: mod.IntegritySha256).Save(_statePath);
-
-        if (SafeMode)
-        {
-            RestartRecommended = true;
-            RefreshSnapshots();
+    Done:
+        if (notifyChanged)
             Changed?.Invoke();
-            return new ModToggleResult(true, false, "Мод включён в настройках и запустится после обычного перезапуска окна.");
-        }
+        if (notifyTabs)
+            TabsChanged?.Invoke();
+        if (restartReason is not null)
+            _offerRestart?.Invoke(restartReason);
 
-        var error = TryLoadAndStart(mod);
-        SyncZapretAssetsQuiet();
-        SyncStagedSupervisorServices();
-        RefreshSnapshots();
-        Changed?.Invoke();
-        TabsChanged?.Invoke();
-
-        if (error is null && NeedsEngineRestart(mod))
-            _offerRestart?.Invoke($"Мод «{mod.DisplayName}» включён");
-
-        return error is null
-            ? new ModToggleResult(true, false, $"Мод «{mod.DisplayName}» включён.")
-            : new ModToggleResult(false, false, $"Ошибка запуска мода: {error}");
+        return result;
     }
 
     /// <summary>Выключает мод, останавливает его и убирает его вкладки и кнопки.</summary>
     public string Disable(string modId)
     {
-        var state = ModsState.Load(_statePath).WithEnabled(modId, enabled: false);
-
-        // Если для мода висит отложенное обновление, снимаем его автовключение,
-        // иначе после перезапуска окна мод включился бы обратно вопреки выбору.
-        if (state.PendingInstalls.TryGetValue(modId, out var pending) && pending.EnableAfterInstall)
-        {
-            var nextPending = new Dictionary<string, PendingModInstall>(state.PendingInstalls, StringComparer.OrdinalIgnoreCase)
-            {
-                [modId] = pending with { EnableAfterInstall = false },
-            };
-            state = state with { PendingInstalls = nextPending };
-        }
-
-        state.Save(_statePath);
-
         bool hadEngineHooks = false;
-        LoadedMod? toStop = null;
-        IMod? instanceToStop = null;
-        List<ModProtocolHandler> protocolsToStop = [];
-        List<(string FullId, ModDnsResolver Resolver)> dnsToStop = [];
+        string resultMessage;
 
-        lock (_loadedSync)
+        lock (_lifecycleSync)
         {
-            if (_loaded.TryGetValue(modId, out var loaded) && loaded.Active)
+            var state = ModsState.Load(_statePath).WithEnabled(modId, enabled: false);
+
+            // Если для мода висит отложенное обновление, снимаем его автовключение,
+            // иначе после перезапуска окна мод включился бы обратно вопреки выбору.
+            if (state.PendingInstalls.TryGetValue(modId, out var pending) && pending.EnableAfterInstall)
             {
-                toStop = loaded;
-                instanceToStop = loaded.Instance;
-                protocolsToStop = [.. loaded.ProtocolHandlers];
-                dnsToStop = loaded.DnsResolvers.Select(d => (d.FullId, d.Resolver)).ToList();
-                hadEngineHooks = loaded.SingBoxHooks.Count > 0
-                    || loaded.SupervisorServices.Count > 0
-                    || loaded.TunnelExitProviders.Count > 0
-                    || loaded.ProtocolHandlers.Count > 0
-                    || loaded.DnsResolvers.Count > 0
-                    || loaded.NeedsDnsEngine
-                    || loaded.IsSupervisorOnly;
-                loaded.Active = false;
-                loaded.Instance = null;
-                loaded.ClearRegistrations();
-                loaded.Context?.ClearThemeHandlers();
-                loaded.Context = null;
-            }
-        }
-
-        CustomDnsResolvers.SetDnsEngineRequired(modId, false);
-
-        foreach (var proto in protocolsToStop)
-        {
-            CustomKeyProtocols.Unregister(proto.Scheme);
-            try { proto.OnPrepareActiveKeys?.Invoke([]); } catch (Exception) { }
-        }
-
-        foreach (var (fullId, dnsResolver) in dnsToStop)
-        {
-            CustomDnsResolvers.Unregister(fullId);
-            try { dnsResolver.OnPrepareActive?.Invoke(null); } catch (Exception) { }
-        }
-
-        if (!hadEngineHooks)
-        {
-            var prev = _entries.FirstOrDefault(e => string.Equals(e.Installed.Id, modId, StringComparison.OrdinalIgnoreCase))?.Installed;
-
-            if (prev is not null)
-                hadEngineHooks = NeedsEngineRestart(prev);
-        }
-
-        if (toStop is not null)
-        {
-            try
-            {
-                instanceToStop?.Shutdown();
-            }
-            catch (Exception ex)
-            {
-                _log($"ошибка остановки мода «{modId}»: {LogSecrets.Scrub(ex.GetBaseException().Message)}");
+                var nextPending = new Dictionary<string, PendingModInstall>(state.PendingInstalls, StringComparer.OrdinalIgnoreCase)
+                {
+                    [modId] = pending with { EnableAfterInstall = false },
+                };
+                state = state with { PendingInstalls = nextPending };
             }
 
-            RestartRecommended = true;
-            _log($"мод «{modId}» отключён (сборка освободится после перезапуска окна)");
+            state.Save(_statePath);
+
+            LoadedMod? toStop = null;
+            IMod? instanceToStop = null;
+            List<ModProtocolHandler> protocolsToStop = [];
+            List<(string FullId, ModDnsResolver Resolver)> dnsToStop = [];
+
+            lock (_loadedSync)
+            {
+                if (_loaded.TryGetValue(modId, out var loaded) && loaded.Active)
+                {
+                    toStop = loaded;
+                    instanceToStop = loaded.Instance;
+                    protocolsToStop = [.. loaded.ProtocolHandlers];
+                    dnsToStop = loaded.DnsResolvers.Select(d => (d.FullId, d.Resolver)).ToList();
+                    hadEngineHooks = loaded.SingBoxHooks.Count > 0
+                        || loaded.SupervisorServices.Count > 0
+                        || loaded.TunnelExitProviders.Count > 0
+                        || loaded.ProtocolHandlers.Count > 0
+                        || loaded.DnsResolvers.Count > 0
+                        || loaded.NeedsDnsEngine
+                        || loaded.IsSupervisorOnly;
+                    loaded.Active = false;
+                    loaded.Instance = null;
+                    loaded.ClearRegistrations();
+                    loaded.Context?.ClearThemeHandlers();
+                    loaded.Context = null;
+                }
+            }
+
+            CustomDnsResolvers.SetDnsEngineRequired(modId, false);
+
+            foreach (var proto in protocolsToStop)
+            {
+                CustomKeyProtocols.Unregister(proto.Scheme);
+                try { proto.OnPrepareActiveKeys?.Invoke([]); } catch (Exception) { }
+            }
+
+            foreach (var (fullId, dnsResolver) in dnsToStop)
+            {
+                CustomDnsResolvers.Unregister(fullId);
+                try { dnsResolver.OnPrepareActive?.Invoke(null); } catch (Exception) { }
+            }
+
+            if (!hadEngineHooks)
+            {
+                var prev = _entries.FirstOrDefault(e => string.Equals(e.Installed.Id, modId, StringComparison.OrdinalIgnoreCase))?.Installed;
+
+                if (prev is not null)
+                    hadEngineHooks = NeedsEngineRestart(prev);
+            }
+
+            if (toStop is not null)
+            {
+                try
+                {
+                    instanceToStop?.Shutdown();
+                }
+                catch (Exception ex)
+                {
+                    _log($"ошибка остановки мода «{modId}»: {LogSecrets.Scrub(ex.GetBaseException().Message)}");
+                }
+
+                RestartRecommended = true;
+                _log($"мод «{modId}» отключён (сборка освободится после перезапуска окна)");
+            }
+
+            SyncZapretAssetsQuiet();
+            SyncStagedSupervisorServices();
+            RefreshSnapshots();
+
+            resultMessage = IsLoadedInMemory(modId)
+                ? "Мод выключен. Файл сборки полностью освободится после перезапуска окна."
+                : "Мод выключен.";
         }
 
-        SyncZapretAssetsQuiet();
-        SyncStagedSupervisorServices();
-        RefreshSnapshots();
         Changed?.Invoke();
         TabsChanged?.Invoke();
 
         if (hadEngineHooks)
             _offerRestart?.Invoke($"Мод «{modId}» выключен");
 
-        return IsLoadedInMemory(modId)
-            ? "Мод выключен. Файл сборки полностью освободится после перезапуска окна."
-            : "Мод выключен.";
+        return resultMessage;
     }
 
     /// <summary>Удаляет мод или ставит в очередь удаления при перезапуске окна.</summary>
@@ -1306,45 +1336,56 @@ internal sealed class ModRuntime
     {
         List<(string Id, IMod? Instance)> toStop;
         List<ModDnsResolver> dnsToStop = [];
+        List<ModProtocolHandler> protocolsToStop = [];
 
-        lock (_loadedSync)
+        lock (_lifecycleSync)
         {
-            toStop = [];
-
-            foreach (var (id, loaded) in _loaded)
+            lock (_loadedSync)
             {
-                if (!loaded.Active)
-                    continue;
+                toStop = [];
 
-                toStop.Add((id, loaded.Instance));
-                dnsToStop.AddRange(loaded.DnsResolvers.Select(d => d.Resolver));
-                loaded.Active = false;
-                loaded.Instance = null;
-                loaded.ClearRegistrations();
-                loaded.Context?.ClearThemeHandlers();
-                loaded.Context = null;
+                foreach (var (id, loaded) in _loaded)
+                {
+                    if (!loaded.Active)
+                        continue;
+
+                    toStop.Add((id, loaded.Instance));
+                    dnsToStop.AddRange(loaded.DnsResolvers.Select(d => d.Resolver));
+                    protocolsToStop.AddRange(loaded.ProtocolHandlers);
+                    loaded.Active = false;
+                    loaded.Instance = null;
+                    loaded.ClearRegistrations();
+                    loaded.Context?.ClearThemeHandlers();
+                    loaded.Context = null;
+                }
             }
-        }
 
-        foreach (var dns in dnsToStop)
-        {
-            try { dns.OnPrepareActive?.Invoke(null); } catch (Exception) { }
-        }
-
-        foreach (var (id, instance) in toStop)
-        {
-            try
+            foreach (var proto in protocolsToStop)
             {
-                instance?.Shutdown();
+                CustomKeyProtocols.Unregister(proto.Scheme);
+                try { proto.OnPrepareActiveKeys?.Invoke([]); } catch (Exception) { }
             }
-            catch (Exception ex)
-            {
-                _log($"ошибка остановки мода «{id}»: {LogSecrets.Scrub(ex.GetBaseException().Message)}");
-            }
-        }
 
-        if (_automation.IsValueCreated)
-            _automation.Value.Dispose();
+            foreach (var dns in dnsToStop)
+            {
+                try { dns.OnPrepareActive?.Invoke(null); } catch (Exception) { }
+            }
+
+            foreach (var (id, instance) in toStop)
+            {
+                try
+                {
+                    instance?.Shutdown();
+                }
+                catch (Exception ex)
+                {
+                    _log($"ошибка остановки мода «{id}»: {LogSecrets.Scrub(ex.GetBaseException().Message)}");
+                }
+            }
+
+            if (_automation.IsValueCreated)
+                _automation.Value.Dispose();
+        }
     }
 
     private string? TryLoadAndStart(InstalledMod mod)
@@ -1352,6 +1393,7 @@ internal sealed class ModRuntime
         if (mod.Manifest is null || mod.EntryPath is null)
             return mod.Problem ?? "Манифест мода не прочитан.";
 
+        ModLoadContext? createdContext = null;
         try
         {
             Directory.CreateDirectory(mod.DataDirectory);
@@ -1366,6 +1408,7 @@ internal sealed class ModRuntime
             {
                 var context = new ModLoadContext(mod.Id, mod.EntryPath);
                 var assembly = context.LoadModAssembly(mod.EntryPath);
+                createdContext = context;
                 var modType = FindModType(assembly);
 
                 if (modType is null)
@@ -1449,7 +1492,9 @@ internal sealed class ModRuntime
                 }
                 else
                 {
-                    _loaded[mod.Id] = new LoadedMod(null, null) { ModId = mod.Id, RuntimeError = message };
+                    // Сохраняем созданный невыгружаемый ModLoadContext, чтобы при повторном
+                    // включении не плодить копии загруженной сборки в памяти.
+                    _loaded[mod.Id] = new LoadedMod(createdContext, null) { ModId = mod.Id, RuntimeError = message };
                 }
             }
 
@@ -2009,6 +2054,12 @@ internal sealed class ModRuntime
             if (resolver is null)
                 return;
 
+            lock (_runtime._loadedSync)
+            {
+                if (!ReferenceEquals(_loaded.Context, this))
+                    return;
+            }
+
             if (!CustomDnsResolvers.TryRegister(
                     _installed.Id,
                     resolver.Id,
@@ -2270,9 +2321,15 @@ internal sealed class ModRuntime
         public void SetNeedsDnsEngine(bool required)
         {
             lock (_runtime._loadedSync)
-                _loaded.NeedsDnsEngine = required;
+            {
+                // Не позволяем фоновому потоку уже выключенного экземпляра мода
+                // заново поднять требование DNS-движка после Disable / ShutdownAll.
+                if (!ReferenceEquals(_loaded.Context, this))
+                    return;
 
-            CustomDnsResolvers.SetDnsEngineRequired(_installed.Id, required);
+                _loaded.NeedsDnsEngine = required;
+                CustomDnsResolvers.SetDnsEngineRequired(_installed.Id, required);
+            }
         }
 
         public void RaiseThemeChanged()

@@ -235,7 +235,10 @@ public static class CustomDnsResolvers
 
         var trimmed = modId.Trim();
         lock (Sync)
+        {
             Items.RemoveAll(x => string.Equals(x.ModId, trimmed, StringComparison.OrdinalIgnoreCase));
+            DnsEngineMods.Remove(trimmed);
+        }
     }
 
     /// <summary>Ищет зарегистрированный резолвер по полному идентификатору <c>&lt;modId&gt;:&lt;localId&gt;</c>.</summary>

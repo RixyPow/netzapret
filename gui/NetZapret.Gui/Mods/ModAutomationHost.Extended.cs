@@ -15,6 +15,7 @@ namespace NetZapret.Gui.Mods;
 internal sealed partial class ModAutomationHost
 {
     private readonly object _watchSync = new();
+    private readonly SemaphoreSlim _captureWatchGate = new(1, 1);
     private ConnectionWatch? _bgWatch;
     private CancellationTokenSource? _bgWatchCts;
     private Task? _bgWatchLoop;
@@ -506,6 +507,27 @@ internal sealed partial class ModAutomationHost
             return new ModActionResult(res.Ok, res.Message, NeedsRestart: res.Ok);
         }
 
+        // При самоотключении MCP выключаем его асинхронно чуть позже, чтобы успел
+        // уйти HTTP-ответ клиенту до закрытия HttpListener.
+        if (string.Equals(id, "mcp", StringComparison.OrdinalIgnoreCase))
+        {
+            _log($"мод «{id}»: запланировано самоотключение");
+            _ = Task.Run(async () =>
+            {
+                try
+                {
+                    await Task.Delay(150).ConfigureAwait(false);
+                    var msg = ModRuntime.Current.Disable(id);
+                    _log($"мод «{id}»: самоотключение выполнено → {msg}");
+                }
+                catch (Exception ex)
+                {
+                    _log($"мод «{id}»: ошибка самоотключения → {ex.GetBaseException().Message}");
+                }
+            });
+            return new ModActionResult(true, "Мод «mcp» будет выключен после отправки этого ответа.", NeedsRestart: true);
+        }
+
         var msg = ModRuntime.Current.Disable(id);
         _log($"мод «{id}»: выключение → {msg}");
         return new ModActionResult(true, msg, NeedsRestart: true);
@@ -718,6 +740,20 @@ internal sealed partial class ModAutomationHost
                     {
                         _log("фоновое Наблюдение остановлено с ошибкой: " + ex.GetBaseException().Message);
                     }
+                    finally
+                    {
+                        // Если сессию забрал внешний потребитель (окно/nz), не оставляем ложный Running=true.
+                        lock (_watchSync)
+                        {
+                            if (ReferenceEquals(_bgWatch, watch))
+                            {
+                                _bgWatch = null;
+                                _bgWatchCts = null;
+                                _bgWatchLoop = null;
+                                _bgWatchLearning = false;
+                            }
+                        }
+                    }
                 });
 
                 _log($"фоновое Наблюдение запущено (autoLearn={enableProgramLearning})");
@@ -774,6 +810,9 @@ internal sealed partial class ModAutomationHost
 
         // Если уже идёт фоновая сессия — просто подождём и прочитаем хвост watch.log,
         // чтобы не создавать вторую ETW-сессию ядра.
+        await _captureWatchGate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
         bool bgRunning;
         lock (_watchSync)
             bgRunning = _bgWatch is not null;
@@ -887,6 +926,11 @@ internal sealed partial class ModAutomationHost
             learned,
             entries,
             summaries);
+        }
+        finally
+        {
+            _captureWatchGate.Release();
+        }
     }
 
     private void DisposeWatch()

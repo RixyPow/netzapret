@@ -6,6 +6,7 @@
     чтобы .nzmod оставался лёгким и не конфликтовал со сборками хоста.
   -->
   <PropertyGroup>
+    <Version>1.2.1</Version>
     <AssemblyName>NetZapret.McpMod</AssemblyName>
     <RootNamespace>NetZapret.McpMod</RootNamespace>
     <UseWPF>true</UseWPF>

@@ -117,7 +117,9 @@ internal sealed record AdBlockSettings
             if (!File.Exists(path))
                 return new AdBlockSettings();
 
-            var raw = File.ReadAllText(path, Encoding.UTF8);
+            using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            using var reader = new StreamReader(stream, Encoding.UTF8);
+            var raw = reader.ReadToEnd();
             var loaded = JsonSerializer.Deserialize<AdBlockSettings>(raw, JsonOptions);
             if (loaded is null)
                 return new AdBlockSettings();
@@ -134,10 +136,8 @@ internal sealed record AdBlockSettings
     {
         Directory.CreateDirectory(dataDirectory);
         var path = FilePath(dataDirectory);
-        var tmp = path + ".tmp";
         var json = JsonSerializer.Serialize(Normalize(), JsonOptions);
-        File.WriteAllText(tmp, json, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
-        File.Move(tmp, path, overwrite: true);
+        AdBlockCompiler.WriteTextAtomic(path, json);
     }
 
     private static readonly Dictionary<string, string> MigratedSourceUrls = new(StringComparer.OrdinalIgnoreCase)

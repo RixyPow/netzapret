@@ -751,9 +751,35 @@ internal sealed partial class ModAutomationHost
         if (raw.Length == 0)
             return new ModRouteBundleResult(false, "Не указан путь к файлу пакета маршрутов (.yaml).", null, null, [], null);
 
-        var full = Path.GetFullPath(raw);
+        // Защита от UNC SSRF (утечка NTLM-хэша администратора по SMB) и чтения произвольных системных файлов.
+        if (raw.StartsWith(@"\\", StringComparison.Ordinal) || raw.StartsWith("//", StringComparison.Ordinal))
+            return new ModRouteBundleResult(false, "Сетевые UNC-пути не допускаются — укажите локальный .yaml-файл.", null, null, [], null);
+
+        string full;
+        try
+        {
+            full = Path.GetFullPath(raw);
+        }
+        catch (Exception)
+        {
+            return new ModRouteBundleResult(false, "Некорректный путь к файлу пакета маршрутов.", null, null, [], null);
+        }
+
+        if (full.StartsWith(@"\\", StringComparison.Ordinal))
+            return new ModRouteBundleResult(false, "Сетевые UNC-пути не допускаются — укажите локальный .yaml-файл.", null, null, [], null);
+
+        var ext = Path.GetExtension(full);
+        if (!string.Equals(ext, ".yaml", StringComparison.OrdinalIgnoreCase) &&
+            !string.Equals(ext, ".yml", StringComparison.OrdinalIgnoreCase))
+        {
+            return new ModRouteBundleResult(false, "Допускаются только файлы пакетов маршрутов с расширением .yaml или .yml.", null, null, [], null);
+        }
+
         if (!File.Exists(full))
             return new ModRouteBundleResult(false, $"Файл «{full}» не найден.", full, null, [], null);
+
+        if ((File.GetAttributes(full) & FileAttributes.ReparsePoint) != 0)
+            return new ModRouteBundleResult(false, "Символические ссылки не допускаются для импорта пакета маршрутов.", full, null, [], null);
 
         if (!RouteBundles.Looks(full))
             return new ModRouteBundleResult(false, "Файл не похож на пакет маршрутов NetZapret (нет метки export: netzapret-route).", full, null, [], null);
@@ -1225,6 +1251,18 @@ internal sealed partial class ModAutomationHost
             sb.Append(invalid.Contains(c) || c is '/' or '\\' ? '_' : c);
 
         var cleaned = sb.ToString().Trim('.', ' ');
-        return cleaned.Length == 0 ? $"route-{DateTime.Now:yyyyMMdd-HHmmss}" : cleaned;
+        if (cleaned.Length == 0)
+            return $"route-{DateTime.Now:yyyyMMdd-HHmmss}";
+
+        var stem = Path.GetFileNameWithoutExtension(cleaned);
+        if (IsReservedWindowsName(stem))
+            cleaned = "_" + cleaned;
+
+        return cleaned;
     }
+
+    private static bool IsReservedWindowsName(string name) =>
+        name.ToUpperInvariant() is "CON" or "PRN" or "AUX" or "NUL"
+            or "COM1" or "COM2" or "COM3" or "COM4" or "COM5" or "COM6" or "COM7" or "COM8" or "COM9"
+            or "LPT1" or "LPT2" or "LPT3" or "LPT4" or "LPT5" or "LPT6" or "LPT7" or "LPT8" or "LPT9";
 }

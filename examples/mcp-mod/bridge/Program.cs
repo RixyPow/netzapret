@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Net.Http;
 using System.Net.Http.Headers;
 using System.Text;
@@ -12,7 +13,19 @@ Console.InputEncoding = new UTF8Encoding(false);
 Console.OutputEncoding = new UTF8Encoding(false);
 
 string settingsPath = ResolveSettingsPath(args);
-using var http = new HttpClient { Timeout = TimeSpan.FromMinutes(10) };
+// Явно отключаем системный прокси: локальный 127.0.0.1 с Bearer-токеном
+// не должен уходить в корпоративный прокси или сторонний отладчик.
+using var handler = new SocketsHttpHandler
+{
+    UseProxy = false,
+    PooledConnectionLifetime = TimeSpan.FromMinutes(2),
+};
+using var http = new HttpClient(handler) { Timeout = TimeSpan.FromMinutes(10) };
+
+var writeLock = new SemaphoreSlim(1, 1);
+var inFlight = new ConcurrentDictionary<string, CancellationTokenSource>(StringComparer.Ordinal);
+var activeTasks = new ConcurrentDictionary<int, Task>();
+int taskSeq = 0;
 
 string? line;
 while ((line = await Console.In.ReadLineAsync()) is not null)
@@ -20,10 +33,49 @@ while ((line = await Console.In.ReadLineAsync()) is not null)
     if (string.IsNullOrWhiteSpace(line))
         continue;
 
+    if (TryHandleCancelNotification(line, inFlight))
+        continue;
+
+    var captured = line;
+    int seq = Interlocked.Increment(ref taskSeq);
+    var task = Task.Run(async () =>
+    {
+        try
+        {
+            await ForwardAsync(captured, settingsPath, http, writeLock, inFlight).ConfigureAwait(false);
+        }
+        finally
+        {
+            activeTasks.TryRemove(seq, out _);
+        }
+    });
+    activeTasks[seq] = task;
+}
+
+if (!activeTasks.IsEmpty)
+{
+    try { await Task.WhenAll(activeTasks.Values).ConfigureAwait(false); } catch (Exception) { }
+}
+
+static async Task ForwardAsync(
+    string line,
+    string settingsPath,
+    HttpClient http,
+    SemaphoreSlim writeLock,
+    ConcurrentDictionary<string, CancellationTokenSource> inFlight)
+{
     if (!TryReadEndpoint(settingsPath, out var url, out var token, out var err))
     {
-        WriteJsonRpcError(line, -32001, err);
-        continue;
+        await WriteJsonRpcErrorAsync(line, -32001, err, writeLock).ConfigureAwait(false);
+        return;
+    }
+
+    string? requestKey = TryExtractRequestIdKey(line);
+    CancellationTokenSource? cts = null;
+    if (requestKey is not null)
+    {
+        cts = new CancellationTokenSource();
+        inFlight[requestKey] = cts;
     }
 
     try
@@ -34,29 +86,95 @@ while ((line = await Console.In.ReadLineAsync()) is not null)
         };
         req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
 
-        using var resp = await http.SendAsync(req);
+        using var resp = await http.SendAsync(req, cts?.Token ?? CancellationToken.None).ConfigureAwait(false);
 
         if ((int)resp.StatusCode == 202)
-            continue;
+            return;
 
-        var body = await resp.Content.ReadAsStringAsync();
+        var body = await resp.Content.ReadAsStringAsync(cts?.Token ?? CancellationToken.None).ConfigureAwait(false);
 
         if (!resp.IsSuccessStatusCode)
         {
-            WriteJsonRpcError(line, -32002, $"NetZapret MCP вернул HTTP {(int)resp.StatusCode}: {body}");
-            continue;
+            await WriteJsonRpcErrorAsync(line, -32002, $"NetZapret MCP вернул HTTP {(int)resp.StatusCode}: {body}", writeLock).ConfigureAwait(false);
+            return;
         }
 
         if (!string.IsNullOrWhiteSpace(body))
         {
-            await Console.Out.WriteLineAsync(body.Replace("\r", string.Empty).Replace("\n", string.Empty));
-            await Console.Out.FlushAsync();
+            var singleLine = body.Replace("\r", string.Empty).Replace("\n", string.Empty);
+            await WriteLineLockedAsync(singleLine, writeLock).ConfigureAwait(false);
         }
+    }
+    catch (OperationCanceledException) when (cts?.IsCancellationRequested == true)
+    {
+        // Запрос отменён клиентом через notifications/cancelled.
     }
     catch (Exception ex)
     {
-        WriteJsonRpcError(line, -32003, $"Не удалось подключиться к NetZapret MCP ({url}). Убедитесь, что NetZapret запущен и MCP-сервер включён. ({ex.GetBaseException().Message})");
+        await WriteJsonRpcErrorAsync(
+            line,
+            -32003,
+            $"Не удалось подключиться к NetZapret MCP ({url}). Убедитесь, что NetZapret запущен и MCP-сервер включён. ({ex.GetBaseException().Message})",
+            writeLock).ConfigureAwait(false);
     }
+    finally
+    {
+        if (requestKey is not null)
+            inFlight.TryRemove(requestKey, out _);
+        cts?.Dispose();
+    }
+}
+
+static bool TryHandleCancelNotification(string line, ConcurrentDictionary<string, CancellationTokenSource> inFlight)
+{
+    try
+    {
+        using var doc = JsonDocument.Parse(line);
+        if (doc.RootElement.ValueKind != JsonValueKind.Object)
+            return false;
+
+        if (!doc.RootElement.TryGetProperty("method", out var method) ||
+            !string.Equals(method.GetString(), "notifications/cancelled", StringComparison.Ordinal))
+        {
+            return false;
+        }
+
+        if (doc.RootElement.TryGetProperty("params", out var p) &&
+            p.ValueKind == JsonValueKind.Object &&
+            p.TryGetProperty("requestId", out var reqId))
+        {
+            var key = reqId.GetRawText();
+            if (inFlight.TryGetValue(key, out var cts))
+            {
+                try { cts.Cancel(); } catch (ObjectDisposedException) { }
+            }
+        }
+
+        return true;
+    }
+    catch (JsonException)
+    {
+        return false;
+    }
+}
+
+static string? TryExtractRequestIdKey(string line)
+{
+    try
+    {
+        using var doc = JsonDocument.Parse(line);
+        if (doc.RootElement.ValueKind == JsonValueKind.Object &&
+            doc.RootElement.TryGetProperty("id", out var id) &&
+            id.ValueKind is not JsonValueKind.Null and not JsonValueKind.Undefined)
+        {
+            return id.GetRawText();
+        }
+    }
+    catch (JsonException)
+    {
+    }
+
+    return null;
 }
 
 static string ResolveSettingsPath(string[] args)
@@ -84,15 +202,22 @@ static bool TryReadEndpoint(string path, out string url, out string token, out s
 
     try
     {
-        using var doc = JsonDocument.Parse(File.ReadAllText(path, Encoding.UTF8));
+        using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+        using var doc = JsonDocument.Parse(stream);
         var root = doc.RootElement;
-        bool enabled = root.TryGetProperty("Enabled", out var en) && en.GetBoolean();
+        bool enabled = root.TryGetProperty("Enabled", out var en) && en.ValueKind == JsonValueKind.True;
         int port = root.TryGetProperty("Port", out var p) && p.TryGetInt32(out var pv) ? pv : 21095;
-        token = root.TryGetProperty("AuthToken", out var t) ? (t.GetString() ?? string.Empty) : string.Empty;
+        token = root.TryGetProperty("AuthToken", out var t) && t.ValueKind == JsonValueKind.String ? (t.GetString() ?? string.Empty) : string.Empty;
 
         if (!enabled)
         {
             error = "MCP-сервер выключен в NetZapret. Включите его на вкладке «MCP (ИИ)».";
+            return false;
+        }
+
+        if (port is < 1024 or > 65535)
+        {
+            error = $"Некорректный порт MCP ({port}) в настройках.";
             return false;
         }
 
@@ -112,33 +237,60 @@ static bool TryReadEndpoint(string path, out string url, out string token, out s
     }
 }
 
-static void WriteJsonRpcError(string requestLine, int code, string message)
+static async Task WriteJsonRpcErrorAsync(string requestLine, int code, string message, SemaphoreSlim writeLock)
 {
-    JsonNode? id;
+    JsonNode? parsedNode;
     try
     {
-        var parsed = JsonNode.Parse(requestLine) as JsonObject;
-        if (parsed is null || !parsed.ContainsKey("id"))
-            return;
-
-        id = parsed["id"]?.DeepClone();
+        parsedNode = JsonNode.Parse(requestLine);
     }
     catch (JsonException)
     {
         return;
     }
 
-    var payload = new JsonObject
+    if (parsedNode is JsonArray batch)
     {
-        ["jsonrpc"] = "2.0",
-        ["id"] = id,
-        ["error"] = new JsonObject
+        var responses = new JsonArray();
+        foreach (var item in batch)
         {
-            ["code"] = code,
-            ["message"] = message,
-        },
-    };
+            if (item is JsonObject obj && obj.ContainsKey("id"))
+                responses.Add(BuildErrorObject(obj["id"]?.DeepClone(), code, message));
+        }
 
-    Console.Out.WriteLine(payload.ToJsonString());
-    Console.Out.Flush();
+        if (responses.Count > 0)
+            await WriteLineLockedAsync(responses.ToJsonString(), writeLock).ConfigureAwait(false);
+        return;
+    }
+
+    if (parsedNode is not JsonObject parsed || !parsed.ContainsKey("id"))
+        return;
+
+    var payload = BuildErrorObject(parsed["id"]?.DeepClone(), code, message);
+    await WriteLineLockedAsync(payload.ToJsonString(), writeLock).ConfigureAwait(false);
+}
+
+static JsonObject BuildErrorObject(JsonNode? id, int code, string message) => new()
+{
+    ["jsonrpc"] = "2.0",
+    ["id"] = id,
+    ["error"] = new JsonObject
+    {
+        ["code"] = code,
+        ["message"] = message,
+    },
+};
+
+static async Task WriteLineLockedAsync(string text, SemaphoreSlim writeLock)
+{
+    await writeLock.WaitAsync().ConfigureAwait(false);
+    try
+    {
+        await Console.Out.WriteLineAsync(text).ConfigureAwait(false);
+        await Console.Out.FlushAsync().ConfigureAwait(false);
+    }
+    finally
+    {
+        writeLock.Release();
+    }
 }

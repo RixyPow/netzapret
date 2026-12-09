@@ -33,6 +33,7 @@ internal sealed partial class ModAutomationHost : IModAutomation, IDisposable
     private readonly AbaTestRunner _abaRunner = new();
     private readonly EngineLoad _engineLoad = new();
     private readonly SemaphoreSlim _serverProbeGate = new(1, 1);
+    private readonly object _configEditSync = new();
     private DateTime _lastServerProbeUtc = DateTime.MinValue;
 
     public ModAutomationHost(Action<string>? log = null, ConfigSnapshotStore? snapshots = null)
@@ -1109,18 +1110,27 @@ internal sealed partial class ModAutomationHost : IModAutomation, IDisposable
 
     public ModActionResult UpdateSettings(ModSettingsPatch patch)
     {
-        var current = AppSettings.Load(AppSettings.DefaultPath);
-        var (updated, changed, applyAdapterDns, clearServerMemory, error) = ApplySettingsPatch(current, patch);
-        if (error is not null || updated is null)
-            return new ModActionResult(false, error ?? "Некорректные параметры настроек.");
+        AppSettings? updated;
+        List<string> changed;
+        bool applyAdapterDns;
+        bool clearServerMemory;
+        string? error;
 
-        if (changed.Count == 0 && !clearServerMemory)
-            return new ModActionResult(true, "Изменений в настройках не передано.", NeedsRestart: false);
-
-        if (changed.Count > 0)
+        lock (_configEditSync)
         {
-            updated.Save(AppSettings.DefaultPath);
-            _log("обновлены настройки: " + string.Join(", ", changed));
+            var current = AppSettings.Load(AppSettings.DefaultPath);
+            (updated, changed, applyAdapterDns, clearServerMemory, error) = ApplySettingsPatch(current, patch);
+            if (error is not null || updated is null)
+                return new ModActionResult(false, error ?? "Некорректные параметры настроек.");
+
+            if (changed.Count == 0 && !clearServerMemory)
+                return new ModActionResult(true, "Изменений в настройках не передано.", NeedsRestart: false);
+
+            if (changed.Count > 0)
+            {
+                updated.Save(AppSettings.DefaultPath);
+                _log("обновлены настройки: " + string.Join(", ", changed));
+            }
         }
 
         string extraNote = string.Empty;
@@ -1238,6 +1248,9 @@ internal sealed partial class ModAutomationHost : IModAutomation, IDisposable
 
         if (patch.SetFakeSwap is { } setSwap)
         {
+            if (string.IsNullOrWhiteSpace(setSwap.Section) || string.IsNullOrWhiteSpace(setSwap.Blob) || setSwap.Slot < 0)
+                return (null, [], false, false, "Для SetFakeSwap требуются непустые Section, Blob и Slot >= 0.");
+
             var preset = string.IsNullOrWhiteSpace(setSwap.Preset) ? (updated.PresetName ?? AppSettings.DefaultPresetName) : setSwap.Preset.Trim();
             var list = updated.FakeSwaps.Where(f =>
                 !(string.Equals(f.Preset, preset, StringComparison.OrdinalIgnoreCase)
@@ -1681,8 +1694,11 @@ internal sealed partial class ModAutomationHost : IModAutomation, IDisposable
             changed.Add($"TelegramProxy={patch.TelegramProxy.Value}");
         }
 
-        if (patch.TelegramProxyPort is >= 1024 and <= 65535)
+        if (patch.TelegramProxyPort.HasValue)
         {
+            if (patch.TelegramProxyPort.Value is < 1024 or > 65535)
+                return (null, [], false, false, $"Порт TG Proxy ({patch.TelegramProxyPort.Value}) должен быть в диапазоне 1024..65535.");
+
             updated = updated with { TelegramProxyPort = patch.TelegramProxyPort.Value };
             changed.Add($"TelegramProxyPort={patch.TelegramProxyPort.Value}");
         }
@@ -1717,8 +1733,11 @@ internal sealed partial class ModAutomationHost : IModAutomation, IDisposable
             changed.Add($"TelegramProxySocks={patch.TelegramProxySocks.Value}");
         }
 
-        if (patch.TelegramProxySocksPort is >= 1024 and <= 65535)
+        if (patch.TelegramProxySocksPort.HasValue)
         {
+            if (patch.TelegramProxySocksPort.Value is < 1024 or > 65535)
+                return (null, [], false, false, $"SOCKS-порт TG Proxy ({patch.TelegramProxySocksPort.Value}) должен быть в диапазоне 1024..65535.");
+
             updated = updated with { TelegramProxySocksPort = patch.TelegramProxySocksPort.Value };
             changed.Add($"TelegramProxySocksPort={patch.TelegramProxySocksPort.Value}");
         }
@@ -1816,14 +1835,17 @@ internal sealed partial class ModAutomationHost : IModAutomation, IDisposable
 
     public ModActionResult RemoveServerPool(string poolId)
     {
-        var settings = AppSettings.Load(AppSettings.DefaultPath);
-        var next = settings.Pools.Where(p => !string.Equals(p.Id, poolId?.Trim(), StringComparison.OrdinalIgnoreCase)).ToList();
-        if (next.Count == settings.Pools.Count)
-            return new ModActionResult(false, $"Пул «{poolId}» не найден.");
+        lock (_configEditSync)
+        {
+            var settings = AppSettings.Load(AppSettings.DefaultPath);
+            var next = settings.Pools.Where(p => !string.Equals(p.Id, poolId?.Trim(), StringComparison.OrdinalIgnoreCase)).ToList();
+            if (next.Count == settings.Pools.Count)
+                return new ModActionResult(false, $"Пул «{poolId}» не найден.");
 
-        (settings with { Pools = next }).Save(AppSettings.DefaultPath);
-        _log($"удалён пул серверов {poolId}");
-        return new ModActionResult(true, $"Пул «{poolId}» удалён.", NeedsRestart: true);
+            (settings with { Pools = next }).Save(AppSettings.DefaultPath);
+            _log($"удалён пул серверов {poolId}");
+            return new ModActionResult(true, $"Пул «{poolId}» удалён.", NeedsRestart: true);
+        }
     }
 
     public ModActionResult SetServerAutoPickExcluded(string serverTag, bool excluded)
@@ -1832,14 +1854,17 @@ internal sealed partial class ModAutomationHost : IModAutomation, IDisposable
             return new ModActionResult(false, "Не указан тег сервера.");
 
         var tag = serverTag.Trim();
-        var settings = AppSettings.Load(AppSettings.DefaultPath);
-        var list = settings.AutoPickExcluded.Where(t => !string.Equals(t, tag, StringComparison.OrdinalIgnoreCase)).ToList();
-        if (excluded)
-            list.Add(tag);
+        lock (_configEditSync)
+        {
+            var settings = AppSettings.Load(AppSettings.DefaultPath);
+            var list = settings.AutoPickExcluded.Where(t => !string.Equals(t, tag, StringComparison.OrdinalIgnoreCase)).ToList();
+            if (excluded)
+                list.Add(tag);
 
-        (settings with { AutoPickExcluded = list }).Save(AppSettings.DefaultPath);
-        _log($"сервер «{tag}» {(excluded ? "исключён из автоподбора" : "возвращён в автоподбор")}");
-        return new ModActionResult(true, $"Сервер «{tag}» {(excluded ? "исключён из автоподбора" : "возвращён в автоподбор")}.", NeedsRestart: true);
+            (settings with { AutoPickExcluded = list }).Save(AppSettings.DefaultPath);
+            _log($"сервер «{tag}» {(excluded ? "исключён из автоподбора" : "возвращён в автоподбор")}");
+            return new ModActionResult(true, $"Сервер «{tag}» {(excluded ? "исключён из автоподбора" : "возвращён в автоподбор")}.", NeedsRestart: true);
+        }
     }
 
     // -------------------------------------------------------------------------
@@ -2087,9 +2112,14 @@ internal sealed partial class ModAutomationHost : IModAutomation, IDisposable
             return new ModAdapterDnsApplyResult(false, mode ?? string.Empty, [], [], err, err);
         }
 
-        var current = AppSettings.Load(AppSettings.DefaultPath);
-        var updated = current with { AdapterDns = parsed };
-        updated.Save(AppSettings.DefaultPath);
+        AppSettings updated;
+        lock (_configEditSync)
+        {
+            var current = AppSettings.Load(AppSettings.DefaultPath);
+            updated = current with { AdapterDns = parsed };
+            if (parsed == AdapterDnsMode.Keep)
+                updated.Save(AppSettings.DefaultPath);
+        }
 
         if (parsed == AdapterDnsMode.Keep)
         {
@@ -2100,6 +2130,17 @@ internal sealed partial class ModAutomationHost : IModAutomation, IDisposable
         var result = await AdapterDns.ApplyAsync(updated, cancellationToken).ConfigureAwait(false);
         var desc = result.Describe(parsed);
         _log("AdapterDns: " + desc);
+
+        // Сохраняем новый режим только если он не был отклонён, иначе в настройках
+        // останется режим, который так и не был применён на адаптерах.
+        if (result.Refused is null)
+        {
+            lock (_configEditSync)
+            {
+                var latest = AppSettings.Load(AppSettings.DefaultPath);
+                (latest with { AdapterDns = parsed }).Save(AppSettings.DefaultPath);
+            }
+        }
 
         bool ok = result.Refused is null && result.Failed.Count == 0;
         return new ModAdapterDnsApplyResult(ok, parsed.ToString(), result.Changed, result.Failed, result.Refused, desc);
@@ -2434,6 +2475,14 @@ internal sealed partial class ModAutomationHost : IModAutomation, IDisposable
             {
                 if (request.SettingsPatchB is not null)
                 {
+                    // AdapterDns и ClearServerMemory изменяют внешнее состояние (адаптеры Windows
+                    // и server-health.json), не входящее в ConfigSnapshotStore — в A/B/A-тесте запрещены.
+                    if (!string.IsNullOrWhiteSpace(request.SettingsPatchB.AdapterDns))
+                        return Task.FromResult((false, (string?)"Изменение AdapterDns запрещено внутри A/B/A-теста: системные DNS адаптеров не откатываются снимком."));
+
+                    if (request.SettingsPatchB.ClearServerMemory == true)
+                        return Task.FromResult((false, (string?)"Очистка server-health.json (ClearServerMemory) запрещена внутри A/B/A-теста: она необратима."));
+
                     var sr = UpdateSettings(request.SettingsPatchB);
                     if (!sr.Ok)
                         return Task.FromResult((false, (string?)sr.Message));
@@ -2511,7 +2560,6 @@ internal sealed partial class ModAutomationHost : IModAutomation, IDisposable
     {
         DisposeWatch();
         _snapshots.Dispose();
-        _serverProbeGate.Dispose();
     }
 
     private static async Task WaitSupervisorReadyAsync(TimeSpan timeout, CancellationToken cancellationToken)
@@ -2520,7 +2568,7 @@ internal sealed partial class ModAutomationHost : IModAutomation, IDisposable
         while (DateTime.UtcNow < deadline && !cancellationToken.IsCancellationRequested)
         {
             var state = SupervisorState.Load(SupervisorState.DefaultPath);
-            if (state is not null && state.IsSupervisorAlive() && state.Services.Count > 0)
+            if (state is not null && state.IsSupervisorAlive() && EngineHealth.Running(state))
                 return;
 
             await Task.Delay(300, cancellationToken).ConfigureAwait(false);
@@ -2690,7 +2738,23 @@ internal sealed partial class ModAutomationHost : IModAutomation, IDisposable
         }
 
         Directory.CreateDirectory(Path.GetDirectoryName(full)!);
-        File.WriteAllText(full, string.Join("\r\n", lines) + "\r\n", new UTF8Encoding(false));
+        var tmp = $"{full}.{Guid.NewGuid():N}.tmp";
+        try
+        {
+            File.WriteAllText(tmp, string.Join("\r\n", lines) + "\r\n", new UTF8Encoding(false));
+            File.Move(tmp, full, overwrite: true);
+        }
+        finally
+        {
+            try
+            {
+                if (File.Exists(tmp))
+                    File.Delete(tmp);
+            }
+            catch (Exception)
+            {
+            }
+        }
     }
 
     private static string FormatMatchKind(MatchKind kind) => kind switch

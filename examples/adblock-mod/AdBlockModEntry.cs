@@ -29,13 +29,18 @@ public sealed class AdBlockModEntry : IMod
 
     private readonly AdBlockCompiler _compiler = new();
     private readonly SemaphoreSlim _workGate = new(1, 1);
+    private readonly object _stateSync = new();
 
     private IModContext? _context;
     private AdBlockSettings _settings = new();
     private HttpClient? _http;
     private CancellationTokenSource? _lifetimeCts;
+    private EngineRuntimeState _cachedEngineState;
+    private volatile bool _disposed;
     private bool _isUpdating;
     private bool _hostSupportsNeedsDnsEngine;
+    private int _browserDohChecked;
+    private int _engineStateRefreshing;
     private string? _lastStatusNote;
     private string? _browserDohWarning;
 
@@ -50,23 +55,17 @@ public sealed class AdBlockModEntry : IMod
 
     public void Initialize(IModContext context)
     {
+        _disposed = false;
         _context = context;
         _settings = AdBlockSettings.Load(context.Mod.DataDirectory);
         _http = new HttpClient { Timeout = TimeSpan.FromSeconds(30) };
         _lifetimeCts = new CancellationTokenSource();
 
-        // Сразу готовим валидные файлы rule_set на диске и индекс в памяти, чтобы хук
-        // sing-box сработал при первом же запуске движков (включая --tray и --start).
+        // Мгновенно гарантируем валидные файлы rule_set на диске, чтобы хук sing-box
+        // мог подключить их сразу, не замораживая поток окна при запуске (App.OnStartup).
+        // Проверка актуальности, прогрев индекса и (при необходимости) перекомпиляция .srs
+        // выполняются в фоне под _workGate.
         _compiler.EnsureHookFiles(context.Mod.DataDirectory, _settings.BlockInRoute);
-        var built = _compiler.RebuildAll(context.Mod.DataDirectory, _settings, log: context.Log);
-        if (built.Ok)
-        {
-            _settings = _settings with
-            {
-                CompiledBlockedCount = built.BlockedCount,
-                CompiledListAllowedCount = built.ListAllowedCount,
-            };
-        }
 
         context.RegisterSingBoxHook(hook =>
         {
@@ -112,25 +111,85 @@ public sealed class AdBlockModEntry : IMod
         TryRegisterAutomationActions(context);
         UpdateBadge();
 
-        // Если движки уже запущены, а DNS-движок или хук ещё не активны — мягко предложим перезапуск.
-        var engineState = EvaluateEngineState();
-        if (_settings.Enabled && engineState.SupervisorAlive && (!engineState.DnsEngineRunning || !engineState.HookInConfig))
-            context.OfferEnginesRestart("подключение AdBlock (DNS) в движок sing-box");
+        var lifeToken = _lifetimeCts.Token;
+        _ = StartInitialSyncAsync(context, lifeToken);
 
         if (!DisableAutoUpdateLoop)
-            StartBackgroundAutoUpdateLoop(_lifetimeCts.Token);
+            StartBackgroundAutoUpdateLoop(lifeToken);
 
         context.Log($"загружен (вкл={_settings.Enabled}, доменов={_settings.CompiledBlockedCount}, исключений={_settings.Exceptions.Count})");
     }
 
+    private async Task StartInitialSyncAsync(IModContext context, CancellationToken ct)
+    {
+        bool entered = false;
+        try
+        {
+            await _workGate.WaitAsync(ct).ConfigureAwait(false);
+            entered = true;
+            if (_disposed || ct.IsCancellationRequested)
+                return;
+
+            var built = _compiler.EnsureUpToDate(context.Mod.DataDirectory, _settings, log: context.Log);
+            if (_disposed || ct.IsCancellationRequested)
+                return;
+
+            if (built.Ok)
+            {
+                _settings = _settings with
+                {
+                    CompiledBlockedCount = built.BlockedCount,
+                    CompiledListAllowedCount = built.ListAllowedCount,
+                };
+            }
+
+            var engineState = EvaluateAndCacheEngineState();
+            if (!_disposed && _settings.Enabled && engineState.SupervisorAlive && (!engineState.DnsEngineRunning || !engineState.HookInConfig))
+                context.OfferEnginesRestart("подключение AdBlock (DNS) в движок sing-box");
+        }
+        catch (OperationCanceledException)
+        {
+        }
+        catch (Exception ex)
+        {
+            if (!_disposed)
+                context.Log($"ошибка фоновой подготовки: {ex.GetBaseException().Message}");
+        }
+        finally
+        {
+            if (entered)
+                _workGate.Release();
+            if (!_disposed)
+                NotifyUi();
+        }
+    }
+
     public void Shutdown()
     {
-        try { _lifetimeCts?.Cancel(); } catch (Exception) { }
-        _lifetimeCts?.Dispose();
-        _lifetimeCts = null;
+        _disposed = true;
+        UiRefreshRequested = null;
 
-        _http?.Dispose();
-        _http = null;
+        var cts = _lifetimeCts;
+        try { cts?.Cancel(); } catch (Exception) { }
+
+        // Освобождаем CTS и HttpClient только если фоновых операций под _workGate нет,
+        // иначе не провоцируем ObjectDisposedException в отменяемой задаче.
+        if (_workGate.Wait(200))
+        {
+            try
+            {
+                _lifetimeCts = null;
+                try { cts?.Dispose(); } catch (Exception) { }
+
+                var http = _http;
+                _http = null;
+                try { http?.Dispose(); } catch (Exception) { }
+            }
+            finally
+            {
+                _workGate.Release();
+            }
+        }
     }
 
     public FrameworkElement CreateSettingsView() => BuildView();
@@ -224,8 +283,8 @@ public sealed class AdBlockModEntry : IMod
                 if (string.IsNullOrWhiteSpace(raw) || AdBlockListParser.ParseUserInput(raw).Count == 0)
                     return new ModAutomationActionResult(false, "Не удалось распознать домен для добавления в исключения.");
 
-                await AddExceptionsAsync(raw).ConfigureAwait(false);
-                return new ModAutomationActionResult(true, _lastStatusNote ?? "Исключение добавлено горячо.");
+                var (ok, message) = await AddExceptionsAsync(raw).ConfigureAwait(false);
+                return new ModAutomationActionResult(ok, message);
             }));
 
         context.RegisterAutomationAction(new ModAutomationAction(
@@ -242,8 +301,8 @@ public sealed class AdBlockModEntry : IMod
                 if (string.IsNullOrWhiteSpace(target))
                     return new ModAutomationActionResult(false, "Укажите домен для удаления из исключений.");
 
-                await RemoveExceptionAsync(target).ConfigureAwait(false);
-                return new ModAutomationActionResult(true, _lastStatusNote ?? "Исключение удалено горячо.");
+                var (ok, message) = await RemoveExceptionAsync(target).ConfigureAwait(false);
+                return new ModAutomationActionResult(ok, message);
             }));
 
         context.RegisterAutomationAction(new ModAutomationAction(
@@ -258,9 +317,9 @@ public sealed class AdBlockModEntry : IMod
                 if (!bool.TryParse(raw?.Trim(), out bool enabled))
                     return new ModAutomationActionResult(false, "Параметр enabled должен быть true или false.");
 
-                await ToggleEnabledAsync(enabled).ConfigureAwait(false);
-                bool needsRestart = enabled && !IsHookActiveInCurrentConfig();
-                return new ModAutomationActionResult(true, _lastStatusNote ?? (enabled ? "AdBlock включён." : "AdBlock выключен."), NeedsRestart: needsRestart);
+                var (ok, message) = await ToggleEnabledAsync(enabled).ConfigureAwait(false);
+                bool needsRestart = ok && enabled && !IsHookActiveInCurrentConfig();
+                return new ModAutomationActionResult(ok, message, NeedsRestart: needsRestart);
             }));
     }
 
@@ -288,6 +347,49 @@ public sealed class AdBlockModEntry : IMod
         bool SupervisorAlive,
         bool DnsEngineRunning,
         bool HookInConfig);
+
+    private EngineRuntimeState EvaluateAndCacheEngineState()
+    {
+        var state = EvaluateEngineState();
+        lock (_stateSync)
+            _cachedEngineState = state;
+        return state;
+    }
+
+    private EngineRuntimeState GetCachedEngineState()
+    {
+        lock (_stateSync)
+            return _cachedEngineState;
+    }
+
+    private void RefreshEngineStateInBackground()
+    {
+        if (_disposed || _context is null)
+            return;
+
+        if (Interlocked.CompareExchange(ref _engineStateRefreshing, 1, 0) != 0)
+            return;
+
+        _ = Task.Run(() =>
+        {
+            try
+            {
+                if (_disposed)
+                    return;
+
+                EvaluateAndCacheEngineState();
+                if (!_disposed)
+                    UiRefreshRequested?.Invoke();
+            }
+            catch (Exception)
+            {
+            }
+            finally
+            {
+                Interlocked.Exchange(ref _engineStateRefreshing, 0);
+            }
+        });
+    }
 
     private EngineRuntimeState EvaluateEngineState()
     {
@@ -420,14 +522,20 @@ public sealed class AdBlockModEntry : IMod
         return DateTimeOffset.UtcNow - _settings.LastUpdatedUtc.Value >= TimeSpan.FromHours(_settings.UpdateIntervalHours);
     }
 
-    private async Task ToggleEnabledAsync(bool enabled)
+    private async Task<(bool Ok, string Message)> ToggleEnabledAsync(bool enabled)
     {
-        if (_context is null)
-            return;
+        if (_disposed || _context is null)
+            return (false, "Мод AdBlock остановлен.");
 
-        await _workGate.WaitAsync().ConfigureAwait(false);
+        var ct = GetLifeToken();
+        bool entered = false;
         try
         {
+            await _workGate.WaitAsync(ct).ConfigureAwait(false);
+            entered = true;
+            if (_disposed || ct.IsCancellationRequested)
+                return (false, "Мод AdBlock остановлен.");
+
             TrySetNeedsDnsEngine(_context, enabled);
             var next = _settings with { Enabled = enabled };
             var built = _compiler.RebuildAll(_context.Mod.DataDirectory, next, log: _context.Log);
@@ -439,43 +547,65 @@ public sealed class AdBlockModEntry : IMod
             };
             _settings.Save(_context.Mod.DataDirectory);
 
-            var engine = EvaluateEngineState();
-            _lastStatusNote = enabled
-                ? (engine.DnsEngineRunning && engine.HookInConfig
-                    ? "AdBlock включён горячо (sing-box подхватит за 1–2 с без разрыва VPN)."
-                    : "AdBlock включён. Перезапустите движки один раз, чтобы подключить DNS-движок и sing-box.")
-                : "AdBlock временно выключен (без перезапуска движков).";
+            var engine = EvaluateAndCacheEngineState();
+            var note = !built.Ok
+                ? $"Ошибка пересборки AdBlock: {built.Error}"
+                : enabled
+                    ? (engine.DnsEngineRunning && engine.HookInConfig
+                        ? "AdBlock включён горячо (sing-box подхватит за 1–2 с без разрыва VPN)."
+                        : "AdBlock включён. Перезапустите движки один раз, чтобы подключить DNS-движок и sing-box.")
+                    : "AdBlock временно выключен (без перезапуска движков).";
+            _lastStatusNote = note;
 
             if (built.Ok)
                 FlushDnsCacheQuietInBackground();
 
-            if (enabled && (!engine.DnsEngineRunning || !engine.HookInConfig))
+            if (!_disposed && enabled && (!engine.DnsEngineRunning || !engine.HookInConfig))
                 _context.OfferEnginesRestart("включение AdBlock (DNS)");
+
+            return (built.Ok, note);
+        }
+        catch (OperationCanceledException)
+        {
+            return (false, "Операция отменена.");
         }
         finally
         {
-            _workGate.Release();
-            NotifyUi();
+            if (entered)
+                _workGate.Release();
+            if (!_disposed)
+                NotifyUi();
         }
     }
 
     private async Task UpdateListsAsync(CancellationToken ct = default)
     {
-        if (_context is null || _http is null)
+        if (_disposed || _context is null || _http is null)
             return;
 
-        await _workGate.WaitAsync(ct).ConfigureAwait(false);
+        using var linked = CancellationTokenSource.CreateLinkedTokenSource(ct, GetLifeToken());
+        var token = linked.Token;
+        bool entered = false;
+
         try
         {
+            await _workGate.WaitAsync(token).ConfigureAwait(false);
+            entered = true;
+            if (_disposed || token.IsCancellationRequested)
+                return;
+
             _isUpdating = true;
             _lastStatusNote = "Загружаются списки фильтров…";
             NotifyUi();
 
-            var (fetchedSettings, _, _, summary) = await _compiler
-                .FetchSourcesAsync(_context.Mod.DataDirectory, _settings, _http, _context.Log, ct)
+            var (fetchedSettings, _, _, summary, preParsed) = await _compiler
+                .FetchSourcesAsync(_context.Mod.DataDirectory, _settings, _http, _context.Log, token)
                 .ConfigureAwait(false);
 
-            var built = _compiler.RebuildAll(_context.Mod.DataDirectory, fetchedSettings, log: _context.Log);
+            if (_disposed || token.IsCancellationRequested)
+                return;
+
+            var built = _compiler.RebuildAll(_context.Mod.DataDirectory, fetchedSettings, log: _context.Log, preParsed: preParsed);
             _settings = fetchedSettings with
             {
                 CompiledBlockedCount = built.BlockedCount,
@@ -484,7 +614,7 @@ public sealed class AdBlockModEntry : IMod
             };
             _settings.Save(_context.Mod.DataDirectory);
 
-            var engine = EvaluateEngineState();
+            var engine = EvaluateAndCacheEngineState();
             _lastStatusNote = built.Ok
                 ? summary + (engine.DnsEngineRunning && engine.HookInConfig
                     ? $" Загружено {built.BlockedCount:N0} правил (применено горячо без перезапуска VPN)."
@@ -494,7 +624,7 @@ public sealed class AdBlockModEntry : IMod
             if (built.Ok)
                 FlushDnsCacheQuietInBackground();
 
-            if (built.Ok && engine.SupervisorAlive && (!engine.DnsEngineRunning || !engine.HookInConfig))
+            if (!_disposed && built.Ok && engine.SupervisorAlive && (!engine.DnsEngineRunning || !engine.HookInConfig))
                 _context.OfferEnginesRestart("подключение обновлённых списков AdBlock");
         }
         catch (OperationCanceledException)
@@ -502,33 +632,45 @@ public sealed class AdBlockModEntry : IMod
         }
         catch (Exception ex)
         {
-            _lastStatusNote = "Ошибка обновления: " + ex.GetBaseException().Message;
-            _context.Log(_lastStatusNote);
+            if (!_disposed)
+            {
+                _lastStatusNote = "Ошибка обновления: " + ex.GetBaseException().Message;
+                _context.Log(_lastStatusNote);
+            }
         }
         finally
         {
             _isUpdating = false;
-            _workGate.Release();
-            NotifyUi();
+            if (entered)
+                _workGate.Release();
+            if (!_disposed)
+                NotifyUi();
         }
     }
 
-    private async Task AddExceptionsAsync(string rawInput)
+    private async Task<(bool Ok, string Message)> AddExceptionsAsync(string rawInput)
     {
-        if (_context is null)
-            return;
+        if (_disposed || _context is null)
+            return (false, "Мод AdBlock остановлен.");
 
         var domains = AdBlockListParser.ParseUserInput(rawInput);
         if (domains.Count == 0)
         {
-            _lastStatusNote = "Не удалось распознать домен. Пример: example.com или https://site.ru/page";
+            const string invalid = "Не удалось распознать домен. Пример: example.com или https://site.ru/page";
+            _lastStatusNote = invalid;
             NotifyUi();
-            return;
+            return (false, invalid);
         }
 
-        await _workGate.WaitAsync().ConfigureAwait(false);
+        var ct = GetLifeToken();
+        bool entered = false;
         try
         {
+            await _workGate.WaitAsync(ct).ConfigureAwait(false);
+            entered = true;
+            if (_disposed || ct.IsCancellationRequested)
+                return (false, "Мод AdBlock остановлен.");
+
             var merged = new List<string>(_settings.Exceptions);
             int added = 0;
 
@@ -543,8 +685,9 @@ public sealed class AdBlockModEntry : IMod
 
             if (added == 0)
             {
-                _lastStatusNote = "Указанные домены уже есть в исключениях.";
-                return;
+                const string already = "Указанные домены уже есть в исключениях.";
+                _lastStatusNote = already;
+                return (true, already);
             }
 
             var next = (_settings with { Exceptions = merged }).Normalize();
@@ -552,28 +695,43 @@ public sealed class AdBlockModEntry : IMod
             _settings = next;
             _settings.Save(_context.Mod.DataDirectory);
 
-            _lastStatusNote = built.Ok
+            var note = built.Ok
                 ? $"Добавлено в исключения: {string.Join(", ", domains.Select(AdBlockListParser.FormatForDisplay))} (применено горячо без перезапуска VPN)."
                 : $"Сохранено, но не удалось пересобрать исключения: {built.Error}";
+            _lastStatusNote = note;
 
             if (built.Ok)
                 FlushDnsCacheQuietInBackground();
+
+            return (built.Ok, note);
+        }
+        catch (OperationCanceledException)
+        {
+            return (false, "Операция отменена.");
         }
         finally
         {
-            _workGate.Release();
-            NotifyUi();
+            if (entered)
+                _workGate.Release();
+            if (!_disposed)
+                NotifyUi();
         }
     }
 
-    private async Task RemoveExceptionAsync(string domain)
+    private async Task<(bool Ok, string Message)> RemoveExceptionAsync(string domain)
     {
-        if (_context is null)
-            return;
+        if (_disposed || _context is null)
+            return (false, "Мод AdBlock остановлен.");
 
-        await _workGate.WaitAsync().ConfigureAwait(false);
+        var ct = GetLifeToken();
+        bool entered = false;
         try
         {
+            await _workGate.WaitAsync(ct).ConfigureAwait(false);
+            entered = true;
+            if (_disposed || ct.IsCancellationRequested)
+                return (false, "Мод AdBlock остановлен.");
+
             var nextList = _settings.Exceptions
                 .Where(d => !string.Equals(d, domain, StringComparison.OrdinalIgnoreCase))
                 .ToList();
@@ -583,17 +741,26 @@ public sealed class AdBlockModEntry : IMod
             _settings = next;
             _settings.Save(_context.Mod.DataDirectory);
 
-            _lastStatusNote = built.Ok
+            var note = built.Ok
                 ? $"Исключение «{AdBlockListParser.FormatForDisplay(domain)}» удалено (применено горячо)."
                 : $"Ошибка пересборки исключений: {built.Error}";
+            _lastStatusNote = note;
 
             if (built.Ok)
                 FlushDnsCacheQuietInBackground();
+
+            return (built.Ok, note);
+        }
+        catch (OperationCanceledException)
+        {
+            return (false, "Операция отменена.");
         }
         finally
         {
-            _workGate.Release();
-            NotifyUi();
+            if (entered)
+                _workGate.Release();
+            if (!_disposed)
+                NotifyUi();
         }
     }
 
@@ -842,16 +1009,52 @@ public sealed class AdBlockModEntry : IMod
         }
     }
 
-    private void SaveToggleOnly(AdBlockSettings next, bool offerRestart = false, string? restartReason = null)
+    private CancellationToken GetLifeToken()
     {
-        _settings = next.Normalize();
-        if (_context is not null)
+        var cts = _lifetimeCts;
+        if (cts is null || _disposed)
+            return new CancellationToken(canceled: true);
+
+        try
+        {
+            return cts.Token;
+        }
+        catch (ObjectDisposedException)
+        {
+            return new CancellationToken(canceled: true);
+        }
+    }
+
+    private async Task SaveToggleOnlyAsync(Func<AdBlockSettings, AdBlockSettings> update, bool offerRestart = false, string? restartReason = null)
+    {
+        if (_disposed || _context is null)
+            return;
+
+        var ct = GetLifeToken();
+        bool entered = false;
+        try
+        {
+            await _workGate.WaitAsync(ct).ConfigureAwait(false);
+            entered = true;
+            if (_disposed || ct.IsCancellationRequested)
+                return;
+
+            _settings = update(_settings).Normalize();
             _settings.Save(_context.Mod.DataDirectory);
 
-        if (offerRestart && !string.IsNullOrEmpty(restartReason))
-            _context?.OfferEnginesRestart(restartReason);
-
-        NotifyUi();
+            if (offerRestart && !string.IsNullOrEmpty(restartReason))
+                _context.OfferEnginesRestart(restartReason);
+        }
+        catch (OperationCanceledException)
+        {
+        }
+        finally
+        {
+            if (entered)
+                _workGate.Release();
+            if (!_disposed)
+                NotifyUi();
+        }
     }
 
     private void UpdateBadge()
@@ -918,13 +1121,17 @@ public sealed class AdBlockModEntry : IMod
         }
         finally
         {
-            NotifyUi();
+            if (!_disposed)
+            {
+                EvaluateAndCacheEngineState();
+                NotifyUi();
+            }
         }
     }
 
     private async Task TryRestartEnginesAsync(string reason)
     {
-        if (_context is null)
+        if (_disposed || _context is null)
             return;
 
         if (!TryHasAutomation(_context))
@@ -954,7 +1161,11 @@ public sealed class AdBlockModEntry : IMod
         }
         finally
         {
-            NotifyUi();
+            if (!_disposed)
+            {
+                EvaluateAndCacheEngineState();
+                NotifyUi();
+            }
         }
     }
 
@@ -1087,8 +1298,6 @@ public sealed class AdBlockModEntry : IMod
             Arguments = "/flushdns",
             UseShellExecute = false,
             CreateNoWindow = true,
-            RedirectStandardOutput = true,
-            RedirectStandardError = true,
         };
 
         using var proc = Process.Start(psi);
@@ -1108,14 +1317,22 @@ public sealed class AdBlockModEntry : IMod
 
     private void StartBrowserDohCheckOnce()
     {
-        if (DisableAutoUpdateLoop || _context is null)
+        if (DisableAutoUpdateLoop || _disposed || _context is null)
+            return;
+
+        // Проверяем DoH браузера один раз за сессию, а не прогоняем полный Doctor при каждом открытии вкладки.
+        if (Interlocked.Exchange(ref _browserDohChecked, 1) != 0)
             return;
 
         var ctx = _context;
         _ = Task.Run(() =>
         {
+            if (_disposed)
+                return;
+
             _browserDohWarning = TryReadBrowserDohWarning(ctx);
-            UiRefreshRequested?.Invoke();
+            if (!_disposed)
+                UiRefreshRequested?.Invoke();
         });
     }
 
@@ -1209,7 +1426,7 @@ public sealed class AdBlockModEntry : IMod
             "Отвечает NXDOMAIN на домены из фильтров (A, AAAA, HTTPS, SVCB)."));
 
         var autoUpdateSwitch = ModUi.Switch(_settings.AutoUpdate, on =>
-            SaveToggleOnly(_settings with { AutoUpdate = on }));
+            _ = SaveToggleOnlyAsync(s => s with { AutoUpdate = on }));
         var autoRow = ModUi.Row(
             "Автообновление списков",
             autoUpdateSwitch,
@@ -1218,7 +1435,7 @@ public sealed class AdBlockModEntry : IMod
         statusBody.Children.Add(autoRow);
 
         var routeBlockSwitch = ModUi.Switch(_settings.BlockInRoute, on =>
-            SaveToggleOnly(_settings with { BlockInRoute = on }, offerRestart: true, restartReason: "правило AdBlock в route.rules"));
+            _ = SaveToggleOnlyAsync(s => s with { BlockInRoute = on }, offerRestart: true, restartReason: "правило AdBlock в route.rules"));
         var routeRow = ModUi.Row(
             "Дополнительно резать кэшированные FakeIP (route.rules)",
             routeBlockSwitch,
@@ -1485,7 +1702,7 @@ public sealed class AdBlockModEntry : IMod
 
         void Refresh()
         {
-            var engine = EvaluateEngineState();
+            var engine = GetCachedEngineState();
 
             enableSwitch.IsChecked = _settings.Enabled;
             autoUpdateSwitch.IsChecked = _settings.AutoUpdate;
@@ -1646,11 +1863,18 @@ public sealed class AdBlockModEntry : IMod
         }
 
         void OnRefresh() => root.Dispatcher.BeginInvoke(Refresh);
-        UiRefreshRequested += OnRefresh;
+        root.Loaded += (_, _) =>
+        {
+            UiRefreshRequested -= OnRefresh;
+            UiRefreshRequested += OnRefresh;
+            Refresh();
+            RefreshEngineStateInBackground();
+            StartBrowserDohCheckOnce();
+        };
         root.Unloaded += (_, _) => UiRefreshRequested -= OnRefresh;
 
         Refresh();
-        StartBrowserDohCheckOnce();
+        RefreshEngineStateInBackground();
         return ModUi.PageScroll(root);
     }
 }

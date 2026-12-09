@@ -79,17 +79,49 @@ internal static class AdBlockSingBoxHook
         return true;
     }
 
+    private static readonly object ConfigCacheSync = new();
+    private static string? _cachedConfigPath;
+    private static DateTime _cachedConfigMtimeUtc;
+    private static long _cachedConfigLength;
+    private static bool _cachedConfigActive;
+
     /// <summary>Проверяет, содержит ли уже записанный на диск <c>singbox.json</c> наши <c>rule_set</c>.</summary>
     public static bool IsActiveInConfigFile(string singBoxConfigPath)
     {
         try
         {
-            if (!File.Exists(singBoxConfigPath))
+            var info = new FileInfo(singBoxConfigPath);
+            if (!info.Exists)
                 return false;
 
-            var text = File.ReadAllText(singBoxConfigPath);
-            return text.Contains($"\"{BlockTag}\"", StringComparison.Ordinal)
+            var mtime = info.LastWriteTimeUtc;
+            var length = info.Length;
+
+            lock (ConfigCacheSync)
+            {
+                if (string.Equals(_cachedConfigPath, singBoxConfigPath, StringComparison.OrdinalIgnoreCase) &&
+                    _cachedConfigMtimeUtc == mtime &&
+                    _cachedConfigLength == length)
+                {
+                    return _cachedConfigActive;
+                }
+            }
+
+            using var stream = new FileStream(singBoxConfigPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            using var reader = new StreamReader(stream);
+            var text = reader.ReadToEnd();
+            bool active = text.Contains($"\"{BlockTag}\"", StringComparison.Ordinal)
                 && text.Contains($"\"{AllowTag}\"", StringComparison.Ordinal);
+
+            lock (ConfigCacheSync)
+            {
+                _cachedConfigPath = singBoxConfigPath;
+                _cachedConfigMtimeUtc = mtime;
+                _cachedConfigLength = length;
+                _cachedConfigActive = active;
+            }
+
+            return active;
         }
         catch (Exception)
         {
@@ -205,8 +237,9 @@ internal static class AdBlockSingBoxHook
 
     private static int FindRouteInsertIndex(JsonArray routeRules)
     {
-        // Между sniff и hijack-dns стоят ранние правила обхода (health-in, процессы,
-        // серверы модов и т. п.), поэтому ищем последний hijack-dns / sniff по всему массиву.
+        // Ищем последний hijack-dns / sniff, а затем пропускаем системный служебный блок сразу
+        // после него (resolve, health-in, ip_is_private, tg-ws-proxy.exe и DoH-reject),
+        // чтобы BlockInRoute не перекрывал сторож серверов, локальную сеть и прокси Telegram.
         int lastPreRule = -1;
 
         for (int i = 0; i < routeRules.Count; i++)
@@ -219,6 +252,39 @@ internal static class AdBlockSingBoxHook
                 lastPreRule = i;
         }
 
-        return lastPreRule + 1;
+        int insertAt = lastPreRule + 1;
+        while (insertAt < routeRules.Count && routeRules[insertAt] is JsonObject rule && IsSystemRoutePreRule(rule))
+            insertAt++;
+
+        return insertAt;
+    }
+
+    private static bool IsSystemRoutePreRule(JsonObject rule)
+    {
+        var action = (string?)rule["action"];
+        if (action is "resolve" or "reject")
+            return true;
+
+        if (rule["ip_is_private"] is JsonValue priv && priv.TryGetValue<bool>(out var isPriv) && isPriv)
+            return true;
+
+        if (ArrayContainsString(rule["inbound"], "health-in"))
+            return true;
+
+        if (ArrayContainsString(rule["process_name"], "tg-ws-proxy.exe"))
+            return true;
+
+        return false;
+    }
+
+    private static bool ArrayContainsString(JsonNode? node, string expected)
+    {
+        if (node is JsonValue single && single.TryGetValue<string>(out var value))
+            return string.Equals(value, expected, StringComparison.OrdinalIgnoreCase);
+
+        if (node is JsonArray array)
+            return array.Any(item => string.Equals((string?)item, expected, StringComparison.OrdinalIgnoreCase));
+
+        return false;
     }
 }

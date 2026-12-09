@@ -66,30 +66,40 @@ public sealed class McpHttpServer : IDisposable
 
     public string EndpointUrl => $"http://127.0.0.1:{(BoundPort > 0 ? BoundPort : _getSettings().Port)}/mcp";
 
+    private readonly SemaphoreSlim _concurrency = new(16, 16);
+    private static readonly TimeSpan BodyReadTimeout = TimeSpan.FromSeconds(30);
+
     public bool Start(int port, out string? error)
     {
-        Stop();
-
+        HttpListener? prevListener;
+        CancellationTokenSource? prevCts;
         var listener = new HttpListener();
         listener.Prefixes.Add($"http://127.0.0.1:{port}/");
 
-        try
-        {
-            listener.Start();
-        }
-        catch (Exception ex)
-        {
-            listener.Close();
-            error = $"Не удалось открыть http://127.0.0.1:{port}/: {ex.GetBaseException().Message}";
-            lock (_sync)
-                _lastError = error;
-            _log(error);
-            return false;
-        }
-
-        var cts = new CancellationTokenSource();
         lock (_sync)
         {
+            prevListener = _listener;
+            prevCts = _cts;
+            _listener = null;
+            _cts = null;
+            _boundPort = 0;
+
+            CloseQuietly(prevListener, prevCts, logStop: false);
+
+            try
+            {
+                listener.Start();
+            }
+            catch (Exception ex)
+            {
+                try { listener.Close(); } catch (Exception) { }
+                error = $"Не удалось открыть http://127.0.0.1:{port}/: {ex.GetBaseException().Message}";
+                _lastError = error;
+                _log(error);
+                return false;
+            }
+
+            var cts = new CancellationTokenSource();
             _listener = listener;
             _cts = cts;
             _boundPort = port;
@@ -116,17 +126,23 @@ public sealed class McpHttpServer : IDisposable
             _boundPort = 0;
         }
 
+        CloseQuietly(listener, cts, logStop: true);
+    }
+
+    private void CloseQuietly(HttpListener? listener, CancellationTokenSource? cts, bool logStop)
+    {
         if (cts is not null)
         {
             try { cts.Cancel(); } catch (ObjectDisposedException) { }
-            cts.Dispose();
+            try { cts.Dispose(); } catch (ObjectDisposedException) { }
         }
 
         if (listener is not null)
         {
             try { listener.Stop(); } catch (Exception) { }
             try { listener.Close(); } catch (Exception) { }
-            _log("MCP-сервер остановлен");
+            if (logStop)
+                _log("MCP-сервер остановлен");
         }
     }
 
@@ -153,7 +169,9 @@ public sealed class McpHttpServer : IDisposable
                 continue;
             }
 
-            _ = Task.Run(() => HandleContextAsync(ctx, cancellationToken), cancellationToken);
+            // Не передаём cancellationToken вторым аргументом Task.Run, чтобы HandleContextAsync
+            // всегда закрыл/прервал ctx.Response даже при одновременной остановке сервера.
+            _ = Task.Run(() => HandleContextAsync(ctx, cancellationToken));
         }
     }
 
@@ -161,16 +179,27 @@ public sealed class McpHttpServer : IDisposable
     {
         var req = ctx.Request;
         var res = ctx.Response;
+        bool slotTaken = false;
+        bool closed = false;
 
         try
         {
             res.Headers["Cache-Control"] = "no-store";
             res.Headers["X-Content-Type-Options"] = "nosniff";
 
+            if (!_concurrency.Wait(0))
+            {
+                await WriteTextAsync(res, 429, "Too many concurrent requests.").ConfigureAwait(false);
+                closed = true;
+                return;
+            }
+            slotTaken = true;
+
             // 1. Защита от DNS rebinding: разрешён только локальный Host.
             if (!IsAllowedHost(req.UserHostName))
             {
                 await WriteTextAsync(res, 403, "Forbidden host.").ConfigureAwait(false);
+                closed = true;
                 return;
             }
 
@@ -179,6 +208,7 @@ public sealed class McpHttpServer : IDisposable
             if (!string.IsNullOrEmpty(origin) && !IsAllowedOrigin(origin))
             {
                 await WriteTextAsync(res, 403, "Forbidden origin.").ConfigureAwait(false);
+                closed = true;
                 return;
             }
 
@@ -188,6 +218,7 @@ public sealed class McpHttpServer : IDisposable
                 && !string.Equals(path, "/", StringComparison.OrdinalIgnoreCase))
             {
                 await WriteTextAsync(res, 404, "Not found. Use POST /mcp.").ConfigureAwait(false);
+                closed = true;
                 return;
             }
 
@@ -197,6 +228,7 @@ public sealed class McpHttpServer : IDisposable
             {
                 res.Headers["WWW-Authenticate"] = "Bearer realm=\"netzapret-mcp\"";
                 await WriteTextAsync(res, 401, "Unauthorized.").ConfigureAwait(false);
+                closed = true;
                 return;
             }
 
@@ -205,35 +237,45 @@ public sealed class McpHttpServer : IDisposable
             {
                 res.StatusCode = 200;
                 res.Close();
+                closed = true;
                 return;
             }
 
-            if (string.Equals(req.HttpMethod, "GET", StringComparison.OrdinalIgnoreCase))
+            if (string.Equals(req.HttpMethod, "GET", StringComparison.OrdinalIgnoreCase) ||
+                !string.Equals(req.HttpMethod, "POST", StringComparison.OrdinalIgnoreCase))
             {
                 res.StatusCode = 405;
                 res.Headers["Allow"] = "POST, DELETE";
                 res.Close();
-                return;
-            }
-
-            if (!string.Equals(req.HttpMethod, "POST", StringComparison.OrdinalIgnoreCase))
-            {
-                res.StatusCode = 405;
-                res.Headers["Allow"] = "POST, DELETE";
-                res.Close();
+                closed = true;
                 return;
             }
 
             if (req.ContentLength64 > MaxBodyBytes)
             {
                 await WriteTextAsync(res, 413, "Payload too large.").ConfigureAwait(false);
+                closed = true;
                 return;
             }
 
-            var body = await ReadBodyLimitedAsync(req.InputStream, MaxBodyBytes, cancellationToken).ConfigureAwait(false);
+            using var readCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            readCts.CancelAfter(BodyReadTimeout);
+            string? body;
+            try
+            {
+                body = await ReadBodyLimitedAsync(req.InputStream, MaxBodyBytes, readCts.Token).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+            {
+                await WriteTextAsync(res, 408, "Request body timeout.").ConfigureAwait(false);
+                closed = true;
+                return;
+            }
+
             if (body is null)
             {
                 await WriteTextAsync(res, 413, "Payload too large.").ConfigureAwait(false);
+                closed = true;
                 return;
             }
 
@@ -243,6 +285,7 @@ public sealed class McpHttpServer : IDisposable
             {
                 res.StatusCode = 202;
                 res.Close();
+                closed = true;
                 return;
             }
 
@@ -252,16 +295,31 @@ public sealed class McpHttpServer : IDisposable
             res.ContentLength64 = bytes.Length;
             await res.OutputStream.WriteAsync(bytes, cancellationToken).ConfigureAwait(false);
             res.Close();
+            closed = true;
         }
         catch (Exception ex)
         {
             try
             {
-                await WriteTextAsync(res, 500, "Internal error: " + ex.GetBaseException().Message).ConfigureAwait(false);
+                if (!closed)
+                {
+                    await WriteTextAsync(res, 500, "Internal error: " + McpProtocolHandler.ScrubSecretText(ex.GetBaseException().Message)).ConfigureAwait(false);
+                    closed = true;
+                }
             }
             catch (Exception)
             {
             }
+        }
+        finally
+        {
+            if (!closed)
+            {
+                try { res.Abort(); } catch (Exception) { }
+            }
+
+            if (slotTaken)
+                _concurrency.Release();
         }
     }
 
@@ -271,9 +329,20 @@ public sealed class McpHttpServer : IDisposable
             return false;
 
         var h = host.Trim();
-        int colon = h.LastIndexOf(':');
-        if (colon > 0 && !h.StartsWith('['))
-            h = h[..colon];
+        if (h.StartsWith('['))
+        {
+            int endBracket = h.IndexOf(']');
+            if (endBracket <= 0)
+                return false;
+
+            h = h[..(endBracket + 1)];
+        }
+        else
+        {
+            int colon = h.LastIndexOf(':');
+            if (colon > 0)
+                h = h[..colon];
+        }
 
         return string.Equals(h, "127.0.0.1", StringComparison.OrdinalIgnoreCase)
             || string.Equals(h, "localhost", StringComparison.OrdinalIgnoreCase)
@@ -287,7 +356,9 @@ public sealed class McpHttpServer : IDisposable
 
         return uri.Scheme is "http" or "https"
             && (string.Equals(uri.Host, "127.0.0.1", StringComparison.OrdinalIgnoreCase)
-                || string.Equals(uri.Host, "localhost", StringComparison.OrdinalIgnoreCase));
+                || string.Equals(uri.Host, "localhost", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(uri.Host, "::1", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(uri.Host, "[::1]", StringComparison.OrdinalIgnoreCase));
     }
 
     internal static bool IsAuthorized(string? authHeader, string expectedToken)

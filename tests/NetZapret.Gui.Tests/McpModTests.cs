@@ -880,7 +880,7 @@ public sealed class McpModTests
     {
         var root = FindRepoRoot();
         var catalogPath = Path.Combine(root, "mods", "catalog.json");
-        var archivePath = Path.Combine(root, "docs", "mods", "mcp-1.2.0.nzmod");
+        var archivePath = Path.Combine(root, "docs", "mods", "mcp-1.2.1.nzmod");
 
         Assert.True(File.Exists(catalogPath));
         Assert.True(File.Exists(archivePath));
@@ -888,7 +888,7 @@ public sealed class McpModTests
         var mods = ModsCatalog.Parse(File.ReadAllText(catalogPath, Encoding.UTF8));
         var mcp = Assert.Single(mods, m => m.Id == "mcp");
 
-        Assert.Equal("1.2.0", mcp.Version);
+        Assert.Equal("1.2.1", mcp.Version);
         Assert.Equal(ModTrust.Official, mcp.Trust);
         Assert.Equal(ModManifest.CurrentApiVersion, mcp.ApiVersion);
         Assert.Equal("\uE99A", mcp.Icon);
@@ -896,6 +896,33 @@ public sealed class McpModTests
 
         var actualSha = Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(archivePath))).ToLowerInvariant();
         Assert.Equal(actualSha, mcp.Sha256);
+    }
+
+    [Fact]
+    public void ScopeAndHostValidation_BlockWhitespaceEscalationAndAllowIpv6Loopback()
+    {
+        // Пробелы вокруг action не должны понижать scope с Control до NetworkTest.
+        Assert.Equal(McpScope.Control, McpProtocolHandler.GetToolScope("check_and_refresh_pins", new JsonObject { ["action"] = " refresh " }));
+        Assert.Equal(McpScope.Control, McpProtocolHandler.GetToolScope("check_and_refresh_pins", new JsonObject { ["action"] = " pick ", ["apply"] = true }));
+        Assert.Equal(McpScope.NetworkTest, McpProtocolHandler.GetToolScope("check_and_refresh_pins", new JsonObject { ["action"] = " check " }));
+        Assert.Equal(McpScope.NetworkTest, McpProtocolHandler.GetToolScope("check_and_refresh_pins", new JsonObject { ["action"] = " pick ", ["apply"] = false }));
+
+        // export и import_preview доступны на Read, но с нормализацией пробелов; apply требует Control.
+        Assert.Equal(McpScope.Read, McpProtocolHandler.GetToolScope("manage_route_bundles", new JsonObject { ["action"] = " export " }));
+        Assert.Equal(McpScope.Read, McpProtocolHandler.GetToolScope("manage_route_bundles", new JsonObject { ["action"] = " import_preview " }));
+        Assert.Equal(McpScope.Control, McpProtocolHandler.GetToolScope("manage_route_bundles", new JsonObject { ["action"] = " import_apply " }));
+
+        // IPv6 loopback с портом должен приниматься Host/Origin проверками.
+        Assert.True(McpHttpServer.IsAllowedHost("[::1]:21095"));
+        Assert.True(McpHttpServer.IsAllowedOrigin("http://[::1]:21095"));
+        Assert.False(McpHttpServer.IsAllowedHost("evil.example:21095"));
+
+        // ImportRouteBundle отклоняет UNC-пути (NTLM SSRF) и не-YAML файлы.
+        using var host = new NetZapret.Gui.Mods.ModAutomationHost(_ => { });
+        var unc = host.ImportRouteBundle(@"\\attacker.invalid\share\routes.yaml", apply: false);
+        Assert.False(unc.Ok);
+        var nonYaml = host.ImportRouteBundle(@"C:\Windows\win.ini", apply: false);
+        Assert.False(nonYaml.Ok);
     }
 
     private static string FindRepoRoot()

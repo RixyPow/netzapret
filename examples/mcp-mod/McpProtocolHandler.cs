@@ -552,8 +552,9 @@ public sealed class McpProtocolHandler
             };
 
             sw.Stop();
+            var (toolOk, summaryText) = EvaluatePayloadOutcome(payload);
             var jsonText = JsonSerializer.Serialize(payload, JsonOut);
-            _onCall?.Invoke(new McpCallRecord(DateTime.Now, "tools/call", name, true, sw.ElapsedMilliseconds, "ок"));
+            _onCall?.Invoke(new McpCallRecord(DateTime.Now, "tools/call", name, toolOk, sw.ElapsedMilliseconds, summaryText));
 
             return new JsonObject
             {
@@ -565,7 +566,7 @@ public sealed class McpProtocolHandler
                         ["text"] = jsonText,
                     },
                 },
-                ["isError"] = false,
+                ["isError"] = !toolOk,
             };
         }
         catch (Exception ex) when (ex is MissingMethodException or TypeLoadException or NotSupportedException)
@@ -578,10 +579,39 @@ public sealed class McpProtocolHandler
         catch (Exception ex)
         {
             sw.Stop();
-            var msg = ex.GetBaseException().Message;
+            var msg = ScrubSecretText(ex.GetBaseException().Message);
             _onCall?.Invoke(new McpCallRecord(DateTime.Now, "tools/call", name, false, sw.ElapsedMilliseconds, msg));
             return ToolError(msg);
         }
+    }
+
+    private static (bool Ok, string Summary) EvaluatePayloadOutcome(object payload) => payload switch
+    {
+        ModActionResult r => (r.Ok, r.Ok ? "ок" : ScrubSecretText(r.Message)),
+        ModAutomationActionResult r => (r.Ok, r.Ok ? "ок" : ScrubSecretText(r.Message)),
+        _ => (true, "ок"),
+    };
+
+    internal static string ScrubSecretText(string? text)
+    {
+        if (string.IsNullOrWhiteSpace(text))
+            return string.Empty;
+
+        var cleaned = System.Text.RegularExpressions.Regex.Replace(
+            text,
+            @"(?:vless|vmess|trojan|ss|ssr|hysteria|hysteria2|hy2|tuic|wireguard|wg|vpn)://\S+",
+            "[ключ скрыт]",
+            System.Text.RegularExpressions.RegexOptions.IgnoreCase,
+            TimeSpan.FromMilliseconds(150));
+
+        cleaned = System.Text.RegularExpressions.Regex.Replace(
+            cleaned,
+            @"Bearer\s+[A-Za-z0-9._\-+/=]+",
+            "Bearer [скрыто]",
+            System.Text.RegularExpressions.RegexOptions.IgnoreCase,
+            TimeSpan.FromMilliseconds(150));
+
+        return cleaned;
     }
 
     private object WrapWithSnapshot(string actionName, McpSettings settings, bool armRollback, Func<ModActionResult> execute)
@@ -1172,36 +1202,45 @@ public sealed class McpProtocolHandler
     // Права доступа и разбор аргументов
     // -------------------------------------------------------------------------
 
-    public static McpScope GetToolScope(string toolName, JsonObject? args = null) => toolName switch
+    public static McpScope GetToolScope(string toolName, JsonObject? args = null)
     {
-        "get_status" or "get_settings" or "run_doctor" or "where"
-            or "list_services" or "list_user_rules" or "list_program_routes" or "list_own_lists"
-            or "list_presets_and_recipes" or "list_servers_and_dns"
-            or "get_logs" or "get_watch" or "get_network_snapshot" or "get_adapter_dns"
-            or "get_hosts_and_pins" or "get_tg_proxy_status" or "list_mods"
-            or "list_mod_actions" or "get_live_tunnel" or "create_support_report" => McpScope.Read,
+        var action = (Str(args, "action") ?? string.Empty).Trim().ToLowerInvariant();
+        var apply = Bool(args, "apply") == true;
 
-        "inspect_preset" when (Str(args, "action") ?? "inspect").ToLowerInvariant() is "inspect" or "dry_run" or "dryrun" => McpScope.Read,
-        "manage_tunnel_settings" when (Str(args, "action") ?? "get").Equals("get", StringComparison.OrdinalIgnoreCase) => McpScope.Read,
-        "manage_custom_dns" when (Str(args, "action") ?? "list").Equals("list", StringComparison.OrdinalIgnoreCase) => McpScope.Read,
-        "restore_hosts_backup" when (Str(args, "action") ?? "list").Equals("list", StringComparison.OrdinalIgnoreCase) => McpScope.Read,
-        "manage_route_bundles" when (Str(args, "action") ?? string.Empty).ToLowerInvariant() is "export" or "import_preview" or "preview" => McpScope.Read,
-        "check_updates" when (Str(args, "action") ?? "check").Equals("check", StringComparison.OrdinalIgnoreCase) => McpScope.NetworkTest,
+        return toolName switch
+        {
+            "get_status" or "get_settings" or "run_doctor" or "where"
+                or "list_services" or "list_user_rules" or "list_program_routes" or "list_own_lists"
+                or "list_presets_and_recipes" or "list_servers_and_dns"
+                or "get_logs" or "get_watch" or "get_network_snapshot" or "get_adapter_dns"
+                or "get_hosts_and_pins" or "get_tg_proxy_status" or "list_mods"
+                or "list_mod_actions" or "get_live_tunnel" or "create_support_report" => McpScope.Read,
 
-        "control_watch" when (Str(args, "action") ?? "status").Equals("status", StringComparison.OrdinalIgnoreCase) => McpScope.Read,
-        "check_youtube" when Bool(args, "applyAutoTune") == true => McpScope.Control,
-        "fix_site" when Bool(args, "apply") == true => McpScope.Control,
-        "check_and_refresh_pins" when (Str(args, "action") ?? "check").Equals("refresh", StringComparison.OrdinalIgnoreCase)
-            || ((Str(args, "action") ?? "check").Equals("pick", StringComparison.OrdinalIgnoreCase) && Bool(args, "apply") == true) => McpScope.Control,
-        "control_tg_proxy" when (Str(args, "action") ?? "").Equals("tune", StringComparison.OrdinalIgnoreCase) && Bool(args, "save") == false => McpScope.NetworkTest,
+            "inspect_preset" when action is "" or "inspect" or "dry_run" or "dryrun" => McpScope.Read,
+            "manage_tunnel_settings" when action is "" or "get" => McpScope.Read,
+            "manage_custom_dns" when action is "" or "list" => McpScope.Read,
+            "restore_hosts_backup" when action is "" or "list" => McpScope.Read,
+            // export пишет только в reports\ (как create_support_report), import_preview только читает.
+            "manage_route_bundles" when action is "export" or "import_preview" or "preview" => McpScope.Read,
+            "check_updates" when action is "" or "check" => McpScope.NetworkTest,
 
-        "probe_site" or "probe_batch" or "run_blockcheck" or "capture_watch" or "check_and_refresh_pins"
-            or "check_dns" or "check_youtube" or "check_server" or "speed_test" or "fix_site" or "aba_test" => McpScope.NetworkTest,
+            "control_watch" when action is "" or "status" => McpScope.Read,
+            "check_youtube" when Bool(args, "applyAutoTune") == true => McpScope.Control,
+            "fix_site" when apply => McpScope.Control,
+            // Безопасный allowlist для check_and_refresh_pins: без прав Control разрешены только check и pick без apply.
+            "check_and_refresh_pins" => (action is "" or "check" || (action == "pick" && !apply))
+                ? McpScope.NetworkTest
+                : McpScope.Control,
+            "control_tg_proxy" when action == "tune" && Bool(args, "save") == false => McpScope.NetworkTest,
 
-        "manage_snapshots" when Str(args, "action") is "list" or "status" => McpScope.Read,
+            "probe_site" or "probe_batch" or "run_blockcheck" or "capture_watch"
+                or "check_dns" or "check_youtube" or "check_server" or "speed_test" or "fix_site" or "aba_test" => McpScope.NetworkTest,
 
-        _ => McpScope.Control,
-    };
+            "manage_snapshots" when action is "list" or "status" => McpScope.Read,
+
+            _ => McpScope.Control,
+        };
+    }
 
     private static bool IsScopeAllowed(McpScope scope, McpSettings settings, out string message)
     {

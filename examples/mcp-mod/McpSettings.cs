@@ -64,9 +64,20 @@ public sealed record McpSettings
             return fresh;
         }
 
+        string raw;
         try
         {
-            var raw = File.ReadAllText(path, Encoding.UTF8);
+            raw = ReadAllTextShared(path);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            // Файл временно занят (например, NetZapret.McpBridge.exe или антивирусом) —
+            // ни в коем случае не затираем токен и настройки на диске.
+            return new McpSettings { Enabled = false };
+        }
+
+        try
+        {
             var parsed = JsonSerializer.Deserialize<McpSettings>(raw, JsonOptions) ?? new McpSettings();
             bool needSave = false;
 
@@ -93,8 +104,9 @@ public sealed record McpSettings
 
             return parsed;
         }
-        catch (Exception)
+        catch (JsonException)
         {
+            TryBackupCorruptFile(path);
             var fresh = new McpSettings();
             fresh.Save(dataDirectory);
             return fresh;
@@ -110,7 +122,18 @@ public sealed record McpSettings
         try
         {
             File.WriteAllText(temp, JsonSerializer.Serialize(this, JsonOptions), new UTF8Encoding(false));
-            File.Move(temp, path, overwrite: true);
+            for (int attempt = 0; ; attempt++)
+            {
+                try
+                {
+                    File.Move(temp, path, overwrite: true);
+                    break;
+                }
+                catch (Exception ex) when (attempt < 5 && ex is IOException or UnauthorizedAccessException)
+                {
+                    Thread.Sleep(30 * (attempt + 1));
+                }
+            }
         }
         finally
         {
@@ -122,6 +145,34 @@ public sealed record McpSettings
             catch (Exception)
             {
             }
+        }
+    }
+
+    private static string ReadAllTextShared(string path)
+    {
+        for (int attempt = 0; ; attempt++)
+        {
+            try
+            {
+                using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+                using var reader = new StreamReader(stream, Encoding.UTF8);
+                return reader.ReadToEnd();
+            }
+            catch (Exception ex) when (attempt < 4 && ex is IOException or UnauthorizedAccessException)
+            {
+                Thread.Sleep(30 * (attempt + 1));
+            }
+        }
+    }
+
+    private static void TryBackupCorruptFile(string path)
+    {
+        try
+        {
+            File.Copy(path, path + ".bak", overwrite: true);
+        }
+        catch (Exception)
+        {
         }
     }
 }
