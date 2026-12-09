@@ -111,6 +111,13 @@ public sealed record ServicePart
     public bool PresetDesync { get; init; }
 
     /// <summary>
+    /// Секция пресета по этому списку адресов активна только при явно выбранном «десинке»
+    /// (<see cref="RoutingMode.Desync"/>); при «напрямую», «через VPN» и «выключено» (в т. ч.
+    /// по умолчанию) секция вырезается (<c>AddressSectionsOff</c>).
+    /// </summary>
+    public bool DesyncSectionOptIn { get; init; }
+
+    /// <summary>
     /// Более широкий список, внутри которого лежат имена этой части.
     /// </summary>
     /// <remarks>
@@ -282,8 +289,9 @@ public static class ServiceCatalog
                     Name = "Звук голоса (адреса)",
                     List = "config/lists/discord-voice-net.txt",
                     ByAddress = true,
-                    Note = "сам разговор: UDP на адреса Cloudflare; чтобы голос шёл через VPN при десинке, "
-                        + "сюда — тот же путь, что у «Голоса»",
+                    DesyncSectionOptIn = true,
+                    Note = "сам разговор: UDP на адреса Cloudflare/Google; «напрямую» — мимо VPN (как раньше), "
+                        + "«десинк» включает секцию «Discord voice (IP fallback)», «через VPN» — заводит звук в туннель",
                 },
                 // Одной строкой, а не тремя, и это не упрощение показа.
                 // Записи в списках — зоны: discordapp.net в discord.txt

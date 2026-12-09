@@ -55,7 +55,9 @@ public static class AddressSectionsOff
             var own = userRules.Entries.FirstOrDefault(e =>
                 e.Match == MatchKind.IpSet && e.Enabled && e.Matches(part.List));
 
-            bool off = own is { Off: true } || own is null && part.DefaultOff;
+            bool off = part.DesyncSectionOptIn
+                ? own is not { Off: false, Mode: RoutingMode.Desync }
+                : own is { Off: true } || own is null && part.DefaultOff;
 
             if (off)
                 result.Add(Path.GetFileName(part.List));

@@ -182,4 +182,71 @@ public sealed class DiscordVoiceLearnTests : IDisposable
         Assert.False(found);
         Assert.Contains("журнала Discord нет", text);
     }
+
+    [Fact]
+    public void Recent_attempts_parse_connected_and_no_route_outcomes()
+    {
+        string[] lines =
+        [
+            "[2026-12-09 17:10:00.000] [info] Creating connection to 104.29.150.203:19295 with audio ssrc: 1",
+            "[2026-12-09 17:10:06.000] [info] Connection state change: CONNECTING => NO_ROUTE",
+            "[2026-12-09 17:10:07.000] [info] Connection state change: NO_ROUTE => DISCONNECTED",
+            "[2026-12-09 17:15:40.000] [info] Creating connection to 35.217.11.20:50003 with audio ssrc: 2",
+            "[2026-12-09 17:15:40.252] [info] RTC connection state: RTC_CONNECTING => RTC_CONNECTED",
+        ];
+
+        var attempts = DiscordVoiceLearn.RecentAttempts(lines, ["104.29.128.0/19"]);
+
+        Assert.Equal(2, attempts.Count);
+        Assert.Equal(("104.29.150.203", 19295, "104.29.128.0/19", "NO_ROUTE"),
+            (attempts[0].Address.ToString(), attempts[0].Port, attempts[0].CoveredBy, attempts[0].Outcome));
+        Assert.Equal(("35.217.11.20", 50003, (string?)null, "RTC_CONNECTED"),
+            (attempts[1].Address.ToString(), attempts[1].Port, attempts[1].CoveredBy, attempts[1].Outcome));
+    }
+
+    [Fact]
+    public void DiscordVoiceDirectOnce_migrates_desync_to_direct_once_and_preserves_proxy()
+    {
+        var settingsPath = Path.Combine(_dir, "netzapret.json");
+        var rulesPath = Path.Combine(_dir, "rules.user.yaml");
+
+        File.WriteAllText(settingsPath, "{}");
+        File.WriteAllText(rulesPath, """
+            rules:
+              - match: ipset
+                value: "config/lists/discord-voice-net.txt"
+                mode: desync
+              - match: hostlist
+                value: "config/lists/discord-media.txt"
+                mode: proxy
+            """);
+
+        Assert.True(DiscordVoiceDirectOnce.MigrateOnce(settingsPath, rulesPath));
+        Assert.True(AppSettings.Load(settingsPath).DiscordVoiceDirectReset);
+
+        var migrated = UserRulesFile.Load(rulesPath);
+        var voice = migrated.Entries.Single(e => e.Matches(DiscordVoiceLearn.ListPath));
+        Assert.Equal(RoutingMode.Direct, voice.Mode);
+
+        // Повторный выбор «десинк» человеком уже не перетирается.
+        migrated.Set(MatchKind.IpSet, DiscordVoiceLearn.ListPath, RoutingMode.Desync);
+        migrated.Save();
+        Assert.False(DiscordVoiceDirectOnce.MigrateOnce(settingsPath, rulesPath));
+        Assert.Equal(RoutingMode.Desync, UserRulesFile.Load(rulesPath).Entries.Single(e => e.Matches(DiscordVoiceLearn.ListPath)).Mode);
+
+        // А правило «через VPN» миграция вообще не трогает.
+        var settingsPath2 = Path.Combine(_dir, "netzapret2.json");
+        var rulesPath2 = Path.Combine(_dir, "rules2.user.yaml");
+        File.WriteAllText(settingsPath2, "{}");
+        File.WriteAllText(rulesPath2, """
+            rules:
+              - match: ipset
+                value: "config/lists/discord-voice-net.txt"
+                mode: proxy
+            """);
+
+        Assert.False(DiscordVoiceDirectOnce.MigrateOnce(settingsPath2, rulesPath2));
+        Assert.True(AppSettings.Load(settingsPath2).DiscordVoiceDirectReset);
+        Assert.Equal(RoutingMode.Proxy, UserRulesFile.Load(rulesPath2).Entries.Single(e => e.Matches(DiscordVoiceLearn.ListPath)).Mode);
+    }
 }

@@ -91,14 +91,15 @@ public static class SupportReport
             .Distinct(StringComparer.Ordinal)
             .ToList();
 
+        var singBoxJson = Read(singBoxConfigPath);
         var parts = new List<(string Name, string Text)>
         {
             // Имена файлов — латиницей. Русские в архиве у части распаковщиков
             // выходят кракозябрами — так показал unzip из Git 25.09. Отчёт уходит
             // к чужим людям с чужими распаковщиками.
             ("summary.txt", Summary(version, settings, state, tgState, book.Count, blockcheck, speed, when)
-                + SingBoxSummary(singBoxConfigPath, settingsPath)
-                + (machine ? Live(settings, state, root) : string.Empty)),
+                + SingBoxSummary(singBoxConfigPath, settingsPath, singBoxJson)
+                + (machine ? Live(settings, state, root, singBoxJson) : string.Empty)),
 
             // Ссылку и секрет прокси из настроек убираем до сериализации, а не надеемся
             // на вычистку: поля ради того и названы.
@@ -117,7 +118,7 @@ public static class SupportReport
                 .Select(s => s.ProcessId!.Value)
                 .ToHashSet();
 
-            var watchPorts = CollectWatchPorts(settings, singBoxConfigPath);
+            var watchPorts = CollectWatchPorts(settings, singBoxConfigPath, singBoxJson);
             parts.Add(("network.txt", NetworkSnapshot.Describe(ours, watchPorts)));
 
             // Проверки «Диагностики» — те же, что человек видит в окне. №18
@@ -132,8 +133,8 @@ public static class SupportReport
             // человек мог и не запускать. Около 20 с к сбору отчёта.
             parts.Add(("youtube.txt", Section(() => Youtube(settings))));
 
-            // Голос Discord: что сторож дописал бы — тот же текст, что nz voice.
-            parts.Add(("voice.txt", Section(() => Core.Services.DiscordVoiceLearn.Report(root: root).Text)));
+            // Голос Discord: журнал + живая проба управляющего TCP/TLS и UDP IP Discovery (09.12).
+            parts.Add(("voice.txt", Section(() => BuildVoiceReport(root, machine))));
 
             // hosts целиком решает, куда уходит имя и трогает ли его десинк.
             // №18: Instagram был прибит к адресам Meta, а узнали об этом
@@ -549,7 +550,7 @@ public static class SupportReport
     /// Отпечатки движков — потому что их подменяют: в №18 человек положил
     /// рядом winws.exe и WinDivert.dll от Flowseal «на авось».
     /// </remarks>
-    private static string Live(AppSettings settings, SupervisorState? state, string? root)
+    private static string Live(AppSettings settings, SupervisorState? state, string? root, string? singBoxJson = null)
     {
         var text = new StringBuilder();
 
@@ -588,8 +589,8 @@ public static class SupportReport
             {
                 var dns = Section(() =>
                 {
-                    var config = System.Text.Json.Nodes.JsonNode.Parse(
-                        File.ReadAllText(At(root, EngineKeys.DefaultConfigPath)));
+                    var raw = singBoxJson ?? File.ReadAllText(At(root, EngineKeys.DefaultConfigPath));
+                    var config = System.Text.Json.Nodes.JsonNode.Parse(raw);
 
                     var final = (string?)config?["dns"]?["final"] ?? "?";
 
@@ -624,7 +625,7 @@ public static class SupportReport
     /// входы и порты, режим Clash API, число правил и выходов по типам — без ключей,
     /// паролей, учётных записей и адресов серверов.
     /// </summary>
-    internal static string SingBoxSummary(string configPath, string settingsPath)
+    internal static string SingBoxSummary(string configPath, string settingsPath, string? cachedJson = null)
     {
         if (!File.Exists(configPath))
             return string.Empty;
@@ -647,7 +648,7 @@ public static class SupportReport
 
             text.AppendLine();
 
-            using var doc = JsonDocument.Parse(Read(configPath) ?? string.Empty);
+            using var doc = JsonDocument.Parse(cachedJson ?? Read(configPath) ?? string.Empty);
             var root = doc.RootElement;
 
             if (root.TryGetProperty("experimental", out var exp)
@@ -773,7 +774,7 @@ public static class SupportReport
     }
 
     /// <summary>Порты, которые нужно проверить среди слушающих на машине (свои + типовые конфликтные).</summary>
-    private static IReadOnlySet<int> CollectWatchPorts(AppSettings settings, string singBoxConfigPath)
+    private static IReadOnlySet<int> CollectWatchPorts(AppSettings settings, string singBoxConfigPath, string? singBoxJson)
     {
         var ports = new HashSet<int>
         {
@@ -792,16 +793,16 @@ public static class SupportReport
 
         // Локальные выходы транспортных модов (например, SOCKS5 на 127.0.0.1:10818):
         // чтобы в network.txt сразу было видно, слушает ли процесс мода свой порт.
-        foreach (var port in LocalOutboundPorts(singBoxConfigPath))
+        foreach (var port in LocalOutboundPorts(singBoxConfigPath, singBoxJson))
             ports.Add(port);
 
         ports.RemoveWhere(p => p <= 0 || p > 65535);
         return ports;
     }
 
-    private static IEnumerable<int> LocalOutboundPorts(string configPath)
+    private static IEnumerable<int> LocalOutboundPorts(string configPath, string? cachedJson)
     {
-        if (Read(configPath) is not { Length: > 0 } json)
+        if ((cachedJson ?? Read(configPath)) is not { Length: > 0 } json)
             yield break;
 
         JsonDocument doc;
@@ -1200,6 +1201,32 @@ public static class SupportReport
         }
 
         return -1;
+    }
+
+    private static string BuildVoiceReport(string? root, bool machine)
+    {
+        var text = new StringBuilder(Core.Services.DiscordVoiceLearn.Report(root: root).Text);
+
+        if (!machine)
+            return text.ToString();
+
+        text.AppendLine();
+
+        try
+        {
+            var latest = Core.Services.DiscordVoiceLearn.LatestEndpoint();
+            var probe = Proxy.DiscordVoiceProbe
+                .RunAsync(latest?.Address, latest?.Port ?? 0)
+                .GetAwaiter()
+                .GetResult();
+            text.Append(probe.Format());
+        }
+        catch (Exception ex)
+        {
+            text.AppendLine("Живая проба голоса Discord: не собралась (" + ex.GetBaseException().Message + ")");
+        }
+
+        return text.ToString();
     }
 
     private static readonly Regex Ansi = new(@"\x1B\[[0-9;]*[A-Za-z]", RegexOptions.Compiled);

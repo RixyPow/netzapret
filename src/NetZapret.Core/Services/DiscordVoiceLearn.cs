@@ -97,6 +97,144 @@ public static class DiscordVoiceLearn
         @"^\[(?<time>\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2})[^\]]*\][^\n]*?Creating connection to (?<ip>\d{1,3}(?:\.\d{1,3}){3}):\d+",
         RegexOptions.Compiled | RegexOptions.CultureInvariant | RegexOptions.Multiline);
 
+    /// <summary>Последняя попытка голосового соединения из журнала Discord.</summary>
+    public sealed record VoiceAttempt(string? Time, IPAddress Address, int Port, string? CoveredBy, string Outcome);
+
+    /// <summary>Конечная точка голосового сервера Discord для живой UDP-пробы.</summary>
+    public sealed record VoiceEndpoint(IPAddress Address, int Port, string? Time);
+
+    private static readonly Regex TimedEndpoint = new(
+        @"^(?:\[(?<time>\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2})[^\]]*\])?[^\n]*?Creating connection to (?<ip>\d{1,3}(?:\.\d{1,3}){3}):(?<port>\d{1,5})",
+        RegexOptions.Compiled | RegexOptions.CultureInvariant);
+
+    private static readonly Regex StateArrow = new(
+        @"(?:RTC connection state|RTC media connection state change|Connection state change):\s*[^\s=]+\s*=>\s*(?<state>[A-Z0-9_]+)",
+        RegexOptions.Compiled | RegexOptions.CultureInvariant);
+
+    private static readonly Regex CloseCode = new(
+        @"\bclose(?:\s+code)?[:=\s]+(?<code>\d{3,4})\b",
+        RegexOptions.Compiled | RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
+
+    /// <summary>
+    /// Разбирает последние попытки подключения к голосу из строк журнала Discord:
+    /// к какому ip:port подключались и чем закончилось (RTC_CONNECTED, NO_ROUTE, DISCONNECTED, код закрытия).
+    /// </summary>
+    public static IReadOnlyList<VoiceAttempt> RecentAttempts(IEnumerable<string> lines, IEnumerable<string> listLines, int max = 6)
+    {
+        var ranges = Ranges(listLines);
+        var attempts = new List<VoiceAttempt>();
+
+        string? curTime = null;
+        IPAddress? curIp = null;
+        int curPort = 0;
+        string? curCovered = null;
+        string? curOutcome = null;
+
+        void Flush()
+        {
+            if (curIp is null)
+                return;
+
+            attempts.Add(new VoiceAttempt(curTime, curIp, curPort, curCovered, curOutcome ?? "исход не записан"));
+            curTime = null;
+            curIp = null;
+            curPort = 0;
+            curCovered = null;
+            curOutcome = null;
+        }
+
+        foreach (var line in lines)
+        {
+            if (line.Contains("Creating connection to ", StringComparison.Ordinal))
+            {
+                var m = TimedEndpoint.Match(line);
+                if (m.Success
+                    && IPAddress.TryParse(m.Groups["ip"].Value, out var ip)
+                    && ip.AddressFamily == AddressFamily.InterNetwork
+                    && int.TryParse(m.Groups["port"].Value, out int port)
+                    && port is > 0 and <= 65535)
+                {
+                    Flush();
+                    curTime = m.Groups["time"].Success ? m.Groups["time"].Value : null;
+                    curIp = ip;
+                    curPort = port;
+                    curCovered = ranges.FirstOrDefault(r => r.Range.Contains(ip)).Text;
+                }
+                continue;
+            }
+
+            if (curIp is null)
+                continue;
+
+            var sm = StateArrow.Match(line);
+            if (sm.Success)
+            {
+                var state = sm.Groups["state"].Value;
+                // Не перетираем уже зафиксированный NO_ROUTE последующим DISCONNECTED.
+                if (curOutcome != "NO_ROUTE" || state is "CONNECTED" or "RTC_CONNECTED")
+                    curOutcome = state;
+                continue;
+            }
+
+            if (line.Contains("NO_ROUTE", StringComparison.Ordinal))
+            {
+                curOutcome = "NO_ROUTE";
+                continue;
+            }
+
+            var cm = CloseCode.Match(line);
+            if (cm.Success && curOutcome is not ("CONNECTED" or "RTC_CONNECTED"))
+                curOutcome = $"закрыто ({cm.Groups["code"].Value})";
+        }
+
+        Flush();
+
+        return attempts.Count <= max
+            ? attempts
+            : attempts.Skip(attempts.Count - max).ToList();
+    }
+
+    /// <summary>Возвращает самый свежий ip:port голосового сервера из журналов Discord (для живой UDP-пробы).</summary>
+    public static VoiceEndpoint? LatestEndpoint(string? appData = null)
+    {
+        VoiceEndpoint? best = null;
+
+        foreach (var path in LogPaths(appData).Where(File.Exists))
+        {
+            try
+            {
+                using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+                const long tailBytes = 512 * 1024;
+                if (stream.Length > tailBytes)
+                    stream.Seek(-tailBytes, SeekOrigin.End);
+
+                using var reader = new StreamReader(stream, Encoding.UTF8);
+                while (reader.ReadLine() is { } line)
+                {
+                    if (!line.Contains("Creating connection to ", StringComparison.Ordinal))
+                        continue;
+
+                    var m = TimedEndpoint.Match(line);
+                    if (!m.Success
+                        || !IPAddress.TryParse(m.Groups["ip"].Value, out var ip)
+                        || ip.AddressFamily != AddressFamily.InterNetwork
+                        || !int.TryParse(m.Groups["port"].Value, out int port)
+                        || port is <= 0 or > 65535)
+                        continue;
+
+                    var time = m.Groups["time"].Success ? m.Groups["time"].Value : null;
+                    if (best is null || string.CompareOrdinal(time, best.Time) >= 0)
+                        best = new VoiceEndpoint(ip, port, time);
+                }
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+            }
+        }
+
+        return best;
+    }
+
     /// <summary>
     /// Обзор адресов звука в журнале против списка — для <c>nz voice</c>, ничего не пишет.
     /// </summary>
@@ -205,6 +343,7 @@ public static class DiscordVoiceLearn
         }
 
         var log = new StringBuilder();
+        var recentLines = new Queue<string>(400);
 
         foreach (var path in logs)
         {
@@ -213,14 +352,27 @@ public static class DiscordVoiceLearn
             try
             {
                 // Discord держит журнал открытым на запись — читаем построчно, отбирая
-                // только строки с соединениями, чтобы не держать в памяти десятки мегабайт.
+                // только строки с соединениями и статусами звонка, чтобы не держать десятки МБ.
                 using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
                 using var reader = new StreamReader(stream, Encoding.UTF8);
 
                 while (reader.ReadLine() is { } line)
                 {
-                    if (line.Contains("Creating connection to ", StringComparison.Ordinal))
+                    bool isConn = line.Contains("Creating connection to ", StringComparison.Ordinal);
+                    if (isConn)
                         log.AppendLine(line);
+
+                    if (isConn
+                        || line.Contains("Connection state change:", StringComparison.Ordinal)
+                        || line.Contains("RTC connection state:", StringComparison.Ordinal)
+                        || line.Contains("RTC media connection state change:", StringComparison.Ordinal)
+                        || line.Contains("NO_ROUTE", StringComparison.Ordinal)
+                        || line.Contains("close code", StringComparison.OrdinalIgnoreCase))
+                    {
+                        if (recentLines.Count >= 400)
+                            recentLines.Dequeue();
+                        recentLines.Enqueue(line);
+                    }
                 }
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
@@ -243,10 +395,25 @@ public static class DiscordVoiceLearn
         {
             rules = [];
         }
+        var mediaEntry = rules.FirstOrDefault(e => e.Enabled && e.Match == MatchKind.HostList && e.Matches("config/lists/discord-media.txt"));
+        var voiceEntry = rules.FirstOrDefault(e => e.Enabled && e.Match == MatchKind.IpSet && e.Matches(ListPath));
+        var fallbackEntry = rules.FirstOrDefault(e => e.Enabled && e.Match == MatchKind.IpSet && e.Matches("config/lists/ipset-discord.txt"));
+
+        bool mediaVpn = mediaEntry is { Off: false, Mode: RoutingMode.Proxy };
         bool vpn = RoutedToVpn(rules);
         bool learn = AppSettings.Load(At(AppSettings.DefaultPath)).LearnDiscordVoice;
 
-        text.AppendLine($"  часть «Звук голоса (адреса)»: {(vpn ? "через VPN" : "не через VPN — сторож не дописывает")}");
+        var mediaWord = DescribeVoicePart(mediaEntry, defaultWord: "десинк (по умолчанию)");
+        var voiceWord = vpn
+            ? "через VPN"
+            : $"{DescribeVoicePart(voiceEntry, defaultWord: "напрямую (по умолчанию)")} — не через VPN — сторож не дописывает";
+        var fallbackWord = DescribeVoicePart(fallbackEntry, defaultWord: "десинк (по умолчанию)");
+
+        text.AppendLine($"  часть «Голос» (discord-media.txt): {mediaWord}");
+        text.AppendLine($"  часть «Звук голоса (адреса)»: {voiceWord}");
+        text.AppendLine($"  часть «Запасной путь по адресам» (ipset-discord.txt): {fallbackWord}");
+        if (mediaVpn != vpn)
+            text.AppendLine("  внимание: маршруты «Голоса» и «Звука голоса (адреса)» расходятся (для стабильного VPN переведите обе части)");
         text.AppendLine($"  «Дописывать адреса голоса Discord»: {(learn ? "включено" : "выключено («Маршруты» → «Настройки»)")}");
         text.AppendLine();
 
@@ -276,6 +443,19 @@ public static class DiscordVoiceLearn
                 text.AppendLine($"      … и ещё {outside.Count - 20}");
         }
 
+        var attempts = RecentAttempts(recentLines, list, max: 6);
+        if (attempts.Count > 0)
+        {
+            text.AppendLine();
+            text.AppendLine("  последние попытки звонка (из журнала Discord):");
+            foreach (var a in attempts.Reverse())
+            {
+                var when = a.Time ?? "—";
+                var cov = a.CoveredBy is not null ? $"список {a.CoveredBy}" : "вне списка";
+                text.AppendLine($"    [{when}] {a.Address}:{a.Port} ({cov}) → {a.Outcome}");
+            }
+        }
+
         var missing = Missing(survey.Select(a => a.Address), list);
 
         text.AppendLine();
@@ -287,6 +467,16 @@ public static class DiscordVoiceLearn
 
         return (text.ToString(), true);
     }
+
+    private static string DescribeVoicePart(UserRuleEntry? entry, string defaultWord) => entry switch
+    {
+        null => defaultWord,
+        { Off: true } => "выключено",
+        { Mode: RoutingMode.Proxy } => "через VPN",
+        { Mode: RoutingMode.Direct } => "напрямую",
+        { Mode: RoutingMode.Desync } => "десинк",
+        _ => entry.Mode.ToString(),
+    };
 
     /// <summary>
     /// Стоит ли голос «через VPN» — только тогда дописанное что-то меняет.

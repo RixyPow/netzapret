@@ -222,6 +222,19 @@ public partial class App : Application
             Journal.Write("маршруты", "снять правила по программе не вышло: " + ex.GetBaseException().Message);
         }
 
+        // Часть «Звук голоса (адреса)» получила отдельную IP-секцию десинка (09.12):
+        // прежний «десинк» в rules.user.yaml разово переводим на «напрямую», чтобы
+        // поведение у пользователей не менялось само.
+        try
+        {
+            if (Core.Rules.DiscordVoiceDirectOnce.MigrateOnce(AppSettings.DefaultPath, Core.Rules.UserRulesFile.DefaultPath))
+                Journal.Write("маршруты", "«Звук голоса (адреса)» переведён с прежнего десинка на «напрямую»");
+        }
+        catch (Exception ex)
+        {
+            Journal.Write("маршруты", "перевести «Звук голоса (адреса)» на «напрямую» не вышло: " + ex.GetBaseException().Message);
+        }
+
         // Настройки при запуске читаются один раз и переиспользуются ниже —
         // без трёх лишних чтений JSON с диска до показа окна.
         var startupSettings = AppSettings.TryLoad(AppSettings.DefaultPath, out var startupSettingsRead);

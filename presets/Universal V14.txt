@@ -1,5 +1,5 @@
 # Preset: Universal V14
-# BuiltinVersion: 2.28
+# BuiltinVersion: 2.29
 # IconColor: #58a6ff
 # Description: Universal V13 со встроенным YT FIX (малое окно с удвоением до 131 КБ для зарубежных узлов YouTube и quic_upgrade из Flowseal 2.0.0) и отдельной секцией QUIC по имени для Discord. Перехват UDP — полный (443-65535), как в V10 и V13: для игр, которым Lite не помогает; цена — задержка каждого нового UDP-потока.
 
@@ -368,6 +368,20 @@
 --hostlist=lists/discord.txt
 --out-range=-d10
 --lua-desync=hostfakesplit_multi:hosts=google.com,vimeo.com:tcp_ts=-1000:tcp_md5:repeats=2
+
+--new
+
+# 09.12: отдельная IP-секция для звука голоса Discord (подсети из
+# config/lists/discord-voice-net.txt). По умолчанию часть «Звук голоса (адреса)»
+# стоит «напрямую» и эта секция вырезается (AddressSectionsOff), чтобы не
+# менять работу тем, кто её не трогал. Включается только при явном выборе
+# «Десинк» для этой части в «Маршрутах»; подделку можно менять в «Десинке».
+--name=Discord voice (IP fallback)
+--filter-udp=19294-19344,50000-51000
+--ipset=lists/nz-discord-voice-net.txt
+--out-range=-n12
+--payload=all
+--lua-desync=fake:blob=stun_pat:ip_autottl=-2,3-20:ip6_autottl=-2,3-20:repeats=6:payload=all
 
 --new
 

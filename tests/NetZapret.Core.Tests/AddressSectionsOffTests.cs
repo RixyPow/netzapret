@@ -144,4 +144,46 @@ public sealed class AddressSectionsOffTests : IDisposable
         AddressSectionsOff.Write([], path);
         Assert.Empty(AddressSectionsOff.Read(path));
     }
+
+    [Fact]
+    public void DiscordVoiceFallbackSectionIsOptInOnlyForDesync()
+    {
+        // По умолчанию («напрямую» в rules.yaml), при «напрямую», «через VPN» и «выключено»
+        // новая IP-секция голоса вырезана, чтобы ничего не менять тем, кто её не включал.
+        Assert.Contains("discord-voice-net.txt", AddressSectionsOff.Choose(Rules("")));
+        Assert.Contains("discord-voice-net.txt", AddressSectionsOff.Choose(Rules("""
+              - match: ipset
+                value: "config/lists/discord-voice-net.txt"
+                mode: direct
+
+            """)));
+        Assert.Contains("discord-voice-net.txt", AddressSectionsOff.Choose(Rules("""
+              - match: ipset
+                value: "config/lists/discord-voice-net.txt"
+                mode: proxy
+
+            """)));
+        Assert.Contains("discord-voice-net.txt", AddressSectionsOff.Choose(Rules("""
+              - match: ipset
+                value: "config/lists/discord-voice-net.txt"
+                mode: off
+
+            """)));
+
+        // Явный «десинк» включает секцию.
+        Assert.DoesNotContain("discord-voice-net.txt", AddressSectionsOff.Choose(Rules("""
+              - match: ipset
+                value: "config/lists/discord-voice-net.txt"
+                mode: desync
+
+            """)));
+
+        if (DefaultPreset() is { } preset)
+        {
+            var stripped = AddressSectionsOff.Strip(preset, ["discord-voice-net.txt"], out var removed);
+            Assert.Equal(["Discord voice (IP fallback)"], removed);
+            Assert.Contains(stripped.Sections, s => s.Name == "Голосовые звонки/чаты");
+            Assert.Contains(stripped.Sections, s => s.Name == "discord.com (IP fallback)");
+        }
+    }
 }

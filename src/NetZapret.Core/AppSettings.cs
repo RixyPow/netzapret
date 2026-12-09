@@ -1599,6 +1599,12 @@ public sealed record AppSettings
     public IReadOnlyList<string>? RemovedProgramRules { get; init; }
 
     /// <summary>
+    /// Переведена ли часть «Звук голоса (адреса)» с прежнего «десинка» на «напрямую» разовым переводом
+    /// (09.12, <see cref="Rules.DiscordVoiceDirectOnce"/>); <c>null</c> — ещё нет.
+    /// </summary>
+    public bool? DiscordVoiceDirectReset { get; init; }
+
+    /// <summary>
     /// Версия программы, запущенная последней, — для уведомления после обновления (03.10).
     /// </summary>
     /// <remarks>
@@ -1647,7 +1653,7 @@ public sealed record AppSettings
     /// и следующее чтение перевело бы их ещё раз: включённый человеком game
     /// filter молча выключился бы.
     /// </remarks>
-    public static AppSettings Fresh => new() { WarpIsPath = true, GameFilterReset = true, PresetV11Lite = true, PresetV12Lite = true, PresetV13 = true, PresetV14 = true, RealityMlkemReset = true };
+    public static AppSettings Fresh => new() { WarpIsPath = true, GameFilterReset = true, PresetV11Lite = true, PresetV12Lite = true, PresetV13 = true, PresetV14 = true, RealityMlkemReset = true, DiscordVoiceDirectReset = true };
 
     /// <summary>Есть ли выход кроме WARP: подписка или отдельные ключи.</summary>
     [JsonIgnore]
