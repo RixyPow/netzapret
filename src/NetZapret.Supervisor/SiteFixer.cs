@@ -637,6 +637,8 @@ public static class SiteFixer
     /// запуске щит соберётся с ним же. Без записи (<paramref name="keep"/> —
     /// <c>false</c>) щит возвращается всегда.
     /// </remarks>
+    private static readonly SemaphoreSlim ShieldGate = new(1, 1);
+
     private static async Task<(SiteFixStep Step, bool Kept)?> TryShieldedAsync(
         string host,
         bool keep,
@@ -644,32 +646,49 @@ public static class SiteFixer
     {
         var path = NetZapret.Zapret.WinwsCommandLine.DefaultExcludeListPath;
 
-        if (!File.Exists(path))
-            return null;
-
-        var original = await File.ReadAllTextAsync(path, cancellationToken);
-        var bare = host.StartsWith("www.", StringComparison.Ordinal) ? host[4..] : host;
-
-        bool works = false;
-        TargetReport? report = null;
+        await ShieldGate.WaitAsync(cancellationToken);
 
         try
         {
-            var patched = original.TrimEnd('\r', '\n') + Environment.NewLine + bare + Environment.NewLine;
-            await File.WriteAllTextAsync(path, patched, cancellationToken);
+            if (!File.Exists(path))
+                return null;
 
-            await Task.Delay(ShieldReload, cancellationToken);
+            var original = await File.ReadAllTextAsync(path, cancellationToken);
+            var bare = host.StartsWith("www.", StringComparison.Ordinal) ? host[4..] : host;
 
-            report = await BlockCheck.CheckAsync(host, null, cancellationToken);
-            works = report.Opens;
+            bool works = false;
+            TargetReport? report = null;
+
+            try
+            {
+                var patched = original.TrimEnd('\r', '\n') + Environment.NewLine + bare + Environment.NewLine;
+                AtomicFile.WriteAllText(path, patched);
+
+                await Task.Delay(ShieldReload, cancellationToken);
+
+                report = await BlockCheck.CheckAsync(host, null, cancellationToken);
+                works = report.Opens;
+            }
+            finally
+            {
+                if (!works || !keep)
+                {
+                    try
+                    {
+                        AtomicFile.WriteAllText(path, original);
+                    }
+                    catch (Exception)
+                    {
+                    }
+                }
+            }
+
+            return (new SiteFixStep("напрямую", works, report is null ? "не проверилось" : Said(report), RouteTry.Direct), works && keep);
         }
         finally
         {
-            if (!works || !keep)
-                await File.WriteAllTextAsync(path, original, CancellationToken.None);
+            ShieldGate.Release();
         }
-
-        return (new SiteFixStep("напрямую", works, report is null ? "не проверилось" : Said(report), RouteTry.Direct), works && keep);
     }
 
     /// <summary>Открылось ли через VPN: код ответа через туннель и вердикт мимо него.</summary>

@@ -169,8 +169,11 @@ public sealed class ProcessSupervisor
             {
                 Log("останавливаю службы");
 
-                foreach (var service in _services)
+                // Гасим в обратном порядке запуска: sing-box (поднятый после winws2 и dnscrypt)
+                // получает штатную остановку первым и успевает сохранить FakeIP-кэш.
+                for (int i = _services.Count - 1; i >= 0; i--)
                 {
+                    var service = _services[i];
                     try
                     {
                         await service.StopAsync(CancellationToken.None);
@@ -440,7 +443,7 @@ public sealed class ProcessSupervisor
 
         // Без изменений файл не переписываем: раньше каждые 5 секунд рождались
         // временный файл и File.Move по 17 тысяч раз в сутки на ровном месте.
-        if (SameState(_lastSavedState, current))
+        if (SameState(_lastSavedState, current) && File.Exists(_options.StatePath))
             return;
 
         try

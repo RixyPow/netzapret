@@ -344,6 +344,7 @@ public static class WinDivertDriver
         var engines = Path.Combine(AppContext.BaseDirectory, ZapretPaths.BundleDirectory);
         var stopped = new List<string>();
         var foreign = new List<string>();
+        var errors = new List<string>();
 
         foreach (var name in ServiceNames)
         {
@@ -363,8 +364,11 @@ public static class WinDivertDriver
             if (code == 0)
                 stopped.Add(name);
             else if (code is not (1060 or 1062))
-                return $"Драйвер {name} не выгружен: sc stop вернул {code}. {output.Trim()}";
+                errors.Add($"Драйвер {name} не выгружен: sc stop вернул {code}. {output.Trim()}");
         }
+
+        if (errors.Count > 0)
+            return string.Join(" ", errors);
 
         var others = foreign.Count > 0 ? $" Чужие драйверы не тронуты: {string.Join(", ", foreign)}." : string.Empty;
 
@@ -451,6 +455,22 @@ public static class WinDivertDriver
         return found;
     }
 
+    private static readonly System.Text.Encoding? OemEncoding = ResolveOemEncoding();
+
+    private static System.Text.Encoding? ResolveOemEncoding()
+    {
+        try
+        {
+            System.Text.Encoding.RegisterProvider(System.Text.CodePagesEncodingProvider.Instance);
+            int cp = System.Globalization.CultureInfo.CurrentCulture.TextInfo.OEMCodePage;
+            return System.Text.Encoding.GetEncoding(cp > 0 ? cp : 866);
+        }
+        catch (Exception)
+        {
+            return null;
+        }
+    }
+
     private static async Task<(int Code, string Output)> ScAsync(string[] arguments, CancellationToken cancellationToken)
     {
         var start = new ProcessStartInfo
@@ -460,6 +480,8 @@ public static class WinDivertDriver
             RedirectStandardError = true,
             UseShellExecute = false,
             CreateNoWindow = true,
+            StandardOutputEncoding = OemEncoding,
+            StandardErrorEncoding = OemEncoding,
         };
 
         foreach (var argument in arguments)

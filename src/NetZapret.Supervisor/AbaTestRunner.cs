@@ -153,11 +153,14 @@ public sealed class AbaTestRunner
             if (!applied.Ok)
             {
                 warnings.Add("Не удалось применить вариант B: " + (applied.Error ?? "неизвестная ошибка"));
+                variantBApplied = false;
+                rolledBack = await RollbackToAAsync(snapshots, snapshotA, restartEnginesAsync, TimeSpan.Zero, warnings)
+                    .ConfigureAwait(false);
                 return new AbaRunResult
                 {
                     Ok = false,
                     Hypothesis = hypothesis,
-                    RolledBackToA = false,
+                    RolledBackToA = rolledBack,
                     Verdict = "FAILED",
                     Summary = "Вариант B не применён: " + (applied.Error ?? "ошибка"),
                     PinnedIps = pinnedIps,

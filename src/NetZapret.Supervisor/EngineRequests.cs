@@ -229,15 +229,23 @@ public static class EngineRequests
         var step = TimeSpan.FromMilliseconds(200);
         var request = Ask(verb, from, DateTimeOffset.Now, requestPath);
 
-        for (var waited = TimeSpan.Zero; Pending(request.Id, requestPath); waited += step)
+        try
         {
-            if (waited >= take)
+            for (var waited = TimeSpan.Zero; Pending(request.Id, requestPath); waited += step)
             {
-                Withdraw(request.Id, requestPath);
-                return new EngineAsked(false, null);
-            }
+                if (waited >= take)
+                {
+                    Withdraw(request.Id, requestPath);
+                    return new EngineAsked(false, null);
+                }
 
-            await Task.Delay(step, cancellationToken).ConfigureAwait(false);
+                await Task.Delay(step, cancellationToken).ConfigureAwait(false);
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            Withdraw(request.Id, requestPath);
+            throw;
         }
 
         taken?.Invoke();

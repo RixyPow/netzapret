@@ -36,9 +36,15 @@ export default {
       return json({ ok: false, error: "Слишком много отправок подряд — попробуйте через 10 минут." }, 429);
     }
 
-    const contentLength = Number(request.headers.get("content-length") || "0");
-    if (contentLength > MAX_ARCHIVE_BYTES + 64 * 1024) {
-      return json({ ok: false, error: "Архив слишком большой (лимит 10 МБ)." }, 413);
+    const rawContentLength = request.headers.get("content-length");
+    if (rawContentLength !== null) {
+      const contentLength = Number(rawContentLength);
+      if (!Number.isFinite(contentLength) || contentLength < 0) {
+        return json({ ok: false, error: "Некорректный заголовок Content-Length." }, 400);
+      }
+      if (contentLength > MAX_ARCHIVE_BYTES + 64 * 1024) {
+        return json({ ok: false, error: "Архив слишком большой (лимит 10 МБ)." }, 413);
+      }
     }
 
     let form;
@@ -67,8 +73,9 @@ export default {
     }
 
     const bytes = new Uint8Array(await file.arrayBuffer());
-    if (bytes[0] !== 0x50 || bytes[1] !== 0x4b || bytes[2] !== 0x03 || bytes[3] !== 0x04) {
-      return json({ ok: false, error: "Файл отчёта должен быть ZIP-архивом." }, 400);
+    if (bytes.length < 22 || bytes[0] !== 0x50 || bytes[1] !== 0x4b || bytes[2] !== 0x03 || bytes[3] !== 0x04
+        || !hasZipEocd(bytes)) {
+      return json({ ok: false, error: "Файл отчёта должен быть целым ZIP-архивом." }, 400);
     }
 
     const contact = clamp(form.get("contact"), MAX_CONTACT_CHARS);
@@ -94,22 +101,39 @@ export default {
     const fitsInCaption = fullText.length <= 1024;
     const caption = fitsInCaption ? fullText : `${headerLines.join("\n")}\n\n<i>Полное описание — следующим сообщением.</i>`;
 
+    const threadIdRaw = env.TELEGRAM_THREAD_ID ? Number(env.TELEGRAM_THREAD_ID) : null;
+    const threadId = Number.isInteger(threadIdRaw) && threadIdRaw > 0 ? threadIdRaw : null;
+
     const tgForm = new FormData();
     tgForm.append("chat_id", env.TELEGRAM_CHAT_ID);
-    if (env.TELEGRAM_THREAD_ID) {
-      tgForm.append("message_thread_id", env.TELEGRAM_THREAD_ID);
+    if (threadId !== null) {
+      tgForm.append("message_thread_id", String(threadId));
     }
     tgForm.append("parse_mode", "HTML");
     tgForm.append("caption", caption);
     tgForm.append("document", new Blob([bytes], { type: "application/zip" }), safeName);
 
-    const sendDoc = await fetch(`https://api.telegram.org/bot${env.TELEGRAM_BOT_TOKEN}/sendDocument`, {
-      method: "POST",
-      body: tgForm,
-    });
+    let sendDoc;
+    try {
+      sendDoc = await fetch(`https://api.telegram.org/bot${env.TELEGRAM_BOT_TOKEN}/sendDocument`, {
+        method: "POST",
+        body: tgForm,
+      });
+    } catch {
+      return json({ ok: false, error: "Сбой соединения с Telegram API." }, 502);
+    }
 
     if (!sendDoc.ok) {
       return json({ ok: false, error: "Не удалось передать отчёт в Telegram." }, 502);
+    }
+
+    try {
+      const docBody = await sendDoc.json();
+      if (!docBody || docBody.ok !== true) {
+        return json({ ok: false, error: "Telegram API отклонил отправку файла отчёта." }, 502);
+      }
+    } catch {
+      return json({ ok: false, error: "Некорректный ответ Telegram API." }, 502);
     }
 
     if (!fitsInCaption) {
@@ -118,15 +142,22 @@ export default {
         parse_mode: "HTML",
         text: `<b>Описание к ${escapeHtml(ticketId)}:</b>\n${escapeHtml(description)}`,
       };
-      if (env.TELEGRAM_THREAD_ID) {
-        msgPayload.message_thread_id = Number(env.TELEGRAM_THREAD_ID);
+      if (threadId !== null) {
+        msgPayload.message_thread_id = threadId;
       }
 
-      await fetch(`https://api.telegram.org/bot${env.TELEGRAM_BOT_TOKEN}/sendMessage`, {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify(msgPayload),
-      });
+      try {
+        const sendMsg = await fetch(`https://api.telegram.org/bot${env.TELEGRAM_BOT_TOKEN}/sendMessage`, {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify(msgPayload),
+        });
+        if (!sendMsg.ok) {
+          return json({ ok: true, id: ticketId, warning: "Полное описание не доставлено отдельным сообщением." }, 200);
+        }
+      } catch {
+        return json({ ok: true, id: ticketId, warning: "Полное описание не доставлено отдельным сообщением." }, 200);
+      }
     }
 
     return json({ ok: true, id: ticketId }, 200);
@@ -171,11 +202,25 @@ function makeTicketId() {
   return `NZ-${hex}`;
 }
 
+function hasZipEocd(bytes) {
+  // End of Central Directory (PK\x05\x06) находится в последних 65557 байтах ZIP-файла.
+  const minPos = Math.max(0, bytes.length - 65557);
+  for (let i = bytes.length - 22; i >= minPos; i--) {
+    if (bytes[i] === 0x50 && bytes[i + 1] === 0x4b && bytes[i + 2] === 0x05 && bytes[i + 3] === 0x06) {
+      return true;
+    }
+  }
+  return false;
+}
+
 function sanitizeFilename(name, ticketId) {
   const base = String(name || "")
     .replace(/[^a-zA-Z0-9._-]/g, "_")
+    .replace(/^\.+/, "")
     .slice(0, 80);
-  return base.toLowerCase().endsWith(".zip") ? base : `netzapret-report-${ticketId}.zip`;
+  return base.length > 4 && base.toLowerCase().endsWith(".zip")
+    ? base
+    : `netzapret-report-${ticketId}.zip`;
 }
 
 function clamp(value, max) {

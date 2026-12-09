@@ -95,7 +95,8 @@ int Status()
 
     // Через какой сервер туннель ходит прямо сейчас — у самого движка,
     // а не из настроек: они говорят «авто», а движок мог держаться другого.
-    if (state.IsSupervisorAlive() && state.Services.Any(s => s.Name == "sing-box"))
+    if (state.IsSupervisorAlive()
+        && state.Services.Any(s => s.Name == "sing-box" && s.Health is ServiceHealth.Healthy or ServiceHealth.Degraded))
     {
         var (server, automatic) = NetZapret.Proxy.TunnelStatus.CurrentExitAsync(CancellationToken.None)
             .GetAwaiter().GetResult();
@@ -523,8 +524,29 @@ async Task<int> Catalog()
     var records = zapret.AllRecords();
     Console.WriteLine($"записей в каталоге Zapret: {records.Count}; проверяю каждую…");
 
-    var result = await NetZapret.Proxy.CatalogSnapshot.BuildAsync(
-        records, new Progress<string>(Console.WriteLine), CancellationToken.None);
+    using var cts = new CancellationTokenSource();
+    ConsoleCancelEventHandler onCancel = (_, e) =>
+    {
+        e.Cancel = true;
+        cts.Cancel();
+    };
+    Console.CancelKeyPress += onCancel;
+
+    NetZapret.Proxy.CatalogSnapshotResult result;
+    try
+    {
+        result = await NetZapret.Proxy.CatalogSnapshot.BuildAsync(
+            records, new SyncProgress(Console.WriteLine), cts.Token);
+    }
+    catch (OperationCanceledException)
+    {
+        Console.WriteLine("прервано пользователем.");
+        return 130;
+    }
+    finally
+    {
+        Console.CancelKeyPress -= onCancel;
+    }
 
     OwnCatalog.WriteSnapshot(
         OwnCatalog.SnapshotPath,

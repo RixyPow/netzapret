@@ -74,7 +74,10 @@ public static class TgWsProxyKeeper
             };
 
             if (service.ValidatePrerequisites() is not null)
+            {
+                service.Dispose();
                 return;
+            }
 
             // LogPath = null: свой журнал службы уже идёт в runtime\tg-ws-proxy.log,
             // а общий RollingLog на supervisor.log пересекался бы с SharedLogWriter (02.12).

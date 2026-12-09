@@ -183,7 +183,7 @@ internal static class StartupSweep
     private static bool EngineRunning() =>
         SupervisorState.Load(SupervisorState.DefaultPath) is { } state
         && state.IsSupervisorAlive()
-        && state.Services.Any(s => s.Name == "sing-box");
+        && state.Services.Any(s => s.Name == "sing-box" && s.Health is ServiceHealth.Healthy or ServiceHealth.Degraded);
 
     /// <summary>Надзор жив, а движок туннеля ещё не дошёл до итогового состояния — поднимается.</summary>
     private static bool Starting()

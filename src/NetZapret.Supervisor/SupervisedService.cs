@@ -1191,7 +1191,12 @@ public sealed class SingBoxService : SupervisedService
     /// Срок ответа короткий намеренно: движок отвечает по петле, и ждать
     /// его сорок секунд — значит задержать весь цикл присмотра на столько же.
     /// </remarks>
-    private static readonly HttpClient Talk = new() { Timeout = TimeSpan.FromSeconds(15) };
+    private static readonly HttpClient Talk = new(new SocketsHttpHandler
+    {
+        UseProxy = false,
+        PooledConnectionLifetime = TimeSpan.FromMinutes(2),
+    })
+    { Timeout = TimeSpan.FromSeconds(15) };
 
     /// <summary>
     /// Упал ли sing-box из-за застрявшего в памяти ядра драйвера Wintun (Code 38):
@@ -1499,6 +1504,17 @@ public sealed class SingBoxService : SupervisedService
                     "Пересоберите конфиг командой config.");
             }
 
+            if (DnsWatched)
+            {
+                if (!_directDnsMeasured || ++_checkCounter % _trafficCheckEvery == 0)
+                {
+                    _directDnsMeasured = true;
+                    await MeasureDirectDnsAsync(cancellationToken);
+                }
+
+                await ApplyDnsPathAsync(true, cancellationToken);
+            }
+
             return ServiceCheck.Healthy;
         }
 
@@ -1663,6 +1679,8 @@ public sealed class SingBoxService : SupervisedService
     /// второй sing-box, а учётная запись MASQUE лежит в кэше работающего,
     /// и файл занят им же.
     /// </remarks>
+    private int _returnPicking;
+
     private async Task<bool> ExitsAliveAsync(CancellationToken cancellationToken)
     {
         using var api = new ClashApi($"127.0.0.1:{_healthPort}", Talk, EngineKeys.Current(_configPath));
@@ -1687,6 +1705,17 @@ public sealed class SingBoxService : SupervisedService
             }
         }
 
+        // Если фоновый подбор уже нашёл живой выход — перепроверяем его и снимаем обход.
+        if (_returnTo is { } found && found != _preferredExit)
+        {
+            var recheck = await api.MeasureAsync(found, _watchUrl, CheckTimeout, cancellationToken);
+            Record(found, recheck);
+            if (recheck is not null)
+                return true;
+
+            _returnTo = null;
+        }
+
         // В обходе селектор стоит на direct — меряем автоподбор, а не его.
         if (await api.MeasureAsync(LatencyGroup, _watchUrl, CheckTimeout, cancellationToken) is not null)
         {
@@ -1694,14 +1723,46 @@ public sealed class SingBoxService : SupervisedService
             return true;
         }
 
-        // Выбранный автоподбором молчит — ищем живого по одному. Найден —
-        // обход снимется, и селектор встанет прямо на него (_returnTo).
-        _returnTo = await PickOneByOneAsync(api, cancellationToken, notifyNoLive: true);
-        return _returnTo is not null;
+        // Выбранный автоподбором молчит — ищем живого по одному в фоне, чтобы не
+        // замораживать весь цикл ProcessSupervisor на 2–3 минуты на мёртвой подписке.
+        StartReturnPick();
+        return false;
+    }
+
+    private void StartReturnPick()
+    {
+        if (Interlocked.Exchange(ref _returnPicking, 1) != 0)
+            return;
+
+        int run = _run;
+        var stop = CurrentRunToken();
+
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                using var api = new ClashApi($"127.0.0.1:{_healthPort}", Talk, EngineKeys.Current(_configPath));
+                var found = await PickOneByOneAsync(api, stop, notifyNoLive: true);
+
+                if (run == _run && !stop.IsCancellationRequested && _bypass.Engaged && found is not null)
+                    _returnTo = found;
+            }
+            catch (Exception)
+            {
+            }
+            finally
+            {
+                if (run == _run)
+                    Interlocked.Exchange(ref _returnPicking, 0);
+            }
+        }, CancellationToken.None);
     }
 
     /// <summary>Куда вернуть трафик при выходе из обхода; <c>null</c> — в автоподбор.</summary>
-    private string? _returnTo;
+    private volatile string? _returnTo;
+
+    /// <summary>Сериализует поочерёдный перебор серверов, чтобы пулы и фон не били продавцов залпом.</summary>
+    private readonly SemaphoreSlim _pickGate = new(1, 1);
 
     /// <summary>Сколько ждать ответа одной проверки — как наблюдатель Xray у Trust в Happ.</summary>
     private static readonly TimeSpan CheckTimeout = TimeSpan.FromSeconds(3);
@@ -1748,42 +1809,84 @@ public sealed class SingBoxService : SupervisedService
         if (!PhysicalNetwork.Up())
             return null;
 
-        int run = _run;
-        var members = await api.MembersAsync(group, cancellationToken);
+        await _pickGate.WaitAsync(cancellationToken);
 
-        if (members is null) return null;
-        if (members.Count == 0)
+        var batch = new List<(string Tag, TimeSpan? Delay, DateTimeOffset At)>();
+
+        try
         {
+            if (!PhysicalNetwork.Up())
+                return null;
+
+            int run = _run;
+            var members = await api.MembersAsync(group, cancellationToken);
+
+            if (members is null) return null;
+            if (members.Count == 0)
+            {
+                if (notifyNoLive && run == _run) RequestSubscriptionRefresh();
+                return null;
+            }
+
+            // Первый ответивший, в порядке последних замеров, — а не лучший из
+            // всех. Владелец 29.09: «туннель очень долго переключается при смерти
+            // сервера». Перебор всех по 3 с — до полуминуты без сети сверх
+            // полуминуты ожидания проверки; в порядке замеров первый живой
+            // обычно и есть быстрейший, и находится за секунды.
+            //
+            // Мигающие — после стабильных (27.10): до того их не было в группе вовсе.
+            var ordered = ServerHealthCache.Load()
+                .PickOrder(members.Where(tag => tag != except), _stableFirst);
+
+            foreach (var tag in ordered)
+            {
+                var delay = await api.MeasureAsync(tag, _watchUrl, CheckTimeout, cancellationToken);
+                batch.Add((tag, delay, DateTimeOffset.Now));
+
+                if (delay is not null)
+                    return tag;
+
+                // Сеть пропала посреди перебора — остальных проверять незачем.
+                if (!PhysicalNetwork.Up())
+                    return null;
+            }
+
+            cancellationToken.ThrowIfCancellationRequested();
             if (notifyNoLive && run == _run) RequestSubscriptionRefresh();
             return null;
         }
-
-        // Первый ответивший, в порядке последних замеров, — а не лучший из
-        // всех. Владелец 29.09: «туннель очень долго переключается при смерти
-        // сервера». Перебор всех по 3 с — до полуминуты без сети сверх
-        // полуминуты ожидания проверки; в порядке замеров первый живой
-        // обычно и есть быстрейший, и находится за секунды.
-        //
-        // Мигающие — после стабильных (27.10): до того их не было в группе вовсе.
-        var ordered = ServerHealthCache.Load()
-            .PickOrder(members.Where(tag => tag != except), _stableFirst);
-
-        foreach (var tag in ordered)
+        finally
         {
-            var delay = await api.MeasureAsync(tag, _watchUrl, CheckTimeout, cancellationToken);
-            Record(tag, delay);
+            if (batch.Count > 0)
+                RecordBatch(batch);
 
-            if (delay is not null)
-                return tag;
-
-            // Сеть пропала посреди перебора — остальных проверять незачем.
-            if (!PhysicalNetwork.Up())
-                return null;
+            _pickGate.Release();
         }
+    }
 
-        cancellationToken.ThrowIfCancellationRequested();
-        if (notifyNoLive && run == _run) RequestSubscriptionRefresh();
-        return null;
+    private static void RecordBatch(IReadOnlyList<(string Tag, TimeSpan? Delay, DateTimeOffset At)> items)
+    {
+        try
+        {
+            var cache = ServerHealthCache.Load();
+
+            foreach (var (tag, delay, at) in items)
+            {
+                cache.Set(new ServerHealth
+                {
+                    Tag = tag,
+                    Success = delay is not null,
+                    LatencyMs = delay?.TotalMilliseconds,
+                    CheckedAt = at,
+                });
+            }
+
+            cache.Save();
+        }
+        catch (Exception)
+        {
+            // Замер не записался — надзору до этого дела нет.
+        }
     }
 
     /// <summary>
@@ -1946,7 +2049,7 @@ public sealed class SingBoxService : SupervisedService
     /// <param name="promise">Что добавить к записи о замене.</param>
     private void StartPick(string why, string? except = null, string promise = "")
     {
-        if (Interlocked.Exchange(ref _picking, 1) != 0)
+        if (_bypass.Engaged || Interlocked.Exchange(ref _picking, 1) != 0)
             return;
 
         int run = _run;
@@ -1959,9 +2062,14 @@ public sealed class SingBoxService : SupervisedService
                 using var api = new ClashApi($"127.0.0.1:{_healthPort}", Talk, EngineKeys.Current(_configPath));
                 var best = await PickOneByOneAsync(api, stop, except, notifyNoLive: true);
 
-                // Пока искали, движок могли перезапустить — тогда не наше дело.
-                if (run != _run || stop.IsCancellationRequested)
+                // Пока искали, движок могли перезапустить либо включить обход на direct —
+                // тогда перебивать селектор нельзя (обход сам вернёт выход через _returnTo).
+                if (run != _run || stop.IsCancellationRequested || _bypass.Engaged)
+                {
+                    if (run == _run && !stop.IsCancellationRequested && _bypass.Engaged && best is not null)
+                        _returnTo = best;
                     return;
+                }
 
                 if (best is not null && await SelectMirroredAsync(api, SelectorGroup, best, stop))
                     Note($"{why} — поставлен «{best}», первый ответивший при проверке по одному.{promise}");
@@ -2337,10 +2445,16 @@ public sealed class SingBoxService : SupervisedService
                 using var api = new ClashApi($"127.0.0.1:{_healthPort}", Talk, EngineKeys.Current(_configPath));
 
                 // Закреплённый — первым: вернуть пул на выбор человека, а не на замену.
-                var best = returning && pool.PinnedPlaced && pool.Pinned is { } pinned
-                    && await api.MeasureAsync(pinned, _watchUrl, CheckTimeout, stop) is not null
-                        ? pinned
-                        : await PickOneByOneAsync(api, stop, except, group: pool.Latency);
+                string? best = null;
+                if (returning && pool.PinnedPlaced && pool.Pinned is { } pinned)
+                {
+                    var pinnedDelay = await api.MeasureAsync(pinned, _watchUrl, CheckTimeout, stop);
+                    Record(pinned, pinnedDelay);
+                    if (pinnedDelay is not null)
+                        best = pinned;
+                }
+
+                best ??= await PickOneByOneAsync(api, stop, except, group: pool.Latency);
 
                 if (run != _run || stop.IsCancellationRequested)
                     return;
@@ -2364,16 +2478,19 @@ public sealed class SingBoxService : SupervisedService
                 if (returning || pool.SilenceNoted)
                     return;
 
-                pool.SilenceNoted = true;
-
-                if (_deadPoolToDefault && await SelectMirroredAsync(api, pool.Selector, SelectorGroup, stop))
+                if (_deadPoolToDefault)
                 {
+                    if (!await SelectMirroredAsync(api, pool.Selector, SelectorGroup, stop))
+                        return;
+
+                    pool.SilenceNoted = true;
                     pool.Fallen = true;
                     Note($"пул «{pool.Pool.Name}»: ни один сервер не ответил — его маршруты уведены в пул "
                         + "по умолчанию. Вернём, как только пул ответит.");
                 }
                 else
                 {
+                    pool.SilenceNoted = true;
                     Note($"пул «{pool.Pool.Name}»: ни один сервер не ответил — ждём, как велит настройка; "
                         + "его маршруты пока не открываются.");
                 }
@@ -2497,8 +2614,14 @@ public sealed class SingBoxService : SupervisedService
                     using var attempt = CancellationTokenSource.CreateLinkedTokenSource(budget.Token);
                     attempt.CancelAfter(TrafficProbeTimeout);
 
-                    using var response = await http.GetAsync(
-                        url,
+                    using var request = new HttpRequestMessage(HttpMethod.Get, url);
+                    // Запрещаем переиспользование keep-alive сокета: после смены выхода
+                    // или выхода из обхода (direct → VPN) старый сокет продолжал бы идти
+                    // старым маршрутом и выдавать ложный «живой» ответ.
+                    request.Headers.ConnectionClose = true;
+
+                    using var response = await http.SendAsync(
+                        request,
                         HttpCompletionOption.ResponseHeadersRead,
                         attempt.Token).ConfigureAwait(false);
 

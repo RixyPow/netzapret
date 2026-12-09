@@ -1,6 +1,6 @@
+using System.Buffers;
 using System.Collections.Concurrent;
 using System.Runtime.InteropServices;
-using System.Text;
 
 namespace NetZapret.Etw;
 
@@ -73,17 +73,19 @@ public sealed class ProcessImageResolver
         if (handle == IntPtr.Zero)
             return null;
 
+        var buffer = ArrayPool<char>.Shared.Rent(1024);
+
         try
         {
-            var buffer = new StringBuilder(1024);
-            int size = buffer.Capacity;
+            int size = buffer.Length;
 
             return QueryFullProcessImageNameW(handle, 0, buffer, ref size)
-                ? buffer.ToString()
+                ? new string(buffer, 0, size)
                 : null;
         }
         finally
         {
+            ArrayPool<char>.Shared.Return(buffer);
             CloseHandle(handle);
         }
     }
@@ -93,7 +95,7 @@ public sealed class ProcessImageResolver
 
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true, ExactSpelling = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
-    private static extern bool QueryFullProcessImageNameW(IntPtr process, uint flags, StringBuilder exeName, ref int size);
+    private static extern bool QueryFullProcessImageNameW(IntPtr process, uint flags, [Out] char[] exeName, ref int size);
 
     [DllImport("kernel32.dll", SetLastError = true, ExactSpelling = true)]
     [return: MarshalAs(UnmanagedType.Bool)]

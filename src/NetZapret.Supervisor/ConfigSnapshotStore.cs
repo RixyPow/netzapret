@@ -172,14 +172,21 @@ public sealed class ConfigSnapshotStore : IDisposable
                 return;
             }
 
+            bool shouldRestore = false;
             lock (_sync)
             {
-                if (!ReferenceEquals(_rollbackTimerCts, nextCts))
-                    return;
-
-                _pending = null;
-                _rollbackTimerCts = null;
+                if (!_disposed && ReferenceEquals(_rollbackTimerCts, nextCts))
+                {
+                    _pending = null;
+                    _rollbackTimerCts = null;
+                    shouldRestore = true;
+                }
             }
+
+            if (!shouldRestore)
+                return;
+
+            nextCts.Dispose();
 
             if (TryRestore(snapshotId, out var meta, out var err) && meta is not null)
             {

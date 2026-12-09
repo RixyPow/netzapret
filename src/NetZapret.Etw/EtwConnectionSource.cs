@@ -62,7 +62,10 @@ public sealed class EtwConnectionSource : IConnectionEventSource
     private readonly EtwConnectionSourceOptions _options;
     private readonly ProcessImageResolver _imageResolver;
     private readonly Channel<ConnectionEvent> _channel;
-    private readonly ConcurrentDictionary<UdpKey, DateTime> _recentUdp = new();
+    // Доступ только из одного потока насоса ETW (_pumpThread): обычный Dictionary
+    // быстрее ConcurrentDictionary и не выделяет узлы на каждую UDP-датаграмму.
+    private readonly Dictionary<UdpKey, DateTime> _recentUdp = new();
+    private readonly List<UdpKey> _staleUdp = [];
     private readonly DnsNameCache _dnsNames = new();
 
     private const int MaxRecentUdp = 50_000;
@@ -369,12 +372,18 @@ public sealed class EtwConnectionSource : IConnectionEventSource
         if (now - _lastPruneUtc > _options.UdpDeduplicationWindow || _recentUdp.Count > MaxRecentUdp)
         {
             _lastPruneUtc = now;
+            _staleUdp.Clear();
 
             foreach (var (staleKey, staleTime) in _recentUdp)
             {
                 if (now - staleTime >= _options.UdpDeduplicationWindow)
-                    _recentUdp.TryRemove(new KeyValuePair<UdpKey, DateTime>(staleKey, staleTime));
+                    _staleUdp.Add(staleKey);
             }
+
+            foreach (var staleKey in _staleUdp)
+                _recentUdp.Remove(staleKey);
+
+            _staleUdp.Clear();
 
             if (_recentUdp.Count > MaxRecentUdp)
                 _recentUdp.Clear();

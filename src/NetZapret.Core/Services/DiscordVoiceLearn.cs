@@ -318,13 +318,40 @@ public sealed class LogTail
 
     public string ReadNew(IEnumerable<string> paths)
     {
+        var list = paths as IList<string> ?? paths.ToList();
         var text = new StringBuilder();
 
-        foreach (var path in paths)
+        // Убираем пути удалённых/устаревших журналов (у Roblox каждый запуск — новый файл),
+        // чтобы словарь не рос неделями.
+        if (_read.Count > 0)
+        {
+            var current = new HashSet<string>(list, StringComparer.OrdinalIgnoreCase);
+            List<string>? stale = null;
+
+            foreach (var key in _read.Keys)
+            {
+                if (!current.Contains(key))
+                    (stale ??= []).Add(key);
+            }
+
+            if (stale is not null)
+            {
+                foreach (var key in stale)
+                    _read.Remove(key);
+            }
+        }
+
+        foreach (var path in list)
         {
             try
             {
-                if (!File.Exists(path))
+                var info = new FileInfo(path);
+                if (!info.Exists)
+                    continue;
+
+                // Быстрая проверка длины до открытия FileStream: если журнал не вырос,
+                // не открываем дескриптор на каждом круге опроса.
+                if (_read.TryGetValue(path, out var known) && info.Length == known)
                     continue;
 
                 // Discord держит файл открытым на запись — читаем, не мешая ему.

@@ -186,8 +186,19 @@ internal static class SupervisorHost
         return apps;
     }
 
-    private static (System.Net.IPAddress V4, System.Net.IPAddress? V6) TunAddresses(AppSettings settings)
+    private static (System.Net.IPAddress V4, System.Net.IPAddress? V6) TunAddresses(AppSettings settings, string? configPath = null)
     {
+        if (!string.IsNullOrWhiteSpace(configPath))
+        {
+            var actual = TunnelEndpoints.TunAddresses(configPath);
+            var actualV4 = actual.FirstOrDefault(a => a.AddressFamily == System.Net.Sockets.AddressFamily.InterNetwork);
+            if (actualV4 is not null)
+            {
+                var actualV6 = actual.FirstOrDefault(a => a.AddressFamily == System.Net.Sockets.AddressFamily.InterNetworkV6);
+                return (actualV4, actualV6);
+            }
+        }
+
         var tun = new SingBoxOptions();
         var v4 = System.Net.IPAddress.Parse(tun.TunAddress.Split('/')[0]);
         var v6 = NetZapret.Core.Diagnostics.WindowsIpv6.Effective(settings.TunnelIpv6)
@@ -214,7 +225,7 @@ internal static class SupervisorHost
         if (Engines.FindSingBox() is not { } singBox)
             return null;
 
-        var (v4, v6) = TunAddresses(settings);
+        var (v4, v6) = TunAddresses(settings, options.ProxyConfig);
 
         try
         {
@@ -236,6 +247,7 @@ internal static class SupervisorHost
     /// </summary>
     private sealed class DnsGuardKeeper : IDisposable
     {
+        private readonly object _sync = new();
         private readonly IReadOnlyList<KillSwitchRule> _rules;
         private KillSwitch? _active;
         private bool _disposed;
@@ -254,7 +266,7 @@ internal static class SupervisorHost
             if (Engines.FindSingBox() is not { } singBox)
                 return null;
 
-            var (v4, v6) = TunAddresses(settings);
+            var (v4, v6) = TunAddresses(settings, options.ProxyConfig);
             var keeper = new DnsGuardKeeper(KillSwitch.PlanDns(WfpAllowedApps(singBox, extraAllowedApps), v4, v6));
             keeper.Engage(initial: true);
             return keeper;
@@ -262,24 +274,40 @@ internal static class SupervisorHost
 
         public void OnHealthChanged(SupervisedService service, ServiceHealth health)
         {
-            if (_disposed || (service.Name != "sing-box" && service.Name != DnsEngine.ServiceName))
+            if (service.Name != "sing-box" && service.Name != DnsEngine.ServiceName)
                 return;
 
-            if (health is ServiceHealth.Dead or ServiceHealth.Faulted)
+            lock (_sync)
             {
-                if (Interlocked.Exchange(ref _active, null) is { } was)
+                if (_disposed)
+                    return;
+
+                if (health is ServiceHealth.Dead or ServiceHealth.Faulted or ServiceHealth.Stopped)
                 {
-                    was.Dispose();
-                    Console.WriteLine($"Защита DNS: {service.Name} не работает — блок порта 53 снят, чтобы не запирать сеть.");
+                    if (_active is { } was)
+                    {
+                        _active = null;
+                        was.Dispose();
+                        Console.WriteLine($"Защита DNS: {service.Name} не работает — блок порта 53 снят, чтобы не запирать сеть.");
+                    }
                 }
-            }
-            else if (health is ServiceHealth.Healthy or ServiceHealth.Degraded && _active is null)
-            {
-                Engage(initial: false);
+                else if (health is ServiceHealth.Healthy or ServiceHealth.Degraded && _active is null)
+                {
+                    EngageLocked(initial: false);
+                }
             }
         }
 
         private void Engage(bool initial)
+        {
+            lock (_sync)
+            {
+                if (!_disposed && _active is null)
+                    EngageLocked(initial);
+            }
+        }
+
+        private void EngageLocked(bool initial)
         {
             try
             {
@@ -296,8 +324,15 @@ internal static class SupervisorHost
 
         public void Dispose()
         {
-            _disposed = true;
-            Interlocked.Exchange(ref _active, null)?.Dispose();
+            KillSwitch? toDispose;
+            lock (_sync)
+            {
+                _disposed = true;
+                toDispose = _active;
+                _active = null;
+            }
+
+            toDispose?.Dispose();
         }
     }
 
@@ -343,7 +378,9 @@ internal static class SupervisorHost
                     $"Перенимаю у супервизора PID {existing.SupervisorProcessId}: "
                     + "двум сразу нельзя, они дерутся за TUN и WinDivert.");
 
-                await StopAsync(CancellationToken.None);
+                // При перехвате следом сразу запускается наш winws2 — драйвер WinDivert
+                // не выгружаем (unloadDriver: false), чтобы под Riot Vanguard не словить код 2.
+                await StopAsync(CancellationToken.None, unloadDriver: false);
                 tookOver = true;
 
                 // Ждём, пока он вправду уйдёт: стартовать поверх умирающего
@@ -353,10 +390,6 @@ internal static class SupervisorHost
 
                 existing = SupervisorState.Load(statePath);
             }
-
-            // Состояние от убитого процесса мешает: чистим, раз владелец мёртв.
-            if (existing is not null)
-                SupervisorState.Clear(statePath);
 
             // Замок — на всю жизнь супервизора (SupervisorLock). Файл состояния
             // появляется, лишь когда движки подняты, и супервизор, стартовавший
@@ -368,6 +401,11 @@ internal static class SupervisorHost
                 Console.Error.WriteLine("Прежний супервизор не уступил замок за 15 с — второй не запускаю.");
                 return 2;
             }
+
+            // Состояние от убитого процесса чистим строго ПОСЛЕ захвата замка:
+            // иначе отклонённый второй супервизор стёр бы state живого владельца.
+            if (existing is not null || File.Exists(statePath))
+                SupervisorState.Clear(statePath);
 
             NetZapret.Core.Mods.ModContent.Disabled = options.NoMods;
             var modHost = new Mods.SupervisorModHost();
@@ -690,7 +728,7 @@ internal static class SupervisorHost
             {
                 try
                 {
-                    await process.WaitForExitAsync(cancellationToken).WaitAsync(TimeSpan.FromSeconds(8), cancellationToken);
+                    await process.WaitForExitAsync(cancellationToken).WaitAsync(TimeSpan.FromSeconds(12), cancellationToken);
                     return;
                 }
                 catch (TimeoutException)
@@ -946,7 +984,7 @@ internal static class SupervisorHost
 
         // Подделки, выбранные у секций в «Десинке» (FakeChoice, №51): пресет по имени
         // файла — так же его называет выбор пресета (ZapretPaths.FindPreset).
-        int swapped = FakeChoice.Apply(built, Path.GetFileNameWithoutExtension(presetPath), settings.FakeSwaps);
+        int swapped = FakeChoice.Apply(built, Path.GetFileNameWithoutExtension(presetPath), settings.FakeSwaps, paths.Root);
 
         // Хуки аргументов winws2 от модов (ISupervisorMod.ConfigureWinws).
         modHost.ConfigureWinws(built, preset.Name, paths.Root);

@@ -60,8 +60,11 @@ public static class AutostartTask
     {
         try
         {
-            Encoding.RegisterProvider(System.Text.CodePagesEncodingProvider.Instance);
-            return Encoding.GetEncoding(Console.OutputEncoding.CodePage == 65001 ? 866 : Console.OutputEncoding.CodePage);
+            Encoding.RegisterProvider(CodePagesEncodingProvider.Instance);
+            int cp = Console.OutputEncoding.CodePage == 65001
+                ? System.Globalization.CultureInfo.CurrentCulture.TextInfo.OEMCodePage
+                : Console.OutputEncoding.CodePage;
+            return Encoding.GetEncoding(cp > 0 ? cp : 866);
         }
         catch (Exception)
         {

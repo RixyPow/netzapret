@@ -345,8 +345,11 @@ public static class Doctor
             var state = context is not null ? context.State : SupervisorState.Load(SupervisorState.DefaultPath);
             bool alive = context is not null ? context.SupervisorAlive : state is not null && state.IsSupervisorAlive();
 
-            if (state is null || !alive || !state.Services.Any(s => s.Name == "sing-box"))
+            if (state is null || !alive
+                || !state.Services.Any(s => s.Name == "sing-box" && s.Health is ServiceHealth.Healthy or ServiceHealth.Degraded))
+            {
                 return [];
+            }
 
             var config = settings.ProxyConfigPath;
             var fake = TunnelEndpoints.FakeRanges(config);
@@ -356,7 +359,7 @@ public static class Doctor
                 return [];
 
             var resolvers = context?.Resolvers ?? SystemResolvers.Discover();
-            var missed = TunnelNameCheck.Outside(resolvers, routes);
+            var missed = SystemResolvers.MissedByConfig(config, () => resolvers);
             var linkLocal = resolvers.Where(TunnelNameCheck.IsLinkLocal).ToList();
 
             if (missed.Count > 0)
@@ -658,7 +661,9 @@ public static class Doctor
                 ? Ok("Подписка задана.")
                 : settings.KeysEnabled
                     ? Ok("Подписки нет, выход — отдельные ключи.")
-                    : Bad("Ни подписки, ни ключей, ни WARP, а режим требует туннеля: серверов нет."));
+                    : Core.Mods.ModContent.HasActiveTunnelExits()
+                        ? Ok("Выход туннеля задан активным модом.")
+                        : Bad("Ни подписки, ни ключей, ни WARP, а режим требует туннеля: серверов нет."));
 
         var path = settings.ProxyConfigPath;
 
@@ -843,16 +848,20 @@ public static class Doctor
     {
         try
         {
-            var ours = state?.Services
+            var tgState = SupervisorState.Load(TgWsProxyKeeper.StatePath);
+            var tgAlive = tgState is not null && tgState.IsSupervisorAlive();
+
+            var ours = (state?.Services ?? [])
+                .Concat(tgAlive ? tgState!.Services : [])
                 .Select(s => s.ProcessId)
                 .Where(id => id is not null)
                 .Select(id => id!.Value)
-                .ToHashSet() ?? [];
+                .ToHashSet();
 
             var strays = new List<string>();
             bool anySingBox = false;
 
-            foreach (var name in new[] { "sing-box", "winws2", "winws" })
+            foreach (var name in new[] { "sing-box", "winws2", "winws", "dnscrypt-proxy", "tg-ws-proxy" })
             {
                 var processes = System.Diagnostics.Process.GetProcessesByName(name);
                 try

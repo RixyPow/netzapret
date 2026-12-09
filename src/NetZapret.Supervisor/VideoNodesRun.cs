@@ -23,7 +23,9 @@ public static class VideoNodesRun
     {
         var state = SupervisorState.Load(SupervisorState.DefaultPath);
         bool engines = state is not null && state.IsSupervisorAlive();
-        var winws = engines ? state!.Services.FirstOrDefault(s => s.Name == "winws2") : null;
+        var winws = engines
+            ? state!.Services.FirstOrDefault(s => s.Name == "winws2" && s.Health is ServiceHealth.Healthy or ServiceHealth.Degraded)
+            : null;
 
         // Пробы идут через физический адаптер, мимо туннеля, а аварийный
         // выключатель туда не пускает ничего: вышло бы «узлы закрыты» про сеть,
