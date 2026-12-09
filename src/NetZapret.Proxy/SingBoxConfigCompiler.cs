@@ -284,7 +284,8 @@ public sealed class SingBoxOptions
 
     /// <summary>Есть ли в этом конфиге запасной резолвер (<see cref="DnsSpareTag"/>).</summary>
     internal bool DnsSpareStep =>
-        DnsSpare is { TlsAddress: { } address, TlsName: not null } && !DnsThroughTunnel
+        !RouterDns && !IsLocalDnsUpstream
+        && DnsSpare is { TlsAddress: { } address, TlsName: not null } && !DnsThroughTunnel
         && !string.Equals(address, DnsServer, StringComparison.Ordinal);
 
     /// <summary>
@@ -1245,7 +1246,15 @@ public sealed class SingBoxConfigCompiler
 
             if (useFakeIp && options.Scope != TunnelScope.ProxyOnly && haveServers
                 && ruleSet.Operating is OperatingMode.ProxyAll or OperatingMode.ProxyStrict)
+            {
                 rules.Add(new JsonObject { ["query_type"] = new JsonArray { "A", "AAAA" }, ["server"] = "fake" });
+                rules.Add(new JsonObject
+                {
+                    ["query_type"] = new JsonArray { "HTTPS", "SVCB" },
+                    ["action"] = "predefined",
+                    ["rcode"] = "NOERROR",
+                });
+            }
         }
         else if (options.Scope == TunnelScope.ProxyOnly && ruleSet.Operating == OperatingMode.Selective)
         {
@@ -1283,6 +1292,18 @@ public sealed class SingBoxConfigCompiler
                     ["query_type"] = new JsonArray { "A", "AAAA" },
                     ["server"] = "fake",
                 });
+
+                // Подавляем HTTPS/SVCB для FakeIP-доменов в полном туннеле, чтобы
+                // ipv4hint/ipv6hint и ECH не ломали sniff и режим без IPv6.
+                if (haveServers)
+                {
+                    rules.Add(new JsonObject
+                    {
+                        ["query_type"] = new JsonArray { "HTTPS", "SVCB" },
+                        ["action"] = "predefined",
+                        ["rcode"] = "NOERROR",
+                    });
+                }
             }
         }
 
@@ -1510,10 +1531,39 @@ public sealed class SingBoxConfigCompiler
         }
         result.Reverse();
 
-        if (WithoutAddressHints(result) is { } hints)
-            result.Add(hints);
+        // Подавление HTTPS/SVCB вставляем сразу после каждой непрерывной серии fake-правил,
+        // строго ДО следующего remote-правила: иначе широкое direct-правило ниже (вроде *.ru
+        // при RouterDns или *.example.com в Гибриде) без query_type заберёт HTTPS/SVCB
+        // и отдаст настоящие ipv4hint/ipv6hint. Если remote-правил после fake нет, получается
+        // ровно одно правило в конце очереди.
+        var withHints = new List<JsonObject>(result.Count + 2);
+        var pendingFake = new List<JsonObject>();
 
-        return result;
+        foreach (var rule in result)
+        {
+            if ((string?)rule["server"] == "fake")
+            {
+                pendingFake.Add(rule);
+                withHints.Add(rule);
+            }
+            else
+            {
+                if (pendingFake.Count > 0)
+                {
+                    if (WithoutAddressHints(pendingFake) is { } hints)
+                        withHints.Add(hints);
+
+                    pendingFake.Clear();
+                }
+
+                withHints.Add(rule);
+            }
+        }
+
+        if (pendingFake.Count > 0 && WithoutAddressHints(pendingFake) is { } tailHints)
+            withHints.Add(tailHints);
+
+        return withHints;
     }
 
     /// <summary>
@@ -2708,15 +2758,18 @@ public sealed class SingBoxConfigCompiler
     /// </remarks>
     private static IReadOnlyList<ServerPool> PoolsInUse(RuleSet ruleSet, SingBoxOptions options)
     {
-        if (options.Pools.Count == 0 || ruleSet.Operating == OperatingMode.ProxyStrict)
+        if (options.Pools.Count == 0)
             return [];
 
-        // Пул локального прокси — тоже в деле: через него идёт прокси.
-        var servers = ruleSet.Rules
-            .Where(r => r.Enabled && !r.Off && r.Mode == RoutingMode.Proxy)
-            .Select(r => r.Server)
-            .Append(ruleSet.DefaultMode == RoutingMode.Proxy ? ruleSet.DefaultServer : null)
-            .Append(options.LocalProxyPort is not null ? options.LocalProxyServer : null);
+        // В ProxyStrict маршрутные пулы не действуют, но пул локального прокси
+        // по-прежнему работает (прокси — отдельный вход, не маршруты исключений).
+        var servers = ruleSet.Operating == OperatingMode.ProxyStrict
+            ? new[] { options.LocalProxyPort is not null ? options.LocalProxyServer : null }
+            : ruleSet.Rules
+                .Where(r => r.Enabled && !r.Off && r.Mode == RoutingMode.Proxy)
+                .Select(r => r.Server)
+                .Append(ruleSet.DefaultMode == RoutingMode.Proxy ? ruleSet.DefaultServer : null)
+                .Append(options.LocalProxyPort is not null ? options.LocalProxyServer : null);
 
         var used = ServerPools.Referenced(servers, options.Pools);
 
@@ -3140,65 +3193,10 @@ public sealed class SingBoxConfigCompiler
             });
         }
 
-        // Раньше пользовательских правил: адрес прибит в hosts именно потому,
-        // что домен иначе не разрешается, и общее правило по подсети не должно
-        // перехватить его первым.
-        if (options.PinnedProxyAddresses.Count > 0 && ruleSet.Operating != OperatingMode.Off)
-        {
-            var pinned = new JsonArray();
-            foreach (var cidr in options.PinnedProxyAddresses)
-            {
-                if (!options.Ipv6 && cidr.Contains(':'))
-                    continue;
-
-                pinned.Add(Prefix(cidr));
-            }
-
-            if (pinned.Count > 0)
-            {
-                var outbound = haveServers ? options.SelectorTag : "direct";
-
-                if (options.PinnedProxyNames.Count == 0)
-                {
-                    rules.Add(new JsonObject { ["ip_cidr"] = pinned, ["outbound"] = outbound });
-                }
-                else
-                {
-                    // «И адрес, и имя» — логическим правилом. В простом правиле
-                    // sing-box складывает ip_cidr и domain через «или», и оно
-                    // забрало бы и адрес целиком, и имя на любом адресе.
-                    var names = new JsonArray();
-                    foreach (var name in options.PinnedProxyNames)
-                        names.Add(name);
-
-                    rules.Add(new JsonObject
-                    {
-                        ["type"] = "logical",
-                        ["mode"] = "and",
-                        ["rules"] = new JsonArray
-                        {
-                            new JsonObject { ["ip_cidr"] = pinned },
-                            new JsonObject { ["domain"] = names },
-                        },
-                        ["outbound"] = outbound,
-                    });
-                }
-            }
-        }
-
-        foreach (var rule in applicable)
-        {
-            if (IsSettingProcessBypass(rule))
-                continue;
-
-            var node = BuildRule(rule, tags, options, haveServers);
-            if (node is not null)
-                rules.Add(node);
-        }
-
         // В режиме полного перехвата («Всё через VPN») панели подписок, не
-        // отправленные в VPN явно, должны идти напрямую — иначе при падении
-        // всех выходов подписку не обновить, пока движок не остановлен (26.11).
+        // отправленные в VPN явно, должны идти напрямую — раньше applicable,
+        // иначе преобразованное ForProxyAll правило десинка (например, .ru из реестра)
+        // перехватит TCP-соединение панели обратно в мёртвый VPN, хотя DNS пошёл напрямую.
         if (options.Scope != TunnelScope.ProxyOnly && ruleSet.Operating != OperatingMode.ProxyStrict && haveServers)
         {
             var directPanels = DirectPanelHosts(options.PanelHosts, ruleSet);
@@ -3215,6 +3213,94 @@ public sealed class SingBoxConfigCompiler
                     ["outbound"] = "direct",
                 });
             }
+        }
+
+        // Раньше пользовательских правил: адрес прибит в hosts именно потому,
+        // что домен иначе не разрешается, и общее правило по подсети не должно
+        // перехватить его первым. При заданных именах группируем их по итоговому
+        // выходу (серверу или пулу), чтобы прибитый домен не переезжал на auto.
+        if (options.PinnedProxyAddresses.Count > 0 && ruleSet.Operating != OperatingMode.Off)
+        {
+            var pinned = new JsonArray();
+            foreach (var cidr in options.PinnedProxyAddresses)
+            {
+                if (!options.Ipv6 && cidr.Contains(':'))
+                    continue;
+
+                pinned.Add(Prefix(cidr));
+            }
+
+            if (pinned.Count > 0)
+            {
+                var defaultOutbound = haveServers ? options.SelectorTag : "direct";
+
+                if (options.PinnedProxyNames.Count == 0)
+                {
+                    rules.Add(new JsonObject { ["ip_cidr"] = pinned, ["outbound"] = defaultOutbound });
+                }
+                else
+                {
+                    var activeDomainRules = ruleSet.Rules
+                        .Where(r => r.Enabled && !r.Off && r.Match is MatchKind.Domain or MatchKind.HostList)
+                        .ToArray();
+
+                    var byOutbound = new Dictionary<string, List<string>>(StringComparer.Ordinal);
+                    var outboundOrder = new List<string>();
+
+                    foreach (var name in options.PinnedProxyNames)
+                    {
+                        var matched = activeDomainRules.FirstOrDefault(r => PanelRuleMatches(r, name));
+                        var outbound = matched is { Mode: RoutingMode.Proxy }
+                            ? ResolveOutbound(matched.Mode, matched.Server, tags, options, haveServers)
+                            : defaultOutbound;
+
+                        if (!byOutbound.TryGetValue(outbound, out var list))
+                        {
+                            list = [];
+                            byOutbound[outbound] = list;
+                            outboundOrder.Add(outbound);
+                        }
+
+                        list.Add(name);
+                    }
+
+                    foreach (var outbound in outboundOrder)
+                    {
+                        // «И адрес, и имя» — логическим правилом. В простом правиле
+                        // sing-box складывает ip_cidr и domain через «или», и оно
+                        // забрало бы и адрес целиком, и имя на любом адресе.
+                        var cidrCopy = new JsonArray();
+                        foreach (var item in pinned)
+                            cidrCopy.Add(item!.GetValue<string>());
+
+                        var names = new JsonArray();
+                        foreach (var name in byOutbound[outbound])
+                            names.Add(name);
+
+                        rules.Add(new JsonObject
+                        {
+                            ["type"] = "logical",
+                            ["mode"] = "and",
+                            ["rules"] = new JsonArray
+                            {
+                                new JsonObject { ["ip_cidr"] = cidrCopy },
+                                new JsonObject { ["domain"] = names },
+                            },
+                            ["outbound"] = outbound,
+                        });
+                    }
+                }
+            }
+        }
+
+        foreach (var rule in applicable)
+        {
+            if (IsSettingProcessBypass(rule))
+                continue;
+
+            var node = BuildRule(rule, tags, options, haveServers);
+            if (node is not null)
+                rules.Add(node);
         }
 
         return new JsonObject
@@ -3479,11 +3565,14 @@ public sealed class SingBoxConfigCompiler
         var insideLast = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
         int lastDirectDomain = -1;
         int lastDirectIp = -1;
+        int lastDirectAny = -1;
 
         for (int i = 0; i < rules.Count; i++)
         {
             if (rules[i].Mode != RoutingMode.Direct)
                 continue;
+
+            lastDirectAny = i;
 
             if (rules[i].Match is MatchKind.Ip or MatchKind.IpSet
                 || (rules[i].Match == MatchKind.HostList && rules[i].HostListCidrs.Count > 0))
@@ -3594,10 +3683,31 @@ public sealed class SingBoxConfigCompiler
                 continue;
             }
 
+            if (rule.Match == MatchKind.Process)
+            {
+                // Правило по процессу («через VPN») выше прямых исключений
+                // (ipset-ru, *.ru, своих direct) должно перебивать их, как в RuleEngine.
+                if (lastDirectAny > i && rule.Mode == RoutingMode.Proxy)
+                    applicable.Add(rule);
+
+                continue;
+            }
+
             if (rule.Match != MatchKind.HostList)
                 continue;
 
             var kept = NameZones(rule).Where(zone => DirectBelow(zone, i)).ToList();
+
+            if (lastDirectDomain > i)
+            {
+                foreach (var entry in rule.HostListDomains)
+                {
+                    var trimmed = entry.Trim().TrimStart('*', '.');
+                    if (trimmed.Length > 0 && trimmed.IndexOfAny(['*', '?']) >= 0)
+                        kept.Add(entry.Trim());
+                }
+            }
+
             bool keepCidrs = rule.HostListCidrs.Count > 0 && lastDirectIp > i;
 
             if (kept.Count == 0 && !keepCidrs)

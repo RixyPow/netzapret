@@ -52,11 +52,24 @@ public static class DnsNow
         var said = $"Сейчас: {resolver}, {path}.";
 
         // Выбран другой, а движок ещё со старым — сказать, у кого спрашивают на деле.
-        var expectedServer = settings.ModDnsActive?.Host ?? settings.DnsServer;
-        if (!settings.UseRouterDns && settings.DnsCryptActive is null && engineResolver is { Length: > 0 }
+        // Учитываем и переключения на/с DNS роутера / DNSCrypt, и автообновлённые
+        // адреса (AddressesByName: settings.DnsServer может хранить старый адрес).
+        var expectedServer = settings.UseRouterDns
+            ? settings.RouterDnsAddress
+            : settings.DnsCryptActive is not null
+                ? DnsCrypt.Address
+                : settings.ModDnsActive?.Host
+                    ?? DnsSurvey.ByAddress(settings.DnsServer)?.TlsAddress
+                    ?? settings.DnsServer;
+
+        if (engineResolver is { Length: > 0 }
             && !string.Equals(engineResolver, expectedServer, StringComparison.OrdinalIgnoreCase))
         {
-            said = $"Сейчас: {DnsSpare.Describe(engineResolver)}, {path}; выбранный — после перезапуска движков.";
+            var actual = string.Equals(engineResolver, DnsCrypt.Address, StringComparison.OrdinalIgnoreCase)
+                ? "dnscrypt-proxy"
+                : DnsSpare.Describe(engineResolver);
+
+            said = $"Сейчас: {actual}, {path}; выбранный — после перезапуска движков.";
         }
 
         return said;

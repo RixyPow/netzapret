@@ -197,7 +197,7 @@ public sealed class SubscriptionBook
         if (!string.IsNullOrEmpty(directory))
             Directory.CreateDirectory(directory);
 
-        File.WriteAllText(target, JsonSerializer.Serialize(this, Options), new UTF8Encoding(false));
+        AtomicFile.WriteAllText(target, JsonSerializer.Serialize(this, Options));
     }
 
     /// <summary>

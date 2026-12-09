@@ -45,7 +45,13 @@ internal static class RobloxServerWatch
         if (stamp == _settingsStamp)
             return _enabledCache;
 
-        _enabledCache = Core.AppSettings.Load(Core.AppSettings.DefaultPath).LearnRobloxServers;
+        var settings = Core.AppSettings.Load(Core.AppSettings.DefaultPath);
+
+        // Вне выборочного «Гибрида» с активными маршрутами туннеля дописка IP-подсетей
+        // в список «через VPN» либо не работает, либо избыточна (в полном TUN всё уже в VPN).
+        _enabledCache = settings.LearnRobloxServers
+            && settings.Mode == OperatingMode.Selective
+            && settings.TunnelCarriesRoutes;
         _settingsStamp = stamp;
         return _enabledCache;
     }

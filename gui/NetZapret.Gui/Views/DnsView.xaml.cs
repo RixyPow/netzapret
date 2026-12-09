@@ -1006,7 +1006,9 @@ public partial class DnsView : UserControl
         }
         RouterDnsSwitch.IsChecked = settings.UseRouterDns;
         RouterDnsIp.Text = settings.RouterDnsAddress;
-        TunnelMode.IsEnabled = !settings.UseRouterDns && settings.ModDnsActive is not { IsLoopback: true };
+        TunnelMode.IsEnabled = !settings.UseRouterDns
+            && settings.DnsCryptActive is null
+            && settings.ModDnsActive is not { IsLoopback: true };
 
         // Автовыбор при DNS роутера хранится, но не действует (RouterDnsSettings.Select).
         AutoDnsSwitch.IsChecked = settings.DnsAuto && !settings.UseRouterDns;
@@ -1086,7 +1088,10 @@ public partial class DnsView : UserControl
         SpareDnsMode.SelectedItem = SpareDnsMode.Items.OfType<ComboBoxItem>()
             .FirstOrDefault(item => item.Tag is string tag && string.Equals(tag, selected, StringComparison.Ordinal))
             ?? SpareDnsMode.Items[0];
-        SpareDnsMode.IsEnabled = settings.UseRouterDns || settings.DnsVia != DnsRoute.Tunnel;
+        SpareDnsMode.IsEnabled = !settings.UseRouterDns
+            && settings.DnsCryptActive is null
+            && settings.ModDnsActive is not { IsLoopback: true }
+            && settings.DnsVia != DnsRoute.Tunnel;
         _filling = false;
     }
 
@@ -1477,6 +1482,8 @@ public partial class DnsView : UserControl
             var settings = AppSettings.Load() with { UseRouterDns = false };
             settings.Save(AppSettings.DefaultPath);
             ShowChosen(settings);
+            if (settings.AdapterDns == AdapterDnsMode.Resolver)
+                _ = ApplyAdapterDnsAsync(settings);
             ShowRouterStatus($"DNS роутера выключен. Вернулись прежние: {ChosenName.Text}, путь — {DnsRoutes.Word(settings.DnsVia)}. Перезапустите движки.", null);
             this.Offer("DNS роутера выключен");
         }
@@ -1832,6 +1839,9 @@ public partial class DnsView : UserControl
             next.Save(AppSettings.DefaultPath);
             ShowChosen(next);
             ShowSurveyWhen();
+
+            if (next.AdapterDns == AdapterDnsMode.Resolver && (settings.UseRouterDns || settings.DnsCryptActive is not null || settings.ModDnsActive is not null))
+                _ = ApplyAdapterDnsAsync(next);
 
             if (next.DnsAuto)
             {

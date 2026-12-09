@@ -390,11 +390,33 @@ public static class DnsSurvey
         }
     }
 
+    /// <summary>Разрешает адрес резолвера: IP-литерал напрямую или доменное имя через системный DNS.</summary>
+    private static async Task<IPAddress?> ResolveEndpointAddressAsync(string server, CancellationToken cancellationToken)
+    {
+        if (IPAddress.TryParse(server, out var parsed))
+            return parsed;
+
+        try
+        {
+            var found = await Dns.GetHostAddressesAsync(server, cancellationToken).ConfigureAwait(false);
+            return found.FirstOrDefault(a => a.AddressFamily == AddressFamily.InterNetwork && !TunnelHealth.IsFakeIp(a))
+                ?? found.FirstOrDefault(a => !TunnelHealth.IsFakeIp(a));
+        }
+        catch (Exception) when (!cancellationToken.IsCancellationRequested)
+        {
+            return null;
+        }
+    }
+
     /// <summary>Один запрос по UDP; ответ и время, либо причина отказа.</summary>
     public static async Task<(DnsWire.Answer? Answer, double Ms, string Failure)> UdpAsync(
-        string server, string name, ushort type, int? nic, CancellationToken cancellationToken)
+        string server, string name, ushort type, int? nic, CancellationToken cancellationToken, int port = 53)
     {
-        if (!IPAddress.TryParse(server, out var address))
+        using var limit = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        limit.CancelAfter(Timeout);
+
+        var address = await ResolveEndpointAddressAsync(server, limit.Token).ConfigureAwait(false);
+        if (address is null)
             return (null, 0, "TIMEOUT");
 
         using var socket = new Socket(address.AddressFamily, SocketType.Dgram, ProtocolType.Udp);
@@ -404,12 +426,9 @@ public static class DnsSurvey
         var buffer = new byte[4096];
         var watch = Stopwatch.StartNew();
 
-        using var limit = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        limit.CancelAfter(Timeout);
-
         try
         {
-            var endpoint = new IPEndPoint(address, 53);
+            var endpoint = new IPEndPoint(address, port);
             await socket.SendToAsync(query, SocketFlags.None, endpoint, limit.Token).ConfigureAwait(false);
             var any = address.AddressFamily == AddressFamily.InterNetworkV6 ? IPAddress.IPv6Any : IPAddress.Any;
             var received = await socket.ReceiveFromAsync(buffer, SocketFlags.None, new IPEndPoint(any, 0), limit.Token).ConfigureAwait(false);
@@ -437,20 +456,21 @@ public static class DnsSurvey
     /// при работающих движках ответил бы наш собственный fakeip.
     /// </remarks>
     public static async Task<DnsWire.Answer?> TcpAsync(
-        string server, string name, ushort type, int? nic, CancellationToken cancellationToken)
+        string server, string name, ushort type, int? nic, CancellationToken cancellationToken, int port = 53)
     {
-        if (!IPAddress.TryParse(server, out var address))
+        using var limit = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        limit.CancelAfter(Timeout);
+
+        var address = await ResolveEndpointAddressAsync(server, limit.Token).ConfigureAwait(false);
+        if (address is null)
             return null;
 
         using var socket = new Socket(address.AddressFamily, SocketType.Stream, ProtocolType.Tcp);
         Bind(socket, nic);
 
-        using var limit = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        limit.CancelAfter(Timeout);
-
         try
         {
-            await socket.ConnectAsync(new IPEndPoint(address, 53), limit.Token).ConfigureAwait(false);
+            await socket.ConnectAsync(new IPEndPoint(address, port), limit.Token).ConfigureAwait(false);
 
             var query = DnsWire.Query(name, type);
             var framed = new byte[query.Length + 2];
@@ -493,13 +513,14 @@ public static class DnsSurvey
     private static async Task<(SslStream? Stream, string Failure)> TlsAsync(
         string address, int port, string name, int? nic, CancellationToken cancellationToken)
     {
-        if (!IPAddress.TryParse(address, out var ip))
+        using var limit = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        limit.CancelAfter(Timeout);
+
+        var ip = await ResolveEndpointAddressAsync(address, limit.Token).ConfigureAwait(false);
+        if (ip is null)
             return (null, "SYN DROP");
 
         var socket = new Socket(ip.AddressFamily, SocketType.Stream, ProtocolType.Tcp);
-
-        using var limit = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        limit.CancelAfter(Timeout);
 
         try
         {
@@ -606,7 +627,8 @@ public static class DnsSurvey
             ConnectTimeout = Timeout,
             ConnectCallback = async (context, cancellationToken) =>
             {
-                var ip = IPAddress.Parse(address);
+                var ip = await ResolveEndpointAddressAsync(address, cancellationToken).ConfigureAwait(false)
+                    ?? throw new SocketException((int)SocketError.HostNotFound);
                 var socket = new Socket(ip.AddressFamily, SocketType.Stream, ProtocolType.Tcp);
 
                 try

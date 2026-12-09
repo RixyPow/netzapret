@@ -3182,6 +3182,7 @@ public partial class RoutesView : UserControl
 
             Status.Text = $"Записано: «{row.Title}» → {RouteSpecials.Describe(special, pin)}.{note} Применится при следующем запуске движков.";
             this.Offer("Маршрут изменён");
+            OfferDiscordRestartIfNeeded(value);
         }
         catch (UnauthorizedAccessException)
         {
@@ -3258,6 +3259,7 @@ public partial class RoutesView : UserControl
 
             Status.Text = $"«{row.Title}» — по умолчанию: {row.DefaultLabel}. Применится при следующем запуске движков.";
             this.Offer("Маршрут изменён");
+            OfferDiscordRestartIfNeeded(value);
         }
         catch (Exception ex)
         {
@@ -3403,6 +3405,7 @@ public partial class RoutesView : UserControl
             }
 
             this.Offer("Маршрут изменён");
+            OfferDiscordRestartIfNeeded(parts[1]);
         }
         catch (Exception ex)
         {
@@ -3437,11 +3440,81 @@ public partial class RoutesView : UserControl
                 + "а нет таких — умолчание режима. Применится при следующем запуске движков.";
 
             this.Offer("Маршрут изменён");
+            OfferDiscordRestartIfNeeded(parts[1]);
         }
         catch (Exception ex)
         {
             Status.Text = "Не удалось записать: " + ex.GetBaseException().Message;
         }
+    }
+
+    private bool _offeringDiscordRestart;
+
+    /// <summary>
+    /// Если включено «Предлагать перезапуск Discord» в «Настройках маршрутов»,
+    /// маршрут относится к Discord и клиент запущен — спрашивает и перезапускает его.
+    /// </summary>
+    private void OfferDiscordRestartIfNeeded(string target)
+    {
+        if (_offeringDiscordRestart || !NetZapret.Supervisor.DiscordRestart.IsDiscordRoute(target))
+            return;
+
+        AppSettings settings;
+        try
+        {
+            settings = AppSettings.Load(AppSettings.DefaultPath);
+        }
+        catch (Exception)
+        {
+            return;
+        }
+
+        if (!settings.OfferDiscordRestart)
+            return;
+
+        _offeringDiscordRestart = true;
+
+        _ = Dispatcher.BeginInvoke(async () =>
+        {
+            try
+            {
+                bool running = await Task.Run(NetZapret.Supervisor.DiscordRestart.IsRunning);
+                if (!running || !IsLoaded || !IsVisible)
+                    return;
+
+                var note = EngineControl.IsRunning
+                    ? "Discord запоминает голосовые серверы на весь сеанс и заметит новый маршрут после перезапуска движков и самого Discord.\n\nПерезапустить Discord сейчас?"
+                    : "Discord запоминает голосовые серверы на весь сеанс и заметит новый маршрут только после перезапуска.\n\nПерезапустить Discord сейчас?";
+
+                var answer = MessageBox.Show(
+                    Window.GetWindow(this),
+                    note,
+                    "Перезапуск Discord",
+                    MessageBoxButton.YesNo,
+                    MessageBoxImage.Question);
+
+                if (answer != MessageBoxResult.Yes)
+                    return;
+
+                if (IsLoaded)
+                    Status.Text = "Перезапускаю Discord…";
+
+                var outcome = await NetZapret.Supervisor.DiscordRestart.RestartAsync();
+                Journal.Write("Discord", outcome.Message);
+
+                if (IsLoaded)
+                    Status.Text = outcome.Message;
+            }
+            catch (Exception ex)
+            {
+                if (IsLoaded)
+                    Status.Text = "Не удалось перезапустить Discord: " + ex.GetBaseException().Message;
+            }
+            finally
+            {
+                _offeringDiscordRestart = false;
+            }
+        }, DispatcherPriority.Background);
     }
 
     /// <summary>Имена, которые покрывает правило: список раскрывается, домен — как есть.</summary>

@@ -335,7 +335,7 @@ public static class Doctor
 
     private static IReadOnlyList<DoctorCheck> TunnelNames(AppSettings settings, DoctorContext? context)
     {
-        if (settings.Mode != OperatingMode.Selective || !settings.NeedsProxy)
+        if (settings.Mode != OperatingMode.Selective || !settings.TunnelCarriesRoutes)
             return [];
 
         var lines = new List<DoctorCheck>();
@@ -716,7 +716,7 @@ public static class Doctor
         // Обе сетевые проверки могут идти по нескольку секунд — когда применимы обе,
         // запускаем их параллельно.
         bool checkSystemDns = SystemDnsCheck.Applies(settings);
-        bool checkTunnelNames = settings.Mode == OperatingMode.Selective && settings.NeedsProxy
+        bool checkTunnelNames = settings.Mode == OperatingMode.Selective && settings.TunnelCarriesRoutes
             && context.SupervisorAlive && context.State is { } st && st.Services.Any(s => s.Name == "sing-box");
 
         if (checkSystemDns && checkTunnelNames)

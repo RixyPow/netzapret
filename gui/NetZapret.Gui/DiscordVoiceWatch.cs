@@ -50,7 +50,14 @@ internal static class DiscordVoiceWatch
         if (stamp == _settingsStamp)
             return _enabledCache;
 
-        _enabledCache = Core.AppSettings.Load(Core.AppSettings.DefaultPath).LearnDiscordVoice;
+        var settings = Core.AppSettings.Load(Core.AppSettings.DefaultPath);
+
+        // В «Десинке», «VPN только через прокси» и полном «Туннеле» (ProxyAll/ProxyStrict)
+        // пополнение IP-списка голоса «через VPN» не нужно: либо туннель не несёт маршруты,
+        // либо весь UDP и так уже идёт в TUN.
+        _enabledCache = settings.LearnDiscordVoice
+            && settings.Mode == OperatingMode.Selective
+            && settings.TunnelCarriesRoutes;
         _settingsStamp = stamp;
         return _enabledCache;
     }

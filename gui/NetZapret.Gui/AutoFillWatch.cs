@@ -108,7 +108,10 @@ internal static class AutoFillWatch
     /// Правила читаются, только если выключатель хоть одной игры включён.
     /// </remarks>
     internal static IReadOnlyList<LearnedGame> LearnedGames(AppSettings settings) =>
-        GameServerLearn.All.Any(g => g.On(settings)) && File.Exists(UserRulesFile.DefaultPath)
+        settings.Mode == OperatingMode.Selective
+        && settings.TunnelCarriesRoutes
+        && GameServerLearn.All.Any(g => g.On(settings))
+        && File.Exists(UserRulesFile.DefaultPath)
             ? GameServerLearn.Active(settings, RulesShare.Read(UserRulesFile.DefaultPath))
             : [];
 

@@ -222,17 +222,30 @@ public static class PinRefresh
                 .Select(p => p.Key)
                 .ToList();
 
-            // Порядок посредников — как в списке доверия, без посредника — последним.
-            foreach (var server in IntermediaryDns.Servers)
-            {
-                int count = names.Count(n => via.TryGetValue(n, out var key)
-                    && string.Equals(IntermediaryDns.ByKey(key)?.Key, server.Key, StringComparison.OrdinalIgnoreCase));
+            // Однократный снимок списка посредников: не перечитываем CustomDns.json
+            // внутри вложенного цикла servers × names.
+            var servers = IntermediaryDns.Servers;
+            var byKey = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var server in servers)
+                byKey.TryAdd(server.Key, server.Key);
 
-                if (count > 0)
-                    groups.Add(new(server.Name, count));
+            // Порядок посредников — как в списке доверия, без посредника — последним.
+            var counts = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+            int bare = 0;
+
+            foreach (var name in names)
+            {
+                if (via.TryGetValue(name, out var rawKey) && byKey.TryGetValue(rawKey, out var canonicalKey))
+                    counts[canonicalKey] = counts.TryGetValue(canonicalKey, out var n) ? n + 1 : 1;
+                else
+                    bare++;
             }
 
-            int bare = names.Count(n => !via.TryGetValue(n, out var key) || IntermediaryDns.ByKey(key) is null);
+            foreach (var server in servers)
+            {
+                if (counts.TryGetValue(server.Key, out var count) && count > 0)
+                    groups.Add(new(server.Name, count));
+            }
 
             if (bare > 0)
                 groups.Add(new(null, bare));
@@ -763,7 +776,7 @@ public static class PinRefresh
             // должна говорить правду (RoutePins). Только для настоящего hosts:
             // проверка на копии (тесты, путь задан) файл маршрутов не трогает.
             if (path is null && result.RevertedBy is null)
-                Core.Rules.UserRulesFile.RepinSaved(entries);
+                Core.Rules.UserRulesFile.RepinSaved(entries, via: via);
 
             if (result.RevertedBy is { } by)
             {

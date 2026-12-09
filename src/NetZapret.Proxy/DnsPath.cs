@@ -95,8 +95,18 @@ public static class DnsPath
 
         lines.Add($"движок: {Describe(dns, tag, name)}" + (why is null ? string.Empty : $" ({why})"));
 
+        // Если в конфиге есть активные правила по rule_set (например, AdBlock (DNS)),
+        // предупреждаем, что итоговый ответ для доменов из набора может быть перекрыт модом.
+        if (HasRuleSetRules(dns))
+            lines.Add("примечание: в DNS подключены наборы правил модов (rule_set, например AdBlock) — совпавшие в них домены получают ответ набора раньше обычных правил");
+
         return lines;
     }
+
+    private static bool HasRuleSetRules(JsonNode? dns) =>
+        (dns?["rules"] as JsonArray ?? [])
+            .OfType<JsonObject>()
+            .Any(r => r.ContainsKey("rule_set"));
 
     /// <summary>Первое совпавшее правило DNS движка; не совпало ни одно — final.</summary>
     internal static (string Tag, string? Why) Match(JsonNode? dns, string name)
@@ -118,6 +128,25 @@ public static class DnsPath
 
             if (hasName && !matched)
                 continue;
+
+            // Правило без server с action: predefined (например, use-application-dns.net → NXDOMAIN)
+            // — настоящий ответ движка, его нельзя пропускать. Правила только на HTTPS/SVCB
+            // к обычному разрешению A/AAAA не относятся.
+            if (rule["query_type"] is JsonArray qtypes
+                && qtypes.All(q => (string?)q is "HTTPS" or "SVCB"))
+            {
+                continue;
+            }
+
+            if (string.Equals((string?)rule["action"], "predefined", StringComparison.OrdinalIgnoreCase))
+            {
+                var rcode = (string?)rule["rcode"] ?? "NOERROR";
+                var whyPredefined = !hasName
+                    ? "правило для всех имён"
+                    : exact ? "имя в правиле DNS" : suffix ? "домен в правиле DNS" : "маска в правиле DNS";
+
+                return ($"predefined:{rcode}", whyPredefined);
+            }
 
             if ((string?)rule["server"] is not { } server)
                 continue;
@@ -178,6 +207,12 @@ public static class DnsPath
     /// <summary>Резолвер движка словами.</summary>
     public static string Describe(JsonNode? dns, string tag, string name)
     {
+        if (tag.StartsWith("predefined:", StringComparison.Ordinal))
+        {
+            var rcode = tag["predefined:".Length..];
+            return $"фиксированный ответ {rcode} (action: predefined)";
+        }
+
         var server = (dns?["servers"] as JsonArray ?? [])
             .OfType<JsonObject>()
             .FirstOrDefault(s => (string?)s["tag"] == tag);

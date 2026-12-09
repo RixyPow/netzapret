@@ -227,7 +227,9 @@ public sealed class UserRulesFile
     /// раз в 6 часов. Без этого запись в файле врала бы об адресе с первой же
     /// замены — а по ней читают отчёт и ставят пины чужой машины.
     /// </remarks>
-    public int Repin(IReadOnlyDictionary<string, IReadOnlyList<string>> moved)
+    public int Repin(
+        IReadOnlyDictionary<string, IReadOnlyList<string>> moved,
+        IReadOnlyDictionary<string, string>? via = null)
     {
         int changed = 0;
 
@@ -235,19 +237,38 @@ public sealed class UserRulesFile
         {
             var entry = _entries[i];
 
-            if (entry.Special != RouteSpecial.RelayPin
-                || !entry.PinHosts.Any(p => moved.TryGetValue(p.Key, out var now) && now.Count > 0
-                    && !now.SequenceEqual(p.Value, StringComparer.OrdinalIgnoreCase)))
-            {
+            if (entry.Special != RouteSpecial.RelayPin)
                 continue;
+
+            bool hostsChanged = entry.PinHosts.Any(p => moved.TryGetValue(p.Key, out var now) && now.Count > 0
+                && !now.SequenceEqual(p.Value, StringComparer.OrdinalIgnoreCase));
+
+            // Если автозамена перевела пины на другого посредника, обновляем и entry.Pin,
+            // чтобы при экспорте/перезаписи hosts запись не возвращала старый мёртвый ключ.
+            string? nextPin = entry.Pin;
+            if (via is not null && entry.PinHosts.Count > 0)
+            {
+                var movedKeys = entry.PinHosts.Keys
+                    .Where(k => via.TryGetValue(k, out var key) && !string.IsNullOrWhiteSpace(key))
+                    .Select(k => via[k])
+                    .Distinct(StringComparer.OrdinalIgnoreCase)
+                    .ToList();
+
+                if (movedKeys.Count == 1)
+                    nextPin = movedKeys[0];
             }
+
+            bool pinChanged = !string.Equals(nextPin, entry.Pin, StringComparison.OrdinalIgnoreCase);
+
+            if (!hostsChanged && !pinChanged)
+                continue;
 
             var hosts = entry.PinHosts.ToDictionary(
                 p => p.Key,
                 p => moved.TryGetValue(p.Key, out var now) && now.Count > 0 ? now : p.Value,
                 StringComparer.OrdinalIgnoreCase);
 
-            _entries[i] = entry with { PinHosts = hosts };
+            _entries[i] = entry with { PinHosts = hosts, Pin = nextPin };
             changed++;
         }
 
@@ -258,12 +279,15 @@ public sealed class UserRulesFile
     /// Переписывает адреса пинов в файле маршрутов за автозаменой; не прочиталось — молча.
     /// </summary>
     /// <returns>Сколько записей изменилось.</returns>
-    public static int RepinSaved(IReadOnlyDictionary<string, IReadOnlyList<string>> moved, string? path = null)
+    public static int RepinSaved(
+        IReadOnlyDictionary<string, IReadOnlyList<string>> moved,
+        string? path = null,
+        IReadOnlyDictionary<string, string>? via = null)
     {
         try
         {
             var file = Load(path);
-            int changed = file.Repin(moved);
+            int changed = file.Repin(moved, via);
 
             if (changed > 0)
                 file.Save();

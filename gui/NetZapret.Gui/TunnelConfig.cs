@@ -264,7 +264,10 @@ internal static class TunnelConfig
 
             int dropped = servers.Count - alive.Count;
 
-            if (alive.Any(s => !s.IsSelfRegistering))
+            // Отбрасываем мёртвые серверы, только если среди оставшихся есть хотя бы
+            // один действительно не-мёртвый сервер: иначе при закреплённом мёртвом
+            // сервере или пуле из конфига вылетели бы все запасные для автоподбора.
+            if (servers.Any(s => !dead.Contains(s.Tag) && !s.IsSelfRegistering))
                 servers = alive;
             else
                 dropped = 0;

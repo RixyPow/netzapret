@@ -600,7 +600,9 @@ public partial class MoreView : UserControl
         {
             await Task.Run(() =>
             {
-                var subscription = AppSettings.Load(AppSettings.DefaultPath).SubscriptionUrl;
+                var current = AppSettings.Load(AppSettings.DefaultPath);
+                var subscription = current.SubscriptionUrl;
+                bool hasKeys = SubscriptionBook.Load().PoolKeys.Count > 0;
 
                 SetAside(AppSettings.DefaultPath);
                 SetAside(UserRulesFile.DefaultPath);
@@ -608,7 +610,14 @@ public partial class MoreView : UserControl
                 if (Directory.Exists("runtime"))
                     Directory.Delete("runtime", recursive: true);
 
-                (AppSettings.Fresh with { SubscriptionUrl = subscription }).Save(AppSettings.DefaultPath);
+                // Сохраняем флаг пройденного мастера и наличие отдельных ключей в
+                // subscriptions.json, чтобы HasTunnel и Doctor не расходились с книгой.
+                (AppSettings.Fresh with
+                {
+                    SubscriptionUrl = subscription,
+                    KeysEnabled = hasKeys,
+                    OnboardingDone = current.OnboardingDone,
+                }).Save(AppSettings.DefaultPath);
             });
 
             if (!IsLoaded)

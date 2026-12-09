@@ -32,6 +32,9 @@ public sealed record DnsUpstream(string Type, string Server, string? Name, strin
     /// </summary>
     public DnsUpstream? Spare { get; init; }
 
+    /// <summary>Нестандартный порт резолвера (<c>server_port</c>), если задан в конфиге.</summary>
+    public int? Port { get; init; }
+
     /// <summary>Резолвер <c>remote</c> из конфига; <c>null</c> — конфига нет или резолвера в нём нет.</summary>
     public static DnsUpstream? FromConfig(string configPath)
     {
@@ -60,7 +63,10 @@ public sealed record DnsUpstream(string Type, string Server, string? Name, strin
                     continue;
 
                 string? name = server.TryGetProperty("tls", out var tls) ? Text(tls, "server_name") : null;
-                var upstream = new DnsUpstream(Text(server, "type") ?? "udp", address, name, Text(server, "path"));
+                int? port = server.TryGetProperty("server_port", out var p) && p.ValueKind == JsonValueKind.Number && p.TryGetInt32(out var pv) && pv is > 0 and <= 65535
+                    ? pv
+                    : null;
+                var upstream = new DnsUpstream(Text(server, "type") ?? "udp", address, name, Text(server, "path")) { Port = port };
 
                 if (tag == "remote")
                     remote = upstream;
@@ -101,7 +107,10 @@ public sealed record DnsUpstream(string Type, string Server, string? Name, strin
                 return (await DnsSurvey.DotAsync(provider, nic, cancellationToken)).Ms is not null;
 
             case "udp":
-                return (await DnsSurvey.UdpAsync(Server, "example.com", DnsWire.TypeA, nic, cancellationToken)).Answer is not null;
+                return (await DnsSurvey.UdpAsync(Server, "example.com", DnsWire.TypeA, nic, cancellationToken, Port ?? 53)).Answer is not null;
+
+            case "tcp":
+                return (await DnsSurvey.TcpAsync(Server, "example.com", DnsWire.TypeA, nic, cancellationToken, Port ?? 53)) is not null;
 
             default:
                 return true;

@@ -556,7 +556,7 @@ public sealed class ProxyProbe
 
                 stopwatch.Stop();
 
-                if (response.IsSuccessStatusCode)
+                if (IsConnectivitySuccess(url, response.StatusCode))
                     return (stopwatch.Elapsed, null);
 
                 reasons.Add($"{Short(url)}: {(int)response.StatusCode}");
@@ -572,6 +572,15 @@ public sealed class ProxyProbe
 
         return (null, reasons.Count > 0 ? string.Join("; ", reasons) : null);
     }
+
+    /// <summary>
+    /// Защита от подставных ответов HTTP 200 (заглушек оператора и captive-порталов):
+    /// для <c>generate_204</c> засчитывается строго <c>204 No Content</c>, как в <c>SupervisedService</c>.
+    /// </summary>
+    internal static bool IsConnectivitySuccess(string url, HttpStatusCode status) =>
+        url.Contains("generate_204", StringComparison.OrdinalIgnoreCase)
+            ? status == HttpStatusCode.NoContent
+            : (int)status is >= 200 and < 300;
 
     private static async Task<(string? Ip, IReadOnlyList<string> Reasons)> TryServicesAsync(
         HttpClient http,

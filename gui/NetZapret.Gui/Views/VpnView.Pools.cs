@@ -172,17 +172,26 @@ public partial class VpnView
         return _poolRoutes = counted;
     }
 
-    /// <summary>Маршруты «через VPN», ведущие в пулы, — по своему файлу маршрутов.</summary>
+    /// <summary>Маршруты «через VPN» и локальный прокси, ведущие в пулы.</summary>
     private static Dictionary<string, int> CountPoolRoutes()
     {
         try
         {
-            return UserRulesFile.Load().Entries
+            var counts = UserRulesFile.Load().Entries
                 .Where(e => e.Enabled && !e.Off && e.Mode == RoutingMode.Proxy)
                 .Select(e => ServerPools.IdOf(e.Server))
                 .OfType<string>()
                 .GroupBy(id => id, StringComparer.OrdinalIgnoreCase)
                 .ToDictionary(g => g.Key, g => g.Count(), StringComparer.OrdinalIgnoreCase);
+
+            var settings = AppSettings.Load(AppSettings.DefaultPath);
+            if (settings.LocalProxyActive
+                && ServerPools.IdOf(settings.LocalProxyServer) is { } proxyPool)
+            {
+                counts[proxyPool] = counts.TryGetValue(proxyPool, out var existing) ? existing + 1 : 1;
+            }
+
+            return counts;
         }
         catch (Exception)
         {
@@ -448,10 +457,31 @@ public partial class VpnView
 
         OpenPools.Remove(pool.Id);
 
-        SavePools(pools => [.. pools.Where(p => p.Id != pool.Id)], $"Пул «{pool.Name}» удалён.", poolId: null);
+        try
+        {
+            var settings = AppSettings.Load(AppSettings.DefaultPath);
+            var clearedProxyPool = string.Equals(settings.LocalProxyPool, pool.Id, StringComparison.OrdinalIgnoreCase);
+            settings = settings with
+            {
+                Pools = [.. settings.Pools.Where(p => p.Id != pool.Id)],
+                LocalProxyPool = clearedProxyPool ? null : settings.LocalProxyPool,
+            };
+            settings.Save(AppSettings.DefaultPath);
 
-        if (routed > 0)
-            this.Offer("Пул удалён");
+            _poolRoutes = null;
+            Redraw();
+
+            Status.Text = routed > 0
+                ? $"Пул «{pool.Name}» удалён. Применится при следующем запуске движков."
+                : $"Пул «{pool.Name}» удалён.";
+
+            if (routed > 0)
+                this.Offer("Пул удалён");
+        }
+        catch (Exception ex)
+        {
+            Status.Text = "Не удалось записать пулы: " + ex.GetBaseException().Message;
+        }
     }
 
     /// <summary>Пункты пулов в меню строки сервера.</summary>

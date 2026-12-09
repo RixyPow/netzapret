@@ -218,7 +218,7 @@ public static class SiteFixer
         var settings = AppSettings.Load(AppSettings.DefaultPath);
         var (engine, _) = NetZapret.Zapret.RuleSetExpander.LoadFor(settings);
         var decision = engine.Evaluate(ConnectionEvent.Describe(host));
-        var route = settings.Engines.Effective(decision.Mode, settings.NeedsProxy);
+        var route = settings.Engines.Effective(decision.Mode, settings.TunnelCarriesRoutes);
 
         // «Десинк» с рецептом pass — это «напрямую»: профиль pass пропускает имя
         // мимо всего десинка. Иначе подбор пробует «напрямую» как другой путь —
@@ -241,7 +241,7 @@ public static class SiteFixer
         if (!now.Opens && now.Kind != BlockKind.None && !now.BehindBotWall && DeadPin(host) is { } dead)
         {
             // Подбор без записи (окно пути) hosts не трогает — только советует.
-            var failed = write ? Unpin(host, dead) : null;
+            var failed = write ? await UnpinAsync(host, dead, cancellationToken) : null;
 
             if (!write || failed is not null)
             {
@@ -272,8 +272,8 @@ public static class SiteFixer
         // он пишется в правило её списка, а «Сайт не открывается?» пишет правило имени.
         var solution = list is null ? null : RouteSpecialPaths.SolutionFor(list, ZapretPaths.Discover()?.Root);
 
-        var plan = RoutePlan.For(now, route, settings.NeedsDesync, settings.NeedsProxy, cloudflare,
-            servicePin: solution is not null, relay: true);
+        var plan = RoutePlan.For(now, route, settings.NeedsDesync, settings.TunnelCarriesRoutes, cloudflare,
+            servicePin: solution is not null, relay: settings.Mode != OperatingMode.ProxyStrict);
 
         // Сайт отвечает проверкой на робота, а скриптов своей зоны у неё нет
         // или они малы для заморозки: судить не по чему. Другие пути увидели бы ту же
@@ -407,9 +407,16 @@ public static class SiteFixer
                         break;
                     }
 
-                    return new(host, steps, RoutingMode.Direct, false,
+                    // Пин посредника под десинком ломается (0/10): если десинк работает,
+                    // дописываем прибитые имена прямо в живой щит и убираем из desync-keep.
+                    bool shieldedLive = !settings.NeedsDesync
+                        || await ShieldNamesLiveAsync(hosts.Keys, addToShield: true, cancellationToken);
+                    bool needsRestart = settings.NeedsDesync && !shieldedLive;
+                    var timing = needsRestart ? "заработает после перезапуска движков." : "действует уже сейчас.";
+
+                    return new(host, steps, RoutingMode.Direct, needsRestart,
                         opens + $" Прибил {string.Join(", ", hosts.Keys)} к {relay.Address} в hosts и записал маршрут "
-                        + $"«пин посредника» для {RuleValue(host)} — действует уже сейчас.",
+                        + $"«пин посредника» для {RuleValue(host)} — {timing}",
                         Found: RoutingMode.Direct, Special: RouteSpecial.RelayPin, PinSource: relay.Name, PinHosts: hosts);
                 }
 
@@ -435,7 +442,7 @@ public static class SiteFixer
 
         var tried = string.Join("; ", steps.Select(s => $"{s.Path} — {s.Detail}"));
         var advice = plan.Advice
-            ?? (settings.NeedsProxy ? "Возможно, лежит сам сайт." : "Включите туннель — через VPN он, возможно, откроется.");
+            ?? (settings.TunnelCarriesRoutes ? "Возможно, лежит сам сайт." : "Включите туннель — через VPN он, возможно, откроется.");
 
         return new(host, steps, null, false,
             $"{host} не открылся ни одним путём ({tried}). Маршрут не менял. {advice}",
@@ -517,7 +524,8 @@ public static class SiteFixer
             return null;
         }
 
-        var preset = YoutubeAddon.Apply(new PresetReader().Load(presetPath), settings.Youtube);
+        var preset = AddressSectionsOff.Strip(new PresetReader().Load(presetPath), AddressSectionsOff.Read(), out _);
+        preset = YoutubeAddon.Apply(preset, settings.Youtube);
         var bare = host.StartsWith("www.", StringComparison.Ordinal) ? host[4..] : host;
 
         if (step.Kind == RouteTry.Preset)
@@ -644,25 +652,38 @@ public static class SiteFixer
         bool keep,
         CancellationToken cancellationToken)
     {
-        var path = NetZapret.Zapret.WinwsCommandLine.DefaultExcludeListPath;
+        var excludePath = NetZapret.Zapret.WinwsCommandLine.DefaultExcludeListPath;
+        var keepPath = NetZapret.Zapret.WinwsCommandLine.DefaultKeepListPath;
 
         await ShieldGate.WaitAsync(cancellationToken);
 
         try
         {
-            if (!File.Exists(path))
+            if (!File.Exists(excludePath))
                 return null;
 
-            var original = await File.ReadAllTextAsync(path, cancellationToken);
+            var originalExclude = await File.ReadAllTextAsync(excludePath, cancellationToken);
+            bool hasKeepFile = File.Exists(keepPath);
+            string? originalKeep = hasKeepFile ? await File.ReadAllTextAsync(keepPath, cancellationToken) : null;
             var bare = host.StartsWith("www.", StringComparison.Ordinal) ? host[4..] : host;
 
             bool works = false;
             TargetReport? report = null;
+            bool keepChanged = false;
 
             try
             {
-                var patched = original.TrimEnd('\r', '\n') + Environment.NewLine + bare + Environment.NewLine;
-                AtomicFile.WriteAllText(path, patched);
+                var patchedExclude = originalExclude.TrimEnd('\r', '\n') + Environment.NewLine + bare + Environment.NewLine;
+                AtomicFile.WriteAllText(excludePath, patchedExclude);
+
+                // Если домен был в desync-keep.txt (дыры щита, например 37 тыс. доменов реестра РФ),
+                // --hostlist-exclude перебивает --hostlist, и проба «напрямую» всё равно шла бы через десинк.
+                if (originalKeep is not null)
+                {
+                    var patchedKeep = StripMatchingZones(originalKeep, [bare], out keepChanged);
+                    if (keepChanged)
+                        AtomicFile.WriteAllText(keepPath, patchedKeep);
+                }
 
                 await Task.Delay(ShieldReload, cancellationToken);
 
@@ -675,10 +696,21 @@ public static class SiteFixer
                 {
                     try
                     {
-                        AtomicFile.WriteAllText(path, original);
+                        AtomicFile.WriteAllText(excludePath, originalExclude);
                     }
                     catch (Exception)
                     {
+                    }
+
+                    if (keepChanged && originalKeep is not null)
+                    {
+                        try
+                        {
+                            AtomicFile.WriteAllText(keepPath, originalKeep);
+                        }
+                        catch (Exception)
+                        {
+                        }
                     }
                 }
             }
@@ -689,6 +721,124 @@ public static class SiteFixer
         {
             ShieldGate.Release();
         }
+    }
+
+    /// <summary>Добавляет или снимает имена в живом щите winws2 (<c>desync-exclude.txt</c> / <c>desync-keep.txt</c>).</summary>
+    private static async Task<bool> ShieldNamesLiveAsync(
+        IEnumerable<string> rawNames,
+        bool addToShield,
+        CancellationToken cancellationToken)
+    {
+        var excludePath = NetZapret.Zapret.WinwsCommandLine.DefaultExcludeListPath;
+        var keepPath = NetZapret.Zapret.WinwsCommandLine.DefaultKeepListPath;
+
+        var names = rawNames
+            .Select(n => n.Trim().TrimEnd('.').ToLowerInvariant())
+            .Where(n => n.Length > 0)
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToList();
+
+        if (names.Count == 0)
+            return true;
+
+        await ShieldGate.WaitAsync(cancellationToken);
+
+        try
+        {
+            if (!File.Exists(excludePath))
+                return false;
+
+            bool changed = false;
+            var originalExclude = await File.ReadAllTextAsync(excludePath, cancellationToken);
+
+            if (addToShield)
+            {
+                var existing = new HashSet<string>(
+                    originalExclude.Split('\n', StringSplitOptions.RemoveEmptyEntries).Select(l => l.Trim()),
+                    StringComparer.OrdinalIgnoreCase);
+
+                var toAdd = names.Where(n => !existing.Contains(n)).ToList();
+                if (toAdd.Count > 0)
+                {
+                    var patched = originalExclude.TrimEnd('\r', '\n')
+                        + Environment.NewLine
+                        + string.Join(Environment.NewLine, toAdd)
+                        + Environment.NewLine;
+                    AtomicFile.WriteAllText(excludePath, patched);
+                    changed = true;
+                }
+
+                if (File.Exists(keepPath))
+                {
+                    var originalKeep = await File.ReadAllTextAsync(keepPath, cancellationToken);
+                    var patchedKeep = StripMatchingZones(originalKeep, names, out bool keepModified);
+                    if (keepModified)
+                    {
+                        AtomicFile.WriteAllText(keepPath, patchedKeep);
+                        changed = true;
+                    }
+                }
+            }
+            else
+            {
+                var nameSet = new HashSet<string>(names, StringComparer.OrdinalIgnoreCase);
+                var lines = originalExclude.Split('\n');
+                var kept = new List<string>(lines.Length);
+
+                foreach (var rawLine in lines)
+                {
+                    var trimmed = rawLine.Trim();
+                    if (trimmed.Length > 0 && nameSet.Contains(trimmed))
+                    {
+                        changed = true;
+                        continue;
+                    }
+
+                    kept.Add(rawLine.TrimEnd('\r'));
+                }
+
+                if (changed)
+                    AtomicFile.WriteAllText(excludePath, string.Join(Environment.NewLine, kept));
+            }
+
+            if (changed)
+                await Task.Delay(ShieldReload, cancellationToken);
+
+            return true;
+        }
+        catch (Exception)
+        {
+            return false;
+        }
+        finally
+        {
+            ShieldGate.Release();
+        }
+    }
+
+    private static string StripMatchingZones(string content, IReadOnlyCollection<string> targets, out bool changed)
+    {
+        changed = false;
+        var lines = content.Split('\n');
+        var kept = new List<string>(lines.Length);
+
+        foreach (var rawLine in lines)
+        {
+            var zone = rawLine.Trim().TrimStart('*', '.');
+            bool matches = zone.Length > 0
+                && targets.Any(t => t.Equals(zone, StringComparison.OrdinalIgnoreCase)
+                    || t.EndsWith("." + zone, StringComparison.OrdinalIgnoreCase));
+
+            if (matches)
+            {
+                changed = true;
+                continue;
+            }
+
+            kept.Add(rawLine.TrimEnd('\r'));
+        }
+
+        return string.Join(Environment.NewLine, kept);
     }
 
     /// <summary>Открылось ли через VPN: код ответа через туннель и вердикт мимо него.</summary>
@@ -794,9 +944,10 @@ public static class SiteFixer
         + "снимите его на вкладке «Файл hosts» и повторите подбор.";
 
     /// <summary>
-    /// Снимает пин имени и его пары с www — свой блок и чужие строки; не вышло — почему.
+    /// Снимает пин имени и его пары с www — свой блок, чужие строки, устаревшее
+    /// правило <see cref="RouteSpecial.RelayPin"/> и запись в живом щите; не вышло — почему.
     /// </summary>
-    private static string? Unpin(string host, HostsEntry pin)
+    private static async Task<string?> UnpinAsync(string host, HostsEntry pin, CancellationToken cancellationToken)
     {
         var bare = host.StartsWith("www.", StringComparison.Ordinal) ? host[4..] : host;
         var names = new HashSet<string>([bare, "www." + bare], StringComparer.OrdinalIgnoreCase);
@@ -816,7 +967,39 @@ public static class SiteFixer
 
             HostsEditor.FlushDns();
 
-            return DeadPin(host) is null ? null : "строка осталась в hosts";
+            if (DeadPin(host) is not null)
+                return "строка осталась в hosts";
+
+            // Снимаем устаревшее правило «пин посредника» из rules.user.yaml, если оно
+            // относилось к этому домену, чтобы оно не вернуло мёртвый пин при следующем старте.
+            try
+            {
+                var file = UserRulesFile.Load();
+                bool removedRule = false;
+                for (int i = file.Entries.Count - 1; i >= 0; i--)
+                {
+                    var e = file.Entries[i];
+                    if (e.Special == RouteSpecial.RelayPin
+                        && e.Match == MatchKind.Domain
+                        && (e.Matches(RuleValue(host)) || e.Matches(bare) || e.Matches("www." + bare)))
+                    {
+                        file.Remove(e.Match, e.Value);
+                        removedRule = true;
+                    }
+                }
+
+                if (removedRule)
+                    file.Save();
+            }
+            catch (Exception)
+            {
+            }
+
+            // Убираем имя из живого щита winws2: иначе следующая проба «как есть»
+            // проверяла бы сайт без десинка, пока он ещё лежит в desync-exclude.txt.
+            await ShieldNamesLiveAsync(names, addToShield: false, cancellationToken);
+
+            return null;
         }
         catch (UnauthorizedAccessException)
         {
