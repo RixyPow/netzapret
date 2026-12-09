@@ -13,9 +13,11 @@
 
 Десинк (**Zapret 2 / `winws2`**) чинит замедления и блокировки напрямую без потери скорости, VPN (**`sing-box`**) открывает то, что закрыто по IP или по стране, — а **NetZapret** решает, что куда пустить, **не ломая банки, Госуслуги и друг друга**.
 
-### [⬇ Скачать последнюю версию для Windows 10 / 11](https://github.com/RixyPow/netzapret/releases/latest)
+### [⬇ Скачать установщик для Windows 10 / 11 (141 КБ)](https://github.com/RixyPow/netzapret/releases/download/installer-v1.0.0/NetZapret-Setup.exe)
 
-Портативный архив — распаковать и запустить `NetZapret.exe`, больше ничего ставить не нужно.  
+Сам скачает актуальную версию, сверит `SHA-256`, поставит в `%LOCALAPPDATA%\NetZapret` (вне OneDrive), создаст ярлыки и запустит программу ([исходники](installer/) · [отчёт VirusTotal](https://www.virustotal.com/gui/file/8fc653ba5dc5aeb90b3bb5060a1ee0eb3b5dfdbf8300d34511d74975c2533fed?nocache=1) · [SHA-256](https://github.com/RixyPow/netzapret/releases/tag/installer-v1.0.0)).
+
+Нужен портативный вариант без установщика? **[⬇ Скачать архив NetZapret .zip](https://github.com/RixyPow/netzapret/releases/latest)** — распаковать и запустить `NetZapret.exe`.  
 Подписка VPN **не обязательна**: без неё работают десинк, бесплатный Cloudflare WARP и встроенный прокси для Telegram с фото и видео.
 
 <img width="1544" height="913" alt="Главное окно NetZapret" src="https://github.com/user-attachments/assets/c7935d26-d1be-4d6a-b341-464af37f9016" />
@@ -52,11 +54,14 @@
 
 ## Быстрый старт
 
-1. Скачайте архив `NetZapret-*.zip` со страницы [релизов](https://github.com/RixyPow/netzapret/releases/latest).
-2. Распакуйте в обычную локальную папку, например `C:\NetZapret`.
+**С установщиком (проще всего):**
+1. Скачайте [NetZapret-Setup.exe](https://github.com/RixyPow/netzapret/releases/download/installer-v1.0.0/NetZapret-Setup.exe) (141 КБ) и нажмите **«Установить»**.
+2. Программа сама скачает актуальный выпуск, проверит `SHA-256`, создаст ярлыки и откроет короткий мастер из трёх шагов. Дальше NetZapret обновляется сам с сохранением всех настроек, подписок, маршрутов и модов.
+
+**Портативным архивом:**
+1. Скачайте `NetZapret-*.zip` со страницы [релизов](https://github.com/RixyPow/netzapret/releases/latest) и распакуйте в обычную локальную папку (например, `C:\NetZapret`).
    > **Не кладите программу в OneDrive, Dropbox, Google Диск или Яндекс Диск** (включая «Рабочий стол» и «Документы», если в Windows включена их синхронизация с OneDrive) — облачный клиент занимает файлы и мешает обновлению.
-3. Запустите `NetZapret.exe` — права администратора программа запросит сама *(нужны для драйвера перехвата и адаптера туннеля)*.
-4. Пройдите короткий мастер из трёх шагов. Дальше программа обновляется сама с сохранением всех настроек, подписок, маршрутов и модов.
+2. Запустите `NetZapret.exe` — права администратора программа запросит сама *(нужны для драйвера перехвата и адаптера туннеля)*.
 
 ---
 
@@ -65,7 +70,7 @@
 * **Открытый исходный код ([MIT](LICENSE)).** Хэши `SHA-256` архива и `NetZapret.exe` публикуются в каждом выпуске — исполняемый файл можно собрать самостоятельно и сверить.
 * **Никакой телеметрии и утечки ключей.** Ссылки подписок, ключи серверов и секреты хранятся только рядом с программой, не показываются обратно и автоматически вычищаются из журналов и отчётов.
 * **Бережная работа с системой.** Программа не отключает Windows Defender *(при необходимости добавляет исключение только на свою папку)* и не меняет системный DNS без вашего явного выбора.
-* **Почему срабатывает антивирус.** Внутри лежит драйвер перехвата пакетов **WinDivert** (`Monkey64.sys`) — без него обход DPI на Windows невозможен, та же картина у Zapret и GoodbyeDPI. По [отчёту VirusTotal для 1.8.0](https://www.virustotal.com/gui/file/d436f0c77e738a80bb9a89213901c7c19f32ff2fb8f99c619ac8382d175cbd8f?nocache=1) — 3 срабатывания из 62: Elastic на WinDivert, Kaspersky (`Not-a-virus: NetTool`) и эвристика Bkav Pro. Подробнее — в [статье «Движки»](https://github.com/RixyPow/netzapret-wiki/blob/master/%D0%94%D0%B2%D0%B8%D0%B6%D0%BA%D0%B8.md) и [docs/THIRD-PARTY.md](docs/THIRD-PARTY.md).
+* **Почему срабатывает антивирус.** Веб-установщик [NetZapret-Setup.exe](https://www.virustotal.com/gui/file/8fc653ba5dc5aeb90b3bb5060a1ee0eb3b5dfdbf8300d34511d74975c2533fed?nocache=1) проверяется отдельно; внутри основного архива лежит драйвер перехвата пакетов **WinDivert** (`Monkey64.sys`) — без него обход DPI на Windows невозможен, та же картина у Zapret и GoodbyeDPI. По [отчёту VirusTotal для архива 1.8.0](https://www.virustotal.com/gui/file/d436f0c77e738a80bb9a89213901c7c19f32ff2fb8f99c619ac8382d175cbd8f?nocache=1) — 3 срабатывания из 62: Elastic на WinDivert, Kaspersky (`Not-a-virus: NetTool`) и эвристика Bkav Pro. Подробнее — в [статье «Движки»](https://github.com/RixyPow/netzapret-wiki/blob/master/%D0%94%D0%B2%D0%B8%D0%B6%D0%BA%D0%B8.md) и [docs/THIRD-PARTY.md](docs/THIRD-PARTY.md).
 
 ---
 
