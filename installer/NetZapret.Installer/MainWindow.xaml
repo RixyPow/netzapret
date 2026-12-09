@@ -170,6 +170,8 @@
                 <ColumnDefinition Width="Auto" />
                 <ColumnDefinition Width="8" />
                 <ColumnDefinition Width="Auto" />
+                <ColumnDefinition Width="8" />
+                <ColumnDefinition Width="Auto" />
                 <ColumnDefinition Width="*" />
                 <ColumnDefinition Width="Auto" />
             </Grid.ColumnDefinitions>
@@ -188,8 +190,15 @@
                     Style="{StaticResource SecondaryButton}"
                     Click="GitHubButton_Click" />
 
-            <Button x:Name="ActionButton"
+            <Button x:Name="TelegramButton"
                     Grid.Column="4"
+                    Content="Telegram"
+                    ToolTip="Открыть телеграм-канал @netzapret23"
+                    Style="{StaticResource SecondaryButton}"
+                    Click="TelegramButton_Click" />
+
+            <Button x:Name="ActionButton"
+                    Grid.Column="6"
                     Content="Установить"
                     MinWidth="148"
                     Style="{StaticResource PrimaryButton}"

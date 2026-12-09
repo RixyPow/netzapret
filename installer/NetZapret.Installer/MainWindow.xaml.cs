@@ -126,6 +126,16 @@ namespace NetZapret.Installer
         private void GitHubButton_Click(object sender, RoutedEventArgs e)
         {
             var url = _release?.HtmlUrl ?? $"https://github.com/{ReleaseResolver.Repository}/releases/latest";
+            OpenUrl(url);
+        }
+
+        private void TelegramButton_Click(object sender, RoutedEventArgs e)
+        {
+            OpenUrl("https://t.me/netzapret23");
+        }
+
+        private static void OpenUrl(string url)
+        {
             try
             {
                 Process.Start(new ProcessStartInfo(url) { UseShellExecute = true });
