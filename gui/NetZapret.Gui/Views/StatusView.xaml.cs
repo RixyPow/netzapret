@@ -194,7 +194,10 @@ public partial class StatusView : UserControl
         fill.TileMode = TileMode.None;
         fill.ViewportUnits = BrushMappingMode.Absolute;
         fill.Viewport = new Rect(left, top, w, h);
-        if (fill.CanFreeze)
+        // Замораживать можно только статическую ImageBrush: DrawingBrush с VideoDrawing
+        // рекурсивно замораживает общий MediaPlayer (CanFreeze == true!), после чего
+        // MediaEnded (player.Position = 0) падает с InvalidOperationException (отчёт NZ-976EA2, 09.12).
+        if (fill is ImageBrush && fill.CanFreeze)
             fill.Freeze();
         Art.Fill = fill;
 

@@ -362,4 +362,59 @@ public sealed class ThemesTests
             lift!.Draw(dc, new Size(width, height), radius: 10);
         });
     }
+
+    /// <summary>
+    /// Отчёт NZ-976EA2 (09.12): StatusView.PlaceArt замораживал fill.Freeze() у
+    /// DrawingBrush с VideoDrawing, что рекурсивно замораживало MediaPlayer —
+    /// и в конце цикла видео MediaEnded (player.Position = 0) ронял окно.
+    /// </summary>
+    [Fact]
+    public void StatusView_PlaceArt_does_not_freeze_video_MediaPlayer()
+    {
+        if (Themes() is not { } repo)
+            return;
+
+        var fishVideo = Path.Combine(repo, "fish", "background.mp4");
+        if (!File.Exists(fishVideo))
+            return;
+
+        Sta.Run(() =>
+        {
+            var prev = NetZapret.Gui.Themes.Current;
+            try
+            {
+                var theme = ThemeLoader.Load("fish", repo).Theme!;
+                var problems = new List<string>();
+                var built = NetZapret.Gui.Themes.Build(theme, problems, new Appearance(true, true, 0));
+                Assert.Empty(problems);
+
+                BackdropVideo.Take(built);
+                Assert.NotNull(BackdropVideo.Current);
+
+                var view = new NetZapret.Gui.Views.StatusView();
+                var win = new Window
+                {
+                    Width = 1280,
+                    Height = 800,
+                    Left = -5000,
+                    Top = 0,
+                    ShowInTaskbar = false,
+                    Content = view,
+                };
+                win.Show();
+                win.UpdateLayout();
+
+                var player = BackdropVideo.Current!.Drawing.Player;
+                Assert.False(player.IsFrozen, "PlaceArt не должен замораживать MediaPlayer видеофона");
+                player.Position = TimeSpan.Zero;
+
+                win.Close();
+            }
+            finally
+            {
+                BackdropVideo.Stop();
+                NetZapret.Gui.Themes.Apply(prev, null);
+            }
+        });
+    }
 }

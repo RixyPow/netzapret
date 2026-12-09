@@ -90,12 +90,16 @@ public static class BackdropVideo
                 Update();
         };
 
-        // По кругу: в конце — на начало.
+        // По кругу: в конце — на начало. Не трогаем вытесненный или замороженный
+        // проигрыватель, чтобы MediaEnded не ронял окно необработанным исключением.
         player.MediaEnded += (_, _) =>
         {
+            if (!ReferenceEquals(player, _current?.Drawing.Player) || player.IsFrozen)
+                return;
+
             player.Position = TimeSpan.Zero;
 
-            if (ReferenceEquals(player, _current?.Drawing.Player) && ShouldPlay)
+            if (ShouldPlay)
                 player.Play();
         };
 
@@ -178,8 +182,9 @@ public static class BackdropVideo
 
     private static void Close(VideoBackdrop video)
     {
-        if (Mine(video.Drawing.Player))
-            video.Drawing.Player.Close();
+        var player = video.Drawing.Player;
+        if (Mine(player) && !player.IsFrozen)
+            player.Close();
     }
 
     /// <summary>
@@ -187,7 +192,7 @@ public static class BackdropVideo
     /// </summary>
     public static void Update()
     {
-        if (_current?.Drawing.Player is not { } player || !Mine(player))
+        if (_current?.Drawing.Player is not { } player || !Mine(player) || player.IsFrozen)
             return;
 
         if (ShouldPlay)
