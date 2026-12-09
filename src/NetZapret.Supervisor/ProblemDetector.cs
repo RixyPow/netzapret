@@ -1,4 +1,5 @@
 using System.Text;
+using NetZapret.Core;
 
 namespace NetZapret.Supervisor;
 
@@ -204,12 +205,14 @@ public static class ProblemDetector
         var title = Trim($"{label} постоянно падает", 60) ?? "Движок падает";
 
         var prefix = code is not null ? $"[{code}] " : string.Empty;
+        var times = Ru.Count(service.RestartCount, "раз", "раза", "раз");
+        var restarts = Ru.Count(service.RestartCount, "перезапуск", "перезапуска", "перезапусков");
         var body = detail is not null
             ? $"{prefix}{EnsureSentence(detail)} Отправить отчёт разработчику?"
-            : $"{prefix}Служба перезапускалась уже {service.RestartCount} раз. Отправить отчёт разработчику?";
+            : $"{prefix}Служба перезапускалась уже {times}. Отправить отчёт разработчику?";
         var suggested = detail is not null
-            ? $"{label} падает ({service.RestartCount} перезапусков): {prefix}{detail}"
-            : $"{label} падает ({service.RestartCount} перезапусков){(code is not null ? $" [{code}]" : string.Empty)}.";
+            ? $"{label} падает ({restarts}): {prefix}{detail}"
+            : $"{label} падает ({restarts}){(code is not null ? $" [{code}]" : string.Empty)}.";
 
         return new ProblemNotice(
             Key: $"service:{service.Name}:{code ?? "dead"}",

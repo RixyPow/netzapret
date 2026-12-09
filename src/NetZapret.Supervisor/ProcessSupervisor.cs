@@ -297,7 +297,18 @@ public sealed class ProcessSupervisor
 
             if (!service.IsProcessAlive)
             {
-                Log($"{service.Name}: процесс исчез");
+                if (service.RecordUnexpectedExit() is { } exitCode)
+                {
+                    var codeTag = !string.IsNullOrWhiteSpace(service.LastErrorCode)
+                        ? $" [{service.LastErrorCode}]"
+                        : string.Empty;
+                    Log($"{service.Name}: процесс исчез — процесс завершился с кодом {EngineErrors.FormatExitCode(exitCode)}{codeTag}");
+                }
+                else
+                {
+                    Log($"{service.Name}: процесс исчез");
+                }
+
                 await ScheduleRestartAsync(service, cancellationToken);
                 continue;
             }

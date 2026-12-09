@@ -63,6 +63,7 @@ public static class IspLookup
     // параллельно с форой preferredDoh 250 мс и шагом 5 с.
     private static readonly TimeSpan DohStepTimeout = TimeSpan.FromSeconds(5);
     private static readonly TimeSpan DohStagger = TimeSpan.FromMilliseconds(250);
+    private static readonly TimeSpan UdpStepTimeout = TimeSpan.FromSeconds(2);
     private static readonly TimeSpan EndpointTimeout = TimeSpan.FromSeconds(4);
     private static readonly TimeSpan TotalBudget = TimeSpan.FromSeconds(12);
 
@@ -87,10 +88,11 @@ public static class IspLookup
         try
         {
             var nic = DnsSurvey.PhysicalInterface();
+            bool tunnelActive = Core.PhysicalNetwork.TunnelActive();
 
             // Если наш TUN активен, а физического адаптера с маршрутом не нашлось,
             // непривязанный сокет ушёл бы внутрь VPN и вернул бы ASN/IP сервера подписки.
-            if (nic is null && Core.PhysicalNetwork.TunnelActive())
+            if (nic is null && tunnelActive)
                 return (null, "не определён (нет физического адаптера мимо туннеля)");
 
             int preferredDoh = 0;
@@ -99,7 +101,10 @@ public static class IspLookup
             if (ip is null)
                 return (null, "не определён (нет ответа мимо туннеля)");
 
-            var info = await LookupAsync(ip, nic, preferredDoh, token).ConfigureAwait(false);
+            // Когда все публичные DoH по IP закрыты (отчёт NZ-A4423C, 09.12), но туннеля нет
+            // (режим «Десинк»), системный DNS по UDP/53 обычно работает и отдаёт TXT Team Cymru.
+            var fallbackUdp = tunnelActive ? [] : ParseSystemDnsServers(SystemResolvers.Discover());
+            var info = await LookupAsync(ip, nic, preferredDoh, fallbackUdp, udpPort: 53, token).ConfigureAwait(false);
             return info is not null ? (info, null) : (null, "не определён");
         }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
@@ -111,9 +116,43 @@ public static class IspLookup
 
     /// <summary>Запрашивает ASN и имя сети адреса через Team Cymru по DoH мимо туннеля.</summary>
     internal static Task<IspInfo?> LookupAsync(IPAddress address, int? nic, CancellationToken cancellationToken) =>
-        LookupAsync(address, nic, preferredDoh: 0, cancellationToken);
+        LookupAsync(address, nic, preferredDoh: 0, fallbackUdpServers: [], udpPort: 53, cancellationToken);
 
-    private static async Task<IspInfo?> LookupAsync(IPAddress address, int? nic, int preferredDoh, CancellationToken cancellationToken)
+    /// <summary>Запрашивает ASN и имя сети адреса напрямую по UDP DNS (для тестов и отката без DoH).</summary>
+    internal static async Task<IspInfo?> LookupViaUdpAsync(
+        IPAddress address,
+        IReadOnlyList<string> udpServers,
+        int udpPort,
+        CancellationToken cancellationToken)
+    {
+        if (address.AddressFamily != AddressFamily.InterNetwork)
+            return null;
+
+        var octets = address.GetAddressBytes();
+        if (octets.Length != 4)
+            return null;
+
+        var originName = $"{octets[3]}.{octets[2]}.{octets[1]}.{octets[0]}.origin.asn.cymru.com";
+        var (originAnswer, workingServer) = await QueryUdpTxtAsync(originName, nic: null, udpServers, udpPort, cancellationToken)
+            .ConfigureAwait(false);
+
+        if (ParseOriginRecord(originAnswer?.Texts.FirstOrDefault()) is not var (asn, country))
+            return null;
+
+        var ordered = workingServer is not null ? new[] { workingServer } : udpServers;
+        var (asnAnswer, _) = await QueryUdpTxtAsync($"{asn}.asn.cymru.com", nic: null, ordered, udpPort, cancellationToken)
+            .ConfigureAwait(false);
+        var owner = ParseAsnName(asnAnswer?.Texts.FirstOrDefault()) ?? asn;
+        return new IspInfo(asn, owner, country);
+    }
+
+    private static async Task<IspInfo?> LookupAsync(
+        IPAddress address,
+        int? nic,
+        int preferredDoh,
+        IReadOnlyList<string> fallbackUdpServers,
+        int udpPort,
+        CancellationToken cancellationToken)
     {
         if (address.AddressFamily != AddressFamily.InterNetwork)
             return null;
@@ -124,16 +163,107 @@ public static class IspLookup
 
         var originName = $"{octets[3]}.{octets[2]}.{octets[1]}.{octets[0]}.origin.asn.cymru.com";
         var (originAnswer, usedDoh) = await QueryDohAsync(originName, DnsWire.TypeTxt, nic, preferredDoh, cancellationToken).ConfigureAwait(false);
+        string? workingUdp = null;
+
+        if (originAnswer is null && fallbackUdpServers.Count > 0)
+            (originAnswer, workingUdp) = await QueryUdpTxtAsync(originName, nic, fallbackUdpServers, udpPort, cancellationToken).ConfigureAwait(false);
+
         var originTxt = originAnswer?.Texts.FirstOrDefault();
 
         if (ParseOriginRecord(originTxt) is not var (asn, country))
             return null;
 
-        var (asnAnswer, _) = await QueryDohAsync($"{asn}.asn.cymru.com", DnsWire.TypeTxt, nic, usedDoh, cancellationToken).ConfigureAwait(false);
+        DnsWire.Answer? asnAnswer;
+        if (workingUdp is not null)
+        {
+            // Первый запрос прошёл только через системный UDP — не тратим 5 с на повторную гонку мёртвых DoH.
+            (asnAnswer, _) = await QueryUdpTxtAsync($"{asn}.asn.cymru.com", nic, [workingUdp], udpPort, cancellationToken).ConfigureAwait(false);
+        }
+        else
+        {
+            (asnAnswer, _) = await QueryDohAsync($"{asn}.asn.cymru.com", DnsWire.TypeTxt, nic, usedDoh, cancellationToken).ConfigureAwait(false);
+            if (asnAnswer is null && fallbackUdpServers.Count > 0)
+                (asnAnswer, _) = await QueryUdpTxtAsync($"{asn}.asn.cymru.com", nic, fallbackUdpServers, udpPort, cancellationToken).ConfigureAwait(false);
+        }
+
         var asnTxt = asnAnswer?.Texts.FirstOrDefault();
         var owner = ParseAsnName(asnTxt) ?? asn;
 
         return new IspInfo(asn, owner, country);
+    }
+
+    /// <summary>
+    /// Извлекает из префиксов <see cref="SystemResolvers.Discover"/> до 3 пригодных адресов
+    /// системных DNS-серверов (сначала IPv4, без loopback/fakeip/заглушек Windows).
+    /// </summary>
+    internal static IReadOnlyList<string> ParseSystemDnsServers(IReadOnlyList<string> prefixes)
+    {
+        var v4 = new List<string>();
+        var v6 = new List<string>();
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        foreach (var raw in prefixes)
+        {
+            if (string.IsNullOrWhiteSpace(raw))
+                continue;
+
+            int slash = raw.IndexOf('/');
+            var host = (slash > 0 ? raw[..slash] : raw).Trim();
+            if (!IPAddress.TryParse(host, out var ip))
+                continue;
+
+            if (IPAddress.IsLoopback(ip) || SystemResolvers.IsWindowsSiteLocalDns(ip))
+                continue;
+
+            if (ip.AddressFamily == AddressFamily.InterNetwork)
+            {
+                var b = ip.GetAddressBytes();
+                if (b[0] == 0 || (b[0] == 198 && (b[1] & 0xFE) == 18))
+                    continue;
+
+                var text = ip.ToString();
+                if (seen.Add(text))
+                    v4.Add(text);
+            }
+            else if (ip.AddressFamily == AddressFamily.InterNetworkV6)
+            {
+                var text = ip.ToString();
+                if (seen.Add(text))
+                    v6.Add(text);
+            }
+        }
+
+        v4.AddRange(v6);
+        return v4.Count <= 3 ? v4 : v4.GetRange(0, 3);
+    }
+
+    private static async Task<(DnsWire.Answer? Answer, string? Server)> QueryUdpTxtAsync(
+        string name,
+        int? nic,
+        IReadOnlyList<string> servers,
+        int port,
+        CancellationToken cancellationToken)
+    {
+        foreach (var server in servers)
+        {
+            if (cancellationToken.IsCancellationRequested)
+                break;
+
+            try
+            {
+                using var step = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+                step.CancelAfter(UdpStepTimeout);
+                var (answer, _, _) = await DnsSurvey.UdpAsync(server, name, DnsWire.TypeTxt, nic, step.Token, port)
+                    .ConfigureAwait(false);
+                if (IsUsableAnswer(answer, DnsWire.TypeTxt))
+                    return (answer, server);
+            }
+            catch (Exception) when (!cancellationToken.IsCancellationRequested)
+            {
+            }
+        }
+
+        return (null, null);
     }
 
     /// <summary>Извлекает публичный IPv4 из ответа текстового/JSON-сервиса определения адреса.</summary>

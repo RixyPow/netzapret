@@ -301,12 +301,24 @@ public static class EngineErrors
     };
 
     /// <summary>
+    /// Максимальный возраст записи в <c>gui.log</c>, попадающей в коды ошибок отчёта
+    /// (<c>NZ-GUI-CRASH</c>): сам файл уходит в архив целиком, но падение месячной
+    /// давности не должно светить в шапке нового отчёта (отчёт NZ-A4423C, 09.12).
+    /// </summary>
+    public static readonly TimeSpan GuiLogFreshness = TimeSpan.FromDays(7);
+
+    private static readonly Regex GuiLogTimestamp = new(
+        @"^(?<ts>\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2})(?:\s|$)",
+        RegexOptions.Compiled | RegexOptions.CultureInvariant);
+
+    /// <summary>
     /// Собирает список найденных кодов ошибок по состоянию надзора и выдержкам журналов отчёта.
     /// </summary>
     public static IReadOnlyList<ReportErrorFinding> ScanReport(
         SupervisorState? state,
         SupervisorState? tgState,
-        IEnumerable<(string Name, string Text)> logs)
+        IEnumerable<(string Name, string Text)> logs,
+        DateTimeOffset? now = null)
     {
         var acc = new Dictionary<string, Accumulator>(StringComparer.OrdinalIgnoreCase);
 
@@ -358,6 +370,8 @@ public static class EngineErrors
             }
         }
 
+        var guiCutoff = (now ?? DateTimeOffset.Now).LocalDateTime - GuiLogFreshness;
+
         // 2. Исторические ошибки из журналов отчёта (даже если после перезагрузки движки уже здоровы).
         foreach (var (name, text) in logs)
         {
@@ -365,8 +379,10 @@ public static class EngineErrors
                 continue;
 
             var lower = name.ToLowerInvariant();
+            bool isGuiLog = lower == "gui.log";
             bool isUpdateFailed = lower == "update-failed.log";
             bool foundSpecificInUpdateFailed = false;
+            bool skipOldGuiEntry = false;
             string? firstUpdateFailedLine = null;
 
             foreach (var raw in text.Split('\n'))
@@ -374,6 +390,15 @@ public static class EngineErrors
                 var line = raw.Trim();
                 if (line.Length == 0)
                     continue;
+
+                if (isGuiLog)
+                {
+                    if (TryParseGuiLogTimestamp(line, out var entryTime))
+                        skipOldGuiEntry = entryTime < guiCutoff;
+
+                    if (skipOldGuiEntry)
+                        continue;
+                }
 
                 if (isUpdateFailed && firstUpdateFailedLine is null)
                     firstUpdateFailedLine = line;
@@ -677,6 +702,23 @@ public static class EngineErrors
 
         var diag = WinDivertDriver.Diagnose(code, driverFilePresent: true, fromDriver: true);
         return diag is null ? null : new EngineErrorMatch(diag.Code, diag.Title, diag.Advice, diag.Permanent);
+    }
+
+    private static bool TryParseGuiLogTimestamp(string line, out DateTime timestamp)
+    {
+        var match = GuiLogTimestamp.Match(line);
+        if (match.Success && DateTime.TryParseExact(
+            match.Groups["ts"].Value,
+            "yyyy-MM-dd HH:mm:ss",
+            System.Globalization.CultureInfo.InvariantCulture,
+            System.Globalization.DateTimeStyles.None,
+            out timestamp))
+        {
+            return true;
+        }
+
+        timestamp = default;
+        return false;
     }
 
     private static bool ContainsAny(string text, params string[] needles)

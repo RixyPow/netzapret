@@ -410,6 +410,59 @@ public sealed class ProcessSupervisorTests : IDisposable
 
         await Stop(cts, run);
     }
+
+    [Fact]
+    public async Task UnexpectedProcessExitLogsExitCodeAndEngineErrorsParsesCrash()
+    {
+        var service = new FakeService();
+        var options = Options(maxRestarts: 2);
+        using var cts = new CancellationTokenSource();
+
+        var run = new ProcessSupervisor([service], options).RunAsync(cts.Token);
+        await WaitFor(options, s => s.Health == ServiceHealth.Healthy && s.ProcessId is not null, "первый старт");
+
+        service.Current!.Kill();
+        await WaitFor(options, s => s.RestartCount >= 1 && s.Health == ServiceHealth.Healthy, "перезапуск после исчезновения");
+        await Stop(cts, run);
+
+        var log = File.ReadAllText(options.LogPath!);
+        Assert.Contains("проба: процесс исчез — процесс завершился с кодом", log);
+
+        // Проверяем разбор такой строки из supervisor.log в EngineErrors.ScanReport.
+        var crashLog = "2026-12-09 19:47:31 winws2: процесс исчез — процесс завершился с кодом -1073741819 (0xC0000005) [NZ-SYS-CRASH]\n";
+        var findings = EngineErrors.ScanReport(null, null, [("supervisor.log", crashLog)]);
+        Assert.Contains(findings, f => f.Code == "NZ-SYS-CRASH");
+    }
+
+    [Fact]
+    public void EngineErrors_ScanReport_skips_stale_gui_log_entries_but_keeps_fresh_and_dateless()
+    {
+        var now = new DateTimeOffset(2026, 12, 9, 19, 47, 0, TimeSpan.FromHours(3));
+        var staleOnly = """
+            2026-11-06 18:18:28  System.DllNotFoundException: Dll was not found.
+               at _app_exit_callback()
+            """;
+
+        Assert.Empty(EngineErrors.ScanReport(null, null, [("gui.log", staleOnly)], now));
+
+        var mixed = """
+            2026-11-06 18:18:28  System.DllNotFoundException: Old crash
+               at OldFrame()
+
+            2026-12-08 12:00:00  System.InvalidOperationException: Fresh crash
+               at FreshFrame()
+            """;
+
+        var mixedFindings = EngineErrors.ScanReport(null, null, [("gui.log", mixed)], now);
+        var finding = Assert.Single(mixedFindings);
+        Assert.Equal("NZ-GUI-CRASH", finding.Code);
+        Assert.Equal(1, finding.Count);
+        Assert.Contains("Fresh crash", finding.Sample);
+
+        var dateless = "System.InvalidOperationException: No timestamp";
+        var datelessFindings = EngineErrors.ScanReport(null, null, [("gui.log", dateless)], now);
+        Assert.Single(datelessFindings, f => f.Code == "NZ-GUI-CRASH");
+    }
 }
 
 /// <summary>Состояние службы словами — одно для окна, трея и nz status.</summary>

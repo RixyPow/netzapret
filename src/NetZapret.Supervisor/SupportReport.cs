@@ -251,7 +251,7 @@ public static class SupportReport
         // пользователь уже перезагрузил ПК и движки сейчас здоровы, сбои из прошлых
         // запусков и обновлений сразу видны в summary.txt и подробно — в errors.txt.
         var errorLogs = parts.Where(p => IsErrorScanLog(p.Name));
-        var errorFindings = EngineErrors.ScanReport(state, tgState, errorLogs);
+        var errorFindings = EngineErrors.ScanReport(state, tgState, errorLogs, when);
         var errorSummary = EngineErrors.FormatSummaryBlock(errorFindings);
 
         if (errorSummary.Length > 0)

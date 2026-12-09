@@ -1,4 +1,6 @@
 using System.Net;
+using System.Net.Sockets;
+using System.Text;
 using NetZapret.Proxy;
 using Xunit;
 
@@ -82,5 +84,92 @@ public sealed class IspLookupTests
         Assert.False(IspLookup.IsUsableAnswer(new DnsWire.Answer(0, [], ["123 | ..."]), DnsWire.TypeA));
         Assert.True(IspLookup.IsUsableAnswer(new DnsWire.Answer(0, [], ["123 | ..."]), DnsWire.TypeTxt));
         Assert.True(IspLookup.IsUsableAnswer(new DnsWire.Answer(0, [IPAddress.Parse("1.1.1.1")], []), DnsWire.TypeA));
+    }
+
+    [Fact]
+    public void ParseSystemDnsServers_filters_invalid_and_prioritizes_ipv4()
+    {
+        var parsed = IspLookup.ParseSystemDnsServers(
+        [
+            "127.0.0.1/32",
+            "198.18.0.2/32",
+            "fec0:0:0:ffff::1/128",
+            "2620:fe::fe/128",
+            "9.9.9.9/32",
+            "185.222.222.222/32",
+            "9.9.9.9/32",
+            "8.8.4.4/32",
+            "1.1.1.1/32",
+        ]);
+
+        Assert.Equal(["9.9.9.9", "185.222.222.222", "8.8.4.4"], parsed);
+    }
+
+    [Fact]
+    public async Task LookupViaUdpAsync_resolves_asn_and_provider_over_local_udp_dns()
+    {
+        using var server = new UdpClient(new IPEndPoint(IPAddress.Loopback, 0));
+        int port = ((IPEndPoint)server.Client.LocalEndPoint!).Port;
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+
+        var responder = Task.Run(async () =>
+        {
+            for (int i = 0; i < 2; i++)
+            {
+                var req = await server.ReceiveAsync(cts.Token);
+                var qname = ReadDnsQuestionName(req.Buffer);
+                var txt = qname.Contains(".origin.asn.cymru.com", StringComparison.OrdinalIgnoreCase)
+                    ? "12389 | 95.165.0.0/16 | RU | ripencc | 2005-03-01"
+                    : "12389 | RU | ripencc | 1999-03-08 | ROSTELECOM-AS, RU";
+
+                var reply = BuildTxtDnsResponse(req.Buffer, txt);
+                await server.SendAsync(reply, req.RemoteEndPoint, cts.Token);
+            }
+        }, cts.Token);
+
+        var info = await IspLookup.LookupViaUdpAsync(IPAddress.Parse("95.165.10.20"), ["127.0.0.1"], port, cts.Token);
+        await responder;
+
+        Assert.NotNull(info);
+        Assert.Equal("AS12389", info.Asn);
+        Assert.Equal("ROSTELECOM-AS", info.Name);
+        Assert.Equal("RU", info.Country);
+    }
+
+    private static string ReadDnsQuestionName(byte[] packet)
+    {
+        var labels = new List<string>();
+        int pos = 12;
+        while (pos < packet.Length && packet[pos] != 0)
+        {
+            int len = packet[pos++];
+            labels.Add(Encoding.ASCII.GetString(packet, pos, len));
+            pos += len;
+        }
+
+        return string.Join('.', labels);
+    }
+
+    private static byte[] BuildTxtDnsResponse(byte[] query, string txt)
+    {
+        int qEnd = 12;
+        while (qEnd < query.Length && query[qEnd] != 0)
+            qEnd += query[qEnd] + 1;
+        qEnd += 5; // 0-terminator + QTYPE(2) + QCLASS(2)
+
+        var txtBytes = Encoding.ASCII.GetBytes(txt);
+        using var ms = new MemoryStream();
+        ms.Write(query, 0, 2); // Transaction ID
+        ms.Write([0x81, 0x80]); // Standard response, NOERROR
+        ms.Write([0x00, 0x01, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00]); // QD=1, AN=1
+        ms.Write(query, 12, qEnd - 12); // Original question
+        ms.Write([0xC0, 0x0C]); // Name pointer to offset 12
+        ms.Write([0x00, 0x10, 0x00, 0x01]); // TYPE=TXT, CLASS=IN
+        ms.Write([0x00, 0x00, 0x00, 0x3C]); // TTL=60
+        ushort rdLen = (ushort)(txtBytes.Length + 1);
+        ms.Write([(byte)(rdLen >> 8), (byte)(rdLen & 0xFF)]);
+        ms.WriteByte((byte)txtBytes.Length);
+        ms.Write(txtBytes, 0, txtBytes.Length);
+        return ms.ToArray();
     }
 }

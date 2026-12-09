@@ -416,6 +416,43 @@ public abstract class SupervisedService : IDisposable
 
     internal void NoteRestart() => RestartCount++;
 
+    /// <summary>
+    /// Фиксирует код выхода и диагноз, когда уже работавший процесс завершился сам.
+    /// Вызывается до <see cref="StopAsync"/>, пока объект <see cref="Process"/> не освобождён.
+    /// </summary>
+    /// <remarks>
+    /// В отчёте NZ-A4423C (09.12) winws2 молча исчезал сериями без строк в stderr, а
+    /// супервизор писал только «процесс исчез» без кода выхода — нельзя было отличить
+    /// падение памяти (0xC0000005) от снятия процесса снаружи.
+    /// </remarks>
+    internal int? RecordUnexpectedExit()
+    {
+        var process = Process;
+        if (process is null)
+            return null;
+
+        int exitCode;
+        try
+        {
+            if (!process.HasExited)
+                return null;
+
+            exitCode = process.ExitCode;
+        }
+        catch (Exception)
+        {
+            return null;
+        }
+
+        LastExitCode = exitCode;
+        var diagnosis = DiagnoseExit(exitCode, _fatal);
+        LastErrorCode = diagnosis?.Code;
+        var advice = diagnosis?.Advice ?? Advice(exitCode, _fatal);
+        LastError = ExitReason(exitCode, _fatal)
+            + (advice is not null ? " — " + advice : string.Empty);
+        return exitCode;
+    }
+
     /// <summary>Служба снова здорова: прежняя причина больше не действует.</summary>
     internal void Recovered()
     {

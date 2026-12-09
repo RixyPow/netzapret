@@ -156,6 +156,28 @@ public sealed class ProblemDetectorTests
         Assert.True(gate.TryAccept(second));
     }
 
+    [Theory]
+    [InlineData(2, "2 перезапуска", "2 раза")]
+    [InlineData(3, "3 перезапуска", "3 раза")]
+    [InlineData(5, "5 перезапусков", "5 раз")]
+    [InlineData(11, "11 перезапусков", "11 раз")]
+    [InlineData(21, "21 перезапуск", "21 раз")]
+    public void DetectFromState_uses_russian_plural_for_restart_counts(int restarts, string expectedDesc, string expectedBody)
+    {
+        var state = State(new ServiceState
+        {
+            Name = "winws2",
+            Health = ServiceHealth.Dead,
+            RestartCount = restarts,
+        });
+
+        var notice = ProblemDetector.DetectFromState(state, supervisorAlive: true);
+
+        Assert.NotNull(notice);
+        Assert.Contains(expectedDesc, notice.SuggestedDescription);
+        Assert.Contains(expectedBody, notice.Body);
+    }
+
     private static SupervisorState State(params ServiceState[] services) => new()
     {
         SupervisorProcessId = Environment.ProcessId,
