@@ -311,6 +311,7 @@ public sealed record ServiceRow(string Name, IReadOnlyList<PartRow> Parts) : INo
     private static readonly PropertyChangedEventArgs IconChangedArgs = new(nameof(Icon));
     private static readonly PropertyChangedEventArgs IconShownChangedArgs = new(nameof(IconShown));
     private static readonly PropertyChangedEventArgs LetterShownChangedArgs = new(nameof(LetterShown));
+    private static readonly PropertyChangedEventArgs AutoFillChangedArgs = new(nameof(AutoFill));
 
     public event PropertyChangedEventHandler? PropertyChanged;
 
@@ -423,7 +424,20 @@ public sealed record ServiceRow(string Name, IReadOnlyList<PartRow> Parts) : INo
     public string? Program { get; init; }
 
     /// <summary>Пополняется ли маршрут программы по наблюдению.</summary>
-    public bool AutoFill { get; init; }
+    public bool AutoFill
+    {
+        get => _autoFill;
+        set
+        {
+            if (_autoFill == value)
+                return;
+
+            _autoFill = value;
+            PropertyChanged?.Invoke(this, AutoFillChangedArgs);
+        }
+    }
+
+    private bool _autoFill;
 
     public Visibility ProgramShown => Program is null ? Visibility.Collapsed : Visibility.Visible;
 
@@ -2534,10 +2548,14 @@ public partial class RoutesView : UserControl
             return;
 
         bool on = toggle.IsChecked == true;
+        var row = toggle.DataContext as ServiceRow;
 
         try
         {
             ProgramRoutes.SetAutoFill(program, on, AppSettings.DefaultPath);
+
+            if (row is not null)
+                row.AutoFill = on;
 
             Status.Text = !on
                 ? $"«{program}»: автопополнение выключено, списки остаются как есть."
@@ -2545,6 +2563,10 @@ public partial class RoutesView : UserControl
         }
         catch (Exception ex)
         {
+            toggle.IsChecked = !on;
+            if (row is not null)
+                row.AutoFill = !on;
+
             Status.Text = "Не удалось записать: " + ex.GetBaseException().Message;
         }
     }
@@ -2931,7 +2953,7 @@ public partial class RoutesView : UserControl
 
             var specials = await SpecialsOf(row);
 
-            if (!IsLoaded)
+            if (!IsLoaded || !IsVisible)
                 return;
 
             var desyncNote = row.Applied == 1

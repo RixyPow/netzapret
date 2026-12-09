@@ -101,8 +101,11 @@ public partial class MoreView : UserControl
     /// В стороне от показа: <c>Get-MpPreference</c> поднимает PowerShell
     /// и отвечает секунду-полторы, а раздел должен открыться сразу.
     /// </remarks>
+    private int _defenderGen;
+
     private void StartDefenderCheck()
     {
+        int gen = ++_defenderGen;
         DefenderValue.Text = "спрашиваю…";
         DefenderButton.IsEnabled = false;
 
@@ -114,7 +117,7 @@ public partial class MoreView : UserControl
 
             Dispatcher.BeginInvoke(() =>
             {
-                if (!IsLoaded)
+                if (!IsLoaded || gen != _defenderGen)
                     return;
 
                 DefenderValue.Text = excluded ? "есть" : "нет";
@@ -125,6 +128,7 @@ public partial class MoreView : UserControl
 
     private void OnExclude(object sender, RoutedEventArgs e)
     {
+        int gen = ++_defenderGen;
         var path = Path.GetFullPath(".");
 
         DefenderButton.IsEnabled = false;
@@ -132,9 +136,7 @@ public partial class MoreView : UserControl
 
         _ = Task.Run(() =>
         {
-            int code = Run(
-                "powershell",
-                $"-NoProfile -Command \"Add-MpPreference -ExclusionPath '{path.Replace("'", "''")}'\"");
+            int code = RunAddDefenderExclusion(path);
 
             // Проверяем делом, а не кодом возврата: при включённой защите
             // от изменений команда проходит и не делает ничего.
@@ -142,7 +144,7 @@ public partial class MoreView : UserControl
 
             Dispatcher.BeginInvoke(() =>
             {
-                if (!IsLoaded)
+                if (!IsLoaded || gen != _defenderGen)
                     return;
 
                 DefenderValue.Text = excluded ? "есть" : "нет";
@@ -157,6 +159,46 @@ public partial class MoreView : UserControl
                         : $"Не вышло, код {code}.";
             });
         });
+    }
+
+    /// <summary>
+    /// Передаёт путь в <c>Add-MpPreference</c> через переменную среды, а не вставкой
+    /// в текст команды: так пути с <c>'</c>, <c>$</c>, <c>`</c> и пробелами не ломают PowerShell.
+    /// </summary>
+    internal static ProcessStartInfo BuildAddExclusionStartInfo(string path)
+    {
+        var psi = new ProcessStartInfo
+        {
+            FileName = "powershell",
+            ArgumentList = { "-NoProfile", "-Command", "Add-MpPreference -ExclusionPath $env:NZ_EXCL_PATH" },
+            UseShellExecute = false,
+            CreateNoWindow = true,
+        };
+        psi.Environment["NZ_EXCL_PATH"] = path;
+        return psi;
+    }
+
+    private static int RunAddDefenderExclusion(string path)
+    {
+        try
+        {
+            using var process = Process.Start(BuildAddExclusionStartInfo(path));
+
+            if (process is null)
+                return -1;
+
+            if (!process.WaitForExit(30_000))
+            {
+                try { process.Kill(entireProcessTree: true); } catch (Exception) { }
+                return -1;
+            }
+
+            return process.ExitCode;
+        }
+        catch (Exception)
+        {
+            return -1;
+        }
     }
 
     internal static ProcessStartInfo BuildExclusionQueryStartInfo() => new()
@@ -177,9 +219,36 @@ public partial class MoreView : UserControl
         StandardOutputEncoding = new UTF8Encoding(false),
     };
 
-    internal static bool ContainsExclusionPath(string output, string path) =>
-        output.Split('\n').Any(line => string.Equals(
-            line.Trim().TrimEnd('\\'), path.TrimEnd('\\'), StringComparison.OrdinalIgnoreCase));
+    internal static bool ContainsExclusionPath(string output, string path)
+    {
+        var target = NormalizeExclusionPath(path);
+        if (target.Length == 0)
+            return false;
+
+        foreach (var raw in output.Split('\n'))
+        {
+            var entry = NormalizeExclusionPath(raw);
+            if (entry.Length == 0)
+                continue;
+
+            // Засчитывается и сама папка, и любая родительская папка (или корень диска),
+            // потому что исключение Defender рекурсивно покрывает вложенные каталоги.
+            if (string.Equals(entry, target, StringComparison.OrdinalIgnoreCase))
+                return true;
+
+            if (target.Length > entry.Length
+                && target.StartsWith(entry, StringComparison.OrdinalIgnoreCase)
+                && target[entry.Length] == '\\')
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static string NormalizeExclusionPath(string value) =>
+        value.Trim().Replace('/', '\\').TrimEnd('\\');
 
     private static bool IsExcluded(string path)
     {
@@ -190,10 +259,19 @@ public partial class MoreView : UserControl
             if (process is null)
                 return false;
 
-            var output = process.StandardOutput.ReadToEnd();
-            process.WaitForExit(10_000);
+            // Читаем stdout асинхронно и ограничиваем общим таймаутом 10 с:
+            // синхронный ReadToEnd мог бы висеть вечно, если PowerShell завис.
+            var readTask = process.StandardOutput.ReadToEndAsync();
+            if (!process.WaitForExit(10_000))
+            {
+                try { process.Kill(entireProcessTree: true); } catch (Exception) { }
+                return false;
+            }
 
-            return ContainsExclusionPath(output, path);
+            if (!readTask.Wait(2_000))
+                return false;
+
+            return ContainsExclusionPath(readTask.Result, path);
         }
         catch (Exception)
         {
@@ -507,6 +585,13 @@ public partial class MoreView : UserControl
             return;
         }
 
+        // Пока висело окно подтверждения, движки могли успеть запустить из трея.
+        if (EnginesRunning())
+        {
+            Status.Text = "Движки сейчас запущены — сначала остановите их, потом сбрасывайте настройки.";
+            return;
+        }
+
         var button = sender as FrameworkElement;
         if (button is not null)
             button.IsEnabled = false;
@@ -751,16 +836,35 @@ public partial class MoreView : UserControl
 
     /// <summary>Скачиваний на GitHub — спрашиваем один раз за запуск окна.</summary>
     private static long? _downloads;
+    private static Task<long?>? _downloadsTask;
 
     private async Task ShowDownloadsAsync()
     {
         if (_downloads is not { } total)
         {
-            _downloads = await DownloadStats.TotalAsync(CancellationToken.None);
-            if (_downloads is not { } fetched)
-                return;
+            var pending = _downloadsTask ??= DownloadStats.TotalAsync(CancellationToken.None);
+            long? fetched;
 
-            total = fetched;
+            try
+            {
+                fetched = await pending;
+            }
+            catch (Exception)
+            {
+                if (ReferenceEquals(_downloadsTask, pending))
+                    _downloadsTask = null;
+                return;
+            }
+
+            if (fetched is not { } value)
+            {
+                if (ReferenceEquals(_downloadsTask, pending))
+                    _downloadsTask = null;
+                return;
+            }
+
+            _downloads = value;
+            total = value;
         }
 
         if (!IsLoaded)

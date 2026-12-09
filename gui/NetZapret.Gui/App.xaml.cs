@@ -507,8 +507,14 @@ public partial class App : Application
 
         for (int attempt = 0; attempt < waits.Length; attempt++)
         {
+            if (Exiting)
+                return;
+
             if (waits[attempt] > TimeSpan.Zero)
                 await Task.Delay(waits[attempt]).ConfigureAwait(false);
+
+            if (Exiting)
+                return;
 
             try
             {
@@ -527,8 +533,12 @@ public partial class App : Application
 
                 // Недоподнятое надо снять: второй супервизор поверх первого
                 // дерётся с ним за TUN и WinDivert, и проигрывают оба.
+                // Драйвер WinDivert при повторе не выгружаем (Vanguard).
                 if (state?.IsSupervisorAlive() == true)
-                    await EngineControl.StopAsync("автозапуск при входе: прежние движки", CancellationToken.None).ConfigureAwait(false);
+                    await EngineControl.StopAsync("автозапуск при входе: прежние движки", CancellationToken.None, unloadDriver: false).ConfigureAwait(false);
+
+                if (Exiting)
+                    return;
 
                 // На холодном входе USB Wi-Fi / DHCP поднимаются позже задачи планировщика:
                 // если собрать конфиг гибрида до появления системных DNS, они не попадут
@@ -550,7 +560,13 @@ public partial class App : Application
                     }
                 }
 
+                if (Exiting)
+                    return;
+
                 var outcome = await EngineControl.StartAsync("автозапуск при входе", CancellationToken.None).ConfigureAwait(false);
+
+                if (Exiting)
+                    return;
 
                 if (!outcome.Ok)
                 {
@@ -573,6 +589,9 @@ public partial class App : Application
                     + ex.GetBaseException().Message);
             }
         }
+
+        if (Exiting)
+            return;
 
         Note("автозапуск: движки поднять не удалось. Откройте окно и запустите руками.");
         ProblemOffer.Notify(ProblemDetector.FromEngineStartFailure(
@@ -648,7 +667,13 @@ public partial class App : Application
 
         while (DateTime.UtcNow < until)
         {
+            if (Exiting)
+                return false;
+
             await Task.Delay(TimeSpan.FromSeconds(2)).ConfigureAwait(false);
+
+            if (Exiting)
+                return false;
 
             var state = State();
 

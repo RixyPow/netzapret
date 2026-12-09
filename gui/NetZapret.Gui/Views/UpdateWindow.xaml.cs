@@ -225,13 +225,20 @@ public partial class UpdateWindow : Window
     /// <summary>Лента версий и чейнджлог выбранной в ней — сперва найденной.</summary>
     private void ShowReleases(IReadOnlyList<ReleaseInfo> releases)
     {
+        var keepVersion = _selectedRelease?.Version;
+
         _releases = releases
             .OrderByDescending(r => r.Version, UpdateCheck.Order)
             .ToList();
 
         ShowTimeline(_releases);
 
-        var start = _releases.FirstOrDefault(r => string.Equals(r.Version, _latest.Version, StringComparison.OrdinalIgnoreCase))
+        // Если человек уже успел кликнуть другую версию, пока грузилась полная
+        // лента с GitHub, не сбрасываем его выбор обратно на последнюю.
+        var start = (keepVersion is not null
+                ? _releases.FirstOrDefault(r => string.Equals(r.Version, keepVersion, StringComparison.OrdinalIgnoreCase))
+                : null)
+            ?? _releases.FirstOrDefault(r => string.Equals(r.Version, _latest.Version, StringComparison.OrdinalIgnoreCase))
             ?? _releases.FirstOrDefault();
 
         if (start is not null)

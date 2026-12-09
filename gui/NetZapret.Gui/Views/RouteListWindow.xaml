@@ -96,7 +96,7 @@
 
         <StackPanel Grid.Row="5" Margin="0,14,0,0">
             <TextBlock Text="Папка" FontWeight="SemiBold" Margin="0,0,0,6" />
-            <TextBox x:Name="FolderBox" TextChanged="OnChanged" gui:Hint.Text="необязательно — например, Twitch" />
+            <TextBox x:Name="FolderBox" gui:Hint.Text="необязательно — например, Twitch" />
         </StackPanel>
 
         <TextBlock Grid.Row="6" x:Name="Summary" Style="{StaticResource Caption}" Margin="0,14,0,0" TextWrapping="Wrap" />

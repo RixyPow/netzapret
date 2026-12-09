@@ -137,18 +137,22 @@ internal static class UpdateRun
                 return false;
             }
 
+            string? rollbackBackup = null;
+            bool rollbackPrepared = false;
+
             if (rollback)
             {
                 try
                 {
-                    var backup = UpdateRollback.BackupSettingsFile(AppSettings.DefaultPath);
+                    rollbackBackup = UpdateRollback.BackupSettingsFile(AppSettings.DefaultPath);
                     var prepared = UpdateRollback.PrepareSettings(
                         AppSettings.Load(AppSettings.DefaultPath), UpdateCheck.Current, release.Version);
                     prepared.Save(AppSettings.DefaultPath);
+                    rollbackPrepared = true;
 
                     Journal.Write("обновление",
                         $"откат {UpdateCheck.Current} → {release.Version}: автообновление выключено, "
-                        + (backup is not null ? "копия настроек сохранена в netzapret.json.bak" : "файла настроек не было"));
+                        + (rollbackBackup is not null ? "копия настроек сохранена в netzapret.json.bak" : "файла настроек не было"));
                 }
                 catch (Exception ex)
                 {
@@ -156,40 +160,63 @@ internal static class UpdateRun
                 }
             }
 
-            var installedAt = Path.GetFullPath(".");
-            bool unloadDriver = UpdateApplier.NeedsDriverUnload(plan.StagedAt, installedAt);
-
-            Report("Останавливаю движки…");
-            await EngineControl.StopAsync(rollback ? "откат программы" : "обновление программы", CancellationToken.None, unloadDriver);
-
-            var script = UpdateInstaller.WriteApplyScript(plan, installedAt);
-
-            // Что дописано руками в наши списки, переносится в новые — сказать
-            // об этом сейчас: после подмены окна, которое могло бы сказать, нет.
-            var carried = plan.CarriedLists.Count == 0
-                ? string.Empty
-                : " Ваши дописки в списки перенесены: "
-                    + string.Join(", ", plan.CarriedLists.Select(c => $"{c.Key} — {c.Value}")) + ".";
-
-            Report($"Скачано {plan.Files} файлов.{carried} Закрываюсь для подмены…");
-
-            if (carried.Length > 0)
-                Journal.Write("обновление", $"{release.Version}:{carried}");
-
-            // Окно подмены — копией самой программы (UpdateApplier, 12.10);
-            // не вышло (рабочая сборка, нет места) — прежний сценарий cmd.
-            // Сценарий ключей не передаёт: в трей после него не вернуться,
-            // программа откроется окном.
-            if (!StartApplier(release, plan, installedAt, via, toTray))
+            try
             {
-                Process.Start(new ProcessStartInfo
+                var installedAt = Path.GetFullPath(".");
+                bool unloadDriver = UpdateApplier.NeedsDriverUnload(plan.StagedAt, installedAt);
+
+                Report("Останавливаю движки…");
+                await EngineControl.StopAsync(rollback ? "откат программы" : "обновление программы", CancellationToken.None, unloadDriver);
+
+                var script = UpdateInstaller.WriteApplyScript(plan, installedAt);
+
+                // Что дописано руками в наши списки, переносится в новые — сказать
+                // об этом сейчас: после подмены окна, которое могло бы сказать, нет.
+                var carried = plan.CarriedLists.Count == 0
+                    ? string.Empty
+                    : " Ваши дописки в списки перенесены: "
+                        + string.Join(", ", plan.CarriedLists.Select(c => $"{c.Key} — {c.Value}")) + ".";
+
+                Report($"Скачано {plan.Files} файлов.{carried} Закрываюсь для подмены…");
+
+                if (carried.Length > 0)
+                    Journal.Write("обновление", $"{release.Version}:{carried}");
+
+                // Окно подмены — копией самой программы (UpdateApplier, 12.10);
+                // не вышло (рабочая сборка, нет места) — прежний сценарий cmd.
+                // Сценарий ключей не передаёт: в трей после него не вернуться,
+                // программа откроется окном.
+                if (!StartApplier(release, plan, installedAt, via, toTray))
                 {
-                    FileName = script,
-                    // Пути — аргументами, а не текстом сценария: он в ASCII,
-                    // и кириллица в пути становилась вопросами (12.10).
-                    Arguments = UpdateInstaller.ApplyArguments(Environment.ProcessId, plan, installedAt),
-                    UseShellExecute = true,
-                })?.Dispose();
+                    Process.Start(new ProcessStartInfo
+                    {
+                        FileName = script,
+                        // Пути — аргументами, а не текстом сценария: он в ASCII,
+                        // и кириллица в пути становилась вопросами (12.10).
+                        Arguments = UpdateInstaller.ApplyArguments(Environment.ProcessId, plan, installedAt),
+                        UseShellExecute = true,
+                    })?.Dispose();
+                }
+            }
+            catch
+            {
+                // Если остановка движков или запуск подменщика сорвались после
+                // записи настроек отката — возвращаем прежний netzapret.json,
+                // чтобы не оставлять у человека выключенное автообновление.
+                if (rollbackPrepared && rollbackBackup is not null && File.Exists(rollbackBackup))
+                {
+                    try
+                    {
+                        File.Copy(rollbackBackup, AppSettings.DefaultPath, overwrite: true);
+                        Journal.Write("обновление", "откат прервался до подмены — прежние настройки восстановлены из netzapret.json.bak");
+                    }
+                    catch (Exception)
+                    {
+                        // Не маскируем исходную ошибку отката.
+                    }
+                }
+
+                throw;
             }
 
             App.Exiting = true;

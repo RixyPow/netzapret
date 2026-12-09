@@ -457,6 +457,9 @@ public partial class CheckView : UserControl
             else
                 ShowPanel(null);
 
+            FixButton.IsEnabled = !_fixing;
+            SetPathButtons(!_probingPath);
+
             // Пришли из поиска окна «Проверить сайт» (11.11).
             if (PendingHost is { } host)
             {
@@ -2453,6 +2456,7 @@ public partial class CheckView : UserControl
 
     private static bool _rechecking;
     private static bool _probingPath;
+    private static bool _fixing;
 
     private void SetPathButtons(bool enabled)
     {
@@ -2662,6 +2666,10 @@ public partial class CheckView : UserControl
     /// </summary>
     private async Task FixAsync(CheckRow row)
     {
+        if (_fixing)
+            return;
+
+        _fixing = true;
         View.FixButton.IsEnabled = false;
 
         row.FixLines.Clear();
@@ -2710,6 +2718,7 @@ public partial class CheckView : UserControl
         }
         finally
         {
+            _fixing = false;
             View.FixButton.IsEnabled = true;
         }
     }

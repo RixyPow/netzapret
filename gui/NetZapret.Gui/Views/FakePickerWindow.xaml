@@ -44,13 +44,13 @@
                                 </Grid.ColumnDefinitions>
 
                                 <StackPanel VerticalAlignment="Center">
-                                    <TextBlock Text="{Binding Title}" FontWeight="SemiBold"
+                                    <TextBlock Text="{Binding Title, Mode=OneTime}" FontWeight="SemiBold"
                                                TextTrimming="CharacterEllipsis" />
-                                    <TextBlock Text="{Binding Note}" Style="{StaticResource Caption}"
+                                    <TextBlock Text="{Binding Note, Mode=OneTime}" Style="{StaticResource Caption}"
                                                Margin="0,2,0,0" TextTrimming="CharacterEllipsis" />
                                 </StackPanel>
 
-                                <TextBlock Grid.Column="1" Text="{Binding Mark}" FontWeight="SemiBold"
+                                <TextBlock Grid.Column="1" Text="{Binding Mark, Mode=OneTime}" FontWeight="SemiBold"
                                            Foreground="{DynamicResource Accent}" VerticalAlignment="Center"
                                            Margin="12,0,4,0" />
                             </Grid>

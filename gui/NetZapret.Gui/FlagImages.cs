@@ -47,10 +47,18 @@ public static class FlagImages
         {
             if (Loaded.TryGetValue(code, out var known))
                 return known;
+        }
 
-            var image = Load(code);
+        // Чтение файла и декодирование PNG вынесены за пределы замка, чтобы
+        // параллельные запросы разных флагов не блокировали друг друга.
+        var image = Load(code);
+
+        lock (Loaded)
+        {
+            if (Loaded.TryGetValue(code, out var existing))
+                return existing;
+
             Loaded[code] = image;
-
             return image;
         }
     }

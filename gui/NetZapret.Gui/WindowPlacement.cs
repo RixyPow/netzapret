@@ -116,7 +116,7 @@ internal static class WindowPlacement
             if (settings.Window != place)
                 (settings with { Window = place }).Save(AppSettings.DefaultPath);
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Text.Json.JsonException)
         {
             // Не записалось — в следующий раз откроется на прежнем месте.
         }

@@ -99,7 +99,9 @@
                 <Button x:Name="CloseButton" Style="{StaticResource Ghost}" Content="Не отправлять"
                         IsCancel="True" Margin="0,0,8,0" Click="OnClose" />
                 <Button x:Name="SendButton" Style="{StaticResource Primary}" Content="Отправить"
-                        IsEnabled="False" Click="OnSend" />
+                        IsEnabled="False" Click="OnSend"
+                        ToolTipService.ShowOnDisabled="True"
+                        ToolTip="Введите краткое описание проблемы, чтобы отправить отчёт разработчику." />
             </StackPanel>
         </Grid>
     </Grid>

@@ -67,15 +67,15 @@
                      MouseDoubleClick="OnItemConfirmed">
                 <ListBox.ItemTemplate>
                     <DataTemplate>
-                        <Grid Margin="{Binding Indent}" Height="28">
+                        <Grid Margin="{Binding Indent, Mode=OneTime}" Height="28">
                             <Grid.ColumnDefinitions>
                                 <ColumnDefinition Width="*" />
                                 <ColumnDefinition Width="Auto" />
                             </Grid.ColumnDefinitions>
-                            <TextBlock Text="{Binding Title}" FontWeight="{Binding Weight}" VerticalAlignment="Center"
+                            <TextBlock Text="{Binding Title, Mode=OneTime}" FontWeight="{Binding Weight, Mode=OneTime}" VerticalAlignment="Center"
                                        TextTrimming="CharacterEllipsis" />
-                            <TextBlock Grid.Column="1" Text="{Binding Detail}" Style="{StaticResource Caption}"
-                                       VerticalAlignment="Center" Margin="10,0,6,0" Visibility="{Binding DetailShown}" />
+                            <TextBlock Grid.Column="1" Text="{Binding Detail, Mode=OneTime}" Style="{StaticResource Caption}"
+                                       VerticalAlignment="Center" Margin="10,0,6,0" Visibility="{Binding DetailShown, Mode=OneTime}" />
                         </Grid>
                     </DataTemplate>
                 </ListBox.ItemTemplate>
@@ -83,8 +83,8 @@
         </Grid>
 
         <StackPanel Grid.Row="3" Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,18,0,0">
-            <Button Content="Отмена" Style="{StaticResource Ghost}" Margin="0,0,8,0" Click="OnCancel" />
-            <Button x:Name="Accept" Content="Проверить" Style="{StaticResource Primary}" MinWidth="150"
+            <Button Content="Отмена" Style="{StaticResource Ghost}" IsCancel="True" Margin="0,0,8,0" Click="OnCancel" />
+            <Button x:Name="Accept" Content="Проверить" Style="{StaticResource Primary}" IsDefault="True" MinWidth="150"
                     IsEnabled="False" Click="OnAccept" />
         </StackPanel>
     </Grid>

@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.IO;
+using System.Runtime.InteropServices;
 using System.Windows.Threading;
 using NetZapret.Core;
 using NetZapret.Core.Connections;
@@ -111,14 +112,77 @@ internal static class AutoFillWatch
             ? GameServerLearn.Active(settings, RulesShare.Read(UserRulesFile.DefaultPath))
             : [];
 
-    private static List<string> Running()
-    {
-        var names = new List<string>();
+    private const uint Th32csSnapProcess = 0x00000002;
+    private static readonly IntPtr InvalidHandleValue = new(-1);
 
-        foreach (var process in Process.GetProcesses())
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    private struct ProcessEntry32W
+    {
+        public uint dwSize;
+        public uint cntUsage;
+        public uint th32ProcessID;
+        public IntPtr th32DefaultHeapID;
+        public uint th32ModuleID;
+        public uint cntThreads;
+        public uint th32ParentProcessID;
+        public int pcPriClassBase;
+        public uint dwFlags;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 260)]
+        public string szExeFile;
+    }
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern IntPtr CreateToolhelp32Snapshot(uint dwFlags, uint th32ProcessID);
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool Process32FirstW(IntPtr hSnapshot, ref ProcessEntry32W lppe);
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool Process32NextW(IntPtr hSnapshot, ref ProcessEntry32W lppe);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool CloseHandle(IntPtr hObject);
+
+    /// <summary>
+    /// Снимок имён процессов через <c>CreateToolhelp32Snapshot</c> вместо <see cref="Process.GetProcesses"/>:
+    /// не выделяет сотни обёрток Process и массивы потоков каждые 3 секунды.
+    /// </summary>
+    internal static List<string> Running()
+    {
+        var names = new List<string>(128);
+        var snapshot = CreateToolhelp32Snapshot(Th32csSnapProcess, 0);
+
+        if (snapshot == IntPtr.Zero || snapshot == InvalidHandleValue)
         {
-            using (process)
-                names.Add(process.ProcessName);
+            foreach (var process in Process.GetProcesses())
+            {
+                using (process)
+                    names.Add(process.ProcessName);
+            }
+
+            return names;
+        }
+
+        try
+        {
+            var entry = new ProcessEntry32W { dwSize = (uint)Marshal.SizeOf<ProcessEntry32W>() };
+
+            if (Process32FirstW(snapshot, ref entry))
+            {
+                do
+                {
+                    if (!string.IsNullOrEmpty(entry.szExeFile))
+                        names.Add(Path.GetFileNameWithoutExtension(entry.szExeFile));
+                }
+                while (Process32NextW(snapshot, ref entry));
+            }
+        }
+        finally
+        {
+            CloseHandle(snapshot);
         }
 
         return names;

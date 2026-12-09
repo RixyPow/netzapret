@@ -616,8 +616,10 @@ public partial class DnsView : UserControl
 
     private bool _dnsNowBusy;
 
+    private sealed record EngineResolverCache(DateTime Written, string? Server);
+
     /// <summary>Резолвер из конфига движка по времени записи файла: в «Туннеле» конфиг ~1 МБ, разбирать его раз в 3 с незачем.</summary>
-    private static (DateTime Written, string? Server) _engineResolver;
+    private static volatile EngineResolverCache? _engineResolver;
 
     /// <remarks>Чтение — не в потоке окна: настройки, состояние надзора и конфиг движка — три файла.</remarks>
     private async Task ShowDnsNowAsync()
@@ -635,10 +637,14 @@ public partial class DnsView : UserControl
                 var config = settings.ProxyConfigPath;
                 var written = System.IO.File.Exists(config) ? System.IO.File.GetLastWriteTimeUtc(config) : default;
 
-                if (written != _engineResolver.Written)
-                    _engineResolver = (written, DnsUpstream.FromConfig(config)?.Server);
+                var cached = _engineResolver;
+                if (cached is null || written != cached.Written)
+                {
+                    cached = new EngineResolverCache(written, DnsUpstream.FromConfig(config)?.Server);
+                    _engineResolver = cached;
+                }
 
-                return DnsNow.Describe(settings, SupervisorState.Load(SupervisorState.DefaultPath), _engineResolver.Server);
+                return DnsNow.Describe(settings, SupervisorState.Load(SupervisorState.DefaultPath), cached.Server);
             });
 
             if (IsLoaded)
@@ -1190,60 +1196,77 @@ public partial class DnsView : UserControl
     /// движках новые мимо туннеля, пока их не перезапустить; отсюда и
     /// предложение перезапуска.
     /// </remarks>
+    private readonly SemaphoreSlim _adapterDnsGate = new(1, 1);
+    private int _adapterDnsGen;
+
     private async Task ApplyAdapterDnsAsync(AppSettings settings)
     {
         if (settings.AdapterDns == AdapterDnsMode.Keep)
             return;
 
-        AdapterDnsResult result;
+        int gen = Interlocked.Increment(ref _adapterDnsGen);
 
+        await _adapterDnsGate.WaitAsync();
         try
         {
-            result = await Task.Run(() => AdapterDns.ApplyAsync(settings));
-        }
-        catch (Exception ex)
-        {
-            if (IsLoaded)
-                SayAdapterDns("DNS адаптеров не записался: " + ex.GetBaseException().Message);
-            return;
-        }
-
-        var said = result.Describe(settings.AdapterDns);
-
-        if (result.Changed.Count > 0 || result.Failed.Count > 0)
-            Journal.Write("DNS", "адаптеры: " + said);
-
-        if (!IsLoaded)
-            return;
-
-        try
-        {
-            var found = await Task.Run(SystemResolvers.Discover);
-
-            if (!IsLoaded)
+            // Пока ждали прежнюю запись адаптеров, человек уже выбрал другое значение.
+            if (gen != Volatile.Read(ref _adapterDnsGen))
                 return;
 
-            _systemResolvers = found;
-            ShowSystem(found, error: null);
-        }
-        catch (Exception ex)
-        {
-            if (IsLoaded)
-                ShowSystem(null, ex.GetBaseException().Message);
-        }
+            AdapterDnsResult result;
 
-        if (!IsLoaded)
-            return;
+            try
+            {
+                result = await Task.Run(() => AdapterDns.ApplyAsync(settings));
+            }
+            catch (Exception ex)
+            {
+                if (IsLoaded && gen == Volatile.Read(ref _adapterDnsGen))
+                    SayAdapterDns("DNS адаптеров не записался: " + ex.GetBaseException().Message);
+                return;
+            }
 
-        if (result.Changed.Count > 0)
-        {
-            // Почему перезапуск — в справке карточки: здесь места две строки.
-            SayAdapterDns(said + " Нужен перезапуск движков.");
-            this.Offer("DNS адаптеров изменён");
+            var said = result.Describe(settings.AdapterDns);
+
+            if (result.Changed.Count > 0 || result.Failed.Count > 0)
+                Journal.Write("DNS", "адаптеры: " + said);
+
+            if (!IsLoaded || gen != Volatile.Read(ref _adapterDnsGen))
+                return;
+
+            try
+            {
+                var found = await Task.Run(SystemResolvers.Discover);
+
+                if (!IsLoaded || gen != Volatile.Read(ref _adapterDnsGen))
+                    return;
+
+                _systemResolvers = found;
+                ShowSystem(found, error: null);
+            }
+            catch (Exception ex)
+            {
+                if (IsLoaded && gen == Volatile.Read(ref _adapterDnsGen))
+                    ShowSystem(null, ex.GetBaseException().Message);
+            }
+
+            if (!IsLoaded || gen != Volatile.Read(ref _adapterDnsGen))
+                return;
+
+            if (result.Changed.Count > 0)
+            {
+                // Почему перезапуск — в справке карточки: здесь места две строки.
+                SayAdapterDns(said + " Нужен перезапуск движков.");
+                this.Offer("DNS адаптеров изменён");
+            }
+            else if (result.Refused is not null || result.Failed.Count > 0)
+            {
+                SayAdapterDns(said);
+            }
         }
-        else if (result.Refused is not null || result.Failed.Count > 0)
+        finally
         {
-            SayAdapterDns(said);
+            _adapterDnsGate.Release();
         }
     }
 
@@ -1382,18 +1405,28 @@ public partial class DnsView : UserControl
         }
     }
 
+    private int _routerCheckGen;
+    private CancellationTokenSource? _routerCheckCts;
+
     /// <summary>Проверка роутера с запертыми на её время кнопками; <c>null</c> — сорвалась.</summary>
     /// <param name="enabled">DNS роутера уже включён — подпись говорит о включённом.</param>
     private async Task<RouterDnsCheck?> CheckRouterAsync(string address, bool enabled)
     {
-        var token = LifeToken();
+        int gen = ++_routerCheckGen;
+        var prev = _routerCheckCts;
+        var current = CancellationTokenSource.CreateLinkedTokenSource(LifeToken());
+        _routerCheckCts = current;
+        prev?.Cancel();
+        prev?.Dispose();
+
+        var token = current.Token;
         RouterDnsSwitch.IsEnabled = RouterDnsUse.IsEnabled = RouterDnsTest.IsEnabled = false;
         ShowRouterStatus("Проверяю роутер: отвечает ли он и не подменяет ли заблокированные имена…", null);
         try
         {
             var check = await RouterDnsConnection.CheckAsync(address, token);
 
-            if (token.IsCancellationRequested || !IsLoaded)
+            if (token.IsCancellationRequested || !IsLoaded || gen != _routerCheckGen)
                 return null;
 
             _lastCheck = (address, check);
@@ -1406,13 +1439,18 @@ public partial class DnsView : UserControl
         }
         catch (Exception ex)
         {
-            if (IsLoaded)
+            if (IsLoaded && gen == _routerCheckGen)
                 ShowRouterStatus("Проверка не выполнена: " + ex.GetBaseException().Message, RouterDnsFit.Silent);
             return null;
         }
         finally
         {
-            if (IsLoaded)
+            if (ReferenceEquals(_routerCheckCts, current))
+                _routerCheckCts = null;
+
+            current.Dispose();
+
+            if (IsLoaded && gen == _routerCheckGen)
                 RouterDnsSwitch.IsEnabled = RouterDnsUse.IsEnabled = RouterDnsTest.IsEnabled = true;
         }
     }

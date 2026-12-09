@@ -607,7 +607,7 @@
 
                                         <Button Grid.Column="4" Style="{StaticResource IconGhost}" Content="&#xE712;"
                                                 Margin="10,0,0,0" Click="OnFolderMore"
-                                                ToolTip="Переименовать, распустить, добавить маршрут" />
+                                                ToolTip="Экспорт, убрать программу" />
                                     </Grid>
                                 </Button>
 

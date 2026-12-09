@@ -155,8 +155,10 @@ public static class SiteIcons
             return cached;
         }
 
-        // Дедупликация одновременных запросов по одному хосту.
-        var task = InFlight.GetOrAdd(host, h => FetchAndStoreAsync(h, cancellationToken));
+        // Дедупликация одновременных запросов по одному хосту: общий Task не привязывается
+        // к токену первого вызвавшего, иначе закрытие одной вкладки отменяло бы загрузку
+        // значка для всех остальных подписчиков; каждый ждёт со своим WaitAsync(ct).
+        var task = InFlight.GetOrAdd(host, static h => FetchAndStoreAsync(h, CancellationToken.None));
 
         try
         {

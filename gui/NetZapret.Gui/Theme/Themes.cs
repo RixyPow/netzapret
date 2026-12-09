@@ -72,11 +72,12 @@ public static class Themes
         var builtIn = new ResourceDictionary { Source = new Uri(DarkPath, UriKind.Absolute) };
         builtIn["UiScaleTransform"] = Scale(1);
 
-        Swap(builtIn);
+        Swap(builtIn, notify: false);
         Glass.Set(null, System.Windows.Media.Stretch.UniformToFill);
         BackdropVideo.Take(builtIn);
         Current = DefaultId;
         WideHome = true;
+        Changed?.Invoke();
     }
 
     public static ThemeApplied Apply(string? id, AppSettings? settings = null)
@@ -105,11 +106,12 @@ public static class Themes
 
                 if (problems.Count == 0)
                 {
-                    Swap(dictionary);
+                    Swap(dictionary, notify: false);
                     Glass.Set(dictionary["GlassImage"] as ImageSource, System.Windows.Media.Stretch.UniformToFill);
                     BackdropVideo.Take(dictionary);
                     Current = wanted;
                     WideHome = theme.HomeWide;
+                    Changed?.Invoke();
                     return new ThemeApplied(wanted, true, []);
                 }
 
@@ -135,11 +137,12 @@ public static class Themes
         // Масштаб — настройка человека, а не темы: переживает и отказ темы.
         builtIn["UiScaleTransform"] = Scale(look.Scale);
 
-        Swap(builtIn);
+        Swap(builtIn, notify: false);
         Glass.Set(null, System.Windows.Media.Stretch.UniformToFill);
         BackdropVideo.Take(builtIn);
         Current = fallback == LightPath ? "light" : DefaultId;
         WideHome = true; // встроенная — без картинки
+        Changed?.Invoke();
 
         return new ThemeApplied(wanted, false, problems);
     }
@@ -167,9 +170,10 @@ public static class Themes
 
             if (problems.Count == 0)
             {
-                Swap(dictionary);
+                Swap(dictionary, notify: false);
                 Glass.Set(dictionary["GlassImage"] as ImageSource, System.Windows.Media.Stretch.UniformToFill);
                 BackdropVideo.Take(dictionary);
+                Changed?.Invoke();
             }
             else
             {
@@ -678,7 +682,7 @@ public static class Themes
     /// </remarks>
     public static event Action? Changed;
 
-    private static void Swap(ResourceDictionary dictionary)
+    private static void Swap(ResourceDictionary dictionary, bool notify = true)
     {
         var application = Application.Current;
 
@@ -703,7 +707,8 @@ public static class Themes
         if (!replaced)
             merged.Insert(0, dictionary);
 
-        Changed?.Invoke();
+        if (notify)
+            Changed?.Invoke();
     }
 
     private static Color ToColor(ThemeColor color) => Color.FromArgb(color.A, color.R, color.G, color.B);

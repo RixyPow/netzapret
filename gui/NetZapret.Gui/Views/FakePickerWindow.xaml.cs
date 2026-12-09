@@ -76,7 +76,10 @@ public partial class FakePickerWindow : Window
 
         List.ItemsSource = text.Length == 0
             ? _all
-            : _all.Where(i => i.Blob is null || i.Title.Contains(text, StringComparison.OrdinalIgnoreCase)).ToList();
+            : _all.Where(i => i.Blob is null
+                || i.Title.Contains(text, StringComparison.OrdinalIgnoreCase)
+                || i.Blob.Contains(text, StringComparison.OrdinalIgnoreCase)
+                || i.Note.Contains(text, StringComparison.OrdinalIgnoreCase)).ToList();
     }
 
     private void OnPick(object sender, RoutedEventArgs e)

@@ -734,7 +734,7 @@ public sealed class McpModTests
             using (var reader = new StreamReader(ctx.Request.InputStream, Encoding.UTF8))
                 receivedBody = await reader.ReadToEndAsync();
 
-            var bytes = Encoding.UTF8.GetBytes("""{"id":"NZ-RPT-42"}""");
+            var bytes = Encoding.UTF8.GetBytes("""{"ok":true,"id":"NZ-RPT-42"}""");
             ctx.Response.StatusCode = 200;
             ctx.Response.ContentType = "application/json";
             await ctx.Response.OutputStream.WriteAsync(bytes);

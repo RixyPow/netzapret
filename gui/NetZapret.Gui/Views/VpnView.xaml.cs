@@ -2924,30 +2924,31 @@ public partial class VpnView : UserControl
             .Where(s => onlyTag is null || s.Tag == onlyTag)
             .ToList();
 
+        var warpDirect = settings.WarpEnabled && onlyTag is null
+            ? Warp.Exits().Where(s => !s.IsMeasurable).ToList()
+            : [];
+
         // Выходы WARP замеряются вместе со всеми: в конфиге они лежат рядом
         // с серверами подписки, и знать про них надо то же самое.
         if (settings.WarpEnabled && onlyTag is null)
-        {
             servers.AddRange(Warp.Exits().Where(s => s.IsMeasurable));
 
-            // А незамеряемые пробником — руками самого движка, если он работает.
-            // Это не хуже пробника, а лучше: меряется тот выход, через который
-            // пойдёт трафик, а не его копия в отдельном процессе.
-            await MeasureThroughEngineAsync(Warp.Exits().Where(s => !s.IsMeasurable));
-        }
-
-        if (servers.Count == 0)
+        if (servers.Count == 0 && warpDirect.Count == 0)
         {
             Status.Text = "Замерять нечего: серверов нет.";
             return;
         }
 
-        var singBox = FindSingBox();
-
-        if (singBox is null)
+        string? singBox = null;
+        if (servers.Count > 0)
         {
-            Status.Text = "Движок sing-box не найден рядом с программой — замерять нечем.";
-            return;
+            singBox = FindSingBox();
+
+            if (singBox is null && warpDirect.Count == 0)
+            {
+                Status.Text = "Движок sing-box не найден рядом с программой — замерять нечем.";
+                return;
+            }
         }
 
         var prevWork = _work;
@@ -2964,9 +2965,9 @@ public partial class VpnView : UserControl
         // Полоса и подписи у папок: замер идёт десятками секунд и до этого
         // выглядел зависанием. Строки оживали по одной, а понять, идёт ли
         // ещё что-то или всё кончилось, было не по чему.
-        Progress.Maximum = servers.Count;
+        Progress.Maximum = Math.Max(servers.Count, 1);
         Progress.Value = 0;
-        Progress.Visibility = Visibility.Visible;
+        Progress.Visibility = servers.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
 
         _measuring.Clear();
 
@@ -3013,6 +3014,30 @@ public partial class VpnView : UserControl
 
         try
         {
+            // Незамеряемые пробником выходы WARP — руками самого движка, если он работает.
+            // Идёт уже под флагом _sweeping и _work: двойной клик не запустит второй
+            // замер параллельно, а «Остановить» или уход с вкладки прервут ожидание.
+            if (warpDirect.Count > 0)
+            {
+                Status.Text = "Спрашиваю движок о задержке WARP…";
+                await MeasureThroughEngineAsync(warpDirect, token);
+                token.ThrowIfCancellationRequested();
+            }
+
+            if (servers.Count == 0)
+            {
+                if (IsLoaded)
+                    Status.Text = "WARP замерен.";
+                return;
+            }
+
+            if (singBox is null)
+            {
+                if (IsLoaded)
+                    Status.Text = "Движок sing-box не найден рядом с программой — замерять остальные серверы нечем.";
+                return;
+            }
+
             int mlkemChanged = 0;
 
             // Замер целиком в пуле, а ответы сливаются в UI-поток пачками через
@@ -3106,7 +3131,7 @@ public partial class VpnView : UserControl
     /// <summary>
     /// Замеряет выходы руками работающего движка — тех, кого не берёт пробник (WARP).
     /// </summary>
-    private async Task MeasureThroughEngineAsync(IEnumerable<ProxyServer> servers)
+    private async Task MeasureThroughEngineAsync(IEnumerable<ProxyServer> servers, CancellationToken cancellationToken = default)
     {
         var list = servers as IReadOnlyList<ProxyServer> ?? servers.ToList();
 
@@ -3116,9 +3141,9 @@ public partial class VpnView : UserControl
                 return false;
 
             await ServerSweep.ThroughEngineAsync(
-                list, _health, CancellationToken.None, AppSettings.Load(AppSettings.DefaultPath)).ConfigureAwait(false);
+                list, _health, cancellationToken, AppSettings.Load(AppSettings.DefaultPath)).ConfigureAwait(false);
             return true;
-        });
+        }, cancellationToken);
 
         if (ran && IsLoaded)
             Reshow();

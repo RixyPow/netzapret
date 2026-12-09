@@ -212,14 +212,14 @@
                                                        Visibility="{Binding GlyphShown}" />
                                         </Grid>
 
-                                        <TextBlock Grid.Column="1" Text="{Binding Name}"
+                                        <TextBlock Grid.Column="1" Text="{Binding Name, Mode=OneTime}"
                                                    VerticalAlignment="Center" TextTrimming="CharacterEllipsis"
-                                                   ToolTip="{Binding Name}" />
+                                                   ToolTip="{Binding Name, Mode=OneTime}" />
 
                                         <Button Grid.Column="2" Style="{StaticResource IconGhost}"
                                                 Content="&#xE711;" Margin="8,0,0,0" VerticalAlignment="Center"
                                                 ToolTip="Убрать из исключений"
-                                                Tag="{Binding Name}" Click="OnRemoveBypassProgram" />
+                                                Tag="{Binding Name, Mode=OneTime}" Click="OnRemoveBypassProgram" />
                                     </Grid>
                                 </StackPanel>
                             </DataTemplate>

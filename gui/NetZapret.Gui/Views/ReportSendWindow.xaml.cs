@@ -110,9 +110,9 @@ public partial class ReportSendWindow : Window
         SendButton.Content = "Отправляю…";
         SayStatus("Отправляю отчёт разработчику…", "Muted");
 
-        _sendCts?.Dispose();
-        _sendCts = new CancellationTokenSource();
-        var token = _sendCts.Token;
+        var cts = new CancellationTokenSource();
+        _sendCts = cts;
+        var token = cts.Token;
 
         try
         {
@@ -176,6 +176,9 @@ public partial class ReportSendWindow : Window
         }
         finally
         {
+            if (ReferenceEquals(_sendCts, cts))
+                _sendCts = null;
+            cts.Dispose();
             _sending = false;
         }
     }
@@ -188,9 +191,10 @@ public partial class ReportSendWindow : Window
 
     private void OnWindowClosing(object? sender, System.ComponentModel.CancelEventArgs e)
     {
-        _sendCts?.Cancel();
-        _sendCts?.Dispose();
-        _sendCts = null;
+        // Только отменяем: освобождает CTS сама OnSend в finally, иначе
+        // закрытие окна во время отправки могло дать ObjectDisposedException.
+        try { _sendCts?.Cancel(); }
+        catch (ObjectDisposedException) { }
         SavePreferenceIfRequested();
     }
 

@@ -312,9 +312,9 @@
                                         </Grid.ColumnDefinitions>
 
                                         <StackPanel Grid.Column="0" VerticalAlignment="Center" Margin="0,0,16,0">
-                                            <TextBlock Text="{Binding Name}" FontWeight="SemiBold" />
+                                            <TextBlock Text="{Binding Name, Mode=OneTime}" FontWeight="SemiBold" />
                                             <TextBlock Style="{StaticResource Caption}" Margin="0,3,0,0" TextWrapping="Wrap">
-                                                <Run Text="{Binding Role, Mode=OneWay}" /><Run Text=" · " /><Run Text="{Binding License, Mode=OneWay}" />
+                                                <Run Text="{Binding Role, Mode=OneTime}" /><Run Text=" · " /><Run Text="{Binding License, Mode=OneTime}" />
                                             </TextBlock>
                                         </StackPanel>
 
@@ -325,11 +325,11 @@
                                                 просил ссылку на автора, а его дом —
                                                 wiki.zapret.moe, не только репозиторий.
                                             -->
-                                            <Button Content="Сайт" Tag="{Binding Site}" Click="OnLink" Margin="0,0,8,0">
+                                            <Button Content="Сайт" Tag="{Binding Site, Mode=OneTime}" Click="OnLink" Margin="0,0,8,0">
                                                 <Button.Style>
                                                     <Style TargetType="Button" BasedOn="{StaticResource Ghost}">
                                                         <Style.Triggers>
-                                                            <DataTrigger Binding="{Binding Site}" Value="{x:Null}">
+                                                            <DataTrigger Binding="{Binding Site, Mode=OneTime}" Value="{x:Null}">
                                                                 <Setter Property="Visibility" Value="Collapsed" />
                                                             </DataTrigger>
                                                         </Style.Triggers>
@@ -338,7 +338,7 @@
                                             </Button>
 
                                             <Button Style="{StaticResource Ghost}" Content="Исходники"
-                                                    Tag="{Binding Source}" Click="OnLink" />
+                                                    Tag="{Binding Source, Mode=OneTime}" Click="OnLink" />
                                         </StackPanel>
                                     </Grid>
                                 </DataTemplate>

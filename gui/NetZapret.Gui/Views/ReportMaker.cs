@@ -41,9 +41,12 @@ internal static class ReportMaker
             var result = await Task.Run(() => SupportReport.Create(MainWindow.Version(), machine: true));
             var offer = forceSendWindow || await Task.Run(() => AppSettings.Load(AppSettings.DefaultPath).OfferReportSend);
 
-            if (offer && owner is not null && owner.IsLoaded)
+            if (offer && owner is not null && owner.IsLoaded && owner.IsVisible && !App.Exiting)
             {
                 var tunnel = await Task.Run(TunnelForReport);
+                if (!owner.IsLoaded || !owner.IsVisible || App.Exiting)
+                    return $"Отчёт готов: {Path.GetFileName(result.Path)} — в папке reports.";
+
                 var dialog = new ReportSendWindow(result, tunnel, initialDescription: initialDescription)
                 {
                     Owner = owner,

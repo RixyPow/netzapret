@@ -750,13 +750,15 @@ public partial class DesyncView : UserControl
         var gameSlots = loadedGameSlots ?? FakeChoice.GameFilterSlots();
         var games = settings.FakeSwaps.Where(s => s.Preset == FakeChoice.GameFilterKey).ToList();
 
-        int changed = slots.Count(slot => mine.Any(s => s.Section == slot.Section && s.Slot == slot.Slot));
+        int totalSlots = slots.Count + gameSlots.Count;
+        int changed = slots.Count(slot => mine.Any(s => s.Section == slot.Section && s.Slot == slot.Slot))
+            + gameSlots.Count(slot => games.Any(s => s.Section == slot.Section && s.Slot == slot.Slot));
 
-        FakesNote.Text = slots.Count == 0
+        FakesNote.Text = totalSlots == 0
             ? $"В пресете «{key}» подделок нет."
             : changed == 0
-                ? $"Мест с подделкой: {slots.Count}. Все — как в пресете."
-                : $"Мест с подделкой: {slots.Count}, изменено: {changed}.";
+                ? $"Мест с подделкой: {totalSlots}. Все — как в пресете."
+                : $"Мест с подделкой: {totalSlots}, изменено: {changed}.";
 
         _pendingFakes = (key, slots, available, mine, gameSlots, games);
         _fakesDirty = true;
@@ -864,6 +866,7 @@ public partial class DesyncView : UserControl
             Journal.Write("десинк", $"подделка секции «{slot.Section}» ({preset}): {(blob ?? "как в пресете")}");
 
             ShowFakes(settings);
+            this.Offer($"Подделка для «{slot.Section}» изменена");
         }
         catch (Exception ex)
         {
@@ -969,6 +972,7 @@ public partial class DesyncView : UserControl
                 // Сбрасываем кэш пресета: файл на диске уже изменился, и каталог
                 // ниже должен перечитать новые --lua-init.
                 _loadedPresets.Remove(name);
+                this.Offer($"Модуль {module} подключён к пресету");
             }
 
             Status.Text = result switch

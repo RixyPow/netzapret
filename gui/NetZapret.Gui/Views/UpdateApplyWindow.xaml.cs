@@ -72,6 +72,7 @@ public partial class UpdateApplyWindow : Window
     private readonly bool _rollback;
     private readonly List<StepRow> _steps = [];
     private bool _busy;
+    private bool _started;
     private DispatcherTimer? _closing;
 
     public UpdateApplyWindow(ApplyOptions options)
@@ -113,7 +114,16 @@ public partial class UpdateApplyWindow : Window
                 _closing?.Stop();
         };
 
-        Loaded += async (_, _) => await RunAsync();
+        // WPF может поднять Loaded повторно (смена темы/дерева): не запускаем
+        // подмену повторно после уже показанной ошибки.
+        Loaded += async (_, _) =>
+        {
+            if (_started)
+                return;
+
+            _started = true;
+            await RunAsync();
+        };
     }
 
     private async Task RunAsync()

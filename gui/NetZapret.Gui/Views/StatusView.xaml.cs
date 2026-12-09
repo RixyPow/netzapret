@@ -391,6 +391,7 @@ public partial class StatusView : UserControl
             ModRuntime.Current.Changed += OnModsChanged;
             ShowUpdate(settings);
             ShowModHomeActions();
+            PlaceArt();
         };
 
         Unloaded += (_, _) =>
@@ -398,6 +399,15 @@ public partial class StatusView : UserControl
             UpdateNotice.Changed -= OnUpdateChanged;
             UpdateRun.StateChanged -= OnUpdateChanged;
             ModRuntime.Current.Changed -= OnModsChanged;
+
+            // Живой видеофон держит Visual/DrawingBrush через общее событие
+            // MediaPlayer: отцепляем кисть при уходе со вкладки, чтобы скрытая
+            // страница не утекала и не перерисовывалась в фоне.
+            _artApplied = null;
+            Art.Fill = null;
+            Art.OpacityMask = null;
+            ArtGround.Fill = null;
+            ArtShade.Fill = null;
         };
     }
 

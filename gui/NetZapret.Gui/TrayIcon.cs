@@ -627,7 +627,7 @@ internal sealed class TrayIcon : IDisposable
     /// </remarks>
     public void OfferRestart(string what)
     {
-        if (!EngineControl.IsRunning)
+        if (_disposed || !EngineControl.IsRunning)
             return;
 
         _offered = what;
@@ -649,6 +649,9 @@ internal sealed class TrayIcon : IDisposable
     /// </summary>
     public void OfferProblemReport(ProblemNotice notice)
     {
+        if (_disposed)
+            return;
+
         _offered = null;
         _link = null;
         _problemReport = notice;
@@ -686,6 +689,9 @@ internal sealed class TrayIcon : IDisposable
     public void Notify(string title, string text, string? link) =>
         System.Windows.Application.Current?.Dispatcher.BeginInvoke(() =>
         {
+            if (_disposed)
+                return;
+
             _offered = null;
             _link = link;
             _problemReport = null;
@@ -723,6 +729,9 @@ internal sealed class TrayIcon : IDisposable
         try
         {
             var outcome = await EngineControl.RestartAsync($"уведомление в трее: {what}", CancellationToken.None);
+
+            if (_disposed)
+                return;
 
             _icon.ShowBalloonTip(
                 8_000,

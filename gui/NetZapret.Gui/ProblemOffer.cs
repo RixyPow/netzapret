@@ -29,45 +29,56 @@ internal static class ProblemOffer
 
         _ = app.Dispatcher.BeginInvoke(async () =>
         {
-            if (App.Exiting)
-                return;
-
-            var window = app.Windows.OfType<MainWindow>().FirstOrDefault();
-            var tray = TrayIcon.Current;
-
-            // В изолированных тестах разделов нет ни главного окна, ни трея — выходим сразу,
-            // не читая с диска пользовательские настройки.
-            if (window is null && tray is null)
-                return;
-
-            if (window is { IsCollectingProblemReport: true })
-                return;
-
-            AppSettings settings;
             try
             {
-                settings = await Task.Run(() => AppSettings.Load(AppSettings.DefaultPath));
+                if (App.Exiting)
+                    return;
+
+                var window = app.Windows.OfType<MainWindow>().FirstOrDefault();
+                var tray = TrayIcon.Current;
+
+                // В изолированных тестах разделов нет ни главного окна, ни трея — выходим сразу,
+                // не читая с диска пользовательские настройки.
+                if (window is null && tray is null)
+                    return;
+
+                if (window is { IsCollectingProblemReport: true })
+                    return;
+
+                AppSettings settings;
+                try
+                {
+                    settings = await Task.Run(() => AppSettings.Load(AppSettings.DefaultPath));
+                }
+                catch (Exception)
+                {
+                    return;
+                }
+
+                if (App.Exiting || !settings.OnboardingDone || !settings.OfferReportSend)
+                    return;
+
+                window = app.Windows.OfType<MainWindow>().FirstOrDefault();
+                if (window is { IsCollectingProblemReport: true })
+                    return;
+
+                if (!Gate.TryAccept(notice, immediateUserAction))
+                    return;
+
+                bool visible = window is { IsVisible: true } && window.WindowState != WindowState.Minimized;
+                bool seen = visible && window!.IsActive;
+
+                if (visible)
+                    window!.OfferProblemReport(notice);
+
+                if (!seen)
+                    TrayIcon.Current?.OfferProblemReport(notice);
             }
             catch (Exception)
             {
-                return;
+                // Предложение отправить отчёт — вспомогательный сигнал и не должно
+                // ронять очередь окна при закрытии или гонке с треем.
             }
-
-            if (App.Exiting || !settings.OnboardingDone || !settings.OfferReportSend)
-                return;
-
-            if (!Gate.TryAccept(notice, immediateUserAction))
-                return;
-
-            window = app.Windows.OfType<MainWindow>().FirstOrDefault();
-            bool visible = window is { IsVisible: true } && window.WindowState != WindowState.Minimized;
-            bool seen = visible && window!.IsActive;
-
-            if (visible)
-                window!.OfferProblemReport(notice);
-
-            if (!seen)
-                TrayIcon.Current?.OfferProblemReport(notice);
         });
     }
 

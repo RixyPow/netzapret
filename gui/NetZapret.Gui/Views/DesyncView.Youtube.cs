@@ -38,6 +38,17 @@ public partial class DesyncView
 
     private void OnYoutubeTune(object sender, RoutedEventArgs e)
     {
+        // Если окно автонастройки уже открыто — поднимаем его вместо запуска
+        // второго параллельного прогона, который конфликтовал бы за движки.
+        if (_youtubeWindows.Count > 0)
+        {
+            var existing = _youtubeWindows[0].Window;
+            if (existing.WindowState == WindowState.Minimized)
+                existing.WindowState = WindowState.Normal;
+            existing.Activate();
+            return;
+        }
+
         var window = new YoutubeTuneWindow { Owner = Window.GetWindow(this) };
 
         void OnChanged() => Dispatcher.BeginInvoke(() =>

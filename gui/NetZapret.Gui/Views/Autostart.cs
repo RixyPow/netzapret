@@ -17,8 +17,15 @@ namespace NetZapret.Gui.Views;
 /// </remarks>
 internal static class Autostart
 {
+    private static readonly object KnownLock = new();
+    private static (bool Installed, bool Stale)? _known;
+
     /// <summary>Что планировщик ответил в прошлый раз — на время работы окна.</summary>
-    public static (bool Installed, bool Stale)? Known { get; private set; }
+    public static (bool Installed, bool Stale)? Known
+    {
+        get { lock (KnownLock) return _known; }
+        private set { lock (KnownLock) _known = value; }
+    }
 
     /// <summary>Пока ответа нет — показывается это.</summary>
     public const string Asking = "Задача планировщика: проверяю…";
@@ -180,9 +187,19 @@ internal static class Autostart
     {
         try
         {
-            // Кодировка не задаётся намеренно: schtasks пишет однобайтовый текст,
-            // а прочитанный парами байт он превращался в кашу, и всякая задача
-            // объявлялась устаревшей.
+            // Кодировка OEM системы, чтобы кириллица в пути к папке программы декодировалась
+            // корректно и IsStale замечал переезд программы в другую папку.
+            System.Text.Encoding? oem = null;
+            try
+            {
+                System.Text.Encoding.RegisterProvider(System.Text.CodePagesEncodingProvider.Instance);
+                int cp = System.Globalization.CultureInfo.CurrentCulture.TextInfo.OEMCodePage;
+                oem = System.Text.Encoding.GetEncoding(cp > 0 ? cp : 866);
+            }
+            catch (Exception)
+            {
+            }
+
             using var process = Process.Start(new ProcessStartInfo
             {
                 FileName = "schtasks.exe",
@@ -191,6 +208,8 @@ internal static class Autostart
                 CreateNoWindow = true,
                 RedirectStandardOutput = true,
                 RedirectStandardError = true,
+                StandardOutputEncoding = oem,
+                StandardErrorEncoding = oem,
             });
 
             if (process is null)
@@ -209,10 +228,33 @@ internal static class Autostart
             Task.WaitAll([stdoutTask, stderrTask], 2_000);
             var xml = stdoutTask.IsCompletedSuccessfully ? stdoutTask.Result : string.Empty;
 
-            if (xml.Length == 0)
+            if (xml.Length == 0 || Environment.ProcessPath is not { Length: > 0 } currentExe)
                 return false;
 
-            return Path.GetFileName(Environment.ProcessPath) is { Length: > 0 } name
+            var match = System.Text.RegularExpressions.Regex.Match(
+                xml,
+                @"<Command>\s*(.+?)\s*</Command>",
+                System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.Singleline);
+
+            if (match.Success)
+            {
+                var cmd = System.Net.WebUtility.HtmlDecode(match.Groups[1].Value).Trim().Trim('"');
+                if (!string.IsNullOrEmpty(cmd) && !cmd.Contains('?'))
+                {
+                    try
+                    {
+                        return !string.Equals(
+                            Path.GetFullPath(cmd),
+                            Path.GetFullPath(currentExe),
+                            StringComparison.OrdinalIgnoreCase);
+                    }
+                    catch (Exception)
+                    {
+                    }
+                }
+            }
+
+            return Path.GetFileName(currentExe) is { Length: > 0 } name
                 && !xml.Contains(name, StringComparison.OrdinalIgnoreCase);
         }
         catch (Exception)

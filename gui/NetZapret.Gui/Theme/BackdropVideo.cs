@@ -111,9 +111,12 @@ public static class BackdropVideo
         Show();
     }
 
-    /// <summary>Окно закрылось — его слой больше не держим (если он ещё наш).</summary>
+    /// <summary>Окно закрылось — его слой больше не держим (если он ещё наш) и снимаем живую кисть видео.</summary>
     public static void Detach(Shape layer)
     {
+        if (Mine(layer))
+            layer.Fill = null;
+
         if (ReferenceEquals(_layer, layer))
             _layer = null;
     }

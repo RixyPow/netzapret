@@ -109,6 +109,7 @@ public partial class TrayMenu : Window
     private readonly Action _showWindow;
     private readonly Action<bool> _quit;
     private string? _dotKey;
+    private (string ModId, string ModName, string Title, bool IsDanger, ModIcon? Icon)[] _renderedModItems = [];
 
     internal TrayMenu(Action toggle, Action<WorkMode> chooseMode, Action showWindow, Action<bool> quit)
     {
@@ -160,6 +161,35 @@ public partial class TrayMenu : Window
     internal void RenderModItems()
     {
         var items = ModRuntime.Current.ActiveTrayItems;
+
+        // Render вызывается раз в две секунды по таймеру: не пересобираем дерево
+        // кнопок, если список пунктов модов не изменился.
+        if (items.Count == _renderedModItems.Length)
+        {
+            bool same = true;
+            for (int i = 0; i < items.Count; i++)
+            {
+                var reg = items[i];
+                var prev = _renderedModItems[i];
+                if (prev.ModId != reg.ModId
+                    || prev.ModName != reg.ModName
+                    || prev.Title != reg.Item.Title
+                    || prev.IsDanger != reg.Item.IsDanger
+                    || prev.Icon != reg.Item.Icon)
+                {
+                    same = false;
+                    break;
+                }
+            }
+
+            if (same)
+                return;
+        }
+
+        _renderedModItems = items
+            .Select(reg => (reg.ModId, reg.ModName, reg.Item.Title, reg.Item.IsDanger, reg.Item.Icon))
+            .ToArray();
+
         ModItems.Children.Clear();
 
         if (items.Count == 0)
@@ -204,7 +234,7 @@ public partial class TrayMenu : Window
             var captured = reg;
             button.Click += (_, _) =>
             {
-                Hide();
+                Dismiss();
                 ModRuntime.Current.InvokeSafe(captured.ModId, captured.Item.Title, captured.Item.OnClick);
             };
 
@@ -289,8 +319,24 @@ public partial class TrayMenu : Window
         Top = Math.Clamp(y - size.Height, top, Math.Max(top, bottom - size.Height));
 
         // Вид — по настройкам «Меню в трее» в оформлении, читаются при каждом
-        // открытии: сохранить там и есть применить здесь.
-        var settings = loaded ?? AppSettings.Load(AppSettings.DefaultPath);
+        // открытии: сохранить там и есть применить здесь. Если файл настроек
+        // временно занят или повреждён — открываем меню с видом по умолчанию.
+        AppSettings settings;
+        if (loaded is not null)
+        {
+            settings = loaded;
+        }
+        else
+        {
+            try
+            {
+                settings = AppSettings.Load(AppSettings.DefaultPath);
+            }
+            catch (Exception)
+            {
+                settings = new AppSettings();
+            }
+        }
         var margin = Card.Margin;
 
         var backdrop = settings.TrayBlur

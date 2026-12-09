@@ -175,7 +175,8 @@ public partial class WatchView : UserControl
     private readonly ObservableCollection<WatchRow> _rows = [];
     private readonly DispatcherTimer _flush = new() { Interval = FlushInterval };
     private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<Button, DispatcherTimer> _answerTimers = new();
-    private bool _seen;
+    private volatile bool _seen;
+    private volatile bool _needsRefill;
     private int _ticks;
     private int _detailsGen;
 
@@ -214,7 +215,21 @@ public partial class WatchView : UserControl
             _seen = seen;
 
             if (seen)
-                Flush();
+            {
+                if (_needsRefill)
+                {
+                    _needsRefill = false;
+                    lock (Gate)
+                        _pending.Clear();
+                    Refill();
+                    ShowSide();
+                    ShowCounters();
+                }
+                else
+                {
+                    Flush();
+                }
+            }
 
             SyncFlushTimer();
         });
@@ -358,6 +373,7 @@ public partial class WatchView : UserControl
     /// выходом останавливается; начатое человеком — нет.
     /// </remarks>
     private static string? _auto;
+    private static bool _autoCancelRequested;
 
     private static string? AutoNote() => _auto is { } program
         ? $"Начато само: запущена {program}, у её маршрута включено автопополнение. Остановится через полминуты после её выхода."
@@ -371,11 +387,24 @@ public partial class WatchView : UserControl
             return;
 
         _auto = program;
+        _autoCancelRequested = false;
 
         if (!await StartSessionAsync())
         {
             _auto = null;
+            _autoCancelRequested = false;
             Journal.Write("маршрут программы", $"запущена {program}, а наблюдение для автопополнения не началось: {_note}");
+            return;
+        }
+
+        // Программа могла закрыться, пока поднималась сессия ETW:
+        // сразу гасим начатый ради неё сеанс, не оставляя сироту.
+        if (_autoCancelRequested)
+        {
+            _autoCancelRequested = false;
+            _auto = null;
+            StopSession();
+            Journal.Write("маршрут программы", $"{program} закрылась во время запуска наблюдения — сеанс сразу остановлен");
             return;
         }
 
@@ -388,13 +417,20 @@ public partial class WatchView : UserControl
     /// <summary>Останавливает наблюдение, начатое ради программы, — она закрылась.</summary>
     internal static void StopForProgram()
     {
-        if (_auto is not { } program || _watch is null)
+        if (_auto is not { } program)
+            return;
+
+        if (_watch is null)
         {
-            _auto = null;
+            if (_starting)
+                _autoCancelRequested = true;
+            else
+                _auto = null;
             return;
         }
 
         _auto = null;
+        _autoCancelRequested = false;
         StopSession();
         Journal.Write("маршрут программы", $"{program} закрыта — наблюдение для автопополнения остановлено");
 
@@ -537,8 +573,22 @@ public partial class WatchView : UserControl
                     if (_store.Count > StoreLimit + StoreLimit / 10)
                         _store.RemoveRange(0, _store.Count - StoreLimit);
 
-                    if (_open is not null)
-                        _pending.Add(row);
+                    // Не копим _pending, пока окно свёрнуто в трей (_seen == false):
+                    // при суточной работе список рос бы бесконечно; при возврате окна
+                    // перечитаем последние строки из _store.
+                    if (_open is { } openView)
+                    {
+                        if (openView._seen)
+                        {
+                            _pending.Add(row);
+                            if (_pending.Count > StoreLimit)
+                                _pending.RemoveRange(0, _pending.Count - StoreLimit);
+                        }
+                        else
+                        {
+                            openView._needsRefill = true;
+                        }
+                    }
                 }
             }
 
