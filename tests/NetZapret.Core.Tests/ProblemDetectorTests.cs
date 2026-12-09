@@ -178,6 +178,30 @@ public sealed class ProblemDetectorTests
         Assert.Contains(expectedBody, notice.Body);
     }
 
+    [Fact]
+    public void FromFaultedService_keeps_full_error_in_SuggestedDescription_and_trims_Body_on_word_boundary()
+    {
+        const string longError =
+            "процесс завершился с кодом 1: cannot bind 127.0.0.1:1443: Обычно разрешается только одно использование "
+            + "адреса сокета (протокол/сетевой адрес/порт). (os error 10048) — порт службы tg-ws-proxy занят другой программой";
+
+        var state = State(new ServiceState
+        {
+            Name = TgWsProxyService.ServiceName,
+            Health = ServiceHealth.Faulted,
+            LastErrorCode = "NZ-PORT-INUSE",
+            LastError = longError,
+        });
+
+        var notice = ProblemDetector.DetectFromState(state, supervisorAlive: true);
+
+        Assert.NotNull(notice);
+        Assert.Contains(longError, notice.SuggestedDescription);
+        Assert.DoesNotContain("…", notice.SuggestedDescription);
+        Assert.Contains("…", notice.Body);
+        Assert.DoesNotContain("протокол/се…", notice.Body);
+    }
+
     private static SupervisorState State(params ServiceState[] services) => new()
     {
         SupervisorProcessId = Environment.ProcessId,

@@ -58,12 +58,13 @@ public static class ProblemDetector
         var dnsDown = ordered.FirstOrDefault(s => s.DnsDown);
         if (dnsDown is not null)
         {
-            var detail = Trim(dnsDown.DnsNotice, 130);
-            var body = detail is not null
-                ? $"{detail} Отправить отчёт разработчику?"
+            var bodyDetail = Trim(dnsDown.DnsNotice, 130);
+            var fullDetail = Trim(dnsDown.DnsNotice, DescriptionDetailLimit);
+            var body = bodyDetail is not null
+                ? $"{EnsureSentence(bodyDetail)} Отправить отчёт разработчику?"
                 : "Движок перестал разрешать имена сайтов. Отправить отчёт разработчику?";
-            var suggested = detail is not null
-                ? $"DNS движка ({dnsDown.Name}) перестал отвечать: {detail}"
+            var suggested = fullDetail is not null
+                ? $"DNS движка ({dnsDown.Name}) перестал отвечать: {fullDetail}"
                 : $"DNS движка ({dnsDown.Name}) перестал отвечать.";
 
             return new ProblemNotice(
@@ -83,20 +84,21 @@ public static class ProblemDetector
     /// </summary>
     public static ProblemNotice? FromEngineStartFailure(string title, string? message)
     {
-        var detail = Trim(message, 150);
-        if (detail is not null && IsCancelledMessage(detail))
+        var fullDetail = Trim(message, DescriptionDetailLimit);
+        if (fullDetail is not null && IsCancelledMessage(fullDetail))
             return null;
 
+        var bodyDetail = Trim(message, 150);
         var safeTitle = Trim(title, 60) ?? "Не удалось запустить движки";
-        var body = detail is not null
-            ? $"{EnsureSentence(detail)} Отправить отчёт разработчику?"
+        var body = bodyDetail is not null
+            ? $"{EnsureSentence(bodyDetail)} Отправить отчёт разработчику?"
             : "Произошла ошибка при запуске движков. Отправить отчёт разработчику?";
-        var suggested = detail is not null
-            ? $"{safeTitle}: {detail}"
+        var suggested = fullDetail is not null
+            ? $"{safeTitle}: {fullDetail}"
             : safeTitle;
 
         return new ProblemNotice(
-            Key: "engine-start:" + NormalizeKey(detail ?? safeTitle),
+            Key: "engine-start:" + NormalizeKey(fullDetail ?? safeTitle),
             Title: safeTitle,
             Body: body,
             SuggestedDescription: suggested,
@@ -107,12 +109,14 @@ public static class ProblemDetector
     public static ProblemNotice FromUnhandledException(Exception error)
     {
         var type = error.GetType().Name;
-        var msg = Trim(error.GetBaseException().Message, 140);
-        var body = msg is not null
-            ? $"Сбой интерфейса ({type}): {EnsureSentence(msg)} Отправить отчёт разработчику?"
+        var rawMsg = error.GetBaseException().Message;
+        var bodyMsg = Trim(rawMsg, 140);
+        var fullMsg = Trim(rawMsg, DescriptionDetailLimit);
+        var body = bodyMsg is not null
+            ? $"Сбой интерфейса ({type}): {EnsureSentence(bodyMsg)} Отправить отчёт разработчику?"
             : $"Произошёл сбой интерфейса ({type}). Отправить отчёт разработчику?";
-        var suggested = msg is not null
-            ? $"Сбой окна ({type}): {msg}"
+        var suggested = fullMsg is not null
+            ? $"Сбой окна ({type}): {fullMsg}"
             : $"Сбой окна ({type}).";
 
         return new ProblemNotice(
@@ -129,12 +133,13 @@ public static class ProblemDetector
         if (failedFiles.Count == 0)
             return null;
 
-        var sample = Trim(string.Join(", ", failedFiles.Take(3)), 100);
-        var body = sample is not null
-            ? $"При обновлении не заменились файлы ({failedFiles.Count}): {sample}. Отправить отчёт разработчику?"
+        var bodySample = Trim(string.Join(", ", failedFiles.Take(3)), 100);
+        var fullSample = Trim(string.Join(", ", failedFiles.Take(10)), DescriptionDetailLimit);
+        var body = bodySample is not null
+            ? $"При обновлении не заменились файлы ({failedFiles.Count}): {bodySample}. Отправить отчёт разработчику?"
             : $"При обновлении не удалось заменить файлов: {failedFiles.Count}. Отправить отчёт разработчику?";
-        var suggested = sample is not null
-            ? $"Обновление не смогло заменить файлы ({failedFiles.Count}): {sample}"
+        var suggested = fullSample is not null
+            ? $"Обновление не смогло заменить файлы ({failedFiles.Count}): {fullSample}"
             : $"Обновление не смогло заменить файлы ({failedFiles.Count}).";
 
         return new ProblemNotice(
@@ -154,17 +159,18 @@ public static class ProblemDetector
             if (bad is null)
                 continue;
 
-            var detail = Trim(bad.Text, 140);
+            var bodyDetail = Trim(bad.Text, 140);
+            var fullDetail = Trim(bad.Text, DescriptionDetailLimit);
             var title = Trim($"Диагностика: {section.Title}", 60) ?? "Диагностика нашла поломку";
-            var body = detail is not null
-                ? $"{EnsureSentence(detail)} Отправить отчёт разработчику?"
+            var body = bodyDetail is not null
+                ? $"{EnsureSentence(bodyDetail)} Отправить отчёт разработчику?"
                 : "Диагностика обнаружила поломку. Отправить отчёт разработчику?";
-            var suggested = detail is not null
-                ? $"Диагностика ({section.Title}): {detail}"
+            var suggested = fullDetail is not null
+                ? $"Диагностика ({section.Title}): {fullDetail}"
                 : $"Диагностика нашла поломку в разделе «{section.Title}».";
 
             return new ProblemNotice(
-                Key: $"doctor:{NormalizeKey(section.Title)}:{NormalizeKey(detail ?? "bad")}",
+                Key: $"doctor:{NormalizeKey(section.Title)}:{NormalizeKey(fullDetail ?? "bad")}",
                 Title: title,
                 Body: body,
                 SuggestedDescription: suggested,
@@ -178,15 +184,16 @@ public static class ProblemDetector
     {
         var label = ServiceDisplayName(service.Name);
         var code = string.IsNullOrWhiteSpace(service.LastErrorCode) ? null : service.LastErrorCode.Trim();
-        var detail = Trim(service.LastError, 130);
+        var bodyDetail = Trim(service.LastError, 130);
+        var fullDetail = Trim(service.LastError, DescriptionDetailLimit);
         var title = Trim($"{label} не поднимается", 60) ?? "Движок не поднимается";
 
         var prefix = code is not null ? $"[{code}] " : string.Empty;
-        var body = detail is not null
-            ? $"{prefix}{EnsureSentence(detail)} Отправить отчёт разработчику?"
+        var body = bodyDetail is not null
+            ? $"{prefix}{EnsureSentence(bodyDetail)} Отправить отчёт разработчику?"
             : $"{prefix}Попытки перезапуска исчерпаны. Отправить отчёт разработчику?";
-        var suggested = detail is not null
-            ? $"{label} не поднимается: {prefix}{detail}"
+        var suggested = fullDetail is not null
+            ? $"{label} не поднимается: {prefix}{fullDetail}"
             : $"{label} не поднимается{(code is not null ? $" [{code}]" : string.Empty)}.";
 
         return new ProblemNotice(
@@ -201,17 +208,18 @@ public static class ProblemDetector
     {
         var label = ServiceDisplayName(service.Name);
         var code = string.IsNullOrWhiteSpace(service.LastErrorCode) ? null : service.LastErrorCode.Trim();
-        var detail = Trim(service.LastError, 130);
+        var bodyDetail = Trim(service.LastError, 130);
+        var fullDetail = Trim(service.LastError, DescriptionDetailLimit);
         var title = Trim($"{label} постоянно падает", 60) ?? "Движок падает";
 
         var prefix = code is not null ? $"[{code}] " : string.Empty;
         var times = Ru.Count(service.RestartCount, "раз", "раза", "раз");
         var restarts = Ru.Count(service.RestartCount, "перезапуск", "перезапуска", "перезапусков");
-        var body = detail is not null
-            ? $"{prefix}{EnsureSentence(detail)} Отправить отчёт разработчику?"
+        var body = bodyDetail is not null
+            ? $"{prefix}{EnsureSentence(bodyDetail)} Отправить отчёт разработчику?"
             : $"{prefix}Служба перезапускалась уже {times}. Отправить отчёт разработчику?";
-        var suggested = detail is not null
-            ? $"{label} падает ({restarts}): {prefix}{detail}"
+        var suggested = fullDetail is not null
+            ? $"{label} падает ({restarts}): {prefix}{fullDetail}"
             : $"{label} падает ({restarts}){(code is not null ? $" [{code}]" : string.Empty)}.";
 
         return new ProblemNotice(
@@ -246,6 +254,13 @@ public static class ProblemDetector
             ? text
             : text + ".";
 
+    /// <summary>
+    /// Предел текста ошибки для предзаполненного описания отчёта: компактный <c>Body</c>
+    /// карточки/трея режется короче (130–150 знаков), а в форму отправки отчёта идёт
+    /// полная ошибка, чтобы не обрывалась на полуслове (отчёт NZ-44CD96, 09.12).
+    /// </summary>
+    private const int DescriptionDetailLimit = 500;
+
     private static string? Trim(string? text, int max)
     {
         if (string.IsNullOrWhiteSpace(text))
@@ -255,7 +270,15 @@ public static class ProblemDetector
         while (compact.Contains("  ", StringComparison.Ordinal))
             compact = compact.Replace("  ", " ", StringComparison.Ordinal);
 
-        return compact.Length <= max ? compact : compact[..(max - 1)].TrimEnd() + "…";
+        if (compact.Length <= max)
+            return compact;
+
+        int cut = max - 1;
+        int space = compact.LastIndexOf(' ', cut);
+        if (space >= max / 2)
+            cut = space;
+
+        return compact[..cut].TrimEnd(' ', ',', ':', ';', '(', '/', '-', '—') + "…";
     }
 
     private static string NormalizeKey(string text)
