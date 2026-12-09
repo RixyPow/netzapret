@@ -46,8 +46,20 @@ public static class IspLookup
         ("ifconfig.me", "/ip"),
     ];
 
-    private static readonly TimeSpan EndpointTimeout = TimeSpan.FromSeconds(3);
-    private static readonly TimeSpan TotalBudget = TimeSpan.FromSeconds(8);
+    private static readonly (string Address, string TlsName, string Path)[] DohResolvers =
+    [
+        // Первым — Яндекс DoH: в РФ не режется и отвечает за десятки миллисекунд,
+        // тогда как 1.1.1.1/8.8.4.4/9.9.9.9 у части операторов (например, Ростелеком)
+        // висят в таймауте и съедали весь бюджет времени (отчёт NZ-FA5845, 09.12).
+        ("77.88.8.8", "common.dot.dns.yandex.net", "/dns-query"),
+        ("8.8.4.4", "dns.google", "/dns-query"),
+        ("1.1.1.1", "cloudflare-dns.com", "/dns-query"),
+        ("9.9.9.9", "dns.quad9.net", "/dns-query"),
+    ];
+
+    private static readonly TimeSpan DohStepTimeout = TimeSpan.FromSeconds(2);
+    private static readonly TimeSpan EndpointTimeout = TimeSpan.FromSeconds(4);
+    private static readonly TimeSpan TotalBudget = TimeSpan.FromSeconds(10);
 
     /// <summary>
     /// Определяет оператора связи мимо туннеля; сам IP-адрес наружу не возвращается.
@@ -67,24 +79,36 @@ public static class IspLookup
         budget.CancelAfter(TotalBudget);
         var token = budget.Token;
 
-        var nic = DnsSurvey.PhysicalInterface();
+        try
+        {
+            var nic = DnsSurvey.PhysicalInterface();
 
-        // Если наш TUN активен, а физического адаптера с маршрутом не нашлось,
-        // непривязанный сокет ушёл бы внутрь VPN и вернул бы ASN/IP сервера подписки.
-        if (nic is null && Core.PhysicalNetwork.TunnelActive())
-            return (null, "не определён (нет физического адаптера мимо туннеля)");
+            // Если наш TUN активен, а физического адаптера с маршрутом не нашлось,
+            // непривязанный сокет ушёл бы внутрь VPN и вернул бы ASN/IP сервера подписки.
+            if (nic is null && Core.PhysicalNetwork.TunnelActive())
+                return (null, "не определён (нет физического адаптера мимо туннеля)");
 
-        var ip = await DiscoverDirectIpv4Async(nic, token).ConfigureAwait(false);
+            int preferredDoh = 0;
+            var ip = await DiscoverDirectIpv4Async(nic, i => preferredDoh = i, () => preferredDoh, token).ConfigureAwait(false);
 
-        if (ip is null)
-            return (null, "не определён (нет ответа мимо туннеля)");
+            if (ip is null)
+                return (null, "не определён (нет ответа мимо туннеля)");
 
-        var info = await LookupAsync(ip, nic, token).ConfigureAwait(false);
-        return info is not null ? (info, null) : (null, "не определён");
+            var info = await LookupAsync(ip, nic, preferredDoh, token).ConfigureAwait(false);
+            return info is not null ? (info, null) : (null, "не определён");
+        }
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+        {
+            // Внутренний бюджет времени истёк — не отдаём наружу «A task was canceled.».
+            return (null, "не определён (таймаут)");
+        }
     }
 
-    /// <summary>Запрашивает ASN и имя сети адреса через Team Cymru по честному DoH.</summary>
-    internal static async Task<IspInfo?> LookupAsync(IPAddress address, int? nic, CancellationToken cancellationToken)
+    /// <summary>Запрашивает ASN и имя сети адреса через Team Cymru по DoH мимо туннеля.</summary>
+    internal static Task<IspInfo?> LookupAsync(IPAddress address, int? nic, CancellationToken cancellationToken) =>
+        LookupAsync(address, nic, preferredDoh: 0, cancellationToken);
+
+    private static async Task<IspInfo?> LookupAsync(IPAddress address, int? nic, int preferredDoh, CancellationToken cancellationToken)
     {
         if (address.AddressFamily != AddressFamily.InterNetwork)
             return null;
@@ -94,13 +118,13 @@ public static class IspLookup
             return null;
 
         var originName = $"{octets[3]}.{octets[2]}.{octets[1]}.{octets[0]}.origin.asn.cymru.com";
-        var originAnswer = await DnsSurvey.HonestAsync(originName, DnsWire.TypeTxt, nic, cancellationToken).ConfigureAwait(false);
+        var (originAnswer, usedDoh) = await QueryDohAsync(originName, DnsWire.TypeTxt, nic, preferredDoh, cancellationToken).ConfigureAwait(false);
         var originTxt = originAnswer?.Texts.FirstOrDefault();
 
         if (ParseOriginRecord(originTxt) is not var (asn, country))
             return null;
 
-        var asnAnswer = await DnsSurvey.HonestAsync($"{asn}.asn.cymru.com", DnsWire.TypeTxt, nic, cancellationToken).ConfigureAwait(false);
+        var (asnAnswer, _) = await QueryDohAsync($"{asn}.asn.cymru.com", DnsWire.TypeTxt, nic, usedDoh, cancellationToken).ConfigureAwait(false);
         var asnTxt = asnAnswer?.Texts.FirstOrDefault();
         var owner = ParseAsnName(asnTxt) ?? asn;
 
@@ -215,7 +239,81 @@ public static class IspLookup
         return result.Length == 0 ? null : result;
     }
 
-    private static async Task<IPAddress?> DiscoverDirectIpv4Async(int? nic, CancellationToken cancellationToken)
+    private static async Task<(DnsWire.Answer? Answer, int UsedIndex)> QueryDohAsync(
+        string name,
+        ushort type,
+        int? nic,
+        int startIndex,
+        CancellationToken cancellationToken)
+    {
+        for (int offset = 0; offset < DohResolvers.Length; offset++)
+        {
+            if (cancellationToken.IsCancellationRequested)
+                break;
+
+            int index = (startIndex + offset) % DohResolvers.Length;
+            var (address, tlsName, path) = DohResolvers[index];
+
+            using var step = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            step.CancelAfter(DohStepTimeout);
+
+            try
+            {
+                var answer = await DnsSurvey.DohQueryAsync(address, tlsName, path, name, type, nic, step.Token)
+                    .ConfigureAwait(false);
+
+                if (answer is not null)
+                    return (answer, index);
+            }
+            catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+            {
+                // Текущий DoH не ответил за 2 с — переходим к следующему в цепочке.
+            }
+            catch (Exception) when (!cancellationToken.IsCancellationRequested)
+            {
+                // Следующий DoH.
+            }
+        }
+
+        return (null, startIndex);
+    }
+
+    private static async Task<IPAddress?> ResolveDirectIpv4Async(
+        string host,
+        int? nic,
+        Action<int> rememberDoh,
+        int preferredDoh,
+        CancellationToken cancellationToken)
+    {
+        var (resolved, usedDoh) = await QueryDohAsync(host, DnsWire.TypeA, nic, preferredDoh, cancellationToken)
+            .ConfigureAwait(false);
+
+        if (resolved is not null)
+        {
+            rememberDoh(usedDoh);
+            var dohTarget = resolved.Addresses.FirstOrDefault(a => ParsePublicIpv4(a.ToString()) is not null);
+            if (dohTarget is not null)
+                return dohTarget;
+        }
+
+        // Запасной путь на случай, если все DoH закрыты: системный резолвер, но строго
+        // с отсечкой подменных (198.18.0.0/15) и локальных адресов.
+        try
+        {
+            var addresses = await Dns.GetHostAddressesAsync(host, cancellationToken).ConfigureAwait(false);
+            return addresses.FirstOrDefault(a => ParsePublicIpv4(a.ToString()) is not null);
+        }
+        catch (Exception) when (!cancellationToken.IsCancellationRequested)
+        {
+            return null;
+        }
+    }
+
+    private static async Task<IPAddress?> DiscoverDirectIpv4Async(
+        int? nic,
+        Action<int> rememberDoh,
+        Func<int> getPreferredDoh,
+        CancellationToken cancellationToken)
     {
         foreach (var (host, path) in IpEndpoints)
         {
@@ -227,9 +325,8 @@ public static class IspLookup
 
             try
             {
-                // Разрешаем адрес по честному DoH мимо TUN, чтобы не попасть в fakeip (198.18.x).
-                var resolved = await DnsSurvey.HonestAsync(host, DnsWire.TypeA, nic, step.Token).ConfigureAwait(false);
-                var target = resolved?.Addresses.FirstOrDefault(a => a.AddressFamily == AddressFamily.InterNetwork);
+                var target = await ResolveDirectIpv4Async(host, nic, rememberDoh, getPreferredDoh(), step.Token)
+                    .ConfigureAwait(false);
 
                 if (target is null)
                     continue;
