@@ -139,4 +139,37 @@ public sealed class DnsPathTests
 
         Assert.DoesNotContain("подставной адрес", Last(steps));
     }
+
+    /// <summary>
+    /// Живой баг 09.12: логическое правило AdBlock (type: logical, rules: [rule_set], action: predefined/NXDOMAIN)
+    /// не должно совпадать с каждым именем как «правило для всех имён», но должно включать примечание о rule_set.
+    /// </summary>
+    [Fact]
+    public void Logical_adblock_ruleset_rule_does_not_shadow_ordinary_domains()
+    {
+        var cfg = Compile(false);
+        var dnsRules = (System.Text.Json.Nodes.JsonArray)cfg["dns"]!["rules"]!;
+        dnsRules.Insert(0, System.Text.Json.Nodes.JsonNode.Parse("""
+            {
+              "type": "logical",
+              "mode": "and",
+              "rules": [
+                { "rule_set": ["mod-adblock"] },
+                { "rule_set": ["mod-adblock-allow"], "invert": true }
+              ],
+              "action": "predefined",
+              "rcode": "NXDOMAIN"
+            }
+            """)!);
+
+        var vpnSteps = DnsPath.Explain("forum.rutracker.org", NoHosts, cfg, tunnelRunning: true, Resolvers);
+        Assert.DoesNotContain(vpnSteps, s => s.Contains("NXDOMAIN", StringComparison.Ordinal));
+        Assert.Contains(vpnSteps, s => s.Contains("подставной адрес", StringComparison.Ordinal));
+        Assert.Contains(vpnSteps, s => s.Contains("rule_set", StringComparison.Ordinal));
+
+        var directSteps = DnsPath.Explain("aternos.org", NoHosts, cfg, tunnelRunning: true, Resolvers);
+        Assert.DoesNotContain(directSteps, s => s.Contains("NXDOMAIN", StringComparison.Ordinal));
+        Assert.Contains(directSteps, s => s.Contains("напрямую, мимо туннеля", StringComparison.Ordinal));
+        Assert.Contains(directSteps, s => s.Contains("rule_set", StringComparison.Ordinal));
+    }
 }

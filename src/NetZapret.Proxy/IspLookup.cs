@@ -57,9 +57,14 @@ public static class IspLookup
         ("9.9.9.9", "dns.quad9.net", "/dns-query"),
     ];
 
-    private static readonly TimeSpan DohStepTimeout = TimeSpan.FromSeconds(2);
+    // Холодные TXT-запросы к Team Cymru (origin.asn.cymru.com / asn.cymru.com) регулярно
+    // идут 2,2–3,5 с (живой замер 09.12: Cloudflare 2 435 мс, последовательный шаг 2 с
+    // отменял ответ до прихода и ронял DetectAsync через 8,5 с). Запрашиваем DoH-серверы
+    // параллельно с форой preferredDoh 250 мс и шагом 5 с.
+    private static readonly TimeSpan DohStepTimeout = TimeSpan.FromSeconds(5);
+    private static readonly TimeSpan DohStagger = TimeSpan.FromMilliseconds(250);
     private static readonly TimeSpan EndpointTimeout = TimeSpan.FromSeconds(4);
-    private static readonly TimeSpan TotalBudget = TimeSpan.FromSeconds(10);
+    private static readonly TimeSpan TotalBudget = TimeSpan.FromSeconds(12);
 
     /// <summary>
     /// Определяет оператора связи мимо туннеля; сам IP-адрес наружу не возвращается.
@@ -239,6 +244,20 @@ public static class IspLookup
         return result.Length == 0 ? null : result;
     }
 
+    /// <summary>
+    /// Пригоден ли DNS-ответ: без ошибки (<c>NOERROR</c>) и с нужной записью (TXT или A).
+    /// Без этой проверки <c>SERVFAIL</c>/<c>NXDOMAIN</c> от первого резолвера обрывал гонку.
+    /// </summary>
+    internal static bool IsUsableAnswer(DnsWire.Answer? answer, ushort type)
+    {
+        if (answer is null || answer.Code != 0)
+            return false;
+
+        return type == DnsWire.TypeTxt
+            ? answer.Texts.Count > 0
+            : answer.Addresses.Count > 0;
+    }
+
     private static async Task<(DnsWire.Answer? Answer, int UsedIndex)> QueryDohAsync(
         string name,
         ushort type,
@@ -246,36 +265,80 @@ public static class IspLookup
         int startIndex,
         CancellationToken cancellationToken)
     {
+        if (cancellationToken.IsCancellationRequested)
+            return (null, startIndex);
+
+        var raceCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        var tasks = new List<Task<(DnsWire.Answer? Answer, int Index)>>(DohResolvers.Length);
+
         for (int offset = 0; offset < DohResolvers.Length; offset++)
         {
-            if (cancellationToken.IsCancellationRequested)
-                break;
-
             int index = (startIndex + offset) % DohResolvers.Length;
-            var (address, tlsName, path) = DohResolvers[index];
+            int delayMs = offset == 0 ? 0 : (int)DohStagger.TotalMilliseconds;
+            tasks.Add(QuerySingleDohAsync(index, name, type, nic, delayMs, raceCts.Token));
+        }
 
+        var remaining = new List<Task<(DnsWire.Answer? Answer, int Index)>>(tasks);
+
+        try
+        {
+            while (remaining.Count > 0)
+            {
+                var finished = await Task.WhenAny(remaining).ConfigureAwait(false);
+                remaining.Remove(finished);
+
+                (DnsWire.Answer? Answer, int Index) result;
+                try
+                {
+                    result = await finished.ConfigureAwait(false);
+                }
+                catch (Exception)
+                {
+                    continue;
+                }
+
+                if (IsUsableAnswer(result.Answer, type))
+                {
+                    raceCts.Cancel();
+                    return result;
+                }
+            }
+
+            return (null, startIndex);
+        }
+        finally
+        {
+            try { raceCts.Cancel(); } catch (ObjectDisposedException) { }
+            _ = Task.WhenAll(tasks).ContinueWith(_ => raceCts.Dispose(), CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+        }
+    }
+
+    private static async Task<(DnsWire.Answer? Answer, int Index)> QuerySingleDohAsync(
+        int index,
+        string name,
+        ushort type,
+        int? nic,
+        int delayMs,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            if (delayMs > 0)
+                await Task.Delay(delayMs, cancellationToken).ConfigureAwait(false);
+
+            var (address, tlsName, path) = DohResolvers[index];
             using var step = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             step.CancelAfter(DohStepTimeout);
 
-            try
-            {
-                var answer = await DnsSurvey.DohQueryAsync(address, tlsName, path, name, type, nic, step.Token)
-                    .ConfigureAwait(false);
+            var answer = await DnsSurvey.DohQueryAsync(address, tlsName, path, name, type, nic, DohStepTimeout, step.Token)
+                .ConfigureAwait(false);
 
-                if (answer is not null)
-                    return (answer, index);
-            }
-            catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
-            {
-                // Текущий DoH не ответил за 2 с — переходим к следующему в цепочке.
-            }
-            catch (Exception) when (!cancellationToken.IsCancellationRequested)
-            {
-                // Следующий DoH.
-            }
+            return IsUsableAnswer(answer, type) ? (answer, index) : (null, index);
         }
-
-        return (null, startIndex);
+        catch (Exception)
+        {
+            return (null, index);
+        }
     }
 
     private static async Task<IPAddress?> ResolveDirectIpv4Async(

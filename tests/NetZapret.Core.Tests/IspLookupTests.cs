@@ -71,4 +71,16 @@ public sealed class IspLookupTests
         Assert.Null(info);
         Assert.Contains("Kill switch", reason, StringComparison.OrdinalIgnoreCase);
     }
+
+    [Fact]
+    public void IsUsableAnswer_rejects_errors_and_empty_payloads()
+    {
+        Assert.False(IspLookup.IsUsableAnswer(null, DnsWire.TypeTxt));
+        Assert.False(IspLookup.IsUsableAnswer(new DnsWire.Answer(2, [], []), DnsWire.TypeTxt));
+        Assert.False(IspLookup.IsUsableAnswer(new DnsWire.Answer(3, [], []), DnsWire.TypeTxt));
+        Assert.False(IspLookup.IsUsableAnswer(new DnsWire.Answer(0, [], []), DnsWire.TypeTxt));
+        Assert.False(IspLookup.IsUsableAnswer(new DnsWire.Answer(0, [], ["123 | ..."]), DnsWire.TypeA));
+        Assert.True(IspLookup.IsUsableAnswer(new DnsWire.Answer(0, [], ["123 | ..."]), DnsWire.TypeTxt));
+        Assert.True(IspLookup.IsUsableAnswer(new DnsWire.Answer(0, [IPAddress.Parse("1.1.1.1")], []), DnsWire.TypeA));
+    }
 }

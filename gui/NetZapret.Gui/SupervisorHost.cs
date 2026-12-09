@@ -936,7 +936,7 @@ internal static class SupervisorHost
             Console.WriteLine($"YouTube: {YoutubeAddon.Describe(youtube)}.");
 
         foreach (var name in sectionsOff)
-            Console.WriteLine($"Секция «{name}» не запущена: её список адресов выключен в «Маршрутах».");
+            Console.WriteLine($"Секция «{name}» не запущена: в «Маршрутах» её список не на десинке.");
 
         // Список исключений пишется при сборке конфига; если его нет —
         // исключать нечего, и командная строка остаётся нетронутой.

@@ -66,6 +66,14 @@ public sealed class LogSecretsTests : IDisposable
     [InlineData("winws2: capture is started")]
     [InlineData("INFO[0004] [3280520913 3ms] inbound/mixed[in]: inbound connection to 192.168.1.120:8917")]
     [InlineData("[супервизор] DNS (авто): напрямую — Comss.one отвечает")]
+    [InlineData("мод «molt» зарегистрировал протокол «Molt» (molt://) для «Отдельных ключей»")]
     public void OrdinaryLinesPassUntouched(string line) =>
         Assert.Equal(line, LogSecrets.Scrub(line));
+
+    [Fact]
+    public void ProxyLinkInParenthesesKeepsClosingParen()
+    {
+        var scrubbed = LogSecrets.Scrub("подключение (vless://11111111-2222-3333-4444-555555555555@example.com:443#DE) готово");
+        Assert.Equal("подключение (<ссылка прокси скрыта>) готово", scrubbed);
+    }
 }

@@ -607,10 +607,10 @@ public static class DnsSurvey
     /// HTTP/2 — Quad9 отвечал на HTTP/1.1 кодом 505, Mullvad и Alibaba рвали
     /// рукопожатие, не найдя h2 в ALPN.
     /// </remarks>
-    internal static HttpClient DohClient(string address, int? nic) =>
+    internal static HttpClient DohClient(string address, int? nic, TimeSpan? timeout = null) =>
         new(new SocketsHttpHandler
         {
-            ConnectTimeout = Timeout,
+            ConnectTimeout = timeout ?? Timeout,
             ConnectCallback = async (context, cancellationToken) =>
             {
                 var ip = await ResolveEndpointAddressAsync(address, cancellationToken).ConfigureAwait(false)
@@ -631,7 +631,7 @@ public static class DnsSurvey
             },
         })
         {
-            Timeout = Timeout,
+            Timeout = timeout ?? Timeout,
             DefaultRequestVersion = HttpVersion.Version20,
             DefaultVersionPolicy = HttpVersionPolicy.RequestVersionOrLower,
         };
@@ -699,6 +699,14 @@ public static class DnsSurvey
         string address, string tlsName, string path, string name, ushort type, int? nic, CancellationToken cancellationToken)
     {
         using var http = DohClient(address, nic);
+
+        return await DohQueryAsync(http, tlsName, path, name, type, cancellationToken);
+    }
+
+    internal static async Task<DnsWire.Answer?> DohQueryAsync(
+        string address, string tlsName, string path, string name, ushort type, int? nic, TimeSpan timeout, CancellationToken cancellationToken)
+    {
+        using var http = DohClient(address, nic, timeout);
 
         return await DohQueryAsync(http, tlsName, path, name, type, cancellationToken);
     }

@@ -322,7 +322,7 @@ public sealed class McpModTests
         Assert.NotNull(initJson);
         var init = JsonNode.Parse(initJson)!;
         Assert.Equal(McpProtocolHandler.ProtocolVersion, init["result"]!["protocolVersion"]!.GetValue<string>());
-        Assert.Equal("1.2.0", init["result"]!["serverInfo"]!["version"]!.GetValue<string>());
+        Assert.Equal(McpProtocolHandler.ModVersion, init["result"]!["serverInfo"]!["version"]!.GetValue<string>());
         var instructions = init["result"]!["instructions"]!.GetValue<string>();
         Assert.Contains("add_program_route", instructions);
         Assert.Contains("VPN всегда последним", instructions);
@@ -880,7 +880,7 @@ public sealed class McpModTests
     {
         var root = FindRepoRoot();
         var catalogPath = Path.Combine(root, "mods", "catalog.json");
-        var archivePath = Path.Combine(root, "docs", "mods", "mcp-1.2.1.nzmod");
+        var archivePath = Path.Combine(root, "docs", "mods", "mcp-1.2.2.nzmod");
 
         Assert.True(File.Exists(catalogPath));
         Assert.True(File.Exists(archivePath));
@@ -888,7 +888,8 @@ public sealed class McpModTests
         var mods = ModsCatalog.Parse(File.ReadAllText(catalogPath, Encoding.UTF8));
         var mcp = Assert.Single(mods, m => m.Id == "mcp");
 
-        Assert.Equal("1.2.1", mcp.Version);
+        Assert.Equal("1.2.2", mcp.Version);
+        Assert.Equal(mcp.Version, McpProtocolHandler.ModVersion);
         Assert.Equal(ModTrust.Official, mcp.Trust);
         Assert.Equal(ModManifest.CurrentApiVersion, mcp.ApiVersion);
         Assert.Equal("\uE99A", mcp.Icon);

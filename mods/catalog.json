@@ -6,28 +6,28 @@
       "name": "MCP для ИИ-агентов",
       "author": "RixyPow",
       "trust": "official",
-      "version": "1.2.1",
+      "version": "1.2.2",
       "apiVersion": 1,
       "description": "Локальный MCP-сервер (59 инструментов, Streamable HTTP + stdio-мостик) для диагностики, сетевых тестов, блокчека, живого Наблюдения, A/B/A-сравнений, полной настройки туннеля и обхода по программам, отправки отчётов с описанием проблемы разработчику и взаимодействия с активными модами.",
-      "downloadUrl": "https://raw.githubusercontent.com/RixyPow/netzapret/master/docs/mods/mcp-1.2.1.nzmod",
-      "size": 148426,
-      "sha256": "548121ab3b7b094c351555d974485515a4a7a462fbade5d652122334631edb5a",
+      "downloadUrl": "https://raw.githubusercontent.com/RixyPow/netzapret/master/docs/mods/mcp-1.2.2.nzmod",
+      "size": 148663,
+      "sha256": "ca25a36363acc9ed3a449d7bc63159092ee20e18ccf9ef8459be38ac4c562136",
       "sourceUrl": "https://github.com/RixyPow/netzapret/tree/master/examples/mcp-mod",
-      "icon": "\uE99A"
+      "icon": ""
     },
     {
       "id": "adblock",
       "name": "AdBlock (DNS)",
       "author": "RixyPow",
       "trust": "official",
-      "version": "1.0.6",
+      "version": "1.0.7",
       "apiVersion": 1,
       "description": "Системный DNS-блокировщик рекламы и трекеров внутри sing-box: списки AdGuard/OISD/StevenBlack/HaGeZi, исключения для сайтов, свои правила, интеграция с MCP и горячее обновление без перезапуска VPN.",
-      "downloadUrl": "https://raw.githubusercontent.com/RixyPow/netzapret/master/docs/mods/adblock-1.0.6.nzmod",
-      "size": 54737,
-      "sha256": "12452e7be217408bec2df47373f094b690f0c61d2f7d5cf41afbb7982385c7e9",
+      "downloadUrl": "https://raw.githubusercontent.com/RixyPow/netzapret/master/docs/mods/adblock-1.0.7.nzmod",
+      "size": 54979,
+      "sha256": "6aba7cbd8ed805d1e3a3c52517f1bf914eb4b5f30b8bf4e003a027113e511c9f",
       "sourceUrl": "https://github.com/RixyPow/netzapret/tree/master/examples/adblock-mod",
-      "icon": "\uEA18"
+      "icon": ""
     }
   ]
 }

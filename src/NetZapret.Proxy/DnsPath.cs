@@ -106,7 +106,24 @@ public static class DnsPath
     private static bool HasRuleSetRules(JsonNode? dns) =>
         (dns?["rules"] as JsonArray ?? [])
             .OfType<JsonObject>()
-            .Any(r => r.ContainsKey("rule_set"));
+            .Any(ContainsRuleSet);
+
+    private static bool ContainsRuleSet(JsonObject rule)
+    {
+        if (rule.ContainsKey("rule_set"))
+            return true;
+
+        if (rule["rules"] is JsonArray nested)
+        {
+            foreach (var child in nested.OfType<JsonObject>())
+            {
+                if (ContainsRuleSet(child))
+                    return true;
+            }
+        }
+
+        return false;
+    }
 
     /// <summary>Первое совпавшее правило DNS движка; не совпало ни одно — final.</summary>
     internal static (string Tag, string? Why) Match(JsonNode? dns, string name)
@@ -114,11 +131,18 @@ public static class DnsPath
         foreach (var rule in (dns?["rules"] as JsonArray ?? []).OfType<JsonObject>())
         {
             // Правило с условием, которого здесь не проверить (набор правил,
-            // процесс, переключённый режим clash_mode), честнее пропустить, чем
-            // выдать за совпавшее: иначе правило запасного режима dns-spare без
-            // доменов перехватывало бы разбор всех имён даже в обычном режиме.
-            if (rule.ContainsKey("rule_set") || rule.ContainsKey("process_name") || rule.ContainsKey("clash_mode"))
+            // логическая композиция type=logical/rules, процесс, переключённый режим clash_mode),
+            // честнее пропустить, чем выдать за совпавшее: иначе правило запасного режима
+            // dns-spare или логическое правило AdBlock (type=logical, rules=[rule_set]) без
+            // top-level domain перехватывало разбор всех имён (живой замер 09.12).
+            if (rule.ContainsKey("rule_set")
+                || rule.ContainsKey("process_name")
+                || rule.ContainsKey("clash_mode")
+                || rule.ContainsKey("rules")
+                || string.Equals((string?)rule["type"], "logical", StringComparison.OrdinalIgnoreCase))
+            {
                 continue;
+            }
 
             bool hasName = rule.ContainsKey("domain") || rule.ContainsKey("domain_suffix") || rule.ContainsKey("domain_regex");
             bool exact = Names(rule, "domain").Any(d => d == name);

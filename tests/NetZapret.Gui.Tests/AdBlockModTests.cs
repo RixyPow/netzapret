@@ -295,7 +295,7 @@ public sealed class AdBlockModTests
         try
         {
             var root = FindRepoRoot();
-            var archivePath = Path.Combine(root, "docs", "mods", "adblock-1.0.6.nzmod");
+            var archivePath = Path.Combine(root, "docs", "mods", "adblock-1.0.7.nzmod");
             Assert.True(File.Exists(archivePath), $"Не найден архив мода: {archivePath}");
 
             var modsDir = Path.Combine(temp, "mods");
@@ -413,7 +413,7 @@ public sealed class AdBlockModTests
     {
         var root = FindRepoRoot();
         var catalogPath = Path.Combine(root, "mods", "catalog.json");
-        var archivePath = Path.Combine(root, "docs", "mods", "adblock-1.0.6.nzmod");
+        var archivePath = Path.Combine(root, "docs", "mods", "adblock-1.0.7.nzmod");
 
         Assert.True(File.Exists(catalogPath));
         Assert.True(File.Exists(archivePath));
@@ -421,7 +421,7 @@ public sealed class AdBlockModTests
         var mods = ModsCatalog.Parse(File.ReadAllText(catalogPath, Encoding.UTF8));
         var adblock = Assert.Single(mods, m => m.Id == "adblock");
 
-        Assert.Equal("1.0.6", adblock.Version);
+        Assert.Equal("1.0.7", adblock.Version);
         Assert.Equal(ModTrust.Official, adblock.Trust);
         Assert.Equal(ModManifest.CurrentApiVersion, adblock.ApiVersion);
         Assert.Equal("\uEA18", adblock.Icon);
@@ -574,6 +574,77 @@ public sealed class AdBlockModTests
         }
         finally
         {
+            TryDelete(temp);
+        }
+    }
+
+    [Fact]
+    public void AdBlockMod_InitializeDoesNotRunEnsureUpToDateSynchronouslyOnUiThread()
+    {
+        var temp = CreateTempDir();
+        try
+        {
+            var root = FindRepoRoot();
+            var archivePath = Path.Combine(root, "docs", "mods", "adblock-1.0.7.nzmod");
+            Assert.True(File.Exists(archivePath), $"Не найден архив мода: {archivePath}");
+
+            var modsDir = Path.Combine(temp, "mods");
+            var statePath = Path.Combine(temp, "config", "mods.json");
+            var lockPath = Path.Combine(temp, "runtime", "mods-loading.lock");
+            var staging = Path.Combine(temp, "runtime", "staging");
+            var stagedServices = Path.Combine(temp, "runtime", "mods-services.json");
+            var logs = new System.Collections.Concurrent.ConcurrentQueue<(int ThreadId, string Message)>();
+
+            Sta.Run(() =>
+            {
+                int uiThreadId = Environment.CurrentManagedThreadId;
+                var runtime = new ModRuntime(
+                    modsDirectory: modsDir,
+                    statePath: statePath,
+                    crashLockPath: lockPath,
+                    stagingRoot: staging,
+                    log: msg => logs.Enqueue((Environment.CurrentManagedThreadId, msg)),
+                    openSection: _ => { },
+                    isDarkTheme: () => true,
+                    stagedServicesPath: stagedServices);
+
+                runtime.Startup(noMods: false);
+                Assert.True(runtime.InstallFromFile(archivePath).Ok);
+
+                // Подкладываем большой список кэша, чтобы RebuildAll занял заметное время,
+                // и убеждаемся, что компиляция идёт на фоновом потоке, а не на UI-потоке.
+                var listsDir = Path.Combine(modsDir, "adblock", "data", "lists");
+                Directory.CreateDirectory(listsDir);
+                var sb = new StringBuilder(512 * 1024);
+                for (int i = 0; i < 15_000; i++)
+                    sb.Append("||ad").Append(i).Append(".bench.test^\n");
+                File.WriteAllText(Path.Combine(listsDir, "adguard-dns.txt"), sb.ToString(), new UTF8Encoding(false));
+
+                var enabled = runtime.Enable("adblock", confirmedByUser: true);
+                Assert.True(enabled.Ok, enabled.Message);
+
+                // Ждём завершения фонового EnsureUpToDate до 10 с и проверяем поток его лога.
+                var deadline = DateTime.UtcNow.AddSeconds(10);
+                (int ThreadId, string Message) buildLog = default;
+                while (DateTime.UtcNow < deadline)
+                {
+                    buildLog = logs.FirstOrDefault(x =>
+                        x.Message.Contains("собран rule_set", StringComparison.Ordinal) ||
+                        x.Message.Contains("rule_set актуален", StringComparison.Ordinal));
+                    if (buildLog.Message is not null)
+                        break;
+                    Thread.Sleep(25);
+                }
+
+                Assert.NotNull(buildLog.Message);
+                Assert.NotEqual(uiThreadId, buildLog.ThreadId);
+
+                runtime.ShutdownAll();
+            });
+        }
+        finally
+        {
+            CustomDnsResolvers.SetDnsEngineRequired("adblock", false);
             TryDelete(temp);
         }
     }

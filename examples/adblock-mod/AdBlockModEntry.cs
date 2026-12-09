@@ -112,7 +112,10 @@ public sealed class AdBlockModEntry : IMod
         UpdateBadge();
 
         var lifeToken = _lifetimeCts.Token;
-        _ = StartInitialSyncAsync(context, lifeToken);
+        // Обязательно через Task.Run: _workGate на старте свободен, и прямой вызов
+        // продолжил бы EnsureUpToDate синхронно на потоке окна после мгновенного WaitAsync
+        // (живой замер 09.12: фриз запуска окна 7 715 мс).
+        _ = Task.Run(() => StartInitialSyncAsync(context, lifeToken), lifeToken);
 
         if (!DisableAutoUpdateLoop)
             StartBackgroundAutoUpdateLoop(lifeToken);
@@ -125,7 +128,7 @@ public sealed class AdBlockModEntry : IMod
         bool entered = false;
         try
         {
-            await _workGate.WaitAsync(ct).ConfigureAwait(false);
+            await WaitWorkGateOnPoolAsync(ct).ConfigureAwait(false);
             entered = true;
             if (_disposed || ct.IsCancellationRequested)
                 return;
@@ -531,7 +534,7 @@ public sealed class AdBlockModEntry : IMod
         bool entered = false;
         try
         {
-            await _workGate.WaitAsync(ct).ConfigureAwait(false);
+            await WaitWorkGateOnPoolAsync(ct).ConfigureAwait(false);
             entered = true;
             if (_disposed || ct.IsCancellationRequested)
                 return (false, "Мод AdBlock остановлен.");
@@ -589,7 +592,7 @@ public sealed class AdBlockModEntry : IMod
 
         try
         {
-            await _workGate.WaitAsync(token).ConfigureAwait(false);
+            await WaitWorkGateOnPoolAsync(token).ConfigureAwait(false);
             entered = true;
             if (_disposed || token.IsCancellationRequested)
                 return;
@@ -666,7 +669,7 @@ public sealed class AdBlockModEntry : IMod
         bool entered = false;
         try
         {
-            await _workGate.WaitAsync(ct).ConfigureAwait(false);
+            await WaitWorkGateOnPoolAsync(ct).ConfigureAwait(false);
             entered = true;
             if (_disposed || ct.IsCancellationRequested)
                 return (false, "Мод AdBlock остановлен.");
@@ -727,7 +730,7 @@ public sealed class AdBlockModEntry : IMod
         bool entered = false;
         try
         {
-            await _workGate.WaitAsync(ct).ConfigureAwait(false);
+            await WaitWorkGateOnPoolAsync(ct).ConfigureAwait(false);
             entered = true;
             if (_disposed || ct.IsCancellationRequested)
                 return (false, "Мод AdBlock остановлен.");
@@ -769,7 +772,7 @@ public sealed class AdBlockModEntry : IMod
         if (_context is null || _settings.Exceptions.Count == 0)
             return;
 
-        await _workGate.WaitAsync().ConfigureAwait(false);
+        await WaitWorkGateOnPoolAsync().ConfigureAwait(false);
         try
         {
             var next = (_settings with { Exceptions = [] }).Normalize();
@@ -801,7 +804,7 @@ public sealed class AdBlockModEntry : IMod
             return;
         }
 
-        await _workGate.WaitAsync().ConfigureAwait(false);
+        await WaitWorkGateOnPoolAsync().ConfigureAwait(false);
         try
         {
             var merged = new List<string>(_settings.CustomBlocked);
@@ -850,7 +853,7 @@ public sealed class AdBlockModEntry : IMod
         if (_context is null)
             return;
 
-        await _workGate.WaitAsync().ConfigureAwait(false);
+        await WaitWorkGateOnPoolAsync().ConfigureAwait(false);
         try
         {
             var nextList = _settings.CustomBlocked
@@ -884,7 +887,7 @@ public sealed class AdBlockModEntry : IMod
             return;
 
         bool needsDownload = false;
-        await _workGate.WaitAsync().ConfigureAwait(false);
+        await WaitWorkGateOnPoolAsync().ConfigureAwait(false);
         try
         {
             var nextSources = _settings.Sources
@@ -938,7 +941,7 @@ public sealed class AdBlockModEntry : IMod
         var displayName = string.IsNullOrWhiteSpace(name) ? uri.Host : name.Trim();
         var id = "custom-" + Guid.NewGuid().ToString("N")[..8];
 
-        await _workGate.WaitAsync().ConfigureAwait(false);
+        await WaitWorkGateOnPoolAsync().ConfigureAwait(false);
         try
         {
             var nextSources = new List<AdBlockSource>(_settings.Sources)
@@ -972,7 +975,7 @@ public sealed class AdBlockModEntry : IMod
         if (_context is null)
             return;
 
-        await _workGate.WaitAsync().ConfigureAwait(false);
+        await WaitWorkGateOnPoolAsync().ConfigureAwait(false);
         try
         {
             var nextSources = _settings.Sources
@@ -1009,6 +1012,14 @@ public sealed class AdBlockModEntry : IMod
         }
     }
 
+    /// <summary>
+    /// Захватывает <see cref="_workGate"/> гарантированно в пуле потоков:
+    /// незанятый <c>SemaphoreSlim.WaitAsync</c> завершается синхронно на вызывающем потоке
+    /// и при вызове с потока окна уводил бы сборку .srs / разбор 200 тыс. доменов в UI-поток.
+    /// </summary>
+    private Task WaitWorkGateOnPoolAsync(CancellationToken ct = default) =>
+        Task.Run(() => _workGate.WaitAsync(ct), ct);
+
     private CancellationToken GetLifeToken()
     {
         var cts = _lifetimeCts;
@@ -1034,7 +1045,7 @@ public sealed class AdBlockModEntry : IMod
         bool entered = false;
         try
         {
-            await _workGate.WaitAsync(ct).ConfigureAwait(false);
+            await WaitWorkGateOnPoolAsync(ct).ConfigureAwait(false);
             entered = true;
             if (_disposed || ct.IsCancellationRequested)
                 return;

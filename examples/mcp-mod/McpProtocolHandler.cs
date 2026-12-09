@@ -40,8 +40,16 @@ public sealed class McpProtocolHandler
         TypeInfoResolver = new DefaultJsonTypeInfoResolver(),
     };
 
-    private static readonly string AgentInstructions = """
-        Ты подключён к NetZapret на Windows через официальный MCP-мод (v1.2.0).
+    public static readonly string ModVersion = ResolveModVersion();
+
+    private static string ResolveModVersion()
+    {
+        var v = typeof(McpProtocolHandler).Assembly.GetName().Version;
+        return v is not null ? $"{v.Major}.{v.Minor}.{Math.Max(0, v.Build)}" : "1.2.2";
+    }
+
+    private static readonly string AgentInstructions = $"""
+        Ты подключён к NetZapret на Windows через официальный MCP-мод (v{ModVersion}).
         Правила безопасной и точной диагностики и починки:
         1. Сперва собери факты: вызови get_status, where (для домена/IP/программы), run_doctor, list_services, list_user_rules, get_hosts_and_pins, list_mod_actions и probe_site / probe_batch. Для массовой проверки сервисов используй run_blockcheck.
         2. Если сайт не разрешается по DNS или блокируется до соединения — проверь активные моды (например, list_mod_actions → invoke_mod_action для adblock:check_domain и, при ложном срабатывании, adblock:allow_domain без перезапуска VPN).
@@ -205,7 +213,7 @@ public sealed class McpProtocolHandler
         ["serverInfo"] = new JsonObject
         {
             ["name"] = "netzapret-mcp",
-            ["version"] = "1.2.0",
+            ["version"] = ModVersion,
             ["title"] = $"NetZapret {_hostVersion} MCP",
         },
         ["instructions"] = AgentInstructions,
