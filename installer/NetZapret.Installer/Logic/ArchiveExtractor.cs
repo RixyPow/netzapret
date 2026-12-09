@@ -1,0 +1,250 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.IO.Compression;
+using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
+
+namespace NetZapret.Installer.Logic
+{
+    public sealed class ExtractProgress
+    {
+        public int Done { get; set; }
+        public int Total { get; set; }
+        public string CurrentFile { get; set; } = string.Empty;
+    }
+
+    public sealed class ExtractResult
+    {
+        public string ExecutablePath { get; set; } = string.Empty;
+        public int ExtractedFiles { get; set; }
+        public int PreservedFiles { get; set; }
+    }
+
+    /// <summary>
+    /// Распаковывает архив NetZapret в целевую папку с проверкой структуры, защитой от Zip-Slip
+    /// и сохранением личных настроек, подписок и данных модов при повторной установке поверх.
+    /// </summary>
+    public static class ArchiveExtractor
+    {
+        public const string ExecutableName = "NetZapret.exe";
+
+        /// <summary>То же множество неприкосновенных личных файлов, что и в UpdateInstaller.Preserved.</summary>
+        private static readonly HashSet<string> PreservedFiles = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+        {
+            "config/netzapret.json",
+            "config/subscriptions.json",
+            "config/warp.json",
+            "config/dns.user.json",
+            "config/preset-order.json",
+            "config/mods.json",
+            "config/rules.user.yaml",
+            "config/addresses.yaml",
+            "config/catalog.yaml",
+        };
+
+        /// <summary>Префиксы личных папок, чьи существующие файлы установщик не перезаписывает.</summary>
+        private static readonly string[] PreservedPrefixes =
+        {
+            "config/subscriptions/",
+            "config/lists/own/",
+            "runtime/",
+            "reports/",
+            "logs/",
+        };
+
+        public static Task<ExtractResult> ExtractAsync(
+            string zipPath,
+            string targetDirectory,
+            IProgress<ExtractProgress>? progress,
+            CancellationToken cancellationToken)
+        {
+            return Task.Run(() => Extract(zipPath, targetDirectory, progress, cancellationToken), cancellationToken);
+        }
+
+        public static ExtractResult Extract(
+            string zipPath,
+            string targetDirectory,
+            IProgress<ExtractProgress>? progress,
+            CancellationToken cancellationToken)
+        {
+            if (string.IsNullOrWhiteSpace(zipPath) || !File.Exists(zipPath))
+                throw new FileNotFoundException("Архив для установки не найден.", zipPath);
+
+            var fullTarget = Path.GetFullPath(targetDirectory.Trim())
+                .TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+            var targetPrefix = fullTarget + Path.DirectorySeparatorChar;
+
+            using var archive = ZipFile.OpenRead(zipPath);
+
+            // Определяем корень внутри архива: NetZapret.exe либо в корне, либо внутри одной общей папки.
+            string? stripPrefix = FindRootPrefix(archive);
+            if (stripPrefix == null)
+            {
+                throw new InvalidDataException(
+                    $"В архиве не найден файл {ExecutableName}. Убедитесь, что выбран архив выпуска NetZapret.");
+            }
+
+            var fileEntries = new List<Tuple<ZipArchiveEntry, string>>();
+            foreach (var entry in archive.Entries)
+            {
+                // Папки пропускаем отдельно — создадим по мере записи файлов.
+                if (string.IsNullOrEmpty(entry.Name))
+                    continue;
+
+                var normalized = NormalizeEntryPath(entry.FullName);
+                if (stripPrefix.Length > 0)
+                {
+                    if (!normalized.StartsWith(stripPrefix, StringComparison.OrdinalIgnoreCase))
+                        continue;
+                    normalized = normalized.Substring(stripPrefix.Length);
+                }
+
+                if (string.IsNullOrWhiteSpace(normalized))
+                    continue;
+
+                fileEntries.Add(Tuple.Create(entry, normalized));
+            }
+
+            // NetZapret.exe записываем последним, чтобы при обрыве посреди распаковки не оставить битый комплект.
+            fileEntries.Sort((a, b) =>
+            {
+                bool aExe = string.Equals(a.Item2, ExecutableName, StringComparison.OrdinalIgnoreCase);
+                bool bExe = string.Equals(b.Item2, ExecutableName, StringComparison.OrdinalIgnoreCase);
+                if (aExe != bExe) return aExe ? 1 : -1;
+                return StringComparer.OrdinalIgnoreCase.Compare(a.Item2, b.Item2);
+            });
+
+            Directory.CreateDirectory(fullTarget);
+
+            int done = 0;
+            int total = fileEntries.Count;
+            int extracted = 0;
+            int preserved = 0;
+
+            foreach (var item in fileEntries)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+
+                var entry = item.Item1;
+                var relPath = item.Item2;
+                var osRelPath = relPath.Replace('/', Path.DirectorySeparatorChar);
+                var destPath = Path.GetFullPath(Path.Combine(fullTarget, osRelPath));
+
+                // Защита от Zip-Slip (выход за пределы папки установки через ../).
+                if (!destPath.StartsWith(targetPrefix, StringComparison.OrdinalIgnoreCase))
+                    throw new InvalidDataException($"Архив содержит небезопасный путь: {entry.FullName}");
+
+                if (ShouldPreserveExisting(relPath) && File.Exists(destPath))
+                {
+                    preserved++;
+                    done++;
+                    Report(progress, done, total, relPath);
+                    continue;
+                }
+
+                var parentDir = Path.GetDirectoryName(destPath);
+                if (!string.IsNullOrEmpty(parentDir))
+                    Directory.CreateDirectory(parentDir!);
+
+                try
+                {
+                    using var src = entry.Open();
+                    using var dst = new FileStream(destPath, FileMode.Create, FileAccess.Write, FileShare.None);
+                    src.CopyTo(dst);
+                }
+                catch (IOException ex)
+                {
+                    throw new IOException(
+                        $"Не удалось записать файл «{osRelPath}» — он занят другой программой. Закройте NetZapret (в том числе в трее) и повторите попытку.",
+                        ex);
+                }
+                catch (UnauthorizedAccessException ex)
+                {
+                    throw new UnauthorizedAccessException(
+                        $"Нет прав на запись «{osRelPath}». Выберите другую папку (например, %LOCALAPPDATA%\\NetZapret) или закройте запущенный NetZapret.",
+                        ex);
+                }
+
+                extracted++;
+                done++;
+                if (done == total || done % 15 == 0)
+                    Report(progress, done, total, relPath);
+            }
+
+            var exePath = Path.Combine(fullTarget, ExecutableName);
+            if (!File.Exists(exePath))
+                throw new InvalidDataException($"После распаковки не найден файл {ExecutableName}.");
+
+            return new ExtractResult
+            {
+                ExecutablePath = exePath,
+                ExtractedFiles = extracted,
+                PreservedFiles = preserved,
+            };
+        }
+
+        public static bool ShouldPreserveExisting(string normalizedRelativePath)
+        {
+            if (PreservedFiles.Contains(normalizedRelativePath))
+                return true;
+
+            foreach (var prefix in PreservedPrefixes)
+            {
+                if (normalizedRelativePath.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
+                    return true;
+            }
+
+            // Данные установленных модов: mods/<id>/data/...
+            if (normalizedRelativePath.StartsWith("mods/", StringComparison.OrdinalIgnoreCase))
+            {
+                var parts = normalizedRelativePath.Split('/');
+                if (parts.Length >= 4 && string.Equals(parts[2], "data", StringComparison.OrdinalIgnoreCase))
+                    return true;
+            }
+
+            return false;
+        }
+
+        private static string? FindRootPrefix(ZipArchive archive)
+        {
+            foreach (var entry in archive.Entries)
+            {
+                var norm = NormalizeEntryPath(entry.FullName);
+                if (string.Equals(norm, ExecutableName, StringComparison.OrdinalIgnoreCase))
+                    return string.Empty;
+            }
+
+            // Допускаем одну общую вложенную папку (например, NetZapret-1.9.1/NetZapret.exe).
+            foreach (var entry in archive.Entries)
+            {
+                var norm = NormalizeEntryPath(entry.FullName);
+                int slash = norm.IndexOf('/');
+                if (slash > 0)
+                {
+                    var rest = norm.Substring(slash + 1);
+                    if (string.Equals(rest, ExecutableName, StringComparison.OrdinalIgnoreCase))
+                        return norm.Substring(0, slash + 1);
+                }
+            }
+
+            return null;
+        }
+
+        private static string NormalizeEntryPath(string fullName)
+        {
+            return fullName.Replace('\\', '/').TrimStart('/');
+        }
+
+        private static void Report(IProgress<ExtractProgress>? progress, int done, int total, string file)
+        {
+            progress?.Report(new ExtractProgress
+            {
+                Done = done,
+                Total = total,
+                CurrentFile = file,
+            });
+        }
+    }
+}

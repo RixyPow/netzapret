@@ -47,3 +47,6 @@ jobs:
 
       # Поставляемые правила проверяет тест ShippedRulesTests: прежде это делал
       # отдельный шаг через консольную команду rules, ушедшую 23.09.
+
+      - name: Собрать и проверить веб-установщик
+        run: dotnet test installer/NetZapret.Installer.sln --configuration Release -warnaserror --verbosity normal
