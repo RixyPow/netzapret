@@ -115,7 +115,18 @@ internal static class EngineControl
                 return new EngineOutcome(true, "Движки уже поднимаются.");
             }
 
-            return await StartTurnAsync(who, turn.Token, cancellationToken);
+            var outcome = await StartTurnAsync(who, turn.Token, cancellationToken);
+
+            // На промежуточных попытках автозапуска (пока сеть ещё поднимается)
+            // уведомление не показываем — StartOnLogonAsync сообщит, если сорвутся все попытки.
+            if (!outcome.Ok && !who.StartsWith("автозапуск", StringComparison.OrdinalIgnoreCase))
+            {
+                ProblemOffer.Notify(
+                    ProblemDetector.FromEngineStartFailure("Не удалось запустить движки", outcome.Message),
+                    immediateUserAction: true);
+            }
+
+            return outcome;
         }
         finally
         {
@@ -311,7 +322,16 @@ internal static class EngineControl
 
         try
         {
-            return await RestartTurnAsync(who, cancellationToken);
+            var outcome = await RestartTurnAsync(who, cancellationToken);
+
+            if (!outcome.Ok && !who.StartsWith("автозапуск", StringComparison.OrdinalIgnoreCase))
+            {
+                ProblemOffer.Notify(
+                    ProblemDetector.FromEngineStartFailure("Перезапустить движки не вышло", outcome.Message),
+                    immediateUserAction: true);
+            }
+
+            return outcome;
         }
         finally
         {

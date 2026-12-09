@@ -196,6 +196,9 @@ public partial class App : Application
                         + string.Join(" | ", failed.Take(5)));
 
                     File.Move(Core.Updates.UpdateInstaller.LogFile, Core.Updates.UpdateInstaller.FailedLogFile, overwrite: true);
+
+                    var notice = ProblemDetector.FromUpdateFailure(failed);
+                    _ = Task.Delay(TimeSpan.FromSeconds(2)).ContinueWith(_ => ProblemOffer.Notify(notice));
                 }
             }
             catch (Exception)
@@ -572,6 +575,9 @@ public partial class App : Application
         }
 
         Note("автозапуск: движки поднять не удалось. Откройте окно и запустите руками.");
+        ProblemOffer.Notify(ProblemDetector.FromEngineStartFailure(
+            "Автозапуск не смог поднять движки",
+            EngineHealth.Complaint(State())));
     }
 
     /// <summary>
@@ -988,6 +994,9 @@ public partial class App : Application
             "NetZapret",
             MessageBoxButton.OK,
             fatal ? MessageBoxImage.Error : MessageBoxImage.Warning);
+
+        if (!fatal)
+            ProblemOffer.Notify(ProblemDetector.FromUnhandledException(error), immediateUserAction: true);
     }
 
     /// <remarks>

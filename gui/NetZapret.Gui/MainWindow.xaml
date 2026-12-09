@@ -253,6 +253,48 @@
             </Border>
 
             <!--
+                Уведомление о возникшей проблеме (09.12): кнопка прямо отсюда собирает
+                отчёт и открывает форму отправки разработчику (ReportSendWindow).
+                Сама не уходит, чтобы не потеряться; если движки ожили — прячется сама.
+            -->
+            <Border x:Name="ProblemToast" Visibility="Collapsed" MaxWidth="480" Margin="0,0,0,12"
+                    Background="{DynamicResource Surface}"
+                    BorderBrush="{DynamicResource Danger}" BorderThickness="1.5"
+                    CornerRadius="14" Padding="18,15">
+                <StackPanel>
+                    <Grid>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <TextBlock Style="{StaticResource LineGlyph}" Text="&#xE783;" FontSize="16"
+                                   Foreground="{DynamicResource Danger}" VerticalAlignment="Center" Margin="0,0,10,0" />
+                        <TextBlock Grid.Column="1" x:Name="ProblemToastTitle" FontWeight="SemiBold"
+                                   TextWrapping="Wrap" VerticalAlignment="Center" />
+                        <Button Grid.Column="2" x:Name="ProblemToastClose" Style="{StaticResource IconGhost}"
+                                Content="&#xE711;" Margin="10,-4,-6,0" Padding="6,4" MinWidth="0"
+                                VerticalAlignment="Top" Click="OnProblemToastClose" ToolTip="Закрыть" />
+                    </Grid>
+                    <TextBlock x:Name="ProblemToastBody" Style="{StaticResource Caption}"
+                               Margin="0,6,0,0" TextWrapping="Wrap" />
+
+                    <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,14,0,0">
+                        <Button x:Name="ProblemToastLater" Style="{StaticResource Ghost}" Content="Не сейчас"
+                                Padding="16,8" Margin="0,0,8,0" Click="OnProblemToastClose" />
+                        <Button x:Name="ProblemToastSend" Style="{StaticResource Primary}"
+                                Padding="16,8" Click="OnProblemToastSend">
+                            <StackPanel Orientation="Horizontal">
+                                <TextBlock Style="{StaticResource LineGlyph}" Text="&#xE724;" Margin="0,0,8,0"
+                                           Foreground="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" />
+                                <TextBlock x:Name="ProblemToastSendLabel" Text="Отправить отчёт" VerticalAlignment="Center" />
+                            </StackPanel>
+                        </Button>
+                    </StackPanel>
+                </StackPanel>
+            </Border>
+
+            <!--
                 Предложение перезапустить движки. Внизу справа и само уходит:
                 почти всё, что меняется в окне, применяется перезапуском,
                 и говорить об этом строкой в глубине раздела значит не сказать

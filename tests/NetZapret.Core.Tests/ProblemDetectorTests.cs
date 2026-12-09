@@ -1,0 +1,165 @@
+using NetZapret.Supervisor;
+using Xunit;
+
+namespace NetZapret.Core.Tests;
+
+public sealed class ProblemDetectorTests
+{
+    [Fact]
+    public void DetectFromState_ignores_healthy_stopped_single_restart_and_plain_degraded()
+    {
+        var healthy = State(
+            new ServiceState { Name = "winws2", Health = ServiceHealth.Healthy },
+            new ServiceState { Name = "sing-box", Health = ServiceHealth.Healthy });
+        Assert.Null(ProblemDetector.DetectFromState(healthy, supervisorAlive: true));
+        Assert.Null(ProblemDetector.DetectFromState(healthy, supervisorAlive: false));
+
+        // Одиночный перезапуск супервизор часто чинит сам — не дёргаем пользователя.
+        var singleDead = State(
+            new ServiceState { Name = "winws2", Health = ServiceHealth.Dead, RestartCount = 1, LastError = "exit 1" });
+        Assert.Null(ProblemDetector.DetectFromState(singleDead, supervisorAlive: true));
+
+        // Обычный Degraded без DnsDown (например, временно молчит выход подписки) — не шлём отчёт разработчику.
+        var degraded = State(
+            new ServiceState { Name = "sing-box", Health = ServiceHealth.Degraded, LastError = "нет ответа" });
+        Assert.Null(ProblemDetector.DetectFromState(degraded, supervisorAlive: true));
+    }
+
+    [Fact]
+    public void DetectFromState_reports_faulted_prioritizing_primary_bypass_service()
+    {
+        var state = State(
+            new ServiceState { Name = "tg-ws-proxy", Health = ServiceHealth.Faulted, LastError = "порт занят" },
+            new ServiceState
+            {
+                Name = "winws2",
+                Health = ServiceHealth.Faulted,
+                LastErrorCode = "NZ-WD-433",
+                LastError = "WinDivert занят другим обходом",
+            });
+
+        var notice = ProblemDetector.DetectFromState(state, supervisorAlive: true);
+
+        Assert.NotNull(notice);
+        Assert.Equal("service:winws2:NZ-WD-433", notice.Key);
+        Assert.Contains("winws2", notice.Title);
+        Assert.Contains("NZ-WD-433", notice.Body);
+        Assert.Contains("NZ-WD-433", notice.SuggestedDescription);
+        Assert.True(notice.FromEngineState);
+    }
+
+    [Fact]
+    public void DetectFromState_reports_repeated_dead_primary_service_and_dns_down()
+    {
+        var repeatedDead = State(
+            new ServiceState
+            {
+                Name = "sing-box",
+                Health = ServiceHealth.Dead,
+                RestartCount = 2,
+                LastErrorCode = "NZ-SB-WINTUN-38",
+                LastError = "Wintun Code 38",
+            });
+
+        var deadNotice = ProblemDetector.DetectFromState(repeatedDead, supervisorAlive: true);
+        Assert.NotNull(deadNotice);
+        Assert.Equal("service:sing-box:NZ-SB-WINTUN-38", deadNotice.Key);
+        Assert.Contains("постоянно падает", deadNotice.Title);
+        Assert.True(deadNotice.FromEngineState);
+
+        var dnsDown = State(
+            new ServiceState
+            {
+                Name = "sing-box",
+                Health = ServiceHealth.Degraded,
+                DnsDown = true,
+                DnsNotice = "Резолвер 8.8.4.4 не отвечает по DoH и TCP",
+            });
+
+        var dnsNotice = ProblemDetector.DetectFromState(dnsDown, supervisorAlive: true);
+        Assert.NotNull(dnsNotice);
+        Assert.Equal("service:dns-down", dnsNotice.Key);
+        Assert.Contains("DNS", dnsNotice.Title);
+        Assert.Contains("8.8.4.4", dnsNotice.Body);
+        Assert.True(dnsNotice.FromEngineState);
+    }
+
+    [Fact]
+    public void FromEngineStartFailure_skips_user_cancellation_and_accepts_real_errors()
+    {
+        Assert.Null(ProblemDetector.FromEngineStartFailure("Не удалось запустить движки", "Запуск отменён: движки остановили."));
+        Assert.Null(ProblemDetector.FromEngineStartFailure("Перезапустить движки не вышло", "Перезапуск отменен пользователем."));
+
+        var notice = ProblemDetector.FromEngineStartFailure("Не удалось запустить движки", "sing-box.exe не найден в engines/.");
+        Assert.NotNull(notice);
+        Assert.StartsWith("engine-start:", notice.Key);
+        Assert.Contains("sing-box.exe", notice.Body);
+        Assert.Contains("sing-box.exe", notice.SuggestedDescription);
+    }
+
+    [Fact]
+    public void FromUnhandledException_FromUpdateFailure_and_FromDoctor_build_expected_notices()
+    {
+        var guiNotice = ProblemDetector.FromUnhandledException(new InvalidOperationException("Сбой раскладки"));
+        Assert.Equal("gui:InvalidOperationException", guiNotice.Key);
+        Assert.Contains("InvalidOperationException", guiNotice.Body);
+        Assert.False(guiNotice.FromEngineState);
+
+        Assert.Null(ProblemDetector.FromUpdateFailure([]));
+        var updateNotice = ProblemDetector.FromUpdateFailure(["NetZapret.exe", "Monkey64.sys"]);
+        Assert.NotNull(updateNotice);
+        Assert.Equal("update-failed", updateNotice.Key);
+        Assert.Contains("Monkey64.sys", updateNotice.Body);
+
+        var okSections = new[]
+        {
+            new DoctorSection("Движки", [new DoctorCheck("Все работают", DoctorLevel.Ok), new DoctorCheck("Мелкая оговорка", DoctorLevel.Warn)]),
+        };
+        Assert.Null(ProblemDetector.FromDoctor(okSections));
+
+        var badSections = new[]
+        {
+            new DoctorSection("Движки", [new DoctorCheck("Поднят чужой туннель Happ", DoctorLevel.Bad)]),
+        };
+        var doctorNotice = ProblemDetector.FromDoctor(badSections);
+        Assert.NotNull(doctorNotice);
+        Assert.StartsWith("doctor:", doctorNotice.Key);
+        Assert.Contains("Happ", doctorNotice.Body);
+        Assert.False(doctorNotice.FromEngineState);
+    }
+
+    [Fact]
+    public void ProblemOfferGate_deduplicates_same_key_and_respects_cooldown_for_background_notices()
+    {
+        var now = new DateTimeOffset(2026, 12, 9, 13, 0, 0, TimeSpan.Zero);
+        var gate = new ProblemOfferGate(TimeSpan.FromMinutes(3), () => now);
+
+        var first = new ProblemNotice("service:winws2:NZ-WD-433", "winws2", "Ошибка 1", "Описание 1", FromEngineState: true);
+        var second = new ProblemNotice("service:dns-down", "DNS", "Ошибка 2", "Описание 2", FromEngineState: true);
+        var third = new ProblemNotice("engine-start:missing", "Старт", "Ошибка 3", "Описание 3", FromEngineState: true);
+
+        Assert.True(gate.TryAccept(first));
+        // Повтор того же ключа не пропускается даже позже и даже при immediateUserAction.
+        now = now.AddMinutes(10);
+        Assert.False(gate.TryAccept(first));
+        Assert.False(gate.TryAccept(first, immediateUserAction: true));
+
+        // Сбрасываем часы назад в окно паузы от first: другая фоновая проблема ждёт паузу.
+        now = new DateTimeOffset(2026, 12, 9, 13, 1, 0, TimeSpan.Zero);
+        Assert.False(gate.TryAccept(second));
+
+        // Но свежая ошибка по прямому действию пользователя пробивает паузу между разными проблемами.
+        Assert.True(gate.TryAccept(third, immediateUserAction: true));
+
+        // После окончания паузы следующая фоновая проблема снова проходит.
+        now = now.AddMinutes(4);
+        Assert.True(gate.TryAccept(second));
+    }
+
+    private static SupervisorState State(params ServiceState[] services) => new()
+    {
+        SupervisorProcessId = Environment.ProcessId,
+        StartedAt = DateTimeOffset.UtcNow,
+        Services = services,
+    };
+}

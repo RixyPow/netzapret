@@ -232,6 +232,9 @@ public partial class DoctorView : UserControl
         Status.Visibility = bad > 0 ? Visibility.Visible : Visibility.Collapsed;
         Status.Text = Doctor.Verdict(combined);
 
+        if (bad > 0)
+            ProblemOffer.Notify(ProblemDetector.FromDoctor(combined));
+
         AllFilter.Content = $"Все ({all.Count})";
         ProblemFilter.Content = $"Только замечания ({bad + warn})";
         DetailsCount.Text = $"{all.Count} проверок · поломок {bad} · оговорок {warn}";

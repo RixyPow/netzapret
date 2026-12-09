@@ -36,7 +36,8 @@ public partial class ReportSendWindow : Window
         SupportReportResult report,
         IWebProxy? tunnelProxy,
         string? endpointOverride = null,
-        string? settingsPath = null)
+        string? settingsPath = null,
+        string? initialDescription = null)
     {
         InitializeComponent();
 
@@ -55,6 +56,16 @@ public partial class ReportSendWindow : Window
         var ispNote = string.IsNullOrWhiteSpace(meta.Isp) ? "оператор (без IP)" : $"оператор: {meta.Isp}";
         PrivacyNote.Text = $"Уйдёт: описание, журналы, маршруты, диагностика, {ispNote}. "
             + "Ссылки подписок, ключи серверов и домашний IP в отчёт не входят.";
+
+        if (!string.IsNullOrWhiteSpace(initialDescription))
+        {
+            var trimmed = initialDescription.Trim();
+            DescriptionBox.Text = trimmed.Length <= ReportSender.MaxDescriptionChars
+                ? trimmed
+                : trimmed[..ReportSender.MaxDescriptionChars];
+            DescriptionBox.CaretIndex = DescriptionBox.Text.Length;
+            SendButton.IsEnabled = true;
+        }
 
         Closing += OnWindowClosing;
     }

@@ -72,4 +72,52 @@ public sealed class ReportSendWindowTests : IDisposable
     {
         Assert.True(new AppSettings().OfferReportSend);
     }
+
+    [Fact]
+    public void Window_prefills_initial_description_and_enables_send_button()
+    {
+        var zipPath = Path.Combine(_dir, "netzapret-report-prefill.zip");
+        using (var zip = ZipFile.Open(zipPath, ZipArchiveMode.Create))
+        {
+            var entry = zip.CreateEntry("summary.txt");
+            using var writer = new StreamWriter(entry.Open(), new UTF8Encoding(false));
+            writer.WriteLine("NetZapret 1.8.1");
+        }
+
+        Sta.Run(() =>
+        {
+            var window = new ReportSendWindow(
+                new SupportReportResult(zipPath, ["summary.txt"]),
+                tunnelProxy: null,
+                initialDescription: "Десинк (winws2) не поднимается [NZ-WD-433]");
+
+            Assert.Equal("Десинк (winws2) не поднимается [NZ-WD-433]", window.DescriptionBox.Text);
+            Assert.True(window.SendButton.IsEnabled);
+        });
+    }
+
+    [Fact]
+    public void MainWindow_shows_problem_toast_with_send_button()
+    {
+        Sta.Run(() =>
+        {
+            var main = new MainWindow();
+            Assert.Equal(Visibility.Collapsed, main.ProblemToast.Visibility);
+
+            var notice = new ProblemNotice(
+                Key: "service:winws2:NZ-WD-433",
+                Title: "Десинк (winws2) не поднимается",
+                Body: "[NZ-WD-433] WinDivert занят другим обходом. Отправить отчёт разработчику?",
+                SuggestedDescription: "Десинк (winws2) не поднимается: [NZ-WD-433]",
+                FromEngineState: true);
+
+            main.OfferProblemReport(notice);
+
+            Assert.Equal(Visibility.Visible, main.ProblemToast.Visibility);
+            Assert.Equal(notice.Title, main.ProblemToastTitle.Text);
+            Assert.Equal(notice.Body, main.ProblemToastBody.Text);
+            Assert.True(main.ProblemToastSend.IsEnabled);
+            Assert.Equal("Отправить отчёт", main.ProblemToastSendLabel.Text);
+        });
+    }
 }

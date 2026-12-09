@@ -24,17 +24,27 @@ internal static class ReportMaker
     /// а при отказе (или отключённом окне) показывает архив в проводнике.
     /// </summary>
     /// <returns>Итог словами: где отчёт и что внутри — или почему не собрался.</returns>
-    public static async Task<string> MakeAsync(Window? owner = null)
+    public static Task<string> MakeAsync(Window? owner = null) =>
+        MakeCoreAsync(owner, forceSendWindow: false, initialDescription: null);
+
+    /// <summary>
+    /// Собирает отчёт и сразу открывает форму отправки разработчику (из уведомления о проблеме),
+    /// с предзаполненным кратким описанием проблемы.
+    /// </summary>
+    public static Task<string> MakeAndSendAsync(Window? owner, string? initialDescription = null) =>
+        MakeCoreAsync(owner, forceSendWindow: true, initialDescription: initialDescription);
+
+    private static async Task<string> MakeCoreAsync(Window? owner, bool forceSendWindow, string? initialDescription)
     {
         try
         {
             var result = await Task.Run(() => SupportReport.Create(MainWindow.Version(), machine: true));
-            var offer = await Task.Run(() => AppSettings.Load(AppSettings.DefaultPath).OfferReportSend);
+            var offer = forceSendWindow || await Task.Run(() => AppSettings.Load(AppSettings.DefaultPath).OfferReportSend);
 
             if (offer && owner is not null && owner.IsLoaded)
             {
                 var tunnel = await Task.Run(TunnelForReport);
-                var dialog = new ReportSendWindow(result, tunnel)
+                var dialog = new ReportSendWindow(result, tunnel, initialDescription: initialDescription)
                 {
                     Owner = owner,
                 };

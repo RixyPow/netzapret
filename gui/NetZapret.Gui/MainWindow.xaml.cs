@@ -889,6 +889,112 @@ public partial class MainWindow : Window
         }
     }
 
+    private ProblemNotice? _problemNotice;
+    private bool _problemCollecting;
+
+    internal bool IsCollectingProblemReport => _problemCollecting;
+
+    /// <summary>
+    /// Показывает внизу справа карточку с описанием возникшей проблемы и кнопкой
+    /// «Отправить отчёт» (сразу собирает отчёт и открывает <see cref="ReportSendWindow"/>).
+    /// </summary>
+    public void OfferProblemReport(ProblemNotice notice)
+    {
+        if (_problemCollecting)
+            return;
+
+        _problemNotice = notice;
+        ProblemToastTitle.Text = notice.Title;
+        ProblemToastBody.Text = notice.Body;
+        ProblemToastSendLabel.Text = "Отправить отчёт";
+        ProblemToastSend.IsEnabled = true;
+        ProblemToastLater.IsEnabled = true;
+        ProblemToastClose.IsEnabled = true;
+
+        ProblemToast.BeginAnimation(OpacityProperty, null);
+        ProblemToast.Visibility = Visibility.Visible;
+        Motion.Arrive(ProblemToast, dy: 18);
+    }
+
+    /// <summary>Прячет карточку о проблеме движков, когда службы восстановились.</summary>
+    public void ClearEngineProblemToast()
+    {
+        if (_problemCollecting || _problemNotice is not { FromEngineState: true }
+            || ProblemToast.Visibility != Visibility.Visible)
+            return;
+
+        _problemNotice = null;
+        Motion.Leave(ProblemToast);
+    }
+
+    private void OnProblemToastClose(object sender, RoutedEventArgs e)
+    {
+        if (_problemCollecting)
+            return;
+
+        _problemNotice = null;
+        Motion.Leave(ProblemToast);
+    }
+
+    private async void OnProblemToastSend(object sender, RoutedEventArgs e) =>
+        await CollectAndSendReportAsync(_problemNotice?.SuggestedDescription);
+
+    /// <summary>
+    /// Собирает отчёт и открывает форму отправки разработчику (из карточки
+    /// уведомления в окне или по нажатию на уведомление трея).
+    /// </summary>
+    public async Task CollectAndSendReportAsync(string? suggestedDescription = null)
+    {
+        if (_problemCollecting)
+            return;
+
+        _problemCollecting = true;
+
+        if (ProblemToast.Visibility != Visibility.Visible)
+        {
+            ProblemToastTitle.Text = "Отчёт для разработчика";
+            ProblemToastBody.Text = "Собираю журналы, диагностику и настройки (без ключей и IP)…";
+            ProblemToast.BeginAnimation(OpacityProperty, null);
+            ProblemToast.Visibility = Visibility.Visible;
+            Motion.Arrive(ProblemToast, dy: 18);
+        }
+
+        ProblemToastSendLabel.Text = "Собираю отчёт…";
+        ProblemToastSend.IsEnabled = false;
+        ProblemToastLater.IsEnabled = false;
+        ProblemToastClose.IsEnabled = false;
+
+        string outcome;
+        try
+        {
+            outcome = await ReportMaker.MakeAndSendAsync(this, suggestedDescription);
+        }
+        catch (Exception ex)
+        {
+            outcome = "Отчёт не собрался: " + ex.GetBaseException().Message;
+        }
+        finally
+        {
+            _problemCollecting = false;
+        }
+
+        if (!IsLoaded)
+            return;
+
+        if (outcome.StartsWith("Отчёт не собрался:", StringComparison.Ordinal))
+        {
+            ProblemToastBody.Text = outcome;
+            ProblemToastSendLabel.Text = "Повторить";
+            ProblemToastSend.IsEnabled = true;
+            ProblemToastLater.IsEnabled = true;
+            ProblemToastClose.IsEnabled = true;
+            return;
+        }
+
+        _problemNotice = null;
+        Motion.Leave(ProblemToast);
+    }
+
     private void HideToast()
     {
         _toastTimer.Stop();

@@ -103,6 +103,9 @@ internal sealed class TrayIcon : IDisposable
     /// <summary>Страница, которую открывает нажатие на уведомление (<see cref="Notify"/>); <c>null</c> — никакая.</summary>
     private string? _link;
 
+    /// <summary>Проблема, по которой показано уведомление с предложением отправить отчёт.</summary>
+    private ProblemNotice? _problemReport;
+
     public TrayIcon()
     {
         Current = this;
@@ -168,6 +171,13 @@ internal sealed class TrayIcon : IDisposable
 
         _icon.BalloonTipClicked += (_, _) =>
         {
+            if (_problemReport is { } problem)
+            {
+                _problemReport = null;
+                OpenWindowAndReport(problem);
+                return;
+            }
+
             if (_link is { } link)
             {
                 _link = null;
@@ -182,6 +192,7 @@ internal sealed class TrayIcon : IDisposable
         {
             _offered = null;
             _link = null;
+            _problemReport = null;
         };
 
         // Оболочка объявляет о создании области уведомлений один раз. Мы
@@ -424,6 +435,14 @@ internal sealed class TrayIcon : IDisposable
                 RestartOffer.Show("Подписка перечитана: серверы в ней сменились");
             }
 
+            if (snapshot.alive && snapshot.state is not null)
+            {
+                if (ProblemDetector.DetectFromState(snapshot.state, snapshot.alive) is { } problem)
+                    ProblemOffer.Notify(problem);
+                else if (EngineHealth.AllHealthy(snapshot.state) && !snapshot.state.Services.Any(s => s.DnsDown))
+                    ProblemOffer.ClearEngineProblem();
+            }
+
             // Если за время чтения в фоне _busy/_stopping изменились, подмешиваем
             // текущие флаги, чтобы «Останавливается…» не откатывалось назад.
             var status = (_busy == busy && _stopping == stopping)
@@ -613,6 +632,7 @@ internal sealed class TrayIcon : IDisposable
 
         _offered = what;
         _link = null;
+        _problemReport = null;
 
         // Заголовок уведомления Windows режет на 63 знаках.
         _icon.ShowBalloonTip(
@@ -621,6 +641,38 @@ internal sealed class TrayIcon : IDisposable
             "Движки работают со старой настройкой. Нажмите, чтобы перезапустить: "
                 + "соединения оборвутся на пару секунд.",
             ToolTipIcon.Info);
+    }
+
+    /// <summary>
+    /// Уведомление Windows о проблеме, когда окно спрятано или не активно:
+    /// нажатие открывает окно, собирает отчёт и открывает форму отправки разработчику.
+    /// </summary>
+    public void OfferProblemReport(ProblemNotice notice)
+    {
+        _offered = null;
+        _link = null;
+        _problemReport = notice;
+
+        var body = notice.Body.Contains("Нажмите", StringComparison.OrdinalIgnoreCase)
+            ? notice.Body
+            : $"{notice.Body} Нажмите, чтобы собрать и отправить отчёт.";
+
+        _icon.ShowBalloonTip(
+            15_000,
+            notice.Title.Length > 63 ? notice.Title[..62] + "…" : notice.Title,
+            body.Length > 250 ? body[..249] + "…" : body,
+            ToolTipIcon.Warning);
+    }
+
+    private static void OpenWindowAndReport(ProblemNotice problem)
+    {
+        Show();
+        Application.Current?.Dispatcher.BeginInvoke(() =>
+        {
+            var window = Application.Current.Windows.OfType<MainWindow>().FirstOrDefault();
+            if (window is not null)
+                _ = window.CollectAndSendReportAsync(problem.SuggestedDescription);
+        }, DispatcherPriority.Loaded);
     }
 
     /// <summary>
@@ -636,6 +688,7 @@ internal sealed class TrayIcon : IDisposable
         {
             _offered = null;
             _link = link;
+            _problemReport = null;
 
             _icon.ShowBalloonTip(
                 15_000,
