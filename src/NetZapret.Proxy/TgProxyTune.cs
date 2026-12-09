@@ -304,6 +304,10 @@ public static class TgProxyTune
                     if (ms is { } value)
                         found.Add(new TgBridge(domain, value, IsUsableCfIp(ip) ? ip : null));
                 }
+                catch (OperationCanceledException)
+                {
+                    // Бюджет прогона истёк на этом домене — сохраняем уже найденные мосты.
+                }
                 finally
                 {
                     slots.Release();

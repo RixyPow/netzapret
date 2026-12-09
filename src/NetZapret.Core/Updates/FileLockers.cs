@@ -42,14 +42,18 @@ public static class FileLockers
 
                 int result = RmGetList(session, out needed, ref count, null, ref reasons);
 
-                // ERROR_MORE_DATA — нормальный ответ первого вызова: столько нужно места.
-                if (result != 234 || needed == 0)
-                    return found;
+                // ERROR_MORE_DATA (234) — нормальный ответ: столько нужно места.
+                // Повторяем до 3 раз на случай, если число держателей выросло между вызовами.
+                RmProcessInfo[]? infos = null;
 
-                var infos = new RmProcessInfo[needed];
-                count = needed;
+                for (int attempt = 0; result == 234 && needed > 0 && attempt < 3; attempt++)
+                {
+                    infos = new RmProcessInfo[needed];
+                    count = needed;
+                    result = RmGetList(session, out needed, ref count, infos, ref reasons);
+                }
 
-                if (RmGetList(session, out needed, ref count, infos, ref reasons) != 0)
+                if (result != 0 || infos is null)
                     return found;
 
                 for (int i = 0; i < count; i++)

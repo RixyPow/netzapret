@@ -113,7 +113,8 @@ public static class AmneziaKey
                 if (value is not JsonObject settings)
                     continue;
 
-                if (protocol is "wireguard" or "awg")
+                if (protocol.Equals("wireguard", StringComparison.OrdinalIgnoreCase)
+                    || protocol.Equals("awg", StringComparison.OrdinalIgnoreCase))
                 {
                     if (Server(settings, root, title, out var server, out var why))
                         servers.Add(server!);
@@ -252,6 +253,10 @@ public static class AmneziaKey
         if (body.StartsWith(Scheme, StringComparison.OrdinalIgnoreCase))
             body = body[Scheme.Length..];
 
+        // Ключи из Telegram и чатов нередко вставляют с переносами строк и пробелами.
+        if (body.Any(char.IsWhiteSpace))
+            body = string.Concat(body.Where(c => !char.IsWhiteSpace(c)));
+
         var text = body.TrimEnd('=').Replace('-', '+').Replace('_', '/');
 
         if (text.Length % 4 == 1)
@@ -356,20 +361,25 @@ public static class AmneziaKey
         if (signature)
             return UnpackToEnd(bytes, out why);
 
-        var output = new byte[length];
+        // Распаковываем порциями, не выделяя сразу буфер на заявленную длину (до 4 МБ):
+        // битый или поддельный заголовок не тратит мегабайты памяти до отказа zlib.
+        using var output = new MemoryStream((int)Math.Min(length, 8192));
+        var buffer = new byte[8192];
         int read = 0;
 
         try
         {
             using var zlib = new ZLibStream(new MemoryStream(bytes, 4, bytes.Length - 4), CompressionMode.Decompress);
 
-            while (read < output.Length)
+            while (read < length)
             {
-                int got = zlib.Read(output, read, output.Length - read);
+                int toRead = (int)Math.Min(buffer.Length, length - read);
+                int got = zlib.Read(buffer, 0, toRead);
 
                 if (got == 0)
                     break;
 
+                output.Write(buffer, 0, got);
                 read += got;
             }
         }
@@ -379,14 +389,14 @@ public static class AmneziaKey
             return null;
         }
 
-        if (read < output.Length)
+        if (read < length)
         {
             why = $"распаковано {read} из заявленных {length} байт — ключ, похоже, обрезан";
             return null;
         }
 
         why = string.Empty;
-        return output;
+        return output.ToArray();
     }
 
     /// <summary>Распаковывает поток zlib после 4-байтовой сигнатуры <c>00 00 00 FF</c> до конца (не больше <see cref="MaxUnpacked"/>).</summary>

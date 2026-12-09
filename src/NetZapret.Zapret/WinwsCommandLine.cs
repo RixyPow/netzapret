@@ -544,10 +544,9 @@ public static class WinwsCommandLine
 
                 var path = Path.Combine(root, Sanitize(name) + ".txt");
 
-                File.WriteAllText(
+                NetZapret.Core.AtomicFile.WriteAllText(
                     path,
-                    string.Join(Environment.NewLine, domains) + Environment.NewLine,
-                    new UTF8Encoding(false));
+                    string.Join(Environment.NewLine, domains) + Environment.NewLine);
 
                 profiles.Add(new OwnDesyncProfile
                 {
@@ -694,12 +693,7 @@ public static class WinwsCommandLine
                 return null;
             }
 
-            var directory = Path.GetDirectoryName(target);
-
-            if (!string.IsNullOrEmpty(directory))
-                Directory.CreateDirectory(directory);
-
-            File.WriteAllLines(target, names);
+            NetZapret.Core.AtomicFile.WriteAllLines(target, names);
             return target;
         }
         catch (Exception)
@@ -832,12 +826,7 @@ public static class WinwsCommandLine
         try
         {
             var target = Path.GetFullPath(path ?? DefaultArgsSnapshotPath);
-            var directory = Path.GetDirectoryName(target);
-
-            if (!string.IsNullOrEmpty(directory))
-                Directory.CreateDirectory(directory);
-
-            File.WriteAllText(target, FormatArgsSnapshot(presetName, arguments, tunnelServers), new UTF8Encoding(false));
+            NetZapret.Core.AtomicFile.WriteAllText(target, FormatArgsSnapshot(presetName, arguments, tunnelServers));
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {

@@ -86,6 +86,9 @@ public static class TunnelHealth
     /// </remarks>
     public static bool IsFakeIp(IPAddress address, string? v4Range = null, string? v6Range = null)
     {
+        if (address.IsIPv4MappedToIPv6)
+            address = address.MapToIPv4();
+
         var range = address.AddressFamily == AddressFamily.InterNetworkV6
             ? v6Range ?? DefaultFakeIpV6Range
             : v4Range ?? DefaultFakeIpV4Range;

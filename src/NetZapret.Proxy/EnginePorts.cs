@@ -71,13 +71,18 @@ public static class EnginePorts
     {
         using var document = JsonDocument.Parse(json);
         var root = document.RootElement;
+        if (root.ValueKind != JsonValueKind.Object)
+            return Defaults;
 
         int clashPort = Defaults.ClashPort;
         int healthPort = Defaults.HealthPort;
 
         if (root.TryGetProperty("experimental", out var experimental)
+            && experimental.ValueKind == JsonValueKind.Object
             && experimental.TryGetProperty("clash_api", out var clash)
+            && clash.ValueKind == JsonValueKind.Object
             && clash.TryGetProperty("external_controller", out var controller)
+            && controller.ValueKind == JsonValueKind.String
             && controller.GetString() is { Length: > 0 } listen)
         {
             int colon = listen.LastIndexOf(':');
@@ -85,12 +90,17 @@ public static class EnginePorts
                 clashPort = parsed;
         }
 
-        if (root.TryGetProperty("inbounds", out var inbounds))
+        if (root.TryGetProperty("inbounds", out var inbounds) && inbounds.ValueKind == JsonValueKind.Array)
         {
             foreach (var inbound in inbounds.EnumerateArray())
             {
-                if (inbound.TryGetProperty("tag", out var tag) && tag.GetString() == "health-in"
-                    && inbound.TryGetProperty("listen_port", out var portEl) && portEl.TryGetInt32(out int parsed)
+                if (inbound.ValueKind == JsonValueKind.Object
+                    && inbound.TryGetProperty("tag", out var tag)
+                    && tag.ValueKind == JsonValueKind.String
+                    && tag.GetString() == "health-in"
+                    && inbound.TryGetProperty("listen_port", out var portEl)
+                    && portEl.ValueKind == JsonValueKind.Number
+                    && portEl.TryGetInt32(out int parsed)
                     && parsed is > 0 and <= 65535)
                 {
                     healthPort = parsed;

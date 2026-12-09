@@ -37,17 +37,9 @@ public static class OwnDesyncLists
 
         try
         {
-            var directory = Path.GetDirectoryName(target);
-
-            if (!string.IsNullOrEmpty(directory))
-                Directory.CreateDirectory(directory);
-
             // Пустой список тоже записывается: иначе снятый рецепт продолжал
             // бы применяться из вчерашнего файла, и снять его было бы нечем.
-            File.WriteAllText(
-                target,
-                JsonSerializer.Serialize(profiles, Options),
-                new UTF8Encoding(false));
+            NetZapret.Core.AtomicFile.WriteAllText(target, JsonSerializer.Serialize(profiles, Options));
         }
         catch (IOException)
         {

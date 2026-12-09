@@ -521,24 +521,27 @@ public static class IntermediaryDns
     /// </remarks>
     public static async Task<IntermediaryAnswers> ReachAsync(IEnumerable<string> hosts, CancellationToken cancellationToken)
     {
+        // Читаем Servers один раз: иначе CustomDns.Load с диска вызывался трижды
+        // и списки могли разъехаться, а дубликаты имён роняли ToDictionary.
+        var servers = Servers;
         var nic = DnsSurvey.PhysicalInterface();
-        var routes = await Task.WhenAll(Servers.Select(s => RouteAsync(s, nic, cancellationToken))).ConfigureAwait(false);
+        var routes = await Task.WhenAll(servers.Select(s => RouteAsync(s, nic, cancellationToken))).ConfigureAwait(false);
 
-        var live = Servers.Zip(routes)
+        var live = servers.Zip(routes)
             .Where(p => p.Second is not null)
             .Select(p => (Server: p.First, Address: p.Second!))
             .ToList();
 
-        var silent = Servers.Zip(routes).Where(p => p.Second is null).Select(p => p.First.Name).ToList();
+        var silent = servers.Zip(routes).Where(p => p.Second is null).Select(p => p.First.Name).ToList();
         var wanted = hosts.Distinct(StringComparer.OrdinalIgnoreCase).ToList();
         var asked = wanted.Concat(Controls).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
 
-        // Ответы: посредник → имя → адреса.
-        var raw = live.ToDictionary(l => l.Server.Name, _ => new Dictionary<string, IReadOnlyList<IPAddress>>(StringComparer.OrdinalIgnoreCase));
+        // Ответы: ключ посредника (уникален) → имя → адреса.
+        var raw = live.ToDictionary(l => l.Server.Key, _ => new Dictionary<string, IReadOnlyList<IPAddress>>(StringComparer.OrdinalIgnoreCase), StringComparer.OrdinalIgnoreCase);
 
         // Один HTTP/2-клиент на каждого живого посредника: без него опрос
         // плодил сотни отдельных TLS-рукопожатий (wanted × servers) за секунды.
-        var clients = live.ToDictionary(l => l.Server.Name, l => DnsSurvey.DohClient(l.Address, nic));
+        var clients = live.ToDictionary(l => l.Server.Key, l => DnsSurvey.DohClient(l.Address, nic), StringComparer.OrdinalIgnoreCase);
 
         try
         {
@@ -553,10 +556,10 @@ public static class IntermediaryDns
                     await Task.WhenAll(live.Select(async l =>
                     {
                         var answer = await DnsSurvey.DohQueryAsync(
-                            clients[l.Server.Name], l.Server.DohName, l.Server.Path, host, DnsWire.TypeA, cancellationToken).ConfigureAwait(false);
+                            clients[l.Server.Key], l.Server.DohName, l.Server.Path, host, DnsWire.TypeA, cancellationToken).ConfigureAwait(false);
 
                         lock (raw)
-                            raw[l.Server.Name][host] = answer is { Code: 0 } ? answer.Addresses : [];
+                            raw[l.Server.Key][host] = answer is { Code: 0 } ? answer.Addresses : [];
                     })).ConfigureAwait(false);
                 }
                 finally
@@ -571,18 +574,19 @@ public static class IntermediaryDns
                 client.Dispose();
         }
 
-        var proxies = raw.ToDictionary(p => p.Key, p => Proxies(p.Value));
+        var proxies = raw.ToDictionary(p => p.Key, p => Proxies(p.Value), StringComparer.OrdinalIgnoreCase);
         var result = new Dictionary<string, IReadOnlyList<PinCandidate>>(StringComparer.OrdinalIgnoreCase);
 
         foreach (var host in wanted)
         {
             result[host] = Candidates(live.Select(l => (
                 l.Server.Name,
+                (string?)l.Server.Key,
                 // По порядку адресов, а не ответа: GeoHide и Comss каждый раз
                 // перемешивают узлы, и имена одного сайта получали бы разные пары
                 // (владелец 10.10: «разным доменам одного сайта разные пины — плохая идея»).
-                (IReadOnlyList<IPAddress>)(raw[l.Server.Name].TryGetValue(host, out var a) ? a : [])
-                    .Where(x => proxies[l.Server.Name].Contains(x.ToString()))
+                (IReadOnlyList<IPAddress>)(raw[l.Server.Key].TryGetValue(host, out var a) ? a : [])
+                    .Where(x => proxies[l.Server.Key].Contains(x.ToString()))
                     .OrderBy(x => x.ToString(), StringComparer.Ordinal)
                     .ToList())));
         }
@@ -624,10 +628,19 @@ public static class IntermediaryDns
     /// </summary>
     internal static IReadOnlyList<PinCandidate> Candidates(IEnumerable<(string Name, IReadOnlyList<IPAddress> Addresses)> answers)
     {
+        var keyByName = Servers
+            .GroupBy(s => s.Name, StringComparer.Ordinal)
+            .ToDictionary(g => g.Key, g => g.First().Key, StringComparer.Ordinal);
+
+        return Candidates(answers.Select(a => (a.Name, keyByName.GetValueOrDefault(a.Name), a.Addresses)));
+    }
+
+    private static IReadOnlyList<PinCandidate> Candidates(IEnumerable<(string Name, string? Key, IReadOnlyList<IPAddress> Addresses)> answers)
+    {
         var seen = new HashSet<string>(StringComparer.Ordinal);
         var result = new List<PinCandidate>();
 
-        foreach (var (name, addresses) in answers)
+        foreach (var (name, key, addresses) in answers)
         {
             foreach (var address in addresses)
             {
@@ -639,8 +652,7 @@ public static class IntermediaryDns
                     continue;
                 }
 
-                result.Add(new PinCandidate(address.ToString(), PinSource.Catalog, $"{name}, сейчас",
-                    Servers.FirstOrDefault(s => s.Name == name)?.Key));
+                result.Add(new PinCandidate(address.ToString(), PinSource.Catalog, $"{name}, сейчас", key));
             }
         }
 

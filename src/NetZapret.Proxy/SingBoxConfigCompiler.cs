@@ -914,28 +914,7 @@ public sealed class SingBoxConfigCompiler
     /// </remarks>
     public static void WriteToFile(string path, string json)
     {
-        var directory = Path.GetDirectoryName(path);
-        if (!string.IsNullOrEmpty(directory))
-            Directory.CreateDirectory(directory);
-
-        // Атомарная запись через уникальный временный файл: чтение конфига
-        // параллельно с его пересборкой не увидит обрезанного JSON.
-        var temp = $"{path}.{Guid.NewGuid():N}.tmp";
-        try
-        {
-            File.WriteAllText(temp, json, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
-            File.Move(temp, path, overwrite: true);
-            temp = null;
-        }
-        finally
-        {
-            if (temp is not null)
-            {
-                try { File.Delete(temp); }
-                catch (Exception) { }
-            }
-        }
-
+        AtomicFile.WriteAllText(path, json);
         WriteStamp(path);
     }
 
@@ -964,10 +943,9 @@ public sealed class SingBoxConfigCompiler
         {
             var version = typeof(SingBoxConfigCompiler).Assembly.GetName().Version?.ToString() ?? "неизвестна";
 
-            File.WriteAllText(
+            AtomicFile.WriteAllText(
                 StampPathFor(configPath),
-                $"{version}\n{DateTimeOffset.Now:O}\n",
-                new UTF8Encoding(false));
+                $"{version}\n{DateTimeOffset.Now:O}\n");
         }
         catch (Exception)
         {
@@ -1401,21 +1379,51 @@ public sealed class SingBoxConfigCompiler
         if (panelHosts.Count == 0)
             return [];
 
-        var activeDomainRules = ruleSet.Rules
-            .Where(r => r.Enabled && !r.Off && r.Match == MatchKind.Domain)
+        var activeRules = ruleSet.Rules
+            .Where(r => r.Enabled && !r.Off && r.Match is MatchKind.Domain or MatchKind.HostList)
             .ToArray();
 
         var result = new List<string>(panelHosts.Count);
 
         foreach (var host in panelHosts)
         {
-            var matched = activeDomainRules.FirstOrDefault(r => DomainRuleMatches(r.Value, host));
+            var matched = activeRules.FirstOrDefault(r => PanelRuleMatches(r, host));
 
             if (matched is not { Mode: RoutingMode.Proxy })
                 result.Add(host);
         }
 
         return result;
+    }
+
+    private static bool PanelRuleMatches(RoutingRule rule, string host)
+    {
+        if (rule.Match == MatchKind.Domain)
+            return DomainRuleMatches(rule.Value, host);
+
+        if (rule.Match == MatchKind.HostList && rule.HostListDomains.Count > 0)
+        {
+            foreach (var entry in rule.HostListDomains)
+            {
+                var trimmed = entry.Trim().TrimEnd('.');
+                if (trimmed.Length == 0)
+                    continue;
+
+                // Записи в списках Zapret — зоны (покрывают домен и поддомены).
+                var suffix = trimmed.StartsWith("*.", StringComparison.Ordinal) ? trimmed[2..]
+                    : trimmed.StartsWith('.') ? trimmed[1..]
+                    : trimmed;
+
+                if (suffix.Length > 0 && suffix.IndexOfAny(['*', '?']) < 0
+                    && (host.Equals(suffix, StringComparison.OrdinalIgnoreCase)
+                        || host.EndsWith("." + suffix, StringComparison.OrdinalIgnoreCase)))
+                {
+                    return true;
+                }
+            }
+        }
+
+        return false;
     }
 
     private static bool DomainRuleMatches(string pattern, string host)
@@ -1484,9 +1492,9 @@ public sealed class SingBoxConfigCompiler
                 {
                     string name = entry.StartsWith("*.", StringComparison.Ordinal) ? entry[2..] : entry;
 
-                    // domain_suffix звёздочку посередине не понимает: такая строка
+                    // domain_suffix звёздочку и '?' посередине не понимает: такая строка
                     // молча не совпала бы ни с чем (так же отбрасывал прежний сбор).
-                    if (name.Contains('*')) continue;
+                    if (name.IndexOfAny(['*', '?']) >= 0) continue;
                     if (!proxy && ruleSet.Operating == OperatingMode.Selective
                         && !laterProxy.Overlaps(name, suffix: true, glob: false)) continue;
                     names.Add(name);
@@ -3047,6 +3055,18 @@ public sealed class SingBoxConfigCompiler
 
         rules.Add(new JsonObject { ["ip_is_private"] = true, ["outbound"] = "direct" });
 
+        // Прокси Telegram (tg-ws-proxy.exe) ходит к DC Telegram и доменам Cloudflare
+        // мимо туннеля (через десинк). Ставим сразу после ip_is_private (до local-proxy),
+        // чтобы хуки вроде AdBlock BlockInRoute не перекрывали tg-ws-proxy и при включённом local-proxy.
+        if (options.TelegramProxy && ruleSet.Operating != OperatingMode.ProxyStrict)
+        {
+            rules.Add(new JsonObject
+            {
+                ["process_name"] = new JsonArray { "tg-ws-proxy.exe" },
+                ["outbound"] = "direct",
+            });
+        }
+
         // Локальный прокси — в туннель мимо правил маршрутов, но после домашней
         // сети строкой выше: роутер и сетевой диск через прокси открываются как
         // есть. Без серверов — отказ, а не правила: прокси прописывают ради VPN,
@@ -3064,21 +3084,6 @@ public sealed class SingBoxConfigCompiler
                     ["inbound"] = new JsonArray { SingBoxOptions.LocalProxyTag },
                     ["action"] = "reject",
                 });
-        }
-
-        // Прокси Telegram (tg-ws-proxy.exe) ходит к DC Telegram и доменам Cloudflare
-        // мимо туннеля (через десинк). Без этого правила при «Сайт и веб-версия → VPN»
-        // или «*.telegram.org → VPN» (Issue #88) соединения tg-ws-proxy к
-        // 149.154.167.220:443 забирал TUN (capture ipset-telegram.txt), sniff узнавал
-        // kws*.web.telegram.org и уводил прокси в туннель — и при мёртвом VPN ломался TG Proxy.
-        // Ставится только при включённом TG Proxy, чтобы не включать поиск процессов зря.
-        if (options.TelegramProxy && ruleSet.Operating != OperatingMode.ProxyStrict)
-        {
-            rules.Add(new JsonObject
-            {
-                ["process_name"] = new JsonArray { "tg-ws-proxy.exe" },
-                ["outbound"] = "direct",
-            });
         }
 
         // В режиме «всё через VPN» правила не отбрасываются целиком, как было
@@ -3472,11 +3477,22 @@ public sealed class SingBoxConfigCompiler
         // оно лежит: по ним видно, есть ли «напрямую» ниже данного места.
         var coversLast = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
         var insideLast = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        int lastDirectDomain = -1;
+        int lastDirectIp = -1;
 
         for (int i = 0; i < rules.Count; i++)
         {
             if (rules[i].Mode != RoutingMode.Direct)
                 continue;
+
+            if (rules[i].Match is MatchKind.Ip or MatchKind.IpSet
+                || (rules[i].Match == MatchKind.HostList && rules[i].HostListCidrs.Count > 0))
+            {
+                lastDirectIp = i;
+            }
+
+            if (rules[i].Match is MatchKind.Domain or MatchKind.HostList)
+                lastDirectDomain = i;
 
             foreach (var zone in NameZones(rules[i]))
             {
@@ -3516,10 +3532,52 @@ public sealed class SingBoxConfigCompiler
                 continue;
             }
 
+            if (rule.Match is MatchKind.Ip or MatchKind.IpSet)
+            {
+                // Правила по адресам выше «российских сетей → напрямую» (ipset-ru)
+                // нельзя отбрасывать, иначе ipset-ru перехватит их в direct.
+                if (lastDirectIp <= i)
+                    continue;
+
+                if (rule.Mode == RoutingMode.Proxy)
+                {
+                    applicable.Add(rule);
+                }
+                else
+                {
+                    var converted = new RoutingRule
+                    {
+                        Match = rule.Match,
+                        Value = rule.Value,
+                        Mode = RoutingMode.Proxy,
+                        Server = rule.Server,
+                        Source = rule.Source,
+                        Ordinal = rule.Ordinal,
+                    };
+
+                    if (rule.Match == MatchKind.IpSet && rule.IpSetCidrs.Count > 0)
+                        converted.LoadIpSet(rule.IpSetCidrs);
+
+                    applicable.Add(converted);
+                }
+
+                continue;
+            }
+
             if (rule.Match == MatchKind.Domain)
             {
-                if (!NameZones(rule).Any(zone => DirectBelow(zone, i)))
+                var trimmed = rule.Value.Trim().TrimStart('*', '.');
+                bool interiorGlob = trimmed.IndexOfAny(['*', '?']) >= 0;
+
+                if (interiorGlob)
+                {
+                    if (lastDirectDomain <= i)
+                        continue;
+                }
+                else if (!NameZones(rule).Any(zone => DirectBelow(zone, i)))
+                {
                     continue;
+                }
 
                 // Сохраняем MatchKind.Domain как есть (точное имя не расширяется до domain_suffix).
                 applicable.Add(rule.Mode == RoutingMode.Proxy
@@ -3540,8 +3598,9 @@ public sealed class SingBoxConfigCompiler
                 continue;
 
             var kept = NameZones(rule).Where(zone => DirectBelow(zone, i)).ToList();
+            bool keepCidrs = rule.HostListCidrs.Count > 0 && lastDirectIp > i;
 
-            if (kept.Count == 0)
+            if (kept.Count == 0 && !keepCidrs)
                 continue;
 
             // Десинка в этом режиме нет — «десинк» здесь значит туннель
@@ -3556,7 +3615,12 @@ public sealed class SingBoxConfigCompiler
                 Ordinal = rule.Ordinal,
             };
 
-            narrowed.LoadHostList(kept);
+            if (kept.Count > 0)
+                narrowed.LoadHostList(kept);
+
+            if (keepCidrs)
+                narrowed.LoadHostListAddresses(rule.HostListCidrs);
+
             applicable.Add(narrowed);
         }
 
@@ -3641,7 +3705,8 @@ public sealed class SingBoxConfigCompiler
 
     private static string GlobToRegex(string glob)
     {
-        var builder = new StringBuilder("^");
+        // Доменные имена регистронезависимы (RFC 1035), а RE2 в sing-box по умолчанию чувствителен к регистру.
+        var builder = new StringBuilder("(?i)^");
 
         foreach (char c in glob)
         {

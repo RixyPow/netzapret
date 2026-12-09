@@ -167,5 +167,11 @@ public static class WindowsIpv6
         || name.StartsWith("netzapret", StringComparison.OrdinalIgnoreCase)
         || description.Contains("sing-tun", StringComparison.OrdinalIgnoreCase)
         || description.Contains("wintun", StringComparison.OrdinalIgnoreCase)
-        || description.Contains("WireGuard", StringComparison.OrdinalIgnoreCase);
+        || description.Contains("WireGuard", StringComparison.OrdinalIgnoreCase)
+        || description.Contains("TAP-Windows", StringComparison.OrdinalIgnoreCase)
+        || description.Contains("OpenVPN", StringComparison.OrdinalIgnoreCase)
+        || description.Contains("Radmin", StringComparison.OrdinalIgnoreCase)
+        || description.Contains("ZeroTier", StringComparison.OrdinalIgnoreCase)
+        || description.Contains("Tailscale", StringComparison.OrdinalIgnoreCase)
+        || description.Contains("Amnezia", StringComparison.OrdinalIgnoreCase);
 }

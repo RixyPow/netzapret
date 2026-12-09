@@ -81,7 +81,17 @@ public static class AdapterDns
     {
         var result = new List<DnsAdapter>();
 
-        foreach (var adapter in NetworkInterface.GetAllNetworkInterfaces())
+        NetworkInterface[] adapters;
+        try
+        {
+            adapters = NetworkInterface.GetAllNetworkInterfaces();
+        }
+        catch (NetworkInformationException)
+        {
+            return result;
+        }
+
+        foreach (var adapter in adapters)
         {
             try
             {
@@ -100,8 +110,12 @@ public static class AdapterDns
                     continue;
                 }
 
+                var ipv4 = properties.GetIPv4Properties();
+                if (ipv4 is null)
+                    continue;
+
                 result.Add(new DnsAdapter(
-                    properties.GetIPv4Properties().Index,
+                    ipv4.Index,
                     adapter.Name,
                     NameServers("Tcpip", adapter.Id),
                     NameServers("Tcpip6", adapter.Id),
@@ -280,7 +294,7 @@ public static class AdapterDns
         if (mode == AdapterDnsMode.Automatic && adapter.StaticV4.Count > 0)
             commands.Add(["interface", "ipv4", "set", "dnsservers", name, "source=dhcp"]);
 
-        if (mode == AdapterDnsMode.Resolver && !adapter.StaticV4.SequenceEqual(addresses, StringComparer.OrdinalIgnoreCase))
+        if (mode == AdapterDnsMode.Resolver && addresses.Count > 0 && !adapter.StaticV4.SequenceEqual(addresses, StringComparer.OrdinalIgnoreCase))
         {
             commands.Add(["interface", "ipv4", "set", "dnsservers", name, "source=static",
                 $"address={addresses[0]}", "register=primary", "validate=no"]);

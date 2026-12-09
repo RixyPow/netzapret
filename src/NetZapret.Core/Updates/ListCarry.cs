@@ -121,9 +121,9 @@ public static class ListCarry
         return applied;
     }
 
-    /// <summary>Значимые строки файла — без пустых и без пробелов по краям.</summary>
+    /// <summary>Значимые строки файла — без пустых, BOM и пробелов по краям.</summary>
     private static IEnumerable<string> Lines(string path) =>
         File.ReadLines(path)
-            .Select(line => line.Trim().TrimStart('﻿'))
+            .Select(line => line.TrimStart('\uFEFF').Trim())
             .Where(line => line.Length > 0);
 }

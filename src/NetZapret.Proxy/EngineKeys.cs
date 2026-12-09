@@ -106,25 +106,40 @@ public sealed record EngineKeys(string ClashSecret, string User, string Password
     {
         using var document = JsonDocument.Parse(json);
         var root = document.RootElement;
+        if (root.ValueKind != JsonValueKind.Object)
+            return null;
 
         string secret = root.TryGetProperty("experimental", out var experimental)
+            && experimental.ValueKind == JsonValueKind.Object
             && experimental.TryGetProperty("clash_api", out var clash)
+            && clash.ValueKind == JsonValueKind.Object
             && clash.TryGetProperty("secret", out var value)
+            && value.ValueKind == JsonValueKind.String
                 ? value.GetString() ?? string.Empty
                 : string.Empty;
 
         string user = string.Empty;
         string password = string.Empty;
 
-        if (root.TryGetProperty("inbounds", out var inbounds))
+        if (root.TryGetProperty("inbounds", out var inbounds) && inbounds.ValueKind == JsonValueKind.Array)
         {
             foreach (var inbound in inbounds.EnumerateArray())
             {
-                if (inbound.TryGetProperty("tag", out var tag) && tag.GetString() == "health-in"
-                    && inbound.TryGetProperty("users", out var users) && users.GetArrayLength() > 0)
+                if (inbound.ValueKind == JsonValueKind.Object
+                    && inbound.TryGetProperty("tag", out var tag)
+                    && tag.ValueKind == JsonValueKind.String
+                    && tag.GetString() == "health-in"
+                    && inbound.TryGetProperty("users", out var users)
+                    && users.ValueKind == JsonValueKind.Array
+                    && users.GetArrayLength() > 0
+                    && users[0].ValueKind == JsonValueKind.Object)
                 {
-                    user = users[0].GetProperty("username").GetString() ?? string.Empty;
-                    password = users[0].GetProperty("password").GetString() ?? string.Empty;
+                    user = users[0].TryGetProperty("username", out var u) && u.ValueKind == JsonValueKind.String
+                        ? u.GetString() ?? string.Empty
+                        : string.Empty;
+                    password = users[0].TryGetProperty("password", out var p) && p.ValueKind == JsonValueKind.String
+                        ? p.GetString() ?? string.Empty
+                        : string.Empty;
                 }
             }
         }

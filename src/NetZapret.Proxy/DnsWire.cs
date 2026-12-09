@@ -28,6 +28,9 @@ public static class DnsWire
         foreach (var label in name.TrimEnd('.').Split('.'))
         {
             var bytes = Encoding.ASCII.GetBytes(label);
+            if (bytes.Length == 0 || bytes.Length > 63)
+                throw new ArgumentException($"недопустимая длина DNS-метки: «{label}»", nameof(name));
+
             body.Add((byte)bytes.Length);
             body.AddRange(bytes);
         }
@@ -40,11 +43,17 @@ public static class DnsWire
     /// <summary>Разобранный ответ.</summary>
     public sealed record Answer(int Code, IReadOnlyList<IPAddress> Addresses, IReadOnlyList<string> Texts);
 
-    /// <summary>Разбирает ответ; <c>null</c> — это не ответ DNS.</summary>
-    public static Answer? Parse(ReadOnlySpan<byte> message)
+    /// <summary>Разбирает ответ; <c>null</c> — это не ответ DNS (или не совпал TxID, если передан).</summary>
+    public static Answer? Parse(ReadOnlySpan<byte> message, ushort? expectedTransactionId = null)
     {
         if (message.Length < 12 || (message[2] & 0x80) == 0)
             return null;
+
+        if (expectedTransactionId is { } expected
+            && BinaryPrimitives.ReadUInt16BigEndian(message) != expected)
+        {
+            return null;
+        }
 
         int code = message[3] & 0x0F;
         int questions = BinaryPrimitives.ReadUInt16BigEndian(message[4..]);

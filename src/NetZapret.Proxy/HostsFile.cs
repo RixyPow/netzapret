@@ -584,8 +584,10 @@ public static class HostsFile
         /// <summary>Режим и имена каждого правила — по порядку.</summary>
         public IReadOnlyList<(Core.Rules.RoutingMode Mode, List<string> Domains)> Pairs { get; }
 
+        private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<Core.Rules.RuleSet, RuleOrder> Cache = new();
+
         public static RuleOrder Of(Core.Rules.RuleSet ruleSet) =>
-            new([.. ruleSet.Rules.Select(r => (r.Mode, DomainsOf(r).ToList()))]);
+            Cache.GetValue(ruleSet, static rs => new([.. rs.Rules.Select(r => (r.Mode, DomainsOf(r).ToList()))]));
 
         /// <summary>Режим первого правила, покрывающего имя; <c>null</c> — ни одного.</summary>
         public Core.Rules.RoutingMode? FirstMatch(string name)

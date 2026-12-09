@@ -457,6 +457,9 @@ public static class MihomoConfigParser
             return false;
         }
 
+        int rawMtu = Int(map, "mtu") ?? 1280;
+        int mtu = rawMtu is >= 576 and <= 9000 ? rawMtu : 1280;
+
         server = new ProxyServer
         {
             Protocol = ProxyProtocol.Wireguard,
@@ -467,7 +470,7 @@ public static class MihomoConfigParser
             PeerPublicKey = publicKey,
             PreSharedKey = Text(map, "pre-shared-key") ?? Text(map, "preshared-key"),
             LocalAddresses = local,
-            Mtu = Int(map, "mtu") ?? 1280,
+            Mtu = mtu,
             Transport = "udp",
             Security = "none",
         };

@@ -325,8 +325,11 @@ public static class EngineErrors
 
             bucket.Count++;
             bucket.Sources.Add(source);
-            if (!string.IsNullOrWhiteSpace(sample))
-                bucket.Sample = TrimSample(sample);
+
+            // Сохраняем первый образец (первая ошибка — первопричина), а вычищаем
+            // секреты ДО обрезки, чтобы обрезка не разрезала ключ пополам мимо Redact.
+            if (string.IsNullOrEmpty(bucket.Sample) && !string.IsNullOrWhiteSpace(sample))
+                bucket.Sample = TrimSample(LogSecrets.Scrub(sample));
         }
 
         // 1. Текущие ошибки из supervisor.state.json и tg-ws-proxy-state.json.
@@ -511,7 +514,8 @@ public static class EngineErrors
                 return new EngineErrorMatch("NZ-UPD-LOCKED", t, a, Permanent: false);
             }
 
-            if (ContainsAny(line, "ERROR 5", "Access is denied", "Отказано в доступе"))
+            if (Regex.IsMatch(line, @"\bERROR\s+5\b", RegexOptions.IgnoreCase)
+                || ContainsAny(line, "Access is denied", "Отказано в доступе"))
             {
                 var (t, a) = DescribeKnownCode("NZ-UPD-ACCESS");
                 return new EngineErrorMatch("NZ-UPD-ACCESS", t, a, Permanent: false);
@@ -541,8 +545,8 @@ public static class EngineErrors
         // Журнал winws2
         if (logNameLower.StartsWith("winws2", StringComparison.Ordinal))
         {
-            if (WinDivertDriver.IsDriverFailureLine(line))
-                return MatchWinDivertMessage(line);
+            if (WinDivertDriver.IsDriverFailureLine(line) && MatchWinDivertMessage(line) is { } driverMatch)
+                return driverMatch;
 
             if (line.Contains("already running with the same filter", StringComparison.OrdinalIgnoreCase))
                 return DiagnoseWinws(1, line);
@@ -591,8 +595,8 @@ public static class EngineErrors
                 return new EngineErrorMatch(StartTimeout, t, a, Permanent: false);
             }
 
-            if (WinDivertDriver.IsDriverFailureLine(line))
-                return MatchWinDivertMessage(line);
+            if (WinDivertDriver.IsDriverFailureLine(line) && MatchWinDivertMessage(line) is { } driverMatch)
+                return driverMatch;
 
             if (SingBoxService.IsDriverStuckInMemory(line)
                 || line.Contains("Cannot create a file when that file already exists", StringComparison.OrdinalIgnoreCase))

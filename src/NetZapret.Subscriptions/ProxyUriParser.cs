@@ -711,7 +711,7 @@ public static class ProxyUriParser
                 var address = text[1..close];
                 var tail = text[(close + 1)..];
 
-                if (tail.StartsWith(':') && ushort.TryParse(tail[1..], out var v6Port))
+                if (tail.StartsWith(':') && ushort.TryParse(tail[1..], out var v6Port) && v6Port > 0)
                     return (address, v6Port);
 
                 throw new FormatException("у адреса IPv6 не указан порт");
@@ -721,7 +721,7 @@ public static class ProxyUriParser
             if (colon < 0)
                 throw new FormatException("в адресе сервера не указан порт");
 
-            if (!ushort.TryParse(text[(colon + 1)..], out var port))
+            if (!ushort.TryParse(text[(colon + 1)..], out var port) || port == 0)
                 throw new FormatException("порт в адресе сервера не разбирается");
 
             return (text[..colon], port);

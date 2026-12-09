@@ -92,19 +92,24 @@ public static class UpdateInstaller
     /// cmd.exe держит файл открытым, пока читает его построчно. Поэтому остаток
     /// убирается здесь — при следующем запуске, когда держать его уже некому.
     /// </remarks>
+    private static readonly object StagingSync = new();
+
     public static void CleanUp()
     {
-        try
+        lock (StagingSync)
         {
-            var staging = Path.GetFullPath(StagingDirectory);
+            try
+            {
+                var staging = Path.GetFullPath(StagingDirectory);
 
-            if (Directory.Exists(staging))
-                Directory.Delete(staging, recursive: true);
-        }
-        catch (Exception)
-        {
-            // Не убралось — не беда: следующая попытка начнётся с очистки,
-            // а место под один архив мы переживём.
+                if (Directory.Exists(staging))
+                    Directory.Delete(staging, recursive: true);
+            }
+            catch (Exception)
+            {
+                // Не убралось — не беда: следующая попытка начнётся с очистки,
+                // а место под один архив мы переживём.
+            }
         }
     }
 
@@ -154,7 +159,7 @@ public static class UpdateInstaller
 
         if (!fast)
         {
-            note?.Report("напрямую GitHub отдаёт медленно — качаю через туннель");
+            note?.Report("напрямую GitHub не отдал или отдаёт медленно — качаю через туннель");
             progress?.Report(0);
 
             // Недокачанный остаётся в отстойнике — его уберёт следующая уборка.
@@ -244,30 +249,37 @@ public static class UpdateInstaller
     {
         var staging = Path.GetFullPath(directory);
 
-        try
+        lock (StagingSync)
         {
-            if (Directory.Exists(staging))
-                Directory.Delete(staging, recursive: true);
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-        {
-            foreach (var entry in Directory.EnumerateFileSystemEntries(staging))
+            try
             {
-                try
+                if (Directory.Exists(staging))
+                    Directory.Delete(staging, recursive: true);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                if (Directory.Exists(staging))
                 {
-                    if (Directory.Exists(entry))
-                        Directory.Delete(entry, recursive: true);
-                    else
-                        File.Delete(entry);
-                }
-                catch (Exception inner) when (inner is IOException or UnauthorizedAccessException)
-                {
-                    // Держит кто-то другой — пусть лежит.
+                    foreach (var entry in Directory.EnumerateFileSystemEntries(staging))
+                    {
+                        try
+                        {
+                            if (Directory.Exists(entry))
+                                Directory.Delete(entry, recursive: true);
+                            else
+                                File.Delete(entry);
+                        }
+                        catch (Exception inner) when (inner is IOException or UnauthorizedAccessException)
+                        {
+                            // Держит кто-то другой — пусть лежит.
+                        }
+                    }
                 }
             }
+
+            Directory.CreateDirectory(staging);
         }
 
-        Directory.CreateDirectory(staging);
         return staging;
     }
 
@@ -386,7 +398,9 @@ public static class UpdateInstaller
         bool giveUpIfSlow,
         CancellationToken cancellationToken)
     {
-        using var handler = proxy is null ? new HttpClientHandler() : new HttpClientHandler { Proxy = proxy, UseProxy = true };
+        using var handler = proxy is null
+            ? new HttpClientHandler { UseProxy = false }
+            : new HttpClientHandler { Proxy = proxy, UseProxy = true };
         using var http = new HttpClient(handler) { Timeout = TimeSpan.FromMinutes(10) };
         http.DefaultRequestHeaders.Add("User-Agent", "NetZapret");
 
@@ -471,9 +485,11 @@ public static class UpdateInstaller
 
             return (true, Convert.ToHexString(hasher.GetHashAndReset()));
         }
-        catch (Exception ex) when (ex is OperationCanceledException or IOException
-            && giveUpIfSlow && slow.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
+        catch (Exception ex) when (giveUpIfSlow && !cancellationToken.IsCancellationRequested
+            && (ex is OperationCanceledException or IOException or HttpRequestException))
         {
+            // И медленная отдача, и быстрый обрыв/RST/TLS/DNS/403 напрямую —
+            // повод переключиться на закачку через туннель, если он доступен.
             return (false, string.Empty);
         }
         finally

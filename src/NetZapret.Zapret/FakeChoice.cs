@@ -242,11 +242,26 @@ public static class FakeChoice
         _ => "прочее",
     };
 
-    /// <summary>Что из образцов годится в это место: по протоколу секции.</summary>
-    public static IReadOnlyList<FakeBlob> Fitting(FakeSlot slot, IReadOnlyList<FakeBlob> available) =>
-        available
-            .Where(b => slot.Udp ? b.Kind is FakeKind.Quic or FakeKind.Udp : b.Kind is FakeKind.Tls or FakeKind.Other)
+    /// <summary>Что из образцов годится в это место: по протоколу секции и виду исходного образца.</summary>
+    public static IReadOnlyList<FakeBlob> Fitting(FakeSlot slot, IReadOnlyList<FakeBlob> available)
+    {
+        if (slot.Udp)
+        {
+            return available
+                .Where(b => b.Kind is FakeKind.Quic or FakeKind.Udp)
+                .ToList();
+        }
+
+        // У Game Filter (TCP, payload=unknown) исходным образцом бывает STUN/UDP (stun.bin):
+        // разрешаем для таких слотов и FakeKind.Udp, чтобы stun2.bin не пропадал из выбора.
+        bool allowUdp = slot.BlobFile is not null
+            && (available.FirstOrDefault(b => string.Equals(b.Id, slot.BlobFile, StringComparison.OrdinalIgnoreCase))?.Kind == FakeKind.Udp
+                || KindOf(slot.BlobFile) == FakeKind.Udp);
+
+        return available
+            .Where(b => b.Kind is FakeKind.Tls or FakeKind.Other || (allowUdp && b.Kind == FakeKind.Udp))
             .ToList();
+    }
 
     /// <summary>Места подделок в пресете: по секциям с именем, по порядку шагов.</summary>
     public static IReadOnlyList<FakeSlot> Slots(ZapretPreset preset)
@@ -351,7 +366,7 @@ public static class FakeChoice
     /// Берёт выбор у пресета <paramref name="presetName"/> и у секций game filter
     /// (<see cref="GameFilterKey"/>): их имена своих секций у пресета не бывает.
     /// </remarks>
-    public static int Apply(List<string> arguments, string? presetName, IReadOnlyList<FakeSwap>? swaps)
+    public static int Apply(List<string> arguments, string? presetName, IReadOnlyList<FakeSwap>? swaps, string? zapretRoot = null)
     {
         var mine = (swaps ?? [])
             .Where(s => (string.Equals(s.Preset, presetName, StringComparison.OrdinalIgnoreCase)
@@ -363,6 +378,8 @@ public static class FakeChoice
             return 0;
 
         var declare = new List<string>();
+        var fileByName = new Dictionary<string, string>(StringComparer.Ordinal);
+        var nameByFile = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         int replaced = 0;
         int start = 0;
 
@@ -392,10 +409,39 @@ public static class FakeChoice
                 if (swap is null)
                     continue;
 
-                var blob = NameFor(swap.Blob);
+                bool isBuiltIn = BuiltIns.Any(b => b.Id == swap.Blob);
 
-                if (blob != swap.Blob && !declare.Contains($"--blob={blob}:@bin/{swap.Blob}"))
+                // Пропавший .bin на диске (удалён/переименован после обновления) уронил бы
+                // запуск всего winws2 — пропускаем такую подмену, оставляя образец пресета.
+                if (!isBuiltIn && !string.IsNullOrWhiteSpace(zapretRoot))
+                {
+                    var binPath = Path.Combine(zapretRoot, "bin", swap.Blob);
+                    if (!File.Exists(binPath))
+                        continue;
+                }
+
+                string blob;
+                if (isBuiltIn)
+                {
+                    blob = swap.Blob;
+                }
+                else if (!nameByFile.TryGetValue(swap.Blob, out blob!))
+                {
+                    // Защита от коллизии имён вроде fake-1.bin и fake_1.bin: оба дают одно
+                    // очищенное имя, поэтому при совпадении с другим файлом дописываем суффикс.
+                    var candidate = NameFor(swap.Blob);
+                    int suffix = 2;
+                    while (fileByName.TryGetValue(candidate, out var other)
+                        && !string.Equals(other, swap.Blob, StringComparison.OrdinalIgnoreCase))
+                    {
+                        candidate = $"{NameFor(swap.Blob)}_{suffix++}";
+                    }
+
+                    blob = candidate;
+                    fileByName[blob] = swap.Blob;
+                    nameByFile[swap.Blob] = blob;
                     declare.Add($"--blob={blob}:@bin/{swap.Blob}");
+                }
 
                 arguments[i] = "--lua-desync=" + WithBlob(arguments[i]["--lua-desync=".Length..], blob);
                 replaced++;

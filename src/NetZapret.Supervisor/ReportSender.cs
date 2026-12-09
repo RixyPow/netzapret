@@ -188,10 +188,14 @@ public static partial class ReportSender
         }
 
         var extracted = ExtractMeta(submission.ArchivePath);
+        var scrubbedDescription = Clamp(LogSecrets.Scrub(description), MaxDescriptionChars);
+        var scrubbedContact = NullIfEmpty(Clamp(
+            submission.Contact is null ? null : LogSecrets.Scrub(submission.Contact),
+            MaxContactChars));
         var prepared = submission with
         {
-            Description = description,
-            Contact = NullIfEmpty(Clamp(submission.Contact, MaxContactChars)),
+            Description = string.IsNullOrWhiteSpace(scrubbedDescription) ? description : scrubbedDescription,
+            Contact = scrubbedContact,
             Version = NullIfEmpty(submission.Version) ?? extracted.Version,
             Mode = NullIfEmpty(submission.Mode) ?? extracted.Mode,
             Isp = NullIfEmpty(submission.Isp) ?? extracted.Isp,
@@ -263,6 +267,7 @@ public static partial class ReportSender
         {
             UseProxy = proxy is not null,
             Proxy = proxy,
+            AllowAutoRedirect = false,
             ConnectTimeout = TimeSpan.FromSeconds(Math.Min(10, Math.Max(3, timeout.TotalSeconds / 2))),
         };
 
@@ -303,12 +308,18 @@ public static partial class ReportSender
 
         try
         {
-            using var response = await http.SendAsync(request, limit.Token).ConfigureAwait(false);
-            var body = await response.Content.ReadAsStringAsync(limit.Token).ConfigureAwait(false);
+            using var response = await http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, limit.Token).ConfigureAwait(false);
+            var body = await ReadBodyCappedAsync(response.Content, 64 * 1024, limit.Token).ConfigureAwait(false);
 
             if (response.IsSuccessStatusCode)
             {
-                var ticketId = ParseTicketId(body);
+                if (!TryParseAccepted(body, out var ticketId, out var acceptedError))
+                {
+                    // HTTP 200 без JSON {"ok": true} приходит от captive-порталов и провайдерских заглушек —
+                    // пробуем отправить через туннель, а не рапортуем ложный успех.
+                    return new PostOutcome(false, true, acceptedError ?? "неожиданный ответ приёмника (не JSON)", null);
+                }
+
                 return new PostOutcome(true, false, string.Empty, ticketId);
             }
 
@@ -364,27 +375,66 @@ public static partial class ReportSender
         return sb.Length == 0 ? "report.zip" : sb.ToString();
     }
 
-    private static string? ParseTicketId(string body)
+    private static bool TryParseAccepted(string body, out string? ticketId, out string? error)
     {
+        ticketId = null;
+        error = null;
+
         if (string.IsNullOrWhiteSpace(body))
-            return null;
+            return false;
 
         try
         {
             using var doc = JsonDocument.Parse(body);
-            if (doc.RootElement.ValueKind == JsonValueKind.Object
-                && doc.RootElement.TryGetProperty("id", out var idProp)
-                && idProp.ValueKind == JsonValueKind.String)
+            if (doc.RootElement.ValueKind != JsonValueKind.Object)
+                return false;
+
+            if (!doc.RootElement.TryGetProperty("ok", out var okProp) || okProp.ValueKind != JsonValueKind.True)
+            {
+                if (doc.RootElement.TryGetProperty("error", out var errProp) && errProp.ValueKind == JsonValueKind.String)
+                {
+                    var err = errProp.GetString()?.Trim();
+                    if (!string.IsNullOrEmpty(err))
+                        error = Clamp(err, 240);
+                }
+
+                return false;
+            }
+
+            if (doc.RootElement.TryGetProperty("id", out var idProp) && idProp.ValueKind == JsonValueKind.String)
             {
                 var id = idProp.GetString()?.Trim();
-                return string.IsNullOrEmpty(id) ? null : Clamp(id, 40);
+                if (!string.IsNullOrEmpty(id))
+                    ticketId = Clamp(id, 40);
             }
+
+            return true;
         }
         catch (JsonException)
         {
+            return false;
+        }
+    }
+
+    private static async Task<string> ReadBodyCappedAsync(HttpContent content, int maxBytes, CancellationToken cancellationToken)
+    {
+        await using var stream = await content.ReadAsStreamAsync(cancellationToken).ConfigureAwait(false);
+        using var buffer = new MemoryStream(Math.Min(maxBytes, 4096));
+        var chunk = new byte[4096];
+        int total = 0;
+
+        while (total < maxBytes)
+        {
+            int toRead = Math.Min(chunk.Length, maxBytes - total);
+            int got = await stream.ReadAsync(chunk.AsMemory(0, toRead), cancellationToken).ConfigureAwait(false);
+            if (got == 0)
+                break;
+
+            buffer.Write(chunk, 0, got);
+            total += got;
         }
 
-        return null;
+        return Encoding.UTF8.GetString(buffer.GetBuffer(), 0, (int)buffer.Length);
     }
 
     private static string? ParseErrorMessage(string body)

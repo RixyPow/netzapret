@@ -34,32 +34,73 @@ public static class SystemResolvers
         var result = new List<string>();
         var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
-        foreach (var adapter in NetworkInterface.GetAllNetworkInterfaces())
+        NetworkInterface[] adapters;
+        try
         {
-            if (adapter.OperationalStatus != OperationalStatus.Up)
-                continue;
+            adapters = NetworkInterface.GetAllNetworkInterfaces();
+        }
+        catch (NetworkInformationException)
+        {
+            return result;
+        }
 
-            if (adapter.NetworkInterfaceType == NetworkInterfaceType.Loopback)
-                continue;
-
-            if (IsOwnTunnel(adapter))
-                continue;
-
-            foreach (var address in adapter.GetIPProperties().DnsAddresses)
+        foreach (var adapter in adapters)
+        {
+            try
             {
-                // Петлевые резолверы заводить в туннель бессмысленно и опасно:
-                // получилась бы петля через собственный процесс.
-                if (IPAddress.IsLoopback(address))
+                if (adapter.OperationalStatus != OperationalStatus.Up)
                     continue;
 
-                var cidr = ToPrefix(address);
+                if (adapter.NetworkInterfaceType == NetworkInterfaceType.Loopback)
+                    continue;
 
-                if (seen.Add(cidr))
-                    result.Add(cidr);
+                if (IsOwnTunnel(adapter))
+                    continue;
+
+                foreach (var address in adapter.GetIPProperties().DnsAddresses)
+                {
+                    // Петлевые резолверы заводить в туннель бессмысленно и опасно:
+                    // получилась бы петля через собственный процесс.
+                    if (IPAddress.IsLoopback(address))
+                        continue;
+
+                    // Заглушки Windows для адаптеров без IPv6 DNS (fec0:0:0:ffff::1..3, RFC 3879):
+                    // реально туда запросы не ходят, но без отсева они ломали WaitForAnyAsync
+                    // на холодном старте и вызывали ложный перезапуск через 20 с при TunnelIpv6=Off.
+                    if (IsWindowsSiteLocalDns(address))
+                        continue;
+
+                    var cidr = ToPrefix(address);
+
+                    if (seen.Add(cidr))
+                        result.Add(cidr);
+                }
+            }
+            catch (NetworkInformationException)
+            {
+                // Адаптер исчез или перестраивается — пропускаем его, не роняя остальные.
             }
         }
 
         return result;
+    }
+
+    /// <summary>
+    /// Устаревшие site-local адреса DNS по умолчанию Windows (<c>fec0:0:0:ffff::1/2/3</c>),
+    /// которые ОС подставляет интерфейсам без настроенного IPv6-резолвера.
+    /// </summary>
+    internal static bool IsWindowsSiteLocalDns(IPAddress address)
+    {
+        if (address.AddressFamily != AddressFamily.InterNetworkV6)
+            return false;
+
+        Span<byte> b = stackalloc byte[16];
+        if (!address.TryWriteBytes(b, out int written) || written != 16)
+            return false;
+
+        return b[0] == 0xFE && b[1] == 0xC0
+            && b[2] == 0x00 && b[3] == 0x00 && b[4] == 0x00 && b[5] == 0x00
+            && b[6] == 0xFF && b[7] == 0xFF;
     }
 
     /// <summary>
@@ -117,7 +158,18 @@ public static class SystemResolvers
         if (routes is null || routes.Count == 0)
             return [];
 
-        return TunnelNameCheck.Outside((discover ?? Discover)(), routes);
+        var discovered = (discover ?? Discover)();
+
+        // Если TUN собран без IPv6 (TunnelIpv6=Off или нет IPv6 в системе),
+        // IPv6-резолверы в route_address намеренно не заводились — считать их
+        // «пропущенными» означало бы бесконечный ложный перезапуск и ошибку в Doctor.
+        var tunAddresses = TunnelEndpoints.TunAddresses(configPath);
+        bool tunIpv4Only = tunAddresses.Count > 0 && tunAddresses.All(a => a.AddressFamily == AddressFamily.InterNetwork);
+
+        if (tunIpv4Only)
+            discovered = discovered.Where(r => !r.Contains(':')).ToList();
+
+        return TunnelNameCheck.Outside(discovered, routes);
     }
 
     /// <summary>

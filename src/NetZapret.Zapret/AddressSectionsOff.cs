@@ -116,12 +116,7 @@ public static class AddressSectionsOff
 
         try
         {
-            var directory = Path.GetDirectoryName(target);
-
-            if (!string.IsNullOrEmpty(directory))
-                Directory.CreateDirectory(directory);
-
-            File.WriteAllLines(target, lists, new UTF8Encoding(false));
+            NetZapret.Core.AtomicFile.WriteAllLines(target, lists);
         }
         catch (IOException)
         {

@@ -664,7 +664,7 @@ public sealed class OptimizationFixesTests
 
         Assert.Contains(rules, r =>
             r.TryGetProperty("domain_regex", out var regexes)
-            && regexes.EnumerateArray().Any(s => s.GetString() == @"^cdn-.\.example\.com$"));
+            && regexes.EnumerateArray().Any(s => s.GetString() == @"(?i)^cdn-.\.example\.com$"));
     }
 
     [Fact]

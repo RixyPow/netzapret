@@ -281,7 +281,7 @@ public sealed class PresetReader
                 if (!seenFiles.Add(relative.Replace('\\', '/')))
                     continue;
 
-                foreach (var domain in HostListReader.Parse(ReadListFile(zapretRoot, relative)))
+                foreach (var domain in HostListReader.Read(relative, zapretRoot, out _))
                     domains.Add(domain);
             }
         }
@@ -315,79 +315,14 @@ public sealed class PresetReader
                 if (!seenFiles.Add(relative.Replace('\\', '/')))
                     continue;
 
-                foreach (var line in ReadListFile(zapretRoot, relative))
+                foreach (var cidr in AddressListReader.Expand([relative], zapretRoot, out _))
                 {
-                    var cidr = NormalizeCidr(line);
-                    if (cidr is not null && seen.Add(cidr))
+                    if (seen.Add(cidr))
                         addresses.Add(cidr);
                 }
             }
         }
 
         return addresses;
-    }
-
-    /// <summary>
-    /// Читает файл списка: по записи на строку, комментарии с <c>#</c> и пустые
-    /// строки пропускаются.
-    /// </summary>
-    private static IEnumerable<string> ReadListFile(string zapretRoot, string relativePath)
-    {
-        var path = Path.Combine(zapretRoot, relativePath.Replace('/', Path.DirectorySeparatorChar));
-
-        if (!File.Exists(path))
-            yield break;
-
-        foreach (var rawLine in File.ReadLines(path))
-        {
-            var line = rawLine.Trim();
-
-            if (line.Length == 0 || line.StartsWith('#'))
-                continue;
-
-            // В строке может быть комментарий после значения.
-            int comment = line.IndexOf('#');
-            if (comment > 0)
-                line = line[..comment].Trim();
-
-            if (line.Length > 0)
-                yield return line;
-        }
-    }
-
-    /// <summary>
-    /// Приводит запись ipset к виду CIDR. Голый адрес получает полную маску:
-    /// sing-box принимает в <c>route_exclude_address</c> только префиксы.
-    /// </summary>
-    private static string? NormalizeCidr(string value)
-    {
-        var text = value.Trim();
-
-        if (text.Contains('/'))
-        {
-            var slash = text.IndexOf('/');
-            if (!IPAddress.TryParse(text[..slash], out var addr) || !int.TryParse(text[(slash + 1)..], out int prefix))
-                return null;
-
-            bool isV6 = addr.AddressFamily == System.Net.Sockets.AddressFamily.InterNetworkV6;
-            int max = isV6 ? 128 : 32;
-            if (prefix < 0 || prefix > max)
-                return null;
-
-            if (isV6 && addr.ScopeId != 0)
-                return $"{new IPAddress(addr.GetAddressBytes())}/{prefix}";
-
-            return text;
-        }
-
-        if (!IPAddress.TryParse(text, out var address))
-            return null;
-
-        bool v6 = address.AddressFamily == System.Net.Sockets.AddressFamily.InterNetworkV6;
-        int bits = v6 ? 128 : 32;
-        if (v6 && address.ScopeId != 0)
-            address = new IPAddress(address.GetAddressBytes());
-
-        return $"{address}/{bits}";
     }
 }

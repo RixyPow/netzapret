@@ -70,7 +70,7 @@ public static class SupportReport
         var tgState = SupervisorState.Load(At(root, TgWsProxyKeeper.StatePath));
         var singBoxConfigPath = At(root, EngineKeys.DefaultConfigPath);
 
-        var book = BookUrls(At(root, Path.Combine("config", "subscriptions.json")));
+        var (book, bookKeys) = BookSecrets(At(root, Path.Combine("config", "subscriptions.json")));
 
         // Последняя проверка блокировок: для разбора «не открывается» — первое,
         // что хочется увидеть (владелец 26.09 спросил, входит ли она). Одна,
@@ -83,7 +83,9 @@ public static class SupportReport
 
         var hidden = (secrets ?? [])
             .Append(settings.SubscriptionUrl)
+            .Append(settings.TelegramProxySecret)
             .Concat(book)
+            .Concat(bookKeys)
             .Where(s => !string.IsNullOrWhiteSpace(s))
             .Select(s => s!.Trim())
             .Distinct(StringComparer.Ordinal)
@@ -98,10 +100,10 @@ public static class SupportReport
                 + SingBoxSummary(singBoxConfigPath, settingsPath)
                 + (machine ? Live(settings, state, root) : string.Empty)),
 
-            // Ссылку из настроек убираем до сериализации, а не надеемся
-            // на вычистку: поле ради того и названо.
+            // Ссылку и секрет прокси из настроек убираем до сериализации, а не надеемся
+            // на вычистку: поля ради того и названы.
             ("settings.json", JsonSerializer.Serialize(
-                settings with { SubscriptionUrl = null },
+                settings with { SubscriptionUrl = null, TelegramProxySecret = null },
                 new JsonSerializerOptions { WriteIndented = true })),
         };
 
@@ -260,15 +262,29 @@ public static class SupportReport
         Directory.CreateDirectory(folder);
 
         var baseName = $"netzapret-report-{when:yyyyMMdd-HHmmss}";
-        var path = Path.GetFullPath(Path.Combine(folder, $"{baseName}.zip"));
+        string path = string.Empty;
+        FileStream? archiveStream = null;
 
-        for (int suffix = 2; File.Exists(path); suffix++)
-            path = Path.GetFullPath(Path.Combine(folder, $"{baseName}-{suffix}.zip"));
+        for (int suffix = 1; ; suffix++)
+        {
+            var candidate = suffix == 1 ? $"{baseName}.zip" : $"{baseName}-{suffix}.zip";
+            path = Path.GetFullPath(Path.Combine(folder, candidate));
+
+            try
+            {
+                archiveStream = new FileStream(path, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None);
+                break;
+            }
+            catch (IOException) when (File.Exists(path) && suffix < 10_000)
+            {
+            }
+        }
 
         var writtenNames = new List<string>(parts.Count);
         var seenNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
-        using (var zip = ZipFile.Open(path, ZipArchiveMode.Create))
+        using (archiveStream)
+        using (var zip = new ZipArchive(archiveStream, ZipArchiveMode.Create))
         {
             foreach (var (name, text) in parts)
             {
@@ -974,19 +990,21 @@ public static class SupportReport
     }
 
     /// <summary>
-    /// Ссылки из книги подписок — все строки полей <c>Url</c>.
+    /// Ссылки подписок (<c>Url</c>) и отдельные ключи (<c>Keys</c>) из книги подписок.
     /// </summary>
     /// <remarks>
     /// Книгу ведёт окно, и её класс живёт там же; nz его не видит. Поэтому
     /// разбирается сам файл, не завися от формата записей: любое поле Url
-    /// на любой глубине — ссылка, которую надо спрятать.
+    /// и строковые записи в Keys — секреты, которые надо спрятать. Разделены,
+    /// чтобы ключи не попадали в число подписок и в SubscriptionDigest.
     /// </remarks>
-    private static List<string> BookUrls(string path)
+    private static (List<string> Urls, List<string> Keys) BookSecrets(string path)
     {
         var urls = new List<string>();
+        var keys = new List<string>();
 
         if (Read(path) is not { } json)
-            return urls;
+            return (urls, keys);
 
         try
         {
@@ -998,7 +1016,7 @@ public static class SupportReport
             // Битая книга — прятать из неё нечего, но и падать незачем.
         }
 
-        return urls;
+        return (urls, keys);
 
         void Collect(JsonElement element)
         {
@@ -1012,6 +1030,15 @@ public static class SupportReport
                             && property.Value.GetString() is { Length: > 0 } url)
                         {
                             urls.Add(url);
+                        }
+                        else if (property.Name.Equals("Keys", StringComparison.OrdinalIgnoreCase)
+                            && property.Value.ValueKind == JsonValueKind.Array)
+                        {
+                            foreach (var item in property.Value.EnumerateArray())
+                            {
+                                if (item.ValueKind == JsonValueKind.String && item.GetString() is { Length: > 0 } key)
+                                    keys.Add(key);
+                            }
                         }
                         else
                         {

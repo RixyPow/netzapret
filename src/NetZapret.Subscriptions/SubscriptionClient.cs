@@ -194,8 +194,10 @@ public sealed class SubscriptionClient : IDisposable
                 }
 
                 // Сработало не имя по умолчанию — запомнить; сработало оно —
-                // забыть: панель могла снова начать отвечать обоим.
-                AgentMemory.Set(target, agent == _userAgents[0] ? null : agent, _memory);
+                // забыть: панель могла снова начать отвечать обоим. Пустой ответ
+                // или заглушку в память не пишем, чтобы не закреплять неудачный User-Agent.
+                if (info.Servers.Count > 0 && !LooksLikeStub(info))
+                    AgentMemory.Set(target, agent == _userAgents[0] ? null : agent, _memory);
                 return info;
             }
 

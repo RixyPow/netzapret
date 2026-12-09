@@ -196,12 +196,16 @@ public sealed class KillSwitch : IDisposable
             Check(Native.FwpmSubLayerAdd0(engine, ref subLayer, IntPtr.Zero), "добавить подслой");
 
             int added = 0;
+            var appBlobsCache = new Dictionary<string, IReadOnlyList<byte[]>>(StringComparer.OrdinalIgnoreCase);
 
             foreach (var rule in rules)
             {
                 if (rule.Condition is KillSwitchCondition.App app)
                 {
-                    foreach (var blob in ResolveAppIdBlobs(app.Path))
+                    if (!appBlobsCache.TryGetValue(app.Path, out var blobs))
+                        appBlobsCache[app.Path] = blobs = ResolveAppIdBlobs(app.Path);
+
+                    foreach (var blob in blobs)
                     {
                         var appFilter = new Native.Filter
                         {
@@ -405,6 +409,9 @@ public sealed class KillSwitch : IDisposable
                 if (address.AddressFamily != AddressFamily.InterNetwork)
                     throw new ArgumentException("адрес IPv6 в правиле IPv4: " + address);
 
+                if (prefix is < 0 or > 32)
+                    throw new ArgumentOutOfRangeException(nameof(prefix), prefix, "длина префикса IPv4 должна быть от 0 до 32");
+
                 // WFP ждёт адрес IPv4 и маску в порядке байт машины, а не сети.
                 uint value = ((uint)bytes[0] << 24) | ((uint)bytes[1] << 16) | ((uint)bytes[2] << 8) | bytes[3];
                 uint mask = prefix == 0 ? 0 : uint.MaxValue << (32 - prefix);
@@ -417,6 +424,9 @@ public sealed class KillSwitch : IDisposable
 
             if (address.AddressFamily != AddressFamily.InterNetworkV6)
                 throw new ArgumentException("адрес IPv4 в правиле IPv6: " + address);
+
+            if (prefix is < 0 or > 128)
+                throw new ArgumentOutOfRangeException(nameof(prefix), prefix, "длина префикса IPv6 должна быть от 0 до 128");
 
             // FWP_V6_ADDR_AND_MASK: 16 байт адреса в сетевом порядке и длина префикса.
             var block = Keep(Marshal.AllocHGlobal(17));

@@ -130,7 +130,7 @@ internal static class SingBoxOutboundReader
             Credential = credential,
             Transport = transport,
             KcpOptions = kcp?.Options,
-            TransportRefusal = kcp?.Refusal,
+            TransportRefusal = kcp?.Refusal ?? StreamTransports.Problem(transport),
             Security = security,
             Sni = Empty(Text(tls, "server_name")),
             Fingerprint = Flag(utls, "enabled") ? Empty(Text(utls, "fingerprint")) : null,

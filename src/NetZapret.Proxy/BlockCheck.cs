@@ -3123,15 +3123,36 @@ public static class BlockCheck
     /// <c>/cdn-cgi/challenge-platform/…</c>, а в скрипте проверки TMDB есть
     /// «cookies blocked» — по ним вердикт решался бы чужими словами.
     /// </remarks>
+    private static readonly System.Text.RegularExpressions.Regex ScriptStyleTag = new(
+        @"<(script|style)\b[^>]*>.*?</\1\s*>",
+        System.Text.RegularExpressions.RegexOptions.Compiled | System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.Singleline,
+        TimeSpan.FromSeconds(1));
+
+    private static readonly System.Text.RegularExpressions.Regex HtmlTag = new(
+        "<[^>]*>",
+        System.Text.RegularExpressions.RegexOptions.Compiled,
+        TimeSpan.FromSeconds(1));
+
+    private static readonly System.Text.RegularExpressions.Regex MultiWhitespace = new(
+        @"\s+",
+        System.Text.RegularExpressions.RegexOptions.Compiled,
+        TimeSpan.FromSeconds(1));
+
     internal static string VisibleText(string body)
     {
-        var text = System.Text.RegularExpressions.Regex.Replace(body,
-            @"<(script|style)\b[^>]*>.*?</\1\s*>", " ",
-            System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.Singleline);
+        if (string.IsNullOrEmpty(body))
+            return string.Empty;
 
-        text = System.Text.RegularExpressions.Regex.Replace(text, "<[^>]*>", " ");
-
-        return System.Text.RegularExpressions.Regex.Replace(WebUtility.HtmlDecode(text), @"\s+", " ").Trim();
+        try
+        {
+            var text = ScriptStyleTag.Replace(body, " ");
+            text = HtmlTag.Replace(text, " ");
+            return MultiWhitespace.Replace(WebUtility.HtmlDecode(text), " ").Trim();
+        }
+        catch (System.Text.RegularExpressions.RegexMatchTimeoutException)
+        {
+            return string.Empty;
+        }
     }
 
     /// <summary>

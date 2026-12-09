@@ -166,10 +166,33 @@ public static class WireGuardConf
         if (string.IsNullOrWhiteSpace(text))
             return [];
 
-        return text
-            .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
-            .Select(a => a.Contains('/') ? a : a + (a.Contains(':') ? "/128" : "/32"))
-            .ToList();
+        var result = new List<string>();
+
+        foreach (var raw in text.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+        {
+            int slash = raw.IndexOf('/');
+            var hostPart = slash >= 0 ? raw[..slash] : raw;
+
+            if (!System.Net.IPAddress.TryParse(hostPart, out var ip))
+                continue;
+
+            bool isV6 = ip.AddressFamily == System.Net.Sockets.AddressFamily.InterNetworkV6;
+            int maxBits = isV6 ? 128 : 32;
+
+            if (slash >= 0)
+            {
+                if (!int.TryParse(raw[(slash + 1)..], out int bits) || bits < 0 || bits > maxBits)
+                    continue;
+
+                result.Add(raw);
+            }
+            else
+            {
+                result.Add($"{hostPart}/{maxBits}");
+            }
+        }
+
+        return result;
     }
 
     /// <summary>«host:port» и «[v6]:port».</summary>
@@ -182,7 +205,7 @@ public static class WireGuardConf
             int close = text.IndexOf(']');
 
             if (close > 0 && text[(close + 1)..].StartsWith(':')
-                && ushort.TryParse(text[(close + 2)..], out var v6Port))
+                && ushort.TryParse(text[(close + 2)..], out var v6Port) && v6Port > 0)
             {
                 return (text[1..close], v6Port);
             }
@@ -192,7 +215,7 @@ public static class WireGuardConf
 
         int colon = text.LastIndexOf(':');
 
-        if (colon <= 0 || !ushort.TryParse(text[(colon + 1)..], out var port))
+        if (colon <= 0 || !ushort.TryParse(text[(colon + 1)..], out var port) || port == 0)
             throw new FormatException($"в адресе сервера «{endpoint}» нет порта");
 
         return (text[..colon], port);

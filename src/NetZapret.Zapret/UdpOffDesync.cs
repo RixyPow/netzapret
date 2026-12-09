@@ -61,12 +61,7 @@ public static class UdpOffDesync
 
         try
         {
-            var directory = Path.GetDirectoryName(target);
-
-            if (!string.IsNullOrEmpty(directory))
-                Directory.CreateDirectory(directory);
-
-            File.WriteAllLines(target, networks, new UTF8Encoding(false));
+            NetZapret.Core.AtomicFile.WriteAllLines(target, networks);
         }
         catch (IOException)
         {

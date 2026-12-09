@@ -173,6 +173,14 @@ public static class ThemeLoader
     internal static ThemeLoad Load(string id, string? root, bool includeMods, string? modsDirectory, string? modsStatePath)
     {
         var baseDir = root ?? DefaultRoot;
+
+        if (string.IsNullOrWhiteSpace(id)
+            || id.IndexOfAny(['\\', '/', ':']) >= 0
+            || id.Trim('.').Length == 0)
+        {
+            return new ThemeLoad(id ?? string.Empty, baseDir, null, ["недопустимое имя папки темы"]);
+        }
+
         var primary = Path.Combine(baseDir, id);
 
         if (File.Exists(Path.Combine(primary, FileName)) || !includeMods)

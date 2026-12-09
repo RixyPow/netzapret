@@ -53,13 +53,15 @@ public sealed class UpdateApplier
         _backup = Path.GetFullPath(backup);
         _log = Path.Combine(_target, UpdateInstaller.LogFile);
 
-        var keep = new HashSet<string>(UpdateInstaller.Preserved.Select(Path.GetFileName)!, StringComparer.OrdinalIgnoreCase);
+        var keep = new HashSet<string>(
+            UpdateInstaller.Preserved.Select(NormalizeRelative),
+            StringComparer.OrdinalIgnoreCase);
 
         // Сама программа — последней: при сбое посреди подмены она остаётся
         // прежней и запускается с прежними файлами вокруг, а не новой среди старых.
         _files = Directory.EnumerateFiles(_source, "*", SearchOption.AllDirectories)
             .Select(f => Path.GetRelativePath(_source, f))
-            .Where(f => !keep.Contains(Path.GetFileName(f)))
+            .Where(f => !keep.Contains(NormalizeRelative(f)))
             .OrderBy(f => string.Equals(Path.GetFileName(f), UpdateInstaller.Canonical, StringComparison.OrdinalIgnoreCase))
             .ThenBy(f => f, StringComparer.OrdinalIgnoreCase)
             .ToList();
@@ -145,14 +147,15 @@ public sealed class UpdateApplier
         {
             foreach (var service in UpdateInstaller.DriverServices)
             {
+                if (!IsOurDriverService(service, _target))
+                    continue;
+
                 try
                 {
                     using var sc = Process.Start(new ProcessStartInfo("sc.exe", $"stop {service}")
                     {
                         UseShellExecute = false,
                         CreateNoWindow = true,
-                        RedirectStandardOutput = true,
-                        RedirectStandardError = true,
                     });
 
                     sc?.WaitForExit(5000);
@@ -263,6 +266,8 @@ public sealed class UpdateApplier
             }
 
             Exception? last = null;
+            bool existed = File.Exists(to);
+            var saved = Path.Combine(_backup, file);
 
             for (int attempt = 1; attempt <= Attempts; attempt++)
             {
@@ -270,29 +275,30 @@ public sealed class UpdateApplier
                 {
                     Directory.CreateDirectory(Path.GetDirectoryName(to)!);
 
-                    // Копия прежнего — один раз: при повторе на месте лежит
-                    // уже он же, а после замены — новый, и его копировать нельзя.
-                    if (!_backedUp.Contains(file) && !_created.Contains(file))
+                    // Копия прежнего — один раз до записи нового, чтобы повтор не затёр её новым.
+                    // В _backedUp / _created записываем только после успешной замены (или частичного
+                    // создания нового файла), чтобы CanRollBack не врал при отказе на первом же файле.
+                    if (existed && !_backedUp.Contains(file) && !File.Exists(saved))
                     {
-                        if (File.Exists(to))
-                        {
-                            var saved = Path.Combine(_backup, file);
-                            Directory.CreateDirectory(Path.GetDirectoryName(saved)!);
-                            File.Copy(to, saved, overwrite: true);
-                            _backedUp.Add(file);
-                        }
-                        else
-                        {
-                            _created.Add(file);
-                        }
+                        Directory.CreateDirectory(Path.GetDirectoryName(saved)!);
+                        File.Copy(to, saved, overwrite: true);
                     }
 
                     File.Copy(from, to, overwrite: true);
+
+                    if (existed)
+                        _backedUp.Add(file);
+                    else
+                        _created.Add(file);
+
                     last = null;
                     break;
                 }
                 catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
                 {
+                    if (!existed && File.Exists(to))
+                        _created.Add(file);
+
                     last = ex;
 
                     if (attempt < Attempts)
@@ -370,6 +376,34 @@ public sealed class UpdateApplier
         }
 
         return false;
+    }
+
+    private static string NormalizeRelative(string path) =>
+        path.Replace('/', '\\').TrimStart('\\');
+
+    /// <summary>
+    /// Принадлежит ли служба драйвера нашей папке установки (по ImagePath в реестре),
+    /// чтобы не дёргать чужой WinDivert (Zapret GUI и др.) при обновлении.
+    /// </summary>
+    private static bool IsOurDriverService(string serviceName, string targetRoot)
+    {
+        try
+        {
+            using var key = Microsoft.Win32.Registry.LocalMachine.OpenSubKey($@"SYSTEM\CurrentControlSet\Services\{serviceName}");
+            if (key?.GetValue("ImagePath") is not string raw || string.IsNullOrWhiteSpace(raw))
+                return false;
+
+            var imagePath = raw.Trim().Trim('"');
+            if (imagePath.StartsWith(@"\??\", StringComparison.Ordinal))
+                imagePath = imagePath[4..];
+
+            var prefix = Path.GetFullPath(targetRoot).TrimEnd('\\') + "\\";
+            return Path.GetFullPath(imagePath).StartsWith(prefix, StringComparison.OrdinalIgnoreCase);
+        }
+        catch (Exception)
+        {
+            return false;
+        }
     }
 
     private void Log(string line)

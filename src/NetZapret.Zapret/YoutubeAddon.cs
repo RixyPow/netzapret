@@ -192,10 +192,35 @@ public static class YoutubeAddon
     /// </summary>
     public static bool IsVideoQuicSection(ZapretSection section) =>
         !section.IsPassThrough
-        && section.RawArguments.Any(a => a.StartsWith("--filter-udp=443", StringComparison.Ordinal))
+        && section.RawArguments.Any(MatchesUdp443)
         && section.DesyncRecipes.Any(r => r.StartsWith("fake:", StringComparison.Ordinal) || r == "fake")
         && (section.HostListPaths.Any(p => Bare(p) is "googlevideo.txt" or "youtube.txt")
             || section.IpSetPaths.Any(p => Bare(p) is "ipset-youtube.txt"));
+
+    /// <summary>Содержит ли аргумент <c>--filter-udp=…</c> ровно порт 443 (а не 4430/44300).</summary>
+    private static bool MatchesUdp443(string arg)
+    {
+        const string prefix = "--filter-udp=";
+        if (!arg.StartsWith(prefix, StringComparison.Ordinal))
+            return false;
+
+        foreach (var part in arg[prefix.Length..].Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+        {
+            if (part == "443")
+                return true;
+
+            int dash = part.IndexOf('-');
+            if (dash > 0
+                && int.TryParse(part[..dash], out int lo)
+                && int.TryParse(part[(dash + 1)..], out int hi)
+                && lo <= 443 && 443 <= hi)
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
 
     private static ZapretSection WithTrailingStep(ZapretSection section, string step)
     {

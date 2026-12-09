@@ -1707,14 +1707,23 @@ public sealed record AppSettings
             // Mullvad тоже: его убрали из списка 10.10, и выбравший его
             // остался бы с DoH на адрес без имени для сертификата — туннель
             // без имён.
-            return RealityMlkemOnce(WithoutServerDescriptions(SelectiveRoutingOnce(HomeWideOnce(V13ToV14Once(V12ToV13Once(LiteToV12Once(PresetOnce(GameFilterOnce(WarpAsPath(read with
+            // При ручной правке JSON в коллекциях мог оказаться явный null —
+            // подменяем пустыми коллекциями до разовых миграций, иначе LINQ/Where
+            // упадёт с ArgumentNullException и сбросит все настройки к умолчанию.
+            read = read with
             {
+                AutoPickExcluded = read.AutoPickExcluded ?? [],
+                Pools = read.Pools ?? [],
+                FakeSwaps = read.FakeSwaps ?? [],
+                TunnelBypassPrograms = read.TunnelBypassPrograms ?? [],
                 Mode = read.Engines.Mode,
-                DnsServer = read.DnsServer is "8.8.8.8" or MullvadDns ? GoogleDns : read.DnsServer,
+                DnsServer = string.IsNullOrWhiteSpace(read.DnsServer) || read.DnsServer is "8.8.8.8" or MullvadDns ? GoogleDns : read.DnsServer,
                 SpareDnsServer = string.IsNullOrWhiteSpace(read.SpareDnsServer) || read.SpareDnsServer == MullvadDns
                     ? null
                     : read.SpareDnsServer.Trim() is "8.8.8.8" ? GoogleDns : read.SpareDnsServer.Trim(),
-            }))))))))));
+            };
+
+            return RealityMlkemOnce(WithoutServerDescriptions(SelectiveRoutingOnce(HomeWideOnce(V13ToV14Once(V12ToV13Once(LiteToV12Once(PresetOnce(GameFilterOnce(WarpAsPath(read))))))))));
         }
         catch (Exception)
         {

@@ -35,34 +35,59 @@ public static class RecentNodes
         public uint Flags;
     }
 
+    private const int FreeFlat = 0;
+
     [DllImport("dnsapi.dll", EntryPoint = "DnsGetCacheDataTable", ExactSpelling = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool GetCacheDataTable(out IntPtr first);
 
+    [DllImport("dnsapi.dll", EntryPoint = "DnsFree", ExactSpelling = true)]
+    private static extern void DnsFree(IntPtr data, int freeType);
+
     /// <summary>Имена в кэше DNS Windows; не прочиталось — пусто.</summary>
     /// <remarks>
     /// Функция не описана в документации, но живёт в dnsapi.dll с Windows 7
-    /// и ею пользуются утилиты вроде DNSQuerySniffer. Память записей кэш
-    /// отдаёт насовсем: освобождать её нечем — на один прогон проверки это
-    /// несколько килобайт.
+    /// и ею пользуются утилиты вроде DNSQuerySniffer. Записи и их имена
+    /// освобождаются через <c>DnsFree(..., DnsFreeFlat)</c> — как в <c>DnsCache</c>.
     /// </remarks>
     public static IReadOnlyList<string> FromDnsCache()
     {
         var names = new List<string>();
+        IntPtr entry = IntPtr.Zero;
 
         try
         {
-            if (!GetCacheDataTable(out var entry))
+            if (!GetCacheDataTable(out entry))
                 return names;
 
             for (int guard = 0; entry != IntPtr.Zero && guard < 10_000; guard++)
             {
-                var cached = Marshal.PtrToStructure<CacheEntry>(entry);
-
-                if (Marshal.PtrToStringUni(cached.Name) is { Length: > 0 } name)
-                    names.Add(name);
-
+                var current = entry;
+                var cached = Marshal.PtrToStructure<CacheEntry>(current);
                 entry = cached.Next;
+
+                try
+                {
+                    if (cached.Name != IntPtr.Zero && Marshal.PtrToStringUni(cached.Name) is { Length: > 0 } name)
+                        names.Add(name);
+                }
+                finally
+                {
+                    if (cached.Name != IntPtr.Zero)
+                        DnsFree(cached.Name, FreeFlat);
+                    DnsFree(current, FreeFlat);
+                }
+            }
+
+            // Если таблица оказалась длиннее страховки — всё равно освобождаем хвост.
+            while (entry != IntPtr.Zero)
+            {
+                var current = entry;
+                var cached = Marshal.PtrToStructure<CacheEntry>(current);
+                entry = cached.Next;
+                if (cached.Name != IntPtr.Zero)
+                    DnsFree(cached.Name, FreeFlat);
+                DnsFree(current, FreeFlat);
             }
         }
         catch (Exception ex) when (ex is DllNotFoundException or EntryPointNotFoundException or AccessViolationException)

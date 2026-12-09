@@ -235,7 +235,10 @@ public static class SubscriptionPool
 
         var folder = reserveDirectory ?? DefaultReserveDirectory;
 
-        if (!force && LoadReserve(folder, url) is { } fresh
+        // Сначала проверяем mtime файла запаса, чтобы не читать и не парсить до 5 МБ
+        // текста вхолостую, когда запас заведомо старше FreshFor.
+        if (!force && IsReserveFresh(folder, url)
+            && LoadReserve(folder, url) is { } fresh
             && fresh.Info.Servers.Count > 0
             && DateTimeOffset.Now - fresh.At < FreshFor)
         {
@@ -283,28 +286,24 @@ public static class SubscriptionPool
                 : $"панель не ответила за {SubscriptionClient.DefaultTimeout.TotalSeconds:0} с";
         }
 
-        if (await ReadFallbackAsync(folder, url, cancellationToken) is { } rescued)
+        var existingReserve = LoadReserve(folder, url);
+
+        if (await ReadFallbackAsync(folder, url, existingReserve, cancellationToken) is { } rescued)
             return rescued with { Error = $"{error} — прочитана по запасному адресу поставщика" };
 
-        if (LoadReserve(folder, url) is { } reserve && reserve.Info.Servers.Count > 0)
+        if (existingReserve is { } reserve && reserve.Info.Servers.Count > 0)
             return new SubscriptionRead(reserve.Info, reserve.At, SubscriptionReadSource.Reserve, error);
 
         return new SubscriptionRead(null, null, SubscriptionReadSource.None, error);
     }
 
-    /// <summary>
-    /// Запасной адрес панели (<c>fallback-url</c>), если основной не ответил.
-    /// </summary>
-    /// <remarks>
-    /// Адрес поставщик называет заранее, в прошлом удачном ответе, — потому он
-    /// и лежит в запасе. Как в Happ: на ошибку, тишину или срок. Прочитанное
-    /// ложится в запас под основной ссылкой: в книге подписка та же, и ссылка
-    /// в ней не меняется (этим занят <c>new-url</c>). Неудача запасного не
-    /// заменяет причину основного: человеку важнее, почему не ответила его панель.
-    /// </remarks>
-    private static async Task<SubscriptionRead?> ReadFallbackAsync(string folder, string url, CancellationToken cancellationToken)
+    private static async Task<SubscriptionRead?> ReadFallbackAsync(
+        string folder,
+        string url,
+        (SubscriptionInfo Info, DateTimeOffset At)? existingReserve,
+        CancellationToken cancellationToken)
     {
-        if (LoadReserve(folder, url)?.Info.FallbackUrl is not { } fallback
+        if (existingReserve?.Info.FallbackUrl is not { } fallback
             || string.Equals(fallback, url, StringComparison.Ordinal))
             return null;
 
@@ -554,6 +553,28 @@ public static class SubscriptionPool
             }
         }
 
+        // Убираем осиротевшие .meta и временные *.tmp, оставшиеся после аварийного завершения.
+        foreach (var meta in Directory.GetFiles(folder, "*.txt.meta"))
+        {
+            var bodyName = Path.GetFileName(meta)[..^".meta".Length];
+            if (keep.Contains(bodyName))
+                continue;
+
+            try { File.Delete(meta); }
+            catch (Exception) { }
+        }
+
+        var staleCutoff = DateTime.UtcNow - TimeSpan.FromMinutes(10);
+        foreach (var tmp in Directory.GetFiles(folder, "*.tmp"))
+        {
+            try
+            {
+                if (File.GetLastWriteTimeUtc(tmp) < staleCutoff)
+                    File.Delete(tmp);
+            }
+            catch (Exception) { }
+        }
+
         return removed;
     }
 
@@ -681,6 +702,19 @@ public static class SubscriptionPool
             return null;
 
         return force || now - kept.At >= FreshFor ? kept : null;
+    }
+
+    private static bool IsReserveFresh(string folder, string url)
+    {
+        try
+        {
+            var path = ReservePath(folder, url);
+            return File.Exists(path) && DateTimeOffset.Now - new DateTimeOffset(File.GetLastWriteTime(path)) < FreshFor;
+        }
+        catch (Exception)
+        {
+            return false;
+        }
     }
 
     private static (SubscriptionInfo Info, DateTimeOffset At)? LoadReserve(string folder, string url)

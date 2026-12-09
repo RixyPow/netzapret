@@ -25,7 +25,9 @@ public sealed class RuleEngine
     public RuleEngine(RuleSet ruleSet)
     {
         _ruleSet = ruleSet;
-        _hasDomainRules = ruleSet.Rules.Any(r => r.Match == MatchKind.Domain);
+        _hasDomainRules = ruleSet.Rules.Any(r =>
+            r.Match == MatchKind.Domain
+            || (r.Match == MatchKind.HostList && r.HostListDomains.Count > 0));
     }
 
     public RuleSet RuleSet => _ruleSet;
@@ -184,11 +186,16 @@ public sealed class RuleEngine
 
         foreach (var rule in _ruleSet.Rules)
         {
-            if (rule.Match == MatchKind.Domain && connection.Hostname is null)
+            if (connection.Hostname is null
+                && (rule.Match == MatchKind.Domain
+                    || (rule.Match == MatchKind.HostList && rule.HostListDomains.Count > 0 && rule.HostListCidrs.Count == 0)))
             {
                 sawUnevaluableDomain = true;
                 continue;
             }
+
+            if (connection.Hostname is null && rule.Match == MatchKind.HostList && rule.HostListDomains.Count > 0)
+                sawUnevaluableDomain = true;
 
             if (rule.Match == MatchKind.HostList && hostSuffixes is null && connection.Hostname is { } host)
                 hostSuffixes = RoutingRule.BuildHostSuffixes(host);

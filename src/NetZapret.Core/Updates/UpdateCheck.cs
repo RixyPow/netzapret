@@ -211,8 +211,12 @@ public static class UpdateCheck
                 if (name is null || !name.EndsWith(".zip", StringComparison.OrdinalIgnoreCase))
                     continue;
 
-                url = asset.TryGetProperty("browser_download_url", out var u) ? u.GetString() ?? string.Empty : string.Empty;
-                size = asset.TryGetProperty("size", out var s) ? s.GetInt64() : 0;
+                url = asset.TryGetProperty("browser_download_url", out var u) && u.ValueKind == JsonValueKind.String
+                    ? u.GetString() ?? string.Empty
+                    : string.Empty;
+                size = asset.TryGetProperty("size", out var s) && s.ValueKind == JsonValueKind.Number && s.TryGetInt64(out var parsedSize)
+                    ? parsedSize
+                    : 0;
                 sha256 = Sha256(asset.TryGetProperty("digest", out var d) && d.ValueKind == JsonValueKind.String ? d.GetString() : null);
                 break;
             }
@@ -336,14 +340,22 @@ public static class UpdateCheck
         return byLabel != 0 ? byLabel : a.Step.CompareTo(b.Step);
     }
 
-    /// <summary>Приводит «v0.3.2» и «0.3.2.0» к виду, понятному разбору.</summary>
+    /// <summary>Приводит «v0.3.2», «1.8» и «0.3.2.0» к 4-компонентному виду, чтобы Version не путал -1 и 0.</summary>
     private static string Normalise(string value)
     {
         var trimmed = value.Trim().TrimStart('v', 'V');
         var parts = trimmed.Split('.', StringSplitOptions.RemoveEmptyEntries);
 
-        // Version требует минимум двух чисел; одиночное «1» им не является.
-        return parts.Length >= 2 ? string.Join('.', parts.Take(4)) : trimmed + ".0";
+        if (parts.Length == 0)
+            return trimmed;
+
+        // В .NET Version(1, 8) имеет Build=-1, Revision=-1 и считается МЕНЬШЕ Version(1, 8, 0).
+        // Добиваем нулями до 4 компонент, чтобы «1.8» и «1.8.0» сравнивались как равные.
+        var padded = new string[4];
+        for (int i = 0; i < 4; i++)
+            padded[i] = i < parts.Length ? parts[i] : "0";
+
+        return string.Join('.', padded);
     }
 
     /// <summary>Версия, которая работает прямо сейчас.</summary>

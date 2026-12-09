@@ -22,7 +22,7 @@ public static class LogSecrets
 {
     /// <summary>Ссылки прокси целиком: в них ключ стоит до адреса.</summary>
     private static readonly Regex ProxyLink = new(
-        @"\b(?:vless|vmess|trojan|ss|ssr|hysteria2?|hy2|tuic|wireguard|wg|socks(?:4a?|5h?)?|anytls|naive\+https|molt)://\S+",
+        @"\b(?:vless|vmess|trojan|ss|ssr|hysteria2?|hy2|tuic|wireguard|wg|vpn|socks(?:4a?|5h?)?|anytls|naive\+https|molt)://\S+",
         RegexOptions.Compiled | RegexOptions.IgnoreCase);
 
     /// <summary>Учётные данные в HTTP(S)-ссылке (user:pass@host) — имя узла сохраняется.</summary>

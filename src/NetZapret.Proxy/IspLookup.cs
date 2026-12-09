@@ -68,6 +68,12 @@ public static class IspLookup
         var token = budget.Token;
 
         var nic = DnsSurvey.PhysicalInterface();
+
+        // Если наш TUN активен, а физического адаптера с маршрутом не нашлось,
+        // непривязанный сокет ушёл бы внутрь VPN и вернул бы ASN/IP сервера подписки.
+        if (nic is null && Core.PhysicalNetwork.TunnelActive())
+            return (null, "не определён (нет физического адаптера мимо туннеля)");
+
         var ip = await DiscoverDirectIpv4Async(nic, token).ConfigureAwait(false);
 
         if (ip is null)
@@ -231,6 +237,7 @@ public static class IspLookup
                 using var handler = new SocketsHttpHandler
                 {
                     UseProxy = false,
+                    AllowAutoRedirect = false,
                     ConnectTimeout = EndpointTimeout,
                     ConnectCallback = async (context, ct) =>
                     {
@@ -252,11 +259,11 @@ public static class IspLookup
                 using var http = new HttpClient(handler) { Timeout = EndpointTimeout };
                 http.DefaultRequestHeaders.UserAgent.ParseAdd("NetZapret");
 
-                using var response = await http.GetAsync($"https://{host}{path}", step.Token).ConfigureAwait(false);
+                using var response = await http.GetAsync($"https://{host}{path}", HttpCompletionOption.ResponseHeadersRead, step.Token).ConfigureAwait(false);
                 if (!response.IsSuccessStatusCode)
                     continue;
 
-                var body = await response.Content.ReadAsStringAsync(step.Token).ConfigureAwait(false);
+                var body = await ReadBodyCappedAsync(response.Content, 4096, step.Token).ConfigureAwait(false);
                 if (ParsePublicIpv4(body) is { } ip)
                     return ip;
             }
@@ -267,5 +274,26 @@ public static class IspLookup
         }
 
         return null;
+    }
+
+    private static async Task<string> ReadBodyCappedAsync(HttpContent content, int maxBytes, CancellationToken cancellationToken)
+    {
+        await using var stream = await content.ReadAsStreamAsync(cancellationToken).ConfigureAwait(false);
+        using var buffer = new MemoryStream(Math.Min(maxBytes, 1024));
+        var chunk = new byte[1024];
+        int total = 0;
+
+        while (total < maxBytes)
+        {
+            int toRead = Math.Min(chunk.Length, maxBytes - total);
+            int got = await stream.ReadAsync(chunk.AsMemory(0, toRead), cancellationToken).ConfigureAwait(false);
+            if (got == 0)
+                break;
+
+            buffer.Write(chunk, 0, got);
+            total += got;
+        }
+
+        return Encoding.UTF8.GetString(buffer.GetBuffer(), 0, (int)buffer.Length);
     }
 }

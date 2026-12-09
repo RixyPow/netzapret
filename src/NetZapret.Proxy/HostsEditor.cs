@@ -1388,7 +1388,6 @@ public static class HostsEditor
         {
             var target = path ?? HostsFile.DefaultPath;
             var content = File.ReadAllLines(target).ToList();
-            var backup = Backup(target);
 
             var entries = ParseLines(content).ToDictionary(e => e.Line);
             int changed = 0;
@@ -1418,6 +1417,10 @@ public static class HostsEditor
                 content.Insert(group.Key + 1, Format(enabled, entry.Address, picked, entry.Note));
             }
 
+            if (changed == 0)
+                return (string.Empty, 0);
+
+            var backup = Backup(target);
             Write(target, content);
             return (backup, changed);
         }

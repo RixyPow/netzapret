@@ -31,12 +31,16 @@ public static class DomainInput
         if (scheme >= 0)
             raw = raw[(scheme + 3)..];
 
-        raw = raw.Split('/')[0].Split('?')[0].TrimStart('*', '.');
+        raw = raw.Split('/')[0].Split('?')[0].Split('#')[0].TrimStart('*', '.');
 
         // Порт в ссылке — не часть имени.
         int colon = raw.LastIndexOf(':');
         if (colon > 0 && raw[(colon + 1)..].All(char.IsDigit))
             raw = raw[..colon];
+
+        // Проверяем и после снятия схемы/пути/порта: ссылка вида «http://1.2.3.4:8080/» — адрес, не домен.
+        if (AddressInput.Normalize(raw) is not null)
+            return null;
 
         if (raw.Length == 0 || !raw.Contains('.') || raw.EndsWith('.') || raw.Any(char.IsWhiteSpace))
             return null;
