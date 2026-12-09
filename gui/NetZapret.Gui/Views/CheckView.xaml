@@ -3,6 +3,7 @@
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              xmlns:sys="clr-namespace:System;assembly=mscorlib"
              xmlns:gui="clr-namespace:NetZapret.Gui"
+             xmlns:views="clr-namespace:NetZapret.Gui.Views"
              Background="{DynamicResource Chrome}">
 
     <!--
@@ -584,30 +585,22 @@
                                         HorizontalAlignment="Left" Margin="0,8,0,0" Visibility="{Binding RevealShown}" />
                             </StackPanel>
 
-                            <!-- Стадии — плитками по две: столбиком они занимали полпанели. -->
-                            <TextBlock Text="Стадии" Style="{StaticResource PanelHead}" />
-                            <ItemsControl ItemsSource="{Binding Stages}" Margin="-4,0,-4,0">
-                                <ItemsControl.ItemsPanel>
-                                    <ItemsPanelTemplate>
-                                        <UniformGrid Columns="2" />
-                                    </ItemsPanelTemplate>
-                                </ItemsControl.ItemsPanel>
-                                <ItemsControl.ItemTemplate>
-                                    <DataTemplate>
-                                        <Border Margin="4" CornerRadius="10" Padding="12,8" Background="{DynamicResource Raised}"
-                                                ToolTip="{Binding Value, Mode=OneTime}">
-                                            <StackPanel>
-                                                <StackPanel Orientation="Horizontal">
-                                                    <Ellipse Width="8" Height="8" Fill="{Binding Ink, Mode=OneTime}" Margin="0,0,8,0" VerticalAlignment="Center" />
-                                                    <TextBlock Text="{Binding Name, Mode=OneTime}" FontWeight="SemiBold" />
-                                                </StackPanel>
-                                                <TextBlock Text="{Binding Value, Mode=OneTime}" Style="{StaticResource Caption}" Margin="16,3,0,0"
-                                                           TextTrimming="CharacterEllipsis" />
-                                            </StackPanel>
-                                        </Border>
-                                    </DataTemplate>
-                                </ItemsControl.ItemTemplate>
-                            </ItemsControl>
+                            <!-- Цепочка стадий соединения: DNS → TCP → TLS → Данные → HTTP (+ боковые Порт 80 / QUIC). -->
+                            <Grid Margin="0,18,0,8">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="Auto" />
+                                    <ColumnDefinition Width="Auto" />
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="Auto" />
+                                </Grid.ColumnDefinitions>
+                                <TextBlock Text="Стадии" FontWeight="SemiBold" VerticalAlignment="Center" />
+                                <ContentControl Grid.Column="1" Style="{StaticResource Info}" Margin="2,0,0,0"
+                                                Content="Путь соединения по шагам: DNS — адрес сайта, TCP — связь на порту 443, TLS — рукопожатие, Данные — передача ответа, HTTP — ответ самого сайта. На каком шаге встало — тем и лечится." />
+                                <Button Grid.Column="3" Style="{StaticResource IconGhost}" Content="&#xE82D;"
+                                        FontSize="13" Padding="6,4" MinWidth="28" VerticalAlignment="Center"
+                                        Click="OnWikiBasics" ToolTip="Справка вики: как устроены блокировки и обход" />
+                            </Grid>
+                            <views:StageChain Report="{Binding Report}" />
 
                             <!-- Подробности — таблицей: подпись слева, значение справа, строки через черту. -->
                             <TextBlock Text="Подробности" Style="{StaticResource PanelHead}" />

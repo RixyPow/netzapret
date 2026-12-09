@@ -35,6 +35,8 @@ public partial class FixProgress : UserControl
     {
         _rows.Clear();
         _recipesRow = null;
+        Chain.Report = null;
+        ChainBox.Visibility = Visibility.Collapsed;
 
         Visibility = Visibility.Visible;
         Plate.Visibility = Visibility.Collapsed;
@@ -48,6 +50,12 @@ public partial class FixProgress : UserControl
     /// <summary>Строка на опробованный шаг; рецепты — под общим заголовком с отступом.</summary>
     public void Add(SiteFixStep step)
     {
+        if (step.Report is { } report)
+        {
+            Chain.Report = report;
+            ChainBox.Visibility = Visibility.Visible;
+        }
+
         bool skipped = step.Detail.StartsWith("не пробовал", StringComparison.Ordinal);
 
         if (step.Try == RouteTry.Recipes && step.Recipe is not null)
@@ -102,6 +110,16 @@ public partial class FixProgress : UserControl
         {
             foreach (var step in steps)
                 Add(step);
+        }
+        else if (ChainBox.Visibility != Visibility.Visible)
+        {
+            var report = steps.LastOrDefault(s => s.Report is not null)?.Report;
+
+            if (report is not null)
+            {
+                Chain.Report = report;
+                ChainBox.Visibility = Visibility.Visible;
+            }
         }
     }
 

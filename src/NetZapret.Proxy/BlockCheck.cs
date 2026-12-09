@@ -344,6 +344,9 @@ public sealed record ProbeOutcome
 
     public string? Detail { get; init; }
 
+    /// <summary>Код ответа HTTP (200, 403, 451…), если его успели прочитать; у прочих стадий — <c>null</c>.</summary>
+    public int? StatusCode { get; init; }
+
     /// <summary>
     /// Сколько байт ответа пришло, пока стадия шла; у стадий без передачи — <c>null</c>.
     /// </summary>
@@ -580,6 +583,12 @@ public sealed record TargetReport
 
     /// <summary>Открыт по всем меркам, но видна только проверка на робота.</summary>
     public bool BehindBotWall => Kind == BlockKind.None && Data.BotWall;
+
+    /// <summary>
+    /// Цепочка прохождения соединения по шагам: DNS → TCP → TLS → Данные → HTTP
+    /// (плюс боковые пробы Порт 80 и QUIC, если они выполнялись).
+    /// </summary>
+    public IReadOnlyList<ProbeStage> Stages() => ProbeChain.Of(this);
 
     public string Describe() => Kind switch
     {
@@ -2828,6 +2837,7 @@ public static class BlockCheck
                         ? $"вместо сайта — проверка на робота, {total} Б: саму страницу проба не видит"
                         : promised is { } size ? $"{total} из {size} Б" : $"{total} Б",
                 Received = total,
+                StatusCode = status,
                 Moved = moved,
                 Assets = assets,
                 BotWall = wall,

@@ -129,8 +129,6 @@ public sealed class CheckRow : INotifyPropertyChanged
     /// <summary>Что выяснилось — фразой для панели.</summary>
     public required string Explain { get; init; }
 
-    public required IReadOnlyList<DotLine> Stages { get; init; }
-
     public DateTime Checked { get; init; } = DateTime.Now;
 
     private BitmapSource? _icon;
@@ -1348,7 +1346,6 @@ public partial class CheckView : UserControl
             Network = report.Tunnelled ? "—" : _owners.Of(report.Answered ?? report.Addresses.FirstOrDefault()) ?? "—",
             Brief = report.Brief() ?? "—",
             Explain = Sentence(report),
-            Stages = Stages(report),
         };
     }
 
@@ -1426,37 +1423,6 @@ public partial class CheckView : UserControl
         // с объяснением, оно терялось в конце длинного абзаца (владелец 27.10).
         return char.ToUpperInvariant(said[0]) + said[1..]
             + (why is { Length: > 0 } ? ": " + why.TrimEnd('.') : string.Empty) + ".";
-    }
-
-    /// <summary>Стадии замера — точкой и словами.</summary>
-    private List<DotLine> Stages(TargetReport report)
-    {
-        var lines = new List<DotLine>
-        {
-            Stage("TCP", report.Tcp, report.Tcp.Describe()),
-            Stage("TLS", report.Tls, report.DescribeTls()),
-        };
-
-        // Порт 80 спрашивается, только когда не встал 443 (BlockCheck.HttpAsync).
-        if (report.Http.Detail is not null || report.Http.Ok)
-            lines.Add(Stage("Порт 80", report.Http, report.Http.Describe()));
-
-        lines.Add(Stage("Данные", report.Data, report.DescribeData()));
-
-        if (report.Quic is { } quic)
-            lines.Add(Stage("QUIC", quic, quic.Ok ? "ок" : "молчит"));
-
-        return lines;
-    }
-
-    private DotLine Stage(string name, ProbeOutcome outcome, string word)
-    {
-        var ink = outcome.Ok ? "Accent" : outcome.Detail is null && !outcome.Started ? "Faint" : "Danger";
-        var value = outcome.Ok
-            ? (outcome.Elapsed > TimeSpan.Zero ? $"{word} · {Ms(outcome.Elapsed)}" : word)
-            : outcome.Detail is { Length: > 0 } detail ? $"{word} — {detail}" : word;
-
-        return new DotLine(name, value, (Brush)FindResource(ink));
     }
 
     /// <summary>Строка с пометкой про путь и про десинк — для сохраняемого отчёта.</summary>
@@ -2328,6 +2294,8 @@ public partial class CheckView : UserControl
     }
 
     private void OnPanelClose(object sender, RoutedEventArgs e) => Rows.SelectedItem = null;
+
+    private void OnWikiBasics(object sender, RoutedEventArgs e) => ShellOpen.Open(About.WikiBasics);
 
     /// <summary>Панель: выбранное имя целиком, а без выбора — итог прогона.</summary>
     internal void ShowPanel(CheckRow? row)

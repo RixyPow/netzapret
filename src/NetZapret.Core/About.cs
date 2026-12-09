@@ -28,6 +28,10 @@ public static class About
 
     public const string Wiki = "https://github.com/" + Author + "/netzapret-wiki";
 
+    /// <summary>Вводная статья вики: как открывается сайт, виды блокировок и чем лечится каждый.</summary>
+    public static readonly string WikiBasics =
+        Wiki + "/blob/master/" + Uri.EscapeDataString("Как устроены блокировки и обход.md");
+
     public const string Issues = Repository + "/issues";
 
     public const string Discussions = Repository + "/discussions";

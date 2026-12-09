@@ -1,0 +1,68 @@
+<UserControl x:Class="NetZapret.Gui.Views.StageChain"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             Visibility="Collapsed">
+
+    <!--
+        Цепочка прохождения соединения: DNS → TCP → TLS → Данные → HTTP
+        (и отдельной лентой боковые пробы Порт 80 / QUIC, если выполнялись).
+        Общий контрол для панели имени в «Проверке блокировок» и для
+        «Сайт не открывается?» / «Автоподбора» (FixProgress).
+        Отступы капсулы 8+8=16 и 4+4=8 — кратны 4 для целых пикселей при 125 %
+        (BorderThicknessTests), рамка 1,5.
+    -->
+    <UserControl.Resources>
+        <DataTemplate x:Key="StageChipTemplate">
+            <StackPanel Orientation="Horizontal" Margin="0,2,0,2" VerticalAlignment="Center">
+                <TextBlock Text="→" Foreground="{DynamicResource Faint}" FontSize="12"
+                           Margin="4,0,4,0" VerticalAlignment="Center"
+                           Visibility="{Binding ArrowShown, Mode=OneTime}" />
+                <Border CornerRadius="8" Padding="8,4" BorderThickness="1.5"
+                        Background="{Binding Background, Mode=OneTime}"
+                        BorderBrush="{Binding Border, Mode=OneTime}"
+                        ToolTip="{Binding Tip, Mode=OneTime}">
+                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                        <TextBlock Text="{Binding Glyph, Mode=OneTime}"
+                                   FontFamily="{StaticResource IconFont}" FontSize="11"
+                                   Foreground="{Binding GlyphInk, Mode=OneTime}"
+                                   Margin="0,1,5,0" VerticalAlignment="Center"
+                                   Visibility="{Binding GlyphShown, Mode=OneTime}" />
+                        <TextBlock Text="{Binding Name, Mode=OneTime}"
+                                   FontSize="12.5" FontWeight="SemiBold"
+                                   Foreground="{Binding NameInk, Mode=OneTime}"
+                                   VerticalAlignment="Center" />
+                        <TextBlock Text="{Binding Short, Mode=OneTime}"
+                                   FontSize="12"
+                                   Foreground="{Binding ShortInk, Mode=OneTime}"
+                                   Margin="5,0,0,0" VerticalAlignment="Center"
+                                   Visibility="{Binding ShortShown, Mode=OneTime}" />
+                    </StackPanel>
+                </Border>
+            </StackPanel>
+        </DataTemplate>
+    </UserControl.Resources>
+
+    <StackPanel>
+        <ItemsControl x:Name="MainChain" ItemTemplate="{StaticResource StageChipTemplate}" Focusable="False">
+            <ItemsControl.ItemsPanel>
+                <ItemsPanelTemplate>
+                    <WrapPanel Orientation="Horizontal" />
+                </ItemsPanelTemplate>
+            </ItemsControl.ItemsPanel>
+        </ItemsControl>
+
+        <ItemsControl x:Name="SideChain" ItemTemplate="{StaticResource StageChipTemplate}" Focusable="False"
+                      Margin="0,4,0,0" Visibility="Collapsed">
+            <ItemsControl.ItemsPanel>
+                <ItemsPanelTemplate>
+                    <WrapPanel Orientation="Horizontal" />
+                </ItemsPanelTemplate>
+            </ItemsControl.ItemsPanel>
+            <ItemsControl.ItemContainerStyle>
+                <Style TargetType="ContentPresenter">
+                    <Setter Property="Margin" Value="0,0,6,0" />
+                </Style>
+            </ItemsControl.ItemContainerStyle>
+        </ItemsControl>
+    </StackPanel>
+</UserControl>

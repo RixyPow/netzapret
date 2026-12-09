@@ -10,7 +10,14 @@ namespace NetZapret.Supervisor;
 /// <summary>Один опробованный путь и чем он кончился.</summary>
 /// <param name="Try">Что пробовали (<see cref="RouteTry"/>); <c>null</c> — проверка «как есть».</param>
 /// <param name="Recipe">Рецепт каталога — у шага с рецептом.</param>
-public sealed record SiteFixStep(string Path, bool Works, string Detail, RouteTry? Try = null, string? Recipe = null);
+/// <param name="Report">Полный отчёт пробы «как есть» — чтобы показать цепочку стадий, на какой ступени встало соединение.</param>
+public sealed record SiteFixStep(
+    string Path,
+    bool Works,
+    string Detail,
+    RouteTry? Try = null,
+    string? Recipe = null,
+    TargetReport? Report = null);
 
 /// <summary>Итог «Сайт не открывается».</summary>
 /// <param name="Applied">Какой маршрут записан; <c>null</c> — ничего не менялось.</param>
@@ -234,7 +241,7 @@ public static class SiteFixer
         // Как есть — она же и называет симптом.
         progress?.Report($"Проверяю {host} как есть…");
         var now = await BlockCheck.CheckAsync(host, null, cancellationToken, throughTunnel: route == RoutingMode.Proxy);
-        steps.Add(new($"как есть ({Word(route)})", now.Opens, Said(now)));
+        steps.Add(new($"как есть ({Word(route)})", now.Opens, Said(now), Report: now));
 
         // Мёртвый пин в hosts — снять и мерить заново: пока он стоит, ни рецепт,
         // ни VPN до имени не доходят (см. DeadPin).
@@ -253,7 +260,7 @@ public static class SiteFixer
 
             progress?.Report($"Снял пин, проверяю {host} заново…");
             now = await BlockCheck.CheckAsync(host, null, cancellationToken, throughTunnel: route == RoutingMode.Proxy);
-            steps.Add(new($"как есть без пина ({Word(route)})", now.Opens, Said(now)));
+            steps.Add(new($"как есть без пина ({Word(route)})", now.Opens, Said(now), Report: now));
 
             if (now.Kind == BlockKind.None)
             {
