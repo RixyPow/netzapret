@@ -474,16 +474,6 @@ public partial class SubscriptionAddWindow : Window
     }
 
     /// <summary>«1 ключ, 2 ключа, 5 ключей».</summary>
-    private static string Count(int n, string one, string few, string many)
-    {
-        int tens = n % 100;
-        int last = n % 10;
-
-        var word = tens is >= 11 and <= 14 ? many
-            : last == 1 ? one
-            : last is >= 2 and <= 4 ? few
-            : many;
-
-        return $"{n} {word}";
-    }
+    private static string Count(int n, string one, string few, string many) =>
+        Core.Ru.Count(n, one, few, many);
 }

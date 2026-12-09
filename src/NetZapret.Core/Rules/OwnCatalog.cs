@@ -262,12 +262,7 @@ public sealed class OwnCatalog
                 text.AppendLine($"      - {address}");
         }
 
-        var directory = System.IO.Path.GetDirectoryName(path);
-
-        if (!string.IsNullOrEmpty(directory))
-            Directory.CreateDirectory(directory);
-
-        File.WriteAllText(path, text.ToString().Replace("\r\n", "\n"), new System.Text.UTF8Encoding(false));
+        AtomicFile.WriteAllText(path, text.ToString().Replace("\r\n", "\n"));
 
         static string Quote(string value) => "\"" + value.Replace("\\", "\\\\").Replace("\"", "\\\"") + "\"";
     }

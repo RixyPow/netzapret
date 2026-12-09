@@ -857,7 +857,11 @@ internal static class TunnelConfig
             }
 
             if (exit.BypassHosts is not null)
-                AddBypassHosts(exit.BypassHosts, ips, domains);
+            {
+                var (splitIps, splitDomains) = CustomDnsResolvers.SplitBypassHosts(exit.BypassHosts);
+                ips.AddRange(splitIps);
+                domains.AddRange(splitDomains);
+            }
         }
 
         return new MappedModExits(
@@ -1006,7 +1010,9 @@ internal static class TunnelConfig
                     processes.Add(proc.Trim());
             }
 
-            AddBypassHosts(effective.CustomBypassHosts, ips, domains);
+            var (protoIps, protoDomains) = CustomDnsResolvers.SplitBypassHosts(effective.CustomBypassHosts);
+            ips.AddRange(protoIps);
+            domains.AddRange(protoDomains);
 
             if (!string.IsNullOrWhiteSpace(effective.CustomRawKey))
             {
@@ -1056,65 +1062,6 @@ internal static class TunnelConfig
         }
 
         return start;
-    }
-
-    private static void AddBypassHosts(IEnumerable<string> hosts, List<string> ips, List<string> domains)
-    {
-        foreach (var raw in hosts)
-        {
-            if (string.IsNullOrWhiteSpace(raw))
-                continue;
-
-            var candidate = raw.Trim();
-
-            if (candidate.Contains("://", StringComparison.Ordinal)
-                && Uri.TryCreate(candidate, UriKind.Absolute, out var uri)
-                && !string.IsNullOrWhiteSpace(uri.Host))
-            {
-                candidate = uri.Host.Trim('[', ']');
-            }
-
-            if (IsIpOrCidr(candidate))
-            {
-                ips.Add(candidate);
-            }
-            else if (IsValidDomain(candidate))
-            {
-                domains.Add(candidate);
-            }
-        }
-    }
-
-    private static bool IsIpOrCidr(string candidate)
-    {
-        int slash = candidate.IndexOf('/');
-        if (slash >= 0)
-        {
-            var host = candidate[..slash].Trim();
-            var prefixText = candidate[(slash + 1)..].Trim();
-            if (!IPAddress.TryParse(host, out var ip) || !int.TryParse(prefixText, out int prefix))
-                return false;
-
-            int max = ip.AddressFamily == AddressFamily.InterNetworkV6 ? 128 : 32;
-            return prefix >= 0 && prefix <= max;
-        }
-
-        return IPAddress.TryParse(candidate, out _);
-    }
-
-    private static bool IsValidDomain(string candidate)
-    {
-        var clean = candidate.TrimEnd('.');
-        if (clean.Length is < 3 or > 253 || !clean.Contains('.'))
-            return false;
-
-        foreach (char c in clean)
-        {
-            if (char.IsWhiteSpace(c) || c is '/' or '\\' or ':' or '?' or '#' or '@')
-                return false;
-        }
-
-        return true;
     }
 
     internal sealed record ResolvedModDns(

@@ -440,7 +440,7 @@ public static class Doctor
     private static IReadOnlyList<DoctorCheck> Engines()
     {
         var lines = new List<DoctorCheck>();
-        var singBox = Path.Combine(AppContext.BaseDirectory, "engines", "sing-box", "sing-box.exe");
+        var singBox = SingBoxExecutable.Shipped();
 
         if (File.Exists(singBox))
         {
@@ -860,33 +860,20 @@ public static class Doctor
 
             var strays = new List<string>();
             bool anySingBox = false;
+            var watched = new HashSet<string>(
+                ["sing-box", "winws2", "winws", "dnscrypt-proxy", "tg-ws-proxy"],
+                StringComparer.OrdinalIgnoreCase);
 
-            foreach (var name in new[] { "sing-box", "winws2", "winws", "dnscrypt-proxy", "tg-ws-proxy" })
+            foreach (var p in ProcessSnapshot.List())
             {
-                var processes = System.Diagnostics.Process.GetProcessesByName(name);
-                try
-                {
-                    if (name == "sing-box" && processes.Length > 0)
-                        anySingBox = true;
+                if (!watched.Contains(p.Name))
+                    continue;
 
-                    foreach (var p in processes)
-                    {
-                        try
-                        {
-                            if (!ours.Contains(p.Id))
-                                strays.Add($"{p.ProcessName} (PID {p.Id})");
-                        }
-                        catch (Exception ex) when (ex is InvalidOperationException or System.ComponentModel.Win32Exception)
-                        {
-                            // Процесс завершился во время перечисления.
-                        }
-                    }
-                }
-                finally
-                {
-                    foreach (var p in processes)
-                        p.Dispose();
-                }
+                if (p.Name.Equals("sing-box", StringComparison.OrdinalIgnoreCase))
+                    anySingBox = true;
+
+                if (!ours.Contains(p.Id))
+                    strays.Add($"{p.Name} (PID {p.Id})");
             }
 
             if (strays.Count == 0)

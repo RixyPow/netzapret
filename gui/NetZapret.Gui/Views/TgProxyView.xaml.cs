@@ -614,22 +614,9 @@ public partial class TgProxyView : UserControl
                 : domains.Count == 1 ? $"Свой воркер: {domains[0]}." : $"Своих воркеров: {domains.Count}.");
     }
 
-    private void OnWorkerGuide(object sender, RoutedEventArgs e) => _ = Task.Run(() =>
-    {
-        try
-        {
-            Process.Start(new ProcessStartInfo { FileName = TgWsProxy.WorkerGuideUrl, UseShellExecute = true })?.Dispose();
-        }
-        catch (Exception ex)
-        {
-            var msg = "Не удалось открыть инструкцию: " + ex.GetBaseException().Message;
-            _ = Dispatcher.BeginInvoke(() =>
-            {
-                if (IsLoaded)
-                    Status.Text = msg;
-            });
-        }
-    });
+    private void OnWorkerGuide(object sender, RoutedEventArgs e) =>
+        ShellOpen.Open(TgWsProxy.WorkerGuideUrl, this,
+            ex => Status.Text = "Не удалось открыть инструкцию: " + ex.GetBaseException().Message);
 
     /// <summary>
     /// Пишет пути и применяет их: прокси окна перезапускается сразу, прокси
@@ -708,21 +695,8 @@ public partial class TgProxyView : UserControl
         Status.Text = "Ссылка отправлена Telegram — подтвердите подключение в нём.";
 
         // Запуск tg:// через ShellExecuteExW — в фоне: по логу сторожа он держал поток окна до 1,8 с.
-        _ = Task.Run(() =>
-        {
-            try
-            {
-                Process.Start(new ProcessStartInfo { FileName = link, UseShellExecute = true })?.Dispose();
-            }
-            catch (Exception)
-            {
-                _ = Dispatcher.BeginInvoke(() =>
-                {
-                    if (IsLoaded)
-                        Status.Text = "Telegram не открыл ссылку — скопируйте её и нажмите в «Избранном».";
-                });
-            }
-        });
+        ShellOpen.Open(link, this,
+            _ => Status.Text = "Telegram не открыл ссылку — скопируйте её и нажмите в «Избранном».");
     }
 
     private void OnCopy(object sender, RoutedEventArgs e)

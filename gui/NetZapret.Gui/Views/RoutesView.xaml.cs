@@ -560,20 +560,7 @@ public sealed record ServiceRow(string Name, IReadOnlyList<PartRow> Parts) : INo
             ? Parts[0].Color
             : (Brush)Application.Current.FindResource("Muted");
 
-    private static string Ending(int count)
-    {
-        int tail = count % 100;
-
-        if (tail is >= 11 and <= 14)
-            return "маршрутов";
-
-        return (count % 10) switch
-        {
-            1 => "маршрут",
-            2 or 3 or 4 => "маршрута",
-            _ => "маршрутов",
-        };
-    }
+    private static string Ending(int count) => Ru.Plural(count, "маршрут", "маршрута", "маршрутов");
 }
 
 /// <summary>Своё доменное правило.</summary>
@@ -2060,8 +2047,7 @@ public partial class RoutesView : UserControl
     }
 
     /// <summary>«в 1 сервисе», «в 21 сервисе», иначе «сервисах».</summary>
-    private static string InServices(int count) =>
-        count % 10 == 1 && count % 100 != 11 ? "сервисе" : "сервисах";
+    private static string InServices(int count) => Ru.Plural(count, "сервисе", "сервисах", "сервисах");
 
     private static string RouteWords(int route) => route switch
     {
@@ -2234,21 +2220,7 @@ public partial class RoutesView : UserControl
             Reload();
 
             if (ListFile(path) is { } full)
-            {
-                _ = Task.Run(() =>
-                {
-                    try
-                    {
-                        System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("notepad.exe", $"\"{full}\"")
-                        {
-                            UseShellExecute = true,
-                        })?.Dispose();
-                    }
-                    catch (Exception)
-                    {
-                    }
-                });
-            }
+                ShellOpen.OpenInNotepad(full);
 
             Status.Text = $"Заведён список «{name}» с {domain}. Допишите {(address ? "адреса, подсети или имена" : "имена")} и сохраните — "
                 + "применится при следующем запуске движков.";
@@ -2300,18 +2272,8 @@ public partial class RoutesView : UserControl
     }
 
     /// <summary>«1 домен», «3 домена», «12 доменов».</summary>
-    private static string Count(int n, string one, string few, string many)
-    {
-        int tens = n % 100;
-        int last = n % 10;
-
-        var word = tens is >= 11 and <= 14 ? many
-            : last == 1 ? one
-            : last is >= 2 and <= 4 ? few
-            : many;
-
-        return $"{n} {word}";
-    }
+    private static string Count(int n, string one, string few, string many) =>
+        Ru.Count(n, one, few, many);
 
     /// <summary>Файл списка, если он лежит на диске; <c>null</c> — открывать нечего.</summary>
     /// <remarks>
@@ -2366,25 +2328,8 @@ public partial class RoutesView : UserControl
             + "раздел покажет её, когда откроете его заново.";
 
         // Запуск через ShellExecuteExW в фоне: по логу сторожа он держал поток окна до 1,9 с.
-        _ = Task.Run(() =>
-        {
-            try
-            {
-                System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("notepad.exe", $"\"{path}\"")
-                {
-                    UseShellExecute = true,
-                })?.Dispose();
-            }
-            catch (Exception ex)
-            {
-                var msg = "Не удалось открыть список: " + ex.GetBaseException().Message;
-                _ = Dispatcher.BeginInvoke(() =>
-                {
-                    if (IsLoaded)
-                        Status.Text = msg;
-                });
-            }
-        });
+        ShellOpen.OpenInNotepad(path, this,
+            ex => Status.Text = "Не удалось открыть список: " + ex.GetBaseException().Message);
     }
 
     /// <summary>
@@ -2463,16 +2408,8 @@ public partial class RoutesView : UserControl
         menu.IsOpen = true;
     }
 
-    private static MenuItem MenuEntry(string glyph, string text, Action act)
-    {
-        var icon = new TextBlock { Text = glyph, FontSize = 14, VerticalAlignment = VerticalAlignment.Center };
-        icon.SetResourceReference(TextBlock.FontFamilyProperty, "IconFont");
-
-        var item = new MenuItem { Header = text, Icon = icon };
-        item.Click += (_, _) => act();
-
-        return item;
-    }
+    private static MenuItem MenuEntry(string glyph, string text, Action act) =>
+        ContextMenuItems.Entry(glyph, text, act);
 
     private void PickRunningProgram()
     {

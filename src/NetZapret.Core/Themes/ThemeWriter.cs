@@ -174,7 +174,7 @@ public static class ThemeWriter
 
         var text = json.ToJsonString(WriteJsonOptions);
 
-        File.WriteAllText(Path.Combine(folder, ThemeLoader.FileName), text, new UTF8Encoding(false));
+        AtomicFile.WriteAllText(Path.Combine(folder, ThemeLoader.FileName), text);
 
         return target;
     }

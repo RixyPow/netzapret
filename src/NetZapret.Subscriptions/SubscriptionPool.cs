@@ -594,12 +594,8 @@ public static class SubscriptionPool
 
     internal static void SaveReserve(string folder, string url, string body, SubscriptionInfo? info = null)
     {
-        string? metaTemp = null;
-        string? bodyTemp = null;
         try
         {
-            Directory.CreateDirectory(folder);
-
             var path = ReservePath(folder, url);
 
             if (info is not null)
@@ -607,32 +603,15 @@ public static class SubscriptionPool
                 var meta = new ReserveMeta(
                     info.Title, info.UploadBytes, info.DownloadBytes, info.TotalBytes, info.ExpiresAt, info.UpdateIntervalHours,
                     info.SupportUrl, info.WebPageUrl, info.Announce, info.FallbackUrl);
-                metaTemp = $"{path}.meta.{Guid.NewGuid():N}.tmp";
-                File.WriteAllText(metaTemp, System.Text.Json.JsonSerializer.Serialize(meta), new UTF8Encoding(false));
-                File.Move(metaTemp, path + ".meta", overwrite: true);
-                metaTemp = null;
+                Core.AtomicFile.WriteAllText(path + ".meta", System.Text.Json.JsonSerializer.Serialize(meta));
             }
 
             // Тело — последним: по его времени судят о свежести.
-            bodyTemp = $"{path}.{Guid.NewGuid():N}.tmp";
-            File.WriteAllText(bodyTemp, body, new UTF8Encoding(false));
-            File.Move(bodyTemp, path, overwrite: true);
-            bodyTemp = null;
+            Core.AtomicFile.WriteAllText(path, body);
         }
         catch (Exception)
         {
             // Запас — страховка, а не условие работы.
-        }
-        finally
-        {
-            foreach (var temp in new[] { metaTemp, bodyTemp })
-            {
-                if (temp is not null)
-                {
-                    try { File.Delete(temp); }
-                    catch (Exception) { }
-                }
-            }
         }
     }
 

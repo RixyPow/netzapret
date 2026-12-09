@@ -310,20 +310,13 @@ public static class RuleSetLoader
 
     private static string ReadFileWithRetry(string path)
     {
-        for (int attempt = 0; ; attempt++)
+        try
         {
-            try
-            {
-                return File.ReadAllText(path);
-            }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException && attempt < 4 && File.Exists(path))
-            {
-                Thread.Sleep(40);
-            }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-            {
-                throw new RuleConfigurationException($"Не удалось прочитать {path}: {ex.Message}", ex);
-            }
+            return AtomicFile.ReadAllTextWithRetry(path, attempts: 5, delayMs: 40);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            throw new RuleConfigurationException($"Не удалось прочитать {path}: {ex.Message}", ex);
         }
     }
 

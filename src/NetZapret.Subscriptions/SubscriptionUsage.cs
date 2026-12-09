@@ -83,36 +83,18 @@ public static class SubscriptionUsage
 
         lock (Gate)
         {
-            string? temporary = null;
             try
             {
                 var all = Load(target);
                 var key = Key(url);
 
                 all[key] = [.. Add(all.TryGetValue(key, out var history) ? history : [], new UsageSample(at, info.UsedBytes, info.TotalBytes))];
-
-                if (Path.GetDirectoryName(target) is { Length: > 0 } directory)
-                    Directory.CreateDirectory(directory);
-
-                // Через уникальный временный файл: окно и надзор пишут каждый своё,
-                // и полузаписанный файл не должен достаться читающему.
-                temporary = $"{target}.{Guid.NewGuid():N}.tmp";
-                File.WriteAllText(temporary, JsonSerializer.Serialize(all, Options), new UTF8Encoding(false));
-                File.Move(temporary, target, overwrite: true);
-                temporary = null;
+                Core.AtomicFile.WriteAllText(target, JsonSerializer.Serialize(all, Options));
             }
             catch (Exception)
             {
                 // История — подсказка, а не работа: не записалась — прогноза
                 // просто не будет, подписка читается как прежде.
-            }
-            finally
-            {
-                if (temporary is not null)
-                {
-                    try { File.Delete(temporary); }
-                    catch (Exception) { }
-                }
             }
         }
     }

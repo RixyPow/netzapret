@@ -30,16 +30,13 @@ public static class RunningPrograms
     {
         var found = new Dictionary<string, RunningProgram>(StringComparer.OrdinalIgnoreCase);
 
-        foreach (var process in Process.GetProcesses())
+        foreach (var process in ProcessSnapshot.List())
         {
-            using (process)
-            {
-                if (process.Id is 0 or 4)
-                    continue;
+            if (process.Id is 0 or 4)
+                continue;
 
-                if (PathOf(process.Id) is { } path && !found.ContainsKey(path))
-                    found[path] = new RunningProgram(System.IO.Path.GetFileName(path), path);
-            }
+            if (PathOf(process.Id) is { } path && !found.ContainsKey(path))
+                found[path] = new RunningProgram(System.IO.Path.GetFileName(path), path);
         }
 
         return found.Values

@@ -271,7 +271,7 @@ int DnsMode(string? choice)
     Console.WriteLine($"в настройках: {settings.DnsServer}, {DnsRoutes.Word(settings.DnsVia)}");
 
     // Что делает работающий движок — может отставать от настроек до перезапуска.
-    var config = ReadEngineConfig();
+    var config = RouteWhy.EngineConfig();
 
     if (!EngineAnswersDns() || config is null)
     {
@@ -283,18 +283,6 @@ int DnsMode(string? choice)
     Console.WriteLine($"движок:       {NetZapret.Proxy.DnsPath.Describe(config["dns"], final, string.Empty)}");
 
     return 0;
-}
-
-System.Text.Json.Nodes.JsonNode? ReadEngineConfig()
-{
-    try
-    {
-        return System.Text.Json.Nodes.JsonNode.Parse(File.ReadAllText(NetZapret.Proxy.EngineKeys.DefaultConfigPath));
-    }
-    catch (Exception)
-    {
-        return null;
-    }
 }
 
 // Отвечает ли на DNS наш движок — туннель или движок только ради DNS (03.10).

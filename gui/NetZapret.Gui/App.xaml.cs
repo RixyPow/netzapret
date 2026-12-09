@@ -374,9 +374,8 @@ public partial class App : Application
         // в том числе в трее после автозапуска.
         EngineControl.SyncTelegramProxy();
 
-        // Новые адреса голоса Discord — в список голоса, пока он «через VPN».
-        DiscordVoiceWatch.Start(Dispatcher);
-        RobloxServerWatch.Start();
+        // Новые адреса голоса Discord и игровых серверов Roblox — в списки «через VPN».
+        LogLearnWatch.StartAll();
 
         // Мёртвые пины к посредникам — на живые: с 03.11 раз в сутки, с 05.11 раз в 6 часов.
         PinRefreshWatch.Start();

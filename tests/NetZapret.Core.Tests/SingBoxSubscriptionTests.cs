@@ -285,19 +285,5 @@ public sealed class SingBoxSubscriptionTests
         }
     }
 
-    private static string? FindSingBox()
-    {
-        for (var directory = new DirectoryInfo(AppContext.BaseDirectory); directory is not null; directory = directory.Parent)
-        {
-            var tools = Path.Combine(directory.FullName, "tools");
-
-            if (Directory.Exists(tools)
-                && Directory.EnumerateFiles(tools, "sing-box.exe", SearchOption.AllDirectories).FirstOrDefault() is { } found)
-            {
-                return found;
-            }
-        }
-
-        return null;
-    }
+    private static string? FindSingBox() => SingBoxCheck.Find();
 }

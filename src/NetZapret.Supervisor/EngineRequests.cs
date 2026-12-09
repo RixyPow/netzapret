@@ -298,41 +298,6 @@ public static class EngineRequests
     /// <summary>Запись через временный файл: читающий не должен застать половину.</summary>
     private static void Write(string path, string json)
     {
-        var directory = Path.GetDirectoryName(path);
-
-        if (!string.IsNullOrEmpty(directory))
-            Directory.CreateDirectory(directory);
-
-        var temporary = $"{path}.{Guid.NewGuid():N}.tmp";
-        var moved = false;
-
-        try
-        {
-            File.WriteAllText(temporary, json, new UTF8Encoding(false));
-
-            // Тот же короткий повтор, что у файла состояния: вторая сторона читает
-            // файл раз в долю секунды и в этот миг держит его.
-            for (int attempt = 1; ; attempt++)
-            {
-                try
-                {
-                    File.Move(temporary, path, overwrite: true);
-                    moved = true;
-                    return;
-                }
-                catch (Exception ex) when (SupervisorState.IsBusy(ex) && attempt < 5)
-                {
-                    Thread.Sleep(20 * attempt);
-                }
-            }
-        }
-        finally
-        {
-            if (!moved)
-            {
-                try { File.Delete(temporary); }
-                catch (Exception) { }
-            }
-        }
+        Core.AtomicFile.WriteAllText(path, json);
     }
 }

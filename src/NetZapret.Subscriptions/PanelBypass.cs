@@ -194,11 +194,6 @@ internal static class PanelBypass
     }
 
     /// <summary>IP_UNICAST_IF / IPV6_UNICAST_IF: исходящие сокета — через этот адаптер.</summary>
-    private static void Bind(Socket socket, int nic)
-    {
-        if (socket.AddressFamily == AddressFamily.InterNetwork)
-            socket.SetSocketOption(SocketOptionLevel.IP, (SocketOptionName)31, IPAddress.HostToNetworkOrder(nic));
-        else if (socket.AddressFamily == AddressFamily.InterNetworkV6)
-            socket.SetSocketOption(SocketOptionLevel.IPv6, (SocketOptionName)31, nic);
-    }
+    private static void Bind(Socket socket, int nic) =>
+        PhysicalNetwork.BindSocket(socket, nic);
 }

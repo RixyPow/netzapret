@@ -58,12 +58,7 @@ public static class ModCrashGuard
 
         try
         {
-            var dir = Path.GetDirectoryName(Path.GetFullPath(path));
-
-            if (!string.IsNullOrEmpty(dir))
-                Directory.CreateDirectory(dir);
-
-            File.WriteAllText(path, modId, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
+            AtomicFile.WriteAllText(path, modId);
         }
         catch (Exception)
         {

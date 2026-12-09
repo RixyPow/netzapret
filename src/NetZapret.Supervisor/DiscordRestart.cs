@@ -22,20 +22,7 @@ public static class DiscordRestart
         && value.Contains("discord", StringComparison.OrdinalIgnoreCase);
 
     /// <summary>Запущен ли сейчас процесс Discord (обычный, PTB или Canary).</summary>
-    public static bool IsRunning()
-    {
-        foreach (var name in ProcessNames)
-        {
-            var running = Process.GetProcessesByName(name);
-            bool any = running.Length > 0;
-            foreach (var process in running)
-                process.Dispose();
-            if (any)
-                return true;
-        }
-
-        return false;
-    }
+    public static bool IsRunning() => Core.ProcessSnapshot.IsAnyRunning(ProcessNames);
 
     /// <summary>Закрывает все процессы Discord и запускает найденные exe заново.</summary>
     public static Task<Outcome> RestartAsync(CancellationToken cancellationToken = default) =>

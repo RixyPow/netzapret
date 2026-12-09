@@ -95,23 +95,7 @@ public sealed record ModsState
         {
             try
             {
-                string? text = null;
-
-                for (int attempt = 0; attempt < 5; attempt++)
-                {
-                    try
-                    {
-                        text = File.ReadAllText(file, Encoding.UTF8);
-                        break;
-                    }
-                    catch (IOException) when (attempt < 4)
-                    {
-                        Thread.Sleep(30);
-                    }
-                }
-
-                if (text is null)
-                    return new ModsState();
+                var text = AtomicFile.ReadAllTextWithRetry(file, attempts: 5, delayMs: 30);
 
                 var raw = JsonSerializer.Deserialize<ModsState>(text, ReadOptions);
 
@@ -156,47 +140,10 @@ public sealed record ModsState
     public void Save(string? path = null)
     {
         var file = Path.GetFullPath(path ?? DefaultPath);
-        var dir = Path.GetDirectoryName(file);
-
-        if (!string.IsNullOrEmpty(dir))
-            Directory.CreateDirectory(dir);
-
         var json = JsonSerializer.Serialize(this, WriteOptions);
-        var utf8 = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false);
 
         lock (IoGate)
-        {
-            var temp = $"{file}.{Guid.NewGuid():N}.tmp";
-
-            try
-            {
-                File.WriteAllText(temp, json, utf8);
-
-                for (int attempt = 0; attempt < 5; attempt++)
-                {
-                    try
-                    {
-                        File.Move(temp, file, overwrite: true);
-                        return;
-                    }
-                    catch (Exception ex) when ((ex is IOException or UnauthorizedAccessException) && attempt < 4)
-                    {
-                        Thread.Sleep(30);
-                    }
-                }
-            }
-            finally
-            {
-                try
-                {
-                    if (File.Exists(temp))
-                        File.Delete(temp);
-                }
-                catch (Exception)
-                {
-                }
-            }
-        }
+            AtomicFile.WriteAllText(file, json);
     }
 
     public bool IsEnabled(string id) =>

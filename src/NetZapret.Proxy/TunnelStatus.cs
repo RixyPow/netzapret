@@ -29,15 +29,6 @@ public static class TunnelStatus
     /// <summary>Порт, на котором движок держит Clash API.</summary>
     public const int DefaultClashPort = 9090;
 
-    private static readonly HttpClient LocalHttp = new(new SocketsHttpHandler
-    {
-        PooledConnectionLifetime = TimeSpan.FromMinutes(2),
-        UseProxy = false,
-    })
-    {
-        Timeout = Timeout.InfiniteTimeSpan,
-    };
-
     private static readonly HttpClient ExternalHttp = new(new SocketsHttpHandler
     {
         PooledConnectionLifetime = TimeSpan.FromMinutes(2),
@@ -154,36 +145,26 @@ public static class TunnelStatus
         {
             using var cts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             cts.CancelAfter(TimeSpan.FromSeconds(3));
+            using var api = new ClashApi($"127.0.0.1:{port}", keys: EngineKeys.Current(configPath));
 
-            var json = await GetAsync(LocalHttp, $"http://127.0.0.1:{port}/proxies/auto", cts.Token).ConfigureAwait(false);
-
-            using var document = JsonDocument.Parse(json);
-
-            if (!document.RootElement.TryGetProperty("now", out var now))
+            var (ok, name) = await api.TrySelectedAsync("auto", cts.Token).ConfigureAwait(false);
+            if (!ok || name is null)
                 return (null, false);
-
-            var name = Named(now);
 
             // Селектор может указывать на группу, а не на сервер. Тогда
             // спрашиваем ещё раз у неё — иначе получится «auto-latency»,
             // что не ответ на вопрос «через что мы сейчас ходим».
             if (IsServiceGroupTag(name))
             {
-                // Прежде сюда подставлялся аргумент clashPort, и при null
-                // в URL уходило «127.0.0.1:/proxies/...» — в реальной работе
-                // (без тестового порта) движок при автоподборе казался молчащим.
-                var inner = await GetAsync(
-                    LocalHttp, $"http://127.0.0.1:{port}/proxies/{Uri.EscapeDataString(name!)}", cts.Token).ConfigureAwait(false);
-
-                using var group = JsonDocument.Parse(inner);
+                var (innerOk, chosen) = await api.TrySelectedAsync(name, cts.Token).ConfigureAwait(false);
+                if (!innerOk)
+                    return (null, false);
 
                 // Пустой ответ означает, что группа ещё не выбрала: она
                 // из тех, что меряют задержку, и до первого замера ей выбирать
                 // не из чего. Возвращаем имя самой группы, а не пустоту —
                 // по нему хотя бы можно спросить состояние.
-                return Remember((group.RootElement.TryGetProperty("now", out var chosen)
-                    ? Named(chosen) ?? name
-                    : name, true));
+                return Remember((chosen ?? name, true));
             }
 
             return Remember((name, false));
@@ -228,36 +209,6 @@ public static class TunnelStatus
         return answer;
     }
 
-    /// <summary>Запрос к Clash API с секретом движка (с 27.09 без него — 401).</summary>
-    private static async Task<string> GetAsync(HttpClient http, string url, CancellationToken cancellationToken)
-    {
-        using var request = new HttpRequestMessage(HttpMethod.Get, url);
-        EngineKeys.Authorize(request, EngineKeys.Current());
-
-        using var response = await http.SendAsync(request, cancellationToken).ConfigureAwait(false);
-        response.EnsureSuccessStatusCode();
-
-        return await response.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
-    }
-
-    /// <summary>
-    /// Имя из ответа движка; пустая строка считается отсутствием имени.
-    /// </summary>
-    /// <remarks>
-    /// Разница видна в отчёте. Группа, меряющая задержку, до первого замера
-    /// отвечает пустым <c>now</c>, а не отсутствующим, — и проверка, начатая
-    /// сразу после запуска движков, писала в шапку «Сервер: » с пустотой
-    /// после двоеточия и «Туннель: состояние не выяснено». Замер 17.09 17:44:
-    /// движки подняты в 17:43:28, отчёт снят через полминуты, а в 17:46 та же
-    /// группа уже называла «Германия — TLS XHTTP».
-    /// </remarks>
-    private static string? Named(JsonElement element) =>
-        element.ValueKind == JsonValueKind.String
-            && element.GetString() is { Length: > 0 } name
-            && !string.IsNullOrWhiteSpace(name)
-                ? name
-                : null;
-
     /// <summary>
     /// Проходит ли трафик через названный выход.
     /// </summary>
@@ -284,16 +235,20 @@ public static class TunnelStatus
         {
             using var cts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             cts.CancelAfter(TimeSpan.FromSeconds(12));
+            using var api = new ClashApi($"127.0.0.1:{port}");
 
-            var url = $"http://127.0.0.1:{port}/proxies/{Uri.EscapeDataString(target)}/delay"
-                + "?timeout=5000&url=" + Uri.EscapeDataString("https://www.gstatic.com/generate_204");
+            var alive = await api.ProbeDelayStatusAsync(
+                target,
+                "https://www.gstatic.com/generate_204",
+                TimeSpan.FromSeconds(5),
+                cts.Token).ConfigureAwait(false);
 
-            using var request = new HttpRequestMessage(HttpMethod.Get, url);
-            EngineKeys.Authorize(request, EngineKeys.Current());
-
-            using var response = await LocalHttp.SendAsync(request, cts.Token).ConfigureAwait(false);
-
-            return response.IsSuccessStatusCode ? TunnelState.Alive : TunnelState.Dead;
+            return alive switch
+            {
+                true => TunnelState.Alive,
+                false => TunnelState.Dead,
+                null => TunnelState.Unknown,
+            };
         }
         catch (Exception)
         {
@@ -364,60 +319,7 @@ public static class TunnelStatus
     /// Подъём по каталогам нужен только разработчику: в поставке первая же
     /// проверка попадает в цель.
     /// </remarks>
-    public static string? FindSingBox()
-    {
-        var beside = Path.Combine(AppContext.BaseDirectory, "engines", "sing-box", "sing-box.exe");
-
-        if (File.Exists(beside))
-            return beside;
-
-        // В рабочем каталоге (обычно корень проекта или установки) и на несколько
-        // уровней вверх от BaseDirectory — только известные подкаталоги, без
-        // рекурсивного обхода всего диска C:\ при отсутствующем файле.
-        string[] relativeCandidates =
-        [
-            Path.Combine("engines", "sing-box", "sing-box.exe"),
-            Path.Combine("build", "engines", "sing-box", "sing-box.exe"),
-            Path.Combine("runtime", "engines", "sing-box", "sing-box.exe"),
-        ];
-
-        var roots = new List<string> { Directory.GetCurrentDirectory() };
-        var directory = new DirectoryInfo(AppContext.BaseDirectory);
-
-        for (int depth = 0; directory is not null && depth < 6; depth++, directory = directory.Parent)
-            roots.Add(directory.FullName);
-
-        foreach (var root in roots)
-        {
-            foreach (var rel in relativeCandidates)
-            {
-                var candidate = Path.Combine(root, rel);
-                if (File.Exists(candidate))
-                    return candidate;
-            }
-        }
-
-        // Запасной поиск внутри папки engines\ рядом с проектом (если движок лежит
-        // в подкаталоге версии engines\sing-box-1.x\sing-box.exe).
-        foreach (var root in roots)
-        {
-            var engines = Path.Combine(root, "engines");
-            if (!Directory.Exists(engines))
-                continue;
-
-            try
-            {
-                var found = Directory.EnumerateFiles(engines, "sing-box.exe", SearchOption.AllDirectories).FirstOrDefault();
-                if (found is not null)
-                    return found;
-            }
-            catch (Exception)
-            {
-            }
-        }
-
-        return null;
-    }
+    public static string? FindSingBox() => Core.SingBoxExecutable.Find();
 }
 
 /// <summary>Как подключённый сервер соотносится с выбором в настройках.</summary>

@@ -772,53 +772,17 @@ public partial class HostsView : UserControl
 
     // --- Прочее ---
 
-    private void OnOpen(object sender, RoutedEventArgs e)
-    {
-        _ = Task.Run(() =>
-        {
-            try
-            {
-                // Блокнотом, а не своим редактором: файл системный, и человек,
-                // правящий его руками, должен видеть его целиком — с комментариями
-                // и блоками, которых таблица не показывает.
-                Process.Start(new ProcessStartInfo("notepad.exe", HostsFile.DefaultPath)
-                {
-                    UseShellExecute = true,
-                })?.Dispose();
-            }
-            catch (Exception ex)
-            {
-                _ = Dispatcher.BeginInvoke(() =>
-                {
-                    if (IsLoaded)
-                        Say("Не удалось открыть: " + ex.GetBaseException().Message);
-                });
-            }
-        });
-    }
+    private void OnOpen(object sender, RoutedEventArgs e) =>
+        // Блокнотом, а не своим редактором: файл системный, и человек,
+        // правящий его руками, должен видеть его целиком — с комментариями
+        // и блоками, которых таблица не показывает.
+        ShellOpen.OpenInNotepad(HostsFile.DefaultPath, this,
+            ex => Say("Не удалось открыть: " + ex.GetBaseException().Message));
 
-    private void OnOpenFolder(object sender, RoutedEventArgs e)
-    {
-        _ = Task.Run(() =>
-        {
-            try
-            {
-                // С выделенным файлом: рядом лежат копии, и hosts среди них теряется.
-                Process.Start(new ProcessStartInfo("explorer.exe", $"/select,\"{HostsFile.DefaultPath}\"")
-                {
-                    UseShellExecute = true,
-                })?.Dispose();
-            }
-            catch (Exception ex)
-            {
-                _ = Dispatcher.BeginInvoke(() =>
-                {
-                    if (IsLoaded)
-                        Say("Не удалось открыть папку: " + ex.GetBaseException().Message);
-                });
-            }
-        });
-    }
+    private void OnOpenFolder(object sender, RoutedEventArgs e) =>
+        // С выделенным файлом: рядом лежат копии, и hosts среди них теряется.
+        ShellOpen.RevealInExplorer(HostsFile.DefaultPath, this,
+            ex => Say("Не удалось открыть папку: " + ex.GetBaseException().Message));
 
     private void Say(string text)
     {

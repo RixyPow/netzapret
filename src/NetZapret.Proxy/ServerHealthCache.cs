@@ -679,44 +679,6 @@ public sealed class ServerHealthCache
     /// Пишет записи через временный файл: читающий без блокировки (или не
     /// дождавшийся её) увидит прежний файл или новый, но не обрезанный.
     /// </summary>
-    private static void Write(string target, Dictionary<string, ServerHealth> entries)
-    {
-        var directory = Path.GetDirectoryName(Path.GetFullPath(target));
-
-        if (!string.IsNullOrEmpty(directory))
-            Directory.CreateDirectory(directory);
-
-        var temporary = $"{target}.{Guid.NewGuid():N}.tmp";
-        var moved = false;
-
-        try
-        {
-            File.WriteAllText(
-                temporary,
-                JsonSerializer.Serialize(entries.Values.ToList(), Options),
-                new UTF8Encoding(false));
-
-            for (int attempt = 1; ; attempt++)
-            {
-                try
-                {
-                    File.Move(temporary, target, overwrite: true);
-                    moved = true;
-                    return;
-                }
-                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException && attempt < 5)
-                {
-                    Thread.Sleep(40 * attempt);
-                }
-            }
-        }
-        finally
-        {
-            if (!moved)
-            {
-                try { File.Delete(temporary); }
-                catch (Exception) { }
-            }
-        }
-    }
+    private static void Write(string target, Dictionary<string, ServerHealth> entries) =>
+        Core.AtomicFile.WriteAllText(target, JsonSerializer.Serialize(entries.Values.ToList(), Options));
 }

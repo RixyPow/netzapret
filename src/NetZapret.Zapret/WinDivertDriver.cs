@@ -431,28 +431,14 @@ public static class WinDivertDriver
 
     private static List<string> Running()
     {
-        var found = new List<string>();
-
-        foreach (var name in Users)
+        if (!Core.ProcessSnapshot.TryList(out var processes))
         {
-            try
-            {
-                var processes = Process.GetProcessesByName(name);
-
-                if (processes.Length > 0)
-                    found.Add(name + ".exe");
-
-                foreach (var process in processes)
-                    process.Dispose();
-            }
-            catch (Exception)
-            {
-                // Перечисление могло отказать — тогда не выгружаем вслепую.
-                found.Add(name + ".exe (не проверено)");
-            }
+            // Перечисление могло отказать — тогда не выгружаем вслепую.
+            return [.. Users.Select(name => name + ".exe (не проверено)")];
         }
 
-        return found;
+        var live = new HashSet<string>(processes.Select(p => p.Name), StringComparer.OrdinalIgnoreCase);
+        return [.. Users.Where(live.Contains).Select(name => name + ".exe")];
     }
 
     private static readonly System.Text.Encoding? OemEncoding = ResolveOemEncoding();

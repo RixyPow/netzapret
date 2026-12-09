@@ -191,7 +191,7 @@ public static class ProgramRoutes
             .Where(line => !names.Contains(line.Trim()))
             .ToList();
 
-        File.WriteAllText(full, string.Join("\r\n", kept) + "\r\n", new UTF8Encoding(false));
+        AtomicFile.WriteAllText(full, string.Join("\r\n", kept) + "\r\n");
     }
 
     /// <summary>Дописывает строку в список программы.</summary>
@@ -241,9 +241,7 @@ public static class ProgramRoutes
         if (File.Exists(full))
             return;
 
-        Directory.CreateDirectory(Path.GetDirectoryName(full)!);
-
-        File.WriteAllText(full, Header(program, what), new UTF8Encoding(false));
+        AtomicFile.WriteAllText(full, Header(program, what));
     }
 
     /// <summary>Шапка списка программы — одна и у заведённого здесь, и у привезённого пакетом (<see cref="RouteBundles"/>).</summary>

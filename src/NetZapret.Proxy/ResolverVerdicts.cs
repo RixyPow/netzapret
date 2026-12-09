@@ -125,31 +125,13 @@ public static class ResolverVerdicts
                 known.Remove(key);
         }
 
-        string? temporary = null;
         try
         {
-            var directory = Path.GetDirectoryName(target);
-
-            if (!string.IsNullOrEmpty(directory))
-                Directory.CreateDirectory(directory);
-
-            // Через уникальный временный файл: прерванная или параллельная запись не оставит битого.
-            temporary = $"{target}.{Guid.NewGuid():N}.tmp";
-            File.WriteAllText(temporary, JsonSerializer.Serialize(known), new UTF8Encoding(false));
-            File.Move(temporary, target, overwrite: true);
-            temporary = null;
+            Core.AtomicFile.WriteAllText(target, JsonSerializer.Serialize(known));
         }
         catch (Exception)
         {
             // Не записалось — в этом запуске пометки всё равно видны.
-        }
-        finally
-        {
-            if (temporary is not null)
-            {
-                try { File.Delete(temporary); }
-                catch (Exception) { }
-            }
         }
 
         return known;

@@ -40,44 +40,7 @@ public sealed record SupervisorState
             Directory.CreateDirectory(directory);
 
         var json = JsonSerializer.Serialize(this with { UpdatedAt = DateTimeOffset.Now }, Options);
-
-        // Запись через уникальный временный файл: status может читать состояние
-        // ровно в момент обновления и получить обрезанный JSON.
-        var temporary = $"{path}.{Guid.NewGuid():N}.tmp";
-        var moved = false;
-
-        try
-        {
-            File.WriteAllText(temporary, json, new UTF8Encoding(false));
-
-            // Замена занятого файла — не редкость, а обычное дело: окно читает
-            // состояние каждые пару секунд, и чтение держит файл без права
-            // на удаление. Windows отвечает на это «Access denied» — не IOException,
-            // а UnauthorizedAccessException. 19.09 он и уронил супервизор, а с ним
-            // движки. Чтение длится миллисекунды, так что короткий повтор
-            // закрывает почти всё; не вышло — решает вызывающий.
-            for (int attempt = 1; ; attempt++)
-            {
-                try
-                {
-                    File.Move(temporary, path, overwrite: true);
-                    moved = true;
-                    return;
-                }
-                catch (Exception ex) when (IsBusy(ex) && attempt < 5)
-                {
-                    Thread.Sleep(20 * attempt);
-                }
-            }
-        }
-        finally
-        {
-            if (!moved)
-            {
-                try { File.Delete(temporary); }
-                catch (Exception) { }
-            }
-        }
+        Core.AtomicFile.WriteAllText(path, json);
     }
 
     /// <summary>

@@ -2737,24 +2737,7 @@ internal sealed partial class ModAutomationHost : IModAutomation, IDisposable
                 lines.Add(item);
         }
 
-        Directory.CreateDirectory(Path.GetDirectoryName(full)!);
-        var tmp = $"{full}.{Guid.NewGuid():N}.tmp";
-        try
-        {
-            File.WriteAllText(tmp, string.Join("\r\n", lines) + "\r\n", new UTF8Encoding(false));
-            File.Move(tmp, full, overwrite: true);
-        }
-        finally
-        {
-            try
-            {
-                if (File.Exists(tmp))
-                    File.Delete(tmp);
-            }
-            catch (Exception)
-            {
-            }
-        }
+        AtomicFile.WriteAllText(full, string.Join("\r\n", lines) + "\r\n");
     }
 
     private static string FormatMatchKind(MatchKind kind) => kind switch

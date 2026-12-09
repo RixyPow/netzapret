@@ -84,8 +84,7 @@ public static class PresetFiles
         var lines = File.ReadAllLines(sourcePath);
         var target = name + ".txt";
 
-        Directory.CreateDirectory(targetDirectory);
-        File.WriteAllLines(Path.Combine(targetDirectory, target), Retitle(lines, name, dropBuiltin: true));
+        Core.AtomicFile.WriteAllLines(Path.Combine(targetDirectory, target), Retitle(lines, name, dropBuiltin: true));
 
         return target;
     }
@@ -119,7 +118,7 @@ public static class PresetFiles
         }
         else
         {
-            File.WriteAllLines(targetPath, lines);
+            Core.AtomicFile.WriteAllLines(targetPath, lines);
             File.Delete(source);
         }
 

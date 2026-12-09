@@ -54,19 +54,5 @@ internal static class SingBoxCheck
         }
     }
 
-    private static string? Find()
-    {
-        for (var directory = new DirectoryInfo(AppContext.BaseDirectory); directory is not null; directory = directory.Parent)
-        {
-            var tools = Path.Combine(directory.FullName, "tools");
-
-            if (Directory.Exists(tools)
-                && Directory.EnumerateFiles(tools, "sing-box.exe", SearchOption.AllDirectories).FirstOrDefault() is { } found)
-            {
-                return found;
-            }
-        }
-
-        return null;
-    }
+    internal static string? Find() => NetZapret.Core.SingBoxExecutable.Find();
 }

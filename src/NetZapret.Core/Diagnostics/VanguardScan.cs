@@ -70,28 +70,9 @@ public static class VanguardScan
     /// <summary>Проверяет текущее состояние Riot Vanguard на машине.</summary>
     public static VanguardState Detect()
     {
-        var names = new List<string>();
-
-        try
-        {
-            foreach (var process in Process.GetProcesses())
-            {
-                using (process)
-                {
-                    try
-                    {
-                        names.Add(process.ProcessName);
-                    }
-                    catch (Exception)
-                    {
-                        // Процесс мог завершиться или не отдать имя.
-                    }
-                }
-            }
-        }
-        catch (Exception)
-        {
-        }
+        var names = ProcessSnapshot.TryList(out var all)
+            ? all.Select(p => p.Name).ToList()
+            : [];
 
         return Classify(names, IsDriverRegistered());
     }

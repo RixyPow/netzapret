@@ -47,27 +47,13 @@ public static class SubscriptionReminders
             foreach (var stale in seen.Where(p => now - p.Value > TimeSpan.FromDays(30)).Select(p => p.Key).ToList())
                 seen.Remove(stale);
 
-            string? temp = null;
             try
             {
-                var full = Path.GetFullPath(target);
-                Directory.CreateDirectory(Path.GetDirectoryName(full)!);
-                temp = $"{full}.{Guid.NewGuid():N}.tmp";
-                File.WriteAllText(temp, JsonSerializer.Serialize(seen), new UTF8Encoding(false));
-                File.Move(temp, full, overwrite: true);
-                temp = null;
+                Core.AtomicFile.WriteAllText(Path.GetFullPath(target), JsonSerializer.Serialize(seen));
             }
             catch (Exception)
             {
                 // Не записалось — напомним ещё раз; это лучше, чем не напомнить.
-            }
-            finally
-            {
-                if (temp is not null)
-                {
-                    try { File.Delete(temp); }
-                    catch (Exception) { }
-                }
             }
 
             return true;

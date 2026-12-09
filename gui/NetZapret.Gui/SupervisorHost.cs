@@ -222,7 +222,7 @@ internal static class SupervisorHost
             return null;
         }
 
-        if (Engines.FindSingBox() is not { } singBox)
+        if (SingBoxExecutable.Find() is not { } singBox)
             return null;
 
         var (v4, v6) = TunAddresses(settings, options.ProxyConfig);
@@ -263,7 +263,7 @@ internal static class SupervisorHost
             if (!settings.DnsLeakGuard || settings.KillSwitchActive)
                 return null;
 
-            if (Engines.FindSingBox() is not { } singBox)
+            if (SingBoxExecutable.Find() is not { } singBox)
                 return null;
 
             var (v4, v6) = TunAddresses(settings, options.ProxyConfig);
@@ -747,7 +747,7 @@ internal static class SupervisorHost
 
     private static bool TryAddSingBox(Options options, List<SupervisedService> services)
     {
-        var singBox = Engines.FindSingBox();
+        var singBox = SingBoxExecutable.Find();
 
         if (singBox is null)
         {

@@ -381,12 +381,7 @@ public static class RouteBundles
             }
         }
 
-        var directory = Path.GetDirectoryName(Path.GetFullPath(path));
-
-        if (!string.IsNullOrEmpty(directory))
-            Directory.CreateDirectory(directory);
-
-        File.WriteAllText(path, text.ToString(), new UTF8Encoding(false));
+        AtomicFile.WriteAllText(path, text.ToString());
     }
 
     /// <summary>Похож ли файл на пакет — по метке, без разбора.</summary>
@@ -1085,9 +1080,7 @@ public static class RouteBundles
         foreach (var line in entries)
             body.Append(line).Append("\r\n");
 
-        var full = Full(value, root);
-        Directory.CreateDirectory(Path.GetDirectoryName(full)!);
-        File.WriteAllText(full, body.ToString(), new UTF8Encoding(false));
+        AtomicFile.WriteAllText(Full(value, root), body.ToString());
     }
 
     private static string? Backup(IReadOnlyList<RouteImportStep> writes, string rulesFile, string? root, string? folder)

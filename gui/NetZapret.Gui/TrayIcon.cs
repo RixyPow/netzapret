@@ -703,17 +703,7 @@ internal sealed class TrayIcon : IDisposable
                 ToolTipIcon.Info);
         });
 
-    private static void OpenLink(string url) => _ = Task.Run(() =>
-    {
-        try
-        {
-            System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo { FileName = url, UseShellExecute = true })?.Dispose();
-        }
-        catch (Exception)
-        {
-            // Нет браузера по умолчанию — та же ссылка есть в карточке подписки.
-        }
-    });
+    private static void OpenLink(string url) => ShellOpen.Open(url);
 
     private async void RestartFromNotice()
     {

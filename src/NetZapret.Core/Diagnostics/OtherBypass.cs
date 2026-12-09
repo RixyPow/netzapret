@@ -51,26 +51,10 @@ public static class OtherBypassScan
 
         try
         {
-            foreach (var p in Process.GetProcesses())
+            foreach (var p in ProcessSnapshot.List())
             {
-                using (p)
-                {
-                    string procName;
-                    int pid;
-
-                    try
-                    {
-                        pid = p.Id;
-                        procName = p.ProcessName;
-                    }
-                    catch (Exception)
-                    {
-                        continue;
-                    }
-
-                    if (!ours.Contains(pid) && KnownByProcess.TryGetValue(procName, out var info))
-                        found.Add(new(info.Name, $"процесс {info.Process}.exe, №{pid}", Running: true));
-                }
+                if (!ours.Contains(p.Id) && KnownByProcess.TryGetValue(p.Name, out var info))
+                    found.Add(new(info.Name, $"процесс {info.Process}.exe, №{p.Id}", Running: true));
             }
         }
         catch (Exception)

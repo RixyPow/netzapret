@@ -296,12 +296,7 @@ public partial class VpnView
         };
     }
 
-    private static string Servers(int count) => (count % 10, count % 100) switch
-    {
-        (1, not 11) => $"{count} сервер",
-        (2 or 3 or 4, not (12 or 13 or 14)) => $"{count} сервера",
-        _ => $"{count} серверов",
-    };
+    private static string Servers(int count) => Ru.Count(count, "сервер", "сервера", "серверов");
 
     /// <summary>Пишет пулы в настройки и перерисовывает; ведут ли сюда маршруты — предложить перезапуск.</summary>
     private void SavePools(Func<IReadOnlyList<ServerPool>, IReadOnlyList<ServerPool>> change, string done, string? poolId)

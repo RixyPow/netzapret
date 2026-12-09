@@ -683,28 +683,9 @@ public partial class ModsView : UserControl
         }
     }
 
-    private void OnOpenFolder(object sender, RoutedEventArgs e)
-    {
-        var dir = _runtime.ModsDirectory;
-
-        _ = Task.Run(() =>
-        {
-            try
-            {
-                Directory.CreateDirectory(dir);
-                Process.Start(new ProcessStartInfo { FileName = dir, UseShellExecute = true })?.Dispose();
-            }
-            catch (Exception ex)
-            {
-                var msg = "Не удалось открыть папку модов: " + ex.GetBaseException().Message;
-                Dispatcher.BeginInvoke(() =>
-                {
-                    if (IsLoaded)
-                        ShowStatus(msg);
-                });
-            }
-        });
-    }
+    private void OnOpenFolder(object sender, RoutedEventArgs e) =>
+        ShellOpen.OpenFolder(_runtime.ModsDirectory, this,
+            ex => ShowStatus("Не удалось открыть папку модов: " + ex.GetBaseException().Message));
 
     private void OnInstallFromFile(object sender, RoutedEventArgs e)
     {
@@ -978,17 +959,7 @@ public partial class ModsView : UserControl
         if (sender is not Button { Tag: string url } || ModManifest.SafeHttpsUrl(url) is null)
             return;
 
-        _ = Task.Run(() =>
-        {
-            try
-            {
-                Process.Start(new ProcessStartInfo { FileName = url, UseShellExecute = true })?.Dispose();
-            }
-            catch (Exception)
-            {
-                // Браузер не настроен.
-            }
-        });
+        ShellOpen.Open(url);
     }
 
     private void OnRestartWindow(object sender, RoutedEventArgs e)

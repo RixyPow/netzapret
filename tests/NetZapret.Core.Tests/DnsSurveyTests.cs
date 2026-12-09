@@ -144,15 +144,7 @@ public sealed class DnsSurveyTests
     [Fact]
     public void Every_choosable_provider_passes_sing_box_check()
     {
-        string? singBox = null;
-
-        for (var dir = new DirectoryInfo(AppContext.BaseDirectory); dir is not null && singBox is null; dir = dir.Parent)
-        {
-            var tools = Path.Combine(dir.FullName, "tools");
-
-            if (Directory.Exists(tools))
-                singBox = Directory.EnumerateFiles(tools, "sing-box.exe", SearchOption.AllDirectories).FirstOrDefault();
-        }
+        var singBox = SingBoxCheck.Find();
 
         if (singBox is null)
             return;
@@ -236,6 +228,13 @@ public sealed class DnsSurveyTests
     public void Without_an_honest_answer_nothing_is_claimed()
     {
         Assert.False(DnsSurvey.IsSpoofed([], [], new HashSet<IPAddress>()));
+    }
+
+    [Fact]
+    public void DnsWire_rejects_label_longer_than_63_bytes()
+    {
+        var tooLong = new string('a', 64);
+        Assert.Throws<ArgumentException>(() => DnsWire.Query($"{tooLong}.com", DnsWire.TypeA));
     }
 }
 

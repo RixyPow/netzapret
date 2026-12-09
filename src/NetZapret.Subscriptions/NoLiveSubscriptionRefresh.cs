@@ -75,26 +75,12 @@ public sealed class NoLiveSubscriptionRefresh
 
     private void Save(State state)
     {
-        string? temp = null;
         try
         {
-            string full = Path.GetFullPath(_statePath);
-            Directory.CreateDirectory(Path.GetDirectoryName(full)!);
-            temp = full + "." + Guid.NewGuid().ToString("N") + ".tmp";
-            File.WriteAllText(temp, JsonSerializer.Serialize(state));
-            File.Move(temp, full, overwrite: true);
-            temp = null;
+            Core.AtomicFile.WriteAllText(Path.GetFullPath(_statePath), JsonSerializer.Serialize(state));
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
-        }
-        finally
-        {
-            if (temp is not null)
-            {
-                try { File.Delete(temp); }
-                catch (Exception) { }
-            }
         }
     }
     private static State Failed(State state, DateTimeOffset now)

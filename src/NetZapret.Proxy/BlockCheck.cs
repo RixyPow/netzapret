@@ -894,10 +894,8 @@ public static class BlockCheck
         var tls = await TlsAsync("www.google.com", SslProtocols.None, cancellationToken);
         var http = await HttpAsync("www.google.com", cancellationToken);
 
-        var doh = await DnsProbe.CheckAsync(
-            DnsProbe.Known.First(r => r.Address == "1.1.1.1"),
-            Timeout,
-            cancellationToken);
+        var doh = await DnsSurvey.DohQueryAsync(
+            "1.1.1.1", "1.1.1.1", "/dns-query", "example.com", DnsWire.TypeA, nic: null, cancellationToken);
 
         bool icmp;
         try
@@ -927,7 +925,7 @@ public static class BlockCheck
         {
             Tls = tls.Ok,
             Http = http.Ok,
-            Doh = doh.Works,
+            Doh = doh is { Code: 0, Addresses.Count: > 0 },
             Icmp = icmp,
             IpV6 = ipv6,
         };

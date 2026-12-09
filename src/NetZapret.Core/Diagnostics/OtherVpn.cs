@@ -102,49 +102,23 @@ public static class OtherVpnScan
     /// <remarks>По одной записи на клиента: у Hiddify и Happ процессов по несколько.</remarks>
     public static IReadOnlyList<OtherVpnClient> Clients(IReadOnlySet<int> ours)
     {
-        // Один снимок процессов Windows вместо 22 вызовов GetProcessesByName,
-        // каждый из которых заново снимает всю таблицу процессов ядра.
-        Process[] all;
-
-        try
-        {
-            all = Process.GetProcesses();
-        }
-        catch (Exception)
-        {
+        if (!ProcessSnapshot.TryList(out var all))
             return [];
-        }
 
         var found = new Dictionary<string, (List<int> Ids, bool Service, int Order)>(StringComparer.Ordinal);
 
         foreach (var p in all)
         {
-            using (p)
-            {
-                string procName;
-                int pid;
+            if (ours.Contains(p.Id))
+                continue;
 
-                try
-                {
-                    pid = p.Id;
-                    procName = p.ProcessName;
-                }
-                catch (Exception)
-                {
-                    continue;
-                }
+            if (!KnownByProcess.TryGetValue(p.Name, out var info))
+                continue;
 
-                if (ours.Contains(pid))
-                    continue;
+            if (!found.TryGetValue(info.Name, out var entryFound))
+                found[info.Name] = entryFound = ([], info.Service, info.Order);
 
-                if (!KnownByProcess.TryGetValue(procName, out var info))
-                    continue;
-
-                if (!found.TryGetValue(info.Name, out var entryFound))
-                    found[info.Name] = entryFound = ([], info.Service, info.Order);
-
-                entryFound.Ids.Add(pid);
-            }
+            entryFound.Ids.Add(p.Id);
         }
 
         return found

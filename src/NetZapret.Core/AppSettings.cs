@@ -1669,22 +1669,14 @@ public sealed record AppSettings
             return Fresh;
         }
 
-        string? text = null;
-
-        for (int attempt = 0; attempt < 5 && text is null; attempt++)
+        string? text;
+        try
         {
-            try
-            {
-                text = File.ReadAllText(target);
-            }
-            catch (IOException)
-            {
-                Thread.Sleep(60);
-            }
-            catch (UnauthorizedAccessException)
-            {
-                Thread.Sleep(60);
-            }
+            text = AtomicFile.ReadAllTextWithRetry(target, attempts: 5, delayMs: 60);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            text = null;
         }
 
         if (text is null)
@@ -1751,47 +1743,8 @@ public sealed record AppSettings
     /// первого запуска (30.09). Подмена файла на Windows падает, пока его держит
     /// читающий, — поэтому несколько попыток.
     /// </remarks>
-    public void Save(string? path = null)
-    {
-        var target = path ?? DefaultPath;
-        var directory = Path.GetDirectoryName(target);
-
-        if (!string.IsNullOrEmpty(directory))
-            Directory.CreateDirectory(directory);
-
-        // Уникальное имя временного файла: фиксированный .tmp затирался при
-        // параллельной записи из окна, надзора и nz (02.12).
-        var temp = $"{target}.{Guid.NewGuid():N}.tmp";
-
-        try
-        {
-            File.WriteAllText(temp, JsonSerializer.Serialize(this, Options), new UTF8Encoding(false));
-
-            for (int attempt = 0; ; attempt++)
-            {
-                try
-                {
-                    File.Move(temp, target, overwrite: true);
-                    return;
-                }
-                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException && attempt < 9)
-                {
-                    Thread.Sleep(50);
-                }
-            }
-        }
-        finally
-        {
-            try
-            {
-                if (File.Exists(temp))
-                    File.Delete(temp);
-            }
-            catch (Exception)
-            {
-            }
-        }
-    }
+    public void Save(string? path = null) =>
+        AtomicFile.WriteAllText(path ?? DefaultPath, JsonSerializer.Serialize(this, Options));
 
     /// <remarks>
     /// <para>

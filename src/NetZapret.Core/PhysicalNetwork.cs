@@ -220,6 +220,29 @@ public static class PhysicalNetwork
     /// <summary>Подключена ли машина к сети.</summary>
     public static bool Up() => Interface() is not null;
 
+    /// <summary>
+    /// Привязывает сокет к сетевому адаптеру по индексу (<c>IP_UNICAST_IF</c> / <c>IPV6_UNICAST_IF</c>),
+    /// чтобы исходящие пакеты шли через выбранный интерфейс мимо TUN.
+    /// </summary>
+    public static void BindSocket(Socket socket, int? interfaceIndex)
+    {
+        if (interfaceIndex is not { } value || !OperatingSystem.IsWindows())
+            return;
+
+        const SocketOptionName ipUnicastIf = (SocketOptionName)31;
+
+        if (socket.AddressFamily == AddressFamily.InterNetwork)
+        {
+            // IP_UNICAST_IF = 31; индекс IPv4 передаётся в сетевом порядке байт.
+            socket.SetSocketOption(SocketOptionLevel.IP, ipUnicastIf, IPAddress.HostToNetworkOrder(value));
+        }
+        else if (socket.AddressFamily == AddressFamily.InterNetworkV6)
+        {
+            // IPV6_UNICAST_IF = 31; индекс IPv6 передаётся в порядке байт хоста (MSDN).
+            socket.SetSocketOption(SocketOptionLevel.IPv6, ipUnicastIf, value);
+        }
+    }
+
     /// <summary>Поднят ли наш TUN-адаптер (движок туннеля сейчас перехватывает трафик).</summary>
     public static bool TunnelActive() => Snapshot().TunnelActive;
 

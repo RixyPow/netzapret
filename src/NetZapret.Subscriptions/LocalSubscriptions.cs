@@ -125,24 +125,6 @@ public static class LocalSubscriptions
         return removed;
     }
 
-    private static void WriteAtomically(string path, string body)
-    {
-        var full = Path.GetFullPath(path);
-        Directory.CreateDirectory(Path.GetDirectoryName(full)!);
-
-        var temp = full + "." + Guid.NewGuid().ToString("N") + ".tmp";
-
-        try
-        {
-            File.WriteAllText(temp, body, new UTF8Encoding(false));
-            File.Move(temp, full, overwrite: true);
-        }
-        finally
-        {
-            if (File.Exists(temp))
-            {
-                try { File.Delete(temp); } catch (Exception) { }
-            }
-        }
-    }
+    private static void WriteAtomically(string path, string body) =>
+        Core.AtomicFile.WriteAllText(Path.GetFullPath(path), body);
 }

@@ -262,15 +262,10 @@ public static class PinRefresh
     }
 
     /// <summary>Отметить проверку: следующая сама — через <see cref="Every"/>.</summary>
-    public static void Mark(DateTimeOffset now, string? stampPath = null)
-    {
-        var target = stampPath ?? StampPath;
-
-        if (Path.GetDirectoryName(target) is { Length: > 0 } dir)
-            Directory.CreateDirectory(dir);
-
-        File.WriteAllText(target, now.ToUniversalTime().ToString("O", System.Globalization.CultureInfo.InvariantCulture));
-    }
+    public static void Mark(DateTimeOffset now, string? stampPath = null) =>
+        AtomicFile.WriteAllText(
+            stampPath ?? StampPath,
+            now.ToUniversalTime().ToString("O", System.Globalization.CultureInfo.InvariantCulture));
 
     /// <summary>Кнопка и плановая проверка не идут разом: обе пишут hosts.</summary>
     private static readonly SemaphoreSlim Gate = new(1, 1);
@@ -850,16 +845,9 @@ public static class PinRefresh
 
     private static void SaveSuspects(string path, IReadOnlyCollection<string> addresses)
     {
-        string? temp = null;
         try
         {
-            if (Path.GetDirectoryName(Path.GetFullPath(path)) is { Length: > 0 } dir)
-                Directory.CreateDirectory(dir);
-
-            temp = $"{path}.{Guid.NewGuid():N}.tmp";
-            File.WriteAllText(temp, System.Text.Json.JsonSerializer.Serialize(addresses.Order(StringComparer.Ordinal).ToArray()));
-            File.Move(temp, path, overwrite: true);
-            temp = null;
+            AtomicFile.WriteAllText(path, System.Text.Json.JsonSerializer.Serialize(addresses.Order(StringComparer.Ordinal).ToArray()));
         }
         catch (IOException)
         {
@@ -868,19 +856,7 @@ public static class PinRefresh
         catch (UnauthorizedAccessException)
         {
         }
-        finally
-        {
-            if (temp is not null)
-            {
-                try { File.Delete(temp); }
-                catch (Exception) { }
-            }
-        }
     }
-    private static string Names(int count) => (count % 10, count % 100) switch
-    {
-        (1, not 11) => "имя",
-        (2 or 3 or 4, not (12 or 13 or 14)) => "имени",
-        _ => "имён",
-    };
+
+    private static string Names(int count) => Ru.Plural(count, "имя", "имени", "имён");
 }

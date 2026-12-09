@@ -2415,15 +2415,8 @@ public partial class CheckView : UserControl
             Placement = System.Windows.Controls.Primitives.PlacementMode.Bottom,
         };
 
-        MenuItem Entry(string glyph, string text, Action act, bool busy = false)
-        {
-            var icon = new TextBlock { Text = glyph, FontSize = 14, VerticalAlignment = VerticalAlignment.Center };
-            icon.SetResourceReference(TextBlock.FontFamilyProperty, "IconFont");
-
-            var item = new MenuItem { Header = text, Icon = icon, IsEnabled = !busy };
-            item.Click += (_, _) => act();
-            return item;
-        }
+        MenuItem Entry(string glyph, string text, Action act, bool busy = false) =>
+            ContextMenuItems.Entry(glyph, text, act, enabled: !busy);
 
         menu.Items.Add(Entry("", "Проверить ещё раз", () => _ = CheckOneAsync(row.Host), busy: _running));
 

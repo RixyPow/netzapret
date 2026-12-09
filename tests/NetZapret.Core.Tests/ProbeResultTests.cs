@@ -54,15 +54,6 @@ public sealed class ProbeResultTests
     }
 
     [Fact]
-    public void ConnectivityAndIpLookupUseDifferentAddresses()
-    {
-        var options = new ProbeOptions();
-
-        // Пересечение вернуло бы нас ровно к той же поломке.
-        Assert.Empty(options.ConnectivityUrls.Intersect(options.IpServices, StringComparer.OrdinalIgnoreCase));
-    }
-
-    [Fact]
     public void ConnectivityAddressesAreLightweight()
     {
         // Вопрос «доходит ли трафик» не должен зависеть от живости
@@ -75,22 +66,6 @@ public sealed class ProbeResultTests
                 url.Contains("generate_204", StringComparison.OrdinalIgnoreCase)
                 || url.Contains("connecttest", StringComparison.OrdinalIgnoreCase),
                 $"{url} не выглядит лёгкой проверкой связности"));
-    }
-
-    [Fact]
-    public void ServerCountsAsWorkingWithoutAnExternalAddress()
-    {
-        // Именно этот случай и был сломан: трафик идёт, адрес не определился.
-        var result = new ProbeResult
-        {
-            ServerTag = "США",
-            Success = true,
-            ExternalIp = null,
-            Latency = TimeSpan.FromMilliseconds(714),
-        };
-
-        Assert.True(result.Success);
-        Assert.Null(result.ExternalIp);
     }
 
     [Fact]

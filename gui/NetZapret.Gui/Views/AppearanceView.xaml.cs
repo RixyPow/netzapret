@@ -183,15 +183,8 @@ public partial class AppearanceView : UserControl
         menu.IsOpen = true;
     }
 
-    private static MenuItem MenuEntry(string glyph, string text, Action act)
-    {
-        var icon = new TextBlock { Text = glyph, FontSize = 14, VerticalAlignment = VerticalAlignment.Center };
-        icon.SetResourceReference(TextBlock.FontFamilyProperty, "IconFont");
-
-        var item = new MenuItem { Header = text, Icon = icon };
-        item.Click += (_, _) => act();
-        return item;
-    }
+    private static MenuItem MenuEntry(string glyph, string text, Action act) =>
+        ContextMenuItems.Entry(glyph, text, act);
 
     private void OnHomeWidth(object sender, RoutedEventArgs e)
     {
@@ -627,24 +620,8 @@ public partial class AppearanceView : UserControl
         ShowTheme(AppSettings.Load(AppSettings.DefaultPath));
     }
 
-    private void OnThemesFolder(object sender, RoutedEventArgs e)
-    {
-        _ = Task.Run(() =>
-        {
-            try
-            {
-                Directory.CreateDirectory(ThemeLoader.DefaultRoot);
-                Process.Start(new ProcessStartInfo { FileName = ThemeLoader.DefaultRoot, UseShellExecute = true })?.Dispose();
-            }
-            catch (Exception ex)
-            {
-                _ = Dispatcher.BeginInvoke(() =>
-                {
-                    if (IsLoaded)
-                        Status.Text = "Не удалось открыть папку тем: " + ex.GetBaseException().Message;
-                });
-            }
-        });
-    }
+    private void OnThemesFolder(object sender, RoutedEventArgs e) =>
+        ShellOpen.OpenFolder(ThemeLoader.DefaultRoot, this,
+            ex => Status.Text = "Не удалось открыть папку тем: " + ex.GetBaseException().Message);
 
 }

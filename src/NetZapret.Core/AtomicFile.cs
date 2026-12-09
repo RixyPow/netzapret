@@ -15,27 +15,38 @@ public static class AtomicFile
 {
     private static readonly Encoding Utf8NoBom = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false);
 
-    public static void WriteAllText(string path, string content, Encoding? encoding = null)
+    public static void WriteAllText(string path, string content, Encoding? encoding = null) =>
+        WriteThroughTemp(path, temp => File.WriteAllText(temp, content, encoding ?? Utf8NoBom));
+
+    public static void WriteAllLines(string path, IEnumerable<string> lines, Encoding? encoding = null) =>
+        WriteThroughTemp(path, temp => File.WriteAllLines(temp, lines, encoding ?? Utf8NoBom));
+
+    public static void WriteAllBytes(string path, byte[] bytes) =>
+        WriteThroughTemp(path, temp => File.WriteAllBytes(temp, bytes));
+
+    /// <summary>
+    /// Читает текстовый файл с короткими повторами на случай одновременной подмены
+    /// соседним процессом или кратковременной блокировки защитником. Если файла нет —
+    /// падает сразу без пауз.
+    /// </summary>
+    public static string ReadAllTextWithRetry(string path, int attempts = 5, int delayMs = 40)
     {
-        var directory = Path.GetDirectoryName(path);
-
-        if (!string.IsNullOrEmpty(directory))
-            Directory.CreateDirectory(directory);
-
-        var temp = $"{path}.{Guid.NewGuid():N}.tmp";
-
-        try
+        for (int attempt = 0; ; attempt++)
         {
-            File.WriteAllText(temp, content, encoding ?? Utf8NoBom);
-            MoveWithRetry(temp, path);
-        }
-        finally
-        {
-            TryDelete(temp);
+            try
+            {
+                return File.ReadAllText(path);
+            }
+            catch (Exception ex) when (attempt + 1 < attempts
+                && ex is IOException or UnauthorizedAccessException
+                && File.Exists(path))
+            {
+                Thread.Sleep(delayMs);
+            }
         }
     }
 
-    public static void WriteAllLines(string path, IEnumerable<string> lines, Encoding? encoding = null)
+    private static void WriteThroughTemp(string path, Action<string> write)
     {
         var directory = Path.GetDirectoryName(path);
 
@@ -46,7 +57,7 @@ public static class AtomicFile
 
         try
         {
-            File.WriteAllLines(temp, lines, encoding ?? Utf8NoBom);
+            write(temp);
             MoveWithRetry(temp, path);
         }
         finally
@@ -57,6 +68,8 @@ public static class AtomicFile
 
     private static void MoveWithRetry(string temp, string target)
     {
+        // До 10 попыток с паузой 50 мс (до 450 мс) — хватает переждать чтение
+        // соседним процессом (окно/надзор/nz) и сканирование Защитника Windows.
         for (int attempt = 0; ; attempt++)
         {
             try
@@ -64,9 +77,9 @@ public static class AtomicFile
                 File.Move(temp, target, overwrite: true);
                 return;
             }
-            catch (Exception ex) when (attempt < 5 && ex is IOException or UnauthorizedAccessException)
+            catch (Exception ex) when (attempt < 9 && ex is IOException or UnauthorizedAccessException)
             {
-                Thread.Sleep(40);
+                Thread.Sleep(50);
             }
         }
     }

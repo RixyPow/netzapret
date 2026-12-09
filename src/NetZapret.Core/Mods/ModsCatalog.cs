@@ -259,13 +259,7 @@ public static class ModsCatalog
     {
         try
         {
-            var full = Path.GetFullPath(path);
-            var dir = Path.GetDirectoryName(full);
-
-            if (!string.IsNullOrEmpty(dir))
-                Directory.CreateDirectory(dir);
-
-            File.WriteAllText(full, json, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
+            AtomicFile.WriteAllText(Path.GetFullPath(path), json);
         }
         catch (Exception)
         {

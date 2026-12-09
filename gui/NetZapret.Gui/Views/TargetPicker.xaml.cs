@@ -153,16 +153,7 @@ public partial class TargetPicker : Window
         return items;
     }
 
-    private static string Count(int n)
-    {
-        int last = n % 10, lastTwo = n % 100;
-
-        var word = last == 1 && lastTwo != 11 ? "маршрут"
-            : last is >= 2 and <= 4 && lastTwo is < 12 or > 14 ? "маршрута"
-            : "маршрутов";
-
-        return $"{n} {word}";
-    }
+    private static string Count(int n) => Ru.Count(n, "маршрут", "маршрута", "маршрутов");
 
     /// <summary>
     /// Набранное — и своё имя, и поиск: список сужается до подходящих папок

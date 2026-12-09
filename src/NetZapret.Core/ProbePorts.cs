@@ -90,7 +90,7 @@ public static class ProbePorts
         try
         {
             if (Adapter.Value is { } adapter)
-                Bind(client.Client, family, adapter);
+                PhysicalNetwork.BindSocket(client.Client, adapter);
 
             if (!Active)
                 return client;
@@ -123,16 +123,6 @@ public static class ProbePorts
             client.Dispose();
             throw;
         }
-    }
-
-    /// <summary>Привязывает сокет к адаптеру по индексу: исходящие пойдут через него.</summary>
-    private static void Bind(Socket socket, AddressFamily family, int adapter)
-    {
-        // IP_UNICAST_IF и IPV6_UNICAST_IF — 31; у IPv4 индекс в сетевом порядке байт.
-        if (family == AddressFamily.InterNetworkV6)
-            socket.SetSocketOption(SocketOptionLevel.IPv6, (SocketOptionName)31, adapter);
-        else
-            socket.SetSocketOption(SocketOptionLevel.IP, (SocketOptionName)31, IPAddress.HostToNetworkOrder(adapter));
     }
 
     private sealed class Scope(bool before) : IDisposable

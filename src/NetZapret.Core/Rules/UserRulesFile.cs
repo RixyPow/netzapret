@@ -484,36 +484,7 @@ public sealed class UserRulesFile
 
         // Атомарная запись через уникальный временный файл: прямая перезапись
         // обнуляла файл, и параллельное чтение могло счесть его испорченным (02.12).
-        var temp = $"{Path}.{Guid.NewGuid():N}.tmp";
-
-        try
-        {
-            File.WriteAllText(temp, builder.ToString(), new UTF8Encoding(false));
-
-            for (int attempt = 0; ; attempt++)
-            {
-                try
-                {
-                    File.Move(temp, Path, overwrite: true);
-                    return;
-                }
-                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException && attempt < 9)
-                {
-                    Thread.Sleep(40);
-                }
-            }
-        }
-        finally
-        {
-            try
-            {
-                if (File.Exists(temp))
-                    File.Delete(temp);
-            }
-            catch (Exception)
-            {
-            }
-        }
+        AtomicFile.WriteAllText(Path, builder.ToString());
     }
 
     private static string Describe(MatchKind match) => match switch

@@ -42,7 +42,7 @@ public sealed class DnsCryptService : SupervisedService
     protected override Task PrepareAsync(CancellationToken cancellationToken)
     {
         DnsCrypt.SeedLists(_mode, _shippedDirectory, _directory);
-        File.WriteAllText(ConfigPath, DnsCrypt.Config(_mode, _directory), new UTF8Encoding(false));
+        Core.AtomicFile.WriteAllText(ConfigPath, DnsCrypt.Config(_mode, _directory));
 
         Note($"режим {DnsCrypt.Describe(_mode).Title}, {DnsCrypt.Address}:{DnsCrypt.Port}");
         return Task.CompletedTask;

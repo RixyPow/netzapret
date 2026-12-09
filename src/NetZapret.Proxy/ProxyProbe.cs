@@ -99,16 +99,6 @@ public sealed record ProbeOptions
         "http://www.msftconnecttest.com/connecttest.txt",
     ];
 
-    /// <summary>
-    /// Определять внешний адрес после успешной проверки связности.
-    /// </summary>
-    /// <remarks>
-    /// Отключается там, где адрес не показывают. Службы бывают перекрыты —
-    /// у этого провайдера так и есть, — и тогда на каждом живом сервере
-    /// впустую перебираются все три подряд.
-    /// </remarks>
-    public bool LookupExternalIp { get; init; } = true;
-
     /// <summary>Фрагментация рукопожатия с сервером — та же, что в конфиге туннеля.</summary>
     public TlsFragment Fragment { get; init; }
 
@@ -123,21 +113,6 @@ public sealed record ProbeOptions
 
     /// <summary>Теги серверов REALITY, для которых автоподбор уже запомнил необходимость ML-KEM.</summary>
     public IReadOnlySet<string>? KnownRealityMlkem { get; init; }
-
-    /// <summary>
-    /// Службы, возвращающие внешний адрес открытым текстом.
-    /// </summary>
-    /// <remarks>
-    /// Сведения приятные, но не решающие: адрес показывает, куда именно
-    /// вышел трафик, а вот его отсутствие сервер не порочит — служба может
-    /// быть перекрыта, что у этого провайдера и произошло.
-    /// </remarks>
-    public IReadOnlyList<string> IpServices { get; init; } =
-    [
-        "https://api.ipify.org",
-        "https://ifconfig.me/ip",
-        "https://icanhazip.com",
-    ];
 }
 
 public sealed record ProbeResult
@@ -145,16 +120,13 @@ public sealed record ProbeResult
     public required string ServerTag { get; init; }
     public required bool Success { get; init; }
 
-    /// <summary>Внешний адрес, увиденный через прокси; может отсутствовать.</summary>
-    public string? ExternalIp { get; init; }
-
     /// <summary>
     /// Время отклика через сервер — по нему и сортируют.
     /// </summary>
     /// <remarks>
-    /// Отдельно от <see cref="Elapsed"/>: тот включает запуск sing-box
-    /// и определение внешнего адреса, то есть больше говорит о нашей машине,
-    /// чем о сервере. Сравнивать серверы по нему нельзя.
+    /// Отдельно от <see cref="Elapsed"/>: тот включает запуск sing-box,
+    /// то есть больше говорит о нашей машине, чем о сервере. Сравнивать
+    /// серверы по нему нельзя.
     /// </remarks>
     public TimeSpan? Latency { get; init; }
 
@@ -183,14 +155,6 @@ public sealed record ProbeResult
 public sealed class ProxyProbe
 {
     private static readonly char[] InvalidFileNameChars = Path.GetInvalidFileNameChars();
-    private static readonly HttpClient SharedDohHttp = new(new SocketsHttpHandler
-    {
-        PooledConnectionLifetime = TimeSpan.FromMinutes(2),
-    })
-    {
-        Timeout = Timeout.InfiniteTimeSpan,
-    };
-
     private readonly string _singBoxPath;
     private readonly SingBoxConfigCompiler _compiler = new();
 
@@ -315,17 +279,9 @@ public sealed class ProxyProbe
         // движке запрос к резолверу перехватывает TUN, и проверка падала на разрешении имени,
         // ни разу не дойдя до сервера — притом что сервер был жив. Неудача не фатальна:
         // тогда имя уходит в конфиг как есть, и разрешать его будет sing-box, как и прежде.
-        string? address = null;
-        try
-        {
-            using var dohCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-            dohCts.CancelAfter(options.RequestTimeout);
-            address = await DohResolver.ResolveAsync(server.Host, SharedDohHttp, dohCts.Token).ConfigureAwait(false);
-        }
-        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
-        {
-            // Таймаут DoH — не повод отменять пробу, sing-box попробует разрешить сам.
-        }
+        var address = await EphemeralSingBoxProxy
+            .ResolveServerAddressAsync(server.Host, options.RequestTimeout, cancellationToken)
+            .ConfigureAwait(false);
 
         bool isReality = server.Security.Equals("reality", StringComparison.OrdinalIgnoreCase);
         bool initialMlkem = isReality
@@ -367,34 +323,27 @@ public sealed class ProxyProbe
         var configPath = Path.Combine(options.WorkDirectory, $"probe-{safeTag}-{options.ListenPort}.json");
         var logPath = Path.Combine(options.WorkDirectory, $"probe-{safeTag}-{options.ListenPort}.log");
 
-        // Старый лог мешает читать причину текущей неудачи.
-        if (File.Exists(logPath))
-            Delete(logPath);
-
-        var keys = EngineKeys.Generate();
         // WireGuard о неудачном рукопожатии пишет только на уровне debug: на warn
         // журнал неудачной проверки был пуст, и в отчёте №40 (28.10) не было видно,
         // дошёл ли сервер хоть до ответа. Ключей wireguard-go в журнал не пишет.
         var level = server.IsEndpoint ? "debug" : options.LogLevel;
-        var json = _compiler.CompileProbeConfig(
-            server, options.ListenPort, logPath, level, address, keys, options.Fragment, realityMlkem);
-        SingBoxConfigCompiler.WriteToFile(configPath, json);
 
         var stopwatch = Stopwatch.StartNew();
         ProbeResult? succeeded = null;
         string? failureError = null;
 
-        await using (var runner = new SingBoxRunner(_singBoxPath, configPath))
+        await using (var proxy = EphemeralSingBoxProxy.Create(
+            _compiler, _singBoxPath, server, options.ListenPort,
+            configPath, logPath, level, address, options.Fragment, realityMlkem,
+            keepConfig: options.KeepArtifacts))
         {
-            // finally ставится сразу после записи конфига: раньше при раннем отказе
-            // StartAsync временный json с открытыми UUID и паролями оставался на диске.
             try
             {
                 bool ready;
 
                 try
                 {
-                    ready = await runner.StartAsync(options.ListenPort, options.StartupTimeout, cancellationToken).ConfigureAwait(false);
+                    ready = await proxy.StartAsync(options.StartupTimeout, cancellationToken).ConfigureAwait(false);
                 }
                 catch (OperationCanceledException) when (!outer.IsCancellationRequested)
                 {
@@ -406,22 +355,13 @@ public sealed class ProxyProbe
                 if (failureError is null && !ready)
                 {
                     stopwatch.Stop();
-                    failureError = runner.ExitCode is { } code
+                    failureError = proxy.ExitCode is { } code
                         ? $"sing-box завершился с кодом {code}, инбаунд не поднялся"
                         : "инбаунд не начал принимать соединения за отведённое время";
                 }
                 else if (failureError is null)
                 {
-                    using var handler = new HttpClientHandler
-                    {
-                        // Инбаунд mixed обслуживает и SOCKS, и HTTP CONNECT. С 27.09
-                        // через SOCKS5: с паролем HTTP-путь у .NET 8 рвётся (см. EngineKeys.Proxy).
-                        Proxy = keys.Proxy(options.ListenPort),
-                        UseProxy = true,
-                    };
-
-                    using var http = new HttpClient(handler) { Timeout = options.RequestTimeout };
-
+                    using var http = proxy.CreateHttpClient(options.RequestTimeout);
                     var (latency, error) = await MeasureAsync(http, options.ConnectivityUrls, cancellationToken).ConfigureAwait(false);
 
                     if (latency is null)
@@ -433,20 +373,12 @@ public sealed class ProxyProbe
                     }
                     else
                     {
-                        // Внешний адрес — сведения сверх необходимого. Его недоступность
-                        // сервер не порочит: службы определения адреса бывают перекрыты,
-                        // и раньше именно это выдавалось за неисправность сервера.
-                        var ip = options.LookupExternalIp
-                            ? (await TryServicesAsync(http, options.IpServices, cancellationToken).ConfigureAwait(false)).Ip
-                            : null;
-
                         stopwatch.Stop();
 
                         succeeded = new ProbeResult
                         {
                             ServerTag = server.Tag,
                             Success = true,
-                            ExternalIp = ip,
                             Latency = latency,
                             Elapsed = stopwatch.Elapsed,
                             LogPath = options.KeepArtifacts ? logPath : null,
@@ -463,18 +395,6 @@ public sealed class ProxyProbe
                 stopwatch.Stop();
                 failureError = "превышен бюджет времени";
             }
-            finally
-            {
-                await runner.StopAsync(TimeSpan.FromSeconds(5), CancellationToken.None).ConfigureAwait(false);
-
-                // Конфиг содержит учётные данные и больше не нужен — удаляем
-                // сразу, не дожидаясь следующего запуска.
-                if (!options.KeepArtifacts)
-                {
-                    Delete(configPath);
-                    Delete(configPath + ".built-by");
-                }
-            }
         }
 
         // Журнал читаем и удаляем только после остановки sing-box: пока процесс
@@ -483,7 +403,7 @@ public sealed class ProxyProbe
         if (succeeded is not null)
         {
             if (!options.KeepArtifacts)
-                Delete(logPath);
+                EphemeralSingBoxProxy.DeleteQuietly(logPath);
 
             return succeeded;
         }
@@ -512,24 +432,8 @@ public sealed class ProxyProbe
                 || extension.Equals(".log", StringComparison.OrdinalIgnoreCase)
                 || extension.Equals(".built-by", StringComparison.OrdinalIgnoreCase))
             {
-                Delete(file);
+                EphemeralSingBoxProxy.DeleteQuietly(file);
             }
-        }
-    }
-
-    private static void Delete(string path)
-    {
-        try
-        {
-            if (File.Exists(path))
-                File.Delete(path);
-        }
-        catch (IOException)
-        {
-            // Файл мог быть занят движком, который ещё не завершился.
-        }
-        catch (UnauthorizedAccessException)
-        {
         }
     }
 
@@ -581,34 +485,6 @@ public sealed class ProxyProbe
         url.Contains("generate_204", StringComparison.OrdinalIgnoreCase)
             ? status == HttpStatusCode.NoContent
             : (int)status is >= 200 and < 300;
-
-    private static async Task<(string? Ip, IReadOnlyList<string> Reasons)> TryServicesAsync(
-        HttpClient http,
-        IReadOnlyList<string> services,
-        CancellationToken cancellationToken)
-    {
-        var reasons = new List<string>();
-
-        foreach (var service in services)
-        {
-            try
-            {
-                var text = await http.GetStringAsync(service, cancellationToken).ConfigureAwait(false);
-                var ip = text.Trim();
-
-                if (IPAddress.TryParse(ip, out _))
-                    return (ip, reasons);
-
-                reasons.Add($"{Short(service)}: ответ не похож на адрес");
-            }
-            catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
-            {
-                reasons.Add($"{Short(service)}: {ex.GetBaseException().Message}");
-            }
-        }
-
-        return (null, reasons);
-    }
 
     private static string Short(string service) =>
         Uri.TryCreate(service, UriKind.Absolute, out var url) ? url.Host : service;

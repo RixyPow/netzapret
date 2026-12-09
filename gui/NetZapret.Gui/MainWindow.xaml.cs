@@ -877,17 +877,7 @@ public partial class MainWindow : Window
 
     private void OnGreetingDonate(object sender, RoutedEventArgs e) => OpenLink(About.Support);
 
-    private static void OpenLink(string url)
-    {
-        try
-        {
-            Process.Start(new ProcessStartInfo { FileName = url, UseShellExecute = true })?.Dispose();
-        }
-        catch (Exception)
-        {
-            // Нет браузера по умолчанию — те же ссылки есть на «Главной» и в «О программе».
-        }
-    }
+    private static void OpenLink(string url) => ShellOpen.Open(url);
 
     private ProblemNotice? _problemNotice;
     private bool _problemCollecting;

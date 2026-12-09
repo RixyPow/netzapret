@@ -129,29 +129,8 @@ public static class TgProxyTune
         }
     }
 
-    public static void Save(TgProxyTuning tuning, string? path = null)
-    {
-        var target = path ?? StatePath;
-
-        if (Path.GetDirectoryName(target) is { Length: > 0 } dir)
-            Directory.CreateDirectory(dir);
-
-        var temp = $"{target}.{Guid.NewGuid():N}.tmp";
-        try
-        {
-            File.WriteAllText(temp, JsonSerializer.Serialize(tuning, Json), new UTF8Encoding(false));
-            File.Move(temp, target, overwrite: true);
-            temp = null;
-        }
-        finally
-        {
-            if (temp is not null)
-            {
-                try { File.Delete(temp); }
-                catch (Exception) { }
-            }
-        }
-    }
+    public static void Save(TgProxyTuning tuning, string? path = null) =>
+        AtomicFile.WriteAllText(path ?? StatePath, JsonSerializer.Serialize(tuning, Json));
 
     /// <summary>Пути прокси с учётом автонастройки: она включена — решает замер сейчас.</summary>
     /// <remarks>

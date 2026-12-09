@@ -960,21 +960,8 @@ public partial class MoreView : UserControl
         if (sender is not Button { Tag: string url })
             return;
 
-        _ = Task.Run(() =>
-        {
-            try
-            {
-                Process.Start(new ProcessStartInfo { FileName = url, UseShellExecute = true })?.Dispose();
-            }
-            catch (Exception ex)
-            {
-                _ = Dispatcher.BeginInvoke(() =>
-                {
-                    if (IsLoaded)
-                        Status.Text = "Не удалось открыть ссылку: " + ex.GetBaseException().Message;
-                });
-            }
-        });
+        ShellOpen.Open(url, this,
+            ex => Status.Text = "Не удалось открыть ссылку: " + ex.GetBaseException().Message);
     }
 
     private void OnOpen(object sender, RoutedEventArgs e)
@@ -990,21 +977,8 @@ public partial class MoreView : UserControl
             return;
         }
 
-        _ = Task.Run(() =>
-        {
-            try
-            {
-                Process.Start(new ProcessStartInfo { FileName = target, UseShellExecute = true })?.Dispose();
-            }
-            catch (Exception ex)
-            {
-                _ = Dispatcher.BeginInvoke(() =>
-                {
-                    if (IsLoaded)
-                        Status.Text = "Не удалось открыть: " + ex.GetBaseException().Message;
-                });
-            }
-        });
+        ShellOpen.Open(target, this,
+            ex => Status.Text = "Не удалось открыть: " + ex.GetBaseException().Message);
     }
 
     private void OnFixKey(object sender, System.Windows.Input.KeyEventArgs e)

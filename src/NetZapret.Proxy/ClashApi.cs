@@ -420,17 +420,52 @@ public sealed class ClashApi : IDisposable
     /// <summary>На что сейчас указывает группа; <c>null</c> — не выяснилось.</summary>
     public async Task<string?> SelectedAsync(string group, CancellationToken cancellationToken)
     {
+        var (ok, now) = await TrySelectedAsync(group, cancellationToken).ConfigureAwait(false);
+        return ok ? now : null;
+    }
+
+    /// <summary>
+    /// Различает отказ запроса (<c>Ok = false</c>) и успешный ответ с пустым <c>now</c>
+    /// (группа автоподбора ещё не закончила первый замер).
+    /// </summary>
+    internal async Task<(bool Ok, string? Now)> TrySelectedAsync(string group, CancellationToken cancellationToken)
+    {
         try
         {
             using var response = await SendAsync(
                 HttpMethod.Get, $"{Root}/proxies/{Uri.EscapeDataString(group)}", null, cancellationToken).ConfigureAwait(false);
 
             if (!response.IsSuccessStatusCode)
-                return null;
+                return (false, null);
 
             var body = await response.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
+            var now = JsonNode.Parse(body)?["now"]?.GetValue<string>();
+            return (true, string.IsNullOrWhiteSpace(now) ? null : now);
+        }
+        catch (Exception)
+        {
+            return (false, null);
+        }
+    }
 
-            return JsonNode.Parse(body)?["now"]?.GetValue<string>();
+    /// <summary>
+    /// Проба задержки выхода с различением трёх исходов: <c>true</c> — 2xx,
+    /// <c>false</c> — HTTP-ошибка движка, <c>null</c> — Clash API не ответил.
+    /// </summary>
+    internal async Task<bool?> ProbeDelayStatusAsync(
+        string tag,
+        string url,
+        TimeSpan timeout,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            var query = $"{Root}/proxies/{Uri.EscapeDataString(tag)}/delay"
+                + $"?timeout={(int)timeout.TotalMilliseconds}"
+                + $"&url={Uri.EscapeDataString(url)}";
+
+            using var response = await SendAsync(HttpMethod.Get, query, null, cancellationToken).ConfigureAwait(false);
+            return response.IsSuccessStatusCode;
         }
         catch (Exception)
         {

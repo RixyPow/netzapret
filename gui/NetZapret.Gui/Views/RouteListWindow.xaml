@@ -11,35 +11,6 @@
         Один путь на всю вставку; размер меняется — список бывает в сотню строк.
         Разбор и решения — в RouteListInput, здесь только показ.
     -->
-    <Window.Resources>
-        <!-- Тот же сегмент, что у отбора в «Маршрутах» (RoutesView, RouteFilter). -->
-        <Style x:Key="PathSegment" TargetType="RadioButton">
-            <Setter Property="Cursor" Value="Hand" />
-            <Setter Property="Foreground" Value="{DynamicResource Muted}" />
-            <Setter Property="FontFamily" Value="{DynamicResource UiFont}" />
-            <Setter Property="FontSize" Value="13" />
-            <Setter Property="Template">
-                <Setter.Value>
-                    <ControlTemplate TargetType="RadioButton">
-                        <Border x:Name="Shape" Background="Transparent" CornerRadius="8" Padding="14,0" MinHeight="30">
-                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" />
-                        </Border>
-                        <ControlTemplate.Triggers>
-                            <Trigger Property="IsMouseOver" Value="True">
-                                <Setter TargetName="Shape" Property="Background" Value="{DynamicResource Raised}" />
-                                <Setter Property="Foreground" Value="{DynamicResource Text}" />
-                            </Trigger>
-                            <Trigger Property="IsChecked" Value="True">
-                                <Setter TargetName="Shape" Property="Background" Value="{DynamicResource AccentFill}" />
-                                <Setter Property="Foreground" Value="{DynamicResource OnAccent}" />
-                            </Trigger>
-                        </ControlTemplate.Triggers>
-                    </ControlTemplate>
-                </Setter.Value>
-            </Setter>
-        </Style>
-    </Window.Resources>
-
     <Grid LayoutTransform="{DynamicResource UiScaleTransform}" Margin="28,24,28,24">
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto" />
@@ -87,9 +58,9 @@
             <Border CornerRadius="11" Padding="3" Background="{DynamicResource Surface}"
                     BorderBrush="{DynamicResource Border}" BorderThickness="1.5">
                 <StackPanel Orientation="Horizontal">
-                    <RadioButton x:Name="PathDirect" Style="{StaticResource PathSegment}" GroupName="ListPath" Content="Напрямую" IsChecked="True" Checked="OnChanged" />
-                    <RadioButton x:Name="PathDesync" Style="{StaticResource PathSegment}" GroupName="ListPath" Content="Десинк" Checked="OnChanged" />
-                    <RadioButton x:Name="PathVpn" Style="{StaticResource PathSegment}" GroupName="ListPath" Content="Через VPN" Checked="OnChanged" />
+                    <RadioButton x:Name="PathDirect" Style="{StaticResource Segment}" Padding="14,0" GroupName="ListPath" Content="Напрямую" IsChecked="True" Checked="OnChanged" />
+                    <RadioButton x:Name="PathDesync" Style="{StaticResource Segment}" Padding="14,0" GroupName="ListPath" Content="Десинк" Checked="OnChanged" />
+                    <RadioButton x:Name="PathVpn" Style="{StaticResource Segment}" Padding="14,0" GroupName="ListPath" Content="Через VPN" Checked="OnChanged" />
                 </StackPanel>
             </Border>
         </StackPanel>

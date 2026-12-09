@@ -233,30 +233,9 @@ internal sealed class SupervisorModHost
                 return null;
             }
 
-            var dir = Path.GetDirectoryName(file);
-            if (!string.IsNullOrEmpty(dir))
-                Directory.CreateDirectory(dir);
-
             var json = JsonSerializer.Serialize(list, StagedJsonOptions);
             var bytes = new UTF8Encoding(false).GetBytes(json);
-            var temp = $"{file}.{Guid.NewGuid():N}.tmp";
-
-            try
-            {
-                File.WriteAllBytes(temp, bytes);
-                File.Move(temp, file, overwrite: true);
-            }
-            finally
-            {
-                try
-                {
-                    if (File.Exists(temp))
-                        File.Delete(temp);
-                }
-                catch (Exception)
-                {
-                }
-            }
+            Core.AtomicFile.WriteAllBytes(file, bytes);
 
             return Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant();
         }

@@ -58,29 +58,14 @@ public static class AgentMemory
             if (agent is not null)
                 all[key] = agent;
 
-            string? temp = null;
             try
             {
-                if (Path.GetDirectoryName(Path.GetFullPath(file)) is { } directory)
-                    Directory.CreateDirectory(directory);
-
-                temp = $"{file}.{Guid.NewGuid():N}.tmp";
-                File.WriteAllText(temp, JsonSerializer.Serialize(all, JsonOptions), new UTF8Encoding(false));
-                File.Move(temp, file, overwrite: true);
-                temp = null;
+                Core.AtomicFile.WriteAllText(file, JsonSerializer.Serialize(all, JsonOptions));
             }
             catch (Exception)
             {
                 // Не записалось — в следующий раз спросим как обычно и снова
                 // найдём рабочее имя. Отказ здесь не повод ронять чтение подписки.
-            }
-            finally
-            {
-                if (temp is not null)
-                {
-                    try { File.Delete(temp); }
-                    catch (Exception) { }
-                }
             }
         }
     }

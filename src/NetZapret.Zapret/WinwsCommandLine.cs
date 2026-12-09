@@ -487,16 +487,6 @@ public static class WinwsCommandLine
     /// </remarks>
     private const string OutRange = "--out-range=-d8";
 
-    /// <summary>
-    /// Тот же ключ для проверки рецептов.
-    /// </summary>
-    /// <remarks>
-    /// Открыт наружу затем, чтобы проверка собирала профиль ровно теми же
-    /// ключами, что уйдут в работу. Разойдись они — она мерила бы не то,
-    /// что потом применится.
-    /// </remarks>
-    public static string ProbeOutRange => OutRange;
-
     /// <summary>Где лежит список имён, которые десинку трогать нельзя.</summary>
     public static string DefaultExcludeListPath => Path.Combine("runtime", "desync-exclude.txt");
 

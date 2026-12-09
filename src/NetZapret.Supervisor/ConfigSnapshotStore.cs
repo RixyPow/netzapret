@@ -353,38 +353,7 @@ public sealed class ConfigSnapshotStore : IDisposable
             return;
         }
 
-        var dir = Path.GetDirectoryName(path);
-        if (!string.IsNullOrEmpty(dir))
-            Directory.CreateDirectory(dir);
-
-        var temp = $"{path}.{Guid.NewGuid():N}.tmp";
-        try
-        {
-            File.WriteAllBytes(temp, bytes);
-            for (int attempt = 0; ; attempt++)
-            {
-                try
-                {
-                    File.Move(temp, path, overwrite: true);
-                    return;
-                }
-                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException && attempt < 9)
-                {
-                    Thread.Sleep(40);
-                }
-            }
-        }
-        finally
-        {
-            try
-            {
-                if (File.Exists(temp))
-                    File.Delete(temp);
-            }
-            catch (Exception)
-            {
-            }
-        }
+        AtomicFile.WriteAllBytes(path, bytes);
     }
 
     public void Dispose()

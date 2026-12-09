@@ -161,7 +161,6 @@ public static class ServerSweep
 
         var probe = new ProxyProbe(singBox);
 
-        // Внешний адрес здесь не нужен, а его поиск стоит секунд на каждом сервере.
         // Выбранный адрес проверки — первым, прочие — запасом: отказ одного
         // адреса не должен выглядеть отказом сервера.
         var defaults = new ProbeOptions();
@@ -170,7 +169,6 @@ public static class ServerSweep
         // время поднять свой sing-box, сервер тут ни при чём.
         var options = defaults with
         {
-            LookupExternalIp = false,
             LogLevel = "warn",
             ConnectivityUrls = [url, .. defaults.ConnectivityUrls.Where(u => !string.Equals(u, url, StringComparison.OrdinalIgnoreCase))],
             Fragment = settings.TlsFragment,

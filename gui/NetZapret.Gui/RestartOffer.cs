@@ -1,28 +1,25 @@
 using System.Windows;
+using System.Windows.Controls;
 
 namespace NetZapret.Gui;
 
 /// <summary>
-/// Предложить перезапуск движков после того, что выучено в фоне, — так, чтобы его увидели.
+/// Предложение перезапустить движки — из фона (плашкой или уведомлением трея)
+/// и из разделов окна (только плашкой в главном окне).
 /// </summary>
 /// <remarks>
 /// <para>
-/// Адреса игры из «Наблюдения» (<see cref="ProgramRouteNotice"/>) и голоса
-/// Discord (<see cref="DiscordVoiceWatch"/>) дописываются, пока человек играет
-/// или говорит, — то есть когда окна NetZapret он не видит. Плашка в окне
-/// гаснет через несколько секунд, а в режиме <c>--tray</c> окна нет вовсе,
-/// и предложение пропадало молча. 14.10 в чате игрок в Rainbow Six спросил,
-/// нельзя ли без перезапуска, — он перезапускал руками.
+/// Адреса игры из «Наблюдения» (<see cref="ProgramRouteNotice"/>) и журналов
+/// (<see cref="LogLearnWatch"/>) дописываются в фоне, когда окна может не быть
+/// на экране: <see cref="Show"/> ставит плашку, если окно видно, и шлёт
+/// уведомление трея (<see cref="TrayIcon.OfferRestart"/>), если окно не в фокусе.
 /// </para>
 /// <para>
-/// Окно на экране и в фокусе — плашка в нём, как прежде. Иначе — уведомление
-/// от значка в трее (<see cref="TrayIcon.OfferRestart"/>), нажатие перезапускает;
-/// плашка в видимом, но не активном окне ставится тоже — увидит, когда вернётся.
-/// Без перезапуска на Windows никак: адреса TUN движок берёт при запуске
-/// (route_address_set у sing-box — только Linux).
+/// Разделы окна пользуются <see cref="Offer"/>: синхронно в потоке интерфейса и
+/// без всплывающего уведомления в трее.
 /// </para>
 /// </remarks>
-internal static class RestartOffer
+public static class RestartOffer
 {
     public static void Show(string what) => Application.Current?.Dispatcher.BeginInvoke(() =>
     {
@@ -35,4 +32,11 @@ internal static class RestartOffer
         if (!seen)
             TrayIcon.Current?.OfferRestart(what);
     });
+
+    /// <summary>Показывает плашку перезапуска в главном окне без уведомления трея.</summary>
+    public static void Offer(this UserControl view, string what) =>
+        (Window.GetWindow(view) as MainWindow
+            // Раздел в своём окне (журнал, 07.10) — предложение показывает главное.
+            ?? Application.Current?.Windows.OfType<MainWindow>().FirstOrDefault())
+        ?.OfferRestart(what);
 }

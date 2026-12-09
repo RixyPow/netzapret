@@ -1633,21 +1633,7 @@ public sealed class ModsTests : IDisposable
         Assert.False(desyncAuto.NeedsDnsEngine);
     }
 
-    private static string? FindRepoSingBox()
-    {
-        for (var dir = new DirectoryInfo(AppContext.BaseDirectory); dir is not null; dir = dir.Parent)
-        {
-            var toolsDir = Path.Combine(dir.FullName, "tools");
-            if (!Directory.Exists(toolsDir))
-                continue;
-
-            var found = Directory.GetFiles(toolsDir, "sing-box.exe", SearchOption.AllDirectories).FirstOrDefault();
-            if (found is not null)
-                return found;
-        }
-
-        return null;
-    }
+    private static string? FindRepoSingBox() => SingBoxCheck.Find();
 
     private void AssertSingBoxCheckPasses(string singBoxExe, string json, string fileName)
     {

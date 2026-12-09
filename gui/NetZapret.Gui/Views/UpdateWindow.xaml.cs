@@ -635,15 +635,8 @@ public partial class UpdateWindow : Window
         return string.Join(" · ", parts);
     }
 
-    private static string Plural(int n, string one, string few, string many)
-    {
-        int tens = n % 100, ones = n % 10;
-
-        return tens is >= 11 and <= 14 ? many
-            : ones == 1 ? one
-            : ones is >= 2 and <= 4 ? few
-            : many;
-    }
+    private static string Plural(int n, string one, string few, string many) =>
+        Ru.Plural(n, one, few, many);
 
     /// <summary>Показывает чейнджлог версии и отмечает её в ленте — с «Подробностей» тоже.</summary>
     internal void Select(string version)
@@ -917,20 +910,7 @@ public partial class UpdateWindow : Window
 
     private void OnDonate(object sender, RoutedEventArgs e) => Open(NetZapret.Core.About.Support);
 
-    private static void Open(string address)
-    {
-        _ = Task.Run(() =>
-        {
-            try
-            {
-                Process.Start(new ProcessStartInfo { FileName = address, UseShellExecute = true })?.Dispose();
-            }
-            catch (Exception)
-            {
-                // Нет браузера по умолчанию — окно остаётся, ставить можно и так.
-            }
-        });
-    }
+    private static void Open(string address) => ShellOpen.Open(address);
 
     private void OnSkip(object sender, RoutedEventArgs e) => Finish(UpdateChoice.Skip);
 

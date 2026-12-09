@@ -129,9 +129,7 @@ internal static class StartupSweep
                 return;
             }
 
-            var singBox = Path.Combine(AppContext.BaseDirectory, "engines", "sing-box", "sing-box.exe");
-
-            if (!File.Exists(singBox))
+            if (SingBoxExecutable.Find() is not { } singBox)
             {
                 Journal.Write("замер", "при запуске: sing-box не найден рядом с программой — замерять нечем");
                 return;

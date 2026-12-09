@@ -1564,27 +1564,5 @@ public class SingBoxConfigCompilerTests
         Assert.Equal(server.Host, outbound.GetProperty("tls").GetProperty("server_name").GetString());
     }
 
-    internal static string? FindSingBox()
-    {
-        var directory = new DirectoryInfo(AppContext.BaseDirectory);
-
-        while (directory is not null)
-        {
-            var tools = Path.Combine(directory.FullName, "tools");
-
-            if (Directory.Exists(tools))
-            {
-                var found = Directory
-                    .EnumerateFiles(tools, "sing-box.exe", SearchOption.AllDirectories)
-                    .FirstOrDefault();
-
-                if (found is not null)
-                    return found;
-            }
-
-            directory = directory.Parent;
-        }
-
-        return null;
-    }
+    internal static string? FindSingBox() => SingBoxCheck.Find();
 }

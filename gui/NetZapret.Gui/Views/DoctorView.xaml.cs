@@ -478,20 +478,7 @@ public partial class DoctorView : UserControl
     /// безопасности, и у удаления есть цена (сайты банков). Программа
     /// показывает, где лежит, и не решает за него.
     /// </remarks>
-    private static void OpenConsole(string console)
-    {
-        _ = Task.Run(() =>
-        {
-            try
-            {
-                System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(console) { UseShellExecute = true })?.Dispose();
-            }
-            catch (Exception)
-            {
-                // Не открылось — строка проверки уже говорит, где искать вручную.
-            }
-        });
-    }
+    private static void OpenConsole(string console) => ShellOpen.Open(console);
 
     private void OnHostKey(object sender, KeyEventArgs e)
     {

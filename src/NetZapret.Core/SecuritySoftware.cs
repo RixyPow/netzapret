@@ -79,36 +79,14 @@ public static class SecuritySoftware
     {
         var found = new Dictionary<string, SecurityProduct>(StringComparer.OrdinalIgnoreCase);
 
-        Process[] processes;
-
-        try
-        {
-            processes = Process.GetProcesses();
-        }
-        catch (Exception)
+        if (!ProcessSnapshot.TryList(out var processes))
         {
             // Перечисление процессов может отказать по правам. Это незнание,
             // а не отсутствие: молчим, вместо того чтобы утверждать, что чисто.
             return [];
         }
 
-        var live = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-
-        foreach (var process in processes)
-        {
-            try
-            {
-                live.Add(process.ProcessName);
-            }
-            catch (Exception)
-            {
-                // Процесс мог завершиться между перечислением и чтением имени.
-            }
-            finally
-            {
-                process.Dispose();
-            }
-        }
+        var live = new HashSet<string>(processes.Select(p => p.Name), StringComparer.OrdinalIgnoreCase);
 
         foreach (var (name, product, guardsHosts) in Known)
         {

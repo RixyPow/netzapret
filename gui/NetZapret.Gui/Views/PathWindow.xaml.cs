@@ -256,12 +256,7 @@ public partial class PathWindow : Window
                 ? $"Сейчас: {_specials.CurrentPin ?? "посредник"} — {Names(_specials.CurrentNames)}."
                 : "Прокси посредника по DoH — обходит отказ по стране.";
 
-    private static string Names(int count) => (count % 10, count % 100) switch
-    {
-        (1, not 11) => $"{count} имя",
-        (2 or 3 or 4, not (12 or 13 or 14)) => $"{count} имени",
-        _ => $"{count} имён",
-    };
+    private static string Names(int count) => Ru.Count(count, "имя", "имени", "имён");
 
     /// <summary>«Подобрать адрес…» у пина посредника: окно подбора, выбранное — в карточку.</summary>
     private UIElement RelayButton()
@@ -450,12 +445,7 @@ public partial class PathWindow : Window
         return button;
     }
 
-    private static string Servers(int count) => (count % 10, count % 100) switch
-    {
-        (1, not 11) => $"{count} сервер",
-        (2 or 3 or 4, not (12 or 13 or 14)) => $"{count} сервера",
-        _ => $"{count} серверов",
-    };
+    private static string Servers(int count) => Ru.Count(count, "сервер", "сервера", "серверов");
 
     /// <summary>
     /// Автоподбор на имени-примере: подбор без записи, открывший путь — отметкой.

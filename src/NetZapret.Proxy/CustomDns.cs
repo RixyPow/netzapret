@@ -266,25 +266,8 @@ public static class CustomDns
     {
         var directory = Path.GetDirectoryName(Path.GetFullPath(target));
 
-        if (!string.IsNullOrEmpty(directory))
-            Directory.CreateDirectory(directory);
-
-        var temp = $"{target}.{Guid.NewGuid():N}.tmp";
-        try
-        {
-            File.WriteAllText(temp, JsonSerializer.Serialize(entries, Json), new UTF8Encoding(false));
-            File.Move(temp, target, overwrite: true);
-            temp = null;
-            Cache.TryRemove(Path.GetFullPath(target), out _);
-        }
-        finally
-        {
-            if (temp is not null)
-            {
-                try { File.Delete(temp); }
-                catch (Exception) { }
-            }
-        }
+        Core.AtomicFile.WriteAllText(target, JsonSerializer.Serialize(entries, Json));
+        Cache.TryRemove(Path.GetFullPath(target), out _);
     }
 
     private static readonly JsonSerializerOptions Json = new()

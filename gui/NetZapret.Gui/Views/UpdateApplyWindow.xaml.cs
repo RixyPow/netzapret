@@ -362,20 +362,7 @@ public partial class UpdateApplyWindow : Window
         Close();
     }
 
-    private static void Open(string target)
-    {
-        _ = Task.Run(() =>
-        {
-            try
-            {
-                Process.Start(new ProcessStartInfo(target) { UseShellExecute = true })?.Dispose();
-            }
-            catch (Exception)
-            {
-                // Нечем открыть — не повод ронять окно подмены.
-            }
-        });
-    }
+    private static void Open(string target) => ShellOpen.Open(target);
 
     /// <summary>«Что нового»: разделы чейнджлога, у каждого — первая строка.</summary>
     private void ShowNotes()

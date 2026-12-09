@@ -602,7 +602,7 @@ public static class SupportReport
         }
 
         var winws = NetZapret.Zapret.ZapretPaths.Discover()?.ExecutablePath;
-        var singBox = Path.Combine(AppContext.BaseDirectory, "engines", "sing-box", "sing-box.exe");
+        var singBox = SingBoxExecutable.Shipped();
         var tgProxy = TgWsProxy.Executable();
         var dnsCrypt = DnsCrypt.Executable();
         var winwsDir = winws is null ? null : Path.GetDirectoryName(winws);

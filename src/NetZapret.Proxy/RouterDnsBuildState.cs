@@ -15,18 +15,11 @@ public sealed record RouterDnsBuildState(string? RequestedRouterAddress, string?
     {
         var state = new RouterDnsBuildState(requested.UseRouterDns ? requested.RouterDnsAddress : null, warning);
         string path = System.IO.Path.GetFullPath(PathFor(configPath));
-        Directory.CreateDirectory(System.IO.Path.GetDirectoryName(path)!);
-        string temp = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
         lock (Gate)
         {
-            try
-            {
-                File.WriteAllText(temp, JsonSerializer.Serialize(state));
-                File.Move(temp, path, overwrite: true);
-                var file = new FileInfo(path);
-                Cache[path] = new(file.LastWriteTimeUtc, file.Length, state);
-            }
-            finally { if (File.Exists(temp)) File.Delete(temp); }
+            AtomicFile.WriteAllText(path, JsonSerializer.Serialize(state));
+            var file = new FileInfo(path);
+            Cache[path] = new(file.LastWriteTimeUtc, file.Length, state);
         }
     }
 

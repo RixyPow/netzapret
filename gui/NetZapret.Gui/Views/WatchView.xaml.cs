@@ -1104,21 +1104,8 @@ public partial class WatchView : UserControl
         Placement = System.Windows.Controls.Primitives.PlacementMode.Bottom,
     };
 
-    private static MenuItem MenuEntry(string glyph, string text, Action act)
-    {
-        var item = new MenuItem { Header = text, Icon = MenuGlyph(glyph) };
-        item.Click += (_, _) => act();
-
-        return item;
-    }
-
-    private static TextBlock MenuGlyph(string glyph)
-    {
-        var icon = new TextBlock { Text = glyph, FontSize = 14, VerticalAlignment = VerticalAlignment.Center };
-        icon.SetResourceReference(TextBlock.FontFamilyProperty, "IconFont");
-
-        return icon;
-    }
+    private static MenuItem MenuEntry(string glyph, string text, Action act) =>
+        ContextMenuItems.Entry(glyph, text, act);
 
     /// <summary>
     /// Знаки IconFont раздела. Проверены снимком 10.10 (Segoe Fluent Icons);
@@ -1318,21 +1305,8 @@ public partial class WatchView : UserControl
             return;
         }
 
-        _ = Task.Run(() =>
-        {
-            try
-            {
-                Process.Start(new ProcessStartInfo { FileName = path, UseShellExecute = true })?.Dispose();
-            }
-            catch (Exception)
-            {
-                _ = Dispatcher.BeginInvoke(() =>
-                {
-                    if (IsLoaded)
-                        Answer(JournalButton, "Открыть журнал", "Не открылся");
-                });
-            }
-        });
+        ShellOpen.Open(path, this,
+            _ => Answer(JournalButton, "Открыть журнал", "Не открылся"));
     }
 
     /// <summary>

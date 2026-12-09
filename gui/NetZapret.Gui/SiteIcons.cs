@@ -267,26 +267,12 @@ public static class SiteIcons
         if (cancellationToken.IsCancellationRequested)
             return null;
 
-        string? temp = null;
         try
         {
-            Directory.CreateDirectory(Folder);
-            var target = Path.Combine(Folder, Safe(host) + ".ico");
-            temp = $"{target}.{Guid.NewGuid():N}.tmp";
-            File.WriteAllBytes(temp, bytes);
-            File.Move(temp, target, overwrite: true);
-            temp = null;
+            Core.AtomicFile.WriteAllBytes(Path.Combine(Folder, Safe(host) + ".ico"), bytes);
         }
         catch (IOException)
         {
-        }
-        finally
-        {
-            if (temp is not null)
-            {
-                try { File.Delete(temp); }
-                catch (Exception) { }
-            }
         }
 
         return image;

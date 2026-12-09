@@ -220,15 +220,8 @@ public partial class TunnelSettingsWindow : Window
         menu.IsOpen = true;
     }
 
-    private static MenuItem MenuEntry(string glyph, string text, Action act)
-    {
-        var icon = new TextBlock { Text = glyph, FontSize = 14, VerticalAlignment = VerticalAlignment.Center };
-        icon.SetResourceReference(TextBlock.FontFamilyProperty, "IconFont");
-
-        var item = new MenuItem { Header = text, Icon = icon };
-        item.Click += (_, _) => act();
-        return item;
-    }
+    private static MenuItem MenuEntry(string glyph, string text, Action act) =>
+        ContextMenuItems.Entry(glyph, text, act);
 
     private void PickRunningBypassProgram()
     {

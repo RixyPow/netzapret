@@ -132,25 +132,7 @@ public static class SpeedHistory
         {
             var target = path ?? DefaultPath;
             var entries = Load(target).Prepend(entry).Take(Keep).ToList();
-
-            if (Path.GetDirectoryName(Path.GetFullPath(target)) is { Length: > 0 } directory)
-                Directory.CreateDirectory(directory);
-
-            var temp = $"{target}.{Guid.NewGuid():N}.tmp";
-            try
-            {
-                File.WriteAllText(temp, JsonSerializer.Serialize(entries, Json), new UTF8Encoding(false));
-                File.Move(temp, target, overwrite: true);
-                temp = null;
-            }
-            finally
-            {
-                if (temp is not null)
-                {
-                    try { File.Delete(temp); }
-                    catch (Exception) { }
-                }
-            }
+            Core.AtomicFile.WriteAllText(target, JsonSerializer.Serialize(entries, Json));
         }
         catch (Exception)
         {

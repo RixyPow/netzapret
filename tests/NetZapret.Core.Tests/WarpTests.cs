@@ -306,27 +306,5 @@ public class WarpTests
         return JsonDocument.Parse(result.Json).RootElement.Clone();
     }
 
-    private static string? FindSingBox()
-    {
-        var directory = new DirectoryInfo(AppContext.BaseDirectory);
-
-        while (directory is not null)
-        {
-            var tools = Path.Combine(directory.FullName, "tools");
-
-            if (Directory.Exists(tools))
-            {
-                var found = Directory
-                    .EnumerateFiles(tools, "sing-box.exe", SearchOption.AllDirectories)
-                    .FirstOrDefault();
-
-                if (found is not null)
-                    return found;
-            }
-
-            directory = directory.Parent;
-        }
-
-        return null;
-    }
+    private static string? FindSingBox() => SingBoxCheck.Find();
 }

@@ -373,22 +373,8 @@ public static class DnsSurvey
     public static int? PhysicalInterface() => Core.PhysicalNetwork.Interface();
 
     /// <summary>Привязывает сокет к адаптеру: исходящие пойдут через него, мимо TUN.</summary>
-    internal static void Bind(Socket socket, int? index)
-    {
-        if (index is not { } value)
-            return;
-
-        if (socket.AddressFamily == AddressFamily.InterNetwork)
-        {
-            // IP_UNICAST_IF = 31; индекс — в сетевом порядке байт.
-            socket.SetSocketOption(SocketOptionLevel.IP, (SocketOptionName)31, IPAddress.HostToNetworkOrder(value));
-        }
-        else if (socket.AddressFamily == AddressFamily.InterNetworkV6)
-        {
-            // IPV6_UNICAST_IF = 31; индекс — в порядке байт хоста (MSDN).
-            socket.SetSocketOption(SocketOptionLevel.IPv6, (SocketOptionName)31, value);
-        }
-    }
+    internal static void Bind(Socket socket, int? index) =>
+        Core.PhysicalNetwork.BindSocket(socket, index);
 
     /// <summary>Разрешает адрес резолвера: IP-литерал напрямую или доменное имя через системный DNS.</summary>
     private static async Task<IPAddress?> ResolveEndpointAddressAsync(string server, CancellationToken cancellationToken)

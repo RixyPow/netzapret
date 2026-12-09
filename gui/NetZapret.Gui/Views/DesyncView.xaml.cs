@@ -1249,14 +1249,8 @@ public partial class DesyncView : UserControl
         Status.Text = $"Пресет «{name}» теперь называется «{chosen}».";
     }
 
-    private MenuItem MenuEntry(string glyph, string text, Action act)
-    {
-        var icon = new TextBlock { Text = glyph, FontSize = 14, VerticalAlignment = VerticalAlignment.Center };
-        icon.SetResourceReference(TextBlock.FontFamilyProperty, "IconFont");
-
-        var item = new MenuItem { Header = text, Icon = icon };
-
-        item.Click += (_, _) =>
+    private MenuItem MenuEntry(string glyph, string text, Action act) =>
+        ContextMenuItems.Entry(glyph, text, () =>
         {
             try
             {
@@ -1266,33 +1260,11 @@ public partial class DesyncView : UserControl
             {
                 Status.Text = "Не вышло: " + ex.GetBaseException().Message;
             }
-        };
+        });
 
-        return item;
-    }
-
-    private void OnOpenFolder(object sender, RoutedEventArgs e) => _ = Task.Run(() =>
-    {
-        try
-        {
-            Directory.CreateDirectory(ZapretPaths.PresetDirectory);
-
-            Process.Start(new ProcessStartInfo
-            {
-                FileName = ZapretPaths.PresetDirectory,
-                UseShellExecute = true,
-            })?.Dispose();
-        }
-        catch (Exception ex)
-        {
-            var msg = "Не удалось открыть папку: " + ex.GetBaseException().Message;
-            _ = Dispatcher.BeginInvoke(() =>
-            {
-                if (IsLoaded)
-                    Status.Text = msg;
-            });
-        }
-    });
+    private void OnOpenFolder(object sender, RoutedEventArgs e) =>
+        ShellOpen.OpenFolder(ZapretPaths.PresetDirectory, this,
+            ex => Status.Text = "Не удалось открыть папку: " + ex.GetBaseException().Message);
 
     /// <summary>
     /// Открывает выбранный пресет в редакторе по умолчанию.
@@ -1553,18 +1525,6 @@ public partial class DesyncView : UserControl
         }
     }
 
-    private static string Ending(int count, string one, string few, string many)
-    {
-        int tail = count % 100;
-
-        if (tail is >= 11 and <= 14)
-            return many;
-
-        return (count % 10) switch
-        {
-            1 => one,
-            2 or 3 or 4 => few,
-            _ => many,
-        };
-    }
+    private static string Ending(int count, string one, string few, string many) =>
+        Ru.Plural(count, one, few, many);
 }

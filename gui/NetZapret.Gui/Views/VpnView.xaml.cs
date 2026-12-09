@@ -2243,18 +2243,8 @@ public partial class VpnView : UserControl
     }
 
     /// <summary>«1 ключ, 2 ключа, 5 ключей» — как в «Маршрутах».</summary>
-    private static string Count(int n, string one, string few, string many)
-    {
-        int tens = n % 100;
-        int last = n % 10;
-
-        var word = tens is >= 11 and <= 14 ? many
-            : last == 1 ? one
-            : last is >= 2 and <= 4 ? few
-            : many;
-
-        return $"{n} {word}";
-    }
+    private static string Count(int n, string one, string few, string many) =>
+        Ru.Count(n, one, few, many);
 
     /// <summary>Корзина у ключа: убрать его одного.</summary>
     private void OnRemoveKey(object sender, RoutedEventArgs e)
@@ -2382,22 +2372,8 @@ public partial class VpnView : UserControl
             || pick(row) is not { } url)
             return;
 
-        _ = Task.Run(() =>
-        {
-            try
-            {
-                System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo { FileName = url, UseShellExecute = true })?.Dispose();
-            }
-            catch (Exception ex)
-            {
-                var msg = "Ссылку открыть не вышло: " + ex.GetBaseException().Message;
-                _ = Dispatcher.BeginInvoke(() =>
-                {
-                    if (IsLoaded)
-                        Status.Text = msg;
-                });
-            }
-        });
+        ShellOpen.Open(url, this,
+            ex => Status.Text = "Ссылку открыть не вышло: " + ex.GetBaseException().Message);
     }
 
     private async void OnRefreshOne(object sender, RoutedEventArgs e)
@@ -2539,16 +2515,8 @@ public partial class VpnView : UserControl
         }
     }
 
-    private static MenuItem Item(string glyph, string text, Action act, bool enabled = true)
-    {
-        var icon = new TextBlock { Text = glyph, FontSize = 14, VerticalAlignment = VerticalAlignment.Center };
-        icon.SetResourceReference(TextBlock.FontFamilyProperty, "IconFont");
-
-        var item = new MenuItem { Header = text, Icon = icon, IsEnabled = enabled };
-        item.Click += (_, _) => act();
-
-        return item;
-    }
+    private static MenuItem Item(string glyph, string text, Action act, bool enabled = true) =>
+        ContextMenuItems.Entry(glyph, text, act, enabled);
 
     /// <summary>
     /// Первой в списке — и первой в пуле: её сервер побеждает при совпадении
@@ -2942,7 +2910,7 @@ public partial class VpnView : UserControl
         string? singBox = null;
         if (servers.Count > 0)
         {
-            singBox = FindSingBox();
+            singBox = SingBoxExecutable.Find();
 
             if (singBox is null && warpDirect.Count == 0)
             {
@@ -3334,14 +3302,6 @@ public partial class VpnView : UserControl
         }
     }
 
-    /// <summary>Где лежит движок; <c>null</c> — не нашли.</summary>
-    private static string? FindSingBox()
-    {
-        var beside = Path.Combine(AppContext.BaseDirectory, "engines", "sing-box", "sing-box.exe");
-
-        return File.Exists(beside) ? beside : null;
-    }
-
     /// <summary>
     /// Убирает сервер из автоподбора или возвращает (правый щелчок по строке).
     /// </summary>
@@ -3605,12 +3565,7 @@ public partial class VpnView : UserControl
     }
 
     private static string Plural(int n, string one, string few, string many) =>
-        (n % 100) is >= 11 and <= 14 ? many : (n % 10) switch
-        {
-            1 => one,
-            >= 2 and <= 4 => few,
-            _ => many,
-        };
+        Ru.Plural(n, one, few, many);
 
     /// <summary>Выключатель kill switch и строка под ним: действует ли он при нынешнем режиме.</summary>
     private void ShowKillSwitch(AppSettings settings)

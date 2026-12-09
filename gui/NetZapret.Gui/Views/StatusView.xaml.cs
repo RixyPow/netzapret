@@ -75,17 +75,7 @@ public partial class StatusView : UserControl
     /// <summary>Открытая вики NetZapret на GitHub (с 04.12 вместо README).</summary>
     private void OnWiki(object sender, RoutedEventArgs e) => OpenLink(About.Wiki);
 
-    private static void OpenLink(string url) => _ = Task.Run(() =>
-    {
-        try
-        {
-            Process.Start(new ProcessStartInfo { FileName = url, UseShellExecute = true })?.Dispose();
-        }
-        catch (Exception)
-        {
-            // Нет браузера по умолчанию — те же ссылки есть в «Ещё», в карточке «О программе».
-        }
-    });
+    private static void OpenLink(string url) => ShellOpen.Open(url);
 
     private void OnArtSize(object sender, SizeChangedEventArgs e) => PlaceArt();
 
@@ -1000,17 +990,7 @@ public partial class StatusView : UserControl
         };
     }
 
-    private static bool IsRunning(string processName)
-    {
-        var found = Process.GetProcessesByName(processName);
-
-        // Каждый Process держит системный дескриптор, а опрос идёт раз
-        // в секунду: без освобождения они копятся всё время запуска.
-        foreach (var process in found)
-            process.Dispose();
-
-        return found.Length > 0;
-    }
+    private static bool IsRunning(string processName) => ProcessSnapshot.IsRunning(processName);
 
     private void BeginStarting()
     {
@@ -1421,20 +1401,8 @@ public partial class StatusView : UserControl
             : $"{Math.Max(0, span.Minutes)} мин";
     }
 
-    private static string Plural(int count, string one, string few, string many)
-    {
-        int tail = count % 100;
-
-        if (tail is >= 11 and <= 14)
-            return many;
-
-        return (tail % 10) switch
-        {
-            1 => one,
-            2 or 3 or 4 => few,
-            _ => many,
-        };
-    }
+    private static string Plural(int count, string one, string few, string many) =>
+        Ru.Plural(count, one, few, many);
 
     /// <summary>Описание пресета, уже прочитанное: файл со временем записи и первая фраза.</summary>
     private sealed record PresetNoteRead(string Key, string Note);

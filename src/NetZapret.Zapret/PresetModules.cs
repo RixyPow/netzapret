@@ -88,7 +88,7 @@ public static class PresetModules
             return Result.NoPlace;
 
         lines.Insert(last + 1, wanted);
-        File.WriteAllText(presetPath, string.Join(ending, lines) + ending);
+        Core.AtomicFile.WriteAllText(presetPath, string.Join(ending, lines) + ending);
 
         return Result.Connected;
     }

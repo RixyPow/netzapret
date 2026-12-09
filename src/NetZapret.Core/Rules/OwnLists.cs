@@ -112,14 +112,12 @@ public static class OwnLists
         if (File.Exists(full))
             throw new IOException($"Список «{name}» уже есть.");
 
-        Directory.CreateDirectory(System.IO.Path.GetDirectoryName(full)!);
-
         var body = new StringBuilder(Header(name));
 
         foreach (var domain in domains)
             body.Append(domain.Trim().TrimStart('*', '.')).Append("\r\n");
 
-        File.WriteAllText(full, body.ToString(), new UTF8Encoding(false));
+        AtomicFile.WriteAllText(full, body.ToString());
         return value;
     }
 
