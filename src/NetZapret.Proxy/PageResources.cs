@@ -28,7 +28,15 @@ public enum PageResourceKind
 /// <param name="Host">Конкретный хост из ссылки — именно его проверяет <see cref="BlockCheck"/>.</param>
 /// <param name="Kind">Главная роль ресурса (если встретился в нескольких тегах — самая критичная).</param>
 /// <param name="Occurrences">Сколько ссылок на странице ведут на этот хост/зону.</param>
-public sealed record PageResourceRef(string Host, PageResourceKind Kind, int Occurrences = 1)
+/// <param name="SampleUrl">
+/// Пример конкретного URL ресурса с путём (не корень <c>/</c>), чтобы перепроверить
+/// CDN, отвечающий 403 на корневой запрос <c>GET /</c>.
+/// </param>
+public sealed record PageResourceRef(
+    string Host,
+    PageResourceKind Kind,
+    int Occurrences = 1,
+    string? SampleUrl = null)
 {
     public string KindLabel => Kind switch
     {
@@ -62,8 +70,14 @@ public sealed record PageResourceCheck(
         _ => "ресурсы",
     };
 
-    /// <summary>Ресурс закрыт или работает с ограничениями и его есть смысл чинить.</summary>
-    public bool Broken => Report.Actionable && Report.Reach is Reach.Closed or Reach.Limited;
+    /// <summary>
+    /// Ресурс закрыт или работает с ограничениями и его есть смысл чинить.
+    /// <see cref="BlockKind.Forbidden"/> (403 на корне <c>/</c> без отказа по стране)
+    /// для сторонних CDN и S3/CloudFront — нормальное запрещение листинга, не блокировка.
+    /// </summary>
+    public bool Broken => Report.Actionable
+        && Report.Kind != BlockKind.Forbidden
+        && Report.Reach is Reach.Closed or Reach.Limited;
 }
 
 /// <summary>Итог проверки сторонних ресурсов страницы.</summary>
@@ -78,7 +92,7 @@ public sealed record PageResourcesReport(
     public IReadOnlyList<PageResourceCheck> Broken =>
         Items.Where(i => i.Broken).ToList();
 
-    public int OpenCount => Items.Count(i => i.Report.Reach == Reach.Open);
+    public int OpenCount => Items.Count(i => !i.Broken);
 
     public bool HasProblems => Items.Any(i => i.Broken);
 }
@@ -102,10 +116,25 @@ public static partial class PageResources
     /// <summary>Сколько проверок запускать параллельно — меньше, чем в полном блокчеке, чтобы не будить ТСПУ.</summary>
     private const int Concurrency = 4;
 
-    /// <summary>Сколько байт HTML читать: ссылки на ресурсы стоят в разметке одной страницы.</summary>
-    private const int HtmlLimit = 512 * 1024;
+    /// <summary>
+    /// Сколько байт HTML читать: современные SSR-страницы (YouTube ~960 КБ,
+    /// GitHub и SeriesGraph ~540 КБ) держат часть скриптов и встроек во второй половине.
+    /// </summary>
+    private const int HtmlLimit = 1024 * 1024;
+
+    /// <summary>Сколько байт читать при допроверке конкретного файла на CDN с 403 на корне (выше окна заморозки 16–26 КБ).</summary>
+    private const int SampleAssetLimit = 64 * 1024;
 
     private static readonly TimeSpan FetchTimeout = TimeSpan.FromSeconds(8);
+    private static readonly TimeSpan SampleTimeout = TimeSpan.FromSeconds(5);
+    private static readonly TimeSpan SampleIdleTimeout = TimeSpan.FromSeconds(3);
+
+    /// <summary>
+    /// Полноценный браузерный User-Agent: на урезанную строку без Chrome/Safari
+    /// YouTube отдаёт пустую заглушку без ссылок на скрипты и ресурсы (замер 10.12).
+    /// </summary>
+    private const string BrowserUserAgent =
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
 
     /// <summary>
     /// Извлекает сторонние хосты из HTML 1-го уровня, отсеивая трекеры и рекламу,
@@ -119,14 +148,16 @@ public static partial class PageResources
         var barePage = StripWww(pageHost.Trim().ToLowerInvariant().TrimEnd('.'));
         var baseUri = new Uri($"https://{pageHost.Trim().TrimEnd('.')}/");
 
-        var byKey = new Dictionary<string, (string Host, PageResourceKind Kind, int Count)>(StringComparer.OrdinalIgnoreCase);
+        var byKey = new Dictionary<string, (string Host, PageResourceKind Kind, int Count, string? SampleUrl)>(StringComparer.OrdinalIgnoreCase);
         var trackerKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
         void Collect(string raw, PageResourceKind kind)
         {
-            var host = ExtractHost(baseUri, raw);
-            if (host is null)
+            var parsed = ExtractUri(baseUri, raw);
+            if (parsed is null)
                 return;
+
+            var (host, sampleUrl) = parsed.Value;
 
             // Саму страницу (и её www-пару) не дублируем — она уже проверена.
             if (StripWww(host).Equals(barePage, StringComparison.OrdinalIgnoreCase))
@@ -143,11 +174,20 @@ public static partial class PageResources
             if (byKey.TryGetValue(key, out var prev))
             {
                 var betterKind = kind < prev.Kind ? kind : prev.Kind;
-                byKey[key] = (prev.Host, betterKind, prev.Count + 1);
+                // Сохраняем первый конкретный файл именно на выбранном хосте (для допроверки CDN с 403 на /).
+                var keptSample = prev.SampleUrl;
+                if (keptSample is null
+                    && sampleUrl is not null
+                    && host.Equals(prev.Host, StringComparison.OrdinalIgnoreCase))
+                {
+                    keptSample = sampleUrl;
+                }
+
+                byKey[key] = (prev.Host, betterKind, prev.Count + 1, keptSample);
             }
             else
             {
-                byKey[key] = (host, kind, 1);
+                byKey[key] = (host, kind, 1, sampleUrl);
             }
         }
 
@@ -196,7 +236,7 @@ public static partial class PageResources
             .OrderBy(v => v.Kind)
             .ThenByDescending(v => v.Count)
             .ThenBy(v => v.Host, StringComparer.OrdinalIgnoreCase)
-            .Select(v => new PageResourceRef(v.Host, v.Kind, v.Count))
+            .Select(v => new PageResourceRef(v.Host, v.Kind, v.Count, v.SampleUrl))
             .ToList();
 
         var capped = ordered.Count <= limit ? ordered : ordered.Take(limit).ToList();
@@ -229,7 +269,16 @@ public static partial class PageResources
         var extracted = Extract(effectiveHost, html, limit);
 
         if (extracted.Resources.Count == 0)
+        {
+            if (LooksLikeBotChallenge(html))
+            {
+                return new PageResourcesReport(
+                    clean, effectiveHost, [], 0, extracted.SkippedTrackers,
+                    "страница ответила проверкой на робота — список её ресурсов недоступен");
+            }
+
             return new PageResourcesReport(clean, effectiveHost, [], 0, extracted.SkippedTrackers);
+        }
 
         progress?.Report($"Проверяю сторонние ресурсы ({extracted.Resources.Count})…");
 
@@ -246,6 +295,16 @@ public static partial class PageResources
                 var report = await BlockCheck.CheckAsync(res.Host, null, cancellationToken, throughTunnel: tunnel)
                     .ConfigureAwait(false);
 
+                // CDN и S3/CloudFront часто отдают 403 на корне GET /, хотя сам файл из HTML
+                // отдаётся с кодом 200 (замер 10.12: static.itch.io, cdn.discordapp.com,
+                // artworks.thetvdb.com, cloudfront.net). Если есть конкретный URL ресурса —
+                // допроверяем его: подтверждаем 200 или ловим заморозку потока > 16 КБ.
+                if (report.Kind == BlockKind.Forbidden && res.SampleUrl is { Length: > 0 } sampleUrl)
+                {
+                    report = await VerifySampleAssetAsync(report, sampleUrl, effectiveHost, cancellationToken)
+                        .ConfigureAwait(false);
+                }
+
                 results[index] = new PageResourceCheck(res.Host, res.Kind, res.Occurrences, report);
 
                 int now = Interlocked.Increment(ref done);
@@ -259,12 +318,12 @@ public static partial class PageResources
 
         await Task.WhenAll(tasks).ConfigureAwait(false);
 
-        // Сломанные и с ограничениями — первыми, дальше рабочие в порядке важности.
+        // Сломанные — первыми, дальше рабочие в порядке важности и частоты.
         var ordered = results
             .Where(r => r is not null)
             .Select(r => r!)
             .OrderByDescending(r => r.Broken)
-            .ThenBy(r => r.Report.Reach == Reach.Closed ? 0 : r.Report.Reach == Reach.Limited ? 1 : 2)
+            .ThenBy(r => !r.Broken ? 2 : r.Report.Reach == Reach.Closed ? 0 : 1)
             .ThenBy(r => r.Kind)
             .ThenByDescending(r => r.Occurrences)
             .ToList();
@@ -310,8 +369,8 @@ public static partial class PageResources
         };
 
         using var request = new HttpRequestMessage(HttpMethod.Get, $"https://{host}/");
-        request.Headers.TryAddWithoutValidation("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64)");
-        request.Headers.TryAddWithoutValidation("Accept", "text/html,application/xhtml+xml;q=0.9,*/*;q=0.1");
+        request.Headers.TryAddWithoutValidation("User-Agent", BrowserUserAgent);
+        request.Headers.TryAddWithoutValidation("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8");
         request.Headers.TryAddWithoutValidation("Accept-Language", "ru-RU,ru;q=0.9,en;q=0.8");
 
         try
@@ -320,6 +379,18 @@ public static partial class PageResources
                 .ConfigureAwait(false);
 
             var finalHost = response.RequestMessage?.RequestUri?.IdnHost?.ToLowerInvariant().TrimEnd('.') ?? host;
+            int status = (int)response.StatusCode;
+
+            if (status >= 400)
+            {
+                // Не парсим страницу ошибки/капчи 403/503 как «0 сторонних ресурсов» (замер 10.12: fandom.com, canva.com).
+                var snippet = await ReadSnippetAsync(response.Content, 16 * 1024, cancellationToken).ConfigureAwait(false);
+                var reason = LooksLikeBotChallenge(snippet)
+                    ? $"страница ответила проверкой на робота (код {status}) — список её ресурсов недоступен"
+                    : $"страница ответила кодом {status} — получить список её ресурсов не удалось";
+                return (null, finalHost, reason);
+            }
+
             var mediaType = response.Content.Headers.ContentType?.MediaType;
 
             if (mediaType is not null
@@ -329,23 +400,7 @@ public static partial class PageResources
                 return (null, finalHost, $"ответ не HTML ({mediaType}) — сторонних ресурсов в разметке нет");
             }
 
-            await using var stream = await response.Content.ReadAsStreamAsync(cancellationToken).ConfigureAwait(false);
-            var buffer = new byte[16 * 1024];
-            using var memory = new MemoryStream();
-
-            while (memory.Length < HtmlLimit)
-            {
-                int read = await stream.ReadAsync(
-                    buffer.AsMemory(0, (int)Math.Min(buffer.Length, HtmlLimit - memory.Length)),
-                    cancellationToken).ConfigureAwait(false);
-
-                if (read <= 0)
-                    break;
-
-                memory.Write(buffer, 0, read);
-            }
-
-            var text = System.Text.Encoding.UTF8.GetString(memory.GetBuffer(), 0, (int)memory.Length);
+            var text = await ReadSnippetAsync(response.Content, HtmlLimit, cancellationToken).ConfigureAwait(false);
             return (text, finalHost, null);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
@@ -358,7 +413,152 @@ public static partial class PageResources
         }
     }
 
-    private static string? ExtractHost(Uri baseUri, string raw)
+    private static async Task<string> ReadSnippetAsync(HttpContent content, int limit, CancellationToken cancellationToken)
+    {
+        await using var stream = await content.ReadAsStreamAsync(cancellationToken).ConfigureAwait(false);
+        var buffer = new byte[16 * 1024];
+        using var memory = new MemoryStream();
+
+        while (memory.Length < limit)
+        {
+            int read = await stream.ReadAsync(
+                buffer.AsMemory(0, (int)Math.Min(buffer.Length, limit - memory.Length)),
+                cancellationToken).ConfigureAwait(false);
+
+            if (read <= 0)
+                break;
+
+            memory.Write(buffer, 0, read);
+        }
+
+        return System.Text.Encoding.UTF8.GetString(memory.GetBuffer(), 0, (int)memory.Length);
+    }
+
+    private static async Task<TargetReport> VerifySampleAssetAsync(
+        TargetReport original,
+        string sampleUrl,
+        string pageHost,
+        CancellationToken cancellationToken)
+    {
+        using var handler = new SocketsHttpHandler
+        {
+            AutomaticDecompression = DecompressionMethods.GZip | DecompressionMethods.Deflate | DecompressionMethods.Brotli,
+            AllowAutoRedirect = true,
+            MaxAutomaticRedirections = 2,
+            ConnectTimeout = SampleTimeout,
+        };
+
+        using var client = new HttpClient(handler) { Timeout = Timeout.InfiniteTimeSpan };
+        using var request = new HttpRequestMessage(HttpMethod.Get, sampleUrl);
+        request.Headers.TryAddWithoutValidation("User-Agent", BrowserUserAgent);
+        request.Headers.TryAddWithoutValidation("Accept", "*/*");
+        request.Headers.TryAddWithoutValidation("Referer", $"https://{pageHost}/");
+
+        using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        linked.CancelAfter(SampleTimeout);
+
+        int received = 0;
+
+        try
+        {
+            using var response = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, linked.Token)
+                .ConfigureAwait(false);
+
+            int status = (int)response.StatusCode;
+            if (status == 451)
+            {
+                return original with
+                {
+                    Kind = BlockKind.GeoBlock,
+                    Data = original.Data with { Ok = false, Refused = true, Forbidden = false, StatusCode = status, Detail = "ответ 451 на ресурс" },
+                };
+            }
+
+            if (status >= 400)
+                return original;
+
+            await using var stream = await response.Content.ReadAsStreamAsync(linked.Token).ConfigureAwait(false);
+            var buffer = new byte[16 * 1024];
+
+            while (received < SampleAssetLimit)
+            {
+                using var idle = CancellationTokenSource.CreateLinkedTokenSource(linked.Token);
+                idle.CancelAfter(SampleIdleTimeout);
+
+                int read = await stream.ReadAsync(
+                    buffer.AsMemory(0, Math.Min(buffer.Length, SampleAssetLimit - received)),
+                    idle.Token).ConfigureAwait(false);
+
+                if (read <= 0)
+                    break;
+
+                received += read;
+            }
+
+            return original with
+            {
+                Kind = BlockKind.None,
+                Data = original.Data with { Ok = true, Forbidden = false, StatusCode = status, Received = received, Detail = null },
+            };
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (OperationCanceledException) when (received > 0)
+        {
+            // Файл начал скачиваться и завис до 64 КБ — реальная заморозка потока на CDN.
+            return original with
+            {
+                Kind = BlockKind.Stall,
+                Data = original.Data with
+                {
+                    Ok = false,
+                    Forbidden = false,
+                    Started = true,
+                    Received = received,
+                    Detail = $"поток ресурса замер на {received} Б",
+                },
+            };
+        }
+        catch (IOException ex) when (received > 0)
+        {
+            return original with
+            {
+                Kind = BlockKind.Stall,
+                Data = original.Data with
+                {
+                    Ok = false,
+                    Forbidden = false,
+                    Started = true,
+                    Received = received,
+                    Reset = true,
+                    Detail = $"обрыв ресурса на {received} Б ({ex.GetBaseException().Message})",
+                },
+            };
+        }
+        catch (Exception)
+        {
+            // Если допроверка не удалась без частичного чтения (например, строгий TLS/Referer),
+            // оставляем исходный вердикт Forbidden (он не считается сломанным).
+            return original;
+        }
+    }
+
+    internal static bool LooksLikeBotChallenge(string html)
+    {
+        if (string.IsNullOrEmpty(html))
+            return false;
+
+        return html.Contains("<title>Just a moment", StringComparison.OrdinalIgnoreCase)
+            || html.Contains("cf-chl-", StringComparison.OrdinalIgnoreCase)
+            || html.Contains("/cdn-cgi/challenge-platform/", StringComparison.OrdinalIgnoreCase)
+            || html.Contains("Attention Required! | Cloudflare", StringComparison.OrdinalIgnoreCase)
+            || html.Contains("Checking your browser", StringComparison.OrdinalIgnoreCase)
+            || html.Contains("DDoS-Guard", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static (string Host, string? SampleUrl)? ExtractUri(Uri baseUri, string raw)
     {
         var text = WebUtility.HtmlDecode(raw.Trim());
 
@@ -386,7 +586,12 @@ public static partial class PageResources
         if (host.Length == 0 || !host.Contains('.') || IPAddress.TryParse(host, out _))
             return null;
 
-        return host;
+        // Конкретный файл/путь (не голый корень «/» из preconnect/dns-prefetch).
+        string? sampleUrl = uri.AbsolutePath.Length > 1
+            ? uri.GetLeftPart(UriPartial.Query)
+            : null;
+
+        return (host, sampleUrl);
     }
 
     /// <summary>
@@ -429,9 +634,20 @@ public static partial class PageResources
         "doubleclick.net",
         "adservice.google.com",
         "mc.yandex.ru",
+        "mc.yandex.com",
+        "mc.yandex.by",
         "metrika.yandex.ru",
+        "mc.webvisor.org",
         "an.yandex.ru",
+        "bs.yandex.ru",
+        "awaps.yandex.net",
+        "yandexadexchange.net",
+        "adfox.ru",
+        "adriver.ru",
+        "skcrtxr.com",
+        "cloudflareinsights.com",
         "top-fwz1.mail.ru",
+        "top.mail.ru",
         "counter.yadro.ru",
         "top100.rambler.ru",
         "connect.facebook.net",
@@ -442,15 +658,33 @@ public static partial class PageResources
         "mixpanel.com",
         "segment.io",
         "segment.com",
+        "hs-analytics.net",
+        "hs-scripts.com",
         "criteo.com",
         "criteo.net",
         "taboola.com",
         "outbrain.com",
+        "mgid.com",
         "adsrvr.org",
         "adnxs.com",
         "pubmatic.com",
         "rubiconproject.com",
         "openx.net",
+        "casalemedia.com",
+        "indexww.com",
+        "bidswitch.net",
+        "adform.net",
+        "teads.tv",
+        "smartadserver.com",
+        "yieldmo.com",
+        "gumgum.com",
+        "sovrn.com",
+        "lijit.com",
+        "sharethrough.com",
+        "33across.com",
+        "doubleverify.com",
+        "moatads.com",
+        "adsafeprotected.com",
         "amazon-adsystem.com",
         "scorecardresearch.com",
         "quantserve.com",

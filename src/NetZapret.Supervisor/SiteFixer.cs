@@ -369,17 +369,18 @@ public static class SiteFixer
                 else if (scanned.HasProblems)
                 {
                     var broken = scanned.Broken;
+                    var verb = broken.Count % 10 == 1 && broken.Count % 100 != 11 ? "не грузится" : "не грузятся";
                     var sample = string.Join(", ", broken.Take(3).Select(b => b.Host))
                         + (broken.Count > 3 ? "…" : string.Empty);
                     steps.Add(new("ресурсы страницы", false,
-                        $"не грузятся {broken.Count} из {scanned.Items.Count}: {sample}"));
+                        $"{verb} {broken.Count} из {scanned.Items.Count}: {sample}"));
 
                     var note = "Главная страница открывается, но часть сторонних доменов не отвечает — "
                         + "из-за них сайт может грузиться без картинок, стилей или висеть. "
                         + "Нажмите «Починить» у нужного домена ниже.";
 
                     return new(host, steps, null, false,
-                        $"{host} открывается, но не грузятся {Ru.Count(broken.Count, "сторонний ресурс", "сторонних ресурса", "сторонних ресурсов")}. {note}",
+                        $"{host} открывается, но {verb} {Ru.Count(broken.Count, "сторонний ресурс", "сторонних ресурса", "сторонних ресурсов")}. {note}",
                         Advice: note,
                         Resources: scanned);
                 }

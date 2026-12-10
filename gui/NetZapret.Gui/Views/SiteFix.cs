@@ -159,8 +159,9 @@ internal static class SiteFix
                 break;
 
             case null when result.Resources is { HasProblems: true } res:
+                var verb = res.Broken.Count % 10 == 1 && res.Broken.Count % 100 != 11 ? "не грузится" : "не грузятся";
                 fix.Outcome(FixProgress.Glyphs.Warning, "Warn",
-                    $"{result.Host} открывается, но не грузятся {Ru.Count(res.Broken.Count, "сторонний ресурс", "сторонних ресурса", "сторонних ресурсов")}",
+                    $"{result.Host} открывается, но {verb} {Ru.Count(res.Broken.Count, "сторонний ресурс", "сторонних ресурса", "сторонних ресурсов")}",
                     result.Advice, Reveal);
                 fix.ShowResources(res);
                 break;

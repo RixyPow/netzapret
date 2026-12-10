@@ -103,12 +103,56 @@ public sealed class PageResourcesTests
     [InlineData("www.google-analytics.com", true)]
     [InlineData("doubleclick.net", true)]
     [InlineData("mc.yandex.ru", true)]
+    [InlineData("static.cloudflareinsights.com", true)]
+    [InlineData("cdn.skcrtxr.com", true)]
     [InlineData("fonts.gstatic.com", false)]
     [InlineData("challenges.cloudflare.com", false)]
     [InlineData("image.tmdb.org", false)]
     public void Tracker_filter_catches_analytics_and_keeps_real_assets(string host, bool expected)
     {
         Assert.Equal(expected, PageResources.IsTracker(host));
+    }
+
+    [Fact]
+    public void Extract_keeps_sample_asset_url_only_for_non_root_paths()
+    {
+        const string html = """
+            <link rel="preconnect" href="https://github-cloud.s3.amazonaws.com/">
+            <link rel="preconnect" href="https://static.itch.io">
+            <link rel="stylesheet" href="https://static.itch.io/main.css?v=1">
+            """;
+
+        var list = PageResources.Extract("example.com", html);
+
+        var s3 = Assert.Single(list.Resources, r => r.Host == "github-cloud.s3.amazonaws.com");
+        Assert.Null(s3.SampleUrl);
+
+        var itch = Assert.Single(list.Resources, r => r.Host == "static.itch.io");
+        Assert.Equal("https://static.itch.io/main.css?v=1", itch.SampleUrl);
+    }
+
+    [Fact]
+    public void Root_403_forbidden_on_cdn_is_not_marked_broken()
+    {
+        var cdn403 = new TargetReport
+        {
+            Host = "github-cloud.s3.amazonaws.com",
+            Tcp = new() { Ok = true },
+            Tls = new() { Ok = true },
+            Http = new() { Ok = false },
+            Data = new() { Ok = false, StatusCode = 403 },
+            Kind = BlockKind.Forbidden,
+        };
+        var check = new PageResourceCheck("github-cloud.s3.amazonaws.com", PageResourceKind.Hint, 1, cdn403);
+
+        Assert.False(check.Broken);
+    }
+
+    [Fact]
+    public void Bot_challenge_detector_catches_cloudflare_interstitial()
+    {
+        Assert.True(PageResources.LooksLikeBotChallenge("<!DOCTYPE html><html><head><title>Just a moment...</title></head></html>"));
+        Assert.False(PageResources.LooksLikeBotChallenge("<!DOCTYPE html><html><head><title>GitHub</title></head></html>"));
     }
 
     [Fact]

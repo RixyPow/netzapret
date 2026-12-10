@@ -162,7 +162,8 @@ public partial class ResourceScanPanel : UserControl
 
         if (broken.Count > 0)
         {
-            HeaderText.Text = $"Сторонние ресурсы · не грузятся {broken.Count} из {report.Items.Count}";
+            var verb = broken.Count % 10 == 1 && broken.Count % 100 != 11 ? "не грузится" : "не грузятся";
+            HeaderText.Text = $"Сторонние ресурсы · {verb} {broken.Count} из {report.Items.Count}";
 
             foreach (var item in broken)
                 _rows.Add(BuildRow(item));
@@ -199,16 +200,18 @@ public partial class ResourceScanPanel : UserControl
 
     private ResourceItemRow BuildRow(PageResourceCheck item)
     {
-        var toneKey = item.Report.Reach switch
-        {
-            Reach.Open => "Accent",
-            Reach.Limited => "Warn",
-            Reach.Closed => "Danger",
-            _ => "Muted",
-        };
+        var toneKey = !item.Broken
+            ? "Accent"
+            : item.Report.Reach switch
+            {
+                Reach.Open => "Accent",
+                Reach.Limited => "Warn",
+                Reach.Closed => "Danger",
+                _ => "Muted",
+            };
 
-        var verdict = item.Report.Reach == Reach.Open
-            ? "доступен"
+        var verdict = !item.Broken
+            ? (item.Report.Kind == BlockKind.Forbidden ? "доступен (корень 403)" : "доступен")
             : item.Report.Describe();
 
         var countNote = item.Occurrences > 1 ? $" ({item.Occurrences})" : string.Empty;
