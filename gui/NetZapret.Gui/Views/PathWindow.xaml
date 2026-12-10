@@ -29,23 +29,26 @@
                            Visibility="Collapsed" />
 
                 <!--
-                    Автоподбор (владелец 27.10: «я вижу это как кнопку автоподбор
-                    в выборе маршрута») — тот же подбор, что «Сайт не открывается?»,
-                    на примере маршрута; найденный путь отмечается ниже, пишет «Готово».
+                    Автоподбор и проверка сторонних ресурсов страницы:
+                    «Автоподбор» — подбор пути на примере маршрута; «Проверить ресурсы страницы» —
+                    скачивает 1-й уровень HTML и проверяет сторонние домены (картинки, скрипты, стили).
                 -->
-                <Grid x:Name="PickRow" Margin="0,14,0,0" Visibility="Collapsed">
-                    <Grid.ColumnDefinitions>
-                        <ColumnDefinition Width="Auto" />
-                        <ColumnDefinition Width="*" />
-                    </Grid.ColumnDefinitions>
-
-                    <Button x:Name="PickButton" Style="{StaticResource Ghost}" Content="Автоподбор"
-                            gui:ButtonGlyph.Lead="&#xE945;" Click="OnPick" VerticalAlignment="Center" />
-                    <TextBlock x:Name="PickNote" Grid.Column="1" Style="{StaticResource Caption}" Margin="12,0,0,0"
-                               TextWrapping="Wrap" VerticalAlignment="Center" />
-                </Grid>
+                <StackPanel x:Name="PickRow" Margin="0,14,0,0" Visibility="Collapsed">
+                    <WrapPanel Orientation="Horizontal">
+                        <Button x:Name="PickButton" Style="{StaticResource Ghost}" Content="Автоподбор"
+                                gui:ButtonGlyph.Lead="&#xE945;" Click="OnPick" Margin="0,0,8,4" />
+                        <Button x:Name="ResourcesButton" Style="{StaticResource Ghost}" Content="Проверить ресурсы страницы"
+                                gui:ButtonGlyph.Lead="&#xE774;" Click="OnScanResources" Margin="0,0,0,4"
+                                Visibility="Collapsed"
+                                ToolTip="Скачать главную страницу и проверить, открываются ли её сторонние домены (скрипты, стили, картинки, фреймы)" />
+                    </WrapPanel>
+                    <TextBlock x:Name="PickNote" Style="{StaticResource Caption}" Margin="0,2,0,0"
+                               TextWrapping="Wrap" />
+                </StackPanel>
 
                 <views:FixProgress x:Name="Fix" Margin="0,12,0,0" />
+
+                <views:ResourceScanPanel x:Name="ResourcesPanel" Margin="0,12,0,0" />
 
                 <StackPanel x:Name="Options" Margin="0,10,0,0" />
             </StackPanel>

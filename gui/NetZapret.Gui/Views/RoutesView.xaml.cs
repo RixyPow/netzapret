@@ -2906,7 +2906,16 @@ public partial class RoutesView : UserControl
             };
 
             if (window.ShowDialog() != true || parsed is not var (routeKind, value))
+            {
+                if (window.ResourcesChanged)
+                {
+                    Reload();
+                    if (window.ResourcesNeedRestart)
+                        this.Offer("Маршруты сторонних ресурсов изменены");
+                }
+
                 return;
+            }
 
             var match = RouteKeys.MatchOf(routeKind, value);
 
@@ -2960,10 +2969,12 @@ public partial class RoutesView : UserControl
 
             // Тот же режим без особого пути (пин посредника → «напрямую») Choose не
             // переписывает — запись уже сменена снятием, перечитать раздел надо здесь.
-            if (left)
+            if (left || window.ResourcesChanged)
             {
                 Reload();
-                this.Offer("Маршрут изменён");
+
+                if (left || window.ResourcesNeedRestart)
+                    this.Offer(left ? "Маршрут изменён" : "Маршруты сторонних ресурсов изменены");
             }
         }
         catch (Exception ex)

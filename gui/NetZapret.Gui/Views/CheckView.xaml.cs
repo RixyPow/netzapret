@@ -145,6 +145,9 @@ public sealed class CheckRow : INotifyPropertyChanged
     /// <summary>Ход подбора маршрута.</summary>
     public ObservableCollection<DotLine> FixLines { get; init; } = [];
 
+    /// <summary>Итог проверки сторонних ресурсов страницы (если запускалась для этой строки).</summary>
+    public PageResourcesReport? Resources { get; set; }
+
     private string? _fixSummary;
     private Brush? _fixInk;
     private bool _revealShown;
@@ -407,6 +410,16 @@ public partial class CheckView : UserControl
     {
         InitializeComponent();
 
+        DetailResources.Fixed += result =>
+        {
+            if (result.Applied is { } applied && result.NeedsRestart)
+            {
+                View.Offer($"Маршрут для {result.Host}: " + (applied == RoutingMode.Proxy
+                    ? "через VPN"
+                    : result.Recipe is { } recipe ? $"десинк, {recipe}" : "десинк"));
+            }
+        };
+
         Unloaded += (_, _) =>
         {
             Collected.CollectionChanged -= OnCollected;
@@ -449,6 +462,7 @@ public partial class CheckView : UserControl
 
             RunButton.IsEnabled = !_running;
             StopButton.IsEnabled = _running;
+            ResourcesButton.IsEnabled = !_scanningResources;
 
             if (_selected is not null && Collected.Contains(_selected))
                 Rows.SelectedItem = _selected;
@@ -2304,6 +2318,7 @@ public partial class CheckView : UserControl
         DetailPane.Visibility = row is null ? Visibility.Collapsed : Visibility.Visible;
         DetailPane.DataContext = row;
         Details.ItemsSource = row is null ? null : DetailsOf(row);
+        DetailResources.Show(row?.Resources);
 
         PanelScroll.ScrollToTop();
         Recount();
@@ -2418,6 +2433,7 @@ public partial class CheckView : UserControl
     private static bool _rechecking;
     private static bool _probingPath;
     private static bool _fixing;
+    private static bool _scanningResources;
 
     private void SetPathButtons(bool enabled)
     {
@@ -2556,6 +2572,7 @@ public partial class CheckView : UserControl
     private static CheckRow Replace(CheckRow old, CheckRow fresh)
     {
         fresh.Icon = old.Icon;
+        fresh.Resources = old.Resources;
 
         foreach (var line in old.Paths)
             fresh.Paths.Add(line);
@@ -2656,6 +2673,13 @@ public partial class CheckView : UserControl
             row.FixSummary = result.Summary;
             row.FixInk = (Brush)FindResource(result.Applied is null && result.Pinned is null ? "Muted" : "Accent");
 
+            if (result.Resources is { } res)
+            {
+                row.Resources = res;
+                if (_selected == row)
+                    View.DetailResources.Show(res);
+            }
+
             Journal.Write("починка сайта", $"{result.Host}: "
                 + string.Join("; ", result.Steps.Select(s => $"{s.Path} — {(s.Works ? "да" : "нет")}, {s.Detail}"))
                 + result.Outcome());
@@ -2688,6 +2712,47 @@ public partial class CheckView : UserControl
     {
         if (_selected is { } row)
             Reveal(SiteFixer.RuleValue(row.Host));
+    }
+
+    /// <summary>Проверяет сторонние домены (скрипты, стили, картинки, фреймы) на странице выбранного сайта.</summary>
+    private async void OnScanResources(object sender, RoutedEventArgs e)
+    {
+        if (_scanningResources || _selected is not { } row)
+            return;
+
+        _scanningResources = true;
+        View.ResourcesButton.IsEnabled = false;
+        View.ResourcesButtonText.Text = "Проверяю ресурсы…";
+        View.DetailResources.Start($"Загружаю страницу {row.Host}…");
+
+        var progress = new Progress<string>(text =>
+        {
+            if (_selected == row)
+                View.DetailResources.Now(text);
+        });
+
+        try
+        {
+            var report = await Task.Run(() => SiteFixer.ScanResourcesAsync(row.Host, progress, CancellationToken.None));
+            row.Resources = report;
+
+            if (_selected == row)
+                View.DetailResources.Show(report);
+        }
+        catch (Exception ex)
+        {
+            var err = new PageResourcesReport(row.Host, row.Host, [], 0, 0, ex.GetBaseException().Message);
+            row.Resources = err;
+
+            if (_selected == row)
+                View.DetailResources.Show(err);
+        }
+        finally
+        {
+            _scanningResources = false;
+            View.ResourcesButton.IsEnabled = true;
+            View.ResourcesButtonText.Text = "Проверить ресурсы страницы";
+        }
     }
 
     /// <summary>

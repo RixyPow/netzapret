@@ -1,0 +1,86 @@
+<UserControl x:Class="NetZapret.Gui.Views.ResourceScanPanel"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             Visibility="Collapsed">
+
+    <!--
+        Итог проверки сторонних ресурсов страницы (PageResources): список
+        сломанных доменов (или доступных, если сломанных нет) с кнопками
+        «Починить» у каждого и «Починить все».
+        Отступы рамки 12+12=24 и кнопок 12+12=24, 4+4=8 — кратны 4 для 125 %
+        (BorderThicknessTests), рамка 1,5.
+    -->
+    <Border CornerRadius="10" Padding="12,12" BorderThickness="1.5"
+            Background="{DynamicResource Raised}" BorderBrush="{DynamicResource Border}">
+        <StackPanel>
+            <Grid>
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+
+                <StackPanel Grid.Column="0" VerticalAlignment="Center" Margin="0,0,8,0">
+                    <Grid>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="*" />
+                        </Grid.ColumnDefinitions>
+                        <TextBlock Grid.Column="0" x:Name="SpinGlyph" Text="&#xE895;" FontFamily="{StaticResource IconFont}"
+                                   FontSize="13" Foreground="{DynamicResource Warn}"
+                                   VerticalAlignment="Center" Margin="0,0,8,0" Visibility="Collapsed" />
+                        <TextBlock Grid.Column="1" x:Name="HeaderText" FontWeight="SemiBold" TextWrapping="Wrap"
+                                   VerticalAlignment="Center" />
+                    </Grid>
+                    <TextBlock x:Name="SummaryText" Style="{StaticResource Caption}" Margin="0,3,0,0"
+                               TextWrapping="Wrap" Visibility="Collapsed" />
+                </StackPanel>
+
+                <Button Grid.Column="1" x:Name="FixAllButton" Style="{StaticResource Ghost}"
+                        Content="Починить все" Padding="12,4" VerticalAlignment="Center"
+                        Click="OnFixAll" Visibility="Collapsed"
+                        ToolTip="По очереди подобрать маршрут для всех проблемных сторонних доменов" />
+            </Grid>
+
+            <ItemsControl x:Name="List" Margin="0,8,0,0" Focusable="False" Visibility="Collapsed">
+                <ItemsControl.ItemTemplate>
+                    <DataTemplate>
+                        <Border x:Name="RowLine" BorderBrush="{DynamicResource Border}" BorderThickness="0,1,0,0"
+                                Padding="0,8" ToolTip="{Binding Tip}">
+                            <Grid>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="16" />
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="Auto" />
+                                </Grid.ColumnDefinitions>
+
+                                <Ellipse Width="8" Height="8" Fill="{Binding Dot}" HorizontalAlignment="Left"
+                                         VerticalAlignment="Top" Margin="0,5,0,0" />
+
+                                <StackPanel Grid.Column="1" Margin="0,0,8,0">
+                                    <TextBlock Text="{Binding Host, Mode=OneTime}" FontWeight="SemiBold"
+                                               TextTrimming="CharacterEllipsis" />
+                                    <TextBlock Text="{Binding Status}" Style="{StaticResource Caption}"
+                                               Foreground="{Binding StatusInk}" TextWrapping="Wrap" Margin="0,2,0,0" />
+                                </StackPanel>
+
+                                <Button Grid.Column="2" Style="{StaticResource Ghost}" Padding="12,4"
+                                        Content="{Binding ActionLabel}" IsEnabled="{Binding ActionEnabled}"
+                                        Visibility="{Binding ActionShown}" VerticalAlignment="Center"
+                                        Click="OnFixOne" />
+                            </Grid>
+                        </Border>
+                        <DataTemplate.Triggers>
+                            <DataTrigger Binding="{Binding RelativeSource={RelativeSource PreviousData}}" Value="{x:Null}">
+                                <Setter TargetName="RowLine" Property="BorderThickness" Value="0" />
+                                <Setter TargetName="RowLine" Property="Padding" Value="0,4,0,8" />
+                            </DataTrigger>
+                        </DataTemplate.Triggers>
+                    </DataTemplate>
+                </ItemsControl.ItemTemplate>
+            </ItemsControl>
+
+            <TextBlock x:Name="OtherOkText" Style="{StaticResource Caption}" Margin="0,4,0,0"
+                       TextWrapping="Wrap" Visibility="Collapsed" />
+        </StackPanel>
+    </Border>
+</UserControl>

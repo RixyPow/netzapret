@@ -74,5 +74,8 @@
                 </DataTemplate>
             </ItemsControl.ItemTemplate>
         </ItemsControl>
+
+        <!-- Сторонние ресурсы страницы (когда главная ответила 200). -->
+        <views:ResourceScanPanel x:Name="ResourcesPanel" Margin="0,10,0,0" />
     </StackPanel>
 </UserControl>

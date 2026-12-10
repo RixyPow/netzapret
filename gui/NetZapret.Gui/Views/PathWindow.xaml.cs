@@ -106,6 +106,12 @@ public partial class PathWindow : Window
     /// <summary>Адрес посредника, подобранный в этом окне; <c>null</c> — не подбирали (остаётся прежний пин).</summary>
     public PinPick? RelayChosen { get; private set; }
 
+    /// <summary>Через «Проверить ресурсы страницы» записан новый маршрут или пин стороннего домена.</summary>
+    public bool ResourcesChanged { get; private set; }
+
+    /// <summary>Один из маршрутов сторонних доменов требует перезапуска движков.</summary>
+    public bool ResourcesNeedRestart { get; private set; }
+
     private readonly PathSpecials _specials;
 
     private readonly string? _defaultLabel;
@@ -191,6 +197,7 @@ public partial class PathWindow : Window
         if (probe is { Length: > 0 })
         {
             PickRow.Visibility = Visibility.Visible;
+            ResourcesButton.Visibility = Visibility.Visible;
             PickNote.Text = $"Проверит {probe} — до минуты; движки должны быть запущены.";
         }
         else if (_specials.TgProxy)
@@ -199,6 +206,13 @@ public partial class PathWindow : Window
             PickRow.Visibility = Visibility.Visible;
             PickNote.Text = "Проверит пути прокси Telegram — прямой и через Cloudflare, несколько секунд.";
         }
+
+        ResourcesPanel.Fixed += result =>
+        {
+            ResourcesChanged = true;
+            if (result.NeedsRestart)
+                ResourcesNeedRestart = true;
+        };
 
         Rebuild();
     }
@@ -467,6 +481,7 @@ public partial class PathWindow : Window
         var token = _picking.Token;
 
         PickButton.IsEnabled = false;
+        ResourcesButton.IsEnabled = false;
         PickButton.Content = "Проверяю…";
         Fix.Start();
 
@@ -504,7 +519,56 @@ public partial class PathWindow : Window
             if (IsLoaded)
             {
                 PickButton.IsEnabled = true;
+                ResourcesButton.IsEnabled = true;
                 PickButton.Content = "Автоподбор";
+            }
+        }
+    }
+
+    /// <summary>Проверяет сторонние домены (картинки, скрипты, стили, фреймы) на главной странице примера.</summary>
+    private async void OnScanResources(object sender, RoutedEventArgs e)
+    {
+        if (_picking is not null || _probe is not { Length: > 0 } probe)
+            return;
+
+        _picking = new CancellationTokenSource();
+        var token = _picking.Token;
+
+        PickButton.IsEnabled = false;
+        ResourcesButton.IsEnabled = false;
+        ResourcesButton.Content = "Проверяю…";
+        ResourcesPanel.Start($"Загружаю страницу {probe}…");
+
+        var progress = new Progress<string>(ResourcesPanel.Now);
+
+        try
+        {
+            var report = await Task.Run(() => SiteFixer.ScanResourcesAsync(probe, progress, token), token);
+
+            if (IsLoaded && !token.IsCancellationRequested)
+            {
+                ResourcesPanel.Show(report);
+                KeepOnScreen();
+            }
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested)
+        {
+        }
+        catch (Exception ex)
+        {
+            if (IsLoaded)
+                ResourcesPanel.Show(new PageResourcesReport(probe, probe, [], 0, 0, ex.GetBaseException().Message));
+        }
+        finally
+        {
+            _picking?.Dispose();
+            _picking = null;
+
+            if (IsLoaded)
+            {
+                PickButton.IsEnabled = true;
+                ResourcesButton.IsEnabled = true;
+                ResourcesButton.Content = "Проверить ресурсы страницы";
             }
         }
     }
@@ -516,6 +580,7 @@ public partial class PathWindow : Window
         var token = _picking.Token;
 
         PickButton.IsEnabled = false;
+        ResourcesButton.IsEnabled = false;
         PickButton.Content = "Проверяю…";
         Fix.Start();
 
@@ -559,6 +624,7 @@ public partial class PathWindow : Window
             if (IsLoaded)
             {
                 PickButton.IsEnabled = true;
+                ResourcesButton.IsEnabled = true;
                 PickButton.Content = "Автоподбор";
             }
         }
@@ -637,7 +703,11 @@ public partial class PathWindow : Window
         Rebuild();
     }
 
-    private void OnClosing(object? sender, System.ComponentModel.CancelEventArgs e) => _picking?.Cancel();
+    private void OnClosing(object? sender, System.ComponentModel.CancelEventArgs e)
+    {
+        _picking?.Cancel();
+        ResourcesPanel.Cancel();
+    }
 
     private void OnDefault(object sender, RoutedEventArgs e)
     {

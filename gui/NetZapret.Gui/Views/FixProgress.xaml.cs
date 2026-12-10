@@ -2,6 +2,7 @@ using System.Collections.ObjectModel;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
+using NetZapret.Proxy;
 using NetZapret.Supervisor;
 
 namespace NetZapret.Gui.Views;
@@ -24,10 +25,14 @@ public partial class FixProgress : UserControl
     /// <summary>Нажата кнопка на плашке итога.</summary>
     public event RoutedEventHandler? Action;
 
+    /// <summary>Обработчик починки одного из сторонних ресурсов (задаётся заменой, без накопления подписок).</summary>
+    public Action<SiteFixResult>? OnResourceFixed { get; set; }
+
     public FixProgress()
     {
         InitializeComponent();
         Steps.ItemsSource = _rows;
+        ResourcesPanel.Fixed += result => OnResourceFixed?.Invoke(result);
     }
 
     /// <summary>Чистит прошлый подбор и показывает ход нового.</summary>
@@ -37,12 +42,16 @@ public partial class FixProgress : UserControl
         _recipesRow = null;
         Chain.Report = null;
         ChainBox.Visibility = Visibility.Collapsed;
+        ResourcesPanel.Clear();
 
         Visibility = Visibility.Visible;
         Plate.Visibility = Visibility.Collapsed;
         NowLine.Visibility = Visibility.Visible;
         NowText.Text = "Проверяю…";
     }
+
+    /// <summary>Показывает результаты проверки сторонних ресурсов страницы.</summary>
+    public void ShowResources(PageResourcesReport? report) => ResourcesPanel.Show(report);
 
     /// <summary>Что делается сейчас — строкой над шагами.</summary>
     public void Now(string text) => NowText.Text = text;
@@ -56,7 +65,8 @@ public partial class FixProgress : UserControl
             ChainBox.Visibility = Visibility.Visible;
         }
 
-        bool skipped = step.Detail.StartsWith("не пробовал", StringComparison.Ordinal);
+        bool skipped = step.Detail.StartsWith("не пробовал", StringComparison.Ordinal)
+            || step.Detail.StartsWith("не проверял", StringComparison.Ordinal);
 
         if (step.Try == RouteTry.Recipes && step.Recipe is not null)
         {
@@ -145,7 +155,15 @@ public partial class FixProgress : UserControl
     /// <summary>Что пробовали — словами для строки.</summary>
     private static string StepTitle(SiteFixStep step) => step.Try switch
     {
-        null => "Как есть" + (step.Path.IndexOf('(') is var at and >= 0 ? " · " + step.Path[(at + 1)..].TrimEnd(')') : string.Empty),
+        null => step.Path.StartsWith("как есть", StringComparison.Ordinal)
+            ? "Как есть" + (step.Path.IndexOf('(') is var at and >= 0 ? " · " + step.Path[(at + 1)..].TrimEnd(')') : string.Empty)
+            : step.Path switch
+            {
+                "ресурсы страницы" => "Ресурсы страницы",
+                "пин в hosts" => "Пин в hosts",
+                { Length: > 0 } p => char.ToUpperInvariant(p[0]) + p[1..],
+                _ => "Как есть",
+            },
         RouteTry.Direct => "Напрямую, без десинка",
         RouteTry.Preset => "Десинк пресета",
         RouteTry.Recipes => "Рецепты десинка",

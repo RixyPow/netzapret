@@ -576,6 +576,18 @@
                                 </Button>
                             </UniformGrid>
 
+                            <Button x:Name="ResourcesButton" Style="{StaticResource Ghost}" Click="OnScanResources"
+                                    Margin="0,8,0,0" Padding="10,8" HorizontalContentAlignment="Center"
+                                    ToolTip="Скачать главную страницу и проверить, открываются ли её сторонние домены (скрипты, стили, картинки, фреймы)">
+                                <StackPanel Orientation="Horizontal">
+                                    <TextBlock Text="&#xE774;" FontFamily="{StaticResource IconFont}" FontSize="13"
+                                               Margin="0,1,8,0" VerticalAlignment="Center" />
+                                    <TextBlock x:Name="ResourcesButtonText" Text="Проверить ресурсы страницы" />
+                                </StackPanel>
+                            </Button>
+
+                            <views:ResourceScanPanel x:Name="DetailResources" Margin="0,8,0,0" />
+
                             <!-- Ход и итог подбора маршрута. -->
                             <StackPanel Visibility="{Binding FixShown}" Margin="0,8,0,0">
                                 <ItemsControl ItemsSource="{Binding FixLines}" ItemTemplate="{StaticResource DotLine}" />

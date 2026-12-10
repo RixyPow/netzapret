@@ -1,5 +1,6 @@
 using System.Windows;
 using System.Windows.Controls;
+using NetZapret.Core;
 using NetZapret.Core.Rules;
 using NetZapret.Supervisor;
 
@@ -30,6 +31,15 @@ internal static class SiteFix
         var label = button.Content;
         button.IsEnabled = false;
         button.Content = "Проверяю…";
+        fix.OnResourceFixed = fixedRes =>
+        {
+            if (owner.IsLoaded && fixedRes.Applied is { } m && fixedRes.NeedsRestart)
+            {
+                owner.Offer($"Маршрут для {fixedRes.Host}: " + (m == RoutingMode.Proxy
+                    ? "через VPN"
+                    : fixedRes.Recipe is { } r ? $"десинк, {r}" : "десинк"));
+            }
+        };
         fix.Start();
 
         using var cts = new CancellationTokenSource();
@@ -148,12 +158,22 @@ internal static class SiteFix
                     result.Advice);
                 break;
 
+            case null when result.Resources is { HasProblems: true } res:
+                fix.Outcome(FixProgress.Glyphs.Warning, "Warn",
+                    $"{result.Host} открывается, но не грузятся {Ru.Count(res.Broken.Count, "сторонний ресурс", "сторонних ресурса", "сторонних ресурсов")}",
+                    result.Advice, Reveal);
+                fix.ShowResources(res);
+                break;
+
             default:
                 bool open = result.Steps[0].Works;
 
                 fix.Outcome(open ? FixProgress.Glyphs.Ok : FixProgress.Glyphs.No, open ? "Accent" : "Danger",
                     open ? $"{result.Host} открывается как есть — менять нечего" : $"{result.Host} не открылся ни одним путём — маршрут не менял",
                     result.Advice, Reveal);
+
+                if (result.Resources is { } checkedRes)
+                    fix.ShowResources(checkedRes);
                 break;
         }
     }

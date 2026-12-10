@@ -31,6 +31,7 @@ public sealed record SiteFixStep(
 /// <param name="Special">Открыл особый путь (<see cref="RouteSpecial"/>): пин сервиса, пин посредника, TG Proxy.</param>
 /// <param name="PinSource">Чей пин открыл: решение пина сервиса или имя посредника.</param>
 /// <param name="PinHosts">Пин посредника: какие имена к какому адресу прибить.</param>
+/// <param name="Resources">Итог автоматической проверки сторонних ресурсов страницы (когда главная открылась как есть).</param>
 public sealed record SiteFixResult(
     string? Host,
     IReadOnlyList<SiteFixStep> Steps,
@@ -45,7 +46,8 @@ public sealed record SiteFixResult(
     string? Ours = null,
     RouteSpecial Special = RouteSpecial.None,
     string? PinSource = null,
-    IReadOnlyDictionary<string, string>? PinHosts = null)
+    IReadOnlyDictionary<string, string>? PinHosts = null,
+    PageResourcesReport? Resources = null)
 {
     /// <summary>Чем кончилось — хвост строки журнала.</summary>
     public string Outcome() =>
@@ -109,12 +111,51 @@ public static class SiteFixer
         "*." + (host.StartsWith("www.", StringComparison.Ordinal) ? host[4..] : host);
 
     /// <param name="stepDone">Каждый опробованный шаг — сразу, как кончился: окно показывает ход, а не ждёт минуту.</param>
+    /// <param name="checkResources">Проверять ли автоматически сторонние ресурсы страницы, если главная открылась как есть.</param>
     public static Task<SiteFixResult> FixAsync(
         string input,
         IProgress<string>? progress,
         CancellationToken cancellationToken,
-        IProgress<SiteFixStep>? stepDone = null) =>
-        RunAsync(input, write: true, recipes: true, progress, cancellationToken, stepDone);
+        IProgress<SiteFixStep>? stepDone = null,
+        bool checkResources = true) =>
+        RunAsync(input, write: true, recipes: true, progress, cancellationToken, stepDone, checkResources: checkResources);
+
+    /// <summary>
+    /// Скачивает главную страницу <paramref name="input"/> и проверяет сторонние домены
+    /// (скрипты, стили, картинки, фреймы) с учётом текущих правил маршрутизации.
+    /// </summary>
+    public static Task<PageResourcesReport> ScanResourcesAsync(
+        string input,
+        IProgress<string>? progress,
+        CancellationToken cancellationToken,
+        int limit = PageResources.DefaultLimit)
+    {
+        var host = HostOf(input);
+        if (host is null)
+        {
+            return Task.FromResult(new PageResourcesReport(
+                input.Trim(), input.Trim(), [], 0, 0,
+                "Не понял адрес. Укажите имя сайта, например example.com."));
+        }
+
+        Func<string, bool>? throughTunnel = null;
+
+        try
+        {
+            var settings = AppSettings.Load(AppSettings.DefaultPath);
+            var (engine, _) = NetZapret.Zapret.RuleSetExpander.LoadFor(settings);
+            throughTunnel = h =>
+                settings.Engines.Effective(engine.Evaluate(ConnectionEvent.Describe(h)).Mode, settings.TunnelCarriesRoutes)
+                == RoutingMode.Proxy;
+        }
+        catch (Exception)
+        {
+            // Без настроек или при их повреждении проверка всё равно работает,
+            // просто без отметки ExpectedTunnel.
+        }
+
+        return PageResources.ScanAsync(host, throughTunnel, progress, cancellationToken, limit);
+    }
 
     /// <summary>
     /// Тот же подбор, но без записи: какой путь открыл имя — в <see cref="SiteFixResult.Found"/>.
@@ -205,7 +246,8 @@ public static class SiteFixer
         IProgress<string>? progress,
         CancellationToken cancellationToken,
         IProgress<SiteFixStep>? stepDone,
-        string? list = null)
+        string? list = null,
+        bool checkResources = false)
     {
         var host = HostOf(input);
         var steps = new StepLog(stepDone);
@@ -298,13 +340,64 @@ public static class SiteFixer
 
         if (now.Kind == BlockKind.None)
         {
+            PageResourcesReport? scanned = null;
+
+            // В «Сайт не открывается?» человек часто вводит сайт, у которого
+            // главная отвечает 200, но картинки, стили или капча лежат на другом
+            // домене: проверяем 1-й уровень HTML автоматически.
+            if (checkResources)
+            {
+                progress?.Report($"Главная {host} открывается — проверяю сторонние ресурсы страницы…");
+
+                scanned = await PageResources.ScanAsync(
+                    host,
+                    h => settings.Engines.Effective(engine.Evaluate(ConnectionEvent.Describe(h)).Mode, settings.TunnelCarriesRoutes)
+                        == RoutingMode.Proxy,
+                    progress,
+                    cancellationToken).ConfigureAwait(false);
+
+                if (scanned.PageError is { Length: > 0 } pageError)
+                {
+                    steps.Add(new("ресурсы страницы", false, $"не проверял: {pageError}"));
+                }
+                else if (scanned.Items.Count == 0)
+                {
+                    steps.Add(new("ресурсы страницы", true, scanned.SkippedTrackers > 0
+                        ? $"сторонних ресурсов нет (пропущено счётчиков: {scanned.SkippedTrackers})"
+                        : "сторонних ресурсов на странице нет"));
+                }
+                else if (scanned.HasProblems)
+                {
+                    var broken = scanned.Broken;
+                    var sample = string.Join(", ", broken.Take(3).Select(b => b.Host))
+                        + (broken.Count > 3 ? "…" : string.Empty);
+                    steps.Add(new("ресурсы страницы", false,
+                        $"не грузятся {broken.Count} из {scanned.Items.Count}: {sample}"));
+
+                    var note = "Главная страница открывается, но часть сторонних доменов не отвечает — "
+                        + "из-за них сайт может грузиться без картинок, стилей или висеть. "
+                        + "Нажмите «Починить» у нужного домена ниже.";
+
+                    return new(host, steps, null, false,
+                        $"{host} открывается, но не грузятся {Ru.Count(broken.Count, "сторонний ресурс", "сторонних ресурса", "сторонних ресурсов")}. {note}",
+                        Advice: note,
+                        Resources: scanned);
+                }
+                else
+                {
+                    steps.Add(new("ресурсы страницы", true,
+                        $"сторонние ресурсы доступны ({scanned.Items.Count})"));
+                }
+            }
+
             var open = plan.Advice
                 ?? "Если в браузере не открывается, дело не в маршруте: попробуйте окно инкогнито "
                     + "(браузер держит старые соединения) или другой браузер.";
 
             return new(host, steps, null, false,
                 $"{host} открывается как есть ({Word(route)}) — маршрут менять незачем. {open}",
-                Advice: open);
+                Advice: open,
+                Resources: scanned);
         }
 
         if (now.Kind == BlockKind.Dns && await WrongAddressAsync(host, now, settings, steps, progress, cancellationToken) is { } dns)
