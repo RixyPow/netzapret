@@ -39,6 +39,14 @@ internal sealed class TrayIcon : IDisposable
     [System.Runtime.InteropServices.DllImport("user32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode)]
     private static extern int RegisterWindowMessage(string message);
 
+    /// <summary>Пропустить сообщение сквозь защиту уровней (UIPI).</summary>
+    private const int MessageAllow = 1;
+
+    [System.Runtime.InteropServices.DllImport("user32.dll", SetLastError = true)]
+    [return: System.Runtime.InteropServices.MarshalAs(System.Runtime.InteropServices.UnmanagedType.Bool)]
+    private static extern bool ChangeWindowMessageFilterEx(
+        nint window, int message, int action, nint info);
+
     private static readonly int TaskbarCreated = RegisterWindowMessage("TaskbarCreated");
 
     /// <summary>
@@ -48,7 +56,7 @@ internal sealed class TrayIcon : IDisposable
     /// Своё, потому что в режиме <c>--tray</c> никакого другого окна у нас нет
     /// вовсе: программа поднимается значком и живёт без него.
     /// </remarks>
-    private sealed class ShellWatcher : NativeWindow
+    internal sealed class ShellWatcher : NativeWindow
     {
         private readonly Action _restored;
 
@@ -56,11 +64,27 @@ internal sealed class TrayIcon : IDisposable
         {
             _restored = restored;
             CreateHandle(new CreateParams());
+
+            // Программа работает от администратора, а проводник — нет: без
+            // разрешения сквозь UIPI Windows молча отбрасывает TaskbarCreated,
+            // и значок не возвращается после перезапуска explorer.exe или
+            // позднего старта панели задач (в т. ч. после обновления Windows, 10.12).
+            if (TaskbarCreated != 0 && Handle != nint.Zero)
+            {
+                try
+                {
+                    ChangeWindowMessageFilterEx(Handle, TaskbarCreated, MessageAllow, nint.Zero);
+                }
+                catch (Exception)
+                {
+                    // На системах без этого вызова остаётся прежнее поведение.
+                }
+            }
         }
 
         protected override void WndProc(ref Message m)
         {
-            if (m.Msg == TaskbarCreated)
+            if (TaskbarCreated != 0 && m.Msg == TaskbarCreated)
                 _restored();
 
             base.WndProc(ref m);

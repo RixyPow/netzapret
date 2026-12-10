@@ -148,3 +148,38 @@ public sealed class TrayDeadExitsTests
         Assert.Equal("не отвечает", TrayStatus.Describe(ServiceHealth.Degraded));
     }
 }
+
+/// <summary>Наблюдатель панели задач ловит рассылку TaskbarCreated (10.12).</summary>
+public sealed class TrayShellWatcherTests
+{
+    [System.Runtime.InteropServices.DllImport("user32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode)]
+    private static extern int RegisterWindowMessage(string message);
+
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    private static extern nint SendMessage(nint hwnd, int msg, nint wParam, nint lParam);
+
+    [Fact]
+    public void ShellWatcherReaddsOnTaskbarCreated()
+    {
+        Sta.Run(() =>
+        {
+            int calls = 0;
+            var watcher = new TrayIcon.ShellWatcher(() => calls++);
+
+            try
+            {
+                Assert.NotEqual(nint.Zero, watcher.Handle);
+
+                int msg = RegisterWindowMessage("TaskbarCreated");
+                Assert.NotEqual(0, msg);
+
+                SendMessage(watcher.Handle, msg, nint.Zero, nint.Zero);
+                Assert.Equal(1, calls);
+            }
+            finally
+            {
+                watcher.DestroyHandle();
+            }
+        });
+    }
+}
