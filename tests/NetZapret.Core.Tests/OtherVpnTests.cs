@@ -63,6 +63,8 @@ public sealed class OtherVpnTests
     [InlineData("ZapretKVN")]
     [InlineData("karing")]
     [InlineData("Throne")]
+    [InlineData("Cloudflare WARP")]
+    [InlineData("service:warp-svc")]
     public void Known_clients_are_listed(string process)
     {
         Assert.Contains(OtherVpnScan.Known, k => k.Process == process);

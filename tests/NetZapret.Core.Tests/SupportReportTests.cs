@@ -617,7 +617,7 @@ public sealed class SupportReportTests : IDisposable
             + "windivert: error opening filter: There are no more endpoints available from the endpoint mapper.\n");
 
         File.WriteAllText(Path.Combine(_root, "runtime", "update.log"),
-            "2026/12/04 10:59:11 ERROR 32 (0x00000020) Copying File engines\\zapret\\exe\\Monkey64.sys\n");
+            $"{DateTime.Now:yyyy/MM/dd HH:mm:ss} ERROR 32 (0x00000020) Copying File engines\\zapret\\exe\\Monkey64.sys\n");
 
         File.WriteAllText(Path.Combine(_root, "runtime", "tg-ws-proxy.log"),
             "Error: failed to bind 127.0.0.1:1443 (os error 10048)\n");

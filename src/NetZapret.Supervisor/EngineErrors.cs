@@ -179,7 +179,7 @@ public static class EngineErrors
             }
         }
 
-        if (ContainsAny(fatal, "address already in use", "Only one usage of each socket address"))
+        if (!IsOutboundSocketError(fatal) && ContainsAny(fatal, "address already in use", "Only one usage of each socket address"))
         {
             return new EngineErrorMatch(
                 "NZ-SB-PORT-INUSE",
@@ -189,8 +189,11 @@ public static class EngineErrors
                 Permanent: false);
         }
 
-        if (fatal.Contains("forbidden by its access permissions", StringComparison.OrdinalIgnoreCase))
+        if (ContainsAny(fatal, "forbidden by its access permissions", "os error 10013"))
         {
+            if (IsOutboundSocketError(fatal))
+                return OutboundBlockedMatch("sing-box");
+
             return new EngineErrorMatch(
                 "NZ-SB-PORT-FORBIDDEN",
                 "sing-box: порт зарезервирован Windows / Hyper-V / WinNAT (WSAEACCES)",
@@ -241,7 +244,7 @@ public static class EngineErrors
         if (string.IsNullOrWhiteSpace(fatal))
             return null;
 
-        if (ContainsAny(fatal, "address already in use", "Only one usage of each socket address", "os error 10048"))
+        if (!IsOutboundSocketError(fatal) && ContainsAny(fatal, "address already in use", "Only one usage of each socket address", "os error 10048"))
         {
             return new EngineErrorMatch(
                 "NZ-PORT-INUSE",
@@ -252,6 +255,9 @@ public static class EngineErrors
 
         if (ContainsAny(fatal, "forbidden by its access permissions", "os error 10013"))
         {
+            if (IsOutboundSocketError(fatal))
+                return OutboundBlockedMatch(serviceName);
+
             return new EngineErrorMatch(
                 "NZ-PORT-FORBIDDEN",
                 $"{serviceName}: порт зарезервирован Windows / Hyper-V (WSAEACCES)",
@@ -297,13 +303,18 @@ public static class EngineErrors
         "NZ-GUI-CRASH" => (
             "Необработанное исключение окна NetZapret",
             "в logs/gui.log зафиксировано падение интерфейса — подробности в gui.log"),
+        "NZ-FW-BLOCKED" => (
+            "Брандмауэр или WFP заблокировал исходящее соединение (WSAEACCES / 10013)",
+            "Windows, брандмауэр, антивирус или другой VPN-сервис (например, Cloudflare WARP) запретили исходящее подключение движка — "
+                + "проверьте правила брандмауэра Windows, отключите сторонние VPN-службы и исключения антивируса"),
         _ => (code, string.Empty),
     };
 
     /// <summary>
-    /// Максимальный возраст записи в накопительных журналах (<c>gui.log</c>, <c>supervisor.log</c>,
-    /// <c>supervisor.1.log</c>), попадающей в коды ошибок отчёта: сами файлы уходят в архив целиком,
-    /// но давние сбои не должны светить в шапке свежего отчёта (отчёты NZ-A4423C 09.12, NZ-847FEE 10.12).
+    /// Максимальный возраст записи в накопительных журналах (<c>gui.log</c>, <c>supervisor*.log</c>,
+    /// <c>update.log</c>, <c>tg-ws-proxy*.log</c>, <c>sing-box*.log</c>), попадающей в коды ошибок отчёта:
+    /// сами файлы уходят в архив целиком, но давние сбои не должны светить в шапке свежего отчёта
+    /// (отчёты NZ-A4423C 09.12, NZ-847FEE и NZ-2BA8EB 10.12).
     /// </summary>
     public static readonly TimeSpan GuiLogFreshness = TimeSpan.FromDays(7);
 
@@ -311,7 +322,11 @@ public static class EngineErrors
     public static readonly TimeSpan LogFreshness = GuiLogFreshness;
 
     private static readonly Regex DatedLogTimestamp = new(
-        @"^(?<ts>\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2})(?:\s|$)",
+        @"^(?<y>\d{4})[-./](?<m>\d{2})[-./](?<d>\d{2})(?<sep>[T ])(?<t>\d{2}:\d{2}:\d{2})(?:\.\d+)?(?<utc>Z)?(?:\s|$)",
+        RegexOptions.Compiled | RegexOptions.CultureInvariant);
+
+    private static readonly Regex SupervisorBannerTimestamp = new(
+        @"^\[супервизор\] === запуск .+?\(PID \d+, (?<ts>\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2})\) ===$",
         RegexOptions.Compiled | RegexOptions.CultureInvariant);
 
     /// <summary>
@@ -382,7 +397,11 @@ public static class EngineErrors
                 continue;
 
             var lower = name.ToLowerInvariant();
-            bool filterByFreshness = lower == "gui.log" || lower.StartsWith("supervisor", StringComparison.Ordinal);
+            bool filterByFreshness = lower == "gui.log"
+                || lower == "update.log"
+                || lower.StartsWith("supervisor", StringComparison.Ordinal)
+                || lower.StartsWith("tg-ws-proxy", StringComparison.Ordinal)
+                || lower.StartsWith("sing-box", StringComparison.Ordinal);
             bool isUpdateFailed = lower == "update-failed.log";
             bool foundSpecificInUpdateFailed = false;
             bool skipOldEntry = false;
@@ -588,6 +607,9 @@ public static class EngineErrors
         // Журнал sing-box (или dns-only sing-box)
         if (logNameLower.StartsWith("sing-box", StringComparison.Ordinal) || logNameLower == Proxy.DnsEngine.ServiceName)
         {
+            if (IsOutboundSocketError(line) && ContainsAny(line, "forbidden by its access permissions", "os error 10013"))
+                return OutboundBlockedMatch("sing-box");
+
             // Обычные сетевые ошибки соединений (ERROR dial tcp …) не являются фатальными ошибками движка.
             if (!line.Contains("FATAL", StringComparison.OrdinalIgnoreCase)
                 && !ContainsAny(line, "start service:", "configure tun interface:", "previous version of the driver is still in memory"))
@@ -707,11 +729,49 @@ public static class EngineErrors
         return diag is null ? null : new EngineErrorMatch(diag.Code, diag.Title, diag.Advice, diag.Permanent);
     }
 
+    /// <summary>
+    /// Отличает ошибку исходящего соединения (TCP connect / dial tcp / connectex)
+    /// от ошибки привязки локального порта (bind / listen), чтобы запрет исходящего
+    /// подключения брандмауэром или WFP (os error 10013) не путался с NZ-PORT-FORBIDDEN
+    /// (отчёт NZ-2BA8EB, 10.12).
+    /// </summary>
+    private static bool IsOutboundSocketError(string line) =>
+        ContainsAny(line, "TCP connect", "dial tcp", "dial udp", "connectex:")
+        && !ContainsAny(line, "cannot bind", "failed to bind", "bind:", "listen tcp", "listen udp");
+
+    private static EngineErrorMatch OutboundBlockedMatch(string serviceName)
+    {
+        var (_, advice) = DescribeKnownCode("NZ-FW-BLOCKED");
+        return new EngineErrorMatch(
+            "NZ-FW-BLOCKED",
+            $"{serviceName}: брандмауэр или WFP заблокировал исходящее соединение (WSAEACCES / 10013)",
+            advice,
+            Permanent: false);
+    }
+
     private static bool TryParseDatedLogTimestamp(string line, out DateTime timestamp)
     {
         var match = DatedLogTimestamp.Match(line);
-        if (match.Success && DateTime.TryParseExact(
-            match.Groups["ts"].Value,
+        if (match.Success)
+        {
+            var iso = $"{match.Groups["y"].Value}-{match.Groups["m"].Value}-{match.Groups["d"].Value} {match.Groups["t"].Value}";
+            if (DateTime.TryParseExact(
+                iso,
+                "yyyy-MM-dd HH:mm:ss",
+                System.Globalization.CultureInfo.InvariantCulture,
+                System.Globalization.DateTimeStyles.None,
+                out var parsed))
+            {
+                timestamp = match.Groups["utc"].Success
+                    ? DateTime.SpecifyKind(parsed, DateTimeKind.Utc).ToLocalTime()
+                    : parsed;
+                return true;
+            }
+        }
+
+        var banner = SupervisorBannerTimestamp.Match(line);
+        if (banner.Success && DateTime.TryParseExact(
+            banner.Groups["ts"].Value,
             "yyyy-MM-dd HH:mm:ss",
             System.Globalization.CultureInfo.InvariantCulture,
             System.Globalization.DateTimeStyles.None,

@@ -489,6 +489,33 @@ public sealed class ProcessSupervisorTests : IDisposable
         var datelessFindings = EngineErrors.ScanReport(null, null, [("supervisor.log", dateless)], now);
         Assert.Single(datelessFindings, f => f.Code == EngineErrors.StartTimeout);
     }
+
+    [Fact]
+    public void EngineErrors_ScanReport_skips_stale_update_and_tg_ws_proxy_logs_by_timestamp_and_banner()
+    {
+        var now = new DateTimeOffset(2026, 12, 10, 16, 50, 0, TimeSpan.FromHours(3));
+
+        var staleUpdate = "2026.11.27 00:09:08 ERROR 32 Copying File C:\\NetZapret\\engines\\zapret\\exe\\Monkey64.sys\n";
+        Assert.Empty(EngineErrors.ScanReport(null, null, [("update.log", staleUpdate)], now));
+
+        var freshUpdate = staleUpdate + "2026.12.09 10:00:00 ERROR 32 Copying File Monkey64.sys\n";
+        var updFindings = EngineErrors.ScanReport(null, null, [("update.log", freshUpdate)], now);
+        var upd = Assert.Single(updFindings);
+        Assert.Equal("NZ-UPD-LOCKED", upd.Code);
+        Assert.Equal(1, upd.Count);
+
+        var tgLog = """
+            2026-11-20T13:00:00.000000Z  WARN tg_ws_proxy_rs::ws_client: TCP connect: (os error 10013)
+            [супервизор] === запуск tg-ws-proxy (PID 100, 2026-11-25 10:00:00) ===
+            cannot bind 127.0.0.1:1443: (os error 10048)
+            [супервизор] === запуск tg-ws-proxy (PID 200, 2026-12-10 16:49:15) ===
+            2026-12-10T13:49:15.096238Z  WARN tg_ws_proxy_rs::ws_client: TCP connect: (os error 10013)
+            """;
+        var tgFindings = EngineErrors.ScanReport(null, null, [("tg-ws-proxy.log", tgLog)], now);
+        var tg = Assert.Single(tgFindings);
+        Assert.Equal("NZ-FW-BLOCKED", tg.Code);
+        Assert.Equal(1, tg.Count);
+    }
 }
 
 /// <summary>Состояние службы словами — одно для окна, трея и nz status.</summary>

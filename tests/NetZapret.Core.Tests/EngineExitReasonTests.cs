@@ -426,4 +426,30 @@ public sealed class EngineExitReasonTests
         });
         Assert.Contains("[NZ-WD-1753]", statusWithCode);
     }
+
+    [Fact]
+    public void OutboundWsaEaccesIsClassifiedAsFirewallBlockedNotPortForbidden()
+    {
+        const string tgOutbound =
+            "2026-12-10T13:49:15.096238Z  WARN tg_ws_proxy_rs::server: Failed to fetch default CF domain list "
+            + "(TCP connect: Сделана попытка доступа к сокету методом, запрещенным правами доступа. (os error 10013))";
+        var tgMatch = EngineErrors.DiagnoseAuxService(TgWsProxyService.ServiceName, 1, tgOutbound);
+        Assert.NotNull(tgMatch);
+        Assert.Equal("NZ-FW-BLOCKED", tgMatch.Code);
+        Assert.False(tgMatch.Permanent);
+
+        const string tgBind =
+            "cannot bind 127.0.0.1:1443: Сделана попытка доступа к сокету методом, запрещенным правами доступа. (os error 10013)";
+        var tgBindMatch = EngineErrors.DiagnoseAuxService(TgWsProxyService.ServiceName, 1, tgBind);
+        Assert.NotNull(tgBindMatch);
+        Assert.Equal("NZ-PORT-FORBIDDEN", tgBindMatch.Code);
+
+        const string sbOutbound =
+            "ERROR[0008] [3294712406 0ms] router: process DNS packet: dial tcp 8.8.4.4:443: connectex: "
+            + "An attempt was made to access a socket in a way forbidden by its access permissions.";
+        var now = new DateTimeOffset(2026, 12, 10, 16, 50, 0, TimeSpan.FromHours(3));
+        var findings = EngineErrors.ScanReport(null, null, [("sing-box.log", sbOutbound)], now);
+        var finding = Assert.Single(findings);
+        Assert.Equal("NZ-FW-BLOCKED", finding.Code);
+    }
 }

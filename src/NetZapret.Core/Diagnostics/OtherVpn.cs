@@ -68,6 +68,8 @@ public static class OtherVpnScan
         ("nekoray", "NekoRay"),
         ("nekobox", "NekoBox"),
         ("AmneziaVPN", "AmneziaVPN"),
+        ("Cloudflare WARP", "Cloudflare WARP"),
+        (ServicePrefix + "warp-svc", "Cloudflare WARP (служба)"),
         ("Outline", "Outline"),
         ("wireguard", "WireGuard"),
         ("openvpn", "OpenVPN"),
