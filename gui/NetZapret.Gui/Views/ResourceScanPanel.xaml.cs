@@ -77,6 +77,7 @@ public partial class ResourceScanPanel : UserControl
             return;
         }
 
+        Cancel();
         _report = report;
         RenderReport(report);
     }

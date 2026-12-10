@@ -123,4 +123,31 @@ public sealed class ResourceScanPanelTests
             Assert.Equal(FixProgress.Glyphs.Warning, rows[2].Glyph);
         });
     }
+
+    [Fact]
+    public void Panel_Show_cancels_in_progress_fix_when_switching_to_another_report()
+    {
+        Sta.Run(() =>
+        {
+            var panel = new ResourceScanPanel();
+            var fixingField = typeof(ResourceScanPanel).GetField(
+                "_fixing",
+                System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
+            Assert.NotNull(fixingField);
+
+            var activeCts = new CancellationTokenSource();
+            var token = activeCts.Token;
+            fixingField!.SetValue(panel, activeCts);
+
+            var other = new PageResourcesReport("other.example", "other.example",
+            [
+                new("cdn.other.example", PageResourceKind.Script, 1, MakeReport("cdn.other.example", BlockKind.TlsDpi)),
+            ], 1, 0);
+
+            panel.Show(other);
+
+            Assert.True(token.IsCancellationRequested);
+            Assert.Null(fixingField.GetValue(panel));
+        });
+    }
 }

@@ -187,4 +187,24 @@ public sealed class PageResourcesTests
         Assert.Single(report.Broken);
         Assert.Equal("image.tmdb.org", report.Broken[0].Host);
     }
+
+    [Fact]
+    public void Extract_skips_html_comments_and_handles_invalid_page_host()
+    {
+        const string html = """
+            <!-- <script src="https://dead-old-cdn.example/app.js"></script> -->
+            <!--[if lt IE 9]>
+              <script src="https://oss.maxcdn.com/html5shiv/3.7.3/html5shiv.min.js"></script>
+            <![endif]-->
+            <script src="https://live-cdn.example/app.js"></script>
+            """;
+
+        var list = PageResources.Extract("site.example", html);
+        var only = Assert.Single(list.Resources);
+        Assert.Equal("live-cdn.example", only.Host);
+
+        var invalid = PageResources.Extract("bad host name", html);
+        Assert.Empty(invalid.Resources);
+        Assert.Equal(0, invalid.TotalFound);
+    }
 }

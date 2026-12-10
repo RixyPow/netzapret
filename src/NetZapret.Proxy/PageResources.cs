@@ -145,8 +145,15 @@ public static partial class PageResources
         if (string.IsNullOrWhiteSpace(pageHost) || string.IsNullOrWhiteSpace(html) || limit <= 0)
             return new([], 0, 0);
 
-        var barePage = StripWww(pageHost.Trim().ToLowerInvariant().TrimEnd('.'));
-        var baseUri = new Uri($"https://{pageHost.Trim().TrimEnd('.')}/");
+        var cleanPageHost = pageHost.Trim().TrimEnd('.');
+        if (!Uri.TryCreate($"https://{cleanPageHost}/", UriKind.Absolute, out var baseUri))
+            return new([], 0, 0);
+
+        var barePage = StripWww(cleanPageHost.ToLowerInvariant());
+
+        // Вырезаем HTML-комментарии (в т. ч. условные <!--[if lt IE 9]>), чтобы
+        // старые отключённые скрипты и CDN не съедали слоты и не звали чинить мёртвые домены.
+        var cleanHtml = HtmlComments().Replace(html, " ");
 
         var byKey = new Dictionary<string, (string Host, PageResourceKind Kind, int Count, string? SampleUrl)>(StringComparer.OrdinalIgnoreCase);
         var trackerKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -192,11 +199,11 @@ public static partial class PageResources
         }
 
         // 1. Скрипты.
-        foreach (Match m in ScriptSrc().Matches(html))
+        foreach (Match m in ScriptSrc().Matches(cleanHtml))
             Collect(m.Groups[1].Value, PageResourceKind.Script);
 
         // 2. <link rel=... href=...> — стили, предзагрузка модулей, preconnect.
-        foreach (Match m in LinkTag().Matches(html))
+        foreach (Match m in LinkTag().Matches(cleanHtml))
         {
             var tag = m.Value;
             var href = HrefAttr().Match(tag);
@@ -212,17 +219,17 @@ public static partial class PageResources
         }
 
         // 3. Фреймы (плееры, капчи, виджеты).
-        foreach (Match m in IframeSrc().Matches(html))
+        foreach (Match m in IframeSrc().Matches(cleanHtml))
             Collect(m.Groups[1].Value, PageResourceKind.Frame);
 
         // 4. Медиа: img/source/video/audio (src, srcset, poster).
-        foreach (Match m in MediaSrc().Matches(html))
+        foreach (Match m in MediaSrc().Matches(cleanHtml))
             Collect(m.Groups[1].Value, PageResourceKind.Media);
 
-        foreach (Match m in MediaPoster().Matches(html))
+        foreach (Match m in MediaPoster().Matches(cleanHtml))
             Collect(m.Groups[1].Value, PageResourceKind.Media);
 
-        foreach (Match m in SrcSetAttr().Matches(html))
+        foreach (Match m in SrcSetAttr().Matches(cleanHtml))
         {
             foreach (var part in m.Groups[1].Value.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
             {
@@ -406,6 +413,10 @@ public static partial class PageResources
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
             throw;
+        }
+        catch (OperationCanceledException)
+        {
+            return (null, host, $"страница не ответила за {(int)FetchTimeout.TotalSeconds} с");
         }
         catch (Exception ex)
         {
@@ -694,6 +705,9 @@ public static partial class PageResources
         "bugsnag.com",
         "analytics.tiktok.com",
     ];
+
+    [GeneratedRegex(@"<!--.*?-->", RegexOptions.Singleline)]
+    private static partial Regex HtmlComments();
 
     [GeneratedRegex(@"<script\b[^>]*?\ssrc\s*=\s*[""']?([^""'\s>]+)", RegexOptions.IgnoreCase | RegexOptions.Singleline)]
     private static partial Regex ScriptSrc();

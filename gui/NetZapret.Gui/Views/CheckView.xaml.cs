@@ -463,6 +463,7 @@ public partial class CheckView : UserControl
             RunButton.IsEnabled = !_running;
             StopButton.IsEnabled = _running;
             ResourcesButton.IsEnabled = !_scanningResources;
+            ResourcesButtonText.Text = _scanningResources ? "Проверяю ресурсы…" : "Проверить ресурсы страницы";
 
             if (_selected is not null && Collected.Contains(_selected))
                 Rows.SelectedItem = _selected;
@@ -2657,7 +2658,8 @@ public partial class CheckView : UserControl
         var progress = new Progress<string>(text => row.FixSummary = text);
         var stepDone = new Progress<SiteFixStep>(step =>
         {
-            bool skipped = step.Detail.StartsWith("не пробовал", StringComparison.Ordinal);
+            bool skipped = step.Detail.StartsWith("не пробовал", StringComparison.Ordinal)
+                || step.Detail.StartsWith("не проверял", StringComparison.Ordinal);
 
             row.FixLines.Add(new DotLine(
                 step.Recipe ?? step.Path,
