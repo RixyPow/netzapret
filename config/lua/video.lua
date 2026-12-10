@@ -188,16 +188,20 @@ end
 function nz_first2(ctx, desync)
 	local dis = desync.dis
 	if not dis.tcp then
-		if not dis.icmp then instance_cutoff_shim(ctx, desync) end
+		if not dis.icmp and desync.track then instance_cutoff_shim(ctx, desync) end
+		return
+	end
+	local track = desync.track
+	if not track then
+		-- Без учёта соединения cutoff некуда писать (и в winws2 v1.0.8-128 до фикса 07443fd
+		-- путь cutoff при track == NULL вызывал падение ConntrackClearLuaIfCutoff).
 		return
 	end
 	direction_cutoff_opposite(ctx, desync)
 	if not direction_check(desync) then return end
-	local track = desync.track
 	local ip = dis_ipdst(dis)
 	if ip then ip = nz_first2_group(ip) end
-	if not track or not ip then
-		-- Без учёта соединения не узнать ни пометки, ни того, начал ли сервер отвечать.
+	if not ip then
 		instance_cutoff_shim(ctx, desync)
 		return
 	end

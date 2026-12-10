@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Runtime.InteropServices;
 using System.Text;
 using NetZapret.Core;
 
@@ -160,6 +161,11 @@ public sealed class ProcessSupervisor
 
     public async Task RunAsync(CancellationToken cancellationToken)
     {
+        // Подавляем модальные окна Windows («Unknown Hard Error» / WER) для себя и дочерних
+        // движков (маска SetErrorMode наследуется): при нативном сбое winws2.exe сразу отдаст
+        // NTSTATUS-код надзору и поднимется обратно, вместо того чтобы висеть за окном с кнопкой «ОК».
+        SuppressCrashDialogs();
+
         Log($"супервизор запущен, PID {Environment.ProcessId}");
 
         using var job = new ProcessJob();
@@ -739,4 +745,26 @@ public sealed class ProcessSupervisor
             toCancel.TrySetCanceled();
         }
     }
+
+    private const uint SemFailCriticalErrors = 0x0001;
+    private const uint SemNoGpFaultErrorBox = 0x0002;
+
+    internal static void SuppressCrashDialogs()
+    {
+        if (!OperatingSystem.IsWindows())
+            return;
+
+        try
+        {
+            uint current = SetErrorMode(SemFailCriticalErrors | SemNoGpFaultErrorBox);
+            SetErrorMode(current | SemFailCriticalErrors | SemNoGpFaultErrorBox);
+        }
+        catch (Exception)
+        {
+            // Не вышло — не повод останавливать надзор.
+        }
+    }
+
+    [DllImport("kernel32.dll")]
+    private static extern uint SetErrorMode(uint uMode);
 }

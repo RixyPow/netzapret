@@ -155,9 +155,14 @@ public static class OtherVpnScan
         adapters
             .Where(a => a.Up
                 && IsTunnel(a.Description, a.Type)
-                && !string.Equals(a.Name, ourTunnel, StringComparison.OrdinalIgnoreCase))
+                && !IsOurTunnel(a.Name, ourTunnel))
             .Select(a => new OtherTunnel(a.Name, a.Description))
             .ToList();
+
+    private static bool IsOurTunnel(string name, string ourTunnel) =>
+        string.Equals(name, ourTunnel, StringComparison.OrdinalIgnoreCase)
+        || (string.Equals(ourTunnel, "netzapret0", StringComparison.OrdinalIgnoreCase)
+            && string.Equals(name, "netzapret1", StringComparison.OrdinalIgnoreCase));
 
     /// <summary>
     /// Туннель ли это: Wintun, «sing-tun», TAP, WireGuard.

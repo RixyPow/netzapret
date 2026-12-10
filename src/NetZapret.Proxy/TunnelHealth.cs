@@ -112,7 +112,7 @@ public static class TunnelHealth
         try
         {
             return System.Net.NetworkInformation.NetworkInterface.GetAllNetworkInterfaces()
-                .Any(n => string.Equals(n.Name, interfaceName, StringComparison.OrdinalIgnoreCase)
+                .Any(n => TunInterfaceFallback.IsOwnName(n.Name, interfaceName)
                     && n.OperationalStatus == System.Net.NetworkInformation.OperationalStatus.Up);
         }
         catch (System.Net.NetworkInformation.NetworkInformationException)

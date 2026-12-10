@@ -393,10 +393,11 @@ public abstract class SupervisedService : IDisposable
 
         try
         {
+            bool wasAlive = !Process.HasExited;
             bool stoppedGently = false;
             try
             {
-                if (!Process.HasExited)
+                if (wasAlive)
                     stoppedGently = await StopGentlyAsync(Process, cancellationToken).ConfigureAwait(false);
             }
             catch (Exception)
@@ -408,6 +409,9 @@ public abstract class SupervisedService : IDisposable
 
             if (!stoppedGently && !Process.HasExited)
             {
+                if (wasAlive && UsesGentleStop)
+                    Note("мягкая остановка (Ctrl+C) не сработала — завершаю процесс принудительно (Kill)");
+
                 Process.Kill(entireProcessTree: true);
                 await Process.WaitForExitAsync(CancellationToken.None)
                     .WaitAsync(TimeSpan.FromSeconds(5))
@@ -427,12 +431,15 @@ public abstract class SupervisedService : IDisposable
         }
     }
 
+    /// <summary>Использует ли служба мягкую остановку до принудительного <c>Kill</c>.</summary>
+    protected virtual bool UsesGentleStop => false;
+
     /// <summary>
     /// Штатная остановка до <c>Kill</c>; <c>true</c> — процесс вышел сам.
     /// </summary>
     /// <remarks>
-    /// По умолчанию её нет: winws2 и прокси Telegram на диск при выходе ничего
-    /// не дописывают, и ждать их незачем.
+    /// По умолчанию её нет: прокси Telegram на диск при выходе ничего
+    /// не дописывает, и ждать его незачем.
     /// </remarks>
     protected virtual Task<bool> StopGentlyAsync(Process process, CancellationToken cancellationToken) =>
         Task.FromResult(false);
@@ -1472,6 +1479,71 @@ public sealed class SingBoxService : SupervisedService
         ForgetFakeAddresses();
     }
 
+    protected override bool UsesGentleStop => true;
+
+    /// <summary>Сколько ждать исчезновения прежнего адаптера TUN перед запуском sing-box.</summary>
+    internal TimeSpan TunReleaseWaitTimeout { get; set; } = TimeSpan.FromSeconds(8);
+
+    /// <summary>Интервал опроса списка адаптеров Windows при ожидании освобождения TUN.</summary>
+    internal TimeSpan TunReleasePollInterval { get; set; } = TimeSpan.FromMilliseconds(250);
+
+    /// <summary>Проверка наличия адаптера с заданным именем (переопределяется в тестах).</summary>
+    internal Func<string, bool>? TunAdapterExists { get; set; }
+
+    /// <summary>
+    /// Перед запуском sing-box дожидается, пока Windows PnP освободит прежний адаптер TUN
+    /// (<c>netzapret0</c>), чтобы не упереться в 15-секундный таймаут Wintun при быстром перезапуске.
+    /// </summary>
+    protected override async Task PrepareAsync(CancellationToken cancellationToken)
+    {
+        if (!File.Exists(_configPath))
+            return;
+
+        string? interfaceName;
+        try
+        {
+            interfaceName = TunInterfaceFallback.CurrentInterfaceName(File.ReadAllText(_configPath));
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return;
+        }
+
+        if (string.IsNullOrWhiteSpace(interfaceName))
+            return;
+
+        var exists = TunAdapterExists ?? DefaultTunAdapterExists;
+        if (!exists(interfaceName))
+            return;
+
+        var sw = Stopwatch.StartNew();
+        var deadline = TunReleaseWaitTimeout;
+        var poll = TunReleasePollInterval > TimeSpan.Zero ? TunReleasePollInterval : TimeSpan.FromMilliseconds(50);
+
+        while (sw.Elapsed < deadline && exists(interfaceName))
+        {
+            await Task.Delay(poll, cancellationToken).ConfigureAwait(false);
+        }
+
+        if (!exists(interfaceName))
+            Note($"адаптер TUN «{interfaceName}» освободился за {sw.Elapsed.TotalSeconds:0.0} с");
+        else
+            Note($"адаптер TUN «{interfaceName}» всё ещё числится в системе спустя {sw.Elapsed.TotalSeconds:0.0} с — продолжаю запуск");
+    }
+
+    private static bool DefaultTunAdapterExists(string interfaceName)
+    {
+        try
+        {
+            return System.Net.NetworkInformation.NetworkInterface.GetAllNetworkInterfaces()
+                .Any(n => string.Equals(n.Name, interfaceName, StringComparison.OrdinalIgnoreCase));
+        }
+        catch (System.Net.NetworkInformation.NetworkInformationException)
+        {
+            return false;
+        }
+    }
+
     /// <summary>
     /// Ctrl+C и до трёх секунд на выход: при штатном выходе движок дописывает
     /// файл кэша, и память подставных адресов переживает перезапуск
@@ -1600,12 +1672,26 @@ public sealed class SingBoxService : SupervisedService
     {
         try
         {
-            if (BrokenOutbound.Remove(File.ReadAllText(_configPath), fatal) is not var (config, tag))
-                return false;
+            var raw = File.ReadAllText(_configPath);
 
-            SingBoxConfigCompiler.WriteToFile(_configPath, config);
-            Note($"сервер «{tag}» убран из конфига: движок отказался его поднять — {Said(fatal)}");
-            return true;
+            if (BrokenOutbound.Remove(raw, fatal) is var (config, tag))
+            {
+                SingBoxConfigCompiler.WriteToFile(_configPath, config);
+                Note($"сервер «{tag}» убран из конфига: движок отказался его поднять — {Said(fatal)}");
+                return true;
+            }
+
+            // По четырём отчётам 10.12 после быстрого перезапуска Wintun не отдаёт прежнее
+            // имя адаптера netzapret0 (configure tun interface: file not found / already exists).
+            // Пробуем один раз поднять туннель на запасном имени netzapret1.
+            if (TunInterfaceFallback.SwitchToFallback(raw, fatal) is var (switched, prev, next))
+            {
+                SingBoxConfigCompiler.WriteToFile(_configPath, switched);
+                Note($"адаптер TUN «{prev}» не освободился — пробую запасное имя «{next}»");
+                return true;
+            }
+
+            return false;
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
@@ -3047,6 +3133,8 @@ public sealed class WinwsService : SupervisedService
     }
 
     protected override void ForgetRunState() => _capturing = false;
+
+    protected override bool UsesGentleStop => true;
 
     /// <summary>
     /// Мягкая остановка через Ctrl+C до жёсткого Kill (issue #105, 09.12):

@@ -422,6 +422,39 @@ public sealed record ProxyServer
     /// на рабочий выход, а проба делает два захода и сдаётся.
     /// </para>
     /// </remarks>
+    /// <summary>
+    /// Фиктивные зоны доменов, которыми панели оформляют информационные баннеры вместо
+    /// реального сервера (например, <c>app.deprecated</c> в отчёте NZ-463EED, 10.12).
+    /// </summary>
+    private static readonly string[] PlaceholderTlds =
+    [
+        "deprecated",
+        "expired",
+        "placeholder",
+        "none",
+        "null",
+    ];
+
+    /// <summary>Является ли имя хоста фиктивной заглушкой-баннером вроде <c>app.deprecated</c>.</summary>
+    public static bool IsPlaceholderHost(string? host)
+    {
+        var clean = host?.Trim().Trim('[', ']').TrimEnd('.');
+
+        if (string.IsNullOrEmpty(clean))
+            return true;
+
+        foreach (var tld in PlaceholderTlds)
+        {
+            if (clean.Equals(tld, StringComparison.OrdinalIgnoreCase)
+                || clean.EndsWith("." + tld, StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
     public bool HasDialableAddress
     {
         get
@@ -431,13 +464,15 @@ public sealed record ProxyServer
             if (host.Length == 0 || Port == 0)
                 return false;
 
-            // Имя — не адрес, разрешать его здесь нечем и незачем: нулевым
-            // оно не бывает, а живое или нет, покажет замер.
-            if (!System.Net.IPAddress.TryParse(host, out var address))
-                return true;
+            if (System.Net.IPAddress.TryParse(host.Trim('[', ']'), out var address))
+            {
+                return !address.Equals(System.Net.IPAddress.Any)
+                    && !address.Equals(System.Net.IPAddress.IPv6Any);
+            }
 
-            return !address.Equals(System.Net.IPAddress.Any)
-                && !address.Equals(System.Net.IPAddress.IPv6Any);
+            // Фиктивные домены-баннеры вроде app.deprecated / *.invalid не разрешаются никогда
+            // и не должны попадать в конфиг sing-box и выбор выхода (NZ-463EED, 10.12).
+            return !IsPlaceholderHost(host);
         }
     }
 
