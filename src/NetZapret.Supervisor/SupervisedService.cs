@@ -394,23 +394,31 @@ public abstract class SupervisedService : IDisposable
         try
         {
             bool wasAlive = !Process.HasExited;
-            bool stoppedGently = false;
+            ConsoleInterrupt.StopResult? gentle = null;
             try
             {
                 if (wasAlive)
-                    stoppedGently = await StopGentlyAsync(Process, cancellationToken).ConfigureAwait(false);
+                    gentle = await StopGentlyDetailedAsync(Process, cancellationToken).ConfigureAwait(false);
             }
-            catch (Exception)
+            catch (Exception ex)
             {
                 // Отмена или сбой мягкой остановки не должны оставлять живой движок (TUN/порты):
                 // переходим к принудительному Kill ниже.
-                stoppedGently = false;
+                gentle = new ConsoleInterrupt.StopResult(false, ex.GetBaseException().Message, 0);
             }
+
+            bool stoppedGently = gentle?.Stopped == true;
+
+            if (wasAlive && UsesGentleStop && stoppedGently && LogGentleStopSuccess)
+                Note($"остановлен штатно (Ctrl+C) за {gentle!.ElapsedMs} мс");
 
             if (!stoppedGently && !Process.HasExited)
             {
                 if (wasAlive && UsesGentleStop)
-                    Note("мягкая остановка (Ctrl+C) не сработала — завершаю процесс принудительно (Kill)");
+                {
+                    var why = string.IsNullOrWhiteSpace(gentle?.Reason) ? string.Empty : $" ({gentle.Reason})";
+                    Note($"мягкая остановка (Ctrl+C) не сработала{why} — завершаю процесс принудительно (Kill)");
+                }
 
                 Process.Kill(entireProcessTree: true);
                 await Process.WaitForExitAsync(CancellationToken.None)
@@ -434,6 +442,9 @@ public abstract class SupervisedService : IDisposable
     /// <summary>Использует ли служба мягкую остановку до принудительного <c>Kill</c>.</summary>
     protected virtual bool UsesGentleStop => false;
 
+    /// <summary>Писать ли в журнал службы и успешную штатную остановку по Ctrl+C (для отладки гонок Wintun).</summary>
+    protected virtual bool LogGentleStopSuccess => false;
+
     /// <summary>
     /// Штатная остановка до <c>Kill</c>; <c>true</c> — процесс вышел сам.
     /// </summary>
@@ -443,6 +454,15 @@ public abstract class SupervisedService : IDisposable
     /// </remarks>
     protected virtual Task<bool> StopGentlyAsync(Process process, CancellationToken cancellationToken) =>
         Task.FromResult(false);
+
+    /// <summary>Расширенная мягкая остановка с причиной отказа для журнала.</summary>
+    protected virtual async Task<ConsoleInterrupt.StopResult> StopGentlyDetailedAsync(
+        Process process,
+        CancellationToken cancellationToken)
+    {
+        bool ok = await StopGentlyAsync(process, cancellationToken).ConfigureAwait(false);
+        return new ConsoleInterrupt.StopResult(ok, ok ? null : "отказ мягкой остановки", 0);
+    }
 
     internal void NoteRestart() => RestartCount++;
 
@@ -1481,6 +1501,8 @@ public sealed class SingBoxService : SupervisedService
 
     protected override bool UsesGentleStop => true;
 
+    protected override bool LogGentleStopSuccess => true;
+
     /// <summary>Сколько ждать исчезновения прежнего адаптера TUN перед запуском sing-box.</summary>
     internal TimeSpan TunReleaseWaitTimeout { get; set; } = TimeSpan.FromSeconds(8);
 
@@ -1551,6 +1573,9 @@ public sealed class SingBoxService : SupervisedService
     /// </summary>
     protected override Task<bool> StopGentlyAsync(Process process, CancellationToken cancellationToken) =>
         ConsoleInterrupt.StopAsync(process, TimeSpan.FromSeconds(3), cancellationToken);
+
+    protected override Task<ConsoleInterrupt.StopResult> StopGentlyDetailedAsync(Process process, CancellationToken cancellationToken) =>
+        ConsoleInterrupt.StopDetailedAsync(process, TimeSpan.FromSeconds(3), cancellationToken);
 
     /// <summary>
     /// Сбрасывает кэш DNS Windows — после подъёма движка и после остановки.
@@ -3136,6 +3161,8 @@ public sealed class WinwsService : SupervisedService
 
     protected override bool UsesGentleStop => true;
 
+    protected override bool LogGentleStopSuccess => true;
+
     /// <summary>
     /// Мягкая остановка через Ctrl+C до жёсткого Kill (issue #105, 09.12):
     /// winws2 успевает штатно закрыть хэндл WinDivert и снять фильтр WFP, вместо
@@ -3144,6 +3171,9 @@ public sealed class WinwsService : SupervisedService
     /// </summary>
     protected override Task<bool> StopGentlyAsync(Process process, CancellationToken cancellationToken) =>
         ConsoleInterrupt.StopAsync(process, TimeSpan.FromSeconds(2), cancellationToken);
+
+    protected override Task<ConsoleInterrupt.StopResult> StopGentlyDetailedAsync(Process process, CancellationToken cancellationToken) =>
+        ConsoleInterrupt.StopDetailedAsync(process, TimeSpan.FromSeconds(2), cancellationToken);
 
     /// <summary>Стоит ли пробовать сброс драйвера WinDivert после отказа старта.</summary>
     public static bool ShouldAttemptDriverReset(int? exitCode, int repairs) =>

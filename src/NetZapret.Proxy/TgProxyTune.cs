@@ -370,7 +370,7 @@ public static class TgProxyTune
     /// Переход на WebSocket к <c>/apiws</c>, как у прокси; время до ответа 101 или <c>null</c>.
     /// </summary>
     /// <param name="address"><c>null</c> — адрес по имени через системный DNS.</param>
-    internal static async Task<int?> UpgradeAsync(string? address, string host, CancellationToken cancellationToken) =>
+    public static async Task<int?> UpgradeAsync(string? address, string host, CancellationToken cancellationToken) =>
         (await ProbeUpgradeAsync(address, host, cancellationToken)).Ms;
 
     private static async Task<(int? Ms, bool ReachedServer, string? Address)> ProbeUpgradeAsync(

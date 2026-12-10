@@ -1,4 +1,6 @@
+using System.Diagnostics;
 using System.IO.Compression;
+using System.Security.Principal;
 using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
@@ -99,7 +101,7 @@ public static class SupportReport
             // к чужим людям с чужими распаковщиками.
             ("summary.txt", Summary(version, settings, state, tgState, book.Count, blockcheck, speed, when)
                 + SingBoxSummary(singBoxConfigPath, settingsPath, singBoxJson)
-                + (machine ? Live(settings, state, root, singBoxJson) : string.Empty)),
+                + (machine ? Live(settings, state, tgState, root, singBoxJson) : string.Empty)),
 
             // Ссылку и секрет прокси из настроек убираем до сериализации, а не надеемся
             // на вычистку: поля ради того и названы.
@@ -133,8 +135,11 @@ public static class SupportReport
             // человек мог и не запускать. Около 20 с к сбору отчёта.
             parts.Add(("youtube.txt", Section(() => Youtube(settings))));
 
-            // Голос Discord: журнал + живая проба управляющего TCP/TLS и UDP IP Discovery (09.12).
+            // Голос Discord: журнал + живая проба основного шлюза, управляющего TCP/TLS и UDP IP Discovery (09.12).
             parts.Add(("voice.txt", Section(() => BuildVoiceReport(root, machine))));
+
+            // Падения процессов NetZapret из журнала Windows «Приложение» (EventID 1000 / 1026) за 7 дней.
+            parts.Add(("crashes.txt", Section(WindowsCrashLog.Collect)));
 
             // hosts целиком решает, куда уходит имя и трогает ли его десинк.
             // №18: Instagram был прибит к адресам Meta, а узнали об этом
@@ -226,6 +231,14 @@ public static class SupportReport
         // живые адреса DoH-провайдеров, подозреваемые пины и состояние DNS роутера.
         AddFile(parts, "tg-ws-proxy-state.json", At(root, TgWsProxyKeeper.StatePath));
         AddFile(parts, "tg-proxy-tune.json", At(root, TgProxyTune.StatePath));
+        var tgLogText = parts.FirstOrDefault(p => string.Equals(p.Name, "tg-ws-proxy.log", StringComparison.OrdinalIgnoreCase)).Text;
+        parts.Add(("tg-proxy.txt", Section(() => TgProxyReport.Build(
+            settings,
+            state,
+            tgState,
+            tgLogText,
+            At(root, TgProxyTune.StatePath),
+            machine))));
         AddFile(parts, "resolver-verdicts.json", At(root, Path.Combine("runtime", "resolver-verdicts.json")));
         AddFile(parts, "dns-provider-addresses.json", At(root, Path.Combine("runtime", "dns-provider-addresses.json")));
         AddFile(parts, "pin-suspects.json", At(root, Path.Combine("runtime", "pin-suspects.json")));
@@ -550,12 +563,22 @@ public static class SupportReport
     /// Отпечатки движков — потому что их подменяют: в №18 человек положил
     /// рядом winws.exe и WinDivert.dll от Flowseal «на авось».
     /// </remarks>
-    private static string Live(AppSettings settings, SupervisorState? state, string? root, string? singBoxJson = null)
+    private static string Live(
+        AppSettings settings,
+        SupervisorState? state,
+        SupervisorState? tgState,
+        string? root,
+        string? singBoxJson = null)
     {
         var text = new StringBuilder();
 
         text.AppendLine();
         text.AppendLine($"Установка: {Path.GetFullPath(At(root, "."))}");
+        text.AppendLine($"Система: аптайм {FormatUptime(TimeSpan.FromMilliseconds(Environment.TickCount64))}, права администратора: {YesNo(IsElevated())}");
+
+        var mem = ProcessMemorySummary(state, tgState);
+        if (!string.IsNullOrEmpty(mem))
+            text.AppendLine($"Память процессов: {mem}");
 
         // Оператор связи (только ASN и имя сети, без IP-адреса и региона):
         // помогает сразу отличать провайдерские блокировки при разборе отчёта.
@@ -618,6 +641,60 @@ public static class SupportReport
         text.AppendLine($"драйвер WinDivert ({(driver is null ? "Monkey64.sys" : Path.GetFileName(driver))}): {Fingerprint(driver)}");
 
         return text.ToString();
+    }
+
+    internal static string FormatUptime(TimeSpan uptime)
+    {
+        if (uptime.TotalDays >= 1)
+            return $"{(int)uptime.TotalDays} д {uptime.Hours} ч {uptime.Minutes} мин";
+        if (uptime.TotalHours >= 1)
+            return $"{(int)uptime.TotalHours} ч {uptime.Minutes} мин";
+        return $"{Math.Max(0, (int)uptime.TotalMinutes)} мин";
+    }
+
+    private static bool IsElevated()
+    {
+        if (!OperatingSystem.IsWindows())
+            return false;
+
+        try
+        {
+            using var identity = WindowsIdentity.GetCurrent();
+            return new WindowsPrincipal(identity).IsInRole(WindowsBuiltInRole.Administrator);
+        }
+        catch (Exception)
+        {
+            return false;
+        }
+    }
+
+    private static string ProcessMemorySummary(SupervisorState? state, SupervisorState? tgState)
+    {
+        var items = new List<string>();
+        var seenPids = new HashSet<int>();
+
+        void AddProc(string label, int? pid)
+        {
+            if (pid is null || !seenPids.Add(pid.Value))
+                return;
+
+            try
+            {
+                using var proc = Process.GetProcessById(pid.Value);
+                long mb = proc.WorkingSet64 / (1024 * 1024);
+                items.Add($"{label} {mb} МБ");
+            }
+            catch (Exception)
+            {
+            }
+        }
+
+        foreach (var svc in (state?.Services ?? []).Concat(tgState?.Services ?? []))
+            AddProc(svc.Name, svc.ProcessId);
+
+        AddProc("окно/CLI", Environment.ProcessId);
+
+        return string.Join(", ", items);
     }
 
     /// <summary>

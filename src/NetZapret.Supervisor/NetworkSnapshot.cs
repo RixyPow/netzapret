@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Globalization;
 using System.Net;
 using System.Net.NetworkInformation;
 using System.Net.Sockets;
@@ -67,6 +68,8 @@ public static class NetworkSnapshot
         });
 
         Section(text, "Драйверы WinDivert", WinDivertDrivers);
+
+        Section(text, "Драйвер и PnP-устройства Wintun / TUN", WintunDevices);
 
         Section(text, "Античит ядра", () => [VanguardScan.Detect().Describe()]);
 
@@ -301,6 +304,184 @@ public static class NetworkSnapshot
         {
             CloseServiceHandle(scm);
         }
+    }
+
+    /// <summary>
+    /// Состояние службы драйвера Wintun (через SCM) и PnP-устройств Wintun / sing-tun
+    /// (включая скрытые и зависшие с кодом проблемы вроде Code 38 / Code 22).
+    /// </summary>
+    private static IEnumerable<string> WintunDevices()
+    {
+        var lines = new List<string>();
+
+        var scm = OpenSCManagerW(null, null, ScManagerConnect);
+        if (scm != IntPtr.Zero)
+        {
+            try
+            {
+                var svc = OpenServiceW(scm, "Wintun", ServiceQueryStatus);
+                if (svc != IntPtr.Zero)
+                {
+                    try
+                    {
+                        if (QueryServiceStatus(svc, out var status))
+                        {
+                            var word = status.CurrentState switch
+                            {
+                                1 => "остановлена",
+                                2 => "запускается",
+                                3 => "останавливается",
+                                4 => "работает",
+                                7 => "на паузе",
+                                _ => $"состояние {status.CurrentState}",
+                            };
+                            lines.Add($"служба Wintun: {word}");
+                        }
+                    }
+                    finally
+                    {
+                        CloseServiceHandle(svc);
+                    }
+                }
+                else
+                {
+                    lines.Add("служба Wintun: не установлена");
+                }
+            }
+            finally
+            {
+                CloseServiceHandle(scm);
+            }
+        }
+
+        if (OperatingSystem.IsWindows())
+        {
+            try
+            {
+                Encoding.RegisterProvider(CodePagesEncodingProvider.Instance);
+                var oem = Encoding.GetEncoding(CultureInfo.CurrentCulture.TextInfo.OEMCodePage);
+
+                var psi = new ProcessStartInfo
+                {
+                    FileName = "pnputil.exe",
+                    UseShellExecute = false,
+                    CreateNoWindow = true,
+                    RedirectStandardOutput = true,
+                    RedirectStandardError = true,
+                    StandardOutputEncoding = oem,
+                    StandardErrorEncoding = oem,
+                };
+                psi.ArgumentList.Add("/enum-devices");
+                psi.ArgumentList.Add("/class");
+                psi.ArgumentList.Add("Net");
+
+                using var proc = Process.Start(psi);
+                if (proc is not null)
+                {
+                    var outTask = proc.StandardOutput.ReadToEndAsync();
+                    var errTask = proc.StandardError.ReadToEndAsync();
+
+                    if (proc.WaitForExit(3000))
+                    {
+                        var output = outTask.GetAwaiter().GetResult();
+                        _ = errTask.GetAwaiter().GetResult();
+                        var pnp = ParsePnpTunDevices(output);
+                        if (pnp.Count == 0)
+                            lines.Add("PnP-устройства Wintun/sing-tun: не найдены");
+                        else
+                            lines.AddRange(pnp);
+                    }
+                    else
+                    {
+                        try { proc.Kill(entireProcessTree: true); } catch { }
+                        lines.Add("pnputil /enum-devices: таймаут 3 с");
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                lines.Add("pnputil: " + ex.GetBaseException().Message);
+            }
+        }
+
+        return lines.Count == 0 ? ["не прочиталось"] : lines;
+    }
+
+    /// <summary>
+    /// Извлекает из вывода <c>pnputil /enum-devices /class Net</c> только блоки,
+    /// относящиеся к Wintun / sing-tun / netzapret (и на русской, и на английской Windows).
+    /// </summary>
+    public static IReadOnlyList<string> ParsePnpTunDevices(string output)
+    {
+        if (string.IsNullOrWhiteSpace(output))
+            return [];
+
+        var result = new List<string>();
+        var blocks = output.Replace("\r\n", "\n").Split("\n\n", StringSplitOptions.RemoveEmptyEntries);
+
+        foreach (var block in blocks)
+        {
+            if (!block.Contains("Wintun", StringComparison.OrdinalIgnoreCase)
+                && !block.Contains("sing-tun", StringComparison.OrdinalIgnoreCase)
+                && !block.Contains("netzapret", StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+
+            string? desc = null;
+            string? status = null;
+            string? problem = null;
+            string? problemStatus = null;
+
+            foreach (var rawLine in block.Split('\n'))
+            {
+                int colon = rawLine.IndexOf(':');
+                if (colon <= 0)
+                    continue;
+
+                var key = rawLine[..colon].Trim();
+                var val = rawLine[(colon + 1)..].Trim();
+                if (val.Length == 0)
+                    continue;
+
+                if (key.Contains("Description", StringComparison.OrdinalIgnoreCase)
+                    || key.Contains("Описание", StringComparison.OrdinalIgnoreCase))
+                {
+                    desc ??= val;
+                }
+                else if (key.Equals("Status", StringComparison.OrdinalIgnoreCase)
+                    || key.Equals("Состояние", StringComparison.OrdinalIgnoreCase))
+                {
+                    status ??= val;
+                }
+                else if (key.Contains("Problem Code", StringComparison.OrdinalIgnoreCase)
+                    || key.Contains("Код проблемы", StringComparison.OrdinalIgnoreCase))
+                {
+                    problem ??= val;
+                }
+                else if (key.Contains("Problem Status", StringComparison.OrdinalIgnoreCase)
+                    || key.Contains("Состояние проблемы", StringComparison.OrdinalIgnoreCase))
+                {
+                    problemStatus ??= val;
+                }
+            }
+
+            if (desc is null && status is null)
+                continue;
+
+            var sb = new StringBuilder();
+            sb.Append("PnP: ");
+            sb.Append(desc ?? "Wintun/TUN");
+            if (status is not null)
+                sb.Append($" · {status}");
+            if (problem is not null)
+                sb.Append($" · проблема: {problem}");
+            if (problemStatus is not null)
+                sb.Append($" ({problemStatus})");
+            result.Add(sb.ToString());
+        }
+
+        return result;
     }
 
     /// <summary>Системный прокси Windows (только чтение реестра текущего пользователя).</summary>

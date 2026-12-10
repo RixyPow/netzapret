@@ -1,0 +1,161 @@
+using System.Net;
+using NetZapret.Core;
+using NetZapret.Proxy;
+using NetZapret.Supervisor;
+using Xunit;
+
+namespace NetZapret.Core.Tests;
+
+public sealed class ReportDiagnosticsTests
+{
+    [Fact]
+    public void WindowsCrashLog_parses_only_netzapret_events_and_formats_details()
+    {
+        const string xml = """
+            <Event xmlns="http://schemas.microsoft.com/win/2004/08/events/event">
+              <System>
+                <EventID>1000</EventID>
+                <TimeCreated SystemTime="2026-12-10T14:43:46.000Z" />
+              </System>
+              <EventData>
+                <Data Name="AppName">winws2.exe</Data>
+                <Data Name="AppVersion">0.0.0.0</Data>
+                <Data Name="AppTimeStamp">67540000</Data>
+                <Data Name="ModuleName">winws2.exe</Data>
+                <Data Name="ModuleVersion">0.0.0.0</Data>
+                <Data Name="ModuleTimeStamp">67540000</Data>
+                <Data Name="ExceptionCode">c0000005</Data>
+                <Data Name="FaultingOffset">0000000000012345</Data>
+              </EventData>
+            </Event>
+            <Event xmlns="http://schemas.microsoft.com/win/2004/08/events/event">
+              <System>
+                <EventID>1000</EventID>
+                <TimeCreated SystemTime="2026-12-10T14:40:00.000Z" />
+              </System>
+              <EventData>
+                <Data Name="AppName">chrome.exe</Data>
+                <Data Name="ModuleName">chrome.dll</Data>
+              </EventData>
+            </Event>
+            <Event xmlns="http://schemas.microsoft.com/win/2004/08/events/event">
+              <System>
+                <EventID>1026</EventID>
+                <TimeCreated SystemTime="2026-12-10T14:30:00.000Z" />
+              </System>
+              <EventData>
+                <Data>Application: NetZapret.exe
+            Exception Info: System.InvalidOperationException</Data>
+              </EventData>
+            </Event>
+            """;
+
+        var entries = WindowsCrashLog.ParseXml(xml);
+
+        Assert.Equal(2, entries.Count);
+        Assert.Equal("winws2.exe", entries[0].AppName);
+        Assert.Equal("0xc0000005", entries[0].ExceptionCode);
+        Assert.Equal("winws2.exe", entries[0].ModuleName);
+        Assert.Equal("NetZapret.exe", entries[1].AppName);
+
+        var formatted = WindowsCrashLog.Format(entries);
+        Assert.Contains("winws2.exe", formatted);
+        Assert.Contains("0xc0000005", formatted);
+        Assert.Contains("NetZapret.exe", formatted);
+        Assert.DoesNotContain("chrome.exe", formatted);
+    }
+
+    [Fact]
+    public void ParsePnpTunDevices_extracts_wintun_and_sing_tun_in_ru_and_en()
+    {
+        const string sample = """
+            ИД экземпляра:             PCI\VEN_10EC&DEV_8168
+            Описание устройства:       Realtek PCIe GbE Family Controller
+            Состояние:                 Запущено
+
+            ИД экземпляра:             SWD\WINTUN\{1111}
+            Описание устройства:       Wintun Userspace Tunnel
+            Состояние:                 Проблема
+            Код проблемы:              38 (0x26)
+            Состояние проблемы:        0xC0000365
+
+            Instance ID:               SWD\WINTUN\{2222}
+            Device Description:        sing-tun Tunnel
+            Status:                    Disconnected
+            """;
+
+        var parsed = NetworkSnapshot.ParsePnpTunDevices(sample);
+
+        Assert.Equal(2, parsed.Count);
+        Assert.Contains("Wintun Userspace Tunnel", parsed[0]);
+        Assert.Contains("38 (0x26)", parsed[0]);
+        Assert.Contains("sing-tun Tunnel", parsed[1]);
+        Assert.Contains("Disconnected", parsed[1]);
+        Assert.All(parsed, l => Assert.DoesNotContain("Realtek", l));
+    }
+
+    [Fact]
+    public void TgProxyReport_summarizes_last_run_and_never_leaks_secret()
+    {
+        const string log = """
+            [супервизор] === запуск tg-ws-proxy (PID 100, 2026-12-09 01:00:00) ===
+            2026-12-09T01:00:01Z  ERROR tg_ws_proxy_rs::proxy: old error from previous run
+            [супервизор] === запуск tg-ws-proxy (PID 200, 2026-12-10 15:00:00) ===
+            2026-12-10T15:00:01Z  INFO tg_ws_proxy_rs::proxy: [127.0.0.1:49384] DC2m → WS connected via 149.154.167.220
+            2026-12-10T15:00:02Z  INFO tg_ws_proxy_rs::proxy: [127.0.0.1:49385] DC2m → pool hit via 149.154.167.220
+            2026-12-10T15:00:03Z  INFO tg_ws_proxy_rs::proxy: [127.0.0.1:52811] DC4m WS session closed by client: ↑172.0B  ↓0.0B  0.1s
+            2026-12-10T15:00:04Z  INFO tg_ws_proxy_rs::proxy: [127.0.0.1:52836] DC4m IP in cooldown → skipping direct WS to 149.154.167.220
+            2026-12-10T15:00:05Z  INFO tg_ws_proxy_rs::proxy: [127.0.0.1:52836] DC4m IP in cooldown → CF proxy pool hit (kws4.ebally.co.uk)
+            2026-12-10T15:00:06Z  WARN tg_ws_proxy_rs::proxy: [127.0.0.1:52836] DC4m direct timeout
+            """;
+
+        var summary = TgProxyReport.SummarizeLog(log);
+
+        Assert.Equal(0, summary.ErrorLines);
+        Assert.Equal(1, summary.WarnLines);
+        Assert.Equal(2, summary.ByDc.Count);
+
+        var dc2m = Assert.Single(summary.ByDc, d => d.Dc == "DC2m");
+        Assert.Equal(2, dc2m.DirectWs);
+
+        var dc4m = Assert.Single(summary.ByDc, d => d.Dc == "DC4m");
+        Assert.Equal(1, dc4m.CfProxy);
+        Assert.Equal(1, dc4m.CooldownSkips);
+        Assert.Equal(1, dc4m.ZeroDownSessions);
+
+        var settings = new AppSettings
+        {
+            TelegramProxy = true,
+            TelegramProxySecret = "deadbeef0123456789abcdef01234567",
+        };
+        var text = TgProxyReport.Build(settings, null, null, log, null, machine: false);
+        Assert.Contains("DC2m", text);
+        Assert.Contains("DC4m", text);
+        Assert.DoesNotContain("deadbeef0123456789abcdef01234567", text);
+    }
+
+    [Fact]
+    public void DiscordVoiceProbe_diagnoses_partial_port_failure_and_gateway_block()
+    {
+        var ip = IPAddress.Parse("162.159.128.235");
+        var controls = new[]
+        {
+            new VoiceControlResult(443, TcpOk: true, TlsOk: false, null, 2500, "TCP ок, TLS таймаут"),
+            new VoiceControlResult(2083, TcpOk: true, TlsOk: true, "TLS 1.2", 1200, "TCP ок, TLS 1.2 ок"),
+        };
+        var gw = new VoiceControlResult(443, TcpOk: true, TlsOk: false, null, 2500, "TCP ок, TLS таймаут");
+
+        var verdict = DiscordVoiceProbe.Diagnose(ip, controls, udp: null, gateway: gw);
+
+        Assert.Contains("частично: не прошёл порт 443", verdict);
+        Assert.Contains("gateway.discord.gg режется на TLS", verdict);
+    }
+
+    [Fact]
+    public void FormatUptime_formats_days_hours_and_minutes()
+    {
+        Assert.Equal("2 д 3 ч 15 мин", SupportReport.FormatUptime(new TimeSpan(2, 3, 15, 0)));
+        Assert.Equal("5 ч 4 мин", SupportReport.FormatUptime(new TimeSpan(0, 5, 4, 0)));
+        Assert.Equal("12 мин", SupportReport.FormatUptime(new TimeSpan(0, 0, 12, 0)));
+    }
+}

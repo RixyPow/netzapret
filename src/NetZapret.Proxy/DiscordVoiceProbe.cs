@@ -30,12 +30,30 @@ public sealed record DiscordVoiceProbeResult(
     bool ControlViaTunnel,
     IReadOnlyList<VoiceControlResult> Control,
     VoiceUdpResult? Udp,
-    string Verdict)
+    string Verdict,
+    string? ResolvedGatewayIp = null,
+    bool GatewayViaTunnel = false,
+    VoiceControlResult? Gateway = null)
 {
     public string Format()
     {
         var sb = new StringBuilder();
-        sb.AppendLine("Живая проба голоса Discord (по текущему маршруту)");
+        sb.AppendLine("Живая проба Discord и голоса (по текущему маршруту)");
+
+        if (ResolvedGatewayIp is not null || Gateway is not null)
+        {
+            if (ResolvedGatewayIp is null)
+            {
+                sb.AppendLine($"  {DiscordVoiceProbe.GatewayHost}: не разрешилось системным DNS");
+            }
+            else
+            {
+                var gwVia = GatewayViaTunnel ? "подменный, через VPN (TUN)" : "настоящий, мимо VPN (десинк/напрямую)";
+                sb.AppendLine($"  {DiscordVoiceProbe.GatewayHost} → {ResolvedGatewayIp} ({gwVia})");
+                if (Gateway is not null)
+                    sb.AppendLine($"  шлюз Discord ({DiscordVoiceProbe.GatewayHost}:{Gateway.Port}): {Gateway.Detail}");
+            }
+        }
 
         if (ResolvedControlIp is null)
         {
@@ -61,9 +79,9 @@ public sealed record DiscordVoiceProbeResult(
 }
 
 /// <summary>
-/// Живая проба голоса Discord без звонка: проверяет управляющий TCP/TLS-канал
-/// (<c>*.discord.media</c> на портах 443 и 2083) и 74-байтный пакет
-/// Discord UDP IP Discovery на последний голосовой сервер из журнала Discord.
+/// Живая проба Discord без звонка: проверяет основной шлюз (<c>gateway.discord.gg:443</c>),
+/// управляющий TCP/TLS-канал голоса (<c>*.discord.media</c> на портах 443 и 2083) и
+/// 74-байтный пакет Discord UDP IP Discovery на последний голосовой сервер из журнала Discord.
 /// </summary>
 /// <remarks>
 /// Внешний IP клиента из ответа IP Discovery никогда не читается и не записывается
@@ -71,6 +89,7 @@ public sealed record DiscordVoiceProbeResult(
 /// </remarks>
 public static class DiscordVoiceProbe
 {
+    public const string GatewayHost = "gateway.discord.gg";
     public const string ControlHost = "discord.media";
     public const string ControlSni = "finland1234.discord.media";
     public static readonly int[] ControlPorts = [443, 2083];
@@ -111,23 +130,23 @@ public static class DiscordVoiceProbe
         budget.CancelAfter(TotalBudget);
         var token = budget.Token;
 
-        IPAddress? controlIp = null;
-        try
-        {
-            var resolved = await Dns.GetHostAddressesAsync(ControlHost, token).ConfigureAwait(false);
-            controlIp = resolved.FirstOrDefault(a => a.AddressFamily == AddressFamily.InterNetwork)
-                ?? resolved.FirstOrDefault();
-        }
-        catch (Exception) when (!cancellationToken.IsCancellationRequested)
-        {
-            // Не разрешилось — отразится в итоге.
-        }
+        var controlResolveTask = ResolveFirstAsync(ControlHost, token, cancellationToken);
+        var gatewayResolveTask = ResolveFirstAsync(GatewayHost, token, cancellationToken);
+
+        await Task.WhenAll(controlResolveTask, gatewayResolveTask).ConfigureAwait(false);
+        var controlIp = controlResolveTask.Result;
+        var gatewayIp = gatewayResolveTask.Result;
 
         bool viaTunnel = controlIp is not null && IsFakeIp(controlIp);
+        bool gatewayViaTunnel = gatewayIp is not null && IsFakeIp(gatewayIp);
 
         var controlTasks = controlIp is null
             ? Array.Empty<Task<VoiceControlResult>>()
-            : ControlPorts.Select(p => ProbeControlPortAsync(controlIp, p, token)).ToArray();
+            : ControlPorts.Select(p => ProbeTlsPortAsync(controlIp, p, ControlSni, "*.discord.media", token)).ToArray();
+
+        Task<VoiceControlResult>? gatewayTask = gatewayIp is not null
+            ? ProbeTlsPortAsync(gatewayIp, 443, GatewayHost, GatewayHost, token)
+            : null;
 
         Task<VoiceUdpResult>? udpTask = udpTarget is not null && udpPort is > 0 and <= 65535
             ? ProbeUdpAsync(udpTarget, udpPort, token)
@@ -137,12 +156,38 @@ public static class DiscordVoiceProbe
             ? await Task.WhenAll(controlTasks).ConfigureAwait(false)
             : Array.Empty<VoiceControlResult>();
 
+        var gatewayResult = gatewayTask is not null
+            ? await gatewayTask.ConfigureAwait(false)
+            : null;
+
         var udpResult = udpTask is not null
             ? await udpTask.ConfigureAwait(false)
             : null;
 
-        var verdict = Diagnose(controlIp, controlResults, udpResult);
-        return new DiscordVoiceProbeResult(controlIp?.ToString(), viaTunnel, controlResults, udpResult, verdict);
+        var verdict = Diagnose(controlIp, controlResults, udpResult, gatewayResult);
+        return new DiscordVoiceProbeResult(
+            controlIp?.ToString(),
+            viaTunnel,
+            controlResults,
+            udpResult,
+            verdict,
+            gatewayIp?.ToString(),
+            gatewayViaTunnel,
+            gatewayResult);
+    }
+
+    private static async Task<IPAddress?> ResolveFirstAsync(string host, CancellationToken token, CancellationToken outer)
+    {
+        try
+        {
+            var resolved = await Dns.GetHostAddressesAsync(host, token).ConfigureAwait(false);
+            return resolved.FirstOrDefault(a => a.AddressFamily == AddressFamily.InterNetwork)
+                ?? resolved.FirstOrDefault();
+        }
+        catch (Exception) when (!outer.IsCancellationRequested)
+        {
+            return null;
+        }
     }
 
     /// <summary>Проба одного UDP-адреса пакетом Discord IP Discovery (74 Б).</summary>
@@ -192,9 +237,11 @@ public static class DiscordVoiceProbe
         }
     }
 
-    private static async Task<VoiceControlResult> ProbeControlPortAsync(
+    private static async Task<VoiceControlResult> ProbeTlsPortAsync(
         IPAddress target,
         int port,
+        string sni,
+        string labelForTimeout,
         CancellationToken cancellationToken)
     {
         using var step = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
@@ -217,7 +264,7 @@ public static class DiscordVoiceProbe
 
             await ssl.AuthenticateAsClientAsync(new SslClientAuthenticationOptions
             {
-                TargetHost = ControlSni,
+                TargetHost = sni,
                 EnabledSslProtocols = SslProtocols.Tls12 | SslProtocols.Tls13,
             }, step.Token).ConfigureAwait(false);
 
@@ -236,7 +283,7 @@ public static class DiscordVoiceProbe
         {
             sw.Stop();
             var detail = tcpOk
-                ? "TCP ок, TLS таймаут (режут рукопожатие по имени *.discord.media)"
+                ? $"TCP ок, TLS таймаут (режут рукопожатие по имени {labelForTimeout})"
                 : "TCP таймаут (адрес или порт закрыт)";
             return new VoiceControlResult(port, tcpOk, TlsOk: false, null, (int)sw.ElapsedMilliseconds, detail);
         }
@@ -257,30 +304,42 @@ public static class DiscordVoiceProbe
     internal static string Diagnose(
         IPAddress? controlIp,
         IReadOnlyList<VoiceControlResult> control,
-        VoiceUdpResult? udp)
+        VoiceUdpResult? udp,
+        VoiceControlResult? gateway = null)
     {
+        string gwNote = gateway is { TlsOk: false }
+            ? (gateway.TcpOk
+                ? "; основной шлюз gateway.discord.gg режется на TLS"
+                : "; основной шлюз gateway.discord.gg закрыт по TCP")
+            : string.Empty;
+
         if (controlIp is null)
-            return "имя discord.media не разрешилось — проверьте DNS";
+            return "имя discord.media не разрешилось — проверьте DNS" + gwNote;
 
         bool anyTcp = control.Any(c => c.TcpOk);
         bool anyTls = control.Any(c => c.TlsOk);
 
         if (!anyTcp)
-            return "управляющий канал *.discord.media закрыт по TCP (десинк не пробьёт, нужен VPN)";
+            return "управляющий канал *.discord.media закрыт по TCP (десинк не пробьёт, нужен VPN)" + gwNote;
 
         if (!anyTls)
-            return "управляющий канал *.discord.media режется на TLS (до звука дело не доходит)";
+            return "управляющий канал *.discord.media режется на TLS (до звука дело не доходит)" + gwNote;
+
+        var failedPorts = control.Where(c => !c.TlsOk).Select(c => c.Port).ToList();
+        string partialNote = failedPorts.Count > 0
+            ? $" (частично: не прошёл порт {string.Join(", ", failedPorts)})"
+            : string.Empty;
 
         if (udp is null)
-            return "управляющий канал *.discord.media отвечает (для проверки UDP звука нужен недавний звонок в журнале Discord)";
+            return $"управляющий канал *.discord.media отвечает{partialNote} (для проверки UDP звука нужен недавний звонок в журнале Discord){gwNote}";
 
         if (udp.Responded)
-            return "управляющий канал *.discord.media и UDP звука отвечают";
+            return $"управляющий канал *.discord.media{partialNote} и UDP звука отвечают{gwNote}";
 
         if (udp.RouteReachable)
-            return "управляющий канал и маршрут UDP отвечают (старый порт звонка уже закрыт сервером)";
+            return $"управляющий канал{partialNote} и маршрут UDP отвечают (старый порт звонка уже закрыт сервером){gwNote}";
 
-        return "управляющий канал *.discord.media отвечает, но UDP звука не проходит (таймаут)";
+        return $"управляющий канал *.discord.media отвечает{partialNote}, но UDP звука не проходит (таймаут){gwNote}";
     }
 
     private static bool IsFakeIp(IPAddress ip)

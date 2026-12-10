@@ -37,24 +37,40 @@ public static class ConsoleInterrupt
     /// <summary>Держится полем: иначе сборщик мусора уберёт делегат, пока Windows его зовёт.</summary>
     private static readonly HandlerRoutine Swallow = _ => true;
 
+    /// <summary>Итог попытки мягкой остановки по Ctrl+C.</summary>
+    public sealed record StopResult(bool Stopped, string? Reason, int ElapsedMs);
+
     /// <summary>
     /// Шлёт Ctrl+C и ждёт выхода; <c>true</c> — процесс вышел сам.
     /// </summary>
-    public static async Task<bool> StopAsync(Process process, TimeSpan wait, CancellationToken cancellationToken)
+    public static async Task<bool> StopAsync(Process process, TimeSpan wait, CancellationToken cancellationToken) =>
+        (await StopDetailedAsync(process, wait, cancellationToken).ConfigureAwait(false)).Stopped;
+
+    /// <summary>
+    /// Шлёт Ctrl+C, ждёт выхода и возвращает причину отказа для журнала.
+    /// </summary>
+    public static async Task<StopResult> StopDetailedAsync(Process process, TimeSpan wait, CancellationToken cancellationToken)
     {
         await Gate.WaitAsync(cancellationToken);
+        var sw = Stopwatch.StartNew();
 
         try
         {
             if (!AttachConsole((uint)process.Id))
-                return false;
+            {
+                int err = Marshal.GetLastWin32Error();
+                return new StopResult(false, $"AttachConsole отказал (Win32 {err})", (int)sw.ElapsedMilliseconds);
+            }
 
             try
             {
                 SetConsoleCtrlHandler(Swallow, true);
 
                 if (!GenerateConsoleCtrlEvent(CtrlCEvent, 0))
-                    return false;
+                {
+                    int err = Marshal.GetLastWin32Error();
+                    return new StopResult(false, $"GenerateConsoleCtrlEvent отказал (Win32 {err})", (int)sw.ElapsedMilliseconds);
+                }
 
                 try
                 {
@@ -64,7 +80,11 @@ public static class ConsoleInterrupt
                 {
                 }
 
-                return process.HasExited;
+                sw.Stop();
+                if (process.HasExited)
+                    return new StopResult(true, null, (int)sw.ElapsedMilliseconds);
+
+                return new StopResult(false, $"не вышел за {wait.TotalSeconds:0.#} с", (int)sw.ElapsedMilliseconds);
             }
             finally
             {
@@ -78,7 +98,7 @@ public static class ConsoleInterrupt
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            return false;
+            return new StopResult(false, ex.GetBaseException().Message, (int)sw.ElapsedMilliseconds);
         }
         finally
         {
