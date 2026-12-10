@@ -26,7 +26,17 @@ public enum DoctorLevel
 /// Что открыть кнопкой рядом со строкой (оснастку Windows); <c>null</c> — кнопки нет.
 /// Открывает окно: библиотеке запускать оснастки незачем.
 /// </param>
-public sealed record DoctorCheck(string Text, DoctorLevel Level, string? ActionLabel = null, string? Open = null);
+/// <param name="OfferReport">
+/// Предлагать ли по этой красной поломке отправить отчёт разработчику (<see cref="ProblemDetector.FromDoctor"/>).
+/// Для внешних/пользовательских проблем с готовой инструкцией (подменённый DNS провайдера,
+/// чужой VPN/обход, отсутствие подписки, пустой свой список) ставится <c>false</c>.
+/// </param>
+public sealed record DoctorCheck(
+    string Text,
+    DoctorLevel Level,
+    string? ActionLabel = null,
+    string? Open = null,
+    bool OfferReport = true);
 
 /// <summary>Раздел диагностики.</summary>
 public sealed record DoctorSection(string Title, IReadOnlyList<DoctorCheck> Lines);
@@ -156,6 +166,17 @@ public static class Doctor
 
     private static DoctorCheck Bad(string text) => new(text, DoctorLevel.Bad);
 
+    /// <summary>
+    /// Красная поломка в настройках пользователя, сети провайдера или стороннем ПО:
+    /// в «Диагностике» видна как поломка с готовой инструкцией, но не дёргает
+    /// всплывающее предложение «Отправить отчёт разработчику?» (отчёты NZ-1940A1, NZ-55F16B, 10.12).
+    /// </summary>
+    private static DoctorCheck UserBad(string text) => new(text, DoctorLevel.Bad, OfferReport: false);
+
+    internal static bool IsOwnListProblem(string problem) =>
+        problem.Contains(OwnLists.Folder, StringComparison.OrdinalIgnoreCase)
+        || problem.Contains(OwnLists.Folder.Replace('/', '\\'), StringComparison.OrdinalIgnoreCase);
+
     private static IReadOnlyList<DoctorCheck> Elevation()
     {
         using var identity = WindowsIdentity.GetCurrent();
@@ -165,7 +186,7 @@ public static class Doctor
         [
             elevated
                 ? Ok("Администратор: доступны TUN, winws2 и наблюдение.")
-                : Bad("Обычные права. Окно должно запускаться от администратора — "
+                : UserBad("Обычные права. Окно должно запускаться от администратора — "
                     + "иначе не поставить драйвер перехвата и не поднять TUN."),
         ];
     }
@@ -214,7 +235,7 @@ public static class Doctor
 
         if (!TgWsProxy.IsSecret(settings.TelegramProxySecret))
         {
-            lines.Add(Bad("У прокси нет секрета — выключите и включите его на вкладке «TG Proxy»."));
+            lines.Add(UserBad("У прокси нет секрета — выключите и включите его на вкладке «TG Proxy»."));
             return lines;
         }
 
@@ -277,7 +298,7 @@ public static class Doctor
         var said = char.ToUpper(service.DnsNotice![0]) + service.DnsNotice[1..] + ".";
 
         return service.DnsDown
-            ? Bad(said + " Выберите другой резолвер на вкладке DNS и перезапустите движки.")
+            ? UserBad(said + " Выберите другой резолвер на вкладке DNS и перезапустите движки.")
             : Warn(said + " Вернётся сам, когда резолвер ответит; чтобы не зависеть от него — другой на вкладке DNS.");
     }
 
@@ -306,7 +327,7 @@ public static class Doctor
 
         return verdict.Kind switch
         {
-            SystemDnsKind.Forged => Bad(SystemDnsCheck.Advice(verdict)),
+            SystemDnsKind.Forged => UserBad(SystemDnsCheck.Advice(verdict)),
             SystemDnsKind.Honest => Ok($"Резолвер системы {verdict.Resolver} отдаёт адреса закрытых имён — DNS не подменён."),
             _ when verdict.Resolver is null => null,
             _ => Warn($"Резолвер системы {verdict.Resolver} на проверку подмены не ответил — проверить DNS не вышло."),
@@ -364,7 +385,7 @@ public static class Doctor
 
             if (missed.Count > 0)
             {
-                lines.Add(Bad($"Резолвер системы {string.Join(", ", missed)} не заведён в туннель — "
+                lines.Add(UserBad($"Резолвер системы {string.Join(", ", missed)} не заведён в туннель — "
                     + "видимо, сеть сменилась после запуска движков. Его ответы приходят мимо движка, "
                     + "и имена «через VPN» могут пойти мимо туннеля. Перезапустите движки."));
             }
@@ -405,9 +426,11 @@ public static class Doctor
                               + "AdGuard, другой VPN): закройте её и перезапустите движки. Если всё то же — "
                               + "ipconfig /flushdns и проверить снова: Windows могла запомнить адрес до запуска движков.";
 
-                    lines.Add(Bad($"{verdict.Name} по правилу «через VPN» получил настоящий адрес "
+                    var text = $"{verdict.Name} по правилу «через VPN» получил настоящий адрес "
                         + $"{string.Join(", ", verdict.Real.Take(3))}, а не подставной: DNS этого имени спрашивается "
-                        + "мимо движка, и соединение идёт мимо туннеля. " + cause));
+                        + "мимо движка, и соединение идёт мимо туннеля. " + cause;
+
+                    lines.Add(missed.Count > 0 ? UserBad(text) : Bad(text));
                     break;
 
                 case TunnelNameKind.Unresolved:
@@ -521,7 +544,7 @@ public static class Doctor
             foreach (var other in others)
             {
                 lines.Add(other.Running
-                    ? Bad($"Работает ещё один обход: {other.Name} ({other.Where}). Два перехватчика "
+                    ? UserBad($"Работает ещё один обход: {other.Name} ({other.Where}). Два перехватчика "
                         + "на одном трафике мешают друг другу — десинк может не работать ни у одного. "
                         + "Закройте его, пока работает NetZapret.")
                     : Warn($"{other.Name} поднимется при старте Windows: {other.Where}. Сейчас не работает, "
@@ -557,7 +580,7 @@ public static class Doctor
 
             foreach (var tunnel in tunnels)
             {
-                lines.Add(Bad($"Поднят чужой туннель: {tunnel.Name} ({tunnel.Description})"
+                lines.Add(UserBad($"Поднят чужой туннель: {tunnel.Name} ({tunnel.Description})"
                     + (clients.Count > 0 ? $", рядом запущены: {names}" : string.Empty)
                     + ". Два туннеля спорят за маршруты: трафик идёт то через один, то через другой, "
                     + "имена разрешаются с задержкой, а замеры и проверки врут. "
@@ -603,11 +626,16 @@ public static class Doctor
                 + (own > 0 ? $", из них ваших {own}." : ".")));
 
             // Ненайденный список не совпадает ни с чем, оставаясь на вид живым:
-            // правило есть, а трафик мимо.
+            // правило есть, а трафик мимо. Если пусты или удалены только свои
+            // списки из config/lists/own/ — отчёт разработчику не нужен.
+            bool onlyOwnLists = problems.Count > 0 && problems.All(IsOwnListProblem);
             lines.Add(problems.Count == 0
                 ? Ok("Все списки на месте.")
-                : Bad($"Списков не нашлось: {problems.Count}. Эти правила не действуют — "
-                    + string.Join("; ", problems.Take(3))));
+                : onlyOwnLists
+                    ? UserBad($"Списков не нашлось: {problems.Count}. Эти правила не действуют — "
+                        + string.Join("; ", problems.Take(3)))
+                    : Bad($"Списков не нашлось: {problems.Count}. Эти правила не действуют — "
+                        + string.Join("; ", problems.Take(3))));
 
             var conflicts = RouteConflicts.Find(engine.RuleSet);
 
@@ -663,7 +691,7 @@ public static class Doctor
                     ? Ok("Подписки нет, выход — отдельные ключи.")
                     : Core.Mods.ModContent.HasActiveTunnelExits()
                         ? Ok("Выход туннеля задан активным модом.")
-                        : Bad("Ни подписки, ни ключей, ни WARP, а режим требует туннеля: серверов нет."));
+                        : UserBad("Ни подписки, ни ключей, ни WARP, а режим требует туннеля: серверов нет."));
 
         var path = settings.ProxyConfigPath;
 
@@ -743,7 +771,7 @@ public static class Doctor
         {
             if (HostsEditor.WhoReplaced() is { } who)
             {
-                lines.Add(Bad($"Файл hosts переписан: {who}. Изменённый hosts он считает "
+                lines.Add(UserBad($"Файл hosts переписан: {who}. Изменённый hosts он считает "
                     + "признаком заражения и вернул файл к своему умолчанию — вместе "
                     + "со всеми пинами."));
             }

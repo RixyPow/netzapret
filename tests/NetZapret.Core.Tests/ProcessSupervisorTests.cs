@@ -430,7 +430,8 @@ public sealed class ProcessSupervisorTests : IDisposable
 
         // Проверяем разбор такой строки из supervisor.log в EngineErrors.ScanReport.
         var crashLog = "2026-12-09 19:47:31 winws2: процесс исчез — процесс завершился с кодом -1073741819 (0xC0000005) [NZ-SYS-CRASH]\n";
-        var findings = EngineErrors.ScanReport(null, null, [("supervisor.log", crashLog)]);
+        var now = new DateTimeOffset(2026, 12, 9, 20, 0, 0, TimeSpan.FromHours(3));
+        var findings = EngineErrors.ScanReport(null, null, [("supervisor.log", crashLog)], now);
         Assert.Contains(findings, f => f.Code == "NZ-SYS-CRASH");
     }
 
@@ -462,6 +463,31 @@ public sealed class ProcessSupervisorTests : IDisposable
         var dateless = "System.InvalidOperationException: No timestamp";
         var datelessFindings = EngineErrors.ScanReport(null, null, [("gui.log", dateless)], now);
         Assert.Single(datelessFindings, f => f.Code == "NZ-GUI-CRASH");
+    }
+
+    [Fact]
+    public void EngineErrors_ScanReport_skips_stale_supervisor_log_entries_but_keeps_fresh_and_dateless()
+    {
+        var now = new DateTimeOffset(2026, 12, 10, 11, 25, 0, TimeSpan.FromHours(3));
+        var staleSupervisor = """
+            2026-11-26 12:43:48 sing-box: функциональная проверка не прошла за отведённое время
+            sing-box: Cannot create a file when that file already exists.
+            2026-11-27 10:00:00 sing-box: процесс завершился с кодом 1: Cannot create a file when that file already exists.
+            """;
+
+        Assert.Empty(EngineErrors.ScanReport(null, null, [
+            ("supervisor.log", staleSupervisor),
+            ("supervisor.1.log", staleSupervisor),
+        ], now));
+
+        var mixed = staleSupervisor + "\n2026-12-09 19:47:31 winws2: процесс исчез — процесс завершился с кодом -1073741819 (0xC0000005) [NZ-SYS-CRASH]\n";
+        var mixedFindings = EngineErrors.ScanReport(null, null, [("supervisor.log", mixed)], now);
+        var finding = Assert.Single(mixedFindings);
+        Assert.Equal("NZ-SYS-CRASH", finding.Code);
+
+        var dateless = "sing-box: функциональная проверка не прошла за отведённое время";
+        var datelessFindings = EngineErrors.ScanReport(null, null, [("supervisor.log", dateless)], now);
+        Assert.Single(datelessFindings, f => f.Code == EngineErrors.StartTimeout);
     }
 }
 

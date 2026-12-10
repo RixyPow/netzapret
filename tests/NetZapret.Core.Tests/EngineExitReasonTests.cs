@@ -382,6 +382,16 @@ public sealed class EngineExitReasonTests
         Assert.NotNull(dll);
         Assert.Equal("NZ-SYS-DLL", dll.Code);
         Assert.True(dll.Permanent);
+        Assert.DoesNotContain("wintun.dll", dll.Advice, StringComparison.OrdinalIgnoreCase);
+
+        var wintunLoad = EngineErrors.DiagnoseSingBox(
+            1,
+            "FATAL[0015] start service: start inbound: start inbound/tun[tun-in]: configure tun interface: The system cannot find the file specified.");
+        Assert.NotNull(wintunLoad);
+        Assert.Equal("NZ-SB-WINTUN-LOAD", wintunLoad.Code);
+        Assert.DoesNotContain("wintun.dll", wintunLoad.Advice, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("sing-box.exe", wintunLoad.Advice, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("перезагрузите", wintunLoad.Advice, StringComparison.OrdinalIgnoreCase);
 
         var access = EngineErrors.DiagnoseSystemExit(EngineErrors.StatusAccessDenied);
         Assert.NotNull(access);

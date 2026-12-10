@@ -150,12 +150,17 @@ public static class ProblemDetector
             FromEngineState: false);
     }
 
-    /// <summary>Красная поломка, найденная в разделе «Диагностика».</summary>
+    /// <summary>Красная поломка программы или движков, найденная в разделе «Диагностика».</summary>
+    /// <remarks>
+    /// Строки с <see cref="DoctorCheck.OfferReport"/> == <c>false</c> (особенности сети
+    /// провайдера, сторонний VPN/обход, отсутствие подписки, пустые свои списки) в окне
+    /// остаются красными с готовой инструкцией, но не дёргают предложение прислать отчёт.
+    /// </remarks>
     public static ProblemNotice? FromDoctor(IReadOnlyList<DoctorSection> sections)
     {
         foreach (var section in sections)
         {
-            var bad = section.Lines.FirstOrDefault(l => l.Level == DoctorLevel.Bad);
+            var bad = section.Lines.FirstOrDefault(l => l.Level == DoctorLevel.Bad && l.OfferReport);
             if (bad is null)
                 continue;
 

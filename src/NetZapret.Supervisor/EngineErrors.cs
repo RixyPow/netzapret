@@ -64,7 +64,7 @@ public static class EngineErrors
         StatusDllNotFound => new EngineErrorMatch(
             "NZ-SYS-DLL",
             "Отсутствует библиотека DLL (0xC0000135)",
-            "не хватает системной или локальной библиотеки DLL (например, WinDivert.dll, wintun.dll или компонентов Windows). "
+            "не хватает системной или локальной библиотеки DLL (например, WinDivert.dll или компонентов Windows). "
                 + "Проверьте карантин антивируса, добавьте папку NetZapret в исключения Defender и распакуйте архив заново",
             Permanent: true),
 
@@ -173,8 +173,8 @@ public static class EngineErrors
                 return new EngineErrorMatch(
                     "NZ-SB-WINTUN-LOAD",
                     "sing-box: не удалось поднять адаптер Wintun",
-                    "Windows не дала создать адаптер TUN (Wintun) — проверьте права администратора, наличие wintun.dll "
-                        + "в папке engines\\sing-box и исключения антивируса; если повторяется — перезагрузите компьютер",
+                    "Windows не дала создать адаптер TUN (Wintun) — проверьте права администратора, исключения антивируса "
+                        + "и оставшиеся процессы sing-box.exe в диспетчере задач; если повторяется — перезагрузите компьютер",
                     Permanent: true);
             }
         }
@@ -301,13 +301,16 @@ public static class EngineErrors
     };
 
     /// <summary>
-    /// Максимальный возраст записи в <c>gui.log</c>, попадающей в коды ошибок отчёта
-    /// (<c>NZ-GUI-CRASH</c>): сам файл уходит в архив целиком, но падение месячной
-    /// давности не должно светить в шапке нового отчёта (отчёт NZ-A4423C, 09.12).
+    /// Максимальный возраст записи в накопительных журналах (<c>gui.log</c>, <c>supervisor.log</c>,
+    /// <c>supervisor.1.log</c>), попадающей в коды ошибок отчёта: сами файлы уходят в архив целиком,
+    /// но давние сбои не должны светить в шапке свежего отчёта (отчёты NZ-A4423C 09.12, NZ-847FEE 10.12).
     /// </summary>
     public static readonly TimeSpan GuiLogFreshness = TimeSpan.FromDays(7);
 
-    private static readonly Regex GuiLogTimestamp = new(
+    /// <summary>Синоним окна свежести журналов (<see cref="GuiLogFreshness"/>).</summary>
+    public static readonly TimeSpan LogFreshness = GuiLogFreshness;
+
+    private static readonly Regex DatedLogTimestamp = new(
         @"^(?<ts>\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2})(?:\s|$)",
         RegexOptions.Compiled | RegexOptions.CultureInvariant);
 
@@ -370,7 +373,7 @@ public static class EngineErrors
             }
         }
 
-        var guiCutoff = (now ?? DateTimeOffset.Now).LocalDateTime - GuiLogFreshness;
+        var logCutoff = (now ?? DateTimeOffset.Now).LocalDateTime - LogFreshness;
 
         // 2. Исторические ошибки из журналов отчёта (даже если после перезагрузки движки уже здоровы).
         foreach (var (name, text) in logs)
@@ -379,10 +382,10 @@ public static class EngineErrors
                 continue;
 
             var lower = name.ToLowerInvariant();
-            bool isGuiLog = lower == "gui.log";
+            bool filterByFreshness = lower == "gui.log" || lower.StartsWith("supervisor", StringComparison.Ordinal);
             bool isUpdateFailed = lower == "update-failed.log";
             bool foundSpecificInUpdateFailed = false;
-            bool skipOldGuiEntry = false;
+            bool skipOldEntry = false;
             string? firstUpdateFailedLine = null;
 
             foreach (var raw in text.Split('\n'))
@@ -391,12 +394,12 @@ public static class EngineErrors
                 if (line.Length == 0)
                     continue;
 
-                if (isGuiLog)
+                if (filterByFreshness)
                 {
-                    if (TryParseGuiLogTimestamp(line, out var entryTime))
-                        skipOldGuiEntry = entryTime < guiCutoff;
+                    if (TryParseDatedLogTimestamp(line, out var entryTime))
+                        skipOldEntry = entryTime < logCutoff;
 
-                    if (skipOldGuiEntry)
+                    if (skipOldEntry)
                         continue;
                 }
 
@@ -704,9 +707,9 @@ public static class EngineErrors
         return diag is null ? null : new EngineErrorMatch(diag.Code, diag.Title, diag.Advice, diag.Permanent);
     }
 
-    private static bool TryParseGuiLogTimestamp(string line, out DateTime timestamp)
+    private static bool TryParseDatedLogTimestamp(string line, out DateTime timestamp)
     {
-        var match = GuiLogTimestamp.Match(line);
+        var match = DatedLogTimestamp.Match(line);
         if (match.Success && DateTime.TryParseExact(
             match.Groups["ts"].Value,
             "yyyy-MM-dd HH:mm:ss",

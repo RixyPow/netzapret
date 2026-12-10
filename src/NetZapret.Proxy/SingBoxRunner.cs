@@ -53,8 +53,8 @@ public sealed class SingBoxRunner : IAsyncDisposable
         {
             FileName = _executablePath,
             ArgumentList = { "run", "-c", Path.GetFullPath(_configPath) },
-            // Рабочий каталог — рядом с движком: там лежит wintun.dll и прочее,
-            // что sing-box ищет относительно себя.
+            // Рабочий каталог — рядом с движком, чтобы относительные пути sing-box
+            // разрешались от его папки (сам драйвер Wintun встроен в sing-box.exe).
             WorkingDirectory = Path.GetDirectoryName(Path.GetFullPath(_executablePath)) ?? ".",
             UseShellExecute = false,
             CreateNoWindow = true,

@@ -202,6 +202,74 @@ public sealed class ProblemDetectorTests
         Assert.DoesNotContain("протокол/се…", notice.Body);
     }
 
+    [Fact]
+    public void FromDoctor_skips_non_reportable_user_environment_checks_and_keeps_engine_failures()
+    {
+        var userOnly = new[]
+        {
+            new DoctorSection("Имена и hosts", [
+                new DoctorCheck("Резолвер 8.8.8.8 отвечает заглушкой", DoctorLevel.Bad, OfferReport: false),
+            ]),
+            new DoctorSection("Другие VPN-клиенты", [
+                new DoctorCheck("Поднят чужой туннель", DoctorLevel.Bad, OfferReport: false),
+            ]),
+        };
+
+        Assert.Null(ProblemDetector.FromDoctor(userOnly));
+
+        var mixed = new[]
+        {
+            userOnly[0],
+            new DoctorSection("Супервизор", [
+                new DoctorCheck("winws2: не поднимается — [NZ-WD-433]", DoctorLevel.Bad),
+            ]),
+        };
+
+        var notice = ProblemDetector.FromDoctor(mixed);
+        Assert.NotNull(notice);
+        Assert.Contains("Супервизор", notice.Title);
+        Assert.Contains("NZ-WD-433", notice.SuggestedDescription);
+
+        // Проверяем разметку Doctor: DNS движка и отсутствие секрета TG Proxy не шлют отчёт из «Диагностики»,
+        // а пропавший файл из поставки — шлёт.
+        var dnsBad = Doctor.EngineDns(State(new ServiceState
+        {
+            Name = "DNS",
+            Health = ServiceHealth.Degraded,
+            DnsDown = true,
+            DnsNotice = "резолвер 8.8.4.4 не отвечает",
+        }));
+        Assert.NotNull(dnsBad);
+        Assert.Equal(DoctorLevel.Bad, dnsBad.Level);
+        Assert.False(dnsBad.OfferReport);
+
+        var tempDir = Path.Combine(Path.GetTempPath(), $"nz-doc-tg-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempDir);
+        try
+        {
+            var fakeExe = Path.Combine(tempDir, "tg-ws-proxy.exe");
+            File.WriteAllText(fakeExe, string.Empty);
+
+            var noSecret = Doctor.TelegramProxy(
+                new NetZapret.Core.AppSettings { TelegramProxy = true, TelegramProxySecret = "" },
+                executable: fakeExe);
+            Assert.Contains(noSecret, c => c.Level == DoctorLevel.Bad && !c.OfferReport);
+
+            var missingExe = Doctor.TelegramProxy(
+                new NetZapret.Core.AppSettings { TelegramProxy = true, TelegramProxySecret = new string('a', 32) },
+                executable: Path.Combine(tempDir, "missing.exe"));
+            Assert.Contains(missingExe, c => c.Level == DoctorLevel.Bad && c.OfferReport);
+        }
+        finally
+        {
+            try { Directory.Delete(tempDir, recursive: true); } catch { }
+        }
+
+        Assert.True(Doctor.IsOwnListProblem("правило #1: config/lists/own/programs/marvel.txt: список пуст"));
+        Assert.True(Doctor.IsOwnListProblem(@"правило #2: config\lists\own\my.txt: список пуст"));
+        Assert.False(Doctor.IsOwnListProblem("правило #3: lists/discord.txt: список доменов не найден"));
+    }
+
     private static SupervisorState State(params ServiceState[] services) => new()
     {
         SupervisorProcessId = Environment.ProcessId,
