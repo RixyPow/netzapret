@@ -1,0 +1,154 @@
+using System.Runtime.InteropServices;
+
+namespace NetZapret.Supervisor;
+
+/// <summary>
+/// Отслеживает уход Windows в спящий режим / Modern Standby (S0ix) и пробуждение
+/// без оконного цикла сообщений — через <c>PowerRegisterSuspendResumeNotification</c>.
+/// </summary>
+/// <remarks>
+/// <para>
+/// В Modern Standby Wi-Fi часто остаётся логически поднятым (<c>OperationalStatus.Up</c>),
+/// поэтому <c>PhysicalNetwork.Up()</c> возвращает <c>true</c> даже при выключенном радиомодуле
+/// (инцидент 10.12: в 13:28:17 система ушла в Modern Standby, а в 13:28:55 супервизор
+/// запустил плановые проверки в спящую сеть и выставил ложные <c>Degraded</c> и <c>DnsDown</c>).
+/// </para>
+/// <para>
+/// Колбэк Windows имеет жёсткий лимит времени (~2 с при <c>PBT_APMSUSPEND</c>), поэтому
+/// внутри него выполняются только неблокирующие атомарные операции — без ввода-вывода,
+/// журналов и сетевых вызовов.
+/// </para>
+/// </remarks>
+internal sealed class PowerResumeWatcher : IDisposable
+{
+    internal const uint PbtApmSuspend = 0x0004;
+    internal const uint PbtApmResumeSuspend = 0x0007;
+    internal const uint PbtApmResumeAutomatic = 0x0012;
+
+    private const uint DeviceNotifyCallback = 2;
+
+    private readonly Action? _onResume;
+    private readonly DeviceNotifyCallbackRoutine? _callback;
+    private IntPtr _registrationHandle;
+    private int _suspended;
+    private long _suspendGeneration;
+    private long _resumeGeneration;
+
+    public PowerResumeWatcher(Action? onResume = null, bool registerNative = true)
+    {
+        _onResume = onResume;
+
+        if (!registerNative || !OperatingSystem.IsWindows())
+            return;
+
+        _callback = OnPowerNotification;
+
+        try
+        {
+            var parameters = new DeviceNotifySubscribeParameters
+            {
+                Callback = Marshal.GetFunctionPointerForDelegate(_callback),
+                Context = IntPtr.Zero,
+            };
+
+            uint result = PowerRegisterSuspendResumeNotification(
+                DeviceNotifyCallback,
+                ref parameters,
+                out var handle);
+
+            if (result == 0 && handle != IntPtr.Zero)
+                _registrationHandle = handle;
+        }
+        catch (Exception)
+        {
+            // На системе без powrprof.dll остаётся запасной детектор скачка часов в ProcessSupervisor.
+            _registrationHandle = IntPtr.Zero;
+        }
+    }
+
+    /// <summary>Зарегистрирован ли системный колбэк Windows.</summary>
+    public bool IsRegistered => Volatile.Read(ref _registrationHandle) != IntPtr.Zero;
+
+    /// <summary>Система сейчас в спящем режиме (получен <c>PBT_APMSUSPEND</c> без пробуждения).</summary>
+    public bool IsSuspended => Volatile.Read(ref _suspended) != 0;
+
+    /// <summary>Счётчик полученных событий ухода в сон.</summary>
+    public long SuspendGeneration => Volatile.Read(ref _suspendGeneration);
+
+    /// <summary>Счётчик полученных событий пробуждения.</summary>
+    public long ResumeGeneration => Volatile.Read(ref _resumeGeneration);
+
+    /// <summary>Снимает флаг сна, если пробуждение поймано запасным детектором скачка часов.</summary>
+    public void ClearSuspended() => Volatile.Write(ref _suspended, 0);
+
+    /// <summary>Обрабатывает код события питания Windows (используется и в тестах).</summary>
+    internal void NotifyPowerEvent(uint eventType)
+    {
+        switch (eventType)
+        {
+            case PbtApmSuspend:
+                Volatile.Write(ref _suspended, 1);
+                Interlocked.Increment(ref _suspendGeneration);
+                break;
+
+            case PbtApmResumeSuspend:
+            case PbtApmResumeAutomatic:
+                Volatile.Write(ref _suspended, 0);
+                Interlocked.Increment(ref _resumeGeneration);
+                _onResume?.Invoke();
+                break;
+        }
+    }
+
+    private uint OnPowerNotification(IntPtr context, uint type, IntPtr setting)
+    {
+        try
+        {
+            NotifyPowerEvent(type);
+        }
+        catch (Exception)
+        {
+            // Исключение не должно уходить в нативный поток уведомлений Windows.
+        }
+
+        return 0;
+    }
+
+    public void Dispose()
+    {
+        var handle = Interlocked.Exchange(ref _registrationHandle, IntPtr.Zero);
+
+        if (handle != IntPtr.Zero)
+        {
+            try
+            {
+                PowerUnregisterSuspendResumeNotification(handle);
+            }
+            catch (Exception)
+            {
+            }
+        }
+
+        // Удерживаем делегат живым до завершения отписки в нативном коде.
+        GC.KeepAlive(_callback);
+    }
+
+    [UnmanagedFunctionPointer(CallingConvention.Winapi)]
+    private delegate uint DeviceNotifyCallbackRoutine(IntPtr context, uint type, IntPtr setting);
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct DeviceNotifySubscribeParameters
+    {
+        public IntPtr Callback;
+        public IntPtr Context;
+    }
+
+    [DllImport("powrprof.dll", ExactSpelling = true)]
+    private static extern uint PowerRegisterSuspendResumeNotification(
+        uint flags,
+        ref DeviceNotifySubscribeParameters recipient,
+        out IntPtr registrationHandle);
+
+    [DllImport("powrprof.dll", ExactSpelling = true)]
+    private static extern uint PowerUnregisterSuspendResumeNotification(IntPtr registrationHandle);
+}

@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Text;
+using NetZapret.Core;
 
 namespace NetZapret.Supervisor;
 
@@ -39,6 +40,27 @@ public sealed class SupervisorOptions
 
     /// <summary>Путь к файлу журнала событий; <c>null</c> — запись в файл отключена (пишет внешний писатель, напр. <see cref="SharedLogWriter"/>).</summary>
     public string? LogPath { get; init; } = Path.Combine("runtime", "supervisor.log");
+
+    /// <summary>Пауза после пробуждения системы, чтобы Wi-Fi и сетевые интерфейсы успели подняться.</summary>
+    public TimeSpan ResumeSettleDelay { get; init; } = TimeSpan.FromSeconds(2);
+
+    /// <summary>
+    /// Запасной порог скачка системных часов за один тик для распознавания выхода из сна,
+    /// если ОС не доставила событие питания.
+    /// </summary>
+    public TimeSpan SleepJumpThreshold { get; init; } = TimeSpan.FromSeconds(30);
+
+    /// <summary>Окно склейки подряд идущих событий пробуждения (<c>PBT_APMRESUMEAUTOMATIC</c> + <c>PBT_APMRESUMESUSPEND</c>).</summary>
+    public TimeSpan ResumeCoalesceWindow { get; init; } = TimeSpan.FromSeconds(10);
+
+    /// <summary>Регистрировать ли нативный колбэк питания Windows (<c>false</c> в изолированных тестах).</summary>
+    internal bool RegisterPowerNotifications { get; init; } = true;
+
+    /// <summary>Источник времени UTC (переопределяется в тестах скачка часов).</summary>
+    internal Func<DateTimeOffset> UtcNow { get; init; } = static () => DateTimeOffset.UtcNow;
+
+    /// <summary>Источник ожидания (переопределяется в тестах).</summary>
+    internal Func<TimeSpan, CancellationToken, Task>? DelayAsync { get; init; }
 }
 
 /// <summary>
@@ -66,6 +88,11 @@ public sealed class ProcessSupervisor
 
     private SupervisorState? _lastSavedState;
     private readonly RollingLog? _log;
+    private PowerResumeWatcher? _activePower;
+
+    /// <summary>Подаёт событие питания Windows в работающий цикл надзора (для тестов).</summary>
+    internal void SimulatePowerEvent(uint eventType) =>
+        Volatile.Read(ref _activePower)?.NotifyPowerEvent(eventType);
 
     /// <summary>
     /// Когда поднят надзор — один раз, при создании.
@@ -140,8 +167,15 @@ public sealed class ProcessSupervisor
         if (!job.IsAvailable)
             Log("объект задания недоступен: движки могут пережить супервизор при аварийном завершении");
 
+        using var wakeSignal = new ResumeSignal();
+        using var power = new PowerResumeWatcher(wakeSignal.Signal, _options.RegisterPowerNotifications);
+        Volatile.Write(ref _activePower, power);
+
         foreach (var service in _services)
+        {
             service.Job = job;
+            service.IsSystemSuspended = () => power.IsSuspended;
+        }
 
         try
         {
@@ -152,10 +186,68 @@ public sealed class ProcessSupervisor
 
             SaveState();
 
+            long handledResumeGen = power.ResumeGeneration;
+            long handledSuspendGen = power.SuspendGeneration;
+            bool suspendLogged = false;
+            DateTimeOffset? lastResumeHandledUtc = null;
+
             while (!cancellationToken.IsCancellationRequested)
             {
-                await Task.Delay(NextTickDelay(), cancellationToken);
-                await CheckAllAsync(cancellationToken);
+                var delay = NextTickDelay();
+                var beforeUtc = _options.UtcNow();
+                await wakeSignal.DelayAsync(delay, _options.DelayAsync, cancellationToken);
+
+                long currentSuspendGen = power.SuspendGeneration;
+                if (currentSuspendGen != handledSuspendGen)
+                {
+                    handledSuspendGen = currentSuspendGen;
+                    lastResumeHandledUtc = null;
+                }
+
+                long currentResumeGen = power.ResumeGeneration;
+                bool powerResumed = currentResumeGen != handledResumeGen;
+                var nowUtc = _options.UtcNow();
+                bool wallJump = delay > TimeSpan.Zero
+                    && nowUtc - beforeUtc >= delay + _options.SleepJumpThreshold;
+
+                if (powerResumed || wallJump)
+                {
+                    handledResumeGen = currentResumeGen;
+                    if (wallJump)
+                        power.ClearSuspended();
+
+                    suspendLogged = false;
+
+                    // Windows часто шлёт PBT_APMRESUMEAUTOMATIC и PBT_APMRESUMESUSPEND подряд
+                    // с разницей в миллисекунды — не сбрасываем соединения дважды за одно пробуждение.
+                    bool duplicate = lastResumeHandledUtc is { } last
+                        && nowUtc - last < _options.ResumeCoalesceWindow;
+
+                    if (!duplicate)
+                    {
+                        lastResumeHandledUtc = nowUtc;
+                        await HandleSystemResumeAsync(power, cancellationToken);
+                        handledResumeGen = power.ResumeGeneration;
+                        handledSuspendGen = power.SuspendGeneration;
+                        lastResumeHandledUtc = _options.UtcNow();
+                    }
+
+                    continue;
+                }
+
+                if (power.IsSuspended)
+                {
+                    if (!suspendLogged)
+                    {
+                        suspendLogged = true;
+                        Log("система перешла в спящий режим — проверки служб на паузе до пробуждения");
+                    }
+
+                    continue;
+                }
+
+                suspendLogged = false;
+                await CheckAllAsync(power, cancellationToken);
                 SaveState();
             }
         }
@@ -165,6 +257,11 @@ public sealed class ProcessSupervisor
         }
         finally
         {
+            Volatile.Write(ref _activePower, null);
+
+            foreach (var service in _services)
+                service.IsSystemSuspended = null;
+
             try
             {
                 Log("останавливаю службы");
@@ -276,10 +373,59 @@ public sealed class ProcessSupervisor
         SetHealth(service, ServiceHealth.Dead);
     }
 
-    private async Task CheckAllAsync(CancellationToken cancellationToken)
+    private async Task HandleSystemResumeAsync(PowerResumeWatcher power, CancellationToken cancellationToken)
+    {
+        Log("выход из спящего режима — сбрасываю зависшие соединения и перепроверяю службы");
+        PhysicalNetwork.Invalidate();
+
+        if (_options.ResumeSettleDelay > TimeSpan.Zero)
+        {
+            if (_options.DelayAsync is not null)
+                await _options.DelayAsync(_options.ResumeSettleDelay, cancellationToken);
+            else
+                await Task.Delay(_options.ResumeSettleDelay, cancellationToken);
+        }
+
+        if (power.IsSuspended)
+            return;
+
+        PhysicalNetwork.Invalidate();
+
+        foreach (var service in _services)
+        {
+            if (_health[service.Name] == ServiceHealth.Faulted || !service.IsProcessAlive)
+                continue;
+
+            _degradedStreak[service.Name] = 0;
+
+            try
+            {
+                await service.OnSystemResumeAsync(cancellationToken);
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch (Exception ex)
+            {
+                Log($"{service.Name}: сбой обновления после сна — {ex.GetBaseException().Message}");
+            }
+        }
+
+        if (power.IsSuspended)
+            return;
+
+        await CheckAllAsync(power, cancellationToken);
+        SaveState();
+    }
+
+    private async Task CheckAllAsync(PowerResumeWatcher power, CancellationToken cancellationToken)
     {
         foreach (var service in _services)
         {
+            if (power.IsSuspended)
+                return;
+
             if (_health[service.Name] == ServiceHealth.Faulted)
                 continue;
 
@@ -313,7 +459,13 @@ public sealed class ProcessSupervisor
                 continue;
             }
 
+            long resumeBefore = power.ResumeGeneration;
             var check = await service.CheckFunctionalAsync(cancellationToken);
+
+            // Если система уснула или проснулась посреди сетевой проверки —
+            // отказ вызван сном, а не поломкой движка или подписки.
+            if (power.IsSuspended || power.ResumeGeneration != resumeBefore)
+                return;
 
             if (check == ServiceCheck.Healthy)
             {
@@ -495,5 +647,96 @@ public sealed class ProcessSupervisor
 
         OnEvent?.Invoke(line);
         _log?.AppendLine(line);
+    }
+
+    /// <summary>
+    /// Неблокирующий сигнал пробуждения для цикла надзора: позволяет немедленно прервать
+    /// 5-секундное ожидание тика при получении события питания Windows.
+    /// </summary>
+    private sealed class ResumeSignal : IDisposable
+    {
+        private readonly object _gate = new();
+        private TaskCompletionSource _waiter = CreateWaiter();
+        private bool _pending;
+        private bool _disposed;
+
+        private static TaskCompletionSource CreateWaiter() =>
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public void Signal()
+        {
+            TaskCompletionSource? toComplete;
+            lock (_gate)
+            {
+                if (_disposed)
+                    return;
+
+                _pending = true;
+                toComplete = _waiter;
+                _waiter = CreateWaiter();
+            }
+
+            toComplete.TrySetResult();
+        }
+
+        public async Task DelayAsync(
+            TimeSpan delay,
+            Func<TimeSpan, CancellationToken, Task>? customDelay,
+            CancellationToken cancellationToken)
+        {
+            Task waitTask;
+            lock (_gate)
+            {
+                if (_disposed || _pending)
+                {
+                    _pending = false;
+                    return;
+                }
+
+                waitTask = _waiter.Task;
+            }
+
+            using var delayCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            var delayTask = customDelay is not null
+                ? customDelay(delay, delayCts.Token)
+                : Task.Delay(delay, delayCts.Token);
+
+            var finished = await Task.WhenAny(delayTask, waitTask).ConfigureAwait(false);
+
+            if (finished == waitTask)
+            {
+                delayCts.Cancel();
+                try
+                {
+                    await delayTask.ConfigureAwait(false);
+                }
+                catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+                {
+                }
+
+                lock (_gate)
+                    _pending = false;
+
+                cancellationToken.ThrowIfCancellationRequested();
+                return;
+            }
+
+            await delayTask.ConfigureAwait(false);
+        }
+
+        public void Dispose()
+        {
+            TaskCompletionSource toCancel;
+            lock (_gate)
+            {
+                if (_disposed)
+                    return;
+
+                _disposed = true;
+                toCancel = _waiter;
+            }
+
+            toCancel.TrySetCanceled();
+        }
     }
 }

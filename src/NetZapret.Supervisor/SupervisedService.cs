@@ -173,6 +173,18 @@ public abstract class SupervisedService : IDisposable
     /// </summary>
     public ProcessJob? Job { get; set; }
 
+    /// <summary>
+    /// Возвращает <c>true</c>, пока Windows находится в спящем режиме / Modern Standby.
+    /// Выставляется супервизором; службы пропускают сетевые проверки во сне.
+    /// </summary>
+    internal Func<bool>? IsSystemSuspended { get; set; }
+
+    /// <summary>
+    /// Система вышла из спящего режима / Modern Standby: сбросить зависшие до сна
+    /// соединения и ускорить перепроверку состояния.
+    /// </summary>
+    public virtual Task OnSystemResumeAsync(CancellationToken cancellationToken) => Task.CompletedTask;
+
     /// <summary>Имена процессов движка — для поиска осиротевших экземпляров.</summary>
     public abstract IReadOnlyList<string> EngineProcessNames { get; }
 
@@ -729,6 +741,92 @@ public sealed class SingBoxService : SupervisedService
     /// <summary>Проверены ли в этом запуске режим Clash и переключатель пути DNS (<see cref="ResetDnsLeversAsync"/>).</summary>
     private bool _dnsLeversChecked;
 
+    /// <summary>Сколько после пробуждения не объявлять туннель и DNS сломанными, пока переподключаются сеть и моды.</summary>
+    internal TimeSpan ResumeGrace { get; init; } = TimeSpan.FromSeconds(30);
+
+    /// <summary>Проверка наличия физической сети (переопределяется в тестах).</summary>
+    internal Func<bool> NetworkUp { get; init; } = PhysicalNetwork.Up;
+
+    /// <summary>Монотонные миллисекунды (переопределяется в тестах).</summary>
+    internal Func<long> TickCount64 { get; init; } = static () => Environment.TickCount64;
+
+    /// <summary>Переопределения проб DNS и трафика для детерминированных тестов.</summary>
+    internal Func<CancellationToken, Task<bool>>? ProbePrimaryDnsAsync { get; init; }
+    internal Func<CancellationToken, Task<bool>>? ProbeTcpDnsAsync { get; init; }
+    internal Func<CancellationToken, Task<bool>>? ProbeSpareDnsAsync { get; init; }
+    internal Func<int, CancellationToken, Task<bool>>? ProbeTrafficAsync { get; init; }
+
+    internal void MarkWarmForTest() => _warm = true;
+
+    private long _resumeGraceUntilTicks;
+    private bool _resumeNeedsVerify;
+    private int _dnsAllFailStreak;
+    private int _dnsDownRecheckTicks;
+
+    private bool IsSuspended => IsSystemSuspended?.Invoke() == true;
+
+    private bool InResumeGrace => _resumeGraceUntilTicks != 0 && TickCount64() < _resumeGraceUntilTicks;
+
+    private bool ShouldRunFastDnsCheck(bool inResumeGrace) =>
+        !_directDnsMeasured
+        || _dnsAllFailStreak > 0
+        || (_resumeNeedsVerify && inResumeGrace)
+        || (DnsDown && (++_dnsDownRecheckTicks % 2 == 0));
+
+    public override async Task OnSystemResumeAsync(CancellationToken cancellationToken)
+    {
+        ResetTrafficHttp();
+
+        _resumeGraceUntilTicks = ResumeGrace > TimeSpan.Zero
+            ? TickCount64() + (long)ResumeGrace.TotalMilliseconds
+            : 0;
+        _resumeNeedsVerify = true;
+        _dnsAllFailStreak = 0;
+        _dnsDownRecheckTicks = 0;
+        _directDnsAnswers = 0;
+        _upstreamNoted = false;
+        _offlineNoted = false;
+        _dnsDownNoted = false;
+        _watch.Forget();
+
+        foreach (var pool in _pools)
+            pool.Watch.Forget();
+
+        // Чтобы ближайшая проверка трафика и DNS прошла сразу после пробуждения,
+        // а не ждала очередного 30-секундного окна.
+        _checkCounter = _trafficCheckEvery - 1;
+        _dnsCheckCounter = 0;
+
+        // Если до сна залипло «резолвер не отвечает» (DnsDown), снимаем устаревший флаг
+        // и даём свежей проверке после пробуждения решить заново. Рабочую запасную ступень
+        // (TCP / запасной / туннель) не трогаем, чтобы не рвать DNS при реальной блокировке DoH.
+        if (DnsDown)
+        {
+            _directDnsOk = true;
+            _directTcpOk = false;
+            _spareOk = false;
+            _directDnsMeasured = false;
+            DnsDown = false;
+            DnsNotice = null;
+        }
+
+        if (!_bypass.Engaged)
+        {
+            _lastTrafficOk = true;
+            LastError = null;
+        }
+
+        if (_healthPort > 0)
+        {
+            using var limit = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            limit.CancelAfter(TimeSpan.FromSeconds(3));
+            using var api = new ClashApi($"127.0.0.1:{_healthPort}", Talk, EngineKeys.Current(_configPath));
+
+            if (await api.CloseAllConnectionsAsync(limit.Token).ConfigureAwait(false))
+                Note("выход из спящего режима: старые соединения движка сброшены.");
+        }
+    }
+
     /// <summary>
     /// Ставит рычаги DNS обычными — режим <see cref="SingBoxOptions.DnsRuleMode"/>
     /// и переключатель пути «напрямую», — если движок поднялся с другими.
@@ -814,30 +912,84 @@ public sealed class SingBoxService : SupervisedService
     /// объявлен мёртвым ни за что (23–24.10, Wi-Fi после пробуждения).
     /// </para>
     /// </remarks>
-    private async Task MeasureDirectDnsAsync(CancellationToken cancellationToken)
+    /// <returns><c>true</c>, если хотя бы одна прямая ступень DNS (основной DoH, TCP или запасной) ответила в этом замере.</returns>
+    private async Task<bool> MeasureDirectDnsAsync(CancellationToken cancellationToken)
     {
-        if (!PhysicalNetwork.Up())
-            return;
+        if (IsSuspended || !NetworkUp())
+            return false;
 
         _directDns ??= DnsUpstream.FromConfig(_configPath);
 
-        bool answers = _directDns is null || await _directDns.AnswersDirectlyAsync(cancellationToken);
+        bool answers = ProbePrimaryDnsAsync is not null
+            ? await ProbePrimaryDnsAsync(cancellationToken)
+            : _directDns is null || await _directDns.AnswersDirectlyAsync(cancellationToken);
+
+        if (IsSuspended)
+            return false;
 
         if (!answers)
         {
             _directDnsAnswers = 0;
+
+            bool tcpOk = ProbeTcpDnsAsync is not null
+                ? await ProbeTcpDnsAsync(cancellationToken)
+                : _directDns is not null && await _directDns.AnswersByTcpAsync(cancellationToken);
+
+            if (IsSuspended)
+                return false;
+
+            bool spareOk = !tcpOk && (ProbeSpareDnsAsync is not null
+                ? await ProbeSpareDnsAsync(cancellationToken)
+                : _directDns?.Spare is { } spare && await spare.AnswersDirectlyAsync(cancellationToken));
+
+            if (IsSuspended)
+                return false;
+
+            // Если ответил TCP или запасной — сеть жива, а молчит именно основной DoH:
+            // переключаемся сразу, как и прежде.
+            if (tcpOk || spareOk)
+            {
+                _dnsAllFailStreak = 0;
+                _directDnsOk = false;
+                _directTcpOk = tcpOk;
+                _spareOk = spareOk;
+                return true;
+            }
+
+            // Молчат ВСЕ прямые ступени (основной DoH, TCP и запасной) — частый признак
+            // засыпания Wi-Fi в Modern Standby или минутной просадки сети (инцидент 10.12).
+            // Не объявляем DnsDown с первого промаха и во время окна восстановления после сна:
+            // перепроверим на следующем тике (через 5 с) и зафиксируем отказ на втором подряд.
+            if (!NetworkUp() || InResumeGrace)
+                return false;
+
+            if (++_dnsAllFailStreak < 2)
+                return false;
+
             _directDnsOk = false;
-            _directTcpOk = _directDns is not null && await _directDns.AnswersByTcpAsync(cancellationToken);
-            _spareOk = !_directTcpOk && _directDns?.Spare is { } spare && await spare.AnswersDirectlyAsync(cancellationToken);
-            return;
+            _directTcpOk = false;
+            _spareOk = false;
+            return false;
         }
 
-        if (!_directDnsOk && ++_directDnsAnswers >= 2)
+        _dnsAllFailStreak = 0;
+
+        // Выход из полного отказа DNS (DnsDown) или в окне восстановления после сна —
+        // с первого же ответа: защищать от мигания тут нечего, рабочей запасной ступени нет
+        // (до 10.12 выход из DnsDown требовал двух 30-секундных проверок подряд = 60 с).
+        // Возврат с рабочей запасной ступени (TCP / запасной / туннель) по-прежнему
+        // требует двух ответов подряд.
+        bool immediateRecovery = DnsDown || InResumeGrace;
+
+        if (!_directDnsOk && (immediateRecovery || ++_directDnsAnswers >= 2))
         {
             _directDnsOk = true;
             _directTcpOk = false;
             _spareOk = false;
+            _directDnsAnswers = 0;
         }
+
+        return true;
     }
 
     /// <summary>
@@ -847,15 +999,43 @@ public sealed class SingBoxService : SupervisedService
     /// <param name="tunnel">Можно ли уходить в туннель: «авто» и есть выход.</param>
     private async Task WatchDnsAsync(bool tunnel, CancellationToken cancellationToken)
     {
-        if (_dnsCheckCounter++ % _trafficCheckEvery == 0)
+        if (IsSuspended)
+            return;
+
+        bool inResumeGrace = InResumeGrace;
+        bool fastDns = ShouldRunFastDnsCheck(inResumeGrace);
+
+        if (_dnsCheckCounter++ % _trafficCheckEvery == 0 || fastDns)
         {
-            await MeasureDirectDnsAsync(cancellationToken);
+            _directDnsMeasured = true;
+            bool dnsAnswered = await MeasureDirectDnsAsync(cancellationToken);
+
+            if (IsSuspended)
+                return;
+
+            // В режиме без проверки трафика снимаем ускоренный опрос DNS сразу после живого ответа.
+            // В dnsOnly можно досрочно закрыть и окно пробуждения; с туннелем окно остаётся
+            // ради WatchExitAsync, пока переподключаются моды/выходы.
+            if (inResumeGrace && dnsAnswered)
+            {
+                _resumeNeedsVerify = false;
+                if (_dnsOnly)
+                    _resumeGraceUntilTicks = 0;
+            }
 
             // Туннель спрашиваем, только когда не выручили ни TCP, ни запасной:
             // его проверка — запрос через сервер подписки.
             if (tunnel && DnsNeedsTunnel)
-                _dnsLastOk = await CheckTrafficAsync(EnginePorts.CurrentHealthPort(_configPath), cancellationToken);
+            {
+                var port = EnginePorts.CurrentHealthPort(_configPath);
+                _dnsLastOk = ProbeTrafficAsync is not null
+                    ? await ProbeTrafficAsync(port, cancellationToken)
+                    : await CheckTrafficAsync(port, cancellationToken);
+            }
         }
+
+        if (IsSuspended)
+            return;
 
         await ApplyDnsPathAsync(tunnel && _dnsLastOk, cancellationToken);
     }
@@ -969,6 +1149,9 @@ public sealed class SingBoxService : SupervisedService
     {
         DnsNotice = DnsLadder.Notice(step, Primary, SpareWords);
         DnsDown = step == DnsLadder.Step.None;
+
+        if (!DnsDown)
+            _dnsDownRecheckTicks = 0;
 
         if (DnsDown && !_dnsDownNoted)
             Note(DnsNote(step));
@@ -1374,6 +1557,10 @@ public sealed class SingBoxService : SupervisedService
         _dnsMode = null;
         _dnsLastOk = false;
         _dnsDownNoted = false;
+        _resumeGraceUntilTicks = 0;
+        _resumeNeedsVerify = false;
+        _dnsAllFailStreak = 0;
+        _dnsDownRecheckTicks = 0;
         DnsNotice = null;
         DnsDown = false;
         Volatile.Write(ref _realityRefusedTicks, 0);
@@ -1492,11 +1679,14 @@ public sealed class SingBoxService : SupervisedService
 
     public override async Task<ServiceCheck> CheckFunctionalAsync(CancellationToken cancellationToken)
     {
+        if (IsSuspended)
+            return ServiceCheck.Healthy;
+
         // Clash API — единственный признак, отделяющий сломанный движок
         // от мёртвой подписки. Не отвечает — процесс жив, но не работает:
         // такое перезапуском и лечится.
         if (!await IsClashAliveAsync(cancellationToken).ConfigureAwait(false))
-            return ServiceCheck.Broken;
+            return IsSuspended ? ServiceCheck.Healthy : ServiceCheck.Broken;
 
         // Рычаги DNS — раз на запуск и раньше всего прочего: с файлом кэша
         // движок поднимается с режимом и путём прошлого запуска (ResetDnsLeversAsync).
@@ -1516,8 +1706,13 @@ public sealed class SingBoxService : SupervisedService
         if (!_warm)
             return ServiceCheck.Healthy;
 
-        await WatchExitAsync(cancellationToken);
-        await WatchPoolsAsync(cancellationToken);
+        bool inResumeGrace = InResumeGrace;
+
+        if (!inResumeGrace)
+        {
+            await WatchExitAsync(cancellationToken);
+            await WatchPoolsAsync(cancellationToken);
+        }
 
         if (_trafficPort is null)
         {
@@ -1554,7 +1749,7 @@ public sealed class SingBoxService : SupervisedService
 
             if (DnsWatched)
             {
-                if (!_directDnsMeasured || ++_checkCounter % _trafficCheckEvery == 0)
+                if (ShouldRunFastDnsCheck(inResumeGrace) || ++_checkCounter % _trafficCheckEvery == 0)
                 {
                     _directDnsMeasured = true;
                     await MeasureDirectDnsAsync(cancellationToken);
@@ -1573,11 +1768,16 @@ public sealed class SingBoxService : SupervisedService
         // инкремент (02.12) даёт свежему туннелю один интервал (30 с) на прогрев,
         // вместо того чтобы объявлять его сломанным на пятой секунде после старта;
         // прямой DNS при этом проверяется сразу, чтобы мёртвый резолвер не ждал.
-        if (++_checkCounter % _trafficCheckEvery != 0)
+        // После пробуждения или возвращения сети перепроверяем ускоренно, не дожидаясь 30 с.
+        bool networkReturned = _offlineNoted && NetworkUp();
+        bool fastTraffic = _resumeNeedsVerify || networkReturned;
+        bool runTraffic = (++_checkCounter % _trafficCheckEvery == 0) || fastTraffic;
+
+        if (!runTraffic)
         {
             if (DnsWatched)
             {
-                if (!_directDnsMeasured)
+                if (ShouldRunFastDnsCheck(inResumeGrace))
                 {
                     _directDnsMeasured = true;
                     await MeasureDirectDnsAsync(cancellationToken);
@@ -1586,6 +1786,9 @@ public sealed class SingBoxService : SupervisedService
                 await ApplyDnsPathAsync(_lastTrafficOk && !_bypass.Engaged, cancellationToken);
             }
 
+            if (inResumeGrace && !_bypass.Engaged)
+                return ServiceCheck.Healthy;
+
             return _lastTrafficOk ? ServiceCheck.Healthy : ServiceCheck.UpstreamDown;
         }
 
@@ -1593,15 +1796,40 @@ public sealed class SingBoxService : SupervisedService
         // она идёт через прямой выход и удаётся всегда. Мерить надо сами
         // выходы — иначе нас вернуло бы в мёртвый туннель на следующем же
         // шаге, и так по кругу.
-        _lastTrafficOk = _bypass.Engaged
+        bool trafficOk = _bypass.Engaged
             ? await ExitsAliveAsync(cancellationToken)
-            : await CheckTrafficAsync(_trafficPort.Value, cancellationToken);
+            : ProbeTrafficAsync is not null
+                ? await ProbeTrafficAsync(_trafficPort.Value, cancellationToken)
+                : await CheckTrafficAsync(_trafficPort.Value, cancellationToken);
+
+        if (IsSuspended)
+            return ServiceCheck.Healthy;
+
+        _lastTrafficOk = trafficOk;
+
+        // Первое окно после пробуждения: если сеть или транспортный мод ещё поднимаются,
+        // не включаем обход и не рисуем «туннель проверку не проходит», но DNS уже меряем.
+        inResumeGrace = InResumeGrace;
+        if (!_lastTrafficOk && inResumeGrace && !_bypass.Engaged)
+        {
+            if (DnsWatched)
+            {
+                _directDnsMeasured = true;
+                await MeasureDirectDnsAsync(cancellationToken);
+                await ApplyDnsPathAsync(false, cancellationToken);
+            }
+
+            return ServiceCheck.Healthy;
+        }
+
+        if (!inResumeGrace)
+            _resumeNeedsVerify = false;
 
         // Без сети молчит всё, и выходы тут ни при чём (23–24.10: Wi-Fi после сна и
         // включения подключался минуты, а «Главная» писала «мёртв выход подписки»).
         // Обход тоже не включается: увести трафик мимо туннеля некуда, а включённый
         // держался бы и после того, как сеть появится, до живого замера выхода.
-        if (!_lastTrafficOk && !PhysicalNetwork.Up())
+        if (!_lastTrafficOk && !NetworkUp())
         {
             LastError = PhysicalNetwork.Offline;
 
@@ -1619,15 +1847,25 @@ public sealed class SingBoxService : SupervisedService
 
         await ApplyBypassAsync(_lastTrafficOk, cancellationToken);
 
+        bool dnsAnswered = true;
         if (DnsWatched)
         {
             _directDnsMeasured = true;
-            await MeasureDirectDnsAsync(cancellationToken);
+            dnsAnswered = await MeasureDirectDnsAsync(cancellationToken);
             await ApplyDnsPathAsync(_lastTrafficOk && !_bypass.Engaged, cancellationToken);
         }
 
         if (_lastTrafficOk)
+        {
+            if (inResumeGrace && dnsAnswered)
+            {
+                _resumeNeedsVerify = false;
+                _resumeGraceUntilTicks = 0;
+                _checkCounter = 0;
+            }
+
             return ServiceCheck.Healthy;
+        }
 
         // При включённом обходе сеть работает — мимо туннеля, но работает.
         // Называть это здоровьем нельзя: трафик идёт не туда, куда просили,
@@ -1854,7 +2092,7 @@ public sealed class SingBoxService : SupervisedService
         // нет» попросило бы перечитать подписку, которую тоже не прочесть.
         // 23.10 прогрев так перебрал все 58 серверов за минуту до того, как
         // подключился Wi-Fi, и каждому записался промах.
-        if (!PhysicalNetwork.Up())
+        if (IsSuspended || !NetworkUp())
             return null;
 
         await _pickGate.WaitAsync(cancellationToken);
@@ -1863,7 +2101,7 @@ public sealed class SingBoxService : SupervisedService
 
         try
         {
-            if (!PhysicalNetwork.Up())
+            if (IsSuspended || !NetworkUp())
                 return null;
 
             int run = _run;
@@ -1895,7 +2133,7 @@ public sealed class SingBoxService : SupervisedService
                     return tag;
 
                 // Сеть пропала посреди перебора — остальных проверять незачем.
-                if (!PhysicalNetwork.Up())
+                if (IsSuspended || !NetworkUp())
                     return null;
             }
 
@@ -2027,7 +2265,7 @@ public sealed class SingBoxService : SupervisedService
         if (_bypass.Engaged)
             Remark = null;
 
-        if (_bypass.Engaged || _exitCheckSeconds <= 0 || _picking != 0)
+        if (_bypass.Engaged || _exitCheckSeconds <= 0 || _picking != 0 || IsSuspended || InResumeGrace)
             return;
 
         // После промаха — на каждом опросе, иначе по настройке.
@@ -2038,7 +2276,7 @@ public sealed class SingBoxService : SupervisedService
 
         // Без сети не отвечает никто, и искать замену — перебрать все серверы
         // впустую (так перебрал их прогрев 23.10, см. PickOneByOneAsync).
-        if (!PhysicalNetwork.Up())
+        if (!NetworkUp())
             return;
 
         using var api = new ClashApi($"127.0.0.1:{_healthPort}", Talk, EngineKeys.Current(_configPath));
@@ -2373,7 +2611,7 @@ public sealed class SingBoxService : SupervisedService
     /// </remarks>
     private async Task WatchPoolsAsync(CancellationToken cancellationToken)
     {
-        if (_exitCheckSeconds <= 0 || _pools.Count == 0)
+        if (_exitCheckSeconds <= 0 || _pools.Count == 0 || IsSuspended || InResumeGrace)
             return;
 
         var measured = new Dictionary<string, TimeSpan?>(StringComparer.Ordinal);
@@ -2392,8 +2630,8 @@ public sealed class SingBoxService : SupervisedService
                 if (planned && pool.Counter++ % ExitWatchEvery != 0)
                     continue;
 
-                networkUp ??= PhysicalNetwork.Up();
-                if (!networkUp.Value)
+                networkUp ??= NetworkUp();
+                if (!networkUp.Value || IsSuspended)
                     return;
 
                 api ??= new ClashApi($"127.0.0.1:{_healthPort}", Talk, EngineKeys.Current(_configPath));
@@ -2558,6 +2796,18 @@ public sealed class SingBoxService : SupervisedService
     private readonly object _trafficHttpLock = new();
     private HttpClient? _trafficHttp;
     private (int Port, string? User, string? Password) _trafficHttpKey;
+
+    private void ResetTrafficHttp()
+    {
+        HttpClient? previous;
+        lock (_trafficHttpLock)
+        {
+            previous = _trafficHttp;
+            _trafficHttp = null;
+        }
+
+        previous?.Dispose();
+    }
 
     private HttpClient TrafficHttp(int proxyPort, EngineKeys? keys)
     {

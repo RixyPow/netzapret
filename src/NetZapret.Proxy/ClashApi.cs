@@ -301,6 +301,32 @@ public sealed class ClashApi : IDisposable
     }
 
     /// <summary>
+    /// Закрывает все текущие соединения движка (<c>DELETE /connections</c>);
+    /// <c>true</c> — движок принял запрос.
+    /// </summary>
+    /// <remarks>
+    /// После выхода из сна / Modern Standby в sing-box могут часами висеть
+    /// полуоткрытые соединения, начатые до сна (наблюдалось 10.12: соединения
+    /// висели 103m43s до ручной остановки движка). Сброс через Clash API
+    /// рвёт только старые потоки, не перезапуская процесс и не трогая TUN и FakeIP.
+    /// Проверено 10.12 на sing-box 1.14.6-extended-2.7.4: отвечает <c>204 No Content</c>.
+    /// </remarks>
+    public async Task<bool> CloseAllConnectionsAsync(CancellationToken cancellationToken)
+    {
+        try
+        {
+            using var response = await SendAsync(HttpMethod.Delete, $"{Root}/connections", null, cancellationToken)
+                .ConfigureAwait(false);
+
+            return response.IsSuccessStatusCode;
+        }
+        catch (Exception)
+        {
+            return false;
+        }
+    }
+
+    /// <summary>
     /// Последний удачный замер каждого выхода, как его помнит движок;
     /// <c>null</c> — движок не ответил.
     /// </summary>

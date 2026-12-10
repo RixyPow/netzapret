@@ -1,0 +1,541 @@
+using System.Diagnostics;
+using System.Net;
+using System.Net.Sockets;
+using System.Text;
+using NetZapret.Proxy;
+using NetZapret.Supervisor;
+using Xunit;
+
+namespace NetZapret.Core.Tests;
+
+/// <summary>
+/// Поведение супервизора и <see cref="SingBoxService"/> при уходе Windows в сон / Modern Standby,
+/// пробуждении и кратковременных провалах DNS (инцидент 10.12).
+/// </summary>
+public sealed class SleepResumeTests : IDisposable
+{
+    private readonly string _dir = Path.Combine(Path.GetTempPath(), $"netzapret-sleep-{Guid.NewGuid():N}");
+
+    public SleepResumeTests() => Directory.CreateDirectory(_dir);
+
+    public void Dispose()
+    {
+        try
+        {
+            if (Directory.Exists(_dir))
+                Directory.Delete(_dir, recursive: true);
+        }
+        catch (IOException)
+        {
+        }
+        catch (UnauthorizedAccessException)
+        {
+        }
+    }
+
+    [Fact]
+    public void PowerResumeWatcher_RegistersAndDisposesCleanlyOnWindows()
+    {
+        using var watcher = new PowerResumeWatcher(registerNative: true);
+
+        if (OperatingSystem.IsWindows())
+            Assert.True(watcher.IsRegistered);
+
+        Assert.False(watcher.IsSuspended);
+
+        // Повторный Dispose безопасен.
+        watcher.Dispose();
+        Assert.False(watcher.IsRegistered);
+    }
+
+    [Fact]
+    public void PowerResumeWatcher_TracksSuspendAndResumeEvents()
+    {
+        int resumed = 0;
+        using var watcher = new PowerResumeWatcher(() => Interlocked.Increment(ref resumed), registerNative: false);
+
+        watcher.NotifyPowerEvent(PowerResumeWatcher.PbtApmSuspend);
+        Assert.True(watcher.IsSuspended);
+        Assert.Equal(1, watcher.SuspendGeneration);
+        Assert.Equal(0, resumed);
+
+        watcher.NotifyPowerEvent(PowerResumeWatcher.PbtApmResumeAutomatic);
+        Assert.False(watcher.IsSuspended);
+        Assert.Equal(1, watcher.ResumeGeneration);
+        Assert.Equal(1, resumed);
+
+        watcher.NotifyPowerEvent(PowerResumeWatcher.PbtApmResumeSuspend);
+        Assert.False(watcher.IsSuspended);
+        Assert.Equal(2, watcher.ResumeGeneration);
+        Assert.Equal(2, resumed);
+    }
+
+    [Fact]
+    public async Task ClashApi_CloseAllConnections_SendsDeleteWithBearerSecret()
+    {
+        const string secret = "clash-secret-sleep";
+        string? seenRequestLine = null;
+        string? seenHeaders = null;
+
+        await using var server = new MockHttpServer((line, headers) =>
+        {
+            seenRequestLine = line;
+            seenHeaders = headers;
+
+            return headers.Contains($"Authorization: Bearer {secret}", StringComparison.Ordinal)
+                ? "HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n"
+                : "HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+        });
+
+        using var okApi = new ClashApi($"127.0.0.1:{server.Port}", keys: new EngineKeys(secret, "", ""));
+        Assert.True(await okApi.CloseAllConnectionsAsync(CancellationToken.None));
+        Assert.StartsWith("DELETE /connections ", seenRequestLine, StringComparison.Ordinal);
+        Assert.Contains($"Authorization: Bearer {secret}", seenHeaders, StringComparison.Ordinal);
+
+        using var badApi = new ClashApi($"127.0.0.1:{server.Port}", keys: new EngineKeys("wrong", "", ""));
+        Assert.False(await badApi.CloseAllConnectionsAsync(CancellationToken.None));
+    }
+
+    [Fact]
+    public async Task ProcessSupervisor_PausesChecksDuringSuspendAndCoalescesResumeEvents()
+    {
+        var service = new ResumeFakeService();
+        var options = new SupervisorOptions
+        {
+            CheckInterval = TimeSpan.FromMilliseconds(50),
+            ReadinessTimeout = TimeSpan.FromSeconds(2),
+            ResumeSettleDelay = TimeSpan.Zero,
+            ResumeCoalesceWindow = TimeSpan.FromSeconds(10),
+            RegisterPowerNotifications = false,
+            StatePath = Path.Combine(_dir, "state-suspend.json"),
+            LogPath = Path.Combine(_dir, "sup-suspend.log"),
+        };
+
+        var supervisor = new ProcessSupervisor([service], options);
+        using var cts = new CancellationTokenSource();
+        var run = supervisor.RunAsync(cts.Token);
+
+        await WaitForStateAsync(options.StatePath, s => s.Health == ServiceHealth.Healthy, "служба поднялась");
+
+        // Переводим систему в сон и сразу имитируем «мёртвый выход» (как в Modern Standby).
+        supervisor.SimulatePowerEvent(PowerResumeWatcher.PbtApmSuspend);
+        service.Answer = ServiceCheck.UpstreamDown;
+        await Task.Delay(120);
+        int checksAfterSuspend = Volatile.Read(ref service.Checks);
+        await Task.Delay(220);
+
+        // Во сне проверки не идут, и служба не переходит в Degraded.
+        Assert.Equal(checksAfterSuspend, Volatile.Read(ref service.Checks));
+        var duringSleep = SupervisorState.Load(options.StatePath)?.Services.FirstOrDefault();
+        Assert.NotNull(duringSleep);
+        Assert.Equal(ServiceHealth.Healthy, duringSleep!.Health);
+
+        // Пробуждение двумя подряд событиями Windows (AUTOMATIC + SUSPEND) склеивается в один сброс.
+        service.Answer = ServiceCheck.Healthy;
+        supervisor.SimulatePowerEvent(PowerResumeWatcher.PbtApmResumeAutomatic);
+        await Task.Delay(20);
+        supervisor.SimulatePowerEvent(PowerResumeWatcher.PbtApmResumeSuspend);
+
+        await WaitUntilAsync(() => Volatile.Read(ref service.ResumeCalls) >= 1 && Volatile.Read(ref service.Checks) > checksAfterSuspend,
+            "обработка пробуждения");
+
+        await Task.Delay(150);
+        Assert.Equal(1, Volatile.Read(ref service.ResumeCalls));
+
+        cts.Cancel();
+        await run.WaitAsync(TimeSpan.FromSeconds(10));
+    }
+
+    [Fact]
+    public async Task ProcessSupervisor_DetectsWallClockSleepJumpAndCallsResume()
+    {
+        var service = new ResumeFakeService();
+        var now = new DateTimeOffset(2026, 12, 10, 13, 0, 0, TimeSpan.Zero);
+        int ticks = 0;
+
+        var options = new SupervisorOptions
+        {
+            CheckInterval = TimeSpan.FromMilliseconds(40),
+            ReadinessTimeout = TimeSpan.FromSeconds(2),
+            ResumeSettleDelay = TimeSpan.Zero,
+            SleepJumpThreshold = TimeSpan.FromSeconds(30),
+            RegisterPowerNotifications = false,
+            UtcNow = () => now,
+            DelayAsync = async (d, ct) =>
+            {
+                await Task.Delay(TimeSpan.FromMilliseconds(20), ct);
+                // На втором тике имитируем 2-минутный скачок системных часов (сон без события ОС).
+                now = Interlocked.Increment(ref ticks) == 2 ? now.AddMinutes(2) : now.AddMilliseconds(40);
+            },
+            StatePath = Path.Combine(_dir, "state-jump.json"),
+            LogPath = Path.Combine(_dir, "sup-jump.log"),
+        };
+
+        var supervisor = new ProcessSupervisor([service], options);
+        using var cts = new CancellationTokenSource();
+        var run = supervisor.RunAsync(cts.Token);
+
+        await WaitUntilAsync(() => Volatile.Read(ref service.ResumeCalls) >= 1, "вызов OnSystemResumeAsync по скачку часов");
+
+        Assert.Equal(1, Volatile.Read(ref service.ResumeCalls));
+
+        cts.Cancel();
+        await run.WaitAsync(TimeSpan.FromSeconds(10));
+    }
+
+    [Fact]
+    public async Task SingBoxService_SingleTotalDnsFailureDoesNotTriggerDnsDownUntilSecondCheck()
+    {
+        const string secret = "dns-debounce-secret";
+        await using var clash = StartClashMock(secret);
+        var config = WriteDnsConfig(clash.Port, secret);
+
+        bool primaryOk = false;
+        bool tcpOk = false;
+        bool spareOk = false;
+        int primaryProbes = 0;
+
+        using var service = new SingBoxService("sing-box.exe", config, healthPort: clash.Port, dnsOnly: true, trafficCheckEvery: 6)
+        {
+            NetworkUp = () => true,
+            ProbePrimaryDnsAsync = _ => { primaryProbes++; return Task.FromResult(primaryOk); },
+            ProbeTcpDnsAsync = _ => Task.FromResult(tcpOk),
+            ProbeSpareDnsAsync = _ => Task.FromResult(spareOk),
+        };
+
+        // 1-й провал всех прямых ступеней — разовый сбой Wi-Fi/Modern Standby: DnsDown ещё false.
+        Assert.Equal(ServiceCheck.Healthy, await service.CheckFunctionalAsync(CancellationToken.None));
+        Assert.Equal(1, primaryProbes);
+        Assert.False(service.DnsDown);
+        Assert.Null(service.DnsNotice);
+
+        // Следующий тик перепроверяет сразу (не ждёт 6 тиков = 30 с), и при ответе сбой прощён.
+        primaryOk = true;
+        Assert.Equal(ServiceCheck.Healthy, await service.CheckFunctionalAsync(CancellationToken.None));
+        Assert.Equal(2, primaryProbes);
+        Assert.False(service.DnsDown);
+
+        // Теперь настоящий отказ: 2 подряд провала всех ступеней переводят в DnsDown.
+        primaryOk = false;
+        // Добираем до очередного планового тика (счётчик дойдёт до 6).
+        for (int i = 0; i < 5 && primaryProbes < 3; i++)
+            await service.CheckFunctionalAsync(CancellationToken.None);
+
+        Assert.Equal(3, primaryProbes);
+        Assert.False(service.DnsDown); // 1-й провал
+
+        await service.CheckFunctionalAsync(CancellationToken.None);
+        Assert.Equal(4, primaryProbes); // 2-й провал сразу на следующем тике
+        Assert.True(service.DnsDown);
+        Assert.NotNull(service.DnsNotice);
+        Assert.Contains("1.1.1.2", service.DnsNotice, StringComparison.Ordinal);
+        Assert.Contains("8.8.4.4", service.DnsNotice, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task SingBoxService_DnsDownRecoversOnFirstAnswerWhileSpareRequiresTwo()
+    {
+        const string secret = "dns-recover-secret";
+        await using var clash = StartClashMock(secret);
+        var config = WriteDnsConfig(clash.Port, secret);
+
+        bool primaryOk = false;
+        bool spareOk = false;
+
+        using var service = new SingBoxService("sing-box.exe", config, healthPort: clash.Port, dnsOnly: true, trafficCheckEvery: 6)
+        {
+            NetworkUp = () => true,
+            ProbePrimaryDnsAsync = _ => Task.FromResult(primaryOk),
+            ProbeTcpDnsAsync = _ => Task.FromResult(false),
+            ProbeSpareDnsAsync = _ => Task.FromResult(spareOk),
+        };
+
+        // Два подряд полных провала → DnsDown = true.
+        await service.CheckFunctionalAsync(CancellationToken.None);
+        await service.CheckFunctionalAsync(CancellationToken.None);
+        Assert.True(service.DnsDown);
+
+        // Из DnsDown — мгновенный выход с ПЕРВОГО ответа (а не через 2×30 с = 60 с).
+        // При DnsDown ускоренный опрос идёт каждые 2 тика.
+        primaryOk = true;
+        await service.CheckFunctionalAsync(CancellationToken.None);
+        if (service.DnsDown)
+            await service.CheckFunctionalAsync(CancellationToken.None);
+
+        Assert.False(service.DnsDown);
+        Assert.Null(service.DnsNotice);
+
+        // А вот при переходе на РАБОЧИЙ запасной — возврат на основной по-прежнему требует 2 ответа подряд.
+        primaryOk = false;
+        spareOk = true;
+        for (int i = 0; i < 6 && service.DnsNotice is null; i++)
+            await service.CheckFunctionalAsync(CancellationToken.None);
+
+        Assert.False(service.DnsDown);
+        Assert.Contains("запасного", service.DnsNotice!, StringComparison.Ordinal);
+
+        // 1-й ответ основного при живом запасном — ещё остаёмся на запасном.
+        primaryOk = true;
+        for (int i = 0; i < 6; i++)
+            await service.CheckFunctionalAsync(CancellationToken.None);
+        Assert.Contains("запасного", service.DnsNotice!, StringComparison.Ordinal);
+
+        // 2-й ответ основного — возвращаемся на прямой DoH.
+        for (int i = 0; i < 6 && service.DnsNotice is not null; i++)
+            await service.CheckFunctionalAsync(CancellationToken.None);
+        Assert.Null(service.DnsNotice);
+    }
+
+    [Fact]
+    public async Task SingBoxService_OnSystemResume_ClosesConnectionsClearsDnsDownAndProtectsWakeWindow()
+    {
+        const string secret = "resume-secret";
+        int deleteConnectionsCalls = 0;
+        await using var clash = StartClashMock(secret, onDeleteConnections: () => Interlocked.Increment(ref deleteConnectionsCalls));
+
+        using var trafficDummy = new TcpListener(IPAddress.Loopback, 0);
+        trafficDummy.Start();
+        int trafficPort = ((IPEndPoint)trafficDummy.LocalEndpoint).Port;
+
+        var config = WriteDnsConfig(clash.Port, secret);
+
+        long fakeTicks = 100_000;
+        bool primaryDnsOk = false;
+        bool trafficOk = false;
+        int trafficProbes = 0;
+
+        using var service = new SingBoxService(
+            "sing-box.exe",
+            config,
+            healthPort: clash.Port,
+            trafficPort: trafficPort,
+            trafficCheckEvery: 6,
+            bypassWhenDead: false,
+            exitCheckSeconds: 0)
+        {
+            NetworkUp = () => true,
+            TickCount64 = () => fakeTicks,
+            ResumeGrace = TimeSpan.FromSeconds(30),
+            ProbePrimaryDnsAsync = _ => Task.FromResult(primaryDnsOk),
+            ProbeTcpDnsAsync = _ => Task.FromResult(false),
+            ProbeSpareDnsAsync = _ => Task.FromResult(false),
+            ProbeTrafficAsync = (_, _) => { trafficProbes++; return Task.FromResult(trafficOk); },
+        };
+        service.MarkWarmForTest();
+
+        // Доводим до «до-сонного» состояния: DnsDown = true и UpstreamDown.
+        for (int i = 0; i < 6; i++)
+            await service.CheckFunctionalAsync(CancellationToken.None);
+
+        Assert.True(service.DnsDown);
+        Assert.NotNull(service.LastError);
+
+        // Выход из сна: DELETE /connections, сброс залипшего DnsDown и окно восстановления.
+        await service.OnSystemResumeAsync(CancellationToken.None);
+
+        Assert.Equal(1, deleteConnectionsCalls);
+        Assert.False(service.DnsDown);
+        Assert.Null(service.DnsNotice);
+        Assert.Null(service.LastError);
+
+        // В первые секунды после пробуждения транспорт ещё переподключается (trafficOk = false):
+        // трафик проверяется на каждом тике, но ложного UpstreamDown и DnsDown нет.
+        int probesBefore = trafficProbes;
+        Assert.Equal(ServiceCheck.Healthy, await service.CheckFunctionalAsync(CancellationToken.None));
+        Assert.Equal(probesBefore + 1, trafficProbes);
+        Assert.False(service.DnsDown);
+
+        fakeTicks += 5_000;
+        Assert.Equal(ServiceCheck.Healthy, await service.CheckFunctionalAsync(CancellationToken.None));
+        Assert.Equal(probesBefore + 2, trafficProbes);
+        Assert.False(service.DnsDown);
+
+        // Как только трафик и DNS ответили — окно восстановления закрывается досрочно,
+        // и возвращается обычный редкий шаг (раз в 6 тиков).
+        trafficOk = true;
+        primaryDnsOk = true;
+        fakeTicks += 5_000;
+        Assert.Equal(ServiceCheck.Healthy, await service.CheckFunctionalAsync(CancellationToken.None));
+        int probesAfterRecovery = trafficProbes;
+        Assert.Equal(probesBefore + 3, probesAfterRecovery);
+
+        // Следующий тик не бьёт health-in повторно — вернулся штатный интервал.
+        fakeTicks += 5_000;
+        Assert.Equal(ServiceCheck.Healthy, await service.CheckFunctionalAsync(CancellationToken.None));
+        Assert.Equal(probesAfterRecovery, trafficProbes);
+
+        // Если после нового пробуждения окно истекло, а трафик так и не ожил — честно уходим в UpstreamDown.
+        trafficOk = false;
+        await service.OnSystemResumeAsync(CancellationToken.None);
+        Assert.Equal(2, deleteConnectionsCalls);
+
+        fakeTicks += 35_000;
+        Assert.Equal(ServiceCheck.UpstreamDown, await service.CheckFunctionalAsync(CancellationToken.None));
+        Assert.NotNull(service.LastError);
+    }
+
+    private string WriteDnsConfig(int clashPort, string secret)
+    {
+        var path = Path.Combine(_dir, $"singbox-{Guid.NewGuid():N}.json");
+        File.WriteAllText(path, $$"""
+            {
+              "dns": {
+                "servers": [
+                  { "tag": "remote", "type": "https", "server": "1.1.1.2", "path": "/dns-query" },
+                  { "tag": "remote-spare", "type": "https", "server": "8.8.4.4", "path": "/dns-query" }
+                ]
+              },
+              "experimental": {
+                "clash_api": {
+                  "external_controller": "127.0.0.1:{{clashPort}}",
+                  "secret": "{{secret}}"
+                }
+              }
+            }
+            """);
+        return path;
+    }
+
+    private static MockHttpServer StartClashMock(string secret, Action? onDeleteConnections = null) =>
+        new((requestLine, headers) =>
+        {
+            if (!headers.Contains($"Authorization: Bearer {secret}", StringComparison.Ordinal))
+                return "HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+
+            if (requestLine.StartsWith("GET /version ", StringComparison.Ordinal))
+                return "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 18\r\nConnection: close\r\n\r\n{\"version\":\"1.14\"}";
+
+            if (requestLine.StartsWith("GET /configs ", StringComparison.Ordinal))
+                return "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 15\r\nConnection: close\r\n\r\n{\"mode\":\"Rule\"}";
+
+            if (requestLine.StartsWith("DELETE /connections ", StringComparison.Ordinal))
+            {
+                onDeleteConnections?.Invoke();
+                return "HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n";
+            }
+
+            return "HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n";
+        });
+
+    private static async Task<ServiceState> WaitForStateAsync(string statePath, Func<ServiceState, bool> condition, string what)
+    {
+        var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(15);
+
+        while (DateTime.UtcNow < deadline)
+        {
+            if (SupervisorState.Load(statePath)?.Services.FirstOrDefault() is { } state && condition(state))
+                return state;
+
+            await Task.Delay(30);
+        }
+
+        throw new TimeoutException($"не дождались: {what}");
+    }
+
+    private static async Task WaitUntilAsync(Func<bool> condition, string what)
+    {
+        var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(10);
+
+        while (DateTime.UtcNow < deadline)
+        {
+            if (condition())
+                return;
+
+            await Task.Delay(25);
+        }
+
+        throw new TimeoutException($"не дождались: {what}");
+    }
+
+    private sealed class ResumeFakeService : SupervisedService
+    {
+        private volatile int _answer = (int)ServiceCheck.Healthy;
+
+        public ServiceCheck Answer
+        {
+            get => (ServiceCheck)_answer;
+            set => _answer = (int)value;
+        }
+
+        public int Checks;
+        public int ResumeCalls;
+
+        public override string Name => "проба-сна";
+
+        public override IReadOnlyList<string> EngineProcessNames => [];
+
+        public override string? ValidatePrerequisites() => null;
+
+        public override Task<ServiceCheck> CheckFunctionalAsync(CancellationToken cancellationToken)
+        {
+            Interlocked.Increment(ref Checks);
+            return Task.FromResult(Answer);
+        }
+
+        public override Task OnSystemResumeAsync(CancellationToken cancellationToken)
+        {
+            Interlocked.Increment(ref ResumeCalls);
+            return Task.CompletedTask;
+        }
+
+        protected override ProcessStartInfo BuildStartInfo() => new("ping.exe")
+        {
+            ArgumentList = { "-n", "600", "127.0.0.1" },
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            UseShellExecute = false,
+            CreateNoWindow = true,
+        };
+    }
+
+    private sealed class MockHttpServer : IAsyncDisposable
+    {
+        private readonly TcpListener _listener;
+        private readonly CancellationTokenSource _stop = new();
+        private readonly Task _loop;
+
+        public int Port { get; }
+
+        public MockHttpServer(Func<string, string, string> respond)
+        {
+            _listener = new TcpListener(IPAddress.Loopback, 0);
+            _listener.Start();
+            Port = ((IPEndPoint)_listener.LocalEndpoint).Port;
+
+            _loop = Task.Run(async () =>
+            {
+                while (!_stop.IsCancellationRequested)
+                {
+                    try
+                    {
+                        using var client = await _listener.AcceptTcpClientAsync(_stop.Token);
+                        using var stream = client.GetStream();
+                        var buffer = new byte[4096];
+                        int read = await stream.ReadAsync(buffer, _stop.Token);
+                        if (read <= 0)
+                            continue;
+
+                        var text = Encoding.ASCII.GetString(buffer, 0, read);
+                        var firstEnd = text.IndexOf("\r\n", StringComparison.Ordinal);
+                        var firstLine = firstEnd >= 0 ? text[..firstEnd] : text;
+                        var reply = Encoding.ASCII.GetBytes(respond(firstLine, text));
+                        await stream.WriteAsync(reply, _stop.Token);
+                    }
+                    catch (Exception)
+                    {
+                        break;
+                    }
+                }
+            });
+        }
+
+        public async ValueTask DisposeAsync()
+        {
+            _stop.Cancel();
+            _listener.Stop();
+            try { await _loop.WaitAsync(TimeSpan.FromSeconds(1)); }
+            catch (Exception) { }
+            _stop.Dispose();
+        }
+    }
+}
