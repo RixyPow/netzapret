@@ -1134,6 +1134,66 @@ public static class HostsEditor
     }
 
     /// <summary>
+    /// Действующие имена из файла hosts вне блока NetZapret (включая вложенные чужие блоки),
+    /// указывающие на реальные не-loopback адреса (исключая 127.x / ::1 / 0.0.0.0 / ::).
+    /// </summary>
+    /// <remarks>
+    /// Нужно диагностике (отчёт NZ-2247AF, 11.12): чужие строки в hosts для Discord / YouTube
+    /// попадают в <c>desync-exclude.txt</c> и молча выводят сервисы из-под десинка.
+    /// </remarks>
+    public static IReadOnlyList<string> ForeignHostNames(string? path = null)
+    {
+        var target = path ?? HostsFile.DefaultPath;
+
+        if (!File.Exists(target))
+            return [];
+
+        return ForeignHostNamesFromLines(File.ReadAllLines(target));
+    }
+
+    internal static IReadOnlyList<string> ForeignHostNamesFromLines(IReadOnlyList<string> lines)
+    {
+        var (start, end) = FindBlock(lines);
+        var nested = start >= 0 ? NestedLines(lines, start, end) : [];
+
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var result = new List<string>();
+
+        foreach (var entry in ParseLines(lines))
+        {
+            if (!entry.Enabled)
+                continue;
+
+            bool inOwnBlock = start >= 0 && entry.Line > start && entry.Line < end && !nested.Contains(entry.Line);
+            if (inOwnBlock)
+                continue;
+
+            if (!IPAddress.TryParse(entry.Address, out var ip)
+                || IPAddress.IsLoopback(ip)
+                || ip.Equals(IPAddress.Any)
+                || ip.Equals(IPAddress.IPv6Any))
+            {
+                continue;
+            }
+
+            foreach (var name in entry.Names)
+            {
+                if (name.Length == 0
+                    || !name.Contains('.')
+                    || name.Equals("localhost", StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+
+                if (seen.Add(name))
+                    result.Add(name);
+            }
+        }
+
+        return result;
+    }
+
+    /// <summary>
     /// Наши прибитые имена, лежащие под зонами, — те, что перебьют маршрут.
     /// </summary>
     /// <remarks>

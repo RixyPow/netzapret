@@ -1,5 +1,6 @@
 using System.Net;
 using NetZapret.Core;
+using NetZapret.Core.Diagnostics;
 using NetZapret.Proxy;
 using NetZapret.Supervisor;
 using Xunit;
@@ -210,5 +211,121 @@ public sealed class ReportDiagnosticsTests
         var path = ProcessSnapshot.TryGetExecutablePath(Environment.ProcessId);
         Assert.False(string.IsNullOrWhiteSpace(path));
         Assert.True(File.Exists(path));
+    }
+
+    [Fact]
+    public void ForeignHostNamesFromLines_extracts_foreign_entries_and_ignores_own_loopback_and_sinkhole()
+    {
+        string[] lines =
+        [
+            "# >>> netzapret begin >>>",
+            "149.154.167.220 telegram.org",
+            "# >>> zapret-gui begin >>>",
+            "162.159.138.232 discord.com",
+            "# <<< zapret-gui end <<<",
+            "# <<< netzapret end <<<",
+            "127.0.0.1 localhost",
+            "0.0.0.0 ads.example.com",
+            "::1 ipv6.local.test",
+            "# 142.251.154.13 commented.ytimg.com",
+            "162.159.138.232 cdn.discordapp.com",
+            "142.251.154.13 i.ytimg.com",
+        ];
+
+        var foreign = HostsEditor.ForeignHostNamesFromLines(lines);
+
+        Assert.Contains("discord.com", foreign);
+        Assert.Contains("cdn.discordapp.com", foreign);
+        Assert.Contains("i.ytimg.com", foreign);
+        Assert.DoesNotContain("telegram.org", foreign);
+        Assert.DoesNotContain("localhost", foreign);
+        Assert.DoesNotContain("ads.example.com", foreign);
+        Assert.DoesNotContain("ipv6.local.test", foreign);
+        Assert.DoesNotContain("commented.ytimg.com", foreign);
+    }
+
+    [Fact]
+    public void Doctor_CheckForeignHosts_warns_when_foreign_hosts_override_active_desync_rules()
+    {
+        var ruleSet = new NetZapret.Core.Rules.RuleSet
+        {
+            Operating = NetZapret.Core.Rules.OperatingMode.DesyncOnly,
+            DefaultMode = NetZapret.Core.Rules.RoutingMode.Desync,
+            Rules =
+            [
+                new NetZapret.Core.Rules.RoutingRule
+                {
+                    Match = NetZapret.Core.Rules.MatchKind.Domain,
+                    Value = "discord.com",
+                    Mode = NetZapret.Core.Rules.RoutingMode.Desync,
+                    Source = NetZapret.Core.Rules.RuleSource.Base,
+                },
+                new NetZapret.Core.Rules.RoutingRule
+                {
+                    Match = NetZapret.Core.Rules.MatchKind.Domain,
+                    Value = "*.ytimg.com",
+                    Mode = NetZapret.Core.Rules.RoutingMode.Desync,
+                    Source = NetZapret.Core.Rules.RuleSource.Base,
+                },
+                new NetZapret.Core.Rules.RoutingRule
+                {
+                    Match = NetZapret.Core.Rules.MatchKind.Domain,
+                    Value = "steampowered.com",
+                    Mode = NetZapret.Core.Rules.RoutingMode.Direct,
+                    Source = NetZapret.Core.Rules.RuleSource.Base,
+                },
+            ],
+        };
+        foreach (var r in ruleSet.Rules)
+            r.Compile();
+        var engine = new NetZapret.Core.Rules.RuleEngine(ruleSet);
+        var settings = new AppSettings { DesyncEnabled = true, TunnelEnabled = false };
+
+        var warn = Doctor.CheckForeignHosts(
+            settings,
+            engine,
+            ["discord.com", "i.ytimg.com", "steampowered.com", "unrelated.example.org"],
+            new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "telegram.org" });
+
+        Assert.NotNull(warn);
+        Assert.Equal(DoctorLevel.Warn, warn.Level);
+        Assert.Contains("discord.com", warn.Text);
+        Assert.Contains("i.ytimg.com", warn.Text);
+        Assert.DoesNotContain("steampowered.com", warn.Text);
+        Assert.DoesNotContain("unrelated.example.org", warn.Text);
+
+        // Если имя уже прибито в нашем блоке или десинк выключен — лишней оговорки нет.
+        var coveredByOwn = Doctor.CheckForeignHosts(
+            settings,
+            engine,
+            ["discord.com"],
+            new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "discord.com" });
+        Assert.Null(coveredByOwn);
+
+        var desyncOff = Doctor.CheckForeignHosts(
+            new AppSettings { DesyncEnabled = false, TunnelEnabled = true },
+            engine,
+            ["discord.com"],
+            new HashSet<string>(StringComparer.OrdinalIgnoreCase));
+        Assert.Null(desyncOff);
+    }
+
+    [Fact]
+    public void EphemeralProcesses_tracks_registered_probe_pids()
+    {
+        const int fakePid = 999_881;
+        try
+        {
+            Assert.False(EphemeralProcesses.IsRegistered(fakePid));
+            EphemeralProcesses.Register(fakePid);
+            Assert.True(EphemeralProcesses.IsRegistered(fakePid));
+            Assert.Contains(fakePid, EphemeralProcesses.Snapshot());
+        }
+        finally
+        {
+            EphemeralProcesses.Unregister(fakePid);
+        }
+
+        Assert.False(EphemeralProcesses.IsRegistered(fakePid));
     }
 }

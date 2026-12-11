@@ -111,7 +111,7 @@ public static class OtherVpnScan
 
         foreach (var p in all)
         {
-            if (ours.Contains(p.Id))
+            if (ours.Contains(p.Id) || EphemeralProcesses.IsRegistered(p.Id))
                 continue;
 
             if (!KnownByProcess.TryGetValue(p.Name, out var info))

@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Net.Sockets;
+using NetZapret.Core.Diagnostics;
 
 namespace NetZapret.Proxy;
 
@@ -23,6 +24,7 @@ public sealed class SingBoxRunner : IAsyncDisposable
     private readonly string _executablePath;
     private readonly string _configPath;
     private Process? _process;
+    private int? _registeredPid;
     private bool _disposed;
 
     public SingBoxRunner(string executablePath, string configPath)
@@ -64,6 +66,9 @@ public sealed class SingBoxRunner : IAsyncDisposable
 
         _process = Process.Start(startInfo)
             ?? throw new InvalidOperationException($"Не удалось запустить {_executablePath}.");
+
+        _registeredPid = _process.Id;
+        EphemeralProcesses.Register(_registeredPid.Value);
 
         return await WaitForPortAsync(readinessPort, timeout, cancellationToken).ConfigureAwait(false);
     }
@@ -110,7 +115,10 @@ public sealed class SingBoxRunner : IAsyncDisposable
     public async Task StopAsync(TimeSpan timeout, CancellationToken cancellationToken)
     {
         if (_process is null || _process.HasExited)
+        {
+            UnregisterProcess();
             return;
+        }
 
         // sing-box не обрабатывает сигналы в Windows-консоли без своего окна,
         // поэтому завершаем принудительно. Состояние он на диске не держит,
@@ -124,6 +132,19 @@ public sealed class SingBoxRunner : IAsyncDisposable
         {
             // Процесс мог завершиться сам между проверкой и вызовом.
         }
+        finally
+        {
+            UnregisterProcess();
+        }
+    }
+
+    private void UnregisterProcess()
+    {
+        if (_registeredPid is { } pid)
+        {
+            _registeredPid = null;
+            EphemeralProcesses.Unregister(pid);
+        }
     }
 
     public async ValueTask DisposeAsync()
@@ -134,6 +155,7 @@ public sealed class SingBoxRunner : IAsyncDisposable
         _disposed = true;
 
         await StopAsync(TimeSpan.FromSeconds(5), CancellationToken.None).ConfigureAwait(false);
+        UnregisterProcess();
         _process?.Dispose();
         _process = null;
     }

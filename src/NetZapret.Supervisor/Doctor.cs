@@ -1,6 +1,7 @@
 using System.Security.Principal;
 using System.Text;
 using NetZapret.Core;
+using NetZapret.Core.Connections;
 using NetZapret.Core.Diagnostics;
 using NetZapret.Core.Mods;
 using NetZapret.Core.Rules;
@@ -784,11 +785,15 @@ public static class Doctor
             }
             else
             {
-                int pins = HostsEditor.Pins().Count;
+                var ownPins = HostsEditor.Pins();
+                int pins = ownPins.Count;
 
                 lines.Add(pins == 0
                     ? Ok("Прибитых имён нет.")
                     : Ok($"Прибито имён: {pins}."));
+
+                if (CheckForeignHosts(settings, context.ExpandedEngine, HostsEditor.ForeignHostNames(), ownPins.Keys.ToHashSet(StringComparer.OrdinalIgnoreCase)) is { } foreignWarn)
+                    lines.Add(foreignWarn);
             }
         }
         catch (Exception ex)
@@ -806,6 +811,52 @@ public static class Doctor
         }
 
         return lines;
+    }
+
+    /// <summary>
+    /// Предупреждает, если в hosts вне блока NetZapret прибиты домены из активных правил десинка
+    /// (отчёт NZ-2247AF, 11.12): такие имена автоматически попадают в <c>desync-exclude.txt</c>
+    /// и молча идут мимо десинка.
+    /// </summary>
+    internal static DoctorCheck? CheckForeignHosts(
+        AppSettings settings,
+        RuleEngine? engine,
+        IReadOnlyCollection<string> foreignNames,
+        IReadOnlySet<string> ownPins)
+    {
+        if (!settings.NeedsDesync || engine is null || foreignNames.Count == 0)
+            return null;
+
+        var matched = new List<string>();
+        var now = DateTimeOffset.UtcNow;
+
+        foreach (var name in foreignNames)
+        {
+            if (ownPins.Contains(name))
+                continue;
+
+            var decision = engine.Evaluate(new ConnectionEvent
+            {
+                Timestamp = now,
+                Protocol = ProtocolKind.Tcp,
+                Hostname = name,
+                RemotePort = 443,
+            });
+
+            if (decision.Rule is not null && decision.Mode == RoutingMode.Desync)
+                matched.Add(name);
+        }
+
+        if (matched.Count == 0)
+            return null;
+
+        const int show = 5;
+        var sample = string.Join(", ", matched.Take(show));
+        var more = matched.Count > show ? $" и ещё {matched.Count - show}" : string.Empty;
+
+        return Warn($"В hosts вне блока NetZapret прибиты имена из правил десинка ({sample}{more}). "
+            + "NetZapret выводит прибитые в hosts имена из-под десинка — если эти сайты или медиа не грузятся, "
+            + "удалите чужие записи из hosts и перезапустите движки.");
     }
 
     private static IReadOnlyList<DoctorCheck> Browsers()
@@ -903,6 +954,11 @@ public static class Doctor
             foreach (var p in ProcessSnapshot.List())
             {
                 if (!watched.Contains(p.Name))
+                    continue;
+
+                // Временные пробные sing-box (ProxyProbe / TunnelReach) работают без TUN-адаптера
+                // и сами завершаются по окончании пробы — не считаем их осиротевшими движками (NZ-FB8EB5, 12.12).
+                if (EphemeralProcesses.IsRegistered(p.Id))
                     continue;
 
                 if (p.Name.Equals("sing-box", StringComparison.OrdinalIgnoreCase))
