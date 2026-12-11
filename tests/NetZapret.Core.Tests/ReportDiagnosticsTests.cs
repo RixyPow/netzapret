@@ -158,4 +158,57 @@ public sealed class ReportDiagnosticsTests
         Assert.Equal("5 ч 4 мин", SupportReport.FormatUptime(new TimeSpan(0, 5, 4, 0)));
         Assert.Equal("12 мин", SupportReport.FormatUptime(new TimeSpan(0, 0, 12, 0)));
     }
+
+    [Theory]
+    [InlineData("dnscrypt-proxy", @"C:\Program Files\Simple DNSCrypt\dnscrypt-proxy.exe", @"D:\NetZapret", true)]
+    [InlineData("dnscrypt-proxy", null, @"D:\NetZapret", true)]
+    [InlineData("dnscrypt-proxy", @"D:\NetZapret\engines\dnscrypt-proxy\dnscrypt-proxy.exe", @"D:\NetZapret", false)]
+    [InlineData("sing-box", @"C:\Other\sing-box.exe", @"D:\NetZapret", false)]
+    [InlineData("winws2", null, @"D:\NetZapret", false)]
+    public void IsForeignDnscrypt_distinguishes_external_dnscrypt_from_own(
+        string name,
+        string? exePath,
+        string installRoot,
+        bool expectedForeign)
+    {
+        Assert.Equal(expectedForeign, Doctor.IsForeignDnscrypt(name, exePath, installRoot));
+    }
+
+    [Theory]
+    [InlineData("cannot bind 127.0.0.1:1443: os error 10048", 1443)]
+    [InlineData("listen tcp 0.0.0.0:1080: bind: address already in use", 1080)]
+    [InlineData("cannot bind [::1]:1443: address already in use", 1443)]
+    [InlineData("unrelated error without port", null)]
+    public void TryExtractBindPort_extracts_local_port(string line, int? expected) =>
+        Assert.Equal(expected, EngineErrors.TryExtractBindPort(line));
+
+    [Fact]
+    public void DiagnoseAuxService_marks_port_inuse_permanent_and_names_occupier()
+    {
+        const string fatal = "cannot bind 127.0.0.1:1443: Only one usage of each socket address (os error 10048)";
+
+        var named = EngineErrors.DiagnoseAuxService(
+            TgWsProxyService.ServiceName, 1, fatal, "TgWsProxy_windows (PID 11188)");
+
+        Assert.NotNull(named);
+        Assert.Equal("NZ-PORT-INUSE", named.Code);
+        Assert.True(named.Permanent);
+        Assert.Contains("TgWsProxy_windows (PID 11188)", named.Advice);
+
+        var generic = EngineErrors.DiagnoseAuxService(TgWsProxyService.ServiceName, 1, fatal);
+        Assert.NotNull(generic);
+        Assert.True(generic.Permanent);
+        Assert.Contains("другой программой", generic.Advice);
+    }
+
+    [Fact]
+    public void TryGetExecutablePath_resolves_current_process_on_windows()
+    {
+        if (!OperatingSystem.IsWindows())
+            return;
+
+        var path = ProcessSnapshot.TryGetExecutablePath(Environment.ProcessId);
+        Assert.False(string.IsNullOrWhiteSpace(path));
+        Assert.True(File.Exists(path));
+    }
 }

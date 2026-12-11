@@ -235,8 +235,28 @@ public static class EngineErrors
         return null;
     }
 
+    private static readonly Regex BindPortInLine = new(
+        @"(?:bind|listen(?:\s+\w+)?)\s+(?:\[[^\]]+\]|[\d\.]+|localhost|\*):(?<port>\d{1,5})\b",
+        RegexOptions.Compiled | RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+
+    /// <summary>Извлекает локальный порт из строки ошибки вроде <c>cannot bind 127.0.0.1:1443</c>.</summary>
+    public static int? TryExtractBindPort(string? line)
+    {
+        if (string.IsNullOrWhiteSpace(line))
+            return null;
+
+        var m = BindPortInLine.Match(line);
+        return m.Success && int.TryParse(m.Groups["port"].Value, out int port) && port is > 0 and <= 65535
+            ? port
+            : null;
+    }
+
     /// <summary>Распознаёт общие причины выхода прочих служб (dnscrypt, tg-ws-proxy, моды).</summary>
-    public static EngineErrorMatch? DiagnoseAuxService(string serviceName, int exitCode, string? fatal)
+    public static EngineErrorMatch? DiagnoseAuxService(
+        string serviceName,
+        int exitCode,
+        string? fatal,
+        string? portOccupier = null)
     {
         if (DiagnoseSystemExit(exitCode) is { } system)
             return system;
@@ -246,11 +266,15 @@ public static class EngineErrors
 
         if (!IsOutboundSocketError(fatal) && ContainsAny(fatal, "address already in use", "Only one usage of each socket address", "os error 10048"))
         {
+            var advice = !string.IsNullOrWhiteSpace(portOccupier)
+                ? $"порт службы {serviceName} занят программой {portOccupier} — закройте её или смените порт в настройках"
+                : $"порт службы {serviceName} занят другой программой — освободите порт или смените его в настройках";
+
             return new EngineErrorMatch(
                 "NZ-PORT-INUSE",
                 $"{serviceName}: локальный порт уже занят (WSAEADDRINUSE)",
-                $"порт службы {serviceName} занят другой программой — освободите порт или смените его в настройках",
-                Permanent: false);
+                advice,
+                Permanent: true);
         }
 
         if (ContainsAny(fatal, "forbidden by its access permissions", "os error 10013"))

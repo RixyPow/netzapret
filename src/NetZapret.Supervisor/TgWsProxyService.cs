@@ -110,6 +110,17 @@ public sealed class TgWsProxyService : SupervisedService
 
     protected override void ForgetRunState() => _listening = false;
 
+    protected override EngineErrorMatch? DiagnoseExit(int exitCode, string? fatal)
+    {
+        var match = EngineErrors.DiagnoseAuxService(Name, exitCode, fatal);
+        if (match?.Code != "NZ-PORT-INUSE")
+            return match;
+
+        int busyPort = EngineErrors.TryExtractBindPort(fatal) ?? _port;
+        var occupier = NetworkSnapshot.DescribePortOccupier(busyPort);
+        return occupier is null ? match : EngineErrors.DiagnoseAuxService(Name, exitCode, fatal, occupier);
+    }
+
     public override Task<ServiceCheck> CheckFunctionalAsync(CancellationToken cancellationToken) =>
         Task.FromResult(WinwsService.Ready(IsProcessAlive, _listening, StartedAt, DateTimeOffset.Now)
             ? ServiceCheck.Healthy

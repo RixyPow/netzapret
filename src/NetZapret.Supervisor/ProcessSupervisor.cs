@@ -144,11 +144,22 @@ public sealed class ProcessSupervisor
         var names = services.SelectMany(s => s.EngineProcessNames).Distinct(StringComparer.OrdinalIgnoreCase);
         var found = new List<Process>();
 
+        var installRoot = Directory.GetCurrentDirectory();
+
         foreach (var name in names)
         {
             try
             {
-                found.AddRange(Process.GetProcessesByName(name));
+                foreach (var proc in Process.GetProcessesByName(name))
+                {
+                    if (Doctor.IsForeignDnscrypt(name, ProcessSnapshot.TryGetExecutablePath(proc.Id), installRoot))
+                    {
+                        proc.Dispose();
+                        continue;
+                    }
+
+                    found.Add(proc);
+                }
             }
             catch (Exception)
             {
@@ -372,7 +383,7 @@ public sealed class ProcessSupervisor
         {
             _nextRestartAt.Remove(service.Name);
             SetHealth(service, ServiceHealth.Faulted);
-            Log($"{service.Name}: драйвер заблокирован системой — повторные перезапуски не помогут, сдаюсь");
+            Log(PermanentFailureLogMessage(service));
             return;
         }
 
@@ -519,7 +530,7 @@ public sealed class ProcessSupervisor
         {
             _nextRestartAt.Remove(service.Name);
             SetHealth(service, ServiceHealth.Faulted);
-            Log($"{service.Name}: драйвер заблокирован системой — повторные перезапуски не помогут, сдаюсь");
+            Log(PermanentFailureLogMessage(service));
             return;
         }
 
@@ -745,6 +756,11 @@ public sealed class ProcessSupervisor
             toCancel.TrySetCanceled();
         }
     }
+
+    private static string PermanentFailureLogMessage(SupervisedService service) =>
+        service.LastErrorCode is { } code && code.StartsWith("NZ-PORT-", StringComparison.OrdinalIgnoreCase)
+            ? $"{service.Name}: порт занят или недоступен ({code}) — повторные перезапуски не помогут, сдаюсь"
+            : $"{service.Name}: драйвер заблокирован системой — повторные перезапуски не помогут, сдаюсь";
 
     private const uint SemFailCriticalErrors = 0x0001;
     private const uint SemNoGpFaultErrorBox = 0x0002;

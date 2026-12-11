@@ -645,6 +645,39 @@ public static class NetworkSnapshot
             });
     }
 
+    /// <summary>
+    /// Возвращает имя и PID процесса, слушающего указанный локальный TCP-порт (кроме <paramref name="ignorePids"/>),
+    /// например <c>TgWsProxy_windows (PID 11188)</c>; <c>null</c>, если порт свободен или не прочитался.
+    /// </summary>
+    public static string? DescribePortOccupier(int port, IReadOnlySet<int>? ignorePids = null)
+    {
+        if (!OperatingSystem.IsWindows() || port is <= 0 or > 65535)
+            return null;
+
+        try
+        {
+            var watch = new HashSet<int> { port };
+            var entries = new List<(int Port, string Bind, int Pid)>();
+            ReadTcpListeners(AfInet, watch, entries);
+            ReadTcpListeners(AfInet6, watch, entries);
+
+            foreach (var entry in entries)
+            {
+                if (entry.Pid <= 0 || ignorePids?.Contains(entry.Pid) == true)
+                    continue;
+
+                var name = ProcessNameOf(entry.Pid);
+                return $"{name} (PID {entry.Pid})";
+            }
+
+            return null;
+        }
+        catch (Exception)
+        {
+            return null;
+        }
+    }
+
     private static void ReadTcpListeners(int family, IReadOnlySet<int> watchPorts, List<(int Port, string Bind, int Pid)> into)
     {
         const int TcpTableOwnerPidListener = 3;

@@ -453,12 +453,19 @@ public static class Doctor
             ? holder.Services.FirstOrDefault(s => s.Name == TgWsProxyService.ServiceName)
             : null;
 
-    private static DoctorCheck Running(ServiceState service, AppSettings settings) => service.Health switch
+    private static DoctorCheck Running(ServiceState service, AppSettings settings)
     {
-        ServiceHealth.Healthy => Ok($"Работает на 127.0.0.1:{settings.TelegramProxyPort}."),
-        _ => Warn($"127.0.0.1:{settings.TelegramProxyPort}: {EngineHealth.Status(service)}. "
-            + @"Частая причина — порт занят другим tg-ws-proxy; журнал — runtime\tg-ws-proxy.log."),
-    };
+        if (service.Health == ServiceHealth.Healthy)
+            return Ok($"Работает на 127.0.0.1:{settings.TelegramProxyPort}.");
+
+        var ours = service.ProcessId is { } pid ? new HashSet<int> { pid } : null;
+        var occupier = NetworkSnapshot.DescribePortOccupier(settings.TelegramProxyPort, ours);
+        var hint = occupier is not null
+            ? $@"Порт занят программой {occupier} — закройте её или смените порт на вкладке «TG Proxy»; журнал — runtime\tg-ws-proxy.log."
+            : @"Частая причина — порт занят другим tg-ws-proxy; журнал — runtime\tg-ws-proxy.log.";
+
+        return Warn($"127.0.0.1:{settings.TelegramProxyPort}: {EngineHealth.Status(service)}. {hint}");
+    }
 
     private static IReadOnlyList<DoctorCheck> Engines()
     {
@@ -888,6 +895,7 @@ public static class Doctor
 
             var strays = new List<string>();
             bool anySingBox = false;
+            var installRoot = Directory.GetCurrentDirectory();
             var watched = new HashSet<string>(
                 ["sing-box", "winws2", "winws", "dnscrypt-proxy", "tg-ws-proxy"],
                 StringComparer.OrdinalIgnoreCase);
@@ -900,8 +908,15 @@ public static class Doctor
                 if (p.Name.Equals("sing-box", StringComparison.OrdinalIgnoreCase))
                     anySingBox = true;
 
-                if (!ours.Contains(p.Id))
-                    strays.Add($"{p.Name} (PID {p.Id})");
+                if (ours.Contains(p.Id))
+                    continue;
+
+                // Чужой системный dnscrypt-proxy (например Simple DNSCrypt на 127.0.2.1 — отчёт NZ-CC6434)
+                // не держит ни TUN, ни WinDivert и не является осиротевшим движком NetZapret.
+                if (IsForeignDnscrypt(p.Name, ProcessSnapshot.TryGetExecutablePath(p.Id), installRoot))
+                    continue;
+
+                strays.Add($"{p.Name} (PID {p.Id})");
             }
 
             if (strays.Count == 0)
@@ -930,6 +945,34 @@ public static class Doctor
         catch (Exception ex)
         {
             return [Warn("Процессы не перечисляются: " + ex.GetBaseException().Message)];
+        }
+    }
+
+    /// <summary>
+    /// Является ли процесс <c>dnscrypt-proxy</c> чужой системной установкой вне папки NetZapret
+    /// (например Simple DNSCrypt — отчёт NZ-CC6434, 11.12).
+    /// </summary>
+    internal static bool IsForeignDnscrypt(string processName, string? executablePath, string installRoot)
+    {
+        if (!processName.Equals("dnscrypt-proxy", StringComparison.OrdinalIgnoreCase))
+            return false;
+
+        // Если путь не читается (служба от SYSTEM без прав доступа) — наш dnscrypt-proxy
+        // запускается от имени пользователя/админа вместе с надзором, не как системная служба.
+        if (string.IsNullOrWhiteSpace(executablePath))
+            return true;
+
+        try
+        {
+            var fullExe = Path.GetFullPath(executablePath);
+            var fullRoot = Path.GetFullPath(installRoot)
+                .TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)
+                + Path.DirectorySeparatorChar;
+            return !fullExe.StartsWith(fullRoot, StringComparison.OrdinalIgnoreCase);
+        }
+        catch (Exception)
+        {
+            return true;
         }
     }
 

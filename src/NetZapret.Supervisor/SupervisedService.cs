@@ -548,7 +548,8 @@ public abstract class SupervisedService : IDisposable
     protected virtual string? Advice(int exitCode, string? fatal) => null;
 
     /// <summary>Повторять ли старт до <see cref="SupervisorOptions.MaxRestarts"/> или остановиться раньше.</summary>
-    protected virtual bool IsPermanentStartFailure(int exitCode, string? fatal) => false;
+    protected virtual bool IsPermanentStartFailure(int exitCode, string? fatal) =>
+        DiagnoseExit(exitCode, fatal)?.Permanent == true;
 
     /// <summary>Полный разбор кода выхода и строки отказа в едином справочнике <see cref="EngineErrors"/>.</summary>
     protected virtual EngineErrorMatch? DiagnoseExit(int exitCode, string? fatal) =>
