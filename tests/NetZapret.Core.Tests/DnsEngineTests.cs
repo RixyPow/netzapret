@@ -155,4 +155,24 @@ public sealed class DnsEngineTests
         Assert.True(StateWith("winws2", "sing-box").EngineAnswersDns());
         Assert.False(StateWith("winws2").EngineAnswersDns());
     }
+
+    /// <summary>
+    /// Отчёты NZ-6EA3DF, NZ-244BE4 (11.12): при блокировке DoH/443 движок без туннеля
+    /// должен иметь запасную ступень TCP/53 к тому же резолверу, а не сразу падать в DnsDown.
+    /// </summary>
+    [Fact]
+    public void Dns_engine_includes_tcp_fallback_step_for_doh_ip_resolvers()
+    {
+        var dns = Compile()["dns"]!;
+        var tcp = dns["servers"]!.AsArray().SingleOrDefault(s => (string?)s!["tag"] == SingBoxOptions.DnsTcpTag);
+
+        Assert.NotNull(tcp);
+        Assert.Equal("tcp", (string?)tcp!["type"]);
+        Assert.Equal("8.8.4.4", (string?)tcp["server"]);
+
+        var rules = dns["rules"]!.AsArray();
+        Assert.Contains(rules, r =>
+            (string?)r!["clash_mode"] == SingBoxOptions.DnsTcpMode
+            && (string?)r["server"] == SingBoxOptions.DnsTcpTag);
+    }
 }

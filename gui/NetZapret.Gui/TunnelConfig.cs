@@ -366,6 +366,8 @@ internal static class TunnelConfig
                     && modDns.Active is not { IsLoopback: true } && settings.DnsVia == DnsRoute.Tunnel,
                 DnsViaAuto = !settings.UseRouterDns && settings.DnsCryptActive is null
                     && modDns.Active is not { IsLoopback: true } && settings.DnsVia == DnsRoute.Auto,
+                DnsTcpFallback = !settings.UseRouterDns && settings.DnsCryptActive is null
+                    && modDns.Active is not { IsLoopback: true } && settings.DnsVia == DnsRoute.Direct,
 
                 // Выбранный резолвер замолчит — надзор переведёт имена на запасной
                 // (25.10: умер Comss DNS, и при «напрямую» висело всё).

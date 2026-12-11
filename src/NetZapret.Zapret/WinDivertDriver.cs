@@ -113,7 +113,8 @@ public static class WinDivertDriver
         IReadOnlyList<Core.Diagnostics.OtherBypass>? nearby = null,
         bool driverFilePresent = false,
         Core.Diagnostics.VanguardState? vanguard = null,
-        bool? fromDriver = null)
+        bool? fromDriver = null,
+        bool afterDriverReset = false)
     {
         // Малые коды Win32 (2, 5, 87) пересекаются с обычными кодами выхода CLI-программ:
         // если winws2 не печатал «windivert: … error», не приписываем отказ драйверу.
@@ -255,6 +256,17 @@ public static class WinDivertDriver
                     "Windows не дала драйверу перехвата WinDivert открыть фильтр: прежний объект WFP остался "
                         + "занят в драйвере Monkey, рядом обнаружен Riot Vanguard. Античит может не давать "
                         + "выгрузить или заново открыть драйвер: нужна полная перезагрузка компьютера "
+                        + "(именно «Перезагрузка», не «Завершение работы»)",
+                    Permanent: true);
+            }
+
+            if (afterDriverReset)
+            {
+                return new WinDivertDiagnosis(
+                    "NZ-WD-WFP-INUSE",
+                    "WinDivert: подсистема WFP / BFE занята даже после выгрузки драйвера (0x8032000A/09)",
+                    "драйвер Monkey был выгружен, но Windows (подсистема WFP / служба BFE) всё равно не даёт "
+                        + "открыть фильтр — повторные запуски не помогут. Нужна полная перезагрузка компьютера "
                         + "(именно «Перезагрузка», не «Завершение работы»)",
                     Permanent: true);
             }

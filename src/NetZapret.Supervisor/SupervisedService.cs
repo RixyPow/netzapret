@@ -913,10 +913,12 @@ public sealed class SingBoxService : SupervisedService
     private bool DnsNeedsTunnel => !_directDnsOk && !_directTcpOk && !_spareOk;
 
     /// <summary>
-    /// Следит ли надзор за резолвером: при «авто» — всегда, при «напрямую» —
-    /// когда в конфиге есть запасной (с 25.10).
+    /// Следит ли надзор за резолвером: при «авто» — всегда, при «напрямую» и в DNS-движке —
+    /// когда в конфиге есть запасной резолвер или ступень TCP/53.
     /// </summary>
-    private bool DnsWatched => _dnsViaAuto || (_directDns ??= DnsUpstream.FromConfig(_configPath))?.Spare is not null;
+    private bool DnsWatched => _dnsViaAuto
+        || (_directDns ??= DnsUpstream.FromConfig(_configPath)) is { } upstream
+            && (upstream.Spare is not null || upstream.TcpFallback);
 
     /// <summary>
     /// Проверяет, отвечает ли резолвер движка напрямую, мимо туннеля, и, если
@@ -3080,6 +3082,14 @@ public sealed class WinwsService : SupervisedService
     /// <summary>Пауза после выгрузки драйвера, чтобы BFE/WFP освободил callout.</summary>
     internal TimeSpan UnloadSettleDelay { get; init; } = TimeSpan.FromMilliseconds(800);
 
+    /// <summary>
+    /// В этом сеансе надзора драйвер Monkey уже выгружался из-за <c>0x8032000A/09</c>:
+    /// если повторный запуск winws2 всё равно вернул <c>0x8032000A</c>, залипла сама
+    /// подсистема WFP/BFE в Windows (отчёты NZ-828EA1, NZ-928E9F 12.12) — дальнейшие
+    /// выгрузки и рестарты бесполезны.
+    /// </summary>
+    private bool _afterDriverReset;
+
     public WinwsService(string executablePath, IReadOnlyList<string> arguments, string workingDirectory)
     {
         _executablePath = executablePath;
@@ -3181,6 +3191,12 @@ public sealed class WinwsService : SupervisedService
         repairs == 0
         && exitCode is Zapret.WinDivertDriver.FilterInUse or Zapret.WinDivertDriver.FilterAlreadyExists;
 
+    protected override Task OnReadyAsync(CancellationToken cancellationToken)
+    {
+        _afterDriverReset = false;
+        return base.OnReadyAsync(cancellationToken);
+    }
+
     /// <summary>
     /// При отказе с FWP_E_IN_USE / FWP_E_ALREADY_EXISTS (issue #105, 09.12)
     /// один раз пробует выгрузить наш зависший драйвер Monkey (не трогая чужие)
@@ -3189,7 +3205,7 @@ public sealed class WinwsService : SupervisedService
     protected override async Task<bool> RepairAfterFailedStartAsync(
         string? fatal, int repairs, CancellationToken cancellationToken)
     {
-        if (!ShouldAttemptDriverReset(LastExitCode, repairs))
+        if (_afterDriverReset || !ShouldAttemptDriverReset(LastExitCode, repairs))
             return false;
 
         Note("фильтр WFP занят (0x8032000A/09) — пробую выгрузить драйвер WinDivert и повторить запуск");
@@ -3209,6 +3225,8 @@ public sealed class WinwsService : SupervisedService
 
         if (!result.Unloaded)
             return false;
+
+        _afterDriverReset = true;
 
         if (UnloadSettleDelay > TimeSpan.Zero)
             await Task.Delay(UnloadSettleDelay, cancellationToken).ConfigureAwait(false);
@@ -3245,7 +3263,7 @@ public sealed class WinwsService : SupervisedService
             ? Core.Diagnostics.VanguardScan.Detect()
             : null;
 
-        return EngineErrors.DiagnoseWinws(exitCode, fatal, nearby, driverPresent, vanguard, fromDriver);
+        return EngineErrors.DiagnoseWinws(exitCode, fatal, nearby, driverPresent, vanguard, fromDriver, _afterDriverReset);
     }
 
     protected override string? Advice(int exitCode, string? fatal) =>

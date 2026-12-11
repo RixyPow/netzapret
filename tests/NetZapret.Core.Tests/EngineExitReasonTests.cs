@@ -488,4 +488,79 @@ public sealed class EngineExitReasonTests
         Assert.Equal("NZ-WD-LUA-PANIC", finding.Code);
         Assert.Contains("0xE24C4A02", finding.Title);
     }
+
+    /// <summary>
+    /// Отчёты NZ-828EA1 и NZ-928E9F (12.12): после выгрузки драйвера Monkey повторный отказ
+    /// winws2 с 0x8032000A означает залипание системной подсистемы WFP/BFE — ошибка становится
+    /// постоянной и советует полную перезагрузку вместо бесконечных рестартов.
+    /// </summary>
+    [Fact]
+    public async Task WinwsServiceMarksWfpInUsePermanentWhenFilterRemainsBusyAfterUnload()
+    {
+        var diag = NetZapret.Zapret.WinDivertDriver.Diagnose(
+            NetZapret.Zapret.WinDivertDriver.FilterInUse,
+            afterDriverReset: true);
+        Assert.NotNull(diag);
+        Assert.Equal("NZ-WD-WFP-INUSE", diag.Code);
+        Assert.True(diag.Permanent);
+        Assert.Contains("WFP", diag.Advice);
+        Assert.Contains("Перезагрузка", diag.Advice);
+
+        var dir = Path.Combine(Path.GetTempPath(), $"nz-winws-wfpstuck-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(dir);
+        var script = Path.Combine(dir, "fake-winws.cmd");
+        File.WriteAllText(script,
+            "@echo off\r\n"
+            + "echo windivert: error opening filter: The object is referenced by other objects so cannot be deleted. 1>&2\r\n"
+            + "exit /b -2144206838\r\n");
+
+        int unloadCalls = 0;
+        var cmdExe = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), "cmd.exe");
+        var service = new WinwsService(cmdExe, ["/c", script], dir)
+        {
+            UnloadSettleDelay = TimeSpan.Zero,
+            UnloadDriverAsync = _ =>
+            {
+                unloadCalls++;
+                return Task.FromResult(new NetZapret.Zapret.WinDivertDriver.UnloadResult(
+                    true, "Драйвер перехвата выгружен (Monkey): файлы движка свободны."));
+            },
+        };
+
+        try
+        {
+            bool first = await service.StartAsync(TimeSpan.FromSeconds(5), CancellationToken.None);
+            Assert.False(first);
+            Assert.Equal(1, unloadCalls);
+            Assert.Equal("NZ-WD-WFP-INUSE", service.LastErrorCode);
+            Assert.True(service.PermanentStartFailure);
+            Assert.Contains("Перезагрузка", service.LastError);
+
+            // Повторный запуск после уже провалившейся выгрузки драйвера не должен снова выгружать Monkey.
+            bool second = await service.StartAsync(TimeSpan.FromSeconds(5), CancellationToken.None);
+            Assert.False(second);
+            Assert.Equal(1, unloadCalls);
+            Assert.True(service.PermanentStartFailure);
+        }
+        finally
+        {
+            await service.StopAsync(CancellationToken.None);
+            service.Dispose();
+            try { Directory.Delete(dir, recursive: true); } catch { }
+        }
+    }
+
+    [Fact]
+    public void ScanReportClassifiesKillSwitchWfpInUseAsNzWfpInUse()
+    {
+        const string supLog =
+            "[супервизор] === запуск (PID 7180, 2026-12-12 00:23:10) ===\n"
+            + "Защита DNS не включилась (kill switch: не удалось применить правила, код 0x8032000A) — движки работают без неё.";
+        var now = new DateTimeOffset(2026, 12, 12, 0, 30, 0, TimeSpan.FromHours(3));
+        var findings = EngineErrors.ScanReport(null, null, [("supervisor.log", supLog)], now);
+        var finding = Assert.Single(findings);
+        Assert.Equal("NZ-WFP-INUSE", finding.Code);
+        Assert.Contains("0x8032000A", finding.Title);
+        Assert.Contains("Перезагрузка", finding.Advice);
+    }
 }

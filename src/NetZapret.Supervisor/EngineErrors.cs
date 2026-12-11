@@ -103,7 +103,8 @@ public static class EngineErrors
         IReadOnlyList<OtherBypass>? nearby = null,
         bool driverFilePresent = false,
         VanguardState? vanguard = null,
-        bool? fromDriver = null)
+        bool? fromDriver = null,
+        bool afterDriverReset = false)
     {
         if (DiagnoseSystemExit(exitCode) is { } system)
             return system;
@@ -130,7 +131,7 @@ public static class EngineErrors
 
         bool isDriver = fromDriver ?? (fatal is null ? (bool?)null : WinDivertDriver.IsDriverFailureLine(fatal)) ?? true;
 
-        if (WinDivertDriver.Diagnose(exitCode, nearby, driverFilePresent, vanguard, isDriver) is { } wd)
+        if (WinDivertDriver.Diagnose(exitCode, nearby, driverFilePresent, vanguard, isDriver, afterDriverReset) is { } wd)
             return new EngineErrorMatch(wd.Code, wd.Title, wd.Advice, wd.Permanent);
 
         if (fatal is not null && IsWinwsConfigFailure(fatal))
@@ -355,6 +356,11 @@ public static class EngineErrors
         "NZ-WD-LUA-PANIC" => (
             "winws2: неперехваченная ошибка LuaJIT",
             "движок winws2 аварийно завершился из-за неперехваченной ошибки LuaJIT — обновите NetZapret до сборки с исправленным winws2"),
+        "NZ-WFP-INUSE" => (
+            "WFP / BFE: Windows отклоняет правила фильтрации (0x8032000A)",
+            "подсистема фильтрации Windows (WFP / служба BFE) залипла и не даёт применять правила "
+                + "(«Защита DNS», Kill Switch, WinDivert) — нужна полная перезагрузка компьютера "
+                + "(именно «Перезагрузка», не «Завершение работы»)"),
         _ => (code, string.Empty),
     };
 
@@ -691,6 +697,13 @@ public static class EngineErrors
             {
                 var (t, a) = DescribeKnownCode(StartTimeout);
                 return new EngineErrorMatch(StartTimeout, t, a, Permanent: false);
+            }
+
+            if (ContainsAny(line, "Защита DNS не включилась", "Kill switch не включился", "kill switch: не удалось применить правила")
+                && ContainsAny(line, "0x8032000A", "0x80320009"))
+            {
+                var (t, a) = DescribeKnownCode("NZ-WFP-INUSE");
+                return new EngineErrorMatch("NZ-WFP-INUSE", t, a, Permanent: true);
             }
 
             if (WinDivertDriver.IsDriverFailureLine(line) && MatchWinDivertMessage(line) is { } driverMatch)

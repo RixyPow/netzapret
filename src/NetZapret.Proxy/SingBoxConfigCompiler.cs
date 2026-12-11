@@ -249,9 +249,16 @@ public sealed class SingBoxOptions
     /// <summary>Режим Clash API по умолчанию: правило TCP не действует.</summary>
     public const string DnsRuleMode = "Rule";
 
+    /// <summary>
+    /// Включить ступень <see cref="DnsTcpTag"/> (TCP/53 к тому же резолверу, если DoH/443 не отвечает)
+    /// даже без <see cref="DnsViaAuto"/> — для <see cref="DnsEngine"/> и прямого DoH (отчёты NZ-6EA3DF,
+    /// NZ-244BE4 11.12).
+    /// </summary>
+    public bool DnsTcpFallback { get; init; }
+
     /// <summary>Есть ли в этом конфиге ступень TCP (<see cref="DnsTcpTag"/>).</summary>
     internal bool DnsTcpStep =>
-        !RouterDns && !IsLocalDnsUpstream && DnsViaAuto && !DnsThroughTunnel && DnsServerType == "https"
+        !RouterDns && !IsLocalDnsUpstream && (DnsViaAuto || DnsTcpFallback) && !DnsThroughTunnel && DnsServerType == "https"
         && System.Net.IPAddress.TryParse(DnsServer, out _);
 
     /// <summary>
