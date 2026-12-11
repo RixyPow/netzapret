@@ -51,6 +51,10 @@ public partial class SubscriptionAddWindow : Window
 
         _taken = taken;
 
+        SecretPasteGuard.Attach(UrlBox, pasted => Fill(pasted, name: null, where: "Вставлено"));
+        SecretPasteGuard.Attach(KeysBox, OnOversizedKeysPaste);
+        KeysBox.PasswordChanged += OnKeysPasswordChanged;
+
         Loaded += (_, _) =>
         {
             if (pasteOnOpen)
@@ -64,6 +68,8 @@ public partial class SubscriptionAddWindow : Window
             _lookup?.Cancel();
             _lookup?.Dispose();
             _lookup = null;
+            _largeKeys = null;
+            _localBody = null;
         };
     }
 
@@ -184,11 +190,49 @@ public partial class SubscriptionAddWindow : Window
     /// <summary>Тело локальной подписки из файла или буфера (mihomo YAML, Xray JSON, base64).</summary>
     private string? _localBody;
 
+    /// <summary>
+    /// Большой список ключей длиннее <see cref="SecretPasteGuard.SafePasswordBoxLimit"/>:
+    /// хранится отдельно от <see cref="System.Windows.Controls.PasswordBox"/>, чтобы не упереться
+    /// в предел 65 536 символов у <see cref="System.Security.SecureString"/> (NZ-FB8EB5).
+    /// </summary>
+    private string? _largeKeys;
+    private bool _suppressKeysChanged;
+
     private void SetLocalBody(string? body)
     {
         _localBody = body;
         UrlSection.Visibility = body is null ? Visibility.Visible : Visibility.Collapsed;
         LocalSection.Visibility = body is null ? Visibility.Collapsed : Visibility.Visible;
+    }
+
+    private void SetLargeKeys(string? keys)
+    {
+        _largeKeys = keys;
+        if (keys is not null)
+        {
+            _suppressKeysChanged = true;
+            try
+            {
+                KeysBox.Password = string.Empty;
+            }
+            finally
+            {
+                _suppressKeysChanged = false;
+            }
+        }
+    }
+
+    private void OnKeysPasswordChanged(object sender, RoutedEventArgs e)
+    {
+        if (!_suppressKeysChanged && KeysBox.Password.Length > 0)
+            _largeKeys = null;
+    }
+
+    private void OnOversizedKeysPaste(string pasted)
+    {
+        var existing = _largeKeys ?? KeysBox.Password;
+        var combined = string.IsNullOrWhiteSpace(existing) ? pasted : existing + "\n" + pasted;
+        Fill(combined, name: null, where: "Вставлено");
     }
 
     private void OnUseUrlInstead(object sender, RoutedEventArgs e)
@@ -213,6 +257,7 @@ public partial class SubscriptionAddWindow : Window
         if (found.SubscriptionBody is { } body)
         {
             _lookup?.Cancel();
+            SetLargeKeys(null);
             KindBox.SelectedIndex = 0;
             UrlBox.Password = string.Empty;
             SetLocalBody(body);
@@ -238,7 +283,17 @@ public partial class SubscriptionAddWindow : Window
         {
             SetLocalBody(null);
             KindBox.SelectedIndex = 1;
-            KeysBox.Password = string.Join(" ", found.Keys);
+            var joined = string.Join("\n", found.Keys);
+            if (joined.Length > SecretPasteGuard.SafePasswordBoxLimit)
+            {
+                SetLargeKeys(joined);
+            }
+            else
+            {
+                SetLargeKeys(null);
+                KeysBox.Password = joined;
+            }
+
             Show($"{where}: {Count(found.Keys.Count, "ключ", "ключа", "ключей")}. "
                 + (found.Note is { } note ? char.ToUpperInvariant(note[0]) + note[1..] + ". " : string.Empty)
                 + "Нажмите «Добавить».");
@@ -247,6 +302,13 @@ public partial class SubscriptionAddWindow : Window
 
         if (found.SubscriptionUrl is { } url)
         {
+            if (url.Length > SecretPasteGuard.SafePasswordBoxLimit)
+            {
+                Say("Ссылка подписки слишком длинная.");
+                return;
+            }
+
+            SetLargeKeys(null);
             SetLocalBody(null);
             KindBox.SelectedIndex = 0;
             UrlBox.Password = url;
@@ -378,7 +440,7 @@ public partial class SubscriptionAddWindow : Window
 
         // Ключи, вставленные в поле ссылки, — тоже ключи: прежде одно поле
         // принимало и то и другое, и люди так и будут вставлять.
-        var input = KeysChosen ? KeysBox.Password : UrlBox.Password;
+        var input = KeysChosen ? (_largeKeys ?? KeysBox.Password) : UrlBox.Password;
         var found = KeyImport.FromText(input);
 
         if (found.SubscriptionBody is { } pastedBody)

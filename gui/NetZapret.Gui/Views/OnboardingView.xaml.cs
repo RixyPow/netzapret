@@ -84,6 +84,9 @@ public partial class OnboardingView : UserControl
         for (int i = 0; i < LastStep; i++)
             Progress.Children.Add(new Ellipse { Width = 14, Height = 14, StrokeThickness = 2, Margin = new Thickness(7, 0, 7, 0) });
 
+        SecretPasteGuard.Attach(SubLink, _ =>
+            VpnStatus.Text = "Вставленный текст слишком длинный для ссылки подписки — сюда нужна одна ссылка https://….");
+
         Loaded += (_, _) => Show(_step);
         Unloaded += (_, _) =>
         {

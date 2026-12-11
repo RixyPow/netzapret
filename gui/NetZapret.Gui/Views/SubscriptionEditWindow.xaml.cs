@@ -34,6 +34,9 @@ public partial class SubscriptionEditWindow : Window
         _isLocal = isLocal;
         NameBox.Text = name;
 
+        SecretPasteGuard.Attach(UrlBox, _ =>
+            Say("Вставленный текст слишком длинный для ссылки подписки. Если это файл подписки или список ключей — выберите файл или добавьте через «+»."));
+
         if (isLocal)
         {
             UrlSection.Visibility = Visibility.Collapsed;
