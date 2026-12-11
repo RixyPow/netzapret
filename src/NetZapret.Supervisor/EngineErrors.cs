@@ -50,6 +50,17 @@ public static class EngineErrors
     public const int StatusHeapCorruption = unchecked((int)0xC0000374);
     public const int StatusStackBufferOverrun = unchecked((int)0xC0000409);
 
+    // Внутренние SEH-коды исключений LuaJIT на Windows x64: 0xE24C4A00 | errcode
+    // (байты 4C 4A = «LJ»; 0xE24C4A02 = LUA_ERRRUN вне lua_pcall, пойман в отчёте NZ-60EABA 11.12).
+    private const uint LuaJitExceptionMask = 0xFFFFFF00u;
+    private const uint LuaJitExceptionPrefix = 0xE24C4A00u;
+
+    public static bool IsLuaJitPanic(int exitCode)
+    {
+        uint raw = unchecked((uint)exitCode);
+        return (raw & LuaJitExceptionMask) == LuaJitExceptionPrefix && (raw & 0xFFu) <= 5u;
+    }
+
     private static readonly Regex ExitCodeInLog = new(
         @"процесс завершился с кодом (?<code>-?\d+)",
         RegexOptions.Compiled | RegexOptions.CultureInvariant);
@@ -96,6 +107,16 @@ public static class EngineErrors
     {
         if (DiagnoseSystemExit(exitCode) is { } system)
             return system;
+
+        if (IsLuaJitPanic(exitCode))
+        {
+            return new EngineErrorMatch(
+                "NZ-WD-LUA-PANIC",
+                $"winws2: неперехваченная ошибка LuaJIT (0x{unchecked((uint)exitCode):X8})",
+                "движок winws2 аварийно завершился из-за неперехваченной ошибки LuaJIT внутри движка — "
+                    + "надзор перезапустит его автоматически; если падения частые, обновите NetZapret до сборки с исправленным winws2",
+                Permanent: false);
+        }
 
         if (fatal is not null && fatal.Contains("already running with the same filter", StringComparison.OrdinalIgnoreCase))
         {
@@ -331,6 +352,9 @@ public static class EngineErrors
             "Брандмауэр или WFP заблокировал исходящее соединение (WSAEACCES / 10013)",
             "Windows, брандмауэр, антивирус или другой VPN-сервис (например, Cloudflare WARP) запретили исходящее подключение движка — "
                 + "проверьте правила брандмауэра Windows, отключите сторонние VPN-службы и исключения антивируса"),
+        "NZ-WD-LUA-PANIC" => (
+            "winws2: неперехваченная ошибка LuaJIT",
+            "движок winws2 аварийно завершился из-за неперехваченной ошибки LuaJIT — обновите NetZapret до сборки с исправленным winws2"),
         _ => (code, string.Empty),
     };
 

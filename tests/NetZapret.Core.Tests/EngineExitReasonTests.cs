@@ -452,4 +452,40 @@ public sealed class EngineExitReasonTests
         var finding = Assert.Single(findings);
         Assert.Equal("NZ-FW-BLOCKED", finding.Code);
     }
+
+    /// <summary>
+    /// Неперехваченное SEH-исключение LuaJIT (0xE24C4A00..05, на практике 0xE24C4A02 = LUA_ERRRUN,
+    /// отчёт NZ-60EABA 11.12) классифицируется только у winws2 как NZ-WD-LUA-PANIC и подхватывается
+    /// при сканировании supervisor.log.
+    /// </summary>
+    [Fact]
+    public void LuaJitPanicExitCodeIsClassifiedForWinwsOnly()
+    {
+        const int luaErrRun = unchecked((int)0xE24C4A02); // -498316798
+
+        Assert.True(EngineErrors.IsLuaJitPanic(unchecked((int)0xE24C4A00)));
+        Assert.True(EngineErrors.IsLuaJitPanic(luaErrRun));
+        Assert.True(EngineErrors.IsLuaJitPanic(unchecked((int)0xE24C4A05)));
+        Assert.False(EngineErrors.IsLuaJitPanic(0));
+        Assert.False(EngineErrors.IsLuaJitPanic(1));
+        Assert.False(EngineErrors.IsLuaJitPanic(EngineErrors.StatusAccessViolation));
+        Assert.False(EngineErrors.IsLuaJitPanic(unchecked((int)0xE24C4A06)));
+
+        var winws = EngineErrors.DiagnoseWinws(luaErrRun, null);
+        Assert.NotNull(winws);
+        Assert.Equal("NZ-WD-LUA-PANIC", winws.Code);
+        Assert.False(winws.Permanent);
+        Assert.Contains("0xE24C4A02", winws.Title);
+
+        Assert.Null(EngineErrors.DiagnoseSingBox(luaErrRun, null));
+        Assert.Null(EngineErrors.DiagnoseAuxService(TgWsProxyService.ServiceName, luaErrRun, null));
+
+        const string supLog =
+            "2026-12-11 08:31:25 winws2: процесс исчез — процесс завершился с кодом -498316798 (0xE24C4A02)";
+        var now = new DateTimeOffset(2026, 12, 11, 9, 0, 0, TimeSpan.FromHours(3));
+        var findings = EngineErrors.ScanReport(null, null, [("supervisor.log", supLog)], now);
+        var finding = Assert.Single(findings);
+        Assert.Equal("NZ-WD-LUA-PANIC", finding.Code);
+        Assert.Contains("0xE24C4A02", finding.Title);
+    }
 }
