@@ -16,6 +16,9 @@ namespace NetZapret.Gui.Views;
 /// </remarks>
 public partial class RoutesView
 {
+    /// <summary>Подмена открытия диалога в тестах, чтобы проверять отложенный вызов вне PastingEvent.</summary>
+    internal Action<string>? OpenListForTests { get; set; }
+
     /// <summary>Вставка в поле поиска: список — в окно, одно имя — как прежде.</summary>
     private void OnSearchPaste(object sender, DataObjectPastingEventArgs e)
     {
@@ -23,7 +26,17 @@ public partial class RoutesView
             return;
 
         e.CancelCommand();
-        AddList(text);
+
+        // ShowDialog внутри DataObject.PastingEvent роняет окно с InvalidOperationException
+        // (отчёт NZ-DD8569, 12.12): TextEditorCopyPaste._DoPaste держит Dispatcher.DisableProcessing(),
+        // пока не выйдет из обработчика события. Открываем окно на следующем тике диспетчера.
+        Dispatcher.BeginInvoke(() =>
+        {
+            if (OpenListForTests is { } hook)
+                hook(text);
+            else
+                AddList(text);
+        });
     }
 
     private void AddList(string text)
