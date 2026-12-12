@@ -101,6 +101,7 @@ public static class SupportReport
             // к чужим людям с чужими распаковщиками.
             ("summary.txt", Summary(version, settings, state, tgState, book.Count, blockcheck, speed, when)
                 + SingBoxSummary(singBoxConfigPath, settingsPath, singBoxJson)
+                + WinwsOptimizerSummary(At(root, NetZapret.Zapret.WinwsOptimizer.DefaultReportPath))
                 + (machine ? Live(settings, state, tgState, root, singBoxJson) : string.Empty)),
 
             // Ссылку и секрет прокси из настроек убираем до сериализации, а не надеемся
@@ -230,6 +231,7 @@ public static class SupportReport
         AddFile(parts, "desync-ipset-off.txt", At(root, Path.Combine("runtime", "desync-ipset-off.txt")));
         AddFile(parts, "desync-udp-off.txt", At(root, Path.Combine("runtime", "desync-udp-off.txt")));
         AddFile(parts, "winws2-args.txt", At(root, NetZapret.Zapret.WinwsCommandLine.DefaultArgsSnapshotPath));
+        AddFile(parts, "winws2-optimizer.txt", At(root, NetZapret.Zapret.WinwsOptimizer.DefaultReportPath));
 
         // Состояние и итог автоподбора прокси Telegram, вердикты резолверов,
         // живые адреса DoH-провайдеров, подозреваемые пины и состояние DNS роутера.
@@ -585,6 +587,14 @@ public static class SupportReport
         if (!string.IsNullOrEmpty(mem))
             text.AppendLine($"Память процессов: {mem}");
 
+        // Живые счётчики winws2 (CPU ядра/пользователя + OtherOps) —
+        // чтобы по одному summary.txt сразу видеть, нет ли у пользователя шторма stat().
+        var winwsPid = state?.Services
+            .FirstOrDefault(s => string.Equals(s.Name, "winws2", StringComparison.OrdinalIgnoreCase))
+            ?.ProcessId;
+        if (winwsPid is { } pid && WinwsRuntimeStats.TryCapture(pid) is { } winwsStats)
+            text.AppendLine($"Нагрузка winws2: {winwsStats.FormatSummaryLine()}");
+
         // Оператор связи (только ASN и имя сети, без IP-адреса и региона):
         // помогает сразу отличать провайдерские блокировки при разборе отчёта.
         var ispLine = Section(() =>
@@ -700,6 +710,15 @@ public static class SupportReport
         AddProc("окно/CLI", Environment.ProcessId);
 
         return string.Join(", ", items);
+    }
+
+    /// <summary>Краткая выжимка из <c>runtime/winws2-optimizer.txt</c> для <c>summary.txt</c>.</summary>
+    private static string WinwsOptimizerSummary(string reportPath)
+    {
+        var summary = NetZapret.Zapret.WinwsOptimizer.SummarizeReportText(Read(reportPath));
+        return summary is null
+            ? string.Empty
+            : Environment.NewLine + $"Оптимизация winws2 (последний запуск): {summary}" + Environment.NewLine;
     }
 
     /// <summary>

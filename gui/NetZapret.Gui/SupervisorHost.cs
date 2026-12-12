@@ -1010,11 +1010,25 @@ internal static class SupervisorHost
         // слияние однотипных доменных профилей и перенос статических списков в память
         // (--hostlist-domains= / --ipset-ip=), чтобы убрать шторм stat() на dp_find().
         WinwsOptimizationSummary? optimized = null;
+        string? optimizeError = null;
 
         if (settings.OptimizeWinws)
         {
-            var dynamicLists = new[] { exclude, keep }.OfType<string>().Where(p => !string.IsNullOrWhiteSpace(p));
-            optimized = WinwsOptimizer.Apply(built, paths.Root, dynamicLists);
+            var backup = built.ToList();
+
+            try
+            {
+                var dynamicLists = new[] { exclude, keep }.OfType<string>().Where(p => !string.IsNullOrWhiteSpace(p));
+                optimized = WinwsOptimizer.Apply(built, paths.Root, dynamicLists);
+            }
+            catch (Exception ex)
+            {
+                // Ошибка оптимизатора никогда не должна ронять запуск winws2:
+                // откатываем строку к исходной и фиксируем сбой в журнале и отчёте.
+                built = backup;
+                optimized = null;
+                optimizeError = $"{ex.GetType().Name}: {ex.GetBaseException().Message}";
+            }
         }
 
         IReadOnlyList<string> arguments = built;
@@ -1022,10 +1036,24 @@ internal static class SupervisorHost
         if (swapped > 0)
             Console.WriteLine($"Подделки секций заменены выбором из «Десинка»: мест — {swapped}.");
 
-        if (optimized is { Changed: true })
+        if (optimizeError is not null)
+        {
+            Console.WriteLine($"Оптимизация winws2: ошибка ({optimizeError}), запускаю пресет без оптимизации.");
+        }
+        else if (optimized is { Changed: true })
+        {
             Console.WriteLine(optimized.FormatLogLine());
+
+            var remainingLine = optimized.FormatRemainingFilesLine();
+            if (remainingLine.Length > 0)
+                Console.WriteLine(remainingLine);
+        }
         else if (!settings.OptimizeWinws)
+        {
             Console.WriteLine("Оптимизация winws2: выключена в настройках.");
+        }
+
+        WinwsOptimizer.WriteReport(preset.Name, settings.OptimizeWinws, optimized, optimizeError);
 
         // Ширина перехвата (PresetCapture): в журнал — что вышло на деле,
         // а не что выбрано: пресет с полным фильтром уровню не поддаётся.

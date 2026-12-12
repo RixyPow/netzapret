@@ -328,4 +328,38 @@ public sealed class ReportDiagnosticsTests
 
         Assert.False(EphemeralProcesses.IsRegistered(fakePid));
     }
+
+    [Fact]
+    public void WinwsRuntimeStats_captures_current_process_and_flags_elevated_load()
+    {
+        var live = WinwsRuntimeStats.TryCapture(Environment.ProcessId);
+        Assert.NotNull(live);
+        Assert.Equal(Environment.ProcessId, live.ProcessId);
+        Assert.True(live.TotalCpuSeconds >= 0);
+        Assert.Contains($"PID {Environment.ProcessId}", live.FormatSummaryLine());
+
+        var calm = new WinwsRuntimeStats
+        {
+            ProcessId = 42,
+            Uptime = TimeSpan.FromMinutes(10),
+            KernelSeconds = 12.0,
+            UserSeconds = 2.0,
+            OtherOps = 60_000,
+            OtherTransferBytes = 6_000_000,
+            ReadOps = 700,
+            WriteOps = 30,
+            WorkingSetMb = 32,
+        };
+        Assert.False(calm.LooksElevated);
+        Assert.DoesNotContain("[!]", calm.FormatSummaryLine());
+        Assert.Contains("OtherOps 60000 (100/с, 100 Б/оп)", calm.FormatSummaryLine());
+
+        var storm = calm with { OtherOps = 2_400_000, KernelSeconds = 180.0 };
+        Assert.True(storm.LooksElevated);
+        Assert.Contains("[!]", storm.FormatSummaryLine());
+
+        // На первых 30 с после старта (чтение russia-blacklist.txt) ложного предупреждения нет.
+        var starting = storm with { Uptime = TimeSpan.FromSeconds(10) };
+        Assert.False(starting.LooksElevated);
+    }
 }

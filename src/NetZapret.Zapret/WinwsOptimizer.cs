@@ -1,7 +1,20 @@
+using System.Diagnostics;
+using System.Globalization;
 using System.Net;
 using System.Text;
 
 namespace NetZapret.Zapret;
+
+/// <summary>
+/// Файловый список, оставшийся на диске после <see cref="WinwsOptimizer.Apply"/>, и причина,
+/// почему его не перенесли в память (для <c>supervisor.log</c> и <c>winws2-optimizer.txt</c>).
+/// </summary>
+public sealed record WinwsRemainingFile(string Flag, string Path, string Reason, long? SizeBytes);
+
+/// <summary>
+/// Группа чистых доменных профилей, объединённых оптимизатором в один профиль.
+/// </summary>
+public sealed record WinwsMergedGroup(string Name, int MergedCount, int DomainCount);
 
 /// <summary>
 /// Итоги оптимизации командной строки <c>winws2.exe</c> (<see cref="WinwsOptimizer.Apply"/>).
@@ -16,8 +29,16 @@ public sealed record WinwsOptimizationSummary
     public int RemovedBlobs { get; init; }
     public int StrippedScaleRamps { get; init; }
     public bool AddedConntrackTimeouts { get; init; }
+    public bool ConntrackDisabled { get; init; }
+    public bool ConntrackAlreadySet { get; init; }
+    public bool SkippedOrchestrator { get; init; }
+    public bool SkippedTemplatesOrSkip { get; init; }
     public int CommandLineLengthBefore { get; init; }
     public int CommandLineLengthAfter { get; init; }
+    public int MaxCommandLineLength { get; init; } = WinwsOptimizer.DefaultMaxCommandLineLength;
+    public int ElapsedMs { get; init; }
+    public IReadOnlyList<WinwsRemainingFile> RemainingFiles { get; init; } = [];
+    public IReadOnlyList<WinwsMergedGroup> MergedGroups { get; init; } = [];
 
     /// <summary>Были ли внесены хоть какие-то изменения в строку запуска.</summary>
     public bool Changed =>
@@ -48,8 +69,31 @@ public sealed record WinwsOptimizationSummary
             parts.Add($"ctrack {WinwsOptimizer.DefaultConntrackTimeouts}");
 
         parts.Add($"строка {CommandLineLengthBefore} → {CommandLineLengthAfter} знаков");
+        parts.Add($"{ElapsedMs} мс");
         return "Оптимизация winws2: " + string.Join(", ", parts) + ".";
     }
+
+    /// <summary>
+    /// Компактный перечень файлов списков, оставшихся на диске, с причиной по каждому —
+    /// для журнала супервизора. Пусто, если файлов не осталось.
+    /// </summary>
+    public string FormatRemainingFilesLine()
+    {
+        if (RemainingFiles.Count == 0)
+            return string.Empty;
+
+        var items = RemainingFiles.Select(f =>
+            f.SizeBytes is { } bytes
+                ? $"{f.Path} [{f.Reason}, {FormatSize(bytes)}]"
+                : $"{f.Path} [{f.Reason}]");
+
+        return $"Оптимизация winws2 — оставшиеся файлы ({RemainingFiles.Count}): {string.Join(", ", items)}.";
+    }
+
+    internal static string FormatSize(long bytes) =>
+        bytes >= 1024
+            ? $"{Math.Max(1, (bytes + 512) / 1024)} КБ"
+            : $"{bytes} Б";
 }
 
 /// <summary>
@@ -113,6 +157,9 @@ public static class WinwsOptimizer
     /// </summary>
     private const long MaxCandidateFileBytes = 64 * 1024;
 
+    /// <summary>Путь файла диагностического отчёта оптимизатора (попадает в архив отчёта).</summary>
+    public static string DefaultReportPath => Path.Combine("runtime", "winws2-optimizer.txt");
+
     /// <summary>Запас под путь к исполняемому файлу <c>winws2.exe</c> в оценке длины строки.</summary>
     private const int ExecutablePathReserve = 512;
 
@@ -174,7 +221,9 @@ public static class WinwsOptimizer
         int maxCommandLineLength = DefaultMaxCommandLineLength)
     {
         if (arguments.Count == 0)
-            return new WinwsOptimizationSummary();
+            return new WinwsOptimizationSummary { MaxCommandLineLength = maxCommandLineLength };
+
+        var sw = Stopwatch.StartNew();
 
         // Режим конфиг-файла (@file / $file) не разбираем.
         if (arguments.Count == 1 && (arguments[0].StartsWith('@') || arguments[0].StartsWith('$')))
@@ -184,6 +233,8 @@ public static class WinwsOptimizer
             {
                 CommandLineLengthBefore = singleLen,
                 CommandLineLengthAfter = singleLen,
+                MaxCommandLineLength = maxCommandLineLength,
+                ElapsedMs = (int)sw.ElapsedMilliseconds,
             };
         }
 
@@ -199,9 +250,15 @@ public static class WinwsOptimizer
         var (globals, profiles, emptyHead) = Split(arguments);
 
         // 3. Продлеваем таймаут ESTABLISHED в conntrack, если он не выключен и не задан явно.
+        bool conntrackDisabled = globals.Any(a =>
+            a.Equals("--ctrack-disable", StringComparison.OrdinalIgnoreCase)
+            || a.Equals("--ctrack-disable=1", StringComparison.OrdinalIgnoreCase));
+        bool conntrackAlreadySet = !conntrackDisabled
+            && globals.Any(a => a.StartsWith("--ctrack-timeouts=", StringComparison.OrdinalIgnoreCase));
         bool addedTimeouts = EnsureConntrackTimeouts(globals);
 
         // 4. Вырезаем неиспользуемые --blob= (если пресет не использует динамический оркестратор).
+        bool hasOrchestrator = HasDynamicOrchestrator(globals, profiles);
         int removedBlobs = StripUnusedBlobs(globals, profiles);
 
         // 5. Нормализуем дублирующиеся диапазоны портов (--filter-tcp=80,443-65535,443 → 80,443-65535),
@@ -215,20 +272,22 @@ public static class WinwsOptimizer
             a.Equals("--skip", StringComparison.OrdinalIgnoreCase)
             || a.StartsWith("--template", StringComparison.OrdinalIgnoreCase)
             || a.StartsWith("--import=", StringComparison.OrdinalIgnoreCase)));
-        bool hasOrchestrator = HasDynamicOrchestrator(globals, profiles);
 
         int inlinedLists = 0;
+        var mergedGroups = new List<WinwsMergedGroup>();
 
         // 6. Слияние однотипных чистых доменных профилей (с сохранением приоритета first-match).
         //    При динамическом оркестраторе (circular/shadow_probe) профили не сливаем: их состояние
         //    привязано к экземпляру профиля.
         if (!hasTemplatesOrSkip && !hasOrchestrator && !string.IsNullOrWhiteSpace(zapretRoot))
-            inlinedLists += CoalescePureDomainProfiles(globals, profiles, emptyHead, zapretRoot, protectedPaths, maxCommandLineLength);
+            inlinedLists += CoalescePureDomainProfiles(globals, profiles, emptyHead, zapretRoot, protectedPaths, maxCommandLineLength, mergedGroups);
 
         // 7. Жадный инлайн оставшихся статических --hostlist= / --ipset= / --ipset-exclude=
         //    в пределах безопасного бюджета длины командной строки Windows.
+        var budgetSkippedPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
         if (!string.IsNullOrWhiteSpace(zapretRoot))
-            inlinedLists += InlineRemainingStaticLists(globals, profiles, emptyHead, zapretRoot, protectedPaths, maxCommandLineLength);
+            inlinedLists += InlineRemainingStaticLists(globals, profiles, emptyHead, zapretRoot, protectedPaths, maxCommandLineLength, budgetSkippedPaths);
 
         // 8. Склеиваем несколько однотипных встроенных списков внутри одного профиля.
         CompactInlineLists(profiles);
@@ -240,6 +299,8 @@ public static class WinwsOptimizer
 
         int lengthAfter = EstimateCommandLineLength(arguments);
         int fileListsAfter = CountFileLists(arguments);
+        var remaining = CollectRemainingFiles(arguments, zapretRoot, protectedPaths, budgetSkippedPaths);
+        sw.Stop();
 
         return new WinwsOptimizationSummary
         {
@@ -251,9 +312,179 @@ public static class WinwsOptimizer
             RemovedBlobs = removedBlobs,
             StrippedScaleRamps = strippedRamps,
             AddedConntrackTimeouts = addedTimeouts,
+            ConntrackDisabled = conntrackDisabled,
+            ConntrackAlreadySet = conntrackAlreadySet,
+            SkippedOrchestrator = hasOrchestrator,
+            SkippedTemplatesOrSkip = hasTemplatesOrSkip,
             CommandLineLengthBefore = lengthBefore,
             CommandLineLengthAfter = lengthAfter,
+            MaxCommandLineLength = maxCommandLineLength,
+            ElapsedMs = (int)sw.ElapsedMilliseconds,
+            RemainingFiles = remaining,
+            MergedGroups = mergedGroups,
         };
+    }
+
+    /// <summary>
+    /// Форматирует подробный отчёт работы оптимизатора (<c>runtime/winws2-optimizer.txt</c>)
+    /// для включения в архив отчёта пользователя (без секретов и личных путей).
+    /// </summary>
+    public static string FormatReport(
+        string presetName,
+        bool enabled,
+        WinwsOptimizationSummary? summary,
+        string? error = null,
+        DateTime? when = null)
+    {
+        var stamp = when ?? DateTime.Now;
+        var sb = new StringBuilder();
+        sb.AppendLine($"Пресет: {presetName}");
+        sb.AppendLine($"Собран: {stamp:dd.MM.yyyy HH:mm:ss}");
+
+        if (!enabled)
+        {
+            sb.AppendLine("Состояние: выключена в настройках");
+            return sb.ToString();
+        }
+
+        if (!string.IsNullOrWhiteSpace(error))
+        {
+            sb.AppendLine("Состояние: ошибка оптимизатора (запущено без оптимизации)");
+            sb.AppendLine($"Ошибка: {error}");
+            return sb.ToString();
+        }
+
+        if (summary is null)
+        {
+            sb.AppendLine("Состояние: не запускалась");
+            return sb.ToString();
+        }
+
+        sb.AppendLine($"Состояние: включена ({summary.ElapsedMs} мс)");
+        sb.AppendLine($"Профили: {summary.ProfilesBefore} → {summary.ProfilesAfter} (слито {Math.Max(0, summary.ProfilesBefore - summary.ProfilesAfter)})");
+        sb.AppendLine($"Файлы списков: {summary.FileListsBefore} → {summary.FileListsAfter} (перенесено в память: {summary.InlinedLists})");
+
+        sb.AppendLine(summary.SkippedOrchestrator
+            ? "Неиспользуемые образцы (--blob): не трогались (динамический оркестратор)"
+            : $"Неиспользуемые образцы (--blob): −{summary.RemovedBlobs}");
+
+        sb.AppendLine($"Лишние nz_first2:ramp: −{summary.StrippedScaleRamps}");
+
+        sb.AppendLine(summary.AddedConntrackTimeouts
+            ? $"Conntrack: добавлен --ctrack-timeouts={DefaultConntrackTimeouts}"
+            : summary.ConntrackDisabled
+                ? "Conntrack: выключен в пресете (--ctrack-disable)"
+                : summary.ConntrackAlreadySet
+                    ? "Conntrack: таймауты уже заданы в пресете"
+                    : "Conntrack: без изменений");
+
+        int headroom = 32_767 - summary.CommandLineLengthAfter;
+        sb.AppendLine(
+            $"Длина командной строки: {summary.CommandLineLengthBefore} → {summary.CommandLineLengthAfter} знаков " +
+            $"(потолок {summary.MaxCommandLineLength}, лимит Windows 32767, запас {headroom})");
+
+        if (summary.SkippedTemplatesOrSkip)
+            sb.AppendLine("Примечание: слияние профилей пропущено из-за --skip/--template/--import.");
+
+        sb.AppendLine();
+        sb.AppendLine($"Оставшиеся файловые списки ({summary.RemainingFiles.Count}):");
+
+        if (summary.RemainingFiles.Count == 0)
+        {
+            sb.AppendLine("  нет");
+        }
+        else
+        {
+            foreach (var f in summary.RemainingFiles)
+            {
+                var size = f.SizeBytes is { } b ? $" ({WinwsOptimizationSummary.FormatSize(b)})" : string.Empty;
+                sb.AppendLine($"  {f.Flag}{f.Path} — {f.Reason}{size}");
+            }
+        }
+
+        if (summary.MergedGroups.Count > 0)
+        {
+            sb.AppendLine();
+            sb.AppendLine($"Слитые доменные группы ({summary.MergedGroups.Count}):");
+
+            foreach (var g in summary.MergedGroups)
+                sb.AppendLine($"  {g.Name} — профилей: {g.MergedCount}, доменов: {g.DomainCount}");
+        }
+
+        return sb.ToString();
+    }
+
+    /// <summary>Сохраняет <c>runtime/winws2-optimizer.txt</c>; ошибка записи не мешает запуску.</summary>
+    public static void WriteReport(
+        string presetName,
+        bool enabled,
+        WinwsOptimizationSummary? summary,
+        string? error = null,
+        string? path = null)
+    {
+        try
+        {
+            NetZapret.Core.AtomicFile.WriteAllText(
+                path ?? DefaultReportPath,
+                FormatReport(presetName, enabled, summary, error));
+        }
+        catch (IOException)
+        {
+        }
+        catch (UnauthorizedAccessException)
+        {
+        }
+    }
+
+    /// <summary>
+    /// Короткая однострочная выжимка из текста <c>winws2-optimizer.txt</c> для <c>summary.txt</c>.
+    /// </summary>
+    public static string? SummarizeReportText(string? reportText)
+    {
+        if (string.IsNullOrWhiteSpace(reportText))
+            return null;
+
+        string? state = null;
+        string? profiles = null;
+        string? files = null;
+        string? length = null;
+        string? error = null;
+
+        foreach (var raw in reportText.Split('\n'))
+        {
+            var line = raw.Trim();
+
+            if (line.StartsWith("Состояние:", StringComparison.Ordinal))
+                state = line["Состояние:".Length..].Trim();
+            else if (line.StartsWith("Профили:", StringComparison.Ordinal))
+                profiles = line["Профили:".Length..].Trim();
+            else if (line.StartsWith("Файлы списков:", StringComparison.Ordinal))
+                files = line["Файлы списков:".Length..].Trim();
+            else if (line.StartsWith("Длина командной строки:", StringComparison.Ordinal))
+                length = line["Длина командной строки:".Length..].Trim();
+            else if (line.StartsWith("Ошибка:", StringComparison.Ordinal))
+                error = line["Ошибка:".Length..].Trim();
+        }
+
+        if (state is null)
+            return null;
+
+        if (!string.IsNullOrWhiteSpace(error))
+            return $"{state} — {error}";
+
+        var parts = new List<string> { state };
+
+        if (profiles is not null)
+            parts.Add($"профили {profiles}");
+        if (files is not null)
+            parts.Add($"файлы {files}");
+        if (length is not null)
+        {
+            int paren = length.IndexOf('(');
+            parts.Add("строка " + (paren > 0 ? length[..paren].Trim() : length));
+        }
+
+        return string.Join("; ", parts);
     }
 
     /// <summary>
@@ -734,7 +965,8 @@ public static class WinwsOptimizer
         bool emptyHead,
         string zapretRoot,
         HashSet<string> protectedPaths,
-        int maxCommandLineLength)
+        int maxCommandLineLength,
+        List<WinwsMergedGroup> mergedGroups)
     {
         var entries = new List<CoalesceEntry>(profiles.Count);
         int currentLen = EstimateCommandLineLength(Join(globals, profiles, emptyHead));
@@ -818,7 +1050,17 @@ public static class WinwsOptimizer
         profiles.Clear();
 
         foreach (var entry in entries)
+        {
             profiles.Add(entry.Profile);
+
+            if (entry.MergedCount > 1 && entry.Domains is not null)
+            {
+                var label = string.IsNullOrWhiteSpace(entry.Name)
+                    ? $"(без имени) (+{entry.MergedCount - 1})"
+                    : $"{entry.Name} (+{entry.MergedCount - 1})";
+                mergedGroups.Add(new WinwsMergedGroup(label, entry.MergedCount, entry.Domains.Count));
+            }
+        }
 
         return inlinedFiles;
     }
@@ -1045,7 +1287,8 @@ public static class WinwsOptimizer
         bool emptyHead,
         string zapretRoot,
         HashSet<string> protectedPaths,
-        int maxCommandLineLength)
+        int maxCommandLineLength,
+        HashSet<string> budgetSkippedPaths)
     {
         int currentLen = EstimateCommandLineLength(Join(globals, profiles, emptyHead));
         var byFile = new Dictionary<string, (string InlineArg, List<(int P, int A, int OldCost)> Sites)>(StringComparer.OrdinalIgnoreCase);
@@ -1152,7 +1395,10 @@ public static class WinwsOptimizer
         foreach (var cand in candidates)
         {
             if (cand.TotalDelta > 0 && currentLen + cand.TotalDelta > maxCommandLineLength)
+            {
+                budgetSkippedPaths.Add(cand.Key);
                 continue;
+            }
 
             foreach (var (p, a, _) in cand.Sites)
                 profiles[p][a] = cand.ReplacementArg;
@@ -1162,6 +1408,141 @@ public static class WinwsOptimizer
         }
 
         return inlined;
+    }
+
+    private static List<WinwsRemainingFile> CollectRemainingFiles(
+        IReadOnlyList<string> arguments,
+        string? zapretRoot,
+        HashSet<string> protectedPaths,
+        HashSet<string> budgetSkippedPaths)
+    {
+        var result = new List<WinwsRemainingFile>();
+
+        foreach (var arg in arguments)
+        {
+            string? flag = null;
+            string? targetPrefix = null;
+
+            if (arg.StartsWith("--hostlist=", StringComparison.OrdinalIgnoreCase))
+            {
+                flag = "--hostlist=";
+                targetPrefix = "--hostlist-domains=";
+            }
+            else if (arg.StartsWith("--hostlist-exclude=", StringComparison.OrdinalIgnoreCase))
+            {
+                flag = "--hostlist-exclude=";
+                targetPrefix = "--hostlist-exclude-domains=";
+            }
+            else if (arg.StartsWith("--hostlist-auto=", StringComparison.OrdinalIgnoreCase))
+            {
+                flag = "--hostlist-auto=";
+            }
+            else if (arg.StartsWith("--ipset=", StringComparison.OrdinalIgnoreCase))
+            {
+                flag = "--ipset=";
+                targetPrefix = "--ipset-ip=";
+            }
+            else if (arg.StartsWith("--ipset-exclude=", StringComparison.OrdinalIgnoreCase))
+            {
+                flag = "--ipset-exclude=";
+                targetPrefix = "--ipset-exclude-ip=";
+            }
+            else
+            {
+                continue;
+            }
+
+            var rawPath = arg[flag.Length..].Trim().Trim('"');
+            var full = SafeFullPath(rawPath, zapretRoot);
+            var display = FormatDisplayPath(rawPath, full, zapretRoot);
+            var (reason, size) = ClassifyRemainingReason(flag, targetPrefix, full, zapretRoot, protectedPaths, budgetSkippedPaths);
+            result.Add(new WinwsRemainingFile(flag, display, reason, size));
+        }
+
+        return result;
+    }
+
+    private static (string Reason, long? SizeBytes) ClassifyRemainingReason(
+        string flag,
+        string? targetPrefix,
+        string fullPath,
+        string? zapretRoot,
+        HashSet<string> protectedPaths,
+        HashSet<string> budgetSkippedPaths)
+    {
+        long? size = null;
+        bool exists = false;
+        bool isGzipHeader = false;
+
+        try
+        {
+            var info = new FileInfo(fullPath);
+            exists = info.Exists;
+
+            if (exists)
+            {
+                size = info.Length;
+
+                if (info.Length >= 2)
+                {
+                    using var stream = File.OpenRead(fullPath);
+                    isGzipHeader = stream.ReadByte() == 0x1F && stream.ReadByte() == 0x8B;
+                }
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or NotSupportedException)
+        {
+        }
+
+        if (flag.Equals("--hostlist-auto=", StringComparison.OrdinalIgnoreCase))
+            return ("автосписок", size);
+
+        if (IsProtectedFile(fullPath, protectedPaths))
+            return ("живой щит", size);
+
+        if (string.IsNullOrWhiteSpace(zapretRoot))
+            return ("не задан корень движка", size);
+
+        if (!exists)
+            return ("отсутствует на диске", null);
+
+        if (fullPath.EndsWith(".gz", StringComparison.OrdinalIgnoreCase) || isGzipHeader)
+            return ("gzip", size);
+
+        if (size == 0)
+            return ("пустой", 0);
+
+        if (size > MaxCandidateFileBytes)
+            return ("крупный >64 КБ", size);
+
+        if (targetPrefix is not null && budgetSkippedPaths.Contains(targetPrefix + fullPath))
+            return ("бюджет строки", size);
+
+        return ("пустой или нестандартный формат", size);
+    }
+
+    private static string FormatDisplayPath(string rawPath, string fullPath, string? zapretRoot)
+    {
+        // Не тащим абсолютные пути профиля пользователя в сводку: для файлов из корня движка
+        // оставляем относительный вид (lists/...), для внешних — короткое имя файла.
+        if (!Path.IsPathRooted(rawPath))
+            return rawPath.Replace('\\', '/');
+
+        if (!string.IsNullOrWhiteSpace(zapretRoot))
+        {
+            try
+            {
+                var rel = Path.GetRelativePath(zapretRoot, fullPath);
+
+                if (!rel.StartsWith("..", StringComparison.Ordinal) && !Path.IsPathRooted(rel))
+                    return rel.Replace('\\', '/');
+            }
+            catch (Exception)
+            {
+            }
+        }
+
+        return Path.GetFileName(fullPath);
     }
 
     private static void CompactInlineLists(List<List<string>> profiles)

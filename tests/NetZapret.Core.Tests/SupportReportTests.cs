@@ -697,6 +697,44 @@ public sealed class SupportReportTests : IDisposable
         Assert.Contains("%USERPROFILE%\\\\Desktop\\\\NetZapret", redacted);
     }
 
+    [Fact]
+    public void WinwsOptimizerReportAndSummaryAppearInArchive()
+    {
+        var reportText = NetZapret.Zapret.WinwsOptimizer.FormatReport(
+            "Universal V14",
+            enabled: true,
+            new NetZapret.Zapret.WinwsOptimizationSummary
+            {
+                ProfilesBefore = 84,
+                ProfilesAfter = 61,
+                FileListsBefore = 78,
+                FileListsAfter = 6,
+                InlinedLists = 72,
+                RemovedBlobs = 61,
+                StrippedScaleRamps = 6,
+                AddedConntrackTimeouts = true,
+                CommandLineLengthBefore = 29129,
+                CommandLineLengthAfter = 28635,
+                ElapsedMs = 44,
+                RemainingFiles = [new NetZapret.Zapret.WinwsRemainingFile("--hostlist=", "desync-exclude.txt", "живой щит", 5120)],
+            });
+
+        File.WriteAllText(Path.Combine(_root, "runtime", "winws2-optimizer.txt"), reportText);
+
+        var result = SupportReport.Create("1.11.0 (3)", root: _root);
+        using var archive = ZipFile.OpenRead(result.Path);
+
+        var optEntry = archive.GetEntry("winws2-optimizer.txt");
+        Assert.NotNull(optEntry);
+        using (var r = new StreamReader(optEntry.Open(), Encoding.UTF8))
+            Assert.Contains("Оставшиеся файловые списки (1):", r.ReadToEnd());
+
+        using var summaryReader = new StreamReader(archive.GetEntry("summary.txt")!.Open(), Encoding.UTF8);
+        var summary = summaryReader.ReadToEnd();
+        Assert.Contains("оптимизация winws2: да", summary);
+        Assert.Contains("Оптимизация winws2 (последний запуск): включена (44 мс); профили 84 → 61", summary);
+    }
+
     private static string ReadAll(string zip)
     {
         using var archive = ZipFile.OpenRead(zip);

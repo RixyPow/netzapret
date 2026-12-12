@@ -328,6 +328,69 @@ public sealed class WinwsOptimizerTests : IDisposable
         Assert.True(summary.CommandLineLengthAfter <= 1000);
         Assert.Contains("--hostlist-domains=a.ru", args);
         Assert.Contains("--hostlist=lists/medium.txt", args);
+        Assert.Contains(summary.RemainingFiles, f => f.Path == "lists/medium.txt" && f.Reason == "бюджет строки");
+    }
+
+    [Fact]
+    public void ReportRecordsRemainingReasonsMergedGroupsAndSummaries()
+    {
+        var shield = WriteList("desync-exclude.txt", "vk.ru");
+        WriteList("lists/a.txt", "alpha.example");
+        WriteList("lists/b.txt", "beta.example");
+        WriteList("lists/huge.txt", Enumerable.Range(0, 4000).Select(i => $"host-{i:D4}.example.org").ToArray());
+
+        var args = new List<string>
+        {
+            "--wf-tcp-out=80,443",
+            "--name=Щит",
+            "--filter-tcp=*",
+            $"--hostlist={WinwsCommandLine.Forward(shield)}",
+            "--lua-desync=pass",
+            "--new",
+            "--name=A",
+            "--filter-tcp=443",
+            "--hostlist=lists/a.txt",
+            "--lua-desync=pass",
+            "--new",
+            "--name=B",
+            "--filter-tcp=443",
+            "--hostlist=lists/b.txt",
+            "--lua-desync=pass",
+            "--new",
+            "--name=HugeAndMissing",
+            "--filter-tcp=443",
+            "--hostlist=lists/huge.txt",
+            "--hostlist=lists/missing.txt",
+            "--lua-desync=pass",
+        };
+
+        var summary = WinwsOptimizer.Apply(args, _root, [shield]);
+
+        Assert.Contains(summary.RemainingFiles, f => f.Path == "desync-exclude.txt" && f.Reason == "живой щит");
+        Assert.Contains(summary.RemainingFiles, f => f.Path == "lists/huge.txt" && f.Reason == "крупный >64 КБ");
+        Assert.Contains(summary.RemainingFiles, f => f.Path == "lists/missing.txt" && f.Reason == "отсутствует на диске");
+        Assert.Single(summary.MergedGroups);
+        Assert.Equal("A (+1)", summary.MergedGroups[0].Name);
+        Assert.Contains("мс", summary.FormatLogLine());
+        Assert.Contains("desync-exclude.txt [живой щит", summary.FormatRemainingFilesLine());
+
+        var report = WinwsOptimizer.FormatReport("Universal V14", enabled: true, summary);
+        Assert.Contains("Пресет: Universal V14", report);
+        Assert.Contains("Оставшиеся файловые списки (3):", report);
+        Assert.Contains("Слитые доменные группы (1):", report);
+        Assert.DoesNotContain(_root, report, StringComparison.OrdinalIgnoreCase);
+
+        var oneLine = WinwsOptimizer.SummarizeReportText(report);
+        Assert.NotNull(oneLine);
+        Assert.Contains("включена", oneLine);
+        Assert.Contains("профили 4 → 3", oneLine);
+
+        var offLine = WinwsOptimizer.SummarizeReportText(WinwsOptimizer.FormatReport("Universal V14", enabled: false, null));
+        Assert.Equal("выключена в настройках", offLine);
+
+        var errLine = WinwsOptimizer.SummarizeReportText(WinwsOptimizer.FormatReport("Universal V14", enabled: true, null, "IOException: disk full"));
+        Assert.Contains("ошибка оптимизатора", errLine);
+        Assert.Contains("IOException: disk full", errLine);
     }
 
     [Fact]
