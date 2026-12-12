@@ -53,6 +53,8 @@ public partial class DiscordTuneWindow : Window
     private DiscordTune? _previous;
     private CaptureWidth _previousCapture;
     private bool _changedCapture;
+    private IReadOnlyList<AppliedServicePin> _appliedPins = [];
+    private bool _appliedHaveIpV6;
     private bool _applied;
     private bool _busy;
     private bool _onSymptomsStep = true;
@@ -354,9 +356,15 @@ public partial class DiscordTuneWindow : Window
             Body.Children.Add(AttemptsTable(report.Log.RecentAttempts));
         }
 
-        bool hasChanges = tune.Active || decision.SuggestCapturePreset || decision.NewVoiceSubnets.Count > 0;
+        bool hasChanges = tune.Active
+            || decision.SuggestCapturePreset
+            || decision.NewVoiceSubnets.Count > 0
+            || decision.ServicePins.Count > 0;
         bool sameAsCurrent = false;
-        if (hasChanges && !decision.SuggestCapturePreset && decision.NewVoiceSubnets.Count == 0)
+        if (hasChanges
+            && !decision.SuggestCapturePreset
+            && decision.NewVoiceSubnets.Count == 0
+            && decision.ServicePins.Count == 0)
         {
             var current = AppSettings.Load(AppSettings.DefaultPath);
             var (hasQuic, hasVoiceIp, _, _) = DiscordTuneRun.InspectPreset(current);
@@ -399,6 +407,8 @@ public partial class DiscordTuneWindow : Window
         _previous = previous;
         _previousCapture = previousCapture;
         _changedCapture = newCapture is not null && newCapture != previousCapture;
+        _appliedPins = [];
+        _appliedHaveIpV6 = false;
         _applied = true;
 
         SetBusy(true);
@@ -406,11 +416,34 @@ public partial class DiscordTuneWindow : Window
 
         try
         {
-            DiscordTuneRun.Save(tune, newCapture, decision.NewVoiceSubnets, who: "окно");
+            if (decision.ServicePins.Count > 0)
+            {
+                Status.Text = "Записываю пин сервиса в hosts и «Маршруты»…";
+                bool haveIpV6 = await HostsEditor.HasIpV6Async(token);
+                var pinResult = await Task.Run(() => DiscordTuneRun.ApplyServicePins(decision.ServicePins, haveIpV6), token);
+
+                if (!IsLoaded || token.IsCancellationRequested)
+                    return;
+
+                if (!pinResult.Ok)
+                {
+                    _applied = false;
+                    DiscordTuneLog.Failed("пины сервиса не записались: " + pinResult.Error, "окно");
+                    Status.Text = "Не удалось записать пин сервиса: " + pinResult.Error;
+                    return;
+                }
+
+                _appliedPins = pinResult.Applied;
+                _appliedHaveIpV6 = haveIpV6;
+            }
+
+            var appliedPinIds = _appliedPins.Select(p => p.SolutionId).ToList();
+            DiscordTuneRun.Save(tune, newCapture, decision.NewVoiceSubnets, who: "окно", appliedServicePins: appliedPinIds);
             Changed?.Invoke();
 
             bool sameLine = !_changedCapture
                 && decision.NewVoiceSubnets.Count == 0
+                && _appliedPins.Count == 0
                 && DiscordAddon.SameLine(previous, tune, hasQuic, hasVoiceIp);
 
             if (sameLine)
@@ -482,7 +515,18 @@ public partial class DiscordTuneWindow : Window
                 return;
             }
 
+            var rollbackPins = _appliedPins;
+            if (rollbackPins.Count > 0)
+            {
+                var pinErr = await Task.Run(() => DiscordTuneRun.RollbackServicePins(rollbackPins, _appliedHaveIpV6), CancellationToken.None);
+                _appliedPins = [];
+                if (pinErr is not null)
+                    DiscordTuneLog.Failed("не удалось снять пины сервиса при откате: " + pinErr, "окно");
+            }
+
             DiscordTuneRun.Save(previous, _changedCapture ? previousCapture : null, who: "окно, откат после перезамера");
+            if (rollbackPins.Count > 0)
+                DiscordTuneLog.RolledBack(previous, "окно, откат после перезамера", rollbackPins.Select(p => p.SolutionId).ToList());
             Changed?.Invoke();
             Status.Text = "Стало хуже — возвращаю прежнее и перезапускаю движки…";
             var back = await EngineControl.RestartAsync("автонастройка Discord: откат", token);
@@ -509,7 +553,7 @@ public partial class DiscordTuneWindow : Window
     }
 
     private void ShowRollback() => Rollback.Visibility =
-        _applied || AppSettings.Load(AppSettings.DefaultPath).Discord is { Active: true }
+        _applied || _appliedPins.Count > 0 || AppSettings.Load(AppSettings.DefaultPath).Discord is { Active: true }
             ? Visibility.Visible
             : Visibility.Collapsed;
 
@@ -520,14 +564,25 @@ public partial class DiscordTuneWindow : Window
 
         var back = _applied ? _previous : null;
         CaptureWidth? backCapture = _applied && _changedCapture ? _previousCapture : null;
+        var rollbackPins = _appliedPins;
+        var rollbackIpV6 = _appliedHaveIpV6;
 
         SetBusy(true);
 
         try
         {
+            string? pinErr = null;
+            if (rollbackPins.Count > 0)
+            {
+                pinErr = await Task.Run(() => DiscordTuneRun.RollbackServicePins(rollbackPins, rollbackIpV6));
+                _appliedPins = [];
+            }
+
             var current = AppSettings.Load(AppSettings.DefaultPath);
             var (hasQuic, hasVoiceIp, _, _) = DiscordTuneRun.InspectPreset(current);
             DiscordTuneRun.Save(back, backCapture, who: "окно, кнопка «Откатить»");
+            if (rollbackPins.Count > 0)
+                DiscordTuneLog.RolledBack(back, "окно, кнопка «Откатить»", rollbackPins.Select(p => p.SolutionId).ToList());
             Changed?.Invoke();
             _applied = false;
             _changedCapture = false;
@@ -535,8 +590,10 @@ public partial class DiscordTuneWindow : Window
             var said = back is { Active: true }
                 ? $"возвращено прежнее: {DiscordAddon.Describe(back)}"
                 : "автонастройка снята — пресет как есть";
+            if (rollbackPins.Count > 0)
+                said += pinErr is null ? "; пины сервиса сняты" : $"; часть пинов не снялась ({pinErr})";
 
-            if (backCapture is null && DiscordAddon.SameLine(current.Discord, back, hasQuic, hasVoiceIp))
+            if (backCapture is null && rollbackPins.Count == 0 && DiscordAddon.SameLine(current.Discord, back, hasQuic, hasVoiceIp))
             {
                 Status.Text = $"Откат: {said}. В работе десинка ничего не меняется — движки не перезапускались.";
                 return;
@@ -574,6 +631,8 @@ public partial class DiscordTuneWindow : Window
             parts.Add("перехват → «Как в пресете»");
         if (decision.NewVoiceSubnets.Count > 0)
             parts.Add($"дописать подсети голоса ({decision.NewVoiceSubnets.Count})");
+        if (decision.ServicePins.Count > 0)
+            parts.Add("пин: " + string.Join(", ", decision.ServicePins.Select(p => $"«{p.SolutionName}»")));
         return parts.Count == 0 ? "ничего не меняется" : string.Join("; ", parts);
     }
 

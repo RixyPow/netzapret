@@ -645,6 +645,21 @@ public partial class DesyncView : UserControl
         Grid.SetColumnSpan(OptimizeWinwsTile, 3);
     }
 
+    /// <summary>Ширина, ниже которой карточки автонастройки YouTube и Discord встают друг под друга.</summary>
+    private const double TuneSideBySide = 860;
+
+    /// <summary>Карточки автонастройки YouTube и Discord рядом на широком окне или друг под друга на узком.</summary>
+    private void OnTuneSize(object sender, SizeChangedEventArgs e)
+    {
+        bool side = TuneGrid.ActualWidth >= TuneSideBySide;
+
+        Grid.SetRow(DiscordCard, side ? 0 : 1);
+        Grid.SetColumn(DiscordCard, side ? 2 : 0);
+        Grid.SetColumnSpan(DiscordCard, side ? 1 : 3);
+        Grid.SetColumnSpan(YoutubeCard, side ? 1 : 3);
+        DiscordCard.Margin = new Thickness(0, side ? 0 : 12, 0, 0);
+    }
+
     private static void Show(UIElement header, bool visible) =>
         header.Visibility = visible ? Visibility.Visible : Visibility.Collapsed;
 

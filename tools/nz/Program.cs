@@ -814,7 +814,16 @@ async Task<int> DiscordTuneCmd(List<string> options)
         return 1;
 
     Console.WriteLine();
-    Console.WriteLine("итог: " + NetZapret.Zapret.DiscordAddon.Describe(tune));
+    var summaryParts = new List<string>();
+    if (tune.Active)
+        summaryParts.Add(NetZapret.Zapret.DiscordAddon.Describe(tune));
+    if (decision.SuggestCapturePreset)
+        summaryParts.Add("перехват → «Как в пресете»");
+    if (decision.NewVoiceSubnets.Count > 0)
+        summaryParts.Add($"дописать подсети голоса ({decision.NewVoiceSubnets.Count})");
+    if (decision.ServicePins.Count > 0)
+        summaryParts.Add("пин: " + string.Join(", ", decision.ServicePins.Select(p => $"«{p.SolutionName}» ({p.WorkingAddress})")));
+    Console.WriteLine("итог: " + (summaryParts.Count == 0 ? "ничего не меняется" : string.Join("; ", summaryParts)));
 
     if (!options.Contains("apply"))
     {
@@ -826,11 +835,33 @@ async Task<int> DiscordTuneCmd(List<string> options)
     var previousCapture = settings.Capture;
     CaptureWidth? newCapture = decision.SuggestCapturePreset ? CaptureWidth.Preset : null;
 
+    IReadOnlyList<AppliedServicePin> appliedPins = [];
+    bool haveIpV6 = false;
+    if (decision.ServicePins.Count > 0)
+    {
+        haveIpV6 = await NetZapret.Proxy.HostsEditor.HasIpV6Async(CancellationToken.None);
+        var pinResult = DiscordTuneRun.ApplyServicePins(decision.ServicePins, haveIpV6);
+        if (!pinResult.Ok)
+        {
+            DiscordTuneLog.Failed("пины сервиса не записались: " + pinResult.Error, "nz");
+            Console.WriteLine("не удалось записать пин сервиса: " + pinResult.Error);
+            return 1;
+        }
+
+        appliedPins = pinResult.Applied;
+    }
+
     var (hasQuic, hasVoiceIp, _, _) = DiscordTuneRun.InspectPreset(settings);
-    DiscordTuneRun.Save(tune, newCapture, decision.NewVoiceSubnets, who: "nz discord tune apply");
+    DiscordTuneRun.Save(
+        tune,
+        newCapture,
+        decision.NewVoiceSubnets,
+        who: "nz discord tune apply",
+        appliedServicePins: appliedPins.Select(p => p.SolutionId).ToList());
 
     if (newCapture is null
         && decision.NewVoiceSubnets.Count == 0
+        && appliedPins.Count == 0
         && NetZapret.Zapret.DiscordAddon.SameLine(previous, tune, hasQuic, hasVoiceIp))
     {
         Console.WriteLine("записано; в работе десинка ничего не меняется — движки не перезапускаю");
@@ -863,7 +894,16 @@ async Task<int> DiscordTuneCmd(List<string> options)
         return 0;
     }
 
+    if (appliedPins.Count > 0)
+    {
+        var pinErr = DiscordTuneRun.RollbackServicePins(appliedPins, haveIpV6);
+        if (pinErr is not null)
+            Console.WriteLine("предупреждение: часть пинов сервиса не снялась — " + pinErr);
+    }
+
     DiscordTuneRun.Save(previous, newCapture is not null ? previousCapture : null, who: "nz, откат после перезамера");
+    if (appliedPins.Count > 0)
+        DiscordTuneLog.RolledBack(previous, "nz, откат после перезамера", appliedPins.Select(p => p.SolutionId).ToList());
     Console.WriteLine("стало хуже — возвращаю прежнее и перезапускаю движки…");
     await Engines(EngineVerb.Restart, []);
     return 1;

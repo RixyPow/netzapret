@@ -1,5 +1,6 @@
 using System.Net;
 using NetZapret.Core;
+using NetZapret.Core.Rules;
 using NetZapret.Core.Services;
 using NetZapret.Proxy;
 using NetZapret.Supervisor;
@@ -512,6 +513,200 @@ public sealed class DiscordTuneTests
         {
             if (File.Exists(temp))
                 File.Delete(temp);
+        }
+    }
+
+    [Fact]
+    public void BlockedByIpImagesSolvedByServicePinClearsNothingLeft()
+    {
+        var report = HealthyReport(overrides:
+        [
+            Target(DiscordPartKind.Media, healthy: false, tcpOk: false, asideTcpOk: false),
+            Target(DiscordPartKind.Images, healthy: false, tcpOk: false, asideTcpOk: false),
+        ]);
+
+        var pin = new DiscordServicePinPick(
+            "discord-images",
+            "Discord — картинки и вложения",
+            "config/lists/discord-images.txt",
+            "media.discordapp.net, images-ext-1.discordapp.net",
+            "162.159.137.232");
+
+        var decision = DiscordTuner.Decide(
+            report,
+            DiscordSymptoms.MediaOrImages,
+            new DiscordTrialResults { ServicePins = [pin] });
+
+        Assert.False(decision.NothingLeft);
+        Assert.Single(decision.ServicePins);
+        Assert.Equal("discord-images", decision.ServicePins[0].SolutionId);
+        Assert.Null(decision.Tune!.ImagesRecipeId);
+
+        var imgChoice = Assert.Single(decision.Choices, c => c.What == "Картинки и медиа (TCP)");
+        Assert.Equal(DiscordChoiceTone.Accent, imgChoice.Tone);
+        Assert.Contains("пин сервиса (162.159.137.232)", imgChoice.Verdict);
+    }
+
+    [Fact]
+    public void ServicePinSkippedWithoutAdminWarnsInsteadOfSuggestingVpn()
+    {
+        var report = HealthyReport(overrides:
+        [
+            Target(DiscordPartKind.Media, healthy: false, tcpOk: false, asideTcpOk: false),
+        ]);
+
+        var pin = new DiscordServicePinPick(
+            "discord-images",
+            "Discord — картинки и вложения",
+            "config/lists/discord-images.txt",
+            "media.discordapp.net",
+            "162.159.137.232",
+            SkippedReason: "нужны права администратора для записи hosts");
+
+        var decision = DiscordTuner.Decide(
+            report,
+            DiscordSymptoms.MediaOrImages,
+            new DiscordTrialResults { ServicePins = [pin] });
+
+        Assert.False(decision.NothingLeft);
+        Assert.Empty(decision.ServicePins);
+
+        var imgChoice = Assert.Single(decision.Choices, c => c.What == "Картинки и медиа (TCP)");
+        Assert.Equal(DiscordChoiceTone.Warn, imgChoice.Tone);
+        Assert.Contains("права администратора", imgChoice.Why);
+    }
+
+    [Fact]
+    public void SelectServicePinCandidatesSkipsDiscordPinWhenMainIsTunnelledOrProxied()
+    {
+        var tunnelledReport = HealthyReport(overrides:
+        [
+            Target(DiscordPartKind.Updates, healthy: false, tcpOk: false, asideTcpOk: false),
+            Target(DiscordPartKind.Main, healthy: true, tunnelled: true),
+            Target(DiscordPartKind.Media, healthy: false, tcpOk: false, asideTcpOk: false),
+        ]);
+
+        var candidates = DiscordTuneRun.SelectServicePinCandidates(
+            tunnelledReport,
+            DiscordSymptoms.StartupOrUpdates | DiscordSymptoms.MediaOrImages,
+            new DiscordTrialResults(),
+            []);
+
+        Assert.Single(candidates);
+        Assert.Equal("discord-images", candidates[0].SolutionId);
+
+        // Когда discord.com не в VPN — пин «discord» предлагается, но прокси-правило на discord-api.txt его блокирует.
+        var directReport = HealthyReport(overrides:
+        [
+            Target(DiscordPartKind.Updates, healthy: false, tcpOk: false, asideTcpOk: false),
+        ]);
+
+        var withoutProxyRule = DiscordTuneRun.SelectServicePinCandidates(
+            directReport, DiscordSymptoms.StartupOrUpdates, new DiscordTrialResults(), []);
+        Assert.Single(withoutProxyRule, c => c.SolutionId == "discord");
+
+        var withApiProxyRule = DiscordTuneRun.SelectServicePinCandidates(
+            directReport,
+            DiscordSymptoms.StartupOrUpdates,
+            new DiscordTrialResults(),
+            [
+                new UserRuleEntry
+                {
+                    Match = MatchKind.HostList,
+                    Value = "config/lists/discord-api.txt",
+                    Mode = RoutingMode.Proxy,
+                    Enabled = true,
+                },
+            ]);
+        Assert.Empty(withApiProxyRule);
+    }
+
+    [Fact]
+    public void SelectServicePinCandidatesSkipsSolvedGroupsAndOptionalVoice()
+    {
+        // Если рецепт для картинок уже нашёлся — пин сервиса не нужен.
+        var imgReport = HealthyReport(overrides:
+        [
+            Target(DiscordPartKind.Media, healthy: false, tcpOk: true),
+        ]);
+
+        var withRecipe = DiscordTuneRun.SelectServicePinCandidates(
+            imgReport,
+            DiscordSymptoms.MediaOrImages,
+            new DiscordTrialResults { Images = new DiscordRecipePick("multidisorder", "Разрез по имени", "ок", 1) },
+            []);
+        Assert.Empty(withRecipe);
+
+        // Если упал один порт голоса без жалоб и без сбоев в логе — discord-voice не отбирается.
+        var partialVoiceReport = HealthyReport(overrides:
+        [
+            Target(DiscordPartKind.VoiceControl2083, healthy: false, tcpOk: false, asideTcpOk: false),
+        ]);
+
+        Assert.Empty(DiscordTuneRun.SelectServicePinCandidates(
+            partialVoiceReport, DiscordSymptoms.None, new DiscordTrialResults(), []));
+
+        // С жалобой на голос — discord-voice отбирается.
+        var withVoiceSymptom = DiscordTuneRun.SelectServicePinCandidates(
+            partialVoiceReport, DiscordSymptoms.VoiceConnect, new DiscordTrialResults(), []);
+        Assert.Single(withVoiceSymptom, c => c.SolutionId == "discord-voice");
+    }
+
+    [Fact]
+    public void ApplyAndRollbackServicePinsWritesAndRestoresHostsAndRules()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), "nz-dt-pins-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        try
+        {
+            var hostsPath = Path.Combine(dir, "hosts");
+            var rulesPath = Path.Combine(dir, "rules.user.yaml");
+            var solutionsPath = Path.Combine(Repository()!, "config", "pin-solutions.yaml");
+
+            File.WriteAllText(hostsPath, "127.0.0.1 localhost\r\n");
+
+            // Кладём более широкое правило discord.txt, чтобы проверить вставку discord-images.txt РАНЬШЕ него (Within).
+            var initialRules = UserRulesFile.Load(rulesPath);
+            initialRules.Set(MatchKind.HostList, "config/lists/discord.txt", RoutingMode.Desync);
+            initialRules.Save();
+
+            var pin = new DiscordServicePinPick(
+                "discord-images",
+                "Discord — картинки и вложения",
+                "config/lists/discord-images.txt",
+                "media.discordapp.net",
+                "162.159.137.232");
+
+            var applied = DiscordTuneRun.ApplyServicePins([pin], haveIpV6: false, rulesPath, hostsPath, solutionsPath);
+            Assert.True(applied.Ok, applied.Error);
+            Assert.Single(applied.Applied);
+
+            var hostsText = File.ReadAllText(hostsPath);
+            Assert.Contains("162.159.137.232", hostsText);
+            Assert.Contains("media.discordapp.net", hostsText);
+            Assert.Contains(HostsEditor.DesyncMark, hostsText);
+
+            var afterApplyRules = UserRulesFile.Load(rulesPath).Entries;
+            Assert.Equal(2, afterApplyRules.Count);
+            Assert.Equal("config/lists/discord-images.txt", afterApplyRules[0].Value);
+            Assert.Equal(RouteSpecial.ServicePin, afterApplyRules[0].Special);
+            Assert.Equal("discord-images", afterApplyRules[0].Pin);
+            Assert.Equal(RoutingMode.Desync, afterApplyRules[0].Mode);
+            Assert.Equal("config/lists/discord.txt", afterApplyRules[1].Value);
+
+            var rollbackErr = DiscordTuneRun.RollbackServicePins(applied.Applied, haveIpV6: false, rulesPath, hostsPath, solutionsPath);
+            Assert.Null(rollbackErr);
+
+            Assert.False(HostsEditor.PinsAll(hostsPath).ContainsKey("media.discordapp.net"));
+
+            var afterRollbackRules = UserRulesFile.Load(rulesPath).Entries;
+            Assert.Single(afterRollbackRules);
+            Assert.Equal("config/lists/discord.txt", afterRollbackRules[0].Value);
+        }
+        finally
+        {
+            if (Directory.Exists(dir))
+                Directory.Delete(dir, recursive: true);
         }
     }
 

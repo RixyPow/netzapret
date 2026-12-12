@@ -30,7 +30,20 @@ public sealed record DiscordRecipePick(
     public bool Found => !string.IsNullOrWhiteSpace(RecipeId);
 }
 
-/// <summary>Результаты подбора TCP-рецептов для всех упавших групп Discord.</summary>
+/// <summary>Итог проверки готового «пина сервиса» из <c>pin-solutions.yaml</c> для упавшей части Discord.</summary>
+public sealed record DiscordServicePinPick(
+    string SolutionId,
+    string SolutionName,
+    string RuleList,
+    string ProbeHost,
+    string? WorkingAddress,
+    string? SkippedReason = null,
+    string? Note = null)
+{
+    public bool Found => !string.IsNullOrWhiteSpace(WorkingAddress) && string.IsNullOrWhiteSpace(SkippedReason);
+}
+
+/// <summary>Результаты подбора TCP-рецептов и пинов сервиса для всех упавших групп Discord.</summary>
 public sealed record DiscordTrialResults
 {
     public DiscordRecipePick? Updates { get; init; }
@@ -42,6 +55,9 @@ public sealed record DiscordTrialResults
     public bool ImagesIncludeCdn { get; init; }
 
     public DiscordRecipePick? VoiceControl { get; init; }
+
+    /// <summary>Проверенные пины сервиса (<c>discord-images</c>, <c>discord</c>, <c>discord-voice</c>) для частей, не открытых рецептом.</summary>
+    public IReadOnlyList<DiscordServicePinPick> ServicePins { get; init; } = [];
 }
 
 /// <summary>Контекст текущих настроек и пресета, с которым запускалась автонастройка Discord.</summary>
@@ -83,6 +99,9 @@ public sealed record DiscordDecision
 
     /// <summary>Новые подсети /20 голоса из журнала Discord для дописки в <c>discord-voice-net.txt</c>.</summary>
     public IReadOnlyList<string> NewVoiceSubnets { get; init; } = [];
+
+    /// <summary>Готовые «пины сервиса» из <c>pin-solutions.yaml</c>, открывшие упавшие части Discord под десинком.</summary>
+    public IReadOnlyList<DiscordServicePinPick> ServicePins { get; init; } = [];
 
     /// <summary>Есть части, которые десинк не пробил (закрыт IP или ни один рецепт не подошёл) — нужен VPN.</summary>
     public bool NothingLeft { get; init; }
@@ -151,6 +170,7 @@ public static class DiscordTuner
 
         bool nothingLeft = false;
         bool voiceNeedsVpn = false;
+        var appliedPins = new List<DiscordServicePinPick>();
 
         // 0. Чужие строки hosts — частая причина, из-за которой десинк бьёт мимо (отчёт NZ-2247AF).
         if (report.ForeignHosts.Count > 0)
@@ -198,6 +218,8 @@ public static class DiscordTuner
             what: "Обновления",
             targets: updates is null ? [] : [updates],
             pick: tr.Updates,
+            servicePins: tr.ServicePins,
+            appliedPins: appliedPins,
             currentRecipeId: ctx.CurrentTune?.UpdatesRecipeId,
             symptomHint: symptoms.HasFlag(DiscordSymptoms.StartupOrUpdates) && report.Log.UpdateFailures > 0
                 ? $"сейчас отвечает, но в журнале клиента было {report.Log.UpdateFailures} ошибок обновления — проверьте перезапуск Discord"
@@ -210,6 +232,8 @@ public static class DiscordTuner
             what: "Сайт, API и шлюз",
             targets: new[] { main, gateway }.OfType<DiscordTargetResult>().ToList(),
             pick: tr.Main,
+            servicePins: tr.ServicePins,
+            appliedPins: appliedPins,
             currentRecipeId: ctx.CurrentTune?.MainRecipeId,
             symptomHint: null,
             Say,
@@ -220,6 +244,8 @@ public static class DiscordTuner
             what: "Картинки и медиа (TCP)",
             targets: new[] { cdn, media, images }.OfType<DiscordTargetResult>().ToList(),
             pick: tr.Images,
+            servicePins: tr.ServicePins,
+            appliedPins: appliedPins,
             currentRecipeId: ctx.CurrentTune?.ImagesRecipeId,
             symptomHint: null,
             Say,
@@ -266,13 +292,17 @@ public static class DiscordTuner
                 what: "Управление голосом (443, 2083)",
                 targets: voiceCtrlTargets,
                 pick: tr.VoiceControl,
+                servicePins: tr.ServicePins,
+                appliedPins: appliedPins,
                 currentRecipeId: ctx.CurrentTune?.VoiceControlRecipeId,
                 symptomHint: null,
                 Say,
                 ref nothingLeft);
         }
 
-        if (ctx.IpFallbackUserOff && voiceCtrlNeedsFix && voiceCtrlFailed.Count > 0 && string.IsNullOrWhiteSpace(voiceControlRecipeId))
+        if (ctx.IpFallbackUserOff && voiceCtrlNeedsFix && voiceCtrlFailed.Count > 0
+            && string.IsNullOrWhiteSpace(voiceControlRecipeId)
+            && !appliedPins.Any(p => string.Equals(p.SolutionId, "discord-voice", StringComparison.OrdinalIgnoreCase)))
         {
             Say("Запасной путь по адресам", "выключен в «Маршрутах»",
                 "без подделки SYN на ipset-discord.txt управляющий канал *.discord.media (443/2083) может не отвечать или рваться — верните часть в «Маршрутах» → Discord на «десинк»",
@@ -449,6 +479,7 @@ public static class DiscordTuner
             Choices = choices,
             SuggestCapturePreset = suggestCapturePreset,
             NewVoiceSubnets = newVoiceSubnets,
+            ServicePins = appliedPins,
             NothingLeft = nothingLeft,
             VoiceNeedsVpn = voiceNeedsVpn,
         };
@@ -517,10 +548,21 @@ public static class DiscordTuner
         return ladder[idx + 1];
     }
 
+    /// <summary>Какое готовое решение «пина сервиса» из <c>pin-solutions.yaml</c> покрывает эту цель замера.</summary>
+    public static string? ServicePinSolutionFor(DiscordPartKind kind) => kind switch
+    {
+        DiscordPartKind.Updates or DiscordPartKind.Main or DiscordPartKind.Gateway or DiscordPartKind.Cdn => "discord",
+        DiscordPartKind.Media or DiscordPartKind.Images => "discord-images",
+        DiscordPartKind.VoiceControl443 or DiscordPartKind.VoiceControl2083 => "discord-voice",
+        _ => null,
+    };
+
     private static string? ResolveTcpGroup(
         string what,
         IReadOnlyList<DiscordTargetResult> targets,
         DiscordRecipePick? pick,
+        IReadOnlyList<DiscordServicePinPick> servicePins,
+        List<DiscordServicePinPick> appliedPins,
         string? currentRecipeId,
         string? symptomHint,
         Action<string, string, string, bool, DiscordChoiceTone?> say,
@@ -564,6 +606,89 @@ public static class DiscordTuner
             return null;
         }
 
+        // Если SYN глушился IP fallback (случай №52), рецепт нужен, только если подбор его всё же нашёл.
+        if (!failed.All(t => t.BlockedByIp) && pick is { Found: true })
+        {
+            say(what, pick.RecipeTitle ?? pick.RecipeId!,
+                $"проверено пробным десинком (попыток: {pick.TriedCount}): {pick.Detail}",
+                true, DiscordChoiceTone.Accent);
+            return pick.RecipeId;
+        }
+
+        if (failed.All(t => t.BlockedBySynDesync) && pick is not { TriedCount: > 0 })
+        {
+            say(what, "снимется исключением IP fallback",
+                "мешала подделка SYN — отдельный TCP-рецепт пока не требуется",
+                false, DiscordChoiceTone.Accent);
+            return null;
+        }
+
+        // Проверяем готовые «пины сервиса» из pin-solutions.yaml — они спасают при блокировке IP
+        // (например, media.discordapp.net 21.11) или когда рецепты десинка не открыли текущий адрес.
+        if (servicePins.Count > 0)
+        {
+            var usedPins = new List<DiscordServicePinPick>();
+            var skippedPins = new List<DiscordServicePinPick>();
+            var uncovered = new List<DiscordTargetResult>();
+
+            foreach (var target in failed)
+            {
+                var solId = ServicePinSolutionFor(target.Kind);
+                var pin = solId is null
+                    ? null
+                    : servicePins.FirstOrDefault(p => string.Equals(p.SolutionId, solId, StringComparison.OrdinalIgnoreCase));
+
+                if (pin is { Found: true })
+                {
+                    if (!usedPins.Any(p => string.Equals(p.SolutionId, pin.SolutionId, StringComparison.OrdinalIgnoreCase)))
+                        usedPins.Add(pin);
+                }
+                else
+                {
+                    uncovered.Add(target);
+                    if (pin is { SkippedReason.Length: > 0 }
+                        && !skippedPins.Any(p => string.Equals(p.SolutionId, pin.SolutionId, StringComparison.OrdinalIgnoreCase)))
+                    {
+                        skippedPins.Add(pin);
+                    }
+                }
+            }
+
+            if (usedPins.Count > 0)
+            {
+                foreach (var pin in usedPins)
+                {
+                    if (!appliedPins.Any(p => string.Equals(p.SolutionId, pin.SolutionId, StringComparison.OrdinalIgnoreCase)))
+                        appliedPins.Add(pin);
+                }
+
+                var addresses = string.Join(", ", usedPins.Select(p => p.WorkingAddress).Distinct(StringComparer.OrdinalIgnoreCase));
+                var pinDetails = string.Join("; ", usedPins.Select(p =>
+                    $"адрес {p.WorkingAddress} открыл {p.ProbeHost} под десинком — пропишем «{p.SolutionName}» в hosts и «Маршруты»"
+                    + (string.IsNullOrWhiteSpace(p.Note) ? string.Empty : $" ({p.Note})")));
+
+                if (uncovered.Count == 0)
+                {
+                    say(what, $"пин сервиса ({addresses})", pinDetails, true, DiscordChoiceTone.Accent);
+                    return currentRecipeId;
+                }
+
+                nothingLeft = true;
+                var rest = string.Join(", ", uncovered.Select(t => $"{t.Sni}:{t.Port}"));
+                say(what, $"пин сервиса ({addresses}), остальное — VPN",
+                    $"{pinDetails}; не пробилось: {rest} — переведите в «Маршрутах» → Discord на «через VPN»",
+                    true, DiscordChoiceTone.Warn);
+                return currentRecipeId;
+            }
+
+            if (skippedPins.Count > 0)
+            {
+                var skipped = string.Join("; ", skippedPins.Select(p => p.SkippedReason).Distinct(StringComparer.Ordinal));
+                say(what, "пин сервиса (не записать)", skipped, false, DiscordChoiceTone.Warn);
+                return currentRecipeId;
+            }
+        }
+
         // Все упавшие цели заблокированы по IP даже мимо десинка — рецепт TCP не поможет.
         if (failed.All(t => t.BlockedByIp))
         {
@@ -572,23 +697,6 @@ public static class DiscordTuner
             say(what, "закрыт по IP — нужен VPN",
                 $"TCP не встаёт даже мимо десинка ({names}); переведите часть в «Маршрутах» → Discord на «через VPN»",
                 false, DiscordChoiceTone.Danger);
-            return null;
-        }
-
-        // Если SYN глушился IP fallback (случай №52), рецепт нужен, только если подбор его всё же нашёл.
-        if (pick is { Found: true })
-        {
-            say(what, pick.RecipeTitle ?? pick.RecipeId!,
-                $"проверено пробным десинком (попыток: {pick.TriedCount}): {pick.Detail}",
-                true, DiscordChoiceTone.Accent);
-            return pick.RecipeId;
-        }
-
-        if (failed.All(t => t.BlockedBySynDesync))
-        {
-            say(what, "снимется исключением IP fallback",
-                "мешала подделка SYN — отдельный TCP-рецепт пока не требуется",
-                false, DiscordChoiceTone.Accent);
             return null;
         }
 

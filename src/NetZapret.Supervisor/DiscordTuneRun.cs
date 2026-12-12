@@ -7,9 +7,25 @@ using NetZapret.Zapret;
 
 namespace NetZapret.Supervisor;
 
+/// <summary>Запись о применённом автонастройкой Discord «пине сервиса» — для чистого отката.</summary>
+public sealed record AppliedServicePin(
+    string SolutionId,
+    string SolutionName,
+    UserRuleEntry Applied,
+    UserRuleEntry? Previous);
+
+/// <summary>Итог записи «пинов сервиса» в hosts и rules.user.yaml.</summary>
+public sealed record ServicePinsApplyResult(
+    IReadOnlyList<AppliedServicePin> Applied,
+    string? Error)
+{
+    public bool Ok => string.IsNullOrWhiteSpace(Error);
+}
+
 /// <summary>
 /// Оркестратор автонастройки Discord: замер всех частей, живой подбор TCP-рецептов
-/// через пробный <see cref="RecipeTrial"/> без остановки движков, запись настроек и откат.
+/// через пробный <see cref="RecipeTrial"/> без остановки движков, проверка «пинов сервиса»
+/// из <c>pin-solutions.yaml</c>, запись настроек и откат.
 /// </summary>
 public static class DiscordTuneRun
 {
@@ -81,6 +97,7 @@ public static class DiscordTuneRun
 
         var context = BuildContext(settings);
         var trials = await TryRecipesForFailedGroupsAsync(settings, report, symptoms, progress, who, cancellationToken).ConfigureAwait(false);
+        trials = await TryServicePinsForUnsolvedGroupsAsync(report, symptoms, trials, progress, cancellationToken).ConfigureAwait(false);
 
         var decision = DiscordTuner.Decide(report, symptoms, trials, context);
         DiscordTuneLog.Measured(settings, symptoms, report, decision, who);
@@ -196,7 +213,8 @@ public static class DiscordTuneRun
         CaptureWidth? newCapture = null,
         IReadOnlyList<string>? appendVoiceSubnets = null,
         string? path = null,
-        string who = "окно")
+        string who = "окно",
+        IReadOnlyList<string>? appliedServicePins = null)
     {
         var file = path ?? AppSettings.DefaultPath;
         var before = AppSettings.Load(file);
@@ -216,11 +234,241 @@ public static class DiscordTuneRun
             bool captureChanged = newCapture is not null && newCapture != before.Capture;
             bool restart = captureChanged
                 || !DiscordAddon.SameLine(before.Discord, tune, hasQuic, hasVoiceIp)
-                || appendVoiceSubnets is { Count: > 0 };
-            DiscordTuneLog.Saved(before.Discord, tune, restart, who);
+                || appendVoiceSubnets is { Count: > 0 }
+                || appliedServicePins is { Count: > 0 };
+            DiscordTuneLog.Saved(before.Discord, tune, restart, who, appliedServicePins);
         }
 
         return updated;
+    }
+
+    /// <summary>
+    /// Ставит подобранные автонастройкой «пины сервиса» в наш блок <c>hosts</c> (с пометкой <c># nz:desync</c>)
+    /// и записывает особый маршрут <see cref="RouteSpecial.ServicePin"/> в <c>rules.user.yaml</c>.
+    /// При отказе или откате защитником возвращает всё уже поставленное в исходное состояние.
+    /// </summary>
+    public static ServicePinsApplyResult ApplyServicePins(
+        IReadOnlyList<DiscordServicePinPick> pins,
+        bool haveIpV6,
+        string? rulesPath = null,
+        string? hostsPath = null,
+        string? solutionsPath = null)
+    {
+        var todo = pins
+            .Where(p => p.Found)
+            .DistinctBy(p => p.SolutionId, StringComparer.OrdinalIgnoreCase)
+            .ToList();
+
+        if (todo.Count == 0)
+            return new([], null);
+
+        var solutions = PinSolutions.Load(solutionsPath);
+        UserRulesFile file;
+        try
+        {
+            file = UserRulesFile.Load(rulesPath);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or RuleConfigurationException)
+        {
+            return new([], "не удалось прочитать rules.user.yaml: " + ex.Message);
+        }
+
+        var applied = new List<AppliedServicePin>();
+
+        void UndoHostsOnly()
+        {
+            for (int i = applied.Count - 1; i >= 0; i--)
+            {
+                var item = applied[i];
+                try
+                {
+                    RoutePins.Remove(item.Applied, hostsPath, solutions);
+                    if (item.Previous is { Special: RouteSpecial.ServicePin or RouteSpecial.RelayPin, Off: false, Enabled: true })
+                        RoutePins.Apply(item.Previous, haveIpV6, hostsPath, solutions);
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                }
+            }
+        }
+
+        foreach (var pin in todo)
+        {
+            var solution = RoutePins.Solution(pin.SolutionId, solutions);
+            if (solution is null)
+            {
+                UndoHostsOnly();
+                return new([], $"решения «{pin.SolutionId}» нет в pin-solutions.yaml");
+            }
+
+            if (PinSolutions.Unavailable(solution, haveIpV6) is { } unavailable)
+            {
+                UndoHostsOnly();
+                return new([], $"пин «{solution.Name}» недоступен: {unavailable}");
+            }
+
+            var prev = file.Entries.FirstOrDefault(e => e.Match == MatchKind.HostList && e.Matches(pin.RuleList));
+            var recipe = prev is { Off: false, Mode: RoutingMode.Desync } ? prev.Recipe : null;
+
+            var entry = new UserRuleEntry
+            {
+                Match = MatchKind.HostList,
+                Value = pin.RuleList,
+                Mode = RouteSpecials.ModeOf(RouteSpecial.ServicePin),
+                Recipe = recipe,
+                Enabled = true,
+                Special = RouteSpecial.ServicePin,
+                Pin = solution.Id,
+                PinHosts = UserRuleEntry.NoHosts,
+            };
+
+            bool removedPrevPin = false;
+            try
+            {
+                if (prev is { Special: RouteSpecial.ServicePin or RouteSpecial.RelayPin }
+                    && (prev.Special != RouteSpecial.ServicePin || !string.Equals(prev.Pin, solution.Id, StringComparison.OrdinalIgnoreCase)))
+                {
+                    RoutePins.Remove(prev, hostsPath, solutions);
+                    removedPrevPin = true;
+                }
+
+                var result = RoutePins.Apply(entry, haveIpV6, hostsPath, solutions);
+                if (result?.Reverted is { } reverted)
+                {
+                    if (removedPrevPin && prev is { Off: false, Enabled: true })
+                        RoutePins.Apply(prev, haveIpV6, hostsPath, solutions);
+                    UndoHostsOnly();
+                    return new([], "hosts откатили сразу после записи — " + reverted);
+                }
+            }
+            catch (UnauthorizedAccessException)
+            {
+                UndoHostsOnly();
+                return new([], "hosts не записался: нужны права администратора");
+            }
+            catch (IOException ex)
+            {
+                UndoHostsOnly();
+                return new([], "hosts не записался: " + ex.Message);
+            }
+
+            var within = ServiceCatalog.All
+                .SelectMany(s => s.Parts)
+                .FirstOrDefault(p => string.Equals(p.List, pin.RuleList, StringComparison.OrdinalIgnoreCase))
+                ?.Within;
+
+            file.SetSpecial(MatchKind.HostList, pin.RuleList, RouteSpecial.ServicePin, recipe, solution.Id, hosts: null, before: within);
+            applied.Add(new AppliedServicePin(solution.Id, solution.Name, entry, prev));
+        }
+
+        try
+        {
+            file.Save();
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            UndoHostsOnly();
+            return new([], "rules.user.yaml не записался: " + ex.Message);
+        }
+
+        if (hostsPath is null)
+            HostsEditor.FlushDns();
+
+        return new(applied, null);
+    }
+
+    /// <summary>
+    /// Откатывает поставленные автонастройкой Discord «пины сервиса»: снимает их из <c>hosts</c>
+    /// и возвращает прежние записи в <c>rules.user.yaml</c>.
+    /// </summary>
+    public static string? RollbackServicePins(
+        IReadOnlyList<AppliedServicePin> applied,
+        bool haveIpV6,
+        string? rulesPath = null,
+        string? hostsPath = null,
+        string? solutionsPath = null)
+    {
+        if (applied.Count == 0)
+            return null;
+
+        var solutions = PinSolutions.Load(solutionsPath);
+        var errors = new List<string>();
+
+        UserRulesFile? file = null;
+        try
+        {
+            file = UserRulesFile.Load(rulesPath);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or RuleConfigurationException)
+        {
+            errors.Add("rules.user.yaml не прочитался: " + ex.Message);
+        }
+
+        for (int i = applied.Count - 1; i >= 0; i--)
+        {
+            var item = applied[i];
+
+            try
+            {
+                RoutePins.Remove(item.Applied, hostsPath, solutions);
+                if (item.Previous is { Special: RouteSpecial.ServicePin or RouteSpecial.RelayPin, Off: false, Enabled: true })
+                    RoutePins.Apply(item.Previous, haveIpV6, hostsPath, solutions);
+            }
+            catch (UnauthorizedAccessException)
+            {
+                errors.Add($"hosts ({item.SolutionId}): нужны права администратора");
+            }
+            catch (IOException ex)
+            {
+                errors.Add($"hosts ({item.SolutionId}): {ex.Message}");
+            }
+
+            if (file is null)
+                continue;
+
+            if (item.Previous is null)
+            {
+                file.Remove(item.Applied.Match, item.Applied.Value);
+            }
+            else
+            {
+                int idx = -1;
+                for (int j = 0; j < file.Entries.Count; j++)
+                {
+                    if (file.Entries[j].Match == item.Applied.Match && file.Entries[j].Matches(item.Applied.Value))
+                    {
+                        idx = j;
+                        break;
+                    }
+                }
+
+                if (idx >= 0)
+                    file.ReplaceAt(idx, item.Previous);
+                else if (item.Previous.Off)
+                    file.SetOff(item.Previous.Match, item.Previous.Value);
+                else if (item.Previous.Special != RouteSpecial.None)
+                    file.SetSpecial(item.Previous.Match, item.Previous.Value, item.Previous.Special, item.Previous.Recipe, item.Previous.Pin, item.Previous.PinHosts);
+                else
+                    file.Set(item.Previous.Match, item.Previous.Value, item.Previous.Mode, item.Previous.Recipe, server: item.Previous.Server);
+            }
+        }
+
+        if (file is not null)
+        {
+            try
+            {
+                file.Save();
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                errors.Add("rules.user.yaml не записался: " + ex.Message);
+            }
+        }
+
+        if (hostsPath is null)
+            HostsEditor.FlushDns();
+
+        return errors.Count == 0 ? null : string.Join("; ", errors);
     }
 
     /// <summary>
@@ -517,6 +765,241 @@ public static class DiscordTuneRun
         }
 
         return opened;
+    }
+
+    internal sealed record ServicePinCandidate(
+        string SolutionId,
+        string RuleList,
+        IReadOnlyList<DiscordTargetResult> FailedTargets,
+        int ProbePort);
+
+    /// <summary>
+    /// Выбирает готовые «пины сервиса» из <c>pin-solutions.yaml</c>, которые имеет смысл проверить
+    /// для упавших и не решённых рецептом частей Discord (с защитой от перехвата VPN-маршрутов).
+    /// </summary>
+    internal static IReadOnlyList<ServicePinCandidate> SelectServicePinCandidates(
+        DiscordProbeReport report,
+        DiscordSymptoms symptoms,
+        DiscordTrialResults trials,
+        IReadOnlyList<UserRuleEntry> userRules)
+    {
+        DiscordTargetResult? Find(DiscordPartKind kind) => report.Targets.FirstOrDefault(t => t.Kind == kind);
+
+        static bool IsGroupUnsolved(IReadOnlyList<DiscordTargetResult> targets, DiscordRecipePick? pick)
+        {
+            var failed = targets.Where(t => t.Measured && !t.Healthy).ToList();
+            if (failed.Count == 0)
+                return false;
+
+            if (!failed.All(t => t.BlockedByIp) && pick is { Found: true })
+                return false;
+
+            if (failed.All(t => t.BlockedBySynDesync) && pick is not { TriedCount: > 0 })
+                return false;
+
+            return true;
+        }
+
+        bool HasProxyRule(params string[] lists) =>
+            userRules.Any(r => r.Enabled && !r.Off && r.Mode == RoutingMode.Proxy
+                && r.Match == MatchKind.HostList
+                && lists.Any(l => r.Matches(l)));
+
+        var updates = Find(DiscordPartKind.Updates);
+        var main = Find(DiscordPartKind.Main);
+        var gateway = Find(DiscordPartKind.Gateway);
+        var cdn = Find(DiscordPartKind.Cdn);
+        var media = Find(DiscordPartKind.Media);
+        var images = Find(DiscordPartKind.Images);
+        var vc443 = Find(DiscordPartKind.VoiceControl443);
+        var vc2083 = Find(DiscordPartKind.VoiceControl2083);
+
+        var candidates = new List<ServicePinCandidate>();
+
+        // 1. «Discord — картинки и вложения» (media.discordapp.net, images-ext-1/2.discordapp.net).
+        var imagesGroup = new[] { cdn, media, images }.OfType<DiscordTargetResult>().ToList();
+        var mediaAndImages = new[] { media, images }.OfType<DiscordTargetResult>().ToList();
+        if (!mediaAndImages.Any(t => t.Tunnelled)
+            && !HasProxyRule("config/lists/discord-images.txt")
+            && IsGroupUnsolved(imagesGroup, trials.Images))
+        {
+            var failedImg = mediaAndImages.Where(t => t.Measured && !t.Healthy).ToList();
+            if (failedImg.Count > 0)
+                candidates.Add(new ServicePinCandidate("discord-images", "config/lists/discord-images.txt", failedImg, 443));
+        }
+
+        // 2. «Discord» (discord.com, gateway.discord.gg, updates.discord.com, cdn.discordapp.com).
+        // Никогда не предлагаем, если хоть одна из этих частей идёт через VPN (иначе hosts перехватит discord.com мимо «Квестов и API»).
+        var discordScope = new[] { updates, main, gateway, cdn }.OfType<DiscordTargetResult>().ToList();
+        if (!discordScope.Any(t => t.Tunnelled)
+            && !HasProxyRule("config/lists/discord.txt", "config/lists/discord-api.txt", "config/lists/discord-updates.txt"))
+        {
+            var failedDiscord = new List<DiscordTargetResult>();
+
+            var updatesGroup = updates is null ? new List<DiscordTargetResult>() : [updates];
+            if (IsGroupUnsolved(updatesGroup, trials.Updates))
+                failedDiscord.AddRange(updatesGroup.Where(t => t.Measured && !t.Healthy));
+
+            var mainGroup = new[] { main, gateway }.OfType<DiscordTargetResult>().ToList();
+            if (IsGroupUnsolved(mainGroup, trials.Main))
+                failedDiscord.AddRange(mainGroup.Where(t => t.Measured && !t.Healthy));
+
+            if (cdn is { Measured: true, Healthy: false } && IsGroupUnsolved(imagesGroup, trials.Images))
+                failedDiscord.Add(cdn);
+
+            if (failedDiscord.Count > 0)
+                candidates.Add(new ServicePinCandidate("discord", "config/lists/discord.txt", failedDiscord, 443));
+        }
+
+        // 3. «Голос Discord — решение Flowseal» (finland*.discord.media → 104.25.158.178).
+        var voiceGroup = new[] { vc443, vc2083 }.OfType<DiscordTargetResult>().ToList();
+        if (DiscordTuner.NeedsVoiceControlFix(report, symptoms)
+            && !voiceGroup.Any(t => t.Tunnelled)
+            && !HasProxyRule("config/lists/discord-media.txt")
+            && IsGroupUnsolved(voiceGroup, trials.VoiceControl))
+        {
+            var failedVoice = voiceGroup.Where(t => t.Measured && !t.Healthy).ToList();
+            if (failedVoice.Count > 0)
+                candidates.Add(new ServicePinCandidate("discord-voice", "config/lists/discord-media.txt", failedVoice, 443));
+        }
+
+        return candidates;
+    }
+
+    /// <summary>
+    /// Проверяет готовые «пины сервиса» из <c>pin-solutions.yaml</c> через живой основной десинк
+    /// (так же, как они пойдут после записи с пометкой <c># nz:desync</c>).
+    /// </summary>
+    private static async Task<DiscordTrialResults> TryServicePinsForUnsolvedGroupsAsync(
+        DiscordProbeReport report,
+        DiscordSymptoms symptoms,
+        DiscordTrialResults trials,
+        IProgress<string>? progress,
+        CancellationToken cancellationToken)
+    {
+        IReadOnlyList<UserRuleEntry> userRules = [];
+        try
+        {
+            if (File.Exists(UserRulesFile.DefaultPath))
+                userRules = RulesShare.Read(UserRulesFile.DefaultPath);
+        }
+        catch (Exception ex) when (ex is RuleConfigurationException or IOException or UnauthorizedAccessException)
+        {
+        }
+
+        var candidates = SelectServicePinCandidates(report, symptoms, trials, userRules);
+        if (candidates.Count == 0)
+            return trials;
+
+        var solutions = PinSolutions.Load();
+        if (solutions.Count == 0)
+            return trials;
+
+        var picks = new List<DiscordServicePinPick>();
+
+        // Через физический адаптер (мимо TUN), но БЕЗ ProbePorts.Use(): проба должна идти через
+        // основной живой winws2 — ровно так пин сервиса с пометкой # nz:desync пойдёт после записи.
+        using var adapter = ProbePorts.Through(PhysicalNetwork.Interface());
+
+        foreach (var candidate in candidates)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+
+            var solution = RoutePins.Solution(candidate.SolutionId, solutions);
+            if (solution is null || !solution.Desync)
+                continue;
+
+            if (IsServicePinAlreadyActive(solution, candidate.RuleList, userRules, solutions))
+                continue;
+
+            var entries = PinSolutions.Entries(solution, haveIpV6: false);
+            if (entries.Count == 0)
+                continue;
+
+            var matchedHosts = candidate.FailedTargets
+                .Select(t => entries.ContainsKey(t.Sni) ? t.Sni : entries.ContainsKey(t.DnsHost) ? t.DnsHost : null)
+                .OfType<string>()
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .ToList();
+
+            string? note = null;
+            IReadOnlyList<string> probeHosts;
+            if (matchedHosts.Count > 0)
+            {
+                probeHosts = matchedHosts;
+            }
+            else
+            {
+                probeHosts = [entries.Keys.First()];
+                if (string.Equals(solution.Id, "discord-voice", StringComparison.OrdinalIgnoreCase))
+                    note = "прибивает финские узлы finland*.discord.media — при необходимости выберите регион голосового канала Finland";
+            }
+
+            var failedAddresses = matchedHosts.Count > 0
+                ? candidate.FailedTargets
+                    .Select(t => t.Address)
+                    .OfType<string>()
+                    .ToHashSet(StringComparer.OrdinalIgnoreCase)
+                : new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+            var addresses = entries[probeHosts[0]]
+                .Where(a => !failedAddresses.Contains(a))
+                .Take(3)
+                .ToList();
+
+            foreach (var addrStr in addresses)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                if (!IPAddress.TryParse(addrStr, out var ip))
+                    continue;
+
+                progress?.Report($"Проверяю пин сервиса «{solution.Name}» ({addrStr})…");
+
+                var probeResults = await Task.WhenAll(probeHosts.Select(host =>
+                    DiscordNodes.ProbeTcpTlsAsync(ip, candidate.ProbePort, host, TrialTimeout, cancellationToken)))
+                    .ConfigureAwait(false);
+
+                if (!probeResults.All(r => r.TlsOk))
+                    continue;
+
+                var hostLabel = string.Join(", ", probeHosts);
+                string? skippedReason = Environment.IsPrivilegedProcess
+                    ? null
+                    : $"пин «{solution.Name}» ({addrStr}) открыл {hostLabel} под десинком, но для записи hosts нужны права администратора";
+
+                picks.Add(new DiscordServicePinPick(
+                    solution.Id,
+                    solution.Name,
+                    candidate.RuleList,
+                    hostLabel,
+                    addrStr,
+                    skippedReason,
+                    note));
+                break;
+            }
+        }
+
+        return picks.Count == 0 ? trials : trials with { ServicePins = picks };
+    }
+
+    private static bool IsServicePinAlreadyActive(
+        PinSolution solution,
+        string ruleList,
+        IReadOnlyList<UserRuleEntry> userRules,
+        IReadOnlyList<PinSolution> solutions)
+    {
+        var existingRule = userRules.FirstOrDefault(e =>
+            e.Enabled && !e.Off
+            && e.Match == MatchKind.HostList
+            && e.Matches(ruleList)
+            && e.Special == RouteSpecial.ServicePin
+            && string.Equals(e.Pin, solution.Id, StringComparison.OrdinalIgnoreCase));
+
+        if (existingRule is not null && RoutePins.StateOf(existingRule, null, solutions).Whole)
+            return true;
+
+        var hostsState = PinSolutions.StateOf(solution);
+        return hostsState.Total > 0 && hostsState.Pinned == hostsState.Total;
     }
 
     private static DiscordTrialResults SkippedAll(Dictionary<string, List<DiscordTargetResult>> groups, string reason)

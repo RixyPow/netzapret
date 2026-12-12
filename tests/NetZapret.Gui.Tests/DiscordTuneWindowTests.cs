@@ -111,6 +111,52 @@ public sealed class DiscordTuneWindowTests
             Assert.NotNull(view.FindName("DiscordState"));
             Assert.NotNull(view.FindName("DiscordStart"));
             Assert.NotNull(view.FindName("DiscordOff"));
+            Assert.NotNull(view.FindName("TuneGrid"));
+            Assert.NotNull(view.FindName("YoutubeCard"));
+            Assert.NotNull(view.FindName("DiscordCard"));
+        });
+    }
+
+    [Fact]
+    public void DesyncView_places_youtube_and_discord_side_by_side_on_wide_and_stacked_on_narrow()
+    {
+        Sta.Run(() =>
+        {
+            var view = new DesyncView();
+            var window = new System.Windows.Window
+            {
+                Width = 1400,
+                Height = 800,
+                Left = -20000,
+                Top = -20000,
+                ShowInTaskbar = false,
+                Content = view,
+            };
+
+            try
+            {
+                window.Show();
+                window.UpdateLayout();
+
+                var yt = (System.Windows.FrameworkElement)view.FindName("YoutubeCard");
+                var ds = (System.Windows.FrameworkElement)view.FindName("DiscordCard");
+
+                Assert.Equal(0, Grid.GetRow(yt));
+                Assert.Equal(0, Grid.GetColumn(yt));
+                Assert.Equal(0, Grid.GetRow(ds));
+                Assert.Equal(2, Grid.GetColumn(ds));
+
+                window.Width = 760;
+                window.UpdateLayout();
+
+                Assert.Equal(0, Grid.GetRow(yt));
+                Assert.Equal(1, Grid.GetRow(ds));
+                Assert.Equal(0, Grid.GetColumn(ds));
+            }
+            finally
+            {
+                window.Close();
+            }
         });
     }
 
@@ -123,5 +169,60 @@ public sealed class DiscordTuneWindowTests
         Assert.Equal("обрыв (1006)", DiscordTuneWindow.FormatAttemptOutcome("закрыто (1006)"));
         Assert.Equal("разорвано до входа", DiscordTuneWindow.FormatAttemptOutcome("DISCONNECTED"));
         Assert.Equal("завис на подключении", DiscordTuneWindow.FormatAttemptOutcome("RTC_CONNECTING"));
+    }
+
+    [Fact]
+    public void Decision_step_enables_apply_and_shows_service_pin_when_only_pin_is_proposed()
+    {
+        Sta.Run(() =>
+        {
+            var window = new DiscordTuneWindow();
+            var report = new DiscordProbeReport
+            {
+                Targets = DiscordNodes.Specs.Select(s => new DiscordTargetResult
+                {
+                    Kind = s.Kind,
+                    Label = s.Label,
+                    DnsHost = s.DnsHost,
+                    Sni = s.Sni,
+                    Port = s.Port,
+                    Address = "162.159.128.232",
+                    Tries = 2,
+                    TcpOk = s.Kind is DiscordPartKind.Media or DiscordPartKind.Images ? 0 : 2,
+                    TlsOk = s.Kind is DiscordPartKind.Media or DiscordPartKind.Images ? 0 : 2,
+                    AsideTcpOk = s.Kind is DiscordPartKind.Media or DiscordPartKind.Images ? false : null,
+                    BestTcpMs = s.Kind is DiscordPartKind.Media or DiscordPartKind.Images ? null : 20,
+                    BestTlsMs = s.Kind is DiscordPartKind.Media or DiscordPartKind.Images ? null : 55,
+                    Detail = s.Kind is DiscordPartKind.Media or DiscordPartKind.Images ? "закрыт по IP" : "отвечает (55 мс)",
+                }).ToList(),
+                Log = new DiscordLogInsights(),
+                Desync = true,
+                Aside = true,
+            };
+
+            var pin = new DiscordServicePinPick(
+                "discord-images",
+                "Discord — картинки и вложения",
+                "config/lists/discord-images.txt",
+                "media.discordapp.net, images-ext-1.discordapp.net",
+                "162.159.137.232");
+
+            var decision = DiscordTuner.Decide(
+                report,
+                DiscordSymptoms.MediaOrImages,
+                new DiscordTrialResults { ServicePins = [pin] });
+
+            Assert.False(decision.Tune!.Active);
+            Assert.Single(decision.ServicePins);
+
+            window.ShowMeasureOutcome(report, decision, null);
+
+            var primary = (Button)window.FindName("PrimaryAction");
+            var status = (TextBlock)window.FindName("Status");
+            Assert.Equal("Применить", primary.Content);
+            Assert.True(primary.IsEnabled);
+            Assert.Contains("пин:", status.Text);
+            Assert.Contains("Discord — картинки и вложения", status.Text);
+        });
     }
 }

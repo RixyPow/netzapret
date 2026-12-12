@@ -36,15 +36,24 @@ public static class DiscordTuneLog
 
             if (decision.Tune is { } tune)
                 lines.Add($"  предложено: {Describe(tune)}");
+
+            if (decision.ServicePins.Count > 0)
+                lines.Add("  пины сервиса: " + string.Join(", ", decision.ServicePins.Select(p => $"{p.SolutionId} ({p.WorkingAddress})")));
         }
 
         Write(lines);
     }
 
     /// <summary>Записана настройка (или снята — <c>null</c>).</summary>
-    public static void Saved(DiscordTune? previous, DiscordTune? tune, bool restart, string who) => Write(
+    public static void Saved(
+        DiscordTune? previous,
+        DiscordTune? tune,
+        bool restart,
+        string who,
+        IReadOnlyList<string>? servicePins = null) => Write(
     [
         $"ЗАПИСАНО ({who}): было — {Describe(previous)}; стало — {Describe(tune)}"
+            + (servicePins is { Count: > 0 } ? $"; пины сервиса: {string.Join(", ", servicePins)}" : string.Empty)
             + (restart ? "; движки перезапускаются" : "; строка winws2 та же — без перезапуска"),
     ]);
 
@@ -57,8 +66,9 @@ public static class DiscordTuneLog
     }
 
     /// <summary>Откат или снятие кнопкой.</summary>
-    public static void RolledBack(DiscordTune? to, string who) =>
-        Write([$"ОТКАТ ({who}): теперь — {Describe(to)}"]);
+    public static void RolledBack(DiscordTune? to, string who, IReadOnlyList<string>? removedPins = null) =>
+        Write([$"ОТКАТ ({who}): теперь — {Describe(to)}"
+            + (removedPins is { Count: > 0 } ? $"; сняты пины: {string.Join(", ", removedPins)}" : string.Empty)]);
 
     /// <summary>Что-то пошло не так.</summary>
     public static void Failed(string what, string who) => Write([$"СБОЙ ({who}): {what}"]);
