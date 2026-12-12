@@ -676,6 +676,27 @@ public sealed class SupportReportTests : IDisposable
         Assert.Contains("Известных кодов ошибок в состоянии движков и журналах не найдено.", errors);
     }
 
+    /// <summary>
+    /// JSON-экранированные пути вида <c>C:\\Users\\имя\\...</c> (например в desync-own.json)
+    /// тоже заменяются на <c>%USERPROFILE%</c> (отчёт NZ-14CDF2, 12.12).
+    /// </summary>
+    [Fact]
+    public void RedactMasksJsonEscapedUserProfilePath()
+    {
+        var profile = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+        if (string.IsNullOrEmpty(profile))
+            return;
+
+        var escaped = profile.Replace("\\", "\\\\");
+        var json = $$"""[{"Name":"pass","HostListPath":"{{escaped}}\\Desktop\\NetZapret\\runtime\\desync\\pass.txt"}]""";
+
+        var redacted = SupportReport.Redact(json, []);
+
+        Assert.DoesNotContain(escaped, redacted, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain(profile, redacted, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("%USERPROFILE%\\\\Desktop\\\\NetZapret", redacted);
+    }
+
     private static string ReadAll(string zip)
     {
         using var archive = ZipFile.OpenRead(zip);
