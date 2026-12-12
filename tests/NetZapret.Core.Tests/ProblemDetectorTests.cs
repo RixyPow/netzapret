@@ -310,6 +310,14 @@ public sealed class ProblemDetectorTests
         Assert.Null(ProblemDetector.DetectFromState(deadState, supervisorAlive: true));
     }
 
+    [Fact]
+    public void FromEngineStartFailure_skips_html_subscription_body_error()
+    {
+        var msg = $"Конфиг не собрался: ни подписки, ни ключи не дали серверов: «Подписка 1» — не разобралась: {NetZapret.Subscriptions.SubscriptionParser.HtmlBodyError}.";
+
+        Assert.Null(ProblemDetector.FromEngineStartFailure("Не удалось запустить движки", msg));
+    }
+
     private static SupervisorState State(params ServiceState[] services) => new()
     {
         SupervisorProcessId = Environment.ProcessId,

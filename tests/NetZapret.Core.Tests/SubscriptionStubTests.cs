@@ -184,4 +184,28 @@ public sealed class SubscriptionStubTests
         Assert.Null(found.SubscriptionUrl);
         Assert.Equal(SubscriptionClient.EncryptedHappMessage, found.Problem);
     }
+
+    /// <summary>
+    /// Отчёт NZ-B990A9 (12.12): HTML-страница редиректа с «https://» внутри атрибутов тегов
+    /// должна давать короткую понятную ошибку без сырого HTML и без утечки адреса редиректа.
+    /// </summary>
+    [Fact]
+    public void Html_redirect_page_returns_clean_error_without_leaking_html_or_url()
+    {
+        const string html = """
+            <meta name="referrer" content="origin" id="meta_referrer" /><input id="redir" type="hidden" value="https://secret.panel.example/token123" />
+            """;
+
+        var (servers, errors) = SubscriptionParser.ParseBody(html);
+
+        Assert.Empty(servers);
+        var err = Assert.Single(errors);
+        Assert.Equal(SubscriptionParser.HtmlBodyError, err);
+        Assert.DoesNotContain("secret.panel.example", err);
+        Assert.DoesNotContain("<meta", err);
+
+        var (docServers, docErrors) = SubscriptionParser.ParseBody("<!DOCTYPE html><html><body>Hello https://example.com</body></html>");
+        Assert.Empty(docServers);
+        Assert.Equal([SubscriptionParser.HtmlBodyError], docErrors);
+    }
 }

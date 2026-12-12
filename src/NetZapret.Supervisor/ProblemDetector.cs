@@ -83,13 +83,18 @@ public static class ProblemDetector
 
     /// <summary>
     /// Сбой при явном запуске, перезапуске или автозапуске движков.
-    /// Отмена пользователем (остановкой) проблемой не считается.
+    /// Отмена пользователем (остановкой) и неверно вставленная HTML-страница вместо подписки
+    /// не должны поднимать всплывающее предложение отправить отчёт.
     /// </summary>
     public static ProblemNotice? FromEngineStartFailure(string title, string? message)
     {
         var fullDetail = Trim(message, DescriptionDetailLimit);
-        if (fullDetail is not null && IsCancelledMessage(fullDetail))
+        if (fullDetail is not null
+            && (IsCancelledMessage(fullDetail)
+                || fullDetail.Contains(Subscriptions.SubscriptionParser.HtmlBodyError, StringComparison.OrdinalIgnoreCase)))
+        {
             return null;
+        }
 
         var bodyDetail = Trim(message, 150);
         var safeTitle = Trim(title, 60) ?? "Не удалось запустить движки";

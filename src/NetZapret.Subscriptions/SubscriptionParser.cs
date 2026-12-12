@@ -8,6 +8,10 @@ namespace NetZapret.Subscriptions;
 /// </summary>
 public static class SubscriptionParser
 {
+    /// <summary>Сообщение об ошибке, когда по ссылке подписки пришла HTML-страница (отчёт NZ-B990A9, 12.12).</summary>
+    public const string HtmlBodyError =
+        "сервер вернул веб-страницу (HTML) вместо подписки — проверьте, что вставлена прямая ссылка подписки, а не страница сайта или редирект";
+
     /// <summary>
     /// Разбирает тело: либо список ссылок по строке на каждую, либо base64
     /// от такого списка. Формат определяется автоматически.
@@ -46,6 +50,16 @@ public static class SubscriptionParser
         if (MihomoConfigParser.LooksLikeConfig(text))
             return MihomoConfigParser.Parse(text);
 
+        // HTML-страница (сайт, редирект, личный кабинет) часто содержит «https://» внутри
+        // атрибутов тегов (отчёт NZ-B990A9, 12.12: <meta ...><input id="redir" value="https://...">).
+        // Отсекаем до построчного разбора ссылок, чтобы не выдавать сырой HTML и не светить
+        // скрытые адреса редиректа в тексте ошибки.
+        if (LooksLikeHtml(text))
+        {
+            errors.Add(HtmlBodyError);
+            return (servers, errors);
+        }
+
         // Признак открытого вида — наличие схемы. Пробовать base64 первым нельзя:
         // список ссылок иногда случайно проходит проверку на base64-алфавит.
         if (!text.Contains("://", StringComparison.Ordinal))
@@ -66,6 +80,12 @@ public static class SubscriptionParser
 
             if (MihomoConfigParser.LooksLikeConfig(text))
                 return MihomoConfigParser.Parse(text);
+
+            if (LooksLikeHtml(text))
+            {
+                errors.Add(HtmlBodyError);
+                return (servers, errors);
+            }
         }
 
         foreach (var rawLine in text.Split('\n'))
@@ -82,6 +102,31 @@ public static class SubscriptionParser
         }
 
         return (servers, errors);
+    }
+
+    /// <summary>Похож ли ответ панели на HTML-разметку вместо списка серверов.</summary>
+    internal static bool LooksLikeHtml(string text)
+    {
+        if (text.Length < 4 || text[0] != '<')
+            return false;
+
+        if (text.StartsWith("<!doctype", StringComparison.OrdinalIgnoreCase)
+            || text.StartsWith("<html", StringComparison.OrdinalIgnoreCase)
+            || text.StartsWith("<head", StringComparison.OrdinalIgnoreCase)
+            || text.StartsWith("<meta", StringComparison.OrdinalIgnoreCase)
+            || text.StartsWith("<body", StringComparison.OrdinalIgnoreCase)
+            || text.StartsWith("<script", StringComparison.OrdinalIgnoreCase)
+            || text.StartsWith("<title", StringComparison.OrdinalIgnoreCase)
+            || text.StartsWith("<div", StringComparison.OrdinalIgnoreCase)
+            || text.StartsWith("<form", StringComparison.OrdinalIgnoreCase))
+        {
+            return true;
+        }
+
+        return text.StartsWith("<!--", StringComparison.Ordinal)
+            && (text.Contains("<html", StringComparison.OrdinalIgnoreCase)
+                || text.Contains("<meta", StringComparison.OrdinalIgnoreCase)
+                || text.Contains("<body", StringComparison.OrdinalIgnoreCase));
     }
 
     /// <summary>
