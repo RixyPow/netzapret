@@ -627,6 +627,7 @@ public static class SiteFixer
 
         var preset = AddressSectionsOff.Strip(new PresetReader().Load(presetPath), AddressSectionsOff.Read(), out _);
         preset = YoutubeAddon.Apply(preset, settings.Youtube);
+        preset = DiscordAddon.Apply(preset, settings.Discord, paths.Root);
         var bare = host.StartsWith("www.", StringComparison.Ordinal) ? host[4..] : host;
 
         if (step.Kind == RouteTry.Preset)
@@ -1287,6 +1288,7 @@ public static class SiteFixer
 
             var preset = YoutubeAddon.Apply(
                 AddressSectionsOff.Strip(new PresetReader().Load(presetPath), AddressSectionsOff.Read(), out _), settings.Youtube);
+            preset = DiscordAddon.Apply(preset, settings.Discord, paths.Root);
 
             return SynSections.Find(preset, paths.Root, ip, 443);
         }

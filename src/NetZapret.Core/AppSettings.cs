@@ -361,6 +361,12 @@ public sealed record AppSettings
     public YoutubeTune? Youtube { get; init; }
 
     /// <summary>
+    /// Автонастройка Discord на вкладке «Десинк»: рецепты частей Discord, QUIC, IP fallback
+    /// и голосовые UDP-секции поверх выбранного пресета; <c>null</c> — не настраивалась.
+    /// </summary>
+    public DiscordTune? Discord { get; init; }
+
+    /// <summary>
     /// Ширина перехвата десинка поверх пресета — см. <see cref="CaptureWidth"/>.
     /// </summary>
     /// <remarks>

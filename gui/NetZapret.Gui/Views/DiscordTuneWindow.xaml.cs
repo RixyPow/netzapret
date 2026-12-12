@@ -1,0 +1,750 @@
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
+using System.Windows.Media;
+using NetZapret.Core;
+using NetZapret.Proxy;
+using NetZapret.Supervisor;
+using NetZapret.Zapret;
+
+namespace NetZapret.Gui.Views;
+
+/// <summary>
+/// Автонастройка Discord отдельным окном (12.12): шаги «Симптомы → Замер → Решение → Проверка».
+/// </summary>
+public partial class DiscordTuneWindow : Window
+{
+    private static readonly string[] Steps = ["Симптомы", "Замер", "Решение", "Проверка"];
+
+    private sealed record SymptomItem(DiscordSymptoms Flag, string Title, string Hint, string Glyph);
+
+    private static readonly SymptomItem[] SymptomItems =
+    [
+        new(
+            DiscordSymptoms.StartupOrUpdates,
+            "Зависает на запуске или проверке обновлений",
+            "Бесконечное «Starting» / «Checking for updates» (updates.discord.com)",
+            "\uE895"),
+        new(
+            DiscordSymptoms.ChatOrGateway,
+            "Не грузятся чаты, сообщения или сайт",
+            "Пустые каналы, бесконечная загрузка, ошибки отправки (discord.com, gateway.discord.gg)",
+            "\uE8BD"),
+        new(
+            DiscordSymptoms.MediaOrImages,
+            "Не грузятся картинки, аватарки или вложения",
+            "Чёрные/пустые превью, долгая загрузка медиа (CDN, media.discordapp.net, QUIC)",
+            "\uEB9F"),
+        new(
+            DiscordSymptoms.VoiceConnect,
+            "Не подключается к голосу (RTC_CONNECTING / NO_ROUTE)",
+            "Зависает на входе в голосовой канал (discord.media 443 и 2083, UDP звука)",
+            "\uE720"),
+        new(
+            DiscordSymptoms.VoiceUnstable,
+            "Пинг 5000 мс или обрывы голоса через пару минут",
+            "Скачки пинга, пропадает звук, переподключения в звонке (подделка и UDP-секция голоса)",
+            "\uEC4A"),
+    ];
+
+    private DiscordSymptoms _symptoms;
+    private DiscordProbeReport? _before;
+    private DiscordDecision? _decision;
+    private DiscordTune? _previous;
+    private CaptureWidth _previousCapture;
+    private bool _changedCapture;
+    private bool _applied;
+    private bool _busy;
+    private bool _onSymptomsStep = true;
+    private CancellationTokenSource? _work;
+
+    /// <summary>Настройку записали или сняли — «Десинку» обновить карточку.</summary>
+    public event Action? Changed;
+
+    /// <summary>Текущие выбранные симптомы (для тестов и отладки).</summary>
+    internal DiscordSymptoms SelectedSymptoms => _symptoms;
+
+    public DiscordTuneWindow()
+    {
+        InitializeComponent();
+
+        // Если раньше уже делали автонастройку — подставим прежние симптомы для удобства.
+        var saved = AppSettings.Load(AppSettings.DefaultPath).Discord;
+        if (saved is not null)
+            _symptoms = saved.Symptoms;
+
+        ShowSymptomsStep();
+        ShowRollback();
+
+        Closed += (_, _) =>
+        {
+            _work?.Cancel();
+            _work?.Dispose();
+            _work = null;
+        };
+    }
+
+    private void SetBusy(bool busy)
+    {
+        _busy = busy;
+        if (busy)
+        {
+            PrimaryAction.IsEnabled = false;
+            BackSymptoms.IsEnabled = false;
+            Remeasure.IsEnabled = false;
+            Rollback.IsEnabled = false;
+        }
+        else if (IsLoaded)
+        {
+            BackSymptoms.IsEnabled = true;
+            Remeasure.IsEnabled = true;
+            Rollback.IsEnabled = true;
+            ShowRollback();
+        }
+    }
+
+    /// <summary>Полоса шагов: до <paramref name="current"/> — пройдены.</summary>
+    private void ShowSteps(int current)
+    {
+        StepBar.Children.Clear();
+
+        for (int i = 0; i < Steps.Length; i++)
+        {
+            bool done = i < current, now = i == current;
+            var brush = now ? Res("Accent") : done ? Res("Text") : Res("Faint");
+
+            var pill = new Border
+            {
+                CornerRadius = new CornerRadius(14),
+                BorderThickness = new Thickness(1.5),
+                BorderBrush = now ? Res("Accent") : Res("Border"),
+                Background = now ? Res("Raised") : Brushes.Transparent,
+                Padding = new Thickness(14, 6, 16, 6),
+                Child = new TextBlock
+                {
+                    Text = (done ? "✓  " : $"{i + 1}  ") + Steps[i],
+                    FontWeight = FontWeights.SemiBold,
+                    Foreground = brush,
+                },
+            };
+
+            StepBar.Children.Add(pill);
+
+            if (i < Steps.Length - 1)
+            {
+                StepBar.Children.Add(new Border
+                {
+                    Width = 24,
+                    Height = 1.5,
+                    Margin = new Thickness(8, 0, 8, 0),
+                    VerticalAlignment = VerticalAlignment.Center,
+                    Background = Res("Border"),
+                });
+            }
+        }
+    }
+
+    private void ShowSymptomsStep()
+    {
+        _onSymptomsStep = true;
+        ShowSteps(0);
+        Body.Children.Clear();
+
+        Status.Text = "Отметьте, что именно не работает в Discord, и нажмите «Проверить» — или оставьте пустым для полной проверки всех частей.";
+
+        Body.Children.Add(Head("Что происходит с Discord?"));
+
+        foreach (var item in SymptomItems)
+        {
+            bool selected = _symptoms.HasFlag(item.Flag);
+            var toggle = new ToggleButton
+            {
+                Style = (Style)Application.Current.Resources["Switch"],
+                IsChecked = selected,
+                IsHitTestVisible = false,
+                Focusable = false,
+                VerticalAlignment = VerticalAlignment.Center,
+            };
+
+            var iconBox = new Border
+            {
+                Style = (Style)Application.Current.Resources["IconTile"],
+                Margin = new Thickness(0, 0, 14, 0),
+                VerticalAlignment = VerticalAlignment.Center,
+                Child = new TextBlock
+                {
+                    Style = (Style)Application.Current.Resources["TileGlyph"],
+                    Text = item.Glyph,
+                    Foreground = Res("Accent"),
+                },
+            };
+
+            var texts = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 14, 0) };
+            texts.Children.Add(new TextBlock
+            {
+                Text = item.Title,
+                FontWeight = FontWeights.SemiBold,
+                FontSize = 13.5,
+                TextWrapping = TextWrapping.Wrap,
+            });
+            texts.Children.Add(new TextBlock
+            {
+                Text = item.Hint,
+                Style = (Style)Application.Current.Resources["Caption"],
+                Margin = new Thickness(0, 3, 0, 0),
+                TextWrapping = TextWrapping.Wrap,
+            });
+
+            var grid = new Grid();
+            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+            Grid.SetColumn(iconBox, 0);
+            Grid.SetColumn(texts, 1);
+            Grid.SetColumn(toggle, 2);
+            grid.Children.Add(iconBox);
+            grid.Children.Add(texts);
+            grid.Children.Add(toggle);
+
+            var tile = new Button
+            {
+                Style = (Style)Application.Current.Resources["Choice"],
+                Margin = new Thickness(0, 0, 0, 12),
+                Padding = new Thickness(14, 12, 14, 12),
+                BorderBrush = selected ? Res("Accent") : Res("Border"),
+                Content = grid,
+            };
+
+            tile.Click += (_, _) =>
+            {
+                if (_busy)
+                    return;
+
+                _symptoms ^= item.Flag;
+                bool nowOn = _symptoms.HasFlag(item.Flag);
+                toggle.IsChecked = nowOn;
+                tile.BorderBrush = nowOn ? Res("Accent") : Res("Border");
+            };
+
+            Body.Children.Add(tile);
+        }
+
+        BackSymptoms.Visibility = Visibility.Collapsed;
+        Remeasure.Visibility = Visibility.Collapsed;
+        PrimaryAction.Content = "Проверить";
+        PrimaryAction.IsEnabled = true;
+        CloseButton.Content = "Закрыть";
+    }
+
+    private void OnBackSymptoms(object sender, RoutedEventArgs e)
+    {
+        if (_busy)
+            return;
+
+        ShowSymptomsStep();
+        ShowRollback();
+    }
+
+    private void OnPrimary(object sender, RoutedEventArgs e)
+    {
+        if (_busy)
+            return;
+
+        if (_onSymptomsStep)
+            OnMeasure(sender, e);
+        else
+            OnApply(sender, e);
+    }
+
+    private async void OnMeasure(object sender, RoutedEventArgs e)
+    {
+        if (_busy)
+            return;
+
+        var previousWork = _work;
+        _work = new CancellationTokenSource();
+        previousWork?.Cancel();
+        previousWork?.Dispose();
+        var token = _work.Token;
+
+        _onSymptomsStep = false;
+        SetBusy(true);
+        ShowSteps(1);
+        Body.Children.Clear();
+        BackSymptoms.Visibility = Visibility.Visible;
+        Remeasure.Visibility = Visibility.Visible;
+        Status.Text = "Проверяю части Discord: обновления, сайт, шлюз, картинки (TCP и QUIC), голос (443, 2083, UDP) и журнал клиента…";
+
+        var progress = new Progress<string>(msg =>
+        {
+            if (IsLoaded && !token.IsCancellationRequested)
+                Status.Text = msg;
+        });
+
+        try
+        {
+            var symptoms = _symptoms;
+            var (report, decision, why) = await Task.Run(() =>
+            {
+                var settings = AppSettings.Load(AppSettings.DefaultPath);
+                return DiscordTuneRun.TuneAsync(settings, symptoms, progress, token, "окно");
+            }, token);
+
+            if (!IsLoaded || token.IsCancellationRequested)
+                return;
+
+            ShowMeasureOutcome(report, decision, why);
+        }
+        catch (OperationCanceledException)
+        {
+        }
+        catch (Exception ex)
+        {
+            if (IsLoaded)
+                Status.Text = "Замер не вышел: " + ex.GetBaseException().Message;
+        }
+        finally
+        {
+            SetBusy(false);
+        }
+    }
+
+    /// <summary>Отображает результат замера и решения (используется также в тестах окна).</summary>
+    internal void ShowMeasureOutcome(DiscordProbeReport? report, DiscordDecision? decision, string? why)
+    {
+        _onSymptomsStep = false;
+        Body.Children.Clear();
+        BackSymptoms.Visibility = Visibility.Visible;
+        Remeasure.Visibility = Visibility.Visible;
+
+        if (decision?.Tune is not { } tune || report is null)
+        {
+            if (report is not null)
+            {
+                Body.Children.Add(Head("Проверка частей Discord"));
+                Body.Children.Add(TargetsTable(report));
+            }
+
+            if (decision is { Choices.Count: > 0 })
+            {
+                Body.Children.Insert(0, Head("Что выяснилось"));
+                Body.Children.Insert(1, ChoicesTable(decision.Choices));
+            }
+
+            Status.Text = why ?? decision?.Reasons.FirstOrDefault() ?? "Судить не по чему.";
+            PrimaryAction.IsEnabled = false;
+            return;
+        }
+
+        _before = report;
+        _decision = decision;
+
+        ShowSteps(2);
+        Body.Children.Add(Head("Что поменять"));
+        Body.Children.Add(ChoicesTable(decision.Choices));
+
+        Body.Children.Add(Head("Проверка частей Discord", top: 22));
+        Body.Children.Add(TargetsTable(report));
+
+        if (report.Log.RecentAttempts.Count > 0)
+        {
+            Body.Children.Add(Head("Последние звонки из журнала Discord", top: 22));
+            Body.Children.Add(AttemptsTable(report.Log.RecentAttempts));
+        }
+
+        bool hasChanges = tune.Active || decision.SuggestCapturePreset || decision.NewVoiceSubnets.Count > 0;
+
+        Status.Text = decision.NothingLeft && !hasChanges
+            ? "Десинк для сломанных частей Discord не пробил блокировку — переведите их в «Маршрутах» → Discord на «через VPN»."
+            : decision.VoiceNeedsVpn && !hasChanges
+                ? "Все подделки голоса уже опробованы — для звука голоса переведите «Голос» и «Звук голоса (адреса)» в «Маршрутах» на «через VPN»."
+                : hasChanges
+                    ? $"Итог: {DescribeAll(tune, decision)}. «Применить» — запишет, перезапустит движки и перемерит."
+                    : "Все проверенные части Discord уже работают. «Записать» отметит это — пресет останется как есть.";
+
+        PrimaryAction.Content = hasChanges ? "Применить" : "Записать";
+        PrimaryAction.IsEnabled = true;
+    }
+
+    private async void OnApply(object sender, RoutedEventArgs e)
+    {
+        if (_busy || _before is not { } before || _decision is not { Tune: { } tune } decision)
+            return;
+
+        if (_work is null || _work.IsCancellationRequested)
+        {
+            _work?.Dispose();
+            _work = new CancellationTokenSource();
+        }
+
+        var token = _work.Token;
+        var currentSettings = AppSettings.Load(AppSettings.DefaultPath);
+        var (hasQuic, hasVoiceIp, _, _) = DiscordTuneRun.InspectPreset(currentSettings);
+        var previous = currentSettings.Discord;
+        var previousCapture = currentSettings.Capture;
+        CaptureWidth? newCapture = decision.SuggestCapturePreset ? CaptureWidth.Preset : null;
+
+        _previous = previous;
+        _previousCapture = previousCapture;
+        _changedCapture = newCapture is not null && newCapture != previousCapture;
+        _applied = true;
+
+        SetBusy(true);
+        ShowSteps(3);
+
+        try
+        {
+            DiscordTuneRun.Save(tune, newCapture, decision.NewVoiceSubnets, who: "окно");
+            Changed?.Invoke();
+
+            bool sameLine = !_changedCapture
+                && decision.NewVoiceSubnets.Count == 0
+                && DiscordAddon.SameLine(previous, tune, hasQuic, hasVoiceIp);
+
+            if (sameLine)
+            {
+                ShowSteps(4);
+                Status.Text = "Записано. В работе десинка ничего не меняется — движки не перезапускались.";
+                CloseButton.Content = "Готово";
+                return;
+            }
+
+            Status.Text = "Записано. Перезапускаю движки…";
+            var restarted = await EngineControl.RestartAsync("автонастройка Discord", token);
+
+            if (!IsLoaded || token.IsCancellationRequested)
+                return;
+
+            if (!restarted.Ok)
+            {
+                DiscordTuneLog.Failed("движки не перезапустились: " + restarted.Message, "окно");
+                Status.Text = "Движки не перезапустились: " + restarted.Message + " Настройка записана — подействует со следующего запуска.";
+                return;
+            }
+
+            Status.Text = "Жду, пока десинк поднимется…";
+
+            if (!await VideoNodesRun.WaitDesyncAsync(TimeSpan.FromSeconds(40), token))
+            {
+                if (!IsLoaded)
+                    return;
+
+                DiscordTuneLog.Failed("десинк не поднялся за 40 с после перезапуска — перезамер не делался", "окно");
+                Status.Text = "Десинк не поднялся за 40 секунд — перемерить нечем. Настройка записана; нажмите «Перемерить», когда движки поднимутся.";
+                return;
+            }
+
+            if (!IsLoaded)
+                return;
+
+            Status.Text = "Перемеряю части Discord после применения…";
+            var (after, _) = await Task.Run(() => DiscordTuneRun.MeasureAsync(AppSettings.Load(AppSettings.DefaultPath), token), token);
+
+            if (!IsLoaded || token.IsCancellationRequested)
+                return;
+
+            if (after is null)
+            {
+                Status.Text = "Перезамер не вышел — настройка остаётся.";
+                return;
+            }
+
+            var (worse, said) = DiscordTuneRun.Compare(before, after);
+            DiscordTuneLog.Compared(after, said, worse, "окно");
+
+            Body.Children.Clear();
+            Body.Children.Add(Head("Было и стало"));
+            Body.Children.Add(CompareTable(before, after));
+            Body.Children.Add(Head("Части Discord после применения", top: 22));
+            Body.Children.Add(TargetsTable(after));
+
+            if (!worse)
+            {
+                ShowSteps(4);
+                bool touchedVoice = tune.VoiceIpFallback || !string.IsNullOrWhiteSpace(tune.VoiceFakeBlob);
+                Status.Text = touchedVoice && after.Udp is not { Responded: true }
+                    ? "Готово: TCP-части не хуже, настройка остаётся. Проверьте заход в голосовой канал Discord (при необходимости перезапустите клиент Discord); если голос не завёлся — откройте автонастройку снова или нажмите «Откатить»."
+                    : "Готово: стало не хуже — настройка остаётся.";
+                CloseButton.Content = "Готово";
+                return;
+            }
+
+            DiscordTuneRun.Save(previous, _changedCapture ? previousCapture : null, who: "окно, откат после перезамера");
+            Changed?.Invoke();
+            Status.Text = "Стало хуже — возвращаю прежнее и перезапускаю движки…";
+            var back = await EngineControl.RestartAsync("автонастройка Discord: откат", token);
+
+            if (!IsLoaded)
+                return;
+
+            Status.Text = back.Ok
+                ? "Стало хуже — прежнее возвращено."
+                : "Стало хуже — прежнее записано, но движки не перезапустились: " + back.Message;
+        }
+        catch (OperationCanceledException)
+        {
+        }
+        catch (Exception ex)
+        {
+            if (IsLoaded)
+                Status.Text = "Не вышло: " + ex.GetBaseException().Message;
+        }
+        finally
+        {
+            SetBusy(false);
+        }
+    }
+
+    private void ShowRollback() => Rollback.Visibility =
+        _applied || AppSettings.Load(AppSettings.DefaultPath).Discord is { Active: true }
+            ? Visibility.Visible
+            : Visibility.Collapsed;
+
+    private async void OnRollback(object sender, RoutedEventArgs e)
+    {
+        if (_busy)
+            return;
+
+        var back = _applied ? _previous : null;
+        CaptureWidth? backCapture = _applied && _changedCapture ? _previousCapture : null;
+
+        SetBusy(true);
+
+        try
+        {
+            var current = AppSettings.Load(AppSettings.DefaultPath);
+            var (hasQuic, hasVoiceIp, _, _) = DiscordTuneRun.InspectPreset(current);
+            DiscordTuneRun.Save(back, backCapture, who: "окно, кнопка «Откатить»");
+            Changed?.Invoke();
+            _applied = false;
+            _changedCapture = false;
+
+            var said = back is { Active: true }
+                ? $"возвращено прежнее: {DiscordAddon.Describe(back)}"
+                : "автонастройка снята — пресет как есть";
+
+            if (backCapture is null && DiscordAddon.SameLine(current.Discord, back, hasQuic, hasVoiceIp))
+            {
+                Status.Text = $"Откат: {said}. В работе десинка ничего не меняется — движки не перезапускались.";
+                return;
+            }
+
+            Status.Text = $"Откат: {said}. Перезапускаю движки…";
+            var restarted = await EngineControl.RestartAsync("автонастройка Discord: откат кнопкой", CancellationToken.None);
+
+            if (IsLoaded)
+            {
+                Status.Text = restarted.Ok
+                    ? $"Откат: {said}."
+                    : $"Откат записан ({said}), но движки не перезапустились: {restarted.Message}";
+            }
+        }
+        catch (Exception ex)
+        {
+            if (IsLoaded)
+                Status.Text = "Откат не вышел: " + ex.GetBaseException().Message;
+        }
+        finally
+        {
+            SetBusy(false);
+        }
+    }
+
+    private void OnClose(object sender, RoutedEventArgs e) => Close();
+
+    private static string DescribeAll(DiscordTune tune, DiscordDecision decision)
+    {
+        var parts = new List<string>();
+        if (tune.Active)
+            parts.Add(DiscordAddon.Describe(tune));
+        if (decision.SuggestCapturePreset)
+            parts.Add("перехват → «Как в пресете»");
+        if (decision.NewVoiceSubnets.Count > 0)
+            parts.Add($"дописать подсети голоса ({decision.NewVoiceSubnets.Count})");
+        return parts.Count == 0 ? "ничего не меняется" : string.Join("; ", parts);
+    }
+
+    private static Brush Res(string key) => (Brush)Application.Current.Resources[key];
+
+    private static TextBlock Head(string text, double top = 0) => new()
+    {
+        Text = text,
+        FontWeight = FontWeights.SemiBold,
+        FontSize = 15,
+        Margin = new Thickness(2, top, 0, 8),
+    };
+
+    private static Grid Table(double[] widths, string[] header, IEnumerable<(string Text, string? Brush)[]> rows)
+    {
+        var grid = new Grid();
+
+        foreach (var w in widths)
+            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = w > 0 ? new GridLength(w, GridUnitType.Star) : GridLength.Auto });
+
+        int row = 0;
+
+        void Line(IReadOnlyList<(string Text, string? Brush)> cells, bool head)
+        {
+            grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+
+            if (!head)
+            {
+                var rule = new Border { BorderBrush = Res("Border"), BorderThickness = new Thickness(0, 1, 0, 0) };
+                Grid.SetRow(rule, row);
+                Grid.SetColumnSpan(rule, widths.Length);
+                grid.Children.Add(rule);
+            }
+
+            for (int c = 0; c < cells.Count; c++)
+            {
+                var cell = new TextBlock
+                {
+                    Text = cells[c].Text,
+                    TextWrapping = c == cells.Count - 1 ? TextWrapping.Wrap : TextWrapping.NoWrap,
+                    TextTrimming = TextTrimming.CharacterEllipsis,
+                    Margin = new Thickness(2, head ? 0 : 8, 12, head ? 6 : 8),
+                    Foreground = head ? Res("Muted") : cells[c].Brush is { } b ? Res(b) : Res("Text"),
+                    FontSize = head ? 12 : 13,
+                    FontWeight = head ? FontWeights.SemiBold : FontWeights.Normal,
+                    ToolTip = head ? null : cells[c].Text,
+                };
+
+                Grid.SetRow(cell, row);
+                Grid.SetColumn(cell, c);
+                grid.Children.Add(cell);
+            }
+
+            row++;
+        }
+
+        Line(header.Select(h => (h, (string?)null)).ToArray(), head: true);
+
+        foreach (var cells in rows)
+            Line(cells, head: false);
+
+        return grid;
+    }
+
+    private static Grid ChoicesTable(IReadOnlyList<DiscordChoice> choices) => Table(
+        [0, 0, 1],
+        ["Что", "Решение", "Почему"],
+        choices.Select(c => new (string, string?)[]
+        {
+            (c.What, null),
+            (c.Verdict, ToneBrush(c.Tone)),
+            (c.Why, "Muted"),
+        }));
+
+    private static string? ToneBrush(DiscordChoiceTone tone) => tone switch
+    {
+        DiscordChoiceTone.Accent => "Accent",
+        DiscordChoiceTone.Warn => "Warn",
+        DiscordChoiceTone.Danger => "Danger",
+        _ => "Muted",
+    };
+
+    private static Grid TargetsTable(DiscordProbeReport report)
+    {
+        var rows = new List<(string, string?)[]>();
+
+        foreach (var t in report.Targets)
+        {
+            if (t.Tunnelled)
+            {
+                rows.Add([(t.Label, null), (t.Address ?? "—", "Muted"), ("через VPN", "Accent"), ("—", "Muted"), (t.Detail, "Muted")]);
+                continue;
+            }
+
+            if (t.Address is null)
+            {
+                rows.Add([(t.Label, null), ("нет DNS", "Danger"), ("—", "Muted"), ("—", "Muted"), (t.Detail, "Danger")]);
+                continue;
+            }
+
+            string tcpTls = t.TlsOk > 0
+                ? $"ок ({t.TlsOk}/{t.Tries}, {t.BestTlsMs} мс)"
+                : t.TcpOk > 0
+                    ? $"TCP ок, TLS 0/{t.Tries}"
+                    : $"TCP 0/{t.Tries}";
+
+            string? tcpBrush = t.TlsOk == t.Tries ? "Accent" : t.TlsOk > 0 ? "Warn" : "Danger";
+
+            string quicText = t.QuicTries > 0 ? $"{t.QuicOk} из {t.QuicTries}" : "—";
+            string? quicBrush = t.QuicTries == 0 ? "Muted" : t.QuicOk == t.QuicTries ? "Accent" : t.QuicOk == 0 ? "Danger" : "Warn";
+
+            rows.Add([(t.Label, null), ($"{t.Address}:{t.Port}", "Muted"), (tcpTls, tcpBrush), (quicText, quicBrush), (t.Detail, "Muted")]);
+        }
+
+        if (report.Udp is { } udp)
+        {
+            rows.Add(
+            [
+                ("Звук голоса (UDP)", null),
+                (udp.Target, "Muted"),
+                ("—", "Muted"),
+                (udp.Responded ? $"ок ({udp.ElapsedMs} мс)" : udp.RouteReachable ? "порт закрыт" : "тишина",
+                    udp.Responded ? "Accent" : udp.RouteReachable ? "Muted" : "Danger"),
+                (udp.Detail, "Muted"),
+            ]);
+        }
+        else
+        {
+            rows.Add([("Звук голоса (UDP)", null), ("—", "Muted"), ("—", "Muted"), ("не проверялся", "Muted"), ("в журнале Discord нет недавнего звонка", "Muted")]);
+        }
+
+        return Table([0, 0, 0, 0, 1], ["Часть", "Адрес", "TCP / TLS", "QUIC / UDP", "Примечание"], rows);
+    }
+
+    private static Grid AttemptsTable(IReadOnlyList<NetZapret.Core.Services.DiscordVoiceLearn.VoiceAttempt> attempts) => Table(
+        [0, 0, 0, 1],
+        ["Время", "Сервер голоса", "Список", "Исход"],
+        attempts.Reverse().Select(a => new (string, string?)[]
+        {
+            (a.Time ?? "—", "Muted"),
+            ($"{a.Address}:{a.Port}", null),
+            (a.CoveredBy ?? "вне списка", a.CoveredBy is null ? "Warn" : "Muted"),
+            (a.Outcome, a.Outcome is "CONNECTED" or "RTC_CONNECTED" ? "Accent" : a.Outcome == "NO_ROUTE" ? "Danger" : "Warn"),
+        }));
+
+    private static Grid CompareTable(DiscordProbeReport before, DiscordProbeReport after)
+    {
+        var rows = new List<(string, string?)[]>
+        {
+            new (string, string?)[]
+            {
+                ("TCP / TLS частей", null),
+                ($"{before.HealthyCount} из {before.MeasuredCount}", null),
+                ($"{after.HealthyCount} из {after.MeasuredCount}",
+                    after.HealthyCount < before.HealthyCount ? "Danger" : after.HealthyCount > before.HealthyCount ? "Accent" : null),
+                ("учитываются части, идущие мимо VPN", "Muted"),
+            },
+        };
+
+        if (before.QuicTries > 0 || after.QuicTries > 0)
+        {
+            rows.Add(
+            [
+                ("QUIC (CDN / картинки)", null),
+                ($"{before.QuicOk} из {before.QuicTries}", null),
+                ($"{after.QuicOk} из {after.QuicTries}", null),
+                (after.QuicTries > 0 && after.QuicOk == 0 ? "ноль после «выбросить QUIC» — так и задумано" : string.Empty, "Muted"),
+            ]);
+        }
+
+        if (before.Udp is not null || after.Udp is not null)
+        {
+            static string UdpWord(VoiceUdpResult? u) => u is null ? "—" : u.Responded ? $"ок ({u.ElapsedMs} мс)" : u.RouteReachable ? "порт закрыт" : "тишина";
+
+            rows.Add(
+            [
+                ("UDP звука (IP Discovery)", null),
+                (UdpWord(before.Udp), null),
+                (UdpWord(after.Udp), after.Udp?.Responded == true ? "Accent" : null),
+                ("старый порт звонка сервер закрывает после выхода из канала", "Muted"),
+            ]);
+        }
+
+        return Table([0, 0, 0, 1], ["", "Было", "Стало", ""], rows);
+    }
+}

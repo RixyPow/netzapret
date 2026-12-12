@@ -1,0 +1,551 @@
+using NetZapret.Core;
+
+namespace NetZapret.Proxy;
+
+/// <summary>Тон строки решения в таблице окна автонастройки Discord.</summary>
+public enum DiscordChoiceTone
+{
+    Muted,
+    Accent,
+    Warn,
+    Danger,
+}
+
+/// <summary>Одно решение автонастройки Discord: что, вердикт и почему.</summary>
+public sealed record DiscordChoice(
+    string What,
+    string Verdict,
+    string Why,
+    bool On,
+    DiscordChoiceTone Tone = DiscordChoiceTone.Muted);
+
+/// <summary>Итог подбора TCP-рецепта для одной части Discord через пробный <c>RecipeTrial</c>.</summary>
+public sealed record DiscordRecipePick(
+    string? RecipeId,
+    string? RecipeTitle,
+    string Detail,
+    int TriedCount = 0,
+    string? SkippedReason = null)
+{
+    public bool Found => !string.IsNullOrWhiteSpace(RecipeId);
+}
+
+/// <summary>Результаты подбора TCP-рецептов для всех упавших групп Discord.</summary>
+public sealed record DiscordTrialResults
+{
+    public DiscordRecipePick? Updates { get; init; }
+
+    public DiscordRecipePick? Main { get; init; }
+
+    public DiscordRecipePick? Images { get; init; }
+
+    public bool ImagesIncludeCdn { get; init; }
+
+    public DiscordRecipePick? VoiceControl { get; init; }
+}
+
+/// <summary>Контекст текущих настроек и пресета, с которым запускалась автонастройка Discord.</summary>
+public sealed record DiscordTunerContext
+{
+    public DiscordTune? CurrentTune { get; init; }
+
+    public bool PresetHasQuic { get; init; }
+
+    public bool PresetHasVoiceIpFallback { get; init; }
+
+    /// <summary>Текущая подделка в голосовой секции (файл .bin или имя blob).</summary>
+    public string? CurrentVoiceBlob { get; init; }
+
+    /// <summary>Доступные на диске проверенные подделки для голоса в порядке приоритета.</summary>
+    public IReadOnlyList<string> AvailableVoiceBlobs { get; init; } = [];
+
+    public CaptureWidth CaptureWidth { get; init; } = CaptureWidth.Preset;
+
+    /// <summary>Часть «Звук голоса (адреса)» (или весь голос) уже идёт через VPN.</summary>
+    public bool VoiceRoutedToVpn { get; init; }
+
+    /// <summary>Пользователь сам выключил «Запасной путь по адресам» (<c>ipset-discord.txt</c>) в «Маршрутах».</summary>
+    public bool IpFallbackUserOff { get; init; }
+}
+
+/// <summary>Полное решение автонастройки Discord.</summary>
+public sealed record DiscordDecision
+{
+    /// <summary>Настройка; <c>null</c> — судить не по чему (ни одна цель не измерена).</summary>
+    public DiscordTune? Tune { get; init; }
+
+    public required IReadOnlyList<string> Reasons { get; init; }
+
+    public IReadOnlyList<DiscordChoice> Choices { get; init; } = [];
+
+    /// <summary>Нужно переключить «Перехват» с «Только сайты» на «Как в пресете».</summary>
+    public bool SuggestCapturePreset { get; init; }
+
+    /// <summary>Новые подсети /20 голоса из журнала Discord для дописки в <c>discord-voice-net.txt</c>.</summary>
+    public IReadOnlyList<string> NewVoiceSubnets { get; init; } = [];
+
+    /// <summary>Есть части, которые десинк не пробил (закрыт IP или ни один рецепт не подошёл) — нужен VPN.</summary>
+    public bool NothingLeft { get; init; }
+
+    /// <summary>Звук голоса по UDP не пробился даже после подделок — нужен VPN для голоса.</summary>
+    public bool VoiceNeedsVpn { get; init; }
+}
+
+/// <summary>
+/// Автонастройка Discord: по живому замеру (<see cref="DiscordNodes"/>), симптомам пользователя
+/// и результатам проб рецептов (<see cref="DiscordTrialResults"/>) решает, что поменять поверх пресета.
+/// </summary>
+public static class DiscordTuner
+{
+    /// <summary>Порог доли QUIC-ответов к CDN Discord, ниже которого QUIC предлагается выбросить.</summary>
+    public const double QuicDropFloor = 0.5;
+
+    /// <summary>
+    /// Лестница проверенных в сообществе UDP-подделок для голоса Discord (обсуждения №30, №51):
+    /// при повторном запуске автонастройки с жалобой на голос выбирается следующая по списку.
+    /// </summary>
+    public static IReadOnlyList<string> VoiceBlobLadder { get; } =
+    [
+        "stun2.bin",
+        "ACTIVE_DISCORD_UDP.bin",
+        "stun.bin",
+        "quic_initial_vk_com.bin",
+    ];
+
+    /// <summary>Решает, какие изменения нужны десинку для Discord.</summary>
+    public static DiscordDecision Decide(
+        DiscordProbeReport report,
+        DiscordSymptoms symptoms,
+        DiscordTrialResults? trials = null,
+        DiscordTunerContext? context = null)
+    {
+        var ctx = context ?? new DiscordTunerContext();
+        var tr = trials ?? new DiscordTrialResults();
+
+        if (report.MeasuredCount == 0 && report.TunnelledCount == 0)
+        {
+            return new DiscordDecision
+            {
+                Reasons = ["ни одно имя Discord не разрешилось по DNS — проверьте вкладку «DNS» и интернет"],
+                Choices =
+                [
+                    new DiscordChoice(
+                        "DNS и сеть",
+                        "не разрешается",
+                        "ни один домен Discord не получил IP-адрес — десинк до разрешения имён не участвует; проверьте вкладку «DNS»",
+                        On: false,
+                        Tone: DiscordChoiceTone.Danger),
+                ],
+            };
+        }
+
+        var reasons = new List<string>();
+        var choices = new List<DiscordChoice>();
+
+        void Say(string what, string verdict, string why, bool On, DiscordChoiceTone? Tone = null)
+        {
+            var resolved = Tone ?? (On ? DiscordChoiceTone.Accent : DiscordChoiceTone.Muted);
+            choices.Add(new DiscordChoice(what, verdict, why, On, resolved));
+            reasons.Add($"{what.ToLowerInvariant()} — {verdict}: {why}");
+        }
+
+        bool nothingLeft = false;
+        bool voiceNeedsVpn = false;
+
+        // 0. Чужие строки hosts — частая причина, из-за которой десинк бьёт мимо (отчёт NZ-2247AF).
+        if (report.ForeignHosts.Count > 0)
+        {
+            var sample = string.Join(", ", report.ForeignHosts.Take(4))
+                + (report.ForeignHosts.Count > 4 ? $" и ещё {report.ForeignHosts.Count - 4}" : string.Empty);
+            Say("Файл hosts", "мешают чужие записи",
+                $"нашлись сторонние строки для Discord ({sample}) — они уводят трафик мимо десинка; проверьте вкладку «Файл hosts»",
+                On: false,
+                Tone: DiscordChoiceTone.Warn);
+        }
+
+        var updates = Target(report, DiscordPartKind.Updates);
+        var main = Target(report, DiscordPartKind.Main);
+        var gateway = Target(report, DiscordPartKind.Gateway);
+        var cdn = Target(report, DiscordPartKind.Cdn);
+        var media = Target(report, DiscordPartKind.Media);
+        var images = Target(report, DiscordPartKind.Images);
+        var vc443 = Target(report, DiscordPartKind.VoiceControl443);
+        var vc2083 = Target(report, DiscordPartKind.VoiceControl2083);
+
+        // 1. Проверка: не глушит ли «discord.com (IP fallback)» TCP SYN (случай №52).
+        var synBlocked = report.Targets.Where(t => t.BlockedBySynDesync).ToList();
+        var ipFallback = DiscordIpFallbackMode.Keep;
+
+        if (synBlocked.Count > 0)
+        {
+            ipFallback = DiscordIpFallbackMode.ExcludeDiscordCloudflare;
+            var names = string.Join(", ", synBlocked.Select(t => t.Label).Distinct());
+            Say("IP fallback (162.159.128.0/17)", "снять с Discord",
+                $"через десинк TCP не вставал ({names}), а мимо десинка встаёт — подделка SYN в IP fallback мешает на этом провайдере",
+                On: true);
+        }
+        else if (ctx.CurrentTune?.IpFallback == DiscordIpFallbackMode.ExcludeDiscordCloudflare && report.HealthyCount > 0)
+        {
+            // Сохраняем ранее найденное рабочее исключение IP fallback.
+            ipFallback = DiscordIpFallbackMode.ExcludeDiscordCloudflare;
+            Say("IP fallback (162.159.128.0/17)", "оставить снятым",
+                "уже исключён прошлой автонастройкой, TCP к Discord проходит",
+                On: true);
+        }
+
+        // 2. TCP-часть: Обновления (updates.discord.com).
+        string? updatesRecipeId = ResolveTcpGroup(
+            what: "Обновления",
+            targets: updates is null ? [] : [updates],
+            pick: tr.Updates,
+            currentRecipeId: ctx.CurrentTune?.UpdatesRecipeId,
+            symptomHint: symptoms.HasFlag(DiscordSymptoms.StartupOrUpdates) && report.Log.UpdateFailures > 0
+                ? $"сейчас отвечает, но в журнале клиента было {report.Log.UpdateFailures} ошибок обновления — проверьте перезапуск Discord"
+                : null,
+            Say,
+            ref nothingLeft);
+
+        // 3. TCP-часть: Сайт, API и шлюз переписки (discord.com, gateway.discord.gg).
+        string? mainRecipeId = ResolveTcpGroup(
+            what: "Сайт, API и шлюз",
+            targets: new[] { main, gateway }.OfType<DiscordTargetResult>().ToList(),
+            pick: tr.Main,
+            currentRecipeId: ctx.CurrentTune?.MainRecipeId,
+            symptomHint: null,
+            Say,
+            ref nothingLeft);
+
+        // 4. TCP-часть: Картинки, вложения и CDN (cdn.discordapp.com, media.discordapp.net, images-ext-1).
+        string? imagesRecipeId = ResolveTcpGroup(
+            what: "Картинки и медиа (TCP)",
+            targets: new[] { cdn, media, images }.OfType<DiscordTargetResult>().ToList(),
+            pick: tr.Images,
+            currentRecipeId: ctx.CurrentTune?.ImagesRecipeId,
+            symptomHint: null,
+            Say,
+            ref nothingLeft);
+        bool imagesIncludeCdn = !string.IsNullOrWhiteSpace(imagesRecipeId)
+            && (tr.Images?.Found == true
+                ? tr.ImagesIncludeCdn
+                : ctx.CurrentTune?.ImagesIncludeCdn ?? (cdn is { Measured: true, Healthy: false }));
+
+        // 5. TCP-часть: Управляющий канал голоса (*.discord.media:443 и :2083).
+        var voiceCtrlTargets = new[] { vc443, vc2083 }.OfType<DiscordTargetResult>().ToList();
+        bool voiceCtrlFailed = voiceCtrlTargets.Any(t => t.Measured && !t.Healthy);
+        string? voiceControlRecipeId = ResolveTcpGroup(
+            what: "Управление голосом (443, 2083)",
+            targets: voiceCtrlTargets,
+            pick: tr.VoiceControl,
+            currentRecipeId: ctx.CurrentTune?.VoiceControlRecipeId,
+            symptomHint: null,
+            Say,
+            ref nothingLeft);
+
+        if (ctx.IpFallbackUserOff && voiceCtrlFailed && string.IsNullOrWhiteSpace(voiceControlRecipeId))
+        {
+            Say("Запасной путь по адресам", "выключен в «Маршрутах»",
+                "без подделки SYN на ipset-discord.txt управляющий канал *.discord.media (443/2083) может не отвечать или рваться — верните часть в «Маршрутах» → Discord на «десинк»",
+                On: false,
+                Tone: DiscordChoiceTone.Warn);
+        }
+
+        // 6. QUIC (UDP 443) к картинкам/CDN Discord.
+        var quicMode = DiscordQuicMode.Keep;
+        var quicTargets = new[] { cdn, media, images }.OfType<DiscordTargetResult>().Where(t => t.Measured && t.QuicTries > 0).ToList();
+
+        if (quicTargets.Count == 0)
+        {
+            Say("QUIC к Discord", "не трогать", "QUIC на этой машине не мерился или CDN идут через VPN", On: false);
+        }
+        else
+        {
+            int qOk = quicTargets.Sum(t => t.QuicOk);
+            int qTries = quicTargets.Sum(t => t.QuicTries);
+            bool hasQuicRule = ctx.PresetHasQuic || ctx.CurrentTune?.QuicMode == DiscordQuicMode.EnsureFake;
+
+            if (ctx.CurrentTune?.QuicMode == DiscordQuicMode.Drop && qOk == 0)
+            {
+                quicMode = DiscordQuicMode.Drop;
+                Say("QUIC к Discord", "оставить выброшенным",
+                    "выброшен прошлой автонастройкой — клиент идёт сразу по TCP без пауз", On: true);
+            }
+            else if (!hasQuicRule && qOk < qTries)
+            {
+                quicMode = DiscordQuicMode.EnsureFake;
+                Say("QUIC к Discord", "добавить секцию QUIC",
+                    $"проходит {qOk} из {qTries}, в этом пресете нет секции QUIC по имени (как в V14) — добавляем подделку QUIC выше Discord UDP",
+                    On: true);
+            }
+            else if (hasQuicRule && qOk < qTries * QuicDropFloor && (qOk == 0 || symptoms.HasFlag(DiscordSymptoms.MediaOrImages)))
+            {
+                quicMode = DiscordQuicMode.Drop;
+                Say("QUIC к Discord", "выбросить",
+                    $"проходит только {qOk} из {qTries} даже с секцией QUIC — выброс уберёт 5–6 с ожидания перед переходом на TCP",
+                    On: true);
+            }
+            else if (ctx.CurrentTune?.QuicMode == DiscordQuicMode.EnsureFake && !ctx.PresetHasQuic && qOk >= qTries * QuicDropFloor)
+            {
+                quicMode = DiscordQuicMode.EnsureFake;
+                Say("QUIC к Discord", "оставить секцию QUIC",
+                    $"с добавленной секцией проходит {qOk} из {qTries}", On: true);
+            }
+            else
+            {
+                Say("QUIC к Discord", "не трогать",
+                    $"проходит {qOk} из {qTries} — картинки и медиа пойдут по HTTP/3", On: false);
+            }
+        }
+
+        // 7. Звук голоса (UDP) + новые подсети из журнала + ширина перехвата.
+        bool voiceIpFallback = false;
+        string? voiceFakeBlob = null;
+        var newVoiceSubnets = report.Log.MissingSubnets;
+        bool suggestCapturePreset = false;
+
+        bool udpResponded = report.Udp is { Responded: true };
+        bool udpSilent = report.Udp is { Responded: false, RouteReachable: false };
+        bool logVoiceBad = report.Log.NoRouteCount > 0 || report.Log.CloseErrorCount > 0;
+        bool userVoiceAsk = symptoms.HasFlag(DiscordSymptoms.VoiceConnect) || symptoms.HasFlag(DiscordSymptoms.VoiceUnstable);
+
+        if (ctx.VoiceRoutedToVpn)
+        {
+            Say("Звук голоса (UDP)", "идёт через VPN",
+                "в «Маршрутах» часть «Звук голоса (адреса)» заведена в VPN — десинк её не трогает",
+                On: false);
+        }
+        else if (udpResponded && !symptoms.HasFlag(DiscordSymptoms.VoiceUnstable))
+        {
+            // UDP отвечает и на стабильность жалоб нет — оставляем текущее (сохраняя рабочую автонастройку).
+            voiceIpFallback = ctx.CurrentTune?.VoiceIpFallback ?? false;
+            voiceFakeBlob = ctx.CurrentTune?.VoiceFakeBlob;
+
+            Say("Звук голоса (UDP)", voiceIpFallback || voiceFakeBlob is not null ? "работает (оставить)" : "не трогать",
+                $"живая проба IP Discovery ответила за {report.Udp!.ElapsedMs} мс",
+                On: voiceIpFallback || voiceFakeBlob is not null);
+        }
+        else if (udpSilent || logVoiceBad || userVoiceAsk)
+        {
+            voiceIpFallback = true;
+            var currentBlob = ctx.CurrentTune?.VoiceFakeBlob ?? ctx.CurrentVoiceBlob;
+            var nextBlob = PickNextVoiceBlob(currentBlob, ctx.AvailableVoiceBlobs, out bool exhausted);
+
+            if (exhausted)
+            {
+                voiceFakeBlob = currentBlob;
+                voiceNeedsVpn = true;
+                Say("Звук голоса (UDP)", "все подделки опробованы",
+                    "уже проверены все подделки из набора (stun2, ACTIVE_DISCORD_UDP, stun, quic_vk); "
+                    + "на части сетей (особенно серверы Cloudflare 104.29.x) звук проходит только через VPN («Маршруты» → Discord → «Голос» и «Звук голоса (адреса)»)",
+                    On: false,
+                    Tone: DiscordChoiceTone.Danger);
+            }
+            else
+            {
+                voiceFakeBlob = nextBlob;
+
+                var basis = new List<string>();
+                if (udpSilent)
+                    basis.Add("проба IP Discovery молчит (таймаут 2,5 с)");
+                if (report.Log.NoRouteCount > 0)
+                    basis.Add($"в журнале Discord {report.Log.NoRouteCount}× NO_ROUTE");
+                if (report.Log.CloseErrorCount > 0)
+                    basis.Add($"в журнале {report.Log.CloseErrorCount} обрывов голоса");
+                if (userVoiceAsk)
+                    basis.Add(symptoms.HasFlag(DiscordSymptoms.VoiceUnstable) ? "отмечены лаги/обрывы голоса" : "отмечена проблема с подключением к голосу");
+
+                var checkHint = report.Udp is null || report.Udp.RouteReachable
+                    ? "; живого звонка сейчас нет — проверьте в голосовом канале, при необходимости откатите кнопкой «Откатить»"
+                    : string.Empty;
+
+                var blobLabel = nextBlob is null
+                    ? "включить UDP-секцию голоса"
+                    : $"UDP-секция + подделка {Path.GetFileNameWithoutExtension(nextBlob)}";
+
+                Say("Звук голоса (UDP)", blobLabel,
+                    string.Join(", ", basis) + checkHint,
+                    On: true);
+            }
+        }
+        else
+        {
+            // Сохраняем прошлую голосовую настройку, если человек открыл автонастройку без жалоб на голос.
+            voiceIpFallback = ctx.CurrentTune?.VoiceIpFallback ?? false;
+            voiceFakeBlob = ctx.CurrentTune?.VoiceFakeBlob;
+            Say("Звук голоса (UDP)", voiceIpFallback || voiceFakeBlob is not null ? "оставить как было" : "не трогать",
+                report.Udp is { RouteReachable: true }
+                    ? $"маршрут UDP жив ({report.Udp.ElapsedMs} мс, старый порт звонка уже закрыт сервером); жалоб на голос нет"
+                    : "недавних сбоев голоса в журнале нет; если голос не подключается — отметьте симптом на шаге 1",
+                On: voiceIpFallback || voiceFakeBlob is not null);
+        }
+
+        if (newVoiceSubnets.Count > 0)
+        {
+            Say("Новые адреса голоса", $"дописать {newVoiceSubnets.Count}",
+                $"в журнале Discord нашлись подсети вне списка ({string.Join(", ", newVoiceSubnets.Take(4))}) — допишем в discord-voice-net.txt",
+                On: true);
+        }
+
+        // 8. Ширина перехвата «Только сайты» обрезает порт 2083 и UDP-порты голоса 19294–19344, 50000–51000.
+        if (ctx.CaptureWidth == CaptureWidth.Sites
+            && (voiceIpFallback || userVoiceAsk || logVoiceBad || vc2083 is { Measured: true, Healthy: false }))
+        {
+            suggestCapturePreset = true;
+            Say("Перехват десинка", "переключить на «Как в пресете»",
+                "сейчас стоит «Только сайты» (только порты 80 и 443) — порт 2083 и порты голоса 19294–19344, 50000–51000 вообще не доходят до winws2",
+                On: true);
+        }
+
+        var tune = new DiscordTune
+        {
+            MainRecipeId = mainRecipeId,
+            UpdatesRecipeId = updatesRecipeId,
+            ImagesRecipeId = imagesRecipeId,
+            ImagesIncludeCdn = imagesIncludeCdn,
+            VoiceControlRecipeId = voiceControlRecipeId,
+            QuicMode = quicMode,
+            IpFallback = ipFallback,
+            VoiceIpFallback = voiceIpFallback,
+            VoiceFakeBlob = voiceFakeBlob,
+            Symptoms = symptoms,
+            Measured = DateTime.Now,
+            Summary = report.Totals,
+        };
+
+        return new DiscordDecision
+        {
+            Tune = tune,
+            Reasons = reasons,
+            Choices = choices,
+            SuggestCapturePreset = suggestCapturePreset,
+            NewVoiceSubnets = newVoiceSubnets,
+            NothingLeft = nothingLeft,
+            VoiceNeedsVpn = voiceNeedsVpn,
+        };
+    }
+
+    /// <summary>Выбирает следующую подделку голоса из лестницы доступных на диске файлов.</summary>
+    internal static string? PickNextVoiceBlob(
+        string? currentBlob,
+        IReadOnlyList<string> available,
+        out bool exhausted)
+    {
+        exhausted = false;
+        var ladder = VoiceBlobLadder
+            .Where(name => available.Any(a => string.Equals(a, name, StringComparison.OrdinalIgnoreCase)))
+            .ToList();
+
+        if (ladder.Count == 0)
+            return null;
+
+        if (string.IsNullOrWhiteSpace(currentBlob))
+            return ladder[0];
+
+        var currentFile = Path.GetFileName(currentBlob.Trim());
+        int idx = ladder.FindIndex(b => string.Equals(b, currentFile, StringComparison.OrdinalIgnoreCase));
+
+        if (idx < 0)
+            return ladder[0];
+
+        if (idx + 1 >= ladder.Count)
+        {
+            exhausted = true;
+            return null;
+        }
+
+        return ladder[idx + 1];
+    }
+
+    private static string? ResolveTcpGroup(
+        string what,
+        IReadOnlyList<DiscordTargetResult> targets,
+        DiscordRecipePick? pick,
+        string? currentRecipeId,
+        string? symptomHint,
+        Action<string, string, string, bool, DiscordChoiceTone?> say,
+        ref bool nothingLeft)
+    {
+        if (targets.Count == 0)
+            return currentRecipeId;
+
+        if (targets.All(t => t.Tunnelled))
+        {
+            say(what, "через VPN", "идёт через туннель — десинк не участвует", false, DiscordChoiceTone.Muted);
+            return currentRecipeId;
+        }
+
+        var measured = targets.Where(t => t.Measured).ToList();
+        if (measured.Count == 0)
+        {
+            say(what, "нет DNS-адреса", "имя не разрешилось системным DNS — проверьте вкладку «DNS»", false, DiscordChoiceTone.Warn);
+            return currentRecipeId;
+        }
+
+        var failed = measured.Where(t => !t.Healthy).ToList();
+        if (failed.Count == 0)
+        {
+            var ms = measured.Where(t => t.BestTlsMs is not null).Select(t => t.BestTlsMs!.Value).ToList();
+            var timing = ms.Count > 0 ? $"отвечает за {ms.Min()}–{ms.Max()} мс" : "отвечает";
+            if (ms.Count > 0 && ms.Min() == ms.Max())
+                timing = $"отвечает за {ms[0]} мс";
+
+            if (!string.IsNullOrWhiteSpace(currentRecipeId))
+            {
+                say(what, "оставить рецепт",
+                    $"{timing}; работает с рецептом прошлой автонастройки",
+                    true, DiscordChoiceTone.Accent);
+                return currentRecipeId;
+            }
+
+            say(what, "работает",
+                symptomHint ?? $"{timing} — рецепт пресета справляется",
+                false, DiscordChoiceTone.Muted);
+            return null;
+        }
+
+        // Все упавшие цели заблокированы по IP даже мимо десинка — рецепт TCP не поможет.
+        if (failed.All(t => t.BlockedByIp))
+        {
+            nothingLeft = true;
+            var names = string.Join(", ", failed.Select(t => $"{t.Sni}:{t.Port}"));
+            say(what, "закрыт по IP — нужен VPN",
+                $"TCP не встаёт даже мимо десинка ({names}); переведите часть в «Маршрутах» → Discord на «через VPN»",
+                false, DiscordChoiceTone.Danger);
+            return null;
+        }
+
+        // Если SYN глушился IP fallback (случай №52), рецепт нужен, только если подбор его всё же нашёл.
+        if (pick is { Found: true })
+        {
+            say(what, pick.RecipeTitle ?? pick.RecipeId!,
+                $"проверено пробным десинком (попыток: {pick.TriedCount}): {pick.Detail}",
+                true, DiscordChoiceTone.Accent);
+            return pick.RecipeId;
+        }
+
+        if (failed.All(t => t.BlockedBySynDesync))
+        {
+            say(what, "снимется исключением IP fallback",
+                "мешала подделка SYN — отдельный TCP-рецепт пока не требуется",
+                false, DiscordChoiceTone.Accent);
+            return null;
+        }
+
+        if (pick is { SkippedReason.Length: > 0 })
+        {
+            say(what, "подбор не шёл",
+                pick.SkippedReason,
+                false, DiscordChoiceTone.Warn);
+            return currentRecipeId;
+        }
+
+        nothingLeft = true;
+        var triedNote = pick is { TriedCount: > 0 }
+            ? $"перебрано {pick.TriedCount} рецептов каталога — ни один не открыл; переведите часть в «Маршрутах» → Discord на «через VPN»"
+            : "десинк не открыл эту часть — переведите её в «Маршрутах» → Discord на «через VPN»";
+        say(what, "десинк не пробил — нужен VPN", triedNote, false, DiscordChoiceTone.Danger);
+        return null;
+    }
+
+    private static DiscordTargetResult? Target(DiscordProbeReport report, DiscordPartKind kind) =>
+        report.Targets.FirstOrDefault(t => t.Kind == kind);
+}

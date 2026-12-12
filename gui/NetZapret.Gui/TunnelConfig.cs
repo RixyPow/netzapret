@@ -703,8 +703,9 @@ internal static class TunnelConfig
                 return;
             }
 
-            // С надстройкой YouTube: свой рецепт уносит её шаг, как шаг самого YT FIX.
+            // С надстройками YouTube и Discord: свой рецепт и карта секций видят актуальный пресет.
             var preset = YoutubeAddon.Apply(new PresetReader().Load(presetPath), settings.Youtube);
+            preset = DiscordAddon.Apply(preset, settings.Discord, zapretRoot);
             var presetZones = PresetZones.Build(preset, zapretRoot);
 
             // Приёмы, которые умеет движок, — чтобы отличить рецепт,

@@ -37,6 +37,7 @@ internal static class TaskCatalog
         new("vpn", "Настройки туннеля", "VPN kill switch проверка серверов ipv6"),
 
         new("desync", "Сменить пресет", "десинк стратегия zapret"),
+        new("desync", "Автонастройка Discord и YouTube", "дискорд дс голос войс картинки ютуб десинк починить автонастройка"),
         new("desync", "Подделки секций и game filter", "десинк fake игры пинг"),
         new("desync", "Скопировать или переименовать пресет", "десинк"),
 

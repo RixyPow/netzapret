@@ -1,0 +1,480 @@
+using System.Net;
+using NetZapret.Core;
+using NetZapret.Core.Services;
+using NetZapret.Proxy;
+using NetZapret.Supervisor;
+using NetZapret.Zapret;
+using Xunit;
+
+namespace NetZapret.Core.Tests;
+
+/// <summary>
+/// Автонастройка Discord (12.12): решения по симптомам и замеру (<see cref="DiscordTuner"/>),
+/// надстройка поверх пресета (<see cref="DiscordAddon"/>), разбор логов и сравнение «было → стало».
+/// </summary>
+public sealed class DiscordTuneTests
+{
+    private static DiscordTargetResult Target(
+        DiscordPartKind kind,
+        bool healthy = true,
+        bool tcpOk = true,
+        bool? asideTcpOk = null,
+        bool tunnelled = false,
+        int quicOk = 3,
+        int quicTries = 0,
+        string? address = "162.159.135.232")
+    {
+        var spec = DiscordNodes.Specs.First(s => s.Kind == kind);
+        return new DiscordTargetResult
+        {
+            Kind = kind,
+            Label = spec.Label,
+            DnsHost = spec.DnsHost,
+            Sni = spec.Sni,
+            Port = spec.Port,
+            Address = address,
+            Tunnelled = tunnelled,
+            Tries = address is null || tunnelled ? 0 : 2,
+            TcpOk = address is null || tunnelled ? 0 : (tcpOk ? 2 : 0),
+            TlsOk = address is null || tunnelled ? 0 : (healthy ? 2 : 0),
+            BestTcpMs = tcpOk ? 25 : null,
+            BestTlsMs = healthy ? 65 : null,
+            AsideTcpOk = asideTcpOk,
+            QuicTries = quicTries,
+            QuicOk = quicOk,
+        };
+    }
+
+    private static DiscordProbeReport HealthyReport(
+        VoiceUdpResult? udp = null,
+        DiscordLogInsights? log = null,
+        IReadOnlyList<string>? foreignHosts = null,
+        params DiscordTargetResult[] overrides)
+    {
+        var map = DiscordNodes.Specs.ToDictionary(
+            s => s.Kind,
+            s => Target(s.Kind, quicTries: s.MeasureQuic ? 3 : 0, quicOk: s.MeasureQuic ? 3 : 0));
+
+        foreach (var ov in overrides)
+            map[ov.Kind] = ov;
+
+        return new DiscordProbeReport
+        {
+            Targets = DiscordNodes.Specs.Select(s => map[s.Kind]).ToList(),
+            Udp = udp,
+            Log = log ?? new DiscordLogInsights(),
+            ForeignHosts = foreignHosts ?? [],
+            Desync = true,
+            Aside = true,
+            PresetName = "Universal V14 Lite",
+        };
+    }
+
+    private static DiscordTunerContext V14Context(
+        DiscordTune? current = null,
+        CaptureWidth capture = CaptureWidth.Preset,
+        bool voiceVpn = false,
+        bool ipFallbackOff = false,
+        string? currentVoiceBlob = "quic_initial_www_google_com.bin") => new()
+    {
+        CurrentTune = current,
+        PresetHasQuic = true,
+        PresetHasVoiceIpFallback = false,
+        CurrentVoiceBlob = currentVoiceBlob,
+        AvailableVoiceBlobs = DiscordTuner.VoiceBlobLadder,
+        CaptureWidth = capture,
+        VoiceRoutedToVpn = voiceVpn,
+        IpFallbackUserOff = ipFallbackOff,
+    };
+
+    [Fact]
+    public void HealthyDiscordNeedsNothing()
+    {
+        var report = HealthyReport(udp: new VoiceUdpResult("35.214.231.37:50000", true, true, 42, "ответ IP Discovery за 42 мс"));
+        var decision = DiscordTuner.Decide(report, DiscordSymptoms.None, context: V14Context());
+
+        var tune = Assert.IsType<DiscordTune>(decision.Tune);
+        Assert.False(tune.Active);
+        Assert.False(decision.NothingLeft);
+        Assert.False(decision.VoiceNeedsVpn);
+        Assert.False(decision.SuggestCapturePreset);
+    }
+
+    [Fact]
+    public void SynBlockedUnderDesyncExcludesDiscordCloudflareFromIpFallback()
+    {
+        var report = HealthyReport(overrides:
+        [
+            Target(DiscordPartKind.Main, healthy: false, tcpOk: false, asideTcpOk: true),
+            Target(DiscordPartKind.VoiceControl443, healthy: false, tcpOk: false, asideTcpOk: true),
+        ]);
+
+        var decision = DiscordTuner.Decide(report, DiscordSymptoms.ChatOrGateway, context: V14Context());
+        var tune = Assert.IsType<DiscordTune>(decision.Tune);
+
+        Assert.Equal(DiscordIpFallbackMode.ExcludeDiscordCloudflare, tune.IpFallback);
+        Assert.False(decision.NothingLeft);
+        Assert.Contains(decision.Choices, c => c.What.Contains("IP fallback", StringComparison.Ordinal) && c.On);
+    }
+
+    [Fact]
+    public void BlockedByIpEvenAsideSetsNothingLeft()
+    {
+        var report = HealthyReport(overrides:
+        [
+            Target(DiscordPartKind.VoiceControl443, healthy: false, tcpOk: false, asideTcpOk: false),
+            Target(DiscordPartKind.VoiceControl2083, healthy: false, tcpOk: false, asideTcpOk: false),
+        ]);
+
+        var decision = DiscordTuner.Decide(report, DiscordSymptoms.VoiceConnect, context: V14Context());
+        Assert.True(decision.NothingLeft);
+        Assert.Contains(decision.Choices, c => c.Verdict.Contains("VPN", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void FailedTcpPartsApplyPickedRecipesFromTrial()
+    {
+        var report = HealthyReport(overrides:
+        [
+            Target(DiscordPartKind.Updates, healthy: false, tcpOk: true),
+            Target(DiscordPartKind.Main, healthy: false, tcpOk: true),
+            Target(DiscordPartKind.Cdn, healthy: false, tcpOk: true, quicTries: 3, quicOk: 3),
+            Target(DiscordPartKind.VoiceControl2083, healthy: false, tcpOk: true),
+        ]);
+
+        var trials = new DiscordTrialResults
+        {
+            Updates = new DiscordRecipePick("fake-multidisorder", "Подделка и разрез по имени", "открыл updates.discord.com:443", 1),
+            Main = new DiscordRecipePick("hostfakesplit", "Разрез с одним белым именем", "открыл discord.com:443", 3),
+            Images = new DiscordRecipePick("seqovl-4pda", "Наложение приветствием 4pda", "открыл cdn.discordapp.com:443", 4),
+            ImagesIncludeCdn = true,
+            VoiceControl = new DiscordRecipePick("multidisorder", "Разрез по имени", "открыл finland1234.discord.media:2083", 2),
+        };
+
+        var decision = DiscordTuner.Decide(report, DiscordSymptoms.None, trials, V14Context());
+        var tune = Assert.IsType<DiscordTune>(decision.Tune);
+
+        Assert.Equal("fake-multidisorder", tune.UpdatesRecipeId);
+        Assert.Equal("hostfakesplit", tune.MainRecipeId);
+        Assert.Equal("seqovl-4pda", tune.ImagesRecipeId);
+        Assert.True(tune.ImagesIncludeCdn);
+        Assert.Equal("multidisorder", tune.VoiceControlRecipeId);
+        Assert.False(decision.NothingLeft);
+    }
+
+    [Fact]
+    public void OldPresetWithoutQuicSectionGetsEnsureFake()
+    {
+        var report = HealthyReport(overrides:
+        [
+            Target(DiscordPartKind.Cdn, quicTries: 3, quicOk: 0),
+            Target(DiscordPartKind.Media, quicTries: 3, quicOk: 0),
+            Target(DiscordPartKind.Images, quicTries: 3, quicOk: 0),
+        ]);
+
+        var ctx = V14Context() with { PresetHasQuic = false };
+        var decision = DiscordTuner.Decide(report, DiscordSymptoms.MediaOrImages, context: ctx);
+
+        Assert.Equal(DiscordQuicMode.EnsureFake, decision.Tune!.QuicMode);
+    }
+
+    [Fact]
+    public void V14WithDeadQuicDropsQuic()
+    {
+        var report = HealthyReport(overrides:
+        [
+            Target(DiscordPartKind.Cdn, quicTries: 3, quicOk: 0),
+            Target(DiscordPartKind.Media, quicTries: 3, quicOk: 0),
+            Target(DiscordPartKind.Images, quicTries: 3, quicOk: 0),
+        ]);
+
+        var decision = DiscordTuner.Decide(report, DiscordSymptoms.MediaOrImages, context: V14Context());
+        Assert.Equal(DiscordQuicMode.Drop, decision.Tune!.QuicMode);
+    }
+
+    [Fact]
+    public void VoiceLadderStepsThroughBlobsAndEndsWithVpnAdvice()
+    {
+        var logWithNoRoute = new DiscordLogInsights
+        {
+            LogFound = true,
+            RecentAttempts =
+            [
+                new DiscordVoiceLearn.VoiceAttempt("2026-12-12 20:00:00", IPAddress.Parse("104.29.146.10"), 19298, "104.29.128.0/19", "NO_ROUTE"),
+            ],
+        };
+        var report = HealthyReport(log: logWithNoRoute);
+
+        // Шаг 1: стандартный quic_google → stun2.bin
+        var d1 = DiscordTuner.Decide(report, DiscordSymptoms.VoiceConnect, context: V14Context());
+        Assert.True(d1.Tune!.VoiceIpFallback);
+        Assert.Equal("stun2.bin", d1.Tune.VoiceFakeBlob);
+        Assert.False(d1.VoiceNeedsVpn);
+
+        // Шаг 2: stun2.bin уже стоял → ACTIVE_DISCORD_UDP.bin
+        var d2 = DiscordTuner.Decide(report, DiscordSymptoms.VoiceConnect, context: V14Context(current: d1.Tune));
+        Assert.Equal("ACTIVE_DISCORD_UDP.bin", d2.Tune!.VoiceFakeBlob);
+        Assert.False(d2.VoiceNeedsVpn);
+
+        // Шаг 3: ACTIVE_DISCORD_UDP.bin → stun.bin
+        var d3 = DiscordTuner.Decide(report, DiscordSymptoms.VoiceConnect, context: V14Context(current: d2.Tune));
+        Assert.Equal("stun.bin", d3.Tune!.VoiceFakeBlob);
+
+        // Шаг 4: stun.bin → quic_initial_vk_com.bin
+        var d4 = DiscordTuner.Decide(report, DiscordSymptoms.VoiceConnect, context: V14Context(current: d3.Tune));
+        Assert.Equal("quic_initial_vk_com.bin", d4.Tune!.VoiceFakeBlob);
+
+        // Шаг 5: всё перебрали → честный совет про VPN
+        var d5 = DiscordTuner.Decide(report, DiscordSymptoms.VoiceConnect, context: V14Context(current: d4.Tune));
+        Assert.True(d5.VoiceNeedsVpn);
+    }
+
+    [Fact]
+    public void CaptureSitesOnlySuggestsSwitchingToPresetForVoice()
+    {
+        var report = HealthyReport();
+        var decision = DiscordTuner.Decide(
+            report,
+            DiscordSymptoms.VoiceConnect,
+            context: V14Context(capture: CaptureWidth.Sites));
+
+        Assert.True(decision.SuggestCapturePreset);
+        Assert.Contains(decision.Choices, c => c.What == "Перехват десинка" && c.On);
+    }
+
+    [Fact]
+    public void ForeignHostsAreReportedAsWarning()
+    {
+        var report = HealthyReport(foreignHosts: ["discord.com", "cdn.discordapp.com"]);
+        var decision = DiscordTuner.Decide(report, DiscordSymptoms.None, context: V14Context());
+
+        Assert.Contains(decision.Choices, c => c.What == "Файл hosts" && c.Tone == DiscordChoiceTone.Warn);
+    }
+
+    [Fact]
+    public void VoiceRoutedToVpnIsUntouchedButNewSubnetsStillSuggested()
+    {
+        var log = new DiscordLogInsights { LogFound = true, MissingSubnets = ["35.214.224.0/20"] };
+        var report = HealthyReport(log: log);
+        var decision = DiscordTuner.Decide(report, DiscordSymptoms.VoiceConnect, context: V14Context(voiceVpn: true));
+
+        Assert.False(decision.Tune!.VoiceIpFallback);
+        Assert.Null(decision.Tune.VoiceFakeBlob);
+        Assert.Equal(["35.214.224.0/20"], decision.NewVoiceSubnets);
+    }
+
+    [Fact]
+    public void NoDnsResolutionReturnsNullTune()
+    {
+        var report = new DiscordProbeReport
+        {
+            Targets = DiscordNodes.Specs.Select(s => Target(s.Kind, address: null)).ToList(),
+            Log = new DiscordLogInsights(),
+            Desync = true,
+            Aside = true,
+        };
+
+        var decision = DiscordTuner.Decide(report, DiscordSymptoms.None, context: V14Context());
+        Assert.Null(decision.Tune);
+    }
+
+    [Fact]
+    public void AddonAppliesAllPartsInCorrectOrderOnV14Lite()
+    {
+        if (Repository() is null)
+            return;
+
+        var raw = Shipped("Universal V14 Lite");
+        // Имитируем реальный запуск: «Звук голоса (адреса)» на «напрямую» вырезает пресетовскую секцию.
+        var stripped = AddressSectionsOff.Strip(raw, ["discord-voice-net.txt"], out _);
+        Assert.False(DiscordAddon.PresetHasVoiceIpFallback(stripped));
+
+        var tune = new DiscordTune
+        {
+            UpdatesRecipeId = "fake-multidisorder",
+            MainRecipeId = "hostfakesplit",
+            ImagesRecipeId = "seqovl-4pda",
+            ImagesIncludeCdn = true,
+            VoiceControlRecipeId = "multidisorder",
+            QuicMode = DiscordQuicMode.Drop,
+            IpFallback = DiscordIpFallbackMode.ExcludeDiscordCloudflare,
+            VoiceIpFallback = true,
+            VoiceFakeBlob = "stun2.bin",
+        };
+
+        var patched = DiscordAddon.Apply(stripped, tune);
+
+        int idxUpdates = IndexOf(patched, "Discord: автонастройка (обновления)");
+        int idxPresetUpdates = IndexOf(patched, "updates.discord.com");
+        int idxVoiceCtrl = IndexOf(patched, "Discord: автонастройка (управление голосом)");
+        int idxPresetVoiceCtrl = IndexOf(patched, "discord.media (voice RTC)");
+        int idxImages = IndexOf(patched, "Discord: автонастройка (картинки)");
+        int idxCdn = IndexOf(patched, "Discord: автонастройка (CDN)");
+        int idxMain = IndexOf(patched, "Discord: автонастройка (сайт и чат)");
+        int idxPresetMain = IndexOf(patched, "discord.com");
+        int idxVoiceIp = IndexOf(patched, "Discord voice (IP fallback)");
+        int idxVoiceL7 = IndexOf(patched, "Голосовые звонки/чаты");
+        int idxDropQuic = IndexOf(patched, "Discord: QUIC — выброшен (автонастройка)");
+        int idxPresetQuic = IndexOf(patched, "discord.com (QUIC по имени)");
+
+        // Строгий порядок: узкие перед широкими, автонастройка перед штатными секциями пресета.
+        Assert.True(idxUpdates >= 0 && idxUpdates < idxPresetUpdates);
+        Assert.True(idxVoiceCtrl >= 0 && idxVoiceCtrl < idxPresetVoiceCtrl);
+        Assert.True(idxPresetUpdates < idxImages);
+        Assert.True(idxImages < idxCdn && idxCdn < idxMain && idxMain < idxPresetMain);
+        Assert.True(idxVoiceIp >= 0 && idxVoiceIp < idxVoiceL7);
+        Assert.True(idxDropQuic >= 0 && idxDropQuic < idxPresetQuic);
+
+        // В IP fallback сохранены прежние исключения YouTube и добавлен 162.159.128.0/17.
+        var ipFallback = patched.Sections.Single(s => s.Name == "discord.com (IP fallback)");
+        Assert.Contains(ipFallback.RawArguments, a =>
+            a.StartsWith("--ipset-exclude-ip=", StringComparison.Ordinal)
+            && a.Contains("74.125.0.0/16", StringComparison.Ordinal)
+            && a.Contains("162.159.128.0/17", StringComparison.Ordinal));
+
+        // Подделка stun2.bin объявлена и подставлена в обе голосовые секции.
+        Assert.Contains($"--blob={DiscordAddon.VoiceBlobAlias}:@bin/stun2.bin", patched.GlobalArguments);
+        Assert.Contains(patched.Sections[idxVoiceIp].DesyncRecipes, r => r.Contains($"blob={DiscordAddon.VoiceBlobAlias}", StringComparison.Ordinal));
+        Assert.Contains(patched.Sections[idxVoiceL7].DesyncRecipes, r => r.Contains($"blob={DiscordAddon.VoiceBlobAlias}", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void AddonEnsureFakeAddsQuicOnV13AndSkipsOnV14()
+    {
+        if (Repository() is null)
+            return;
+
+        var tune = new DiscordTune { QuicMode = DiscordQuicMode.EnsureFake };
+
+        var v13 = Shipped("Universal V13 Lite");
+        Assert.False(DiscordAddon.PresetHasQuicSection(v13));
+        var v13Patched = DiscordAddon.Apply(v13, tune);
+        int qIdx = IndexOf(v13Patched, "Discord: QUIC по имени (автонастройка)");
+        int udpIdx = IndexOf(v13Patched, "Discord UDP (обычно не нужно)");
+        Assert.True(qIdx >= 0 && qIdx < udpIdx);
+
+        var v14 = Shipped("Universal V14 Lite");
+        Assert.True(DiscordAddon.PresetHasQuicSection(v14));
+        var v14Patched = DiscordAddon.Apply(v14, tune);
+        Assert.Same(v14, v14Patched);
+    }
+
+    [Fact]
+    public void AddonSkipsMissingVoiceBlobFileSafely()
+    {
+        if (Repository() is null)
+            return;
+
+        var tempDir = Path.Combine(Path.GetTempPath(), "nz-dt-blob-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(Path.Combine(tempDir, "bin"));
+        try
+        {
+            var v14 = Shipped("Universal V14 Lite");
+            var tune = new DiscordTune { VoiceFakeBlob = "nonexistent_blob.bin" };
+            var patched = DiscordAddon.Apply(v14, tune, zapretRoot: tempDir);
+
+            Assert.DoesNotContain(patched.GlobalArguments, a => a.Contains("nonexistent_blob.bin", StringComparison.Ordinal));
+        }
+        finally
+        {
+            Directory.Delete(tempDir, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void SameLineIgnoresEnsureFakeWhenPresetAlreadyHasQuic()
+    {
+        var ensure = new DiscordTune { QuicMode = DiscordQuicMode.EnsureFake };
+        Assert.True(DiscordAddon.SameLine(null, ensure, presetHasQuic: true));
+        Assert.False(DiscordAddon.SameLine(null, ensure, presetHasQuic: false));
+    }
+
+    [Fact]
+    public void FilterForeignDiscordHostsPicksOnlyDiscordZones()
+    {
+        var filtered = DiscordNodes.FilterForeignDiscordHosts(
+        [
+            "discord.com",
+            "cdn.discordapp.com",
+            "media.discordapp.net",
+            "finland123.discord.media",
+            "youtube.com",
+            "notdiscord.com",
+        ]);
+
+        Assert.Equal(["discord.com", "cdn.discordapp.com", "media.discordapp.net", "finland123.discord.media"], filtered);
+    }
+
+    [Fact]
+    public void CompareFlagsRegressionWhenPreviouslyWorkingTargetBreaks()
+    {
+        var before = HealthyReport();
+        var after = HealthyReport(overrides: [Target(DiscordPartKind.VoiceControl2083, healthy: false, tcpOk: true)]);
+
+        var (worse, said) = DiscordTuneRun.Compare(before, after);
+        Assert.True(worse);
+        Assert.Contains("сломалось", said, StringComparison.OrdinalIgnoreCase);
+
+        var fixedBefore = HealthyReport(overrides: [Target(DiscordPartKind.Updates, healthy: false, tcpOk: true)]);
+        var fixedAfter = HealthyReport();
+        var (worseAfterFix, _) = DiscordTuneRun.Compare(fixedBefore, fixedAfter);
+        Assert.False(worseAfterFix);
+    }
+
+    [Fact]
+    public void AppSettingsRoundTripsDiscordTune()
+    {
+        var temp = Path.Combine(Path.GetTempPath(), "nz-dt-settings-" + Guid.NewGuid().ToString("N") + ".json");
+        try
+        {
+            var settings = new AppSettings
+            {
+                Discord = new DiscordTune
+                {
+                    MainRecipeId = "hostfakesplit",
+                    VoiceControlRecipeId = "multidisorder",
+                    QuicMode = DiscordQuicMode.Drop,
+                    IpFallback = DiscordIpFallbackMode.ExcludeDiscordCloudflare,
+                    VoiceIpFallback = true,
+                    VoiceFakeBlob = "stun2.bin",
+                    Symptoms = DiscordSymptoms.VoiceConnect | DiscordSymptoms.MediaOrImages,
+                    Summary = "TCP/TLS 8 из 8",
+                },
+            };
+
+            settings.Save(temp);
+            var loaded = AppSettings.Load(temp);
+
+            Assert.NotNull(loaded.Discord);
+            Assert.Equal("hostfakesplit", loaded.Discord!.MainRecipeId);
+            Assert.Equal("multidisorder", loaded.Discord.VoiceControlRecipeId);
+            Assert.Equal(DiscordQuicMode.Drop, loaded.Discord.QuicMode);
+            Assert.Equal(DiscordIpFallbackMode.ExcludeDiscordCloudflare, loaded.Discord.IpFallback);
+            Assert.True(loaded.Discord.VoiceIpFallback);
+            Assert.Equal("stun2.bin", loaded.Discord.VoiceFakeBlob);
+            Assert.Equal(DiscordSymptoms.VoiceConnect | DiscordSymptoms.MediaOrImages, loaded.Discord.Symptoms);
+        }
+        finally
+        {
+            if (File.Exists(temp))
+                File.Delete(temp);
+        }
+    }
+
+    private static int IndexOf(ZapretPreset preset, string name) =>
+        preset.Sections.ToList().FindIndex(s => string.Equals(s.Name, name, StringComparison.Ordinal));
+
+    private static ZapretPreset Shipped(string name) =>
+        new PresetReader().Load(Path.Combine(Repository()!, "presets", name + ".txt"));
+
+    private static string? Repository()
+    {
+        for (var dir = new DirectoryInfo(AppContext.BaseDirectory); dir is not null; dir = dir.Parent)
+        {
+            if (File.Exists(Path.Combine(dir.FullName, "NetZapret.sln")))
+                return dir.FullName;
+        }
+
+        return null;
+    }
+}

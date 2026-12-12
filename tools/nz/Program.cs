@@ -55,6 +55,9 @@ return command switch
     "youtube" or "ютуб" => args.ElementAtOrDefault(1) is "tune" or "настроить"
         ? await YoutubeTune(args.Skip(2).ToList())
         : await Youtube(),
+    "discord" or "дискорд" => args.ElementAtOrDefault(1) is "tune" or "настроить"
+        ? await DiscordTuneCmd(args.Skip(2).ToList())
+        : await DiscordCheck(),
     "doctor" or "диагностика" => DoctorCommand(),
     "watch" or "наблюдение" => await Watch(args.Skip(1).ToList()),
     null or "help" or "--help" or "-h" => Help(),
@@ -750,6 +753,122 @@ async Task<int> YoutubeTune(List<string> options)
     return 1;
 }
 
+async Task<int> DiscordCheck()
+{
+    Console.WriteLine("проверяю части Discord (обновления, сайт, шлюз, CDN/картинки TCP+QUIC, голос 443/2083/UDP)…");
+
+    var (report, why) = await DiscordTuneRun.MeasureAsync(AppSettings.Load(AppSettings.DefaultPath), CancellationToken.None);
+    if (report is null)
+    {
+        Console.WriteLine(why);
+        return 1;
+    }
+
+    Console.WriteLine();
+    foreach (var line in report.Details)
+        Console.WriteLine("  " + line);
+
+    Console.WriteLine();
+    Console.WriteLine("итог: " + report.Totals);
+    return 0;
+}
+
+async Task<int> DiscordTuneCmd(List<string> options)
+{
+    if (options.Contains("off"))
+    {
+        DiscordTuneRun.Save(null, who: "nz discord tune off");
+        Console.WriteLine("автонастройка Discord снята — пресет как есть; перезапускаю движки…");
+        return await Engines(EngineVerb.Restart, []);
+    }
+
+    var symptoms = DiscordSymptoms.None;
+    if (options.Contains("--updates")) symptoms |= DiscordSymptoms.StartupOrUpdates;
+    if (options.Contains("--chat")) symptoms |= DiscordSymptoms.ChatOrGateway;
+    if (options.Contains("--media")) symptoms |= DiscordSymptoms.MediaOrImages;
+    if (options.Contains("--voice")) symptoms |= DiscordSymptoms.VoiceConnect;
+    if (options.Contains("--unstable")) symptoms |= DiscordSymptoms.VoiceUnstable;
+
+    var settings = AppSettings.Load(AppSettings.DefaultPath);
+    var progress = new Progress<string>(msg => Console.WriteLine(msg));
+    var (before, decision, why) = await DiscordTuneRun.TuneAsync(settings, symptoms, progress, CancellationToken.None, "nz");
+
+    if (before is not null)
+    {
+        Console.WriteLine();
+        foreach (var line in before.Details)
+            Console.WriteLine("  " + line);
+    }
+
+    if (decision is null)
+    {
+        Console.WriteLine(why ?? "судить не по чему");
+        return 1;
+    }
+
+    Console.WriteLine();
+    foreach (var reason in decision.Reasons)
+        Console.WriteLine("  " + reason);
+
+    if (decision.Tune is not { } tune)
+        return 1;
+
+    Console.WriteLine();
+    Console.WriteLine("итог: " + NetZapret.Zapret.DiscordAddon.Describe(tune));
+
+    if (!options.Contains("apply"))
+    {
+        Console.WriteLine("применить — nz discord tune apply");
+        return 0;
+    }
+
+    var previous = settings.Discord;
+    var previousCapture = settings.Capture;
+    CaptureWidth? newCapture = decision.SuggestCapturePreset ? CaptureWidth.Preset : null;
+
+    var (hasQuic, hasVoiceIp, _, _) = DiscordTuneRun.InspectPreset(settings);
+    DiscordTuneRun.Save(tune, newCapture, decision.NewVoiceSubnets, who: "nz discord tune apply");
+
+    if (newCapture is null
+        && decision.NewVoiceSubnets.Count == 0
+        && NetZapret.Zapret.DiscordAddon.SameLine(previous, tune, hasQuic, hasVoiceIp))
+    {
+        Console.WriteLine("записано; в работе десинка ничего не меняется — движки не перезапускаю");
+        return 0;
+    }
+
+    Console.WriteLine("записано; перезапускаю движки…");
+    if (await Engines(EngineVerb.Restart, []) != 0)
+        return 1;
+
+    if (!await VideoNodesRun.WaitDesyncAsync(TimeSpan.FromSeconds(40), CancellationToken.None))
+    {
+        DiscordTuneLog.Failed("десинк не поднялся за 40 с после перезапуска — перезамер не делался", "nz");
+        Console.WriteLine("десинк не поднялся за 40 с — перемерить нечем; настройка записана");
+        return 1;
+    }
+
+    Console.WriteLine("перезамер частей Discord…");
+    var (after, _) = await DiscordTuneRun.MeasureAsync(AppSettings.Load(AppSettings.DefaultPath), CancellationToken.None);
+    if (after is null || before is null)
+        return 1;
+
+    var (worse, said) = DiscordTuneRun.Compare(before, after);
+    DiscordTuneLog.Compared(after, said, worse, "nz");
+    Console.WriteLine(said);
+
+    if (!worse)
+    {
+        Console.WriteLine("стало не хуже — настройка остаётся");
+        return 0;
+    }
+
+    DiscordTuneRun.Save(previous, newCapture is not null ? previousCapture : null, who: "nz, откат после перезамера");
+    Console.WriteLine("стало хуже — возвращаю прежнее и перезапускаю движки…");
+    await Engines(EngineVerb.Restart, []);
+    return 1;
+}
+
 int Help()
 {
     Console.WriteLine("nz — разбор неисправностей NetZapret.");
@@ -774,6 +893,9 @@ int Help()
     Console.WriteLine("  nz youtube tune [apply|off]");
     Console.WriteLine("               автонастройка YouTube по замеру: рецепт узлов, ширина окна, QUIC;");
     Console.WriteLine("               apply — записать, перезапустить движки, перемерить, откатить, если хуже");
+    Console.WriteLine("  nz discord   замер частей Discord: обновления, сайт, шлюз, картинки (TCP+QUIC), голос");
+    Console.WriteLine("  nz discord tune [apply|off] [--updates|--chat|--media|--voice|--unstable]");
+    Console.WriteLine("               автонастройка Discord по симптомам и замеру; apply — применить и перемерить");
     Console.WriteLine("  nz watch [--seconds N] [--process имя.exe] [--routed] [--no-log] [--force]");
     Console.WriteLine("               наблюдение: соединения и правило к каждому, как раздел окна;");
     Console.WriteLine("               пишет runtime\\watch.log; нужен терминал администратора");

@@ -219,6 +219,10 @@ public static class SupportReport
         AddFile(parts, "youtube-tune.1.log", At(root, YoutubeTuneLog.DefaultPath + ".1"));
         AddFile(parts, "youtube-tune.log", At(root, YoutubeTuneLog.DefaultPath));
 
+        // Автонастройка Discord: замеры, симптомы, подбор рецептов, «было → стало» и откаты.
+        AddFile(parts, "discord-tune.1.log", At(root, DiscordTuneLog.DefaultPath + ".1"));
+        AddFile(parts, "discord-tune.log", At(root, DiscordTuneLog.DefaultPath));
+
         AddFile(parts, "rules.user.yaml", At(root, Path.Combine("config", "rules.user.yaml")));
         AddFile(parts, "desync-exclude.txt", At(root, Path.Combine("runtime", "desync-exclude.txt")));
         AddFile(parts, "desync-keep.txt", At(root, Path.Combine("runtime", "desync-keep.txt")));
@@ -521,6 +525,7 @@ public static class SupportReport
         entryName.EndsWith(".log", StringComparison.OrdinalIgnoreCase)
         && !entryName.StartsWith("watch", StringComparison.OrdinalIgnoreCase)
         && !entryName.StartsWith("youtube-tune", StringComparison.OrdinalIgnoreCase)
+        && !entryName.StartsWith("discord-tune", StringComparison.OrdinalIgnoreCase)
         && !entryName.StartsWith("probe/", StringComparison.OrdinalIgnoreCase)
         && !entryName.StartsWith("reach/", StringComparison.OrdinalIgnoreCase);
 

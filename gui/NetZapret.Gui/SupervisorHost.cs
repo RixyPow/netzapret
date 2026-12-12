@@ -928,12 +928,28 @@ internal static class SupervisorHost
         // выключатель части гасит и секцию, а не одно правило движка.
         var preset = AddressSectionsOff.Strip(new PresetReader().Load(presetPath), AddressSectionsOff.Read(), out var sectionsOff);
 
-        // Автонастройка YouTube «Десинка» — поверх пресета (YoutubeAddon).
-        var youtube = AppSettings.Load(AppSettings.DefaultPath).Youtube;
+        // Синхронизируем список адресов голоса Discord (если в config/lists дописались новые подсети).
+        DiscordTuneRun.SyncVoiceListToZapret(zapretRoot: paths.Root);
+
+        // Автонастройка YouTube и Discord «Десинка» — поверх пресета (YoutubeAddon, DiscordAddon).
+        var tuneSettings = AppSettings.Load(AppSettings.DefaultPath);
+        var youtube = tuneSettings.Youtube;
+        var discord = tuneSettings.Discord;
         preset = YoutubeAddon.Apply(preset, youtube);
+
+        IReadOnlyDictionary<string, string>? discordProviders = null;
+        if (discord is { Active: true })
+        {
+            try { discordProviders = LuaModules.Providers(LuaModules.Scan(paths.LuaDirectory)); }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+        }
+        preset = DiscordAddon.Apply(preset, discord, paths.Root, discordProviders);
 
         if (youtube is { Active: true })
             Console.WriteLine($"YouTube: {YoutubeAddon.Describe(youtube)}.");
+
+        if (discord is { Active: true })
+            Console.WriteLine($"Discord: {DiscordAddon.Describe(discord)}.");
 
         foreach (var name in sectionsOff)
             Console.WriteLine($"Секция «{name}» не запущена: в «Маршрутах» её список не на десинке.");

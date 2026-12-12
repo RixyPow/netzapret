@@ -1,0 +1,116 @@
+using System.Net;
+using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
+using NetZapret.Core;
+using NetZapret.Core.Services;
+using NetZapret.Gui.Views;
+using NetZapret.Proxy;
+using Xunit;
+
+namespace NetZapret.Gui.Tests;
+
+/// <summary>Окно автонастройки Discord и карточка «Discord» на вкладке «Десинк» (12.12).</summary>
+public sealed class DiscordTuneWindowTests
+{
+    [Fact]
+    public void Symptoms_step_renders_five_toggles_and_updates_selection()
+    {
+        Sta.Run(() =>
+        {
+            var window = new DiscordTuneWindow();
+            var body = (StackPanel)window.FindName("Body");
+            var tiles = body.Children.OfType<Button>().ToList();
+
+            Assert.Equal(5, tiles.Count);
+            Assert.Equal("Проверить", ((Button)window.FindName("PrimaryAction")).Content);
+
+            // Щёлкаем по «Картинки» (индекс 2) и «Подключение к голосу» (индекс 3).
+            tiles[2].RaiseEvent(new System.Windows.RoutedEventArgs(ButtonBase.ClickEvent));
+            tiles[3].RaiseEvent(new System.Windows.RoutedEventArgs(ButtonBase.ClickEvent));
+
+            Assert.True(window.SelectedSymptoms.HasFlag(DiscordSymptoms.MediaOrImages));
+            Assert.True(window.SelectedSymptoms.HasFlag(DiscordSymptoms.VoiceConnect));
+
+            // Повторный щелчок снимает симптом.
+            tiles[2].RaiseEvent(new System.Windows.RoutedEventArgs(ButtonBase.ClickEvent));
+            Assert.False(window.SelectedSymptoms.HasFlag(DiscordSymptoms.MediaOrImages));
+        });
+    }
+
+    [Fact]
+    public void Decision_step_renders_choices_targets_and_attempts_tables()
+    {
+        Sta.Run(() =>
+        {
+            var window = new DiscordTuneWindow();
+            var report = new DiscordProbeReport
+            {
+                Targets = DiscordNodes.Specs.Select(s => new DiscordTargetResult
+                {
+                    Kind = s.Kind,
+                    Label = s.Label,
+                    DnsHost = s.DnsHost,
+                    Sni = s.Sni,
+                    Port = s.Port,
+                    Address = "162.159.135.232",
+                    Tries = 2,
+                    TcpOk = 2,
+                    TlsOk = s.Kind == DiscordPartKind.VoiceControl2083 ? 0 : 2,
+                    BestTcpMs = 20,
+                    BestTlsMs = s.Kind == DiscordPartKind.VoiceControl2083 ? null : 55,
+                    QuicTries = s.MeasureQuic ? 3 : 0,
+                    QuicOk = s.MeasureQuic ? 0 : 0,
+                    Detail = s.Kind == DiscordPartKind.VoiceControl2083 ? "TLS таймаут" : "отвечает (55 мс)",
+                }).ToList(),
+                Udp = new VoiceUdpResult("104.29.146.10:19298", false, false, 2500, "тишина (таймаут 2,5 с)"),
+                Log = new DiscordLogInsights
+                {
+                    LogFound = true,
+                    RecentAttempts =
+                    [
+                        new DiscordVoiceLearn.VoiceAttempt("2026-12-12 22:00:00", IPAddress.Parse("104.29.146.10"), 19298, "104.29.128.0/19", "NO_ROUTE"),
+                    ],
+                },
+                Desync = true,
+                Aside = true,
+            };
+
+            var decision = DiscordTuner.Decide(
+                report,
+                DiscordSymptoms.VoiceConnect | DiscordSymptoms.MediaOrImages,
+                new DiscordTrialResults
+                {
+                    VoiceControl = new DiscordRecipePick("multidisorder", "Разрез по имени", "открыл finland1234.discord.media:2083", 2),
+                },
+                new DiscordTunerContext
+                {
+                    PresetHasQuic = true,
+                    AvailableVoiceBlobs = DiscordTuner.VoiceBlobLadder,
+                });
+
+            window.ShowMeasureOutcome(report, decision, null);
+
+            var primary = (Button)window.FindName("PrimaryAction");
+            Assert.Equal("Применить", primary.Content);
+            Assert.True(primary.IsEnabled);
+
+            var body = (StackPanel)window.FindName("Body");
+            var grids = body.Children.OfType<Grid>().ToList();
+            Assert.Equal(3, grids.Count); // Что поменять + Проверка частей + Последние звонки
+        });
+    }
+
+    [Fact]
+    public void DesyncView_exposes_discord_card_and_logo_resource()
+    {
+        Sta.Run(() =>
+        {
+            Assert.NotNull(System.Windows.Application.Current.Resources["DiscordLogo"]);
+
+            var view = new DesyncView();
+            Assert.NotNull(view.FindName("DiscordState"));
+            Assert.NotNull(view.FindName("DiscordStart"));
+            Assert.NotNull(view.FindName("DiscordOff"));
+        });
+    }
+}

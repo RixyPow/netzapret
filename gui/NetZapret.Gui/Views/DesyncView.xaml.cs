@@ -182,6 +182,7 @@ public partial class DesyncView : UserControl
             _counting?.Dispose();
             _counting = null;
             DetachYoutubeWindows();
+            DetachDiscordWindows();
         };
     }
 
@@ -308,6 +309,7 @@ public partial class DesyncView : UserControl
             GameFilterSwitch.IsChecked = settings.GameFilter;
             ShowChosen(settings, snap.activePreset);
             ShowYoutube(settings);
+            ShowDiscord(settings);
             ShowEngine(snap.paths, snap.engineExists);
 
             // До списка пресетов, а не после: список умеет уйти по короткому

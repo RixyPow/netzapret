@@ -399,6 +399,46 @@
                 </gui:Card>
 
                 <!--
+                    Автонастройка Discord (12.12): по аналогии с YouTube — состояние,
+                    «Настроить» открывает окно с выбором симптомов, замером и подбором
+                    (DiscordTuneWindow), «Снять» возвращает пресет как есть.
+                -->
+                <gui:Card Style="{StaticResource Card}" Margin="0,12,0,0" Padding="16,14,16,16">
+                    <StackPanel>
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="Auto" />
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+
+                            <Border Grid.Column="0" Style="{StaticResource IconTile}" Margin="0,0,14,0"
+                                    VerticalAlignment="Center">
+                                <Image Source="{StaticResource DiscordLogo}" Width="28" Height="28"
+                                       HorizontalAlignment="Center" VerticalAlignment="Center" />
+                            </Border>
+
+                            <StackPanel Grid.Column="1" Margin="0,0,14,0" VerticalAlignment="Center">
+                                <StackPanel Orientation="Horizontal">
+                                    <TextBlock Text="Discord" FontWeight="SemiBold" VerticalAlignment="Center" />
+                                    <ContentControl Style="{StaticResource Info}" Margin="2,0,0,0"
+                                                    Content="Проверяет все части Discord по симптомам: обновления, сайт и шлюз, картинки и CDN (TCP и QUIC), управляющий канал голоса (443 и 2083), UDP звука и журнал клиента.&#x0a;&#x0a;Для сломанных TCP-частей подбирает рабочий рецепт пробным десинком без остановки движков, настраивает QUIC, исключает мешающий IP fallback и подбирает голосовую UDP-секцию с подделкой поверх вашего пресета.&#x0a;&#x0a;После применения движки перезапускаются, и замер повторяется: стало хуже — настройка откатывается сама." />
+                                </StackPanel>
+                                <TextBlock x:Name="DiscordState" Style="{StaticResource Caption}"
+                                           Margin="0,4,0,0" TextWrapping="Wrap" />
+                            </StackPanel>
+
+                            <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center">
+                                <Button x:Name="DiscordOff" Style="{StaticResource Ghost}" Padding="14,9"
+                                        Margin="0,0,8,0" Content="Снять" Click="OnDiscordOff" Visibility="Collapsed" />
+                                <Button x:Name="DiscordStart" Style="{StaticResource Primary}" Padding="18,9"
+                                        Content="Настроить" Click="OnDiscordTune" />
+                            </StackPanel>
+                        </Grid>
+                    </StackPanel>
+                </gui:Card>
+
+                <!--
                     Подделки секций выбранного пресета (обсуждение №51, 03.11):
                     какой пакет десинк шлёт перед настоящим. Свёрнуты, как
                     каталог: меняют их те, кому не помог пресет как есть.
