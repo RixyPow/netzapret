@@ -1,0 +1,1383 @@
+using System.Net;
+using System.Text;
+
+namespace NetZapret.Zapret;
+
+/// <summary>
+/// Итоги оптимизации командной строки <c>winws2.exe</c> (<see cref="WinwsOptimizer.Apply"/>).
+/// </summary>
+public sealed record WinwsOptimizationSummary
+{
+    public int ProfilesBefore { get; init; }
+    public int ProfilesAfter { get; init; }
+    public int FileListsBefore { get; init; }
+    public int FileListsAfter { get; init; }
+    public int InlinedLists { get; init; }
+    public int RemovedBlobs { get; init; }
+    public int StrippedScaleRamps { get; init; }
+    public bool AddedConntrackTimeouts { get; init; }
+    public int CommandLineLengthBefore { get; init; }
+    public int CommandLineLengthAfter { get; init; }
+
+    /// <summary>Были ли внесены хоть какие-то изменения в строку запуска.</summary>
+    public bool Changed =>
+        ProfilesAfter != ProfilesBefore
+        || InlinedLists > 0
+        || RemovedBlobs > 0
+        || StrippedScaleRamps > 0
+        || AddedConntrackTimeouts;
+
+    /// <summary>Краткая строка для журнала супервизора.</summary>
+    public string FormatLogLine()
+    {
+        var parts = new List<string>();
+
+        if (ProfilesAfter != ProfilesBefore)
+            parts.Add($"профилей {ProfilesBefore} → {ProfilesAfter}");
+
+        if (FileListsAfter != FileListsBefore)
+            parts.Add($"файлов списков {FileListsBefore} → {FileListsAfter}");
+
+        if (RemovedBlobs > 0)
+            parts.Add($"лишних образцов −{RemovedBlobs}");
+
+        if (StrippedScaleRamps > 0)
+            parts.Add($"лишних ramp −{StrippedScaleRamps}");
+
+        if (AddedConntrackTimeouts)
+            parts.Add($"ctrack {WinwsOptimizer.DefaultConntrackTimeouts}");
+
+        parts.Add($"строка {CommandLineLengthBefore} → {CommandLineLengthAfter} знаков");
+        return "Оптимизация winws2: " + string.Join(", ", parts) + ".";
+    }
+}
+
+/// <summary>
+/// Оптимизирует собранную командную строку <c>winws2.exe</c> без изменения файлов пресетов.
+/// </summary>
+/// <remarks>
+/// <para>
+/// Замер 12.12.2026 на <c>Universal V14</c> (<c>winws2 v1.0.8-128-g43b95e9-native</c>):
+/// 90,6 % процессорного времени однопоточного <c>winws2</c> приходилось на ядро Windows,
+/// а регулярные 1,7–2,5-секундные залипания (100 % ядра, шипы пинга Discord 1000–2700 мс
+/// при 0 % потерь) коррелировали с 28–57 тысячами <c>OtherOps/с</c> (~184 на пакет).
+/// Причина — сочетание двух свойств движка <c>zapret2</c>:
+/// </para>
+/// <list type="number">
+/// <item>
+/// При каждом поиске профиля (<c>dp_find</c>) <c>winws2</c> вызывает
+/// <c>file_mod_signature()</c> (<c>CreateFileW</c> + <c>GetFileInformationByHandleEx</c>)
+/// для каждого файлового <c>--hostlist=</c> и <c>--ipset=</c> подходящих профилей без
+/// ограничения частоты и ещё до проверки наличия имени хоста. В <c>Universal V14</c> один
+/// проход на TCP:443 делал 72 таких системных вызова (~224 <c>OtherOps</c>).
+/// </item>
+/// <item>
+/// В <c>conntrack</c> запись TCP создаётся только по <c>SYN</c>/<c>SYN-ACK</c>, а таймаут
+/// простоя <c>ESTABLISHED</c> по умолчанию — 300 с (<c>CTRACK_T_EST</c>). Долгоживущие
+/// TCP-соединения (Chrome, Discord, Spotify, WebSocket), пережившие 5 мин тишины или
+/// открытые до перезапуска <c>winws2</c>, остаются без записи в <c>conntrack</c> и
+/// вызывают <c>dp_find</c> на каждом исходящем пакете.
+/// </item>
+/// </list>
+/// <para>
+/// В коде <c>bol-van/zapret2</c> (<c>hostlist.c:129</c>, <c>ipset.c:141</c>,
+/// <c>nfqws.c:2655</c>) встроенные списки <c>--hostlist-domains=</c> и <c>--ipset-ip=</c>
+/// хранятся в тех же структурах (<c>uthash</c> с раскрытием поддоменов и <c>kavl</c>),
+/// но имеют <c>filename == NULL</c> и не делают ни одного вызова <c>stat()</c>.
+/// </para>
+/// <para>
+/// Запускается финальным проходом после <see cref="WinwsCommandLine.Build"/>,
+/// <see cref="FakeChoice.Apply"/> и хуков модов, чтобы не ломать поиск секций по имени,
+/// выбор подделок и обратную совместимость пресетов.
+/// </para>
+/// </remarks>
+public static class WinwsOptimizer
+{
+    /// <summary>
+    /// Таймауты <c>conntrack</c> (<c>SYN:ESTABLISHED:FIN:UDP</c>, в секундах):
+    /// 12 часов для установленных TCP-соединений вместо штатных 5 минут и 5 минут для UDP.
+    /// Закрытые по <c>FIN</c>/<c>RST</c> соединения по-прежнему удаляются через 60 с.
+    /// </summary>
+    public const string DefaultConntrackTimeouts = "60:43200:60:300";
+
+    /// <summary>
+    /// Безопасный потолок длины командной строки Windows (лимит <c>CreateProcessW</c> — 32 767 знаков;
+    /// с учётом запаса <see cref="ExecutablePathReserve"/> остаётся ~2 КБ запаса даже на длинных путях).
+    /// </summary>
+    public const int DefaultMaxCommandLineLength = 30_800;
+
+    /// <summary>
+    /// Максимальный размер одного файла списка, который вообще рассматривается для переноса
+    /// в память (<c>--hostlist-domains=</c> / <c>--ipset-ip=</c>): отсекает гигантские списки
+    /// вроде <c>russia-blacklist.txt</c> (1,7 МБ) и <c>ipset-amazon.txt</c> (125 КБ) без чтения.
+    /// </summary>
+    private const long MaxCandidateFileBytes = 64 * 1024;
+
+    /// <summary>Запас под путь к исполняемому файлу <c>winws2.exe</c> в оценке длины строки.</summary>
+    private const int ExecutablePathReserve = 512;
+
+    private static readonly string[] GlobalPrefixes =
+    [
+        "--blob=",
+        "--lua-init=",
+        "--lua-gc=",
+        "--wf-",
+        "--ipcache-",
+        "--ctrack-",
+        "--debug",
+        "--writable",
+        "--ssid-filter",
+        "--nlm-filter",
+        "--nlm-list",
+        "--applist=",
+        "--payload-disable",
+        "--reasm-disable",
+        "--server",
+        "--comment",
+        "--intercept",
+        "--interpreter",
+        "--daemon",
+        "--chdir",
+        "--pidfile",
+        "--hostlist-auto-debug",
+        "--version",
+        "--dry-run",
+    ];
+
+    private static readonly string[] AlwaysDynamicFileNames =
+    [
+        "desync-exclude.txt",
+        "desync-keep.txt",
+    ];
+
+    private static readonly string[] DynamicOrchestratorMarkers =
+    [
+        "strategies.lua",
+        "combined-detector.lua",
+        "strategy-lock-manager.lua",
+    ];
+
+    /// <summary>
+    /// Оптимизирует список аргументов <c>winws2.exe</c> на месте.
+    /// </summary>
+    /// <param name="arguments">Готовая строка запуска (после Build, FakeChoice и хуков модов).</param>
+    /// <param name="zapretRoot">Рабочий каталог <c>winws2</c> — от него считаются относительные пути списков.</param>
+    /// <param name="dynamicFiles">
+    /// Файлы, которые могут меняться на лету и обязаны оставаться файловыми (живой щит
+    /// <c>desync-exclude.txt</c> / <c>desync-keep.txt</c>).
+    /// </param>
+    /// <param name="maxCommandLineLength">Потолок длины командной строки для жадного инлайна списков.</param>
+    public static WinwsOptimizationSummary Apply(
+        List<string> arguments,
+        string? zapretRoot,
+        IEnumerable<string>? dynamicFiles = null,
+        int maxCommandLineLength = DefaultMaxCommandLineLength)
+    {
+        if (arguments.Count == 0)
+            return new WinwsOptimizationSummary();
+
+        // Режим конфиг-файла (@file / $file) не разбираем.
+        if (arguments.Count == 1 && (arguments[0].StartsWith('@') || arguments[0].StartsWith('$')))
+        {
+            int singleLen = EstimateCommandLineLength(arguments);
+            return new WinwsOptimizationSummary
+            {
+                CommandLineLengthBefore = singleLen,
+                CommandLineLengthAfter = singleLen,
+            };
+        }
+
+        int lengthBefore = EstimateCommandLineLength(arguments);
+        int fileListsBefore = CountFileLists(arguments);
+        var initialStructure = Split(arguments);
+        int profilesBefore = initialStructure.Profiles.Count;
+
+        // 1. Убираем лишний nz_first2:ramp с непересекающихся адресных/не-443 TCP-секций.
+        int strippedRamps = ScaleRamp.StripRedundant(arguments, zapretRoot);
+
+        // 2. Разбираем строку на глобальные ключи и профили.
+        var (globals, profiles, emptyHead) = Split(arguments);
+
+        // 3. Продлеваем таймаут ESTABLISHED в conntrack, если он не выключен и не задан явно.
+        bool addedTimeouts = EnsureConntrackTimeouts(globals);
+
+        // 4. Вырезаем неиспользуемые --blob= (если пресет не использует динамический оркестратор).
+        int removedBlobs = StripUnusedBlobs(globals, profiles);
+
+        // 5. Нормализуем дублирующиеся диапазоны портов (--filter-tcp=80,443-65535,443 → 80,443-65535),
+        //    чтобы одинаковые профили могли слиться.
+        NormalizeProfilePorts(profiles);
+
+        // Собираем множество динамических файлов, которые нельзя переносить в память.
+        var protectedPaths = BuildProtectedPaths(dynamicFiles, profiles, zapretRoot);
+
+        bool hasTemplatesOrSkip = profiles.Any(p => p.Any(a =>
+            a.Equals("--skip", StringComparison.OrdinalIgnoreCase)
+            || a.StartsWith("--template", StringComparison.OrdinalIgnoreCase)
+            || a.StartsWith("--import=", StringComparison.OrdinalIgnoreCase)));
+        bool hasOrchestrator = HasDynamicOrchestrator(globals, profiles);
+
+        int inlinedLists = 0;
+
+        // 6. Слияние однотипных чистых доменных профилей (с сохранением приоритета first-match).
+        //    При динамическом оркестраторе (circular/shadow_probe) профили не сливаем: их состояние
+        //    привязано к экземпляру профиля.
+        if (!hasTemplatesOrSkip && !hasOrchestrator && !string.IsNullOrWhiteSpace(zapretRoot))
+            inlinedLists += CoalescePureDomainProfiles(globals, profiles, emptyHead, zapretRoot, protectedPaths, maxCommandLineLength);
+
+        // 7. Жадный инлайн оставшихся статических --hostlist= / --ipset= / --ipset-exclude=
+        //    в пределах безопасного бюджета длины командной строки Windows.
+        if (!string.IsNullOrWhiteSpace(zapretRoot))
+            inlinedLists += InlineRemainingStaticLists(globals, profiles, emptyHead, zapretRoot, protectedPaths, maxCommandLineLength);
+
+        // 8. Склеиваем несколько однотипных встроенных списков внутри одного профиля.
+        CompactInlineLists(profiles);
+
+        // Собираем обратно.
+        var rebuilt = Join(globals, profiles, emptyHead);
+        arguments.Clear();
+        arguments.AddRange(rebuilt);
+
+        int lengthAfter = EstimateCommandLineLength(arguments);
+        int fileListsAfter = CountFileLists(arguments);
+
+        return new WinwsOptimizationSummary
+        {
+            ProfilesBefore = profilesBefore,
+            ProfilesAfter = profiles.Count,
+            FileListsBefore = fileListsBefore,
+            FileListsAfter = fileListsAfter,
+            InlinedLists = inlinedLists,
+            RemovedBlobs = removedBlobs,
+            StrippedScaleRamps = strippedRamps,
+            AddedConntrackTimeouts = addedTimeouts,
+            CommandLineLengthBefore = lengthBefore,
+            CommandLineLengthAfter = lengthAfter,
+        };
+    }
+
+    /// <summary>
+    /// Оценивает длину командной строки <c>CreateProcessW</c> (в знаках) с учётом кавычек,
+    /// пробелов и запаса под путь к <c>winws2.exe</c>.
+    /// </summary>
+    public static int EstimateCommandLineLength(IReadOnlyList<string> arguments)
+    {
+        int total = ExecutablePathReserve;
+
+        foreach (var arg in arguments)
+        {
+            total += 1 + QuotedLength(arg);
+        }
+
+        return total;
+    }
+
+    private static int QuotedLength(string arg)
+    {
+        if (arg.Length == 0)
+            return 2;
+
+        bool needsQuotes = false;
+        int extra = 0;
+
+        for (int i = 0; i < arg.Length; i++)
+        {
+            char c = arg[i];
+
+            if (c is ' ' or '\t' or '\n' or '\v')
+            {
+                needsQuotes = true;
+            }
+            else if (c == '"')
+            {
+                needsQuotes = true;
+                extra++;
+            }
+        }
+
+        if (!needsQuotes)
+            return arg.Length;
+
+        int trailingBackslashes = 0;
+
+        for (int i = arg.Length - 1; i >= 0 && arg[i] == '\\'; i--)
+            trailingBackslashes++;
+
+        return arg.Length + 2 + extra + trailingBackslashes;
+    }
+
+    private static int CountFileLists(IReadOnlyList<string> arguments)
+    {
+        int count = 0;
+
+        foreach (var arg in arguments)
+        {
+            if (arg.StartsWith("--hostlist=", StringComparison.OrdinalIgnoreCase)
+                || arg.StartsWith("--hostlist-exclude=", StringComparison.OrdinalIgnoreCase)
+                || arg.StartsWith("--hostlist-auto=", StringComparison.OrdinalIgnoreCase)
+                || arg.StartsWith("--ipset=", StringComparison.OrdinalIgnoreCase)
+                || arg.StartsWith("--ipset-exclude=", StringComparison.OrdinalIgnoreCase))
+            {
+                count++;
+            }
+        }
+
+        return count;
+    }
+
+    private static (List<string> Globals, List<List<string>> Profiles, bool EmptyHead) Split(IReadOnlyList<string> arguments)
+    {
+        var globals = new List<string>();
+        var profiles = new List<List<string>>();
+        var firstProfile = new List<string>();
+        bool seenNew = false;
+        List<string>? current = null;
+
+        foreach (var arg in arguments)
+        {
+            if (arg.Equals("--new", StringComparison.OrdinalIgnoreCase))
+            {
+                if (!seenNew)
+                {
+                    seenNew = true;
+
+                    if (firstProfile.Count > 0)
+                        profiles.Add(firstProfile);
+                }
+
+                current = [];
+                profiles.Add(current);
+                continue;
+            }
+
+            if (!seenNew)
+            {
+                if (IsGlobalKey(arg))
+                    globals.Add(arg);
+                else
+                    firstProfile.Add(arg);
+            }
+            else
+            {
+                current!.Add(arg);
+            }
+        }
+
+        bool emptyHead = false;
+
+        if (!seenNew)
+        {
+            if (firstProfile.Count > 0)
+                profiles.Add(firstProfile);
+        }
+        else if (firstProfile.Count == 0)
+        {
+            emptyHead = true;
+        }
+
+        return (globals, profiles, emptyHead);
+    }
+
+    private static List<string> Join(List<string> globals, List<List<string>> profiles, bool emptyHead)
+    {
+        var result = new List<string>(globals.Count + profiles.Sum(p => p.Count + 1));
+        result.AddRange(globals);
+
+        for (int i = 0; i < profiles.Count; i++)
+        {
+            if (i > 0 || emptyHead)
+                result.Add("--new");
+
+            result.AddRange(profiles[i]);
+        }
+
+        return result;
+    }
+
+    private static bool IsGlobalKey(string arg) =>
+        GlobalPrefixes.Any(prefix => arg.StartsWith(prefix, StringComparison.OrdinalIgnoreCase));
+
+    private static bool EnsureConntrackTimeouts(List<string> globals)
+    {
+        bool disabled = globals.Any(a =>
+            a.Equals("--ctrack-disable", StringComparison.OrdinalIgnoreCase)
+            || a.Equals("--ctrack-disable=1", StringComparison.OrdinalIgnoreCase));
+
+        if (disabled)
+            return false;
+
+        if (globals.Any(a => a.StartsWith("--ctrack-timeouts=", StringComparison.OrdinalIgnoreCase)))
+            return false;
+
+        // Ставим рядом с --ctrack-disable=0, если он есть, иначе в конец глобальных ключей.
+        int idx = globals.FindIndex(a => a.StartsWith("--ctrack-disable", StringComparison.OrdinalIgnoreCase));
+        var flag = $"--ctrack-timeouts={DefaultConntrackTimeouts}";
+
+        if (idx >= 0)
+            globals.Insert(idx + 1, flag);
+        else
+            globals.Add(flag);
+
+        return true;
+    }
+
+    private static int StripUnusedBlobs(List<string> globals, List<List<string>> profiles)
+    {
+        if (HasDynamicOrchestrator(globals, profiles))
+            return 0;
+
+        // Тексты, которые могут ссылаться на имена блобов: все аргументы профилей
+        // (кроме --name=), а также встроенный Lua-код (--lua-init= без @).
+        var searchTexts = new List<string>();
+
+        foreach (var g in globals)
+        {
+            if (g.StartsWith("--lua-init=", StringComparison.OrdinalIgnoreCase)
+                && !g["--lua-init=".Length..].TrimStart().StartsWith('@'))
+            {
+                searchTexts.Add(g["--lua-init=".Length..]);
+            }
+        }
+
+        foreach (var profile in profiles)
+        {
+            foreach (var arg in profile)
+            {
+                if (!arg.StartsWith("--name=", StringComparison.OrdinalIgnoreCase))
+                    searchTexts.Add(arg);
+            }
+        }
+
+        int removed = 0;
+
+        for (int i = globals.Count - 1; i >= 0; i--)
+        {
+            var g = globals[i];
+
+            if (!g.StartsWith("--blob=", StringComparison.OrdinalIgnoreCase))
+                continue;
+
+            var spec = g["--blob=".Length..];
+            int colon = spec.IndexOf(':');
+
+            if (colon <= 0)
+                continue;
+
+            var name = spec[..colon].Trim();
+
+            if (name.Length == 0)
+                continue;
+
+            if (!searchTexts.Any(t => ContainsIdentifier(t, name)))
+            {
+                globals.RemoveAt(i);
+                removed++;
+            }
+        }
+
+        return removed;
+    }
+
+    private static bool HasDynamicOrchestrator(List<string> globals, List<List<string>> profiles)
+    {
+        foreach (var g in globals)
+        {
+            if (g.StartsWith("--lua-init=", StringComparison.OrdinalIgnoreCase)
+                && DynamicOrchestratorMarkers.Any(m => g.Contains(m, StringComparison.OrdinalIgnoreCase)))
+            {
+                return true;
+            }
+        }
+
+        foreach (var profile in profiles)
+        {
+            foreach (var arg in profile)
+            {
+                if (!arg.StartsWith("--lua-desync=", StringComparison.OrdinalIgnoreCase))
+                    continue;
+
+                var body = arg["--lua-desync=".Length..];
+
+                if (body.StartsWith("circular", StringComparison.OrdinalIgnoreCase)
+                    || body.StartsWith("shadow_probe", StringComparison.OrdinalIgnoreCase)
+                    || body.Contains(":strategy=", StringComparison.OrdinalIgnoreCase))
+                {
+                    return true;
+                }
+            }
+        }
+
+        return false;
+    }
+
+    private static bool ContainsIdentifier(string text, string identifier)
+    {
+        int start = 0;
+
+        while (true)
+        {
+            int idx = text.IndexOf(identifier, start, StringComparison.Ordinal);
+
+            if (idx < 0)
+                return false;
+
+            bool leftOk = idx == 0 || !IsIdentChar(text[idx - 1]);
+            int end = idx + identifier.Length;
+            bool rightOk = end == text.Length || !IsIdentChar(text[end]);
+
+            if (leftOk && rightOk)
+                return true;
+
+            start = idx + 1;
+        }
+    }
+
+    private static bool IsIdentChar(char c) =>
+        char.IsAsciiLetterOrDigit(c) || c == '_';
+
+    private static void NormalizeProfilePorts(List<List<string>> profiles)
+    {
+        foreach (var profile in profiles)
+        {
+            for (int i = 0; i < profile.Count; i++)
+            {
+                var arg = profile[i];
+
+                if (arg.StartsWith("--filter-tcp=", StringComparison.OrdinalIgnoreCase))
+                {
+                    if (TryNormalizePortSpec(arg["--filter-tcp=".Length..], out var normalized))
+                        profile[i] = "--filter-tcp=" + normalized;
+                }
+                else if (arg.StartsWith("--filter-udp=", StringComparison.OrdinalIgnoreCase))
+                {
+                    if (TryNormalizePortSpec(arg["--filter-udp=".Length..], out var normalized))
+                        profile[i] = "--filter-udp=" + normalized;
+                }
+            }
+        }
+    }
+
+    /// <summary>
+    /// Убирает дублирующиеся и вложенные положительные диапазоны портов
+    /// (например, <c>80,443-65535,443</c> → <c>80,443-65535</c>).
+    /// Выражения с <c>*</c> и <c>~</c> оставляет нетронутыми.
+    /// </summary>
+    private static bool TryNormalizePortSpec(string spec, out string normalized)
+    {
+        normalized = spec;
+
+        if (string.IsNullOrWhiteSpace(spec) || spec.Contains('*') || spec.Contains('~'))
+            return false;
+
+        var parts = spec.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        var ranges = new List<(int First, int Last)>(parts.Length);
+
+        foreach (var part in parts)
+        {
+            var bounds = part.Split('-');
+
+            if (bounds.Length == 1 && int.TryParse(bounds[0], out int one) && one is >= 1 and <= 65535)
+            {
+                ranges.Add((one, one));
+            }
+            else if (bounds.Length == 2
+                && int.TryParse(bounds[0], out int low)
+                && int.TryParse(bounds[1], out int high)
+                && low is >= 1 and <= 65535
+                && high is >= 1 and <= 65535
+                && low <= high)
+            {
+                ranges.Add((low, high));
+            }
+            else
+            {
+                return false;
+            }
+        }
+
+        if (ranges.Count <= 1)
+            return false;
+
+        ranges.Sort((a, b) => a.First != b.First ? a.First.CompareTo(b.First) : a.Last.CompareTo(b.Last));
+
+        var merged = new List<(int First, int Last)>(ranges.Count);
+
+        foreach (var range in ranges)
+        {
+            // Сливаем только перекрывающиеся/вложенные диапазоны, не склеивая соседние
+            // отдельные порты вроде 80,81, чтобы не менять читаемость списков без нужды.
+            if (merged.Count > 0 && range.First <= merged[^1].Last)
+            {
+                if (range.Last > merged[^1].Last)
+                    merged[^1] = (merged[^1].First, range.Last);
+            }
+            else
+            {
+                merged.Add(range);
+            }
+        }
+
+        var result = string.Join(',', merged.Select(r => r.First == r.Last ? $"{r.First}" : $"{r.First}-{r.Last}"));
+
+        if (string.Equals(result, spec, StringComparison.Ordinal))
+            return false;
+
+        normalized = result;
+        return true;
+    }
+
+    private static HashSet<string> BuildProtectedPaths(
+        IEnumerable<string>? dynamicFiles,
+        List<List<string>> profiles,
+        string? zapretRoot)
+    {
+        var set = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        if (dynamicFiles is not null)
+        {
+            foreach (var path in dynamicFiles)
+            {
+                if (!string.IsNullOrWhiteSpace(path))
+                    set.Add(SafeFullPath(path, zapretRoot));
+            }
+        }
+
+        // Любой файл, используемый как --hostlist-auto=, обновляется движком на диске.
+        foreach (var profile in profiles)
+        {
+            foreach (var arg in profile)
+            {
+                if (arg.StartsWith("--hostlist-auto=", StringComparison.OrdinalIgnoreCase))
+                {
+                    var path = arg["--hostlist-auto=".Length..].Trim().Trim('"');
+
+                    if (path.Length > 0)
+                        set.Add(SafeFullPath(path, zapretRoot));
+                }
+            }
+        }
+
+        return set;
+    }
+
+    private static bool IsProtectedFile(string fullPath, HashSet<string> protectedPaths)
+    {
+        if (protectedPaths.Contains(fullPath))
+            return true;
+
+        var fileName = Path.GetFileName(fullPath);
+        return AlwaysDynamicFileNames.Any(n => string.Equals(fileName, n, StringComparison.OrdinalIgnoreCase));
+    }
+
+    private enum TransportKind { TcpOnly, UdpOnly, Other }
+
+    private static TransportKind GetTransportKind(List<string> profile)
+    {
+        bool hasTcp = profile.Any(a => a.StartsWith("--filter-tcp=", StringComparison.OrdinalIgnoreCase));
+        bool hasUdp = profile.Any(a => a.StartsWith("--filter-udp=", StringComparison.OrdinalIgnoreCase));
+        bool hasOtherL4 = profile.Any(a =>
+            a.StartsWith("--filter-icmp=", StringComparison.OrdinalIgnoreCase)
+            || a.StartsWith("--filter-ipp=", StringComparison.OrdinalIgnoreCase));
+
+        if (hasOtherL4 || (hasTcp && hasUdp))
+            return TransportKind.Other;
+
+        if (hasTcp)
+            return TransportKind.TcpOnly;
+
+        if (hasUdp)
+            return TransportKind.UdpOnly;
+
+        // Чисто голосовые/UDP L7-фильтры (stun, discord, quic, wireguard, dht, dtls, utp_bt)
+        // никогда не совпадают с TCP-трафиком и не мешают слиянию TCP-профилей.
+        var l7 = profile.FirstOrDefault(a => a.StartsWith("--filter-l7=", StringComparison.OrdinalIgnoreCase));
+
+        if (l7 is not null)
+        {
+            var protos = l7["--filter-l7=".Length..].Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+
+            if (protos.Length > 0 && protos.All(IsUdpOnlyL7))
+                return TransportKind.UdpOnly;
+        }
+
+        return TransportKind.Other;
+    }
+
+    private static bool IsUdpOnlyL7(string proto) =>
+        proto.Equals("quic", StringComparison.OrdinalIgnoreCase)
+        || proto.Equals("stun", StringComparison.OrdinalIgnoreCase)
+        || proto.Equals("discord", StringComparison.OrdinalIgnoreCase)
+        || proto.Equals("wireguard", StringComparison.OrdinalIgnoreCase)
+        || proto.Equals("dht", StringComparison.OrdinalIgnoreCase)
+        || proto.Equals("dtls", StringComparison.OrdinalIgnoreCase)
+        || proto.Equals("utp_bt", StringComparison.OrdinalIgnoreCase);
+
+    private sealed class CoalesceEntry
+    {
+        public required List<string> Profile { get; init; }
+        public required TransportKind Transport { get; init; }
+        public bool Mergeable { get; set; }
+        public string? Signature { get; init; }
+        public List<string>? SignatureArgs { get; init; }
+        public string Name { get; init; } = string.Empty;
+        public int MergedCount { get; set; } = 1;
+        public List<string>? Domains { get; init; }
+        public HashSet<string>? ExactEntries { get; init; }
+        public HashSet<string>? ExactBare { get; init; }
+        public int SourceFileCount { get; set; }
+        public bool Modified { get; set; }
+    }
+
+    private static int CoalescePureDomainProfiles(
+        List<string> globals,
+        List<List<string>> profiles,
+        bool emptyHead,
+        string zapretRoot,
+        HashSet<string> protectedPaths,
+        int maxCommandLineLength)
+    {
+        var entries = new List<CoalesceEntry>(profiles.Count);
+        int currentLen = EstimateCommandLineLength(Join(globals, profiles, emptyHead));
+        int inlinedFiles = 0;
+
+        foreach (var profile in profiles)
+        {
+            var entry = AnalyzeForCoalesce(profile, zapretRoot, protectedPaths);
+
+            if (!entry.Mergeable)
+            {
+                entries.Add(entry);
+                continue;
+            }
+
+            CoalesceEntry? target = null;
+
+            for (int i = 0; i < entries.Count; i++)
+            {
+                var candidate = entries[i];
+
+                if (!candidate.Mergeable
+                    || candidate.Transport != entry.Transport
+                    || !string.Equals(candidate.Signature, entry.Signature, StringComparison.Ordinal))
+                {
+                    continue;
+                }
+
+                if (!HasBarrierBetween(entries, i + 1, entry))
+                {
+                    target = candidate;
+                    break;
+                }
+            }
+
+            if (target is null)
+            {
+                entries.Add(entry);
+                continue;
+            }
+
+            // Оцениваем, не выйдет ли слияние за бюджет командной строки (на практике оно обычно
+            // уменьшает строку, так как убирает весь дубль профиля вместе с длинными --lua-desync).
+            var newDomains = entry.Domains!.Where(d => !target.ExactEntries!.Contains(d)).ToList();
+            var combinedDomains = new List<string>(target.Domains!.Count + newDomains.Count);
+            combinedDomains.AddRange(target.Domains);
+            combinedDomains.AddRange(newDomains);
+
+            var mergedProfile = BuildMergedDomainProfile(
+                target.Name, target.MergedCount + 1, target.SignatureArgs!, combinedDomains);
+
+            int oldCost = ProfileLength(target.Profile) + 1 + QuotedLength("--new") + ProfileLength(entry.Profile);
+            int newCost = ProfileLength(mergedProfile);
+            int delta = newCost - oldCost;
+
+            if (delta > 0 && currentLen + delta > maxCommandLineLength)
+            {
+                entries.Add(entry);
+                continue;
+            }
+
+            // Применяем слияние.
+            int filesConsumed = entry.SourceFileCount + (target.Modified ? 0 : target.SourceFileCount);
+            inlinedFiles += filesConsumed;
+
+            target.Domains.AddRange(newDomains);
+
+            foreach (var d in newDomains)
+            {
+                target.ExactEntries!.Add(d);
+                target.ExactBare!.Add(BareHost(d));
+            }
+
+            target.MergedCount++;
+            target.Modified = true;
+            target.Profile.Clear();
+            target.Profile.AddRange(mergedProfile);
+            currentLen += delta;
+        }
+
+        profiles.Clear();
+
+        foreach (var entry in entries)
+            profiles.Add(entry.Profile);
+
+        return inlinedFiles;
+    }
+
+    private static CoalesceEntry AnalyzeForCoalesce(
+        List<string> profile,
+        string zapretRoot,
+        HashSet<string> protectedPaths)
+    {
+        var transport = GetTransportKind(profile);
+
+        if (transport == TransportKind.Other)
+            return new CoalesceEntry { Profile = profile, Transport = transport, Mergeable = false };
+
+        bool hasIncludeHostlist = false;
+        var domains = new List<string>();
+        var sigArgs = new List<string>();
+        string name = string.Empty;
+        int fileCount = 0;
+
+        foreach (var arg in profile)
+        {
+            if (arg.StartsWith("--name=", StringComparison.OrdinalIgnoreCase))
+            {
+                name = arg["--name=".Length..];
+                continue;
+            }
+
+            if (arg.StartsWith("--hostlist-exclude", StringComparison.OrdinalIgnoreCase)
+                || arg.StartsWith("--hostlist-auto", StringComparison.OrdinalIgnoreCase)
+                || arg.StartsWith("--ipset", StringComparison.OrdinalIgnoreCase)
+                || arg.StartsWith("--cookie", StringComparison.OrdinalIgnoreCase)
+                || arg.StartsWith("--filter-applist", StringComparison.OrdinalIgnoreCase)
+                || arg.StartsWith("--filter-ssid", StringComparison.OrdinalIgnoreCase))
+            {
+                return new CoalesceEntry { Profile = profile, Transport = transport, Mergeable = false };
+            }
+
+            if (arg.StartsWith("--hostlist=", StringComparison.OrdinalIgnoreCase))
+            {
+                hasIncludeHostlist = true;
+                var rawPath = arg["--hostlist=".Length..].Trim().Trim('"');
+
+                if (!TryReadStaticHostlist(rawPath, zapretRoot, protectedPaths, allowExemptions: false, out var parsed))
+                    return new CoalesceEntry { Profile = profile, Transport = transport, Mergeable = false };
+
+                fileCount++;
+                domains.AddRange(parsed);
+                continue;
+            }
+
+            if (arg.StartsWith("--hostlist-domains=", StringComparison.OrdinalIgnoreCase))
+            {
+                hasIncludeHostlist = true;
+                var raw = arg["--hostlist-domains=".Length..];
+
+                foreach (var item in raw.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+                {
+                    if (item.StartsWith('!'))
+                        return new CoalesceEntry { Profile = profile, Transport = transport, Mergeable = false };
+
+                    domains.Add(item.ToLowerInvariant());
+                }
+
+                continue;
+            }
+
+            sigArgs.Add(arg);
+        }
+
+        if (!hasIncludeHostlist || domains.Count == 0)
+            return new CoalesceEntry { Profile = profile, Transport = transport, Mergeable = false };
+
+        var unique = new List<string>(domains.Count);
+        var exact = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var bare = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        foreach (var d in domains)
+        {
+            if (exact.Add(d))
+            {
+                unique.Add(d);
+                bare.Add(BareHost(d));
+            }
+        }
+
+        return new CoalesceEntry
+        {
+            Profile = profile,
+            Transport = transport,
+            Mergeable = true,
+            Signature = string.Join('\0', sigArgs),
+            SignatureArgs = sigArgs,
+            Name = name,
+            Domains = unique,
+            ExactEntries = exact,
+            ExactBare = bare,
+            SourceFileCount = fileCount,
+        };
+    }
+
+    private static bool HasBarrierBetween(List<CoalesceEntry> entries, int fromIndex, CoalesceEntry moving)
+    {
+        for (int i = fromIndex; i < entries.Count; i++)
+        {
+            var mid = entries[i];
+
+            // Другой транспортный протокол (например, UDP-профиль на пути TCP-профиля) не мешает.
+            if (mid.Transport != TransportKind.Other && mid.Transport != moving.Transport)
+                continue;
+
+            // Любой не-сливаемый профиль того же протокола (ipset, щит, большой файл) — жёсткий барьер.
+            if (!mid.Mergeable)
+                return true;
+
+            // Другой доменный профиль — барьер, только если зоны его доменов пересекаются с переносимым.
+            if (DomainsOverlap(moving, mid))
+                return true;
+        }
+
+        return false;
+    }
+
+    /// <summary>
+    /// Проверяет пересечение двух множеств доменных правил по семантике <c>SearchHostList</c>
+    /// в <c>winws2</c> (каждое имя покрывает себя и все поддомены, включая одноуровневые зоны).
+    /// </summary>
+    private static bool DomainsOverlap(CoalesceEntry left, CoalesceEntry right)
+    {
+        foreach (var bare in left.ExactBare!)
+        {
+            foreach (var suffix in AllSuffixes(bare))
+            {
+                if (right.ExactBare!.Contains(suffix))
+                    return true;
+            }
+        }
+
+        foreach (var bare in right.ExactBare!)
+        {
+            foreach (var suffix in AllSuffixes(bare))
+            {
+                if (left.ExactBare!.Contains(suffix))
+                    return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static IEnumerable<string> AllSuffixes(string host)
+    {
+        int offset = 0;
+
+        while (offset < host.Length)
+        {
+            yield return offset == 0 ? host : host[offset..];
+
+            int dot = host.IndexOf('.', offset);
+
+            if (dot < 0)
+                yield break;
+
+            offset = dot + 1;
+        }
+    }
+
+    private static string BareHost(string entry) => entry.TrimStart('^', '!', '.').ToLowerInvariant();
+
+    private static List<string> BuildMergedDomainProfile(
+        string baseName,
+        int mergedCount,
+        List<string> signatureArgs,
+        List<string> domains)
+    {
+        var result = new List<string>(signatureArgs.Count + 2);
+
+        if (!string.IsNullOrWhiteSpace(baseName))
+        {
+            var label = mergedCount > 1 ? $"{baseName} (+{mergedCount - 1})" : baseName;
+            result.Add($"--name={label}");
+        }
+
+        // Вставляем --hostlist-domains= сразу после --filter-* (до --out-range/--lua-desync),
+        // сохраняя привычный порядок ключей профиля.
+        int insertAt = 0;
+
+        while (insertAt < signatureArgs.Count
+            && signatureArgs[insertAt].StartsWith("--filter-", StringComparison.OrdinalIgnoreCase))
+        {
+            result.Add(signatureArgs[insertAt]);
+            insertAt++;
+        }
+
+        result.Add("--hostlist-domains=" + string.Join(',', domains));
+
+        for (int i = insertAt; i < signatureArgs.Count; i++)
+            result.Add(signatureArgs[i]);
+
+        return result;
+    }
+
+    private static int ProfileLength(IReadOnlyList<string> profile)
+    {
+        int sum = 0;
+
+        foreach (var arg in profile)
+            sum += 1 + QuotedLength(arg);
+
+        return sum;
+    }
+
+    private sealed class InlineCandidate
+    {
+        public required string Key { get; init; }
+        public required string ReplacementArg { get; init; }
+        public required List<(int ProfileIndex, int ArgIndex, int OldCost)> Sites { get; init; }
+        public int TotalDelta { get; init; }
+    }
+
+    private static int InlineRemainingStaticLists(
+        List<string> globals,
+        List<List<string>> profiles,
+        bool emptyHead,
+        string zapretRoot,
+        HashSet<string> protectedPaths,
+        int maxCommandLineLength)
+    {
+        int currentLen = EstimateCommandLineLength(Join(globals, profiles, emptyHead));
+        var byFile = new Dictionary<string, (string InlineArg, List<(int P, int A, int OldCost)> Sites)>(StringComparer.OrdinalIgnoreCase);
+
+        for (int p = 0; p < profiles.Count; p++)
+        {
+            var profile = profiles[p];
+
+            for (int a = 0; a < profile.Count; a++)
+            {
+                var arg = profile[a];
+                string? rawPath = null;
+                string? targetPrefix = null;
+                bool isHostlist = false;
+
+                if (arg.StartsWith("--hostlist=", StringComparison.OrdinalIgnoreCase))
+                {
+                    rawPath = arg["--hostlist=".Length..].Trim().Trim('"');
+                    targetPrefix = "--hostlist-domains=";
+                    isHostlist = true;
+                }
+                else if (arg.StartsWith("--hostlist-exclude=", StringComparison.OrdinalIgnoreCase))
+                {
+                    rawPath = arg["--hostlist-exclude=".Length..].Trim().Trim('"');
+                    targetPrefix = "--hostlist-exclude-domains=";
+                    isHostlist = true;
+                }
+                else if (arg.StartsWith("--ipset=", StringComparison.OrdinalIgnoreCase))
+                {
+                    rawPath = arg["--ipset=".Length..].Trim().Trim('"');
+                    targetPrefix = "--ipset-ip=";
+                }
+                else if (arg.StartsWith("--ipset-exclude=", StringComparison.OrdinalIgnoreCase))
+                {
+                    rawPath = arg["--ipset-exclude=".Length..].Trim().Trim('"');
+                    targetPrefix = "--ipset-exclude-ip=";
+                }
+                else
+                {
+                    continue;
+                }
+
+                if (string.IsNullOrEmpty(rawPath))
+                    continue;
+
+                var full = SafeFullPath(rawPath, zapretRoot);
+                var cacheKey = targetPrefix + full;
+
+                if (!byFile.TryGetValue(cacheKey, out var bucket))
+                {
+                    List<string> entries;
+
+                    if (isHostlist)
+                    {
+                        if (!TryReadStaticHostlist(rawPath, zapretRoot, protectedPaths, allowExemptions: true, out entries))
+                            continue;
+                    }
+                    else
+                    {
+                        if (!TryReadStaticIpset(rawPath, zapretRoot, protectedPaths, out entries))
+                            continue;
+                    }
+
+                    var inlineArg = targetPrefix + string.Join(',', entries);
+                    bucket = (inlineArg, new List<(int, int, int)>());
+                    byFile[cacheKey] = bucket;
+                }
+
+                bucket.Sites.Add((p, a, QuotedLength(arg)));
+            }
+        }
+
+        var candidates = new List<InlineCandidate>(byFile.Count);
+
+        foreach (var (key, bucket) in byFile)
+        {
+            int newCostEach = QuotedLength(bucket.InlineArg);
+            int delta = 0;
+
+            foreach (var site in bucket.Sites)
+                delta += newCostEach - site.OldCost;
+
+            candidates.Add(new InlineCandidate
+            {
+                Key = key,
+                ReplacementArg = bucket.InlineArg,
+                Sites = bucket.Sites,
+                TotalDelta = delta,
+            });
+        }
+
+        // Сначала — файлы, которые уменьшают строку или стоят меньше всего знаков на один
+        // убранный stat() (так максимум файлов переедет в память внутри бюджета).
+        candidates.Sort((x, y) =>
+        {
+            double rx = (double)x.TotalDelta / x.Sites.Count;
+            double ry = (double)y.TotalDelta / y.Sites.Count;
+            int cmp = rx.CompareTo(ry);
+            return cmp != 0 ? cmp : x.TotalDelta.CompareTo(y.TotalDelta);
+        });
+
+        int inlined = 0;
+
+        foreach (var cand in candidates)
+        {
+            if (cand.TotalDelta > 0 && currentLen + cand.TotalDelta > maxCommandLineLength)
+                continue;
+
+            foreach (var (p, a, _) in cand.Sites)
+                profiles[p][a] = cand.ReplacementArg;
+
+            currentLen += cand.TotalDelta;
+            inlined += cand.Sites.Count;
+        }
+
+        return inlined;
+    }
+
+    private static void CompactInlineLists(List<List<string>> profiles)
+    {
+        foreach (var profile in profiles)
+        {
+            CompactInlinePrefix(profile, "--hostlist-domains=");
+            CompactInlinePrefix(profile, "--hostlist-exclude-domains=");
+            CompactInlinePrefix(profile, "--ipset-ip=");
+            CompactInlinePrefix(profile, "--ipset-exclude-ip=");
+        }
+    }
+
+    private static void CompactInlinePrefix(List<string> profile, string prefix)
+    {
+        int first = -1;
+        var items = new List<string>();
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        int extraCount = 0;
+
+        for (int i = 0; i < profile.Count; i++)
+        {
+            if (!profile[i].StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
+                continue;
+
+            if (first < 0)
+                first = i;
+            else
+                extraCount++;
+
+            foreach (var token in profile[i][prefix.Length..].Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+            {
+                if (seen.Add(token))
+                    items.Add(token);
+            }
+        }
+
+        if (extraCount == 0 || first < 0)
+            return;
+
+        profile[first] = prefix + string.Join(',', items);
+
+        for (int i = profile.Count - 1; i > first; i--)
+        {
+            if (profile[i].StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
+                profile.RemoveAt(i);
+        }
+    }
+
+    private static bool TryReadStaticHostlist(
+        string rawPath,
+        string zapretRoot,
+        HashSet<string> protectedPaths,
+        bool allowExemptions,
+        out List<string> domains)
+    {
+        domains = [];
+
+        if (!TryOpenCandidateFile(rawPath, zapretRoot, protectedPaths, out var fullPath))
+            return false;
+
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        try
+        {
+            foreach (var rawLine in File.ReadLines(fullPath, Encoding.UTF8))
+            {
+                var line = rawLine.TrimStart(' ', '\t');
+
+                if (line.Length == 0 || line[0] is '#' or ';' or '/')
+                    continue;
+
+                // Как в hostlist.c:31 — до первого пробела/таба, остаток строки игнорируется.
+                int end = 0;
+
+                while (end < line.Length && line[end] is not (' ' or '\t' or '\r' or '\n'))
+                    end++;
+
+                var token = line[..end];
+
+                if (token.Length == 0)
+                    continue;
+
+                // Запятая и кавычка поломали бы разделитель --hostlist-domains=.
+                if (token.Contains(',') || token.Contains('"'))
+                    return false;
+
+                if (!allowExemptions && token.Contains('!'))
+                    return false;
+
+                var lowered = token.ToLowerInvariant();
+
+                if (seen.Add(lowered))
+                    domains.Add(lowered);
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return false;
+        }
+
+        return domains.Count > 0;
+    }
+
+    private static bool TryReadStaticIpset(
+        string rawPath,
+        string zapretRoot,
+        HashSet<string> protectedPaths,
+        out List<string> cidrs)
+    {
+        cidrs = [];
+
+        if (!TryOpenCandidateFile(rawPath, zapretRoot, protectedPaths, out var fullPath))
+            return false;
+
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        try
+        {
+            foreach (var rawLine in File.ReadLines(fullPath, Encoding.UTF8))
+            {
+                var line = rawLine.TrimStart(' ', '\t');
+
+                if (line.Length == 0 || line[0] is '#' or ';' or '/')
+                    continue;
+
+                int end = 0;
+
+                while (end < line.Length && line[end] is not (' ' or '\t' or '\r' or '\n'))
+                    end++;
+
+                var token = line[..end];
+
+                if (token.Length == 0)
+                    continue;
+
+                if (token.Contains(',') || token.Contains('"') || !IsValidIpOrCidr(token))
+                    return false;
+
+                if (seen.Add(token))
+                    cidrs.Add(token);
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return false;
+        }
+
+        return cidrs.Count > 0;
+    }
+
+    private static bool TryOpenCandidateFile(
+        string rawPath,
+        string zapretRoot,
+        HashSet<string> protectedPaths,
+        out string fullPath)
+    {
+        fullPath = SafeFullPath(rawPath, zapretRoot);
+
+        if (IsProtectedFile(fullPath, protectedPaths))
+            return false;
+
+        if (fullPath.EndsWith(".gz", StringComparison.OrdinalIgnoreCase))
+            return false;
+
+        try
+        {
+            var info = new FileInfo(fullPath);
+
+            if (!info.Exists || info.Length == 0 || info.Length > MaxCandidateFileBytes)
+                return false;
+
+            // Проверяем заголовок gzip (0x1f 0x8b): winws2 поддерживает gzip и без расширения .gz.
+            using var stream = File.OpenRead(fullPath);
+            int b0 = stream.ReadByte();
+            int b1 = stream.ReadByte();
+
+            if (b0 == 0x1F && b1 == 0x8B)
+                return false;
+
+            return true;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or NotSupportedException)
+        {
+            return false;
+        }
+    }
+
+    private static bool IsValidIpOrCidr(string token)
+    {
+        int slash = token.IndexOf('/');
+
+        if (slash < 0)
+            return IPAddress.TryParse(token, out _);
+
+        if (!IPAddress.TryParse(token[..slash], out var addr) || !int.TryParse(token[(slash + 1)..], out int bits))
+            return false;
+
+        int max = addr.AddressFamily == System.Net.Sockets.AddressFamily.InterNetworkV6 ? 128 : 32;
+        return bits >= 0 && bits <= max;
+    }
+
+    private static string SafeFullPath(string path, string? zapretRoot)
+    {
+        var cleaned = path.Trim().Trim('"').Replace('/', Path.DirectorySeparatorChar);
+
+        if (!Path.IsPathRooted(cleaned) && !string.IsNullOrWhiteSpace(zapretRoot))
+            cleaned = Path.Combine(zapretRoot, cleaned);
+
+        try
+        {
+            return Path.GetFullPath(cleaned);
+        }
+        catch (Exception)
+        {
+            return cleaned;
+        }
+    }
+}

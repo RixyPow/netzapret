@@ -1005,10 +1005,20 @@ internal static class SupervisorHost
         // Хуки аргументов winws2 от модов (ISupervisorMod.ConfigureWinws).
         modHost.ConfigureWinws(built, preset.Name, paths.Root);
 
+        // Системная оптимизация строки запуска (12.12): --ctrack-timeouts, снятие лишних
+        // nz_first2:ramp с непересекающихся адресных секций, вырезка неиспользуемых --blob=,
+        // слияние однотипных доменных профилей и перенос статических списков в память
+        // (--hostlist-domains= / --ipset-ip=), чтобы убрать шторм stat() на dp_find().
+        var dynamicLists = new[] { exclude, keep }.OfType<string>().Where(p => !string.IsNullOrWhiteSpace(p));
+        var optimized = WinwsOptimizer.Apply(built, paths.Root, dynamicLists);
+
         IReadOnlyList<string> arguments = built;
 
         if (swapped > 0)
             Console.WriteLine($"Подделки секций заменены выбором из «Десинка»: мест — {swapped}.");
+
+        if (optimized.Changed)
+            Console.WriteLine(optimized.FormatLogLine());
 
         // Ширина перехвата (PresetCapture): в журнал — что вышло на деле,
         // а не что выбрано: пресет с полным фильтром уровню не поддаётся.
