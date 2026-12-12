@@ -80,7 +80,7 @@ public static class DiscordTuneRun
         }
 
         var context = BuildContext(settings);
-        var trials = await TryRecipesForFailedGroupsAsync(settings, report, progress, who, cancellationToken).ConfigureAwait(false);
+        var trials = await TryRecipesForFailedGroupsAsync(settings, report, symptoms, progress, who, cancellationToken).ConfigureAwait(false);
 
         var decision = DiscordTuner.Decide(report, symptoms, trials, context);
         DiscordTuneLog.Measured(settings, symptoms, report, decision, who);
@@ -315,6 +315,7 @@ public static class DiscordTuneRun
     private static async Task<DiscordTrialResults> TryRecipesForFailedGroupsAsync(
         AppSettings settings,
         DiscordProbeReport report,
+        DiscordSymptoms symptoms,
         IProgress<string>? progress,
         string who,
         CancellationToken cancellationToken)
@@ -337,7 +338,8 @@ public static class DiscordTuneRun
         Consider("updates", DiscordPartKind.Updates);
         Consider("main", DiscordPartKind.Main, DiscordPartKind.Gateway);
         Consider("images", DiscordPartKind.Cdn, DiscordPartKind.Media, DiscordPartKind.Images);
-        Consider("voice", DiscordPartKind.VoiceControl443, DiscordPartKind.VoiceControl2083);
+        if (DiscordTuner.NeedsVoiceControlFix(report, symptoms))
+            Consider("voice", DiscordPartKind.VoiceControl443, DiscordPartKind.VoiceControl2083);
 
         if (groups.Count == 0)
             return new DiscordTrialResults();

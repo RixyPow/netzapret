@@ -235,6 +235,7 @@ public partial class DiscordTuneWindow : Window
         PrimaryAction.Content = "Проверить";
         PrimaryAction.IsEnabled = true;
         CloseButton.Content = "Закрыть";
+        BodyScroll.ScrollToTop();
     }
 
     private void OnBackSymptoms(object sender, RoutedEventArgs e)
@@ -354,17 +355,27 @@ public partial class DiscordTuneWindow : Window
         }
 
         bool hasChanges = tune.Active || decision.SuggestCapturePreset || decision.NewVoiceSubnets.Count > 0;
+        bool sameAsCurrent = false;
+        if (hasChanges && !decision.SuggestCapturePreset && decision.NewVoiceSubnets.Count == 0)
+        {
+            var current = AppSettings.Load(AppSettings.DefaultPath);
+            var (hasQuic, hasVoiceIp, _, _) = DiscordTuneRun.InspectPreset(current);
+            sameAsCurrent = DiscordAddon.SameLine(current.Discord, tune, hasQuic, hasVoiceIp);
+        }
 
         Status.Text = decision.NothingLeft && !hasChanges
             ? "Десинк для сломанных частей Discord не пробил блокировку — переведите их в «Маршрутах» → Discord на «через VPN»."
             : decision.VoiceNeedsVpn && !hasChanges
                 ? "Все подделки голоса уже опробованы — для звука голоса переведите «Голос» и «Звук голоса (адреса)» в «Маршрутах» на «через VPN»."
-                : hasChanges
-                    ? $"Итог: {DescribeAll(tune, decision)}. «Применить» — запишет, перезапустит движки и перемерит."
-                    : "Все проверенные части Discord уже работают. «Записать» отметит это — пресет останется как есть.";
+                : sameAsCurrent
+                    ? $"Текущая автонастройка уже работает ({DescribeAll(tune, decision)}) — менять в десинке нечего."
+                    : hasChanges
+                        ? $"Итог: {DescribeAll(tune, decision)}. «Применить» — запишет, перезапустит движки и перемерит."
+                        : "Все проверенные части Discord уже работают. «Записать» отметит это — пресет останется как есть.";
 
-        PrimaryAction.Content = hasChanges ? "Применить" : "Записать";
+        PrimaryAction.Content = sameAsCurrent ? "Обновить замер" : hasChanges ? "Применить" : "Записать";
         PrimaryAction.IsEnabled = true;
+        BodyScroll.ScrollToTop();
     }
 
     private async void OnApply(object sender, RoutedEventArgs e)
@@ -458,6 +469,7 @@ public partial class DiscordTuneWindow : Window
             Body.Children.Add(CompareTable(before, after));
             Body.Children.Add(Head("Части Discord после применения", top: 22));
             Body.Children.Add(TargetsTable(after));
+            BodyScroll.ScrollToTop();
 
             if (!worse)
             {
@@ -704,8 +716,27 @@ public partial class DiscordTuneWindow : Window
             (a.Time ?? "—", "Muted"),
             ($"{a.Address}:{a.Port}", null),
             (a.CoveredBy ?? "вне списка", a.CoveredBy is null ? "Warn" : "Muted"),
-            (a.Outcome, a.Outcome is "CONNECTED" or "RTC_CONNECTED" ? "Accent" : a.Outcome == "NO_ROUTE" ? "Danger" : "Warn"),
+            (FormatAttemptOutcome(a.Outcome), AttemptOutcomeBrush(a.Outcome)),
         }));
+
+    internal static string FormatAttemptOutcome(string outcome) => outcome switch
+    {
+        "RTC_CONNECTED" or "CONNECTED" => "подключился",
+        "NO_ROUTE" => "нет маршрута (NO_ROUTE)",
+        "DISCONNECTED" or "RTC_DISCONNECTED" => "разорвано до входа",
+        "RTC_CONNECTING" or "CONNECTING" or "AUTHENTICATING" => "завис на подключении",
+        _ when outcome.StartsWith("закрыто (", StringComparison.Ordinal) => "обрыв " + outcome["закрыто ".Length..],
+        _ => outcome,
+    };
+
+    private static string AttemptOutcomeBrush(string outcome) => outcome switch
+    {
+        "RTC_CONNECTED" or "CONNECTED" => "Accent",
+        "NO_ROUTE" => "Danger",
+        _ when outcome.StartsWith("закрыто (", StringComparison.Ordinal) => "Danger",
+        "DISCONNECTED" or "RTC_DISCONNECTED" or "RTC_CONNECTING" or "CONNECTING" or "AUTHENTICATING" => "Warn",
+        _ => "Muted",
+    };
 
     private static Grid CompareTable(DiscordProbeReport before, DiscordProbeReport after)
     {

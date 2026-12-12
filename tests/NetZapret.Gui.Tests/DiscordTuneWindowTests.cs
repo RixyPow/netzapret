@@ -113,4 +113,15 @@ public sealed class DiscordTuneWindowTests
             Assert.NotNull(view.FindName("DiscordOff"));
         });
     }
+
+    [Fact]
+    public void FormatAttemptOutcome_renders_human_russian_verdicts()
+    {
+        Assert.Equal("подключился", DiscordTuneWindow.FormatAttemptOutcome("RTC_CONNECTED"));
+        Assert.Equal("подключился", DiscordTuneWindow.FormatAttemptOutcome("CONNECTED"));
+        Assert.Equal("нет маршрута (NO_ROUTE)", DiscordTuneWindow.FormatAttemptOutcome("NO_ROUTE"));
+        Assert.Equal("обрыв (1006)", DiscordTuneWindow.FormatAttemptOutcome("закрыто (1006)"));
+        Assert.Equal("разорвано до входа", DiscordTuneWindow.FormatAttemptOutcome("DISCONNECTED"));
+        Assert.Equal("завис на подключении", DiscordTuneWindow.FormatAttemptOutcome("RTC_CONNECTING"));
+    }
 }

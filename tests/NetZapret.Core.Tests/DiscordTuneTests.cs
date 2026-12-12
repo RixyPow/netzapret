@@ -22,7 +22,8 @@ public sealed class DiscordTuneTests
         bool tunnelled = false,
         int quicOk = 3,
         int quicTries = 0,
-        string? address = "162.159.135.232")
+        string? address = "162.159.135.232",
+        bool fromLog = false)
     {
         var spec = DiscordNodes.Specs.First(s => s.Kind == kind);
         return new DiscordTargetResult
@@ -42,6 +43,7 @@ public sealed class DiscordTuneTests
             AsideTcpOk = asideTcpOk,
             QuicTries = quicTries,
             QuicOk = quicOk,
+            FromLog = fromLog,
         };
     }
 
@@ -276,6 +278,58 @@ public sealed class DiscordTuneTests
 
         var decision = DiscordTuner.Decide(report, DiscordSymptoms.None, context: V14Context());
         Assert.Null(decision.Tune);
+    }
+
+    [Fact]
+    public void PartialVoiceControlFailureWithoutVoiceSymptomDoesNotForceRecipe()
+    {
+        // Один порт отвечает (например, 2083), синтетический 443 молчит, жалоб на голос и сбоев в журнале нет:
+        // автонастройка не навязывает лишний TCP-рецепт и не пугает «нужен VPN» (поймано 12.12).
+        var report = HealthyReport(overrides:
+        [
+            Target(DiscordPartKind.VoiceControl443, healthy: false, tcpOk: true),
+            Target(DiscordPartKind.VoiceControl2083, healthy: true, tcpOk: true),
+        ]);
+
+        Assert.False(DiscordTuner.NeedsVoiceControlFix(report, DiscordSymptoms.None));
+        Assert.True(DiscordTuner.NeedsVoiceControlFix(report, DiscordSymptoms.VoiceConnect));
+
+        var decision = DiscordTuner.Decide(report, DiscordSymptoms.None, context: V14Context());
+        Assert.False(decision.Tune!.Active);
+        Assert.False(decision.NothingLeft);
+        Assert.Contains(decision.Choices, c => c.What.Contains("Управление голосом", StringComparison.Ordinal) && c.Verdict.Contains("работает", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void FailedRealRtcServerFromLogTriggersVoiceControlFix()
+    {
+        var report = HealthyReport(overrides:
+        [
+            Target(DiscordPartKind.VoiceControl443, healthy: false, tcpOk: true, fromLog: true),
+            Target(DiscordPartKind.VoiceControl2083, healthy: true, tcpOk: true),
+        ]);
+
+        Assert.True(DiscordTuner.NeedsVoiceControlFix(report, DiscordSymptoms.None));
+    }
+
+    [Fact]
+    public void BuildSpecsUsesLatestRtcServerFromLog()
+    {
+        var specs443 = DiscordNodes.BuildSpecs(new DiscordVoiceLearn.RtcEndpoint("weu.discord.media", 443, "2026-12-12 23:24:19"));
+        var vc443 = specs443.Single(s => s.Kind == DiscordPartKind.VoiceControl443);
+        var vc2083 = specs443.Single(s => s.Kind == DiscordPartKind.VoiceControl2083);
+
+        Assert.Equal("weu.discord.media", vc443.DnsHost);
+        Assert.Equal("weu.discord.media", vc443.Sni);
+        Assert.Equal(443, vc443.Port);
+        Assert.True(vc443.FromLog);
+        Assert.Equal(DiscordVoiceProbe.ControlHost, vc443.FallbackDnsHost);
+        Assert.False(vc2083.FromLog);
+
+        var specs2083 = DiscordNodes.BuildSpecs(new DiscordVoiceLearn.RtcEndpoint("rotterdam1.discord.media", 2083, "2026-12-12 23:24:19"));
+        var vc2083Real = specs2083.Single(s => s.Kind == DiscordPartKind.VoiceControl2083);
+        Assert.Equal("rotterdam1.discord.media", vc2083Real.DnsHost);
+        Assert.True(vc2083Real.FromLog);
     }
 
     [Fact]

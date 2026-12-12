@@ -231,17 +231,48 @@ public static class DiscordTuner
 
         // 5. TCP-часть: Управляющий канал голоса (*.discord.media:443 и :2083).
         var voiceCtrlTargets = new[] { vc443, vc2083 }.OfType<DiscordTargetResult>().ToList();
-        bool voiceCtrlFailed = voiceCtrlTargets.Any(t => t.Measured && !t.Healthy);
-        string? voiceControlRecipeId = ResolveTcpGroup(
-            what: "Управление голосом (443, 2083)",
-            targets: voiceCtrlTargets,
-            pick: tr.VoiceControl,
-            currentRecipeId: ctx.CurrentTune?.VoiceControlRecipeId,
-            symptomHint: null,
-            Say,
-            ref nothingLeft);
+        var voiceCtrlMeasured = voiceCtrlTargets.Where(t => t.Measured).ToList();
+        var voiceCtrlHealthy = voiceCtrlMeasured.Where(t => t.Healthy).ToList();
+        var voiceCtrlFailed = voiceCtrlMeasured.Where(t => !t.Healthy).ToList();
+        bool voiceCtrlNeedsFix = NeedsVoiceControlFix(report, symptoms);
 
-        if (ctx.IpFallbackUserOff && voiceCtrlFailed && string.IsNullOrWhiteSpace(voiceControlRecipeId))
+        string? voiceControlRecipeId;
+        if (voiceCtrlFailed.Count > 0 && voiceCtrlHealthy.Count > 0 && !voiceCtrlNeedsFix && tr.VoiceControl is not { Found: true })
+        {
+            // Один порт управляющего канала работает (например, реальный RTC-сервер из журнала
+            // или запасной порт 2083), а второй — синтетический запасной, и жалоб на голос нет:
+            // не навязываем лишний TCP-рецепт поверх пресета (поймано вживую 12.12).
+            var ok = voiceCtrlHealthy[0];
+            var bad = voiceCtrlFailed[0];
+            var okTiming = ok.BestTlsMs is { } ms ? $" за {ms} мс" : string.Empty;
+            if (!string.IsNullOrWhiteSpace(ctx.CurrentTune?.VoiceControlRecipeId))
+            {
+                voiceControlRecipeId = ctx.CurrentTune.VoiceControlRecipeId;
+                Say("Управление голосом (443, 2083)", "оставить рецепт",
+                    $"{ok.Sni}:{ok.Port} отвечает{okTiming}; запасной порт {bad.Port} не отвечает, работает с прошлой автонастройкой",
+                    On: true);
+            }
+            else
+            {
+                voiceControlRecipeId = null;
+                Say("Управление голосом (443, 2083)", $"работает (порт {ok.Port})",
+                    $"{ok.Sni}:{ok.Port} отвечает{okTiming}; запасной порт {bad.Port} не отвечает — если голос не подключается, отметьте это на шаге 1",
+                    On: false);
+            }
+        }
+        else
+        {
+            voiceControlRecipeId = ResolveTcpGroup(
+                what: "Управление голосом (443, 2083)",
+                targets: voiceCtrlTargets,
+                pick: tr.VoiceControl,
+                currentRecipeId: ctx.CurrentTune?.VoiceControlRecipeId,
+                symptomHint: null,
+                Say,
+                ref nothingLeft);
+        }
+
+        if (ctx.IpFallbackUserOff && voiceCtrlNeedsFix && voiceCtrlFailed.Count > 0 && string.IsNullOrWhiteSpace(voiceControlRecipeId))
         {
             Say("Запасной путь по адресам", "выключен в «Маршрутах»",
                 "без подделки SYN на ipset-discord.txt управляющий канал *.discord.media (443/2083) может не отвечать или рваться — верните часть в «Маршрутах» → Discord на «десинк»",
@@ -421,6 +452,37 @@ public static class DiscordTuner
             NothingLeft = nothingLeft,
             VoiceNeedsVpn = voiceNeedsVpn,
         };
+    }
+
+    /// <summary>
+    /// Нужно ли чинить TCP-канал управления голосом (<c>*.discord.media</c>):
+    /// при частичном отказе одного из портов (443/2083) чиним, только если упал реальный сервер из журнала,
+    /// пользователь пожаловался на голос или в журнале есть сбои звонков (12.12).
+    /// </summary>
+    public static bool NeedsVoiceControlFix(DiscordProbeReport report, DiscordSymptoms symptoms)
+    {
+        var vc = report.Targets
+            .Where(t => t.Kind is DiscordPartKind.VoiceControl443 or DiscordPartKind.VoiceControl2083)
+            .Where(t => t.Measured)
+            .ToList();
+
+        if (vc.Count == 0)
+            return false;
+
+        var failed = vc.Where(t => !t.Healthy).ToList();
+        if (failed.Count == 0)
+            return false;
+
+        if (failed.Count == vc.Count)
+            return true;
+
+        if (failed.Any(t => t.FromLog))
+            return true;
+
+        return symptoms.HasFlag(DiscordSymptoms.VoiceConnect)
+            || symptoms.HasFlag(DiscordSymptoms.VoiceUnstable)
+            || report.Log.NoRouteCount > 0
+            || report.Log.CloseErrorCount > 0;
     }
 
     /// <summary>Выбирает следующую подделку голоса из лестницы доступных на диске файлов.</summary>

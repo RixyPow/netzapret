@@ -103,17 +103,75 @@ public static class DiscordVoiceLearn
     /// <summary>Конечная точка голосового сервера Discord для живой UDP-пробы.</summary>
     public sealed record VoiceEndpoint(IPAddress Address, int Port, string? Time);
 
+    /// <summary>Управляющий RTC-сервер голоса Discord (<c>wss://*.discord.media:порт</c>) из журнала клиента.</summary>
+    public sealed record RtcEndpoint(string Host, int Port, string? Time);
+
     private static readonly Regex TimedEndpoint = new(
         @"^(?:\[(?<time>\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2})[^\]]*\])?[^\n]*?Creating connection to (?<ip>\d{1,3}(?:\.\d{1,3}){3}):(?<port>\d{1,5})",
         RegexOptions.Compiled | RegexOptions.CultureInvariant);
+
+    private static readonly Regex RtcServer = new(
+        @"^(?:\[(?<time>\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2})[^\]]*\])?[^\n]*?(?:Connecting to RTC server |\[CONNECT\] )wss://(?<host>[a-zA-Z0-9.-]+\.discord\.media)(?::(?<port>\d{1,5}))?(?:/|\s|,|$)",
+        RegexOptions.Compiled | RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
 
     private static readonly Regex StateArrow = new(
         @"(?:RTC connection state|RTC media connection state change|Connection state change):\s*[^\s=]+\s*=>\s*(?<state>[A-Z0-9_]+)",
         RegexOptions.Compiled | RegexOptions.CultureInvariant);
 
+    private static readonly Regex UncleanDisconnect = new(
+        @"Disconnected from RTC server,\s*clean:\s*false,\s*code:\s*(?<code>\d{3,4})\b",
+        RegexOptions.Compiled | RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
+
     private static readonly Regex CloseCode = new(
         @"\bclose(?:\s+code)?[:=\s]+(?<code>\d{3,4})\b",
         RegexOptions.Compiled | RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
+
+    /// <summary>Нужна ли строка журнала Discord для разбора последних попыток голоса и RTC-сервера.</summary>
+    public static bool IsRelevantVoiceLine(string line) =>
+        line.Contains("Creating connection to ", StringComparison.Ordinal)
+        || line.Contains("Connecting to RTC server ", StringComparison.Ordinal)
+        || line.Contains("[CONNECT] wss://", StringComparison.Ordinal)
+        || line.Contains("Disconnected from RTC server", StringComparison.Ordinal)
+        || line.Contains("Connection state change:", StringComparison.Ordinal)
+        || line.Contains("RTC connection state:", StringComparison.Ordinal)
+        || line.Contains("RTC media connection state change:", StringComparison.Ordinal)
+        || line.Contains("NO_ROUTE", StringComparison.Ordinal)
+        || line.Contains("close code", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>Пробует извлечь управляющий RTC-сервер (<c>*.discord.media</c>) из одной строки журнала.</summary>
+    public static RtcEndpoint? TryParseRtcServer(string line)
+    {
+        if (!line.Contains(".discord.media", StringComparison.OrdinalIgnoreCase))
+            return null;
+
+        var m = RtcServer.Match(line);
+        if (!m.Success)
+            return null;
+
+        var host = m.Groups["host"].Value.Trim().ToLowerInvariant();
+        int port = 443;
+        if (m.Groups["port"].Success && (!int.TryParse(m.Groups["port"].Value, out port) || port is <= 0 or > 65535))
+            return null;
+
+        var time = m.Groups["time"].Success ? m.Groups["time"].Value : null;
+        return new RtcEndpoint(host, port, time);
+    }
+
+    /// <summary>Возвращает последний встреченный в строках журнала управляющий RTC-сервер Discord.</summary>
+    public static RtcEndpoint? ParseLatestRtcServer(IEnumerable<string> lines)
+    {
+        RtcEndpoint? best = null;
+        foreach (var line in lines)
+        {
+            if (TryParseRtcServer(line) is not { } parsed)
+                continue;
+
+            if (best is null || string.CompareOrdinal(parsed.Time, best.Time) >= 0)
+                best = parsed;
+        }
+
+        return best;
+    }
 
     /// <summary>
     /// Разбирает последние попытки подключения к голосу из строк журнала Discord:
@@ -129,6 +187,7 @@ public static class DiscordVoiceLearn
         int curPort = 0;
         string? curCovered = null;
         string? curOutcome = null;
+        bool curConnected = false;
 
         void Flush()
         {
@@ -141,6 +200,7 @@ public static class DiscordVoiceLearn
             curPort = 0;
             curCovered = null;
             curOutcome = null;
+            curConnected = false;
         }
 
         foreach (var line in lines)
@@ -163,6 +223,17 @@ public static class DiscordVoiceLearn
                 continue;
             }
 
+            // Начало нового звонка (до новой строки «Creating connection to»): закрываем предыдущую
+            // попытку сразу, чтобы AWAITING_ENDPOINT/CONNECTING/RTC_CONNECTING нового звонка
+            // не затирали исход прошлого (поймано вживую 12.12).
+            if (line.Contains("Connecting to RTC server ", StringComparison.Ordinal)
+                || line.Contains("[CONNECT] wss://", StringComparison.Ordinal)
+                || line.Contains("AWAITING_ENDPOINT =>", StringComparison.Ordinal))
+            {
+                Flush();
+                continue;
+            }
+
             if (curIp is null)
                 continue;
 
@@ -170,9 +241,29 @@ public static class DiscordVoiceLearn
             if (sm.Success)
             {
                 var state = sm.Groups["state"].Value;
-                // Не перетираем уже зафиксированный NO_ROUTE последующим DISCONNECTED.
-                if (curOutcome != "NO_ROUTE" || state is "CONNECTED" or "RTC_CONNECTED")
+                if (state == "RTC_CONNECTED")
+                {
+                    curConnected = true;
+                    curOutcome = "RTC_CONNECTED";
+                }
+                else if (state == "CONNECTED")
+                {
+                    curConnected = true;
+                    if (curOutcome != "RTC_CONNECTED")
+                        curOutcome = "CONNECTED";
+                }
+                else if (state == "NO_ROUTE")
+                {
+                    curOutcome = "NO_ROUTE";
+                }
+                else if (!curConnected
+                    && curOutcome != "NO_ROUTE"
+                    && !(curOutcome?.StartsWith("закрыто (", StringComparison.Ordinal) == true))
+                {
+                    // Штатный выход (CONNECTED => DISCONNECTED / RTC_DISCONNECTED) не перетирает
+                    // достигнутый успех, а последующий DISCONNECTED не перетирает NO_ROUTE.
                     curOutcome = state;
+                }
                 continue;
             }
 
@@ -182,8 +273,15 @@ public static class DiscordVoiceLearn
                 continue;
             }
 
+            var um = UncleanDisconnect.Match(line);
+            if (um.Success && um.Groups["code"].Value != "1000" && curOutcome != "NO_ROUTE")
+            {
+                curOutcome = $"закрыто ({um.Groups["code"].Value})";
+                continue;
+            }
+
             var cm = CloseCode.Match(line);
-            if (cm.Success && curOutcome is not ("CONNECTED" or "RTC_CONNECTED"))
+            if (cm.Success && cm.Groups["code"].Value != "1000" && !curConnected && curOutcome != "NO_ROUTE")
                 curOutcome = $"закрыто ({cm.Groups["code"].Value})";
         }
 
@@ -362,12 +460,7 @@ public static class DiscordVoiceLearn
                     if (isConn)
                         log.AppendLine(line);
 
-                    if (isConn
-                        || line.Contains("Connection state change:", StringComparison.Ordinal)
-                        || line.Contains("RTC connection state:", StringComparison.Ordinal)
-                        || line.Contains("RTC media connection state change:", StringComparison.Ordinal)
-                        || line.Contains("NO_ROUTE", StringComparison.Ordinal)
-                        || line.Contains("close code", StringComparison.OrdinalIgnoreCase))
+                    if (IsRelevantVoiceLine(line))
                     {
                         if (recentLines.Count >= 400)
                             recentLines.Dequeue();

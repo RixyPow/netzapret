@@ -205,6 +205,65 @@ public sealed class DiscordVoiceLearnTests : IDisposable
     }
 
     [Fact]
+    public void Recent_attempts_preserve_connected_on_clean_hangup_and_next_call_start()
+    {
+        // Реальная последовательность из renderer_js.log (12.12):
+        // штатный выход из канала и переходы нового звонка до «Creating connection to»
+        // не должны затирать достигнутый RTC_CONNECTED на DISCONNECTED / RTC_CONNECTING.
+        string[] lines =
+        [
+            "[2026-12-12 23:19:41.847] [info]  [RTCConnection(1, default)] Connecting to RTC server wss://weu.discord.media:443/123/",
+            "[2026-12-12 23:19:41.849] [info]  [RTCConnection(1, default)] RTC connection state: AWAITING_ENDPOINT => CONNECTING",
+            "[2026-12-12 23:19:42.259] [info]  [RTCConnection(1, default)] RTC connection state: AUTHENTICATING => RTC_CONNECTING",
+            "[2026-12-12 23:19:42.260] [info]  [Connection(default)] Creating connection to 104.29.134.103:19299 with audio ssrc: 1",
+            "[2026-12-12 23:19:42.352] [info]  [Connection(default)] Connection state change: CONNECTING => CONNECTED",
+            "[2026-12-12 23:19:42.353] [info]  [RTCConnection(1, default)] RTC media connection state change: RTC_CONNECTING => CONNECTED",
+            "[2026-12-12 23:19:42.354] [info]  [RTCConnection(1, default)] RTC connection state: RTC_CONNECTING => RTC_CONNECTED",
+            "[2026-12-12 23:23:39.044] [info]  [RTCConnection(1, default)] Disconnected from RTC server, clean: true, code: 1000, reason: Force Close, state: RTC_CONNECTED",
+            "[2026-12-12 23:23:39.045] [info]  [Connection(default)] Connection state change: CONNECTED => DISCONNECTED",
+            "[2026-12-12 23:23:39.046] [info]  [RTCConnection(1, default)] RTC connection state: RTC_CONNECTED => RTC_DISCONNECTED",
+            "[2026-12-12 23:23:39.049] [info]  [RTCConnection(1, default)] RTC connection state: RTC_DISCONNECTED => DISCONNECTED",
+            "[2026-12-12 23:23:54.583] [info]  [RTCConnection(1, default)] Connecting to RTC server wss://weu.discord.media:443/123/",
+            "[2026-12-12 23:23:54.584] [info]  [RTCConnection(1, default)] RTC connection state: AWAITING_ENDPOINT => CONNECTING",
+            "[2026-12-12 23:23:55.569] [info]  [RTCConnection(1, default)] RTC connection state: CONNECTING => AUTHENTICATING",
+            "[2026-12-12 23:23:55.703] [info]  [RTCConnection(1, default)] RTC connection state: AUTHENTICATING => RTC_CONNECTING",
+            "[2026-12-12 23:23:55.706] [info]  [Connection(default)] Creating connection to 104.29.132.203:19340 with audio ssrc: 2",
+            "[2026-12-12 23:23:55.851] [info]  [RTCConnection(1, default)] RTC connection state: RTC_CONNECTING => RTC_CONNECTED",
+            "[2026-12-12 23:24:18.435] [info]  [RTCConnection(1, default)] Disconnected from RTC server, clean: true, code: 1000, reason: Force Close, state: RTC_CONNECTED",
+            "[2026-12-12 23:24:18.443] [info]  [RTCConnection(1, default)] RTC connection state: RTC_DISCONNECTED => DISCONNECTED",
+        ];
+
+        var attempts = DiscordVoiceLearn.RecentAttempts(lines, ["104.29.128.0/19"]);
+
+        Assert.Equal(2, attempts.Count);
+        Assert.Equal("RTC_CONNECTED", attempts[0].Outcome);
+        Assert.Equal("RTC_CONNECTED", attempts[1].Outcome);
+    }
+
+    [Fact]
+    public void Recent_attempts_record_unclean_disconnect_and_parse_latest_rtc_server()
+    {
+        string[] lines =
+        [
+            "[2026-12-12 23:10:00.000] [info]  [RTCConnection(1, default)] Connecting to RTC server wss://finland99.discord.media:2083/1/",
+            "[2026-12-12 23:10:01.000] [info]  [Connection(default)] Creating connection to 104.29.134.103:19299 with audio ssrc: 1",
+            "[2026-12-12 23:10:01.200] [info]  [RTCConnection(1, default)] RTC connection state: RTC_CONNECTING => RTC_CONNECTED",
+            "[2026-12-12 23:12:00.000] [info]  [RTCConnection(1, default)] Disconnected from RTC server, clean: false, code: 1006, reason: Abnormal",
+            "[2026-12-12 23:20:00.000] [info]  [RTCControlSocket(default)] [CONNECT] wss://weu.discord.media:443/2/",
+        ];
+
+        var attempts = DiscordVoiceLearn.RecentAttempts(lines, ["104.29.128.0/19"]);
+        Assert.Single(attempts);
+        Assert.Equal("закрыто (1006)", attempts[0].Outcome);
+
+        var rtc = DiscordVoiceLearn.ParseLatestRtcServer(lines);
+        Assert.NotNull(rtc);
+        Assert.Equal("weu.discord.media", rtc!.Host);
+        Assert.Equal(443, rtc.Port);
+        Assert.Equal("2026-12-12 23:20:00", rtc.Time);
+    }
+
+    [Fact]
     public void DiscordVoiceDirectOnce_migrates_desync_to_direct_once_and_preserves_proxy()
     {
         var settingsPath = Path.Combine(_dir, "netzapret.json");

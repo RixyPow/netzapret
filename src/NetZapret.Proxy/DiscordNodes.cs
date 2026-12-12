@@ -65,6 +65,9 @@ public sealed record DiscordTargetResult
 
     public string Detail { get; init; } = string.Empty;
 
+    /// <summary>Хост и порт взяты из реального звонка в журнале <c>renderer_js.log</c> (а не синтетические).</summary>
+    public bool FromLog { get; init; }
+
     public bool Measured => Address is not null && !Tunnelled && Tries > 0;
 
     /// <summary>Цель считается рабочей по TCP/TLS, если хотя бы одна попытка дошла до ответа TLS.</summary>
@@ -93,6 +96,9 @@ public sealed record DiscordLogInsights
 
     /// <summary>Самый свежий голосовой сервер <c>ip:port</c> для живой UDP-пробы.</summary>
     public DiscordVoiceLearn.VoiceEndpoint? LatestEndpoint { get; init; }
+
+    /// <summary>Последний реальный управляющий RTC-сервер (<c>wss://*.discord.media:порт</c>) из журнала Discord.</summary>
+    public DiscordVoiceLearn.RtcEndpoint? LatestRtc { get; init; }
 
     /// <summary>Подсети /20 голосовых серверов из журнала, которых ещё нет в <c>discord-voice-net.txt</c>.</summary>
     public IReadOnlyList<string> MissingSubnets { get; init; } = [];
@@ -209,7 +215,9 @@ public static class DiscordNodes
         string DnsHost,
         string Sni,
         int Port,
-        bool MeasureQuic = false);
+        bool MeasureQuic = false,
+        string? FallbackDnsHost = null,
+        bool FromLog = false);
 
     public static IReadOnlyList<TargetSpec> Specs { get; } =
     [
@@ -248,11 +256,15 @@ public static class DiscordNodes
         var log = ReadLogInsights(appData, root);
         var foreignHosts = FindForeignDiscordHosts(hostsPath);
 
+        // Если в журнале Discord есть реальный RTC-сервер последнего звонка (например, weu.discord.media:443
+        // на Google Cloud), проверяем именно его вместо синтетического finland1234.discord.media на Cloudflare.
+        var specs = BuildSpecs(log.LatestRtc);
+
         // Через физический адаптер, как VideoNodes: проба мимо обхода (порты пробы)
         // не должна уходить в TUN, иначе sing-box переоткроет её со своего порта.
         using var adapter = ProbePorts.Through(PhysicalNetwork.Interface());
 
-        var targetTasks = Specs.Select(spec => MeasureTargetAsync(spec, aside, cancellationToken)).ToArray();
+        var targetTasks = specs.Select(spec => MeasureTargetAsync(spec, aside, cancellationToken)).ToArray();
         Task<VoiceUdpResult>? udpTask = log.LatestEndpoint is { } ep
             ? DiscordVoiceProbe.ProbeUdpAsync(ep.Address, ep.Port, cancellationToken)
             : null;
@@ -350,6 +362,47 @@ public static class DiscordNodes
         }
     }
 
+    /// <summary>
+    /// Подставляет реальный управляющий RTC-сервер из журнала Discord в соответствующий слот (443 или 2083);
+    /// второй порт остаётся запасным через <c>discord.media</c>.
+    /// </summary>
+    internal static IReadOnlyList<TargetSpec> BuildSpecs(DiscordVoiceLearn.RtcEndpoint? latestRtc)
+    {
+        if (latestRtc is null)
+            return Specs;
+
+        bool on2083 = latestRtc.Port == 2083;
+        return Specs.Select(spec =>
+        {
+            if (on2083 && spec.Kind == DiscordPartKind.VoiceControl2083)
+            {
+                return spec with
+                {
+                    DnsHost = latestRtc.Host,
+                    Sni = latestRtc.Host,
+                    Port = 2083,
+                    FallbackDnsHost = DiscordVoiceProbe.ControlHost,
+                    FromLog = true,
+                };
+            }
+
+            if (!on2083 && spec.Kind == DiscordPartKind.VoiceControl443)
+            {
+                return spec with
+                {
+                    Label = $"Управление голосом ({latestRtc.Port})",
+                    DnsHost = latestRtc.Host,
+                    Sni = latestRtc.Host,
+                    Port = latestRtc.Port,
+                    FallbackDnsHost = DiscordVoiceProbe.ControlHost,
+                    FromLog = true,
+                };
+            }
+
+            return spec;
+        }).ToList();
+    }
+
     /// <summary>Читает хвост журналов Discord (обновления, последние звонки и новые подсети звука).</summary>
     public static DiscordLogInsights ReadLogInsights(string? appData = null, string? root = null)
     {
@@ -360,6 +413,7 @@ public static class DiscordNodes
         var connLines = new StringBuilder();
         var recentLines = new Queue<string>(400);
         int updateFailures = 0;
+        DiscordVoiceLearn.RtcEndpoint? latestRtc = null;
 
         foreach (var path in logs)
         {
@@ -380,12 +434,13 @@ public static class DiscordNodes
                     if (isConn)
                         connLines.AppendLine(line);
 
-                    if (isConn
-                        || line.Contains("Connection state change:", StringComparison.Ordinal)
-                        || line.Contains("RTC connection state:", StringComparison.Ordinal)
-                        || line.Contains("RTC media connection state change:", StringComparison.Ordinal)
-                        || line.Contains("NO_ROUTE", StringComparison.Ordinal)
-                        || line.Contains("close code", StringComparison.OrdinalIgnoreCase))
+                    if (DiscordVoiceLearn.TryParseRtcServer(line) is { } rtc
+                        && (latestRtc is null || string.CompareOrdinal(rtc.Time, latestRtc.Time) >= 0))
+                    {
+                        latestRtc = rtc;
+                    }
+
+                    if (DiscordVoiceLearn.IsRelevantVoiceLine(line))
                     {
                         if (recentLines.Count >= 400)
                             recentLines.Dequeue();
@@ -423,6 +478,7 @@ public static class DiscordNodes
             UpdateFailures = updateFailures,
             RecentAttempts = attempts,
             LatestEndpoint = latest,
+            LatestRtc = latestRtc,
             MissingSubnets = missing,
         };
     }
@@ -432,16 +488,18 @@ public static class DiscordNodes
         bool aside,
         CancellationToken cancellationToken)
     {
-        IPAddress? address;
+        var dnsHost = spec.DnsHost;
+        var sni = spec.Sni;
+        bool fromLog = spec.FromLog;
+        IPAddress? address = await ResolveIpv4Async(dnsHost, cancellationToken).ConfigureAwait(false);
 
-        try
+        // Старый региональный хост из журнала мог уже исчезнуть из DNS — откатываемся на discord.media.
+        if (address is null && !string.IsNullOrEmpty(spec.FallbackDnsHost))
         {
-            address = (await Dns.GetHostAddressesAsync(spec.DnsHost, AddressFamily.InterNetwork, cancellationToken).ConfigureAwait(false))
-                .FirstOrDefault();
-        }
-        catch (Exception ex) when (ex is SocketException or ArgumentException)
-        {
-            address = null;
+            dnsHost = spec.FallbackDnsHost;
+            sni = DiscordVoiceProbe.ControlSni;
+            fromLog = false;
+            address = await ResolveIpv4Async(dnsHost, cancellationToken).ConfigureAwait(false);
         }
 
         if (address is null)
@@ -450,9 +508,10 @@ public static class DiscordNodes
             {
                 Kind = spec.Kind,
                 Label = spec.Label,
-                DnsHost = spec.DnsHost,
-                Sni = spec.Sni,
+                DnsHost = dnsHost,
+                Sni = sni,
                 Port = spec.Port,
+                FromLog = fromLog,
                 Detail = "имя не разрешилось по DNS",
             };
         }
@@ -463,12 +522,13 @@ public static class DiscordNodes
             {
                 Kind = spec.Kind,
                 Label = spec.Label,
-                DnsHost = spec.DnsHost,
-                Sni = spec.Sni,
+                DnsHost = dnsHost,
+                Sni = sni,
                 Port = spec.Port,
                 Address = address.ToString(),
                 Tunnelled = true,
-                Detail = "идёт через VPN — десинк не участвует",
+                FromLog = fromLog,
+                Detail = fromLog ? $"{sni} — идёт через VPN" : "идёт через VPN — десинк не участвует",
             };
         }
 
@@ -480,7 +540,7 @@ public static class DiscordNodes
         {
             cancellationToken.ThrowIfCancellationRequested();
 
-            var probe = await ProbeTcpTlsAsync(address, spec.Port, spec.Sni, ConnectTimeout, cancellationToken).ConfigureAwait(false);
+            var probe = await ProbeTcpTlsAsync(address, spec.Port, sni, ConnectTimeout, cancellationToken).ConfigureAwait(false);
             lastDetail = probe.Detail;
 
             if (probe.TcpOk)
@@ -513,7 +573,7 @@ public static class DiscordNodes
             {
                 cancellationToken.ThrowIfCancellationRequested();
 
-                if (await QuicProbe.AskAsync(address, spec.Sni, QuicTimeout, cancellationToken).ConfigureAwait(false) is not { } quic)
+                if (await QuicProbe.AskAsync(address, sni, QuicTimeout, cancellationToken).ConfigureAwait(false) is not { } quic)
                     break;
 
                 quicTries++;
@@ -522,12 +582,20 @@ public static class DiscordNodes
             }
         }
 
+        var coreDetail = tlsOk > 0
+            ? $"отвечает ({bestTls} мс)"
+            : asideTcpOk == true
+                ? "TCP закрыт под десинком, мимо десинка открыт (мешает IP fallback)"
+                : asideTcpOk == false
+                    ? "TCP закрыт и мимо десинка (блок по адресу/порту)"
+                    : lastDetail;
+
         return new DiscordTargetResult
         {
             Kind = spec.Kind,
             Label = spec.Label,
-            DnsHost = spec.DnsHost,
-            Sni = spec.Sni,
+            DnsHost = dnsHost,
+            Sni = sni,
             Port = spec.Port,
             Address = address.ToString(),
             Tries = TcpTries,
@@ -538,14 +606,22 @@ public static class DiscordNodes
             AsideTcpOk = asideTcpOk,
             QuicTries = quicTries,
             QuicOk = quicOk,
-            Detail = tlsOk > 0
-                ? $"отвечает ({bestTls} мс)"
-                : asideTcpOk == true
-                    ? "TCP закрыт под десинком, мимо десинка открыт (мешает IP fallback)"
-                    : asideTcpOk == false
-                        ? "TCP закрыт и мимо десинка (блок по адресу/порту)"
-                        : lastDetail,
+            FromLog = fromLog,
+            Detail = fromLog ? $"{sni} — {coreDetail}" : coreDetail,
         };
+    }
+
+    private static async Task<IPAddress?> ResolveIpv4Async(string host, CancellationToken cancellationToken)
+    {
+        try
+        {
+            return (await Dns.GetHostAddressesAsync(host, AddressFamily.InterNetwork, cancellationToken).ConfigureAwait(false))
+                .FirstOrDefault();
+        }
+        catch (Exception ex) when (ex is SocketException or ArgumentException)
+        {
+            return null;
+        }
     }
 
     private static async Task<bool> ProbeTcpConnectAsideAsync(IPAddress address, int port, CancellationToken cancellationToken)

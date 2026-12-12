@@ -37,7 +37,7 @@
         </Border>
 
         <gui:Card Grid.Row="3" Style="{StaticResource Card}" Margin="0,14,0,0" Padding="0">
-            <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Padding="16,12">
+            <ScrollViewer x:Name="BodyScroll" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Padding="16,12">
                 <StackPanel x:Name="Body" />
             </ScrollViewer>
         </gui:Card>
