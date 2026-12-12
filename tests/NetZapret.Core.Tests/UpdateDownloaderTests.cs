@@ -178,8 +178,12 @@ public sealed class UpdateDownloaderTests : IDisposable
         UpdateDownloader.ParallelMinSize = 64 * 1024;
         UpdateDownloader.ChunkSize = 64 * 1024;
         UpdateDownloader.ParallelConnections = 2;
-        UpdateDownloader.SlowWindow = TimeSpan.FromMilliseconds(350);
-        UpdateDownloader.SlowBytesPerSecond = 80 * 1024;
+        // Окно 1 с (не 350 мс): на загруженном CI-раннере пробный Range=0-0 и старт двух
+        // потоков могли занять >350 мс и сорвать прямую закачку ещё до записи первых чанков.
+        // Первые 128 КБ дают >128 КБ/с (>60 КБ/с), а медленные чанки ~8 КБ/с гарантированно
+        // переводят закачку в туннель на следующем окне.
+        UpdateDownloader.SlowWindow = TimeSpan.FromMilliseconds(1000);
+        UpdateDownloader.SlowBytesPerSecond = 60 * 1024;
         UpdateDownloader.ReadStallTimeout = TimeSpan.FromSeconds(5);
 
         var payload = CreatePayload(256 * 1024, out var expectedSha);
