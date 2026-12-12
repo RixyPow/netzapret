@@ -417,7 +417,7 @@ public static class SupportReport
         text.AppendLine($"Режим: {settings.Engines.Describe()}");
         text.AppendLine($"Игнорировать исключения: {YesNo(settings.Engines.IgnoreExclusions)}");
         text.AppendLine($"Пресет: {settings.PresetName ?? "не выбран"}");
-        text.AppendLine($"Перехват: {NetZapret.Zapret.PresetCapture.Word(settings.Capture)}; game filter: {YesNo(settings.GameFilter)}");
+        text.AppendLine($"Перехват: {NetZapret.Zapret.PresetCapture.Word(settings.Capture)}; game filter: {YesNo(settings.GameFilter)}; оптимизация winws2: {YesNo(settings.OptimizeWinws)}");
         text.AppendLine((settings.UseRouterDns ? $"DNS: роутер {settings.RouterDnsAddress}:53, UDP/LAN"
             : settings.DnsCryptActive is { } crypt ? $"DNS: {DnsCrypt.Describe(crypt).Title} (dnscrypt-proxy)"
             : settings.ModDnsActive is { } modDns ? $"DNS: {modDns.Name} (мод, {modDns.ProtocolLabel} {modDns.EndpointDisplay})"

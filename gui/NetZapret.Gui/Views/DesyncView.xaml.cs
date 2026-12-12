@@ -211,6 +211,28 @@ public partial class DesyncView : UserControl
         }
     }
 
+    private void OnOptimizeWinws(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            var settings = AppSettings.Load(AppSettings.DefaultPath);
+            var next = settings with { OptimizeWinws = !settings.OptimizeWinws };
+
+            next.Save(AppSettings.DefaultPath);
+            OptimizeWinwsSwitch.IsChecked = next.OptimizeWinws;
+
+            Status.Text = next.OptimizeWinws
+                ? "Оптимизация winws2 включена. Действует со следующего запуска движков."
+                : "Оптимизация winws2 выключена. Действует со следующего запуска движков.";
+
+            this.Offer(next.OptimizeWinws ? "Оптимизация winws2 включена" : "Оптимизация winws2 выключена");
+        }
+        catch (Exception ex)
+        {
+            Status.Text = "Не удалось записать выбор: " + ex.GetBaseException().Message;
+        }
+    }
+
     private void Reload() => _ = ReloadAsync();
 
     private async Task ReloadAsync()
@@ -307,6 +329,7 @@ public partial class DesyncView : UserControl
 
             var settings = snap.settings;
             GameFilterSwitch.IsChecked = settings.GameFilter;
+            OptimizeWinwsSwitch.IsChecked = settings.OptimizeWinws;
             ShowChosen(settings, snap.activePreset);
             ShowYoutube(settings);
             ShowDiscord(settings);
@@ -616,6 +639,10 @@ public partial class DesyncView : UserControl
         Grid.SetColumnSpan(CaptureTile, side ? 1 : 3);
         Grid.SetColumnSpan(GameFilterTile, side ? 1 : 3);
         CaptureTile.Margin = new Thickness(0, side ? 0 : 12, 0, 0);
+
+        Grid.SetRow(OptimizeWinwsTile, side ? 1 : 2);
+        Grid.SetColumn(OptimizeWinwsTile, 0);
+        Grid.SetColumnSpan(OptimizeWinwsTile, 3);
     }
 
     private static void Show(UIElement header, bool visible) =>

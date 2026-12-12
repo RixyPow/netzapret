@@ -1009,16 +1009,23 @@ internal static class SupervisorHost
         // nz_first2:ramp с непересекающихся адресных секций, вырезка неиспользуемых --blob=,
         // слияние однотипных доменных профилей и перенос статических списков в память
         // (--hostlist-domains= / --ipset-ip=), чтобы убрать шторм stat() на dp_find().
-        var dynamicLists = new[] { exclude, keep }.OfType<string>().Where(p => !string.IsNullOrWhiteSpace(p));
-        var optimized = WinwsOptimizer.Apply(built, paths.Root, dynamicLists);
+        WinwsOptimizationSummary? optimized = null;
+
+        if (settings.OptimizeWinws)
+        {
+            var dynamicLists = new[] { exclude, keep }.OfType<string>().Where(p => !string.IsNullOrWhiteSpace(p));
+            optimized = WinwsOptimizer.Apply(built, paths.Root, dynamicLists);
+        }
 
         IReadOnlyList<string> arguments = built;
 
         if (swapped > 0)
             Console.WriteLine($"Подделки секций заменены выбором из «Десинка»: мест — {swapped}.");
 
-        if (optimized.Changed)
+        if (optimized is { Changed: true })
             Console.WriteLine(optimized.FormatLogLine());
+        else if (!settings.OptimizeWinws)
+            Console.WriteLine("Оптимизация winws2: выключена в настройках.");
 
         // Ширина перехвата (PresetCapture): в журнал — что вышло на деле,
         // а не что выбрано: пресет с полным фильтром уровню не поддаётся.

@@ -72,6 +72,21 @@ public sealed class WinwsOptimizerTests : IDisposable
     }
 
     [Fact]
+    public void OptimizeWinwsSettingDefaultsToTrueAndRoundTrips()
+    {
+        var path = Path.Combine(_root, "settings.json");
+
+        // Старый файл без поля OptimizeWinws должен включать оптимизацию по умолчанию.
+        File.WriteAllText(path, """{"PresetName":"Universal V14 Lite"}""");
+        var loaded = NetZapret.Core.AppSettings.Load(path);
+        Assert.True(loaded.OptimizeWinws);
+
+        // Явное выключение сохраняется и читается обратно.
+        (loaded with { OptimizeWinws = false }).Save(path);
+        Assert.False(NetZapret.Core.AppSettings.Load(path).OptimizeWinws);
+    }
+
+    [Fact]
     public void DoesNotOverrideExplicitConntrackTimeoutsOrDisabledConntrack()
     {
         var custom = new List<string>
