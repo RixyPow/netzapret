@@ -763,6 +763,9 @@ public sealed class SingBoxService : SupervisedService
     /// <summary>Отвечает ли запасной резолвер, пока выбранный лежит (<see cref="MeasureDirectDnsAsync"/>).</summary>
     private bool _spareOk;
 
+    /// <summary>Последний полный отказ прямых DNS-проб вызван WSAEACCES / 10013 (брандмауэр / WFP / Cloudflare WARP).</summary>
+    private bool _dnsBlockedByFirewall;
+
     /// <summary>Какой режим Clash API стоит в движке; <c>null</c> — не ставили, в конфиге режим по умолчанию.</summary>
     private string? _dnsMode;
 
@@ -783,6 +786,7 @@ public sealed class SingBoxService : SupervisedService
 
     /// <summary>Переопределения проб DNS и трафика для детерминированных тестов.</summary>
     internal Func<CancellationToken, Task<bool>>? ProbePrimaryDnsAsync { get; init; }
+    internal Func<CancellationToken, Task<(bool Ok, bool BlockedByFirewall)>>? ProbePrimaryDnsDetailedAsync { get; init; }
     internal Func<CancellationToken, Task<bool>>? ProbeTcpDnsAsync { get; init; }
     internal Func<CancellationToken, Task<bool>>? ProbeSpareDnsAsync { get; init; }
     internal Func<int, CancellationToken, Task<bool>>? ProbeTrafficAsync { get; init; }
@@ -836,6 +840,7 @@ public sealed class SingBoxService : SupervisedService
             _directDnsOk = true;
             _directTcpOk = false;
             _spareOk = false;
+            _dnsBlockedByFirewall = false;
             _directDnsMeasured = false;
             DnsDown = false;
             DnsNotice = null;
@@ -953,9 +958,17 @@ public sealed class SingBoxService : SupervisedService
 
         _directDns ??= DnsUpstream.FromConfig(_configPath);
 
-        bool answers = ProbePrimaryDnsAsync is not null
-            ? await ProbePrimaryDnsAsync(cancellationToken)
-            : _directDns is null || await _directDns.AnswersDirectlyAsync(cancellationToken);
+        bool answers;
+        bool primaryBlocked = false;
+
+        if (ProbePrimaryDnsDetailedAsync is not null)
+            (answers, primaryBlocked) = await ProbePrimaryDnsDetailedAsync(cancellationToken);
+        else if (ProbePrimaryDnsAsync is not null)
+            answers = await ProbePrimaryDnsAsync(cancellationToken);
+        else if (_directDns is null)
+            answers = true;
+        else
+            (answers, primaryBlocked) = await _directDns.ProbeDirectlyAsync(cancellationToken);
 
         if (IsSuspended)
             return false;
@@ -971,9 +984,15 @@ public sealed class SingBoxService : SupervisedService
             if (IsSuspended)
                 return false;
 
-            bool spareOk = !tcpOk && (ProbeSpareDnsAsync is not null
-                ? await ProbeSpareDnsAsync(cancellationToken)
-                : _directDns?.Spare is { } spare && await spare.AnswersDirectlyAsync(cancellationToken));
+            bool spareOk = false;
+            bool spareBlocked = false;
+            if (!tcpOk)
+            {
+                if (ProbeSpareDnsAsync is not null)
+                    spareOk = await ProbeSpareDnsAsync(cancellationToken);
+                else if (_directDns?.Spare is { } spare)
+                    (spareOk, spareBlocked) = await spare.ProbeDirectlyAsync(cancellationToken);
+            }
 
             if (IsSuspended)
                 return false;
@@ -983,6 +1002,7 @@ public sealed class SingBoxService : SupervisedService
             if (tcpOk || spareOk)
             {
                 _dnsAllFailStreak = 0;
+                _dnsBlockedByFirewall = false;
                 _directDnsOk = false;
                 _directTcpOk = tcpOk;
                 _spareOk = spareOk;
@@ -999,6 +1019,7 @@ public sealed class SingBoxService : SupervisedService
             if (++_dnsAllFailStreak < 2)
                 return false;
 
+            _dnsBlockedByFirewall = primaryBlocked || spareBlocked;
             _directDnsOk = false;
             _directTcpOk = false;
             _spareOk = false;
@@ -1006,6 +1027,7 @@ public sealed class SingBoxService : SupervisedService
         }
 
         _dnsAllFailStreak = 0;
+        _dnsBlockedByFirewall = false;
 
         // Выход из полного отказа DNS (DnsDown) или в окне восстановления после сна —
         // с первого же ответа: защищать от мигания тут нечего, рабочей запасной ступени нет
@@ -1170,7 +1192,7 @@ public sealed class SingBoxService : SupervisedService
         return prefix + step switch
         {
             DnsLadder.Step.Direct => $"резолвер {Primary} снова отвечает — имена спрашиваются у него.",
-            _ => DnsLadder.Notice(step, Primary, SpareWords) + ".",
+            _ => DnsLadder.Notice(step, Primary, SpareWords, _dnsBlockedByFirewall) + ".",
         };
     }
 
@@ -1180,7 +1202,7 @@ public sealed class SingBoxService : SupervisedService
     /// </summary>
     private void ShowDns(DnsLadder.Step step)
     {
-        DnsNotice = DnsLadder.Notice(step, Primary, SpareWords);
+        DnsNotice = DnsLadder.Notice(step, Primary, SpareWords, _dnsBlockedByFirewall);
         DnsDown = step == DnsLadder.Step.None;
 
         if (!DnsDown)
@@ -1664,6 +1686,7 @@ public sealed class SingBoxService : SupervisedService
         _resumeNeedsVerify = false;
         _dnsAllFailStreak = 0;
         _dnsDownRecheckTicks = 0;
+        _dnsBlockedByFirewall = false;
         DnsNotice = null;
         DnsDown = false;
         Volatile.Write(ref _realityRefusedTicks, 0);

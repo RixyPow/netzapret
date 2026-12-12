@@ -57,8 +57,12 @@ public static class ProblemDetector
         if (crashing is not null)
             return FromCrashingService(crashing);
 
-        // Резолвер движка перестал отвечать полностью.
-        var dnsDown = ordered.FirstOrDefault(s => s.DnsDown);
+        // Резолвер движка перестал отвечать полностью (кроме локальной блокировки брандмауэром /
+        // сторонним VPN вроде Cloudflare WARP с готовым советом [NZ-FW-BLOCKED]).
+        var dnsDown = ordered.FirstOrDefault(s =>
+            s.DnsDown
+            && (s.DnsNotice is null
+                || !s.DnsNotice.Contains(DnsLadder.FirewallBlockedCode, StringComparison.OrdinalIgnoreCase)));
         if (dnsDown is not null)
         {
             var bodyDetail = Trim(dnsDown.DnsNotice, 130);

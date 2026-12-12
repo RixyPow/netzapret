@@ -374,6 +374,56 @@ public sealed class SleepResumeTests : IDisposable
         Assert.NotNull(service.LastError);
     }
 
+    /// <summary>
+    /// Отчёт NZ-CB0469 (12.12): при двух подряд отказах DNS из-за WSAEACCES / 10013
+    /// (Cloudflare WARP / брандмауэр / WFP) DnsNotice сразу содержит [NZ-FW-BLOCKED],
+    /// а при восстановлении сбрасывается.
+    /// </summary>
+    [Fact]
+    public async Task FirewallBlockedDnsProbeSetsNzFwBlockedNoticeAndClearsOnRecovery()
+    {
+        const string secret = "fw-secret";
+        await using var clash = StartClashMock(secret);
+        var config = WriteDnsConfig(clash.Port, secret);
+
+        bool blocked = true;
+        bool ok = false;
+
+        using var service = new SingBoxService(
+            "sing-box.exe",
+            config,
+            healthPort: clash.Port,
+            trafficCheckEvery: 6,
+            dnsOnly: true,
+            exitCheckSeconds: 0)
+        {
+            NetworkUp = () => true,
+            ProbePrimaryDnsDetailedAsync = _ => Task.FromResult((ok, blocked)),
+            ProbeTcpDnsAsync = _ => Task.FromResult(false),
+            ProbeSpareDnsAsync = _ => Task.FromResult(false),
+        };
+        service.MarkWarmForTest();
+
+        // Первый провал — выжидаем подтверждение; второй — фиксируем DnsDown с [NZ-FW-BLOCKED].
+        await service.CheckFunctionalAsync(CancellationToken.None);
+        Assert.False(service.DnsDown);
+
+        await service.CheckFunctionalAsync(CancellationToken.None);
+        Assert.True(service.DnsDown);
+        Assert.NotNull(service.DnsNotice);
+        Assert.Contains(DnsLadder.FirewallBlockedCode, service.DnsNotice);
+        Assert.Contains("Cloudflare WARP", service.DnsNotice);
+
+        // Сторонний VPN выключили — DNS снова отвечает, флаг и текст очищаются.
+        blocked = false;
+        ok = true;
+        await service.CheckFunctionalAsync(CancellationToken.None);
+        await service.CheckFunctionalAsync(CancellationToken.None);
+
+        Assert.False(service.DnsDown);
+        Assert.Null(service.DnsNotice);
+    }
+
     private string WriteDnsConfig(int clashPort, string secret)
     {
         var path = Path.Combine(_dir, $"singbox-{Guid.NewGuid():N}.json");

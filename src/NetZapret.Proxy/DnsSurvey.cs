@@ -495,6 +495,21 @@ public static class DnsSurvey
         }
     }
 
+    /// <summary>Короткая метка для отказа <c>SocketError.AccessDenied</c> (WSAEACCES / 10013).</summary>
+    public const string FirewallBlocked = "FW BLOCK";
+
+    /// <summary>Отклонено ли соединение на локальном уровне брандмауэром, WFP или сторонним VPN (WSAEACCES / 10013).</summary>
+    internal static bool IsFirewallBlocked(Exception ex)
+    {
+        for (var e = ex; e is not null; e = e.InnerException)
+        {
+            if (e is SocketException se && se.SocketErrorCode == SocketError.AccessDenied)
+                return true;
+        }
+
+        return false;
+    }
+
     /// <summary>Соединение TLS до адреса с именем в SNI.</summary>
     private static async Task<(SslStream? Stream, string Failure)> TlsAsync(
         string address, int port, string name, int? nic, CancellationToken cancellationToken)
@@ -513,10 +528,10 @@ public static class DnsSurvey
             Bind(socket, nic);
             await socket.ConnectAsync(ip, port, limit.Token).ConfigureAwait(false);
         }
-        catch (Exception) when (!cancellationToken.IsCancellationRequested)
+        catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
         {
             socket.Dispose();
-            return (null, "SYN DROP");
+            return (null, IsFirewallBlocked(ex) ? FirewallBlocked : "SYN DROP");
         }
         catch
         {
@@ -750,16 +765,16 @@ public static class DnsSurvey
         }
     }
 
-    /// <summary>Отказ словами таблицы: соединение, рукопожатие или молчание.</summary>
-    private static string Classify(Exception ex)
+    /// <summary>Отказ словами таблицы: соединение, рукопожатие, запрет WFP или молчание.</summary>
+    internal static string Classify(Exception ex)
     {
         for (var e = ex; e is not null; e = e.InnerException)
         {
             if (e is System.Security.Authentication.AuthenticationException)
                 return "TLS DROP";
 
-            if (e is SocketException)
-                return "SYN DROP";
+            if (e is SocketException se)
+                return se.SocketErrorCode == SocketError.AccessDenied ? FirewallBlocked : "SYN DROP";
         }
 
         return "TIMEOUT";

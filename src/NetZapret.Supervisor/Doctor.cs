@@ -297,9 +297,10 @@ public static class Doctor
         }
 
         var said = char.ToUpper(service.DnsNotice![0]) + service.DnsNotice[1..] + ".";
+        bool fwBlocked = service.DnsNotice.Contains(DnsLadder.FirewallBlockedCode, StringComparison.OrdinalIgnoreCase);
 
         return service.DnsDown
-            ? UserBad(said + " Выберите другой резолвер на вкладке DNS и перезапустите движки.")
+            ? UserBad(fwBlocked ? said : said + " Выберите другой резолвер на вкладке DNS и перезапустите движки.")
             : Warn(said + " Вернётся сам, когда резолвер ответит; чтобы не зависеть от него — другой на вкладке DNS.");
     }
 

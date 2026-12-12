@@ -136,4 +136,44 @@ public sealed class DnsSpareTests
 
         Assert.Equal(DoctorLevel.Bad, Doctor.EngineDns(State("резолвер X не отвечает — имена не разрешаются", true, alive))!.Level);
     }
+
+    /// <summary>
+    /// Отчёт NZ-CB0469 (12.12): при локальной блокировке исходящего DNS (WSAEACCES / 10013,
+    /// например Cloudflare WARP / WFP / антивирус) DnsSurvey отмечает FW BLOCK, DnsLadder
+    /// выдаёт [NZ-FW-BLOCKED], Doctor не советует менять резолвер, а ProblemDetector не шлёт тост.
+    /// </summary>
+    [Fact]
+    public void FirewallBlockedDnsProbeExplainsCauseAndSkipsReportToast()
+    {
+        var denied = new HttpRequestException("denied", new System.Net.Sockets.SocketException((int)System.Net.Sockets.SocketError.AccessDenied));
+        var refused = new HttpRequestException("refused", new System.Net.Sockets.SocketException((int)System.Net.Sockets.SocketError.ConnectionRefused));
+
+        Assert.Equal(DnsSurvey.FirewallBlocked, DnsSurvey.Classify(denied));
+        Assert.Equal("SYN DROP", DnsSurvey.Classify(refused));
+        Assert.Equal("TLS DROP", DnsSurvey.Classify(new System.Security.Authentication.AuthenticationException("mitm")));
+
+        var notice = DnsLadder.Notice(DnsLadder.Step.None, "Google (8.8.4.4)", "Cloudflare (1.1.1.1)", blockedByFirewall: true);
+        Assert.NotNull(notice);
+        Assert.Contains(DnsLadder.FirewallBlockedCode, notice);
+        Assert.Contains("Cloudflare WARP", notice);
+        Assert.DoesNotContain("выберите другой", notice, StringComparison.OrdinalIgnoreCase);
+
+        var state = new SupervisorState
+        {
+            SupervisorProcessId = Environment.ProcessId,
+            StartedAt = DateTimeOffset.Now,
+            Services =
+            [
+                new ServiceState { Name = DnsEngine.ServiceName, Health = ServiceHealth.Healthy, DnsNotice = notice, DnsDown = true },
+            ],
+        };
+
+        var check = Doctor.EngineDns(state);
+        Assert.NotNull(check);
+        Assert.Equal(DoctorLevel.Bad, check.Level);
+        Assert.False(check.OfferReport);
+        Assert.DoesNotContain("Выберите другой резолвер", check.Text);
+
+        Assert.Null(ProblemDetector.DetectFromState(state, supervisorAlive: true));
+    }
 }

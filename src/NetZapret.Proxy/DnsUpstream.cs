@@ -87,13 +87,20 @@ public sealed record DnsUpstream(string Type, string Server, string? Name, strin
     /// Тип, которого проверка не знает, считается отвечающим: тогда «авто» остаётся
     /// «напрямую», как собран конфиг, — а не уходит в туннель по незнанию.
     /// </remarks>
-    public async Task<bool> AnswersDirectlyAsync(CancellationToken cancellationToken)
+    public async Task<bool> AnswersDirectlyAsync(CancellationToken cancellationToken) =>
+        (await ProbeDirectlyAsync(cancellationToken).ConfigureAwait(false)).Ok;
+
+    /// <summary>
+    /// Проверяет прямой путь к резолверу и отдельно отмечает блокировку исходящего сокета
+    /// (<see cref="DnsSurvey.FirewallBlocked"/>, WSAEACCES / 10013 — отчёт NZ-CB0469, 12.12).
+    /// </summary>
+    public async Task<(bool Ok, bool BlockedByFirewall)> ProbeDirectlyAsync(CancellationToken cancellationToken)
     {
         // Локальный DNS-прокси на петле (dnscrypt-proxy или мод): через адаптер до него не достать,
         // а живые серверы он выбирает сам; упадёт сам процесс — поднимет надзор.
         if (string.Equals(Server, "localhost", StringComparison.OrdinalIgnoreCase)
             || (System.Net.IPAddress.TryParse(Server, out var address) && System.Net.IPAddress.IsLoopback(address)))
-            return true;
+            return (true, false);
 
         var nic = DnsSurvey.PhysicalInterface();
         var provider = new DnsProvider("движок", [Server], Server, Name ?? Server, Path ?? "/dns-query");
@@ -101,19 +108,25 @@ public sealed record DnsUpstream(string Type, string Server, string? Name, strin
         switch (Type)
         {
             case "https":
-                return (await DnsSurvey.DohAsync(provider, nic, cancellationToken)).Ms is not null;
+            {
+                var (ms, failure) = await DnsSurvey.DohAsync(provider, nic, cancellationToken).ConfigureAwait(false);
+                return (ms is not null, failure == DnsSurvey.FirewallBlocked);
+            }
 
             case "tls":
-                return (await DnsSurvey.DotAsync(provider, nic, cancellationToken)).Ms is not null;
+            {
+                var (ms, failure) = await DnsSurvey.DotAsync(provider, nic, cancellationToken).ConfigureAwait(false);
+                return (ms is not null, failure == DnsSurvey.FirewallBlocked);
+            }
 
             case "udp":
-                return (await DnsSurvey.UdpAsync(Server, "example.com", DnsWire.TypeA, nic, cancellationToken, Port ?? 53)).Answer is not null;
+                return ((await DnsSurvey.UdpAsync(Server, "example.com", DnsWire.TypeA, nic, cancellationToken, Port ?? 53).ConfigureAwait(false)).Answer is not null, false);
 
             case "tcp":
-                return (await DnsSurvey.TcpAsync(Server, "example.com", DnsWire.TypeA, nic, cancellationToken, Port ?? 53)) is not null;
+                return (await DnsSurvey.TcpAsync(Server, "example.com", DnsWire.TypeA, nic, cancellationToken, Port ?? 53).ConfigureAwait(false) is not null, false);
 
             default:
-                return true;
+                return (true, false);
         }
     }
 
