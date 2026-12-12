@@ -270,6 +270,46 @@ public sealed class ProblemDetectorTests
         Assert.False(Doctor.IsOwnListProblem("правило #3: lists/discord.txt: список доменов не найден"));
     }
 
+    /// <summary>
+    /// Ошибка <c>configure tun interface: set ipv4 address: The object already exists</c>
+    /// (отчёт NZ-C2BC4E, 12.12: поднят чужой VPN Happ на 172.19.0.1/30) классифицируется как
+    /// <c>NZ-SB-TUN-ADDR-INUSE</c> (Permanent) и не поднимает всплывающее предложение отправить отчёт.
+    /// </summary>
+    [Fact]
+    public void TunAddressAlreadyExists_is_classified_permanent_and_does_not_offer_report()
+    {
+        const string fatal = "FATAL[0000] start service: start inbound: start inbound/tun[tun-in]: "
+            + "configure tun interface: set ipv4 address: The object already exists.";
+
+        var match = EngineErrors.DiagnoseSingBox(1, fatal);
+        Assert.NotNull(match);
+        Assert.Equal("NZ-SB-TUN-ADDR-INUSE", match.Code);
+        Assert.True(match.Permanent);
+        Assert.Contains("Happ", match.Advice);
+
+        var scan = EngineErrors.ScanReport(null, null, [("sing-box.log", fatal)]);
+        Assert.Single(scan, f => f.Code == "NZ-SB-TUN-ADDR-INUSE");
+
+        var faultedState = State(new ServiceState
+        {
+            Name = NetZapret.Proxy.DnsEngine.ServiceName,
+            Health = ServiceHealth.Faulted,
+            LastErrorCode = "NZ-SB-TUN-ADDR-INUSE",
+            LastError = fatal,
+        });
+        Assert.Null(ProblemDetector.DetectFromState(faultedState, supervisorAlive: true));
+
+        var deadState = State(new ServiceState
+        {
+            Name = NetZapret.Proxy.DnsEngine.ServiceName,
+            Health = ServiceHealth.Dead,
+            RestartCount = 2,
+            LastErrorCode = "NZ-SB-TUN-ADDR-INUSE",
+            LastError = fatal,
+        });
+        Assert.Null(ProblemDetector.DetectFromState(deadState, supervisorAlive: true));
+    }
+
     private static SupervisorState State(params ServiceState[] services) => new()
     {
         SupervisorProcessId = Environment.ProcessId,

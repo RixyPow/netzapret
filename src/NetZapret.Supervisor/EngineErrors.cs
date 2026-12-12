@@ -189,6 +189,19 @@ public static class EngineErrors
 
         if (ContainsAny(fatal, "configure tun interface", "inbound/tun", "wintun"))
         {
+            // Другой VPN-клиент (Happ, v2rayN, Hiddify и др.) уже держит подсеть 172.19.0.1/30
+            // (отчёт NZ-C2BC4E, 12.12: happ-xray с DNS 172.19.0.2). Повторять старт бессмысленно.
+            if (ContainsAny(fatal, "set ipv4 address", "set ipv6 address")
+                && ContainsAny(fatal, "The object already exists", "already exists"))
+            {
+                return new EngineErrorMatch(
+                    "NZ-SB-TUN-ADDR-INUSE",
+                    "sing-box: адрес адаптера TUN (172.19.0.1/30) уже занят другим VPN-клиентом",
+                    "адрес адаптера TUN уже занят другим VPN (например, Happ, v2rayN или Hiddify) — "
+                        + "отключите другой VPN-клиент и запустите движки снова",
+                    Permanent: true);
+            }
+
             if (ContainsAny(fatal, "Access is denied", "blocked from loading", "digital signature",
                 "cannot find the file", "Failed to setup adapter", "The system cannot find"))
             {
@@ -356,6 +369,10 @@ public static class EngineErrors
         "NZ-WD-LUA-PANIC" => (
             "winws2: неперехваченная ошибка LuaJIT",
             "движок winws2 аварийно завершился из-за неперехваченной ошибки LuaJIT — обновите NetZapret до сборки с исправленным winws2"),
+        "NZ-SB-TUN-ADDR-INUSE" => (
+            "sing-box: адрес адаптера TUN (172.19.0.1/30) уже занят другим VPN-клиентом",
+            "адрес адаптера TUN уже занят другим VPN (например, Happ, v2rayN или Hiddify) — "
+                + "отключите другой VPN-клиент и запустите движки снова"),
         "NZ-WFP-INUSE" => (
             "WFP / BFE: Windows отклоняет правила фильтрации (0x8032000A)",
             "подсистема фильтрации Windows (WFP / служба BFE) залипла и не даёт применять правила "

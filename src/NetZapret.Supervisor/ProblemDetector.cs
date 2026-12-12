@@ -43,14 +43,17 @@ public static class ProblemDetector
             .OrderByDescending(IsPrimaryService)
             .ToList();
 
-        // Служба сдалась (попытки перезапуска исчерпаны).
-        var faulted = ordered.FirstOrDefault(s => s.Health == ServiceHealth.Faulted);
+        // Служба сдалась (попытки перезапуска исчерпаны). Конфликты со сторонним VPN
+        // с готовой инструкцией не должны дёргать всплывающее предложение отправить отчёт.
+        var faulted = ordered.FirstOrDefault(s =>
+            s.Health == ServiceHealth.Faulted && !IsExternalConflictCode(s.LastErrorCode));
         if (faulted is not null)
             return FromFaultedService(faulted);
 
         // Основная служба падает повторно (одиночный сбой супервизор часто чинит сам).
         var crashing = ordered.FirstOrDefault(s =>
-            IsPrimaryService(s) && s.Health == ServiceHealth.Dead && s.RestartCount >= 2);
+            IsPrimaryService(s) && s.Health == ServiceHealth.Dead && s.RestartCount >= 2
+            && !IsExternalConflictCode(s.LastErrorCode));
         if (crashing is not null)
             return FromCrashingService(crashing);
 
@@ -234,6 +237,9 @@ public static class ProblemDetector
             SuggestedDescription: suggested,
             FromEngineState: true);
     }
+
+    private static bool IsExternalConflictCode(string? code) =>
+        string.Equals(code?.Trim(), "NZ-SB-TUN-ADDR-INUSE", StringComparison.OrdinalIgnoreCase);
 
     private static bool IsPrimaryService(ServiceState service) =>
         !string.Equals(service.Name, TgWsProxyService.ServiceName, StringComparison.Ordinal)
