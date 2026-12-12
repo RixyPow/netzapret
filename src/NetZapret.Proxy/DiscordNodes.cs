@@ -128,6 +128,12 @@ public sealed record DiscordProbeReport
 
     public string? PresetName { get; init; }
 
+    /// <summary>
+    /// Есть ли вообще выход в интернет мимо десинка; <c>null</c> — не проверялось (узлы Discord и так отвечали),
+    /// <c>false</c> — контрольные серверы (Яндекс, 1.1.1.1, 8.8.8.8) не ответили по TCP (обрыв сети).
+    /// </summary>
+    public bool? InternetReachable { get; init; }
+
     public int HealthyCount => Targets.Count(t => t.Healthy);
 
     public int MeasuredCount => Targets.Count(t => t.Measured);
@@ -150,6 +156,8 @@ public sealed record DiscordProbeReport
                 parts.Add($"QUIC {QuicOk} из {QuicTries}");
             if (Udp is not null)
                 parts.Add(Udp.Responded ? $"UDP ок ({Udp.ElapsedMs} мс)" : Udp.RouteReachable ? "UDP порт закрыт" : "UDP молчит");
+            if (InternetReachable == false)
+                parts.Add("нет интернета");
             return string.Join(", ", parts);
         }
     }
@@ -179,6 +187,9 @@ public sealed record DiscordProbeReport
                 lines.Add($"UDP звука ({Udp.Target}): {Udp.Detail}");
             else
                 lines.Add("UDP звука: не проверялся (в журнале Discord нет недавнего звонка)");
+
+            if (InternetReachable == false)
+                lines.Add("Проверка интернета: контрольные узлы (Яндекс, 1.1.1.1, 8.8.8.8) не ответили по TCP — сеть недоступна");
 
             if (ForeignHosts.Count > 0)
                 lines.Add("Чужие записи в hosts: " + string.Join(", ", ForeignHosts));
@@ -272,6 +283,20 @@ public static class DiscordNodes
         var targets = await Task.WhenAll(targetTasks).ConfigureAwait(false);
         var udp = udpTask is not null ? await udpTask.ConfigureAwait(false) : null;
 
+        // Если ни одна цель мимо VPN не встала даже по TCP (или ни одно имя не разрешилось) и UDP молчит —
+        // проверяем контрольные серверы, чтобы отличить обрыв интернета (13.12 01:03) от блокировки Discord.
+        bool? internetReachable = null;
+        var measured = targets.Where(t => t.Measured).ToList();
+        bool allMeasuredDead = measured.Count > 0
+            && measured.All(t => t.TcpOk == 0 && t.AsideTcpOk != true)
+            && udp is not { Responded: true };
+        bool allDnsDead = measured.Count == 0
+            && targets.Any(t => !t.Tunnelled)
+            && udp is not { Responded: true };
+
+        if (allMeasuredDead || allDnsDead)
+            internetReachable = await ProbeInternetAsync(cancellationToken).ConfigureAwait(false);
+
         return new DiscordProbeReport
         {
             Targets = targets,
@@ -281,6 +306,7 @@ public static class DiscordNodes
             Desync = desync,
             Aside = aside,
             PresetName = presetName,
+            InternetReachable = internetReachable,
         };
     }
 
@@ -622,6 +648,41 @@ public static class DiscordNodes
         {
             return null;
         }
+    }
+
+    private static readonly IPAddress[] InternetCanaries =
+    [
+        IPAddress.Parse("77.88.55.242"), // Яндекс (не режется по IP в РФ)
+        IPAddress.Parse("1.1.1.1"),
+        IPAddress.Parse("8.8.8.8"),
+    ];
+
+    /// <summary>Быстрая проверка живого интернета мимо десинка и TUN (достаточно ответа 1 из 3 узлов).</summary>
+    private static async Task<bool> ProbeInternetAsync(CancellationToken cancellationToken)
+    {
+        using var ports = ProbePorts.Use();
+        using var stopOthers = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+
+        async Task<bool> TryOneAsync(IPAddress ip)
+        {
+            try
+            {
+                using var client = ProbePorts.Client(ip.AddressFamily);
+                using var limit = CancellationTokenSource.CreateLinkedTokenSource(stopOthers.Token);
+                limit.CancelAfter(TimeSpan.FromMilliseconds(2500));
+                await client.ConnectAsync(ip, 443, limit.Token).ConfigureAwait(false);
+                stopOthers.Cancel();
+                return true;
+            }
+            catch (Exception ex) when (ex is SocketException or OperationCanceledException)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                return false;
+            }
+        }
+
+        var results = await Task.WhenAll(InternetCanaries.Select(TryOneAsync)).ConfigureAwait(false);
+        return results.Any(ok => ok);
     }
 
     private static async Task<bool> ProbeTcpConnectAsideAsync(IPAddress address, int port, CancellationToken cancellationToken)

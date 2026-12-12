@@ -96,8 +96,16 @@ public static class DiscordTuneRun
         }
 
         var context = BuildContext(settings);
-        var trials = await TryRecipesForFailedGroupsAsync(settings, report, symptoms, progress, who, cancellationToken).ConfigureAwait(false);
-        trials = await TryServicePinsForUnsolvedGroupsAsync(report, symptoms, trials, progress, cancellationToken).ConfigureAwait(false);
+        DiscordTrialResults trials;
+        if (report.InternetReachable == false || report.MeasuredCount == 0)
+        {
+            trials = new DiscordTrialResults();
+        }
+        else
+        {
+            trials = await TryRecipesForFailedGroupsAsync(settings, report, symptoms, progress, who, cancellationToken).ConfigureAwait(false);
+            trials = await TryServicePinsForUnsolvedGroupsAsync(report, symptoms, trials, progress, cancellationToken).ConfigureAwait(false);
+        }
 
         var decision = DiscordTuner.Decide(report, symptoms, trials, context);
         DiscordTuneLog.Measured(settings, symptoms, report, decision, who);

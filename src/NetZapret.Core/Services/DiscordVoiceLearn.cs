@@ -119,7 +119,7 @@ public static class DiscordVoiceLearn
         RegexOptions.Compiled | RegexOptions.CultureInvariant);
 
     private static readonly Regex UncleanDisconnect = new(
-        @"Disconnected from RTC server,\s*clean:\s*false,\s*code:\s*(?<code>\d{3,4})\b",
+        @"(?:Disconnected from RTC server,\s*clean:\s*false,\s*code:\s*|\[RTCControlSocket[^\]]*\]\s*\[WS CLOSED\]\s*\(\s*clean:\s*false,\s*code:\s*|\[RTCControlSocket[^\]]*\]\s*\[DISCONNECT\]\s*\(\s*false,\s*)(?<code>\d{3,4})\b",
         RegexOptions.Compiled | RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
 
     private static readonly Regex CloseCode = new(
@@ -132,6 +132,9 @@ public static class DiscordVoiceLearn
         || line.Contains("Connecting to RTC server ", StringComparison.Ordinal)
         || line.Contains("[CONNECT] wss://", StringComparison.Ordinal)
         || line.Contains("Disconnected from RTC server", StringComparison.Ordinal)
+        || (line.Contains("[RTCControlSocket", StringComparison.Ordinal)
+            && (line.Contains("[WS CLOSED]", StringComparison.Ordinal)
+                || line.Contains("[DISCONNECT]", StringComparison.Ordinal)))
         || line.Contains("Connection state change:", StringComparison.Ordinal)
         || line.Contains("RTC connection state:", StringComparison.Ordinal)
         || line.Contains("RTC media connection state change:", StringComparison.Ordinal)

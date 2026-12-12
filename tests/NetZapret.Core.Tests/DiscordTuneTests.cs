@@ -710,6 +710,119 @@ public sealed class DiscordTuneTests
         }
     }
 
+    [Fact]
+    public void VoiceLearnDetectsRtcWsClosed1006BeforeReconnect4801()
+    {
+        var rawLines = new[]
+        {
+            "[2026-12-13 00:57:36.418] [info]  [RTCControlSocket(default)] [CONNECT] wss://c-fra19-628e0830.discord.media:2083/",
+            "[2026-12-13 00:57:37.381] [info]  [Connection(default)] Creating connection to 104.29.146.91:19305 with audio ssrc: 3874",
+            "[2026-12-13 00:57:38.752] [info]  [RTCConnection(1512, default)] RTC connection state: RTC_CONNECTING => RTC_CONNECTED",
+            "[2026-12-13 00:57:56.516] [warn]  [RTCControlSocket(default)] [WS CLOSED] (clean: false, code: 1006, reason: ) retrying in 1.00 seconds.",
+            "[2026-12-13 00:57:57.524] [info]  [RTCControlSocket(default)] [CONNECT] wss://c-fra19-628e0830.discord.media:2083/",
+            "[2026-12-13 00:57:57.700] [warn]  [RTCControlSocket(default)] [DISCONNECT] (false, 4801, Cannot resume connection.)",
+            "[2026-12-13 00:57:57.701] [info]  [RTCConnection(1512, default)] Disconnected from RTC server, clean: false, code: 4801, reason: Cannot resume connection., state: RTC_CONNECTED",
+            "[2026-12-13 01:02:00.000] [info]  [GatewaySocket] [WS CLOSED] (false, 1006, ) retrying in 1.20 seconds.",
+            "[2026-12-13 01:07:33.591] [info]  [Connection(default)] Creating connection to 104.29.146.91:19305 with audio ssrc: 3925",
+            "[2026-12-13 01:07:33.832] [info]  [RTCConnection(1512, default)] RTC connection state: RTC_CONNECTING => RTC_CONNECTED",
+        };
+
+        Assert.True(DiscordVoiceLearn.IsRelevantVoiceLine(rawLines[3]));
+        Assert.False(DiscordVoiceLearn.IsRelevantVoiceLine(rawLines[7]));
+
+        var relevant = rawLines.Where(DiscordVoiceLearn.IsRelevantVoiceLine).ToList();
+        var attempts = DiscordVoiceLearn.RecentAttempts(relevant, ["104.29.128.0/19"]);
+
+        Assert.Equal(2, attempts.Count);
+        Assert.Equal("закрыто (1006)", attempts[0].Outcome);
+        Assert.Equal("RTC_CONNECTED", attempts[1].Outcome);
+    }
+
+    [Fact]
+    public void InternetOfflineStopsAutoTuneWithoutSuggestingQuicDropOrVoiceChange()
+    {
+        // 1. Контрольные серверы не ответили (InternetReachable == false) — сразу стоп, без QUIC drop и смены подделки.
+        var offlineReport = HealthyReport(overrides:
+        [
+            Target(DiscordPartKind.Updates, healthy: false, tcpOk: false, address: null),
+            Target(DiscordPartKind.Main, healthy: true, tunnelled: true),
+            Target(DiscordPartKind.Gateway, healthy: false, tcpOk: false, asideTcpOk: false),
+            Target(DiscordPartKind.Cdn, healthy: false, tcpOk: false, asideTcpOk: false, quicOk: 0, quicTries: 3),
+            Target(DiscordPartKind.Media, healthy: false, tcpOk: false, address: null),
+            Target(DiscordPartKind.Images, healthy: false, tcpOk: false, address: null),
+            Target(DiscordPartKind.VoiceControl443, healthy: false, tcpOk: false, asideTcpOk: false),
+            Target(DiscordPartKind.VoiceControl2083, healthy: false, tcpOk: false, asideTcpOk: false),
+        ]) with
+        {
+            Udp = new VoiceUdpResult("104.29.146.91:19305", false, false, 2500, "тишина"),
+            InternetReachable = false,
+        };
+
+        var offlineDecision = DiscordTuner.Decide(
+            offlineReport,
+            DiscordSymptoms.VoiceUnstable,
+            context: new DiscordTunerContext { PresetHasQuic = true, AvailableVoiceBlobs = DiscordTuner.VoiceBlobLadder });
+
+        Assert.Null(offlineDecision.Tune);
+        Assert.Single(offlineDecision.Choices, c => c.Tone == DiscordChoiceTone.Danger && c.What == "Интернет и сеть");
+
+        // 2. Все имена мимо VPN не разрешились, даже если discord.com идёт через VPN (случай 13.12 01:05).
+        var dnsDeadWithVpn = HealthyReport(overrides:
+        [
+            Target(DiscordPartKind.Updates, healthy: false, tcpOk: false, address: null),
+            Target(DiscordPartKind.Main, healthy: true, tunnelled: true),
+            Target(DiscordPartKind.Gateway, healthy: false, tcpOk: false, address: null),
+            Target(DiscordPartKind.Cdn, healthy: false, tcpOk: false, address: null),
+            Target(DiscordPartKind.Media, healthy: false, tcpOk: false, address: null),
+            Target(DiscordPartKind.Images, healthy: false, tcpOk: false, address: null),
+            Target(DiscordPartKind.VoiceControl443, healthy: false, tcpOk: false, address: null),
+            Target(DiscordPartKind.VoiceControl2083, healthy: false, tcpOk: false, address: null),
+        ]);
+
+        var dnsDeadDecision = DiscordTuner.Decide(dnsDeadWithVpn, DiscordSymptoms.VoiceUnstable);
+        Assert.Null(dnsDeadDecision.Tune);
+        Assert.Single(dnsDeadDecision.Choices, c => c.Tone == DiscordChoiceTone.Danger && c.What == "DNS и сеть");
+
+        // 3. Кэш DNS при обрыве сети даже без InternetReachable == false (случай скриншота 13.12 01:03).
+        var cachedOfflineDecision = DiscordTuner.Decide(
+            offlineReport with { InternetReachable = null },
+            DiscordSymptoms.VoiceUnstable,
+            context: new DiscordTunerContext { PresetHasQuic = true, AvailableVoiceBlobs = DiscordTuner.VoiceBlobLadder });
+        Assert.Null(cachedOfflineDecision.Tune);
+        Assert.Single(cachedOfflineDecision.Choices, c => c.Tone == DiscordChoiceTone.Danger && c.What == "Интернет и сеть");
+
+        // 4. Когда все 8 частей действительно в VPN — честное «через VPN», без Danger.
+        var allVpn = HealthyReport(overrides: DiscordNodes.Specs.Select(s => Target(s.Kind, healthy: true, tunnelled: true)).ToArray());
+        var allVpnDecision = DiscordTuner.Decide(allVpn, DiscordSymptoms.None);
+        Assert.Null(allVpnDecision.Tune);
+        Assert.Single(allVpnDecision.Choices, c => c.Tone == DiscordChoiceTone.Muted && c.Verdict == "через VPN");
+    }
+
+    [Fact]
+    public void IpFallbackUserOffWarnsOnCloseErrorsEvenWhenTlsPasses()
+    {
+        var report = HealthyReport() with
+        {
+            Log = new DiscordLogInsights
+            {
+                LogFound = true,
+                RecentAttempts =
+                [
+                    new DiscordVoiceLearn.VoiceAttempt("2026-12-13 00:57:37", IPAddress.Parse("104.29.146.91"), 19305, "104.29.128.0/19", "закрыто (1006)"),
+                ],
+            },
+        };
+
+        var decision = DiscordTuner.Decide(
+            report,
+            DiscordSymptoms.None,
+            context: new DiscordTunerContext { IpFallbackUserOff = true });
+
+        var warn = Assert.Single(decision.Choices, c => c.What == "Запасной путь по адресам");
+        Assert.Equal(DiscordChoiceTone.Warn, warn.Tone);
+        Assert.Contains("1006/4801", warn.Why);
+    }
+
     private static int IndexOf(ZapretPreset preset, string name) =>
         preset.Sections.ToList().FindIndex(s => string.Equals(s.Name, name, StringComparison.Ordinal));
 

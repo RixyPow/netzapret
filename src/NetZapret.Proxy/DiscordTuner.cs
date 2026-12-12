@@ -141,17 +141,77 @@ public static class DiscordTuner
         var ctx = context ?? new DiscordTunerContext();
         var tr = trials ?? new DiscordTrialResults();
 
-        if (report.MeasuredCount == 0 && report.TunnelledCount == 0)
+        // 0. Защита от обрыва интернета / сбоя DNS (поймано вживую 13.12 01:03–01:05):
+        // пока сети нет, нельзя предлагать выбрасывать QUIC или менять голосовые подделки.
+        if (report.InternetReachable == false)
         {
             return new DiscordDecision
             {
-                Reasons = ["ни одно имя Discord не разрешилось по DNS — проверьте вкладку «DNS» и интернет"],
+                Reasons = ["нет связи с интернетом — ни один узел Discord и контрольные серверы не ответили по TCP; проверьте подключение к сети и повторите замер"],
+                Choices =
+                [
+                    new DiscordChoice(
+                        "Интернет и сеть",
+                        "нет связи",
+                        "ни один узел Discord и контрольные серверы (Яндекс, 1.1.1.1, 8.8.8.8) не ответили даже по TCP мимо десинка — проверьте подключение к интернету (баланс, роутер, кабель) и повторите замер",
+                        On: false,
+                        Tone: DiscordChoiceTone.Danger),
+                ],
+            };
+        }
+
+        if (report.MeasuredCount == 0)
+        {
+            if (report.Targets.Count > 0 && report.Targets.All(t => t.Tunnelled))
+            {
+                return new DiscordDecision
+                {
+                    Reasons = ["все части Discord уже идут через VPN — десинку настраивать нечего"],
+                    Choices =
+                    [
+                        new DiscordChoice(
+                            "Все части Discord",
+                            "через VPN",
+                            "все части Discord сейчас направлены через туннель — десинк в них не участвует",
+                            On: false,
+                            Tone: DiscordChoiceTone.Muted),
+                    ],
+                };
+            }
+
+            return new DiscordDecision
+            {
+                Reasons = ["ни одно имя Discord мимо VPN не разрешилось по DNS — проверьте интернет и вкладку «DNS»"],
                 Choices =
                 [
                     new DiscordChoice(
                         "DNS и сеть",
                         "не разрешается",
-                        "ни один домен Discord не получил IP-адрес — десинк до разрешения имён не участвует; проверьте вкладку «DNS»",
+                        "ни один домен Discord мимо VPN не получил IP-адрес — проверьте интернет и вкладку «DNS»; пока имена не разрешаются, менять десинк нельзя",
+                        On: false,
+                        Tone: DiscordChoiceTone.Danger),
+                ],
+            };
+        }
+
+        // Дополнительная защита на случай, если часть имён осталась в кэше DNS при пропавшем интернете
+        // (например, при ручном/повторном отчёте без проверки контрольных узлов).
+        if (report.InternetReachable != true
+            && report.MeasuredCount >= 3
+            && report.Targets.Where(t => t.Measured).All(t => t.BlockedByIp)
+            && report.Targets.Any(t => !t.Tunnelled && t.Address is null)
+            && report.Udp is not { Responded: true }
+            && !tr.ServicePins.Any(p => p.Found))
+        {
+            return new DiscordDecision
+            {
+                Reasons = ["похоже на обрыв интернета или сбой DNS: часть имён не разрешилась, а остальные не отвечают даже по TCP мимо десинка — проверьте подключение к сети и повторите замер"],
+                Choices =
+                [
+                    new DiscordChoice(
+                        "Интернет и сеть",
+                        "похоже, нет связи",
+                        "часть имён Discord не разрешилась по DNS, а остальные (из кэша) не ответили даже по TCP мимо десинка — проверьте подключение к интернету и повторите замер",
                         On: false,
                         Tone: DiscordChoiceTone.Danger),
                 ],
@@ -300,14 +360,30 @@ public static class DiscordTuner
                 ref nothingLeft);
         }
 
-        if (ctx.IpFallbackUserOff && voiceCtrlNeedsFix && voiceCtrlFailed.Count > 0
-            && string.IsNullOrWhiteSpace(voiceControlRecipeId)
-            && !appliedPins.Any(p => string.Equals(p.SolutionId, "discord-voice", StringComparison.OrdinalIgnoreCase)))
+        bool hasVoiceControlWarningBasis = voiceCtrlFailed.Count > 0
+            || report.Log.CloseErrorCount > 0
+            || symptoms.HasFlag(DiscordSymptoms.VoiceConnect)
+            || symptoms.HasFlag(DiscordSymptoms.VoiceUnstable);
+
+        if (ctx.IpFallbackUserOff && !ctx.VoiceRoutedToVpn && hasVoiceControlWarningBasis)
         {
-            Say("Запасной путь по адресам", "выключен в «Маршрутах»",
-                "без подделки SYN на ipset-discord.txt управляющий канал *.discord.media (443/2083) может не отвечать или рваться — верните часть в «Маршрутах» → Discord на «десинк»",
-                On: false,
-                Tone: DiscordChoiceTone.Warn);
+            bool hasControlFix = !string.IsNullOrWhiteSpace(voiceControlRecipeId)
+                || appliedPins.Any(p => string.Equals(p.SolutionId, "discord-voice", StringComparison.OrdinalIgnoreCase));
+
+            if (!hasControlFix)
+            {
+                Say("Запасной путь по адресам", "выключен в «Маршрутах»",
+                    "без подделки SYN на ipset-discord.txt управляющий канал *.discord.media (443/2083) может рваться каждые ~19 с (1006/4801) или не отвечать — верните часть в «Маршрутах» → Discord на «десинк»",
+                    On: false,
+                    Tone: DiscordChoiceTone.Warn);
+            }
+            else if (report.Log.CloseErrorCount > 0)
+            {
+                Say("Запасной путь по адресам", "выключен в «Маршрутах»",
+                    "управляющему каналу подобрали отдельный рецепт, но в журнале были обрывы голоса — если звонки на Cloudflare (:2083) продолжат рваться (1006/4801), верните «Запасной путь по адресам» в «Маршрутах» → Discord на «десинк»",
+                    On: false,
+                    Tone: DiscordChoiceTone.Warn);
+            }
         }
 
         // 6. QUIC (UDP 443) к картинкам/CDN Discord.

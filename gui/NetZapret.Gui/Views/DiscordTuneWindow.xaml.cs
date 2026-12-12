@@ -337,6 +337,7 @@ public partial class DiscordTuneWindow : Window
 
             Status.Text = why ?? decision?.Reasons.FirstOrDefault() ?? "Судить не по чему.";
             PrimaryAction.IsEnabled = false;
+            BodyScroll.ScrollToTop();
             return;
         }
 
