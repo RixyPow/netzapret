@@ -7,7 +7,7 @@
 [![Телеграм-канал](https://img.shields.io/badge/%D1%82%D0%B5%D0%BB%D0%B5%D0%B3%D1%80%D0%B0%D0%BC-%D0%BA%D0%B0%D0%BD%D0%B0%D0%BB-26A5E4?logo=telegram&logoColor=white)](https://t.me/netzapret23)
 [![Вики](https://img.shields.io/badge/%D0%B2%D0%B8%D0%BA%D0%B8-%D0%B1%D0%B0%D0%B7%D0%B0%20%D0%B7%D0%BD%D0%B0%D0%BD%D0%B8%D0%B9-6E56CF?logo=bookstack&logoColor=white)](https://github.com/RixyPow/netzapret-wiki)
 [![Поддержать](https://img.shields.io/badge/%D0%BF%D0%BE%D0%B4%D0%B4%D0%B5%D1%80%D0%B6%D0%B0%D1%82%D1%8C-Tribute-26A5E4)](https://t.me/tribute/app?startapp=g6vq)
-[![VirusTotal](https://img.shields.io/badge/VirusTotal-1.8.0-394EFF?logo=virustotal&logoColor=white)](https://www.virustotal.com/gui/file/d436f0c77e738a80bb9a89213901c7c19f32ff2fb8f99c619ac8382d175cbd8f?nocache=1)
+[![VirusTotal](https://img.shields.io/badge/VirusTotal-1.11.0-394EFF?logo=virustotal&logoColor=white)](https://www.virustotal.com/gui/file/8221c955b47177823e7604b83d4f6de7441bbc85af5a56d8e1781a1765c588e5?nocache=1)
 
 **YouTube, Discord, Telegram, игры и точечный VPN для Windows — в одном окне.**
 
@@ -70,7 +70,7 @@
 * **Открытый исходный код ([MIT](LICENSE)).** Хэши `SHA-256` архива и `NetZapret.exe` публикуются в каждом выпуске — исполняемый файл можно собрать самостоятельно и сверить.
 * **Никакой телеметрии и утечки ключей.** Ссылки подписок, ключи серверов и секреты хранятся только рядом с программой, не показываются обратно и автоматически вычищаются из журналов и отчётов.
 * **Бережная работа с системой.** Программа не отключает Windows Defender *(при необходимости добавляет исключение только на свою папку)* и не меняет системный DNS без вашего явного выбора.
-* **Почему срабатывает антивирус.** Веб-установщик [NetZapret-Setup.exe](https://www.virustotal.com/gui/file/8fc653ba5dc5aeb90b3bb5060a1ee0eb3b5dfdbf8300d34511d74975c2533fed?nocache=1) проверяется отдельно; внутри основного архива лежит драйвер перехвата пакетов **WinDivert** (`Monkey64.sys`) — без него обход DPI на Windows невозможен, та же картина у Zapret и GoodbyeDPI. По [отчёту VirusTotal для архива 1.8.0](https://www.virustotal.com/gui/file/d436f0c77e738a80bb9a89213901c7c19f32ff2fb8f99c619ac8382d175cbd8f?nocache=1) — 3 срабатывания из 62: Elastic на WinDivert, Kaspersky (`Not-a-virus: NetTool`) и эвристика Bkav Pro. Подробнее — в [статье «Движки»](https://github.com/RixyPow/netzapret-wiki/blob/master/%D0%94%D0%B2%D0%B8%D0%B6%D0%BA%D0%B8.md) и [docs/THIRD-PARTY.md](docs/THIRD-PARTY.md).
+* **Почему срабатывает антивирус.** Веб-установщик [NetZapret-Setup.exe](https://www.virustotal.com/gui/file/8fc653ba5dc5aeb90b3bb5060a1ee0eb3b5dfdbf8300d34511d74975c2533fed?nocache=1) проверяется отдельно; внутри основного архива лежит драйвер перехвата пакетов **WinDivert** (`Monkey64.sys`) — без него обход DPI на Windows невозможен, та же картина у Zapret и GoodbyeDPI. По [отчёту VirusTotal для архива 1.11.0](https://www.virustotal.com/gui/file/8221c955b47177823e7604b83d4f6de7441bbc85af5a56d8e1781a1765c588e5?nocache=1) — 2 срабатывания из 63: Elastic на WinDivert и Kaspersky (`Not-a-virus: NetTool`). Подробнее — в [статье «Движки»](https://github.com/RixyPow/netzapret-wiki/blob/master/%D0%94%D0%B2%D0%B8%D0%B6%D0%BA%D0%B8.md) и [docs/THIRD-PARTY.md](docs/THIRD-PARTY.md).
 
 ---
 
