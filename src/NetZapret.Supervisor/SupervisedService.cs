@@ -466,6 +466,9 @@ public abstract class SupervisedService : IDisposable
 
     internal void NoteRestart() => RestartCount++;
 
+    /// <summary>Обнуляет счётчик перезапусков после длительной стабильной работы службы.</summary>
+    internal void ResetRestarts() => RestartCount = 0;
+
     /// <summary>
     /// Фиксирует код выхода и диагноз, когда уже работавший процесс завершился сам.
     /// Вызывается до <see cref="StopAsync"/>, пока объект <see cref="Process"/> не освобождён.

@@ -516,6 +516,107 @@ public sealed class ProcessSupervisorTests : IDisposable
         Assert.Equal("NZ-FW-BLOCKED", tg.Code);
         Assert.Equal(1, tg.Count);
     }
+
+    /// <summary>
+    /// После длительной стабильной работы счётчик RestartCount сбрасывается (отчёт NZ-DD8569, 12.12):
+    /// одиночные сбои раз в сутки не должны накапливаться до «постоянно падает» и Faulted.
+    /// </summary>
+    [Fact]
+    public async Task RestartCountResetsAfterSustainedHealthyUptime()
+    {
+        var clock = new DateTimeOffset(2026, 12, 12, 10, 0, 0, TimeSpan.Zero);
+        var service = new FakeService();
+        var options = new SupervisorOptions
+        {
+            CheckInterval = TimeSpan.FromMilliseconds(60),
+            ReadinessTimeout = TimeSpan.FromSeconds(2),
+            RestartBackoff = TimeSpan.FromMilliseconds(10),
+            MaxRestartBackoff = TimeSpan.FromMilliseconds(40),
+            MaxRestarts = 2,
+            DegradedChecksBeforeRestart = 3,
+            RestartResetWindow = TimeSpan.FromSeconds(10),
+            SleepJumpThreshold = TimeSpan.FromHours(1),
+            RegisterPowerNotifications = false,
+            UtcNow = () => clock,
+            StatePath = Path.Combine(_dir, "supervisor.state.json"),
+            LogPath = Path.Combine(_dir, "supervisor.log"),
+        };
+        using var cts = new CancellationTokenSource();
+
+        var run = new ProcessSupervisor([service], options).RunAsync(cts.Token);
+        await WaitFor(options, s => s.Health == ServiceHealth.Healthy && s.ProcessId is not null, "первый старт");
+
+        // Первый сбой → RestartCount = 1.
+        service.Current!.Kill();
+        var afterFirst = await WaitFor(options, s => s.RestartCount == 1 && s.Health == ServiceHealth.Healthy, "первый перезапуск");
+        Assert.Equal(1, afterFirst.RestartCount);
+
+        // Половина окна стабильной работы — счётчик ещё держится.
+        clock = clock.AddSeconds(5);
+        await Task.Delay(180);
+        Assert.Equal(1, service.RestartCount);
+
+        // Полное окно стабильной работы — счётчик сбрасывается в 0.
+        clock = clock.AddSeconds(6);
+        var reset = await WaitFor(options, s => s.RestartCount == 0 && s.Health == ServiceHealth.Healthy, "сброс RestartCount");
+        Assert.Equal(0, reset.RestartCount);
+
+        // Повторный редкий сбой начинает отсчёт заново (1, не 2).
+        service.Current!.Kill();
+        var afterSecond = await WaitFor(options, s => s.RestartCount == 1 && s.Health == ServiceHealth.Healthy, "второй редкий перезапуск");
+        Assert.Equal(1, afterSecond.RestartCount);
+
+        await Stop(cts, run);
+        Assert.Contains("счётчик перезапусков (1) сброшен", File.ReadAllText(options.LogPath!));
+    }
+
+    /// <summary>Время во сне не засчитывается как стабильная работа для сброса RestartCount.</summary>
+    [Fact]
+    public async Task SleepDurationDoesNotResetRestartCount()
+    {
+        var clock = new DateTimeOffset(2026, 12, 12, 10, 0, 0, TimeSpan.Zero);
+        var service = new FakeService();
+        var options = new SupervisorOptions
+        {
+            CheckInterval = TimeSpan.FromMilliseconds(60),
+            ReadinessTimeout = TimeSpan.FromSeconds(2),
+            RestartBackoff = TimeSpan.FromMilliseconds(10),
+            MaxRestartBackoff = TimeSpan.FromMilliseconds(40),
+            MaxRestarts = 5,
+            DegradedChecksBeforeRestart = 3,
+            RestartResetWindow = TimeSpan.FromMinutes(15),
+            SleepJumpThreshold = TimeSpan.FromSeconds(30),
+            ResumeSettleDelay = TimeSpan.Zero,
+            RegisterPowerNotifications = false,
+            UtcNow = () => clock,
+            StatePath = Path.Combine(_dir, "supervisor.state.json"),
+            LogPath = Path.Combine(_dir, "supervisor.log"),
+        };
+        using var cts = new CancellationTokenSource();
+
+        var resumed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var supervisor = new ProcessSupervisor([service], options);
+        supervisor.OnEvent = line =>
+        {
+            if (line.Contains("выход из спящего режима", StringComparison.Ordinal))
+                resumed.TrySetResult();
+        };
+
+        var run = supervisor.RunAsync(cts.Token);
+        await WaitFor(options, s => s.Health == ServiceHealth.Healthy && s.ProcessId is not null, "первый старт");
+
+        service.Current!.Kill();
+        await WaitFor(options, s => s.RestartCount == 1 && s.Health == ServiceHealth.Healthy, "первый перезапуск");
+
+        // Резкий скачок часов на 3 часа — выход из сна; RestartCount не должен сброситься.
+        clock = clock.AddHours(3);
+        await resumed.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+        await Task.Delay(180);
+        Assert.Equal(1, service.RestartCount);
+
+        await Stop(cts, run);
+    }
 }
 
 /// <summary>Состояние службы словами — одно для окна, трея и nz status.</summary>

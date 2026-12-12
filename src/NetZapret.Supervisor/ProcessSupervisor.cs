@@ -28,6 +28,17 @@ public sealed class SupervisorOptions
     public TimeSpan MaxRestartBackoff { get; init; } = TimeSpan.FromMinutes(2);
 
     /// <summary>
+    /// Сколько служба должна проработать в состоянии <see cref="ServiceHealth.Healthy"/> без перебоев,
+    /// чтобы обнулить счётчик перезапусков (<see cref="SupervisedService.RestartCount"/>).
+    /// </summary>
+    /// <remarks>
+    /// Без сброса редкие одиночные падения раз в сутки (отчёт NZ-DD8569, 12.12: два сбоя winws2
+    /// с интервалом 26 часов) накапливали RestartCount до ложного «постоянно падает» и в итоге
+    /// доводили исправную службу до <see cref="ServiceHealth.Faulted"/>. <see cref="TimeSpan.Zero"/> — не сбрасывать.
+    /// </remarks>
+    public TimeSpan RestartResetWindow { get; init; } = TimeSpan.FromMinutes(15);
+
+    /// <summary>
     /// Сколько подряд неудачных функциональных проверок терпеть, прежде чем
     /// считать службу мёртвой и перезапускать.
     /// </summary>
@@ -83,6 +94,9 @@ public sealed class ProcessSupervisor
 
     /// <summary>С какого момента держится нынешнее состояние службы.</summary>
     private readonly Dictionary<string, DateTimeOffset> _since = new();
+
+    /// <summary>С какого момента UTC служба непрерывно здорова (для сброса счётчика перезапусков).</summary>
+    private readonly Dictionary<string, DateTimeOffset> _healthySinceUtc = new();
 
     /// <summary>Когда можно запускать службу после паузы перезапуска (не блокирует проверку остальных служб).</summary>
     private readonly Dictionary<string, long> _nextRestartAt = new();
@@ -415,6 +429,11 @@ public sealed class ProcessSupervisor
 
             _degradedStreak[service.Name] = 0;
 
+            // Время, проведённое компьютером во сне, не засчитывается как стабильная работа
+            // для сброса счётчика перезапусков — отсчитываем окно заново после пробуждения.
+            if (_health[service.Name] == ServiceHealth.Healthy)
+                _healthySinceUtc[service.Name] = _options.UtcNow();
+
             try
             {
                 await service.OnSystemResumeAsync(cancellationToken);
@@ -491,6 +510,16 @@ public sealed class ProcessSupervisor
 
                 SetHealth(service, ServiceHealth.Healthy);
                 _degradedStreak[service.Name] = 0;
+
+                if (service.RestartCount > 0
+                    && _options.RestartResetWindow > TimeSpan.Zero
+                    && _healthySinceUtc.TryGetValue(service.Name, out var healthySinceUtc)
+                    && _options.UtcNow() - healthySinceUtc >= _options.RestartResetWindow)
+                {
+                    Log($"{service.Name}: стабильная работа без сбоев — счётчик перезапусков ({service.RestartCount}) сброшен");
+                    service.ResetRestarts();
+                }
+
                 continue;
             }
 
@@ -580,7 +609,16 @@ public sealed class ProcessSupervisor
         // и состояние «работает» шло вместе с «выходы подписки не отвечают»:
         // 25.09 я на этой устаревшей строке объявил мёртвым живой VPN.
         if (health == ServiceHealth.Healthy)
+        {
             service.Recovered();
+
+            if (changed || !_healthySinceUtc.ContainsKey(service.Name))
+                _healthySinceUtc[service.Name] = _options.UtcNow();
+        }
+        else
+        {
+            _healthySinceUtc.Remove(service.Name);
+        }
 
         if (changed)
             OnHealthChanged?.Invoke(service, health);
