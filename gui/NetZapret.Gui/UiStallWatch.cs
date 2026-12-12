@@ -90,6 +90,7 @@ internal static class UiStallWatch
 
             answered.Reset();
             clock.Restart();
+            tick.Restart();
 
             var cpuBefore = ProcessCpuTime(currentProcess);
             var sectionBefore = Section;
@@ -113,15 +114,11 @@ internal static class UiStallWatch
             // Каждое ожидание — секунда; если оно длилось дольше, опоздал уже
             // сам сторож. Его поток окном не занят, и опоздать он может, только
             // если стояла вся машина.
-            tick.Restart();
             string? stack = null;
 
             while (!answered.Wait(TimeSpan.FromSeconds(1)))
             {
-                var over = tick.Elapsed - TimeSpan.FromSeconds(1);
-
-                if (over > ownLate)
-                    ownLate = over;
+                ownLate = CombineOwnLate(ownLate, tick.Elapsed);
 
                 // Секунда прошла, а окно всё стоит — снять, где оно стоит, пока
                 // стоит (UiStallStack). После сна/гибернации снимок стека не нужен:
@@ -134,6 +131,12 @@ internal static class UiStallWatch
                 if (dispatcher.HasShutdownStarted)
                     return;
             }
+
+            // Если компьютер уснул внутри последнего answered.Wait(1 с) и после пробуждения
+            // поток окна ответил до истечения секунды, цикл завершился без захода в тело —
+            // учитываем длительность последнего ожидания, иначе часы сна уйдут в журнал как
+            // подвисание окна (отчёт NZ-DD8569, 12.12: 5 и 10 часов сна при 0–203 мс CPU).
+            ownLate = CombineOwnLate(ownLate, tick.Elapsed);
 
             var late = clock.Elapsed;
 
@@ -153,7 +156,7 @@ internal static class UiStallWatch
             // Сон или гибернация: секундомер перескакивает сразу на минуты/часы,
             // сам сторож опаздывает на столько же, а процесс за это время почти не
             // тратил процессора — писать миллионы миллисекунд в отчёт не нужно.
-            if (ownLate >= SleepJump && cpu < TimeSpan.FromSeconds(5))
+            if (IsSleepJump(ownLate, cpu))
                 continue;
 
             var where = sectionBefore == section ? $"раздел «{section}»" : $"раздел «{sectionBefore}» → «{section}»";
@@ -171,6 +174,19 @@ internal static class UiStallWatch
                 + (stack is null ? string.Empty : "; " + stack));
         }
     }
+
+    /// <summary>
+    /// Обновляет максимальное опоздание самого сторожа по длительности одного шага ожидания <c>Wait(1 с)</c>.
+    /// </summary>
+    internal static TimeSpan CombineOwnLate(TimeSpan currentOwnLate, TimeSpan waitElapsed)
+    {
+        var over = waitElapsed - TimeSpan.FromSeconds(1);
+        return over > currentOwnLate ? over : currentOwnLate;
+    }
+
+    /// <summary>Похоже ли ожидание на сон/гибернацию всей машины, а не подвисание окна.</summary>
+    internal static bool IsSleepJump(TimeSpan ownLate, TimeSpan cpu) =>
+        ownLate >= SleepJump && cpu < TimeSpan.FromSeconds(5);
 
     private static TimeSpan ProcessCpuTime(IntPtr process) =>
         GetProcessTimes(process, out _, out _, out long kernel, out long user)
