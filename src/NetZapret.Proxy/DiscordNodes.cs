@@ -1,6 +1,9 @@
 using System.Diagnostics;
 using System.Net;
+using System.Net.Security;
 using System.Net.Sockets;
+using System.Security.Authentication;
+using System.Security.Cryptography.X509Certificates;
 using System.Text;
 using NetZapret.Core;
 using NetZapret.Core.Services;
@@ -11,6 +14,7 @@ namespace NetZapret.Proxy;
 public enum DiscordPartKind
 {
     Updates,
+    UpdateDownload,
     Main,
     Gateway,
     Cdn,
@@ -68,19 +72,43 @@ public sealed record DiscordTargetResult
     /// <summary>Хост и порт взяты из реального звонка в журнале <c>renderer_js.log</c> (а не синтетические).</summary>
     public bool FromLog { get; init; }
 
+    /// <summary>
+    /// TLS-рукопожатие (<c>ServerHello</c>) прошло, но реальная загрузка HTTPS-ответа замерла или оборвалась
+    /// после рукопожатия (например, заморозка ТСПУ на 5–16 КБ, отчёт NZ-2DCFFF, 13.12).
+    /// </summary>
+    public bool HttpStalled { get; init; }
+
+    /// <summary>Сколько различных IPv4-адресов из DNS проверено для этого имени (1+, если имя разрешилось).</summary>
+    public int PoolTotal { get; init; }
+
+    /// <summary>Сколько адресов пула DNS ответили на TCP/TLS.</summary>
+    public int PoolHealthy { get; init; }
+
+    /// <summary>Адреса пула DNS, на которых TCP не встал даже мимо десинка (частичная блокировка по IP).</summary>
+    public IReadOnlyList<string> PoolBlockedByIp { get; init; } = [];
+
+    /// <summary>HTTP-путь, использованный для проверки потока (для повтора в пробном <c>RecipeTrial</c>).</summary>
+    public string? HttpProbePath { get; init; }
+
+    /// <summary>Заголовок <c>Range</c>, использованный для проверки потока (если задан).</summary>
+    public string? HttpProbeRange { get; init; }
+
     public bool Measured => Address is not null && !Tunnelled && Tries > 0;
 
-    /// <summary>Цель считается рабочей по TCP/TLS, если хотя бы одна попытка дошла до ответа TLS.</summary>
-    public bool Healthy => Measured && TlsOk > 0;
+    /// <summary>Первый адрес ответил по TLS, но часть остальных адресов этого имени из DNS закрыта по IP.</summary>
+    public bool PartialIpBlock => Measured && TlsOk > 0 && !HttpStalled && PoolBlockedByIp.Count > 0;
+
+    /// <summary>Цель считается рабочей по TCP/TLS, если прошёл TLS, поток HTTPS не замер и пул DNS не закрыт частично по IP.</summary>
+    public bool Healthy => Measured && TlsOk > 0 && !HttpStalled && PoolBlockedByIp.Count == 0;
 
     /// <summary>TCP через десинк не встал, а мимо десинка встал — мешает подделка SYN.</summary>
     public bool BlockedBySynDesync => Measured && TcpOk == 0 && AsideTcpOk == true;
 
-    /// <summary>TCP не встал даже мимо десинка — провайдер закрыл адрес/порт по IP.</summary>
-    public bool BlockedByIp => Measured && TcpOk == 0 && AsideTcpOk == false;
+    /// <summary>TCP не встал даже мимо десинка (или часть пула DNS закрыта по IP).</summary>
+    public bool BlockedByIp => Measured && ((TcpOk == 0 && AsideTcpOk == false) || PartialIpBlock);
 
-    /// <summary>TCP встал, а TLS-рукопожатие не прошло — нужен другой TCP-рецепт.</summary>
-    public bool TlsBlocked => Measured && TcpOk > 0 && TlsOk == 0;
+    /// <summary>TCP встал, а TLS-рукопожатие или загрузка после TLS не прошли — нужен другой TCP-рецепт.</summary>
+    public bool TlsBlocked => Measured && ((TcpOk > 0 && TlsOk == 0) || HttpStalled);
 }
 
 /// <summary>Факты из журнала самого клиента Discord (<c>renderer_js.log</c>).</summary>
@@ -176,6 +204,8 @@ public sealed record DiscordProbeReport
                         ? "не разрешилось по DNS"
                         : $"({t.Address}) TCP {t.TcpOk}/{t.Tries}, TLS {t.TlsOk}/{t.Tries}"
                           + (t.BestTlsMs is { } ms ? $" ({ms} мс)" : string.Empty)
+                          + (t.HttpStalled ? ", HTTP заморозка" : string.Empty)
+                          + (t.PartialIpBlock ? $", пул {t.PoolHealthy}/{t.PoolTotal} (закрыты: {string.Join(", ", t.PoolBlockedByIp)})" : string.Empty)
                           + (t.AsideTcpOk is { } asideOk ? $", мимо десинка TCP {(asideOk ? "ок" : "нет")}" : string.Empty)
                           + (t.QuicTries > 0 ? $", QUIC {t.QuicOk}/{t.QuicTries}" : string.Empty)
                           + (t.Detail.Length > 0 ? $" — {t.Detail}" : string.Empty);
@@ -216,9 +246,22 @@ public static class DiscordNodes
 {
     public const int TcpTries = 2;
     public const int QuicTries = 3;
+    public const int MaxPoolAddresses = 5;
+
+    /// <summary>Путь манифеста обновлений Discord (~12,5 КБ) — проверяет и реальный ответ, и отсутствие заморозки после TLS.</summary>
+    public const string UpdatesManifestPath = "/distributions/app/manifests/latest?channel=stable&platform=win&arch=x64";
+
+    /// <summary>Хост раздачи файлов обновлений Discord (Google Edge Cache, указан внутри манифеста).</summary>
+    public const string UpdateDownloadHost = "stable.dl2.discordapp.net";
+
+    /// <summary>Диапазон байт для пробы скачивания файла обновления (24 КБ — выше порога 5–16 КБ заморозки ТСПУ).</summary>
+    public const string UpdateDownloadRange = "bytes=0-24575";
 
     private static readonly TimeSpan ConnectTimeout = TimeSpan.FromSeconds(3);
     private static readonly TimeSpan QuicTimeout = TimeSpan.FromSeconds(3);
+    private static readonly TimeSpan HttpStallWindow = TimeSpan.FromSeconds(3);
+    private const int HttpEnoughBodyBytes = 16 * 1024;
+    private const int HttpMaxReadBytes = 24 * 1024;
 
     public sealed record TargetSpec(
         DiscordPartKind Kind,
@@ -228,12 +271,14 @@ public static class DiscordNodes
         int Port,
         bool MeasureQuic = false,
         string? FallbackDnsHost = null,
-        bool FromLog = false);
+        bool FromLog = false,
+        string? HttpPath = null);
 
     public static IReadOnlyList<TargetSpec> Specs { get; } =
     [
-        new(DiscordPartKind.Updates, "Обновления", "updates.discord.com", "updates.discord.com", 443),
-        new(DiscordPartKind.Main, "Сайт и API", "discord.com", "discord.com", 443),
+        new(DiscordPartKind.Updates, "Обновления", "updates.discord.com", "updates.discord.com", 443, HttpPath: UpdatesManifestPath),
+        new(DiscordPartKind.UpdateDownload, "Файлы обновлений", UpdateDownloadHost, UpdateDownloadHost, 443, HttpPath: "/"),
+        new(DiscordPartKind.Main, "Сайт и API", "discord.com", "discord.com", 443, HttpPath: "/login"),
         new(DiscordPartKind.Gateway, "Шлюз переписки", "gateway.discord.gg", "gateway.discord.gg", 443),
         new(DiscordPartKind.Cdn, "CDN (аватарки, ассеты)", "cdn.discordapp.com", "cdn.discordapp.com", 443, MeasureQuic: true),
         new(DiscordPartKind.Media, "Медиа и вложения", "media.discordapp.net", "media.discordapp.net", 443, MeasureQuic: true),
@@ -275,7 +320,13 @@ public static class DiscordNodes
         // не должна уходить в TUN, иначе sing-box переоткроет её со своего порта.
         using var adapter = ProbePorts.Through(PhysicalNetwork.Interface());
 
-        var targetTasks = specs.Select(spec => MeasureTargetAsync(spec, aside, cancellationToken)).ToArray();
+        // Манифест обновлений отдаёт свежую ссылку на stable.dl2.discordapp.net — если успеет
+        // прийти за 2 с, цель «Файлы обновлений» проверит 24 КБ реального файла (Range), иначе GET /.
+        var manifestPathReady = new TaskCompletionSource<string?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        bool effectiveAside = desync && aside;
+
+        var targetTasks = specs.Select(spec =>
+            MeasureTargetAsync(spec, desync, effectiveAside, manifestPathReady, cancellationToken)).ToArray();
         Task<VoiceUdpResult>? udpTask = log.LatestEndpoint is { } ep
             ? DiscordVoiceProbe.ProbeUdpAsync(ep.Address, ep.Port, cancellationToken)
             : null;
@@ -356,6 +407,271 @@ public static class DiscordNodes
         {
             return (tcpOk, false, tcpMs, (int)sw.ElapsedMilliseconds, $"обрыв ({ex.GetBaseException().GetType().Name})");
         }
+    }
+
+    /// <summary>
+    /// Реальная проба HTTPS GET на конкретный IP и порт: ловит заморозку или обрыв потока после TLS
+    /// (на Ростелекоме в NZ-2DCFFF поток замирал на 5 476 Б при успешном ServerHello).
+    /// </summary>
+    public static async Task<(bool Ok, int Bytes, string? Body, string Detail)> ProbeHttpsAsync(
+        IPAddress address,
+        int port,
+        string sni,
+        string path,
+        TimeSpan connectTimeout,
+        CancellationToken cancellationToken,
+        string? rangeHeader = null,
+        int maxBytes = HttpMaxReadBytes,
+        bool captureBody = false)
+    {
+        int total = 0;
+
+        try
+        {
+            using var client = ProbePorts.Client(address.AddressFamily);
+            using (var connectLimit = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken))
+            {
+                connectLimit.CancelAfter(connectTimeout);
+                await client.ConnectAsync(address, port, connectLimit.Token).ConfigureAwait(false);
+            }
+
+            using var ssl = new SslStream(client.GetStream(), leaveInnerStreamOpen: false);
+            using (var tlsLimit = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken))
+            {
+                tlsLimit.CancelAfter(connectTimeout);
+                await ssl.AuthenticateAsClientAsync(new SslClientAuthenticationOptions
+                {
+                    TargetHost = sni,
+                    CertificateRevocationCheckMode = X509RevocationMode.NoCheck,
+                }, tlsLimit.Token).ConfigureAwait(false);
+            }
+
+            var reqBuilder = new StringBuilder(256);
+            reqBuilder.Append("GET ").Append(path).Append(" HTTP/1.1\r\n");
+            reqBuilder.Append("Host: ").Append(sni).Append("\r\n");
+            reqBuilder.Append("User-Agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64)\r\n");
+            reqBuilder.Append("Accept: */*\r\n");
+            reqBuilder.Append("Accept-Encoding: identity\r\n");
+            if (!string.IsNullOrWhiteSpace(rangeHeader))
+                reqBuilder.Append("Range: ").Append(rangeHeader).Append("\r\n");
+            reqBuilder.Append("Connection: close\r\n\r\n");
+
+            var reqBytes = Encoding.ASCII.GetBytes(reqBuilder.ToString());
+            using (var writeLimit = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken))
+            {
+                writeLimit.CancelAfter(HttpStallWindow);
+                await ssl.WriteAsync(reqBytes, writeLimit.Token).ConfigureAwait(false);
+            }
+
+            var buffer = new byte[8 * 1024];
+            var headerAcc = new MemoryStream(2048);
+            var bodyAcc = captureBody ? new MemoryStream(Math.Min(maxBytes, 16 * 1024)) : null;
+
+            bool headersParsed = false;
+            int status = 0;
+            int headerLen = 0;
+            long? contentLength = null;
+            bool chunked = false;
+            int bodyBytes = 0;
+            var tail = new byte[5];
+            int tailLen = 0;
+
+            while (bodyBytes < maxBytes)
+            {
+                using var readLimit = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+                readLimit.CancelAfter(HttpStallWindow);
+
+                int read;
+                try
+                {
+                    read = await ssl.ReadAsync(buffer, readLimit.Token).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+                {
+                    return (false, total, null, $"поток замер на {total} Б после TLS");
+                }
+
+                if (read == 0)
+                    break;
+
+                total += read;
+
+                if (!headersParsed)
+                {
+                    int toHeader = (int)Math.Min(read, 16 * 1024 - headerAcc.Length);
+                    if (toHeader > 0)
+                        headerAcc.Write(buffer, 0, toHeader);
+
+                    var raw = headerAcc.GetBuffer();
+                    int rawLen = (int)headerAcc.Length;
+                    int endIdx = FindHeaderEnd(raw.AsSpan(0, rawLen));
+                    if (endIdx < 0)
+                    {
+                        if (rawLen >= 16 * 1024)
+                            return (false, total, null, "некорректные заголовки HTTP после TLS");
+                        continue;
+                    }
+
+                    headersParsed = true;
+                    headerLen = endIdx;
+                    ParseHttpHeaders(raw.AsSpan(0, headerLen), out status, out contentLength, out chunked);
+
+                    int bodyInAcc = rawLen - headerLen;
+                    if (bodyInAcc > 0)
+                    {
+                        bodyBytes += bodyInAcc;
+                        UpdateTail(raw.AsSpan(headerLen, bodyInAcc), tail, ref tailLen);
+                        if (bodyAcc is not null)
+                        {
+                            int keep = Math.Min(bodyInAcc, maxBytes - (int)bodyAcc.Length);
+                            if (keep > 0)
+                                bodyAcc.Write(raw, headerLen, keep);
+                        }
+                    }
+                }
+                else
+                {
+                    bodyBytes += read;
+                    UpdateTail(buffer.AsSpan(0, read), tail, ref tailLen);
+                    if (bodyAcc is not null && bodyAcc.Length < maxBytes)
+                    {
+                        int keep = Math.Min(read, maxBytes - (int)bodyAcc.Length);
+                        if (keep > 0)
+                            bodyAcc.Write(buffer, 0, keep);
+                    }
+                }
+
+                if (headersParsed && IsHttpResponseComplete(status, contentLength, chunked, bodyBytes, tail, tailLen))
+                {
+                    var text = bodyAcc is not null ? Encoding.UTF8.GetString(bodyAcc.GetBuffer(), 0, (int)bodyAcc.Length) : null;
+                    return (true, total, text, $"HTTP {status}, {total} Б");
+                }
+            }
+
+            if (headersParsed && status is >= 200 and < 600)
+            {
+                bool completeOnEof = contentLength is null || bodyBytes >= contentLength.Value || bodyBytes >= HttpEnoughBodyBytes;
+                if (completeOnEof)
+                {
+                    var text = bodyAcc is not null ? Encoding.UTF8.GetString(bodyAcc.GetBuffer(), 0, (int)bodyAcc.Length) : null;
+                    return (true, total, text, $"HTTP {status}, {total} Б");
+                }
+
+                return (false, total, null, $"обрыв после TLS на {bodyBytes} из {contentLength} Б");
+            }
+
+            return (false, total, null, total == 0 ? "пустой ответ после TLS" : $"обрыв после TLS ({total} Б)");
+        }
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+        {
+            return (false, total, null, total > 0 ? $"поток замер на {total} Б после TLS" : "таймаут HTTPS");
+        }
+        catch (AuthenticationException ex)
+        {
+            return (false, total, null, $"ошибка сертификата/TLS ({ex.Message})");
+        }
+        catch (Exception ex) when (ex is IOException or SocketException)
+        {
+            return (false, total, null, total > 0 ? $"обрыв после TLS на {total} Б" : $"обрыв HTTPS ({ex.GetBaseException().GetType().Name})");
+        }
+    }
+
+    /// <summary>Извлекает путь файла обновлений на <c>stable.dl2.discordapp.net</c> из JSON-манифеста.</summary>
+    internal static string? TryExtractManifestDownloadPath(string? manifestBody)
+    {
+        if (string.IsNullOrWhiteSpace(manifestBody))
+            return null;
+
+        const string prefix = "https://" + UpdateDownloadHost + "/";
+        int idx = manifestBody.IndexOf(prefix, StringComparison.OrdinalIgnoreCase);
+        if (idx < 0)
+            return null;
+
+        int pathStart = idx + prefix.Length - 1; // включая ведущий '/'
+        int end = manifestBody.IndexOfAny(['"', '\'', '\\', ' ', '\r', '\n'], pathStart);
+        if (end <= pathStart)
+            return null;
+
+        var path = manifestBody[pathStart..end];
+        return path.Length > 1 && path.Length <= 512 ? path : null;
+    }
+
+    private static int FindHeaderEnd(ReadOnlySpan<byte> data)
+    {
+        for (int i = 0; i <= data.Length - 4; i++)
+        {
+            if (data[i] == '\r' && data[i + 1] == '\n' && data[i + 2] == '\r' && data[i + 3] == '\n')
+                return i + 4;
+        }
+
+        return -1;
+    }
+
+    private static void ParseHttpHeaders(ReadOnlySpan<byte> headerBytes, out int status, out long? contentLength, out bool chunked)
+    {
+        status = 0;
+        contentLength = null;
+        chunked = false;
+
+        var text = Encoding.ASCII.GetString(headerBytes);
+        var lines = text.Split("\r\n", StringSplitOptions.RemoveEmptyEntries);
+        if (lines.Length == 0)
+            return;
+
+        var parts = lines[0].Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        if (parts.Length >= 2 && parts[0].StartsWith("HTTP/", StringComparison.OrdinalIgnoreCase))
+            int.TryParse(parts[1], out status);
+
+        for (int i = 1; i < lines.Length; i++)
+        {
+            var line = lines[i];
+            int colon = line.IndexOf(':');
+            if (colon <= 0)
+                continue;
+
+            var name = line[..colon].Trim();
+            var value = line[(colon + 1)..].Trim();
+
+            if (name.Equals("Content-Length", StringComparison.OrdinalIgnoreCase) && long.TryParse(value, out long cl) && cl >= 0)
+                contentLength = cl;
+            else if (name.Equals("Transfer-Encoding", StringComparison.OrdinalIgnoreCase)
+                     && value.Contains("chunked", StringComparison.OrdinalIgnoreCase))
+                chunked = true;
+        }
+    }
+
+    private static void UpdateTail(ReadOnlySpan<byte> chunk, byte[] tail, ref int tailLen)
+    {
+        if (chunk.Length >= tail.Length)
+        {
+            chunk[^tail.Length..].CopyTo(tail);
+            tailLen = tail.Length;
+            return;
+        }
+
+        int keepOld = Math.Min(tailLen, tail.Length - chunk.Length);
+        if (keepOld > 0)
+            Buffer.BlockCopy(tail, tailLen - keepOld, tail, 0, keepOld);
+        chunk.CopyTo(tail.AsSpan(keepOld));
+        tailLen = keepOld + chunk.Length;
+    }
+
+    private static bool IsHttpResponseComplete(int status, long? contentLength, bool chunked, int bodyBytes, byte[] tail, int tailLen)
+    {
+        if (status is < 200 or >= 600)
+            return false;
+
+        if (contentLength is { } len && bodyBytes >= len)
+            return true;
+
+        if (bodyBytes >= HttpEnoughBodyBytes)
+            return true;
+
+        if (chunked && tailLen == 5
+            && tail[0] == '0' && tail[1] == '\r' && tail[2] == '\n' && tail[3] == '\r' && tail[4] == '\n')
+            return true;
+
+        return false;
     }
 
     /// <summary>Выделяет из чужих строк <c>hosts</c> те, которые попадают в зоны Discord.</summary>
@@ -445,15 +761,17 @@ public static class DiscordNodes
         {
             try
             {
+                // Читаем журнал построчно целиком (как DiscordVoiceLearn.Report): на 7-мегабайтном
+                // renderer_js.log обрезка по хвосту 512 КБ теряла звонки 6-часовой давности (NZ-2DCFFF, 13.12).
+                // Ошибки update-failure считаем только в последних 512 КБ, чтобы не тащить старые сбои.
                 using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
-                const long tailBytes = 512 * 1024;
-                if (stream.Length > tailBytes)
-                    stream.Seek(-tailBytes, SeekOrigin.End);
+                const long updateTailBytes = 512 * 1024;
+                long updateCutoff = Math.Max(0, stream.Length - updateTailBytes);
 
                 using var reader = new StreamReader(stream, Encoding.UTF8);
                 while (reader.ReadLine() is { } line)
                 {
-                    if (line.Contains("update-failure", StringComparison.OrdinalIgnoreCase))
+                    if (stream.Position >= updateCutoff && line.Contains("update-failure", StringComparison.OrdinalIgnoreCase))
                         updateFailures++;
 
                     bool isConn = line.Contains("Creating connection to ", StringComparison.Ordinal);
@@ -511,25 +829,30 @@ public static class DiscordNodes
 
     private static async Task<DiscordTargetResult> MeasureTargetAsync(
         TargetSpec spec,
-        bool aside,
+        bool desync,
+        bool effectiveAside,
+        TaskCompletionSource<string?> manifestPathReady,
         CancellationToken cancellationToken)
     {
         var dnsHost = spec.DnsHost;
         var sni = spec.Sni;
         bool fromLog = spec.FromLog;
-        IPAddress? address = await ResolveIpv4Async(dnsHost, cancellationToken).ConfigureAwait(false);
+        var addresses = await ResolveIpv4AllAsync(dnsHost, cancellationToken).ConfigureAwait(false);
 
         // Старый региональный хост из журнала мог уже исчезнуть из DNS — откатываемся на discord.media.
-        if (address is null && !string.IsNullOrEmpty(spec.FallbackDnsHost))
+        if (addresses.Count == 0 && !string.IsNullOrEmpty(spec.FallbackDnsHost))
         {
             dnsHost = spec.FallbackDnsHost;
             sni = DiscordVoiceProbe.ControlSni;
             fromLog = false;
-            address = await ResolveIpv4Async(dnsHost, cancellationToken).ConfigureAwait(false);
+            addresses = await ResolveIpv4AllAsync(dnsHost, cancellationToken).ConfigureAwait(false);
         }
 
-        if (address is null)
+        if (addresses.Count == 0)
         {
+            if (spec.Kind == DiscordPartKind.Updates)
+                manifestPathReady.TrySetResult(null);
+
             return new DiscordTargetResult
             {
                 Kind = spec.Kind,
@@ -542,8 +865,12 @@ public static class DiscordNodes
             };
         }
 
-        if (TunnelHealth.IsFakeIp(address))
+        var fakeIp = addresses.FirstOrDefault(a => TunnelHealth.IsFakeIp(a));
+        if (fakeIp is not null)
         {
+            if (spec.Kind == DiscordPartKind.Updates)
+                manifestPathReady.TrySetResult(null);
+
             return new DiscordTargetResult
             {
                 Kind = spec.Kind,
@@ -551,13 +878,14 @@ public static class DiscordNodes
                 DnsHost = dnsHost,
                 Sni = sni,
                 Port = spec.Port,
-                Address = address.ToString(),
+                Address = fakeIp.ToString(),
                 Tunnelled = true,
                 FromLog = fromLog,
                 Detail = fromLog ? $"{sni} — идёт через VPN" : "идёт через VPN — десинк не участвует",
             };
         }
 
+        var primary = addresses[0];
         int tcpOk = 0, tlsOk = 0;
         int? bestTcp = null, bestTls = null;
         string lastDetail = string.Empty;
@@ -566,7 +894,7 @@ public static class DiscordNodes
         {
             cancellationToken.ThrowIfCancellationRequested();
 
-            var probe = await ProbeTcpTlsAsync(address, spec.Port, sni, ConnectTimeout, cancellationToken).ConfigureAwait(false);
+            var probe = await ProbeTcpTlsAsync(primary, spec.Port, sni, ConnectTimeout, cancellationToken).ConfigureAwait(false);
             lastDetail = probe.Detail;
 
             if (probe.TcpOk)
@@ -586,10 +914,117 @@ public static class DiscordNodes
 
         // Если через десинк TCP не встал ни разу — проверяем один раз мимо десинка (порты пробы),
         // чтобы отличить глушение SYN секцией IP fallback (№52) от закрытия адреса провайдером.
+        // Когда winws2 не запущен (desync == false), проба мимо десинка бессмысленна (NZ-2DCFFF, 22:16:34).
         bool? asideTcpOk = null;
-        if (tcpOk == 0 && aside)
+        if (tcpOk == 0 && effectiveAside)
         {
-            asideTcpOk = await ProbeTcpConnectAsideAsync(address, spec.Port, cancellationToken).ConfigureAwait(false);
+            asideTcpOk = await ProbeTcpConnectAsideAsync(primary, spec.Port, cancellationToken).ConfigureAwait(false);
+        }
+
+        // 1. Проверка HTTPS-ответа после TLS: ловит заморозку потока на 5–16 КБ (NZ-2DCFFF, 13.12).
+        bool httpStalled = false;
+        string? httpDetail = null;
+        string? usedHttpPath = spec.HttpPath;
+        string? usedHttpRange = null;
+
+        if (tlsOk > 0 && !string.IsNullOrEmpty(spec.HttpPath))
+        {
+            if (spec.Kind == DiscordPartKind.UpdateDownload)
+            {
+                // Ждём до 2 с живой путь к файлу обновлений из манифеста updates.discord.com.
+                string? livePath = null;
+                try
+                {
+                    using var waitLimit = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+                    waitLimit.CancelAfter(TimeSpan.FromSeconds(2));
+                    livePath = await manifestPathReady.Task.WaitAsync(waitLimit.Token).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+                {
+                }
+
+                if (!string.IsNullOrEmpty(livePath))
+                {
+                    usedHttpPath = livePath;
+                    usedHttpRange = UpdateDownloadRange;
+                }
+            }
+
+            bool wantManifestBody = spec.Kind == DiscordPartKind.Updates;
+            bool httpOk = false;
+            string? capturedBody = null;
+
+            for (int attempt = 0; attempt < 2 && !httpOk; attempt++)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                var res = await ProbeHttpsAsync(
+                    primary,
+                    spec.Port,
+                    sni,
+                    usedHttpPath!,
+                    ConnectTimeout,
+                    cancellationToken,
+                    rangeHeader: usedHttpRange,
+                    captureBody: wantManifestBody).ConfigureAwait(false);
+
+                httpOk = res.Ok;
+                httpDetail = res.Detail;
+                if (res.Ok)
+                    capturedBody = res.Body;
+            }
+
+            if (wantManifestBody)
+                manifestPathReady.TrySetResult(TryExtractManifestDownloadPath(capturedBody));
+
+            if (!httpOk)
+                httpStalled = true;
+        }
+        else if (spec.Kind == DiscordPartKind.Updates)
+        {
+            manifestPathReady.TrySetResult(null);
+        }
+
+        // 2. Проверка остальных IP пула DNS (до 5 адресов): на Ростелекоме у cdn.discordapp.com
+        //    часть адресов закрыта по IP (162.159.130.233), а часть открыта (162.159.133.233) —
+        //    проба одного случайного адреса зависела от рулетки DNS (отчёт NZ-2DCFFF, 13.12).
+        int poolTotal = addresses.Count;
+        int poolHealthy = tlsOk > 0 && !httpStalled ? 1 : 0;
+        var poolBlockedByIp = new List<string>();
+
+        if (tlsOk > 0 && !httpStalled && addresses.Count > 1 && !fromLog)
+        {
+            var extraResults = await Task.WhenAll(addresses.Skip(1).Select(async extraIp =>
+            {
+                var first = await ProbeTcpTlsAsync(extraIp, spec.Port, sni, ConnectTimeout, cancellationToken).ConfigureAwait(false);
+                if (first.TlsOk)
+                    return (Ip: extraIp, Healthy: true, BlockedByIp: false);
+
+                if (first.TcpOk)
+                    return (Ip: extraIp, Healthy: false, BlockedByIp: false);
+
+                // Второй раз, чтобы не принять разовую потерю пакета за блок по IP.
+                var second = await ProbeTcpTlsAsync(extraIp, spec.Port, sni, ConnectTimeout, cancellationToken).ConfigureAwait(false);
+                if (second.TlsOk)
+                    return (Ip: extraIp, Healthy: true, BlockedByIp: false);
+                if (second.TcpOk)
+                    return (Ip: extraIp, Healthy: false, BlockedByIp: false);
+
+                if (effectiveAside)
+                {
+                    bool asideOk = await ProbeTcpConnectAsideAsync(extraIp, spec.Port, cancellationToken).ConfigureAwait(false);
+                    return (Ip: extraIp, Healthy: false, BlockedByIp: !asideOk);
+                }
+
+                return (Ip: extraIp, Healthy: false, BlockedByIp: !desync);
+            })).ConfigureAwait(false);
+
+            foreach (var r in extraResults)
+            {
+                if (r.Healthy)
+                    poolHealthy++;
+                else if (r.BlockedByIp)
+                    poolBlockedByIp.Add(r.Ip.ToString());
+            }
         }
 
         int quicOk = 0, quicTries = 0;
@@ -599,7 +1034,7 @@ public static class DiscordNodes
             {
                 cancellationToken.ThrowIfCancellationRequested();
 
-                if (await QuicProbe.AskAsync(address, sni, QuicTimeout, cancellationToken).ConfigureAwait(false) is not { } quic)
+                if (await QuicProbe.AskAsync(primary, sni, QuicTimeout, cancellationToken).ConfigureAwait(false) is not { } quic)
                     break;
 
                 quicTries++;
@@ -608,13 +1043,33 @@ public static class DiscordNodes
             }
         }
 
-        var coreDetail = tlsOk > 0
-            ? $"отвечает ({bestTls} мс)"
-            : asideTcpOk == true
-                ? "TCP закрыт под десинком, мимо десинка открыт (мешает IP fallback)"
-                : asideTcpOk == false
-                    ? "TCP закрыт и мимо десинка (блок по адресу/порту)"
-                    : lastDetail;
+        string coreDetail;
+        if (httpStalled)
+        {
+            coreDetail = $"TLS ок ({bestTls} мс), но {httpDetail ?? "поток замер после TLS"}";
+        }
+        else if (poolBlockedByIp.Count > 0)
+        {
+            var sample = string.Join(", ", poolBlockedByIp.Take(2))
+                + (poolBlockedByIp.Count > 2 ? $" и ещё {poolBlockedByIp.Count - 2}" : string.Empty);
+            coreDetail = $"часть адресов закрыта по IP (ответили {poolHealthy} из {poolTotal}, закрыт {sample})";
+        }
+        else if (tlsOk > 0)
+        {
+            coreDetail = $"отвечает ({bestTls} мс)";
+        }
+        else if (desync && asideTcpOk == true)
+        {
+            coreDetail = "TCP закрыт под десинком, мимо десинка открыт (мешает IP fallback)";
+        }
+        else if (asideTcpOk == false)
+        {
+            coreDetail = "TCP закрыт и мимо десинка (блок по адресу/порту)";
+        }
+        else
+        {
+            coreDetail = lastDetail;
+        }
 
         return new DiscordTargetResult
         {
@@ -623,7 +1078,7 @@ public static class DiscordNodes
             DnsHost = dnsHost,
             Sni = sni,
             Port = spec.Port,
-            Address = address.ToString(),
+            Address = primary.ToString(),
             Tries = TcpTries,
             TcpOk = tcpOk,
             TlsOk = tlsOk,
@@ -633,20 +1088,28 @@ public static class DiscordNodes
             QuicTries = quicTries,
             QuicOk = quicOk,
             FromLog = fromLog,
+            HttpStalled = httpStalled,
+            PoolTotal = poolTotal,
+            PoolHealthy = poolHealthy,
+            PoolBlockedByIp = poolBlockedByIp,
+            HttpProbePath = usedHttpPath,
+            HttpProbeRange = usedHttpRange,
             Detail = fromLog ? $"{sni} — {coreDetail}" : coreDetail,
         };
     }
 
-    private static async Task<IPAddress?> ResolveIpv4Async(string host, CancellationToken cancellationToken)
+    private static async Task<IReadOnlyList<IPAddress>> ResolveIpv4AllAsync(string host, CancellationToken cancellationToken)
     {
         try
         {
             return (await Dns.GetHostAddressesAsync(host, AddressFamily.InterNetwork, cancellationToken).ConfigureAwait(false))
-                .FirstOrDefault();
+                .Distinct()
+                .Take(MaxPoolAddresses)
+                .ToList();
         }
         catch (Exception ex) when (ex is SocketException or ArgumentException)
         {
-            return null;
+            return [];
         }
     }
 

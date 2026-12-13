@@ -48,6 +48,8 @@ public sealed record DiscordTrialResults
 {
     public DiscordRecipePick? Updates { get; init; }
 
+    public bool UpdatesIncludeDownload { get; init; }
+
     public DiscordRecipePick? Main { get; init; }
 
     public DiscordRecipePick? Images { get; init; }
@@ -265,6 +267,7 @@ public static class DiscordTuner
         }
 
         var updates = Target(report, DiscordPartKind.Updates);
+        var updateDownload = Target(report, DiscordPartKind.UpdateDownload);
         var main = Target(report, DiscordPartKind.Main);
         var gateway = Target(report, DiscordPartKind.Gateway);
         var cdn = Target(report, DiscordPartKind.Cdn);
@@ -294,10 +297,11 @@ public static class DiscordTuner
                 On: true);
         }
 
-        // 2. TCP-часть: Обновления (updates.discord.com).
+        // 2. TCP-часть: Обновления (updates.discord.com и файлы раздачи stable.dl2.discordapp.net).
+        var updatesTargets = new[] { updates, updateDownload }.OfType<DiscordTargetResult>().ToList();
         string? updatesRecipeId = ResolveTcpGroup(
             what: "Обновления",
-            targets: updates is null ? [] : [updates],
+            targets: updatesTargets,
             pick: tr.Updates,
             servicePins: tr.ServicePins,
             appliedPins: appliedPins,
@@ -307,6 +311,10 @@ public static class DiscordTuner
                 : null,
             Say,
             ref nothingLeft);
+        bool updatesIncludeDownload = !string.IsNullOrWhiteSpace(updatesRecipeId)
+            && (tr.Updates?.Found == true
+                ? tr.UpdatesIncludeDownload
+                : ctx.CurrentTune?.UpdatesIncludeDownload ?? (updateDownload is { Measured: true, Healthy: false }));
 
         // 3. TCP-часть: Сайт, API и шлюз переписки (discord.com, gateway.discord.gg).
         string? mainRecipeId = ResolveTcpGroup(
@@ -484,8 +492,9 @@ public static class DiscordTuner
         else if (udpSilent || logVoiceBad || userVoiceAsk)
         {
             voiceIpFallback = true;
-            var currentBlob = ctx.CurrentTune?.VoiceFakeBlob ?? ctx.CurrentVoiceBlob;
-            var nextBlob = PickNextVoiceBlob(currentBlob, ctx.AvailableVoiceBlobs, out bool exhausted);
+            bool fromCurrentTune = !string.IsNullOrWhiteSpace(ctx.CurrentTune?.VoiceFakeBlob);
+            var currentBlob = fromCurrentTune ? ctx.CurrentTune!.VoiceFakeBlob : ctx.CurrentVoiceBlob;
+            var nextBlob = PickNextVoiceBlob(currentBlob, ctx.AvailableVoiceBlobs, out bool exhausted, fromCurrentTune);
 
             if (exhausted)
             {
@@ -563,6 +572,7 @@ public static class DiscordTuner
         {
             MainRecipeId = mainRecipeId,
             UpdatesRecipeId = updatesRecipeId,
+            UpdatesIncludeDownload = updatesIncludeDownload,
             ImagesRecipeId = imagesRecipeId,
             ImagesIncludeCdn = imagesIncludeCdn,
             VoiceControlRecipeId = voiceControlRecipeId,
@@ -620,10 +630,17 @@ public static class DiscordTuner
     }
 
     /// <summary>Выбирает следующую подделку голоса из лестницы доступных на диске файлов.</summary>
+    /// <remarks>
+    /// При первом запуске автонастройки (<paramref name="fromCurrentTune"/> = <c>false</c>)
+    /// берём первый отличный от текущего вариант с начала лестницы (<c>stun2.bin</c>), чтобы
+    /// штатный <c>stun.bin</c> в секции «Discord voice (IP fallback)» пресета не перескакивал
+    /// сразу на конец лестницы (<c>quic_initial_vk_com.bin</c>, отчёт NZ-2DCFFF, 13.12).
+    /// </remarks>
     internal static string? PickNextVoiceBlob(
         string? currentBlob,
         IReadOnlyList<string> available,
-        out bool exhausted)
+        out bool exhausted,
+        bool fromCurrentTune = false)
     {
         exhausted = false;
         var ladder = VoiceBlobLadder
@@ -637,6 +654,13 @@ public static class DiscordTuner
             return ladder[0];
 
         var currentFile = Path.GetFileName(currentBlob.Trim());
+
+        if (!fromCurrentTune)
+        {
+            return ladder.FirstOrDefault(b => !string.Equals(b, currentFile, StringComparison.OrdinalIgnoreCase))
+                ?? ladder[0];
+        }
+
         int idx = ladder.FindIndex(b => string.Equals(b, currentFile, StringComparison.OrdinalIgnoreCase));
 
         if (idx < 0)
@@ -792,10 +816,21 @@ public static class DiscordTuner
             }
         }
 
-        // Все упавшие цели заблокированы по IP даже мимо десинка — рецепт TCP не поможет.
+        // Все упавшие цели заблокированы по IP (полностью или частично по пулу DNS) — рецепт TCP не поможет.
         if (failed.All(t => t.BlockedByIp))
         {
             nothingLeft = true;
+            if (failed.All(t => t.PartialIpBlock))
+            {
+                var blocked = failed
+                    .Select(t => $"{t.Sni} ({string.Join(", ", t.PoolBlockedByIp.Take(2))})")
+                    .ToList();
+                say(what, "часть адресов закрыта по IP",
+                    $"у {string.Join("; ", blocked)} часть адресов из DNS не отвечает по TCP — пин сервиса не применился; при зависаниях переведите часть в «Маршрутах» → Discord на «через VPN»",
+                    false, DiscordChoiceTone.Warn);
+                return currentRecipeId;
+            }
+
             var names = string.Join(", ", failed.Select(t => $"{t.Sni}:{t.Port}"));
             say(what, "закрыт по IP — нужен VPN",
                 $"TCP не встаёт даже мимо десинка ({names}); переведите часть в «Маршрутах» → Discord на «через VPN»",
@@ -812,9 +847,12 @@ public static class DiscordTuner
         }
 
         nothingLeft = true;
+        var stallNote = failed.Any(t => t.HttpStalled)
+            ? "поток замирает или рвётся после TLS-рукопожатия; "
+            : string.Empty;
         var triedNote = pick is { TriedCount: > 0 }
-            ? $"перебрано {pick.TriedCount} рецептов каталога — ни один не открыл; переведите часть в «Маршрутах» → Discord на «через VPN»"
-            : "десинк не открыл эту часть — переведите её в «Маршрутах» → Discord на «через VPN»";
+            ? $"{stallNote}перебрано {pick.TriedCount} рецептов каталога — ни один не открыл; переведите часть в «Маршрутах» → Discord на «через VPN»"
+            : $"{stallNote}десинк не открыл эту часть — переведите её в «Маршрутах» → Discord на «через VPN»";
         say(what, "десинк не пробил — нужен VPN", triedNote, false, DiscordChoiceTone.Danger);
         return null;
     }

@@ -55,9 +55,14 @@ public static class AddressSectionsOff
             var own = userRules.Entries.FirstOrDefault(e =>
                 e.Match == MatchKind.IpSet && e.Enabled && e.Matches(part.List));
 
+            // Для частей по адресам явный выбор «выключено» или «напрямую» (мимо VPN и десинка)
+            // гасит секцию пресета; иначе «напрямую» на ipset-discord.txt оставляло IP fallback
+            // включённым, что противоречило выбору пользователя (отчёт NZ-2DCFFF, 13.12).
             bool off = part.DesyncSectionOptIn
                 ? own is not { Off: false, Mode: RoutingMode.Desync }
-                : own is { Off: true } || own is null && part.DefaultOff;
+                : own is { Off: true }
+                  || own is { Off: false, Mode: RoutingMode.Direct }
+                  || own is null && part.DefaultOff;
 
             if (off)
                 result.Add(Path.GetFileName(part.List));

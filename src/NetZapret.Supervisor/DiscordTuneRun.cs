@@ -63,7 +63,7 @@ public static class DiscordTuneRun
 
         var report = await DiscordNodes.MeasureAsync(
             desync: winws is not null,
-            aside: winws is null or { KeepsProbesOut: true },
+            aside: winws is { KeepsProbesOut: true },
             presetName: settings.PresetName,
             cancellationToken: cancellationToken).ConfigureAwait(false);
 
@@ -139,7 +139,7 @@ public static class DiscordTuneRun
 
         var ipFallbackEntry = rules.FirstOrDefault(e =>
             e.Enabled && e.Match == MatchKind.IpSet && e.Matches("config/lists/ipset-discord.txt"));
-        bool ipFallbackUserOff = ipFallbackEntry is { Off: true };
+        bool ipFallbackUserOff = ipFallbackEntry is { Off: true } or { Mode: RoutingMode.Direct };
 
         // Учитываем ручную подмену в «Подделках секций» (FakeSwaps) для голосовой секции.
         string? swappedVoiceBlob = null;
@@ -177,6 +177,7 @@ public static class DiscordTuneRun
     private static readonly (string Host, string Label)[] ShieldCheckHosts =
     [
         ("updates.discord.com", "updates.discord.com"),
+        ("stable.dl2.discordapp.net", "stable.dl2.discordapp.net"),
         ("discord.com", "discord.com"),
         ("gateway.discord.gg", "gateway.discord.gg"),
         ("cdn.discordapp.com", "cdn.discordapp.com"),
@@ -700,7 +701,7 @@ public static class DiscordTuneRun
                 groups[key] = failed;
         }
 
-        Consider("updates", DiscordPartKind.Updates);
+        Consider("updates", DiscordPartKind.Updates, DiscordPartKind.UpdateDownload);
         Consider("main", DiscordPartKind.Main, DiscordPartKind.Gateway);
         Consider("images", DiscordPartKind.Cdn, DiscordPartKind.Media, DiscordPartKind.Images);
         if (DiscordTuner.NeedsVoiceControlFix(report, symptoms))
@@ -841,12 +842,15 @@ public static class DiscordTuneRun
                 solved[key] = new DiscordRecipePick(null, null, "ни один из проверенных рецептов не открыл", triedCount.GetValueOrDefault(key));
         }
 
+        bool updatesIncludeDownload = groups.TryGetValue("updates", out var updFailed)
+            && updFailed.Any(t => t.Kind == DiscordPartKind.UpdateDownload);
         bool imagesIncludeCdn = groups.TryGetValue("images", out var imgFailed)
             && imgFailed.Any(t => t.Kind == DiscordPartKind.Cdn);
 
         return new DiscordTrialResults
         {
             Updates = solved.GetValueOrDefault("updates"),
+            UpdatesIncludeDownload = updatesIncludeDownload,
             Main = solved.GetValueOrDefault("main"),
             Images = solved.GetValueOrDefault("images"),
             ImagesIncludeCdn = imagesIncludeCdn,
@@ -870,7 +874,26 @@ public static class DiscordTuneRun
         {
             var ip = IPAddress.Parse(item.Target.Address!);
             var res = await DiscordNodes.ProbeTcpTlsAsync(ip, item.Target.Port, item.Target.Sni, TrialTimeout, cancellationToken).ConfigureAwait(false);
-            return (item.Key, item.Target.Kind, Ok: res.TlsOk);
+            if (!res.TlsOk)
+                return (item.Key, item.Target.Kind, Ok: false);
+
+            // Если исходная цель замирала после TLS или имеет проверку HTTPS-потока (манифест/файл обновлений/сайт),
+            // принимаем только тот рецепт, с которым реально проходит тело ответа без заморозки (NZ-2DCFFF, 13.12).
+            if (item.Target.HttpStalled || !string.IsNullOrEmpty(item.Target.HttpProbePath))
+            {
+                var path = item.Target.HttpProbePath ?? "/";
+                var http = await DiscordNodes.ProbeHttpsAsync(
+                    ip,
+                    item.Target.Port,
+                    item.Target.Sni,
+                    path,
+                    TrialTimeout,
+                    cancellationToken,
+                    rangeHeader: item.Target.HttpProbeRange).ConfigureAwait(false);
+                return (item.Key, item.Target.Kind, Ok: http.Ok);
+            }
+
+            return (item.Key, item.Target.Kind, Ok: true);
         })).ConfigureAwait(false);
 
         var opened = new List<string>();
@@ -1054,8 +1077,10 @@ public static class DiscordTuneRun
 
             var failedAddresses = matchedHosts.Count > 0
                 ? candidate.FailedTargets
-                    .Select(t => t.Address)
-                    .OfType<string>()
+                    .SelectMany(t => t.PartialIpBlock
+                        ? t.PoolBlockedByIp
+                        : (t.Address is not null ? t.PoolBlockedByIp.Prepend(t.Address) : t.PoolBlockedByIp))
+                    .Distinct(StringComparer.OrdinalIgnoreCase)
                     .ToHashSet(StringComparer.OrdinalIgnoreCase)
                 : new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
@@ -1072,11 +1097,32 @@ public static class DiscordTuneRun
 
                 progress?.Report($"Проверяю пин сервиса «{solution.Name}» ({addrStr})…");
 
-                var probeResults = await Task.WhenAll(probeHosts.Select(host =>
-                    DiscordNodes.ProbeTcpTlsAsync(ip, candidate.ProbePort, host, TrialTimeout, cancellationToken)))
-                    .ConfigureAwait(false);
+                var probeResults = await Task.WhenAll(probeHosts.Select(async host =>
+                {
+                    var tls = await DiscordNodes.ProbeTcpTlsAsync(ip, candidate.ProbePort, host, TrialTimeout, cancellationToken).ConfigureAwait(false);
+                    if (!tls.TlsOk)
+                        return false;
 
-                if (!probeResults.All(r => r.TlsOk))
+                    var stalledTarget = candidate.FailedTargets.FirstOrDefault(t =>
+                        t.HttpStalled && (string.Equals(t.Sni, host, StringComparison.OrdinalIgnoreCase)
+                                          || string.Equals(t.DnsHost, host, StringComparison.OrdinalIgnoreCase)));
+                    if (stalledTarget is not null)
+                    {
+                        var http = await DiscordNodes.ProbeHttpsAsync(
+                            ip,
+                            candidate.ProbePort,
+                            host,
+                            stalledTarget.HttpProbePath ?? "/",
+                            TrialTimeout,
+                            cancellationToken,
+                            rangeHeader: stalledTarget.HttpProbeRange).ConfigureAwait(false);
+                        return http.Ok;
+                    }
+
+                    return true;
+                })).ConfigureAwait(false);
+
+                if (!probeResults.All(ok => ok))
                     continue;
 
                 var hostLabel = string.Join(", ", probeHosts);

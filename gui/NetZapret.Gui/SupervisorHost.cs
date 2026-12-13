@@ -952,7 +952,12 @@ internal static class SupervisorHost
             Console.WriteLine($"Discord: {DiscordAddon.Describe(discord)}.");
 
         foreach (var name in sectionsOff)
-            Console.WriteLine($"Секция «{name}» не запущена: в «Маршрутах» её список не на десинке.");
+        {
+            // Если автонастройка (например, DiscordAddon) вернула секцию обратно поверх пресета,
+            // не печатаем вводящую в заблуждение строку «не запущена» (отчёт NZ-2DCFFF, 13.12).
+            if (!preset.Sections.Any(s => string.Equals(s.Name, name, StringComparison.OrdinalIgnoreCase)))
+                Console.WriteLine($"Секция «{name}» не запущена: в «Маршрутах» её список не на десинке.");
+        }
 
         // Список исключений пишется при сборке конфига; если его нет —
         // исключать нечего, и командная строка остаётся нетронутой.

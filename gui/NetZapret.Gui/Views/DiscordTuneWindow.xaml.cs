@@ -456,7 +456,9 @@ public partial class DiscordTuneWindow : Window
             }
 
             Status.Text = "Записано. Перезапускаю движки…";
-            var restarted = await EngineControl.RestartAsync("автонастройка Discord", token);
+            // Не отменяем перезапуск при закрытии окна: иначе StopAsync успевает погасить движки,
+            // а StartTurnAsync отменяется, и пользователь остаётся без сети/десинка (отчёт NZ-2DCFFF, 13.12).
+            var restarted = await EngineControl.RestartAsync("автонастройка Discord", CancellationToken.None);
 
             if (!IsLoaded || token.IsCancellationRequested)
                 return;
@@ -530,7 +532,7 @@ public partial class DiscordTuneWindow : Window
                 DiscordTuneLog.RolledBack(previous, "окно, откат после перезамера", rollbackPins.Select(p => p.SolutionId).ToList());
             Changed?.Invoke();
             Status.Text = "Стало хуже — возвращаю прежнее и перезапускаю движки…";
-            var back = await EngineControl.RestartAsync("автонастройка Discord: откат", token);
+            var back = await EngineControl.RestartAsync("автонастройка Discord: откат", CancellationToken.None);
 
             if (!IsLoaded)
                 return;
@@ -734,13 +736,21 @@ public partial class DiscordTuneWindow : Window
                 continue;
             }
 
-            string tcpTls = t.TlsOk > 0
-                ? $"ок ({t.TlsOk}/{t.Tries}, {t.BestTlsMs} мс)"
-                : t.TcpOk > 0
-                    ? $"TCP ок, TLS 0/{t.Tries}"
-                    : $"TCP 0/{t.Tries}";
+            string tcpTls = t.HttpStalled
+                ? "TLS ок, заморозка"
+                : t.PartialIpBlock
+                    ? $"пул {t.PoolHealthy}/{t.PoolTotal} (часть IP)"
+                    : t.TlsOk > 0
+                        ? $"ок ({t.TlsOk}/{t.Tries}, {t.BestTlsMs} мс)"
+                        : t.TcpOk > 0
+                            ? $"TCP ок, TLS 0/{t.Tries}"
+                            : $"TCP 0/{t.Tries}";
 
-            string? tcpBrush = t.TlsOk == t.Tries ? "Accent" : t.TlsOk > 0 ? "Warn" : "Danger";
+            string? tcpBrush = t.HttpStalled
+                ? "Danger"
+                : t.PartialIpBlock
+                    ? "Warn"
+                    : t.TlsOk == t.Tries ? "Accent" : t.TlsOk > 0 ? "Warn" : "Danger";
 
             string quicText = t.QuicTries > 0 ? $"{t.QuicOk} из {t.QuicTries}" : "—";
             string? quicBrush = t.QuicTries == 0 ? "Muted" : t.QuicOk == t.QuicTries ? "Accent" : t.QuicOk == 0 ? "Danger" : "Warn";

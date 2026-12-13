@@ -52,19 +52,34 @@ public sealed class AddressSectionsOffTests : IDisposable
         Assert.DoesNotContain("ipset-twitter.txt", off);
     }
 
-    [Theory]
-    [InlineData("desync")]
-    [InlineData("direct")]
-    public void OwnModeTurnsItBackOn(string mode)
+    [Fact]
+    public void OwnDesyncTurnsItBackOn()
     {
-        var off = AddressSectionsOff.Choose(Rules($"""
+        var off = AddressSectionsOff.Choose(Rules("""
               - match: ipset
                 value: "config/lists/ipset-discord.txt"
-                mode: {mode}
+                mode: desync
 
             """));
 
         Assert.DoesNotContain("ipset-discord.txt", off);
+    }
+
+    [Theory]
+    [InlineData("ipset-telegram.txt")]
+    [InlineData("ipset-discord.txt")]
+    public void OwnDirectTurnsAddressSectionOff(string list)
+    {
+        // Явное «напрямую» на части по адресам (NZ-2DCFFF, 13.12) гасит секцию пресета —
+        // иначе «напрямую» на ipset-discord.txt оставляло IP fallback включённым.
+        var off = AddressSectionsOff.Choose(Rules($"""
+              - match: ipset
+                value: "config/lists/{list}"
+                mode: direct
+
+            """));
+
+        Assert.Contains(list, off);
     }
 
     [Theory]

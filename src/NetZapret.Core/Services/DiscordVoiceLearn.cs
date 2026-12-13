@@ -304,11 +304,9 @@ public static class DiscordVoiceLearn
         {
             try
             {
+                // Читаем журнал построчно целиком (как Report): на 7-мегабайтном renderer_js.log
+                // обрезка по хвосту 512 КБ теряла звонки 6-часовой давности (отчёт NZ-2DCFFF, 13.12).
                 using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
-                const long tailBytes = 512 * 1024;
-                if (stream.Length > tailBytes)
-                    stream.Seek(-tailBytes, SeekOrigin.End);
-
                 using var reader = new StreamReader(stream, Encoding.UTF8);
                 while (reader.ReadLine() is { } line)
                 {

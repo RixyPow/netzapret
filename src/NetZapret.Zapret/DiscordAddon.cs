@@ -45,7 +45,8 @@ public static class DiscordAddon
         var declaredBlobs = LuaModules.BlobsOf(preset);
         bool changed = false;
 
-        // 1. Обновления (updates.discord.com) — выше секции updates пресета и выше широкого discord.txt.
+        // 1. Обновления (updates.discord.com и при необходимости раздача stable.dl2.discordapp.net) —
+        //    выше секции updates пресета и выше широкого discord.txt.
         if (ResolveSteps(tune.UpdatesRecipeId, preset, providers, declaredBlobs) is { } updatesSteps)
         {
             int at = FindFirstSection(sections, IsUpdatesSection);
@@ -59,6 +60,16 @@ public static class DiscordAddon
                 "443",
                 "lists/nz-discord-updates.txt",
                 updatesSteps));
+
+            if (tune.UpdatesIncludeDownload)
+            {
+                sections.Insert(at + 1, TcpInlineDomainSection(
+                    "Discord: автонастройка (файлы обновлений)",
+                    "443",
+                    "stable.dl2.discordapp.net",
+                    updatesSteps));
+            }
+
             changed = true;
         }
 
@@ -230,10 +241,10 @@ public static class DiscordAddon
         bool presetHasQuic = false,
         bool presetHasVoiceIpFallback = false)
     {
-        (string?, string?, string?, bool, string?, DiscordQuicMode, DiscordIpFallbackMode, bool, string?) Key(DiscordTune? t)
+        (string?, string?, bool, string?, bool, string?, DiscordQuicMode, DiscordIpFallbackMode, bool, string?) Key(DiscordTune? t)
         {
             if (t is not { Active: true })
-                return (null, null, null, false, null, DiscordQuicMode.Keep, DiscordIpFallbackMode.Keep, false, null);
+                return (null, null, false, null, false, null, DiscordQuicMode.Keep, DiscordIpFallbackMode.Keep, false, null);
 
             var quic = t.QuicMode == DiscordQuicMode.EnsureFake && presetHasQuic
                 ? DiscordQuicMode.Keep
@@ -244,6 +255,7 @@ public static class DiscordAddon
             return (
                 Norm(t.MainRecipeId),
                 Norm(t.UpdatesRecipeId),
+                !string.IsNullOrWhiteSpace(t.UpdatesRecipeId) && t.UpdatesIncludeDownload,
                 Norm(t.ImagesRecipeId),
                 !string.IsNullOrWhiteSpace(t.ImagesRecipeId) && t.ImagesIncludeCdn,
                 Norm(t.VoiceControlRecipeId),

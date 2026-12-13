@@ -64,6 +64,9 @@ public sealed record DiscordTune
     /// <summary>Рецепт каталога для обновлений (<c>updates.discord.com</c>); <c>null</c> — как в пресете.</summary>
     public string? UpdatesRecipeId { get; init; }
 
+    /// <summary>Применять ли рецепт обновлений также к хосту раздачи <c>stable.dl2.discordapp.net</c>.</summary>
+    public bool UpdatesIncludeDownload { get; init; }
+
     /// <summary>Рецепт каталога для картинок и вложений (<c>discord-images.txt</c>); <c>null</c> — как в пресете.</summary>
     public string? ImagesRecipeId { get; init; }
 

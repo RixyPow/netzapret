@@ -199,7 +199,8 @@ public partial class YoutubeTuneWindow : Window
             }
 
             Status.Text = "Записано. Перезапускаю движки…";
-            var restarted = await EngineControl.RestartAsync("автонастройка YouTube", token);
+            // Не отменяем перезапуск при закрытии окна, чтобы не оставлять движки остановленными.
+            var restarted = await EngineControl.RestartAsync("автонастройка YouTube", CancellationToken.None);
 
             if (!IsLoaded || token.IsCancellationRequested)
                 return;
@@ -261,7 +262,7 @@ public partial class YoutubeTuneWindow : Window
             VideoNodesRun.Save(previous, who: "окно, откат после перезамера");
             Changed?.Invoke();
             Status.Text = "Стало хуже — возвращаю прежнее и перезапускаю движки…";
-            var back = await EngineControl.RestartAsync("автонастройка YouTube: откат", token);
+            var back = await EngineControl.RestartAsync("автонастройка YouTube: откат", CancellationToken.None);
 
             if (!IsLoaded)
                 return;

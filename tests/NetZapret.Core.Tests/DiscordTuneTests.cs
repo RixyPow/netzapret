@@ -745,6 +745,7 @@ public sealed class DiscordTuneTests
         var offlineReport = HealthyReport(overrides:
         [
             Target(DiscordPartKind.Updates, healthy: false, tcpOk: false, address: null),
+            Target(DiscordPartKind.UpdateDownload, healthy: false, tcpOk: false, address: null),
             Target(DiscordPartKind.Main, healthy: true, tunnelled: true),
             Target(DiscordPartKind.Gateway, healthy: false, tcpOk: false, asideTcpOk: false),
             Target(DiscordPartKind.Cdn, healthy: false, tcpOk: false, asideTcpOk: false, quicOk: 0, quicTries: 3),
@@ -770,6 +771,7 @@ public sealed class DiscordTuneTests
         var dnsDeadWithVpn = HealthyReport(overrides:
         [
             Target(DiscordPartKind.Updates, healthy: false, tcpOk: false, address: null),
+            Target(DiscordPartKind.UpdateDownload, healthy: false, tcpOk: false, address: null),
             Target(DiscordPartKind.Main, healthy: true, tunnelled: true),
             Target(DiscordPartKind.Gateway, healthy: false, tcpOk: false, address: null),
             Target(DiscordPartKind.Cdn, healthy: false, tcpOk: false, address: null),
@@ -904,6 +906,138 @@ public sealed class DiscordTuneTests
         Assert.Equal(DiscordChoiceTone.Accent, voiceChoice.Tone);
         Assert.Contains("IP Discovery ответил за 49 мс", voiceChoice.Why);
         Assert.Contains("Game filter", voiceChoice.Why);
+    }
+
+    [Fact]
+    public void PresetDefaultStunBlobStartsLadderFromStun2InsteadOfSkippingToVkQuic()
+    {
+        // Сценарий NZ-2DCFFF (22:14–22:20): при включённой в пресете секции Discord voice (IP fallback)
+        // её штатный stun.bin находился на индексе 2 лестницы и перескакивал сразу на quic_initial_vk_com.bin,
+        // минуя stun2.bin и ACTIVE_DISCORD_UDP.bin.
+        var decision = DiscordTuner.Decide(
+            HealthyReport(),
+            DiscordSymptoms.VoiceUnstable,
+            context: V14Context(current: null, currentVoiceBlob: "stun.bin"));
+
+        Assert.Equal("stun2.bin", decision.Tune!.VoiceFakeBlob);
+        Assert.False(decision.VoiceNeedsVpn);
+    }
+
+    [Fact]
+    public void LargeDiscordLogOver512KbStillFindsOlderVoiceAttemptsAndEndpoint()
+    {
+        // Сценарий NZ-2DCFFF (13.12): renderer_js.log весил 6,9 МБ, звонок 6 часов назад
+        // ушёл глубже последних 512 КБ — LatestEndpoint и ReadLogInsights его не видели.
+        var root = Path.Combine(Path.GetTempPath(), $"netzapret-biglog-{Guid.NewGuid():N}");
+        var logsDir = Path.Combine(root, "discord", "logs");
+        Directory.CreateDirectory(logsDir);
+        try
+        {
+            var logPath = Path.Combine(logsDir, "renderer_js.log");
+            using (var writer = new StreamWriter(logPath, append: false, System.Text.Encoding.UTF8))
+            {
+                writer.WriteLine("[2026-12-13 10:00:00.000] [info] old update-failure should not count");
+                writer.WriteLine("[2026-12-13 15:39:31.100] [info] [RTCControlSocket] [CONNECT] wss://c-hel01-2aeac0c1.discord.media:443/");
+                writer.WriteLine("[2026-12-13 15:39:31.200] [info] [Connection(default)] Creating connection to 104.29.148.93:19337 with audio ssrc: 1234");
+                writer.WriteLine("[2026-12-13 15:39:50.300] [info] [RTCControlSocket] [WS CLOSED] (clean: false, code: 1006, reason: )");
+
+                var filler = new string('x', 200);
+                for (int i = 0; i < 3200; i++)
+                    writer.WriteLine($"[2026-12-13 21:00:00.000] [info] chatter {i} {filler}");
+
+                writer.WriteLine("[2026-12-13 22:20:00.000] [info] recent update-failure #1");
+                writer.WriteLine("[2026-12-13 22:21:00.000] [info] recent update-failure #2");
+            }
+
+            Assert.True(new FileInfo(logPath).Length > 600 * 1024);
+
+            var endpoint = DiscordVoiceLearn.LatestEndpoint(root);
+            Assert.NotNull(endpoint);
+            Assert.Equal("104.29.148.93", endpoint.Address.ToString());
+            Assert.Equal(19337, endpoint.Port);
+
+            var insights = DiscordNodes.ReadLogInsights(appData: root, root: Repository());
+            Assert.True(insights.LogFound);
+            Assert.NotNull(insights.LatestEndpoint);
+            Assert.Equal("104.29.148.93", insights.LatestEndpoint.Address.ToString());
+            Assert.Equal("c-hel01-2aeac0c1.discord.media", insights.LatestRtc?.Host);
+            Assert.Equal(1, insights.CloseErrorCount);
+            Assert.Equal(2, insights.UpdateFailures);
+        }
+        finally
+        {
+            if (Directory.Exists(root))
+                Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void PartialIpBlockOnCdnTriggersDiscordServicePin()
+    {
+        // Сценарий NZ-2DCFFF (22:20–22:22): первый IP cdn.discordapp.com (162.159.133.233) ответил,
+        // но 162.159.130.233 в том же пуле DNS закрыт по IP.
+        var cdnPartial = Target(DiscordPartKind.Cdn, address: "162.159.133.233", quicTries: 3, quicOk: 3) with
+        {
+            PoolTotal = 5,
+            PoolHealthy = 4,
+            PoolBlockedByIp = ["162.159.130.233"],
+        };
+        var report = HealthyReport(overrides: [cdnPartial]);
+
+        Assert.True(cdnPartial.PartialIpBlock);
+        Assert.False(cdnPartial.Healthy);
+        Assert.True(cdnPartial.BlockedByIp);
+
+        var candidates = DiscordTuneRun.SelectServicePinCandidates(
+            report,
+            DiscordSymptoms.MediaOrImages,
+            new DiscordTrialResults(),
+            []);
+
+        var pinCand = Assert.Single(candidates);
+        Assert.Equal("discord", pinCand.SolutionId);
+
+        // Если пин не применился — показываем понятное предупреждение про часть закрытых IP.
+        var noPinDecision = DiscordTuner.Decide(report, DiscordSymptoms.MediaOrImages, context: V14Context());
+        var warn = Assert.Single(noPinDecision.Choices, c => c.What == "Картинки и медиа (TCP)");
+        Assert.Equal(DiscordChoiceTone.Warn, warn.Tone);
+        Assert.Contains("162.159.130.233", warn.Why);
+    }
+
+    [Fact]
+    public void HttpStallAfterTlsMarksUpdatesUnhealthyAndAppliesDownloadSection()
+    {
+        var updStalled = Target(DiscordPartKind.Updates) with { HttpStalled = true };
+        var dlStalled = Target(DiscordPartKind.UpdateDownload, address: "34.126.226.51") with { HttpStalled = true };
+        var report = HealthyReport(overrides: [updStalled, dlStalled]);
+
+        Assert.False(updStalled.Healthy);
+        Assert.True(updStalled.TlsBlocked);
+        Assert.False(dlStalled.Healthy);
+
+        var trials = new DiscordTrialResults
+        {
+            Updates = new DiscordRecipePick("seqovl-4pda", "Наложение 4pda", "открыл updates и раздачу", 1),
+            UpdatesIncludeDownload = true,
+        };
+
+        var decision = DiscordTuner.Decide(report, DiscordSymptoms.StartupOrUpdates, trials, V14Context());
+        var tune = Assert.IsType<DiscordTune>(decision.Tune);
+        Assert.Equal("seqovl-4pda", tune.UpdatesRecipeId);
+        Assert.True(tune.UpdatesIncludeDownload);
+
+        var preset = DiscordAddon.Apply(Shipped("Universal V14 Lite"), tune);
+        Assert.Contains(preset.Sections, s => s.Name == "Discord: автонастройка (обновления)");
+        var dlSection = Assert.Single(preset.Sections, s => s.Name == "Discord: автонастройка (файлы обновлений)");
+        Assert.Contains("stable.dl2.discordapp.net", dlSection.InlineDomains);
+    }
+
+    [Fact]
+    public void TryExtractManifestDownloadPathParsesLiveDistroUrl()
+    {
+        const string json = """{"full":{"host_version":[1,0,9273],"url":"https://stable.dl2.discordapp.net/distro/app/stable/win/x64/1.0.9273/full.distro"}}""";
+        Assert.Equal("/distro/app/stable/win/x64/1.0.9273/full.distro", DiscordNodes.TryExtractManifestDownloadPath(json));
+        Assert.Null(DiscordNodes.TryExtractManifestDownloadPath("""{"full":{}}"""));
     }
 
     private static int IndexOf(ZapretPreset preset, string name) =>
