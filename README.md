@@ -9,6 +9,8 @@
 [![Поддержать](https://img.shields.io/badge/%D0%BF%D0%BE%D0%B4%D0%B4%D0%B5%D1%80%D0%B6%D0%B0%D1%82%D1%8C-Tribute-26A5E4)](https://t.me/tribute/app?startapp=g6vq)
 [![VirusTotal](https://img.shields.io/badge/VirusTotal-1.11.0-394EFF?logo=virustotal&logoColor=white)](https://www.virustotal.com/gui/file/8221c955b47177823e7604b83d4f6de7441bbc85af5a56d8e1781a1765c588e5?nocache=1)
 
+<a href="https://trendshift.io/repositories/288100?utm_source=repository-badge&amp;utm_medium=badge&amp;utm_campaign=badge-repository-288100" target="_blank" rel="noopener noreferrer"><img src="https://trendshift.io/api/badge/repositories/288100" alt="RixyPow%2Fnetzapret | Trendshift" width="250" height="55"/></a>
+
 **YouTube, Discord, Telegram, игры и точечный VPN для Windows — в одном окне.**
 
 Десинк (**Zapret 2 / `winws2`**) чинит замедления и блокировки напрямую без потери скорости, VPN (**`sing-box`**) открывает то, что закрыто по IP или по стране, — а **NetZapret** решает, что куда пустить, **не ломая банки, Госуслуги и друг друга**.
