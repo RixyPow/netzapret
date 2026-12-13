@@ -82,6 +82,15 @@ public sealed record DiscordTunerContext
 
     /// <summary>Пользователь сам выключил «Запасной путь по адресам» (<c>ipset-discord.txt</c>) в «Маршрутах».</summary>
     public bool IpFallbackUserOff { get; init; }
+
+    /// <summary>
+    /// Домены Discord, выведенные из-под десинка щитом («напрямую» или «через VPN» без туннеля),
+    /// с указанием правила-виновника (например, забытое «*.discord.com → напрямую», отчёт NZ-3929CF, 13.12).
+    /// </summary>
+    public IReadOnlyList<string> ShieldBypassedDomains { get; init; } = [];
+
+    /// <summary>Включён ли Game filter (его UDP-секция 1024–65535 по ipset-all может мешать голосу).</summary>
+    public bool GameFilterEnabled { get; init; }
 }
 
 /// <summary>Полное решение автонастройки Discord.</summary>
@@ -239,6 +248,18 @@ public static class DiscordTuner
                 + (report.ForeignHosts.Count > 4 ? $" и ещё {report.ForeignHosts.Count - 4}" : string.Empty);
             Say("Файл hosts", "мешают чужие записи",
                 $"нашлись сторонние строки для Discord ({sample}) — они уводят трафик мимо десинка; проверьте вкладку «Файл hosts»",
+                On: false,
+                Tone: DiscordChoiceTone.Warn);
+        }
+
+        // 0б. Щит от правил «напрямую» / старого пина посредника / VPN без туннеля (отчёт NZ-3929CF, 13.12:
+        // забытое правило «*.discord.com → напрямую» перебило списки Discord и выключило десинк updates.discord.com).
+        if (ctx.ShieldBypassedDomains.Count > 0)
+        {
+            var sample = string.Join("; ", ctx.ShieldBypassedDomains.Take(4))
+                + (ctx.ShieldBypassedDomains.Count > 4 ? $" и ещё {ctx.ShieldBypassedDomains.Count - 4}" : string.Empty);
+            Say("Щит (маршруты)", "выключает десинк",
+                $"часть адресов Discord выведена из-под десинка: {sample} — удалите лишнее правило «напрямую» (или старый пин) на вкладке «Маршруты» и перезапустите движки",
                 On: false,
                 Tone: DiscordChoiceTone.Warn);
         }
@@ -450,9 +471,9 @@ public static class DiscordTuner
                 "в «Маршрутах» часть «Звук голоса (адреса)» заведена в VPN — десинк её не трогает",
                 On: false);
         }
-        else if (udpResponded && !symptoms.HasFlag(DiscordSymptoms.VoiceUnstable))
+        else if (udpResponded && !userVoiceAsk)
         {
-            // UDP отвечает и на стабильность жалоб нет — оставляем текущее (сохраняя рабочую автонастройку).
+            // UDP отвечает и жалоб на голос нет — оставляем текущее (сохраняя рабочую автонастройку).
             voiceIpFallback = ctx.CurrentTune?.VoiceIpFallback ?? false;
             voiceFakeBlob = ctx.CurrentTune?.VoiceFakeBlob;
 
@@ -470,9 +491,11 @@ public static class DiscordTuner
             {
                 voiceFakeBlob = currentBlob;
                 voiceNeedsVpn = true;
+                var gfNote = ctx.GameFilterEnabled ? "; также проверьте без Game filter на «Десинке»" : string.Empty;
                 Say("Звук голоса (UDP)", "все подделки опробованы",
                     "уже проверены все подделки из набора (stun2, ACTIVE_DISCORD_UDP, stun, quic_vk); "
-                    + "на части сетей (особенно серверы Cloudflare 104.29.x) звук проходит только через VPN («Маршруты» → Discord → «Голос» и «Звук голоса (адреса)»)",
+                    + "на части сетей (особенно серверы Cloudflare 104.29.x) звук проходит только через VPN («Маршруты» → Discord → «Голос» и «Звук голоса (адреса)»)"
+                    + gfNote,
                     On: false,
                     Tone: DiscordChoiceTone.Danger);
             }
@@ -483,6 +506,8 @@ public static class DiscordTuner
                 var basis = new List<string>();
                 if (udpSilent)
                     basis.Add("проба IP Discovery молчит (таймаут 2,5 с)");
+                else if (udpResponded)
+                    basis.Add($"IP Discovery ответил за {report.Udp!.ElapsedMs} мс, но отмечена проблема с голосом");
                 if (report.Log.NoRouteCount > 0)
                     basis.Add($"в журнале Discord {report.Log.NoRouteCount}× NO_ROUTE");
                 if (report.Log.CloseErrorCount > 0)
@@ -493,6 +518,8 @@ public static class DiscordTuner
                 var checkHint = report.Udp is null || report.Udp.RouteReachable
                     ? "; живого звонка сейчас нет — проверьте в голосовом канале, при необходимости откатите кнопкой «Откатить»"
                     : string.Empty;
+                if (ctx.GameFilterEnabled)
+                    checkHint += "; включён Game filter — если голос не заведётся, проверьте без него";
 
                 var blobLabel = nextBlob is null
                     ? "включить UDP-секцию голоса"

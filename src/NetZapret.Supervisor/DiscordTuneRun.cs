@@ -1,5 +1,6 @@
 using System.Net;
 using NetZapret.Core;
+using NetZapret.Core.Connections;
 using NetZapret.Core.Rules;
 using NetZapret.Core.Services;
 using NetZapret.Proxy;
@@ -152,6 +153,12 @@ public static class DiscordTuneRun
                 ?.Blob;
         }
 
+        var baseRulesPath = string.IsNullOrEmpty(root)
+            ? settings.RulesPath
+            : Path.IsPathRooted(settings.RulesPath) ? settings.RulesPath : Path.Combine(root, settings.RulesPath);
+
+        var shieldBypassed = FindShieldBypassedDiscordDomains(settings, rulesPath, hostsPath: null, baseRulesPath: baseRulesPath);
+
         return new DiscordTunerContext
         {
             CurrentTune = settings.Discord,
@@ -162,7 +169,109 @@ public static class DiscordTuneRun
             CaptureWidth = settings.Capture,
             VoiceRoutedToVpn = voiceViaVpn,
             IpFallbackUserOff = ipFallbackUserOff,
+            ShieldBypassedDomains = shieldBypassed,
+            GameFilterEnabled = settings.GameFilter,
         };
+    }
+
+    private static readonly (string Host, string Label)[] ShieldCheckHosts =
+    [
+        ("updates.discord.com", "updates.discord.com"),
+        ("discord.com", "discord.com"),
+        ("gateway.discord.gg", "gateway.discord.gg"),
+        ("cdn.discordapp.com", "cdn.discordapp.com"),
+        ("media.discordapp.net", "media.discordapp.net"),
+        ("images-ext-1.discordapp.net", "images-ext-1.discordapp.net"),
+        ("probe.discord.media", "*.discord.media"),
+    ];
+
+    /// <summary>
+    /// Находит домены Discord, выведенные из-под десинка щитом («напрямую» или «через VPN» при выключенном туннеле),
+    /// с указанием конкретного правила-виновника (например, забытого «*.discord.com → напрямую», отчёт NZ-3929CF, 13.12).
+    /// </summary>
+    internal static IReadOnlyList<string> FindShieldBypassedDiscordDomains(
+        AppSettings settings,
+        string? rulesPath = null,
+        string? hostsPath = null,
+        string? baseRulesPath = null)
+    {
+        try
+        {
+            var effectiveBase = baseRulesPath ?? settings.RulesPath;
+            if (string.IsNullOrWhiteSpace(effectiveBase) || !File.Exists(effectiveBase))
+                return [];
+
+            var effectiveSettings = string.Equals(effectiveBase, settings.RulesPath, StringComparison.OrdinalIgnoreCase)
+                ? settings
+                : settings with { RulesPath = effectiveBase };
+
+            var engine = RuleSetLoader.LoadFor(effectiveSettings, userPath: rulesPath ?? UserRulesFile.DefaultPath);
+            var exclusions = HostsFile.DescribeDesyncExclusions(engine.RuleSet, hostsPath, tunnelUp: settings.NeedsProxy);
+            var holes = HostsFile.ShieldHoleSet(HostsFile.CollectShieldHoles(engine.RuleSet, exclusions));
+
+            IReadOnlyList<UserRuleEntry> userRules = [];
+            var uPath = rulesPath ?? UserRulesFile.DefaultPath;
+            if (File.Exists(uPath))
+            {
+                try { userRules = RulesShare.Read(uPath); }
+                catch (Exception ex) when (ex is RuleConfigurationException or IOException or UnauthorizedAccessException) { }
+            }
+
+            var grouped = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
+            var now = DateTimeOffset.Now;
+
+            foreach (var (host, label) in ShieldCheckHosts)
+            {
+                var why = HostsFile.BypassFor(exclusions, host, holes);
+                if (why is not (DesyncBypass.Direct or DesyncBypass.VpnWithoutTunnel))
+                    continue;
+
+                var decision = engine.Evaluate(new ConnectionEvent
+                {
+                    Timestamp = now,
+                    Protocol = ProtocolKind.Tcp,
+                    Hostname = host,
+                    RemotePort = 443,
+                });
+
+                string ruleNote;
+                if (decision.Rule is { } rule)
+                {
+                    var name = RulesShare.NameOf(new UserRuleEntry
+                    {
+                        Match = rule.Match,
+                        Value = rule.Value,
+                        Mode = rule.Mode,
+                    });
+
+                    var userEntry = userRules.FirstOrDefault(e => e.Enabled && !e.Off && e.Match == rule.Match && e.Matches(rule.Value));
+                    if (userEntry is { Special: RouteSpecial.RelayPin } && RoutePins.StateOf(userEntry, hostsPath).Pinned == 0)
+                        ruleNote = $"правило «{name}» (старый пин посредника без строк в hosts → напрямую)";
+                    else if (why == DesyncBypass.VpnWithoutTunnel)
+                        ruleNote = $"правило «{name}» (через VPN, но туннель не поднят)";
+                    else
+                        ruleNote = $"правило «{name}» (напрямую)";
+                }
+                else
+                {
+                    ruleNote = why == DesyncBypass.VpnWithoutTunnel ? "через VPN без туннеля" : "напрямую";
+                }
+
+                if (!grouped.TryGetValue(ruleNote, out var list))
+                    grouped[ruleNote] = list = [];
+
+                if (!list.Contains(label, StringComparer.OrdinalIgnoreCase))
+                    list.Add(label);
+            }
+
+            return grouped
+                .Select(p => $"{string.Join(", ", p.Value)} ← {p.Key}")
+                .ToList();
+        }
+        catch (Exception ex) when (ex is RuleConfigurationException or IOException or UnauthorizedAccessException)
+        {
+            return [];
+        }
     }
 
     /// <summary>Проверяет, есть ли у текущего пресета QUIC по имени и UDP-секция голоса (после AddressSectionsOff).</summary>

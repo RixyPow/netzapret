@@ -103,6 +103,13 @@ public abstract class SupervisedService : IDisposable
         _log = null;
     }
 
+    /// <summary>
+    /// Уведомляет супервизор сразу после запуска дочернего процесса (до ожидания готовности),
+    /// чтобы <c>supervisor.state.json</c> получил его PID и «Диагностика» не приняла
+    /// стартующую или уже поднятую службу за «движок без присмотра» (отчёт NZ-288988, 13.12).
+    /// </summary>
+    internal Action? OnProcessStarted { get; set; }
+
     public int? ProcessId => Process is { HasExited: false } ? Process.Id : null;
 
     public DateTimeOffset? StartedAt { get; private set; }
@@ -329,6 +336,7 @@ public abstract class SupervisedService : IDisposable
         };
 
         StartedAt = DateTimeOffset.Now;
+        OnProcessStarted?.Invoke();
 
         var deadline = DateTime.UtcNow + readinessTimeout;
 

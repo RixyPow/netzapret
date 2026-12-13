@@ -823,6 +823,89 @@ public sealed class DiscordTuneTests
         Assert.Contains("1006/4801", warn.Why);
     }
 
+    [Fact]
+    public void ShieldBypassedDomainsDetectsForgottenDirectDiscordRule()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), "nz-dt-shield-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        try
+        {
+            var hostsPath = Path.Combine(dir, "hosts");
+            var rulesPath = Path.Combine(dir, "rules.user.yaml");
+            var baseRulesPath = Path.Combine(Repository()!, "config", "rules.yaml");
+            File.WriteAllText(hostsPath, "127.0.0.1 localhost\r\n");
+
+            // Сценарий отчёта NZ-3929CF (13.12): списки Discord стоят на десинке,
+            // но ниже лежит забытое своё правило «*.discord.com» (старый relay-pin без строк в hosts).
+            var rules = UserRulesFile.Load(rulesPath);
+            rules.Set(MatchKind.HostList, "config/lists/discord-updates.txt", RoutingMode.Desync);
+            rules.Set(MatchKind.HostList, "config/lists/discord.txt", RoutingMode.Desync);
+            rules.SetSpecial(
+                MatchKind.Domain,
+                "*.discord.com",
+                RouteSpecial.RelayPin,
+                pin: "автоподбор",
+                hosts: new Dictionary<string, IReadOnlyList<string>>(StringComparer.OrdinalIgnoreCase)
+                {
+                    ["discord.com"] = ["162.159.136.232"],
+                    ["updates.discord.com"] = ["162.159.128.233"],
+                });
+            rules.Save();
+
+            var bypassed = DiscordTuneRun.FindShieldBypassedDiscordDomains(
+                new AppSettings { Mode = OperatingMode.Selective, RulesPath = baseRulesPath },
+                rulesPath,
+                hostsPath,
+                baseRulesPath);
+
+            var entry = Assert.Single(bypassed);
+            Assert.Contains("updates.discord.com", entry);
+            Assert.Contains("discord.com", entry);
+            Assert.Contains("*.discord.com", entry);
+            Assert.Contains("старый пин посредника", entry);
+
+            var decision = DiscordTuner.Decide(
+                HealthyReport(),
+                DiscordSymptoms.StartupOrUpdates,
+                context: new DiscordTunerContext { ShieldBypassedDomains = bypassed });
+
+            var warn = Assert.Single(decision.Choices, c => c.What == "Щит (маршруты)");
+            Assert.Equal(DiscordChoiceTone.Warn, warn.Tone);
+            Assert.Contains("*.discord.com", warn.Why);
+        }
+        finally
+        {
+            if (Directory.Exists(dir))
+                Directory.Delete(dir, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void VoiceConnectSymptomStillSuggestsVoiceBlobEvenWhenIpDiscoveryResponds()
+    {
+        var report = HealthyReport() with
+        {
+            Udp = new VoiceUdpResult("104.29.140.7:19319", true, true, 49, "ответ IP Discovery за 49 мс"),
+        };
+
+        var decision = DiscordTuner.Decide(
+            report,
+            DiscordSymptoms.VoiceConnect,
+            context: new DiscordTunerContext
+            {
+                AvailableVoiceBlobs = DiscordTuner.VoiceBlobLadder,
+                GameFilterEnabled = true,
+            });
+
+        Assert.True(decision.Tune!.VoiceIpFallback);
+        Assert.Equal("stun2.bin", decision.Tune.VoiceFakeBlob);
+
+        var voiceChoice = Assert.Single(decision.Choices, c => c.What == "Звук голоса (UDP)");
+        Assert.Equal(DiscordChoiceTone.Accent, voiceChoice.Tone);
+        Assert.Contains("IP Discovery ответил за 49 мс", voiceChoice.Why);
+        Assert.Contains("Game filter", voiceChoice.Why);
+    }
+
     private static int IndexOf(ZapretPreset preset, string name) =>
         preset.Sections.ToList().FindIndex(s => string.Equals(s.Name, name, StringComparison.Ordinal));
 

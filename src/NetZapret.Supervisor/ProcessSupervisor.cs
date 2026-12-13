@@ -206,16 +206,20 @@ public sealed class ProcessSupervisor
         {
             service.Job = job;
             service.IsSystemSuspended = () => power.IsSuspended;
+            service.OnProcessStarted = SaveState;
         }
 
         try
         {
             // Подъём — внутри try: остановку могут попросить и посреди него
             // (SupervisorStop), и поднятое к тому мигу гасится тем же порядком.
+            // Сохраняем состояние после каждой службы: пока dnscrypt/sing-box поднимаются
+            // 10–30 секунд, уже поднятый winws2 обязан быть в supervisor.state.json (NZ-288988, 13.12).
             foreach (var service in _services)
+            {
                 await StartServiceAsync(service, cancellationToken);
-
-            SaveState();
+                SaveState();
+            }
 
             long handledResumeGen = power.ResumeGeneration;
             long handledSuspendGen = power.SuspendGeneration;
@@ -291,7 +295,10 @@ public sealed class ProcessSupervisor
             Volatile.Write(ref _activePower, null);
 
             foreach (var service in _services)
+            {
                 service.IsSystemSuspended = null;
+                service.OnProcessStarted = null;
+            }
 
             try
             {

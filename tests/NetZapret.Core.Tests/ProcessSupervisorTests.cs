@@ -41,7 +41,7 @@ public sealed class ProcessSupervisorTests : IDisposable
     }
 
     /// <summary>Служба с настоящим процессом и проверкой, которой управляет тест.</summary>
-    private sealed class FakeService : SupervisedService
+    private sealed class FakeService(string name = "проба") : SupervisedService
     {
         private volatile int _answer = (int)ServiceCheck.Healthy;
 
@@ -53,25 +53,30 @@ public sealed class ProcessSupervisorTests : IDisposable
 
         public string? Problem { get; set; }
 
+        public Task? ReadyGate { get; set; }
+
         public int Checks;
 
         public Process? Current => Process;
 
-        public override string Name => "проба";
+        public override string Name => name;
 
         public override IReadOnlyList<string> EngineProcessNames => [];
 
         public override string? ValidatePrerequisites() => Problem;
 
-        public override Task<ServiceCheck> CheckFunctionalAsync(CancellationToken cancellationToken)
+        public override async Task<ServiceCheck> CheckFunctionalAsync(CancellationToken cancellationToken)
         {
             Interlocked.Increment(ref Checks);
+
+            if (ReadyGate is { } gate)
+                await gate.WaitAsync(cancellationToken);
 
             // Как sing-box: при мёртвом выходе называет причину.
             if (Answer == ServiceCheck.UpstreamDown)
                 LastError = "выходы подписки не отвечают";
 
-            return Task.FromResult(Answer);
+            return Answer;
         }
 
         protected override ProcessStartInfo BuildStartInfo()
@@ -616,6 +621,60 @@ public sealed class ProcessSupervisorTests : IDisposable
         Assert.Equal(1, service.RestartCount);
 
         await Stop(cts, run);
+    }
+
+    /// <summary>
+    /// Пока медленная вторая служба ещё ждёт готовности (dnscrypt/sing-box 10–30 с),
+    /// PID уже поднятой первой и стартующей второй обязаны лежать в supervisor.state.json —
+    /// иначе Doctor.Orphans ругается «Движки без присмотра» (отчёт NZ-288988, 13.12).
+    /// </summary>
+    [Fact]
+    public async Task StateFileReceivesPidOfFirstServiceWhileSecondIsStillStarting()
+    {
+        var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var first = new FakeService("winws2");
+        var second = new FakeService("dnscrypt") { ReadyGate = gate.Task };
+        var options = new SupervisorOptions
+        {
+            CheckInterval = TimeSpan.FromMilliseconds(60),
+            ReadinessTimeout = TimeSpan.FromSeconds(10),
+            RegisterPowerNotifications = false,
+            StatePath = Path.Combine(_dir, "supervisor.state.json"),
+            LogPath = Path.Combine(_dir, "supervisor.log"),
+        };
+        using var cts = new CancellationTokenSource();
+
+        var run = new ProcessSupervisor([first, second], options).RunAsync(cts.Token);
+
+        try
+        {
+            var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(5);
+            SupervisorState? snapshot = null;
+            while (DateTime.UtcNow < deadline)
+            {
+                if (second.ProcessId is not null)
+                {
+                    var s = SupervisorState.Load(options.StatePath);
+                    if (s is not null
+                        && s.Services.Any(x => x.Name == "winws2" && x.ProcessId == first.ProcessId && x.Health == ServiceHealth.Healthy)
+                        && s.Services.Any(x => x.Name == "dnscrypt" && x.ProcessId == second.ProcessId))
+                    {
+                        snapshot = s;
+                        break;
+                    }
+                }
+
+                await Task.Delay(25);
+            }
+
+            Assert.NotNull(snapshot);
+            Assert.False(gate.Task.IsCompleted);
+        }
+        finally
+        {
+            gate.TrySetResult();
+            await Stop(cts, run);
+        }
     }
 }
 
