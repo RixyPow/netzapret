@@ -7,3 +7,6 @@
 media.discordapp.net
 images-ext-1.discordapp.net
 images-ext-2.discordapp.net
+# Аватарки, эмодзи и вложения Discord (13.12: входит в пин «discord-images»,
+# чтобы при частичной блокировке пула CDN не трогать discord.com и API).
+cdn.discordapp.com

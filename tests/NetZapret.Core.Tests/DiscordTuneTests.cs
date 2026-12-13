@@ -995,7 +995,7 @@ public sealed class DiscordTuneTests
             []);
 
         var pinCand = Assert.Single(candidates);
-        Assert.Equal("discord", pinCand.SolutionId);
+        Assert.Equal("discord-images", pinCand.SolutionId);
 
         // Если пин не применился — показываем понятное предупреждение про часть закрытых IP.
         var noPinDecision = DiscordTuner.Decide(report, DiscordSymptoms.MediaOrImages, context: V14Context());
@@ -1038,6 +1038,196 @@ public sealed class DiscordTuneTests
         const string json = """{"full":{"host_version":[1,0,9273],"url":"https://stable.dl2.discordapp.net/distro/app/stable/win/x64/1.0.9273/full.distro"}}""";
         Assert.Equal("/distro/app/stable/win/x64/1.0.9273/full.distro", DiscordNodes.TryExtractManifestDownloadPath(json));
         Assert.Null(DiscordNodes.TryExtractManifestDownloadPath("""{"full":{}}"""));
+    }
+
+    [Fact]
+    public void LooksLikeFlowsealDiscordHostsDetectsNativeCloudflareEntries()
+    {
+        var flowsealLines = new[]
+        {
+            "127.0.0.1 localhost",
+            "162.159.138.232 discord.com",
+            "162.159.137.232 updates.discord.com",
+            "162.159.128.232 cdn.discordapp.com",
+            "162.159.135.232 media.discordapp.net",
+        };
+        var entries = HostsEditor.ForeignHostEntriesFromLines(flowsealLines);
+        Assert.True(HostsEditor.LooksLikeFlowsealDiscordHosts(entries));
+
+        var proxyLines = new[]
+        {
+            "23.227.38.74 discord.com",
+            "23.227.38.74 updates.discord.com",
+        };
+        Assert.False(HostsEditor.LooksLikeFlowsealDiscordHosts(HostsEditor.ForeignHostEntriesFromLines(proxyLines)));
+
+        var report = HealthyReport() with
+        {
+            ForeignHosts = ["discord.com", "cdn.discordapp.com"],
+            ForeignHostsFromFlowseal = true,
+        };
+        var decision = DiscordTuner.Decide(report, DiscordSymptoms.MediaOrImages);
+        var hostsChoice = Assert.Single(decision.Choices, c => c.What == "Файл hosts");
+        Assert.Contains("Flowseal", hostsChoice.Why);
+    }
+
+    [Fact]
+    public void QuicDropIsSkippedWhenForeignHostsOrShieldBypassCdn()
+    {
+        var cdnQuicDead = Target(DiscordPartKind.Cdn, quicTries: 3, quicOk: 0);
+        var mediaQuicDead = Target(DiscordPartKind.Media, quicTries: 3, quicOk: 0);
+        var imagesQuicDead = Target(DiscordPartKind.Images, quicTries: 3, quicOk: 0);
+
+        var reportWithForeign = HealthyReport(overrides: [cdnQuicDead, mediaQuicDead, imagesQuicDead]) with
+        {
+            ForeignHosts = ["cdn.discordapp.com", "media.discordapp.net"],
+        };
+        var decisionForeign = DiscordTuner.Decide(reportWithForeign, DiscordSymptoms.MediaOrImages, context: V14Context());
+        Assert.Equal(DiscordQuicMode.Keep, decisionForeign.Tune!.QuicMode);
+        Assert.Single(decisionForeign.Choices, c => c.What == "QUIC к Discord" && c.Tone == DiscordChoiceTone.Warn);
+
+        var reportWithShield = HealthyReport(overrides: [cdnQuicDead, mediaQuicDead, imagesQuicDead]);
+        var decisionShield = DiscordTuner.Decide(
+            reportWithShield,
+            DiscordSymptoms.MediaOrImages,
+            context: V14Context() with { ShieldBypassedDomains = ["cdn.discordapp.com, media.discordapp.net — остались в живом desync-exclude.txt"] });
+        Assert.Equal(DiscordQuicMode.Keep, decisionShield.Tune!.QuicMode);
+        Assert.Single(decisionShield.Choices, c => c.What == "QUIC к Discord" && c.Tone == DiscordChoiceTone.Warn);
+    }
+
+    [Fact]
+    public void IpFallbackBreakingTlsExcludesDiscordCloudflareWithoutExtraRecipes()
+    {
+        // Сценарий Mathias Duke (МТС AS8359, 13.12): TCP 2/2, TLS 0/2 при включённом
+        // discord.com (IP fallback); отключение IP fallback на 162.159.128.0/17 само открывает TLS.
+        var report = HealthyReport(overrides:
+        [
+            Target(DiscordPartKind.Updates, healthy: false, tcpOk: true),
+            Target(DiscordPartKind.Main, healthy: false, tcpOk: true),
+            Target(DiscordPartKind.Gateway, healthy: false, tcpOk: true),
+            Target(DiscordPartKind.Cdn, healthy: false, tcpOk: true),
+            Target(DiscordPartKind.Media, healthy: false, tcpOk: true),
+            Target(DiscordPartKind.Images, healthy: false, tcpOk: true),
+        ]);
+
+        var trials = new DiscordTrialResults
+        {
+            IpFallbackBrokeTls = true,
+            IpFallbackOpenedGroups = ["updates", "main", "images"],
+            IpFallbackOpenedLabels = ["updates.discord.com", "discord.com", "cdn.discordapp.com"],
+        };
+
+        var decision = DiscordTuner.Decide(report, DiscordSymptoms.StartupOrUpdates, trials, V14Context());
+        var tune = Assert.IsType<DiscordTune>(decision.Tune);
+
+        Assert.Equal(DiscordIpFallbackMode.ExcludeDiscordCloudflare, tune.IpFallback);
+        Assert.Null(tune.UpdatesRecipeId);
+        Assert.Null(tune.MainRecipeId);
+        Assert.Null(tune.ImagesRecipeId);
+        Assert.False(decision.NothingLeft);
+        Assert.Single(decision.Choices, c => c.What.Contains("IP fallback") && c.Verdict.Contains("снять с Discord"));
+    }
+
+    [Fact]
+    public void ShieldSyncRemovesStaleHostsEntriesAndRespectsNewerUserRules()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), "nz-dt-sync-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        try
+        {
+            var hostsPath = Path.Combine(dir, "hosts");
+            var rulesPath = Path.Combine(dir, "rules.user.yaml");
+            var excludePath = Path.Combine(dir, "desync-exclude.txt");
+            var keepPath = Path.Combine(dir, "desync-keep.txt");
+            var baseRulesPath = Path.Combine(Repository()!, "config", "rules.yaml");
+
+            File.WriteAllText(hostsPath, "127.0.0.1 localhost\r\n");
+            File.WriteAllText(rulesPath, "rules: []\r\n");
+            File.SetLastWriteTimeUtc(rulesPath, DateTime.UtcNow.AddMinutes(-10));
+            File.WriteAllText(excludePath, "cdn.discordapp.com\nmedia.discordapp.net\n");
+            File.SetLastWriteTimeUtc(excludePath, DateTime.UtcNow.AddMinutes(-5));
+
+            var settings = new AppSettings { Mode = OperatingMode.DesyncOnly, RulesPath = baseRulesPath };
+
+            var staleBefore = ShieldSync.FindStaleExcludedNames(settings, rulesPath: rulesPath, hostsPath: hostsPath, excludePath: excludePath);
+            Assert.Contains("cdn.discordapp.com", staleBefore);
+            Assert.Contains("media.discordapp.net", staleBefore);
+
+            var synced = ShieldSync.SyncIfStale(settings, rulesPath: rulesPath, hostsPath: hostsPath, excludePath: excludePath, keepPath: keepPath);
+            Assert.True(synced.Updated);
+            Assert.Contains("cdn.discordapp.com", synced.RemovedNames);
+
+            var staleAfter = ShieldSync.FindStaleExcludedNames(settings, rulesPath: rulesPath, hostsPath: hostsPath, excludePath: excludePath);
+            Assert.Empty(staleAfter);
+
+            // Если rules.user.yaml новее desync-exclude.txt — щит не трогаем, чтобы не сломать неприменённые маршруты.
+            File.WriteAllText(excludePath, "cdn.discordapp.com\n");
+            File.SetLastWriteTimeUtc(excludePath, DateTime.UtcNow.AddMinutes(-5));
+            File.SetLastWriteTimeUtc(rulesPath, DateTime.UtcNow);
+
+            Assert.Empty(ShieldSync.FindStaleExcludedNames(settings, rulesPath: rulesPath, hostsPath: hostsPath, excludePath: excludePath));
+            var skipped = ShieldSync.SyncIfStale(settings, rulesPath: rulesPath, hostsPath: hostsPath, excludePath: excludePath, keepPath: keepPath);
+            Assert.False(skipped.Updated);
+        }
+        finally
+        {
+            if (Directory.Exists(dir))
+                Directory.Delete(dir, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void HealthyDiscordWithStartupSymptomShowsCacheClearHint()
+    {
+        var decision = DiscordTuner.Decide(HealthyReport(), DiscordSymptoms.StartupOrUpdates, context: V14Context());
+        var cacheChoice = Assert.Single(decision.Choices, c => c.What == "Кэш клиента Discord");
+        Assert.Contains("Очистить кэш", cacheChoice.Why);
+    }
+
+    [Fact]
+    public void DiscordCacheClearRefusesWhenRunningAndDeletesOnlyCacheFolders()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), "nz-dt-cache-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        try
+        {
+            var discordDir = Path.Combine(dir, "discord");
+            var cacheFile = Path.Combine(discordDir, "Cache", "Cache_Data", "f_000001");
+            var codeFile = Path.Combine(discordDir, "Code Cache", "js", "index");
+            var gpuFile = Path.Combine(discordDir, "GPUCache", "data_0");
+            var authFile = Path.Combine(discordDir, "Local Storage", "leveldb", "000005.ldb");
+            var settingsFile = Path.Combine(discordDir, "settings.json");
+
+            foreach (var f in new[] { cacheFile, codeFile, gpuFile, authFile, settingsFile })
+            {
+                Directory.CreateDirectory(Path.GetDirectoryName(f)!);
+                File.WriteAllText(f, "payload-12345");
+            }
+
+            Assert.True(DiscordCache.HasCache(dir));
+
+            // Пока Discord запущен — ничего не удаляем.
+            var running = DiscordCache.Clear(dir, isRunning: () => true, flushDns: false);
+            Assert.False(running.Ok);
+            Assert.True(running.Running);
+            Assert.True(File.Exists(cacheFile));
+
+            // При закрытом Discord удаляются только 3 папки кэша, авторизация и settings.json остаются.
+            var cleared = DiscordCache.Clear(dir, isRunning: () => false, flushDns: false);
+            Assert.True(cleared.Ok);
+            Assert.Equal(3, cleared.DeletedFiles);
+            Assert.True(cleared.FreedBytes > 0);
+            Assert.False(File.Exists(cacheFile));
+            Assert.False(File.Exists(codeFile));
+            Assert.False(File.Exists(gpuFile));
+            Assert.True(File.Exists(authFile));
+            Assert.True(File.Exists(settingsFile));
+        }
+        finally
+        {
+            if (Directory.Exists(dir))
+                Directory.Delete(dir, recursive: true);
+        }
     }
 
     private static int IndexOf(ZapretPreset preset, string name) =>

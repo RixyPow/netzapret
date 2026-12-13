@@ -73,6 +73,9 @@ public static class DiscordTuneLog
     /// <summary>Что-то пошло не так.</summary>
     public static void Failed(string what, string who) => Write([$"СБОЙ ({who}): {what}"]);
 
+    /// <summary>Служебная отметка (синхронизация щита, очистка кэша Discord и т. п.).</summary>
+    public static void Note(string what, string who) => Write([$"ЗАМЕТКА ({who}): {what}"]);
+
     private static string Describe(DiscordTune? tune) => tune switch
     {
         { Active: true } t => Zapret.DiscordAddon.Describe(t) + (t.Measured is { } at ? $" (замер {at:dd.MM HH:mm})" : string.Empty),

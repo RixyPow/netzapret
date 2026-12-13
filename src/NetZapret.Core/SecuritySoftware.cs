@@ -66,6 +66,15 @@ public static class SecuritySoftware
         // AdGuard для Windows фильтрует трафик своим драйвером — тот же слой,
         // что у WinDivert (добавлен 28.09, обсуждение #8).
         ("adguardsvc", "AdGuard", false),
+
+        // Сетевые «ускорители» и корпоративные фильтры WFP (разбор Flowseal #252, 13.12):
+        // перехватывают пакеты на том же слое, что WinDivert, и ломают десинк и голос Discord.
+        ("killernetworkservice", "Killer Network Service", false),
+        ("rivetdynamicbandwidthmanagement", "Killer Network Service", false),
+        ("smartbytenetworkservice", "SmartByte", false),
+        ("epwd", "Check Point", false),
+        ("tracsrvwrapper", "Check Point", false),
+        ("cpda", "Check Point", false),
     ];
 
     /// <summary>
@@ -77,8 +86,6 @@ public static class SecuritySoftware
     /// </remarks>
     public static IReadOnlyList<SecurityProduct> Running()
     {
-        var found = new Dictionary<string, SecurityProduct>(StringComparer.OrdinalIgnoreCase);
-
         if (!ProcessSnapshot.TryList(out var processes))
         {
             // Перечисление процессов может отказать по правам. Это незнание,
@@ -86,7 +93,14 @@ public static class SecuritySoftware
             return [];
         }
 
-        var live = new HashSet<string>(processes.Select(p => p.Name), StringComparer.OrdinalIgnoreCase);
+        return Match(processes.Select(p => p.Name));
+    }
+
+    /// <summary>Сопоставляет переданный список имён процессов с известными сетевыми фильтрами.</summary>
+    internal static IReadOnlyList<SecurityProduct> Match(IEnumerable<string> processNames)
+    {
+        var found = new Dictionary<string, SecurityProduct>(StringComparer.OrdinalIgnoreCase);
+        var live = new HashSet<string>(processNames, StringComparer.OrdinalIgnoreCase);
 
         foreach (var (name, product, guardsHosts) in Known)
         {

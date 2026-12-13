@@ -50,18 +50,21 @@
             </Grid.ColumnDefinitions>
 
             <StackPanel Grid.Column="0" Orientation="Horizontal">
-                <Button x:Name="BackSymptoms" Style="{StaticResource Ghost}" Padding="16,10"
+                <Button x:Name="BackSymptoms" Style="{StaticResource Ghost}" Padding="14,10"
                         Content="Симптомы" Click="OnBackSymptoms" Visibility="Collapsed" />
-                <Button x:Name="Remeasure" Style="{StaticResource Ghost}" Padding="16,10" Margin="10,0,0,0"
+                <Button x:Name="Remeasure" Style="{StaticResource Ghost}" Padding="14,10" Margin="8,0,0,0"
                         Content="Перемерить" Click="OnMeasure" Visibility="Collapsed" />
-                <Button x:Name="Rollback" Style="{StaticResource Ghost}" Padding="16,10" Margin="10,0,0,0"
+                <Button x:Name="Rollback" Style="{StaticResource Ghost}" Padding="14,10" Margin="8,0,0,0"
                         Content="Откатить" Click="OnRollback" Visibility="Collapsed" />
+                <Button x:Name="ClearCache" Style="{StaticResource Ghost}" Padding="14,10" Margin="8,0,0,0"
+                        Content="Очистить кэш" Click="OnClearCache" Visibility="Collapsed"
+                        ToolTip="Удалить папки Cache, Code Cache и GPUCache клиента Discord (вход в аккаунт и настройки сохраняются) и сбросить кэш DNS Windows." />
             </StackPanel>
 
             <StackPanel Grid.Column="2" Orientation="Horizontal">
-                <Button x:Name="CloseButton" Style="{StaticResource Ghost}" Padding="16,10" Margin="0,0,10,0"
+                <Button x:Name="CloseButton" Style="{StaticResource Ghost}" Padding="14,10" Margin="0,0,8,0"
                         Content="Закрыть" Click="OnClose" />
-                <Button x:Name="PrimaryAction" Style="{StaticResource Primary}" Padding="20,10"
+                <Button x:Name="PrimaryAction" Style="{StaticResource Primary}" Padding="18,10"
                         Content="Проверить" Click="OnPrimary" />
             </StackPanel>
         </Grid>

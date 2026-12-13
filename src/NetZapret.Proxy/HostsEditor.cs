@@ -1151,13 +1151,31 @@ public static class HostsEditor
         return ForeignHostNamesFromLines(File.ReadAllLines(target));
     }
 
-    internal static IReadOnlyList<string> ForeignHostNamesFromLines(IReadOnlyList<string> lines)
+    /// <summary>
+    /// Действующие записи из файла hosts вне блока NetZapret вместе с их не-loopback адресами.
+    /// Нужно, чтобы отличать чужой hosts от Flowseal (родные адреса Discord 162.159.128–138.x,
+    /// которые в NetZapret без пометки <c># nz:desync</c> попадают в щит, отчёт NZ-D886CB, 13.12).
+    /// </summary>
+    public static IReadOnlyList<(string Name, IReadOnlyList<string> Addresses)> ForeignHostEntries(string? path = null)
+    {
+        var target = path ?? HostsFile.DefaultPath;
+
+        if (!File.Exists(target))
+            return [];
+
+        return ForeignHostEntriesFromLines(File.ReadAllLines(target));
+    }
+
+    internal static IReadOnlyList<string> ForeignHostNamesFromLines(IReadOnlyList<string> lines) =>
+        ForeignHostEntriesFromLines(lines).Select(e => e.Name).ToList();
+
+    internal static IReadOnlyList<(string Name, IReadOnlyList<string> Addresses)> ForeignHostEntriesFromLines(IReadOnlyList<string> lines)
     {
         var (start, end) = FindBlock(lines);
         var nested = start >= 0 ? NestedLines(lines, start, end) : [];
 
-        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        var result = new List<string>();
+        var byName = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
+        var order = new List<string>();
 
         foreach (var entry in ParseLines(lines))
         {
@@ -1185,12 +1203,56 @@ public static class HostsEditor
                     continue;
                 }
 
-                if (seen.Add(name))
-                    result.Add(name);
+                if (!byName.TryGetValue(name, out var addresses))
+                {
+                    byName[name] = addresses = [];
+                    order.Add(name);
+                }
+
+                if (!addresses.Contains(entry.Address, StringComparer.OrdinalIgnoreCase))
+                    addresses.Add(entry.Address);
             }
         }
 
-        return result;
+        return order.Select(n => (n, (IReadOnlyList<string>)byName[n])).ToList();
+    }
+
+    /// <summary>
+    /// Похожи ли чужие записи в <c>hosts</c> на файл <c>.service/hosts</c> из Flowseal
+    /// (домены Discord прибиты к родным адресам Cloudflare <c>162.159.128–138.x</c>).
+    /// </summary>
+    public static bool LooksLikeFlowsealDiscordHosts(IReadOnlyList<(string Name, IReadOnlyList<string> Addresses)> entries)
+    {
+        foreach (var (name, addresses) in entries)
+        {
+            if (!IsDiscordZone(name))
+                continue;
+
+            if (addresses.Any(IsDiscordNativeCloudflareIp))
+                return true;
+        }
+
+        return false;
+    }
+
+    private static bool IsDiscordZone(string name)
+    {
+        var clean = name.Trim().TrimEnd('.');
+        return clean.Equals("discord.com", StringComparison.OrdinalIgnoreCase)
+            || clean.EndsWith(".discord.com", StringComparison.OrdinalIgnoreCase)
+            || clean.Equals("discordapp.com", StringComparison.OrdinalIgnoreCase)
+            || clean.EndsWith(".discordapp.com", StringComparison.OrdinalIgnoreCase)
+            || clean.Equals("discordapp.net", StringComparison.OrdinalIgnoreCase)
+            || clean.EndsWith(".discordapp.net", StringComparison.OrdinalIgnoreCase);
+    }
+
+    internal static bool IsDiscordNativeCloudflareIp(string address)
+    {
+        if (!IPAddress.TryParse(address, out var ip) || ip.AddressFamily != System.Net.Sockets.AddressFamily.InterNetwork)
+            return false;
+
+        var b = ip.GetAddressBytes();
+        return b[0] == 162 && b[1] == 159 && b[2] is >= 128 and <= 138;
     }
 
     /// <summary>

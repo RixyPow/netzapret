@@ -225,4 +225,52 @@ public sealed class DiscordTuneWindowTests
             Assert.Contains("Discord — картинки и вложения", status.Text);
         });
     }
+
+    [Fact]
+    public void Footer_buttons_fit_without_overlap_at_min_width_with_clear_cache_visible()
+    {
+        Sta.Run(() =>
+        {
+            var window = new DiscordTuneWindow
+            {
+                Width = 760,
+                Height = 520,
+                Left = -20000,
+                Top = -20000,
+                ShowInTaskbar = false,
+            };
+
+            try
+            {
+                window.Show();
+
+                var back = (Button)window.FindName("BackSymptoms");
+                var remeasure = (Button)window.FindName("Remeasure");
+                var rollback = (Button)window.FindName("Rollback");
+                var clearCache = (Button)window.FindName("ClearCache");
+                var close = (Button)window.FindName("CloseButton");
+                var primary = (Button)window.FindName("PrimaryAction");
+
+                back.Visibility = System.Windows.Visibility.Visible;
+                remeasure.Visibility = System.Windows.Visibility.Visible;
+                rollback.Visibility = System.Windows.Visibility.Visible;
+                clearCache.Visibility = System.Windows.Visibility.Visible;
+                primary.Content = "Обновить замер";
+
+                window.UpdateLayout();
+
+                var leftEnd = clearCache.TranslatePoint(new System.Windows.Point(clearCache.ActualWidth, 0), window).X;
+                var rightStart = close.TranslatePoint(new System.Windows.Point(0, 0), window).X;
+                var rightEnd = primary.TranslatePoint(new System.Windows.Point(primary.ActualWidth, 0), window).X;
+
+                Assert.True(clearCache.ActualWidth > 0);
+                Assert.True(leftEnd < rightStart, $"Левые кнопки ({leftEnd:F1}) налезли на правые ({rightStart:F1}) при MinWidth=760");
+                Assert.True(rightEnd <= window.ActualWidth, $"Правая кнопка ({rightEnd:F1}) вылезла за край окна ({window.ActualWidth:F1})");
+            }
+            finally
+            {
+                window.Close();
+            }
+        });
+    }
 }

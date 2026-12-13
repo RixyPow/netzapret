@@ -150,6 +150,9 @@ public sealed record DiscordProbeReport
     /// <summary>Чужие строки в файле <c>hosts</c>, затрагивающие домены Discord.</summary>
     public IReadOnlyList<string> ForeignHosts { get; init; } = [];
 
+    /// <summary>Чужие строки Discord в <c>hosts</c> ведут на родные адреса Cloudflare 162.159.128–138.x (почерк hosts от Flowseal).</summary>
+    public bool ForeignHostsFromFlowseal { get; init; }
+
     public bool Desync { get; init; }
 
     public bool Aside { get; init; }
@@ -222,7 +225,10 @@ public sealed record DiscordProbeReport
                 lines.Add("Проверка интернета: контрольные узлы (Яндекс, 1.1.1.1, 8.8.8.8) не ответили по TCP — сеть недоступна");
 
             if (ForeignHosts.Count > 0)
-                lines.Add("Чужие записи в hosts: " + string.Join(", ", ForeignHosts));
+            {
+                lines.Add("Чужие записи в hosts: " + string.Join(", ", ForeignHosts)
+                    + (ForeignHostsFromFlowseal ? " (похоже на hosts от Flowseal)" : string.Empty));
+            }
 
             if (Log.LogFound)
             {
@@ -310,7 +316,7 @@ public static class DiscordNodes
         CancellationToken cancellationToken = default)
     {
         var log = ReadLogInsights(appData, root);
-        var foreignHosts = FindForeignDiscordHosts(hostsPath);
+        var (foreignHosts, foreignFromFlowseal) = FindForeignDiscordHosts(hostsPath);
 
         // Если в журнале Discord есть реальный RTC-сервер последнего звонка (например, weu.discord.media:443
         // на Google Cloud), проверяем именно его вместо синтетического finland1234.discord.media на Cloudflare.
@@ -354,6 +360,7 @@ public static class DiscordNodes
             Udp = udp,
             Log = log,
             ForeignHosts = foreignHosts,
+            ForeignHostsFromFlowseal = foreignFromFlowseal,
             Desync = desync,
             Aside = aside,
             PresetName = presetName,
@@ -692,15 +699,31 @@ public static class DiscordNodes
             || clean.EndsWith("." + zone, StringComparison.OrdinalIgnoreCase));
     }
 
-    private static IReadOnlyList<string> FindForeignDiscordHosts(string? hostsPath)
+    public static bool IsDiscordCloudflareIp(string? address)
+    {
+        if (string.IsNullOrWhiteSpace(address) || !IPAddress.TryParse(address, out var ip)
+            || ip.AddressFamily != AddressFamily.InterNetwork)
+        {
+            return false;
+        }
+
+        var b = ip.GetAddressBytes();
+        return b[0] == 162 && b[1] == 159 && b[2] >= 128;
+    }
+
+    private static (IReadOnlyList<string> Names, bool FromFlowseal) FindForeignDiscordHosts(string? hostsPath)
     {
         try
         {
-            return FilterForeignDiscordHosts(HostsEditor.ForeignHostNames(hostsPath));
+            var entries = HostsEditor.ForeignHostEntries(hostsPath);
+            var discordEntries = entries.Where(e => IsDiscordHost(e.Name)).ToList();
+            var names = FilterForeignDiscordHosts(discordEntries.Select(e => e.Name));
+            var fromFlowseal = HostsEditor.LooksLikeFlowsealDiscordHosts(discordEntries);
+            return (names, fromFlowseal);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
-            return [];
+            return ([], false);
         }
     }
 

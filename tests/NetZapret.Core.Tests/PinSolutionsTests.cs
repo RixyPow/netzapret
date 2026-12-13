@@ -241,7 +241,13 @@ public sealed class PinSolutionsTests : IDisposable
             Assert.Equal(["roblox-images", "supercell"], all.Where(s => !s.Desync).Select(s => s.Id));
             Assert.Equal(["whatsapp", "github-content"], all.Where(s => s.NeedsIpV6).Select(s => s.Id));
             Assert.Equal(348, all.Single(s => s.Id == "discord-voice").Names.Count);
-            Assert.Equal(3, all.Single(s => s.Id == "discord-images").Names.Count);
+            var discordImages = all.Single(s => s.Id == "discord-images");
+            Assert.Equal(4, discordImages.Names.Count);
+            Assert.Contains("cdn.discordapp.com", discordImages.Names);
+            var discordAddresses = all.Single(s => s.Id == "discord").Pins.SelectMany(p => p.Addresses).ToList();
+            Assert.Contains("162.159.138.232", discordAddresses);
+            Assert.Contains("162.159.137.232", discordAddresses);
+            Assert.Contains("162.159.136.232", discordAddresses);
             Assert.Equal("discord-images",
                 NetZapret.Supervisor.RouteSpecialPaths.SolutionFor("config/lists/discord-images.txt", d.FullName, path)?.Id);
             return;

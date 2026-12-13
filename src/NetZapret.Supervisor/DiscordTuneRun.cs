@@ -81,6 +81,18 @@ public static class DiscordTuneRun
         CancellationToken cancellationToken = default,
         string who = "окно")
     {
+        // Если пользователь вычистил чужие строки hosts вручную без перезапуска движков (NZ-D886CB, 13.12),
+        // на лету синхронизируем desync-exclude.txt, чтобы winws2 перечитал щит до замера.
+        var sync = ShieldSync.SyncIfStale(settings);
+        if (sync.Updated)
+        {
+            DiscordTuneLog.Note(
+                $"обновлён живой щит desync-exclude.txt (убрано устаревших: {sync.RemovedNames.Count}, добавлено: {sync.AddedNames.Count})",
+                who);
+            progress?.Report("Обновляю живой щит winws2 после изменений в hosts…");
+            await Task.Delay(350, cancellationToken).ConfigureAwait(false);
+        }
+
         progress?.Report("Проверяю части Discord: обновления, сайт, шлюз, картинки (TCP и QUIC), голос (443, 2083, UDP)…");
 
         var (report, why) = await MeasureAsync(settings, cancellationToken).ConfigureAwait(false);
@@ -157,7 +169,13 @@ public static class DiscordTuneRun
             ? settings.RulesPath
             : Path.IsPathRooted(settings.RulesPath) ? settings.RulesPath : Path.Combine(root, settings.RulesPath);
 
-        var shieldBypassed = FindShieldBypassedDiscordDomains(settings, rulesPath, hostsPath: null, baseRulesPath: baseRulesPath);
+        var shieldBypassed = FindShieldBypassedDiscordDomains(
+            settings,
+            rulesPath,
+            hostsPath: null,
+            baseRulesPath: baseRulesPath,
+            excludePath: string.IsNullOrEmpty(root) ? null : Path.Combine(root, WinwsCommandLine.DefaultExcludeListPath),
+            keepPath: string.IsNullOrEmpty(root) ? null : Path.Combine(root, WinwsCommandLine.DefaultKeepListPath));
 
         return new DiscordTunerContext
         {
@@ -194,7 +212,9 @@ public static class DiscordTuneRun
         AppSettings settings,
         string? rulesPath = null,
         string? hostsPath = null,
-        string? baseRulesPath = null)
+        string? baseRulesPath = null,
+        string? excludePath = null,
+        string? keepPath = null)
     {
         try
         {
@@ -206,9 +226,13 @@ public static class DiscordTuneRun
                 ? settings
                 : settings with { RulesPath = effectiveBase };
 
-            var engine = RuleSetLoader.LoadFor(effectiveSettings, userPath: rulesPath ?? UserRulesFile.DefaultPath);
-            var exclusions = HostsFile.DescribeDesyncExclusions(engine.RuleSet, hostsPath, tunnelUp: settings.NeedsProxy);
-            var holes = HostsFile.ShieldHoleSet(HostsFile.CollectShieldHoles(engine.RuleSet, exclusions));
+            var mode = effectiveSettings.Engines.Mode;
+            var loaded = RuleSetLoader.LoadFor(effectiveSettings, mode, userPath: rulesPath ?? UserRulesFile.DefaultPath);
+            var ruleSet = loaded.RuleSet with { Operating = mode };
+            RuleSetExpander.Expand(ruleSet, ZapretPaths.Discover()?.Root);
+            var engine = new RuleEngine(ruleSet);
+            var exclusions = HostsFile.DescribeDesyncExclusions(ruleSet, hostsPath, tunnelUp: effectiveSettings.TunnelCarriesRoutes);
+            var holes = HostsFile.ShieldHoleSet(HostsFile.CollectShieldHoles(ruleSet, exclusions));
 
             IReadOnlyList<UserRuleEntry> userRules = [];
             var uPath = rulesPath ?? UserRulesFile.DefaultPath;
@@ -218,51 +242,67 @@ public static class DiscordTuneRun
                 catch (Exception ex) when (ex is RuleConfigurationException or IOException or UnauthorizedAccessException) { }
             }
 
+            var liveExPath = excludePath ?? WinwsCommandLine.DefaultExcludeListPath;
+            var liveKpPath = keepPath ?? WinwsCommandLine.DefaultKeepListPath;
+            var liveExcluded = ShieldSync.ReadListFile(liveExPath).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            var liveKeep = ShieldSync.ReadListFile(liveKpPath).ToHashSet(StringComparer.OrdinalIgnoreCase);
+
             var grouped = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
             var now = DateTimeOffset.Now;
 
-            foreach (var (host, label) in ShieldCheckHosts)
+            void AddNote(string ruleNote, string label)
             {
-                var why = HostsFile.BypassFor(exclusions, host, holes);
-                if (why is not (DesyncBypass.Direct or DesyncBypass.VpnWithoutTunnel))
-                    continue;
-
-                var decision = engine.Evaluate(new ConnectionEvent
-                {
-                    Timestamp = now,
-                    Protocol = ProtocolKind.Tcp,
-                    Hostname = host,
-                    RemotePort = 443,
-                });
-
-                string ruleNote;
-                if (decision.Rule is { } rule)
-                {
-                    var name = RulesShare.NameOf(new UserRuleEntry
-                    {
-                        Match = rule.Match,
-                        Value = rule.Value,
-                        Mode = rule.Mode,
-                    });
-
-                    var userEntry = userRules.FirstOrDefault(e => e.Enabled && !e.Off && e.Match == rule.Match && e.Matches(rule.Value));
-                    if (userEntry is { Special: RouteSpecial.RelayPin } && RoutePins.StateOf(userEntry, hostsPath).Pinned == 0)
-                        ruleNote = $"правило «{name}» (старый пин посредника без строк в hosts → напрямую)";
-                    else if (why == DesyncBypass.VpnWithoutTunnel)
-                        ruleNote = $"правило «{name}» (через VPN, но туннель не поднят)";
-                    else
-                        ruleNote = $"правило «{name}» (напрямую)";
-                }
-                else
-                {
-                    ruleNote = why == DesyncBypass.VpnWithoutTunnel ? "через VPN без туннеля" : "напрямую";
-                }
-
                 if (!grouped.TryGetValue(ruleNote, out var list))
                     grouped[ruleNote] = list = [];
 
                 if (!list.Contains(label, StringComparer.OrdinalIgnoreCase))
                     list.Add(label);
+            }
+
+            foreach (var (host, label) in ShieldCheckHosts)
+            {
+                var why = HostsFile.BypassFor(exclusions, host, holes);
+                if (why is DesyncBypass.Direct or DesyncBypass.VpnWithoutTunnel)
+                {
+                    var decision = engine.Evaluate(new ConnectionEvent
+                    {
+                        Timestamp = now,
+                        Protocol = ProtocolKind.Tcp,
+                        Hostname = host,
+                        RemotePort = 443,
+                    });
+
+                    string ruleNote;
+                    if (decision.Rule is { } rule)
+                    {
+                        var name = RulesShare.NameOf(new UserRuleEntry
+                        {
+                            Match = rule.Match,
+                            Value = rule.Value,
+                            Mode = rule.Mode,
+                        });
+
+                        var userEntry = userRules.FirstOrDefault(e => e.Enabled && !e.Off && e.Match == rule.Match && e.Matches(rule.Value));
+                        if (userEntry is { Special: RouteSpecial.RelayPin } && RoutePins.StateOf(userEntry, hostsPath).Pinned == 0)
+                            ruleNote = $"правило «{name}» (старый пин посредника без строк в hosts → напрямую)";
+                        else if (why == DesyncBypass.VpnWithoutTunnel)
+                            ruleNote = $"правило «{name}» (через VPN, но туннель не поднят)";
+                        else
+                            ruleNote = $"правило «{name}» (напрямую)";
+                    }
+                    else
+                    {
+                        ruleNote = why == DesyncBypass.VpnWithoutTunnel ? "через VPN без туннеля" : "напрямую";
+                    }
+
+                    AddNote(ruleNote, label);
+                }
+                else if (why == DesyncBypass.None && liveExcluded.Count > 0 && ShieldSync.IsLiveShielded(host, liveExcluded, liveKeep))
+                {
+                    // Домена уже нет ни в правилах, ни в hosts, но он остался в живом desync-exclude.txt
+                    // от прошлого запуска движков (NZ-D886CB, 13.12).
+                    AddNote("устаревший файл щита desync-exclude.txt (перезапустите движки)", label);
+                }
             }
 
             return grouped
@@ -753,13 +793,22 @@ public static class DiscordTuneRun
         var solved = new Dictionary<string, DiscordRecipePick>(StringComparer.Ordinal);
         var triedCount = new Dictionary<string, int>(StringComparer.Ordinal);
         var remaining = new HashSet<string>(groups.Keys, StringComparer.Ordinal);
+        bool ipFallbackBrokeTls = false;
+        var ipFallbackOpenedGroups = new List<string>();
+        var ipFallbackOpenedLabels = new List<string>();
 
-        // Если часть упала только из-за SYN-подделки IP fallback (№52) — сперва проверим сам пресет
-        // с исключённым 162.159.128.0/17: вдруг отдельный рецепт поверх и не нужен.
-        if (groups.Values.Any(list => list.Any(t => t.BlockedBySynDesync)))
+        // 1) Если часть упала из-за SYN-подделки IP fallback (№52) ИЛИ на 162.159.128.0/17 не проходит TLS
+        // при работающем TCP (отчёт Mathias Duke, MTS, 13.12: syndata в IP fallback портила TLS даже с
+        // рабочим ClientHello-рецептом) — сперва проверим пресет (+ текущие рецепты) без IP fallback на Discord.
+        bool hasSynBlocked = groups.Values.Any(list => list.Any(t => t.BlockedBySynDesync));
+        bool hasCloudflareTlsFail = settings.Discord?.IpFallback != DiscordIpFallbackMode.ExcludeDiscordCloudflare
+            && groups.Values.SelectMany(list => list).Any(t => t.TlsBlocked && DiscordNodes.IsDiscordCloudflareIp(t.Address));
+
+        if (hasSynBlocked || hasCloudflareTlsFail)
         {
             progress?.Report("Проверяю пресет без подделки SYN для 162.159.128.0/17…");
-            var noSynPreset = DiscordAddon.Apply(basePreset, new DiscordTune { IpFallback = DiscordIpFallbackMode.ExcludeDiscordCloudflare }, paths.Root, providers);
+            var noSynTune = (settings.Discord ?? new DiscordTune()) with { IpFallback = DiscordIpFallbackMode.ExcludeDiscordCloudflare };
+            var noSynPreset = DiscordAddon.Apply(basePreset, noSynTune, paths.Root, providers);
             var (presetTrial, _) = await RecipeTrial.StartAsync(paths, noSynPreset, null, cancellationToken).ConfigureAwait(false);
             if (presetTrial is not null)
             {
@@ -767,10 +816,27 @@ public static class DiscordTuneRun
                 {
                     var opened = await ProbeRemainingGroupsAsync(groups, remaining, cancellationToken).ConfigureAwait(false);
                     foreach (var key in opened)
+                    {
                         remaining.Remove(key);
+                        if (!groups[key].All(t => t.BlockedBySynDesync))
+                        {
+                            ipFallbackBrokeTls = true;
+                            ipFallbackOpenedGroups.Add(key);
+                            ipFallbackOpenedLabels.AddRange(groups[key].Select(t => t.Label));
+                        }
+                    }
                 }
             }
         }
+
+        string? CurrentRecipeFor(string key) => key switch
+        {
+            "updates" => settings.Discord?.UpdatesRecipeId,
+            "main" => settings.Discord?.MainRecipeId,
+            "images" => settings.Discord?.ImagesRecipeId,
+            "voice" => settings.Discord?.VoiceControlRecipeId,
+            _ => null,
+        };
 
         int step = 0;
         foreach (var recipe in candidates)
@@ -832,6 +898,16 @@ public static class DiscordTuneRun
                     var sample = string.Join(", ", groups[key].Select(t => $"{t.Sni}:{t.Port}"));
                     solved[key] = new DiscordRecipePick(recipe.Id, recipe.Title, $"открыл {sample}", triedCount[key]);
                     remaining.Remove(key);
+
+                    // Если пробный winws2 (без IP fallback) открыл цель тем же рецептом, который уже стоял
+                    // в основном winws2 и падал на 162.159.128.0/17 — мешает именно syndata в IP fallback.
+                    if (settings.Discord?.IpFallback != DiscordIpFallbackMode.ExcludeDiscordCloudflare
+                        && string.Equals(CurrentRecipeFor(key), recipe.Id, StringComparison.OrdinalIgnoreCase)
+                        && groups[key].Any(t => t.TlsBlocked && DiscordNodes.IsDiscordCloudflareIp(t.Address)))
+                    {
+                        ipFallbackBrokeTls = true;
+                        ipFallbackOpenedLabels.AddRange(groups[key].Select(t => t.Label));
+                    }
                 }
             }
         }
@@ -855,6 +931,9 @@ public static class DiscordTuneRun
             Images = solved.GetValueOrDefault("images"),
             ImagesIncludeCdn = imagesIncludeCdn,
             VoiceControl = solved.GetValueOrDefault("voice"),
+            IpFallbackBrokeTls = ipFallbackBrokeTls,
+            IpFallbackOpenedGroups = ipFallbackOpenedGroups,
+            IpFallbackOpenedLabels = ipFallbackOpenedLabels.Distinct(StringComparer.Ordinal).ToList(),
         };
     }
 
@@ -956,16 +1035,21 @@ public static class DiscordTuneRun
 
         var candidates = new List<ServicePinCandidate>();
 
-        // 1. «Discord — картинки и вложения» (media.discordapp.net, images-ext-1/2.discordapp.net).
+        // 1. «Discord — картинки и вложения» (cdn.discordapp.com, media.discordapp.net, images-ext-1/2.discordapp.net).
+        // Покрывает и cdn.discordapp.com (13.12, отчёт Mathias Duke), чтобы падение одного CDN не тащило
+        // широкий пин «Discord» на discord.com / gateway.discord.gg.
         var imagesGroup = new[] { cdn, media, images }.OfType<DiscordTargetResult>().ToList();
-        var mediaAndImages = new[] { media, images }.OfType<DiscordTargetResult>().ToList();
-        if (!mediaAndImages.Any(t => t.Tunnelled)
-            && !HasProxyRule("config/lists/discord-images.txt")
+        bool imagesPinAdded = false;
+        if (!imagesGroup.Any(t => t.Tunnelled)
+            && !HasProxyRule("config/lists/discord-images.txt", "config/lists/discord.txt")
             && IsGroupUnsolved(imagesGroup, trials.Images))
         {
-            var failedImg = mediaAndImages.Where(t => t.Measured && !t.Healthy).ToList();
+            var failedImg = imagesGroup.Where(t => t.Measured && !t.Healthy).ToList();
             if (failedImg.Count > 0)
+            {
                 candidates.Add(new ServicePinCandidate("discord-images", "config/lists/discord-images.txt", failedImg, 443));
+                imagesPinAdded = true;
+            }
         }
 
         // 2. «Discord» (discord.com, gateway.discord.gg, updates.discord.com, cdn.discordapp.com).
@@ -984,7 +1068,7 @@ public static class DiscordTuneRun
             if (IsGroupUnsolved(mainGroup, trials.Main))
                 failedDiscord.AddRange(mainGroup.Where(t => t.Measured && !t.Healthy));
 
-            if (cdn is { Measured: true, Healthy: false } && IsGroupUnsolved(imagesGroup, trials.Images))
+            if (!imagesPinAdded && cdn is { Measured: true, Healthy: false } && IsGroupUnsolved(imagesGroup, trials.Images))
                 failedDiscord.Add(cdn);
 
             if (failedDiscord.Count > 0)
@@ -1086,7 +1170,7 @@ public static class DiscordTuneRun
 
             var addresses = entries[probeHosts[0]]
                 .Where(a => !failedAddresses.Contains(a))
-                .Take(3)
+                .Take(4)
                 .ToList();
 
             foreach (var addrStr in addresses)

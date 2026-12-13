@@ -1,3 +1,5 @@
+using System.Net;
+using System.Net.Sockets;
 using NetZapret.Core;
 
 namespace NetZapret.Proxy;
@@ -15,8 +17,12 @@ public enum SystemDnsKind
     Forged,
 }
 
-/// <summary>Вердикт по резолверу системы: какой, что с ним и на каких именах.</summary>
-public sealed record SystemDnsVerdict(SystemDnsKind Kind, string? Resolver, IReadOnlyList<string> Names);
+/// <summary>Вердикт по резолверу системы: какой, что с ним, на каких именах и не мешает ли мёртвый IPv6 DNS впереди IPv4.</summary>
+public sealed record SystemDnsVerdict(
+    SystemDnsKind Kind,
+    string? Resolver,
+    IReadOnlyList<string> Names,
+    string? DeadIpV6Resolver = null);
 
 /// <summary>
 /// Подменяет ли DNS провайдера ответы — для «Десинка», где имена разрешает сама Windows.
@@ -66,24 +72,97 @@ public static class SystemDnsCheck
     /// </remarks>
     public static async Task<SystemDnsVerdict> CheckAsync(CancellationToken cancellationToken)
     {
-        string? resolver;
+        IReadOnlyList<string> discovered;
 
         try
         {
-            resolver = SystemResolvers.Discover()
-                .Select(r => r.Split('/')[0])
-                .FirstOrDefault(r => System.Net.IPAddress.TryParse(r, out var ip)
-                    && ip.AddressFamily == System.Net.Sockets.AddressFamily.InterNetwork);
+            discovered = SystemResolvers.Discover();
         }
         catch (Exception)
         {
-            resolver = null;
+            discovered = [];
         }
 
-        if (resolver is null)
+        var resolver = discovered
+            .Select(r => r.Split('/')[0])
+            .FirstOrDefault(r => IPAddress.TryParse(r, out var ip)
+                && ip.AddressFamily == AddressFamily.InterNetwork);
+
+        // Если перед IPv4 на адаптере прописан глобальный IPv6 DNS (например 2400:3200::1
+        // без рабочего маршрута IPv6 — отчёт Mathias Duke, 13.12), Windows спрашивает его
+        // первым и зависает на таймаутах, даже когда IPv4-резолвер (1.1.1.1) отвечает честно.
+        var leadingV6 = FindLeadingIpV6Resolver(discovered);
+
+        if (resolver is null && leadingV6 is null)
             return new(SystemDnsKind.Unknown, null, []);
 
-        return await CheckAsync(resolver, DnsSurvey.PhysicalInterface(), cancellationToken);
+        var nic = DnsSurvey.PhysicalInterface();
+        int? v6Nic = PhysicalNetwork.TunnelActive() ? nic : null;
+
+        Task<SystemDnsVerdict>? v4Task = resolver is not null
+            ? CheckAsync(resolver, nic, cancellationToken)
+            : null;
+        Task<bool>? v6Task = leadingV6 is not null
+            ? IsResolverAliveAsync(leadingV6, v6Nic, cancellationToken)
+            : null;
+
+        var v4Verdict = v4Task is not null
+            ? await v4Task.ConfigureAwait(false)
+            : new SystemDnsVerdict(SystemDnsKind.Unknown, null, []);
+
+        bool v6Dead = v6Task is not null && !await v6Task.ConfigureAwait(false);
+        return v6Dead ? v4Verdict with { DeadIpV6Resolver = leadingV6 } : v4Verdict;
+    }
+
+    /// <summary>
+    /// Возвращает первый глобальный IPv6-резолвер из списка <see cref="SystemResolvers.Discover"/>,
+    /// если он стоит раньше первого IPv4-резолвера; иначе <c>null</c>.
+    /// </summary>
+    /// <remarks>
+    /// Заглушки Windows (<c>fec0:0:0:ffff::1..3</c>), loopback и link-local (<c>fe80::</c>,
+    /// которому для UDP-сокета нужен номер зоны адаптера) пропускаются.
+    /// </remarks>
+    internal static string? FindLeadingIpV6Resolver(IReadOnlyList<string> prefixes)
+    {
+        foreach (var raw in prefixes)
+        {
+            if (string.IsNullOrWhiteSpace(raw))
+                continue;
+
+            var host = raw.Split('/')[0].Trim();
+            if (!IPAddress.TryParse(host, out var ip))
+                continue;
+
+            if (IPAddress.IsLoopback(ip) || SystemResolvers.IsWindowsSiteLocalDns(ip))
+                continue;
+
+            if (ip.AddressFamily == AddressFamily.InterNetwork)
+                return null;
+
+            if (ip.AddressFamily == AddressFamily.InterNetworkV6)
+            {
+                if (ip.IsIPv6LinkLocal)
+                    continue;
+
+                return ip.ToString();
+            }
+        }
+
+        return null;
+    }
+
+    /// <summary>Отвечает ли указанный DNS-резолвер на нейтральный запрос <c>example.com</c> по UDP за 2 с.</summary>
+    internal static async Task<bool> IsResolverAliveAsync(
+        string resolver,
+        int? nic,
+        CancellationToken cancellationToken,
+        int port = 53)
+    {
+        using var limit = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        limit.CancelAfter(TimeSpan.FromSeconds(2));
+        var (answer, _, _) = await DnsSurvey.UdpAsync(resolver, "example.com", DnsWire.TypeA, nic, limit.Token, port)
+            .ConfigureAwait(false);
+        return answer is not null;
     }
 
     /// <summary>То же для заданного резолвера.</summary>

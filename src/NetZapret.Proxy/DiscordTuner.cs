@@ -60,6 +60,18 @@ public sealed record DiscordTrialResults
 
     /// <summary>Проверенные пины сервиса (<c>discord-images</c>, <c>discord</c>, <c>discord-voice</c>) для частей, не открытых рецептом.</summary>
     public IReadOnlyList<DiscordServicePinPick> ServicePins { get; init; } = [];
+
+    /// <summary>
+    /// Пробный десинк без секции <c>discord.com (IP fallback)</c> открыл упавшие по TLS цели на <c>162.159.128.0/17</c>
+    /// (подделка SYN в IP fallback ломала TLS на этом операторе — отчёт Mathias Duke, MTS AS8359, 13.12).
+    /// </summary>
+    public bool IpFallbackBrokeTls { get; init; }
+
+    /// <summary>Группы (<c>updates</c>, <c>main</c>, <c>images</c>, <c>voice</c>), которые открылись просто снятием IP fallback.</summary>
+    public IReadOnlyList<string> IpFallbackOpenedGroups { get; init; } = [];
+
+    /// <summary>Подписи целей, открывшихся после снятия IP fallback.</summary>
+    public IReadOnlyList<string> IpFallbackOpenedLabels { get; init; } = [];
 }
 
 /// <summary>Контекст текущих настроек и пресета, с которым запускалась автонастройка Discord.</summary>
@@ -243,13 +255,16 @@ public static class DiscordTuner
         bool voiceNeedsVpn = false;
         var appliedPins = new List<DiscordServicePinPick>();
 
-        // 0. Чужие строки hosts — частая причина, из-за которой десинк бьёт мимо (отчёт NZ-2247AF).
+        // 0. Чужие строки hosts — частая причина, из-за которой десинк бьёт мимо (отчёт NZ-2247AF, NZ-D886CB).
         if (report.ForeignHosts.Count > 0)
         {
             var sample = string.Join(", ", report.ForeignHosts.Take(4))
                 + (report.ForeignHosts.Count > 4 ? $" и ещё {report.ForeignHosts.Count - 4}" : string.Empty);
+            var hostsWhy = report.ForeignHostsFromFlowseal
+                ? $"нашлись сторонние строки для Discord ({sample}) на адреса Cloudflare 162.159.x — похоже на файл hosts от Flowseal (Update Hosts File); в NetZapret чужие строки без пометки # nz:desync уводят трафик мимо десинка — удалите их на вкладке «Файл hosts» или замените на наш пин в «Маршрутах» → Discord"
+                : $"нашлись сторонние строки для Discord ({sample}) — они уводят трафик мимо десинка; проверьте вкладку «Файл hosts»";
             Say("Файл hosts", "мешают чужие записи",
-                $"нашлись сторонние строки для Discord ({sample}) — они уводят трафик мимо десинка; проверьте вкладку «Файл hosts»",
+                hostsWhy,
                 On: false,
                 Tone: DiscordChoiceTone.Warn);
         }
@@ -276,7 +291,7 @@ public static class DiscordTuner
         var vc443 = Target(report, DiscordPartKind.VoiceControl443);
         var vc2083 = Target(report, DiscordPartKind.VoiceControl2083);
 
-        // 1. Проверка: не глушит ли «discord.com (IP fallback)» TCP SYN (случай №52).
+        // 1. Проверка: не глушит ли «discord.com (IP fallback)» TCP SYN (случай №52) или TLS после SYN (MTS, 13.12).
         var synBlocked = report.Targets.Where(t => t.BlockedBySynDesync).ToList();
         var ipFallback = DiscordIpFallbackMode.Keep;
 
@@ -288,6 +303,16 @@ public static class DiscordTuner
                 $"через десинк TCP не вставал ({names}), а мимо десинка встаёт — подделка SYN в IP fallback мешает на этом провайдере",
                 On: true);
         }
+        else if (tr.IpFallbackBrokeTls)
+        {
+            ipFallback = DiscordIpFallbackMode.ExcludeDiscordCloudflare;
+            var names = tr.IpFallbackOpenedLabels.Count > 0
+                ? string.Join(", ", tr.IpFallbackOpenedLabels.Distinct())
+                : "Discord (162.159.x)";
+            Say("IP fallback (162.159.128.0/17)", "снять с Discord",
+                $"через основной десинк TLS не проходил ({names}), а без подделки SYN в IP fallback открывается — подделка SYN мешает TLS на этом провайдере",
+                On: true);
+        }
         else if (ctx.CurrentTune?.IpFallback == DiscordIpFallbackMode.ExcludeDiscordCloudflare && report.HealthyCount > 0)
         {
             // Сохраняем ранее найденное рабочее исключение IP fallback.
@@ -296,6 +321,9 @@ public static class DiscordTuner
                 "уже исключён прошлой автонастройкой, TCP к Discord проходит",
                 On: true);
         }
+
+        bool OpenedWithoutIpFallback(string groupKey) =>
+            tr.IpFallbackOpenedGroups.Contains(groupKey, StringComparer.OrdinalIgnoreCase);
 
         // 2. TCP-часть: Обновления (updates.discord.com и файлы раздачи stable.dl2.discordapp.net).
         var updatesTargets = new[] { updates, updateDownload }.OfType<DiscordTargetResult>().ToList();
@@ -310,7 +338,8 @@ public static class DiscordTuner
                 ? $"сейчас отвечает, но в журнале клиента было {report.Log.UpdateFailures} ошибок обновления — проверьте перезапуск Discord"
                 : null,
             Say,
-            ref nothingLeft);
+            ref nothingLeft,
+            openedWithoutIpFallback: OpenedWithoutIpFallback("updates"));
         bool updatesIncludeDownload = !string.IsNullOrWhiteSpace(updatesRecipeId)
             && (tr.Updates?.Found == true
                 ? tr.UpdatesIncludeDownload
@@ -326,7 +355,8 @@ public static class DiscordTuner
             currentRecipeId: ctx.CurrentTune?.MainRecipeId,
             symptomHint: null,
             Say,
-            ref nothingLeft);
+            ref nothingLeft,
+            openedWithoutIpFallback: OpenedWithoutIpFallback("main"));
 
         // 4. TCP-часть: Картинки, вложения и CDN (cdn.discordapp.com, media.discordapp.net, images-ext-1).
         string? imagesRecipeId = ResolveTcpGroup(
@@ -338,7 +368,8 @@ public static class DiscordTuner
             currentRecipeId: ctx.CurrentTune?.ImagesRecipeId,
             symptomHint: null,
             Say,
-            ref nothingLeft);
+            ref nothingLeft,
+            openedWithoutIpFallback: OpenedWithoutIpFallback("images"));
         bool imagesIncludeCdn = !string.IsNullOrWhiteSpace(imagesRecipeId)
             && (tr.Images?.Found == true
                 ? tr.ImagesIncludeCdn
@@ -386,7 +417,8 @@ public static class DiscordTuner
                 currentRecipeId: ctx.CurrentTune?.VoiceControlRecipeId,
                 symptomHint: null,
                 Say,
-                ref nothingLeft);
+                ref nothingLeft,
+                openedWithoutIpFallback: OpenedWithoutIpFallback("voice"));
         }
 
         bool hasVoiceControlWarningBasis = voiceCtrlFailed.Count > 0
@@ -434,6 +466,14 @@ public static class DiscordTuner
                 quicMode = DiscordQuicMode.Drop;
                 Say("QUIC к Discord", "оставить выброшенным",
                     "выброшен прошлой автонастройкой — клиент идёт сразу по TCP без пауз", On: true);
+            }
+            else if (QuicBlockedByForeignOrShield(report, ctx) && qOk < qTries * QuicDropFloor)
+            {
+                // Если CDN/картинки выведены из-под десинка чужим hosts или щитом, пакеты UDP 443
+                // уходят в pass раньше секции «discord.com (QUIC по имени)» — не записываем ложный Drop (NZ-D886CB, 13.12).
+                Say("QUIC к Discord", "не трогать (мешает hosts/щит)",
+                    $"проходит {qOk} из {qTries}, но CDN/картинки сейчас выведены из-под десинка чужим hosts или щитом — уберите помеху и перемерьте",
+                    On: false, Tone: DiscordChoiceTone.Warn);
             }
             else if (!hasQuicRule && qOk < qTries)
             {
@@ -503,7 +543,8 @@ public static class DiscordTuner
                 var gfNote = ctx.GameFilterEnabled ? "; также проверьте без Game filter на «Десинке»" : string.Empty;
                 Say("Звук голоса (UDP)", "все подделки опробованы",
                     "уже проверены все подделки из набора (stun2, ACTIVE_DISCORD_UDP, stun, quic_vk); "
-                    + "на части сетей (особенно серверы Cloudflare 104.29.x) звук проходит только через VPN («Маршруты» → Discord → «Голос» и «Звук голоса (адреса)»)"
+                    + "попробуйте сменить регион голосового канала вручную (например, на Rotterdam или EU East — автовыбор часто сажает на финские узлы Cloudflare 104.29.x) "
+                    + "или переведите «Голос» и «Звук голоса (адреса)» в «Маршрутах» → Discord на «через VPN»"
                     + gfNote,
                     On: false,
                     Tone: DiscordChoiceTone.Danger);
@@ -529,6 +570,8 @@ public static class DiscordTuner
                     : string.Empty;
                 if (ctx.GameFilterEnabled)
                     checkHint += "; включён Game filter — если голос не заведётся, проверьте без него";
+                if (userVoiceAsk || (report.Udp?.Target.StartsWith("104.29.", StringComparison.Ordinal) == true))
+                    checkHint += "; также помогает сменить регион голосового канала вручную (Rotterdam / EU East)";
 
                 var blobLabel = nextBlob is null
                     ? "включить UDP-секцию голоса"
@@ -566,6 +609,20 @@ public static class DiscordTuner
             Say("Перехват десинка", "переключить на «Как в пресете»",
                 "сейчас стоит «Только сайты» (только порты 80 и 443) — порт 2083 и порты голоса 19294–19344, 50000–51000 вообще не доходят до winws2",
                 On: true);
+        }
+
+        // 9. Если все серверы Discord отвечают, но клиент зависает на запуске/картинках или в журнале
+        // накопились ошибки обновления — подсказываем очистку кэша клиента (Flowseal #252).
+        if (report.MeasuredCount > 0
+            && report.HealthyCount == report.MeasuredCount
+            && (symptoms.HasFlag(DiscordSymptoms.StartupOrUpdates)
+                || symptoms.HasFlag(DiscordSymptoms.MediaOrImages)
+                || report.Log.UpdateFailures > 0))
+        {
+            Say("Кэш клиента Discord", "можно очистить",
+                "все проверенные серверы Discord отвечают, но клиент может зависать на старом кэше (Cache, Code Cache, GPUCache) — закройте Discord в трее и нажмите «Очистить кэш»",
+                On: false,
+                Tone: DiscordChoiceTone.Muted);
         }
 
         var tune = new DiscordTune
@@ -675,11 +732,25 @@ public static class DiscordTuner
         return ladder[idx + 1];
     }
 
+    /// <summary>Выведены ли CDN/картинки Discord из-под десинка чужими строками hosts или щитом.</summary>
+    internal static bool QuicBlockedByForeignOrShield(DiscordProbeReport report, DiscordTunerContext ctx)
+    {
+        static bool CoversQuicHost(string text) =>
+            text.Contains("cdn.discordapp.com", StringComparison.OrdinalIgnoreCase)
+            || text.Contains("media.discordapp.net", StringComparison.OrdinalIgnoreCase)
+            || text.Contains("images-ext-1.discordapp.net", StringComparison.OrdinalIgnoreCase)
+            || text.Equals("discordapp.com", StringComparison.OrdinalIgnoreCase)
+            || text.Equals("discordapp.net", StringComparison.OrdinalIgnoreCase);
+
+        return report.ForeignHosts.Any(CoversQuicHost)
+            || ctx.ShieldBypassedDomains.Any(CoversQuicHost);
+    }
+
     /// <summary>Какое готовое решение «пина сервиса» из <c>pin-solutions.yaml</c> покрывает эту цель замера.</summary>
     public static string? ServicePinSolutionFor(DiscordPartKind kind) => kind switch
     {
-        DiscordPartKind.Updates or DiscordPartKind.Main or DiscordPartKind.Gateway or DiscordPartKind.Cdn => "discord",
-        DiscordPartKind.Media or DiscordPartKind.Images => "discord-images",
+        DiscordPartKind.Updates or DiscordPartKind.Main or DiscordPartKind.Gateway => "discord",
+        DiscordPartKind.Cdn or DiscordPartKind.Media or DiscordPartKind.Images => "discord-images",
         DiscordPartKind.VoiceControl443 or DiscordPartKind.VoiceControl2083 => "discord-voice",
         _ => null,
     };
@@ -693,7 +764,8 @@ public static class DiscordTuner
         string? currentRecipeId,
         string? symptomHint,
         Action<string, string, string, bool, DiscordChoiceTone?> say,
-        ref bool nothingLeft)
+        ref bool nothingLeft,
+        bool openedWithoutIpFallback = false)
     {
         if (targets.Count == 0)
             return currentRecipeId;
@@ -748,6 +820,14 @@ public static class DiscordTuner
                 "мешала подделка SYN — отдельный TCP-рецепт пока не требуется",
                 false, DiscordChoiceTone.Accent);
             return null;
+        }
+
+        if (openedWithoutIpFallback && pick is null)
+        {
+            say(what, "снимется исключением IP fallback",
+                "без подделки SYN в IP fallback часть открывается пресетом или текущим рецептом — отдельный рецепт не нужен",
+                false, DiscordChoiceTone.Accent);
+            return currentRecipeId;
         }
 
         // Проверяем готовые «пины сервиса» из pin-solutions.yaml — они спасают при блокировке IP

@@ -76,7 +76,6 @@ public partial class DiscordTuneWindow : Window
             _symptoms = saved.Symptoms;
 
         ShowSymptomsStep();
-        ShowRollback();
 
         Closed += (_, _) =>
         {
@@ -95,13 +94,16 @@ public partial class DiscordTuneWindow : Window
             BackSymptoms.IsEnabled = false;
             Remeasure.IsEnabled = false;
             Rollback.IsEnabled = false;
+            ClearCache.IsEnabled = false;
         }
         else if (IsLoaded)
         {
             BackSymptoms.IsEnabled = true;
             Remeasure.IsEnabled = true;
             Rollback.IsEnabled = true;
+            ClearCache.IsEnabled = true;
             ShowRollback();
+            ShowClearCache();
         }
     }
 
@@ -237,6 +239,8 @@ public partial class DiscordTuneWindow : Window
         PrimaryAction.Content = "Проверить";
         PrimaryAction.IsEnabled = true;
         CloseButton.Content = "Закрыть";
+        ShowRollback();
+        ShowClearCache();
         BodyScroll.ScrollToTop();
     }
 
@@ -246,7 +250,6 @@ public partial class DiscordTuneWindow : Window
             return;
 
         ShowSymptomsStep();
-        ShowRollback();
     }
 
     private void OnPrimary(object sender, RoutedEventArgs e)
@@ -277,6 +280,8 @@ public partial class DiscordTuneWindow : Window
         Body.Children.Clear();
         BackSymptoms.Visibility = Visibility.Visible;
         Remeasure.Visibility = Visibility.Visible;
+        ShowRollback();
+        ShowClearCache();
         Status.Text = "Проверяю части Discord: обновления, сайт, шлюз, картинки (TCP и QUIC), голос (443, 2083, UDP) и журнал клиента…";
 
         var progress = new Progress<string>(msg =>
@@ -320,6 +325,8 @@ public partial class DiscordTuneWindow : Window
         Body.Children.Clear();
         BackSymptoms.Visibility = Visibility.Visible;
         Remeasure.Visibility = Visibility.Visible;
+        ShowRollback();
+        ShowClearCache();
 
         if (decision?.Tune is not { } tune || report is null)
         {
@@ -555,10 +562,66 @@ public partial class DiscordTuneWindow : Window
         }
     }
 
-    private void ShowRollback() => Rollback.Visibility =
-        _applied || _appliedPins.Count > 0 || AppSettings.Load(AppSettings.DefaultPath).Discord is { Active: true }
-            ? Visibility.Visible
-            : Visibility.Collapsed;
+    private void ShowRollback()
+    {
+        Rollback.Visibility =
+            _applied || _appliedPins.Count > 0 || AppSettings.Load(AppSettings.DefaultPath).Discord is { Active: true }
+                ? Visibility.Visible
+                : Visibility.Collapsed;
+        UpdateLeftFooterMargins();
+    }
+
+    private void ShowClearCache()
+    {
+        ClearCache.Visibility = DiscordCache.HasCache() ? Visibility.Visible : Visibility.Collapsed;
+        UpdateLeftFooterMargins();
+    }
+
+    private void UpdateLeftFooterMargins()
+    {
+        bool anyBefore = false;
+        foreach (var btn in new[] { BackSymptoms, Remeasure, Rollback, ClearCache })
+        {
+            if (btn.Visibility != Visibility.Visible)
+                continue;
+
+            btn.Margin = anyBefore ? new Thickness(8, 0, 0, 0) : new Thickness(0);
+            anyBefore = true;
+        }
+    }
+
+    private async void OnClearCache(object sender, RoutedEventArgs e)
+    {
+        if (_busy)
+            return;
+
+        bool primaryWasEnabled = PrimaryAction.IsEnabled;
+        SetBusy(true);
+        Status.Text = "Очищаю кэш Discord и сбрасываю кэш DNS…";
+
+        try
+        {
+            var result = await Task.Run(() => DiscordCache.Clear());
+            if (!IsLoaded)
+                return;
+
+            if (result.Ok)
+                DiscordTuneLog.Note("очистка кэша Discord: " + result.Message, "окно");
+
+            Status.Text = result.Message;
+        }
+        catch (Exception ex)
+        {
+            if (IsLoaded)
+                Status.Text = "Очистить кэш не вышло: " + ex.GetBaseException().Message;
+        }
+        finally
+        {
+            SetBusy(false);
+            if (IsLoaded)
+                PrimaryAction.IsEnabled = primaryWasEnabled;
+        }
+    }
 
     private async void OnRollback(object sender, RoutedEventArgs e)
     {

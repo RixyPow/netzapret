@@ -308,6 +308,47 @@ public sealed class ReportDiagnosticsTests
             ["discord.com"],
             new HashSet<string>(StringComparer.OrdinalIgnoreCase));
         Assert.Null(desyncOff);
+
+        var flowsealWarn = Doctor.CheckForeignHosts(
+            settings,
+            engine,
+            ["discord.com"],
+            new HashSet<string>(StringComparer.OrdinalIgnoreCase),
+            fromFlowseal: true);
+        Assert.NotNull(flowsealWarn);
+        Assert.Contains("Flowseal", flowsealWarn.Text);
+    }
+
+    [Fact]
+    public void Doctor_CheckStaleShield_warns_about_leftover_excluded_domains()
+    {
+        Assert.Null(Doctor.CheckStaleShield([]));
+
+        var warn = Doctor.CheckStaleShield(["cdn.discordapp.com", "media.discordapp.net"]);
+        Assert.NotNull(warn);
+        Assert.Equal(DoctorLevel.Warn, warn.Level);
+        Assert.Contains("desync-exclude.txt", warn.Text);
+        Assert.Contains("cdn.discordapp.com", warn.Text);
+    }
+
+    [Fact]
+    public void SecuritySoftware_Match_detects_network_accelerators_and_checkpoint()
+    {
+        var found = SecuritySoftware.Match(
+        [
+            "explorer",
+            "KillerNetworkService",
+            "RivetDynamicBandwidthManagement",
+            "SmartByteNetworkService",
+            "epwd",
+            "tracSrvWrapper",
+        ]);
+
+        var names = found.Select(f => f.Name).ToList();
+        Assert.Equal(3, names.Count);
+        Assert.Contains("Killer Network Service", names);
+        Assert.Contains("SmartByte", names);
+        Assert.Contains("Check Point", names);
     }
 
     [Fact]

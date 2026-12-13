@@ -313,7 +313,10 @@ public static class Doctor
     /// и отчёт и так идут в фоне, а без этой строки причина «сайт не найден»
     /// в «Десинке» не видна ни человеку, ни разбору отчёта.
     /// </remarks>
-    public static DoctorCheck? SystemDns()
+    public static DoctorCheck? SystemDns() =>
+        SystemDnsChecks().FirstOrDefault();
+
+    private static IReadOnlyList<DoctorCheck> SystemDnsChecks()
     {
         SystemDnsVerdict verdict;
 
@@ -324,16 +327,35 @@ public static class Doctor
         }
         catch (Exception)
         {
-            return null;
+            return [];
         }
 
-        return verdict.Kind switch
+        return FormatSystemDns(verdict);
+    }
+
+    internal static IReadOnlyList<DoctorCheck> FormatSystemDns(SystemDnsVerdict verdict)
+    {
+        var lines = new List<DoctorCheck>();
+
+        var main = verdict.Kind switch
         {
             SystemDnsKind.Forged => UserBad(SystemDnsCheck.Advice(verdict)),
             SystemDnsKind.Honest => Ok($"Резолвер системы {verdict.Resolver} отдаёт адреса закрытых имён — DNS не подменён."),
             _ when verdict.Resolver is null => null,
             _ => Warn($"Резолвер системы {verdict.Resolver} на проверку подмены не ответил — проверить DNS не вышло."),
         };
+
+        if (main is not null)
+            lines.Add(main);
+
+        if (!string.IsNullOrWhiteSpace(verdict.DeadIpV6Resolver))
+        {
+            lines.Add(Warn($"Основной IPv6-резолвер системы {verdict.DeadIpV6Resolver} стоит перед IPv4 и не отвечает — "
+                + "Windows тратит секунды на таймауты, и часть имён может не разрешаться. "
+                + "Уберите нерабочий IPv6 DNS в настройках адаптера или выберите путь DNS «через туннель» на вкладке «DNS»."));
+        }
+
+        return lines;
     }
 
     /// <summary>
@@ -758,19 +780,17 @@ public static class Doctor
 
         if (checkSystemDns && checkTunnelNames)
         {
-            var sysTask = Task.Run(SystemDns);
+            var sysTask = Task.Run(SystemDnsChecks);
             var tunTask = Task.Run(() => TunnelNames(settings, context));
             Task.WaitAll(sysTask, tunTask);
 
-            if (sysTask.Result is { } system)
-                lines.Add(system);
-
+            lines.AddRange(sysTask.Result);
             lines.AddRange(tunTask.Result);
         }
         else
         {
-            if (checkSystemDns && SystemDns() is { } system)
-                lines.Add(system);
+            if (checkSystemDns)
+                lines.AddRange(SystemDnsChecks());
 
             if (checkTunnelNames)
                 lines.AddRange(TunnelNames(settings, context));
@@ -793,13 +813,33 @@ public static class Doctor
                     ? Ok("Прибитых имён нет.")
                     : Ok($"Прибито имён: {pins}."));
 
-                if (CheckForeignHosts(settings, context.ExpandedEngine, HostsEditor.ForeignHostNames(), ownPins.Keys.ToHashSet(StringComparer.OrdinalIgnoreCase)) is { } foreignWarn)
+                var foreignEntries = HostsEditor.ForeignHostEntries();
+                var foreignNames = foreignEntries
+                    .Select(e => e.Name)
+                    .Distinct(StringComparer.OrdinalIgnoreCase)
+                    .ToList();
+                bool fromFlowseal = HostsEditor.LooksLikeFlowsealDiscordHosts(foreignEntries);
+
+                if (CheckForeignHosts(settings, context.ExpandedEngine, foreignNames, ownPins.Keys.ToHashSet(StringComparer.OrdinalIgnoreCase), fromFlowseal) is { } foreignWarn)
                     lines.Add(foreignWarn);
             }
         }
         catch (Exception ex)
         {
             lines.Add(Warn("Файл hosts не читается: " + ex.GetBaseException().Message));
+        }
+
+        if (settings.NeedsDesync && context.SupervisorAlive)
+        {
+            try
+            {
+                var stale = ShieldSync.FindStaleExcludedNames(settings, context.ExpandedEngine);
+                if (CheckStaleShield(stale) is { } staleWarn)
+                    lines.Add(staleWarn);
+            }
+            catch (Exception)
+            {
+            }
         }
 
         var guards = SecuritySoftware.Running();
@@ -823,7 +863,8 @@ public static class Doctor
         AppSettings settings,
         RuleEngine? engine,
         IReadOnlyCollection<string> foreignNames,
-        IReadOnlySet<string> ownPins)
+        IReadOnlySet<string> ownPins,
+        bool fromFlowseal = false)
     {
         if (!settings.NeedsDesync || engine is null || foreignNames.Count == 0)
             return null;
@@ -854,10 +895,32 @@ public static class Doctor
         const int show = 5;
         var sample = string.Join(", ", matched.Take(show));
         var more = matched.Count > show ? $" и ещё {matched.Count - show}" : string.Empty;
+        var sourceHint = fromFlowseal
+            ? " По адресам 162.159.128–138.x это похоже на записи из сборки Flowseal (.service/hosts)."
+            : string.Empty;
 
-        return Warn($"В hosts вне блока NetZapret прибиты имена из правил десинка ({sample}{more}). "
+        return Warn($"В hosts вне блока NetZapret прибиты имена из правил десинка ({sample}{more}).{sourceHint} "
             + "NetZapret выводит прибитые в hosts имена из-под десинка — если эти сайты или медиа не грузятся, "
             + "удалите чужие записи из hosts и перезапустите движки.");
+    }
+
+    /// <summary>
+    /// Предупреждает, если в живом <c>runtime\desync-exclude.txt</c> остались домены,
+    /// которых уже нет в <c>hosts</c> и правилах (например, после ручной очистки hosts
+    /// без перезапуска движков — отчёт NZ-D886CB, 13.12).
+    /// </summary>
+    internal static DoctorCheck? CheckStaleShield(IReadOnlyList<string> staleNames)
+    {
+        if (staleNames.Count == 0)
+            return null;
+
+        const int show = 5;
+        var sample = string.Join(", ", staleNames.Take(show));
+        var more = staleNames.Count > show ? $" и ещё {staleNames.Count - show}" : string.Empty;
+
+        return Warn($"В списке исключений десинка (runtime\\desync-exclude.txt) остались имена ({sample}{more}), "
+            + "которых уже нет в hosts и правилах — например, после ручной очистки hosts без перезапуска движков. "
+            + "Пока движки не перезапущены, winws2 пропускает их мимо десинка; перезапустите движки или запустите автонастройку.");
     }
 
     private static IReadOnlyList<DoctorCheck> Browsers()

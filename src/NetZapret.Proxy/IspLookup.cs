@@ -101,9 +101,11 @@ public static class IspLookup
             if (ip is null)
                 return (null, "не определён (нет ответа мимо туннеля)");
 
-            // Когда все публичные DoH по IP закрыты (отчёт NZ-A4423C, 09.12), но туннеля нет
-            // (режим «Десинк»), системный DNS по UDP/53 обычно работает и отдаёт TXT Team Cymru.
-            var fallbackUdp = tunnelActive ? [] : ParseSystemDnsServers(SystemResolvers.Discover());
+            // Когда все публичные DoH по IP закрыты или не ответили (отчёты NZ-A4423C 09.12,
+            // NZ-D886CB 13.12), системный DNS физического адаптера по UDP/53 обычно отдаёт TXT
+            // Team Cymru. В «Гибриде» это тоже безопасно: внешний IPv4 уже получен мимо туннеля,
+            // SystemResolvers.Discover() пропускает наш TUN, а сокет UDP привязан к nic.
+            var fallbackUdp = ParseSystemDnsServers(SystemResolvers.Discover());
             var info = await LookupAsync(ip, nic, preferredDoh, fallbackUdp, udpPort: 53, token).ConfigureAwait(false);
             return info is not null ? (info, null) : (null, "не определён");
         }
@@ -218,7 +220,10 @@ public static class IspLookup
             if (ip.AddressFamily == AddressFamily.InterNetwork)
             {
                 var b = ip.GetAddressBytes();
-                if (b[0] == 0 || (b[0] == 198 && (b[1] & 0xFE) == 18))
+                // Отсекаем 0.0.0.0/8, fakeip (198.18.0.0/15) и адрес нашего TUN-резолвера (172.19.0.0/24).
+                if (b[0] == 0
+                    || (b[0] == 198 && (b[1] & 0xFE) == 18)
+                    || (b[0] == 172 && b[1] == 19 && b[2] == 0))
                     continue;
 
                 var text = ip.ToString();
@@ -227,6 +232,11 @@ public static class IspLookup
             }
             else if (ip.AddressFamily == AddressFamily.InterNetworkV6)
             {
+                var b = ip.GetAddressBytes();
+                // Отсекаем ULA нашего TUN-адаптера (fdfe:dcba:9876::/48).
+                if (b.Length == 16 && b[0] == 0xFD && b[1] == 0xFE && b[2] == 0xDC && b[3] == 0xBA && b[4] == 0x98 && b[5] == 0x76)
+                    continue;
+
                 var text = ip.ToString();
                 if (seen.Add(text))
                     v6.Add(text);

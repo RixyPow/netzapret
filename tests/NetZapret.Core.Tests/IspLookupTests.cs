@@ -92,6 +92,8 @@ public sealed class IspLookupTests
         var parsed = IspLookup.ParseSystemDnsServers(
         [
             "127.0.0.1/32",
+            "172.19.0.2/32",
+            "fdfe:dcba:9876::2/128",
             "198.18.0.2/32",
             "fec0:0:0:ffff::1/128",
             "2620:fe::fe/128",

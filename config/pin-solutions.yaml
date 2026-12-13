@@ -80,12 +80,15 @@ solutions:
         names:
           - www.youtube.com
 
+  # Основной пин: 23.227.38.74 (Zapret GUI) + запасные родные адреса Discord на Cloudflare
+  # 162.159.138/137/136.232 (подтверждены живым замером 13.12: updates 200 OK 12 470 Б,
+  # cdn 403 6 039 Б за 62–109 мс; те же адреса в .service/hosts Flowseal).
   - id: discord
     name: "Discord"
-    note: "Сайт и переписка — через узел Cloudflare."
+    note: "Сайт и переписка — через узлы Cloudflare."
     desync: true
     pins:
-      - addresses: [23.227.38.74]
+      - addresses: [23.227.38.74, 162.159.138.232, 162.159.137.232, 162.159.136.232]
         names:
           - discord.com
           - gateway.discord.gg
@@ -562,12 +565,11 @@ solutions:
         names:
           - tr.rbxcdn.com
 
-  # Своё, не из каталога Zapret GUI (замер 21.11): DNS 8.8.4.4 отдаёт для
-  # картинок Discord пять адресов 162.159.128–134.232, и все пять молчат
-  # уже на TCP SYN (через туннель живы — 0,15–0,21 с). Соседние адреса той
-  # же сети 162.159.136–138.232 по TCP открыты (9–65 мс) и под десинком
-  # отвечают на все три имени за 0,21–0,58 с. Десинк нужен — по имени
-  # провайдер режет и на них.
+  # Своё, не из каталога Zapret GUI (замер 21.11, дополнено cdn.discordapp.com 13.12):
+  # DNS 8.8.4.4 отдаёт для картинок и CDN Discord часть адресов 162.159.128–134.232/233,
+  # которые молчат уже на TCP SYN. Соседние адреса 162.159.136–138.232 по TCP открыты
+  # и под десинком отвечают на media, images-ext-1/2 и cdn.discordapp.com (13.12: 62–94 мс).
+  # Десинк нужен — по имени провайдер режет и на них.
   - id: discord-images
     name: "Discord — картинки и вложения"
     note: "Адреса Discord, которые не закрыты по IP; работает с десинком."
@@ -575,6 +577,7 @@ solutions:
     pins:
       - addresses: [162.159.137.232, 162.159.138.232, 162.159.136.232]
         names:
+          - cdn.discordapp.com
           - media.discordapp.net
           - images-ext-1.discordapp.net
           - images-ext-2.discordapp.net

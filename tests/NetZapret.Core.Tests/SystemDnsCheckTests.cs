@@ -65,4 +65,30 @@ public sealed class SystemDnsCheckTests
         Assert.Contains("www.youtube.com, rutracker.org", text);
         Assert.Contains("«через туннель»", text);
     }
+
+    [Fact]
+    public void FindLeadingIpV6Resolver_detects_global_ipv6_ahead_of_ipv4()
+    {
+        // Сценарий Mathias Duke (13.12): 2400:3200::1 стоит перед 1.1.1.1.
+        Assert.Equal("2400:3200::1", SystemDnsCheck.FindLeadingIpV6Resolver(
+            ["2400:3200::1/128", "2400:3200:baba::1/128", "1.1.1.1/32", "1.0.0.1/32"]));
+
+        // Заглушки Windows и link-local пропускаются; IPv4 впереди — не жалуемся.
+        Assert.Equal("2400:3200::1", SystemDnsCheck.FindLeadingIpV6Resolver(
+            ["fec0:0:0:ffff::1/128", "fe80::1/128", "2400:3200::1/128", "1.1.1.1/32"]));
+        Assert.Null(SystemDnsCheck.FindLeadingIpV6Resolver(["1.1.1.1/32", "2400:3200::1/128"]));
+        Assert.Null(SystemDnsCheck.FindLeadingIpV6Resolver(["fec0:0:0:ffff::1/128", "fe80::1/128", "1.1.1.1/32"]));
+    }
+
+    [Fact]
+    public void Doctor_FormatSystemDns_adds_warning_when_leading_ipv6_is_dead()
+    {
+        var lines = NetZapret.Supervisor.Doctor.FormatSystemDns(
+            new SystemDnsVerdict(SystemDnsKind.Honest, "1.1.1.1", [], DeadIpV6Resolver: "2400:3200::1"));
+
+        Assert.Equal(2, lines.Count);
+        Assert.Equal(NetZapret.Supervisor.DoctorLevel.Ok, lines[0].Level);
+        Assert.Equal(NetZapret.Supervisor.DoctorLevel.Warn, lines[1].Level);
+        Assert.Contains("2400:3200::1", lines[1].Text);
+    }
 }
