@@ -86,7 +86,7 @@ public sealed record RoutePlan(IReadOnlyList<RoutePlanStep> Steps, string? Advic
     /// </summary>
     public static IReadOnlyList<string> ClientHelloOrder { get; } =
     [
-        "multidisorder", "fake-multidisorder", "tls-multisplit-sni", "hostfakesplit",
+        "multidisorder", "fake-multidisorder", "fake-fakedsplit", "tls-multisplit-sni", "hostfakesplit",
         "hostfakesplit-multi", "hostfakesplit-stealth", "seqovl-4pda", "syndata",
         "clone-fake-multidisorder", "fake-seqovl-awswaf", "fake-seqovl-steam-chat", "fake-seqovl-steamstatic",
         "fake-seqovl-teamspeak", "seqovl-white", "white-sandwich", "flood-white", "ttl-ladder",
@@ -105,7 +105,7 @@ public sealed record RoutePlan(IReadOnlyList<RoutePlanStep> Steps, string? Advic
     [
         "seqovl-4pda", "hostfakesplit", "hostfakesplit-multi", "fake-seqovl-awswaf",
         "fake-seqovl-steam-chat", "fake-seqovl-steamstatic", "fake-seqovl-teamspeak", "seqovl-white",
-        "white-sandwich", "hostfakesplit-stealth", "multidisorder", "fake-multidisorder",
+        "white-sandwich", "hostfakesplit-stealth", "multidisorder", "fake-multidisorder", "fake-fakedsplit",
         "clone-fake-multidisorder", "tls-multisplit-sni", "flood-white", "ttl-ladder", "syndata",
     ];
 

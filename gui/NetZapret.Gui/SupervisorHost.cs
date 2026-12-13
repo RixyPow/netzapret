@@ -935,15 +935,16 @@ internal static class SupervisorHost
         var tuneSettings = AppSettings.Load(AppSettings.DefaultPath);
         var youtube = tuneSettings.Youtube;
         var discord = tuneSettings.Discord;
-        preset = YoutubeAddon.Apply(preset, youtube);
 
-        IReadOnlyDictionary<string, string>? discordProviders = null;
-        if (discord is { Active: true })
+        IReadOnlyDictionary<string, string>? luaProviders = null;
+        if (youtube is { Active: true } || discord is { Active: true })
         {
-            try { discordProviders = LuaModules.Providers(LuaModules.Scan(paths.LuaDirectory)); }
+            try { luaProviders = LuaModules.Providers(LuaModules.Scan(paths.LuaDirectory)); }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
         }
-        preset = DiscordAddon.Apply(preset, discord, paths.Root, discordProviders);
+
+        preset = YoutubeAddon.Apply(preset, youtube, paths.Root, luaProviders);
+        preset = DiscordAddon.Apply(preset, discord, paths.Root, luaProviders);
 
         if (youtube is { Active: true })
             Console.WriteLine($"YouTube: {YoutubeAddon.Describe(youtube)}.");

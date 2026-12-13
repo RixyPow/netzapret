@@ -771,8 +771,8 @@ public static class DiscordTuneRun
         try
         {
             basePreset = AddressSectionsOff.Strip(new PresetReader().Load(presetPath), AddressSectionsOff.Read(), out _);
-            basePreset = YoutubeAddon.Apply(basePreset, settings.Youtube);
             providers = LuaModules.Providers(LuaModules.Scan(paths.LuaDirectory));
+            basePreset = YoutubeAddon.Apply(basePreset, settings.Youtube, paths.Root, providers);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {

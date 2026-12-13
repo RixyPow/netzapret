@@ -8,9 +8,9 @@
         ResizeMode="CanResize">
 
     <!--
-        Автонастройка YouTube отдельным окном (14.11): шаги полосой сверху — замер, решение,
-        проверка, — под ними одна таблица текущего шага. Решает библиотека (VideoNodesRun,
-        YoutubeTuner); окно только показывает и просит перезапуск движков.
+        Автонастройка YouTube отдельным окном (обновлена до 4 шагов 14.12 по аналогии с DiscordTuneWindow):
+        шаги «Симптомы → Замер → Решение → Проверка». Вся логика замера и решений — в библиотеках
+        (VideoNodes, YoutubeTuner, VideoNodesRun); окно только показывает и просит перезапуск движков.
     -->
     <Grid LayoutTransform="{DynamicResource UiScaleTransform}" Margin="28,24,28,24">
         <Grid.RowDefinitions>
@@ -25,7 +25,7 @@
             <Image Source="{StaticResource YouTubeLogo}" Width="30" Margin="0,0,12,0" VerticalAlignment="Center" />
             <TextBlock Text="Автонастройка YouTube" Style="{StaticResource Title}" FontSize="20" VerticalAlignment="Center" />
             <ContentControl Style="{StaticResource Info}" Margin="4,0,0,0"
-                            Content="Редкие и старые ролики YouTube отдаёт с зарубежных узлов Google, а на них фильтр провайдера. Замер проходит десять узлов: пинг, сколько соединений проходит через обход по TCP и QUIC, отвечает ли узел мимо обхода, есть ли у провайдера свой кэш Google.&#x0a;&#x0a;По замеру поверх вашего пресета включается рецепт для узлов, расширяется его окно и решается, выбрасывать ли QUIC. После применения движки перезапускаются и замер повторяется: стало хуже — настройка откатывается сама.&#x0a;&#x0a;Скорость самого видео замер не видит — только соединения." />
+                            Content="Проверяет все части YouTube: страницу (www.youtube.com), превью роликов (i.ytimg.com), аватарки (yt3.ggpht.com), кэш провайдера, десять зарубежных узлов видео (пинг, TCP, QUIC, HTTPS /generate_204 и ответ мимо обхода), чужие строки hosts, щит и браузерный DoH.&#x0a;&#x0a;Для сломанных частей подбирает TCP-рецепт пробным десинком без остановки движков, проверяет дополнительную подсеть малого окна (например для превью), готовый пин страницы из каталога hosts, подстраивает параметры nz_first2 (далёкие узлы, always, resetafter) и лесенку подделок QUIC либо выбрасывает мёртвый QUIC.&#x0a;&#x0a;После применения движки перезапускаются и замер повторяется: стало хуже — настройка и поставленный пин откатываются сами. Скорость самого видеопотока замер не видит — только соединения и HTTP-ответы." />
         </StackPanel>
 
         <!-- Шаги: пройденный — галочка, текущий — цветом темы, следующие — бледно. -->
@@ -37,7 +37,7 @@
         </Border>
 
         <gui:Card Grid.Row="3" Style="{StaticResource Card}" Margin="0,14,0,0" Padding="0">
-            <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Padding="16,12">
+            <ScrollViewer x:Name="BodyScroll" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Padding="16,12">
                 <StackPanel x:Name="Body" />
             </ScrollViewer>
         </gui:Card>
@@ -50,21 +50,23 @@
             </Grid.ColumnDefinitions>
 
             <StackPanel Grid.Column="0" Orientation="Horizontal">
-                <Button x:Name="Remeasure" Style="{StaticResource Ghost}" Padding="16,10"
-                        Content="Перемерить" Click="OnMeasure" IsEnabled="False" />
+                <Button x:Name="BackSymptoms" Style="{StaticResource Ghost}" Padding="14,10"
+                        Content="Симптомы" Click="OnBackSymptoms" Visibility="Collapsed" />
+                <Button x:Name="Remeasure" Style="{StaticResource Ghost}" Padding="14,10" Margin="8,0,0,0"
+                        Content="Перемерить" Click="OnMeasure" Visibility="Collapsed" />
                 <!--
-                    Откат — всегда под рукой, пока настройка стоит (владелец 14.11): после
-                    «Применить» вернуть то, что было до него, иначе — пресет как есть.
+                    Откат — всегда под рукой, пока настройка стоит: после «Применить» вернуть
+                    то, что было до него, иначе — пресет как есть.
                 -->
-                <Button x:Name="Rollback" Style="{StaticResource Ghost}" Padding="16,10" Margin="10,0,0,0"
+                <Button x:Name="Rollback" Style="{StaticResource Ghost}" Padding="14,10" Margin="8,0,0,0"
                         Content="Откатить" Click="OnRollback" Visibility="Collapsed" />
             </StackPanel>
 
             <StackPanel Grid.Column="2" Orientation="Horizontal">
-                <Button x:Name="CloseButton" Style="{StaticResource Ghost}" Padding="16,10" Margin="0,0,10,0"
+                <Button x:Name="CloseButton" Style="{StaticResource Ghost}" Padding="14,10" Margin="0,0,8,0"
                         Content="Закрыть" Click="OnClose" />
-                <Button x:Name="Apply" Style="{StaticResource Primary}" Padding="20,10"
-                        Content="Применить" Click="OnApply" IsEnabled="False" />
+                <Button x:Name="PrimaryAction" Style="{StaticResource Primary}" Padding="18,10"
+                        Content="Проверить" Click="OnPrimary" />
             </StackPanel>
         </Grid>
     </Grid>

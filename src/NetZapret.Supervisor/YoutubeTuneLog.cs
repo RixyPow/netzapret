@@ -4,15 +4,9 @@ using NetZapret.Proxy;
 namespace NetZapret.Supervisor;
 
 /// <summary>
-/// Журнал автонастройки YouTube — для разбора по отчёту: каждый замер с таблицей узлов,
-/// решения с причинами, что записано, «было → стало», откаты.
+/// Журнал автонастройки YouTube — для разбора по отчёту: каждый замер с таблицей частей и узлов,
+/// симптомы, решения с причинами, что записано, «было → стало», откаты.
 /// </summary>
-/// <remarks>
-/// До 14.11 от автонастройки в отчёте оставался только итог в <c>settings.json</c>
-/// и одна строка замера. На жалобу «после автонастройки стало хуже» по отчёту было
-/// не видно ни того, что она решила, ни что показал перезамер. Журнал пишут окно
-/// и <c>nz</c> одним кодом; в архив отчёта он идёт целиком.
-/// </remarks>
 public static class YoutubeTuneLog
 {
     /// <summary>Файл журнала относительно корня установки.</summary>
@@ -20,10 +14,23 @@ public static class YoutubeTuneLog
 
     private static readonly object Gate = new();
 
-    /// <summary>Замер и решение по нему.</summary>
-    public static void Measured(AppSettings settings, VideoNodesReport report, YoutubeDecision? decision, string who)
+    /// <summary>Замер и решение по нему (совместимость без симптомов).</summary>
+    public static void Measured(AppSettings settings, VideoNodesReport report, YoutubeDecision? decision, string who) =>
+        Measured(settings, YoutubeSymptoms.None, report, decision, who);
+
+    /// <summary>Замер, выбранные симптомы и решение по нему.</summary>
+    public static void Measured(
+        AppSettings settings,
+        YoutubeSymptoms symptoms,
+        VideoNodesReport report,
+        YoutubeDecision? decision,
+        string who)
     {
-        var lines = new List<string> { $"ЗАМЕР ({who}); пресет: {settings.PresetName ?? "не выбран"}; стоит: {Describe(settings.Youtube)}" };
+        var lines = new List<string>
+        {
+            $"ЗАМЕР ({who}); пресет: {settings.PresetName ?? "не выбран"}; стоит: {Describe(settings.Youtube)}"
+                + (symptoms != YoutubeSymptoms.None ? $"; симптомы: {symptoms}" : string.Empty),
+        };
         lines.AddRange(report.Details.Select(l => "  " + l));
         lines.Add("  итог замера: " + (report.Summary ?? report.Totals));
 
@@ -34,15 +41,19 @@ public static class YoutubeTuneLog
 
             if (decision.Tune is { } tune)
                 lines.Add($"  предложено: {Describe(tune)}");
+
+            if (decision.ServicePin is { Found: true } pin)
+                lines.Add($"  пин сервиса: «{pin.SolutionName}» ({pin.WorkingAddress})");
         }
 
         Write(lines);
     }
 
     /// <summary>Записана настройка (или снята — <c>null</c>).</summary>
-    public static void Saved(YoutubeTune? previous, YoutubeTune? tune, bool restart, string who) => Write(
+    public static void Saved(YoutubeTune? previous, YoutubeTune? tune, bool restart, string who, string? appliedPin = null) => Write(
     [
         $"ЗАПИСАНО ({who}): было — {Describe(previous)}; стало — {Describe(tune)}"
+            + (!string.IsNullOrWhiteSpace(appliedPin) ? $"; пин сервиса: {appliedPin}" : string.Empty)
             + (restart ? "; движки перезапускаются" : "; строка winws2 та же — без перезапуска"),
     ]);
 
@@ -55,8 +66,14 @@ public static class YoutubeTuneLog
     }
 
     /// <summary>Откат или снятие кнопкой.</summary>
-    public static void RolledBack(YoutubeTune? to, string who) =>
-        Write([$"ОТКАТ ({who}): теперь — {Describe(to)}"]);
+    public static void RolledBack(YoutubeTune? to, string who, string? removedPin = null) => Write(
+    [
+        $"ОТКАТ ({who}): теперь — {Describe(to)}"
+            + (!string.IsNullOrWhiteSpace(removedPin) ? $"; снят пин сервиса: {removedPin}" : string.Empty),
+    ]);
+
+    /// <summary>Служебная заметка (обновление живого щита, ход подбора).</summary>
+    public static void Note(string what, string who) => Write([$"ЗАМЕТКА ({who}): {what}"]);
 
     /// <summary>Что-то пошло не так: движки не перезапустились, замер не вышел.</summary>
     public static void Failed(string what, string who) => Write([$"СБОЙ ({who}): {what}"]);

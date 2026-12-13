@@ -1,5 +1,6 @@
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
 using System.Windows.Media;
 using NetZapret.Core;
 using NetZapret.Proxy;
@@ -9,30 +10,71 @@ using NetZapret.Zapret;
 namespace NetZapret.Gui.Views;
 
 /// <summary>
-/// Автонастройка YouTube отдельным окном (14.11): шаги «Замер → Решение → Проверка»
-/// и таблица шага — узлы, решения, было и стало.
+/// Автонастройка YouTube отдельным окном: шаги «Симптомы → Замер → Решение → Проверка»
+/// и таблицы шага — решения, страница и превью, узлы видео, было и стало.
 /// </summary>
 public partial class YoutubeTuneWindow : Window
 {
-    private static readonly string[] Steps = ["Замер", "Решение", "Проверка"];
+    private static readonly string[] Steps = ["Симптомы", "Замер", "Решение", "Проверка"];
 
+    private sealed record SymptomItem(YoutubeSymptoms Flag, string Title, string Hint, string Glyph);
+
+    private static readonly SymptomItem[] SymptomItems =
+    [
+        new(
+            YoutubeSymptoms.SiteBroken,
+            "Не открывается сайт YouTube или поиск",
+            "Главная страница, поиск, комментарии или каналы не грузятся (www.youtube.com)",
+            "\uE774"),
+        new(
+            YoutubeSymptoms.ThumbnailsBroken,
+            "Не грузятся превью роликов или аватарки",
+            "Серые или пустые обложки видео и значки каналов (i.ytimg.com, yt3.ggpht.com)",
+            "\uEB9F"),
+        new(
+            YoutubeSymptoms.PopularStall,
+            "Популярные видео висят или бесконечно крутятся",
+            "Даже свежие и популярные ролики долго стартуют (кэш провайдера, QUIC)",
+            "\uE768"),
+        new(
+            YoutubeSymptoms.RareOrSlow,
+            "Редкие ролики не грузятся или низкая скорость",
+            "Старые видео, перемотка или 1080p/4K тормозят (зарубежные узлы googlevideo, nz_first2)",
+            "\uEC4A"),
+        new(
+            YoutubeSymptoms.StreamsFreeze,
+            "Стримы долго запускаются или подвисают",
+            "Прямые трансляции стартуют с задержкой или подфризивают (QUIC, сброс соединений)",
+            "\uE93E"),
+    ];
+
+    private YoutubeSymptoms _symptoms;
     private VideoNodesReport? _before;
-    private YoutubeTune? _tune;
-
-    /// <summary>Что стояло до «Применить» — к нему откатывается; не применяли — пресет как есть.</summary>
+    private YoutubeDecision? _decision;
     private YoutubeTune? _previous;
+    private IReadOnlyList<AppliedServicePin> _appliedPins = [];
+    private bool _appliedHaveIpV6;
     private bool _applied;
     private bool _busy;
+    private bool _onSymptomsStep = true;
     private CancellationTokenSource? _work;
 
     /// <summary>Настройку записали или сняли — «Десинку» обновить карточку.</summary>
     public event Action? Changed;
 
+    /// <summary>Текущие выбранные симптомы (для тестов и отладки).</summary>
+    internal YoutubeSymptoms SelectedSymptoms => _symptoms;
+
     public YoutubeTuneWindow()
     {
         InitializeComponent();
-        ShowRollback();
-        Loaded += (_, _) => OnMeasure(this, new RoutedEventArgs());
+
+        var saved = AppSettings.Load(AppSettings.DefaultPath).Youtube;
+        if (saved is not null)
+            _symptoms = saved.Symptoms;
+
+        ShowSymptomsStep();
+
         Closed += (_, _) =>
         {
             _work?.Cancel();
@@ -46,12 +88,14 @@ public partial class YoutubeTuneWindow : Window
         _busy = busy;
         if (busy)
         {
-            Apply.IsEnabled = false;
+            PrimaryAction.IsEnabled = false;
+            BackSymptoms.IsEnabled = false;
             Remeasure.IsEnabled = false;
             Rollback.IsEnabled = false;
         }
         else if (IsLoaded)
         {
+            BackSymptoms.IsEnabled = true;
             Remeasure.IsEnabled = true;
             Rollback.IsEnabled = true;
             ShowRollback();
@@ -89,11 +133,128 @@ public partial class YoutubeTuneWindow : Window
             {
                 StepBar.Children.Add(new Border
                 {
-                    Width = 28, Height = 1.5, Margin = new Thickness(8, 0, 8, 0),
-                    VerticalAlignment = VerticalAlignment.Center, Background = Res("Border"),
+                    Width = 24,
+                    Height = 1.5,
+                    Margin = new Thickness(8, 0, 8, 0),
+                    VerticalAlignment = VerticalAlignment.Center,
+                    Background = Res("Border"),
                 });
             }
         }
+    }
+
+    private void ShowSymptomsStep()
+    {
+        _onSymptomsStep = true;
+        ShowSteps(0);
+        Body.Children.Clear();
+
+        Status.Text = "Отметьте, что именно не работает в YouTube, и нажмите «Проверить» — или оставьте пустым для полной проверки всех частей и узлов видео.";
+
+        Body.Children.Add(Head("Что происходит с YouTube?"));
+
+        foreach (var item in SymptomItems)
+        {
+            bool selected = _symptoms.HasFlag(item.Flag);
+            var toggle = new ToggleButton
+            {
+                Style = (Style)Application.Current.Resources["Switch"],
+                IsChecked = selected,
+                IsHitTestVisible = false,
+                Focusable = false,
+                VerticalAlignment = VerticalAlignment.Center,
+            };
+
+            var iconBox = new Border
+            {
+                Style = (Style)Application.Current.Resources["IconTile"],
+                Margin = new Thickness(0, 0, 14, 0),
+                VerticalAlignment = VerticalAlignment.Center,
+                Child = new TextBlock
+                {
+                    Style = (Style)Application.Current.Resources["TileGlyph"],
+                    Text = item.Glyph,
+                    Foreground = Res("Accent"),
+                },
+            };
+
+            var texts = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 14, 0) };
+            texts.Children.Add(new TextBlock
+            {
+                Text = item.Title,
+                FontWeight = FontWeights.SemiBold,
+                FontSize = 13.5,
+                TextWrapping = TextWrapping.Wrap,
+            });
+            texts.Children.Add(new TextBlock
+            {
+                Text = item.Hint,
+                Style = (Style)Application.Current.Resources["Caption"],
+                Margin = new Thickness(0, 3, 0, 0),
+                TextWrapping = TextWrapping.Wrap,
+            });
+
+            var grid = new Grid();
+            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+            Grid.SetColumn(iconBox, 0);
+            Grid.SetColumn(texts, 1);
+            Grid.SetColumn(toggle, 2);
+            grid.Children.Add(iconBox);
+            grid.Children.Add(texts);
+            grid.Children.Add(toggle);
+
+            var tile = new Button
+            {
+                Style = (Style)Application.Current.Resources["Choice"],
+                Margin = new Thickness(0, 0, 0, 12),
+                Padding = new Thickness(14, 12, 14, 12),
+                BorderBrush = selected ? Res("Accent") : Res("Border"),
+                Content = grid,
+            };
+
+            tile.Click += (_, _) =>
+            {
+                if (_busy)
+                    return;
+
+                _symptoms ^= item.Flag;
+                bool nowOn = _symptoms.HasFlag(item.Flag);
+                toggle.IsChecked = nowOn;
+                tile.BorderBrush = nowOn ? Res("Accent") : Res("Border");
+            };
+
+            Body.Children.Add(tile);
+        }
+
+        BackSymptoms.Visibility = Visibility.Collapsed;
+        Remeasure.Visibility = Visibility.Collapsed;
+        PrimaryAction.Content = "Проверить";
+        PrimaryAction.IsEnabled = true;
+        CloseButton.Content = "Закрыть";
+        ShowRollback();
+        BodyScroll.ScrollToTop();
+    }
+
+    private void OnBackSymptoms(object sender, RoutedEventArgs e)
+    {
+        if (_busy)
+            return;
+
+        ShowSymptomsStep();
+    }
+
+    private void OnPrimary(object sender, RoutedEventArgs e)
+    {
+        if (_busy)
+            return;
+
+        if (_onSymptomsStep)
+            OnMeasure(sender, e);
+        else
+            OnApply(sender, e);
     }
 
     private async void OnMeasure(object sender, RoutedEventArgs e)
@@ -107,47 +268,34 @@ public partial class YoutubeTuneWindow : Window
         previousWork?.Dispose();
         var token = _work.Token;
 
+        _onSymptomsStep = false;
         SetBusy(true);
-        ShowSteps(0);
+        ShowSteps(1);
         Body.Children.Clear();
-        Status.Text = "Замеряю десять зарубежных узлов видео и кэш провайдера: пинг, TCP и QUIC через обход, ответ мимо обхода. Около 20 секунд…";
+        BackSymptoms.Visibility = Visibility.Visible;
+        Remeasure.Visibility = Visibility.Visible;
+        ShowRollback();
+        Status.Text = "Проверяю страницу, превью, аватарки, кэш провайдера и десять зарубежных узлов видео. Около 20 секунд…";
+
+        var progress = new Progress<string>(msg =>
+        {
+            if (IsLoaded && !token.IsCancellationRequested)
+                Status.Text = msg;
+        });
 
         try
         {
+            var symptoms = _symptoms;
             var (report, decision, why) = await Task.Run(() =>
             {
                 var settings = AppSettings.Load(AppSettings.DefaultPath);
-                return VideoNodesRun.TuneAsync(settings, token);
+                return VideoNodesRun.TuneAsync(settings, symptoms, progress, token, "окно");
             }, token);
 
             if (!IsLoaded || token.IsCancellationRequested)
                 return;
 
-            if (report is not null)
-                Body.Children.Add(NodesTable(report));
-
-            if (decision?.Tune is not { } tune || report is null)
-            {
-                Status.Text = why ?? decision?.Reasons.FirstOrDefault() ?? "Судить не по чему.";
-                return;
-            }
-
-            _before = report;
-            _tune = tune;
-
-            ShowSteps(1);
-            Body.Children.Insert(0, Head("Что поменять"));
-            Body.Children.Insert(1, ChoicesTable(decision.Choices));
-            Body.Children.Insert(2, Head("Узлы", top: 22));
-
-            Status.Text = decision.NothingLeft
-                ? "Десинк для YouTube сделал, что мог: узлы не открываются и с рецептом. Дальше — «Маршруты», YouTube через VPN."
-                : tune.Active
-                    ? $"Итог: {YoutubeAddon.Describe(tune)}. «Применить» — запишет, перезапустит движки и перемерит."
-                    : "Десинку для узлов видео ничего не нужно. «Применить» запишет это — пресет останется как есть.";
-
-            Apply.Content = tune.Active ? "Применить" : "Записать";
-            Apply.IsEnabled = true;
+            ShowMeasureOutcome(report, decision, why);
         }
         catch (OperationCanceledException)
         {
@@ -163,9 +311,84 @@ public partial class YoutubeTuneWindow : Window
         }
     }
 
+    /// <summary>Отображает результат замера и решения (используется также в тестах окна).</summary>
+    internal void ShowMeasureOutcome(VideoNodesReport? report, YoutubeDecision? decision, string? why)
+    {
+        _onSymptomsStep = false;
+        Body.Children.Clear();
+        BackSymptoms.Visibility = Visibility.Visible;
+        Remeasure.Visibility = Visibility.Visible;
+        ShowRollback();
+
+        if (decision?.Tune is not { } tune || report is null)
+        {
+            if (decision is { Choices.Count: > 0 })
+            {
+                Body.Children.Add(Head("Что выяснилось"));
+                Body.Children.Add(ChoicesTable(decision.Choices));
+            }
+
+            if (report is { Parts.Count: > 0 })
+            {
+                Body.Children.Add(Head("Страница и превью", top: Body.Children.Count > 0 ? 22 : 0));
+                Body.Children.Add(PartsTable(report.Parts));
+            }
+
+            if (report is not null)
+            {
+                Body.Children.Add(Head("Узлы видео", top: Body.Children.Count > 0 ? 22 : 0));
+                Body.Children.Add(NodesTable(report));
+            }
+
+            Status.Text = why ?? decision?.Reasons.FirstOrDefault() ?? "Судить не по чему.";
+            PrimaryAction.IsEnabled = false;
+            BodyScroll.ScrollToTop();
+            return;
+        }
+
+        _before = report;
+        _decision = decision;
+
+        ShowSteps(2);
+        Body.Children.Add(Head("Что поменять"));
+        Body.Children.Add(ChoicesTable(decision.Choices));
+
+        if (report.Parts.Count > 0)
+        {
+            Body.Children.Add(Head("Страница и превью", top: 22));
+            Body.Children.Add(PartsTable(report.Parts));
+        }
+
+        Body.Children.Add(Head("Узлы видео", top: 22));
+        Body.Children.Add(NodesTable(report));
+
+        bool hasChanges = tune.Active || decision.ServicePin is { Found: true };
+        bool sameAsCurrent = false;
+        if (hasChanges && decision.ServicePin is not { Found: true })
+        {
+            var current = AppSettings.Load(AppSettings.DefaultPath);
+            var info = VideoNodesRun.InspectPreset(current);
+            sameAsCurrent = YoutubeAddon.SameLine(current.Youtube, tune, info.HasRecipe, info.HasQuicUpgrade);
+        }
+
+        Status.Text = decision.NothingLeft && !hasChanges
+            ? "Десинк для YouTube сделал, что мог: узлы не открываются и с рецептом. Дальше — «Маршруты», YouTube через VPN."
+            : decision.SuggestThumbnailsVpn && !hasChanges
+                ? "Превью (i.ytimg.com) не пробились десинком — переведите только «Превью видео» YouTube в «Маршрутах» на «через VPN»."
+                : sameAsCurrent
+                    ? $"Текущая автонастройка уже работает ({DescribeAll(tune, decision)}) — менять в десинке нечего."
+                    : hasChanges
+                        ? $"Итог: {DescribeAll(tune, decision)}. «Применить» — запишет, перезапустит движки и перемерит."
+                        : "Все проверенные части YouTube уже работают. «Записать» отметит это — пресет останется как есть.";
+
+        PrimaryAction.Content = sameAsCurrent ? "Обновить замер" : hasChanges ? "Применить" : "Записать";
+        PrimaryAction.IsEnabled = true;
+        BodyScroll.ScrollToTop();
+    }
+
     private async void OnApply(object sender, RoutedEventArgs e)
     {
-        if (_busy || _before is not { } before || _tune is not { } tune)
+        if (_busy || _before is not { } before || _decision is not { Tune: { } tune } decision)
             return;
 
         if (_work is null || _work.IsCancellationRequested)
@@ -176,23 +399,47 @@ public partial class YoutubeTuneWindow : Window
 
         var token = _work.Token;
         var currentSettings = AppSettings.Load(AppSettings.DefaultPath);
+        var info = VideoNodesRun.InspectPreset(currentSettings);
         var previous = currentSettings.Youtube;
         _previous = previous;
+        _appliedPins = [];
+        _appliedHaveIpV6 = false;
         _applied = true;
 
         SetBusy(true);
-        ShowSteps(2);
+        ShowSteps(3);
 
         try
         {
-            VideoNodesRun.Save(tune);
+            if (decision.ServicePin is { Found: true } pin)
+            {
+                Status.Text = $"Записываю пин «{pin.SolutionName}» в hosts и «Маршруты»…";
+                bool haveIpV6 = await HostsEditor.HasIpV6Async(token);
+                var pinResult = await Task.Run(() => VideoNodesRun.ApplyServicePin(pin, haveIpV6), token);
+
+                if (!IsLoaded || token.IsCancellationRequested)
+                    return;
+
+                if (!pinResult.Ok)
+                {
+                    _applied = false;
+                    YoutubeTuneLog.Failed("пин сервиса не записался: " + pinResult.Error, "окно");
+                    Status.Text = "Не удалось записать пин сервиса: " + pinResult.Error;
+                    return;
+                }
+
+                _appliedPins = pinResult.Applied;
+                _appliedHaveIpV6 = haveIpV6;
+            }
+
+            var appliedPinId = _appliedPins.FirstOrDefault()?.SolutionId;
+            VideoNodesRun.Save(tune, who: "окно", appliedPin: appliedPinId);
             Changed?.Invoke();
 
-            // Строка winws2 та же — движки не трогаем и не перемеряем: разница двух прогонов
-            // одной строки — только разброс.
-            if (YoutubeAddon.SameLine(previous, tune, VideoNodesRun.PresetHasRecipe(currentSettings), VideoNodesRun.PresetHasQuicUpgrade(currentSettings)))
+            // Строка winws2 та же и пин не ставился — движки не трогаем и не перемеряем.
+            if (_appliedPins.Count == 0 && YoutubeAddon.SameLine(previous, tune, info.HasRecipe, info.HasQuicUpgrade))
             {
-                ShowSteps(3);
+                ShowSteps(4);
                 Status.Text = "Записано. В работе десинка ничего не меняется — движки не перезапускались.";
                 CloseButton.Content = "Готово";
                 return;
@@ -227,7 +474,7 @@ public partial class YoutubeTuneWindow : Window
             if (!IsLoaded)
                 return;
 
-            Status.Text = "Перемеряю узлы, около 20 секунд…";
+            Status.Text = "Перемеряю страницу, превью и узлы видео, около 20 секунд…";
             var (after, _) = await Task.Run(() => VideoNodesRun.MeasureAsync(AppSettings.Load(AppSettings.DefaultPath), token), token);
 
             if (!IsLoaded || token.IsCancellationRequested)
@@ -245,21 +492,39 @@ public partial class YoutubeTuneWindow : Window
             Body.Children.Clear();
             Body.Children.Add(Head("Было и стало"));
             Body.Children.Add(CompareTable(before, after));
-            Body.Children.Add(Head("Узлы после применения", top: 22));
+            if (after.Parts.Count > 0)
+            {
+                Body.Children.Add(Head("Страница и превью после применения", top: 22));
+                Body.Children.Add(PartsTable(after.Parts));
+            }
+
+            Body.Children.Add(Head("Узлы видео после применения", top: 22));
             Body.Children.Add(NodesTable(after));
+            BodyScroll.ScrollToTop();
 
             if (!worse)
             {
-                ShowSteps(3);
+                ShowSteps(4);
                 Status.Text = after.Tcp >= before.Tcp
                     ? "Готово: не хуже, чем было, — настройка остаётся."
-                    : $"Настройка остаётся: TCP {before.Tcp} → {after.Tcp} из 30 — в пределах разброса одинаковых прогонов (до {VideoNodesRun.Spread}), "
+                    : $"Настройка остаётся: TCP {before.Tcp} → {after.Tcp} из {after.Tries} — в пределах разброса одинаковых прогонов (до {VideoNodesRun.Spread}), "
                         + "отличить от случайности нельзя. Узлы без фильтра в таблице показывают, теряет ли сейчас сама сеть.";
                 CloseButton.Content = "Готово";
                 return;
             }
 
+            var rollbackPins = _appliedPins;
+            if (rollbackPins.Count > 0)
+            {
+                var pinErr = await Task.Run(() => VideoNodesRun.RollbackServicePin(rollbackPins, _appliedHaveIpV6), CancellationToken.None);
+                _appliedPins = [];
+                if (pinErr is not null)
+                    YoutubeTuneLog.Failed("не удалось снять пин сервиса при откате: " + pinErr, "окно");
+            }
+
             VideoNodesRun.Save(previous, who: "окно, откат после перезамера");
+            if (rollbackPins.Count > 0)
+                YoutubeTuneLog.RolledBack(previous, "окно, откат после перезамера", rollbackPins[0].SolutionId);
             Changed?.Invoke();
             Status.Text = "Стало хуже — возвращаю прежнее и перезапускаю движки…";
             var back = await EngineControl.RestartAsync("автонастройка YouTube: откат", CancellationToken.None);
@@ -286,8 +551,30 @@ public partial class YoutubeTuneWindow : Window
     }
 
     /// <summary>«Откатить» видно, пока настройка стоит или её только что применили.</summary>
-    private void ShowRollback() => Rollback.Visibility =
-        _applied || AppSettings.Load(AppSettings.DefaultPath).Youtube is { Active: true } ? Visibility.Visible : Visibility.Collapsed;
+    private void ShowRollback()
+    {
+        var saved = AppSettings.Load(AppSettings.DefaultPath).Youtube;
+        Rollback.Visibility = _applied
+            || _appliedPins.Count > 0
+            || saved is { Active: true }
+            || !string.IsNullOrWhiteSpace(saved?.AppliedServicePin)
+                ? Visibility.Visible
+                : Visibility.Collapsed;
+        UpdateLeftFooterMargins();
+    }
+
+    private void UpdateLeftFooterMargins()
+    {
+        bool anyBefore = false;
+        foreach (var btn in new[] { BackSymptoms, Remeasure, Rollback })
+        {
+            if (btn.Visibility != Visibility.Visible)
+                continue;
+
+            btn.Margin = anyBefore ? new Thickness(8, 0, 0, 0) : new Thickness(0);
+            anyBefore = true;
+        }
+    }
 
     private async void OnRollback(object sender, RoutedEventArgs e)
     {
@@ -295,18 +582,43 @@ public partial class YoutubeTuneWindow : Window
             return;
 
         var back = _applied ? _previous : null;
+        var rollbackPins = _appliedPins;
+        var rollbackIpV6 = _appliedHaveIpV6;
 
         SetBusy(true);
 
         try
         {
             var current = AppSettings.Load(AppSettings.DefaultPath);
+            string? pinErr = null;
+            string? removedPinId = null;
+
+            if (rollbackPins.Count > 0)
+            {
+                pinErr = await Task.Run(() => VideoNodesRun.RollbackServicePin(rollbackPins, rollbackIpV6));
+                removedPinId = rollbackPins[0].SolutionId;
+                _appliedPins = [];
+            }
+            else if (!_applied && !string.IsNullOrWhiteSpace(current.Youtube?.AppliedServicePin))
+            {
+                removedPinId = current.Youtube.AppliedServicePin;
+                pinErr = await Task.Run(() => VideoNodesRun.RollbackStoredServicePin(removedPinId));
+            }
+
+            var info = VideoNodesRun.InspectPreset(current);
             VideoNodesRun.Save(back, who: "окно, кнопка «Откатить»");
+            if (removedPinId is not null)
+                YoutubeTuneLog.RolledBack(back, "окно, кнопка «Откатить»", removedPinId);
             Changed?.Invoke();
             _applied = false;
 
-            var said = back is { Active: true } ? $"возвращено прежнее: {YoutubeAddon.Describe(back)}" : "автонастройка снята — пресет как есть";
-            if (YoutubeAddon.SameLine(current.Youtube, back, VideoNodesRun.PresetHasRecipe(current), VideoNodesRun.PresetHasQuicUpgrade(current)))
+            var said = back is { Active: true }
+                ? $"возвращено прежнее: {YoutubeAddon.Describe(back)}"
+                : "автонастройка снята — пресет как есть";
+            if (removedPinId is not null)
+                said += pinErr is null ? "; пин сервиса снят" : $"; пин сервиса не снялся ({pinErr})";
+
+            if (removedPinId is null && YoutubeAddon.SameLine(current.Youtube, back, info.HasRecipe, info.HasQuicUpgrade))
             {
                 Status.Text = $"Откат: {said}. В работе десинка ничего не меняется — движки не перезапускались.";
                 return;
@@ -331,6 +643,16 @@ public partial class YoutubeTuneWindow : Window
     }
 
     private void OnClose(object sender, RoutedEventArgs e) => Close();
+
+    private static string DescribeAll(YoutubeTune tune, YoutubeDecision decision)
+    {
+        var parts = new List<string>();
+        if (tune.Active)
+            parts.Add(YoutubeAddon.Describe(tune));
+        if (decision.ServicePin is { Found: true } pin)
+            parts.Add($"пин: «{pin.SolutionName}»");
+        return parts.Count == 0 ? "ничего не меняется" : string.Join("; ", parts);
+    }
 
     private static Brush Res(string key) => (Brush)Application.Current.Resources[key];
 
@@ -394,10 +716,58 @@ public partial class YoutubeTuneWindow : Window
         return grid;
     }
 
+    private static string ToneBrush(YoutubeChoiceTone tone) => tone switch
+    {
+        YoutubeChoiceTone.Accent => "Accent",
+        YoutubeChoiceTone.Warn => "Warn",
+        YoutubeChoiceTone.Danger => "Danger",
+        _ => "Muted",
+    };
+
     private static Grid ChoicesTable(IReadOnlyList<YoutubeChoice> choices) => Table(
         [0, 0, 1],
         ["Что", "Решение", "Почему"],
-        choices.Select(c => new (string, string?)[] { (c.What, null), (c.Verdict, c.On ? "Accent" : "Muted"), (c.Why, "Muted") }));
+        choices.Select(c => new (string, string?)[] { (c.What, null), (c.Verdict, ToneBrush(c.EffectiveTone)), (c.Why, "Muted") }));
+
+    private static Grid PartsTable(IReadOnlyList<YoutubePartResult> parts)
+    {
+        var rows = new List<(string, string?)[]>();
+
+        foreach (var p in parts)
+        {
+            if (p.Tunnelled)
+            {
+                rows.Add([(p.Label, null), (p.Address ?? "—", "Muted"), ("через VPN", "Muted"), ("—", "Muted"), (p.Detail, "Muted")]);
+                continue;
+            }
+
+            if (p.Address is null)
+            {
+                rows.Add([(p.Label, null), ("нет DNS", "Danger"), ("—", "Muted"), ("—", "Muted"), (p.Detail, "Danger")]);
+                continue;
+            }
+
+            var tcpTls = p.Healthy
+                ? $"ок ({p.TlsOk}/{p.Tries}, {p.BestTlsMs} мс)"
+                : p.HttpStalled
+                    ? "TLS ок, поток замер"
+                    : p.TcpOk > 0
+                        ? $"TCP ок, TLS {p.TlsOk}/{p.Tries}"
+                        : "TCP нет";
+            var tcpBrush = p.Healthy ? "Accent" : p.HttpStalled || p.TcpOk > 0 ? "Warn" : "Danger";
+
+            rows.Add(
+            [
+                (p.Label, null),
+                ($"{p.Host} · {p.Address}", "Muted"),
+                (tcpTls, tcpBrush),
+                (Share(p.QuicOk, p.QuicTries), Shade(p.QuicOk, p.QuicTries)),
+                (p.Detail, p.Healthy ? "Muted" : "Warn"),
+            ]);
+        }
+
+        return Table([0, 0, 0, 0, 1], ["Часть", "Адрес", "TCP / TLS", "QUIC", "Состояние"], rows);
+    }
 
     private static string Share(int ok, int tries) => tries == 0 ? "—" : $"{ok} из {tries}";
 
@@ -417,6 +787,12 @@ public partial class YoutubeTuneWindow : Window
 
         if (report.CacheNode is { } cache)
         {
+            var cacheNote = report.CacheHttpOk == false
+                ? "HTTPS /generate_204 замер после TLS"
+                : cache.GoogleSite
+                    ? "своего кэша нет: всё видео — с зарубежных узлов"
+                    : "с него идёт популярное";
+
             rows.Add(
             [
                 (cache.GoogleSite ? $"{cache.Short.Replace("rr1---", string.Empty)} · площадка Google" : $"{cache.Short.Replace("rr1---", string.Empty)} · кэш провайдера", cache.GoogleSite ? "Warn" : "Accent"),
@@ -425,7 +801,7 @@ public partial class YoutubeTuneWindow : Window
                 (Share(cache.Quic, cache.QuicTries), Shade(cache.Quic, cache.QuicTries)),
                 ("—", "Muted"),
                 ("—", "Muted"),
-                (cache.GoogleSite ? "своего кэша нет: всё видео — с зарубежных узлов" : "с него идёт популярное", "Muted"),
+                (cacheNote, report.CacheHttpOk == false ? "Warn" : "Muted"),
             ]);
         }
 
@@ -457,11 +833,44 @@ public partial class YoutubeTuneWindow : Window
     {
         int lagBefore = before.Measured.Sum(n => n.Lagged), lagAfter = after.Measured.Sum(n => n.Lagged);
 
-        return Table([0, 0, 0, 1], ["", "Было", "Стало", ""],
-        [
-            [("TCP через обход", null), (Share(before.Tcp, before.Tries), null), (Share(after.Tcp, after.Tries), after.Tcp < before.Tcp - VideoNodesRun.Spread ? "Danger" : after.Tcp >= before.Tcp ? "Accent" : null), ($"одинаковые прогоны расходятся до {VideoNodesRun.Spread} из 30 — меньше этого не в счёт", "Muted")],
-            [("QUIC", null), (Share(before.Quic, before.QuicTries), null), (Share(after.Quic, after.QuicTries), null), (after.QuicTries > 0 && after.Quic == 0 ? "ноль после «выбросить QUIC» — так и задумано" : string.Empty, "Muted")],
-            [("С малым окном", null), ($"{lagBefore}", null), ($"{lagAfter}", null), ("ответы на 0,2 с позже обычного — рецепт включил малое окно; сразу после перезапуска модуль ещё не помнит срезанные узлы, их меньше", "Muted")],
-        ]);
+        var rows = new List<(string, string?)[]>
+        {
+            new (string, string?)[]
+            {
+                ("TCP узлов видео", null),
+                (Share(before.Tcp, before.Tries), null),
+                (Share(after.Tcp, after.Tries), after.Tcp < before.Tcp - VideoNodesRun.Spread ? "Danger" : after.Tcp >= before.Tcp ? "Accent" : null),
+                ($"одинаковые прогоны расходятся до {VideoNodesRun.Spread} из 30 — меньше этого не в счёт", "Muted"),
+            },
+            new (string, string?)[]
+            {
+                ("QUIC", null),
+                (Share(before.Quic, before.QuicTries), null),
+                (Share(after.Quic, after.QuicTries), null),
+                (after.QuicTries > 0 && after.Quic == 0 ? "ноль после «выбросить QUIC» — так и задумано" : string.Empty, "Muted"),
+            },
+            new (string, string?)[]
+            {
+                ("С малым окном", null),
+                ($"{lagBefore}", null),
+                ($"{lagAfter}", null),
+                ("ответы на 0,2 с позже обычного — рецепт включил малое окно; сразу после перезапуска модуль ещё не помнит срезанные узлы, их меньше", "Muted"),
+            },
+        };
+
+        if (before.Parts.Any(p => p.Measured) && after.Parts.Any(p => p.Measured))
+        {
+            int pb = before.Parts.Count(p => p.Healthy), tb = before.Parts.Count(p => p.Measured);
+            int pa = after.Parts.Count(p => p.Healthy), ta = after.Parts.Count(p => p.Measured);
+            rows.Insert(0,
+            [
+                ("Страница и превью", null),
+                ($"{pb} из {tb}", null),
+                ($"{pa} из {ta}", pa < pb ? "Danger" : pa >= pb ? "Accent" : null),
+                ("www.youtube.com, i.ytimg.com, yt3.ggpht.com (TLS и загрузка HTTPS)", "Muted"),
+            ]);
+        }
+
+        return Table([0, 0, 0, 1], ["", "Было", "Стало", ""], rows);
     }
 }

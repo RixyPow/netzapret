@@ -13,12 +13,15 @@ public partial class DesyncView
 {
     private void ShowYoutube(AppSettings settings)
     {
-        YoutubeOff.Visibility = settings.Youtube is { Active: true } ? Visibility.Visible : Visibility.Collapsed;
+        bool hasPin = !string.IsNullOrWhiteSpace(settings.Youtube?.AppliedServicePin);
+        YoutubeOff.Visibility = settings.Youtube is { Active: true } || hasPin ? Visibility.Visible : Visibility.Collapsed;
 
         YoutubeState.Text = settings.Youtube switch
         {
+            { Active: true } tune when hasPin => $"Настроено{When(tune)}: {YoutubeAddon.Describe(tune)}; пин «{tune.AppliedServicePin}».",
             { Active: true } tune => $"Настроено{When(tune)}: {YoutubeAddon.Describe(tune)}.",
-            { } tune => $"Настроено{When(tune)}: десинку для узлов видео ничего не нужно.",
+            { } tune when hasPin => $"Настроено{When(tune)}: пин «{tune.AppliedServicePin}».",
+            { } tune => $"Настроено{When(tune)}: десинку для YouTube ничего не нужно.",
             _ => "Не настроено: работает как в пресете.",
         };
     }
@@ -80,14 +83,24 @@ public partial class DesyncView
         try
         {
             var before = AppSettings.Load(AppSettings.DefaultPath);
+            var info = VideoNodesRun.InspectPreset(before);
+            string? removedPin = before.Youtube?.AppliedServicePin;
+            string? pinErr = null;
+            if (!string.IsNullOrWhiteSpace(removedPin))
+                pinErr = await Task.Run(() => VideoNodesRun.RollbackStoredServicePin(removedPin));
+
             var saved = VideoNodesRun.Save(null, who: "«Десинк», кнопка «Снять»");
+            if (!string.IsNullOrWhiteSpace(removedPin))
+                YoutubeTuneLog.RolledBack(null, "«Десинк», кнопка «Снять»", removedPin);
             ShowYoutube(saved);
 
-            // Строка winws2 та же (у пресета свой рецепт) — движки не трогаем.
-            if (YoutubeAddon.SameLine(before.Youtube, null, VideoNodesRun.PresetHasRecipe(before), VideoNodesRun.PresetHasQuicUpgrade(before)))
+            // Строка winws2 та же и пин не снимался — движки не трогаем.
+            if (string.IsNullOrWhiteSpace(removedPin) && YoutubeAddon.SameLine(before.Youtube, null, info.HasRecipe, info.HasQuicUpgrade))
                 return;
 
-            YoutubeState.Text = "Автонастройка снята — пресет как есть. Перезапуск движков…";
+            YoutubeState.Text = pinErr is null
+                ? "Автонастройка снята — пресет как есть. Перезапуск движков…"
+                : $"Автонастройка снята (пин не снялся: {pinErr}). Перезапуск движков…";
 
             var restarted = await EngineControl.RestartAsync("автонастройка YouTube снята на «Десинке»", CancellationToken.None);
 

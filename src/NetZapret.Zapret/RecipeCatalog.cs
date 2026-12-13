@@ -234,6 +234,20 @@ public static class RecipeCatalog
         },
         new CatalogRecipe
         {
+            Id = "fake-fakedsplit",
+            Title = "Подделка и разрез с обманкой (Flowseal ALT)",
+            What = "Шлёт поддельное приветствие Google с обнулённым IP ID и сдвигом метки времени, "
+                + "затем разрезает настоящее приветствие с подмешиванием ложных кусков.",
+            Steps =
+            [
+                "fake:blob=tls_google:tcp_ts=-600000:repeats=6:ip_id=zero",
+                "fakedsplit:pos=midsld:tcp_ts=-600000:ip_id=zero",
+            ],
+            Note = "Перенос рецепта Google/YouTube из Flowseal general (ALT) на zapret2: "
+                + "выручает на сетях вроде Ростелекома, где обычный multidisorder не проходит.",
+        },
+        new CatalogRecipe
+        {
             Id = "clone-fake-multidisorder",
             Title = "Подделка клоном приветствия",
             What = "Клонирует настоящее приветствие программы с именем www.google.com "

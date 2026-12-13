@@ -677,15 +677,31 @@ async Task<int> YoutubeTune(List<string> options)
 {
     if (options.Contains("off"))
     {
+        var cur = AppSettings.Load(AppSettings.DefaultPath);
+        if (!string.IsNullOrWhiteSpace(cur.Youtube?.AppliedServicePin))
+        {
+            var pinErr = VideoNodesRun.RollbackStoredServicePin(cur.Youtube.AppliedServicePin);
+            if (pinErr is not null)
+                Console.WriteLine("предупреждение: пин сервиса не снялся: " + pinErr);
+        }
+
         VideoNodesRun.Save(null, who: "nz youtube tune off");
         Console.WriteLine("автонастройка YouTube снята — пресет как есть; перезапускаю движки…");
         return await Engines(EngineVerb.Restart, []);
     }
 
-    var settings = AppSettings.Load(AppSettings.DefaultPath);
-    Console.WriteLine("замер узлов видео, ~20 с…");
+    var symptoms = YoutubeSymptoms.None;
+    if (options.Contains("--site")) symptoms |= YoutubeSymptoms.SiteBroken;
+    if (options.Contains("--thumbs")) symptoms |= YoutubeSymptoms.ThumbnailsBroken;
+    if (options.Contains("--popular")) symptoms |= YoutubeSymptoms.PopularStall;
+    if (options.Contains("--rare")) symptoms |= YoutubeSymptoms.RareOrSlow;
+    if (options.Contains("--streams")) symptoms |= YoutubeSymptoms.StreamsFreeze;
 
-    var (before, decision, why) = await VideoNodesRun.TuneAsync(settings, CancellationToken.None, "nz");
+    var settings = AppSettings.Load(AppSettings.DefaultPath);
+    var progress = new Progress<string>(msg => Console.WriteLine("  " + msg));
+    Console.WriteLine("замер YouTube (страница, превью, кэш и 10 узлов видео), ~20 с…");
+
+    var (before, decision, why) = await VideoNodesRun.TuneAsync(settings, symptoms, progress, CancellationToken.None, "nz");
 
     if (decision is null)
     {
@@ -702,7 +718,9 @@ async Task<int> YoutubeTune(List<string> options)
         return 1;
 
     Console.WriteLine();
-    Console.WriteLine("итог: " + NetZapret.Zapret.YoutubeAddon.Describe(tune));
+    var summaryText = NetZapret.Zapret.YoutubeAddon.Describe(tune)
+        + (decision.ServicePin is { Found: true } sp ? $"; пин: «{sp.SolutionName}» ({sp.WorkingAddress})" : string.Empty);
+    Console.WriteLine("итог: " + summaryText);
 
     if (!options.Contains("apply"))
     {
@@ -711,9 +729,26 @@ async Task<int> YoutubeTune(List<string> options)
     }
 
     var previous = settings.Youtube;
-    VideoNodesRun.Save(tune, who: "nz youtube tune apply");
+    var info = VideoNodesRun.InspectPreset(settings);
+    IReadOnlyList<AppliedServicePin> appliedPins = [];
+    bool haveIpV6 = false;
 
-    if (NetZapret.Zapret.YoutubeAddon.SameLine(previous, tune, VideoNodesRun.PresetHasRecipe(settings), VideoNodesRun.PresetHasQuicUpgrade(settings)))
+    if (decision.ServicePin is { Found: true } pin)
+    {
+        haveIpV6 = await NetZapret.Proxy.HostsEditor.HasIpV6Async(CancellationToken.None);
+        var pinRes = VideoNodesRun.ApplyServicePin(pin, haveIpV6);
+        if (!pinRes.Ok)
+        {
+            Console.WriteLine("не удалось записать пин сервиса: " + pinRes.Error);
+            return 1;
+        }
+
+        appliedPins = pinRes.Applied;
+    }
+
+    VideoNodesRun.Save(tune, who: "nz youtube tune apply", appliedPin: appliedPins.FirstOrDefault()?.SolutionId);
+
+    if (appliedPins.Count == 0 && NetZapret.Zapret.YoutubeAddon.SameLine(previous, tune, info.HasRecipe, info.HasQuicUpgrade))
     {
         Console.WriteLine("записано; в работе десинка ничего не меняется — движки не перезапускаю");
         return 0;
@@ -746,6 +781,9 @@ async Task<int> YoutubeTune(List<string> options)
         Console.WriteLine("стало не хуже — настройка остаётся");
         return 0;
     }
+
+    if (appliedPins.Count > 0)
+        VideoNodesRun.RollbackServicePin(appliedPins, haveIpV6);
 
     VideoNodesRun.Save(previous, who: "nz, откат после перезамера");
     Console.WriteLine("стало хуже — возвращаю прежнее и перезапускаю движки…");

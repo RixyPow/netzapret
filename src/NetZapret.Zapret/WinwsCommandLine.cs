@@ -205,6 +205,7 @@ public static class WinwsCommandLine
         {
             arguments = [.. preset.GlobalArguments];
             AddSections(arguments, preset, excludeList: null, shielded: false);
+            ScaleRamp.Apply(arguments);
         }
         else
         {

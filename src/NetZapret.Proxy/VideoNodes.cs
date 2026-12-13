@@ -165,6 +165,87 @@ public sealed record VideoNode
         : ": " + string.Join(", ", times.Select(ms => ms is { } took ? took.ToString() : "нет")) + " мс";
 }
 
+/// <summary>Часть YouTube, проверяемая помимо зарубежных узлов видео.</summary>
+public enum YoutubePartKind
+{
+    /// <summary>Главная страница и интерфейс (<c>www.youtube.com</c>).</summary>
+    Site,
+
+    /// <summary>Превью роликов (<c>i.ytimg.com</c>).</summary>
+    Thumbnails,
+
+    /// <summary>Аватарки каналов и картинки (<c>yt3.ggpht.com</c>).</summary>
+    Avatars,
+}
+
+/// <summary>Результат замера одной части YouTube (страница, превью, аватарки).</summary>
+public sealed record YoutubePartResult
+{
+    public required YoutubePartKind Kind { get; init; }
+
+    public required string Label { get; init; }
+
+    public required string Host { get; init; }
+
+    /// <summary>IPv4-адрес; <c>null</c> — имя не разрешилось по DNS.</summary>
+    public string? Address { get; init; }
+
+    /// <summary>Адрес подставной (198.18.x.x) — часть уже заведена в VPN.</summary>
+    public bool Tunnelled { get; init; }
+
+    public int Tries { get; init; }
+
+    public int TcpOk { get; init; }
+
+    public int TlsOk { get; init; }
+
+    public int? BestTcpMs { get; init; }
+
+    public int? BestTlsMs { get; init; }
+
+    /// <summary>Встал ли TCP мимо десинка (с портов пробы), если через десинк TCP не встал ни разу.</summary>
+    public bool? AsideTcpOk { get; init; }
+
+    /// <summary>TLS прошёл, но загрузка реального HTTPS-ответа замерла или оборвалась после рукопожатия.</summary>
+    public bool HttpStalled { get; init; }
+
+    /// <summary>HTTP-путь, использованный для проверки потока (для повтора в пробном <c>RecipeTrial</c>).</summary>
+    public string? HttpProbePath { get; init; }
+
+    public int QuicTries { get; init; }
+
+    public int QuicOk { get; init; }
+
+    public string Detail { get; init; } = string.Empty;
+
+    public bool Measured => Address is not null && !Tunnelled && Tries > 0;
+
+    /// <summary>Часть считается рабочей по TCP/TLS, если прошёл TLS и поток HTTPS не замер.</summary>
+    public bool Healthy => Measured && TlsOk > 0 && !HttpStalled;
+
+    /// <summary>TCP не встал даже мимо десинка — адрес закрыт провайдером.</summary>
+    public bool BlockedByIp => Measured && TcpOk == 0 && AsideTcpOk == false;
+
+    /// <summary>TCP встал, но TLS или HTTPS-ответ после TLS не прошли — нужен другой рецепт.</summary>
+    public bool TlsBlocked => Measured && ((TcpOk > 0 && TlsOk == 0) || HttpStalled);
+
+    public string Describe()
+    {
+        if (Address is null)
+            return $"{Label} ({Host}) — не разрешилось по DNS";
+
+        if (Tunnelled)
+            return $"{Label} ({Host}) — через VPN ({Address})";
+
+        return $"{Label} ({Host}, {Address}) — TCP {TcpOk}/{Tries}, TLS {TlsOk}/{Tries}"
+            + (BestTlsMs is { } ms ? $" ({ms} мс)" : string.Empty)
+            + (HttpStalled ? ", HTTP заморозка" : string.Empty)
+            + (AsideTcpOk is { } a ? $", мимо десинка TCP {(a ? "ок" : "нет")}" : string.Empty)
+            + (QuicTries > 0 ? $", QUIC {QuicOk}/{QuicTries}" : string.Empty)
+            + (Detail.Length > 0 ? $" — {Detail}" : string.Empty);
+    }
+}
+
 /// <summary>Замер зарубежных узлов видео за один прогон.</summary>
 public sealed record VideoNodesReport
 {
@@ -172,6 +253,28 @@ public sealed record VideoNodesReport
 
     /// <summary>Работал ли десинк: без него числа — о голой сети, а не об обходе.</summary>
     public bool Desync { get; init; }
+
+    /// <summary>Замер страницы, превью и аватарок YouTube; пусто — замерялись только узлы видео.</summary>
+    public IReadOnlyList<YoutubePartResult> Parts { get; init; } = [];
+
+    /// <summary>Чужие записи в файле <c>hosts</c>, затрагивающие домены YouTube.</summary>
+    public IReadOnlyList<string> ForeignHosts { get; init; } = [];
+
+    /// <summary>
+    /// Есть ли выход в интернет мимо десинка; <c>null</c> — не проверялось (узлы и так отвечали),
+    /// <c>false</c> — контрольные серверы не ответили (обрыв сети).
+    /// </summary>
+    public bool? InternetReachable { get; init; }
+
+    /// <summary>Прошёл ли HTTPS <c>/generate_204</c> после TLS на кэше провайдера; <c>null</c> — не проверялось.</summary>
+    public bool? CacheHttpOk { get; init; }
+
+    public string? CacheHttpDetail { get; init; }
+
+    /// <summary>Прошёл ли HTTPS <c>/generate_204</c> после TLS на одном из зарубежных узлов; <c>null</c> — не проверялось.</summary>
+    public bool? ForeignHttpOk { get; init; }
+
+    public string? ForeignHttpDetail { get; init; }
 
     public IReadOnlyList<VideoNode> Measured => Nodes.Where(n => n.Measured).ToList();
 
@@ -274,9 +377,34 @@ public sealed record VideoNodesReport
                     : "Кэш провайдера: " + (CacheNote ?? "не определён"));
             }
 
+            if (CacheHttpOk == false)
+                lines.Add("  HTTPS /generate_204 на кэше не прошёл после TLS: " + (CacheHttpDetail ?? "поток замер"));
+
+            if (Parts.Count > 0)
+            {
+                lines.Add(string.Empty);
+                lines.Add("Страница, превью и аватарки:");
+                lines.AddRange(Parts.Select(p => "  " + p.Describe()));
+            }
+
+            if (ForeignHosts.Count > 0)
+            {
+                lines.Add(string.Empty);
+                lines.Add("Чужие записи YouTube в hosts: " + string.Join(", ", ForeignHosts));
+            }
+
+            if (InternetReachable == false)
+            {
+                lines.Add(string.Empty);
+                lines.Add("Проверка интернета: контрольные серверы (Яндекс, 1.1.1.1, 8.8.8.8) не ответили — сеть недоступна.");
+            }
+
             lines.Add(string.Empty);
             lines.Add("Зарубежные узлы (время попыток — от SYN до ответа сервера):");
             lines.AddRange(Nodes.Select(n => "  " + n.Detail()));
+
+            if (ForeignHttpOk == false)
+                lines.Add("  HTTPS /generate_204 на зарубежном узле не прошёл после TLS: " + (ForeignHttpDetail ?? "поток замер"));
 
             var measured = Measured;
 
@@ -469,11 +597,89 @@ public static class VideoNodes
     /// Точечная проверка другого сервиса узлы видео не трогает: тридцать лишних
     /// соединений к Google ради вопроса про Discord ни к чему.
     /// </remarks>
-    public static bool Concerns(IEnumerable<string> hosts) => hosts.Any(host =>
-        host.Equals("youtube.com", StringComparison.OrdinalIgnoreCase)
-        || host.EndsWith(".youtube.com", StringComparison.OrdinalIgnoreCase)
-        || host.Equals("youtu.be", StringComparison.OrdinalIgnoreCase)
-        || host.EndsWith(Zone, StringComparison.OrdinalIgnoreCase));
+    public static bool Concerns(IEnumerable<string> hosts) => hosts.Any(IsYoutubeHost);
+
+    /// <summary>Сколько раз спрашивать страницу, превью и аватарки по TCP/TLS и QUIC.</summary>
+    public const int PartTcpTries = 2;
+    public const int PartQuicTries = 3;
+
+    /// <summary>Путь превью (~15–20 КБ JPEG — ловит заморозку ТСПУ на 16 КБ на <c>i.ytimg.com</c>).</summary>
+    public const string ThumbnailsProbePath = "/vi/jNQXAC9IVRw/hqdefault.jpg";
+
+    /// <summary>Лёгкий HTTPS-путь узлов <c>googlevideo.com</c> для проверки данных после TLS.</summary>
+    public const string VideoHttpProbePath = "/generate_204";
+
+    public sealed record PartSpec(YoutubePartKind Kind, string Label, string Host, string? HttpPath);
+
+    /// <summary>Дополнительные части YouTube, которые проверяются вместе с узлами видео.</summary>
+    public static IReadOnlyList<PartSpec> PartSpecs { get; } =
+    [
+        new(YoutubePartKind.Site, "Страница YouTube", "www.youtube.com", "/"),
+        new(YoutubePartKind.Thumbnails, "Превью роликов", "i.ytimg.com", ThumbnailsProbePath),
+        new(YoutubePartKind.Avatars, "Аватарки каналов", "yt3.ggpht.com", null),
+    ];
+
+    private static readonly string[] YoutubeZones =
+    [
+        "youtube.com",
+        "youtu.be",
+        "googlevideo.com",
+        "ytimg.com",
+        "ggpht.com",
+    ];
+
+    public static bool IsYoutubeHost(string host)
+    {
+        var clean = host.Trim().TrimEnd('.');
+        if (clean.Length == 0)
+            return false;
+
+        return YoutubeZones.Any(zone =>
+            clean.Equals(zone, StringComparison.OrdinalIgnoreCase)
+            || clean.EndsWith("." + zone, StringComparison.OrdinalIgnoreCase));
+    }
+
+    /// <summary>Выделяет из чужих строк <c>hosts</c> те, которые затрагивают YouTube.</summary>
+    public static IReadOnlyList<string> FilterForeignYoutubeHosts(IEnumerable<string> foreignNames) =>
+        foreignNames
+            .Where(IsYoutubeHost)
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToList();
+
+    /// <summary>
+    /// Возвращает дополнительную подсеть <c>/16</c> Google, если адрес (например <c>i.ytimg.com</c> на
+    /// <c>192.178.41.6</c>, отчёт Тулы 10.12) лежит в сети Google вне базовых сетей <c>nz_first2</c>.
+    /// </summary>
+    public static string? ExtraWindowCidrFor(string? address)
+    {
+        if (string.IsNullOrWhiteSpace(address) || !IPAddress.TryParse(address, out var ip)
+            || ip.AddressFamily != AddressFamily.InterNetwork)
+        {
+            return null;
+        }
+
+        var b = ip.GetAddressBytes();
+
+        // Уже покрыты базовыми сетями MainCidr / SpareCidr в YoutubeAddon и V14.
+        if ((b[0] == 74 && b[1] == 125)
+            || (b[0] == 173 && b[1] == 194)
+            || (b[0] == 172 && b[1] == 217)
+            || (b[0] == 209 && b[1] == 85 && b[2] >= 128))
+        {
+            return null;
+        }
+
+        // Известные /16-блоки AS15169 Google LLC, куда DNS отдаёт i.ytimg.com / yt3.ggpht.com / googlevideo.
+        bool knownGoogle = (b[0] == 192 && b[1] is 178 or 179)
+            || (b[0] == 142 && b[1] is 250 or 251)
+            || (b[0] == 216 && b[1] == 58)
+            || (b[0] == 172 && b[1] == 253)
+            || (b[0] == 108 && b[1] == 177)
+            || (b[0] == 64 && b[1] == 233)
+            || (b[0] == 209 && b[1] == 85 && b[2] < 128);
+
+        return knownGoogle ? $"{b[0]}.{b[1]}.0.0/16" : null;
+    }
 
     /// <summary>Сколько ждать соединения; ответа на приветствие проба ждёт сама, три секунды.</summary>
     private static readonly TimeSpan Timeout = TimeSpan.FromSeconds(3);
@@ -487,18 +693,257 @@ public static class VideoNodes
     /// (<c>KeepsProbesOut</c>) или не работает вовсе. Нельзя — род фильтра
     /// остаётся неизвестным.
     /// </param>
-    public static async Task<VideoNodesReport> MeasureAsync(bool desync, bool aside, CancellationToken cancellationToken)
+    public static Task<VideoNodesReport> MeasureAsync(bool desync, bool aside, CancellationToken cancellationToken) =>
+        MeasureAsync(desync, aside, progress: null, hostsPath: null, cancellationToken: cancellationToken);
+
+    /// <summary>
+    /// Полный замер YouTube: страница, превью, аватарки, кэш провайдера, 10 зарубежных узлов видео
+    /// (TCP + QUIC + фильтр мимо обхода), проверка HTTPS <c>/generate_204</c> и чужих строк <c>hosts</c>.
+    /// </summary>
+    public static async Task<VideoNodesReport> MeasureAsync(
+        bool desync,
+        bool aside,
+        IProgress<string>? progress,
+        string? hostsPath = null,
+        CancellationToken cancellationToken = default)
     {
+        var foreignHosts = FindForeignYoutubeHosts(hostsPath);
+
         // Через физический адаптер, как пробы «Десинк» и «Напрямую»: соединение
         // с порта пробы, ушедшее в TUN, движок открыл бы заново со своего порта,
         // и мимо обхода оно бы уже не прошло.
         using var adapter = ProbePorts.Through(PhysicalNetwork.Interface());
 
-        var cache = CacheAsync(aside, cancellationToken);
-        var nodes = await Task.WhenAll(Hosts.Select(host => MeasureNodeAsync(host, aside, cancellationToken)));
-        var (cacheNode, cacheNote) = await cache;
+        progress?.Report("Проверяю страницу, превью, аватарки, кэш провайдера и 10 зарубежных узлов видео…");
 
-        return new VideoNodesReport { Nodes = nodes, Desync = desync, CacheNode = cacheNode, CacheNote = cacheNote };
+        bool effectiveAside = desync && aside;
+        var cacheTask = CacheAsync(aside, cancellationToken);
+        var partsTask = Task.WhenAll(PartSpecs.Select(spec =>
+            MeasurePartAsync(spec, desync, effectiveAside, cancellationToken)));
+        var nodesTask = Task.WhenAll(Hosts.Select(host => MeasureNodeAsync(host, aside, cancellationToken)));
+
+        var nodes = await nodesTask.ConfigureAwait(false);
+        var parts = await partsTask.ConfigureAwait(false);
+        var (cacheNode, cacheNote) = await cacheTask.ConfigureAwait(false);
+
+        // Лёгкая проверка реального HTTPS /generate_204 после TLS на кэше и одном зарубежном узле:
+        // ловит поломку, когда ServerHello проходит, но данные замирают (разбор wssize 14.11).
+        Task<(bool Ok, string Detail)>? cacheHttpTask = cacheNode is { Measured: true, Tcp: > 0, Address: not null }
+            && IPAddress.TryParse(cacheNode.Address, out var cacheIp)
+                ? ProbeHttpsWithRetryAsync(cacheIp, cacheNode.Host, VideoHttpProbePath, cancellationToken)
+                : null;
+
+        var foreignSample = nodes.FirstOrDefault(n => n.Measured && n.Tcp > 0 && n.Filter is NodeFilter.GoogleOnly or NodeFilter.Closed && n.Address is not null)
+            ?? nodes.FirstOrDefault(n => n.Measured && n.Tcp > 0 && n.Address is not null);
+        Task<(bool Ok, string Detail)>? foreignHttpTask = foreignSample is { Address: not null }
+            && IPAddress.TryParse(foreignSample.Address, out var foreignIp)
+                ? ProbeHttpsWithRetryAsync(foreignIp, foreignSample.Host, VideoHttpProbePath, cancellationToken)
+                : null;
+
+        bool? cacheHttpOk = null;
+        string? cacheHttpDetail = null;
+        if (cacheHttpTask is not null)
+        {
+            var r = await cacheHttpTask.ConfigureAwait(false);
+            cacheHttpOk = r.Ok;
+            cacheHttpDetail = r.Detail;
+        }
+
+        bool? foreignHttpOk = null;
+        string? foreignHttpDetail = null;
+        if (foreignHttpTask is not null)
+        {
+            var r = await foreignHttpTask.ConfigureAwait(false);
+            foreignHttpOk = r.Ok;
+            foreignHttpDetail = r.Detail;
+        }
+
+        // Защита от обрыва интернета: если ни узлы видео, ни части YouTube не ответили даже по TCP,
+        // проверяем контрольные адреса мимо десинка.
+        bool? internetReachable = null;
+        var measuredNodes = nodes.Where(n => n.Measured).ToList();
+        var measuredParts = parts.Where(p => p.Measured).ToList();
+        bool nodesAllDead = measuredNodes.Count > 0
+            ? measuredNodes.All(n => n.Tcp == 0 && n.PingMs is null)
+            : nodes.Any(n => !n.Tunnelled);
+        bool partsAllDead = measuredParts.Count > 0
+            ? measuredParts.All(p => p.TcpOk == 0 && p.AsideTcpOk != true)
+            : parts.Any(p => !p.Tunnelled);
+
+        if (nodesAllDead && partsAllDead)
+            internetReachable = await DiscordNodes.ProbeInternetAsync(cancellationToken).ConfigureAwait(false);
+
+        return new VideoNodesReport
+        {
+            Nodes = nodes,
+            Desync = desync,
+            CacheNode = cacheNode,
+            CacheNote = cacheNote,
+            Parts = parts,
+            ForeignHosts = foreignHosts,
+            InternetReachable = internetReachable,
+            CacheHttpOk = cacheHttpOk,
+            CacheHttpDetail = cacheHttpDetail,
+            ForeignHttpOk = foreignHttpOk,
+            ForeignHttpDetail = foreignHttpDetail,
+        };
+    }
+
+    private static IReadOnlyList<string> FindForeignYoutubeHosts(string? hostsPath)
+    {
+        try
+        {
+            return FilterForeignYoutubeHosts(HostsEditor.ForeignHostNames(hostsPath));
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return [];
+        }
+    }
+
+    private static async Task<(bool Ok, string Detail)> ProbeHttpsWithRetryAsync(
+        IPAddress address,
+        string host,
+        string path,
+        CancellationToken cancellationToken)
+    {
+        string last = string.Empty;
+        for (int attempt = 0; attempt < 2; attempt++)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var res = await DiscordNodes.ProbeHttpsAsync(address, 443, host, path, Timeout, cancellationToken).ConfigureAwait(false);
+            if (res.Ok)
+                return (true, res.Detail);
+            last = res.Detail;
+        }
+
+        return (false, last);
+    }
+
+    private static async Task<YoutubePartResult> MeasurePartAsync(
+        PartSpec spec,
+        bool desync,
+        bool effectiveAside,
+        CancellationToken cancellationToken)
+    {
+        IPAddress? address;
+        try
+        {
+            address = (await Dns.GetHostAddressesAsync(spec.Host, AddressFamily.InterNetwork, cancellationToken).ConfigureAwait(false))
+                .FirstOrDefault();
+        }
+        catch (Exception ex) when (ex is SocketException or ArgumentException)
+        {
+            address = null;
+        }
+
+        if (address is null)
+        {
+            return new YoutubePartResult
+            {
+                Kind = spec.Kind,
+                Label = spec.Label,
+                Host = spec.Host,
+                HttpProbePath = spec.HttpPath,
+                Detail = "имя не разрешилось по DNS",
+            };
+        }
+
+        if (TunnelHealth.IsFakeIp(address))
+        {
+            return new YoutubePartResult
+            {
+                Kind = spec.Kind,
+                Label = spec.Label,
+                Host = spec.Host,
+                Address = address.ToString(),
+                Tunnelled = true,
+                HttpProbePath = spec.HttpPath,
+                Detail = "идёт через VPN — десинк не участвует",
+            };
+        }
+
+        int tcpOk = 0, tlsOk = 0;
+        int? bestTcp = null, bestTls = null;
+        string lastDetail = string.Empty;
+
+        for (int i = 0; i < PartTcpTries; i++)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var probe = await DiscordNodes.ProbeTcpTlsAsync(address, 443, spec.Host, Timeout, cancellationToken).ConfigureAwait(false);
+            lastDetail = probe.Detail;
+
+            if (probe.TcpOk)
+            {
+                tcpOk++;
+                if (bestTcp is null || probe.TcpMs < bestTcp)
+                    bestTcp = probe.TcpMs;
+            }
+
+            if (probe.TlsOk)
+            {
+                tlsOk++;
+                if (bestTls is null || probe.TlsMs < bestTls)
+                    bestTls = probe.TlsMs;
+            }
+        }
+
+        bool? asideTcpOk = null;
+        if (tcpOk == 0 && effectiveAside)
+            asideTcpOk = await DiscordNodes.ProbeTcpConnectAsideAsync(address, 443, cancellationToken).ConfigureAwait(false);
+
+        bool httpStalled = false;
+        string? httpDetail = null;
+        if (tlsOk > 0 && !string.IsNullOrEmpty(spec.HttpPath))
+        {
+            var http = await ProbeHttpsWithRetryAsync(address, spec.Host, spec.HttpPath, cancellationToken).ConfigureAwait(false);
+            httpDetail = http.Detail;
+            if (!http.Ok)
+                httpStalled = true;
+        }
+
+        int quicOk = 0, quicTries = 0;
+        for (int i = 0; i < PartQuicTries; i++)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (await QuicProbe.AskAsync(address, spec.Host, Timeout, cancellationToken).ConfigureAwait(false) is not { } answer)
+                break;
+
+            quicTries++;
+            if (answer.Ok)
+                quicOk++;
+        }
+
+        string detail;
+        if (httpStalled)
+            detail = $"TLS ок ({bestTls} мс), но {httpDetail ?? "поток замер после TLS"}";
+        else if (tlsOk > 0)
+            detail = $"отвечает ({bestTls} мс)";
+        else if (desync && asideTcpOk == true)
+            detail = "TCP закрыт под десинком, мимо десинка открыт";
+        else if (asideTcpOk == false)
+            detail = "TCP закрыт и мимо десинка (блок по адресу)";
+        else
+            detail = lastDetail;
+
+        return new YoutubePartResult
+        {
+            Kind = spec.Kind,
+            Label = spec.Label,
+            Host = spec.Host,
+            Address = address.ToString(),
+            Tries = PartTcpTries,
+            TcpOk = tcpOk,
+            TlsOk = tlsOk,
+            BestTcpMs = bestTcp,
+            BestTlsMs = bestTls,
+            AsideTcpOk = asideTcpOk,
+            HttpStalled = httpStalled,
+            HttpProbePath = spec.HttpPath,
+            QuicTries = quicTries,
+            QuicOk = quicOk,
+            Detail = detail,
+        };
     }
 
     /// <summary>

@@ -704,7 +704,7 @@ internal static class TunnelConfig
             }
 
             // С надстройками YouTube и Discord: свой рецепт и карта секций видят актуальный пресет.
-            var preset = YoutubeAddon.Apply(new PresetReader().Load(presetPath), settings.Youtube);
+            var preset = YoutubeAddon.Apply(new PresetReader().Load(presetPath), settings.Youtube, zapretRoot);
             preset = DiscordAddon.Apply(preset, settings.Discord, zapretRoot);
             var presetZones = PresetZones.Build(preset, zapretRoot);
 

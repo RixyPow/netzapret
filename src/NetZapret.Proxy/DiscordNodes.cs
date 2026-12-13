@@ -668,6 +668,9 @@ public static class DiscordNodes
         if (status is < 200 or >= 600)
             return false;
 
+        if (status is 204 or 304)
+            return true;
+
         if (contentLength is { } len && bodyBytes >= len)
             return true;
 
@@ -1144,7 +1147,7 @@ public static class DiscordNodes
     ];
 
     /// <summary>Быстрая проверка живого интернета мимо десинка и TUN (достаточно ответа 1 из 3 узлов).</summary>
-    private static async Task<bool> ProbeInternetAsync(CancellationToken cancellationToken)
+    internal static async Task<bool> ProbeInternetAsync(CancellationToken cancellationToken)
     {
         using var ports = ProbePorts.Use();
         using var stopOthers = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
@@ -1171,7 +1174,7 @@ public static class DiscordNodes
         return results.Any(ok => ok);
     }
 
-    private static async Task<bool> ProbeTcpConnectAsideAsync(IPAddress address, int port, CancellationToken cancellationToken)
+    internal static async Task<bool> ProbeTcpConnectAsideAsync(IPAddress address, int port, CancellationToken cancellationToken)
     {
         using var ports = ProbePorts.Use();
 

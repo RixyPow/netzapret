@@ -301,4 +301,450 @@ public sealed class YoutubeTuneTests
         Assert.Same(original, YoutubeAddon.Apply(original, null));
         Assert.Same(original, YoutubeAddon.Apply(original, new YoutubeTune()));
     }
+
+    [Fact]
+    public void V14OverridesApplyFarAlwaysResetAfterDisableDoubledAndExtraCidrs()
+    {
+        if (Repository() is null)
+            return;
+
+        var v14 = Shipped("Universal V14");
+        Assert.Equal(35, YoutubeAddon.PresetFarMs(v14));
+        Assert.True(YoutubeAddon.PresetHasDoubled(v14));
+
+        var tuned = YoutubeAddon.Apply(v14, new YoutubeTune
+        {
+            OverrideFarMs = 45,
+            AlwaysSmallWindow = true,
+            ResetAfterSeconds = 1.6,
+            ExtraWindowCidrs = ["192.178.0.0/16"],
+        });
+
+        Assert.Equal(45, YoutubeAddon.PresetFarMs(tuned));
+        var resetSteps = tuned.Sections.SelectMany(s => s.DesyncRecipes)
+            .Where(r => r.StartsWith("nz_first2:reset", StringComparison.Ordinal))
+            .ToList();
+        Assert.NotEmpty(resetSteps);
+        Assert.All(resetSteps, r =>
+        {
+            Assert.Contains("far=45", r);
+            Assert.Contains("resetafter=1.6", r);
+        });
+
+        var synSections = tuned.Sections
+            .Where(s => s.DesyncRecipes.Any(r => r.StartsWith("nz_first2:syn", StringComparison.Ordinal)))
+            .ToList();
+        Assert.Equal(2, synSections.Count);
+        Assert.All(synSections, s => Assert.Contains(s.DesyncRecipes, r => r.Contains("far=45") && r.Contains(":always")));
+        Assert.Contains(synSections[1].RawArguments, a => a.StartsWith("--ipset-ip=", StringComparison.Ordinal) && a.Contains("192.178.0.0/16"));
+
+        // DisableDoubled снимает scale=1, --out-range=a, --payload=all и --wf-tcp-empty=1.
+        var light = YoutubeAddon.Apply(v14, new YoutubeTune { DisableDoubled = true });
+        Assert.False(YoutubeAddon.PresetHasDoubled(light));
+        Assert.DoesNotContain("--wf-tcp-empty=1", light.GlobalArguments);
+        var mainSyn = light.Sections.First(s => s.DesyncRecipes.Any(r => r.StartsWith("nz_first2:syn", StringComparison.Ordinal)));
+        Assert.DoesNotContain("--out-range=a", mainSyn.RawArguments);
+        Assert.DoesNotContain("--payload=all", mainSyn.RawArguments);
+    }
+
+    [Fact]
+    public void CustomTcpRecipesKeepNzFirst2ResetFirstAndOrderThumbnailsAboveSite()
+    {
+        if (Repository() is null)
+            return;
+
+        Assert.NotNull(RecipeCatalog.Find("fake-fakedsplit"));
+
+        var v14 = Shipped("Universal V14");
+        var tuned = YoutubeAddon.Apply(v14, new YoutubeTune
+        {
+            SiteRecipeId = "fake-fakedsplit",
+            ThumbnailsRecipeId = "seqovl-4pda",
+            VideoRecipeId = "fake-multidisorder",
+        });
+
+        int idxVideo = tuned.Sections.ToList().FindIndex(s => s.Name == "YouTube: автонастройка (узлы видео)");
+        int idxThumb = tuned.Sections.ToList().FindIndex(s => s.Name == "YouTube: автонастройка (превью)");
+        int idxSite = tuned.Sections.ToList().FindIndex(s => s.Name == "YouTube: автонастройка (сайт)");
+
+        Assert.True(idxVideo >= 0);
+        Assert.True(idxThumb >= 0);
+        Assert.True(idxSite > idxThumb, "Секция превью (nz-i-ytimg.txt) обязана стоять выше сайта (nz-youtube.txt)");
+
+        foreach (int idx in new[] { idxVideo, idxThumb, idxSite })
+            Assert.StartsWith("nz_first2:reset", tuned.Sections[idx].DesyncRecipes[0], StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void QuicFakeBlobAndDropCacheQuicIpApplyCleanlyOnV14()
+    {
+        if (Repository() is null)
+            return;
+
+        var v14 = Shipped("Universal V14");
+        var tuned = YoutubeAddon.Apply(v14, new YoutubeTune
+        {
+            QuicFakeBlob = "nz-quic_initial_www_google_com_2.bin",
+            DropCacheQuicIp = "79.133.76.44",
+        });
+
+        Assert.Contains($"--blob={YoutubeAddon.QuicBlobAlias}:@bin/nz-quic_initial_www_google_com_2.bin", tuned.GlobalArguments);
+        Assert.Equal("YouTube: QUIC к кэшу провайдера — выброшен", tuned.Sections[0].Name);
+        Assert.Contains("--ipset-ip=79.133.76.44", tuned.Sections[0].RawArguments);
+
+        var quicSections = tuned.Sections.Where(YoutubeAddon.IsVideoQuicSection).ToList();
+        Assert.NotEmpty(quicSections);
+        Assert.All(quicSections, s => Assert.Contains(s.DesyncRecipes, r => r.Contains($"blob={YoutubeAddon.QuicBlobAlias}")));
+    }
+
+    [Fact]
+    public void OfflineAndAllVpnGuardsProduceNoTune()
+    {
+        var offline = new VideoNodesReport
+        {
+            Nodes = [Node(50, 0, 0, NodeFilter.Closed)],
+            Desync = true,
+            InternetReachable = false,
+        };
+        var offDecision = YoutubeTuner.Decide(offline, YoutubeSymptoms.None, null, null);
+        Assert.Null(offDecision.Tune);
+        Assert.Contains(offDecision.Choices, c => c.What == "Интернет" && c.EffectiveTone == YoutubeChoiceTone.Danger);
+
+        var allVpn = new VideoNodesReport
+        {
+            Nodes = Enumerable.Range(0, 6).Select(i => new VideoNode
+            {
+                Host = $"rr1---sn-v{i}{VideoNodes.Zone}",
+                Address = $"198.18.0.{i + 10}",
+                Tunnelled = true,
+            }).ToList(),
+            Parts =
+            [
+                new YoutubePartResult { Kind = YoutubePartKind.Site, Label = "Страница YouTube", Host = "www.youtube.com", Address = "198.18.0.2", Tunnelled = true },
+            ],
+            Desync = true,
+        };
+        var vpnDecision = YoutubeTuner.Decide(allVpn, YoutubeSymptoms.None, null, null);
+        Assert.Null(vpnDecision.Tune);
+        Assert.Contains(vpnDecision.Choices, c => c.Verdict == "идёт через VPN");
+    }
+
+    [Fact]
+    public void ForeignHostsShieldAndCustomRecipesWarnAndGuardQuicDrop()
+    {
+        var nodes = Enumerable.Range(0, 6).Select(i => Node(40, 2, 0, NodeFilter.GoogleOnly)).ToArray();
+        var report = Report(nodes) with { ForeignHosts = ["www.youtube.com", "rr1---sn.googlevideo.com"] };
+
+        var decision = YoutubeTuner.Decide(
+            report,
+            YoutubeSymptoms.RareOrSlow,
+            trials: null,
+            new YoutubeTunerContext
+            {
+                RecipeOn = true,
+                PresetHasRecipe = true,
+                PresetHasQuicUpgrade = true,
+                ShieldBypassedDomains = ["www.youtube.com ← правило «youtube.com» (напрямую)"],
+                CustomYoutubeRecipes = ["«YouTube — видео» (рецепт Разрез по имени)"],
+                BrowserDohBrowsers = ["Chrome (Cloudflare)"],
+            });
+
+        Assert.NotNull(decision.Tune);
+        Assert.False(decision.Tune!.DropQuic);
+        Assert.Contains(decision.Choices, c => c.What == "Чужие строки hosts" && c.EffectiveTone == YoutubeChoiceTone.Warn);
+        Assert.Contains(decision.Choices, c => c.What == "Щит десинка" && c.EffectiveTone == YoutubeChoiceTone.Warn);
+        Assert.Contains(decision.Choices, c => c.What == "Свой рецепт в «Маршрутах»" && c.EffectiveTone == YoutubeChoiceTone.Warn);
+        Assert.Contains(decision.Choices, c => c.What == "DNS в браузере (DoH)" && c.EffectiveTone == YoutubeChoiceTone.Warn);
+        Assert.Contains(decision.Choices, c => c.Verdict.Contains("hosts/щит", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void V14QuicBlobLadderStepsThroughBlobsBeforeExhausting()
+    {
+        var nodes = Enumerable.Range(0, 6).Select(i => Node(30, 3, 2, NodeFilter.GoogleOnly)).ToArray();
+        var report = Report(nodes);
+
+        var first = YoutubeTuner.Decide(
+            report,
+            YoutubeSymptoms.StreamsFreeze,
+            trials: null,
+            new YoutubeTunerContext
+            {
+                RecipeOn = true,
+                PresetHasRecipe = true,
+                PresetHasQuicUpgrade = true,
+                AvailableQuicBlobs = YoutubeTuner.QuicBlobLadder,
+            });
+        Assert.Equal("nz-quic_initial_www_google_com_2.bin", first.Tune!.QuicFakeBlob);
+
+        var second = YoutubeTuner.Decide(
+            report,
+            YoutubeSymptoms.StreamsFreeze,
+            trials: null,
+            new YoutubeTunerContext
+            {
+                CurrentTune = first.Tune,
+                RecipeOn = true,
+                PresetHasRecipe = true,
+                PresetHasQuicUpgrade = true,
+                AvailableQuicBlobs = YoutubeTuner.QuicBlobLadder,
+            });
+        Assert.Equal("nz-quic_initial_www_google_com_3.bin", second.Tune!.QuicFakeBlob);
+
+        Assert.Null(YoutubeTuner.PickNextQuicBlob(YoutubeTuner.QuicBlobLadder[^1], YoutubeTuner.QuicBlobLadder));
+    }
+
+    [Fact]
+    public void ProviderCacheDeadQuicGetsDropCacheIpAndQuicOnlyCacheIsProtected()
+    {
+        var foreign = Enumerable.Range(0, 6).Select(i => Node(30, 3, 3, NodeFilter.Open)).ToArray();
+        var tcpOnlyCache = new VideoNode
+        {
+            Host = "rr1---rtk-tula1" + VideoNodes.Zone,
+            Address = "79.133.76.44",
+            Cache = true,
+            Tries = 3,
+            Tcp = 3,
+            QuicTries = 3,
+            Quic = 0,
+            PingMs = 6,
+        };
+
+        var dropCache = YoutubeTuner.Decide(
+            Report(foreign) with { CacheNode = tcpOnlyCache },
+            YoutubeSymptoms.PopularStall,
+            trials: null,
+            new YoutubeTunerContext { RecipeOn = true, PresetHasRecipe = true, PresetHasQuicUpgrade = true });
+        Assert.Equal("79.133.76.44", dropCache.Tune!.DropCacheQuicIp);
+
+        var quicOnlyCache = tcpOnlyCache with { Tcp = 0, Quic = 3 };
+        var keepCache = YoutubeTuner.Decide(
+            Report(foreign) with { CacheNode = quicOnlyCache },
+            YoutubeSymptoms.PopularStall,
+            trials: null,
+            new YoutubeTunerContext { RecipeOn = true, PresetHasRecipe = true, PresetHasQuicUpgrade = true });
+        Assert.Null(keepCache.Tune!.DropCacheQuicIp);
+        Assert.Contains(keepCache.Choices, c => c.Verdict == "живёт только на QUIC");
+    }
+
+    [Fact]
+    public void MetrosetAllClosedPassingWithSmallWindowEnablesAlwaysAndFarOverrideOnV14()
+    {
+        var nodes = new[] { 38, 39, 40, 41, 37 }.Select(p => Node(p, 1, 0, NodeFilter.Closed))
+            .Append(Node(39, 3, 3, NodeFilter.Open))
+            .ToArray();
+
+        var decision = YoutubeTuner.Decide(
+            Report(nodes),
+            YoutubeSymptoms.RareOrSlow,
+            trials: null,
+            new YoutubeTunerContext
+            {
+                RecipeOn = true,
+                PresetHasRecipe = true,
+                PresetHasQuicUpgrade = true,
+                PresetFarMs = 35,
+                PresetHasDoubled = true,
+            });
+
+        Assert.True(decision.Tune!.AlwaysSmallWindow);
+        Assert.Equal(41, decision.Tune.OverrideFarMs);
+        Assert.True(decision.Tune.DropQuic);
+        Assert.False(decision.NothingLeft);
+    }
+
+    [Fact]
+    public void ThumbnailsExtraCidrAndSitePinAreAppliedInDecision()
+    {
+        Assert.Equal("192.178.0.0/16", VideoNodes.ExtraWindowCidrFor("192.178.41.6"));
+        Assert.Null(VideoNodes.ExtraWindowCidrFor("74.125.10.1"));
+        Assert.Null(VideoNodes.ExtraWindowCidrFor("1.2.3.4"));
+
+        var foreign = Enumerable.Range(0, 6).Select(i => Node(28, 3, 3, NodeFilter.GoogleOnly)).ToArray();
+        var report = Report(foreign) with
+        {
+            Parts =
+            [
+                new YoutubePartResult
+                {
+                    Kind = YoutubePartKind.Site,
+                    Label = "Страница YouTube",
+                    Host = "www.youtube.com",
+                    Address = "142.250.74.78",
+                    Tries = 2,
+                    TcpOk = 0,
+                    TlsOk = 0,
+                    AsideTcpOk = false,
+                    Detail = "TCP закрыт и мимо десинка",
+                },
+                new YoutubePartResult
+                {
+                    Kind = YoutubePartKind.Thumbnails,
+                    Label = "Превью роликов",
+                    Host = "i.ytimg.com",
+                    Address = "192.178.41.6",
+                    Tries = 2,
+                    TcpOk = 2,
+                    TlsOk = 0,
+                    Detail = "TLS таймаут",
+                },
+            ],
+        };
+
+        var pin = new YoutubeServicePinPick("youtube", "YouTube", "config/lists/youtube.txt", "www.youtube.com", "64.233.162.198");
+        var decision = YoutubeTuner.Decide(
+            report,
+            YoutubeSymptoms.SiteBroken | YoutubeSymptoms.ThumbnailsBroken,
+            new YoutubeTrialResults { SitePin = pin, ThumbnailsExtraCidr = "192.178.0.0/16" },
+            new YoutubeTunerContext { RecipeOn = true, PresetHasRecipe = true, PresetHasQuicUpgrade = true });
+
+        Assert.Equal(pin, decision.ServicePin);
+        Assert.Equal("youtube", decision.Tune!.AppliedServicePin);
+        Assert.Contains("192.178.0.0/16", decision.Tune.ExtraWindowCidrs!);
+    }
+
+    [Fact]
+    public void CompareCatchesBrokenPartsAndForeignHttpStall()
+    {
+        var nodes = Enumerable.Range(0, 6).Select(i => Node(30, 3, 3, NodeFilter.GoogleOnly)).ToArray();
+        var okSite = new YoutubePartResult
+        {
+            Kind = YoutubePartKind.Site,
+            Label = "Страница YouTube",
+            Host = "www.youtube.com",
+            Address = "142.250.74.78",
+            Tries = 2,
+            TcpOk = 2,
+            TlsOk = 2,
+            BestTlsMs = 45,
+        };
+        var deadSite = okSite with { TlsOk = 0, BestTlsMs = null };
+
+        var before = Report(nodes) with { Parts = [okSite], ForeignHttpOk = true };
+        var brokenPart = Report(nodes) with { Parts = [deadSite], ForeignHttpOk = true };
+        var brokenHttp = Report(nodes) with { Parts = [okSite], ForeignHttpOk = false };
+
+        var (worsePart, saidPart) = Supervisor.VideoNodesRun.Compare(before, brokenPart);
+        Assert.True(worsePart);
+        Assert.Contains("сломалось ранее работавших частей YouTube", saidPart);
+
+        var (worseHttp, saidHttp) = Supervisor.VideoNodesRun.Compare(before, brokenHttp);
+        Assert.True(worseHttp);
+        Assert.Contains("HTTPS /generate_204", saidHttp);
+    }
+
+    [Fact]
+    public void ServicePinApplyAndRollbackStoredWorksInTempFiles()
+    {
+        if (Repository() is null)
+            return;
+
+        var dir = Path.Combine(Path.GetTempPath(), $"nz-yt-pin-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(dir);
+        try
+        {
+            var hostsPath = Path.Combine(dir, "hosts");
+            var rulesPath = Path.Combine(dir, "rules.user.yaml");
+            var solutionsPath = Path.Combine(Repository()!, "config", "pin-solutions.yaml");
+            File.WriteAllText(hostsPath, "127.0.0.1 localhost\r\n");
+
+            var pin = new YoutubeServicePinPick("youtube", "YouTube", "config/lists/youtube.txt", "www.youtube.com", "64.233.162.198");
+            var applied = Supervisor.VideoNodesRun.ApplyServicePin(pin, haveIpV6: false, rulesPath, hostsPath, solutionsPath);
+            Assert.True(applied.Ok, applied.Error);
+            Assert.Single(applied.Applied);
+            Assert.Contains("www.youtube.com", File.ReadAllText(hostsPath));
+            Assert.Contains("youtube", File.ReadAllText(rulesPath));
+
+            var err = Supervisor.VideoNodesRun.RollbackStoredServicePin("youtube", rulesPath, hostsPath, solutionsPath);
+            Assert.Null(err);
+            Assert.DoesNotContain("www.youtube.com", File.ReadAllText(hostsPath));
+        }
+        finally
+        {
+            Directory.Delete(dir, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void WinwsDryRunAcceptsAllYoutubeAddonModesWhenBinaryExists()
+    {
+        var repo = Repository();
+        if (repo is null)
+            return;
+
+        var zapretRoot = Path.Combine(repo, "build", "engines", "zapret");
+        var winws = Path.Combine(zapretRoot, "exe", "winws2.exe");
+        if (!File.Exists(winws))
+            return;
+
+        var providers = LuaModules.Providers(LuaModules.Scan(Path.Combine(zapretRoot, "lua")));
+        var v14 = Shipped("Universal V14");
+        var v13 = Shipped("Universal V13 Lite");
+
+        void CheckDryRun(string label, ZapretPreset preset, bool probe)
+        {
+            var args = probe
+                ? WinwsCommandLine.ProbeLine(preset, null)
+                : WinwsCommandLine.Build(preset);
+            Assert.NotNull(args);
+
+            var psi = new System.Diagnostics.ProcessStartInfo(winws)
+            {
+                WorkingDirectory = zapretRoot,
+                UseShellExecute = false,
+                CreateNoWindow = true,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+            };
+            psi.Environment["__COMPAT_LAYER"] = "RunAsInvoker";
+            psi.ArgumentList.Add("--dry-run");
+            bool shiftedUdp = false;
+            foreach (var a in args!)
+            {
+                if (!shiftedUdp && a.StartsWith("--wf-udp-out=", StringComparison.Ordinal))
+                {
+                    psi.ArgumentList.Add(a + ",65531");
+                    shiftedUdp = true;
+                }
+                else
+                {
+                    psi.ArgumentList.Add(a);
+                }
+            }
+            if (!shiftedUdp)
+                psi.ArgumentList.Add("--wf-udp-out=65531");
+
+            using var p = System.Diagnostics.Process.Start(psi)!;
+            var stdout = p.StandardOutput.ReadToEnd();
+            var stderr = p.StandardError.ReadToEnd();
+            p.WaitForExit(15_000);
+            Assert.True(p.ExitCode == 0, $"{label}: exit={p.ExitCode}\nERR: {stderr}\nOUT: {stdout}");
+        }
+
+        var fullV14 = YoutubeAddon.Apply(v14, new YoutubeTune
+        {
+            SiteRecipeId = "fake-fakedsplit",
+            ThumbnailsRecipeId = "seqovl-4pda",
+            VideoRecipeId = "fake-multidisorder",
+            QuicFakeBlob = "nz-quic_initial_www_google_com_2.bin",
+            DropCacheQuicIp = "79.133.76.44",
+            OverrideFarMs = 45,
+            AlwaysSmallWindow = true,
+            ResetAfterSeconds = 1.6,
+            ExtraWindowCidrs = ["192.178.0.0/16"],
+        }, zapretRoot, providers);
+        CheckDryRun("V14 full overrides + recipes + quic blob + cache drop", fullV14, probe: false);
+        CheckDryRun("V14 ProbeLine full overrides", fullV14, probe: true);
+
+        CheckDryRun("V14 DisableDoubled", YoutubeAddon.Apply(v14, new YoutubeTune { DisableDoubled = true }, zapretRoot, providers), probe: false);
+        CheckDryRun("V14 DropQuic + cache drop", YoutubeAddon.Apply(v14, new YoutubeTune { DropQuic = true, DropCacheQuicIp = "79.133.76.44" }, zapretRoot, providers), probe: false);
+        CheckDryRun("V13 Lite Nodes + Doubled + QuicUpgrade + fake-fakedsplit", YoutubeAddon.Apply(v13, new YoutubeTune
+        {
+            Nodes = true,
+            Doubled = true,
+            FarMs = 41,
+            QuicUpgrade = true,
+            SiteRecipeId = "fake-fakedsplit",
+        }, zapretRoot, providers), probe: false);
+    }
 }

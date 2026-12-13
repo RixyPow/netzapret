@@ -2,17 +2,97 @@ using NetZapret.Core;
 
 namespace NetZapret.Proxy;
 
+/// <summary>Тон строки решения в таблице окна автонастройки YouTube.</summary>
+public enum YoutubeChoiceTone
+{
+    Muted,
+    Accent,
+    Warn,
+    Danger,
+}
+
 /// <summary>Одно решение автонастройки: что, как решено и почему — числами замера.</summary>
-/// <param name="What">Что решается: «Рецепт узлов видео», «Малое окно», «Далёкие узлы», «QUIC».</param>
-/// <param name="Verdict">Как решено: «нужен», «вдвое шире», «от 41 мс», «не трогать».</param>
+/// <param name="What">Что решается: «Страница YouTube», «Превью роликов», «Рецепт узлов видео», «QUIC»…</param>
+/// <param name="Verdict">Как решено: «нужен», «вдвое шире», «от 41 мс», «не трогать»…</param>
 /// <param name="Why">Почему.</param>
 /// <param name="On">Решение что-то включает.</param>
-public sealed record YoutubeChoice(string What, string Verdict, string Why, bool On);
+/// <param name="Tone">Визуальный тон строки; <c>null</c> — по <paramref name="On"/> (<c>Accent</c>/<c>Muted</c>).</param>
+public sealed record YoutubeChoice(string What, string Verdict, string Why, bool On, YoutubeChoiceTone? Tone = null)
+{
+    public YoutubeChoiceTone EffectiveTone => Tone ?? (On ? YoutubeChoiceTone.Accent : YoutubeChoiceTone.Muted);
+}
+
+/// <summary>Итог живого подбора TCP-рецепта для части YouTube через пробный <c>RecipeTrial</c>.</summary>
+public sealed record YoutubeRecipePick(
+    string? RecipeId,
+    string? RecipeTitle,
+    string Detail,
+    int TriedCount,
+    string? SkippedReason = null)
+{
+    public bool Found => !string.IsNullOrEmpty(RecipeId);
+}
+
+/// <summary>Итог проверки готового «пина сервиса» (<c>pin-solutions.yaml</c>) для страницы YouTube.</summary>
+public sealed record YoutubeServicePinPick(
+    string SolutionId,
+    string SolutionName,
+    string RuleList,
+    string ProbedHosts,
+    string WorkingAddress,
+    string? SkippedReason = null)
+{
+    public bool Found => string.IsNullOrEmpty(SkippedReason);
+}
+
+/// <summary>Результаты всех живых проб (TCP-рецепты, доп. подсети малого окна и пин сервиса).</summary>
+public sealed record YoutubeTrialResults
+{
+    public YoutubeRecipePick? Site { get; init; }
+
+    public YoutubeRecipePick? Thumbnails { get; init; }
+
+    public YoutubeRecipePick? Video { get; init; }
+
+    /// <summary>Подсеть <c>/16</c> Google для <c>i.ytimg.com</c>, подтверждённая пробным десинком с <c>nz_first2</c>.</summary>
+    public string? ThumbnailsExtraCidr { get; init; }
+
+    public YoutubeServicePinPick? SitePin { get; init; }
+}
+
+/// <summary>Контекст текущего пресета, правил и браузеров для <see cref="YoutubeTuner.Decide"/>.</summary>
+public sealed record YoutubeTunerContext
+{
+    public YoutubeTune? CurrentTune { get; init; }
+
+    public bool RecipeOn { get; init; }
+
+    public bool PresetHasRecipe { get; init; }
+
+    public bool PresetHasQuicUpgrade { get; init; }
+
+    public int? PresetFarMs { get; init; }
+
+    public bool PresetHasDoubled { get; init; }
+
+    public string? PresetQuicBlob { get; init; }
+
+    public IReadOnlyList<string> AvailableQuicBlobs { get; init; } = [];
+
+    /// <summary>Домены YouTube, выведенные из-под десинка щитом («напрямую» / «через VPN» без туннеля).</summary>
+    public IReadOnlyList<string> ShieldBypassedDomains { get; init; } = [];
+
+    /// <summary>Свои рецепты YouTube в <c>rules.user.yaml</c>, перекрывающие <c>nz_first2:reset</c>.</summary>
+    public IReadOnlyList<string> CustomYoutubeRecipes { get; init; } = [];
+
+    /// <summary>Браузеры со своим безопасным DNS (DoH), обходящим hosts и маршруты.</summary>
+    public IReadOnlyList<string> BrowserDohBrowsers { get; init; } = [];
+}
 
 /// <summary>Что автонастройка решила и почему.</summary>
 public sealed record YoutubeDecision
 {
-    /// <summary>Настройка; <c>null</c> — судить не по чему (узлов с адресом мало).</summary>
+    /// <summary>Настройка; <c>null</c> — судить не по чему (нет интернета, всё в VPN или узлов с адресом мало).</summary>
     public YoutubeTune? Tune { get; init; }
 
     /// <summary>По строке на решение: что и почему — числами замера.</summary>
@@ -25,15 +105,22 @@ public sealed record YoutubeDecision
     /// Узлы не открываются и с рецептом: десинку больше нечего предложить, остаётся VPN.
     /// </summary>
     public bool NothingLeft { get; init; }
+
+    /// <summary>Подобранный готовый пин сервиса (<c>youtube</c>) для записи в hosts и <c>rules.user.yaml</c>.</summary>
+    public YoutubeServicePinPick? ServicePin { get; init; }
+
+    /// <summary>Превью (<c>i.ytimg.com</c>) не открылись десинком — совет перевести только их на VPN.</summary>
+    public bool SuggestThumbnailsVpn { get; init; }
 }
 
 /// <summary>
-/// Автонастройка YouTube: по замеру узлов видео (<see cref="VideoNodes"/>) — нужен ли
-/// рецепт узлов, вдвое ли шире окно, с какой задержки узел «далёкий», выбрасывать ли QUIC.
+/// Автонастройка YouTube: по замеру страницы, превью, кэша провайдера и зарубежных узлов видео
+/// (<see cref="VideoNodes"/>) — подбирает TCP-рецепты, доп. сети и параметры <c>nz_first2</c>
+/// (в том числе поверх V14 / YT FIX), лесенку подделок QUIC и выброс мёртвого QUIC.
 /// </summary>
 /// <remarks>
 /// <para>
-/// Пороги — из замеров 09–14.11 (подробно — в комментариях к каждому). Цель скорости —
+/// Пороги — из замеров 09–14.11 и 07–14.12 (подробно — в комментариях к каждому). Цель скорости —
 /// <see cref="TargetMbit"/>: столько нужно одному соединению на 1440p; малое окно, которое
 /// столько не даёт, стоит прощать на первом срезе (<c>far</c>), а окно, которое не даёт
 /// этого и с запасом, — расширять.
@@ -41,8 +128,8 @@ public sealed record YoutubeDecision
 /// <para>
 /// Чего замер не видит: скорость самого видео (ссылку на поток выдаёт только плеер)
 /// и задержку кэша провайдера на редком ролике. Рукопожатия могут проходить, когда данные
-/// не идут (пресет loop-uh с wssize, 14.11): поэтому после применения — перезамер,
-/// а не «готово» на слово.
+/// не идут (пресет loop-uh с wssize, 14.11): поэтому в замер добавлена проба HTTPS
+/// <c>/generate_204</c>, а после применения делается перезамер с автооткатом.
 /// </para>
 /// </remarks>
 public static class YoutubeTuner
@@ -63,27 +150,94 @@ public static class YoutubeTuner
     /// <summary>Доля ответов TCP через обход, ниже которой и с рецептом остаётся только VPN.</summary>
     public const double NothingLeftShare = 0.5;
 
-    /// <summary>Решает по замеру.</summary>
-    /// <param name="report">Замер узлов видео.</param>
-    /// <param name="recipeOn">Рецепт узлов уже работал во время замера (пресет YT FIX или надстройка).</param>
-    /// <param name="presetHasRecipe">
-    /// Рецепт — в самом пресете (YT FIX / V14). Надстройка его не трогает (YoutubeAddon), и обещать
-    /// «окно вдвое шире» или свой порог далёких нельзя: решает пресет. 14.11 автонастройка
-    /// на YT FIX показала владельцу три решения, а в строке winws2 не поменялось ничего.
-    /// </param>
-    /// <param name="presetHasQuicUpgrade">
-    /// Шаг <c>quic_upgrade</c> уже стоит в пресете (Universal V14 / V14 Lite): обещать его
-    /// повторно надстройкой не нужно.
-    /// </param>
+    /// <summary>
+    /// Лесенка поддельных QUIC-пакетов (Flowseal 2.0.0 + стандартные из <c>engines/zapret/bin/</c>)
+    /// при потерях QUIC поверх пресета, где <c>quic_upgrade</c> уже стоит.
+    /// </summary>
+    public static IReadOnlyList<string> QuicBlobLadder { get; } =
+    [
+        "nz-quic_initial_www_google_com_2.bin",
+        "nz-quic_initial_www_google_com_3.bin",
+        "quic_initial_vk_com.bin",
+        "quic_initial_4pda_to.bin",
+    ];
+
+    /// <summary>Упрощённая перегрузка без симптомов и контекста (совместимость со старыми вызовами и тестами).</summary>
     public static YoutubeDecision Decide(
         VideoNodesReport report,
         bool recipeOn,
         bool presetHasRecipe = false,
-        bool presetHasQuicUpgrade = false)
-    {
-        var measured = report.Measured;
+        bool presetHasQuicUpgrade = false) =>
+        Decide(
+            report,
+            YoutubeSymptoms.None,
+            trials: null,
+            new YoutubeTunerContext
+            {
+                RecipeOn = recipeOn,
+                PresetHasRecipe = presetHasRecipe,
+                PresetHasQuicUpgrade = presetHasQuicUpgrade,
+            });
 
-        if (measured.Count < VideoNodes.NodeFloor)
+    /// <summary>Полное решение автонастройки по замеру, симптомам, живым пробам и контексту пресета.</summary>
+    public static YoutubeDecision Decide(
+        VideoNodesReport report,
+        YoutubeSymptoms symptoms,
+        YoutubeTrialResults? trials,
+        YoutubeTunerContext? context)
+    {
+        var ctx = context ?? new YoutubeTunerContext();
+        var reasons = new List<string>();
+        var choices = new List<YoutubeChoice>();
+
+        void Say(string what, string verdict, string why, bool on, YoutubeChoiceTone? tone = null)
+        {
+            choices.Add(new YoutubeChoice(what, verdict, why, on, tone));
+            reasons.Add($"{what.ToLowerInvariant()} — {verdict}: {why}");
+        }
+
+        // 0. Аварийные защиты: нет интернета или весь YouTube уже в VPN.
+        if (report.InternetReachable == false)
+        {
+            Say(
+                "Интернет",
+                "нет ответа",
+                "контрольные серверы (Яндекс, 1.1.1.1, 8.8.8.8) не ответили мимо десинка — проверьте подключение к сети или оплату провайдера",
+                false,
+                YoutubeChoiceTone.Danger);
+
+            return new YoutubeDecision
+            {
+                Reasons = reasons,
+                Choices = choices,
+            };
+        }
+
+        var measured = report.Measured;
+        var measuredParts = report.Parts.Where(p => p.Measured).ToList();
+
+        bool allNodesTunnelled = report.Nodes.Count > 0 && report.Nodes.All(n => n.Tunnelled);
+        bool allPartsTunnelled = report.Parts.Count == 0 || report.Parts.All(p => p.Tunnelled);
+        if (allNodesTunnelled && allPartsTunnelled)
+        {
+            Say(
+                "Маршрут YouTube",
+                "идёт через VPN",
+                "и страница, и узлы видео заведены в туннель — десинк их не трогает, автонастройка не нужна",
+                false,
+                YoutubeChoiceTone.Muted);
+
+            return new YoutubeDecision
+            {
+                Reasons = reasons,
+                Choices = choices,
+            };
+        }
+
+        bool hasEnoughNodes = measured.Count >= VideoNodes.NodeFloor;
+        bool hasBrokenParts = measuredParts.Any(p => !p.Healthy);
+
+        if (!hasEnoughNodes && !hasBrokenParts)
         {
             return new YoutubeDecision
             {
@@ -91,115 +245,552 @@ public static class YoutubeTuner
             };
         }
 
-        var reasons = new List<string>();
-        var choices = new List<YoutubeChoice>();
-
-        void Say(string what, string verdict, string why, bool on)
+        // 1. Внешние помехи: чужие строки hosts, щит десинка, свои рецепты поверх nz_first2, браузерный DoH.
+        if (report.ForeignHosts.Count > 0)
         {
-            choices.Add(new YoutubeChoice(what, verdict, why, on));
-            reasons.Add($"{what.ToLowerInvariant()} — {verdict}: {why}");
-        }
-        var filtered = measured.Where(n => n.Filter is NodeFilter.GoogleOnly or NodeFilter.Closed).ToList();
-        var closed = measured.Where(n => n.Filter == NodeFilter.Closed).ToList();
-        double tcpShare = report.Tries > 0 ? (double)report.Tcp / report.Tries : 0;
-        bool noCache = report.CacheNode is { GoogleSite: true };
-
-        // Рецепт узлов: нужен, если фильтр есть или соединения теряются. Без фильтра и без
-        // потерь он только тратит процессор и прибавляет срезанным 1 с на сброс.
-        bool nodes = filtered.Count > 0 || tcpShare < VideoNodes.PassShare;
-
-        if (nodes && presetHasRecipe)
-        {
-            Say("Рецепт узлов видео", "уже в пресете", $"под фильтром {filtered.Count} узлов из {measured.Count}, "
-                + $"TCP через обход {report.Tcp} из {report.Tries}; окно и порог далёких задаёт сам пресет", false);
-            nodes = false;
-        }
-        else if (nodes)
-        {
-            Say("Рецепт узлов видео", "нужен", $"под фильтром {filtered.Count} узлов из {measured.Count}"
-                + (closed.Count > 0 ? $", закрыты наглухо {closed.Count}" : string.Empty)
-                + $"; TCP через обход {report.Tcp} из {report.Tries}"
-                + (noCache ? "; кэша Google у провайдера нет — с этих узлов идёт всё видео" : string.Empty), true);
-        }
-        else if (!presetHasRecipe)
-        {
-            Say("Рецепт узлов видео", "не нужен", $"фильтра нет, TCP {report.Tcp} из {report.Tries}", false);
+            var sample = string.Join(", ", report.ForeignHosts.Take(4))
+                + (report.ForeignHosts.Count > 4 ? $" и ещё {report.ForeignHosts.Count - 4}" : string.Empty);
+            Say(
+                "Чужие строки hosts",
+                "мешают YouTube",
+                $"в системном hosts прописаны чужие адреса для {sample} — откройте «Файл hosts» и уберите лишние строки, иначе десинк и пины работают вхолостую",
+                false,
+                YoutubeChoiceTone.Warn);
         }
 
-        // Окно: малое окно без множителя даёт 64 КБ на задержку. Узлы, до которых оно не
-        // вытягивает цель, — повод расширить его вдвое (замер 14.11: 5,1–9,2 Мбит/с против
-        // 11,5–21,5 на 50 мс). Ниже — не расширять: перехват подтверждений стоит процессора.
-        var pings = measured.Where(n => n.PingMs is not null).Select(n => n.PingMs!.Value).ToList();
-        int slow = (int)(Window * 8 / (TargetMbit * 1e6) * 1000);
-        bool doubled = nodes && pings.Any(p => p > slow);
-
-        if (nodes)
+        if (ctx.ShieldBypassedDomains.Count > 0)
         {
-            if (doubled)
-                Say("Малое окно", "вдвое шире", $"пинг до узлов {Span(pings)} мс, окно 64 КБ даёт меньше {TargetMbit:0} Мбит/с уже от {slow} мс", true);
+            Say(
+                "Щит десинка",
+                "выводит YouTube мимо обхода",
+                $"{string.Join("; ", ctx.ShieldBypassedDomains)} — верните эти части в «Маршрутах» на «десинк»",
+                false,
+                YoutubeChoiceTone.Warn);
+        }
+
+        if (ctx.CustomYoutubeRecipes.Count > 0)
+        {
+            Say(
+                "Свой рецепт в «Маршрутах»",
+                "перекрывает nz_first2",
+                $"{string.Join("; ", ctx.CustomYoutubeRecipes)} — свой рецепт из «Маршрутов» перехватывает трафик раньше шага nz_first2:reset пресета; переведите на «десинк по умолчанию»",
+                false,
+                YoutubeChoiceTone.Warn);
+        }
+
+        // 2. Страница, превью и аватарки (www.youtube.com, i.ytimg.com, yt3.ggpht.com).
+        string? siteRecipeId = null;
+        string? thumbnailsRecipeId = null;
+        var extraWindowCidrs = new List<string>();
+        YoutubeServicePinPick? servicePin = null;
+        bool suggestThumbnailsVpn = false;
+
+        var site = report.Parts.FirstOrDefault(p => p.Kind == YoutubePartKind.Site);
+        var thumbs = report.Parts.FirstOrDefault(p => p.Kind == YoutubePartKind.Thumbnails);
+        var avatars = report.Parts.FirstOrDefault(p => p.Kind == YoutubePartKind.Avatars);
+
+        if (site is not null)
+        {
+            if (site.Tunnelled)
+            {
+                if (symptoms.HasFlag(YoutubeSymptoms.SiteBroken))
+                    Say("Страница YouTube", "идёт через VPN", "www.youtube.com заведён в туннель — десинк его не трогает", false, YoutubeChoiceTone.Muted);
+            }
+            else if (site.Address is null)
+            {
+                Say("Страница YouTube", "нет DNS-адреса", "www.youtube.com не разрешилось системным DNS — проверьте вкладку «DNS»", false, YoutubeChoiceTone.Danger);
+            }
+            else if (site.Healthy)
+            {
+                if (!string.IsNullOrWhiteSpace(ctx.CurrentTune?.SiteRecipeId))
+                {
+                    siteRecipeId = ctx.CurrentTune.SiteRecipeId;
+                    Say("Страница YouTube", "работает с рецептом", $"www.youtube.com отвечает ({site.BestTlsMs} мс) — текущий рецепт оставляем", false, YoutubeChoiceTone.Muted);
+                }
+                else if (symptoms.HasFlag(YoutubeSymptoms.SiteBroken))
+                {
+                    Say("Страница YouTube", "отвечает", $"www.youtube.com: TLS и HTTPS прошли ({site.BestTlsMs} мс), причина может быть в кэше или DoH браузера", false, YoutubeChoiceTone.Muted);
+                }
+            }
+            else if (trials?.Site is { Found: true } sitePick)
+            {
+                siteRecipeId = sitePick.RecipeId;
+                Say(
+                    "Страница YouTube",
+                    sitePick.RecipeTitle!,
+                    $"пробный десинк {sitePick.Detail} (проверено рецептов: {sitePick.TriedCount})",
+                    true,
+                    YoutubeChoiceTone.Accent);
+            }
+            else if (trials?.SitePin is { Found: true } pinPick)
+            {
+                servicePin = pinPick;
+                Say(
+                    "Страница YouTube (пин)",
+                    $"«{pinPick.SolutionName}»",
+                    $"рабочий адрес {pinPick.WorkingAddress} открыл {pinPick.ProbedHosts} под десинком — запишется в hosts и «Маршруты»",
+                    true,
+                    YoutubeChoiceTone.Accent);
+            }
+            else if (trials?.SitePin is { SkippedReason: not null } skippedPin)
+            {
+                Say("Страница YouTube (пин)", "нужны права администратора", skippedPin.SkippedReason, false, YoutubeChoiceTone.Warn);
+            }
+            else if (site.BlockedByIp)
+            {
+                Say(
+                    "Страница YouTube",
+                    "закрыта по IP — нужен VPN",
+                    $"TCP на {site.Address} не встаёт даже мимо десинка — переведите «Страницу и поиск» YouTube в «Маршрутах» на «через VPN»",
+                    false,
+                    YoutubeChoiceTone.Danger);
+            }
             else
-                Say("Малое окно", "обычное", $"пинг до узлов {Span(pings)} мс, 64 КБ хватает на {TargetMbit:0} Мбит/с", false);
+            {
+                Say("Страница YouTube", "не открылась", FormatFailedPartWhy(site, trials?.Site), false, YoutubeChoiceTone.Danger);
+            }
         }
 
-        // «Далёкий» узел — тот, где и выбранное окно цели не даёт: ему первый срез прощается,
-        // повтор идёт обычным соединением. Порог — от окна, а не числом с потолка.
-        int far = (int)(Window * (doubled ? 2 : 1) * 8 / (TargetMbit * 1e6) * 1000);
-
-        if (nodes)
+        if (thumbs is not null)
         {
-            int distant = pings.Count(p => p > far);
-            Say("Далёкие узлы", $"от {far} мс", "им первый срез прощается — повтор идёт обычным соединением"
-                + (distant > 0 ? $"; таких узлов {distant} из {pings.Count}" : "; таких нет"), distant > 0);
+            if (thumbs.Tunnelled)
+            {
+                if (symptoms.HasFlag(YoutubeSymptoms.ThumbnailsBroken))
+                    Say("Превью роликов", "идут через VPN", "i.ytimg.com заведено в туннель — десинк его не трогает", false, YoutubeChoiceTone.Muted);
+            }
+            else if (thumbs.Address is null)
+            {
+                Say("Превью роликов", "нет DNS-адреса", "i.ytimg.com не разрешилось системным DNS — проверьте вкладку «DNS»", false, YoutubeChoiceTone.Danger);
+            }
+            else if (thumbs.Healthy)
+            {
+                if (!string.IsNullOrWhiteSpace(ctx.CurrentTune?.ThumbnailsRecipeId))
+                {
+                    thumbnailsRecipeId = ctx.CurrentTune.ThumbnailsRecipeId;
+                    Say("Превью роликов", "работают с рецептом", $"i.ytimg.com отвечает ({thumbs.BestTlsMs} мс) — текущий рецепт оставляем", false, YoutubeChoiceTone.Muted);
+                }
+                else if (ctx.CurrentTune?.ExtraWindowCidrs is { Count: > 0 } prevCidrs)
+                {
+                    extraWindowCidrs.AddRange(prevCidrs);
+                    Say("Превью роликов", "работают с малым окном", $"i.ytimg.com отвечает ({thumbs.BestTlsMs} мс) — доп. сети {string.Join(", ", prevCidrs)} оставляем", false, YoutubeChoiceTone.Muted);
+                }
+                else if (symptoms.HasFlag(YoutubeSymptoms.ThumbnailsBroken))
+                {
+                    Say("Превью роликов", "отвечают", $"i.ytimg.com: TLS и загрузка превью прошли ({thumbs.BestTlsMs} мс)", false, YoutubeChoiceTone.Muted);
+                }
+            }
+            else if (trials?.Thumbnails is { Found: true } thumbPick)
+            {
+                thumbnailsRecipeId = thumbPick.RecipeId;
+                Say(
+                    "Превью роликов (i.ytimg.com)",
+                    thumbPick.RecipeTitle!,
+                    $"пробный десинк {thumbPick.Detail} (проверено рецептов: {thumbPick.TriedCount})",
+                    true,
+                    YoutubeChoiceTone.Accent);
+            }
+            else if (!string.IsNullOrWhiteSpace(trials?.ThumbnailsExtraCidr))
+            {
+                extraWindowCidrs.Add(trials.ThumbnailsExtraCidr);
+                Say(
+                    "Превью роликов (i.ytimg.com)",
+                    $"малое окно на {trials.ThumbnailsExtraCidr}",
+                    $"адрес {thumbs.Address} вне базовых сетей nz_first2 — пробный десинк с малым окном открыл превью",
+                    true,
+                    YoutubeChoiceTone.Accent);
+            }
+            else
+            {
+                suggestThumbnailsVpn = true;
+                Say(
+                    "Превью роликов (i.ytimg.com)",
+                    "не открылись — нужен VPN",
+                    $"{FormatFailedPartWhy(thumbs, trials?.Thumbnails)}; переведите только часть «Превью видео» YouTube в «Маршрутах» на «через VPN» — само видео останется на десинке",
+                    false,
+                    YoutubeChoiceTone.Danger);
+            }
         }
 
-        // QUIC: плеер пробует его первым. Мёртвый у узлов под фильтром (< 50 %) — выбросить,
-        // чтобы плеер не ждал; живой, но с потерями (< 100 %) — усилить подделкой QUIC v2
-        // (quic_upgrade из Flowseal 2.0.0: замер 07.12 поднял 127/150 до 120/120); не мерился —
-        // не трогать, судить не по чему.
+        if (avatars is { Measured: true, Healthy: false })
+        {
+            if (siteRecipeId is not null)
+            {
+                Say(
+                    "Аватарки (yt3.ggpht.com)",
+                    "подхватит рецепт сайта",
+                    $"yt3.ggpht.com ({avatars.Address}) не ответило ({avatars.Detail}), но входит в список youtube.txt и получит подобранный рецепт сайта",
+                    false,
+                    YoutubeChoiceTone.Muted);
+            }
+            else
+            {
+                Say(
+                    "Аватарки (yt3.ggpht.com)",
+                    "не открылись",
+                    $"{avatars.Address}: {avatars.Detail}",
+                    false,
+                    YoutubeChoiceTone.Warn);
+            }
+        }
+
+        // Браузерный DoH важен, если есть пин, часть YouTube в VPN или пользователь жалуется на симптомы.
+        if (ctx.BrowserDohBrowsers.Count > 0
+            && (servicePin is not null
+                || report.Parts.Any(p => p.Tunnelled)
+                || report.Nodes.Any(n => n.Tunnelled)
+                || symptoms != YoutubeSymptoms.None))
+        {
+            Say(
+                "DNS в браузере (DoH)",
+                "может обходить пины и VPN",
+                $"в {string.Join(", ", ctx.BrowserDohBrowsers)} включён свой шифрованный DNS — он игнорирует hosts и маршруты «через VPN»; при проблемах выключите его в настройках браузера",
+                false,
+                YoutubeChoiceTone.Warn);
+        }
+
+        // 3. Кэш провайдера (популярное видео и стримы).
+        string? dropCacheQuicIp = null;
+        if (report.CacheNode is { GoogleSite: false, Measured: true } cache)
+        {
+            if (report.CacheHttpOk == false)
+            {
+                Say(
+                    "Кэш провайдера (HTTPS)",
+                    "поток замер после TLS",
+                    $"кэш {cache.Short} ({cache.Address}) отвечает на ServerHello, но HTTPS /generate_204 не прошёл ({report.CacheHttpDetail ?? "таймаут"})",
+                    false,
+                    YoutubeChoiceTone.Warn);
+            }
+            else if (cache.Tcp > 0 && cache.QuicTries > 0 && cache.Quic == 0
+                     && (symptoms.HasFlag(YoutubeSymptoms.PopularStall)
+                         || symptoms.HasFlag(YoutubeSymptoms.StreamsFreeze)
+                         || string.Equals(ctx.CurrentTune?.DropCacheQuicIp, cache.Address, StringComparison.Ordinal)))
+            {
+                dropCacheQuicIp = cache.Address;
+                Say(
+                    "Кэш провайдера (QUIC)",
+                    $"выбросить на {cache.Address}",
+                    $"кэш {cache.Short} отвечает по TCP ({cache.Tcp} из {cache.Tries}), но молчит по QUIC (0 из {cache.QuicTries}) — выброс QUIC уберёт паузу плеера на популярных видео и стримах",
+                    true,
+                    YoutubeChoiceTone.Accent);
+            }
+            else if (cache.Tcp == 0 && cache.Quic > 0)
+            {
+                Say(
+                    "Кэш провайдера",
+                    "живёт только на QUIC",
+                    $"кэш {cache.Short} ({cache.Address}) молчит по TCP (0 из {cache.Tries}), но отвечает по QUIC ({cache.Quic} из {cache.QuicTries}) — QUIC на адресе кэша трогать нельзя",
+                    false,
+                    YoutubeChoiceTone.Warn);
+            }
+            else if (cache.Tcp == 0 && cache.Quic == 0)
+            {
+                Say(
+                    "Кэш провайдера",
+                    "не отвечает",
+                    $"кэш {cache.Short} ({cache.Address}) молчит по TCP и QUIC — популярное видео и стримы пойдут с зарубежных узлов или будут зависать",
+                    false,
+                    YoutubeChoiceTone.Warn);
+            }
+        }
+        else if (report.CacheNode is { GoogleSite: true } gsite && symptoms.HasFlag(YoutubeSymptoms.PopularStall))
+        {
+            Say(
+                "Кэш провайдера",
+                "нет своего кэша",
+                $"сеть приписана к площадке Google {VideoNodes.SiteName(gsite.Short.Replace("rr1---", string.Empty))} — всё видео, включая популярное, идёт с зарубежных узлов",
+                false,
+                YoutubeChoiceTone.Warn);
+        }
+
+        // 4. Зарубежные узлы видео (nz_first2, TCP-рецепт, QUIC).
+        bool nodes = false;
+        bool doubled = false;
+        int far = VideoNodes.FarMs;
+        int? overrideFarMs = null;
+        bool alwaysSmallWindow = false;
+        double? resetAfterSeconds = null;
+        bool disableDoubled = false;
         bool dropQuic = false;
         bool quicUpgrade = false;
-        var quicNodes = (filtered.Count > 0 ? filtered : measured).Where(n => n.QuicTries > 0).ToList();
+        string? quicFakeBlob = null;
+        string? videoRecipeId = null;
+        bool nothingLeft = false;
 
-        if (quicNodes.Count == 0)
+        if (hasEnoughNodes)
         {
-            Say("QUIC", "не трогать", "на этой машине он не мерился", false);
-        }
-        else
-        {
-            int quic = quicNodes.Sum(n => n.Quic), quicTries = quicNodes.Sum(n => n.QuicTries);
-            dropQuic = quic < quicTries * QuicFloor;
-            if (dropQuic)
+            var filtered = measured.Where(n => n.Filter is NodeFilter.GoogleOnly or NodeFilter.Closed).ToList();
+            var closed = measured.Where(n => n.Filter == NodeFilter.Closed).ToList();
+            double tcpShare = report.Tries > 0 ? (double)report.Tcp / report.Tries : 0;
+            bool noCache = report.CacheNode is { GoogleSite: true };
+
+            if (trials?.Video is { Found: true } videoPick)
             {
-                Say("QUIC к узлам видео", "выбросить", $"проходит {quic} из {quicTries}, плеер ждал бы его и потом шёл по TCP", true);
+                videoRecipeId = videoPick.RecipeId;
+                Say(
+                    "Узлы видео (TCP-рецепт)",
+                    videoPick.RecipeTitle!,
+                    $"пробный десинк {videoPick.Detail} (проверено рецептов: {videoPick.TriedCount}); шаг nz_first2:reset сохранён первым",
+                    true,
+                    YoutubeChoiceTone.Accent);
             }
-            else if (quic < quicTries)
+            else if (!string.IsNullOrWhiteSpace(ctx.CurrentTune?.VideoRecipeId) && tcpShare >= VideoNodes.PassShare && report.ForeignHttpOk != false)
             {
-                if (presetHasQuicUpgrade)
+                videoRecipeId = ctx.CurrentTune.VideoRecipeId;
+            }
+
+            if (report.ForeignHttpOk == false && videoRecipeId is null)
+            {
+                Say(
+                    "Узлы видео (HTTPS)",
+                    "поток замер после TLS",
+                    $"зарубежный узел ответил на ServerHello, но HTTPS /generate_204 не прошёл ({report.ForeignHttpDetail ?? "таймаут"}) — проверьте пресет или режим окна",
+                    false,
+                    YoutubeChoiceTone.Danger);
+            }
+
+            // Рецепт узлов: нужен, если фильтр есть или соединения теряются. Без фильтра и без
+            // потерь он только тратит процессор и прибавляет срезанным 1 с на сброс.
+            nodes = filtered.Count > 0 || tcpShare < VideoNodes.PassShare;
+
+            var pings = measured.Where(n => n.PingMs is not null).Select(n => n.PingMs!.Value).ToList();
+            int slow = (int)(Window * 8 / (TargetMbit * 1e6) * 1000);
+
+            if (nodes && ctx.PresetHasRecipe)
+            {
+                Say(
+                    "Рецепт узлов видео",
+                    "уже в пресете",
+                    $"под фильтром {filtered.Count} узлов из {measured.Count}, "
+                    + $"TCP через обход {report.Tcp} из {report.Tries}; окно и порог далёких задаёт сам пресет",
+                    false,
+                    YoutubeChoiceTone.Muted);
+                nodes = false;
+
+                // Поверх V14 / YT FIX: подстраиваем параметры nz_first2, когда есть реальные потери,
+                // все узлы закрыты наглухо (но малое окно их открывает — т. е. filteredTcp > 0, как
+                // на Метросети 14.11 «нет, нет, прошло») или отмечены соответствующие симптомы.
+                bool allFilteredClosed = closed.Count >= 3 && closed.Count == filtered.Count;
+                int closedTcp = closed.Sum(n => n.Tcp);
+                if (allFilteredClosed
+                    && (closedTcp > 0 || !ctx.RecipeOn)
+                    && (tcpShare < VideoNodes.PassShare
+                        || symptoms.HasFlag(YoutubeSymptoms.RareOrSlow)
+                        || symptoms.HasFlag(YoutubeSymptoms.PopularStall)
+                        || ctx.CurrentTune?.AlwaysSmallWindow == true))
                 {
-                    Say("QUIC к узлам видео", "усилен в пресете", $"проходит {quic} из {quicTries}, шаг quic_upgrade уже есть в пресете", false);
+                    alwaysSmallWindow = true;
+                    Say(
+                        "Малое окно сразу (always)",
+                        "включить поверх пресета",
+                        $"все {closed.Count} узлов под фильтром закрыты наглухо — обычное соединение на них не проходит, режим always убирает паузу сброса на каждом узле",
+                        true,
+                        YoutubeChoiceTone.Accent);
+                }
+                else if (ctx.CurrentTune?.AlwaysSmallWindow == true && tcpShare >= VideoNodes.PassShare)
+                {
+                    alwaysSmallWindow = true;
+                }
+
+                if (ctx.PresetFarMs is { } presetFar && pings.Count > 0)
+                {
+                    int optimalFar = (int)(Window * (ctx.PresetHasDoubled ? 2 : 1) * 8 / (TargetMbit * 1e6) * 1000);
+                    bool pingsInGap = pings.Any(p => p > Math.Min(presetFar, optimalFar) && p <= Math.Max(presetFar, optimalFar));
+                    bool wantFarTune = tcpShare < VideoNodes.PassShare
+                        || symptoms.HasFlag(YoutubeSymptoms.RareOrSlow)
+                        || symptoms.HasFlag(YoutubeSymptoms.StreamsFreeze);
+
+                    if (wantFarTune && Math.Abs(optimalFar - presetFar) >= 5 && pingsInGap)
+                    {
+                        overrideFarMs = optimalFar;
+                        Say(
+                            "Порог далёких узлов",
+                            $"сдвинуть с {presetFar} на {optimalFar} мс",
+                            $"пинг ваших узлов {Span(pings)} мс; для окна пресета целевые {TargetMbit:0} Мбит/с держатся до {optimalFar} мс",
+                            true,
+                            YoutubeChoiceTone.Accent);
+                    }
+                    else if (ctx.CurrentTune?.OverrideFarMs is { } prevFar && tcpShare >= VideoNodes.PassShare)
+                    {
+                        overrideFarMs = prevFar;
+                    }
+                }
+
+                bool slowHealthyReplies = measured.Any(n => n.TcpMs.Any(ms => ms is >= 950 and < 1800));
+                if ((symptoms.HasFlag(YoutubeSymptoms.RareOrSlow) || symptoms.HasFlag(YoutubeSymptoms.StreamsFreeze))
+                    && slowHealthyReplies
+                    && pings.Any(p => p >= 80))
+                {
+                    resetAfterSeconds = 1.6;
+                    Say(
+                        "Таймер сброса (resetafter)",
+                        "увеличить до 1,6 с",
+                        $"пинг дальних узлов доходит до {pings.Max()} мс и здоровые ответы идут дольше секунды — стандартный сброс за 1 с может рвать их раньше времени",
+                        true,
+                        YoutubeChoiceTone.Accent);
+                }
+                else if (ctx.CurrentTune?.ResetAfterSeconds is { } prevRa && tcpShare >= VideoNodes.PassShare)
+                {
+                    resetAfterSeconds = prevRa;
+                }
+
+                if (ctx.CurrentTune?.DisableDoubled == true && tcpShare >= VideoNodes.PassShare)
+                    disableDoubled = true;
+            }
+            else if (nodes)
+            {
+                Say(
+                    "Рецепт узлов видео",
+                    "нужен",
+                    $"под фильтром {filtered.Count} узлов из {measured.Count}"
+                    + (closed.Count > 0 ? $", закрыты наглухо {closed.Count}" : string.Empty)
+                    + $"; TCP через обход {report.Tcp} из {report.Tries}"
+                    + (noCache ? "; кэша Google у провайдера нет — с этих узлов идёт всё видео" : string.Empty),
+                    true,
+                    YoutubeChoiceTone.Accent);
+
+                doubled = pings.Any(p => p > slow);
+                if (doubled)
+                    Say("Малое окно", "вдвое шире", $"пинг до узлов {Span(pings)} мс, окно 64 КБ даёт меньше {TargetMbit:0} Мбит/с уже от {slow} мс", true, YoutubeChoiceTone.Accent);
+                else
+                    Say("Малое окно", "обычное", $"пинг до узлов {Span(pings)} мс, 64 КБ хватает на {TargetMbit:0} Мбит/с", false, YoutubeChoiceTone.Muted);
+
+                far = (int)(Window * (doubled ? 2 : 1) * 8 / (TargetMbit * 1e6) * 1000);
+                int distant = pings.Count(p => p > far);
+                Say(
+                    "Далёкие узлы",
+                    $"от {far} мс",
+                    "им первый срез прощается — повтор идёт обычным соединением"
+                    + (distant > 0 ? $"; таких узлов {distant} из {pings.Count}" : "; таких нет"),
+                    distant > 0,
+                    distant > 0 ? YoutubeChoiceTone.Accent : YoutubeChoiceTone.Muted);
+
+                if (closed.Count >= 3 && closed.Count == filtered.Count && (closed.Sum(n => n.Tcp) > 0 || !ctx.RecipeOn) && tcpShare < VideoNodes.PassShare)
+                {
+                    alwaysSmallWindow = true;
+                    Say(
+                        "Малое окно сразу (always)",
+                        "включить",
+                        $"все {closed.Count} узлов под фильтром закрыты наглухо — режим always убирает паузу сброса на первом соединении",
+                        true,
+                        YoutubeChoiceTone.Accent);
+                }
+            }
+            else if (!ctx.PresetHasRecipe)
+            {
+                Say("Рецепт узлов видео", "не нужен", $"фильтра нет, TCP {report.Tcp} из {report.Tries}", false, YoutubeChoiceTone.Muted);
+            }
+
+            // QUIC: плеер пробует его первым.
+            var quicNodes = (filtered.Count > 0 ? filtered : measured).Where(n => n.QuicTries > 0).ToList();
+            bool shieldOrHostsBlockVideo = report.ForeignHosts.Any(h =>
+                    h.Contains("googlevideo", StringComparison.OrdinalIgnoreCase)
+                    || h.Contains("youtube.com", StringComparison.OrdinalIgnoreCase))
+                || ctx.ShieldBypassedDomains.Any(s =>
+                    s.Contains("googlevideo", StringComparison.OrdinalIgnoreCase)
+                    || s.Contains("youtube.com", StringComparison.OrdinalIgnoreCase));
+
+            if (quicNodes.Count == 0)
+            {
+                Say("QUIC", "не трогать", "на этой машине он не мерился", false, YoutubeChoiceTone.Muted);
+            }
+            else
+            {
+                int quic = quicNodes.Sum(n => n.Quic), quicTries = quicNodes.Sum(n => n.QuicTries);
+                bool deadQuic = quic < quicTries * QuicFloor;
+
+                if (deadQuic)
+                {
+                    if (ctx.CurrentTune?.DropQuic == true)
+                    {
+                        dropQuic = true;
+                        Say("QUIC к узлам видео", "выброшен", $"проходит {quic} из {quicTries} — выброс уже включён автонастройкой, плеер сразу идёт по TCP", true, YoutubeChoiceTone.Muted);
+                    }
+                    else if (shieldOrHostsBlockVideo)
+                    {
+                        Say(
+                            "QUIC к узлам видео",
+                            "не выбрасывать (мешает hosts/щит)",
+                            $"проходит {quic} из {quicTries}, но на YouTube действуют чужие строки hosts или щит — сначала уберите их и перемерьте",
+                            false,
+                            YoutubeChoiceTone.Warn);
+                    }
+                    else
+                    {
+                        dropQuic = true;
+                        Say("QUIC к узлам видео", "выбросить", $"проходит {quic} из {quicTries}, плеер ждал бы его и потом шёл по TCP", true, YoutubeChoiceTone.Accent);
+                    }
+                }
+                else if (quic < quicTries)
+                {
+                    if (!ctx.PresetHasQuicUpgrade)
+                    {
+                        quicUpgrade = true;
+                        Say("QUIC к узлам видео", "усилить (quic_upgrade)", $"проходит {quic} из {quicTries} — есть потери; подделка QUIC v2 после fake поднимает прохождение", true, YoutubeChoiceTone.Accent);
+                    }
+                    else
+                    {
+                        bool quicNoticeableLoss = quic < quicTries * VideoNodes.PassShare
+                            || symptoms.HasFlag(YoutubeSymptoms.StreamsFreeze)
+                            || symptoms.HasFlag(YoutubeSymptoms.RareOrSlow)
+                            || symptoms.HasFlag(YoutubeSymptoms.PopularStall);
+
+                        var nextBlob = quicNoticeableLoss
+                            ? PickNextQuicBlob(ctx.CurrentTune?.QuicFakeBlob ?? ctx.PresetQuicBlob, ctx.AvailableQuicBlobs)
+                            : null;
+
+                        if (nextBlob is not null)
+                        {
+                            quicFakeBlob = nextBlob;
+                            Say(
+                                "QUIC к узлам видео",
+                                $"подделка {Path.GetFileNameWithoutExtension(nextBlob)}",
+                                $"проходит {quic} из {quicTries}, шаг quic_upgrade уже в пресете — пробуем другую подделку QUIC Initial",
+                                true,
+                                YoutubeChoiceTone.Accent);
+                        }
+                        else
+                        {
+                            quicFakeBlob = ctx.CurrentTune?.QuicFakeBlob;
+                            Say("QUIC к узлам видео", "усилен в пресете", $"проходит {quic} из {quicTries}, шаг quic_upgrade уже есть в пресете", false, YoutubeChoiceTone.Muted);
+                        }
+                    }
                 }
                 else
                 {
-                    quicUpgrade = true;
-                    Say("QUIC к узлам видео", "усилить (quic_upgrade)", $"проходит {quic} из {quicTries} — есть потери; подделка QUIC v2 после fake поднимает прохождение", true);
+                    quicFakeBlob = ctx.CurrentTune?.QuicFakeBlob;
+                    Say("QUIC", "не трогать", $"проходит {quic} из {quicTries}, видео пойдёт по нему", false, YoutubeChoiceTone.Muted);
                 }
             }
-            else
+
+            // Последний шаг — только когда рецепт уже работал и не помог: узлы под фильтром
+            // и через обход отвечают меньше чем в половине случаев, и ни один TCP-рецепт не выручил.
+            int filteredTcp = filtered.Sum(n => n.Tcp), filteredTries = filtered.Sum(n => n.Tries);
+            nothingLeft = ctx.RecipeOn
+                && filteredTries > 0
+                && filteredTcp < filteredTries * NothingLeftShare
+                && string.IsNullOrEmpty(videoRecipeId)
+                && !alwaysSmallWindow
+                && (dropQuic || quicNodes.Count == 0 || quicNodes.Sum(n => n.Quic) < quicNodes.Sum(n => n.QuicTries) * QuicFloor);
+
+            if (nothingLeft)
             {
-                Say("QUIC", "не трогать", $"проходит {quic} из {quicTries}, видео пойдёт по нему", false);
+                Say(
+                    "Узлы под фильтром",
+                    "не открываются и с рецептом",
+                    $"TCP {filteredTcp} из {filteredTries} — десинку больше нечего предложить; остаётся YouTube через VPN, и страница, и видео",
+                    false,
+                    YoutubeChoiceTone.Danger);
             }
         }
-
-        // Последний шаг — только когда рецепт уже работал и не помог: узлы под фильтром
-        // и через обход отвечают меньше чем в половине случаев.
-        int filteredTcp = filtered.Sum(n => n.Tcp), filteredTries = filtered.Sum(n => n.Tries);
-        bool nothingLeft = recipeOn && filteredTries > 0 && filteredTcp < filteredTries * NothingLeftShare
-            && (dropQuic || quicNodes.Count == 0 || quicNodes.Sum(n => n.Quic) < quicNodes.Sum(n => n.QuicTries) * QuicFloor);
-
-        if (nothingLeft)
+        else if (allNodesTunnelled)
         {
-            Say("Узлы под фильтром", "не открываются и с рецептом", $"TCP {filteredTcp} из {filteredTries} — "
-                + "десинку больше нечего предложить; остаётся YouTube через VPN, и страница, и видео", false);
+            Say(
+                "Узлы видео",
+                "идут через VPN",
+                "googlevideo.com заведён в туннель — настраиваются только части вне VPN",
+                false,
+                YoutubeChoiceTone.Muted);
         }
 
         return new YoutubeDecision
@@ -211,13 +802,63 @@ public static class YoutubeTuner
                 FarMs = far,
                 DropQuic = dropQuic,
                 QuicUpgrade = quicUpgrade,
+                Symptoms = symptoms,
+                SiteRecipeId = siteRecipeId,
+                ThumbnailsRecipeId = thumbnailsRecipeId,
+                VideoRecipeId = videoRecipeId,
+                QuicFakeBlob = dropQuic ? null : quicFakeBlob,
+                DropCacheQuicIp = dropCacheQuicIp,
+                OverrideFarMs = overrideFarMs,
+                AlwaysSmallWindow = alwaysSmallWindow,
+                ResetAfterSeconds = resetAfterSeconds,
+                DisableDoubled = disableDoubled,
+                ExtraWindowCidrs = extraWindowCidrs.Count > 0 ? extraWindowCidrs.Distinct(StringComparer.Ordinal).ToList() : null,
+                AppliedServicePin = servicePin?.SolutionId ?? ctx.CurrentTune?.AppliedServicePin,
                 Measured = DateTime.Now,
                 Summary = report.Totals,
             },
             Reasons = reasons,
             Choices = choices,
             NothingLeft = nothingLeft,
+            ServicePin = servicePin,
+            SuggestThumbnailsVpn = suggestThumbnailsVpn,
         };
+    }
+
+    /// <summary>Выбирает следующую подделку QUIC по лесенке <see cref="QuicBlobLadder"/>.</summary>
+    internal static string? PickNextQuicBlob(string? currentBlob, IReadOnlyList<string> available)
+    {
+        if (available.Count == 0)
+            return null;
+
+        var availSet = available.ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var ladder = QuicBlobLadder.Where(b => availSet.Contains(b)).ToList();
+        if (ladder.Count == 0)
+            return null;
+
+        if (string.IsNullOrWhiteSpace(currentBlob))
+            return ladder[0];
+
+        var curName = Path.GetFileName(currentBlob.Trim());
+        int idx = ladder.FindIndex(b => string.Equals(b, curName, StringComparison.OrdinalIgnoreCase));
+        if (idx < 0)
+            return ladder[0];
+
+        return idx + 1 < ladder.Count ? ladder[idx + 1] : null;
+    }
+
+    private static string FormatFailedPartWhy(YoutubePartResult part, YoutubeRecipePick? pick)
+    {
+        var baseWhy = $"{part.Address}: {part.Detail}";
+        if (pick is null)
+            return baseWhy;
+
+        if (!string.IsNullOrEmpty(pick.SkippedReason))
+            return $"{baseWhy}; {pick.SkippedReason}";
+
+        return pick.TriedCount > 0
+            ? $"{baseWhy}; проверено рецептов: {pick.TriedCount} — ни один не открыл"
+            : $"{baseWhy}; {pick.Detail}";
     }
 
     private static string Span(IReadOnlyList<int> pings) => pings.Count == 0
