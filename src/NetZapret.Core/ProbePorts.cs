@@ -37,7 +37,7 @@ public static class ProbePorts
 
     private static readonly AsyncLocal<int?> Adapter = new();
 
-    private static int _next = First - 1;
+    private static int _next = Random.Shared.Next(First, Last + 1) - 1;
 
     /// <summary>Идёт ли сейчас проба с портов пробы — в этом потоке исполнения.</summary>
     public static bool Active => InUse.Value;
