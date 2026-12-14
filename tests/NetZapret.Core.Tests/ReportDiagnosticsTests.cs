@@ -320,6 +320,76 @@ public sealed class ReportDiagnosticsTests
     }
 
     [Fact]
+    public void Doctor_CheckForeignHosts_catches_default_desync_domains_covered_by_preset_zones()
+    {
+        // Сценарий NZ-511935 (14.12): в базовом rules.yaml Discord идёт через default: desync
+        // (без явного правила), а чужие записи Flowseal в hosts выводят его в desync-exclude.txt.
+        var ruleSet = new NetZapret.Core.Rules.RuleSet
+        {
+            Operating = NetZapret.Core.Rules.OperatingMode.DesyncOnly,
+            DefaultMode = NetZapret.Core.Rules.RoutingMode.Desync,
+            Rules =
+            [
+                new NetZapret.Core.Rules.RoutingRule
+                {
+                    Match = NetZapret.Core.Rules.MatchKind.Domain,
+                    Value = "steampowered.com",
+                    Mode = NetZapret.Core.Rules.RoutingMode.Direct,
+                    Source = NetZapret.Core.Rules.RuleSource.Base,
+                },
+            ],
+        };
+        foreach (var r in ruleSet.Rules)
+            r.Compile();
+        var engine = new NetZapret.Core.Rules.RuleEngine(ruleSet);
+        var settings = new AppSettings { DesyncEnabled = true, TunnelEnabled = false };
+
+        var presetPath = Path.Combine(Path.GetTempPath(), $"nz-foreign-hosts-{Guid.NewGuid():N}.txt");
+        NetZapret.Zapret.ZapretPreset preset;
+        try
+        {
+            File.WriteAllText(presetPath, """
+                --wf-tcp-out=443
+                --new
+                --name=Исключения (RU сайты)
+                --filter-tcp=443
+                --hostlist-domains=ru
+                --lua-desync=pass
+                --new
+                --name=discord.com
+                --filter-tcp=443
+                --hostlist-domains=discord.com,discordapp.com,discordapp.net
+                --lua-desync=multidisorder:pos=1,midsld
+                """);
+            preset = new NetZapret.Zapret.PresetReader().Load(presetPath);
+        }
+        finally
+        {
+            if (File.Exists(presetPath))
+                File.Delete(presetPath);
+        }
+        var zones = NetZapret.Zapret.PresetZones.Build(preset, zapretRoot: null);
+
+        var warn = Doctor.CheckForeignHosts(
+            settings,
+            engine,
+            ["discord.com", "cdn.discordapp.com", "media.discordapp.net", "steampowered.com", "example.ru", "myapp.local"],
+            new HashSet<string>(StringComparer.OrdinalIgnoreCase),
+            fromFlowseal: true,
+            presetZones: zones);
+
+        Assert.NotNull(warn);
+        Assert.Equal(DoctorLevel.Warn, warn.Level);
+        Assert.Contains("discord.com", warn.Text);
+        Assert.Contains("cdn.discordapp.com", warn.Text);
+        Assert.Contains("media.discordapp.net", warn.Text);
+        Assert.Contains("Flowseal", warn.Text);
+        Assert.DoesNotContain("steampowered.com", warn.Text);
+        Assert.DoesNotContain("example.ru", warn.Text);
+        Assert.DoesNotContain("myapp.local", warn.Text);
+    }
+
+    [Fact]
     public void Doctor_CheckStaleShield_warns_about_leftover_excluded_domains()
     {
         Assert.Null(Doctor.CheckStaleShield([]));

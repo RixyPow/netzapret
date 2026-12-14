@@ -22,7 +22,9 @@ public sealed record SystemDnsVerdict(
     SystemDnsKind Kind,
     string? Resolver,
     IReadOnlyList<string> Names,
-    string? DeadIpV6Resolver = null);
+    string? DeadIpV6Resolver = null,
+    bool SilentDrop = false,
+    bool SharedStub = false);
 
 /// <summary>
 /// Подменяет ли DNS провайдера ответы — для «Десинка», где имена разрешает сама Windows.
@@ -49,6 +51,9 @@ public static class SystemDnsCheck
 {
     /// <summary>Имена, у которых адрес есть всегда, а НСДИ их не отдаёт (вики, 28.08 и 08.10).</summary>
     public static readonly IReadOnlyList<string> Probes = ["www.youtube.com", "rutracker.org", "www.instagram.com"];
+
+    /// <summary>Нейтральные контрольные имена: отличают молчаливый дроп закрытых имён от мёртвого резолвера (отчёт NZ-511935, 14.12).</summary>
+    internal static readonly IReadOnlyList<string> ControlProbes = ["ya.ru", "example.com"];
 
     /// <summary>Выдаёт ли ответ подмену — без эталона, по самому ответу.</summary>
     /// <remarks>
@@ -165,28 +170,121 @@ public static class SystemDnsCheck
         return answer is not null;
     }
 
-    /// <summary>То же для заданного резолвера.</summary>
-    public static async Task<SystemDnsVerdict> CheckAsync(string resolver, int? nic, CancellationToken cancellationToken)
+    /// <summary>Отвечает ли резолвер на нейтральные контрольные имена <c>ya.ru</c> / <c>example.com</c> рабочим адресом за 2 с.</summary>
+    internal static async Task<bool> IsControlAliveAsync(
+        string resolver,
+        int? nic,
+        CancellationToken cancellationToken,
+        int port = 53)
+    {
+        using var limit = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        limit.CancelAfter(TimeSpan.FromSeconds(2));
+
+        var tasks = ControlProbes
+            .Select(name => DnsSurvey.UdpAsync(resolver, name, DnsWire.TypeA, nic, limit.Token, port))
+            .ToArray();
+
+        var results = await Task.WhenAll(tasks).ConfigureAwait(false);
+        return results.Any(r => r.Answer is { Code: 0, Addresses.Count: > 0 });
+    }
+
+    /// <summary>
+    /// Выносит вердикт по собранным ответам на <see cref="Probes"/> и признаку того,
+    /// отвечает ли сам резолвер на обычные контрольные имена.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// Ловит три вида подмены/блокировки по UDP/53 без внешнего эталона:
+    /// 1) <see cref="LooksForged"/> — NXDOMAIN, пустой ответ, sinkhole или частная сеть;
+    /// 2) один и тот же публичный IP на двух и более несвязанных доменах из <see cref="Probes"/>
+    ///    (страница-заглушка оператора на публичном адресе, отчёт NZ-0D843B 14.12 — как в <see cref="DnsSurvey.IsSpoofed"/>);
+    /// 3) молчаливый дроп всех проверочных имён при живом ответе на нейтральное имя
+    ///    (Таттелеком, отчёт NZ-511935 14.12).
+    /// </para>
+    /// </remarks>
+    internal static SystemDnsVerdict Evaluate(
+        string resolver,
+        IReadOnlyList<(string Name, DnsWire.Answer? Answer)> results,
+        bool controlAlive)
     {
         var forged = new List<string>();
-        int honest = 0;
+        var timedOut = new List<string>();
+        var normal = new List<(string Name, IReadOnlyList<IPAddress> Addresses)>();
 
-        foreach (var name in Probes)
+        foreach (var (name, answer) in results)
         {
-            var (answer, _, _) = await DnsSurvey.UdpAsync(resolver, name, DnsWire.TypeA, nic, cancellationToken);
-
             if (answer is null)
+            {
+                timedOut.Add(name);
                 continue;
+            }
 
             if (LooksForged(answer))
                 forged.Add(name);
             else if (answer.Code == 0)
-                honest++;
+                normal.Add((name, answer.Addresses));
         }
 
-        return forged.Count > 0 ? new(SystemDnsKind.Forged, resolver, forged)
-            : honest > 0 ? new(SystemDnsKind.Honest, resolver, [])
-            : new(SystemDnsKind.Unknown, resolver, []);
+        // Один и тот же публичный IP у разных несвязанных доменов (YouTube, RuTracker, Instagram) —
+        // публичная страница-заглушка провайдера (как в DnsSurvey.IsSpoofed).
+        var shared = normal
+            .SelectMany(x => x.Addresses.Distinct())
+            .GroupBy(ip => ip)
+            .Where(g => g.Count() > 1)
+            .Select(g => g.Key)
+            .ToHashSet();
+
+        int honest = 0;
+        bool sharedStub = false;
+
+        foreach (var (name, addresses) in normal)
+        {
+            if (addresses.Any(shared.Contains))
+            {
+                forged.Add(name);
+                sharedStub = true;
+            }
+            else
+            {
+                honest++;
+            }
+        }
+
+        if (forged.Count > 0)
+            return new(SystemDnsKind.Forged, resolver, forged, SharedStub: sharedStub);
+
+        if (honest > 0)
+            return new(SystemDnsKind.Honest, resolver, []);
+
+        if (timedOut.Count > 0 && controlAlive)
+            return new(SystemDnsKind.Forged, resolver, timedOut, SilentDrop: true);
+
+        return new(SystemDnsKind.Unknown, resolver, []);
+    }
+
+    /// <summary>То же для заданного резолвера.</summary>
+    public static async Task<SystemDnsVerdict> CheckAsync(string resolver, int? nic, CancellationToken cancellationToken)
+    {
+        var tasks = Probes
+            .Select(async name =>
+            {
+                var (answer, _, _) = await DnsSurvey.UdpAsync(resolver, name, DnsWire.TypeA, nic, cancellationToken)
+                    .ConfigureAwait(false);
+                return (Name: name, Answer: answer);
+            })
+            .ToArray();
+
+        var results = await Task.WhenAll(tasks).ConfigureAwait(false);
+        var verdict = Evaluate(resolver, results, controlAlive: false);
+
+        if (verdict.Kind == SystemDnsKind.Unknown && results.Any(r => r.Answer is null))
+        {
+            bool controlAlive = await IsControlAliveAsync(resolver, nic, cancellationToken).ConfigureAwait(false);
+            if (controlAlive)
+                verdict = Evaluate(resolver, results, controlAlive: true);
+        }
+
+        return verdict;
     }
 
     /// <summary>Нужна ли проверка при этих настройках: имена разрешает Windows, а не движок.</summary>
@@ -194,9 +292,29 @@ public static class SystemDnsCheck
         settings.NeedsDesync && !settings.NeedsProxy && !settings.NeedsDnsEngine;
 
     /// <summary>Что сказать человеку о подмене — одни слова для «Главной» и «Диагностики».</summary>
-    public static string Advice(SystemDnsVerdict verdict) =>
-        $"Резолвер {verdict.Resolver} на {string.Join(", ", verdict.Names)} отвечает «нет такого имени» или заглушкой — "
-        + "так отвечает DNS провайдера (НСДИ). В «Десинке» имена спрашивает сама Windows, и эти сайты не откроются, "
-        + "как бы ни работал десинк. На вкладке DNS выберите путь «через туннель»: без VPN это значит, "
-        + "что имена спрашивает движок по шифрованному DNS. Перезапустите движки.";
+    public static string Advice(SystemDnsVerdict verdict)
+    {
+        var names = string.Join(", ", verdict.Names);
+
+        if (verdict.SilentDrop)
+        {
+            return $"Резолвер {verdict.Resolver} не отвечает на {names}, хотя обычные имена разрешает — "
+                + "так DNS провайдера молча блокирует закрытые домены (таймаутом). В «Десинке» имена спрашивает сама Windows, "
+                + "и эти сайты не откроются, как бы ни работал десинк. На вкладке DNS выберите путь «через туннель»: "
+                + "без VPN это значит, что имена спрашивает движок по шифрованному DNS. Перезапустите движки.";
+        }
+
+        if (verdict.SharedStub)
+        {
+            return $"Резолвер {verdict.Resolver} отдаёт один и тот же адрес-заглушку на {names} — "
+                + "так отвечает DNS провайдера с перехватом открытого порта 53. В «Десинке» имена спрашивает сама Windows, "
+                + "и эти сайты не откроются, как бы ни работал десинк. На вкладке DNS выберите путь «через туннель»: "
+                + "без VPN это значит, что имена спрашивает движок по шифрованному DNS. Перезапустите движки.";
+        }
+
+        return $"Резолвер {verdict.Resolver} на {names} отвечает «нет такого имени» или заглушкой — "
+            + "так отвечает DNS провайдера (НСДИ). В «Десинке» имена спрашивает сама Windows, и эти сайты не откроются, "
+            + "как бы ни работал десинк. На вкладке DNS выберите путь «через туннель»: без VPN это значит, "
+            + "что имена спрашивает движок по шифрованному DNS. Перезапустите движки.";
+    }
 }

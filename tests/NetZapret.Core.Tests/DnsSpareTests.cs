@@ -193,4 +193,46 @@ public sealed class DnsSpareTests
         Assert.Equal(DnsSurvey.CertError, DnsSurvey.Classify(certEx));
         Assert.Equal("TLS DROP", DnsSurvey.Classify(plainTls));
     }
+
+    /// <summary>
+    /// Отчёт NZ-035D40 (14.12, МГТС): свежий обзор уже пометил 8.8.4.4 и 1.1.1.1 как Blocked (TIMEOUT),
+    /// поэтому запасной для Яндекса (77.88.8.8) должен автоматически перепрыгнуть на живой Quad9 (9.9.9.9).
+    /// </summary>
+    [Fact]
+    public void AutoFor_skips_fresh_blocked_resolvers_and_keeps_udp_spoofed_doh()
+    {
+        var now = new DateTime(2026, 12, 14, 18, 51, 0);
+
+        var mgts = new Dictionary<string, ResolverVerdict>
+        {
+            ["8.8.4.4"] = new(ResolverVerdictKind.Blocked, "TIMEOUT", now.AddDays(-1)),
+            ["1.1.1.1"] = new(ResolverVerdictKind.Blocked, "TIMEOUT", now.AddDays(-1)),
+            ["9.9.9.9"] = new(ResolverVerdictKind.Untouched, "", now.AddDays(-1)),
+            ["94.140.14.14"] = new(ResolverVerdictKind.Untouched, "", now.AddDays(-1)),
+            ["77.88.8.8"] = new(ResolverVerdictKind.Untouched, "", now.AddDays(-1)),
+        };
+
+        Assert.Equal("9.9.9.9", DnsSpare.AutoFor("77.88.8.8", mgts, now).TlsAddress);
+
+        // Если и Quad9 заблокирован — берёт AdGuard (94.140.14.14).
+        mgts["9.9.9.9"] = new(ResolverVerdictKind.Blocked, "TLS DROP", now.AddHours(-2));
+        Assert.Equal("94.140.14.14", DnsSpare.AutoFor("77.88.8.8", mgts, now).TlsAddress);
+
+        // UdpSpoofed означает подмену только UDP/53 — DoH работает, кандидат пригоден.
+        var udpSpoofed = new Dictionary<string, ResolverVerdict>
+        {
+            ["8.8.4.4"] = new(ResolverVerdictKind.UdpSpoofed, "5/5", now.AddHours(-1)),
+        };
+        Assert.Equal("8.8.4.4", DnsSpare.AutoFor("77.88.8.8", udpSpoofed, now).TlsAddress);
+
+        // Устаревший вердикт (> 7 дней) не отсекает Google.
+        var stale = new Dictionary<string, ResolverVerdict>
+        {
+            ["8.8.4.4"] = new(ResolverVerdictKind.Blocked, "TIMEOUT", now.AddDays(-8)),
+        };
+        Assert.Equal("8.8.4.4", DnsSpare.AutoFor("77.88.8.8", stale, now).TlsAddress);
+
+        // Ручной выбор запасного не перебивается автовыбором.
+        Assert.Equal("94.140.14.14", DnsSpare.For("77.88.8.8", "94.140.14.14", mgts, now).TlsAddress);
+    }
 }

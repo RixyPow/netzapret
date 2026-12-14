@@ -707,6 +707,7 @@ internal static class TunnelConfig
             var preset = YoutubeAddon.Apply(new PresetReader().Load(presetPath), settings.Youtube, zapretRoot);
             preset = DiscordAddon.Apply(preset, settings.Discord, zapretRoot);
             var presetZones = PresetZones.Build(preset, zapretRoot);
+            var autoTuneCovered = AutoTuneOverrides.CoveredDomains(settings.Youtube, settings.Discord, zapretRoot);
 
             // Приёмы, которые умеет движок, — чтобы отличить рецепт,
             // требующий неподключённого модуля, от исправного.
@@ -776,19 +777,34 @@ internal static class TunnelConfig
                             + "Профиль не создан — иначе winws2 не запустился бы вовсе.");
                     }
 
+                    IReadOnlyList<string> steps = !recipe.Runnable
+                        ? []
+                        : PresetCompanions.With(PresetCompanions.ForDomains(presetZones, domains), recipe.Steps);
+
+                    // Домены с подобранным рецептом автонастройки YouTube/Discord уступают ей
+                    // (отчёт NZ-511935, 14.12): иначе свой профиль стоял бы выше и глушил автонастройку.
+                    int stripped = 0;
+                    var effectiveDomains = steps.Count == 0
+                        ? domains
+                        : AutoTuneOverrides.FilterOwnDomains(domains, steps, autoTuneCovered, out stripped);
+
+                    if (stripped > 0)
+                    {
+                        Note($"свой рецепт «{group.Key}» уступил автонастройке YouTube/Discord "
+                            + $"для {stripped} имён (правило в «Маршрутах» сохранено)");
+                    }
+
                     return (
                         Name: group.Key,
                         // Шаг YT FIX секции, которую профиль подменяет, — перед рецептом:
                         // без него свой рецепт для YouTube молча выключал YT FIX (11.11).
-                        Steps: !recipe.Runnable
-                            ? []
-                            : PresetCompanions.With(PresetCompanions.ForDomains(presetZones, domains), recipe.Steps),
-                        Domains: domains,
+                        Steps: steps,
+                        Domains: effectiveDomains,
 
                         // Порты берутся у секции, которую профиль подменяет.
                         // Свой профиль стоит первым и забирает имя себе,
                         // а значит обязан покрывать то же, что покрыла бы она.
-                        Ports: (string?)PresetPorts.ForDomains(presetZones, domains));
+                        Ports: (string?)PresetPorts.ForDomains(presetZones, effectiveDomains));
                 })
                 .ToList();
 

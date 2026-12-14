@@ -671,6 +671,7 @@ public partial class DnsView : UserControl
     /// <summary>Последний снимок системных резолверов и списка провайдеров, чтобы не дёргать адаптеры повторно на клике.</summary>
     private IReadOnlyList<string> _systemResolvers = [];
     private IReadOnlyList<DnsProvider> _allProviders = [];
+    private IReadOnlyDictionary<string, ResolverVerdict> _verdicts = new Dictionary<string, ResolverVerdict>();
     private string? _spareKey;
 
     /// <summary>Сколько карточек резолверов строить сразу — верх вкладки занят шестью карточками.</summary>
@@ -886,6 +887,7 @@ public partial class DnsView : UserControl
     {
         _allProviders = snapshot.AllProviders;
         _systemResolvers = snapshot.SystemResolvers ?? [];
+        _verdicts = snapshot.Verdicts;
 
         ShowChosen(snapshot.Settings, snapshot.AllProviders, _systemResolvers);
         ShowSystem(snapshot.SystemResolvers, snapshot.SystemError);
@@ -1053,7 +1055,7 @@ public partial class DnsView : UserControl
             ? FindProviderByAddress(providers, settings.DnsServer)?.TlsAddress ?? settings.DnsServer
             : null;
 
-        var auto = DnsSpare.AutoFor(primaryAddress);
+        var auto = DnsSpare.AutoFor(primaryAddress, _verdicts);
         var selected = !string.IsNullOrWhiteSpace(settings.SpareDnsServer)
             && FindProviderByAddress(providers, settings.SpareDnsServer) is { Choosable: true } chosen
             && !string.Equals(chosen.TlsAddress, primaryAddress, StringComparison.Ordinal)
@@ -1578,6 +1580,8 @@ public partial class DnsView : UserControl
     /// <summary>Пометки по обзору — в строки списка, по ключу резолвера.</summary>
     private void ShowVerdicts(IReadOnlyDictionary<string, ResolverVerdict> verdicts)
     {
+        _verdicts = verdicts;
+
         foreach (var row in _rows)
             ShowVerdict(row, verdicts.GetValueOrDefault(row.Address));
 
@@ -2113,7 +2117,10 @@ public partial class DnsView : UserControl
             _last = new LastSurvey(all, SurveyStatus.Text, DateTime.Now) { Crypt = cryptSnapshot };
             var remembered = await Task.Run(() => ResolverVerdicts.Remember(all, _last.At));
             if (ReferenceEquals(_work, work) && IsLoaded)
+            {
                 ShowVerdicts(remembered);
+                ShowSpareDns(AppSettings.Load(AppSettings.DefaultPath));
+            }
         }
         catch (OperationCanceledException)
         {
@@ -2130,7 +2137,10 @@ public partial class DnsView : UserControl
                     _last = new LastSurvey(snapshot, $"Обзор прерван: проверено {snapshot.Count} из {providers.Count}.", at);
                     var remembered = await Task.Run(() => ResolverVerdicts.Remember(snapshot, at));
                     if (ReferenceEquals(_work, work) && IsLoaded)
+                    {
                         ShowVerdicts(remembered);
+                        ShowSpareDns(AppSettings.Load(AppSettings.DefaultPath));
+                    }
                 }
                 catch (Exception ex)
                 {

@@ -91,4 +91,102 @@ public sealed class SystemDnsCheckTests
         Assert.Equal(NetZapret.Supervisor.DoctorLevel.Warn, lines[1].Level);
         Assert.Contains("2400:3200::1", lines[1].Text);
     }
+
+    [Fact]
+    public void Evaluate_detects_silent_drop_when_all_probes_timeout_and_control_is_alive()
+    {
+        var timedOut = SystemDnsCheck.Probes
+            .Select(name => (name, (DnsWire.Answer?)null))
+            .ToList();
+
+        // Резолвер молчит на закрытые домены, но отвечает на контрольные (Таттелеком, NZ-511935).
+        var dropped = SystemDnsCheck.Evaluate("192.168.31.1", timedOut, controlAlive: true);
+        Assert.Equal(SystemDnsKind.Forged, dropped.Kind);
+        Assert.True(dropped.SilentDrop);
+        Assert.Equal(SystemDnsCheck.Probes, dropped.Names);
+
+        var advice = SystemDnsCheck.Advice(dropped);
+        Assert.Contains("192.168.31.1", advice);
+        Assert.Contains("таймаутом", advice);
+        Assert.Contains("«через туннель»", advice);
+
+        // Если и контрольные молчат — резолвер просто недоступен, а не обязательно цензурный.
+        var unknown = SystemDnsCheck.Evaluate("192.168.31.1", timedOut, controlAlive: false);
+        Assert.Equal(SystemDnsKind.Unknown, unknown.Kind);
+    }
+
+    [Fact]
+    public void Evaluate_detects_shared_public_ip_stub_across_unrelated_probes()
+    {
+        // Интерсвязь (NZ-0D843B): публичный IP-заглушка на rutracker.org и www.instagram.com.
+        var results = new (string Name, DnsWire.Answer? Answer)[]
+        {
+            ("www.youtube.com", Answer(0, "142.251.13.93")),
+            ("rutracker.org", Answer(0, "78.29.1.40")),
+            ("www.instagram.com", Answer(0, "78.29.1.40")),
+        };
+
+        var verdict = SystemDnsCheck.Evaluate("64.6.64.6", results, controlAlive: true);
+        Assert.Equal(SystemDnsKind.Forged, verdict.Kind);
+        Assert.True(verdict.SharedStub);
+        Assert.Equal(["rutracker.org", "www.instagram.com"], verdict.Names);
+
+        var advice = SystemDnsCheck.Advice(verdict);
+        Assert.Contains("64.6.64.6", advice);
+        Assert.Contains("адрес-заглушку", advice);
+        Assert.Contains("«через туннель»", advice);
+
+        // Разные публичные IP у всех трёх доменов — честный резолвер.
+        var honest = SystemDnsCheck.Evaluate(
+            "1.1.1.1",
+            [
+                ("www.youtube.com", Answer(0, "142.251.13.93")),
+                ("rutracker.org", Answer(0, "104.21.32.39")),
+                ("www.instagram.com", Answer(0, "157.240.205.174")),
+            ],
+            controlAlive: true);
+        Assert.Equal(SystemDnsKind.Honest, honest.Kind);
+        Assert.False(honest.SharedStub);
+    }
+
+    [Fact]
+    public void Doctor_FormatSystemDns_warns_when_fresh_survey_marks_resolver_udp_spoofed()
+    {
+        var now = new DateTime(2026, 12, 14, 23, 7, 0);
+        var freshVerdicts = new Dictionary<string, ResolverVerdict>
+        {
+            ["64.6.64.6"] = new(ResolverVerdictKind.UdpSpoofed, "5/5", now.AddMinutes(-33)),
+            ["8.8.4.4"] = new(ResolverVerdictKind.UdpSpoofed, "5/5", now.AddHours(-2)),
+        };
+
+        // Прямой ключ (VeriSign 64.6.64.6 из отчёта NZ-0D843B).
+        var lines = NetZapret.Supervisor.Doctor.FormatSystemDns(
+            new SystemDnsVerdict(SystemDnsKind.Honest, "64.6.64.6", []),
+            freshVerdicts,
+            now);
+        Assert.Single(lines);
+        Assert.Equal(NetZapret.Supervisor.DoctorLevel.Warn, lines[0].Level);
+        Assert.Contains("64.6.64.6", lines[0].Text);
+        Assert.Contains("5/5", lines[0].Text);
+
+        // Альтернативный UDP-адрес того же провайдера (8.8.8.8 -> ключ 8.8.4.4).
+        var googleLines = NetZapret.Supervisor.Doctor.FormatSystemDns(
+            new SystemDnsVerdict(SystemDnsKind.Honest, "8.8.8.8", []),
+            freshVerdicts,
+            now);
+        Assert.Single(googleLines);
+        Assert.Equal(NetZapret.Supervisor.DoctorLevel.Warn, googleLines[0].Level);
+
+        // Устаревший вердикт (> 7 дней) не перебивает живую честную пробу.
+        var stale = new Dictionary<string, ResolverVerdict>
+        {
+            ["64.6.64.6"] = new(ResolverVerdictKind.UdpSpoofed, "5/5", now.AddDays(-8)),
+        };
+        var okLines = NetZapret.Supervisor.Doctor.FormatSystemDns(
+            new SystemDnsVerdict(SystemDnsKind.Honest, "64.6.64.6", []),
+            stale,
+            now);
+        Assert.Single(okLines);
+        Assert.Equal(NetZapret.Supervisor.DoctorLevel.Ok, okLines[0].Level);
+    }
 }

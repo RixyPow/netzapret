@@ -160,21 +160,53 @@ public static class WinwsCommandLine
             arguments.AddRange(preset.GlobalArguments);
         }
 
-        // Свои профили идут перед пресетовскими, и это единственное место,
-        // где порядок решает всё: winws2 отдаёт пакет первому профилю,
-        // чей фильтр совпал, и дальше не смотрит. Стоя после, наш рецепт
-        // никогда бы не сработал на именах, которые пресет уже забрал себе
-        // под «пропустить» — а это ровно тот случай, ради которого выбор
-        // рецепта и заведён.
+        // Свои профили делятся на два уровня приоритета:
+        //   1. Явный «pass» («не трогать») — всегда выше всего (после щита),
+        //      чтобы запрет десинка уважали даже секции автонастройки.
+        //   2. Обычные свои рецепты — стоят выше секций пресета, НО ниже узких
+        //      секций автонастройки YouTube и Discord (AutoTuneOverrides.IsPrioritySection,
+        //      отчёт NZ-511935 14.12): иначе старый рецепт из rules.user.yaml на
+        //      googlevideo.com или discord.com перехватывал трафик раньше подобранного
+        //      автонастройкой рецепта.
+        // Когда обычных своих профилей нет, все секции пресета идут подряд в исходном порядке.
+        var ownPass = new List<OwnDesyncProfile>();
+        var ownActive = new List<OwnDesyncProfile>();
+
         foreach (var profile in own ?? [])
         {
             if (profile.Steps.Count == 0 || string.IsNullOrWhiteSpace(profile.HostListPath))
                 continue;
 
-            arguments.AddRange(OwnProfile(profile, excludeList, shielded));
+            if (RecipeCatalog.IsPass(profile.Steps))
+                ownPass.Add(profile);
+            else
+                ownActive.Add(profile);
         }
 
-        AddSections(arguments, preset, excludeList, shielded);
+        foreach (var profile in ownPass)
+            arguments.AddRange(OwnProfile(profile, excludeList, shielded));
+
+        if (ownActive.Count > 0)
+        {
+            foreach (var section in preset.Sections)
+            {
+                if (AutoTuneOverrides.IsPrioritySection(section))
+                    AddSection(arguments, section, excludeList, shielded);
+            }
+
+            foreach (var profile in ownActive)
+                arguments.AddRange(OwnProfile(profile, excludeList, shielded));
+
+            foreach (var section in preset.Sections)
+            {
+                if (!AutoTuneOverrides.IsPrioritySection(section))
+                    AddSection(arguments, section, excludeList, shielded);
+            }
+        }
+        else
+        {
+            AddSections(arguments, preset, excludeList, shielded);
+        }
 
         return arguments;
     }
@@ -283,43 +315,46 @@ public static class WinwsCommandLine
     private static void AddSections(List<string> arguments, ZapretPreset preset, string? excludeList, bool shielded)
     {
         foreach (var section in preset.Sections)
-        {
-            arguments.Add("--new");
+            AddSection(arguments, section, excludeList, shielded);
+    }
 
-            // Исключение повторяется в каждой секции намеренно: winws2
-            // разбирает --hostlist-exclude в пределах профиля, и один ключ
-            // в начале накрыл бы только первый из полутора десятков.
-            //
-            // Ставится сразу после --new, до аргументов секции: так его
-            // не перекроет собственный --hostlist-exclude пресета, если тот
-            // однажды появится, — последний в профиле побеждает.
-            //
-            // Но только там, где секция и сама работает по именам. Исключение
-            // по имени в профиле, который отбирает трафик по адресам либо
-            // по классификатору L7, означать не может ничего: имени в таких
-            // пакетах нет. Зато оно превращает профиль в хостлистовый, а такой
-            // ждёт разобранного имени — и пакет без имени может ему уже
-            // не достаться. Под это попадают ровно голосовые секции Discord:
-            // «Голосовые звонки/чаты» отбирает по stun и discord, «Discord UDP»
-            // по ipset, и в обеих имени не бывает никогда.
-            //
-            // Это и оказалось единственным, чем наш запуск отличался от чужих
-            // на том же пресете: 51 лишний ключ и ни одной потерянной строки.
-            //
-            // И не там, где секцию накрывает щит (NeedsOwnExclude, 03.10).
-            // Щит стоит первым и забирает имя раньше любой секции, так что
-            // копия списка в ней ничего не решает — а стоит дорого: winws2
-            // v1.0.3–1.0.5.2 при каждом поиске профиля проверяет время изменения
-            // каждого файла списков у подходящих профилей, под Cygwin это
-            // ~0,3 мс на файл, и наша копия удваивала число таких проверок
-            // в секциях по именам. Замер 03.10: новое соединение стоило
-            // winws2 28–38 мс процессора на V10 и 1,6–2 мс на пресете
-            // из семи профилей.
-            if (!string.IsNullOrWhiteSpace(excludeList) && FiltersByName(section) && NeedsOwnExclude(section, shielded))
-                arguments.Add($"--hostlist-exclude={Forward(excludeList)}");
+    private static void AddSection(List<string> arguments, ZapretSection section, string? excludeList, bool shielded)
+    {
+        arguments.Add("--new");
 
-            arguments.AddRange(section.RawArguments);
-        }
+        // Исключение повторяется в каждой секции намеренно: winws2
+        // разбирает --hostlist-exclude в пределах профиля, и один ключ
+        // в начале накрыл бы только первый из полутора десятков.
+        //
+        // Ставится сразу после --new, до аргументов секции: так его
+        // не перекроет собственный --hostlist-exclude пресета, если тот
+        // однажды появится, — последний в профиле побеждает.
+        //
+        // Но только там, где секция и сама работает по именам. Исключение
+        // по имени в профиле, который отбирает трафик по адресам либо
+        // по классификатору L7, означать не может ничего: имени в таких
+        // пакетах нет. Зато оно превращает профиль в хостлистовый, а такой
+        // ждёт разобранного имени — и пакет без имени может ему уже
+        // не достаться. Под это попадают ровно голосовые секции Discord:
+        // «Голосовые звонки/чаты» отбирает по stun и discord, «Discord UDP»
+        // по ipset, и в обеих имени не бывает никогда.
+        //
+        // Это и оказалось единственным, чем наш запуск отличался от чужих
+        // на том же пресете: 51 лишний ключ и ни одной потерянной строки.
+        //
+        // И не там, где секцию накрывает щит (NeedsOwnExclude, 03.10).
+        // Щит стоит первым и забирает имя раньше любой секции, так что
+        // копия списка в ней ничего не решает — а стоит дорого: winws2
+        // v1.0.3–1.0.5.2 при каждом поиске профиля проверяет время изменения
+        // каждого файла списков у подходящих профилей, под Cygwin это
+        // ~0,3 мс на файл, и наша копия удваивала число таких проверок
+        // в секциях по именам. Замер 03.10: новое соединение стоило
+        // winws2 28–38 мс процессора на V10 и 1,6–2 мс на пресете
+        // из семи профилей.
+        if (!string.IsNullOrWhiteSpace(excludeList) && FiltersByName(section) && NeedsOwnExclude(section, shielded))
+            arguments.Add($"--hostlist-exclude={Forward(excludeList)}");
+
+        arguments.AddRange(section.RawArguments);
     }
 
     /// <summary>

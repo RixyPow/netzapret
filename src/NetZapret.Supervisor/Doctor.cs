@@ -330,16 +330,27 @@ public static class Doctor
             return [];
         }
 
-        return FormatSystemDns(verdict);
+        return FormatSystemDns(verdict, ResolverVerdicts.Load());
     }
 
-    internal static IReadOnlyList<DoctorCheck> FormatSystemDns(SystemDnsVerdict verdict)
+    internal static IReadOnlyList<DoctorCheck> FormatSystemDns(
+        SystemDnsVerdict verdict,
+        IReadOnlyDictionary<string, ResolverVerdict>? resolverVerdicts = null,
+        DateTime? now = null)
     {
         var lines = new List<DoctorCheck>();
+        var spoofedBySurvey = verdict.Kind == SystemDnsKind.Honest
+            ? FindFreshUdpSpoofed(verdict.Resolver, resolverVerdicts, now ?? DateTime.Now)
+            : null;
 
         var main = verdict.Kind switch
         {
             SystemDnsKind.Forged => UserBad(SystemDnsCheck.Advice(verdict)),
+            SystemDnsKind.Honest when spoofedBySurvey is { } rv => Warn(
+                $"По обзору резолверов ({rv.At:dd.MM HH:mm}) открытый DNS {verdict.Resolver} подменяет ответы"
+                + (string.IsNullOrWhiteSpace(rv.Detail) ? string.Empty : $" ({rv.Detail})")
+                + ". В «Десинке» имена спрашивает сама Windows — на вкладке «DNS» выберите путь «через туннель» "
+                + "и перезапустите движки (если сеть сменилась, перепроверьте резолверы на вкладке «DNS»)."),
             SystemDnsKind.Honest => Ok($"Резолвер системы {verdict.Resolver} отдаёт адреса закрытых имён — DNS не подменён."),
             _ when verdict.Resolver is null => null,
             _ => Warn($"Резолвер системы {verdict.Resolver} на проверку подмены не ответил — проверить DNS не вышло."),
@@ -356,6 +367,36 @@ public static class Doctor
         }
 
         return lines;
+    }
+
+    /// <summary>
+    /// Ищет свежую пометку <see cref="ResolverVerdictKind.UdpSpoofed"/> для системного резолвера
+    /// (отчёт NZ-0D843B, 14.12): провайдер может отдавать рабочие адреса на часть имён, но подменять
+    /// другие по UDP/53, что уже доказал недавний обзор резолверов.
+    /// </summary>
+    private static ResolverVerdict? FindFreshUdpSpoofed(
+        string? resolver,
+        IReadOnlyDictionary<string, ResolverVerdict>? verdicts,
+        DateTime now)
+    {
+        if (string.IsNullOrWhiteSpace(resolver) || verdicts is null || verdicts.Count == 0)
+            return null;
+
+        ResolverVerdict? found = null;
+
+        if (!verdicts.TryGetValue(resolver, out found))
+        {
+            var provider = DnsSurvey.ByAddress(resolver)
+                ?? DnsSurvey.All.FirstOrDefault(p => p.Udp.Contains(resolver, StringComparer.Ordinal));
+
+            if (provider is not null)
+                verdicts.TryGetValue(ResolverVerdicts.Key(provider), out found);
+        }
+
+        return found is { Kind: ResolverVerdictKind.UdpSpoofed }
+            && DnsSpare.IsFreshVerdict(found.At, now)
+                ? found
+                : null;
     }
 
     /// <summary>
@@ -838,8 +879,11 @@ public static class Doctor
                     .Distinct(StringComparer.OrdinalIgnoreCase)
                     .ToList();
                 bool fromFlowseal = HostsEditor.LooksLikeFlowsealDiscordHosts(foreignEntries);
+                PresetZones? presetZones = foreignNames.Count > 0
+                    ? LoadPresetZones(settings, context)
+                    : null;
 
-                if (CheckForeignHosts(settings, context.ExpandedEngine, foreignNames, ownPins.Keys.ToHashSet(StringComparer.OrdinalIgnoreCase), fromFlowseal) is { } foreignWarn)
+                if (CheckForeignHosts(settings, context.ExpandedEngine, foreignNames, ownPins.Keys.ToHashSet(StringComparer.OrdinalIgnoreCase), fromFlowseal, presetZones) is { } foreignWarn)
                     lines.Add(foreignWarn);
             }
         }
@@ -875,15 +919,16 @@ public static class Doctor
 
     /// <summary>
     /// Предупреждает, если в hosts вне блока NetZapret прибиты домены из активных правил десинка
-    /// (отчёт NZ-2247AF, 11.12): такие имена автоматически попадают в <c>desync-exclude.txt</c>
-    /// и молча идут мимо десинка.
+    /// или доменных секций выбранного пресета (отчёты NZ-2247AF 11.12, NZ-511935 14.12): такие
+    /// имена автоматически попадают в <c>desync-exclude.txt</c> и молча идут мимо десинка.
     /// </summary>
     internal static DoctorCheck? CheckForeignHosts(
         AppSettings settings,
         RuleEngine? engine,
         IReadOnlyCollection<string> foreignNames,
         IReadOnlySet<string> ownPins,
-        bool fromFlowseal = false)
+        bool fromFlowseal = false,
+        PresetZones? presetZones = null)
     {
         if (!settings.NeedsDesync || engine is null || foreignNames.Count == 0)
             return null;
@@ -904,7 +949,16 @@ public static class Doctor
                 RemotePort = 443,
             });
 
-            if (decision.Rule is not null && decision.Mode == RoutingMode.Desync)
+            if (decision.Mode != RoutingMode.Desync)
+                continue;
+
+            // В базовом rules.yaml YouTube, Discord и часть других сервисов идут через
+            // default: desync (decision.Rule == null) и чинятся доменными секциями пресета.
+            // При этом чужие локальные домены (myapp.local) в пресет не входят и не вызывают шума.
+            bool coveredByDesync = decision.Rule is not null
+                || presetZones?.MatchFor(name) is { IsPassThrough: false };
+
+            if (coveredByDesync)
                 matched.Add(name);
         }
 
@@ -921,6 +975,26 @@ public static class Doctor
         return Warn($"В hosts вне блока NetZapret прибиты имена из правил десинка ({sample}{more}).{sourceHint} "
             + "NetZapret выводит прибитые в hosts имена из-под десинка — если эти сайты или медиа не грузятся, "
             + "удалите чужие записи из hosts и перезапустите движки.");
+    }
+
+    private static PresetZones? LoadPresetZones(AppSettings settings, DoctorContext context)
+    {
+        if (!settings.NeedsDesync || settings.PresetName is not { } presetName)
+            return null;
+
+        try
+        {
+            var presetPath = ZapretPaths.FindPreset(presetName);
+            if (presetPath is null)
+                return null;
+
+            var preset = new PresetReader().Load(presetPath);
+            return PresetZones.Build(preset, context.ZapretPaths?.Root);
+        }
+        catch (Exception)
+        {
+            return null;
+        }
     }
 
     /// <summary>
