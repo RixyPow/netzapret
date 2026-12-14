@@ -43,7 +43,7 @@ GPLv3 прямо оговаривает такой случай: объедин�
 ## sing-box
 
 `engines/sing-box/sing-box.exe` — **изменённая сборка**, называющая себя
-`1.14.6-extended-2.7.4` (до 02.12 стояла `1.14.3-extended-2.7.3`). Берётся
+`1.14.9-extended-2.7.5` (в 1.7.0–1.11.1 стояла `1.14.6-extended-2.7.4`, до 02.12 — `1.14.3-extended-2.7.3`). Берётся
 готовым двоичным файлом из выпусков
 [github.com/shtorm-7/sing-box-extended](https://github.com/shtorm-7/sing-box-extended).
 Она, в свою очередь, основана на
@@ -321,8 +321,8 @@ Flowseal** — обе строки стоят в его
 [github.com/valnesfjord/tg-ws-proxy-rs](https://github.com/valnesfjord/tg-ws-proxy-rs),
 порт на Rust программы **tg-ws-proxy** того же **Flowseal**:
 [github.com/Flowseal/tg-ws-proxy](https://github.com/Flowseal/tg-ws-proxy).
-Едет как есть, исполняемым файлом выпуска 2.8.2 (`engines/tg-ws-proxy/tg-ws-proxy.exe`,
-архив сверен с их `SHA256SUMS` и `digest` GitHub: `c2d00f38…426c791e`; в 1.7.0–1.7.2 стоял 2.7.3, в 1.6.4–1.6.7 — 2.7.2, в 1.4.0–1.6.2 — 2.7.0); запускает его наш надзор. Список доменов
+Едет как есть, исполняемым файлом выпуска 2.8.3 (`engines/tg-ws-proxy/tg-ws-proxy.exe`,
+архив сверен с их `SHA256SUMS` и `digest` GitHub: `0f4903fc…529234f`; в 1.8.0–1.11.1 стоял 2.8.2, в 1.7.0–1.7.2 — 2.7.3, в 1.6.4–1.6.7 — 2.7.2, в 1.4.0–1.6.2 — 2.7.0); запускает его наш надзор. Список доменов
 за Cloudflare, через которые прокси ведёт Telegram, ведёт проект Flowseal:
 прокси берёт его из `.github/cfproxy-domains.txt` репозитория tg-ws-proxy,
 а не ответил GitHub — из копии, зашитой в сам прокси.
@@ -341,7 +341,7 @@ Flowseal** — обе строки стоят в его
 `d4eaf32b…132ee033`; в 1.4.0–1.6.4 стоял 2.1.20); запускает его наш надзор, конфиг собирает программа.
 Рядом — снимок списков серверов и релеев проекта
 [DNSCrypt/dnscrypt-resolvers](https://github.com/DNSCrypt/dnscrypt-resolvers)
-(`v3`, с подписями minisign, обновлён 02.12): прокси стартует с них и обновляет сам. Файла лицензии
+(`v3`, с подписями minisign, обновлён 14.12): прокси стартует с них и обновляет сам. Файла лицензии
 у списков нет — их публикуют для того, чтобы dnscrypt-proxy их скачивал.
 
 **ISC License, Copyright (c) 2018-2026, Frank Denis** — строка из файла LICENSE,
