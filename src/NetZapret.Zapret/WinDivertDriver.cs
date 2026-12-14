@@ -381,9 +381,9 @@ public static class WinDivertDriver
 
         var engines = Path.Combine(AppContext.BaseDirectory, ZapretPaths.BundleDirectory);
         var stopped = new List<string>();
+        var alreadyStoppedDetails = new List<string>();
         var foreign = new List<string>();
         var errors = new List<string>();
-        bool oursAlreadyStopped = false;
 
         foreach (var name in ServiceNames)
         {
@@ -403,7 +403,7 @@ public static class WinDivertDriver
             if (code == 0)
                 stopped.Add(name);
             else if (code is 1060 or 1062)
-                oursAlreadyStopped = true;
+                alreadyStoppedDetails.Add($"{name}: {code}");
             else
                 errors.Add($"Драйвер {name} не выгружен: sc stop вернул {code}. {output.Trim()}");
         }
@@ -411,14 +411,29 @@ public static class WinDivertDriver
         if (errors.Count > 0)
             return new UnloadResult(false, string.Join(" ", errors));
 
+        var message = FormatUnloadMessage(stopped, alreadyStoppedDetails, foreign);
+        bool alreadyStopped = stopped.Count == 0 && (alreadyStoppedDetails.Count > 0 || foreign.Count == 0);
+        return new UnloadResult(stopped.Count > 0, message, alreadyStopped);
+    }
+
+    public static string FormatUnloadMessage(
+        IReadOnlyList<string> stopped,
+        IReadOnlyList<string> alreadyStoppedDetails,
+        IReadOnlyList<string> foreign)
+    {
         var others = foreign.Count > 0 ? $" Чужие драйверы не тронуты: {string.Join(", ", foreign)}." : string.Empty;
 
-        var message = (stopped.Count > 0
-            ? $"Драйвер перехвата выгружен ({string.Join(", ", stopped)}): файлы движка свободны."
-            : "Драйвер перехвата не был загружен.") + others;
+        string main;
+        if (stopped.Count > 0)
+            main = $"Драйвер перехвата выгружен ({string.Join(", ", stopped)}): файлы движка свободны.";
+        else if (alreadyStoppedDetails.Count > 0)
+            main = $"Драйвер перехвата не был загружен ({string.Join(", ", alreadyStoppedDetails)}).";
+        else if (foreign.Count == 0)
+            main = "Драйвер перехвата не был загружен (служб в реестре нет).";
+        else
+            main = "Драйвер перехвата не был загружен.";
 
-        bool alreadyStopped = stopped.Count == 0 && (oursAlreadyStopped || foreign.Count == 0);
-        return new UnloadResult(stopped.Count > 0, message, alreadyStopped);
+        return main + others;
     }
 
     /// <summary>Путь драйвера службы из реестра (только чтение); <c>null</c> — службы нет.</summary>

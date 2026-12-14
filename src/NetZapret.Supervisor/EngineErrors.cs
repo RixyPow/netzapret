@@ -19,7 +19,9 @@ public sealed record ReportErrorFinding(
     string Advice,
     int Count,
     IReadOnlyList<string> Sources,
-    string? Sample);
+    string? Sample,
+    DateTime? LastSeen = null,
+    bool InLatestRun = true);
 
 /// <summary>
 /// Единый справочник и классификатор кодов ошибок движков для окна, диагностики и отчёта.
@@ -400,6 +402,14 @@ public static class EngineErrors
         @"^\[супервизор\] === запуск .+?\(PID \d+, (?<ts>\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2})\) ===$",
         RegexOptions.Compiled | RegexOptions.CultureInvariant);
 
+    private static readonly Regex SupervisorNoteTimestamp = new(
+        @"^\[супервизор (?<ts>\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2})\] ",
+        RegexOptions.Compiled | RegexOptions.CultureInvariant);
+
+    private static readonly Regex SingBoxElapsedSeconds = new(
+        @"^(?:FATAL|ERROR|WARN)\[(?<sec>\d+)\]",
+        RegexOptions.Compiled | RegexOptions.CultureInvariant);
+
     /// <summary>
     /// Собирает список найденных кодов ошибок по состоянию надзора и выдержкам журналов отчёта.
     /// </summary>
@@ -411,7 +421,14 @@ public static class EngineErrors
     {
         var acc = new Dictionary<string, Accumulator>(StringComparer.OrdinalIgnoreCase);
 
-        void Record(string code, string title, string advice, string source, string? sample)
+        void Record(
+            string code,
+            string title,
+            string advice,
+            string source,
+            string? sample,
+            DateTime? seenAt,
+            bool inLatestRun)
         {
             if (!acc.TryGetValue(code, out var bucket))
             {
@@ -427,11 +444,19 @@ public static class EngineErrors
             bucket.Count++;
             bucket.Sources.Add(source);
 
+            if (inLatestRun)
+                bucket.InLatestRun = true;
+
+            if (seenAt is { } ts && (bucket.LastSeen is null || ts > bucket.LastSeen.Value))
+                bucket.LastSeen = ts;
+
             // Сохраняем первый образец (первая ошибка — первопричина), а вычищаем
             // секреты ДО обрезки, чтобы обрезка не разрезала ключ пополам мимо Redact.
             if (string.IsNullOrEmpty(bucket.Sample) && !string.IsNullOrWhiteSpace(sample))
                 bucket.Sample = TrimSample(LogSecrets.Scrub(sample));
         }
+
+        var nowLocal = (now ?? DateTimeOffset.Now).LocalDateTime;
 
         // 1. Текущие ошибки из supervisor.state.json и tg-ws-proxy-state.json.
         foreach (var (source, st) in new[] { ("supervisor.state.json", state), ("tg-ws-proxy-state.json", tgState) })
@@ -444,22 +469,24 @@ public static class EngineErrors
                 if (string.IsNullOrWhiteSpace(svc.LastErrorCode) && string.IsNullOrWhiteSpace(svc.LastError))
                     continue;
 
+                var stateSeen = svc.HealthSince?.LocalDateTime ?? nowLocal;
+
                 if (!string.IsNullOrWhiteSpace(svc.LastErrorCode))
                 {
                     var (title, advice) = ResolveTitleAdvice(svc.LastErrorCode, svc.Name, svc.LastExitCode, svc.LastError);
                     var sample = svc.LastExitCode is { } ec
                         ? $"{svc.Name} (выход {FormatExitCode(ec)}): {svc.LastError}"
                         : $"{svc.Name}: {svc.LastError}";
-                    Record(svc.LastErrorCode, title, advice, source, sample);
+                    Record(svc.LastErrorCode, title, advice, source, sample, stateSeen, inLatestRun: true);
                 }
                 else if (DiagnoseFromText(svc.Name, svc.LastExitCode, svc.LastError!) is { } inferred)
                 {
-                    Record(inferred.Code, inferred.Title, inferred.Advice, source, $"{svc.Name}: {svc.LastError}");
+                    Record(inferred.Code, inferred.Title, inferred.Advice, source, $"{svc.Name}: {svc.LastError}", stateSeen, inLatestRun: true);
                 }
             }
         }
 
-        var logCutoff = (now ?? DateTimeOffset.Now).LocalDateTime - LogFreshness;
+        var logCutoff = nowLocal - LogFreshness;
 
         // 2. Исторические ошибки из журналов отчёта (даже если после перезагрузки движки уже здоровы).
         foreach (var (name, text) in logs)
@@ -468,30 +495,45 @@ public static class EngineErrors
                 continue;
 
             var lower = name.ToLowerInvariant();
+            bool isRotated = lower.EndsWith(".1.log", StringComparison.Ordinal);
+            bool isSingBox = lower.StartsWith("sing-box", StringComparison.Ordinal);
             bool filterByFreshness = lower == "gui.log"
                 || lower == "update.log"
                 || lower.StartsWith("supervisor", StringComparison.Ordinal)
                 || lower.StartsWith("tg-ws-proxy", StringComparison.Ordinal)
-                || lower.StartsWith("sing-box", StringComparison.Ordinal);
+                || isSingBox;
             bool isUpdateFailed = lower == "update-failed.log";
             bool foundSpecificInUpdateFailed = false;
             bool skipOldEntry = false;
             string? firstUpdateFailedLine = null;
+            DateTime? currentTimestamp = null;
+            DateTime? currentBannerTimestamp = null;
 
-            foreach (var raw in text.Split('\n'))
+            var rawLines = text.Split('\n');
+            int lastLaunchLine = isRotated ? -1 : FindLastLaunchLine(lower, rawLines);
+
+            for (int i = 0; i < rawLines.Length; i++)
             {
-                var line = raw.Trim();
+                var line = rawLines[i].Trim();
                 if (line.Length == 0)
                     continue;
 
-                if (filterByFreshness)
+                if (TryParseBannerTimestamp(line, out var bannerTs))
                 {
-                    if (TryParseDatedLogTimestamp(line, out var entryTime))
-                        skipOldEntry = entryTime < logCutoff;
-
-                    if (skipOldEntry)
-                        continue;
+                    currentBannerTimestamp = bannerTs;
+                    currentTimestamp = bannerTs;
+                    if (filterByFreshness)
+                        skipOldEntry = bannerTs < logCutoff;
                 }
+                else if (TryParseDatedLogTimestamp(line, out var entryTime))
+                {
+                    currentTimestamp = entryTime;
+                    if (filterByFreshness)
+                        skipOldEntry = entryTime < logCutoff;
+                }
+
+                if (filterByFreshness && skipOldEntry)
+                    continue;
 
                 if (isUpdateFailed && firstUpdateFailedLine is null)
                     firstUpdateFailedLine = line;
@@ -503,18 +545,27 @@ public static class EngineErrors
                 if (isUpdateFailed)
                     foundSpecificInUpdateFailed = true;
 
-                Record(match.Code, match.Title, match.Advice, name, line);
+                DateTime? lineSeen = currentTimestamp;
+                if (isSingBox && currentBannerTimestamp is { } bts
+                    && TryParseSingBoxElapsed(line, out long elapsedSec))
+                {
+                    lineSeen = bts.AddSeconds(elapsedSec);
+                }
+
+                bool inLatestRun = !isRotated && (lastLaunchLine < 0 || i >= lastLaunchLine);
+                Record(match.Code, match.Title, match.Advice, name, line, lineSeen, inLatestRun);
             }
 
             if (isUpdateFailed && !foundSpecificInUpdateFailed && firstUpdateFailedLine is not null)
             {
                 var (title, advice) = DescribeKnownCode("NZ-UPD-FAILED");
-                Record("NZ-UPD-FAILED", title, advice, name, firstUpdateFailedLine);
+                Record("NZ-UPD-FAILED", title, advice, name, firstUpdateFailedLine, currentTimestamp, inLatestRun: true);
             }
         }
 
         return acc.Values
             .OrderByDescending(b => b.Sources.Any(s => s.EndsWith(".json", StringComparison.OrdinalIgnoreCase)))
+            .ThenByDescending(b => b.InLatestRun)
             .ThenByDescending(b => b.Count)
             .ThenBy(b => b.Code, StringComparer.Ordinal)
             .Select(b => new ReportErrorFinding(
@@ -523,7 +574,9 @@ public static class EngineErrors
                 b.Advice,
                 b.Count,
                 b.Sources.OrderBy(s => s, StringComparer.OrdinalIgnoreCase).ToList(),
-                b.Sample))
+                b.Sample,
+                b.LastSeen,
+                b.InLatestRun))
             .ToList();
     }
 
@@ -569,6 +622,16 @@ public static class EngineErrors
             sb.AppendLine($"[{f.Code}] {f.Title}");
             sb.AppendLine($"  Встретилось: {f.Count} ({string.Join(", ", f.Sources)})");
 
+            if (f.LastSeen is { } seen)
+            {
+                var scope = f.InLatestRun ? string.Empty : " (из прошлых запусков)";
+                sb.AppendLine($"  Последний раз: {seen:dd.MM.yyyy HH:mm:ss}{scope}");
+            }
+            else if (!f.InLatestRun)
+            {
+                sb.AppendLine("  Период: из прошлых запусков");
+            }
+
             if (!string.IsNullOrWhiteSpace(f.Advice))
                 sb.AppendLine($"  Что значит: {f.Advice}");
 
@@ -592,7 +655,14 @@ public static class EngineErrors
         sb.AppendLine("Коды ошибок в отчёте (подробности — в errors.txt):");
 
         foreach (var f in findings)
-            sb.AppendLine($"  [{f.Code}] {f.Title} ({f.Count}×: {string.Join(", ", f.Sources)})");
+        {
+            var history = f.InLatestRun
+                ? string.Empty
+                : f.LastSeen is { } seen
+                    ? $"; из прошлых запусков, посл. {seen:dd.MM HH:mm}"
+                    : "; из прошлых запусков";
+            sb.AppendLine($"  [{f.Code}] {f.Title} ({f.Count}×: {string.Join(", ", f.Sources)}{history})");
+        }
 
         return sb.ToString();
     }
@@ -827,6 +897,62 @@ public static class EngineErrors
             Permanent: false);
     }
 
+    private static int FindLastLaunchLine(string logNameLower, string[] rawLines)
+    {
+        bool isSupervisor = logNameLower.StartsWith("supervisor", StringComparison.Ordinal);
+        bool isEngine = logNameLower.StartsWith("winws", StringComparison.Ordinal)
+            || logNameLower.StartsWith("sing-box", StringComparison.Ordinal)
+            || logNameLower.StartsWith("tg-ws-proxy", StringComparison.Ordinal)
+            || logNameLower.StartsWith("dnscrypt", StringComparison.Ordinal)
+            || logNameLower.StartsWith("mods/", StringComparison.Ordinal);
+
+        if (!isSupervisor && !isEngine)
+            return -1;
+
+        for (int i = rawLines.Length - 1; i >= 0; i--)
+        {
+            var line = rawLines[i];
+            if (isSupervisor)
+            {
+                if (line.Contains("супервизор запущен, PID ", StringComparison.Ordinal))
+                    return i;
+            }
+            else if (line.Contains(SupervisedService.LaunchMarker, StringComparison.Ordinal))
+            {
+                return i;
+            }
+        }
+
+        return -1;
+    }
+
+    private static bool TryParseBannerTimestamp(string line, out DateTime timestamp)
+    {
+        var banner = SupervisorBannerTimestamp.Match(line);
+        if (banner.Success && DateTime.TryParseExact(
+            banner.Groups["ts"].Value,
+            "yyyy-MM-dd HH:mm:ss",
+            System.Globalization.CultureInfo.InvariantCulture,
+            System.Globalization.DateTimeStyles.None,
+            out timestamp))
+        {
+            return true;
+        }
+
+        timestamp = default;
+        return false;
+    }
+
+    private static bool TryParseSingBoxElapsed(string line, out long seconds)
+    {
+        var m = SingBoxElapsedSeconds.Match(line);
+        if (m.Success && long.TryParse(m.Groups["sec"].Value, System.Globalization.CultureInfo.InvariantCulture, out seconds))
+            return true;
+
+        seconds = 0;
+        return false;
+    }
+
     private static bool TryParseDatedLogTimestamp(string line, out DateTime timestamp)
     {
         var match = DatedLogTimestamp.Match(line);
@@ -847,9 +973,12 @@ public static class EngineErrors
             }
         }
 
-        var banner = SupervisorBannerTimestamp.Match(line);
-        if (banner.Success && DateTime.TryParseExact(
-            banner.Groups["ts"].Value,
+        if (TryParseBannerTimestamp(line, out timestamp))
+            return true;
+
+        var note = SupervisorNoteTimestamp.Match(line);
+        if (note.Success && DateTime.TryParseExact(
+            note.Groups["ts"].Value,
             "yyyy-MM-dd HH:mm:ss",
             System.Globalization.CultureInfo.InvariantCulture,
             System.Globalization.DateTimeStyles.None,
@@ -884,5 +1013,7 @@ public static class EngineErrors
         public int Count { get; set; }
         public HashSet<string> Sources { get; } = new(StringComparer.OrdinalIgnoreCase);
         public string? Sample { get; set; }
+        public DateTime? LastSeen { get; set; }
+        public bool InLatestRun { get; set; }
     }
 }

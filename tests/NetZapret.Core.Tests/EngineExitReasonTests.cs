@@ -666,4 +666,66 @@ public sealed class EngineExitReasonTests
             try { Directory.Delete(dir, recursive: true); } catch { }
         }
     }
+
+    /// <summary>
+    /// В <c>errors.txt</c> и <c>summary.txt</c> ошибки из прежних запусков (до последнего
+    /// баннера запуска) помечаются «из прошлых запусков» с точной датой последнего раза
+    /// (включая расчёт <c>FATAL[0018]</c> относительно времени запуска <c>sing-box</c>,
+    /// отчёт NZ-2C3C98, 14.12).
+    /// </summary>
+    [Fact]
+    public void ScanReportTracksLastSeenAndHistoricalRunsWithSingBoxElapsedSeconds()
+    {
+        const string singBoxLog =
+            "[супервизор] === запуск DNS (PID 4416, 2026-12-08 20:10:32) ===\n"
+            + "FATAL[0018] start service: start inbound: start inbound/tun[tun-in]: configure tun interface: (create adapter: Cannot create a file when that file already exists. | open existing adapter: Element not found.)\n"
+            + "[супервизор] === запуск DNS (PID 22536, 2026-12-14 10:24:25) ===\n"
+            + "[супервизор 2026-12-14 10:25:00] DNS: резолвер Google (8.8.4.4) снова отвечает — имена спрашиваются у него.\n";
+
+        const string supervisorLog =
+            "2026-12-14 10:24:23 супервизор запущен, PID 1236\n"
+            + "2026-12-14 10:24:28 winws2: процесс исчез — процесс завершился с кодом -498316798\n";
+
+        var now = new DateTimeOffset(2026, 12, 14, 13, 22, 37, TimeSpan.FromHours(3));
+        var findings = EngineErrors.ScanReport(
+            null,
+            null,
+            [("sing-box.log", singBoxLog), ("supervisor.log", supervisorLog)],
+            now);
+
+        Assert.Equal(2, findings.Count);
+        // Ошибка текущего запуска идёт раньше исторической.
+        Assert.Equal("NZ-WD-LUA-PANIC", findings[0].Code);
+        Assert.True(findings[0].InLatestRun);
+        Assert.Equal(new DateTime(2026, 12, 14, 10, 24, 28), findings[0].LastSeen);
+
+        var old = findings[1];
+        Assert.Equal("NZ-SB-TUN-EXISTS", old.Code);
+        Assert.False(old.InLatestRun);
+        Assert.Equal(new DateTime(2026, 12, 8, 20, 10, 50), old.LastSeen);
+
+        var report = EngineErrors.FormatReport(null, null, findings);
+        Assert.Contains("Последний раз: 14.12.2026 10:24:28", report);
+        Assert.Contains("Последний раз: 08.12.2026 20:10:50 (из прошлых запусков)", report);
+
+        var summary = EngineErrors.FormatSummaryBlock(findings);
+        Assert.Contains("из прошлых запусков, посл. 08.12 20:10", summary);
+        Assert.DoesNotContain("[NZ-WD-LUA-PANIC] — из прошлых запусков", summary);
+    }
+
+    [Fact]
+    public void WinDivertDriverFormatUnloadMessageIncludesScStopCode()
+    {
+        Assert.Equal(
+            "Драйвер перехвата не был загружен (Monkey: 1062).",
+            NetZapret.Zapret.WinDivertDriver.FormatUnloadMessage([], ["Monkey: 1062"], []));
+
+        Assert.Equal(
+            "Драйвер перехвата не был загружен (служб в реестре нет).",
+            NetZapret.Zapret.WinDivertDriver.FormatUnloadMessage([], [], []));
+
+        Assert.Equal(
+            "Драйвер перехвата выгружен (Monkey): файлы движка свободны. Чужие драйверы не тронуты: WinDivert (WinDivert64.sys).",
+            NetZapret.Zapret.WinDivertDriver.FormatUnloadMessage(["Monkey"], [], ["WinDivert (WinDivert64.sys)"]));
+    }
 }

@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Net.NetworkInformation;
 using System.Runtime.InteropServices;
 using System.Text;
 using NetZapret.Core;
@@ -67,6 +68,15 @@ public sealed class SupervisorOptions
 
     /// <summary>Регистрировать ли нативный колбэк питания Windows (<c>false</c> в изолированных тестах).</summary>
     internal bool RegisterPowerNotifications { get; init; } = true;
+
+    /// <summary>Фиксировать ли в <c>supervisor.log</c> обрывы/смены физического сетевого адаптера.</summary>
+    internal bool LogNetworkChanges { get; init; } = true;
+
+    /// <summary>Минимальная пауза между записями смены сети в <c>supervisor.log</c>.</summary>
+    internal TimeSpan NetworkChangeDebounce { get; init; } = TimeSpan.FromSeconds(5);
+
+    /// <summary>Источник состояния основного физического адаптера (переопределяется в тестах).</summary>
+    internal Func<PhysicalNetwork.PrimaryNetworkState?> ReadPrimaryNetwork { get; init; } = PhysicalNetwork.PrimaryState;
 
     /// <summary>Источник времени UTC (переопределяется в тестах скачка часов).</summary>
     internal Func<DateTimeOffset> UtcNow { get; init; } = static () => DateTimeOffset.UtcNow;
@@ -202,6 +212,25 @@ public sealed class ProcessSupervisor
         using var power = new PowerResumeWatcher(wakeSignal.Signal, _options.RegisterPowerNotifications);
         Volatile.Write(ref _activePower, power);
 
+        long networkEventGen = 0;
+        NetworkAddressChangedEventHandler? onAddrChanged = null;
+        NetworkAvailabilityChangedEventHandler? onAvailChanged = null;
+        if (_options.LogNetworkChanges)
+        {
+            onAddrChanged = (_, _) => Interlocked.Increment(ref networkEventGen);
+            onAvailChanged = (_, _) => Interlocked.Increment(ref networkEventGen);
+            try
+            {
+                NetworkChange.NetworkAddressChanged += onAddrChanged;
+                NetworkChange.NetworkAvailabilityChanged += onAvailChanged;
+            }
+            catch (Exception)
+            {
+                onAddrChanged = null;
+                onAvailChanged = null;
+            }
+        }
+
         foreach (var service in _services)
         {
             service.Job = job;
@@ -226,6 +255,14 @@ public sealed class ProcessSupervisor
             bool suspendLogged = false;
             DateTimeOffset? lastResumeHandledUtc = null;
 
+            // Опорное состояние физического адаптера снимаем ПОСЛЕ старта служб,
+            // чтобы подъём нашего TUN (netzapret0) не создавал ложной записи о смене сети.
+            long handledNetGen = Volatile.Read(ref networkEventGen);
+            PhysicalNetwork.PrimaryNetworkState? lastNetwork = _options.LogNetworkChanges
+                ? SafeReadPrimaryNetwork()
+                : null;
+            DateTimeOffset lastNetworkLogUtc = DateTimeOffset.MinValue;
+
             while (!cancellationToken.IsCancellationRequested)
             {
                 var delay = NextTickDelay();
@@ -242,8 +279,9 @@ public sealed class ProcessSupervisor
                 long currentResumeGen = power.ResumeGeneration;
                 bool powerResumed = currentResumeGen != handledResumeGen;
                 var nowUtc = _options.UtcNow();
+                var elapsed = nowUtc - beforeUtc;
                 bool wallJump = delay > TimeSpan.Zero
-                    && nowUtc - beforeUtc >= delay + _options.SleepJumpThreshold;
+                    && elapsed >= delay + _options.SleepJumpThreshold;
 
                 if (powerResumed || wallJump)
                 {
@@ -261,10 +299,14 @@ public sealed class ProcessSupervisor
                     if (!duplicate)
                     {
                         lastResumeHandledUtc = nowUtc;
-                        await HandleSystemResumeAsync(power, cancellationToken);
+                        var wallGap = wallJump ? elapsed - delay : (TimeSpan?)null;
+                        await HandleSystemResumeAsync(power, wallGap, cancellationToken);
                         handledResumeGen = power.ResumeGeneration;
                         handledSuspendGen = power.SuspendGeneration;
                         lastResumeHandledUtc = _options.UtcNow();
+                        handledNetGen = Volatile.Read(ref networkEventGen);
+                        if (_options.LogNetworkChanges)
+                            lastNetwork = SafeReadPrimaryNetwork();
                     }
 
                     continue;
@@ -282,6 +324,29 @@ public sealed class ProcessSupervisor
                 }
 
                 suspendLogged = false;
+
+                if (_options.LogNetworkChanges)
+                {
+                    long currentNetGen = Volatile.Read(ref networkEventGen);
+                    if (currentNetGen != handledNetGen)
+                    {
+                        handledNetGen = currentNetGen;
+                        PhysicalNetwork.Invalidate();
+                    }
+
+                    var currentNetwork = SafeReadPrimaryNetwork();
+                    if (FormatNetworkTransition(lastNetwork, currentNetwork) is { } netMsg)
+                    {
+                        if (lastNetworkLogUtc == DateTimeOffset.MinValue
+                            || nowUtc - lastNetworkLogUtc >= _options.NetworkChangeDebounce)
+                        {
+                            Log(netMsg);
+                            lastNetworkLogUtc = nowUtc;
+                            lastNetwork = currentNetwork;
+                        }
+                    }
+                }
+
                 await CheckAllAsync(power, cancellationToken);
                 SaveState();
             }
@@ -292,6 +357,16 @@ public sealed class ProcessSupervisor
         }
         finally
         {
+            if (onAddrChanged is not null)
+            {
+                try { NetworkChange.NetworkAddressChanged -= onAddrChanged; } catch (Exception) { }
+            }
+
+            if (onAvailChanged is not null)
+            {
+                try { NetworkChange.NetworkAvailabilityChanged -= onAvailChanged; } catch (Exception) { }
+            }
+
             Volatile.Write(ref _activePower, null);
 
             foreach (var service in _services)
@@ -411,9 +486,82 @@ public sealed class ProcessSupervisor
         SetHealth(service, ServiceHealth.Dead);
     }
 
-    private async Task HandleSystemResumeAsync(PowerResumeWatcher power, CancellationToken cancellationToken)
+    private PhysicalNetwork.PrimaryNetworkState? SafeReadPrimaryNetwork()
     {
-        Log("выход из спящего режима — сбрасываю зависшие соединения и перепроверяю службы");
+        try
+        {
+            return _options.ReadPrimaryNetwork();
+        }
+        catch (Exception)
+        {
+            return null;
+        }
+    }
+
+    internal static string? FormatNetworkTransition(
+        PhysicalNetwork.PrimaryNetworkState? before,
+        PhysicalNetwork.PrimaryNetworkState? after)
+    {
+        if (before == after)
+            return null;
+
+        if (before is not null && after is null)
+            return $"сеть: пропал выход в сеть (был адаптер {before.Name})";
+
+        if (before is null && after is not null)
+            return $"сеть: выход в сеть появился (адаптер {after.Name})";
+
+        if (before!.Index != after!.Index
+            || !string.Equals(before.Name, after.Name, StringComparison.OrdinalIgnoreCase))
+        {
+            return $"сеть: сменился основной адаптер ({before.Name} → {after.Name})";
+        }
+
+        return $"сеть: сменились сетевые параметры на адаптере {after.Name}";
+    }
+
+    internal static string FormatResumeMessage(
+        DateTimeOffset? suspendAtUtc,
+        TimeSpan? wallGap,
+        DateTimeOffset nowUtc)
+    {
+        if (suspendAtUtc is { } suspended)
+        {
+            var dur = nowUtc - suspended;
+            if (dur < TimeSpan.Zero)
+                dur = TimeSpan.Zero;
+
+            return $"выход из спящего режима (сон с {suspended.ToLocalTime():HH:mm:ss}, {FormatSleepDuration(dur)}) — сбрасываю зависшие соединения и перепроверяю службы";
+        }
+
+        if (wallGap is { } gap && gap >= TimeSpan.FromSeconds(30))
+        {
+            return $"выход из спящего режима (пауза {FormatSleepDuration(gap)}) — сбрасываю зависшие соединения и перепроверяю службы";
+        }
+
+        return "выход из спящего режима — сбрасываю зависшие соединения и перепроверяю службы";
+    }
+
+    private static string FormatSleepDuration(TimeSpan duration)
+    {
+        if (duration.TotalSeconds < 60)
+            return $"~{Math.Max(1, (int)Math.Round(duration.TotalSeconds))} с";
+
+        int totalMinutes = (int)Math.Round(duration.TotalMinutes);
+        if (totalMinutes < 60)
+            return $"~{totalMinutes} мин";
+
+        int hours = totalMinutes / 60;
+        int minutes = totalMinutes % 60;
+        return minutes > 0 ? $"~{hours} ч {minutes} мин" : $"~{hours} ч";
+    }
+
+    private async Task HandleSystemResumeAsync(
+        PowerResumeWatcher power,
+        TimeSpan? wallGap,
+        CancellationToken cancellationToken)
+    {
+        Log(FormatResumeMessage(power.TakeLastSuspendAtUtc(), wallGap, _options.UtcNow()));
         PhysicalNetwork.Invalidate();
 
         if (_options.ResumeSettleDelay > TimeSpan.Zero)

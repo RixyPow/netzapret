@@ -498,6 +498,9 @@ public static class DnsSurvey
     /// <summary>Короткая метка для отказа <c>SocketError.AccessDenied</c> (WSAEACCES / 10013).</summary>
     public const string FirewallBlocked = "FW BLOCK";
 
+    /// <summary>Короткая метка для ошибки проверки X.509-сертификата (подмена TLS / captive portal).</summary>
+    public const string CertError = "CERT";
+
     /// <summary>Отклонено ли соединение на локальном уровне брандмауэром, WFP или сторонним VPN (WSAEACCES / 10013).</summary>
     internal static bool IsFirewallBlocked(Exception ex)
     {
@@ -505,6 +508,26 @@ public static class DnsSurvey
         {
             if (e is SocketException se && se.SocketErrorCode == SocketError.AccessDenied)
                 return true;
+        }
+
+        return false;
+    }
+
+    /// <summary>
+    /// Указывает, что TLS-рукопожатие упало именно на проверке сертификата (подмена сертификата
+    /// провайдером, роутером или антивирусом — как в отчёте NZ-2C3C98, 14.12), а не на обрыве соединения.
+    /// </summary>
+    internal static bool IsCertificateError(Exception ex)
+    {
+        for (var e = ex; e is not null; e = e.InnerException)
+        {
+            if (e is System.Security.Authentication.AuthenticationException
+                && (e.Message.Contains("certificate", StringComparison.OrdinalIgnoreCase)
+                    || e.Message.Contains("x509", StringComparison.OrdinalIgnoreCase)
+                    || e.Message.Contains("сертификат", StringComparison.OrdinalIgnoreCase)))
+            {
+                return true;
+            }
         }
 
         return false;
@@ -550,10 +573,10 @@ public static class DnsSurvey
 
             return (stream, string.Empty);
         }
-        catch (Exception) when (!cancellationToken.IsCancellationRequested)
+        catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
         {
             stream.Dispose();
-            return (null, "TLS DROP");
+            return (null, IsCertificateError(ex) ? CertError : ex is OperationCanceledException ? "TIMEOUT" : "TLS DROP");
         }
         catch
         {
@@ -765,9 +788,12 @@ public static class DnsSurvey
         }
     }
 
-    /// <summary>Отказ словами таблицы: соединение, рукопожатие, запрет WFP или молчание.</summary>
+    /// <summary>Отказ словами таблицы: соединение, сертификат, рукопожатие, запрет WFP или молчание.</summary>
     internal static string Classify(Exception ex)
     {
+        if (IsCertificateError(ex))
+            return CertError;
+
         for (var e = ex; e is not null; e = e.InnerException)
         {
             if (e is System.Security.Authentication.AuthenticationException)

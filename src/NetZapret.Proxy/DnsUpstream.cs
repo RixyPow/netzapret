@@ -90,17 +90,30 @@ public sealed record DnsUpstream(string Type, string Server, string? Name, strin
     public async Task<bool> AnswersDirectlyAsync(CancellationToken cancellationToken) =>
         (await ProbeDirectlyAsync(cancellationToken).ConfigureAwait(false)).Ok;
 
+    /// <summary>Результат прямой пробы резолвера с короткой причиной отказа для журнала.</summary>
+    public readonly record struct DirectProbeResult(bool Ok, bool BlockedByFirewall, string? Failure = null);
+
     /// <summary>
     /// Проверяет прямой путь к резолверу и отдельно отмечает блокировку исходящего сокета
     /// (<see cref="DnsSurvey.FirewallBlocked"/>, WSAEACCES / 10013 — отчёт NZ-CB0469, 12.12).
     /// </summary>
     public async Task<(bool Ok, bool BlockedByFirewall)> ProbeDirectlyAsync(CancellationToken cancellationToken)
     {
+        var result = await ProbeDetailedAsync(cancellationToken).ConfigureAwait(false);
+        return (result.Ok, result.BlockedByFirewall);
+    }
+
+    /// <summary>
+    /// Проверяет прямой путь к резолверу и возвращает короткую причину отказа
+    /// (<c>TIMEOUT</c>, <c>SYN DROP</c>, <c>TLS DROP</c>, <c>CERT</c>, <c>FW BLOCK</c>, <c>HTTP N</c>).
+    /// </summary>
+    public async Task<DirectProbeResult> ProbeDetailedAsync(CancellationToken cancellationToken)
+    {
         // Локальный DNS-прокси на петле (dnscrypt-proxy или мод): через адаптер до него не достать,
         // а живые серверы он выбирает сам; упадёт сам процесс — поднимет надзор.
         if (string.Equals(Server, "localhost", StringComparison.OrdinalIgnoreCase)
             || (System.Net.IPAddress.TryParse(Server, out var address) && System.Net.IPAddress.IsLoopback(address)))
-            return (true, false);
+            return new DirectProbeResult(true, false);
 
         var nic = DnsSurvey.PhysicalInterface();
         var provider = new DnsProvider("движок", [Server], Server, Name ?? Server, Path ?? "/dns-query");
@@ -110,23 +123,35 @@ public sealed record DnsUpstream(string Type, string Server, string? Name, strin
             case "https":
             {
                 var (ms, failure) = await DnsSurvey.DohAsync(provider, nic, cancellationToken).ConfigureAwait(false);
-                return (ms is not null, failure == DnsSurvey.FirewallBlocked);
+                return new DirectProbeResult(
+                    ms is not null,
+                    failure == DnsSurvey.FirewallBlocked,
+                    ms is null && !string.IsNullOrWhiteSpace(failure) ? failure : null);
             }
 
             case "tls":
             {
                 var (ms, failure) = await DnsSurvey.DotAsync(provider, nic, cancellationToken).ConfigureAwait(false);
-                return (ms is not null, failure == DnsSurvey.FirewallBlocked);
+                return new DirectProbeResult(
+                    ms is not null,
+                    failure == DnsSurvey.FirewallBlocked,
+                    ms is null && !string.IsNullOrWhiteSpace(failure) ? failure : null);
             }
 
             case "udp":
-                return ((await DnsSurvey.UdpAsync(Server, "example.com", DnsWire.TypeA, nic, cancellationToken, Port ?? 53).ConfigureAwait(false)).Answer is not null, false);
+            {
+                bool ok = (await DnsSurvey.UdpAsync(Server, "example.com", DnsWire.TypeA, nic, cancellationToken, Port ?? 53).ConfigureAwait(false)).Answer is not null;
+                return new DirectProbeResult(ok, false, ok ? null : "TIMEOUT");
+            }
 
             case "tcp":
-                return (await DnsSurvey.TcpAsync(Server, "example.com", DnsWire.TypeA, nic, cancellationToken, Port ?? 53).ConfigureAwait(false) is not null, false);
+            {
+                bool ok = await DnsSurvey.TcpAsync(Server, "example.com", DnsWire.TypeA, nic, cancellationToken, Port ?? 53).ConfigureAwait(false) is not null;
+                return new DirectProbeResult(ok, false, ok ? null : "TIMEOUT");
+            }
 
             default:
-                return (true, false);
+                return new DirectProbeResult(true, false);
         }
     }
 

@@ -33,6 +33,7 @@ internal sealed class PowerResumeWatcher : IDisposable
     private int _suspended;
     private long _suspendGeneration;
     private long _resumeGeneration;
+    private long _lastSuspendAtUtcTicks;
 
     public PowerResumeWatcher(Action? onResume = null, bool registerNative = true)
     {
@@ -78,6 +79,23 @@ internal sealed class PowerResumeWatcher : IDisposable
     /// <summary>Счётчик полученных событий пробуждения.</summary>
     public long ResumeGeneration => Volatile.Read(ref _resumeGeneration);
 
+    /// <summary>Когда система последний раз уходила в спящий режим (UTC); <c>null</c>, если события не было.</summary>
+    public DateTimeOffset? LastSuspendAtUtc
+    {
+        get
+        {
+            long ticks = Volatile.Read(ref _lastSuspendAtUtcTicks);
+            return ticks > 0 ? new DateTimeOffset(ticks, TimeSpan.Zero) : null;
+        }
+    }
+
+    /// <summary>Забирает и сбрасывает время последнего ухода в сон (UTC) для записи в журнал при пробуждении.</summary>
+    public DateTimeOffset? TakeLastSuspendAtUtc()
+    {
+        long ticks = Interlocked.Exchange(ref _lastSuspendAtUtcTicks, 0);
+        return ticks > 0 ? new DateTimeOffset(ticks, TimeSpan.Zero) : null;
+    }
+
     /// <summary>Снимает флаг сна, если пробуждение поймано запасным детектором скачка часов.</summary>
     public void ClearSuspended() => Volatile.Write(ref _suspended, 0);
 
@@ -88,6 +106,7 @@ internal sealed class PowerResumeWatcher : IDisposable
         {
             case PbtApmSuspend:
                 Volatile.Write(ref _suspended, 1);
+                Interlocked.Exchange(ref _lastSuspendAtUtcTicks, DateTime.UtcNow.Ticks);
                 Interlocked.Increment(ref _suspendGeneration);
                 break;
 

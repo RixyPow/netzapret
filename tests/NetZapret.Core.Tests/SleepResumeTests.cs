@@ -424,6 +424,129 @@ public sealed class SleepResumeTests : IDisposable
         Assert.Null(service.DnsNotice);
     }
 
+    /// <summary>
+    /// Заметки надзора в журнале движка пишутся с датой и временем (<c>[супервизор ГГГГ-ММ-ДД ЧЧ:ММ:СС]</c>),
+    /// а переключения DNS и DnsDown дописывают короткую причину пробы (CERT / TIMEOUT) в журнал,
+    /// не засоряя текст карточки <c>DnsNotice</c> (отчёт NZ-2C3C98, 14.12).
+    /// </summary>
+    [Fact]
+    public async Task DnsProbeFailureReasonAndTimestampWrittenToServiceLog()
+    {
+        const string secret = "dns-log-secret";
+        await using var clash = StartClashMock(secret);
+        var config = WriteDnsConfig(clash.Port, secret);
+
+        bool tcpOk = true;
+        var primary = new DnsUpstream.DirectProbeResult(false, false, DnsSurvey.CertError);
+        var spare = new DnsUpstream.DirectProbeResult(false, false, "TIMEOUT");
+
+        var logPath = Path.Combine(_dir, $"singbox-dns-{Guid.NewGuid():N}.log");
+        using (var service = new SingBoxService(
+            "sing-box.exe",
+            config,
+            healthPort: clash.Port,
+            trafficCheckEvery: 1,
+            dnsOnly: true,
+            exitCheckSeconds: 0)
+        {
+            OutputLogPath = logPath,
+            NetworkUp = () => true,
+            ProbePrimaryDnsReasonAsync = _ => Task.FromResult(primary),
+            ProbeTcpDnsAsync = _ => Task.FromResult(tcpOk),
+            ProbeSpareDnsReasonAsync = _ => Task.FromResult(spare),
+        })
+        {
+            service.MarkWarmForTest();
+
+            // Шаг 1: DoH упал с CERT, TCP отвечает -> в журнале метка времени и "(проба: CERT)".
+            await service.CheckFunctionalAsync(CancellationToken.None);
+            Assert.DoesNotContain("(проба: CERT)", service.DnsNotice ?? string.Empty);
+
+            // Шаг 2: отваливаются и TCP, и запасной (TIMEOUT) — две проверки подряд -> DnsDown с обеими причинами.
+            tcpOk = false;
+            await service.CheckFunctionalAsync(CancellationToken.None);
+            await service.CheckFunctionalAsync(CancellationToken.None);
+            Assert.True(service.DnsDown);
+        }
+
+        var logged = File.ReadAllLines(logPath);
+        var tcpLine = Assert.Single(logged, l => l.Contains("не отвечает по DoH", StringComparison.Ordinal));
+        Assert.Matches(@"^\[супервизор \d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}\] DNS: ", tcpLine);
+        Assert.Contains("(проба: CERT)", tcpLine);
+
+        var downLine = Assert.Single(logged, l => l.Contains("запасной", StringComparison.Ordinal));
+        Assert.Matches(@"^\[супервизор \d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}\] DNS: ", downLine);
+        Assert.Contains("(основной: CERT, запасной: TIMEOUT)", downLine);
+    }
+
+    /// <summary>
+    /// В <c>supervisor.log</c> фиксируются время начала/длительность сна при пробуждении и
+    /// переходы состояния физического сетевого адаптера без утечки IP-адресов и с защитой от спама.
+    /// </summary>
+    [Fact]
+    public async Task ProcessSupervisor_LogsSleepDurationAndDebouncedNetworkChanges()
+    {
+        using var watcher = new PowerResumeWatcher(registerNative: false);
+        Assert.Null(watcher.LastSuspendAtUtc);
+        watcher.NotifyPowerEvent(PowerResumeWatcher.PbtApmSuspend);
+        Assert.NotNull(watcher.LastSuspendAtUtc);
+        var taken = watcher.TakeLastSuspendAtUtc();
+        Assert.NotNull(taken);
+        Assert.Null(watcher.TakeLastSuspendAtUtc());
+
+        var now = new DateTimeOffset(2026, 12, 14, 10, 30, 0, TimeSpan.Zero);
+        var withSuspend = ProcessSupervisor.FormatResumeMessage(now - TimeSpan.FromMinutes(12), null, now);
+        Assert.Contains("выход из спящего режима", withSuspend);
+        Assert.Contains("сон с ", withSuspend);
+        Assert.Contains("~12 мин", withSuspend);
+
+        var withGap = ProcessSupervisor.FormatResumeMessage(null, TimeSpan.FromMinutes(75), now);
+        Assert.Contains("пауза ~1 ч 15 мин", withGap);
+
+        var eth = new NetZapret.Core.PhysicalNetwork.PrimaryNetworkState(14, "Ethernet", 111);
+        var ethNewDhcp = new NetZapret.Core.PhysicalNetwork.PrimaryNetworkState(14, "Ethernet", 222);
+        var wifi = new NetZapret.Core.PhysicalNetwork.PrimaryNetworkState(7, "Wi-Fi", 333);
+
+        Assert.Null(ProcessSupervisor.FormatNetworkTransition(eth, eth));
+        Assert.Contains("пропал выход в сеть (был адаптер Ethernet)", ProcessSupervisor.FormatNetworkTransition(eth, null));
+        Assert.Contains("выход в сеть появился (адаптер Wi-Fi)", ProcessSupervisor.FormatNetworkTransition(null, wifi));
+        Assert.Contains("Ethernet → Wi-Fi", ProcessSupervisor.FormatNetworkTransition(eth, wifi));
+        Assert.Contains("сетевые параметры на адаптере Ethernet", ProcessSupervisor.FormatNetworkTransition(eth, ethNewDhcp));
+
+        // Живой цикл супервизора: смена сети offline -> Wi-Fi попадает в supervisor.log.
+        var service = new ResumeFakeService();
+        NetZapret.Core.PhysicalNetwork.PrimaryNetworkState? currentNet = eth;
+        var events = new List<string>();
+        var options = new SupervisorOptions
+        {
+            CheckInterval = TimeSpan.FromMilliseconds(30),
+            ReadinessTimeout = TimeSpan.FromSeconds(2),
+            ResumeSettleDelay = TimeSpan.Zero,
+            RegisterPowerNotifications = false,
+            LogNetworkChanges = true,
+            NetworkChangeDebounce = TimeSpan.Zero,
+            ReadPrimaryNetwork = () => Volatile.Read(ref currentNet),
+            StatePath = Path.Combine(_dir, "state-net.json"),
+            LogPath = Path.Combine(_dir, "sup-net.log"),
+        };
+
+        var supervisor = new ProcessSupervisor([service], options);
+        supervisor.OnEvent += line => { lock (events) events.Add(line); };
+        using var cts = new CancellationTokenSource();
+        var run = supervisor.RunAsync(cts.Token);
+
+        await WaitForStateAsync(options.StatePath, s => s.Health == ServiceHealth.Healthy, "служба поднялась");
+
+        Volatile.Write(ref currentNet, null);
+        await WaitUntilAsync(() => { lock (events) return events.Any(e => e.Contains("пропал выход в сеть")); }, "ожидали лог потери сети");
+
+        Volatile.Write(ref currentNet, wifi);
+        await WaitUntilAsync(() => { lock (events) return events.Any(e => e.Contains("выход в сеть появился (адаптер Wi-Fi)")); }, "ожидали лог возврата сети");
+
+        cts.Cancel();
+        await run;
+    }
+
     private string WriteDnsConfig(int clashPort, string secret)
     {
         var path = Path.Combine(_dir, $"singbox-{Guid.NewGuid():N}.json");

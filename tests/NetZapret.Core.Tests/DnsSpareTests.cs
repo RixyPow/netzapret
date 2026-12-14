@@ -176,4 +176,21 @@ public sealed class DnsSpareTests
 
         Assert.Null(ProblemDetector.DetectFromState(state, supervisorAlive: true));
     }
+
+    /// <summary>
+    /// Ошибка проверки X.509-сертификата (подмена сертификата провайдером, роутером или
+    /// антивирусом — отчёт NZ-2C3C98, 14.12) классифицируется как CERT, отдельно от TLS DROP.
+    /// </summary>
+    [Fact]
+    public void CertificateErrorsClassifyAsCertSeparatelyFromTlsDrop()
+    {
+        var certEx = new HttpRequestException(
+            "ssl failed",
+            new System.Security.Authentication.AuthenticationException(
+                "The remote certificate is invalid according to the validation procedure: RemoteCertificateNameMismatch"));
+        var plainTls = new System.Security.Authentication.AuthenticationException("handshake reset");
+
+        Assert.Equal(DnsSurvey.CertError, DnsSurvey.Classify(certEx));
+        Assert.Equal("TLS DROP", DnsSurvey.Classify(plainTls));
+    }
 }

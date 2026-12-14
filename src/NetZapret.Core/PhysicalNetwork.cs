@@ -112,6 +112,41 @@ public static class PhysicalNetwork
         return fresh;
     }
 
+    /// <summary>Краткое состояние основного физического адаптера без записи IP-адресов (для журнала надзора).</summary>
+    public sealed record PrimaryNetworkState(int Index, string Name, int NetworkFingerprint);
+
+    /// <summary>
+    /// Основной физический адаптер с маршрутом по умолчанию и хэш его шлюзов/адресов;
+    /// <c>null</c> — выхода в сеть нет. Внешние и локальные IP наружу не отдаются.
+    /// </summary>
+    public static PrimaryNetworkState? PrimaryState()
+    {
+        if (Snapshot().Candidates is not { } candidates || Pick(candidates) is not { } index)
+            return null;
+
+        var chosen = candidates.First(c => c.Index == index);
+        var hash = new HashCode();
+
+        foreach (var gw in chosen.Gateways
+                     .Where(g => g.AddressFamily == AddressFamily.InterNetwork && !g.Equals(IPAddress.Any))
+                     .Select(g => g.ToString())
+                     .OrderBy(s => s, StringComparer.Ordinal))
+        {
+            hash.Add(gw, StringComparer.Ordinal);
+        }
+
+        foreach (var ip in chosen.Addresses
+                     .Where(a => a.AddressFamily == AddressFamily.InterNetwork && !a.ToString().StartsWith("169.254.", StringComparison.Ordinal))
+                     .Select(a => a.ToString())
+                     .OrderBy(s => s, StringComparer.Ordinal))
+        {
+            hash.Add(ip, StringComparer.Ordinal);
+        }
+
+        var name = string.IsNullOrWhiteSpace(chosen.Name) ? $"#{chosen.Index}" : chosen.Name;
+        return new PrimaryNetworkState(chosen.Index, name, hash.ToHashCode());
+    }
+
     /// <summary>
     /// Индекс физического адаптера с маршрутом по умолчанию; <c>null</c> — не нашли.
     /// </summary>
@@ -185,7 +220,8 @@ public static class PhysicalNetwork
                 candidates.Add(new Candidate(
                     index,
                     props.GatewayAddresses.Select(g => g.Address).ToList(),
-                    props.UnicastAddresses.Select(u => u.Address).ToList()));
+                    props.UnicastAddresses.Select(u => u.Address).ToList(),
+                    nic.Name));
             }
             catch (NetworkInformationException)
             {
@@ -196,8 +232,12 @@ public static class PhysicalNetwork
         return (candidates, tunnelActive);
     }
 
-    /// <summary>Включённый адаптер-кандидат: индекс IPv4, шлюзы и свои адреса.</summary>
-    internal sealed record Candidate(int Index, IReadOnlyList<IPAddress> Gateways, IReadOnlyList<IPAddress> Addresses);
+    /// <summary>Включённый адаптер-кандидат: индекс IPv4, шлюзы, свои адреса и имя адаптера.</summary>
+    internal sealed record Candidate(
+        int Index,
+        IReadOnlyList<IPAddress> Gateways,
+        IReadOnlyList<IPAddress> Addresses,
+        string Name = "");
 
     /// <summary>
     /// Первый адаптер со шлюзом IPv4, кроме виртуальных локалок; их — только
