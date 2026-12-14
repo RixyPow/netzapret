@@ -438,6 +438,12 @@ public static class Doctor
             }
 
             var config = settings.ProxyConfigPath;
+            if (CheckTunnelConfigExits(config) is { } noExits)
+            {
+                lines.Add(noExits);
+                return lines;
+            }
+
             var fake = TunnelEndpoints.FakeRanges(config);
             var (routes, _) = TunnelEndpoints.TunRoutes(config);
 
@@ -511,6 +517,17 @@ public static class Doctor
 
         return lines;
     }
+
+    /// <summary>
+    /// Проверяет, есть ли в собранном <c>singbox.json</c> хотя бы один VPN-выход (отчёт NZ-7C5F6D, 14.12):
+    /// без выходов движок сам не выдаёт fakeip, и проверять имена «через VPN» бессмысленно — это давало
+    /// ложную красную поломку с обвинением YogaDNS/AdGuard.
+    /// </summary>
+    internal static DoctorCheck? CheckTunnelConfigExits(string configPath) =>
+        TunnelEndpoints.TryHasProxyExits(configPath) == false
+            ? UserBad("В собранном конфиге туннеля нет ни одного рабочего VPN-сервера — трафик «через VPN» идёт напрямую. "
+                + "Проверьте подписку или ключи на вкладке «VPN» и перезапустите движки.")
+            : null;
 
     /// <summary>Служба прокси у живого держателя; <c>null</c> — держателя нет или прокси у него нет.</summary>
     private static ServiceState? Held(SupervisorState? holder) =>

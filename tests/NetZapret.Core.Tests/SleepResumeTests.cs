@@ -620,6 +620,86 @@ public sealed class SleepResumeTests : IDisposable
         throw new TimeoutException($"не дождались: {what}");
     }
 
+    /// <summary>
+    /// Отчёт NZ-7C5F6D (14.12): при конфиге с одним <c>direct</c> (0 VPN-выходов)
+    /// <see cref="SingBoxService"/> отключает сторож серверов и не спамит журнал
+    /// строками «выход «» не ответил дважды подряд».
+    /// </summary>
+    [Fact]
+    public async Task SingBoxService_EmptyConfigWithoutProxyExits_DisablesExitWatcherAndAvoidsLogSpam()
+    {
+        const string secret = "empty-cfg-secret";
+        int proxyApiCalls = 0;
+        await using var clash = new MockHttpServer((firstLine, _) =>
+        {
+            if (firstLine.Contains("/proxies", StringComparison.Ordinal))
+            {
+                Interlocked.Increment(ref proxyApiCalls);
+                return "HTTP/1.1 404 Not Found\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}";
+            }
+
+            if (firstLine.StartsWith("GET /configs ", StringComparison.Ordinal))
+                return "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 15\r\nConnection: close\r\n\r\n{\"mode\":\"Rule\"}";
+
+            return "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 18\r\nConnection: close\r\n\r\n{\"version\":\"1.14\"}";
+        });
+
+        var config = Path.Combine(Path.GetTempPath(), $"singbox-direct-only-{Guid.NewGuid():N}.json");
+        var logPath = Path.Combine(Path.GetTempPath(), $"singbox-no-exits-{Guid.NewGuid():N}.log");
+        try
+        {
+            File.WriteAllText(config, $$"""
+                {
+                  "dns": {
+                    "servers": [
+                      { "tag": "remote", "type": "https", "server": "1.1.1.1", "tls": { "server_name": "cloudflare-dns.com" } }
+                    ]
+                  },
+                  "outbounds": [
+                    { "type": "direct", "tag": "direct" }
+                  ],
+                  "experimental": {
+                    "clash_api": { "external_controller": "127.0.0.1:{{clash.Port}}", "secret": "{{secret}}" }
+                  }
+                }
+                """);
+
+            using (var service = new SingBoxService(
+                "sing-box.exe",
+                config,
+                healthPort: clash.Port,
+                trafficPort: null,
+                trafficCheckEvery: 1,
+                bypassWhenDead: false,
+                exitCheckSeconds: 5)
+            {
+                OutputLogPath = logPath,
+                NetworkUp = () => true,
+                ProbePrimaryDnsAsync = _ => Task.FromResult(true),
+                ProbeTcpDnsAsync = _ => Task.FromResult(false),
+                ProbeSpareDnsAsync = _ => Task.FromResult(true),
+            })
+            {
+                await service.RunOnReadyForTestAsync(CancellationToken.None);
+
+                for (int i = 0; i < 6; i++)
+                    Assert.Equal(ServiceCheck.Healthy, await service.CheckFunctionalAsync(CancellationToken.None));
+            }
+
+            Assert.Equal(0, proxyApiCalls);
+
+            var log = File.ReadAllText(logPath);
+            Assert.Contains("в конфиге нет ни одного VPN-выхода", log);
+            Assert.DoesNotContain("выход «»", log);
+            Assert.DoesNotContain("не удалось поставить группу выбора", log);
+        }
+        finally
+        {
+            if (File.Exists(config)) File.Delete(config);
+            if (File.Exists(logPath)) File.Delete(logPath);
+        }
+    }
+
     private sealed class ResumeFakeService : SupervisedService
     {
         private volatile int _answer = (int)ServiceCheck.Healthy;

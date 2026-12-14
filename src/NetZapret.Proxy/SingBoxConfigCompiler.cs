@@ -758,6 +758,30 @@ public sealed class SingBoxConfigCompiler
     }
 
     /// <summary>
+    /// Понятное объяснение, почему в конфиге туннеля не осталось ни одного рабочего VPN-выхода
+    /// (отчёт NZ-7C5F6D, 14.12: подписка отдала заглушку «Limit of devices reached» на 0.0.0.0:1).
+    /// </summary>
+    public static string DescribeNoUsableServers(IReadOnlyList<ProxyServer> skipped)
+    {
+        if (skipped.Count == 0)
+            return "Конфиг не собрался: среди полученных записей нет ни одного рабочего VPN-сервера.";
+
+        var details = skipped
+            .Take(3)
+            .Select(s =>
+            {
+                var tag = string.IsNullOrWhiteSpace(s.Tag) ? "(без имени)" : s.Tag.Trim();
+                var reason = s.Unusable;
+                return string.IsNullOrWhiteSpace(reason) ? tag : $"{tag} ({reason})";
+            })
+            .ToList();
+
+        var more = skipped.Count > 3 ? $" и ещё {skipped.Count - 3}" : string.Empty;
+        return $"Конфиг не собрался: среди полученных записей нет ни одного рабочего VPN-сервера "
+            + $"(отброшено {skipped.Count}: {string.Join("; ", details)}{more}).";
+    }
+
+    /// <summary>
     /// Чем движок проверяет сертификаты: встроенным списком корней Mozilla,
     /// а не хранилищем Windows.
     /// </summary>

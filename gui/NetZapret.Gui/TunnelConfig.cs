@@ -451,6 +451,16 @@ internal static class TunnelConfig
                 KnownLatency = health.Latencies(),
             });
 
+            // Если все пришедшие записи оказались заглушками (например «Limit of devices reached» на 0.0.0.0:1)
+            // или неподдерживаемыми — не перезаписываем прежний рабочий singbox.json пустым конфигом с одним direct
+            // (отчёт NZ-7C5F6D, 14.12).
+            if (result.UsedServers.Count == 0)
+            {
+                Mods.ModRuntime.Current.PrepareActiveProtocolKeys(EmptyActiveProtocolKeys);
+                Mods.ModRuntime.Current.PrepareActiveDnsResolver(null);
+                return new BuildOutcome(false, SingBoxConfigCompiler.DescribeNoUsableServers(result.SkippedServers));
+            }
+
             var json = Mods.ModRuntime.Current.ApplySingBoxHooks(result.Json, settings.Engines.Mode, dnsOnly: false);
             SingBoxConfigCompiler.WriteToFile(settings.ProxyConfigPath, json);
             RouterDnsBuildState.Save(settings.ProxyConfigPath, requestedDns, routerDns.Warning);

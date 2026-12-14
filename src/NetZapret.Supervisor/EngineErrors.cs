@@ -385,9 +385,9 @@ public static class EngineErrors
 
     /// <summary>
     /// Максимальный возраст записи в накопительных журналах (<c>gui.log</c>, <c>supervisor*.log</c>,
-    /// <c>update.log</c>, <c>tg-ws-proxy*.log</c>, <c>sing-box*.log</c>), попадающей в коды ошибок отчёта:
-    /// сами файлы уходят в архив целиком, но давние сбои не должны светить в шапке свежего отчёта
-    /// (отчёты NZ-A4423C 09.12, NZ-847FEE и NZ-2BA8EB 10.12).
+    /// <c>update.log</c>, <c>update-failed.log</c>, <c>tg-ws-proxy*.log</c>, <c>sing-box*.log</c>),
+    /// попадающей в коды ошибок отчёта: сами файлы уходят в архив целиком, но давние сбои не должны
+    /// светить в шапке свежего отчёта (отчёты NZ-A4423C 09.12, NZ-847FEE и NZ-2BA8EB 10.12, NZ-7C5F6D 14.12).
     /// </summary>
     public static readonly TimeSpan GuiLogFreshness = TimeSpan.FromDays(7);
 
@@ -497,12 +497,13 @@ public static class EngineErrors
             var lower = name.ToLowerInvariant();
             bool isRotated = lower.EndsWith(".1.log", StringComparison.Ordinal);
             bool isSingBox = lower.StartsWith("sing-box", StringComparison.Ordinal);
+            bool isUpdateFailed = lower == "update-failed.log";
             bool filterByFreshness = lower == "gui.log"
                 || lower == "update.log"
+                || isUpdateFailed
                 || lower.StartsWith("supervisor", StringComparison.Ordinal)
                 || lower.StartsWith("tg-ws-proxy", StringComparison.Ordinal)
                 || isSingBox;
-            bool isUpdateFailed = lower == "update-failed.log";
             bool foundSpecificInUpdateFailed = false;
             bool skipOldEntry = false;
             string? firstUpdateFailedLine = null;

@@ -728,4 +728,96 @@ public sealed class EngineExitReasonTests
             "Драйвер перехвата выгружен (Monkey): файлы движка свободны. Чужие драйверы не тронуты: WinDivert (WinDivert64.sys).",
             NetZapret.Zapret.WinDivertDriver.FormatUnloadMessage(["Monkey"], [], ["WinDivert (WinDivert64.sys)"]));
     }
+
+    /// <summary>
+    /// Отчёт NZ-7C5F6D (14.12): протухшие записи в <c>update-failed.log</c> старше 7 дней
+    /// (21.11) не должны поднимать <c>NZ-UPD-LOCKED</c> / <c>NZ-UPD-FAILED</c> в свежем отчёте.
+    /// </summary>
+    [Fact]
+    public void OldUpdateFailedLogIsFilteredByFreshness()
+    {
+        const string staleLog =
+            "2026.11.21 15:01:26 подмена: 1011 файлов, заменено раньше — 0\n"
+            + "2026.11.21 15:01:37 ERROR 32 Copying File NetZapret.exe: The process cannot access the file because it is being used by another process.\n";
+
+        var now = new DateTimeOffset(2026, 12, 14, 23, 53, 22, TimeSpan.FromHours(3));
+        var staleFindings = EngineErrors.ScanReport(null, null, [("update-failed.log", staleLog)], now);
+        Assert.Empty(staleFindings);
+
+        const string freshLog =
+            "2026.11.21 15:01:37 ERROR 32 Copying File NetZapret.exe: being used by another process.\n"
+            + "2026.12.14 23:10:00 ERROR 32 Copying File sing-box.exe: being used by another process.\n";
+
+        var freshFindings = EngineErrors.ScanReport(null, null, [("update-failed.log", freshLog)], now);
+        var finding = Assert.Single(freshFindings);
+        Assert.Equal("NZ-UPD-LOCKED", finding.Code);
+        Assert.Equal(1, finding.Count);
+        Assert.Equal(new DateTime(2026, 12, 14, 23, 10, 0), finding.LastSeen);
+    }
+
+    /// <summary>
+    /// Отчёт NZ-7C5F6D (14.12): подписка с одной заглушкой <c>Limit of devices reached</c> (0.0.0.0:1)
+    /// даёт 0 рабочих серверов; <see cref="TunnelEndpoints.TryHasProxyExits"/> отличает такой конфиг
+    /// с одним <c>direct</c> от рабочего, а <see cref="Doctor.CheckTunnelConfigExits"/> сообщает
+    /// правду вместо ложного обвинения стороннего DNS.
+    /// </summary>
+    [Fact]
+    public void EmptyTunnelConfigWithoutProxyExitsIsDetectedByTunnelEndpointsAndDoctor()
+    {
+        var stub = new NetZapret.Subscriptions.ProxyServer
+        {
+            Tag = "Limit of devices reached",
+            Protocol = NetZapret.Subscriptions.ProxyProtocol.Vless,
+            Host = "0.0.0.0",
+            Port = 1,
+            Credential = "00000000-0000-0000-0000-000000000000",
+        };
+        Assert.False(stub.IsUsableOutbound);
+
+        var engine = NetZapret.Core.Rules.RuleSetLoader.Load("mode: selective\nrules: []\n");
+        var compiler = new NetZapret.Proxy.SingBoxConfigCompiler();
+        var emptyResult = compiler.Compile(engine.RuleSet, [stub], new NetZapret.Proxy.SingBoxOptions());
+
+        Assert.Empty(emptyResult.UsedServers);
+        Assert.Single(emptyResult.SkippedServers);
+
+        var msg = NetZapret.Proxy.SingBoxConfigCompiler.DescribeNoUsableServers(emptyResult.SkippedServers);
+        Assert.Contains("Limit of devices reached", msg);
+        Assert.Contains("заглушка", msg);
+
+        var emptyPath = Path.Combine(Path.GetTempPath(), $"nz-empty-sb-{Guid.NewGuid():N}.json");
+        var validPath = Path.Combine(Path.GetTempPath(), $"nz-valid-sb-{Guid.NewGuid():N}.json");
+        try
+        {
+            File.WriteAllText(emptyPath, emptyResult.Json);
+            Assert.False(NetZapret.Proxy.TunnelEndpoints.TryHasProxyExits(emptyPath));
+            Assert.False(NetZapret.Proxy.TunnelEndpoints.HasProxyExits(emptyPath));
+
+            var check = Doctor.CheckTunnelConfigExits(emptyPath);
+            Assert.NotNull(check);
+            Assert.Equal(DoctorLevel.Bad, check.Level);
+            Assert.False(check.OfferReport);
+            Assert.Contains("нет ни одного рабочего VPN-сервера", check.Text);
+
+            var validServer = new NetZapret.Subscriptions.ProxyServer
+            {
+                Tag = "EU-1",
+                Protocol = NetZapret.Subscriptions.ProxyProtocol.Vless,
+                Host = "203.0.113.10",
+                Port = 443,
+                Credential = "11111111-1111-1111-1111-111111111111",
+            };
+            var validResult = compiler.Compile(engine.RuleSet, [validServer], new NetZapret.Proxy.SingBoxOptions());
+            File.WriteAllText(validPath, validResult.Json);
+
+            Assert.True(NetZapret.Proxy.TunnelEndpoints.TryHasProxyExits(validPath));
+            Assert.Null(Doctor.CheckTunnelConfigExits(validPath));
+            Assert.Null(NetZapret.Proxy.TunnelEndpoints.TryHasProxyExits(validPath + ".missing"));
+        }
+        finally
+        {
+            if (File.Exists(emptyPath)) File.Delete(emptyPath);
+            if (File.Exists(validPath)) File.Delete(validPath);
+        }
+    }
 }

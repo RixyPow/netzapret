@@ -743,6 +743,9 @@ public sealed class SingBoxService : SupervisedService
     /// <summary>Движок только ради DNS — см. параметр конструктора.</summary>
     private readonly bool _dnsOnly;
 
+    /// <summary>Есть ли в конфиге sing-box хотя бы один VPN-выход (обновляется на каждом запуске в <see cref="OnReadyAsync"/>).</summary>
+    private bool _hasProxyExits = true;
+
     /// <summary>DNS «авто»: путь резолвера ставит надзор (<see cref="ApplyDnsPathAsync"/>).</summary>
     private readonly bool _dnsViaAuto;
 
@@ -808,6 +811,8 @@ public sealed class SingBoxService : SupervisedService
     internal Func<int, CancellationToken, Task<bool>>? ProbeTrafficAsync { get; init; }
 
     internal void MarkWarmForTest() => _warm = true;
+
+    internal Task RunOnReadyForTestAsync(CancellationToken cancellationToken) => OnReadyAsync(cancellationToken);
 
     private long _resumeGraceUntilTicks;
     private bool _resumeNeedsVerify;
@@ -1125,7 +1130,7 @@ public sealed class SingBoxService : SupervisedService
             if (inResumeGrace && dnsAnswered)
             {
                 _resumeNeedsVerify = false;
-                if (_dnsOnly)
+                if (_dnsOnly || !_hasProxyExits)
                     _resumeGraceUntilTicks = 0;
             }
 
@@ -1420,8 +1425,13 @@ public sealed class SingBoxService : SupervisedService
 
         // Без выхода ставить и прогревать нечего: группы выбора в конфиге нет,
         // и попытка лишь записала бы в журнал отказ, которого не было.
-        if (_dnsOnly)
+        // То же — если на диске оказался пустой конфиг с одним direct (отчёт NZ-7C5F6D, 14.12).
+        _hasProxyExits = !_dnsOnly && TunnelEndpoints.TryHasProxyExits(_configPath) != false;
+        if (!_hasProxyExits)
         {
+            if (!_dnsOnly)
+                Note("в конфиге нет ни одного VPN-выхода — сторож серверов отключён.");
+
             _warm = true;
             return;
         }
@@ -1902,9 +1912,9 @@ public sealed class SingBoxService : SupervisedService
         if (!_dnsLeversChecked)
             _dnsLeversChecked = await ResetDnsLeversAsync(cancellationToken);
 
-        // Ради DNS сторожить выход и проверять проход трафика нечем: выхода нет.
+        // Ради DNS (или при конфиге без VPN-выходов) сторожить выход и проверять проход трафика нечем.
         // А резолвер есть — он и есть вся работа такого движка.
-        if (_dnsOnly)
+        if (_dnsOnly || !_hasProxyExits)
         {
             if (DnsWatched)
                 await WatchDnsAsync(tunnel: false, cancellationToken);
@@ -2474,7 +2484,7 @@ public sealed class SingBoxService : SupervisedService
         if (_bypass.Engaged)
             Remark = null;
 
-        if (_bypass.Engaged || _exitCheckSeconds <= 0 || _picking != 0 || IsSuspended || InResumeGrace)
+        if (!_hasProxyExits || _bypass.Engaged || _exitCheckSeconds <= 0 || _picking != 0 || IsSuspended || InResumeGrace)
             return;
 
         // После промаха — на каждом опросе, иначе по настройке.
@@ -2524,13 +2534,14 @@ public sealed class SingBoxService : SupervisedService
         // Молчит сам закреплённый — замена временная, и сказать об этом надо
         // сразу: иначе в журнале это выглядит как самовольная смена сервера.
         bool standIn = _pinnedPlaced && exit == _preferredExit;
+        var exitLabel = string.IsNullOrWhiteSpace(exit) ? SelectorGroup : exit;
 
         StartPick(
             standIn
-                ? $"выбранный сервер «{exit}» не ответил дважды подряд"
-                : $"выход «{exit}» не ответил дважды подряд",
+                ? $"выбранный сервер «{exitLabel}» не ответил дважды подряд"
+                : $"выход «{exitLabel}» не ответил дважды подряд",
             except: standIn ? exit : null,
-            promise: standIn ? $" Вернём «{exit}», как только ответит дважды подряд." : string.Empty);
+            promise: standIn ? $" Вернём «{exitLabel}», как только ответит дважды подряд." : string.Empty);
     }
 
     /// <summary>Примечание, пока вместо закреплённого сервера стоит замена.</summary>

@@ -48,7 +48,8 @@ public static class TunnelEndpoints
         bool FakeForEveryName,
         IReadOnlyList<string>? TunRoutes,
         IReadOnlyList<string> TunExcluded,
-        IReadOnlyList<IPAddress> TunAddresses);
+        IReadOnlyList<IPAddress> TunAddresses,
+        bool HasProxyExits);
 
     private static readonly object SnapshotGate = new();
     private static string? _snapshotPath;
@@ -122,7 +123,15 @@ public static class TunnelEndpoints
                 .OfType<IPAddress>()
                 .ToList();
 
-            var snapshot = new ConfigSnapshot(fakeRange, fakeRanges, fakeForAll, routes, excluded, addresses);
+            var outbounds = (root?["outbounds"] as JsonArray ?? []).OfType<JsonObject>();
+            var endpoints = (root?["endpoints"] as JsonArray ?? []).OfType<JsonObject>();
+            bool hasProxyExits = endpoints.Any()
+                || outbounds.Any(o => (string?)o["type"] is { Length: > 0 } t
+                    && !string.Equals(t, "direct", StringComparison.OrdinalIgnoreCase)
+                    && !string.Equals(t, "block", StringComparison.OrdinalIgnoreCase)
+                    && !string.Equals(t, "dns", StringComparison.OrdinalIgnoreCase));
+
+            var snapshot = new ConfigSnapshot(fakeRange, fakeRanges, fakeForAll, routes, excluded, addresses, hasProxyExits);
 
             lock (SnapshotGate)
             {
@@ -139,6 +148,22 @@ public static class TunnelEndpoints
             return null;
         }
     }
+
+    /// <summary>
+    /// Есть ли в собранном конфиге sing-box хотя бы один VPN-выход (помимо <c>direct</c>/<c>block</c>/<c>dns</c>);
+    /// <c>null</c> — файл конфига не существует или не прочитался.
+    /// </summary>
+    /// <remarks>
+    /// Отчёт NZ-7C5F6D (14.12): если подписка отдала только заглушку вроде «Limit of devices reached» (0.0.0.0:1),
+    /// в старом конфиге оставался один <c>direct</c> без группы выбора — <c>Doctor.TunnelNames</c> ложно винил
+    /// сторонний DNS-перехватчик, а сторож бесконечно писал «выход «» не ответил».
+    /// </remarks>
+    public static bool? TryHasProxyExits(string configPath) =>
+        ReadSnapshot(configPath)?.HasProxyExits;
+
+    /// <inheritdoc cref="TryHasProxyExits"/>
+    public static bool HasProxyExits(string configPath) =>
+        TryHasProxyExits(configPath) == true;
 
     /// <summary>Адреса серверов из конфига sing-box; не прочитался — пусто.</summary>
     /// <param name="first">
