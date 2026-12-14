@@ -318,6 +318,94 @@ public sealed class ProblemDetectorTests
         Assert.Null(ProblemDetector.FromEngineStartFailure("Не удалось запустить движки", msg));
     }
 
+    /// <summary>
+    /// В «Диагностике» одиночный Dead (RestartCount &lt; 2) во время короткого автоперезапуска
+    /// и внешний конфликт NZ-SB-TUN-ADDR-INUSE остаются красными строками, но не дёргают
+    /// предложение прислать отчёт (отчёт NZ-5CC0D7, 14.12).
+    /// </summary>
+    [Fact]
+    public void DoctorSupervisor_skips_report_on_single_dead_and_external_conflict_but_keeps_repeated_or_faulted()
+    {
+        var firstDead = Doctor.SupervisorServices(State(new ServiceState
+        {
+            Name = "winws2",
+            Health = ServiceHealth.Dead,
+            RestartCount = 0,
+            LastErrorCode = "NZ-WD-WFP-INUSE",
+            LastError = "фильтр занят",
+        }));
+        var single = Assert.Single(firstDead);
+        Assert.Equal(DoctorLevel.Bad, single.Level);
+        Assert.False(single.OfferReport);
+        Assert.Null(ProblemDetector.FromDoctor([new("Супервизор", firstDead)]));
+
+        var repeatedDead = Doctor.SupervisorServices(State(new ServiceState
+        {
+            Name = "winws2",
+            Health = ServiceHealth.Dead,
+            RestartCount = 2,
+            LastErrorCode = "NZ-WD-WFP-INUSE",
+            LastError = "фильтр занят",
+        }));
+        Assert.True(Assert.Single(repeatedDead).OfferReport);
+        Assert.NotNull(ProblemDetector.FromDoctor([new("Супервизор", repeatedDead)]));
+
+        var faulted = Doctor.SupervisorServices(State(new ServiceState
+        {
+            Name = "winws2",
+            Health = ServiceHealth.Faulted,
+            LastErrorCode = "NZ-WD-WFP-INUSE",
+            LastError = "фильтр занят",
+        }));
+        Assert.True(Assert.Single(faulted).OfferReport);
+
+        var happConflict = Doctor.SupervisorServices(State(new ServiceState
+        {
+            Name = NetZapret.Proxy.DnsEngine.ServiceName,
+            Health = ServiceHealth.Faulted,
+            LastErrorCode = "NZ-SB-TUN-ADDR-INUSE",
+            LastError = "set ipv4 address: The object already exists.",
+        }));
+        Assert.Equal(DoctorLevel.Bad, Assert.Single(happConflict).Level);
+        Assert.False(Assert.Single(happConflict).OfferReport);
+    }
+
+    /// <summary>
+    /// В «Десинке» с движком ради DNS (NeedsDnsEngine) туннеля нет: «Диагностика» должна
+    /// писать «движком, напрямую», а не «путь — через туннель» (отчёт NZ-2C3C98, 14.12).
+    /// </summary>
+    [Fact]
+    public void DoctorFormatEngineDnsSummary_describes_desync_dns_engine_without_tunnel()
+    {
+        var desyncDns = new NetZapret.Core.AppSettings
+        {
+            Mode = NetZapret.Core.Rules.OperatingMode.DesyncOnly,
+            DesyncEnabled = true,
+            TunnelEnabled = false,
+            DnsVia = NetZapret.Core.DnsRoute.Tunnel,
+            DnsServer = "8.8.4.4",
+            SpareDnsServer = "1.1.1.1",
+        };
+        var text = Doctor.FormatEngineDnsSummary(desyncDns);
+        Assert.Contains("движком, напрямую", text);
+        Assert.Contains("запасной", text);
+        Assert.DoesNotContain("через туннель", text);
+
+        var hybridTunnelDns = new NetZapret.Core.AppSettings
+        {
+            Mode = NetZapret.Core.Rules.OperatingMode.Selective,
+            DesyncEnabled = true,
+            TunnelEnabled = true,
+            WarpEnabled = true,
+            DnsVia = NetZapret.Core.DnsRoute.Tunnel,
+            DnsServer = "8.8.4.4",
+            SpareDnsServer = "1.1.1.1",
+        };
+        var hybridText = Doctor.FormatEngineDnsSummary(hybridTunnelDns);
+        Assert.Contains("путь — через туннель", hybridText);
+        Assert.DoesNotContain("запасной", hybridText);
+    }
+
     private static SupervisorState State(params ServiceState[] services) => new()
     {
         SupervisorProcessId = Environment.ProcessId,

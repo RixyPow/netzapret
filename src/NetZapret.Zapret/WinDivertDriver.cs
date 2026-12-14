@@ -343,8 +343,13 @@ public static class WinDivertDriver
     /// <summary>Процессы, которые держат драйвер: наш движок и движок Zapret GUI.</summary>
     public static IReadOnlyList<string> Users { get; } = ["winws2", "winws"];
 
-    /// <summary>Результат попытки выгрузить драйвер WinDivert.</summary>
-    public readonly record struct UnloadResult(bool Unloaded, string Message);
+    /// <summary>
+    /// Результат попытки выгрузить драйвер WinDivert.
+    /// <paramref name="AlreadyStopped"/> означает, что процессы winws не держат драйвер,
+    /// ошибок выгрузки не было и наш драйвер уже выгружен (<c>1060</c>/<c>1062</c>), а чужого нет
+    /// (отчёт NZ-5CC0D7, 14.12): можно подождать освобождения WFP и повторить запуск.
+    /// </summary>
+    public readonly record struct UnloadResult(bool Unloaded, string Message, bool AlreadyStopped = false);
 
     /// <summary>
     /// Выгружает драйвер, если им никто не пользуется.
@@ -378,6 +383,7 @@ public static class WinDivertDriver
         var stopped = new List<string>();
         var foreign = new List<string>();
         var errors = new List<string>();
+        bool oursAlreadyStopped = false;
 
         foreach (var name in ServiceNames)
         {
@@ -396,7 +402,9 @@ public static class WinDivertDriver
             // 1060 — службы нет, 1062 — уже остановлена: для нас это успех.
             if (code == 0)
                 stopped.Add(name);
-            else if (code is not (1060 or 1062))
+            else if (code is 1060 or 1062)
+                oursAlreadyStopped = true;
+            else
                 errors.Add($"Драйвер {name} не выгружен: sc stop вернул {code}. {output.Trim()}");
         }
 
@@ -409,7 +417,8 @@ public static class WinDivertDriver
             ? $"Драйвер перехвата выгружен ({string.Join(", ", stopped)}): файлы движка свободны."
             : "Драйвер перехвата не был загружен.") + others;
 
-        return new UnloadResult(stopped.Count > 0, message);
+        bool alreadyStopped = stopped.Count == 0 && (oursAlreadyStopped || foreign.Count == 0);
+        return new UnloadResult(stopped.Count > 0, message, alreadyStopped);
     }
 
     /// <summary>Путь драйвера службы из реестра (только чтение); <c>null</c> — службы нет.</summary>

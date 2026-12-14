@@ -3113,6 +3113,10 @@ public sealed class WinwsService : SupervisedService
     internal Func<CancellationToken, Task<Zapret.WinDivertDriver.UnloadResult>> UnloadDriverAsync { get; init; } =
         Zapret.WinDivertDriver.TryUnloadDetailedAsync;
 
+    /// <summary>Переопределение проверки Riot Vanguard для тестов.</summary>
+    internal Func<Core.Diagnostics.VanguardState> DetectVanguard { get; init; } =
+        Core.Diagnostics.VanguardScan.Detect;
+
     /// <summary>Пауза после выгрузки драйвера, чтобы BFE/WFP освободил callout.</summary>
     internal TimeSpan UnloadSettleDelay { get; init; } = TimeSpan.FromMilliseconds(800);
 
@@ -3257,13 +3261,21 @@ public sealed class WinwsService : SupervisedService
 
         Note(result.Message);
 
-        if (!result.Unloaded)
+        if (!result.Unloaded && !result.AlreadyStopped)
             return false;
 
-        _afterDriverReset = true;
+        // Пометку «драйвер выгружали» ставим только после реальной остановки Monkey:
+        // если служба уже успела выгрузиться сама (1060/1062, отчёт NZ-5CC0D7 14.12),
+        // даём подсистеме WFP чуть больше времени освободить прежний объект и один раз
+        // повторяем старт, не объявляя WFP залипшим навсегда на случай более долгой очистки.
+        if (result.Unloaded)
+            _afterDriverReset = true;
+        else
+            Note("драйвер уже выгружен — жду освобождения WFP и повторяю запуск");
 
-        if (UnloadSettleDelay > TimeSpan.Zero)
-            await Task.Delay(UnloadSettleDelay, cancellationToken).ConfigureAwait(false);
+        var settle = result.Unloaded ? UnloadSettleDelay : UnloadSettleDelay * 2;
+        if (settle > TimeSpan.Zero)
+            await Task.Delay(settle, cancellationToken).ConfigureAwait(false);
 
         return true;
     }
@@ -3294,7 +3306,7 @@ public sealed class WinwsService : SupervisedService
                 or NetZapret.Zapret.WinDivertDriver.ServiceMarkedForDelete
                 or NetZapret.Zapret.WinDivertDriver.FilterInUse
                 or NetZapret.Zapret.WinDivertDriver.FilterAlreadyExists)
-            ? Core.Diagnostics.VanguardScan.Detect()
+            ? DetectVanguard()
             : null;
 
         return EngineErrors.DiagnoseWinws(exitCode, fatal, nearby, driverPresent, vanguard, fromDriver, _afterDriverReset);

@@ -519,6 +519,7 @@ public sealed class EngineExitReasonTests
         var service = new WinwsService(cmdExe, ["/c", script], dir)
         {
             UnloadSettleDelay = TimeSpan.Zero,
+            DetectVanguard = () => new(false, null, false, false),
             UnloadDriverAsync = _ =>
             {
                 unloadCalls++;
@@ -562,5 +563,107 @@ public sealed class EngineExitReasonTests
         Assert.Equal("NZ-WFP-INUSE", finding.Code);
         Assert.Contains("0x8032000A", finding.Title);
         Assert.Contains("Перезагрузка", finding.Advice);
+    }
+
+    /// <summary>
+    /// При 0x80320009 (FWP_E_ALREADY_EXISTS) драйвер Monkey иногда уже успел выгрузиться сам
+    /// (sc stop вернул 1062, отчёт NZ-5CC0D7 14.12): надзор всё равно ждёт освобождения WFP
+    /// и один раз повторяет запуск внутри StartAsync, не сваливая winws2 в Dead.
+    /// </summary>
+    [Fact]
+    public async Task WinwsServiceRetriesOnceWhenDriverAlreadyStoppedOnWfpExists()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), $"nz-winws-already-stopped-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(dir);
+        var marker = Path.Combine(dir, "ok.flag");
+        var script = Path.Combine(dir, "fake-winws.cmd");
+        File.WriteAllText(script,
+            "@echo off\r\n"
+            + $"if exist \"{marker}\" (\r\n"
+            + "  echo windivert initialized. capture is started.\r\n"
+            + "  ping -n 30 127.0.0.1 >nul\r\n"
+            + "  exit /b 0\r\n"
+            + ") else (\r\n"
+            + "  echo windivert: error opening filter: An object with that GUID or LUID already exists. 1>&2\r\n"
+            + "  exit /b -2144206839\r\n"
+            + ")\r\n");
+
+        int unloadCalls = 0;
+        var cmdExe = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), "cmd.exe");
+        var service = new WinwsService(cmdExe, ["/c", script], dir)
+        {
+            UnloadSettleDelay = TimeSpan.Zero,
+            UnloadDriverAsync = _ =>
+            {
+                unloadCalls++;
+                File.WriteAllText(marker, "ok");
+                return Task.FromResult(new NetZapret.Zapret.WinDivertDriver.UnloadResult(
+                    Unloaded: false,
+                    Message: "Драйвер перехвата не был загружен.",
+                    AlreadyStopped: true));
+            },
+        };
+
+        try
+        {
+            bool started = await service.StartAsync(TimeSpan.FromSeconds(10), CancellationToken.None);
+            Assert.True(started, $"Ожидали успешный старт после паузы WFP, ошибка: {service.LastError}");
+            Assert.Equal(1, unloadCalls);
+            Assert.False(service.PermanentStartFailure);
+        }
+        finally
+        {
+            await service.StopAsync(CancellationToken.None);
+            service.Dispose();
+            try { Directory.Delete(dir, recursive: true); } catch { }
+        }
+    }
+
+    /// <summary>
+    /// Если после AlreadyStopped повтор внутри StartAsync тоже вернул 0x80320009,
+    /// PermanentStartFailure остаётся false: мы не выгружали Monkey, и обычный
+    /// перезапуск надзора через пару секунд всё ещё может поднять winws2.
+    /// </summary>
+    [Fact]
+    public async Task WinwsServiceAlreadyStoppedRetryFailureKeepsNonPermanent()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), $"nz-winws-already-stopped-fail-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(dir);
+        var script = Path.Combine(dir, "fake-winws.cmd");
+        File.WriteAllText(script,
+            "@echo off\r\n"
+            + "echo windivert: error opening filter: An object with that GUID or LUID already exists. 1>&2\r\n"
+            + "exit /b -2144206839\r\n");
+
+        int unloadCalls = 0;
+        var cmdExe = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), "cmd.exe");
+        var service = new WinwsService(cmdExe, ["/c", script], dir)
+        {
+            UnloadSettleDelay = TimeSpan.Zero,
+            DetectVanguard = () => new(false, null, false, false),
+            UnloadDriverAsync = _ =>
+            {
+                unloadCalls++;
+                return Task.FromResult(new NetZapret.Zapret.WinDivertDriver.UnloadResult(
+                    Unloaded: false,
+                    Message: "Драйвер перехвата не был загружен.",
+                    AlreadyStopped: true));
+            },
+        };
+
+        try
+        {
+            bool started = await service.StartAsync(TimeSpan.FromSeconds(5), CancellationToken.None);
+            Assert.False(started);
+            Assert.Equal(1, unloadCalls);
+            Assert.Equal("NZ-WD-WFP-INUSE", service.LastErrorCode);
+            Assert.False(service.PermanentStartFailure);
+        }
+        finally
+        {
+            await service.StopAsync(CancellationToken.None);
+            service.Dispose();
+            try { Directory.Delete(dir, recursive: true); } catch { }
+        }
     }
 }

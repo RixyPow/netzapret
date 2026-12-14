@@ -247,7 +247,7 @@ public static class ProblemDetector
             FromEngineState: true);
     }
 
-    private static bool IsExternalConflictCode(string? code) =>
+    internal static bool IsExternalConflictCode(string? code) =>
         string.Equals(code?.Trim(), "NZ-SB-TUN-ADDR-INUSE", StringComparison.OrdinalIgnoreCase);
 
     private static bool IsPrimaryService(ServiceState service) =>

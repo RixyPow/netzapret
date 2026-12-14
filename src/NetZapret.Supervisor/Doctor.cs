@@ -740,19 +740,38 @@ public static class Doctor
         return lines;
     }
 
+    internal static string FormatEngineDnsSummary(AppSettings settings)
+    {
+        if (settings.UseRouterDns)
+            return $"DNS роутера: {settings.RouterDnsAddress}:53, UDP напрямую через LAN.";
+
+        if (settings.DnsCryptActive is { } crypt)
+            return $"DNS движка: {DnsCrypt.Describe(crypt).Title} через dnscrypt-proxy, {DnsCrypt.Address}:{DnsCrypt.Port}.";
+
+        if (settings.ModDnsActive is { } modDns)
+            return $"DNS движка: {modDns.Name} (мод, {modDns.ProtocolLabel} {modDns.EndpointDisplay}).";
+
+        // В «Десинке» без туннеля движок ради DNS (NeedsDnsEngine) спрашивает
+        // выбранный резолвер напрямую по DoH и использует запасной (отчёт NZ-2C3C98, 14.12).
+        if (settings.NeedsDnsEngine)
+        {
+            return $"DNS движка: {settings.DnsServer}, движком, напрямую"
+                + (settings.SpareDnsServer is { } dnsSpare
+                    ? $", запасной — {DnsSpare.Describe(dnsSpare)}."
+                    : ".");
+        }
+
+        return $"DNS движка: {settings.DnsServer}, путь — {DnsRoutes.Word(settings.DnsVia)}"
+            + (settings.SpareDnsServer is { } spare && settings.DnsVia != DnsRoute.Tunnel
+                ? $", запасной — {DnsSpare.Describe(spare)}."
+                : ".");
+    }
+
     private static IReadOnlyList<DoctorCheck> Names(AppSettings settings, DoctorContext context)
     {
         var lines = new List<DoctorCheck>
         {
-            Ok(settings.UseRouterDns ? $"DNS роутера: {settings.RouterDnsAddress}:53, UDP напрямую через LAN."
-                : settings.DnsCryptActive is { } crypt
-                    ? $"DNS движка: {DnsCrypt.Describe(crypt).Title} через dnscrypt-proxy, {DnsCrypt.Address}:{DnsCrypt.Port}."
-                : settings.ModDnsActive is { } modDns
-                    ? $"DNS движка: {modDns.Name} (мод, {modDns.ProtocolLabel} {modDns.EndpointDisplay})."
-                    : $"DNS движка: {settings.DnsServer}, путь — {DnsRoutes.Word(settings.DnsVia)}"
-                      + (settings.SpareDnsServer is { } spare && settings.DnsVia != DnsRoute.Tunnel
-                          ? $", запасной — {DnsSpare.Describe(spare)}."
-                          : ".")),
+            Ok(FormatEngineDnsSummary(settings)),
         };
 
         if (EngineDns(context.SupervisorAlive ? context.State : null) is { } dns)
@@ -1135,9 +1154,19 @@ public static class Doctor
             return lines;
         }
 
-        foreach (var service in state!.Services)
+        lines.AddRange(SupervisorServices(state!));
+
+        return lines;
+    }
+
+    internal static IReadOnlyList<DoctorCheck> SupervisorServices(SupervisorState state)
+    {
+        var lines = new List<DoctorCheck>();
+
+        foreach (var service in state.Services)
         {
             var code = service.LastErrorCode is { Length: > 0 } c ? $"[{c}] " : string.Empty;
+            bool externalConflict = ProblemDetector.IsExternalConflictCode(service.LastErrorCode);
 
             lines.Add(service.Health switch
             {
@@ -1149,16 +1178,27 @@ public static class Doctor
                 ServiceHealth.Degraded => Warn(service.LastError is { Length: > 0 } err
                     ? $"{service.Name}: {code}{err}"
                     : $"{service.Name}: запущен, но не отвечает."),
-                ServiceHealth.Dead => Bad(service.LastError is { Length: > 0 } died
-                    ? $"{service.Name}: процесс умер — {code}{died}"
-                    : $"{service.Name}: процесс умер."),
+
+                // Одиночный сбой супервизор сам перезапустит через пару секунд —
+                // красную строку оставляем, но всплывающий отчёт предлагаем только
+                // при повторных падениях, как в ProblemDetector.DetectFromState
+                // (отчёт NZ-5CC0D7, 14.12).
+                ServiceHealth.Dead => new DoctorCheck(
+                    service.LastError is { Length: > 0 } died
+                        ? $"{service.Name}: процесс умер — {code}{died}"
+                        : $"{service.Name}: процесс умер.",
+                    DoctorLevel.Bad,
+                    OfferReport: service.RestartCount >= 2 && !externalConflict),
 
                 // Попытки исчерпаны — поломка, и с причиной: до 22.10 здесь было
                 // «остановлен» оговоркой, а winws2 из обсуждения №33 шесть раз
                 // подряд падал с кодом 433, и «Диагностика» об этом молчала.
-                ServiceHealth.Faulted => Bad(service.LastError is { Length: > 0 } last
-                    ? $"{service.Name}: не поднимается — {code}{last}"
-                    : $"{service.Name}: не поднимается, попытки перезапуска исчерпаны."),
+                ServiceHealth.Faulted => new DoctorCheck(
+                    service.LastError is { Length: > 0 } last
+                        ? $"{service.Name}: не поднимается — {code}{last}"
+                        : $"{service.Name}: не поднимается, попытки перезапуска исчерпаны.",
+                    DoctorLevel.Bad,
+                    OfferReport: !externalConflict),
                 _ => Warn($"{service.Name}: остановлен."),
             });
         }
