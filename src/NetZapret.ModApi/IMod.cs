@@ -230,4 +230,10 @@ public interface IModContext
     void SetNeedsDnsEngine(bool required)
     {
     }
+
+    /// <summary>
+    /// Возвращает HTTP-прокси работающего туннеля (<c>health-in</c>), если туннель активен,
+    /// либо <c>null</c> — для резервного скачивания списков при недоступности прямой сети.
+    /// </summary>
+    System.Net.IWebProxy? GetTunnelProxy() => null;
 }

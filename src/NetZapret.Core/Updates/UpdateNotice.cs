@@ -33,13 +33,22 @@ public static class UpdateNotice
     /// <summary>Нашлось или пропало обновление. Зовётся не из окна — переходить в его поток самим.</summary>
     public static event Action? Changed;
 
-    /// <summary>Спрашивает GitHub, если это разрешено настройками.</summary>
-    public static async Task CheckAsync(AppSettings settings, CancellationToken cancellationToken)
+    /// <summary>
+    /// Спрашивает GitHub, если это разрешено настройками; при недоступности прямой сети
+    /// повторяет через работающий туннель (<paramref name="tunnelProvider"/>).
+    /// </summary>
+    /// <returns>Найденный выпуск с GitHub (даже если он не новее), либо <c>null</c>, если проверка выключена или сеть не ответила.</returns>
+    public static async Task<ReleaseInfo?> CheckAsync(
+        AppSettings settings,
+        CancellationToken cancellationToken,
+        Func<System.Net.IWebProxy?>? tunnelProvider = null)
     {
         if (!settings.CheckForUpdates)
-            return;
+            return null;
 
-        Remember(await UpdateCheck.LatestAsync(cancellationToken));
+        var release = await UpdateCheck.LatestAsync(cancellationToken, tunnelProvider).ConfigureAwait(false);
+        Remember(release);
+        return release;
     }
 
     /// <summary>

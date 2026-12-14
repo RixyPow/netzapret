@@ -173,7 +173,7 @@ public partial class UpdatePanel : UserControl
     {
         try
         {
-            var release = await UpdateCheck.LatestAsync(cancellationToken);
+            var release = await UpdateCheck.LatestAsync(cancellationToken, UpdateRun.TunnelForDownload);
 
             UpdateNotice.Remember(release);
 

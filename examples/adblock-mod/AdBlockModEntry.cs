@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.IO;
+using System.Net;
 using System.Net.Http;
 using System.Runtime.CompilerServices;
 using System.Text.Json;
@@ -196,6 +197,35 @@ public sealed class AdBlockModEntry : IMod
     }
 
     public FrameworkElement CreateSettingsView() => BuildView();
+
+    // Изолированный метод с NoInlining нужен для обратной совместимости с NetZapret 1.7–1.11.0,
+    // где метода GetTunnelProxy ещё нет в IModContext.
+    private IWebProxy? TryGetTunnelProxy()
+    {
+        var context = _context;
+        if (context is null)
+            return null;
+
+        try
+        {
+            return GetTunnelProxyCore(context);
+        }
+        catch (MissingMethodException)
+        {
+            return null;
+        }
+        catch (TypeLoadException)
+        {
+            return null;
+        }
+        catch (Exception)
+        {
+            return null;
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static IWebProxy? GetTunnelProxyCore(IModContext context) => context.GetTunnelProxy();
 
     // Изолированный метод с NoInlining нужен для обратной совместимости с NetZapret 1.7.1,
     // где RegisterAutomationAction ещё нет в IModContext.
@@ -602,7 +632,7 @@ public sealed class AdBlockModEntry : IMod
             NotifyUi();
 
             var (fetchedSettings, _, _, summary, preParsed) = await _compiler
-                .FetchSourcesAsync(_context.Mod.DataDirectory, _settings, _http, _context.Log, token)
+                .FetchSourcesAsync(_context.Mod.DataDirectory, _settings, _http, _context.Log, token, TryGetTunnelProxy)
                 .ConfigureAwait(false);
 
             if (_disposed || token.IsCancellationRequested)

@@ -1,6 +1,8 @@
 using System.IO.Compression;
+using System.Net;
 using System.Security.Cryptography;
 using System.Text;
+using NetZapret.Core.Updates;
 
 namespace NetZapret.Core.Mods;
 
@@ -85,18 +87,33 @@ public static class ModInstaller
         return Convert.ToHexString(hash).ToLowerInvariant();
     }
 
-    private static readonly HttpClient SharedHttp = new(new SocketsHttpHandler
+    private static readonly HttpClient SharedHttp = CreateHttpClient(proxy: null);
+
+    private static HttpClient CreateHttpClient(IWebProxy? proxy)
     {
-        PooledConnectionLifetime = TimeSpan.FromMinutes(5),
-    })
-    {
-        Timeout = TimeSpan.FromMinutes(3),
-    };
+        var handler = new SocketsHttpHandler
+        {
+            PooledConnectionLifetime = TimeSpan.FromMinutes(5),
+        };
+
+        if (proxy is not null)
+        {
+            handler.Proxy = proxy;
+            handler.UseProxy = true;
+        }
+
+        return new HttpClient(handler)
+        {
+            Timeout = TimeSpan.FromMinutes(3),
+        };
+    }
 
     /// <summary>
-    /// Скачивает одобренный мод из каталога, сверяет SHA-256 архива и ставит его.
+    /// Скачивает одобренный мод из каталога (с автоматическим переходом на зеркала,
+    /// jsDelivr и работающий туннель <paramref name="tunnelProvider"/>), сверяет SHA-256
+    /// архива и ставит его.
     /// </summary>
-    public static async Task<ModInstallResult> InstallFromCatalogAsync(
+    public static Task<ModInstallResult> InstallFromCatalogAsync(
         CatalogMod mod,
         bool isCurrentlyLoaded,
         IProgress<double>? progress,
@@ -104,7 +121,33 @@ public static class ModInstaller
         string? modsDirectory = null,
         string? statePath = null,
         string? stagingRoot = null,
-        HttpClient? httpClient = null)
+        HttpClient? httpClient = null,
+        Func<IWebProxy?>? tunnelProvider = null) =>
+        InstallFromCatalogCoreAsync(
+            mod,
+            isCurrentlyLoaded,
+            progress,
+            cancellationToken,
+            modsDirectory,
+            statePath,
+            stagingRoot,
+            clientFactory: proxy => proxy is null ? (httpClient ?? SharedHttp) : CreateHttpClient(proxy),
+            ownsClient: proxy => proxy is not null,
+            enforceHttpsRedirect: httpClient is null,
+            tunnelProvider: httpClient is null ? tunnelProvider : null);
+
+    internal static async Task<ModInstallResult> InstallFromCatalogCoreAsync(
+        CatalogMod mod,
+        bool isCurrentlyLoaded,
+        IProgress<double>? progress,
+        CancellationToken cancellationToken,
+        string? modsDirectory,
+        string? statePath,
+        string? stagingRoot,
+        Func<IWebProxy?, HttpClient> clientFactory,
+        Func<IWebProxy?, bool> ownsClient,
+        bool enforceHttpsRedirect,
+        Func<IWebProxy?>? tunnelProvider)
     {
         var safeUrl = ModManifest.SafeHttpsUrl(mod.DownloadUrl);
 
@@ -116,85 +159,68 @@ public static class ModInstaller
         if (expectedSha is null)
             return ModInstallResult.Fail("В записи каталога отсутствует корректная контрольная сумма SHA-256.");
 
+        var candidates = BuildDownloadCandidates(safeUrl, mod.MirrorUrls);
+
         var stageBase = Path.GetFullPath(stagingRoot ?? StagingRoot);
         Directory.CreateDirectory(stageBase);
         var tempZip = Path.Combine(stageBase, $"download-{mod.Id}-{Guid.NewGuid():N}.zip");
 
         try
         {
-            var client = httpClient ?? SharedHttp;
+            string? lastError = null;
+            bool shaMismatchSeen = false;
 
-            using var request = new HttpRequestMessage(HttpMethod.Get, safeUrl);
-            request.Headers.TryAddWithoutValidation("User-Agent", "NetZapret");
+            // Фаза 1 — напрямую (оригинал -> mirrorUrls -> jsDelivr).
+            var (directOk, directErr, directShaErr) = await TryDownloadCandidatesAsync(
+                candidates,
+                mod,
+                expectedSha,
+                tempZip,
+                proxy: null,
+                clientFactory,
+                ownsClient,
+                enforceHttpsRedirect,
+                progress,
+                cancellationToken).ConfigureAwait(false);
 
-            using var response = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken)
-                .ConfigureAwait(false);
-            response.EnsureSuccessStatusCode();
-
-            // Защита от редиректа HTTPS -> HTTP на незащищённый канал.
-            if (httpClient is null
-                && response.RequestMessage?.RequestUri is { } finalUri
-                && !string.Equals(finalUri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase))
+            if (!directOk)
             {
-                return ModInstallResult.Fail("Сервер перенаправил скачивание на незащищённый адрес (не HTTPS).");
-            }
+                lastError = directErr;
+                shaMismatchSeen |= directShaErr;
 
-            var contentLength = response.Content.Headers.ContentLength ?? (mod.Size > 0 ? mod.Size : -1);
-
-            if (contentLength > MaxArchiveBytes)
-                return ModInstallResult.Fail("Архив мода превышает допустимый размер (64 МБ).");
-
-            using var hasher = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
-
-            await using (var source = await response.Content.ReadAsStreamAsync(cancellationToken).ConfigureAwait(false))
-            await using (var destination = new FileStream(tempZip, FileMode.Create, FileAccess.Write, FileShare.None))
-            {
-                var buffer = new byte[65536];
-                long total = 0;
-                double lastReported = -1;
-                long lastReportedAt = 0;
-
-                while (true)
+                // Фаза 2 — через работающий туннель health-in.
+                var tunnel = UpdateCheck.SafeResolveTunnel(tunnelProvider);
+                if (tunnel is not null)
                 {
-                    int read = await source.ReadAsync(buffer, cancellationToken).ConfigureAwait(false);
+                    var (tunnelOk, tunnelErr, tunnelShaErr) = await TryDownloadCandidatesAsync(
+                        candidates,
+                        mod,
+                        expectedSha,
+                        tempZip,
+                        tunnel,
+                        clientFactory,
+                        ownsClient,
+                        enforceHttpsRedirect,
+                        progress,
+                        cancellationToken).ConfigureAwait(false);
 
-                    if (read == 0)
-                        break;
-
-                    total += read;
-
-                    if (total > MaxArchiveBytes)
-                        return ModInstallResult.Fail("Архив мода превышает допустимый размер (64 МБ).");
-
-                    hasher.AppendData(buffer, 0, read);
-                    await destination.WriteAsync(buffer.AsMemory(0, read), cancellationToken).ConfigureAwait(false);
-
-                    if (contentLength > 0 && progress is not null)
+                    if (tunnelOk)
                     {
-                        double share = Math.Clamp((double)total / contentLength, 0, 1);
-                        long tick = Environment.TickCount64;
-
-                        // Прогресс идёт в поток окна: слать по каждому 64 КБ куску
-                        // незачем — достаточно шага в полпроцента или раз в 100 мс.
-                        if (share >= 1 || share - lastReported >= 0.005 || tick - lastReportedAt >= 100)
-                        {
-                            lastReported = share;
-                            lastReportedAt = tick;
-                            progress.Report(share);
-                        }
+                        directOk = true;
+                    }
+                    else
+                    {
+                        lastError = tunnelErr ?? lastError;
+                        shaMismatchSeen |= tunnelShaErr;
                     }
                 }
-
-                if (contentLength > 0 && progress is not null && lastReported < 1)
-                    progress.Report(1);
             }
 
-            var actualSha = Convert.ToHexString(hasher.GetHashAndReset()).ToLowerInvariant();
-
-            if (!string.Equals(actualSha, expectedSha, StringComparison.OrdinalIgnoreCase))
+            if (!directOk)
             {
-                return ModInstallResult.Fail(
-                    "Контрольная сумма SHA-256 скачанного архива не совпала с каталогом. Установка отменена.");
+                return shaMismatchSeen
+                    ? ModInstallResult.Fail("Контрольная сумма SHA-256 скачанного архива не совпала с каталогом. Установка отменена.")
+                    : ModInstallResult.Fail(lastError ?? "Не удалось скачать мод.");
             }
 
             return InstallFromArchive(
@@ -207,7 +233,7 @@ public static class ModInstaller
                 statePath: statePath,
                 stagingRoot: stageBase);
         }
-        catch (OperationCanceledException)
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
             throw;
         }
@@ -218,6 +244,155 @@ public static class ModInstaller
         finally
         {
             TryDeleteFile(tempZip);
+        }
+    }
+
+    internal static IReadOnlyList<string> BuildDownloadCandidates(string primaryHttpsUrl, IReadOnlyList<string>? mirrorUrls)
+    {
+        var list = new List<string> { primaryHttpsUrl };
+
+        if (mirrorUrls is not null)
+        {
+            foreach (var raw in mirrorUrls)
+            {
+                if (ModManifest.SafeHttpsUrl(raw) is { } safe
+                    && !list.Contains(safe, StringComparer.OrdinalIgnoreCase))
+                {
+                    list.Add(safe);
+                }
+            }
+        }
+
+        if (ModsCatalog.TryBuildJsDelivrMirror(primaryHttpsUrl) is { } jsDelivr
+            && !list.Contains(jsDelivr, StringComparer.OrdinalIgnoreCase))
+        {
+            list.Add(jsDelivr);
+        }
+
+        return list;
+    }
+
+    private static async Task<(bool Ok, string? Error, bool ShaMismatch)> TryDownloadCandidatesAsync(
+        IReadOnlyList<string> candidates,
+        CatalogMod mod,
+        string expectedSha,
+        string tempZip,
+        IWebProxy? proxy,
+        Func<IWebProxy?, HttpClient> clientFactory,
+        Func<IWebProxy?, bool> ownsClient,
+        bool enforceHttpsRedirect,
+        IProgress<double>? progress,
+        CancellationToken cancellationToken)
+    {
+        var client = clientFactory(proxy);
+        bool dispose = ownsClient(proxy);
+        string? lastError = null;
+        bool shaMismatch = false;
+
+        try
+        {
+            foreach (var candidateUrl in candidates)
+            {
+                try
+                {
+                    using var request = new HttpRequestMessage(HttpMethod.Get, candidateUrl);
+                    request.Headers.TryAddWithoutValidation("User-Agent", "NetZapret");
+
+                    using var response = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken)
+                        .ConfigureAwait(false);
+                    response.EnsureSuccessStatusCode();
+
+                    // Защита от редиректа HTTPS -> HTTP на незащищённый канал.
+                    if (enforceHttpsRedirect
+                        && response.RequestMessage?.RequestUri is { } finalUri
+                        && !string.Equals(finalUri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase))
+                    {
+                        lastError = "Сервер перенаправил скачивание на незащищённый адрес (не HTTPS).";
+                        continue;
+                    }
+
+                    var contentLength = response.Content.Headers.ContentLength ?? (mod.Size > 0 ? mod.Size : -1);
+
+                    if (contentLength > MaxArchiveBytes)
+                    {
+                        lastError = "Архив мода превышает допустимый размер (64 МБ).";
+                        continue;
+                    }
+
+                    using var hasher = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+
+                    await using (var source = await response.Content.ReadAsStreamAsync(cancellationToken).ConfigureAwait(false))
+                    await using (var destination = new FileStream(tempZip, FileMode.Create, FileAccess.Write, FileShare.None))
+                    {
+                        var buffer = new byte[65536];
+                        long total = 0;
+                        double lastReported = -1;
+                        long lastReportedAt = 0;
+
+                        while (true)
+                        {
+                            int read = await source.ReadAsync(buffer, cancellationToken).ConfigureAwait(false);
+
+                            if (read == 0)
+                                break;
+
+                            total += read;
+
+                            if (total > MaxArchiveBytes)
+                                throw new InvalidOperationException("Архив мода превышает допустимый размер (64 МБ).");
+
+                            hasher.AppendData(buffer, 0, read);
+                            await destination.WriteAsync(buffer.AsMemory(0, read), cancellationToken).ConfigureAwait(false);
+
+                            if (contentLength > 0 && progress is not null)
+                            {
+                                double share = Math.Clamp((double)total / contentLength, 0, 1);
+                                long tick = Environment.TickCount64;
+
+                                // Прогресс идёт в поток окна: слать по каждому 64 КБ куску
+                                // незачем — достаточно шага в полпроцента или раз в 100 мс.
+                                if (share >= 1 || share - lastReported >= 0.005 || tick - lastReportedAt >= 100)
+                                {
+                                    lastReported = share;
+                                    lastReportedAt = tick;
+                                    progress.Report(share);
+                                }
+                            }
+                        }
+
+                        if (contentLength > 0 && progress is not null && lastReported < 1)
+                            progress.Report(1);
+                    }
+
+                    var actualSha = Convert.ToHexString(hasher.GetHashAndReset()).ToLowerInvariant();
+
+                    if (!string.Equals(actualSha, expectedSha, StringComparison.OrdinalIgnoreCase))
+                    {
+                        shaMismatch = true;
+                        lastError = "Контрольная сумма SHA-256 скачанного архива не совпала с каталогом. Установка отменена.";
+                        TryDeleteFile(tempZip);
+                        continue;
+                    }
+
+                    return (true, null, false);
+                }
+                catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+                {
+                    throw;
+                }
+                catch (Exception ex)
+                {
+                    lastError = "Не удалось скачать мод: " + ex.GetBaseException().Message;
+                    TryDeleteFile(tempZip);
+                }
+            }
+
+            return (false, lastError, shaMismatch);
+        }
+        finally
+        {
+            if (dispose)
+                client.Dispose();
         }
     }
 

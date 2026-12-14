@@ -1,6 +1,8 @@
 using System.Diagnostics;
 using System.IO;
 using System.IO.Compression;
+using System.Net;
+using System.Net.Http;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json.Nodes;
@@ -295,7 +297,7 @@ public sealed class AdBlockModTests
         try
         {
             var root = FindRepoRoot();
-            var archivePath = Path.Combine(root, "docs", "mods", "adblock-1.0.7.nzmod");
+            var archivePath = Path.Combine(root, "docs", "mods", "adblock-1.0.8.nzmod");
             Assert.True(File.Exists(archivePath), $"Не найден архив мода: {archivePath}");
 
             var modsDir = Path.Combine(temp, "mods");
@@ -413,7 +415,7 @@ public sealed class AdBlockModTests
     {
         var root = FindRepoRoot();
         var catalogPath = Path.Combine(root, "mods", "catalog.json");
-        var archivePath = Path.Combine(root, "docs", "mods", "adblock-1.0.7.nzmod");
+        var archivePath = Path.Combine(root, "docs", "mods", "adblock-1.0.8.nzmod");
 
         Assert.True(File.Exists(catalogPath));
         Assert.True(File.Exists(archivePath));
@@ -421,7 +423,7 @@ public sealed class AdBlockModTests
         var mods = ModsCatalog.Parse(File.ReadAllText(catalogPath, Encoding.UTF8));
         var adblock = Assert.Single(mods, m => m.Id == "adblock");
 
-        Assert.Equal("1.0.7", adblock.Version);
+        Assert.Equal("1.0.8", adblock.Version);
         Assert.Equal(ModTrust.Official, adblock.Trust);
         Assert.Equal(ModManifest.CurrentApiVersion, adblock.ApiVersion);
         Assert.Equal("\uEA18", adblock.Icon);
@@ -585,7 +587,7 @@ public sealed class AdBlockModTests
         try
         {
             var root = FindRepoRoot();
-            var archivePath = Path.Combine(root, "docs", "mods", "adblock-1.0.7.nzmod");
+            var archivePath = Path.Combine(root, "docs", "mods", "adblock-1.0.8.nzmod");
             Assert.True(File.Exists(archivePath), $"Не найден архив мода: {archivePath}");
 
             var modsDir = Path.Combine(temp, "mods");
@@ -670,6 +672,70 @@ public sealed class AdBlockModTests
         var stderr = proc.StandardError.ReadToEnd();
         Assert.True(proc.WaitForExit(15_000), "sing-box check не завершился за 15 с.");
         Assert.True(proc.ExitCode == 0, $"sing-box check вернул {proc.ExitCode}: {stdout} {stderr}");
+    }
+
+    [Fact]
+    public async Task Compiler_FetchSourcesFallsBackToJsDelivrMirror()
+    {
+        var temp = CreateTempDir();
+        try
+        {
+            var settings = new AdBlockSettings
+            {
+                Enabled = true,
+                Sources =
+                [
+                    new AdBlockSource
+                    {
+                        Id = "oisd-small",
+                        Name = "OISD Small",
+                        Url = "https://raw.githubusercontent.com/sjhgvr/oisd/main/domainswild2_small.txt",
+                        Enabled = true,
+                        BuiltIn = true,
+                    },
+                ],
+            }.Normalize();
+
+            // Normalize обязан подставить встроенные резервные URL для старых settings.json без FallbackUrls.
+            Assert.NotNull(settings.Sources[0].FallbackUrls);
+            Assert.Contains(settings.Sources[0].FallbackUrls!, u => u.Contains("cdn.jsdelivr.net", StringComparison.OrdinalIgnoreCase));
+
+            var requested = new List<string>();
+            using var http = new HttpClient(new StubHttpHandler(req =>
+            {
+                requested.Add(req.RequestUri!.AbsoluteUri);
+                if (req.RequestUri!.Host == "cdn.jsdelivr.net")
+                {
+                    return new HttpResponseMessage(HttpStatusCode.OK)
+                    {
+                        Content = new StringContent("||ads.example.net^\n", Encoding.UTF8),
+                    };
+                }
+
+                throw new HttpRequestException("raw.githubusercontent.com blocked");
+            }));
+
+            var compiler = new AdBlockCompiler();
+            var (updated, succeeded, failed, _, preParsed) = await compiler.FetchSourcesAsync(temp, settings, http);
+
+            Assert.Equal(1, succeeded);
+            Assert.Equal(0, failed);
+            Assert.Null(updated.Sources[0].LastError);
+            Assert.Contains("ads.example.net", preParsed["oisd-small"].Blocked);
+            Assert.True(requested.Count >= 2);
+            Assert.Contains(requested, u => u.StartsWith("https://raw.githubusercontent.com/", StringComparison.OrdinalIgnoreCase));
+            Assert.Contains(requested, u => u.StartsWith("https://cdn.jsdelivr.net/", StringComparison.OrdinalIgnoreCase));
+        }
+        finally
+        {
+            TryDelete(temp);
+        }
+    }
+
+    private sealed class StubHttpHandler(Func<HttpRequestMessage, HttpResponseMessage> respond) : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) =>
+            Task.FromResult(respond(request));
     }
 
     private static string FindRepoRoot()

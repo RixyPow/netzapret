@@ -1,3 +1,5 @@
+using System.Net;
+using System.Text;
 using NetZapret.Core.Updates;
 using Xunit;
 
@@ -114,6 +116,143 @@ public class UpdateCheckTests
         Assert.All(
             UpdateInstaller.Preserved,
             path => Assert.Equal("config", Path.GetDirectoryName(path)));
+    }
+
+    [Fact]
+    public async Task LatestFallsBackToRedirectWhenApiFails()
+    {
+        var expectedSha = new string('c', 64);
+
+        using var handler = new RouteStubHandler(req =>
+        {
+            var url = req.RequestUri!.AbsoluteUri;
+            if (url.Contains("api.github.com", StringComparison.OrdinalIgnoreCase))
+                return new HttpResponseMessage(HttpStatusCode.Forbidden);
+
+            if (url.EndsWith("/releases/latest", StringComparison.OrdinalIgnoreCase))
+            {
+                var resp = new HttpResponseMessage(HttpStatusCode.Redirect);
+                resp.Headers.Location = new Uri("https://github.com/RixyPow/netzapret/releases/tag/v1.12.0");
+                return resp;
+            }
+
+            if (url.EndsWith("/releases/tag/v1.12.0", StringComparison.OrdinalIgnoreCase))
+            {
+                return new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new StringContent($"NetZapret-1.12.0.zip   {expectedSha}", Encoding.UTF8),
+                };
+            }
+
+            return new HttpResponseMessage(HttpStatusCode.NotFound);
+        });
+
+        using var client = new HttpClient(handler);
+        var release = await UpdateCheck.LatestCoreAsync(
+            (_, _) => client,
+            ownsClient: _ => false,
+            tunnelProvider: null,
+            CancellationToken.None);
+
+        Assert.NotNull(release);
+        Assert.Equal("1.12.0", release.Version);
+        Assert.Equal("v1.12.0", release.Tag);
+        Assert.Equal("https://github.com/RixyPow/netzapret/releases/download/v1.12.0/NetZapret-1.12.0.zip", release.ArchiveUrl);
+        Assert.Equal(expectedSha, release.ArchiveSha256);
+    }
+
+    [Fact]
+    public async Task LatestFallsBackToTunnelWhenDirectFails()
+    {
+        var apiJson = """
+        {
+          "tag_name": "v1.12.1",
+          "body": "Примечания",
+          "assets": [
+            {
+              "name": "NetZapret-1.12.1.zip",
+              "size": 123456,
+              "digest": "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+              "browser_download_url": "https://github.com/RixyPow/netzapret/releases/download/v1.12.1/NetZapret-1.12.1.zip"
+            }
+          ]
+        }
+        """;
+
+        using var directClient = new HttpClient(new RouteStubHandler(_ => throw new HttpRequestException("blocked")));
+        using var tunnelClient = new HttpClient(new RouteStubHandler(_ => new HttpResponseMessage(HttpStatusCode.OK)
+        {
+            Content = new StringContent(apiJson, Encoding.UTF8, "application/json"),
+        }));
+
+        bool tunnelRequested = false;
+        var release = await UpdateCheck.LatestCoreAsync(
+            (proxy, _) => proxy is null ? directClient : tunnelClient,
+            ownsClient: _ => false,
+            tunnelProvider: () =>
+            {
+                tunnelRequested = true;
+                return new WebProxy("http://127.0.0.1:10808");
+            },
+            CancellationToken.None);
+
+        Assert.True(tunnelRequested);
+        Assert.NotNull(release);
+        Assert.Equal("1.12.1", release.Version);
+        Assert.Equal(123456, release.ArchiveSize);
+    }
+
+    [Fact]
+    public async Task ReleasesAndStatsFallBackToTunnelWhenDirectFails()
+    {
+        var releasesJson = """
+        [
+          {
+            "tag_name": "v1.11.0",
+            "draft": false,
+            "prerelease": false,
+            "assets": [
+              {
+                "name": "NetZapret-1.11.0.zip",
+                "size": 1000,
+                "download_count": 42,
+                "browser_download_url": "https://github.com/RixyPow/netzapret/releases/download/v1.11.0/NetZapret-1.11.0.zip"
+              }
+            ]
+          }
+        ]
+        """;
+
+        using var directClient = new HttpClient(new RouteStubHandler(_ => throw new HttpRequestException("blocked")));
+        using var tunnelClient = new HttpClient(new RouteStubHandler(_ => new HttpResponseMessage(HttpStatusCode.OK)
+        {
+            Content = new StringContent(releasesJson, Encoding.UTF8, "application/json"),
+        }));
+
+        Func<IWebProxy?> tunnel = () => new WebProxy("http://127.0.0.1:10808");
+
+        var releases = await UpdateCheck.ReleasesCoreAsync(
+            proxy => proxy is null ? directClient : tunnelClient,
+            ownsClient: _ => false,
+            tunnel,
+            CancellationToken.None);
+
+        Assert.Single(releases);
+        Assert.Equal("1.11.0", releases[0].Version);
+
+        var total = await DownloadStats.TotalCoreAsync(
+            proxy => proxy is null ? directClient : tunnelClient,
+            ownsClient: _ => false,
+            tunnel,
+            CancellationToken.None);
+
+        Assert.Equal(42, total);
+    }
+
+    private sealed class RouteStubHandler(Func<HttpRequestMessage, HttpResponseMessage> respond) : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) =>
+            Task.FromResult(respond(request));
     }
 }
 

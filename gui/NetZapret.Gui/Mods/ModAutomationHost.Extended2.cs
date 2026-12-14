@@ -828,8 +828,8 @@ internal sealed partial class ModAutomationHost
     public async Task<ModUpdatesStatus> CheckUpdatesAndCatalogAsync(CancellationToken cancellationToken = default)
     {
         var current = UpdateCheck.Current;
-        var releaseTask = UpdateCheck.LatestAsync(cancellationToken);
-        var catalogTask = ModsCatalog.FetchAsync(cancellationToken);
+        var releaseTask = UpdateCheck.LatestAsync(cancellationToken, UpdateRun.TunnelForDownload);
+        var catalogTask = ModsCatalog.FetchAsync(cancellationToken, tunnelProvider: UpdateRun.TunnelForDownload);
 
         await Task.WhenAll(releaseTask, catalogTask).ConfigureAwait(false);
 
@@ -878,7 +878,7 @@ internal sealed partial class ModAutomationHost
             return new ModActionResult(false, "Не указан id мода для установки из каталога.");
 
         var id = modId.Trim();
-        var catalog = await ModsCatalog.FetchAsync(cancellationToken).ConfigureAwait(false);
+        var catalog = await ModsCatalog.FetchAsync(cancellationToken, tunnelProvider: UpdateRun.TunnelForDownload).ConfigureAwait(false);
         var mod = catalog.Mods.FirstOrDefault(m => string.Equals(m.Id, id, StringComparison.OrdinalIgnoreCase));
         if (mod is null)
             return new ModActionResult(false, $"Мод «{id}» не найден в официальном каталоге модов.");

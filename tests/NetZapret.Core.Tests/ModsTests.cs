@@ -258,6 +258,112 @@ public sealed class ModsTests : IDisposable
         Assert.Equal(ModTrust.Official, state.TrustOf("net-mod", ok.EntrySha256));
     }
 
+    [Theory]
+    [InlineData(
+        "https://raw.githubusercontent.com/RixyPow/netzapret/master/mods/catalog.json",
+        "https://cdn.jsdelivr.net/gh/RixyPow/netzapret@master/mods/catalog.json")]
+    [InlineData(
+        "https://raw.githubusercontent.com/RixyPow/netzapret/refs/heads/master/docs/mods/adblock-1.0.8.nzmod",
+        "https://cdn.jsdelivr.net/gh/RixyPow/netzapret@master/docs/mods/adblock-1.0.8.nzmod")]
+    [InlineData(
+        "https://raw.githubusercontent.com/owner/repo/refs/tags/v1.0.0/file.txt",
+        "https://cdn.jsdelivr.net/gh/owner/repo@v1.0.0/file.txt")]
+    [InlineData("https://example.com/mods/catalog.json", null)]
+    public void BuildsJsDelivrMirrorForRawGitHubUrls(string raw, string? expected)
+    {
+        Assert.Equal(expected, ModsCatalog.TryBuildJsDelivrMirror(raw));
+    }
+
+    [Fact]
+    public async Task CatalogAndInstallerFallBackToJsDelivrAndTunnel()
+    {
+        var modsDir = Path.Combine(_root, "mods");
+        var statePath = Path.Combine(_root, "config", "mods.json");
+        var staging = Path.Combine(_root, "runtime", "staging");
+        var cache = Path.Combine(_root, "runtime", "mods-catalog.json");
+        var local = Path.Combine(_root, "mods", "catalog.json");
+
+        var zipPath = CreateModZip("cdn.nzmod", "cdn-mod", "1.0.0", "Cdn.dll", "cdn-bytes");
+        var zipBytes = File.ReadAllBytes(zipPath);
+        var realSha = ModInstaller.Sha256File(zipPath);
+
+        var catalogJson = $$"""
+        {
+          "format": 1,
+          "mods": [
+            {
+              "id": "cdn-mod",
+              "name": "CDN Мод",
+              "author": "RixyPow",
+              "trust": "official",
+              "version": "1.0.0",
+              "apiVersion": 1,
+              "downloadUrl": "https://raw.githubusercontent.com/RixyPow/netzapret/master/docs/mods/cdn-mod.nzmod",
+              "mirrorUrls": ["http://insecure.example/a.nzmod", "https://mirror.example.org/cdn-mod.nzmod"],
+              "sha256": "{{realSha}}"
+            }
+          ]
+        }
+        """;
+
+        // 1. raw.githubusercontent.com заблокирован, но jsDelivr отвечает напрямую.
+        using (var jsDelivrHttp = new HttpClient(new StubHandler(req =>
+        {
+            if (req.RequestUri!.Host == "cdn.jsdelivr.net")
+            {
+                return new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new StringContent(catalogJson, Encoding.UTF8, "application/json"),
+                };
+            }
+
+            throw new HttpRequestException("raw blocked");
+        })))
+        {
+            var res = await ModsCatalog.FetchAsync(CancellationToken.None, ModsCatalog.CatalogUrl, cache, local, jsDelivrHttp);
+            Assert.Equal(ModCatalogSource.Online, res.Source);
+            Assert.Single(res.Mods);
+            Assert.Equal(["https://mirror.example.org/cdn-mod.nzmod"], res.Mods[0].MirrorUrls);
+        }
+
+        // 2. Прямая сеть закрыта целиком (и raw, и mirror, и jsDelivr) — ModInstaller уходит в туннель health-in.
+        var parsedMod = ModsCatalog.Parse(catalogJson)[0];
+        using var blockedDirect = new HttpClient(new StubHandler(_ => throw new HttpRequestException("direct blocked")));
+        using var tunnelOk = new HttpClient(new StubHandler(_ => new HttpResponseMessage(HttpStatusCode.OK)
+        {
+            Content = new ByteArrayContent(zipBytes),
+        }));
+
+        bool usedTunnel = false;
+        var installed = await ModInstaller.InstallFromCatalogCoreAsync(
+            parsedMod,
+            isCurrentlyLoaded: false,
+            progress: null,
+            CancellationToken.None,
+            modsDir,
+            statePath,
+            staging,
+            clientFactory: proxy =>
+            {
+                if (proxy is not null)
+                    usedTunnel = true;
+                return proxy is null ? blockedDirect : tunnelOk;
+            },
+            ownsClient: _ => false,
+            enforceHttpsRedirect: false,
+            tunnelProvider: () => new WebProxy("http://127.0.0.1:10808"));
+
+        Assert.True(usedTunnel);
+        Assert.True(installed.Ok, installed.Message);
+    }
+
+    [Fact]
+    public void DnsCryptConfigIncludesJsDelivrMirror()
+    {
+        var cfg = DnsCrypt.Config(DnsCryptMode.DnsCrypt, _root);
+        Assert.Contains("https://cdn.jsdelivr.net/gh/DNSCrypt/dnscrypt-resolvers@master/v3/public-resolvers.md", cfg);
+    }
+
     [Fact]
     public void PendingInstallAndPendingDeleteApplyBeforeLoad()
     {

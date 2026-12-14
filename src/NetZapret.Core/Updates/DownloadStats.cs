@@ -1,3 +1,4 @@
+using System.Net;
 using System.Text.Json;
 
 namespace NetZapret.Core.Updates;
@@ -23,16 +24,24 @@ namespace NetZapret.Core.Updates;
 /// </remarks>
 public static class DownloadStats
 {
-    private static readonly HttpClient SharedHttp = CreateHttpClient();
+    private static readonly HttpClient SharedHttp = CreateHttpClient(proxy: null);
 
-    private static HttpClient CreateHttpClient()
+    private static HttpClient CreateHttpClient(IWebProxy? proxy)
     {
-        var http = new HttpClient(new SocketsHttpHandler
+        var handler = new SocketsHttpHandler
         {
             PooledConnectionLifetime = TimeSpan.FromMinutes(5),
-        })
+        };
+
+        if (proxy is not null)
         {
-            Timeout = TimeSpan.FromSeconds(10),
+            handler.Proxy = proxy;
+            handler.UseProxy = true;
+        }
+
+        var http = new HttpClient(handler)
+        {
+            Timeout = TimeSpan.FromSeconds(proxy is null ? 10 : 15),
         };
 
         // GitHub отклоняет запросы без User-Agent.
@@ -41,9 +50,47 @@ public static class DownloadStats
         return http;
     }
 
-    /// <summary>Всего скачиваний архивов; <c>null</c> — GitHub не ответил.</summary>
-    public static async Task<long?> TotalAsync(CancellationToken cancellationToken)
+    /// <summary>
+    /// Всего скачиваний архивов; <c>null</c> — GitHub не ответил ни напрямую, ни через туннель.
+    /// </summary>
+    public static Task<long?> TotalAsync(
+        CancellationToken cancellationToken,
+        Func<IWebProxy?>? tunnelProvider = null) =>
+        TotalCoreAsync(
+            proxy => proxy is null ? SharedHttp : CreateHttpClient(proxy),
+            ownsClient: proxy => proxy is not null,
+            tunnelProvider,
+            cancellationToken);
+
+    internal static async Task<long?> TotalCoreAsync(
+        Func<IWebProxy?, HttpClient> clientFactory,
+        Func<IWebProxy?, bool> ownsClient,
+        Func<IWebProxy?>? tunnelProvider,
+        CancellationToken cancellationToken)
     {
+        var direct = await TryTotalViaClientAsync(clientFactory, ownsClient, proxy: null, cancellationToken)
+            .ConfigureAwait(false);
+
+        if (direct is not null)
+            return direct;
+
+        var tunnel = UpdateCheck.SafeResolveTunnel(tunnelProvider);
+        if (tunnel is null)
+            return null;
+
+        return await TryTotalViaClientAsync(clientFactory, ownsClient, tunnel, cancellationToken)
+            .ConfigureAwait(false);
+    }
+
+    private static async Task<long?> TryTotalViaClientAsync(
+        Func<IWebProxy?, HttpClient> clientFactory,
+        Func<IWebProxy?, bool> ownsClient,
+        IWebProxy? proxy,
+        CancellationToken cancellationToken)
+    {
+        var http = clientFactory(proxy);
+        bool dispose = ownsClient(proxy);
+
         try
         {
             long total = 0;
@@ -51,7 +98,7 @@ public static class DownloadStats
             // Постранично: выпусков уже за сорок, а страница — до ста.
             for (int page = 1; page <= 20; page++)
             {
-                var json = await SharedHttp.GetStringAsync(
+                var json = await http.GetStringAsync(
                     $"https://api.github.com/repos/{UpdateCheck.Repository}/releases?per_page=100&page={page}",
                     cancellationToken).ConfigureAwait(false);
 
@@ -71,6 +118,11 @@ public static class DownloadStats
         catch (Exception)
         {
             return null;
+        }
+        finally
+        {
+            if (dispose)
+                http.Dispose();
         }
     }
 

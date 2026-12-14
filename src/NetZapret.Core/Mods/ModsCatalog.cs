@@ -1,3 +1,4 @@
+using System.Net;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
@@ -33,6 +34,9 @@ public sealed record CatalogMod
 
     public required string DownloadUrl { get; init; }
 
+    /// <summary>Необязательные запасные HTTPS-ссылки на тот же архив (сверяются тем же SHA-256).</summary>
+    public IReadOnlyList<string> MirrorUrls { get; init; } = [];
+
     public long Size { get; init; }
 
     /// <summary>Обязательный SHA-256 архива (64 строчных шестнадцатеричных знака).</summary>
@@ -67,58 +71,143 @@ public static class ModsCatalog
     public const string CatalogUrl =
         $"https://raw.githubusercontent.com/{UpdateCheck.Repository}/master/mods/catalog.json";
 
+    /// <summary>Резервное зеркало каталога на jsDelivr — на случай блокировки <c>raw.githubusercontent.com</c>.</summary>
+    public const string CatalogMirrorUrl =
+        $"https://cdn.jsdelivr.net/gh/{UpdateCheck.Repository}@master/mods/catalog.json";
+
     public static string LocalPath => Path.Combine("mods", "catalog.json");
 
     public static string CachePath => Path.Combine("runtime", "mods-catalog.json");
 
-    private static readonly HttpClient SharedHttp = new(new SocketsHttpHandler
+    private static readonly HttpClient SharedHttp = CreateHttpClient(proxy: null);
+
+    private static HttpClient CreateHttpClient(IWebProxy? proxy)
     {
-        PooledConnectionLifetime = TimeSpan.FromMinutes(5),
-    })
-    {
-        Timeout = TimeSpan.FromSeconds(10),
-    };
+        var handler = new SocketsHttpHandler
+        {
+            PooledConnectionLifetime = TimeSpan.FromMinutes(5),
+        };
+
+        if (proxy is not null)
+        {
+            handler.Proxy = proxy;
+            handler.UseProxy = true;
+        }
+
+        return new HttpClient(handler)
+        {
+            Timeout = TimeSpan.FromSeconds(proxy is null ? 10 : 15),
+        };
+    }
 
     /// <summary>
-    /// Загружает актуальный каталог с GitHub; при сбое сети использует кэш
+    /// Строит ссылку на <c>cdn.jsdelivr.net</c> для файла в публичном репозитории на
+    /// <c>raw.githubusercontent.com</c>; для прочих адресов возвращает <c>null</c>.
+    /// </summary>
+    public static string? TryBuildJsDelivrMirror(string? rawUrl)
+    {
+        if (string.IsNullOrWhiteSpace(rawUrl)
+            || !Uri.TryCreate(rawUrl.Trim(), UriKind.Absolute, out var uri)
+            || !string.Equals(uri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase)
+            || !string.Equals(uri.Host, "raw.githubusercontent.com", StringComparison.OrdinalIgnoreCase))
+        {
+            return null;
+        }
+
+        var segments = uri.AbsolutePath.Split('/', StringSplitOptions.RemoveEmptyEntries);
+        if (segments.Length < 4)
+            return null;
+
+        var owner = segments[0];
+        var repo = segments[1];
+        string gitRef;
+        int pathStart;
+
+        // Поддерживаем и короткий путь /{owner}/{repo}/{branch}/..., и /{owner}/{repo}/refs/heads|tags/{ref}/...
+        if (segments.Length >= 6
+            && string.Equals(segments[2], "refs", StringComparison.OrdinalIgnoreCase)
+            && (string.Equals(segments[3], "heads", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(segments[3], "tags", StringComparison.OrdinalIgnoreCase)))
+        {
+            gitRef = segments[4];
+            pathStart = 5;
+        }
+        else
+        {
+            gitRef = segments[2];
+            pathStart = 3;
+        }
+
+        if (pathStart >= segments.Length)
+            return null;
+
+        var filePath = string.Join('/', segments.Skip(pathStart));
+        return $"https://cdn.jsdelivr.net/gh/{owner}/{repo}@{gitRef}/{filePath}";
+    }
+
+    /// <summary>
+    /// Загружает актуальный каталог с GitHub (с автоматическим откатом на jsDelivr и через
+    /// работающий туннель <paramref name="tunnelProvider"/>); при сбое сети использует кэш
     /// или локальную копию из папки установки.
     /// </summary>
-    public static async Task<ModsCatalogResult> FetchAsync(
+    public static Task<ModsCatalogResult> FetchAsync(
         CancellationToken cancellationToken,
         string? url = null,
         string? cachePath = null,
         string? localPath = null,
-        HttpClient? httpClient = null)
+        HttpClient? httpClient = null,
+        Func<IWebProxy?>? tunnelProvider = null) =>
+        FetchCoreAsync(
+            cancellationToken,
+            url,
+            cachePath,
+            localPath,
+            clientFactory: proxy => proxy is null ? (httpClient ?? SharedHttp) : CreateHttpClient(proxy),
+            ownsClient: proxy => proxy is not null,
+            tunnelProvider: httpClient is null ? tunnelProvider : null);
+
+    internal static async Task<ModsCatalogResult> FetchCoreAsync(
+        CancellationToken cancellationToken,
+        string? url,
+        string? cachePath,
+        string? localPath,
+        Func<IWebProxy?, HttpClient> clientFactory,
+        Func<IWebProxy?, bool> ownsClient,
+        Func<IWebProxy?>? tunnelProvider)
     {
         var remoteUrl = url ?? CatalogUrl;
         var cache = cachePath ?? CachePath;
         var local = localPath ?? LocalPath;
 
+        var candidates = new List<string> { remoteUrl };
+        if (TryBuildJsDelivrMirror(remoteUrl) is { } mirror
+            && !candidates.Contains(mirror, StringComparer.OrdinalIgnoreCase))
+        {
+            candidates.Add(mirror);
+        }
+
         string? networkError = null;
 
-        try
+        // 1. Сначала пробуем напрямую (GitHub -> jsDelivr).
+        var (directResult, directError) = await TryFetchCandidatesAsync(
+            candidates, proxy: null, clientFactory, ownsClient, cache, cancellationToken).ConfigureAwait(false);
+
+        if (directResult is not null)
+            return directResult;
+
+        networkError = directError;
+
+        // 2. Если напрямую не дотянулись и поднят туннель — повторяем через health-in.
+        var tunnel = UpdateCheck.SafeResolveTunnel(tunnelProvider);
+        if (tunnel is not null)
         {
-            var client = httpClient ?? SharedHttp;
+            var (tunnelResult, tunnelError) = await TryFetchCandidatesAsync(
+                candidates, tunnel, clientFactory, ownsClient, cache, cancellationToken).ConfigureAwait(false);
 
-            using var request = new HttpRequestMessage(HttpMethod.Get, remoteUrl);
-            request.Headers.TryAddWithoutValidation("User-Agent", "NetZapret");
+            if (tunnelResult is not null)
+                return tunnelResult;
 
-            using var response = await client.SendAsync(request, cancellationToken).ConfigureAwait(false);
-            response.EnsureSuccessStatusCode();
-
-            var json = await response.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
-            var parsed = Parse(json);
-
-            TryWriteCache(cache, json);
-            return new ModsCatalogResult(parsed, ModCatalogSource.Online);
-        }
-        catch (OperationCanceledException)
-        {
-            throw;
-        }
-        catch (Exception ex)
-        {
-            networkError = ex.GetBaseException().Message;
+            networkError = tunnelError ?? networkError;
         }
 
         if (TryReadFile(cache) is { } cached)
@@ -141,6 +230,55 @@ public static class ModsCatalog
             [],
             ModCatalogSource.Empty,
             $"Не удалось загрузить каталог модов: {networkError}");
+    }
+
+    private static async Task<(ModsCatalogResult? Result, string? Error)> TryFetchCandidatesAsync(
+        IReadOnlyList<string> candidates,
+        IWebProxy? proxy,
+        Func<IWebProxy?, HttpClient> clientFactory,
+        Func<IWebProxy?, bool> ownsClient,
+        string cache,
+        CancellationToken cancellationToken)
+    {
+        var client = clientFactory(proxy);
+        bool dispose = ownsClient(proxy);
+        string? lastError = null;
+
+        try
+        {
+            foreach (var candidateUrl in candidates)
+            {
+                try
+                {
+                    using var request = new HttpRequestMessage(HttpMethod.Get, candidateUrl);
+                    request.Headers.TryAddWithoutValidation("User-Agent", "NetZapret");
+
+                    using var response = await client.SendAsync(request, cancellationToken).ConfigureAwait(false);
+                    response.EnsureSuccessStatusCode();
+
+                    var json = await response.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
+                    var parsed = Parse(json);
+
+                    TryWriteCache(cache, json);
+                    return (new ModsCatalogResult(parsed, ModCatalogSource.Online), null);
+                }
+                catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+                {
+                    throw;
+                }
+                catch (Exception ex)
+                {
+                    lastError = ex.GetBaseException().Message;
+                }
+            }
+
+            return (null, lastError);
+        }
+        finally
+        {
+            if (dispose)
+                client.Dispose();
+        }
     }
 
     /// <summary>Читает кэш или локальную копию каталога без обращения в сеть.</summary>
@@ -198,6 +336,13 @@ public static class ModsCatalog
             if (trust == ModTrust.Unverified)
                 continue;
 
+            var mirrors = raw.MirrorUrls?
+                .Select(ModManifest.SafeHttpsUrl)
+                .Where(u => u is not null && !string.Equals(u, downloadUrl, StringComparison.OrdinalIgnoreCase))
+                .Cast<string>()
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .ToList() ?? [];
+
             list.Add(new CatalogMod
             {
                 Id = id,
@@ -208,6 +353,7 @@ public static class ModsCatalog
                 ApiVersion = raw.ApiVersion,
                 Description = raw.Description?.Trim() ?? string.Empty,
                 DownloadUrl = downloadUrl,
+                MirrorUrls = mirrors,
                 Size = Math.Max(0, raw.Size),
                 Sha256 = sha256,
                 SourceUrl = ModManifest.SafeHttpsUrl(raw.SourceUrl),
@@ -301,6 +447,9 @@ public static class ModsCatalog
 
         [JsonPropertyName("downloadUrl")]
         public string? DownloadUrl { get; init; }
+
+        [JsonPropertyName("mirrorUrls")]
+        public List<string>? MirrorUrls { get; init; }
 
         [JsonPropertyName("size")]
         public long Size { get; init; }

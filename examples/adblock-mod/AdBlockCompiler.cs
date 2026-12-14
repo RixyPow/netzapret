@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.IO;
+using System.Net;
 using System.Net.Http;
 using System.Security.Cryptography;
 using System.Text;
@@ -139,6 +140,9 @@ internal sealed class AdBlockCompiler
 
     /// <summary>
     /// Загружает по HTTPS все включённые источники списков в <c>data\lists\</c>.
+    /// Для каждого списка сначала пробует основной и резервные адреса напрямую (включая
+    /// авто-зеркало jsDelivr для <c>raw.githubusercontent.com</c>), а при отказе и доступном
+    /// туннеле (<paramref name="tunnelProvider"/>) — через <c>health-in</c>.
     /// При временной недоступности одного источника сохраняет его прошлый кэш и продолжает.
     /// </summary>
     public async Task<(AdBlockSettings UpdatedSettings, int Succeeded, int Failed, string Summary, IReadOnlyDictionary<string, ParsedFilterList> PreParsed)> FetchSourcesAsync(
@@ -146,7 +150,8 @@ internal sealed class AdBlockCompiler
         AdBlockSettings settings,
         HttpClient httpClient,
         Action<string>? log = null,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        Func<IWebProxy?>? tunnelProvider = null)
     {
         Directory.CreateDirectory(ListsDirectory(dataDir));
 
@@ -155,66 +160,117 @@ internal sealed class AdBlockCompiler
         int succeeded = 0;
         int failed = 0;
         string? firstError = null;
+        HttpClient? tunnelHttp = null;
 
-        foreach (var source in settings.Sources)
+        try
         {
-            if (!source.Enabled)
+            foreach (var source in settings.Sources)
             {
-                updatedSources.Add(source);
-                continue;
-            }
-
-            if (!Uri.TryCreate(source.Url, UriKind.Absolute, out var uri) ||
-                !string.Equals(uri.Scheme, "https", StringComparison.OrdinalIgnoreCase))
-            {
-                failed++;
-                var err = "Допускаются только адреса https://";
-                firstError ??= $"{source.Name}: {err}";
-                updatedSources.Add(source with { LastError = err });
-                continue;
-            }
-
-            try
-            {
-                using var req = new HttpRequestMessage(HttpMethod.Get, uri);
-                req.Headers.UserAgent.ParseAdd("NetZapret-AdBlockMod/1.0");
-
-                using var resp = await httpClient.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, cancellationToken).ConfigureAwait(false);
-                if (!resp.IsSuccessStatusCode)
-                    throw new HttpRequestException($"HTTP {(int)resp.StatusCode} {resp.ReasonPhrase}");
-
-                if (resp.Content.Headers.ContentLength is > MaxListBytes)
-                    throw new InvalidOperationException("Список превышает предел 32 МБ.");
-
-                var text = await ReadLimitedUtf8Async(resp.Content, MaxListBytes, cancellationToken).ConfigureAwait(false);
-                var parsed = AdBlockListParser.ParseFilterText(text);
-                preParsed[source.Id] = parsed;
-
-                var cachePath = SourceCachePath(dataDir, source.Id);
-                WriteTextAtomic(cachePath, text);
-
-                succeeded++;
-                log?.Invoke($"обновлён список «{source.Name}»: {parsed.Blocked.Count} доменов, {parsed.Allowed.Count} исключений");
-
-                updatedSources.Add(source with
+                if (!source.Enabled)
                 {
-                    LastDomainCount = parsed.Blocked.Count,
-                    LastFetchedUtc = DateTimeOffset.UtcNow,
-                    LastError = null,
-                });
+                    updatedSources.Add(source);
+                    continue;
+                }
+
+                if (!Uri.TryCreate(source.Url, UriKind.Absolute, out var primaryUri) ||
+                    !string.Equals(primaryUri.Scheme, "https", StringComparison.OrdinalIgnoreCase))
+                {
+                    failed++;
+                    var err = "Допускаются только адреса https://";
+                    firstError ??= $"{source.Name}: {err}";
+                    updatedSources.Add(source with { LastError = err });
+                    continue;
+                }
+
+                var candidates = BuildCandidateUris(primaryUri, source.FallbackUrls);
+                string? downloadedText = null;
+                string? lastError = null;
+                bool viaMirror = false;
+                bool viaTunnel = false;
+
+                // Фаза 1 — напрямую по основному и резервным адресам.
+                for (int i = 0; i < candidates.Count; i++)
+                {
+                    var (text, err) = await TryFetchUriAsync(httpClient, candidates[i], cancellationToken).ConfigureAwait(false);
+                    if (text is not null)
+                    {
+                        downloadedText = text;
+                        viaMirror = i > 0;
+                        break;
+                    }
+
+                    lastError = err;
+                }
+
+                // Фаза 2 — если напрямую ни один адрес не ответил, повторяем через туннель health-in.
+                if (downloadedText is null && tunnelProvider is not null)
+                {
+                    IWebProxy? proxy = null;
+                    try
+                    {
+                        proxy = tunnelProvider();
+                    }
+                    catch (Exception)
+                    {
+                    }
+
+                    if (proxy is not null)
+                    {
+                        tunnelHttp ??= CreateTunnelHttpClient(proxy);
+                        for (int i = 0; i < candidates.Count; i++)
+                        {
+                            var (text, err) = await TryFetchUriAsync(tunnelHttp, candidates[i], cancellationToken).ConfigureAwait(false);
+                            if (text is not null)
+                            {
+                                downloadedText = text;
+                                viaMirror = i > 0;
+                                viaTunnel = true;
+                                break;
+                            }
+
+                            lastError = err ?? lastError;
+                        }
+                    }
+                }
+
+                if (downloadedText is not null)
+                {
+                    var parsed = AdBlockListParser.ParseFilterText(downloadedText);
+                    preParsed[source.Id] = parsed;
+
+                    var cachePath = SourceCachePath(dataDir, source.Id);
+                    WriteTextAtomic(cachePath, downloadedText);
+
+                    succeeded++;
+                    var how = (viaTunnel, viaMirror) switch
+                    {
+                        (true, true) => " (резерв, через туннель)",
+                        (true, false) => " (через туннель)",
+                        (false, true) => " (резерв)",
+                        _ => string.Empty,
+                    };
+                    log?.Invoke($"обновлён список «{source.Name}»{how}: {parsed.Blocked.Count} доменов, {parsed.Allowed.Count} исключений");
+
+                    updatedSources.Add(source with
+                    {
+                        LastDomainCount = parsed.Blocked.Count,
+                        LastFetchedUtc = DateTimeOffset.UtcNow,
+                        LastError = null,
+                    });
+                }
+                else
+                {
+                    failed++;
+                    var msg = lastError ?? "сеть не ответила";
+                    firstError ??= $"{source.Name}: {msg}";
+                    log?.Invoke($"не удалось загрузить «{source.Name}»: {msg}");
+                    updatedSources.Add(source with { LastError = msg });
+                }
             }
-            catch (OperationCanceledException)
-            {
-                throw;
-            }
-            catch (Exception ex)
-            {
-                failed++;
-                var msg = ex.GetBaseException().Message;
-                firstError ??= $"{source.Name}: {msg}";
-                log?.Invoke($"не удалось загрузить «{source.Name}»: {msg}");
-                updatedSources.Add(source with { LastError = msg });
-            }
+        }
+        finally
+        {
+            tunnelHttp?.Dispose();
         }
 
         var next = settings with
@@ -768,6 +824,119 @@ internal sealed class AdBlockCompiler
         }
         catch (Exception)
         {
+        }
+    }
+
+    internal static IReadOnlyList<Uri> BuildCandidateUris(Uri primaryUri, IReadOnlyList<string>? fallbackUrls)
+    {
+        var list = new List<Uri> { primaryUri };
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { primaryUri.AbsoluteUri };
+
+        void TryAdd(string? raw)
+        {
+            if (string.IsNullOrWhiteSpace(raw))
+                return;
+            if (Uri.TryCreate(raw.Trim(), UriKind.Absolute, out var uri)
+                && string.Equals(uri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase)
+                && seen.Add(uri.AbsoluteUri))
+            {
+                list.Add(uri);
+            }
+        }
+
+        if (fallbackUrls is not null)
+        {
+            foreach (var raw in fallbackUrls)
+                TryAdd(raw);
+        }
+
+        TryAdd(TryBuildJsDelivrMirror(primaryUri));
+        return list;
+    }
+
+    internal static string? TryBuildJsDelivrMirror(Uri uri)
+    {
+        if (!string.Equals(uri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase)
+            || !string.Equals(uri.Host, "raw.githubusercontent.com", StringComparison.OrdinalIgnoreCase))
+        {
+            return null;
+        }
+
+        var segments = uri.AbsolutePath.Split('/', StringSplitOptions.RemoveEmptyEntries);
+        if (segments.Length < 4)
+            return null;
+
+        var owner = segments[0];
+        var repo = segments[1];
+        string gitRef;
+        int pathStart;
+
+        if (segments.Length >= 6
+            && string.Equals(segments[2], "refs", StringComparison.OrdinalIgnoreCase)
+            && (string.Equals(segments[3], "heads", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(segments[3], "tags", StringComparison.OrdinalIgnoreCase)))
+        {
+            gitRef = segments[4];
+            pathStart = 5;
+        }
+        else
+        {
+            gitRef = segments[2];
+            pathStart = 3;
+        }
+
+        if (pathStart >= segments.Length)
+            return null;
+
+        var filePath = string.Join('/', segments.Skip(pathStart));
+        return $"https://cdn.jsdelivr.net/gh/{owner}/{repo}@{gitRef}/{filePath}";
+    }
+
+    private static HttpClient CreateTunnelHttpClient(IWebProxy proxy) =>
+        new(new SocketsHttpHandler
+        {
+            Proxy = proxy,
+            UseProxy = true,
+            PooledConnectionLifetime = TimeSpan.FromMinutes(2),
+        })
+        {
+            Timeout = TimeSpan.FromSeconds(30),
+        };
+
+    private static async Task<(string? Text, string? Error)> TryFetchUriAsync(
+        HttpClient httpClient,
+        Uri uri,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            using var req = new HttpRequestMessage(HttpMethod.Get, uri);
+            req.Headers.UserAgent.ParseAdd("NetZapret-AdBlockMod/1.0");
+
+            using var resp = await httpClient.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, cancellationToken)
+                .ConfigureAwait(false);
+            if (!resp.IsSuccessStatusCode)
+                return (null, $"HTTP {(int)resp.StatusCode} {resp.ReasonPhrase}");
+
+            if (resp.RequestMessage?.RequestUri is { } finalUri
+                && !string.Equals(finalUri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase))
+            {
+                return (null, "Сервер перенаправил загрузку на незащищённый адрес (не HTTPS).");
+            }
+
+            if (resp.Content.Headers.ContentLength is > MaxListBytes)
+                return (null, "Список превышает предел 32 МБ.");
+
+            var text = await ReadLimitedUtf8Async(resp.Content, MaxListBytes, cancellationToken).ConfigureAwait(false);
+            return (text, null);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            return (null, ex.GetBaseException().Message);
         }
     }
 

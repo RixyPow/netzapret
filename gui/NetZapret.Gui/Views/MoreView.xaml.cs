@@ -499,7 +499,7 @@ public partial class MoreView : UserControl
 
         try
         {
-            var releases = await UpdateCheck.ReleasesAsync(token);
+            var releases = await UpdateCheck.ReleasesAsync(token, UpdateRun.TunnelForDownload);
 
             if (!IsLoaded || token.IsCancellationRequested)
                 return;
@@ -542,6 +542,73 @@ public partial class MoreView : UserControl
     {
         RollbackValue.Text = text;
         RollbackValue.Visibility = Visibility.Visible;
+    }
+
+    /// <summary>
+    /// Устанавливает обновление или откат из локально скачанного файла <c>.zip</c>
+    /// без обращения к GitHub.
+    /// </summary>
+    private async void OnInstallLocalArchive(object sender, RoutedEventArgs e)
+    {
+        if (UpdateRun.Busy)
+        {
+            SayLocalUpdate("Установка другой версии уже идёт — ход на «Главной».");
+            return;
+        }
+
+        var dialog = new Microsoft.Win32.OpenFileDialog
+        {
+            Title = "Выберите архив выпуска NetZapret (.zip)",
+            Filter = "Архив NetZapret (*.zip)|*.zip",
+            CheckFileExists = true,
+            Multiselect = false,
+        };
+
+        if (dialog.ShowDialog(Window.GetWindow(this)) != true)
+            return;
+
+        var fileName = Path.GetFileName(dialog.FileName);
+        var answer = MessageBox.Show(
+            Window.GetWindow(this),
+            $"Установить NetZapret из архива «{fileName}»?\n\n"
+            + "Движки остановятся на время замены файлов — соединения на несколько секунд оборвутся. "
+            + "Подписки, настройки, свои маршруты и пины сохранятся.",
+            "Установка из файла .zip",
+            MessageBoxButton.YesNo,
+            MessageBoxImage.Question);
+
+        if (answer != MessageBoxResult.Yes)
+            return;
+
+        LocalUpdateButton.IsEnabled = false;
+        SayLocalUpdate("Проверяю и распаковываю архив…");
+
+        try
+        {
+            await UpdateRun.InstallLocalArchiveAsync(
+                dialog.FileName,
+                new Progress<string>(text =>
+                {
+                    if (IsLoaded)
+                        SayLocalUpdate(text);
+                }));
+        }
+        catch (Exception ex)
+        {
+            if (IsLoaded)
+                SayLocalUpdate("Не удалось установить: " + ex.GetBaseException().Message);
+        }
+        finally
+        {
+            if (IsLoaded)
+                LocalUpdateButton.IsEnabled = true;
+        }
+    }
+
+    private void SayLocalUpdate(string text)
+    {
+        LocalUpdateValue.Text = text;
+        LocalUpdateValue.Visibility = Visibility.Visible;
     }
 
     private void OnUpdatesSwitch(object sender, RoutedEventArgs e)
@@ -851,7 +918,7 @@ public partial class MoreView : UserControl
     {
         if (_downloads is not { } total)
         {
-            var pending = _downloadsTask ??= DownloadStats.TotalAsync(CancellationToken.None);
+            var pending = _downloadsTask ??= DownloadStats.TotalAsync(CancellationToken.None, UpdateRun.TunnelForDownload);
             long? fetched;
 
             try

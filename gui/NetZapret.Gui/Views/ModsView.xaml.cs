@@ -276,7 +276,7 @@ public partial class ModsView : UserControl
 
         try
         {
-            var result = await ModsCatalog.FetchAsync(token);
+            var result = await ModsCatalog.FetchAsync(token, tunnelProvider: UpdateRun.TunnelForDownload);
 
             if (token.IsCancellationRequested || !IsLoaded)
                 return;

@@ -1,4 +1,6 @@
+using System.Diagnostics;
 using System.IO.Compression;
+using System.Text.RegularExpressions;
 
 namespace NetZapret.Core.Updates;
 
@@ -16,6 +18,20 @@ public sealed record UpdatePlan
 
     /// <summary>Дописанное человеком в наши списки и перенесённое в новые: файл → строк.</summary>
     public IReadOnlyDictionary<string, int> CarriedLists { get; init; } = new Dictionary<string, int>();
+}
+
+/// <summary>Итог подготовки локального архива выпуска (<c>.zip</c>) без обращения к сети.</summary>
+public sealed record LocalUpdatePlan
+{
+    public required UpdatePlan Plan { get; init; }
+
+    /// <summary>Версия из <c>NetZapret.exe</c> внутри архива (или из имени файла, если не удалось прочитать).</summary>
+    public required string TargetVersion { get; init; }
+
+    public required long ArchiveSize { get; init; }
+
+    /// <summary><c>true</c>, если версия в архиве строго старше текущей.</summary>
+    public required bool IsRollback { get; init; }
 }
 
 /// <summary>
@@ -218,6 +234,124 @@ public static class UpdateInstaller
         };
     }
 
+    private static readonly Regex VersionInArchiveName = new(
+        @"NetZapret[-_ ]v?(\d+\.\d+(?:\.\d+)?(?:-[0-9A-Za-z.-]+)?)",
+        RegexOptions.Compiled | RegexOptions.IgnoreCase);
+
+    /// <summary>
+    /// Проверяет и распаковывает локально скачанный архив выпуска (<c>.zip</c>) в отстойник,
+    /// не удаляя исходный файл пользователя.
+    /// </summary>
+    /// <remarks>
+    /// Аварийный путь обновления на случай полной недоступности GitHub: архив можно
+    /// скачать из Telegram-канала или другого источника и применить тем же механизмом
+    /// подмены, сохранив подписки, настройки, маршруты и дописки в списках.
+    /// </remarks>
+    public static async Task<LocalUpdatePlan> StageLocalArchiveAsync(
+        string archivePath,
+        CancellationToken cancellationToken,
+        string? expectedSha256 = null,
+        string? installedAt = null,
+        string? stagingDirectory = null)
+    {
+        if (string.IsNullOrWhiteSpace(archivePath) || !File.Exists(archivePath))
+            throw new InvalidOperationException("Выбранный архив не найден.");
+
+        var info = new FileInfo(archivePath);
+        if (info.Length <= 0)
+            throw new InvalidOperationException("Выбранный архив пустой.");
+
+        if (!string.IsNullOrWhiteSpace(expectedSha256))
+        {
+            var normalized = expectedSha256.Trim();
+            if (normalized.StartsWith("sha256:", StringComparison.OrdinalIgnoreCase))
+                normalized = normalized["sha256:".Length..].Trim();
+
+            if (normalized.Length != 64 || !normalized.All(c => c is >= '0' and <= '9' or >= 'a' and <= 'f' or >= 'A' and <= 'F'))
+                throw new InvalidOperationException("Контрольная сумма SHA-256 должна содержать 64 шестнадцатеричных знака.");
+
+            if (!Matches(archivePath, normalized))
+                throw new InvalidOperationException("Выбранный архив не совпал с контрольной суммой SHA-256. Установка отменена.");
+        }
+
+        var staging = PrepareStaging(stagingDirectory ?? StagingDirectory);
+        var root = await UnpackAsync(archivePath, staging, cancellationToken, deleteArchive: false).ConfigureAwait(false);
+
+        var exePath = Path.Combine(root, Canonical);
+        if (!File.Exists(exePath))
+        {
+            try
+            {
+                Directory.Delete(root, recursive: true);
+            }
+            catch (Exception)
+            {
+            }
+
+            throw new InvalidOperationException(
+                $"Выбранный архив не похож на выпуск NetZapret: внутри нет {Canonical}.");
+        }
+
+        var targetVersion = ReadArchiveVersion(exePath, archivePath);
+        bool isRollback = UpdateRollback.IsDowngrade(UpdateCheck.Current, targetVersion);
+        var baseDir = Path.GetFullPath(installedAt ?? ".");
+
+        IReadOnlyDictionary<string, int> carried = new Dictionary<string, int>();
+        if (!isRollback)
+        {
+            try
+            {
+                carried = CarryListEdits(baseDir, root);
+            }
+            catch (Exception)
+            {
+                carried = new Dictionary<string, int>();
+            }
+        }
+
+        var plan = new UpdatePlan
+        {
+            StagedAt = root,
+            Files = Directory.GetFiles(root, "*", SearchOption.AllDirectories).Length,
+            Kept = Preserved.Where(p => File.Exists(Path.Combine(baseDir, p))).ToList(),
+            CarriedLists = carried,
+        };
+
+        return new LocalUpdatePlan
+        {
+            Plan = plan,
+            TargetVersion = targetVersion,
+            ArchiveSize = info.Length,
+            IsRollback = isRollback,
+        };
+    }
+
+    internal static string ReadArchiveVersion(string exePath, string archivePath)
+    {
+        try
+        {
+            var ver = FileVersionInfo.GetVersionInfo(exePath);
+            var product = ver.ProductVersion?.Split('+')[0].Trim().TrimStart('v', 'V');
+            if (!string.IsNullOrWhiteSpace(product) && char.IsAsciiDigit(product[0]))
+                return product;
+
+            var file = ver.FileVersion?.Trim();
+            if (!string.IsNullOrWhiteSpace(file) && char.IsAsciiDigit(file[0]))
+                return file;
+        }
+        catch (Exception)
+        {
+            // Файл-заглушка в тесте или недоступные ресурсы версии — пробуем по имени архива.
+        }
+
+        var name = Path.GetFileNameWithoutExtension(archivePath);
+        var match = VersionInArchiveName.Match(name);
+        if (match.Success)
+            return match.Groups[1].Value;
+
+        return "из файла";
+    }
+
     /// <summary>Совпадает ли SHA-256 файла с ожидаемым (строчные шестнадцатеричные).</summary>
     internal static bool Matches(string path, string sha256)
     {
@@ -296,7 +430,11 @@ public static class UpdateInstaller
     /// без нужды. Сам архив после распаковки удаляется по возможности — занятый
     /// остаётся до CleanUp.
     /// </remarks>
-    internal static async Task<string> UnpackAsync(string archive, string staging, CancellationToken cancellationToken)
+    internal static async Task<string> UnpackAsync(
+        string archive,
+        string staging,
+        CancellationToken cancellationToken,
+        bool deleteArchive = true)
     {
         var unpacked = Path.Combine(staging, $"files-{Guid.NewGuid():N}");
         var deadline = DateTime.UtcNow + ArchivePatience;
@@ -328,13 +466,16 @@ public static class UpdateInstaller
             }
         }
 
-        try
+        if (deleteArchive)
         {
-            File.Delete(archive);
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-        {
-            // Занят — уберёт CleanUp при следующем запуске.
+            try
+            {
+                File.Delete(archive);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                // Занят — уберёт CleanUp при следующем запуске.
+            }
         }
 
         // Архив разворачивается в папку NetZapret\; нам нужно её содержимое,

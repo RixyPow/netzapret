@@ -139,7 +139,7 @@ public static class DnsCrypt
             var name = Path.GetFileNameWithoutExtension(list);
 
             Line($"  [sources.'{name}']");
-            Line($"  urls = ['https://raw.githubusercontent.com/DNSCrypt/dnscrypt-resolvers/master/v3/{list}', 'https://download.dnscrypt.info/resolvers-list/v3/{list}']");
+            Line($"  urls = ['https://raw.githubusercontent.com/DNSCrypt/dnscrypt-resolvers/master/v3/{list}', 'https://download.dnscrypt.info/resolvers-list/v3/{list}', 'https://cdn.jsdelivr.net/gh/DNSCrypt/dnscrypt-resolvers@master/v3/{list}']");
             Line($"  cache_file = {Quote(Path.GetFullPath(Path.Combine(directory, list)))}");
             Line($"  minisign_key = '{ListKey}'");
             Line("  refresh_delay = 72");

@@ -809,7 +809,8 @@ internal sealed class ModRuntime
             cancellationToken: cancellationToken,
             modsDirectory: _modsDirectory,
             statePath: _statePath,
-            stagingRoot: _stagingRoot);
+            stagingRoot: _stagingRoot,
+            tunnelProvider: UpdateRun.TunnelForDownload);
 
         if (result.Ok)
         {
@@ -2331,6 +2332,8 @@ internal sealed class ModRuntime
                 CustomDnsResolvers.SetDnsEngineRequired(_installed.Id, required);
             }
         }
+
+        public System.Net.IWebProxy? GetTunnelProxy() => UpdateRun.TunnelForDownload();
 
         public void RaiseThemeChanged()
         {

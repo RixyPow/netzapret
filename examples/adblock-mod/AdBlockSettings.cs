@@ -15,6 +15,9 @@ internal sealed record AdBlockSource
 
     public required string Url { get; init; }
 
+    /// <summary>Необязательные резервные HTTPS-адреса того же списка (на случай блокировки основного хоста).</summary>
+    public List<string>? FallbackUrls { get; init; }
+
     public string? Note { get; init; }
 
     public bool Enabled { get; init; }
@@ -73,6 +76,10 @@ internal sealed record AdBlockSettings
             Id = "adguard-dns",
             Name = "AdGuard DNS filter",
             Url = "https://adguardteam.github.io/AdGuardSDNSFilter/Filters/filter.txt",
+            FallbackUrls =
+            [
+                "https://cdn.jsdelivr.net/gh/AdguardTeam/AdGuardSDNSFilter@gh-pages/Filters/filter.txt",
+            ],
             Note = "Реклама и трекеры (включая RU-сегмент), оптимальный баланс",
             Enabled = true,
             BuiltIn = true,
@@ -82,6 +89,11 @@ internal sealed record AdBlockSettings
             Id = "oisd-small",
             Name = "OISD Small",
             Url = "https://raw.githubusercontent.com/sjhgvr/oisd/main/domainswild2_small.txt",
+            FallbackUrls =
+            [
+                "https://cdn.jsdelivr.net/gh/sjhgvr/oisd@main/domainswild2_small.txt",
+                "https://small.oisd.nl/domainswild2",
+            ],
             Note = "Лёгкий список с минимумом ложных срабатываний",
             Enabled = false,
             BuiltIn = true,
@@ -91,6 +103,10 @@ internal sealed record AdBlockSettings
             Id = "hagezi-light",
             Name = "HaGeZi Multi Light",
             Url = "https://raw.githubusercontent.com/hagezi/dns-blocklists/main/wildcard/light-onlydomains.txt",
+            FallbackUrls =
+            [
+                "https://cdn.jsdelivr.net/gh/hagezi/dns-blocklists@main/wildcard/light-onlydomains.txt",
+            ],
             Note = "Аккуратная базовая фильтрация рекламы и телеметрии",
             Enabled = false,
             BuiltIn = true,
@@ -100,6 +116,10 @@ internal sealed record AdBlockSettings
             Id = "stevenblack",
             Name = "StevenBlack Hosts",
             Url = "https://raw.githubusercontent.com/StevenBlack/hosts/master/hosts",
+            FallbackUrls =
+            [
+                "https://cdn.jsdelivr.net/gh/StevenBlack/hosts@master/hosts",
+            ],
             Note = "Классический hosts-список рекламы и вредоносных доменов",
             Enabled = false,
             BuiltIn = true,
@@ -152,6 +172,10 @@ internal sealed record AdBlockSettings
         var cleanSources = new List<AdBlockSource>(sources.Count);
         var seenIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
+        var defaultFallbacks = DefaultSources()
+            .Where(s => s.FallbackUrls is { Count: > 0 })
+            .ToDictionary(s => s.Id, s => s.FallbackUrls!, StringComparer.OrdinalIgnoreCase);
+
         foreach (var src in sources)
         {
             if (string.IsNullOrWhiteSpace(src.Id) || string.IsNullOrWhiteSpace(src.Url))
@@ -159,18 +183,25 @@ internal sealed record AdBlockSettings
             if (!seenIds.Add(src.Id))
                 continue;
 
-            if (MigratedSourceUrls.TryGetValue(src.Url.Trim(), out var updatedUrl))
+            var normalized = src;
+
+            if (MigratedSourceUrls.TryGetValue(normalized.Url.Trim(), out var updatedUrl))
             {
-                cleanSources.Add(src with
+                normalized = normalized with
                 {
                     Url = updatedUrl,
                     LastError = null,
-                });
+                };
             }
-            else
+
+            if (normalized.BuiltIn
+                && (normalized.FallbackUrls is null || normalized.FallbackUrls.Count == 0)
+                && defaultFallbacks.TryGetValue(normalized.Id, out var fallbackList))
             {
-                cleanSources.Add(src);
+                normalized = normalized with { FallbackUrls = [.. fallbackList] };
             }
+
+            cleanSources.Add(normalized);
         }
 
         if (cleanSources.Count == 0)

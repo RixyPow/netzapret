@@ -63,7 +63,20 @@ internal static class StartupUpdate
 
         try
         {
-            await UpdateNotice.CheckAsync(AppSettings.Load(AppSettings.DefaultPath), CancellationToken.None);
+            var settings = AppSettings.Load(AppSettings.DefaultPath);
+            var checkedRelease = await UpdateNotice.CheckAsync(settings, CancellationToken.None, UpdateRun.TunnelForDownload);
+
+            // Если GitHub не ответил напрямую, а движки прямо сейчас поднимаются —
+            // дожидаемся их старта и повторяем проверку уже с готовым туннелем.
+            if (checkedRelease is null && settings.CheckForUpdates && !tray && EngineControl.Coming && !EngineControl.IsRunning)
+            {
+                var waitUntil = DateTime.UtcNow.AddSeconds(20);
+                while (EngineControl.Coming && !EngineControl.IsRunning && DateTime.UtcNow < waitUntil)
+                    await Task.Delay(300);
+
+                if (EngineControl.IsRunning)
+                    await UpdateNotice.CheckAsync(settings, CancellationToken.None, UpdateRun.TunnelForDownload);
+            }
 
             release = UpdateNotice.Available;
 

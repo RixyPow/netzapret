@@ -139,6 +139,10 @@ public static class SupportReport
             // Голос Discord: журнал + живая проба основного шлюза, управляющего TCP/TLS и UDP IP Discovery (09.12).
             parts.Add(("voice.txt", Section(() => BuildVoiceReport(root, machine))));
 
+            // GitHub: маршрут по правилам + живая проба узлов обновлений, модов, вики и резервного jsDelivr
+            // по текущему маршруту и контрольно через туннель health-in.
+            parts.Add(("github.txt", Section(() => BuildGitHubReport(settings, state, root))));
+
             // Падения процессов NetZapret из журнала Windows «Приложение» (EventID 1000 / 1026) за 7 дней.
             parts.Add(("crashes.txt", Section(WindowsCrashLog.Collect)));
 
@@ -1328,6 +1332,108 @@ public static class SupportReport
         }
 
         return text.ToString();
+    }
+
+    private static string BuildGitHubReport(AppSettings settings, SupervisorState? state, string? root)
+    {
+        var routeSummary = DescribeGitHubRoutes(settings, root);
+
+        System.Net.IWebProxy? tunnelProxy = null;
+        if (settings.NeedsProxy && settings.HasTunnelExit && state?.IsSupervisorAlive() == true)
+        {
+            try
+            {
+                tunnelProxy = EngineKeys.Current(At(root, EngineKeys.DefaultConfigPath))
+                    ?.Proxy(EnginePorts.CurrentHealthPort());
+            }
+            catch (Exception)
+            {
+                tunnelProxy = null;
+            }
+        }
+
+        var probe = Task.Run(() => GitHubProbe.RunAsync(tunnelProxy)).GetAwaiter().GetResult();
+        return probe.Format(routeSummary);
+    }
+
+    internal static string DescribeGitHubRoutes(AppSettings settings, string? root)
+    {
+        var sb = new StringBuilder();
+        sb.AppendLine("Маршрут по правилам NetZapret");
+
+        Core.Rules.RuleEngine? engine = null;
+        try
+        {
+            var baseRules = At(root, settings.RulesPath);
+            if (!string.IsNullOrWhiteSpace(baseRules) && File.Exists(baseRules))
+            {
+                var effectiveSettings = string.Equals(baseRules, settings.RulesPath, StringComparison.OrdinalIgnoreCase)
+                    ? settings
+                    : settings with { RulesPath = baseRules };
+                var mode = settings.Engines.Mode;
+                var userPath = At(root, Path.Combine("config", "rules.user.yaml"));
+                var loaded = Core.Rules.RuleSetLoader.LoadFor(effectiveSettings, mode, userPath: userPath);
+                var ruleSet = loaded.RuleSet with { Operating = mode };
+                var zapretRoot = NetZapret.Zapret.ZapretPaths.Discover()?.Root;
+                if (!string.IsNullOrEmpty(root))
+                    NetZapret.Zapret.RuleSetExpander.Expand(ruleSet, root);
+                NetZapret.Zapret.RuleSetExpander.Expand(ruleSet, zapretRoot);
+                engine = new Core.Rules.RuleEngine(ruleSet);
+            }
+        }
+        catch (Exception)
+        {
+            engine = null;
+        }
+
+        IReadOnlyDictionary<string, List<System.Net.IPAddress>> hosts = new Dictionary<string, List<System.Net.IPAddress>>(StringComparer.OrdinalIgnoreCase);
+        try
+        {
+            hosts = HostsFile.Read();
+        }
+        catch (Exception)
+        {
+        }
+
+        string[] sampleHosts = ["github.com", "api.github.com", "raw.githubusercontent.com", "release-assets.githubusercontent.com"];
+        foreach (var host in sampleHosts)
+        {
+            string routeText;
+            if (engine is null)
+            {
+                routeText = "правила не разобрались";
+            }
+            else
+            {
+                var decision = engine.Evaluate(new Core.Connections.ConnectionEvent
+                {
+                    Timestamp = DateTimeOffset.UtcNow,
+                    Protocol = Core.Connections.ProtocolKind.Tcp,
+                    Hostname = host,
+                    RemotePort = 443,
+                });
+
+                var effectiveMode = settings.Engines.Effective(decision.Mode, tunnelUp: settings.TunnelCarriesRoutes);
+                var recipe = decision.Rule?.Recipe;
+                var modeWord = effectiveMode switch
+                {
+                    Core.Rules.RoutingMode.Proxy => "через VPN",
+                    Core.Rules.RoutingMode.Desync => string.IsNullOrWhiteSpace(recipe)
+                        ? "десинк"
+                        : $"десинк (рецепт «{recipe}»)",
+                    _ => "напрямую",
+                };
+                routeText = modeWord;
+            }
+
+            string pinNote = hosts.TryGetValue(host, out var pinned) && pinned.Count > 0
+                ? $"; пин в hosts: {string.Join(", ", pinned)}"
+                : string.Empty;
+
+            sb.AppendLine($"  {host} → {routeText}{pinNote}");
+        }
+
+        return sb.ToString();
     }
 
     private static readonly Regex Ansi = new(@"\x1B\[[0-9;]*[A-Za-z]", RegexOptions.Compiled);

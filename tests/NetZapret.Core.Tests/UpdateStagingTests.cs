@@ -107,4 +107,53 @@ public sealed class UpdateStagingTests : IDisposable
 
         Assert.True(DateTime.UtcNow - started < TimeSpan.FromSeconds(5));
     }
+
+    /// <summary>Локальный архив распаковывается без удаления исходного файла пользователя и читает версию из имени.</summary>
+    [Fact]
+    public async Task Local_archive_stages_without_deleting_source_and_validates_exe()
+    {
+        var source = Path.Combine(_root, "local-src", "NetZapret");
+        Directory.CreateDirectory(source);
+        File.WriteAllText(Path.Combine(source, "NetZapret.exe"), "локальная сборка");
+
+        var zipPath = Path.Combine(_root, "NetZapret-99.1.0.zip");
+        ZipFile.CreateFromDirectory(Path.GetDirectoryName(source)!, zipPath);
+
+        var staging = Path.Combine(_root, "local-stage");
+        var installed = Path.Combine(_root, "installed");
+        Directory.CreateDirectory(installed);
+
+        var staged = await UpdateInstaller.StageLocalArchiveAsync(
+            zipPath,
+            CancellationToken.None,
+            installedAt: installed,
+            stagingDirectory: staging);
+
+        Assert.Equal("99.1.0", staged.TargetVersion);
+        Assert.False(staged.IsRollback);
+        Assert.True(File.Exists(zipPath));
+        Assert.True(File.Exists(Path.Combine(staged.Plan.StagedAt, "NetZapret.exe")));
+    }
+
+    /// <summary>Архив без NetZapret.exe и с неверным SHA-256 отвергается.</summary>
+    [Fact]
+    public async Task Local_archive_rejects_missing_exe_and_bad_sha256()
+    {
+        var wrongSrc = Path.Combine(_root, "wrong-src");
+        Directory.CreateDirectory(wrongSrc);
+        File.WriteAllText(Path.Combine(wrongSrc, "readme.txt"), "не выпуск");
+
+        var wrongZip = Path.Combine(_root, "not-netzapret.zip");
+        ZipFile.CreateFromDirectory(wrongSrc, wrongZip);
+
+        var staging = Path.Combine(_root, "wrong-stage");
+        var ex = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            UpdateInstaller.StageLocalArchiveAsync(wrongZip, CancellationToken.None, stagingDirectory: staging));
+        Assert.Contains("NetZapret.exe", ex.Message);
+
+        var goodZip = Archive();
+        var shaEx = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            UpdateInstaller.StageLocalArchiveAsync(goodZip, CancellationToken.None, expectedSha256: new string('0', 64), stagingDirectory: staging));
+        Assert.Contains("SHA-256", shaEx.Message);
+    }
 }

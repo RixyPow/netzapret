@@ -1,4 +1,6 @@
+using System.Net;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 
 namespace NetZapret.Core.Updates;
 
@@ -52,16 +54,34 @@ public static class UpdateCheck
     /// недоступен, лимит запросов исчерпан. Молчание в таком случае честнее
     /// сообщения о поломке — обновление не состоялось, только и всего.
     /// </remarks>
-    private static readonly HttpClient SharedHttp = CreateHttpClient();
+    private static readonly Regex TagFromUrl = new(
+        @"/releases/tag/([^/?#\s]+)",
+        RegexOptions.Compiled | RegexOptions.IgnoreCase);
 
-    private static HttpClient CreateHttpClient()
+    private static readonly Regex Sha256Hex = new(
+        @"\b([0-9a-fA-F]{64})\b",
+        RegexOptions.Compiled);
+
+    private static readonly HttpClient SharedHttp = CreateHttpClient(proxy: null, allowAutoRedirect: true);
+    private static readonly HttpClient SharedNoRedirectHttp = CreateHttpClient(proxy: null, allowAutoRedirect: false);
+
+    private static HttpClient CreateHttpClient(IWebProxy? proxy, bool allowAutoRedirect, TimeSpan? timeout = null)
     {
-        var http = new HttpClient(new SocketsHttpHandler
+        var handler = new SocketsHttpHandler
         {
             PooledConnectionLifetime = TimeSpan.FromMinutes(5),
-        })
+            AllowAutoRedirect = allowAutoRedirect,
+        };
+
+        if (proxy is not null)
         {
-            Timeout = TimeSpan.FromSeconds(10),
+            handler.Proxy = proxy;
+            handler.UseProxy = true;
+        }
+
+        var http = new HttpClient(handler)
+        {
+            Timeout = timeout ?? TimeSpan.FromSeconds(proxy is null ? 10 : 15),
         };
 
         // GitHub отклоняет запросы без User-Agent.
@@ -70,17 +90,143 @@ public static class UpdateCheck
         return http;
     }
 
-    public static async Task<ReleaseInfo?> LatestAsync(CancellationToken cancellationToken)
+    /// <summary>
+    /// Спрашивает GitHub про последний выпуск: сначала напрямую (REST API, затем 302-редирект
+    /// <c>/releases/latest</c> без обращения к <c>api.github.com</c>), а при отказе и доступном
+    /// туннеле (<paramref name="tunnelProvider"/>) — тем же порядком через <c>health-in</c>.
+    /// </summary>
+    public static Task<ReleaseInfo?> LatestAsync(
+        CancellationToken cancellationToken,
+        Func<IWebProxy?>? tunnelProvider = null) =>
+        LatestCoreAsync(
+            (proxy, redirect) => proxy is null
+                ? (redirect ? SharedHttp : SharedNoRedirectHttp)
+                : CreateHttpClient(proxy, redirect),
+            ownsClient: proxy => proxy is not null,
+            tunnelProvider,
+            cancellationToken);
+
+    internal static async Task<ReleaseInfo?> LatestCoreAsync(
+        Func<IWebProxy?, bool, HttpClient> clientFactory,
+        Func<IWebProxy?, bool> ownsClient,
+        Func<IWebProxy?>? tunnelProvider,
+        CancellationToken cancellationToken)
+    {
+        var direct = await TryFetchLatestViaClientAsync(clientFactory, ownsClient, proxy: null, cancellationToken)
+            .ConfigureAwait(false);
+
+        if (direct is not null)
+            return direct;
+
+        var tunnel = SafeResolveTunnel(tunnelProvider);
+        if (tunnel is null)
+            return null;
+
+        return await TryFetchLatestViaClientAsync(clientFactory, ownsClient, tunnel, cancellationToken)
+            .ConfigureAwait(false);
+    }
+
+    private static async Task<ReleaseInfo?> TryFetchLatestViaClientAsync(
+        Func<IWebProxy?, bool, HttpClient> clientFactory,
+        Func<IWebProxy?, bool> ownsClient,
+        IWebProxy? proxy,
+        CancellationToken cancellationToken)
+    {
+        var http = clientFactory(proxy, true);
+        var noRedirect = clientFactory(proxy, false);
+        bool dispose = ownsClient(proxy);
+
+        try
+        {
+            // 1. Основной путь — REST API: даёт полный чейнджлог, размер и digest.
+            try
+            {
+                var json = await http.GetStringAsync(
+                    $"https://api.github.com/repos/{Repository}/releases/latest",
+                    cancellationToken).ConfigureAwait(false);
+
+                using var document = JsonDocument.Parse(json);
+
+                if (Read(document.RootElement) is { ArchiveUrl.Length: > 0 } release)
+                    return release;
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch (Exception)
+            {
+                // Переходим на резерв без api.github.com (спасает при 403 по лимиту или блокировке API).
+            }
+
+            // 2. Резерв без api.github.com — узнаём тег по 302-редиректу /releases/latest.
+            return await TryFetchLatestViaRedirectAsync(http, noRedirect, cancellationToken)
+                .ConfigureAwait(false);
+        }
+        finally
+        {
+            if (dispose)
+            {
+                http.Dispose();
+                if (!ReferenceEquals(noRedirect, http))
+                    noRedirect.Dispose();
+            }
+        }
+    }
+
+    private static async Task<ReleaseInfo?> TryFetchLatestViaRedirectAsync(
+        HttpClient http,
+        HttpClient noRedirect,
+        CancellationToken cancellationToken)
     {
         try
         {
-            var json = await SharedHttp.GetStringAsync(
-                $"https://api.github.com/repos/{Repository}/releases/latest",
+            using var response = await noRedirect.GetAsync(
+                $"https://github.com/{Repository}/releases/latest",
+                HttpCompletionOption.ResponseHeadersRead,
                 cancellationToken).ConfigureAwait(false);
 
-            using var document = JsonDocument.Parse(json);
+            var location = response.Headers.Location?.ToString();
+            if (string.IsNullOrWhiteSpace(location))
+                return null;
 
-            return Read(document.RootElement) is { ArchiveUrl.Length: > 0 } release ? release : null;
+            var match = TagFromUrl.Match(location);
+            if (!match.Success)
+                return null;
+
+            var tag = Uri.UnescapeDataString(match.Groups[1].Value);
+            var version = tag.TrimStart('v', 'V');
+            if (string.IsNullOrWhiteSpace(version) || Parse(version) is null)
+                return null;
+
+            var archiveName = $"NetZapret-{version}.zip";
+            var archiveUrl = $"https://github.com/{Repository}/releases/download/{Uri.EscapeDataString(tag)}/{Uri.EscapeDataString(archiveName)}";
+            var htmlUrl = $"https://github.com/{Repository}/releases/tag/{Uri.EscapeDataString(tag)}";
+
+            // Пробуем вытащить SHA-256 со страницы тега (подвал примечаний).
+            string? sha256 = null;
+            try
+            {
+                var html = await http.GetStringAsync(htmlUrl, cancellationToken).ConfigureAwait(false);
+                sha256 = ExtractSha256FromText(html, archiveName);
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch (Exception)
+            {
+                // Если страница тега не отдалась, архив всё равно проверим по структуре при распаковке.
+            }
+
+            return new ReleaseInfo
+            {
+                Version = version,
+                Tag = tag,
+                ArchiveUrl = archiveUrl,
+                ArchiveSize = 0,
+                ArchiveSha256 = sha256,
+            };
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
@@ -90,6 +236,33 @@ public static class UpdateCheck
         {
             return null;
         }
+    }
+
+    /// <summary>
+    /// Извлекает SHA-256 архива из текста примечаний или HTML страницы тега
+    /// (строка вида <c>NetZapret-1.11.0.zip   &lt;64 hex&gt;</c> в подвале выпуска).
+    /// </summary>
+    internal static string? ExtractSha256FromText(string? text, string archiveName)
+    {
+        if (string.IsNullOrWhiteSpace(text) || string.IsNullOrWhiteSpace(archiveName))
+            return null;
+
+        int idx = text.IndexOf(archiveName, StringComparison.OrdinalIgnoreCase);
+        while (idx >= 0)
+        {
+            int start = idx + archiveName.Length;
+            int len = Math.Min(120, text.Length - start);
+            if (len > 0)
+            {
+                var m = Sha256Hex.Match(text, start, len);
+                if (m.Success)
+                    return m.Groups[1].Value.ToLowerInvariant();
+            }
+
+            idx = text.IndexOf(archiveName, start, StringComparison.OrdinalIgnoreCase);
+        }
+
+        return null;
     }
 
     /// <summary>
@@ -103,11 +276,47 @@ public static class UpdateCheck
     /// иначе не узнал бы, что пришло в 0.12.1–0.13.0. Тридцати хватает
     /// с запасом: столько выходит недели за три.
     /// </remarks>
-    public static async Task<IReadOnlyList<ReleaseInfo>> ReleasesAsync(CancellationToken cancellationToken)
+    public static Task<IReadOnlyList<ReleaseInfo>> ReleasesAsync(
+        CancellationToken cancellationToken,
+        Func<IWebProxy?>? tunnelProvider = null) =>
+        ReleasesCoreAsync(
+            proxy => proxy is null ? SharedHttp : CreateHttpClient(proxy, allowAutoRedirect: true),
+            ownsClient: proxy => proxy is not null,
+            tunnelProvider,
+            cancellationToken);
+
+    internal static async Task<IReadOnlyList<ReleaseInfo>> ReleasesCoreAsync(
+        Func<IWebProxy?, HttpClient> clientFactory,
+        Func<IWebProxy?, bool> ownsClient,
+        Func<IWebProxy?>? tunnelProvider,
+        CancellationToken cancellationToken)
     {
+        var direct = await TryFetchReleasesViaClientAsync(clientFactory, ownsClient, proxy: null, cancellationToken)
+            .ConfigureAwait(false);
+
+        if (direct.Count > 0)
+            return direct;
+
+        var tunnel = SafeResolveTunnel(tunnelProvider);
+        if (tunnel is null)
+            return [];
+
+        return await TryFetchReleasesViaClientAsync(clientFactory, ownsClient, tunnel, cancellationToken)
+            .ConfigureAwait(false);
+    }
+
+    private static async Task<IReadOnlyList<ReleaseInfo>> TryFetchReleasesViaClientAsync(
+        Func<IWebProxy?, HttpClient> clientFactory,
+        Func<IWebProxy?, bool> ownsClient,
+        IWebProxy? proxy,
+        CancellationToken cancellationToken)
+    {
+        var http = clientFactory(proxy);
+        bool dispose = ownsClient(proxy);
+
         try
         {
-            var json = await SharedHttp.GetStringAsync(
+            var json = await http.GetStringAsync(
                 $"https://api.github.com/repos/{Repository}/releases?per_page=30",
                 cancellationToken).ConfigureAwait(false);
 
@@ -120,6 +329,26 @@ public static class UpdateCheck
         catch (Exception)
         {
             return [];
+        }
+        finally
+        {
+            if (dispose)
+                http.Dispose();
+        }
+    }
+
+    internal static IWebProxy? SafeResolveTunnel(Func<IWebProxy?>? tunnelProvider)
+    {
+        if (tunnelProvider is null)
+            return null;
+
+        try
+        {
+            return tunnelProvider();
+        }
+        catch (Exception)
+        {
+            return null;
         }
     }
 

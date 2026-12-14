@@ -195,90 +195,7 @@ internal static class UpdateRun
                 return false;
             }
 
-            string? rollbackBackup = null;
-            bool rollbackPrepared = false;
-
-            if (rollback)
-            {
-                try
-                {
-                    rollbackBackup = UpdateRollback.BackupSettingsFile(AppSettings.DefaultPath);
-                    var prepared = UpdateRollback.PrepareSettings(
-                        AppSettings.Load(AppSettings.DefaultPath), UpdateCheck.Current, release.Version);
-                    prepared.Save(AppSettings.DefaultPath);
-                    rollbackPrepared = true;
-
-                    Journal.Write("обновление",
-                        $"откат {UpdateCheck.Current} → {release.Version}: автообновление выключено, "
-                        + (rollbackBackup is not null ? "копия настроек сохранена в netzapret.json.bak" : "файла настроек не было"));
-                }
-                catch (Exception ex)
-                {
-                    Journal.Write("обновление", "не удалось подготовить настройки к откату: " + ex.GetBaseException().Message);
-                }
-            }
-
-            try
-            {
-                var installedAt = Path.GetFullPath(".");
-                bool unloadDriver = UpdateApplier.NeedsDriverUnload(plan.StagedAt, installedAt);
-
-                Report("Останавливаю движки…");
-                await EngineControl.StopAsync(rollback ? "откат программы" : "обновление программы", CancellationToken.None, unloadDriver);
-
-                var script = UpdateInstaller.WriteApplyScript(plan, installedAt);
-
-                // Что дописано руками в наши списки, переносится в новые — сказать
-                // об этом сейчас: после подмены окна, которое могло бы сказать, нет.
-                var carried = plan.CarriedLists.Count == 0
-                    ? string.Empty
-                    : " Ваши дописки в списки перенесены: "
-                        + string.Join(", ", plan.CarriedLists.Select(c => $"{c.Key} — {c.Value}")) + ".";
-
-                Report($"Скачано {plan.Files} файлов.{carried} Закрываюсь для подмены…");
-
-                if (carried.Length > 0)
-                    Journal.Write("обновление", $"{release.Version}:{carried}");
-
-                // Окно подмены — копией самой программы (UpdateApplier, 12.10);
-                // не вышло (рабочая сборка, нет места) — прежний сценарий cmd.
-                // Сценарий ключей не передаёт: в трей после него не вернуться,
-                // программа откроется окном.
-                if (!StartApplier(release, plan, installedAt, via, toTray))
-                {
-                    Process.Start(new ProcessStartInfo
-                    {
-                        FileName = script,
-                        // Пути — аргументами, а не текстом сценария: он в ASCII,
-                        // и кириллица в пути становилась вопросами (12.10).
-                        Arguments = UpdateInstaller.ApplyArguments(Environment.ProcessId, plan, installedAt),
-                        UseShellExecute = true,
-                    })?.Dispose();
-                }
-            }
-            catch
-            {
-                // Если остановка движков или запуск подменщика сорвались после
-                // записи настроек отката — возвращаем прежний netzapret.json,
-                // чтобы не оставлять у человека выключенное автообновление.
-                if (rollbackPrepared && rollbackBackup is not null && File.Exists(rollbackBackup))
-                {
-                    try
-                    {
-                        File.Copy(rollbackBackup, AppSettings.DefaultPath, overwrite: true);
-                        Journal.Write("обновление", "откат прервался до подмены — прежние настройки восстановлены из netzapret.json.bak");
-                    }
-                    catch (Exception)
-                    {
-                        // Не маскируем исходную ошибку отката.
-                    }
-                }
-
-                throw;
-            }
-
-            App.Exiting = true;
-            Application.Current.Shutdown();
+            await ApplyStagedAsync(plan, release, rollback, via, toTray, Report);
             return true;
         }
         catch (OperationCanceledException) when (cancelSource.IsCancellationRequested)
@@ -306,6 +223,162 @@ internal static class UpdateRun
     }
 
     /// <summary>
+    /// Устанавливает NetZapret из локально скачанного архива <c>.zip</c> без обращения к GitHub.
+    /// </summary>
+    public static async Task<bool> InstallLocalArchiveAsync(
+        string archivePath,
+        IProgress<string> say)
+    {
+        if (Busy)
+            return false;
+
+        Busy = true;
+        CanCancel = false;
+        ActiveRelease = null;
+        StatusText = "Проверяю и распаковываю архив…";
+        Fraction = null;
+        LastError = null;
+        LastFailedRelease = null;
+        StateChanged?.Invoke();
+
+        void Report(string text)
+        {
+            StatusText = text;
+            say.Report(text);
+            StateChanged?.Invoke();
+        }
+
+        try
+        {
+            Report("Проверяю и распаковываю архив…");
+
+            var staged = await Task.Run(() =>
+                UpdateInstaller.StageLocalArchiveAsync(archivePath, CancellationToken.None));
+
+            var release = new ReleaseInfo
+            {
+                Version = staged.TargetVersion,
+                Tag = "v" + staged.TargetVersion,
+                ArchiveUrl = string.Empty,
+                ArchiveSize = staged.ArchiveSize,
+            };
+
+            ActiveRelease = release;
+            StateChanged?.Invoke();
+
+            await ApplyStagedAsync(staged.Plan, release, staged.IsRollback, via: " из файла", toTray: false, Report);
+            return true;
+        }
+        catch (Exception ex)
+        {
+            LastError = ex.GetBaseException().Message;
+            throw;
+        }
+        finally
+        {
+            Busy = false;
+            CanCancel = false;
+            ActiveRelease = null;
+            Fraction = null;
+            StateChanged?.Invoke();
+        }
+    }
+
+    private static async Task ApplyStagedAsync(
+        UpdatePlan plan,
+        ReleaseInfo release,
+        bool rollback,
+        string via,
+        bool toTray,
+        Action<string> report)
+    {
+        string? rollbackBackup = null;
+        bool rollbackPrepared = false;
+
+        if (rollback)
+        {
+            try
+            {
+                rollbackBackup = UpdateRollback.BackupSettingsFile(AppSettings.DefaultPath);
+                var prepared = UpdateRollback.PrepareSettings(
+                    AppSettings.Load(AppSettings.DefaultPath), UpdateCheck.Current, release.Version);
+                prepared.Save(AppSettings.DefaultPath);
+                rollbackPrepared = true;
+
+                Journal.Write("обновление",
+                    $"откат {UpdateCheck.Current} → {release.Version}: автообновление выключено, "
+                    + (rollbackBackup is not null ? "копия настроек сохранена в netzapret.json.bak" : "файла настроек не было"));
+            }
+            catch (Exception ex)
+            {
+                Journal.Write("обновление", "не удалось подготовить настройки к откату: " + ex.GetBaseException().Message);
+            }
+        }
+
+        try
+        {
+            var installedAt = Path.GetFullPath(".");
+            bool unloadDriver = UpdateApplier.NeedsDriverUnload(plan.StagedAt, installedAt);
+
+            report("Останавливаю движки…");
+            await EngineControl.StopAsync(rollback ? "откат программы" : "обновление программы", CancellationToken.None, unloadDriver);
+
+            var script = UpdateInstaller.WriteApplyScript(plan, installedAt);
+
+            // Что дописано руками в наши списки, переносится в новые — сказать
+            // об этом сейчас: после подмены окна, которое могло бы сказать, нет.
+            var carried = plan.CarriedLists.Count == 0
+                ? string.Empty
+                : " Ваши дописки в списки перенесены: "
+                    + string.Join(", ", plan.CarriedLists.Select(c => $"{c.Key} — {c.Value}")) + ".";
+
+            report($"Подготовлено {plan.Files} файлов.{carried} Закрываюсь для подмены…");
+
+            if (carried.Length > 0)
+                Journal.Write("обновление", $"{release.Version}:{carried}");
+
+            // Окно подмены — копией самой программы (UpdateApplier, 12.10);
+            // не вышло (рабочая сборка, нет места) — прежний сценарий cmd.
+            // Сценарий ключей не передаёт: в трей после него не вернуться,
+            // программа откроется окном.
+            if (!StartApplier(release, plan, installedAt, via, toTray))
+            {
+                Process.Start(new ProcessStartInfo
+                {
+                    FileName = script,
+                    // Пути — аргументами, а не текстом сценария: он в ASCII,
+                    // и кириллица в пути становилась вопросами (12.10).
+                    Arguments = UpdateInstaller.ApplyArguments(Environment.ProcessId, plan, installedAt),
+                    UseShellExecute = true,
+                })?.Dispose();
+            }
+        }
+        catch
+        {
+            // Если остановка движков или запуск подменщика сорвались после
+            // записи настроек отката — возвращаем прежний netzapret.json,
+            // чтобы не оставлять у человека выключенное автообновление.
+            if (rollbackPrepared && rollbackBackup is not null && File.Exists(rollbackBackup))
+            {
+                try
+                {
+                    File.Copy(rollbackBackup, AppSettings.DefaultPath, overwrite: true);
+                    Journal.Write("обновление", "откат прервался до подмены — прежние настройки восстановлены из netzapret.json.bak");
+                }
+                catch (Exception)
+                {
+                    // Не маскируем исходную ошибку отката.
+                }
+            }
+
+            throw;
+        }
+
+        App.Exiting = true;
+        Application.Current.Shutdown();
+    }
+
+    /// <summary>
     /// Вход в туннель для закачки — если туннель поднят и ему есть куда вести.
     /// </summary>
     /// <remarks>
@@ -314,7 +387,7 @@ internal static class UpdateRun
     /// вход вёл бы напрямую — поэтому смотрим, нужен ли туннель настройкам.
     /// Пароль входа — из конфига работающего движка; нет его — без туннеля.
     /// </remarks>
-    private static System.Net.IWebProxy? TunnelForDownload()
+    internal static System.Net.IWebProxy? TunnelForDownload()
     {
         try
         {

@@ -117,7 +117,7 @@ public partial class UpdateWindow : Window
             IReadOnlyList<ReleaseInfo> all;
             try
             {
-                all = await UpdateCheck.ReleasesAsync(token);
+                all = await UpdateCheck.ReleasesAsync(token, UpdateRun.TunnelForDownload);
             }
             catch (OperationCanceledException)
             {
