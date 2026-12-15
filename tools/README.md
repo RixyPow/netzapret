@@ -22,9 +22,10 @@
 порт программы [Flowseal/tg-ws-proxy](https://github.com/Flowseal/tg-ws-proxy) на Rust, MIT.
 Сборка `tg-ws-proxy-x86_64-pc-windows-gnu.zip`, распакованная с файлами `LICENSE`
 и `LICENSE-Flowseal-tg-ws-proxy.txt` в `tools\tg-ws-proxy-rs-<версия>\`; сейчас —
-2.8.3 (14.12, архив сверен с их `SHA256SUMS` и `digest` GitHub:
-`0f4903fc…529234f`, сам exe — `c4ca5999…c0b31fb`;
-до того 2.8.2 с 07.12 — `c2d00f38…426c791e`, exe `c9c0e78e…94fc9ec`;
+2.9.0 (16.12, архив сверен с их `SHA256SUMS` и `digest` GitHub:
+`93848b88…fcaee873`, сам exe — `3c58f40e…cfb49da`;
+до того 2.8.3 с 14.12 — `0f4903fc…529234f`, exe `c4ca5999…c0b31fb`;
+2.8.2 с 07.12 — `c2d00f38…426c791e`, exe `c9c0e78e…94fc9ec`;
 2.7.3 с 04.12 — `0115f6b3…33778d84`, exe `6cb96d0b…72d63fe9`;
 2.7.2 с 21.11 — `eeaa98e1…36f99546`, exe `54b4c80e…0b5f2a1e`; 2.7.0 с 05.11 —
 `607bd2db…5bafb311`, exe `18917ecd…6801afad`).
