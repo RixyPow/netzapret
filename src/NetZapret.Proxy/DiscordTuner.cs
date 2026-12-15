@@ -261,7 +261,7 @@ public static class DiscordTuner
             var sample = string.Join(", ", report.ForeignHosts.Take(4))
                 + (report.ForeignHosts.Count > 4 ? $" и ещё {report.ForeignHosts.Count - 4}" : string.Empty);
             var hostsWhy = report.ForeignHostsFromFlowseal
-                ? $"нашлись сторонние строки для Discord ({sample}) на адреса Cloudflare 162.159.x — похоже на файл hosts от Flowseal (Update Hosts File); в NetZapret чужие строки без пометки # nz:desync уводят трафик мимо десинка — удалите их на вкладке «Файл hosts» или замените на наш пин в «Маршрутах» → Discord"
+                ? $"нашлись сторонние строки для Discord ({sample}) на адреса Cloudflare 162.159.x — похоже на файл hosts от Flowseal (Update Hosts File); NetZapret оставляет для них десинк, но жёсткие адреса из чужого hosts фиксируют узел и мешают DNS/VPN — удалите их на вкладке «Файл hosts» и перезапустите движки"
                 : $"нашлись сторонние строки для Discord ({sample}) — они уводят трафик мимо десинка; проверьте вкладку «Файл hosts»";
             Say("Файл hosts", "мешают чужие записи",
                 hostsWhy,

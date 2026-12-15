@@ -247,8 +247,15 @@ public static class ProblemDetector
             FromEngineState: true);
     }
 
+    /// <summary>
+    /// Коды внешних и системных конфликтов, где программа уже дала исчерпывающую инструкцию
+    /// (чужой VPN на адресе TUN или залипшая подсистема WFP/BFE в Windows — отчёты NZ-C2BC4E, NZ-539467):
+    /// красная строка в «Диагностике» остаётся, но всплывающий тост «Отправить отчёт?» не показывается.
+    /// </summary>
     internal static bool IsExternalConflictCode(string? code) =>
-        string.Equals(code?.Trim(), "NZ-SB-TUN-ADDR-INUSE", StringComparison.OrdinalIgnoreCase);
+        code?.Trim() is { Length: > 0 } trimmed
+        && (string.Equals(trimmed, "NZ-SB-TUN-ADDR-INUSE", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(trimmed, "NZ-WD-WFP-INUSE", StringComparison.OrdinalIgnoreCase));
 
     private static bool IsPrimaryService(ServiceState service) =>
         !string.Equals(service.Name, TgWsProxyService.ServiceName, StringComparison.Ordinal)

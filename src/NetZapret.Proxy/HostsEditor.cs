@@ -1246,9 +1246,41 @@ public static class HostsEditor
             || clean.EndsWith(".discordapp.net", StringComparison.OrdinalIgnoreCase);
     }
 
-    internal static bool IsDiscordNativeCloudflareIp(string address)
+    /// <summary>
+    /// Является ли запись в <c>hosts</c> привязкой домена Discord к его родным адресам Cloudflare
+    /// <c>162.159.128–138.x</c> (как в файле <c>.service/hosts</c> из Flowseal).
+    /// </summary>
+    /// <remarks>
+    /// В отличие от сторонних прокси-посредников, это родные адреса Discord — десинк к ним
+    /// необходим (отчёты NZ-2247AF, NZ-D886CB, NZ-BEFD6F, NZ-0A5577). Возвращает <c>true</c>,
+    /// только если все не-заглушечные адреса записи лежат в <c>162.159.128–138.x</c>; при наличии
+    /// стороннего IP-посредника запись по-прежнему считается пином и уходит в щит.
+    /// </remarks>
+    internal static bool IsFlowsealNativeDiscordEntry(string name, IReadOnlyList<IPAddress> addresses)
     {
-        if (!IPAddress.TryParse(address, out var ip) || ip.AddressFamily != System.Net.Sockets.AddressFamily.InterNetwork)
+        if (!IsDiscordZone(name) || addresses.Count == 0)
+            return false;
+
+        bool sawReal = false;
+        foreach (var ip in addresses)
+        {
+            if (HostsFile.IsBlocking(ip))
+                continue;
+
+            sawReal = true;
+            if (!IsDiscordNativeCloudflareIp(ip))
+                return false;
+        }
+
+        return sawReal;
+    }
+
+    internal static bool IsDiscordNativeCloudflareIp(string address) =>
+        IPAddress.TryParse(address, out var ip) && IsDiscordNativeCloudflareIp(ip);
+
+    internal static bool IsDiscordNativeCloudflareIp(IPAddress ip)
+    {
+        if (ip.AddressFamily != System.Net.Sockets.AddressFamily.InterNetwork)
             return false;
 
         var b = ip.GetAddressBytes();

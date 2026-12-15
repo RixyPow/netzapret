@@ -390,6 +390,93 @@ public sealed class ReportDiagnosticsTests
     }
 
     [Fact]
+    public void Doctor_CheckForeignHosts_skips_pass_rules_and_prioritizes_key_services()
+    {
+        // Сценарий NZ-BEFD6F и NZ-0A5577 (15.12): github.txt имеет mode: desync, recipe: pass —
+        // 19 доменов GitHub не должны вытеснять discord.com / telegram.org в хвост «и ещё N».
+        var ruleSet = new NetZapret.Core.Rules.RuleSet
+        {
+            Operating = NetZapret.Core.Rules.OperatingMode.Selective,
+            DefaultMode = NetZapret.Core.Rules.RoutingMode.Desync,
+            Rules =
+            [
+                new NetZapret.Core.Rules.RoutingRule
+                {
+                    Match = NetZapret.Core.Rules.MatchKind.Domain,
+                    Value = "*.github.com",
+                    Mode = NetZapret.Core.Rules.RoutingMode.Desync,
+                    Recipe = "pass",
+                    Source = NetZapret.Core.Rules.RuleSource.Base,
+                },
+                new NetZapret.Core.Rules.RoutingRule
+                {
+                    Match = NetZapret.Core.Rules.MatchKind.Domain,
+                    Value = "*.githubusercontent.com",
+                    Mode = NetZapret.Core.Rules.RoutingMode.Desync,
+                    Recipe = "pass",
+                    Source = NetZapret.Core.Rules.RuleSource.Base,
+                },
+                new NetZapret.Core.Rules.RoutingRule
+                {
+                    Match = NetZapret.Core.Rules.MatchKind.Domain,
+                    Value = "*.telesco.pe",
+                    Mode = NetZapret.Core.Rules.RoutingMode.Desync,
+                    Source = NetZapret.Core.Rules.RuleSource.Base,
+                },
+                new NetZapret.Core.Rules.RoutingRule
+                {
+                    Match = NetZapret.Core.Rules.MatchKind.Domain,
+                    Value = "*.telegram.org",
+                    Mode = NetZapret.Core.Rules.RoutingMode.Desync,
+                    Source = NetZapret.Core.Rules.RuleSource.Base,
+                },
+                new NetZapret.Core.Rules.RoutingRule
+                {
+                    Match = NetZapret.Core.Rules.MatchKind.Domain,
+                    Value = "*.discord.com",
+                    Mode = NetZapret.Core.Rules.RoutingMode.Desync,
+                    Source = NetZapret.Core.Rules.RuleSource.Base,
+                },
+            ],
+        };
+        foreach (var r in ruleSet.Rules)
+            r.Compile();
+        var engine = new NetZapret.Core.Rules.RuleEngine(ruleSet);
+        var settings = new AppSettings { DesyncEnabled = true, TunnelEnabled = true };
+
+        var foreign = new[]
+        {
+            "github.com",
+            "raw.githubusercontent.com",
+            "objects.githubusercontent.com",
+            "cdn1.telesco.pe",
+            "cdn2.telesco.pe",
+            "cdn3.telesco.pe",
+            "cdn4.telesco.pe",
+            "cdn5.telesco.pe",
+            "cdn6.telesco.pe",
+            "telegram.org",
+            "discord.com",
+            "updates.discord.com",
+        };
+
+        var warn = Doctor.CheckForeignHosts(
+            settings,
+            engine,
+            foreign,
+            new HashSet<string>(StringComparer.OrdinalIgnoreCase),
+            fromFlowseal: true);
+
+        Assert.NotNull(warn);
+        Assert.DoesNotContain("github.com", warn.Text);
+        Assert.DoesNotContain("githubusercontent.com", warn.Text);
+        Assert.Contains("discord.com", warn.Text);
+        Assert.Contains("updates.discord.com", warn.Text);
+        Assert.Contains("telegram.org", warn.Text);
+        Assert.True(warn.Text.IndexOf("discord.com", StringComparison.Ordinal) < warn.Text.IndexOf("telegram.org", StringComparison.Ordinal));
+    }
+
+    [Fact]
     public void Doctor_CheckStaleShield_warns_about_leftover_excluded_domains()
     {
         Assert.Null(Doctor.CheckStaleShield([]));

@@ -344,8 +344,8 @@ public sealed class ProblemDetectorTests
             Name = "winws2",
             Health = ServiceHealth.Dead,
             RestartCount = 2,
-            LastErrorCode = "NZ-WD-WFP-INUSE",
-            LastError = "фильтр занят",
+            LastErrorCode = "NZ-WD-CONFIG",
+            LastError = "ошибка параметров пресета",
         }));
         Assert.True(Assert.Single(repeatedDead).OfferReport);
         Assert.NotNull(ProblemDetector.FromDoctor([new("Супервизор", repeatedDead)]));
@@ -354,10 +354,25 @@ public sealed class ProblemDetectorTests
         {
             Name = "winws2",
             Health = ServiceHealth.Faulted,
-            LastErrorCode = "NZ-WD-WFP-INUSE",
-            LastError = "фильтр занят",
+            LastErrorCode = "NZ-WD-CONFIG",
+            LastError = "ошибка параметров пресета",
         }));
         Assert.True(Assert.Single(faulted).OfferReport);
+
+        // Залипший WFP/BFE (отчёт NZ-539467, 15.12): красная строка с инструкцией «Перезагрузка»
+        // остаётся, но всплывающий тост «Отправить отчёт?» не поднимается ни по состоянию, ни по Doctor.
+        var wfpFaultedState = State(new ServiceState
+        {
+            Name = "winws2",
+            Health = ServiceHealth.Faulted,
+            LastErrorCode = "NZ-WD-WFP-INUSE",
+            LastError = "драйвер Monkey был выгружен, но Windows (WFP/BFE) не даёт открыть фильтр — нужна перезагрузка",
+        });
+        Assert.Null(ProblemDetector.DetectFromState(wfpFaultedState, supervisorAlive: true));
+        var wfpDoctor = Doctor.SupervisorServices(wfpFaultedState);
+        Assert.Equal(DoctorLevel.Bad, Assert.Single(wfpDoctor).Level);
+        Assert.False(Assert.Single(wfpDoctor).OfferReport);
+        Assert.Null(ProblemDetector.FromDoctor([new("Супервизор", wfpDoctor)]));
 
         var happConflict = Doctor.SupervisorServices(State(new ServiceState
         {

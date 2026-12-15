@@ -1072,6 +1072,77 @@ public sealed class DiscordTuneTests
     }
 
     [Fact]
+    public void DescribeDesyncExclusions_keeps_desync_for_flowseal_native_discord_but_shields_relays_and_vpn()
+    {
+        var hostsPath = Path.Combine(Path.GetTempPath(), $"nz-flowseal-hosts-{Guid.NewGuid():N}.txt");
+        try
+        {
+            File.WriteAllText(hostsPath, """
+                162.159.138.232 discord.com
+                162.159.137.232 discord.com
+                162.159.138.232 updates.discord.com
+                23.227.38.74 cdn.discordapp.com
+                5.175.161.3 spotify.com
+                162.159.138.232 mixed.discord.com
+                87.228.47.204 mixed.discord.com
+                """);
+
+            // 1. В «Десинке» родные адреса Discord 162.159.128–138.x из Flowseal не попадают в щит,
+            //    а сторонние релеи (23.227.38.74, 5.175.161.3 и смешанная запись) остаются в щите.
+            var desyncRules = new NetZapret.Core.Rules.RuleSet
+            {
+                Operating = NetZapret.Core.Rules.OperatingMode.DesyncOnly,
+                DefaultMode = NetZapret.Core.Rules.RoutingMode.Desync,
+                Rules = [],
+            };
+            var desyncExcl = HostsFile.DescribeDesyncExclusions(desyncRules, hostsPath, tunnelUp: false);
+            Assert.Equal(DesyncBypass.None, HostsFile.BypassFor(desyncExcl, "discord.com"));
+            Assert.Equal(DesyncBypass.None, HostsFile.BypassFor(desyncExcl, "updates.discord.com"));
+            Assert.Equal(DesyncBypass.Pin, HostsFile.BypassFor(desyncExcl, "cdn.discordapp.com"));
+            Assert.Equal(DesyncBypass.Pin, HostsFile.BypassFor(desyncExcl, "spotify.com"));
+            Assert.Equal(DesyncBypass.Pin, HostsFile.BypassFor(desyncExcl, "mixed.discord.com"));
+
+            // 2. В «Гибриде» при правиле «через VPN» на discord.com и «десинк» выше на updates.discord.com:
+            //    discord.com уходит в щит как Tunnel, а updates.discord.com пробивает дыру в щите.
+            var hybridRules = new NetZapret.Core.Rules.RuleSet
+            {
+                Operating = NetZapret.Core.Rules.OperatingMode.Selective,
+                DefaultMode = NetZapret.Core.Rules.RoutingMode.Desync,
+                Rules =
+                [
+                    new NetZapret.Core.Rules.RoutingRule
+                    {
+                        Match = NetZapret.Core.Rules.MatchKind.Domain,
+                        Value = "updates.discord.com",
+                        Mode = NetZapret.Core.Rules.RoutingMode.Desync,
+                        Source = NetZapret.Core.Rules.RuleSource.User,
+                    },
+                    new NetZapret.Core.Rules.RoutingRule
+                    {
+                        Match = NetZapret.Core.Rules.MatchKind.Domain,
+                        Value = "discord.com",
+                        Mode = NetZapret.Core.Rules.RoutingMode.Proxy,
+                        Source = NetZapret.Core.Rules.RuleSource.User,
+                    },
+                ],
+            };
+            foreach (var r in hybridRules.Rules)
+                r.Compile();
+
+            var hybridExcl = HostsFile.DescribeDesyncExclusions(hybridRules, hostsPath, tunnelUp: true);
+            var holes = HostsFile.CollectShieldHoles(hybridRules, hybridExcl);
+            Assert.Equal(DesyncBypass.Tunnel, HostsFile.BypassFor(hybridExcl, "discord.com", holes));
+            Assert.Contains("updates.discord.com", holes, StringComparer.OrdinalIgnoreCase);
+            Assert.Equal(DesyncBypass.None, HostsFile.BypassFor(hybridExcl, "updates.discord.com", holes));
+        }
+        finally
+        {
+            if (File.Exists(hostsPath))
+                File.Delete(hostsPath);
+        }
+    }
+
+    [Fact]
     public void QuicDropIsSkippedWhenForeignHostsOrShieldBypassCdn()
     {
         var cdnQuicDead = Target(DiscordPartKind.Cdn, quicTries: 3, quicOk: 0);

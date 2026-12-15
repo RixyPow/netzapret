@@ -969,6 +969,15 @@ public static class Doctor
             if (decision.Mode != RoutingMode.Desync)
                 continue;
 
+            // Правила с явным рецептом pass (например, github.txt) и так не используют десинк —
+            // не засоряем ими предупреждение, иначе за *.githubusercontent.com теряются discord.com
+            // и telegram.org (отчёты NZ-BEFD6F и NZ-0A5577, 15.12).
+            if (decision.Rule is { Recipe: { Length: > 0 } recipe }
+                && string.Equals(recipe.Trim(), "pass", StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+
             // В базовом rules.yaml YouTube, Discord и часть других сервисов идут через
             // default: desync (decision.Rule == null) и чинятся доменными секциями пресета.
             // При этом чужие локальные домены (myapp.local) в пресет не входят и не вызывают шума.
@@ -982,16 +991,56 @@ public static class Doctor
         if (matched.Count == 0)
             return null;
 
-        const int show = 5;
-        var sample = string.Join(", ", matched.Take(show));
-        var more = matched.Count > show ? $" и ещё {matched.Count - show}" : string.Empty;
-        var sourceHint = fromFlowseal
-            ? " По адресам 162.159.128–138.x это похоже на записи из сборки Flowseal (.service/hosts)."
-            : string.Empty;
+        // Ключевые заблокированные сервисы показываем первыми, чтобы они не скрывались в хвосте «и ещё N».
+        var ordered = matched
+            .Select((name, index) => (name, index, priority: ForeignHostDisplayPriority(name)))
+            .OrderBy(x => x.priority)
+            .ThenBy(x => x.index)
+            .Select(x => x.name)
+            .ToList();
 
-        return Warn($"В hosts вне блока NetZapret прибиты имена из правил десинка ({sample}{more}).{sourceHint} "
+        const int show = 5;
+        var sample = string.Join(", ", ordered.Take(show));
+        var more = ordered.Count > show ? $" и ещё {ordered.Count - show}" : string.Empty;
+
+        if (fromFlowseal)
+        {
+            return Warn($"В hosts вне блока NetZapret прибиты имена из правил десинка ({sample}{more}). "
+                + "По адресам 162.159.128–138.x это похоже на записи из сборки Flowseal (.service/hosts). "
+                + "Для родных адресов Discord 162.159.128–138.x NetZapret оставляет десинк, но остальные чужие записи выводит из-под десинка, "
+                + "а жёсткие адреса в hosts мешают DNS и VPN — лучше удалить чужие записи из hosts и перезапустить движки.");
+        }
+
+        return Warn($"В hosts вне блока NetZapret прибиты имена из правил десинка ({sample}{more}). "
             + "NetZapret выводит прибитые в hosts имена из-под десинка — если эти сайты или медиа не грузятся, "
             + "удалите чужие записи из hosts и перезапустите движки.");
+    }
+
+    private static int ForeignHostDisplayPriority(string name)
+    {
+        var clean = name.Trim().TrimEnd('.');
+        if (MatchesAnySuffix(clean, "discord.com", "discordapp.com", "discordapp.net", "discord.media", "discord.gg",
+                "youtube.com", "googlevideo.com", "ytimg.com", "ggpht.com"))
+            return 0;
+
+        if (MatchesAnySuffix(clean, "instagram.com", "telegram.org", "t.me", "rutracker.org", "twitter.com", "x.com", "spotify.com", "twitch.tv"))
+            return 1;
+
+        return 2;
+    }
+
+    private static bool MatchesAnySuffix(string host, params string[] zones)
+    {
+        foreach (var zone in zones)
+        {
+            if (host.Equals(zone, StringComparison.OrdinalIgnoreCase)
+                || host.EndsWith("." + zone, StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     private static PresetZones? LoadPresetZones(AppSettings settings, DoctorContext context)

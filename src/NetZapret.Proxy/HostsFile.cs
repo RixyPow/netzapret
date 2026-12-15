@@ -339,6 +339,14 @@ public static class HostsFile
             if (addresses.Count == 0 || ownAddress.Contains(name))
                 continue;
 
+            // Чужие строки из Flowseal (.service/hosts) прибивают домены Discord к его
+            // родным адресам Cloudflare 162.159.128–138.x (отчёты NZ-2247AF, NZ-D886CB,
+            // NZ-BEFD6F, NZ-0A5577). Это не посредник — без десинка по ним DPI режет
+            // Discord сразу; при правиле «через VPN» или «напрямую» домен всё равно
+            // попадёт в щит ниже по правилу.
+            if (HostsEditor.IsFlowsealNativeDiscordEntry(name, addresses))
+                continue;
+
             // Все прибитые, и под VPN тоже: адрес такого пина заведён
             // в туннель маршрутом, а winws2 видит и то, что идёт в TUN.
             Add(name, DesyncBypass.Pin);
