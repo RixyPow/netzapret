@@ -404,6 +404,24 @@ public partial class CheckView : UserControl
     /// <summary>Почему узлы видео не мерились, когда прогон их касался.</summary>
     private static string? _videoNote;
 
+    /// <summary>Режим «Мимо десинка» (порты пробы 39100–39199, без остановки движков).</summary>
+    private static bool _bypassDesync;
+
+    /// <summary>Был ли последний прогон запущен в режиме «Мимо десинка».</summary>
+    private static bool _measuredBypassDesync;
+
+    /// <summary>Снимок имен в щите последнего прогона — для почерка <see cref="Signatures.ShieldExcluded"/>.</summary>
+    private static IReadOnlyDictionary<string, DesyncBypass>? _lastBypasses;
+
+    /// <summary>Мини-проба Discord (шлюз, *.discord.media:443/2083, UDP) последнего прогона.</summary>
+    private static DiscordVoiceProbeResult? _discordProbe;
+
+    /// <summary>Мини-проба Telegram (порт прокси, прямой WS, CF-мост) последнего прогона.</summary>
+    private static TgLiveProbeResult? _tgProbe;
+
+    /// <summary>Сравнение текущего прогона с предыдущим сохранённым отчётом.</summary>
+    private static BlockCheckComparison? _comparison;
+
     private ICollectionView? _view;
 
     public CheckView()
@@ -462,8 +480,12 @@ public partial class CheckView : UserControl
 
             RunButton.IsEnabled = !_running;
             StopButton.IsEnabled = _running;
+            BypassDesyncCheck.IsChecked = _bypassDesync;
+            BypassDesyncCheck.IsEnabled = !_running;
             ResourcesButton.IsEnabled = !_scanningResources;
             ResourcesButtonText.Text = _scanningResources ? "Проверяю ресурсы…" : "Проверить ресурсы страницы";
+            FlakyButton.IsEnabled = !_rechecking && !_running;
+            FlakyButtonText.Text = _rechecking ? "Проверяю стабильность…" : "Проверить стабильность (3×)";
 
             if (_selected is not null && Collected.Contains(_selected))
                 Rows.SelectedItem = _selected;
@@ -517,6 +539,11 @@ public partial class CheckView : UserControl
         _target = null;
 
         ShowScopes();
+    }
+
+    private void OnBypassDesync(object sender, RoutedEventArgs e)
+    {
+        _bypassDesync = BypassDesyncCheck.IsChecked == true;
     }
 
     /// <summary>
@@ -573,9 +600,11 @@ public partial class CheckView : UserControl
 
         SetupDot.Fill = (Brush)FindResource(running ? "Accent" : "Faint");
 
-        SetupLine.Text = _setupLine ?? (running
-            ? "Движки подняты — видно сеть уже с обходом"
-            : "Движки остановлены — видно, что закрыто на самом деле");
+        SetupLine.Text = _setupLine ?? (_measuredBypassDesync && Collected.Count > 0
+            ? "Прогон мимо десинка (порты пробы) — видно чистую сеть провайдера"
+            : running
+                ? "Движки подняты — видно сеть уже с обходом"
+                : "Движки остановлены — видно, что закрыто на самом деле");
 
         SetupLine.ToolTip = running
             ? "Доступное сейчас может быть доступно как раз благодаря обходу. Чтобы увидеть сеть "
@@ -597,6 +626,7 @@ public partial class CheckView : UserControl
         {
             running = ShowSetup();
             _measuredWithEngines = running;
+            _measuredBypassDesync = _bypassDesync;
 
             Collected.Clear();
             _markers.Clear();
@@ -611,7 +641,13 @@ public partial class CheckView : UserControl
             _findings = [];
             _video = null;
             _videoNote = null;
-            _setupLine = null;
+            _discordProbe = null;
+            _tgProbe = null;
+            _comparison = null;
+            _lastBypasses = null;
+            _setupLine = _measuredBypassDesync
+                ? "Прогон мимо десинка (порты пробы) — видно чистую сеть провайдера"
+                : null;
             _selected = null;
             View.ShowPanel(null);
             View.ShowSetup(running);
@@ -624,6 +660,8 @@ public partial class CheckView : UserControl
 
             View.RunButton.IsEnabled = false;
             View.StopButton.IsEnabled = true;
+            View.BypassDesyncCheck.IsEnabled = false;
+            View.FlakyButton.IsEnabled = false;
             View.Recount();
 
             var token = _work.Token;
@@ -707,11 +745,32 @@ public partial class CheckView : UserControl
             // это до полуминуты, а адреса у узлов свои, и пробам имён они не мешают.
             // Проверка youtube.com спрашивает узел провайдера и про них не скажет
             // ничего (10.11: «популярное играет, редкое не идёт»).
-            var video = VideoNodes.Concerns(targets.Select(t => t.Host))
+            var video = !_measuredBypassDesync && VideoNodes.Concerns(targets.Select(t => t.Host))
                 ? MeasureVideoAsync(settings, _work.Token)
                 : null;
 
-            await RunAsync(targets, engine, running && settings.TunnelCarriesRoutes, _work.Token);
+            var discordProbeTask = !_measuredBypassDesync
+                && targets.Any(t => t.Host.Contains("discord", StringComparison.OrdinalIgnoreCase))
+                ? MeasureDiscordAsync(_work.Token)
+                : null;
+
+            var tgProbeTask = !_measuredBypassDesync
+                && (settings.TelegramProxy
+                    || targets.Any(t => t.Host.Contains("telegram", StringComparison.OrdinalIgnoreCase)
+                        || t.Host.Equals("t.me", StringComparison.OrdinalIgnoreCase)))
+                ? MeasureTelegramAsync(settings, _work.Token)
+                : null;
+
+            bool canProbeWithoutDesync = !_measuredBypassDesync && running && settings.NeedsDesync
+                && SupervisorState.Load(SupervisorState.DefaultPath)?.Services.FirstOrDefault(s => s.Name == "winws2") is { KeepsProbesOut: true };
+
+            await RunAsync(
+                targets,
+                engine,
+                running && settings.TunnelCarriesRoutes,
+                _work.Token,
+                bypassDesync: _measuredBypassDesync,
+                checkWithoutDesync: canProbeWithoutDesync);
 
             if (video is not null)
             {
@@ -720,6 +779,12 @@ public partial class CheckView : UserControl
 
                 (_video, _videoNote) = await video;
             }
+
+            if (discordProbeTask is not null)
+                _discordProbe = await discordProbeTask;
+
+            if (tgProbeTask is not null)
+                _tgProbe = await tgProbeTask;
 
             await Summarise(engine);
         }
@@ -742,6 +807,8 @@ public partial class CheckView : UserControl
 
             View.RunButton.IsEnabled = true;
             View.StopButton.IsEnabled = false;
+            View.BypassDesyncCheck.IsEnabled = true;
+            View.FlakyButton.IsEnabled = !_rechecking;
 
             // Счёт и подсказки — по снятому признаку: иначе в итоге оставалось
             // «Проверка идёт…» под «Готово» (снимок владельца 27.10).
@@ -780,6 +847,31 @@ public partial class CheckView : UserControl
         catch (Exception)
         {
             return (null, null);
+        }
+    }
+
+    private static async Task<DiscordVoiceProbeResult?> MeasureDiscordAsync(CancellationToken cancellationToken)
+    {
+        try
+        {
+            var latest = await Task.Run(() => DiscordVoiceLearn.LatestEndpoint(), cancellationToken);
+            return await DiscordVoiceProbe.RunAsync(latest?.Address, latest?.Port ?? 0, cancellationToken);
+        }
+        catch (Exception)
+        {
+            return null;
+        }
+    }
+
+    private static async Task<TgLiveProbeResult?> MeasureTelegramAsync(AppSettings settings, CancellationToken cancellationToken)
+    {
+        try
+        {
+            return await TgProxyReport.ProbeLiveAsync(settings, cancellationToken);
+        }
+        catch (Exception)
+        {
+            return null;
         }
     }
 
@@ -845,9 +937,11 @@ public partial class CheckView : UserControl
         // Состояние движков в отчёте обязательно: без него цифры нечитаемы.
         // Доступное при работающем обходе может быть доступно как раз
         // благодаря ему, и через неделю этого уже не вспомнить.
-        text.AppendLine(enginesRunning
-            ? "Движки:  работали — сеть видна уже с обходом"
-            : "Движки:  остановлены — видно, что закрыто на самом деле");
+        text.AppendLine(_measuredBypassDesync
+            ? "Движки:  прогон мимо десинка (порты пробы) — видно чистую сеть провайдера"
+            : enginesRunning
+                ? "Движки:  работали — сеть видна уже с обходом"
+                : "Движки:  остановлены — видно, что закрыто на самом деле");
 
         text.AppendLine($"Имён:    {Collected.Count}{(interrupted ? " (проверка прервана)" : string.Empty)}");
         text.AppendLine();
@@ -919,6 +1013,33 @@ public partial class CheckView : UserControl
             {
                 text.AppendLine(_videoNote);
             }
+        }
+
+        if (_discordProbe is not null || _tgProbe is not null)
+        {
+            text.AppendLine();
+            text.AppendLine("DISCORD И TELEGRAM");
+            text.AppendLine(new string('-', 78));
+
+            if (_discordProbe is { } dp)
+                text.Append(dp.Format());
+
+            if (_tgProbe is { } tp)
+            {
+                if (_discordProbe is not null)
+                    text.AppendLine();
+                text.AppendLine("Telegram (живая проба): " + tp.Summary);
+                foreach (var line in tp.Lines)
+                    text.AppendLine("  " + line);
+            }
+        }
+
+        if (_comparison is { CommonHosts: > 0 } cmp)
+        {
+            text.AppendLine();
+            text.AppendLine("СРАВНЕНИЕ С ПРОШЛЫМ ПРОГОНОМ");
+            text.AppendLine(new string('-', 78));
+            text.AppendLine(cmp.Describe(maxPerGroup: 25));
         }
 
         if (_sections.Count > 0)
@@ -1181,9 +1302,12 @@ public partial class CheckView : UserControl
         IReadOnlyList<(string Host, string Service)> targets,
         RuleEngine? engine,
         bool tunnelInUse,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        bool bypassDesync = false,
+        bool checkWithoutDesync = false)
     {
         using var slots = new SemaphoreSlim(Parallelism);
+        var session = new BlockCheck.Session(cancellationToken);
 
         // Имена, выведенные из-под десинка, и дыры в щите — в фоне: вызов читает
         // hosts и проходит реестр блокировок (десятки тысяч зон).
@@ -1200,18 +1324,28 @@ public partial class CheckView : UserControl
             return (b, h);
         }, cancellationToken);
 
+        _lastBypasses = bypassDesync
+            ? null
+            : bypassed
+                .Where(x => !holes.Contains(x.Name))
+                .GroupBy(x => x.Name, StringComparer.OrdinalIgnoreCase)
+                .ToDictionary(g => g.Key, g => g.First().Why, StringComparer.OrdinalIgnoreCase);
+
         var running = targets.Select(target => Task.Run(async () =>
         {
             await slots.WaitAsync(cancellationToken).ConfigureAwait(false);
 
             try
             {
-                bool tunnelled = tunnelInUse && engine is not null && Proxied(engine, target.Host);
+                bool tunnelled = !bypassDesync && tunnelInUse && engine is not null && Proxied(engine, target.Host);
 
-                var report = await BlockCheck.CheckAsync(
-                    target.Host, target.Service, cancellationToken, tunnelled).ConfigureAwait(false);
+                var report = bypassDesync
+                    ? await BlockCheck.ProbeAroundTunnelAsync(
+                        target.Host, target.Service, desync: false, cancellationToken).ConfigureAwait(false)
+                    : await BlockCheck.CheckAsync(
+                        target.Host, target.Service, cancellationToken, tunnelled, session, checkWithoutDesync).ConfigureAwait(false);
 
-                var bypass = HostsFile.BypassFor(bypassed, target.Host, holes);
+                var bypass = bypassDesync ? DesyncBypass.None : HostsFile.BypassFor(bypassed, target.Host, holes);
 
                 _ = Dispatcher.BeginInvoke(() =>
                 {
@@ -1325,16 +1459,25 @@ public partial class CheckView : UserControl
                 + (warning.Length == 0 ? string.Empty : "; " + warning);
         }
 
+        if (report.WorksWithoutDesync)
+        {
+            var desyncNote = "мимо десинка адрес отвечает — мешает секция пресета"
+                + (report.WithoutDesyncDetail is { Length: > 0 } d ? $" ({d})" : string.Empty);
+            warning = warning.Length == 0 ? desyncNote : warning + "; " + desyncNote;
+        }
+
         // В файл отчёта — обе пометки одной строкой, как было.
         var note = string.Join("; ", new[] { warning, section }.Where(s => s.Length > 0));
 
-        var (status, ink) = report.Reach switch
-        {
-            Reach.Open => ("Доступен", "Accent"),
-            Reach.Limited => ("С ограничениями", "Warn"),
-            Reach.Closed => ("Недоступен", "Danger"),
-            _ => ("Не проверить", "Faint"),
-        };
+        var (status, ink) = report.IsFlaky
+            ? ($"Через раз ({report.FlakyPassed}/{report.FlakyTries})", "Warn")
+            : report.Reach switch
+            {
+                Reach.Open => ("Доступен", "Accent"),
+                Reach.Limited => ("С ограничениями", "Warn"),
+                Reach.Closed => ("Недоступен", "Danger"),
+                _ => ("Не проверить", "Faint"),
+            };
 
         var dot = (Brush)FindResource(ink);
         var (route, glyph, routeInk, routeTip) = RouteOf(report, bypass);
@@ -1554,16 +1697,23 @@ public partial class CheckView : UserControl
 
         // Разбор почерков, спорящих правил, журнала движка и файла hosts — одним
         // заходом в пуле: раньше Summarise трижды читал hosts и лог в потоке окна.
+        var bypassesSnapshot = _lastBypasses;
         var summaryData = await Task.Run(() =>
         {
             var hosts = ReadHosts();
-            var findings = Signatures.Find(reportsSnapshot, hosts, videoSnapshot);
+            var findings = Signatures.Find(reportsSnapshot, hosts, videoSnapshot, bypassesSnapshot);
             var conflicts = engine is not null ? RouteConflicts.Find(engine.RuleSet) : [];
             var complaints = lost.Count > 0 ? EngineLog.Complaints(lost, path: null, since: logMark) : [];
             var pinnedList = Pinned(reportsSnapshot, hosts);
             var whoReplaced = HostsEditor.WhoReplaced();
-            return (findings, conflicts, complaints, pinnedList, whoReplaced);
+            var previous = BlockCheckDiff.LoadLatest();
+            var comparison = previous is not null
+                ? BlockCheckDiff.Compare(previous, reportsSnapshot, videoSnapshot)
+                : null;
+            return (findings, conflicts, complaints, pinnedList, whoReplaced, comparison);
         });
+
+        _comparison = summaryData.comparison;
 
         // Почерки — то, чего одно имя не покажет: байты до обрыва, адрес
         // из hosts, общий узел у нескольких имён (Signatures, 14.10). Сразу
@@ -1604,6 +1754,73 @@ public partial class CheckView : UserControl
             {
                 sections.Add(new SectionRow("Зарубежные узлы видео YouTube", note, (Brush)FindResource("Muted")));
             }
+        }
+
+        if (_comparison is { CommonHosts: > 0 } cmp)
+        {
+            var diffLines = new List<string>();
+            if (cmp.Opened.Count > 0)
+                diffLines.Add("Открылись: " + string.Join(", ", cmp.Opened.Take(5).Select(x => x.Split(':')[0]))
+                    + (cmp.Opened.Count > 5 ? $" и ещё {cmp.Opened.Count - 5}" : string.Empty));
+            if (cmp.Broken.Count > 0)
+                diffLines.Add("Сломались: " + string.Join(", ", cmp.Broken.Take(5).Select(x => x.Split(':')[0]))
+                    + (cmp.Broken.Count > 5 ? $" и ещё {cmp.Broken.Count - 5}" : string.Empty));
+            if (cmp.Changed.Count > 0)
+                diffLines.Add("Сменили причину: " + cmp.Changed.Count);
+            if (cmp.YoutubeDelta is not null)
+                diffLines.Add("YouTube: " + cmp.YoutubeDelta);
+
+            var diffBrush = cmp.Broken.Count > 0
+                ? (Brush)FindResource("Warn")
+                : cmp.Opened.Count > 0 ? (Brush)FindResource("Accent") : (Brush)FindResource("Muted");
+
+            sections.Add(new SectionRow(
+                cmp.SummaryLine,
+                string.Join("\n", diffLines),
+                diffBrush)
+            {
+                Tip = cmp.Describe(maxPerGroup: 15),
+                Report = cmp.Describe(maxPerGroup: 25),
+            });
+        }
+
+        if (_discordProbe is { } dp)
+        {
+            bool ok = dp.Verdict.Contains("отвечают", StringComparison.OrdinalIgnoreCase)
+                && !dp.Verdict.Contains("режется", StringComparison.OrdinalIgnoreCase)
+                && !dp.Verdict.Contains("закрыт", StringComparison.OrdinalIgnoreCase)
+                && !dp.Verdict.Contains("молчит", StringComparison.OrdinalIgnoreCase);
+
+            var dLines = new List<string>();
+            if (dp.Gateway is not null)
+                dLines.Add($"Шлюз (443): {dp.Gateway.Detail}");
+            foreach (var c in dp.Control)
+                dLines.Add($"Голос TCP/TLS ({c.Port}): {c.Detail}");
+            if (dp.Udp is not null)
+                dLines.Add($"Голос UDP ({dp.Udp.Target}): {dp.Udp.Detail}");
+
+            sections.Add(new SectionRow(
+                "Discord: " + dp.Verdict,
+                string.Join("\n", dLines),
+                (Brush)FindResource(ok ? "Accent" : "Warn"))
+            {
+                Cure = ok ? string.Empty : "Запустить «Автонастройку Discord» на вкладке «Десинк» или перевести голос на VPN.",
+                Tip = dp.Format().TrimEnd(),
+                Report = dp.Format().TrimEnd(),
+            });
+        }
+
+        if (_tgProbe is { } tp)
+        {
+            sections.Add(new SectionRow(
+                "Telegram: " + tp.Summary,
+                string.Join("\n", tp.Lines),
+                (Brush)FindResource(tp.Ok ? "Accent" : "Warn"))
+            {
+                Cure = tp.Ok ? string.Empty : "Проверить вкладку «TG Proxy» и запустить автоподбор мостов.",
+                Tip = string.Join("\n", tp.Lines),
+                Report = "Telegram: " + tp.Summary + "\n" + string.Join("\n", tp.Lines),
+            });
         }
 
         if (summaryData.conflicts.Count > 0)
@@ -2376,6 +2593,16 @@ public partial class CheckView : UserControl
             ? "не проверялся"
             : quic.Ok ? "отвечает" : "молчит — браузер ждёт его и подвисает"));
 
+        if (report.TlsFailedAddresses.Count > 0)
+            lines.Add(new("Битые IP (TLS)", string.Join(", ", report.TlsFailedAddresses) + " — на них рвался TLS, открыл соседний IP"));
+
+        if (report.WorksWithoutDesync)
+            lines.Add(new("Без десинка", report.WithoutDesyncDetail ?? "отвечает мимо winws2 — мешает секция пресета"));
+
+        if (report.FlakyTries is > 1)
+            lines.Add(new("Стабильность", $"открылось {report.FlakyPassed} из {report.FlakyTries} попыток подряд"
+                + (report.IsFlaky ? " (плавает «через раз»)" : string.Empty)));
+
         lines.Add(new("Маршрут", row.Route));
 
         if (row.Section.Length > 0)
@@ -2464,24 +2691,33 @@ public partial class CheckView : UserControl
     private void OnRecheck(object sender, RoutedEventArgs e)
     {
         if (_selected is { } row && !_running && !_rechecking)
-            _ = CheckOneAsync(row.Host);
+            _ = CheckOneAsync(row.Host, flakyTries: 1);
+    }
+
+    private void OnCheckFlaky(object sender, RoutedEventArgs e)
+    {
+        if (_selected is { } row && !_running && !_rechecking)
+            _ = CheckOneAsync(row.Host, flakyTries: 3);
     }
 
     /// <summary>
     /// Проверяет одно имя и ставит его строку на место прежней — или первой.
     /// </summary>
     /// <remarks>
-    /// Той же пробой, что и прогон, и тем же путём по правилам. Без перепроверки
-    /// в тишине: одно имя тесноты не создаёт.
+    /// Той же пробой, что и прогон, и тем же путём по правилам. При <paramref name="flakyTries"/> &gt; 1
+    /// делает несколько замеров подряд, чтобы поймать плавающую блокировку «через раз».
     /// </remarks>
-    private async Task CheckOneAsync(string host)
+    private async Task CheckOneAsync(string host, int flakyTries = 1)
     {
         if (_rechecking)
             return;
 
         _rechecking = true;
         View.RecheckButton.IsEnabled = false;
-        Say($"Проверяю {host}…");
+        View.FlakyButton.IsEnabled = false;
+        if (flakyTries > 1)
+            View.FlakyButtonText.Text = "Проверяю стабильность…";
+        Say(flakyTries > 1 ? $"Проверяю стабильность {host} ({flakyTries}×)…" : $"Проверяю {host}…");
 
         try
         {
@@ -2528,10 +2764,15 @@ public partial class CheckView : UserControl
             var engineForProbe = _engine;
             var service = Collected.FirstOrDefault(r => r.Host == host)?.Report.Service ?? OwnLists.NameLabel;
 
+            bool canProbeWithoutDesync = _measuredWithEngines && prep.settings.NeedsDesync
+                && SupervisorState.Load(SupervisorState.DefaultPath)?.Services.FirstOrDefault(s => s.Name == "winws2") is { KeepsProbesOut: true };
+
             var (report, tunnelled, bypass) = await Task.Run(async () =>
             {
                 bool viaTunnel = tunnelUp && engineForProbe is not null && Proxied(engineForProbe, host);
-                var r = await BlockCheck.CheckAsync(host, service, CancellationToken.None, viaTunnel).ConfigureAwait(false);
+                var r = flakyTries > 1
+                    ? await BlockCheck.CheckFlakyAsync(host, service, CancellationToken.None, viaTunnel, flakyTries, canProbeWithoutDesync).ConfigureAwait(false)
+                    : await BlockCheck.CheckAsync(host, service, CancellationToken.None, viaTunnel, session: null, checkWithoutDesync: canProbeWithoutDesync).ConfigureAwait(false);
                 var b = DesyncBypass.None;
 
                 if (engineForProbe is not null)
@@ -2574,7 +2815,9 @@ public partial class CheckView : UserControl
             View.Rows.ScrollIntoView(shown);
             View.ShowPanel(shown);
 
-            Say($"{host}: {report.Describe()}.");
+            Say(report.IsFlaky
+                ? $"{host}: открывается через раз ({report.FlakyPassed} из {report.FlakyTries}) — {report.Describe()}."
+                : $"{host}: {report.Describe()}.");
         }
         catch (Exception ex)
         {
@@ -2584,6 +2827,8 @@ public partial class CheckView : UserControl
         {
             _rechecking = false;
             View.RecheckButton.IsEnabled = true;
+            View.FlakyButton.IsEnabled = !_running;
+            View.FlakyButtonText.Text = "Проверить стабильность (3×)";
         }
     }
 

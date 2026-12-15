@@ -87,6 +87,11 @@ public static class SiteFixer
     /// <summary>Сколько ждать, пока winws2 перечитает щит после правки.</summary>
     private static readonly TimeSpan ShieldReload = TimeSpan.FromSeconds(2);
 
+    /// <summary>Журнал автоподбора маршрутов («Сайт не открывается» / «Автоподбор») для отчёта.</summary>
+    public static string LogPath => Path.Combine("runtime", "site-fix.log");
+
+    private static readonly object LogGate = new();
+
     /// <summary>Имя из того, что вставил человек: ссылки, имени, имени с путём.</summary>
     public static string? HostOf(string input)
     {
@@ -112,13 +117,18 @@ public static class SiteFixer
 
     /// <param name="stepDone">Каждый опробованный шаг — сразу, как кончился: окно показывает ход, а не ждёт минуту.</param>
     /// <param name="checkResources">Проверять ли автоматически сторонние ресурсы страницы, если главная открылась как есть.</param>
-    public static Task<SiteFixResult> FixAsync(
+    public static async Task<SiteFixResult> FixAsync(
         string input,
         IProgress<string>? progress,
         CancellationToken cancellationToken,
         IProgress<SiteFixStep>? stepDone = null,
-        bool checkResources = true) =>
-        RunAsync(input, write: true, recipes: true, progress, cancellationToken, stepDone, checkResources: checkResources);
+        bool checkResources = true)
+    {
+        var result = await RunAsync(input, write: true, recipes: true, progress, cancellationToken, stepDone, checkResources: checkResources)
+            .ConfigureAwait(false);
+        AppendLog("fix", result);
+        return result;
+    }
 
     /// <summary>
     /// Скачивает главную страницу <paramref name="input"/> и проверяет сторонние домены
@@ -172,14 +182,48 @@ public static class SiteFixer
     /// Список маршрута: по нему — пин сервиса части (<see cref="RouteSpecialPaths.SolutionFor"/>)
     /// и имена для пина посредника; <c>null</c> — пин посредника только самому имени.
     /// </param>
-    public static Task<SiteFixResult> PickAsync(
+    public static async Task<SiteFixResult> PickAsync(
         string host,
         bool recipes,
         IProgress<string>? progress,
         CancellationToken cancellationToken,
         IProgress<SiteFixStep>? stepDone = null,
-        string? list = null) =>
-        RunAsync(host, write: false, recipes, progress, cancellationToken, stepDone, list);
+        string? list = null)
+    {
+        var result = await RunAsync(host, write: false, recipes, progress, cancellationToken, stepDone, list)
+            .ConfigureAwait(false);
+        AppendLog("pick", result);
+        return result;
+    }
+
+    private static void AppendLog(string kind, SiteFixResult result)
+    {
+        if (string.IsNullOrWhiteSpace(result.Host))
+            return;
+
+        try
+        {
+            lock (LogGate)
+            {
+                using var log = new RollingLog(LogPath, maxBytes: 512 * 1024, generations: 2);
+                var stamp = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss");
+                log.AppendLine($"{stamp} [{kind}] {result.Host}{result.Outcome()}"
+                    + (result.Found is { } found && result.Applied is null ? $" (найдено: {found})" : string.Empty)
+                    + (result.Recipe is not null ? $", рецепт: {result.Recipe}" : string.Empty)
+                    + (result.PinSource is not null ? $", пин: {result.PinSource}" : string.Empty)
+                    + (result.NeedsRestart ? ", нужен перезапуск" : string.Empty));
+
+                foreach (var step in result.Steps)
+                    log.AppendLine($"  {(step.Works ? "[ок]" : "[нет]")} {step.Path}: {step.Detail}");
+
+                if (!string.IsNullOrWhiteSpace(result.Summary))
+                    log.AppendLine("  итог: " + result.Summary);
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+        }
+    }
 
     /// <summary>
     /// Подбор для приложения Telegram: путь «TG Proxy» — тем, чем ходит сам прокси.

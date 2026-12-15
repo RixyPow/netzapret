@@ -542,6 +542,30 @@ public sealed record TargetReport
     public ProbeOutcome? Quic { get; init; }
 
     /// <summary>
+    /// Адреса из ответа DNS, на которых TCP прошёл, а TLS провалился, после чего
+    /// сайт открылся на соседнем адресе пула (<see cref="Answered"/>).
+    /// </summary>
+    public IReadOnlyList<string> TlsFailedAddresses { get; init; } = [];
+
+    /// <summary>
+    /// Контрольная проба мимо <c>winws2</c> (с портов пробы) прошла на стадии,
+    /// которая провалилась через десинк: мешает секция нашего пресета (например, IP fallback).
+    /// </summary>
+    public bool WorksWithoutDesync { get; init; }
+
+    /// <summary>Подробность контрольной пробы мимо <c>winws2</c>, когда <see cref="WorksWithoutDesync"/> = true.</summary>
+    public string? WithoutDesyncDetail { get; init; }
+
+    /// <summary>Сколько попыток из <see cref="FlakyTries"/> открылись при точечной проверке стабильности.</summary>
+    public int? FlakyPassed { get; init; }
+
+    /// <summary>Сколько попыток выполнено при точечной проверке стабильности (обычно 3).</summary>
+    public int? FlakyTries { get; init; }
+
+    /// <summary>Сайт открывается «через раз» (часть попыток прошла, часть — нет).</summary>
+    public bool IsFlaky => FlakyPassed is { } p && FlakyTries is { } t && t > 1 && p > 0 && p < t;
+
+    /// <summary>
     /// Ячейка рукопожатия: версия при успехе, причина отказа при неудаче.
     /// </summary>
     /// <remarks>
@@ -962,15 +986,155 @@ public static class BlockCheck
     /// <param name="throughTunnel">
     /// Имя заведено в туннель — тогда вердикты про DPI к нему неприменимы.
     /// </param>
+    /// <summary>
+    /// Разделяемый кэш одного прогона проверки блокировок: кэширует пробы чужих имён
+    /// (<c>example.com</c> / <c>4pda.to</c>) и короткого приветствия по IP-адресу,
+    /// чтобы 15 закрытых доменов на одном узле Cloudflare не били его чужими именами 15 раз.
+    /// </summary>
+    public sealed class Session(CancellationToken runToken = default)
+    {
+        private readonly ConcurrentDictionary<IPAddress, Lazy<Task<(BlockKind Kind, string Said)>>> _names = new();
+        private readonly ConcurrentDictionary<IPAddress, Lazy<Task<bool>>> _shortHello = new();
+
+        internal Task<(BlockKind Kind, string Said)> NamesForAsync(
+            IPAddress address,
+            Func<CancellationToken, Task<(BlockKind Kind, string Said)>> probe,
+            CancellationToken cancellationToken)
+        {
+            var lazy = _names.GetOrAdd(address, _ => new Lazy<Task<(BlockKind, string)>>(() => probe(runToken)));
+            return lazy.Value.WaitAsync(cancellationToken);
+        }
+
+        internal Task<bool> ShortHelloForAsync(
+            IPAddress address,
+            Func<CancellationToken, Task<bool>> probe,
+            CancellationToken cancellationToken)
+        {
+            var lazy = _shortHello.GetOrAdd(address, _ => new Lazy<Task<bool>>(() => probe(runToken)));
+            return lazy.Value.WaitAsync(cancellationToken);
+        }
+    }
+
     public static async Task<TargetReport> CheckAsync(
         string host,
         string? service,
         CancellationToken cancellationToken,
-        bool throughTunnel = false)
+        bool throughTunnel = false,
+        Session? session = null,
+        bool checkWithoutDesync = false)
     {
         var report = await ProbeAsync(host, service, cancellationToken, throughTunnel);
 
-        return report.Kind == BlockKind.None ? report : await NamesAsync(report, cancellationToken);
+        if (report.Kind != BlockKind.None)
+            report = await NamesAsync(report, cancellationToken, session);
+
+        if (checkWithoutDesync && !report.Tunnelled
+            && report.Kind is BlockKind.Full or BlockKind.HttpsPort or BlockKind.TlsDpi
+                or BlockKind.TlsByAddress or BlockKind.TlsWhiteOnly or BlockKind.LongHello)
+        {
+            report = await CheckWithoutDesyncAsync(report, cancellationToken);
+        }
+
+        return report;
+    }
+
+    /// <summary>
+    /// Точечная проверка стабильности: делает <paramref name="tries"/> замеров подряд
+    /// (обычно 3) и фиксирует исход «открывается через раз» (<see cref="TargetReport.IsFlaky"/>).
+    /// </summary>
+    public static async Task<TargetReport> CheckFlakyAsync(
+        string host,
+        string? service,
+        CancellationToken cancellationToken,
+        bool throughTunnel = false,
+        int tries = 3,
+        bool checkWithoutDesync = false)
+    {
+        int total = Math.Clamp(tries, 1, 5);
+        var reports = new List<TargetReport>(total);
+
+        for (int i = 0; i < total; i++)
+        {
+            if (i > 0)
+                await Task.Delay(250, cancellationToken).ConfigureAwait(false);
+
+            var sample = await CheckAsync(host, service, cancellationToken, throughTunnel, session: null, checkWithoutDesync)
+                .ConfigureAwait(false);
+            reports.Add(sample);
+        }
+
+        int passed = reports.Count(r => r.Kind == BlockKind.None);
+        var representative = passed == total
+            ? reports[0]
+            : reports.FirstOrDefault(r => r.Kind != BlockKind.None) ?? reports[0];
+
+        return representative with
+        {
+            FlakyPassed = passed,
+            FlakyTries = total,
+        };
+    }
+
+    /// <summary>
+    /// Контрольная проба мимо <c>winws2</c> (с портов пробы): отличает блокировку провайдера
+    /// от случая, когда TCP или TLS на этом адресе ломает сама секция десинка (например, IP fallback).
+    /// </summary>
+    private static async Task<TargetReport> CheckWithoutDesyncAsync(TargetReport report, CancellationToken cancellationToken)
+    {
+        var targetIpText = report.Answered ?? report.Addresses.FirstOrDefault();
+        if (!IPAddress.TryParse(targetIpText, out var via))
+            return report;
+
+        try
+        {
+            using var adapter = ProbePorts.Through(PhysicalNetwork.Interface());
+            using var ports = ProbePorts.Use();
+
+            if (report.Kind is BlockKind.Full or BlockKind.HttpsPort)
+            {
+                var sw = Stopwatch.StartNew();
+                using var cts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+                cts.CancelAfter(TimeSpan.FromMilliseconds(2500));
+
+                var (_, client, tcp) = await ConnectAnyAsync(
+                    report.Host, 443, via.AddressFamily, [via], cts.Token).ConfigureAwait(false);
+                using (client)
+                {
+                    if (tcp.Ok)
+                    {
+                        return report with
+                        {
+                            WorksWithoutDesync = true,
+                            WithoutDesyncDetail = $"TCP мимо десинка встал за {Math.Max(1, (int)sw.ElapsedMilliseconds)} мс ({via})",
+                        };
+                    }
+                }
+            }
+            else
+            {
+                using var cts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+                cts.CancelAfter(TimeSpan.FromMilliseconds(3500));
+
+                var walk = await WalkAsync(report.Host, [via], cts.Token).ConfigureAwait(false);
+                if (walk.Tls.Ok)
+                {
+                    return report with
+                    {
+                        WorksWithoutDesync = true,
+                        WithoutDesyncDetail = $"рукопожатие мимо десинка прошло ({walk.Version ?? "TLS"}, {Math.Max(1, (int)walk.Tls.Elapsed.TotalMilliseconds)} мс, {via})",
+                    };
+                }
+            }
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception)
+        {
+        }
+
+        return report;
     }
 
     /// <summary>
@@ -1050,7 +1214,10 @@ public static class BlockCheck
     /// имена в каждой стоили бы до восьми секунд вдвое.
     /// </para>
     /// </remarks>
-    private static async Task<TargetReport> NamesAsync(TargetReport report, CancellationToken cancellationToken)
+    private static async Task<TargetReport> NamesAsync(
+        TargetReport report,
+        CancellationToken cancellationToken,
+        Session? session = null)
     {
         // С общим именем ECH тот же адрес уже ответил — это и была проба
         // с чужим именем, и ответ известен: режут своё.
@@ -1062,21 +1229,30 @@ public static class BlockCheck
 
         cancellationToken.ThrowIfCancellationRequested();
 
-        var (kind, said) = await AskNamesAsync(
-            name => BrowserHello.AskAsync(via, name, Timeout, cancellationToken));
+        var (kind, said) = session is not null
+            ? await session.NamesForAsync(via, ct => AskNamesAsync(name => BrowserHello.AskAsync(via, name, Timeout, ct)), cancellationToken)
+            : await AskNamesAsync(name => BrowserHello.AskAsync(via, name, Timeout, cancellationToken));
 
         // Чужие имена спрошены длинным приветствием и не прошли — «режут адрес».
         // Но если короткое с тем же чужим именем проходит, режут не адрес, а длину
         // (BlockKind.LongHello), и совет «только VPN» был бы неверен.
-        if (kind == BlockKind.TlsByAddress && CloudflareNet.Contains(via)
-            && await BrowserHello.AskAsync(via, NameProbeNeutral, Timeout, cancellationToken, compact: true) is var brief
-            && Reached(brief))
+        if (kind == BlockKind.TlsByAddress && CloudflareNet.Contains(via))
         {
-            return report with
+            bool shortOk = session is not null
+                ? await session.ShortHelloForAsync(
+                    via,
+                    async ct => Reached(await BrowserHello.AskAsync(via, NameProbeNeutral, Timeout, ct, compact: true)),
+                    cancellationToken)
+                : Reached(await BrowserHello.AskAsync(via, NameProbeNeutral, Timeout, cancellationToken, compact: true));
+
+            if (shortOk)
             {
-                Kind = BlockKind.LongHello,
-                Tls = report.Tls with { Detail = Join(report.Tls.Detail, $"{said}; {ShortPassed}") },
-            };
+                return report with
+                {
+                    Kind = BlockKind.LongHello,
+                    Tls = report.Tls with { Detail = Join(report.Tls.Detail, $"{said}; {ShortPassed}") },
+                };
+            }
         }
 
         return report with
@@ -1429,6 +1605,44 @@ public static class BlockCheck
         // Одно соединение на все стадии: TCP, рукопожатие и передача идут
         // по нему подряд, как у браузера.
         var walk = await WalkAsync(host, real, cancellationToken);
+        var tlsFailedAddresses = new List<string>();
+
+        // Если на первом ответившем по TCP адресе рукопожатие TLS сорвалось, а DNS
+        // отдал несколько IPv4 (типично для Cloudflare / Discord / fandom.com: на одном
+        // адресе пула режут TLS, а соседний отвечает 3/3), пробуем до 2 запасных адресов.
+        if (!viaTunnel && !trial && walk.Tcp.Ok && !walk.Tls.Ok && walk.Answered is { } firstIp)
+        {
+            var triedSilent = walk.Tcp.Silent.ToHashSet(StringComparer.Ordinal);
+            var alternates = PickAlternateAddresses(real, firstIp, triedSilent, maxCount: 2);
+
+            if (alternates.Count > 0)
+            {
+                var failedIps = new List<string> { firstIp.ToString() };
+                var originalSilent = walk.Tcp.Silent;
+
+                foreach (var altIp in alternates)
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    var altWalk = await WalkAsync(host, [altIp], cancellationToken);
+
+                    if (altWalk.Tls.Ok)
+                    {
+                        tlsFailedAddresses.AddRange(failedIps);
+                        walk = altWalk with
+                        {
+                            Tcp = originalSilent.Count > 0
+                                ? altWalk.Tcp with { Silent = originalSilent }
+                                : altWalk.Tcp,
+                        };
+                        break;
+                    }
+
+                    if (altWalk.Tcp.Ok)
+                        failedIps.Add(altIp.ToString());
+                }
+            }
+        }
+
         var (answered, tcp, tls, data) = (walk.Answered, walk.Tcp, walk.Tls, walk.Data);
 
         // Объявление HTTP/3 — у страницы, а не у подресурса: его докачка ниже
@@ -1671,10 +1885,43 @@ public static class BlockCheck
 
             Addresses = shown,
             Answered = answered?.ToString(),
+            TlsFailedAddresses = tlsFailedAddresses,
             Tunnelled = viaTunnel,
             ExpectedTunnel = throughTunnel,
             PinFirst = pinFirst,
         };
+    }
+
+    /// <summary>
+    /// Выбирает до <paramref name="maxCount"/> запасных IPv4 из ответа DNS для повторной
+    /// попытки TLS, отдавая приоритет адресам из другой подсети <c>/24</c>.
+    /// </summary>
+    internal static IReadOnlyList<IPAddress> PickAlternateAddresses(
+        IReadOnlyList<IPAddress> all,
+        IPAddress failedFirst,
+        IReadOnlySet<string> silent,
+        int maxCount = 2)
+    {
+        var candidates = all
+            .Where(a => a.AddressFamily == AddressFamily.InterNetwork
+                && !a.Equals(failedFirst)
+                && !silent.Contains(a.ToString())
+                && !TunnelHealth.IsFakeIp(a))
+            .Distinct()
+            .ToList();
+
+        if (candidates.Count <= 1 || failedFirst.AddressFamily != AddressFamily.InterNetwork)
+            return candidates.Take(maxCount).ToList();
+
+        var fb = failedFirst.GetAddressBytes();
+        return candidates
+            .OrderBy(a =>
+            {
+                var b = a.GetAddressBytes();
+                return b[0] == fb[0] && b[1] == fb[1] && b[2] == fb[2] ? 1 : 0;
+            })
+            .Take(maxCount)
+            .ToList();
     }
 
     /// <summary>«Доступен» у закрытой по стране нейросети без пина — это отказ по стране, по списку.</summary>

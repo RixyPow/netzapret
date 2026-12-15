@@ -182,6 +182,10 @@
                     </StackPanel>
                 </Border>
 
+                <CheckBox x:Name="BypassDesyncCheck" Content="Мимо десинка"
+                          VerticalAlignment="Center" Margin="0,0,12,4" Click="OnBypassDesync"
+                          ToolTip="Прогнать с портов пробы (39100–39199) в обход winws2 без остановки движков — видно чистую сеть провайдера" />
+
                 <Button x:Name="StopButton" Style="{StaticResource Ghost}" Content="Прервать"
                         Click="OnStop" Margin="0,0,8,4" IsEnabled="False" />
                 <!--
@@ -583,6 +587,16 @@
                                     <TextBlock Text="&#xE774;" FontFamily="{StaticResource IconFont}" FontSize="13"
                                                Margin="0,1,8,0" VerticalAlignment="Center" />
                                     <TextBlock x:Name="ResourcesButtonText" Text="Проверить ресурсы страницы" />
+                                </StackPanel>
+                            </Button>
+
+                            <Button x:Name="FlakyButton" Style="{StaticResource Ghost}" Click="OnCheckFlaky"
+                                    Margin="0,6,0,0" Padding="10,8" HorizontalContentAlignment="Center"
+                                    ToolTip="Проверить это имя 3 раза подряд, чтобы поймать плавающую блокировку «через раз»">
+                                <StackPanel Orientation="Horizontal">
+                                    <TextBlock Text="&#xE72C;" FontFamily="{StaticResource IconFont}" FontSize="13"
+                                               Margin="0,1,8,0" VerticalAlignment="Center" />
+                                    <TextBlock x:Name="FlakyButtonText" Text="Проверить стабильность (3×)" />
                                 </StackPanel>
                             </Button>
 

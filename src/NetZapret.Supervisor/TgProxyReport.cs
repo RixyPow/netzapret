@@ -32,6 +32,9 @@ public sealed record TgProxyLogSummary(
 /// <remarks>
 /// Секрет прокси (<c>TelegramProxySecret</c>) здесь никогда не читается и не выводится.
 /// </remarks>
+/// <summary>Краткий итог живой пробы прокси Telegram (для отчёта и «Проверки блокировок»).</summary>
+public sealed record TgLiveProbeResult(bool Ok, string Summary, IReadOnlyList<string> Lines);
+
 public static class TgProxyReport
 {
     private static readonly Regex DcToken = new(
@@ -268,6 +271,63 @@ public static class TgProxyReport
             .ToList();
 
         return new TgProxyLogSummary(count, byDc, errors, warns, sampleErrors);
+    }
+
+    /// <summary>
+    /// Короткая живая проба Telegram (локальный порт, если прокси включён, плюс прямой WS и лучший CF-мост)
+    /// — для карточки в «Проверке блокировок» и консольной проверки.
+    /// </summary>
+    public static async Task<TgLiveProbeResult> ProbeLiveAsync(
+        AppSettings settings,
+        CancellationToken cancellationToken = default)
+    {
+        using var cts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        cts.CancelAfter(ProbeBudget);
+        var token = cts.Token;
+
+        TgProxyTuning? tuning = null;
+        try
+        {
+            if (File.Exists(TgProxyTune.StatePath))
+                tuning = TgProxyTune.Load(TgProxyTune.StatePath);
+        }
+        catch (Exception)
+        {
+        }
+
+        Task<string?> localMtTask = settings.TelegramProxy
+            ? ProbeLocalPortAsync(settings.TelegramProxyPort, token)
+            : Task.FromResult<string?>(null);
+
+        Task<string?> directWsTask = ProbeWsPathAsync("149.154.167.220", "kws2.web.telegram.org", token);
+
+        TgBridge? topBridge = tuning?.Bridges.FirstOrDefault();
+        Task<string?> cfWsTask = topBridge is not null
+            ? ProbeWsPathAsync(topBridge.Address, $"kws2.{topBridge.Domain}", token)
+            : Task.FromResult<string?>(null);
+
+        await Task.WhenAll(localMtTask, directWsTask, cfWsTask).ConfigureAwait(false);
+
+        var lines = new List<string>();
+        bool localOk = !settings.TelegramProxy || (localMtTask.Result?.StartsWith("отвечает", StringComparison.Ordinal) == true);
+        bool directOk = directWsTask.Result?.StartsWith("HTTP 101", StringComparison.Ordinal) == true;
+        bool cfOk = cfWsTask.Result?.StartsWith("HTTP 101", StringComparison.Ordinal) == true;
+
+        if (localMtTask.Result is not null)
+            lines.Add($"локальный порт ({settings.TelegramProxyPort}): {localMtTask.Result}");
+        lines.Add($"прямой WS (149.154.167.220): {directWsTask.Result}");
+        if (topBridge is not null && cfWsTask.Result is not null)
+            lines.Add($"CF-мост ({topBridge.Domain}): {cfWsTask.Result}");
+
+        bool ok = localOk && (directOk || cfOk);
+        var summary = !localOk
+            ? $"локальный порт {settings.TelegramProxyPort} не отвечает"
+            : directOk && cfOk ? "прямой WS и CF-мост отвечают"
+            : directOk ? "прямой WS отвечает"
+            : cfOk ? $"CF-мост ({topBridge?.Domain}) отвечает, прямой WS закрыт"
+            : "ни прямой WS, ни CF-мост не ответили";
+
+        return new TgLiveProbeResult(ok, summary, lines);
     }
 
     private static string RunLiveProbe(AppSettings settings, TgProxyTuning? tuning)

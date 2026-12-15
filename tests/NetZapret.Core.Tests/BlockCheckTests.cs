@@ -860,4 +860,106 @@ public class BlockCheckTests
         Assert.Equal("Google", hit!.Value.Provider);
         Assert.Equal("2.17.144.35", hit.Value.Address);
     }
+
+    [Fact]
+    public void PickAlternateAddresses_prefers_different_slash24_and_skips_silent_and_fakeip()
+    {
+        var all = new[]
+        {
+            System.Net.IPAddress.Parse("162.159.128.233"),
+            System.Net.IPAddress.Parse("162.159.128.234"),
+            System.Net.IPAddress.Parse("198.18.0.15"),
+            System.Net.IPAddress.Parse("162.159.135.232"),
+            System.Net.IPAddress.Parse("162.159.137.232"),
+            System.Net.IPAddress.Parse("162.159.138.232"),
+        };
+
+        var silent = new HashSet<string>(StringComparer.Ordinal) { "162.159.135.232" };
+        var picked = BlockCheck.PickAlternateAddresses(all, all[0], silent, maxCount: 2);
+
+        Assert.Equal(2, picked.Count);
+        Assert.Equal("162.159.137.232", picked[0].ToString());
+        Assert.Equal("162.159.138.232", picked[1].ToString());
+    }
+
+    [Fact]
+    public async Task BlockCheckSession_caches_name_probes_per_ip_across_concurrent_calls()
+    {
+        var session = new BlockCheck.Session();
+        var ip = System.Net.IPAddress.Parse("104.26.1.147");
+        int calls = 0;
+
+        async Task<(BlockKind, string)> RunOnce() =>
+            await session.NamesForAsync(ip, async _ =>
+            {
+                Interlocked.Increment(ref calls);
+                await Task.Delay(30);
+                return (BlockKind.TlsDpi, "с example.com прошло");
+            }, CancellationToken.None);
+
+        var results = await Task.WhenAll(RunOnce(), RunOnce(), RunOnce(), RunOnce());
+
+        Assert.Equal(1, calls);
+        Assert.All(results, r => Assert.Equal(BlockKind.TlsDpi, r.Item1));
+    }
+
+    [Fact]
+    public void BlockCheckDiff_parses_saved_report_and_computes_opened_broken_and_youtube_delta()
+    {
+        const string prevText = """
+            Проверка блокировок — 15.12.2026 20:10
+            ==============================================================================
+
+            Охват:   все сервисы, быстрая
+            Движки:  работали — сеть видна уже с обходом
+            Имён:    4
+
+            ИМЯ                                   TCP     TLS     ПОРТ 80  ДАННЫЕ   ВЕРДИКТ
+            ------------------------------------------------------------------------------
+            discord.com                           ок      нет     —        —        DPI по TLS
+            youtube.com                           ок      1.3     —        ок       доступен
+            itch.io                               ок      1.3     —        нет      обрыв после рукопожатия
+            chatgpt.com [чз]                      ок      1.3     —        ок       доступен
+
+            ЗАРУБЕЖНЫЕ УЗЛЫ ВИДЕО YOUTUBE
+            ------------------------------------------------------------------------------
+            Итог: TCP 18 из 30, QUIC 10 из 30
+            """;
+
+        var parsed = BlockCheckDiff.Parse(prevText);
+        Assert.Equal("15.12.2026 20:10", parsed.Stamp);
+        Assert.Equal(4, parsed.Verdicts.Count);
+        Assert.Equal("DPI по TLS", parsed.Verdicts["discord.com"]);
+        Assert.Equal("доступен", parsed.Verdicts["chatgpt.com"]);
+        Assert.Equal("TCP 18 из 30, QUIC 10 из 30", parsed.YoutubeSummary);
+
+        static TargetReport Make(string host, BlockKind kind) => new()
+        {
+            Host = host,
+            Tcp = new ProbeOutcome { Ok = kind != BlockKind.Full },
+            Tls = new ProbeOutcome { Ok = kind == BlockKind.None },
+            Http = new ProbeOutcome { Ok = false },
+            Data = new ProbeOutcome { Ok = kind == BlockKind.None },
+            Kind = kind,
+        };
+
+        var current = new[]
+        {
+            Make("discord.com", BlockKind.None),
+            Make("youtube.com", BlockKind.TlsDpi),
+            Make("itch.io", BlockKind.Full),
+            Make("chatgpt.com", BlockKind.None),
+        };
+
+        var cmp = BlockCheckDiff.Compare(parsed, current);
+        Assert.Equal(4, cmp.CommonHosts);
+        Assert.Single(cmp.Opened);
+        Assert.Contains("discord.com", cmp.Opened[0]);
+        Assert.Single(cmp.Broken);
+        Assert.Contains("youtube.com", cmp.Broken[0]);
+        Assert.Single(cmp.Changed);
+        Assert.Contains("itch.io", cmp.Changed[0]);
+        Assert.Contains("+1 открылось", cmp.SummaryLine);
+        Assert.Contains("−1 сломалось", cmp.SummaryLine);
+    }
 }

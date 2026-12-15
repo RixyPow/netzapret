@@ -122,7 +122,12 @@ public static class SupportReport
                 .ToHashSet();
 
             var watchPorts = CollectWatchPorts(settings, singBoxConfigPath, singBoxJson);
-            parts.Add(("network.txt", NetworkSnapshot.Describe(ours, watchPorts)));
+            parts.Add(("network.txt", NetworkSnapshot.Describe(ours, watchPorts, root ?? Environment.CurrentDirectory)));
+
+            // Хвост setupapi.dev.log по Wintun/netzapret: при отказе создания адаптера
+            // sing-box даёт одну строчку, а реальный шаг и код ошибки ядра Windows пишет сюда.
+            if (CollectWintunSetupApiLog() is { Length: > 0 } setupApiWintun)
+                parts.Add(("setupapi-wintun.txt", setupApiWintun));
 
             // Проверки «Диагностики» — те же, что человек видит в окне. №18
             // (05.10): безопасный DNS Chrome и служба Flowseal были жёлтыми
@@ -227,6 +232,12 @@ public static class SupportReport
         // Автонастройка Discord: замеры, симптомы, подбор рецептов, «было → стало» и откаты.
         AddFile(parts, "discord-tune.1.log", At(root, DiscordTuneLog.DefaultPath + ".1"));
         AddFile(parts, "discord-tune.log", At(root, DiscordTuneLog.DefaultPath));
+
+        // Автоподбор маршрутов («Сайт не открывается» / «Автоподбор») и 6-часовая автозамена пинов.
+        AddFile(parts, "site-fix.1.log", At(root, SiteFixer.LogPath + ".1"));
+        AddFile(parts, "site-fix.log", At(root, SiteFixer.LogPath));
+        AddFile(parts, "pin-refresh.1.log", At(root, PinRefresh.LogPath + ".1"));
+        AddFile(parts, "pin-refresh.log", At(root, PinRefresh.LogPath));
 
         AddFile(parts, "rules.user.yaml", At(root, Path.Combine("config", "rules.user.yaml")));
         AddFile(parts, "desync-exclude.txt", At(root, Path.Combine("runtime", "desync-exclude.txt")));
@@ -792,7 +803,24 @@ public static class SupportReport
                             ? (ar.GetBoolean() ? "auto_route" : "без auto_route")
                             : null;
                         var stack = inbound.TryGetProperty("stack", out var st) && st.ValueKind == JsonValueKind.String ? st.GetString() : null;
-                        var details = new[] { iface, mtu is null ? null : $"mtu={mtu}", autoRoute, stack }
+                        string? addr = null;
+                        if (inbound.TryGetProperty("address", out var addrEl) && addrEl.ValueKind == JsonValueKind.Array)
+                        {
+                            var addrs = addrEl.EnumerateArray()
+                                .Where(x => x.ValueKind == JsonValueKind.String)
+                                .Select(x => x.GetString())
+                                .Where(x => !string.IsNullOrEmpty(x))
+                                .Take(2)
+                                .ToList();
+                            if (addrs.Count > 0)
+                                addr = "addr=" + string.Join(",", addrs);
+                        }
+
+                        string? routeAddrs = null;
+                        if (inbound.TryGetProperty("route_address", out var raEl) && raEl.ValueKind == JsonValueKind.Array)
+                            routeAddrs = $"route_address={raEl.GetArrayLength()}";
+
+                        var details = new[] { iface, addr, mtu is null ? null : $"mtu={mtu}", autoRoute, stack, routeAddrs }
                             .Where(x => !string.IsNullOrEmpty(x));
                         items.Add($"tun({string.Join(", ", details)})");
                     }
@@ -835,6 +863,26 @@ public static class SupportReport
                 text.AppendLine($"  Выходы по типам: {summary}");
             }
 
+            if (root.TryGetProperty("dns", out var dns) && dns.ValueKind == JsonValueKind.Object)
+            {
+                var dnsServers = new List<string>();
+                if (dns.TryGetProperty("servers", out var srvs) && srvs.ValueKind == JsonValueKind.Array)
+                {
+                    foreach (var s in srvs.EnumerateArray())
+                    {
+                        if (s.ValueKind != JsonValueKind.Object)
+                            continue;
+                        var sTag = s.TryGetProperty("tag", out var stg) && stg.ValueKind == JsonValueKind.String ? stg.GetString() : "?";
+                        var sType = s.TryGetProperty("type", out var stp) && stp.ValueKind == JsonValueKind.String ? stp.GetString() : "?";
+                        dnsServers.Add($"{sTag}:{sType}");
+                    }
+                }
+
+                var dnsFinal = dns.TryGetProperty("final", out var df) && df.ValueKind == JsonValueKind.String ? df.GetString() : "?";
+                var dnsRules = dns.TryGetProperty("rules", out var dr) && dr.ValueKind == JsonValueKind.Array ? dr.GetArrayLength() : 0;
+                text.AppendLine($"  DNS: серверы [{string.Join(", ", dnsServers)}], правил {dnsRules}, final={dnsFinal}");
+            }
+
             if (root.TryGetProperty("route", out var route) && route.ValueKind == JsonValueKind.Object)
             {
                 var final = route.TryGetProperty("final", out var f) && f.ValueKind == JsonValueKind.String ? f.GetString() : "?";
@@ -842,8 +890,12 @@ public static class SupportReport
                 var autoDetect = route.TryGetProperty("auto_detect_interface", out var ad) && ad.ValueKind is JsonValueKind.True or JsonValueKind.False
                     ? (ad.GetBoolean() ? "да" : "нет")
                     : "?";
+                var defResolver = route.TryGetProperty("default_domain_resolver", out var ddr) && ddr.ValueKind == JsonValueKind.String
+                    ? ddr.GetString()
+                    : null;
 
-                text.AppendLine($"  Маршруты: правил {rulesCount}, final={final}, auto_detect_interface={autoDetect}");
+                text.AppendLine($"  Маршруты: правил {rulesCount}, final={final}, auto_detect_interface={autoDetect}"
+                    + (defResolver is not null ? $", default_domain_resolver={defResolver}" : string.Empty));
 
                 if (route.TryGetProperty("rules", out var rulesArr) && rulesArr.ValueKind == JsonValueKind.Array)
                 {
@@ -1434,6 +1486,112 @@ public static class SupportReport
         }
 
         return sb.ToString();
+    }
+
+    /// <summary>
+    /// Читает хвост системного <c>C:\Windows\INF\setupapi.dev.log</c> (последние 2 МБ) и
+    /// извлекает до 3 последних секций, относящихся к Wintun / NetZapret.
+    /// </summary>
+    private static string? CollectWintunSetupApiLog()
+    {
+        if (!OperatingSystem.IsWindows())
+            return null;
+
+        try
+        {
+            var winDir = Environment.GetFolderPath(Environment.SpecialFolder.Windows);
+            if (string.IsNullOrWhiteSpace(winDir))
+                return null;
+
+            var logPath = Path.Combine(winDir, "INF", "setupapi.dev.log");
+            if (!File.Exists(logPath))
+                return null;
+
+            const long maxReadBytes = 2 * 1024 * 1024;
+            using var stream = new FileStream(logPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+            if (stream.Length > maxReadBytes)
+                stream.Seek(-maxReadBytes, SeekOrigin.End);
+
+            using var reader = new StreamReader(stream, Encoding.UTF8, detectEncodingFromByteOrderMarks: true);
+            var tail = reader.ReadToEnd();
+            return ExtractWintunSetupApiSections(tail);
+        }
+        catch (Exception)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// Извлекает последние <paramref name="maxSections"/> секций <c>setupapi.dev.log</c>
+    /// (формат <c>>>>  […]</c> … <c><<<  [Exit status: …]</c>), упоминающих <c>wintun</c> или <c>netzapret</c>.
+    /// </summary>
+    public static string? ExtractWintunSetupApiSections(string content, int maxSections = 3, int maxChars = 16_000)
+    {
+        if (string.IsNullOrWhiteSpace(content) || maxSections <= 0 || maxChars <= 0)
+            return null;
+
+        var normalized = content.Replace("\r\n", "\n");
+        var lines = normalized.Split('\n');
+        var sections = new List<string>();
+        StringBuilder? current = null;
+
+        foreach (var line in lines)
+        {
+            if (line.StartsWith(">>>  [", StringComparison.Ordinal))
+            {
+                if (current is not null)
+                    AddIfWintun(sections, current);
+
+                current = new StringBuilder();
+                current.AppendLine(line);
+                continue;
+            }
+
+            if (current is null)
+                continue;
+
+            current.AppendLine(line);
+
+            if (line.StartsWith("<<<  [Exit status:", StringComparison.Ordinal))
+            {
+                AddIfWintun(sections, current);
+                current = null;
+            }
+        }
+
+        if (current is not null)
+            AddIfWintun(sections, current);
+
+        if (sections.Count == 0)
+            return null;
+
+        var selected = sections.TakeLast(maxSections).ToList();
+        var joined = new StringBuilder();
+        joined.AppendLine($"Последние секции Wintun из setupapi.dev.log ({selected.Count} из {sections.Count} найденных в хвосте):");
+        joined.AppendLine();
+
+        foreach (var sec in selected)
+        {
+            joined.AppendLine(sec.TrimEnd());
+            joined.AppendLine();
+        }
+
+        var result = joined.ToString().TrimEnd() + Environment.NewLine;
+        if (result.Length > maxChars)
+            result = result[^maxChars..];
+
+        return result;
+
+        static void AddIfWintun(List<string> list, StringBuilder sb)
+        {
+            var text = sb.ToString();
+            if (text.Contains("wintun", StringComparison.OrdinalIgnoreCase)
+                || text.Contains("netzapret", StringComparison.OrdinalIgnoreCase))
+            {
+                list.Add(text);
+            }
+        }
     }
 
     private static readonly Regex Ansi = new(@"\x1B\[[0-9;]*[A-Za-z]", RegexOptions.Compiled);

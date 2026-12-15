@@ -298,4 +298,48 @@ public sealed class SignaturesTests
 
         Assert.Single(found, f => f.Signature == Signatures.SharedNode);
     }
+
+    [Fact]
+    public void DesyncBroke_ShieldExcluded_CdnSubnet_and_TlsFailedAddresses_are_detected()
+    {
+        var bypasses = new Dictionary<string, DesyncBypass>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["discord.com"] = DesyncBypass.Pin,
+        };
+
+        var found = Signatures.Find(
+        [
+            Report("broken-by-desync.example", BlockKind.TlsDpi, answered: "162.159.136.232") with
+            {
+                WorksWithoutDesync = true,
+                WithoutDesyncDetail = "рукопожатие мимо десинка прошло (TLS 1.3, 45 мс)",
+            },
+            Report("updates.discord.com", BlockKind.TlsDpi, answered: "162.159.137.232"),
+            Report("cf1.example", BlockKind.TlsDpi, answered: "104.26.1.10"),
+            Report("cf2.example", BlockKind.TlsDpi, answered: "104.26.2.20"),
+            Report("cf3.example", BlockKind.Stall, answered: "104.26.3.30"),
+            Report("fandom.com", BlockKind.None, answered: "162.159.142.170") with
+            {
+                TlsFailedAddresses = ["172.66.2.166"],
+            },
+        ],
+        hosts: null,
+        video: null,
+        bypasses: bypasses);
+
+        var desyncBroke = Assert.Single(found, f => f.Signature == Signatures.DesyncBroke);
+        Assert.Equal(["broken-by-desync.example"], desyncBroke.Hosts);
+
+        var shield = Assert.Single(found, f => f.Signature == Signatures.ShieldExcluded);
+        Assert.Equal(["updates.discord.com"], shield.Hosts);
+        Assert.Contains("hosts", Assert.Single(shield.Lines));
+
+        var subnet = Assert.Single(found, f => f.Signature == Signatures.CdnSubnet);
+        Assert.Contains("104.26.0.0/16", subnet.Headline);
+        Assert.Equal(3, subnet.Hosts.Count);
+
+        var partly = Assert.Single(found, f => f.Signature == Signatures.PartlySilent);
+        Assert.Equal(["fandom.com"], partly.Hosts);
+        Assert.Contains("172.66.2.166", Assert.Single(partly.Lines));
+    }
 }

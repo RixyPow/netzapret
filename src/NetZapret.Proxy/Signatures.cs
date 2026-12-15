@@ -213,18 +213,62 @@ public static class Signatures
             + "DPI/tspu-tls-ip-filter-tcp-window-october-2026; ntc.party, «Zapret2» №1367–1372.",
     };
 
+    public static Signature DesyncBroke { get; } = new()
+    {
+        Id = "desync-broke",
+        Title = "Часть сайтов закрывает сам десинк",
+        Meaning = "Через работающий десинк соединение не прошло, а контрольная проба мимо winws2 (с портов пробы) "
+            + "к тому же адресу прошла. Значит, провайдер эти адреса не режет — мешает секция пресета "
+            + "(обычно «IP fallback» с подделкой SYN или неподходящий рецепт).",
+        Remedy = "в «Маршрутах» поставить этим сайтам «Напрямую» (или нажать «Подобрать маршрут»), либо для Discord "
+            + "запустить автонастройку на вкладке «Десинк» — она отключает конфликтующий IP fallback.",
+        Origin = "05.10 — фронты Google (142.251.142.206, 173.194.222.100) закрывала секция «discord.com (IP fallback)»; "
+            + "13.12 (отчёт NZ-D886CB, МТС AS8359) — подделка SYN в IP fallback рвала TLS на 162.159.128.0/17.",
+    };
+
+    public static Signature CdnSubnet { get; } = new()
+    {
+        Id = "cdn-subnet",
+        Title = "Закрыта подсеть провайдера или CDN",
+        Meaning = "Несколько закрытых имён сидят на разных адресах, но внутри одной подсети /16 (часто Cloudflare, "
+            + "Hetzner, Amazon или Fastly). Провайдер режет диапазон целиком — подбор рецепта по одному имени "
+            + "обычно не помогает или нужен общий рецепт/пин для всего диапазона.",
+        Remedy = "попробовать пресет с подделкой SYN / наложением 4pda (Universal V14), «Пин сервиса» на открытый "
+            + "адрес либо перевести эти сервисы на VPN.",
+        Origin = "03.10 и 19.10 — ковровые блокировки диапазонов Cloudflare (104.26/16, 162.159/16) и Hetzner "
+            + "(95.217/16); 13.12 — частичная блокировка пула 162.159.128–134.x у части операторов.",
+    };
+
+    public static Signature ShieldExcluded { get; } = new()
+    {
+        Id = "shield-excluded",
+        Title = "Закрытые имена выведены из-под десинка щитом",
+        Meaning = "До этих имён десинк не доходил: они стоят в щите (правило «Напрямую», чужая строка в файле hosts "
+            + "или осиротевший старый пин). Поэтому прогон проверял их голой сетью, а не пресетом.",
+        Remedy = "проверить «Файл hosts» (убрать чужие строки) и «Маршруты» (снять лишнее «Напрямую» или старый пин "
+            + "без записей в hosts), затем перезапустить движки и повторить проверку.",
+        Origin = "11–15.12 (отчёты NZ-2247AF, NZ-BEFD6F, NZ-306BA7) — чужие строки hosts и осиротевший relay-pin "
+            + "в rules.user.yaml выводили Discord и другие сайты в desync-exclude.txt мимо десинка.",
+    };
+
     /// <summary>Все почерки — в том порядке, в каком их показывают.</summary>
-    public static IReadOnlyList<Signature> All { get; } = [MassFailure, DeadPin, Freeze, LateFreeze, SharedNode, PartlySilent, EchHidden, QuicSilent, VideoNodesLossy];
+    public static IReadOnlyList<Signature> All { get; } =
+    [
+        MassFailure, DeadPin, DesyncBroke, ShieldExcluded, Freeze, LateFreeze,
+        SharedNode, CdnSubnet, PartlySilent, EchHidden, QuicSilent, VideoNodesLossy,
+    ];
 
     /// <summary>
     /// Почерки в результатах одного прогона.
     /// </summary>
     /// <param name="hosts">Файл hosts целиком (<see cref="HostsFile.Read"/>); <c>null</c> — не читали.</param>
     /// <param name="video">Замер зарубежных узлов видео (<see cref="VideoNodes"/>); <c>null</c> — не мерили.</param>
+    /// <param name="bypasses">Какие имена выведены из-под десинка щитом (<see cref="HostsFile.DescribeDesyncExclusions"/>).</param>
     public static IReadOnlyList<SignatureFinding> Find(
         IReadOnlyList<TargetReport> reports,
         IReadOnlyDictionary<string, List<IPAddress>>? hosts = null,
-        VideoNodesReport? video = null)
+        VideoNodesReport? video = null,
+        IReadOnlyDictionary<string, DesyncBypass>? bypasses = null)
     {
         // Мимо туннеля: через туннель адрес подменный, и узел, пин или байты
         // говорят о трубе, а не о сайте.
@@ -254,8 +298,11 @@ public static class Signatures
         var taken = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
         found.AddRange(DeadPins(direct, hosts, taken));
+        found.AddRange(DesyncBrokenNames(direct, taken));
+        found.AddRange(ShieldExcludedNames(direct, bypasses, taken));
         found.AddRange(Freezes(direct));
         found.AddRange(SharedNodes(direct, taken));
+        found.AddRange(CdnSubnets(direct, taken));
         found.AddRange(PartlySilentNames(direct));
         found.AddRange(EchHiddenNames(direct));
         found.AddRange(QuicSilentNames(direct, hosts));
@@ -418,6 +465,9 @@ public static class Signatures
 
         foreach (var group in groups)
         {
+            foreach (var item in group)
+                taken.Add(item.Report.Host);
+
             yield return new SignatureFinding
             {
                 Signature = SharedNode,
@@ -428,9 +478,127 @@ public static class Signatures
         }
     }
 
+    private static IEnumerable<SignatureFinding> DesyncBrokenNames(List<TargetReport> reports, HashSet<string> taken)
+    {
+        var broken = reports.Where(r => r.WorksWithoutDesync && !taken.Contains(r.Host)).ToList();
+        if (broken.Count == 0)
+            yield break;
+
+        foreach (var r in broken)
+            taken.Add(r.Host);
+
+        yield return new SignatureFinding
+        {
+            Signature = DesyncBroke,
+            Headline = $"{DesyncBroke.Title} ({broken.Count})",
+            Hosts = broken.Select(r => r.Host).ToList(),
+            Lines = broken.Select(r => $"{r.Host} — {Verdict(r)}; {r.WithoutDesyncDetail ?? "мимо десинка отвечает"}").ToList(),
+        };
+    }
+
+    private static IEnumerable<SignatureFinding> ShieldExcludedNames(
+        List<TargetReport> reports,
+        IReadOnlyDictionary<string, DesyncBypass>? bypasses,
+        HashSet<string> taken)
+    {
+        if (bypasses is null || bypasses.Count == 0)
+            yield break;
+
+        var hit = new List<(TargetReport Report, DesyncBypass Reason)>();
+        foreach (var r in reports)
+        {
+            if (!r.Actionable || taken.Contains(r.Host))
+                continue;
+
+            if (LookupBypass(bypasses, r.Host) is { } reason)
+                hit.Add((r, reason));
+        }
+
+        if (hit.Count == 0)
+            yield break;
+
+        foreach (var item in hit)
+            taken.Add(item.Report.Host);
+
+        yield return new SignatureFinding
+        {
+            Signature = ShieldExcluded,
+            Headline = $"{ShieldExcluded.Title} ({hit.Count})",
+            Hosts = hit.Select(x => x.Report.Host).ToList(),
+            Lines = hit.Select(x => $"{x.Report.Host} — {Verdict(x.Report)} ({DescribeBypass(x.Reason)})").ToList(),
+        };
+    }
+
+    private static DesyncBypass? LookupBypass(IReadOnlyDictionary<string, DesyncBypass> bypasses, string host)
+    {
+        var current = host.Trim().TrimEnd('.');
+        while (current.Length > 0)
+        {
+            if (bypasses.TryGetValue(current, out var reason))
+                return reason;
+
+            int dot = current.IndexOf('.');
+            if (dot < 0 || dot == current.Length - 1)
+                break;
+
+            current = current[(dot + 1)..];
+        }
+
+        return null;
+    }
+
+    private static string DescribeBypass(DesyncBypass reason) => reason switch
+    {
+        DesyncBypass.Direct => "правило «Напрямую»",
+        DesyncBypass.Pin => "запись в hosts (щит)",
+        DesyncBypass.VpnWithoutTunnel => "правило «Через VPN» без туннеля",
+        _ => "щит",
+    };
+
+    private static IEnumerable<SignatureFinding> CdnSubnets(List<TargetReport> reports, HashSet<string> taken)
+    {
+        var candidates = new List<(string Subnet, string Ip, TargetReport Report)>();
+
+        foreach (var r in reports)
+        {
+            if (taken.Contains(r.Host))
+                continue;
+
+            if (r.Kind is not (BlockKind.Full or BlockKind.HttpsPort or BlockKind.TlsDpi or BlockKind.Stall
+                or BlockKind.TlsWhiteOnly or BlockKind.TlsByAddress or BlockKind.LongHello))
+            {
+                continue;
+            }
+
+            var ipText = r.Answered ?? r.Addresses.FirstOrDefault();
+            if (!IPAddress.TryParse(ipText, out var ip) || ip.AddressFamily != System.Net.Sockets.AddressFamily.InterNetwork)
+                continue;
+
+            var b = ip.GetAddressBytes();
+            candidates.Add(($"{b[0]}.{b[1]}.0.0/16", ip.ToString(), r));
+        }
+
+        var groups = candidates
+            .GroupBy(c => c.Subnet, StringComparer.Ordinal)
+            .Where(g => g.Select(x => x.Report.Host).Distinct(StringComparer.OrdinalIgnoreCase).Count() >= NodeFloor
+                && g.Select(x => x.Ip).Distinct(StringComparer.Ordinal).Count() >= 2)
+            .OrderByDescending(g => g.Count());
+
+        foreach (var group in groups)
+        {
+            yield return new SignatureFinding
+            {
+                Signature = CdnSubnet,
+                Headline = $"{CdnSubnet.Title}: {group.Key}",
+                Hosts = group.Select(x => x.Report.Host).Distinct(StringComparer.OrdinalIgnoreCase).ToList(),
+                Lines = group.Select(x => $"{x.Report.Host} ({x.Ip}) — {Verdict(x.Report)}").ToList(),
+            };
+        }
+    }
+
     private static IEnumerable<SignatureFinding> PartlySilentNames(List<TargetReport> reports)
     {
-        var partly = reports.Where(r => r.Tcp.Silent.Count > 0).ToList();
+        var partly = reports.Where(r => r.Tcp.Silent.Count > 0 || r.TlsFailedAddresses.Count > 0).ToList();
 
         if (partly.Count == 0)
             yield break;
@@ -440,8 +608,16 @@ public static class Signatures
             Signature = PartlySilent,
             Headline = PartlySilent.Title,
             Hosts = partly.Select(r => r.Host).ToList(),
-            Lines = partly.Select(r => $"{r.Host} — молчали {string.Join(", ", r.Tcp.Silent)}"
-                + (r.Answered is { } a ? $", ответил {a}" : string.Empty)).ToList(),
+            Lines = partly.Select(r =>
+            {
+                var notes = new List<string>();
+                if (r.Tcp.Silent.Count > 0)
+                    notes.Add($"молчали {string.Join(", ", r.Tcp.Silent)}");
+                if (r.TlsFailedAddresses.Count > 0)
+                    notes.Add($"рвался TLS на {string.Join(", ", r.TlsFailedAddresses)}");
+                return $"{r.Host} — {string.Join("; ", notes)}"
+                    + (r.Answered is { } a ? $", ответил {a}" : string.Empty);
+            }).ToList(),
             Calm = true,
         };
     }

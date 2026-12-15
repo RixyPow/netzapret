@@ -4,6 +4,7 @@ using System.Net;
 using System.Net.NetworkInformation;
 using System.Net.Sockets;
 using System.Runtime.InteropServices;
+using System.Security.Principal;
 using System.Text;
 using Microsoft.Win32;
 using NetZapret.Core;
@@ -48,11 +49,12 @@ public static class NetworkSnapshot
     ];
 
     /// <param name="ours">Номера процессов нашего надзора: свой winws2 и sing-box не чужие.</param>
-    public static string Describe(IReadOnlySet<int> ours) => Describe(ours, DefaultWatchPorts);
+    public static string Describe(IReadOnlySet<int> ours) => Describe(ours, DefaultWatchPorts, null);
 
     /// <param name="ours">Номера процессов нашего надзора: свой winws2 и sing-box не чужие.</param>
     /// <param name="watchPorts">Какие локальные порты проверять среди слушающих (в дополнение к типовым).</param>
-    public static string Describe(IReadOnlySet<int> ours, IReadOnlySet<int> watchPorts)
+    /// <param name="installRoot">Папка установки NetZapret для проверки исключения в Windows Defender (без печати пути).</param>
+    public static string Describe(IReadOnlySet<int> ours, IReadOnlySet<int> watchPorts, string? installRoot = null)
     {
         var text = new StringBuilder();
         var ports = new HashSet<int>(DefaultWatchPorts);
@@ -72,6 +74,12 @@ public static class NetworkSnapshot
         Section(text, "Драйвер и PnP-устройства Wintun / TUN", WintunDevices);
 
         Section(text, "Античит ядра", () => [VanguardScan.Detect().Describe()]);
+
+        Section(text, "Привилегии процесса (токен)", ProcessPrivileges);
+
+        Section(text, "Защита системы (антивирус, Defender, HVCI)", () => SystemProtection(installRoot));
+
+        Section(text, "Подсистема фильтрации (WFP / брандмауэр)", WfpStatus);
 
         Section(text, "VPN-клиенты рядом", () => Clients(ours));
 
@@ -567,15 +575,14 @@ public static class NetworkSnapshot
                 ushort family = (ushort)Marshal.ReadInt16(rowPtr, 12);
                 byte prefixLen = Marshal.ReadByte(rowPtr, 40);
 
-                if (prefixLen > 1 && prefixLen != 15)
-                    continue;
-
                 if (family == AfInet)
                 {
                     var dest = ReadIpv4(rowPtr, 16);
+                    var destBytes = dest.GetAddressBytes();
+                    bool isTunSubnet = destBytes[0] == 172 && destBytes[1] == 19 && prefixLen is >= 16 and <= 32;
                     var prefix = $"{dest}/{prefixLen}";
 
-                    if (prefix is not ("0.0.0.0/0" or "0.0.0.0/1" or "128.0.0.0/1" or "198.18.0.0/15"))
+                    if (!isTunSubnet && prefix is not ("0.0.0.0/0" or "0.0.0.0/1" or "128.0.0.0/1" or "198.18.0.0/15"))
                         continue;
 
                     var nextHop = ReadIpv4(rowPtr, 48);
@@ -587,6 +594,9 @@ public static class NetworkSnapshot
                 }
                 else if (family == AfInet6)
                 {
+                    if (prefixLen > 1)
+                        continue;
+
                     var dest = ReadIpv6(rowPtr, 20);
                     var prefix = $"{dest}/{prefixLen}";
 
@@ -829,10 +839,536 @@ public static class NetworkSnapshot
         }
     }
 
+    private static readonly string[] KeyPrivileges =
+    [
+        "SeLoadDriverPrivilege",
+        "SeDebugPrivilege",
+        "SeSecurityPrivilege",
+        "SeTakeOwnershipPrivilege",
+        "SeImpersonatePrivilege",
+        "SeCreateGlobalPrivilege",
+    ];
+
+    /// <summary>
+    /// Привилегии токена текущего процесса (только чтение через <c>GetTokenInformation</c>).
+    /// При ошибке Wintun <c>ERROR_PRIVILEGE_NOT_HELD (1314)</c> (отчёт NZ-C5C628, 15.12)
+    /// сразу показывает, вырезаны ли <c>SeLoadDriverPrivilege</c> / <c>SeDebugPrivilege</c>
+    /// из токена даже при правах администратора.
+    /// </summary>
+    internal static IEnumerable<string> ProcessPrivileges()
+    {
+        if (!OperatingSystem.IsWindows())
+            return ["только на Windows"];
+
+        bool isAdmin = false;
+        try
+        {
+            using var identity = WindowsIdentity.GetCurrent();
+            isAdmin = new WindowsPrincipal(identity).IsInRole(WindowsBuiltInRole.Administrator);
+        }
+        catch (Exception)
+        {
+        }
+
+        var lines = new List<string> { $"права администратора: {(isAdmin ? "да" : "нет")}" };
+
+        if (!OpenProcessToken(GetCurrentProcess(), TokenQuery, out var token))
+        {
+            lines.Add($"токен процесса не открылся (Win32 {Marshal.GetLastWin32Error()})");
+            return lines;
+        }
+
+        try
+        {
+            _ = GetTokenInformation(token, TokenInformationPrivileges, IntPtr.Zero, 0, out uint needed);
+            if (needed == 0)
+            {
+                lines.Add("привилегии токена не прочитались");
+                return lines;
+            }
+
+            var buffer = Marshal.AllocHGlobal((int)needed);
+            try
+            {
+                if (!GetTokenInformation(token, TokenInformationPrivileges, buffer, needed, out _))
+                {
+                    lines.Add($"GetTokenInformation отказал (Win32 {Marshal.GetLastWin32Error()})");
+                    return lines;
+                }
+
+                uint count = (uint)Marshal.ReadInt32(buffer, 0);
+                var found = new Dictionary<string, uint>(StringComparer.OrdinalIgnoreCase);
+
+                // TOKEN_PRIVILEGES: uint PrivilegeCount (4 Б), затем LUID_AND_ATTRIBUTES[count] по 12 Б.
+                for (uint i = 0; i < count; i++)
+                {
+                    var itemPtr = IntPtr.Add(buffer, 4 + (int)i * 12);
+                    var luid = new Luid
+                    {
+                        LowPart = (uint)Marshal.ReadInt32(itemPtr, 0),
+                        HighPart = Marshal.ReadInt32(itemPtr, 4),
+                    };
+                    uint attrs = (uint)Marshal.ReadInt32(itemPtr, 8);
+
+                    int nameLen = 128;
+                    var nameBuf = new StringBuilder(nameLen);
+                    if (LookupPrivilegeNameW(null, ref luid, nameBuf, ref nameLen))
+                        found[nameBuf.ToString()] = attrs;
+                }
+
+                lines.Add($"всего привилегий в токене: {found.Count}");
+
+                foreach (var priv in KeyPrivileges)
+                {
+                    if (!found.TryGetValue(priv, out uint attrs))
+                        lines.Add($"{priv}: отсутствует в токене");
+                    else if ((attrs & SePrivilegeEnabled) != 0)
+                        lines.Add($"{priv}: включена");
+                    else
+                        lines.Add($"{priv}: в токене (отключена)");
+                }
+            }
+            finally
+            {
+                Marshal.FreeHGlobal(buffer);
+            }
+        }
+        finally
+        {
+            CloseHandle(token);
+        }
+
+        return lines;
+    }
+
+    private static readonly (string Name, string[] Services, string[] Processes)[] KnownAntiviruses =
+    [
+        ("Kaspersky", ["AVP", "AVP21.3", "AVP21.14", "AVP21.15", "AVP21.16", "AVP21.17", "AVP21.18", "AVP21.19", "AVP21.20", "AVP21.21", "AVP21.22", "AVP22.0", "KSDE5.0"], ["avp", "avpui"]),
+        ("Dr.Web", ["DrWebEngine", "dwservice", "spideragent"], ["dwengine", "dwservice", "spideragent"]),
+        ("ESET", ["ekrn"], ["ekrn", "egui"]),
+        ("Avast", ["avast! Antivirus", "AvastSvc"], ["AvastSvc"]),
+        ("AVG", ["AVGSvc"], ["AVGSvc"]),
+        ("Bitdefender", ["VSSERV", "bdagent"], ["vsserv", "bdagent"]),
+        ("Malwarebytes", ["MBAMService"], ["MBAMService"]),
+        ("AdGuard", ["AdGuardSvc"], ["AdguardSvc", "Adguard"]),
+        ("360 Total Security", ["QHActiveDefense"], ["QHActiveDefense"]),
+        ("Norton", ["NortonSecurity", "NS"], ["NortonSecurity"]),
+        ("McAfee", ["McAfeeFramework", "mfemms"], ["mfemms"]),
+    ];
+
+    /// <summary>
+    /// Защита системы: HVCI («Целостность памяти»), Windows Defender, попадание папки NetZapret
+    /// в исключения Defender (без печати путей пользователя) и сторонние антивирусы.
+    /// </summary>
+    internal static IEnumerable<string> SystemProtection(string? installRoot)
+    {
+        if (!OperatingSystem.IsWindows())
+            return ["только на Windows"];
+
+        var lines = new List<string>();
+
+        // HVCI («Целостность памяти») — частая причина NZ-WD-1275 и блокировки неподписанных/старых драйверов.
+        try
+        {
+            using var hvciKey = Registry.LocalMachine.OpenSubKey(
+                @"SYSTEM\CurrentControlSet\Control\DeviceGuard\Scenarios\HypervisorEnforcedCodeIntegrity");
+            if (hvciKey is null)
+            {
+                lines.Add("HVCI (Целостность памяти): не задана (выключена)");
+            }
+            else
+            {
+                bool enabled = hvciKey.GetValue("Enabled") is int v && v != 0;
+                lines.Add($"HVCI (Целостность памяти): {(enabled ? "включена" : "выключена")}");
+            }
+        }
+        catch (Exception ex)
+        {
+            lines.Add("HVCI (Целостность памяти): не прочиталась (" + ex.GetBaseException().GetType().Name + ")");
+        }
+
+        // Служба Windows Defender и сторонние антивирусы через SCM (без COM/WMI, <5 мс).
+        var scm = OpenSCManagerW(null, null, ScManagerConnect);
+        var detectedAv = new List<string>();
+        try
+        {
+            if (scm != IntPtr.Zero)
+            {
+                var defState = QueryServiceState(scm, "WinDefend");
+                lines.Add($"Windows Defender (WinDefend): {defState ?? "не установлена"}");
+            }
+
+            var runningProcs = new HashSet<string>(
+                ProcessSnapshot.List().Select(p => p.Name),
+                StringComparer.OrdinalIgnoreCase);
+
+            foreach (var av in KnownAntiviruses)
+            {
+                string? svcState = null;
+                if (scm != IntPtr.Zero)
+                {
+                    foreach (var svcName in av.Services)
+                    {
+                        svcState = QueryServiceState(scm, svcName);
+                        if (svcState is not null)
+                            break;
+                    }
+                }
+
+                bool procUp = av.Processes.Any(runningProcs.Contains);
+                if (svcState is not null || procUp)
+                {
+                    var note = procUp
+                        ? (svcState is not null ? $"работает (служба: {svcState})" : "процесс работает")
+                        : $"служба: {svcState}";
+                    detectedAv.Add($"{av.Name} — {note}");
+                }
+            }
+        }
+        finally
+        {
+            if (scm != IntPtr.Zero)
+                CloseServiceHandle(scm);
+        }
+
+        // Проверка исключения папки установки в Defender: печатается только булев результат, без путей.
+        var targetRoot = string.IsNullOrWhiteSpace(installRoot) ? Environment.CurrentDirectory : installRoot;
+        try
+        {
+            using var exclKey = Registry.LocalMachine.OpenSubKey(
+                @"SOFTWARE\Microsoft\Windows Defender\Exclusions\Paths");
+            if (exclKey is null)
+            {
+                lines.Add("папка NetZapret в исключениях Defender: нет (ветка исключений пуста)");
+            }
+            else
+            {
+                var paths = exclKey.GetValueNames();
+                bool covered = IsCoveredByDefenderExclusion(paths, targetRoot);
+                lines.Add($"папка NetZapret в исключениях Defender: {(covered ? "да" : "нет")}");
+            }
+        }
+        catch (UnauthorizedAccessException)
+        {
+            lines.Add("папка NetZapret в исключениях Defender: нет доступа к ветке (нужны права администратора / Tamper Protection)");
+        }
+        catch (System.Security.SecurityException)
+        {
+            lines.Add("папка NetZapret в исключениях Defender: нет доступа к ветке (Tamper Protection)");
+        }
+        catch (Exception ex)
+        {
+            lines.Add("папка NetZapret в исключениях Defender: не проверено (" + ex.GetBaseException().GetType().Name + ")");
+        }
+
+        if (detectedAv.Count == 0)
+            lines.Add("сторонние антивирусы / фильтрация: не обнаружены");
+        else
+            lines.Add("сторонние антивирусы / фильтрация: " + string.Join("; ", detectedAv));
+
+        return lines;
+    }
+
+    /// <summary>
+    /// Проверяет, покрывает ли хотя бы один путь из исключений Windows Defender папку
+    /// <paramref name="installRoot"/> (точное совпадение или родительская папка / диск).
+    /// </summary>
+    public static bool IsCoveredByDefenderExclusion(IEnumerable<string> exclusionPaths, string installRoot)
+    {
+        if (string.IsNullOrWhiteSpace(installRoot))
+            return false;
+
+        string target;
+        try
+        {
+            target = Path.GetFullPath(installRoot).TrimEnd('\\', '/');
+        }
+        catch (Exception)
+        {
+            target = installRoot.Trim().TrimEnd('\\', '/');
+        }
+
+        if (target.Length == 0)
+            return false;
+
+        foreach (var raw in exclusionPaths)
+        {
+            if (string.IsNullOrWhiteSpace(raw))
+                continue;
+
+            var item = raw.Trim().TrimEnd('\\', '/');
+            if (item.Length == 0)
+                continue;
+
+            if (string.Equals(target, item, StringComparison.OrdinalIgnoreCase))
+                return true;
+
+            if (target.StartsWith(item + "\\", StringComparison.OrdinalIgnoreCase))
+                return true;
+        }
+
+        return false;
+    }
+
+    /// <summary>
+    /// Состояние служб <c>BFE</c>/<c>mpssvc</c>, сторонние WFP-провайдеры и оставшиеся подслои
+    /// NetZapret / WinDivert в подсистеме фильтрации Windows (только чтение).
+    /// </summary>
+    internal static IEnumerable<string> WfpStatus()
+    {
+        if (!OperatingSystem.IsWindows())
+            return ["только на Windows"];
+
+        var lines = new List<string>();
+        var scm = OpenSCManagerW(null, null, ScManagerConnect);
+        if (scm != IntPtr.Zero)
+        {
+            try
+            {
+                lines.Add($"служба BFE (базовая фильтрация): {QueryServiceState(scm, "BFE") ?? "не установлена"}");
+                lines.Add($"служба mpssvc (брандмауэр Windows): {QueryServiceState(scm, "mpssvc") ?? "не установлена"}");
+            }
+            finally
+            {
+                CloseServiceHandle(scm);
+            }
+        }
+
+        uint openCode = FwpmEngineOpen0ReadOnly(IntPtr.Zero, RpcAuthnWinNt, IntPtr.Zero, IntPtr.Zero, out var engine);
+        if (openCode != 0)
+        {
+            var reason = openCode is 5 or 0x8032000D
+                ? "нет доступа (нужны права администратора)"
+                : $"код 0x{openCode:X8}";
+            lines.Add($"WFP: не открылся ({reason})");
+            return lines;
+        }
+
+        try
+        {
+            var (provStatus, totalProviders, thirdParty) = EnumWfpThirdPartyProviders(engine);
+            if (provStatus != 0)
+            {
+                var reason = provStatus is 5 or 0x8032000D
+                    ? "нет доступа (нужны права администратора)"
+                    : $"код 0x{provStatus:X8}";
+                lines.Add($"WFP-провайдеры: не прочитались ({reason})");
+            }
+            else
+            {
+                lines.Add($"WFP-провайдеров всего: {totalProviders}");
+                lines.Add(thirdParty.Count == 0
+                    ? "сторонние WFP-провайдеры: не найдены"
+                    : "сторонние WFP-провайдеры: " + string.Join("; ", thirdParty.Take(25))
+                        + (thirdParty.Count > 25 ? $" и ещё {thirdParty.Count - 25}" : string.Empty));
+            }
+
+            var (subStatus, oursSublayers) = EnumMatchingWfpSubLayers(engine);
+            if (subStatus != 0)
+            {
+                var reason = subStatus is 5 or 0x8032000D
+                    ? "нет доступа (нужны права администратора)"
+                    : $"код 0x{subStatus:X8}";
+                lines.Add($"подслои NetZapret / WinDivert: не прочитались ({reason})");
+            }
+            else
+            {
+                lines.Add(oursSublayers.Count == 0
+                    ? "активные подслои NetZapret / WinDivert: нет"
+                    : $"активные подслои NetZapret / WinDivert ({oursSublayers.Count}): " + string.Join("; ", oursSublayers.Take(10)));
+            }
+        }
+        finally
+        {
+            _ = FwpmEngineClose0(engine);
+        }
+
+        return lines;
+    }
+
+    private static (uint Status, int Total, List<string> ThirdParty) EnumWfpThirdPartyProviders(IntPtr engine)
+    {
+        int total = 0;
+        var thirdParty = new List<string>();
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        uint createStatus = FwpmProviderCreateEnumHandle0(engine, IntPtr.Zero, out var enumHandle);
+        if (createStatus != 0)
+            return (createStatus, 0, thirdParty);
+
+        try
+        {
+            while (true)
+            {
+                uint status = FwpmProviderEnum0(engine, enumHandle, 128, out var entries, out uint returned);
+                if (status != 0)
+                    return (status, total, thirdParty);
+                if (returned == 0 || entries == IntPtr.Zero)
+                    break;
+
+                try
+                {
+                    total += (int)returned;
+                    for (int i = 0; i < returned; i++)
+                    {
+                        var itemPtr = Marshal.ReadIntPtr(entries, i * IntPtr.Size);
+                        if (itemPtr == IntPtr.Zero)
+                            continue;
+
+                        var provider = Marshal.PtrToStructure<FwpmProvider0>(itemPtr);
+                        var name = provider.Name != IntPtr.Zero ? Marshal.PtrToStringUni(provider.Name)?.Trim() : null;
+                        var svc = provider.ServiceName != IntPtr.Zero ? Marshal.PtrToStringUni(provider.ServiceName)?.Trim() : null;
+
+                        if (string.IsNullOrWhiteSpace(name))
+                            continue;
+
+                        if (IsBuiltInWfpProvider(name, svc))
+                            continue;
+
+                        var label = !string.IsNullOrWhiteSpace(svc) && !name.Contains(svc, StringComparison.OrdinalIgnoreCase)
+                            ? $"{name} ({svc})"
+                            : name;
+
+                        if (seen.Add(label))
+                            thirdParty.Add(label);
+                    }
+                }
+                finally
+                {
+                    FwpmFreeMemory0(ref entries);
+                }
+            }
+        }
+        finally
+        {
+            _ = FwpmProviderDestroyEnumHandle0(engine, enumHandle);
+        }
+
+        thirdParty.Sort(StringComparer.OrdinalIgnoreCase);
+        return (0, total, thirdParty);
+    }
+
+    private static (uint Status, List<string> Matches) EnumMatchingWfpSubLayers(IntPtr engine)
+    {
+        var matches = new List<string>();
+        uint createStatus = FwpmSubLayerCreateEnumHandle0(engine, IntPtr.Zero, out var enumHandle);
+        if (createStatus != 0)
+            return (createStatus, matches);
+
+        try
+        {
+            while (true)
+            {
+                uint status = FwpmSubLayerEnum0(engine, enumHandle, 128, out var entries, out uint returned);
+                if (status != 0)
+                    return (status, matches);
+                if (returned == 0 || entries == IntPtr.Zero)
+                    break;
+
+                try
+                {
+                    for (int i = 0; i < returned; i++)
+                    {
+                        var itemPtr = Marshal.ReadIntPtr(entries, i * IntPtr.Size);
+                        if (itemPtr == IntPtr.Zero)
+                            continue;
+
+                        var subLayer = Marshal.PtrToStructure<FwpmSubLayer0>(itemPtr);
+                        var name = subLayer.Name != IntPtr.Zero ? Marshal.PtrToStringUni(subLayer.Name)?.Trim() : null;
+                        if (string.IsNullOrWhiteSpace(name))
+                            continue;
+
+                        if (name.Contains("NetZapret", StringComparison.OrdinalIgnoreCase)
+                            || name.Contains("WinDivert", StringComparison.OrdinalIgnoreCase)
+                            || name.Contains("Monkey", StringComparison.OrdinalIgnoreCase))
+                        {
+                            matches.Add(name);
+                        }
+                    }
+                }
+                finally
+                {
+                    FwpmFreeMemory0(ref entries);
+                }
+            }
+        }
+        finally
+        {
+            _ = FwpmSubLayerDestroyEnumHandle0(engine, enumHandle);
+        }
+
+        return (0, matches);
+    }
+
+    /// <summary>Отсекает стандартные встроенные WFP-провайдеры Microsoft/Windows, чтобы в отчёте были видны сторонние фильтры.</summary>
+    public static bool IsBuiltInWfpProvider(string name, string? serviceName)
+    {
+        if (name.StartsWith("Microsoft ", StringComparison.OrdinalIgnoreCase)
+            || name.StartsWith("Windows ", StringComparison.OrdinalIgnoreCase)
+            || name.StartsWith("Built-in", StringComparison.OrdinalIgnoreCase)
+            || name.StartsWith("WFP ", StringComparison.OrdinalIgnoreCase)
+            || name.StartsWith("TCP/IP", StringComparison.OrdinalIgnoreCase)
+            || name.StartsWith("IPsec", StringComparison.OrdinalIgnoreCase)
+            || name.StartsWith("IKE", StringComparison.OrdinalIgnoreCase)
+            || name.StartsWith("RPC", StringComparison.OrdinalIgnoreCase)
+            || name.StartsWith("Teredo", StringComparison.OrdinalIgnoreCase)
+            || name.StartsWith("DHCP", StringComparison.OrdinalIgnoreCase)
+            || name.StartsWith("DNS", StringComparison.OrdinalIgnoreCase)
+            || name.StartsWith("QoS", StringComparison.OrdinalIgnoreCase)
+            || name.StartsWith("DirectAccess", StringComparison.OrdinalIgnoreCase)
+            || name.StartsWith("BranchCache", StringComparison.OrdinalIgnoreCase)
+            || name.StartsWith("SharedAccess", StringComparison.OrdinalIgnoreCase)
+            || name.StartsWith("AppContainer", StringComparison.OrdinalIgnoreCase)
+            || name.StartsWith("Edge Traversal", StringComparison.OrdinalIgnoreCase)
+            || name.StartsWith("Secure Socket", StringComparison.OrdinalIgnoreCase)
+            || name.StartsWith("Hyper-V", StringComparison.OrdinalIgnoreCase)
+            || name.StartsWith("HNS", StringComparison.OrdinalIgnoreCase)
+            || name.StartsWith("Встроенн", StringComparison.OrdinalIgnoreCase)
+            || name.StartsWith("Брандмауэр Windows", StringComparison.OrdinalIgnoreCase)
+            || name.Equals("BFE", StringComparison.OrdinalIgnoreCase)
+            || name.Equals("mpssvc", StringComparison.OrdinalIgnoreCase))
+        {
+            return true;
+        }
+
+        return serviceName is not null && serviceName.Equals("mpssvc", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static string? QueryServiceState(IntPtr scm, string serviceName)
+    {
+        var svc = OpenServiceW(scm, serviceName, ServiceQueryStatus);
+        if (svc == IntPtr.Zero)
+            return null;
+
+        try
+        {
+            if (!QueryServiceStatus(svc, out var status))
+                return null;
+
+            return status.CurrentState switch
+            {
+                1 => "остановлена",
+                2 => "запускается",
+                3 => "останавливается",
+                4 => "работает",
+                7 => "на паузе",
+                _ => $"состояние {status.CurrentState}",
+            };
+        }
+        finally
+        {
+            CloseServiceHandle(svc);
+        }
+    }
+
     private const int AfInet = 2;
     private const int AfInet6 = 23;
     private const uint ScManagerConnect = 0x0001;
     private const uint ServiceQueryStatus = 0x0004;
+    private const uint TokenQuery = 0x0008;
+    private const int TokenInformationPrivileges = 3;
+    private const uint SePrivilegeEnabled = 0x00000002;
+    private const uint RpcAuthnWinNt = 10;
 
     [StructLayout(LayoutKind.Sequential)]
     private struct ServiceStatus
@@ -845,6 +1381,71 @@ public static class NetworkSnapshot
         public uint CheckPoint;
         public uint WaitHint;
     }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct Luid
+    {
+        public uint LowPart;
+        public int HighPart;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct FwpmByteBlob
+    {
+        public uint Size;
+        public IntPtr Data;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct FwpmProvider0
+    {
+        public Guid ProviderKey;
+        public IntPtr Name;
+        public IntPtr Description;
+        public uint Flags;
+        public FwpmByteBlob ProviderData;
+        public IntPtr ServiceName;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct FwpmSubLayer0
+    {
+        public Guid SubLayerKey;
+        public IntPtr Name;
+        public IntPtr Description;
+        public uint Flags;
+        public IntPtr ProviderKey;
+        public FwpmByteBlob ProviderData;
+        public ushort Weight;
+    }
+
+    [DllImport("kernel32.dll")]
+    private static extern IntPtr GetCurrentProcess();
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool CloseHandle(IntPtr handle);
+
+    [DllImport("advapi32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool OpenProcessToken(IntPtr processHandle, uint desiredAccess, out IntPtr tokenHandle);
+
+    [DllImport("advapi32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool GetTokenInformation(
+        IntPtr tokenHandle,
+        int tokenInformationClass,
+        IntPtr tokenInformation,
+        uint tokenInformationLength,
+        out uint returnLength);
+
+    [DllImport("advapi32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool LookupPrivilegeNameW(
+        string? systemName,
+        ref Luid luid,
+        StringBuilder name,
+        ref int nameLength);
 
     [DllImport("advapi32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
     private static extern IntPtr OpenSCManagerW(string? machineName, string? databaseName, uint desiredAccess);
@@ -859,6 +1460,38 @@ public static class NetworkSnapshot
     [DllImport("advapi32.dll", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool CloseServiceHandle(IntPtr handle);
+
+    [DllImport("fwpuclnt.dll", EntryPoint = "FwpmEngineOpen0")]
+    private static extern uint FwpmEngineOpen0ReadOnly(
+        IntPtr serverName,
+        uint authnService,
+        IntPtr authIdentity,
+        IntPtr session,
+        out IntPtr engine);
+
+    [DllImport("fwpuclnt.dll")]
+    private static extern uint FwpmEngineClose0(IntPtr engine);
+
+    [DllImport("fwpuclnt.dll")]
+    private static extern uint FwpmProviderCreateEnumHandle0(IntPtr engine, IntPtr enumTemplate, out IntPtr enumHandle);
+
+    [DllImport("fwpuclnt.dll")]
+    private static extern uint FwpmProviderEnum0(IntPtr engine, IntPtr enumHandle, uint numEntriesRequested, out IntPtr entries, out uint numEntriesReturned);
+
+    [DllImport("fwpuclnt.dll")]
+    private static extern uint FwpmProviderDestroyEnumHandle0(IntPtr engine, IntPtr enumHandle);
+
+    [DllImport("fwpuclnt.dll")]
+    private static extern uint FwpmSubLayerCreateEnumHandle0(IntPtr engine, IntPtr enumTemplate, out IntPtr enumHandle);
+
+    [DllImport("fwpuclnt.dll")]
+    private static extern uint FwpmSubLayerEnum0(IntPtr engine, IntPtr enumHandle, uint numEntriesRequested, out IntPtr entries, out uint numEntriesReturned);
+
+    [DllImport("fwpuclnt.dll")]
+    private static extern uint FwpmSubLayerDestroyEnumHandle0(IntPtr engine, IntPtr enumHandle);
+
+    [DllImport("fwpuclnt.dll")]
+    private static extern void FwpmFreeMemory0(ref IntPtr pointer);
 
     [DllImport("iphlpapi.dll")]
     private static extern uint GetIpForwardTable2(ushort family, out IntPtr table);

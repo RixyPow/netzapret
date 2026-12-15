@@ -273,6 +273,11 @@ public static class PinRefresh
     /// <summary>Адреса, не ответившие в прошлой проверке: второй промах подряд — уже смерть.</summary>
     public static string SuspectsPath => Path.Combine("runtime", "pin-suspects.json");
 
+    /// <summary>Журнал проверок и автозамен пинов — попадает в отчёт для разбора.</summary>
+    public static string LogPath => Path.Combine("runtime", "pin-refresh.log");
+
+    private static readonly object LogGate = new();
+
     /// <summary>Проверка и замена пинов.</summary>
     /// <param name="byHand">
     /// Кнопкой: человек ждёт итога, и мёртвый первый адрес меняется сразу, а не со
@@ -290,7 +295,10 @@ public static class PinRefresh
 
         try
         {
-            return await CheckAsync(PinNet.Real, path, path is null ? SuspectsPath : path + ".nz-suspects.json", byHand, cancellationToken).ConfigureAwait(false);
+            var result = await CheckAsync(PinNet.Real, path, path is null ? SuspectsPath : path + ".nz-suspects.json", byHand, cancellationToken).ConfigureAwait(false);
+            if (path is null)
+                AppendLog(result, byHand);
+            return result;
         }
         finally
         {
@@ -316,7 +324,9 @@ public static class PinRefresh
 
             try
             {
-                return await CheckAsync(PinNet.Real, null, SuspectsPath, byHand: false, cancellationToken).ConfigureAwait(false);
+                var result = await CheckAsync(PinNet.Real, null, SuspectsPath, byHand: false, cancellationToken).ConfigureAwait(false);
+                AppendLog(result, byHand: false);
+                return result;
             }
             finally
             {
@@ -343,6 +353,52 @@ public static class PinRefresh
             // Не записалась — следующий круг сторожа проверит снова; это не поломка.
         }
         catch (UnauthorizedAccessException)
+        {
+        }
+    }
+
+    private static void AppendLog(PinRefreshResult result, bool byHand)
+    {
+        try
+        {
+            lock (LogGate)
+            {
+                var dir = Path.GetDirectoryName(LogPath);
+                if (!string.IsNullOrEmpty(dir))
+                    Directory.CreateDirectory(dir);
+
+                if (File.Exists(LogPath) && new FileInfo(LogPath).Length >= 512 * 1024)
+                {
+                    var prev = LogPath + ".1";
+                    if (File.Exists(prev))
+                        File.Delete(prev);
+                    File.Move(LogPath, prev);
+                }
+
+                var sb = new System.Text.StringBuilder();
+                var stamp = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss");
+                var kind = byHand ? "вручную" : "планово";
+                sb.AppendLine($"{stamp} [{kind}] проверено: {result.Checked}, замен: {result.Changes.Count}, "
+                    + $"переездов: {result.Moved.Count}, перестановок: {result.Reordered.Count}, "
+                    + $"мёртвых: {result.Dead.Count}, подозреваемых: {result.Suspects}"
+                    + (result.Error is not null ? $"; ошибка: {result.Error}" : string.Empty));
+
+                foreach (var c in result.Changes)
+                    sb.AppendLine("  замена: " + c);
+                foreach (var m in result.Moved)
+                    sb.AppendLine("  переезд: " + m);
+                foreach (var r in result.Reordered)
+                    sb.AppendLine("  порядок: " + r);
+                if (result.Dead.Count > 0)
+                    sb.AppendLine("  без замены: " + string.Join(", ", result.Dead.Take(15))
+                        + (result.Dead.Count > 15 ? $" и ещё {result.Dead.Count - 15}" : string.Empty));
+                if (result.Silent.Count > 0)
+                    sb.AppendLine("  молчали посредники: " + string.Join(", ", result.Silent));
+
+                File.AppendAllText(LogPath, sb.ToString(), System.Text.Encoding.UTF8);
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
         }
     }

@@ -664,4 +664,122 @@ public sealed class ReportDiagnosticsTests
         var starting = storm with { Uptime = TimeSpan.FromSeconds(10) };
         Assert.False(starting.LooksElevated);
     }
+
+    [Fact]
+    public void NetworkSnapshot_defender_exclusion_and_wfp_filter_helpers_work()
+    {
+        Assert.True(NetworkSnapshot.IsCoveredByDefenderExclusion([@"C:\Tools\NetZapret"], @"C:\Tools\NetZapret"));
+        Assert.True(NetworkSnapshot.IsCoveredByDefenderExclusion([@"C:\Tools\"], @"C:\Tools\NetZapret"));
+        Assert.False(NetworkSnapshot.IsCoveredByDefenderExclusion([@"C:\Tools\NetZapret"], @"C:\Tools\NetZapret2"));
+        Assert.False(NetworkSnapshot.IsCoveredByDefenderExclusion([@"D:\Games"], @"C:\Tools\NetZapret"));
+
+        Assert.True(NetworkSnapshot.IsBuiltInWfpProvider("Microsoft Corporation", null));
+        Assert.True(NetworkSnapshot.IsBuiltInWfpProvider("Windows Firewall", "mpssvc"));
+        Assert.False(NetworkSnapshot.IsBuiltInWfpProvider("Cloudflare WARP WFP Provider", "CloudflareWARP"));
+        Assert.False(NetworkSnapshot.IsBuiltInWfpProvider("Kaspersky WFP Filter", "AVP"));
+
+        if (OperatingSystem.IsWindows())
+        {
+            var privs = NetworkSnapshot.ProcessPrivileges().ToList();
+            Assert.Contains(privs, l => l.StartsWith("права администратора:", StringComparison.Ordinal));
+            Assert.Contains(privs, l => l.StartsWith("SeLoadDriverPrivilege:", StringComparison.Ordinal));
+        }
+    }
+
+    [Fact]
+    public void SupportReport_ExtractWintunSetupApiSections_keeps_only_last_wintun_blocks()
+    {
+        const string sample = """
+            >>>  [Device Install (Hardware initiated) - USB\VID_0001]
+            >>>  Section start 2026/12/01 10:00:00.000
+                 dvi: unrelated usb device
+            <<<  [Exit status: SUCCESS]
+
+            >>>  [Device Install (DiInstallDevice) - SWD\WINTUN\1]
+            >>>  Section start 2026/12/10 10:00:00.000
+                 dvi: Wintun block 1
+            <<<  [Exit status: FAILURE(0x00000522)]
+
+            >>>  [Device Install (DiInstallDevice) - SWD\WINTUN\2]
+            >>>  Section start 2026/12/11 10:00:00.000
+                 dvi: Wintun block 2
+            <<<  [Exit status: SUCCESS]
+
+            >>>  [Device Install (DiInstallDevice) - SWD\WINTUN\3]
+            >>>  Section start 2026/12/12 10:00:00.000
+                 dvi: netzapret0 adapter
+            <<<  [Exit status: FAILURE(0x00000002)]
+
+            >>>  [Device Install (DiInstallDevice) - SWD\WINTUN\4]
+            >>>  Section start 2026/12/15 10:00:00.000
+                 dvi: Wintun block 4
+            <<<  [Exit status: FAILURE(0x00000522)]
+            """;
+
+        var extracted = SupportReport.ExtractWintunSetupApiSections(sample, maxSections: 2);
+        Assert.NotNull(extracted);
+        Assert.DoesNotContain("unrelated usb", extracted);
+        Assert.DoesNotContain("Wintun block 1", extracted);
+        Assert.DoesNotContain("Wintun block 2", extracted);
+        Assert.Contains("netzapret0 adapter", extracted);
+        Assert.Contains("Wintun block 4", extracted);
+        Assert.Null(SupportReport.ExtractWintunSetupApiSections(">>>  [USB]\n<<<  [Exit status: SUCCESS]"));
+    }
+
+    [Fact]
+    public void SupportReport_SingBoxSummary_includes_dns_and_tun_address_without_secrets()
+    {
+        var tmp = Path.Combine(Path.GetTempPath(), $"nz-sb-summary-{Guid.NewGuid():N}.json");
+        try
+        {
+            const string json = """
+                {
+                  "inbounds": [
+                    {
+                      "type": "tun",
+                      "tag": "tun-in",
+                      "interface_name": "netzapret0",
+                      "address": ["172.19.0.1/30"],
+                      "mtu": 1400,
+                      "auto_route": true,
+                      "stack": "gvisor",
+                      "route_address": ["172.19.0.2/32", "198.18.0.0/15"]
+                    }
+                  ],
+                  "dns": {
+                    "servers": [
+                      { "tag": "remote", "type": "https", "server": "8.8.4.4" },
+                      { "tag": "fakeip", "type": "fakeip" }
+                    ],
+                    "rules": [{ "outbound": "any", "server": "local" }],
+                    "final": "remote"
+                  },
+                  "outbounds": [
+                    { "type": "vless", "tag": "secret-node", "uuid": "11111111-2222-3333-4444-555555555555" },
+                    { "type": "direct", "tag": "direct" }
+                  ],
+                  "route": {
+                    "final": "direct",
+                    "auto_detect_interface": true,
+                    "default_domain_resolver": "local",
+                    "rules": []
+                  }
+                }
+                """;
+            File.WriteAllText(tmp, json);
+            var summary = SupportReport.SingBoxSummary(tmp, tmp + ".missing", json);
+
+            Assert.Contains("addr=172.19.0.1/30", summary);
+            Assert.Contains("route_address=2", summary);
+            Assert.Contains("DNS: серверы [remote:https, fakeip:fakeip], правил 1, final=remote", summary);
+            Assert.Contains("default_domain_resolver=local", summary);
+            Assert.DoesNotContain("11111111-2222-3333-4444-555555555555", summary);
+            Assert.DoesNotContain("secret-node", summary);
+        }
+        finally
+        {
+            if (File.Exists(tmp))
+                File.Delete(tmp);
+        }
+    }
 }
