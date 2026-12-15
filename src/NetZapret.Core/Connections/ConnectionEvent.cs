@@ -64,9 +64,6 @@ public sealed record ConnectionEvent
     /// <summary>Соединение на loopback — такие всегда остаются direct.</summary>
     public bool IsLoopback { get; init; }
 
-    /// <summary>Идентификатор слоя WFP, на котором произошла классификация (диагностика).</summary>
-    public ushort LayerId { get; init; }
-
     /// <summary>
     /// Что система на самом деле сделала с соединением.
     /// </summary>

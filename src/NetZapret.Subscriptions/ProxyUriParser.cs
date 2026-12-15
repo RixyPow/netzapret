@@ -496,11 +496,20 @@ public static class ProxyUriParser
                 ? value.ValueKind == JsonValueKind.String ? value.GetString() : value.ToString()
                 : null;
 
-        var host = Field("add") ?? throw new FormatException("в vmess нет поля 'add'");
-        var portText = Field("port") ?? throw new FormatException("в vmess нет поля 'port'");
+        var host = Field("add")?.Trim();
+        if (string.IsNullOrWhiteSpace(host))
+            throw new FormatException("в vmess нет поля 'add'");
 
-        if (!ushort.TryParse(portText, out var port))
+        var portText = Field("port")?.Trim();
+        if (string.IsNullOrWhiteSpace(portText))
+            throw new FormatException("в vmess нет поля 'port'");
+
+        if (!ushort.TryParse(portText, out var port) || port == 0)
             throw new FormatException($"порт '{portText}' не разбирается");
+
+        var id = Field("id")?.Trim();
+        if (string.IsNullOrWhiteSpace(id))
+            throw new FormatException("в vmess нет поля 'id'");
 
         var tls = Field("tls");
         var transport = StreamTransports.Normalize(Field("net"));
@@ -515,7 +524,7 @@ public static class ProxyUriParser
             Tag = fragment ?? Field("ps") ?? $"{host}:{port}",
             Host = host,
             Port = port,
-            Credential = Field("id") ?? throw new FormatException("в vmess нет поля 'id'"),
+            Credential = id,
             Transport = transport,
             KcpOptions = kcp?.Options,
             TransportRefusal = kcp?.Refusal ?? StreamTransports.Problem(transport, Field("type")),

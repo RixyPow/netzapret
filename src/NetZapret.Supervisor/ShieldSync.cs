@@ -65,7 +65,8 @@ public static class ShieldSync
             return [];
 
         var uPath = rulesPath ?? ResolvePath(root, UserRulesFile.DefaultPath);
-        if (UserRulesNewerThanExclude(uPath, exPath))
+        var sPath = rulesPath is null ? ResolvePath(root, AppSettings.DefaultPath) : null;
+        if (ConfigNewerThanExclude(uPath, sPath, exPath))
             return [];
 
         var described = ComputeFreshExclusions(settings, preloadedEngine, root, uPath, hostsPath);
@@ -94,42 +95,54 @@ public static class ShieldSync
         var exPath = excludePath ?? ResolvePath(root, WinwsCommandLine.DefaultExcludeListPath);
         var kpPath = keepPath ?? ResolvePath(root, WinwsCommandLine.DefaultKeepListPath);
 
-        if (!File.Exists(exPath))
-            return new(false, [], []);
-
         var uPath = rulesPath ?? ResolvePath(root, UserRulesFile.DefaultPath);
-        if (UserRulesNewerThanExclude(uPath, exPath))
-            return new(false, [], []);
+        var sPath = rulesPath is null ? ResolvePath(root, AppSettings.DefaultPath) : null;
 
-        var engine = LoadEngine(settings, root, uPath);
-        if (engine is null)
-            return new(false, [], []);
-
-        var described = HostsFile.DescribeDesyncExclusions(engine.RuleSet, hostsPath, tunnelUp: settings.TunnelCarriesRoutes);
-        var freshList = described.Select(e => e.Name).ToList();
-        var freshSet = freshList.ToHashSet(StringComparer.OrdinalIgnoreCase);
-
-        var liveList = ReadListFile(exPath);
-        var liveSet = liveList.ToHashSet(StringComparer.OrdinalIgnoreCase);
-
-        var removed = liveList.Where(n => !freshSet.Contains(n)).ToList();
-        var added = freshList.Where(n => !liveSet.Contains(n)).ToList();
-
-        if (removed.Count == 0 && added.Count == 0)
-            return new(false, [], []);
-
+        SiteFixer.ShieldGate.Wait();
         try
         {
-            WinwsCommandLine.WriteExcludeList(freshList, exPath);
+            if (!File.Exists(exPath))
+                return new(false, [], []);
+
+            if (ConfigNewerThanExclude(uPath, sPath, exPath))
+                return new(false, [], []);
+
+            var engine = LoadEngine(settings, root, uPath);
+            if (engine is null)
+                return new(false, [], []);
+
+            var described = HostsFile.DescribeDesyncExclusions(engine.RuleSet, hostsPath, tunnelUp: settings.TunnelCarriesRoutes);
+            var freshList = described.Select(e => e.Name).ToList();
+            var freshSet = freshList.ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+            var liveList = ReadListFile(exPath);
+            var liveSet = liveList.ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+            var removed = liveList.Where(n => !freshSet.Contains(n)).ToList();
+            var added = freshList.Where(n => !liveSet.Contains(n)).ToList();
+
+            if (removed.Count == 0 && added.Count == 0)
+                return new(false, [], []);
+
+            // Не удаляем файл при пустом списке: работающий winws2 игнорирует пропавший --hostlist
+            // и держит старые домены в памяти. Комментарий «# empty» заставляет его перечитать пустой список.
+            AtomicFile.WriteAllLines(exPath, freshList.Count > 0 ? freshList : ["# empty"]);
+
             var holes = HostsFile.CollectShieldHoles(engine.RuleSet, described);
-            if (holes.Count > 0 || File.Exists(kpPath))
-                WinwsCommandLine.WriteKeepList(holes, kpPath);
+            if (holes.Count > 0)
+                AtomicFile.WriteAllLines(kpPath, holes);
+            else if (File.Exists(kpPath))
+                AtomicFile.WriteAllLines(kpPath, ["# empty"]);
 
             return new(true, removed, added);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
             return new(false, [], []);
+        }
+        finally
+        {
+            SiteFixer.ShieldGate.Release();
         }
     }
 
@@ -165,15 +178,135 @@ public static class ShieldSync
         return false;
     }
 
-    private static bool UserRulesNewerThanExclude(string userRulesPath, string excludePath)
+    /// <summary>
+    /// Находит домены из <paramref name="checkHosts"/>, выведенные из-под десинка щитом
+    /// («напрямую», «через VPN» при выключенном туннеле или устаревшим файлом <c>desync-exclude.txt</c>),
+    /// с указанием конкретного правила-виновника.
+    /// </summary>
+    internal static IReadOnlyList<string> FindBypassedDomains(
+        AppSettings settings,
+        IReadOnlyList<(string Host, string Label)> checkHosts,
+        string? rulesPath = null,
+        string? hostsPath = null,
+        string? baseRulesPath = null,
+        string? excludePath = null,
+        string? keepPath = null)
     {
         try
         {
-            if (!File.Exists(userRulesPath))
-                return false;
+            var effectiveBase = baseRulesPath ?? settings.RulesPath;
+            if (string.IsNullOrWhiteSpace(effectiveBase) || !File.Exists(effectiveBase))
+                return [];
 
+            var effectiveSettings = string.Equals(effectiveBase, settings.RulesPath, StringComparison.OrdinalIgnoreCase)
+                ? settings
+                : settings with { RulesPath = effectiveBase };
+
+            var mode = effectiveSettings.Engines.Mode;
+            var uPath = rulesPath ?? UserRulesFile.DefaultPath;
+            var loaded = RuleSetLoader.LoadFor(effectiveSettings, mode, userPath: uPath);
+            var ruleSet = loaded.RuleSet with { Operating = mode };
+            RuleSetExpander.Expand(ruleSet, ZapretPaths.Discover()?.Root);
+            var engine = new RuleEngine(ruleSet);
+            var exclusions = HostsFile.DescribeDesyncExclusions(ruleSet, hostsPath, tunnelUp: effectiveSettings.TunnelCarriesRoutes);
+            var holes = HostsFile.ShieldHoleSet(HostsFile.CollectShieldHoles(ruleSet, exclusions));
+
+            IReadOnlyList<UserRuleEntry> userRules = [];
+            if (File.Exists(uPath))
+            {
+                try { userRules = RulesShare.Read(uPath); }
+                catch (Exception ex) when (ex is RuleConfigurationException or IOException or UnauthorizedAccessException) { }
+            }
+
+            var liveExPath = excludePath ?? WinwsCommandLine.DefaultExcludeListPath;
+            var liveKpPath = keepPath ?? WinwsCommandLine.DefaultKeepListPath;
+            var liveExcluded = ReadListFile(liveExPath).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            var liveKeep = ReadListFile(liveKpPath).ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+            var grouped = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
+            var now = DateTimeOffset.Now;
+
+            void AddNote(string ruleNote, string label)
+            {
+                if (!grouped.TryGetValue(ruleNote, out var list))
+                    grouped[ruleNote] = list = [];
+
+                if (!list.Contains(label, StringComparer.OrdinalIgnoreCase))
+                    list.Add(label);
+            }
+
+            foreach (var (host, label) in checkHosts)
+            {
+                var why = HostsFile.BypassFor(exclusions, host, holes);
+                if (why is DesyncBypass.Direct or DesyncBypass.VpnWithoutTunnel)
+                {
+                    var decision = engine.Evaluate(new Core.Connections.ConnectionEvent
+                    {
+                        Timestamp = now,
+                        Protocol = Core.Connections.ProtocolKind.Tcp,
+                        Hostname = host,
+                        RemotePort = 443,
+                    });
+
+                    string ruleNote;
+                    if (decision.Rule is { } rule)
+                    {
+                        var name = RulesShare.NameOf(new UserRuleEntry
+                        {
+                            Match = rule.Match,
+                            Value = rule.Value,
+                            Mode = rule.Mode,
+                        });
+
+                        var userEntry = userRules.FirstOrDefault(e => e.Enabled && !e.Off && e.Match == rule.Match && e.Matches(rule.Value));
+                        if (userEntry is { Special: RouteSpecial.RelayPin } && RoutePins.StateOf(userEntry, hostsPath).Pinned == 0)
+                            ruleNote = $"правило «{name}» (старый пин посредника без строк в hosts → напрямую)";
+                        else if (why == DesyncBypass.VpnWithoutTunnel)
+                            ruleNote = $"правило «{name}» (через VPN, но туннель не поднят)";
+                        else
+                            ruleNote = $"правило «{name}» (напрямую)";
+                    }
+                    else
+                    {
+                        ruleNote = why == DesyncBypass.VpnWithoutTunnel ? "через VPN без туннеля" : "напрямую";
+                    }
+
+                    AddNote(ruleNote, label);
+                }
+                else if (why == DesyncBypass.None && liveExcluded.Count > 0 && IsLiveShielded(host, liveExcluded, liveKeep))
+                {
+                    AddNote("устаревший файл щита desync-exclude.txt (перезапустите движки)", label);
+                }
+            }
+
+            return grouped
+                .Select(p => $"{string.Join(", ", p.Value)} ← {p.Key}")
+                .ToList();
+        }
+        catch (Exception ex) when (ex is RuleConfigurationException or IOException or UnauthorizedAccessException)
+        {
+            return [];
+        }
+    }
+
+    private static bool ConfigNewerThanExclude(string userRulesPath, string? settingsPath, string excludePath)
+    {
+        try
+        {
             // Небольшой запас в 2 с: при старте движков файлы могут сохраняться почти одновременно.
-            return File.GetLastWriteTimeUtc(userRulesPath) > File.GetLastWriteTimeUtc(excludePath).AddSeconds(2);
+            var threshold = File.GetLastWriteTimeUtc(excludePath).AddSeconds(2);
+
+            if (File.Exists(userRulesPath) && File.GetLastWriteTimeUtc(userRulesPath) > threshold)
+                return true;
+
+            if (!string.IsNullOrWhiteSpace(settingsPath)
+                && File.Exists(settingsPath)
+                && File.GetLastWriteTimeUtc(settingsPath) > threshold)
+            {
+                return true;
+            }
+
+            return false;
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {

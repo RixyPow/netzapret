@@ -214,106 +214,8 @@ public static class DiscordTuneRun
         string? hostsPath = null,
         string? baseRulesPath = null,
         string? excludePath = null,
-        string? keepPath = null)
-    {
-        try
-        {
-            var effectiveBase = baseRulesPath ?? settings.RulesPath;
-            if (string.IsNullOrWhiteSpace(effectiveBase) || !File.Exists(effectiveBase))
-                return [];
-
-            var effectiveSettings = string.Equals(effectiveBase, settings.RulesPath, StringComparison.OrdinalIgnoreCase)
-                ? settings
-                : settings with { RulesPath = effectiveBase };
-
-            var mode = effectiveSettings.Engines.Mode;
-            var loaded = RuleSetLoader.LoadFor(effectiveSettings, mode, userPath: rulesPath ?? UserRulesFile.DefaultPath);
-            var ruleSet = loaded.RuleSet with { Operating = mode };
-            RuleSetExpander.Expand(ruleSet, ZapretPaths.Discover()?.Root);
-            var engine = new RuleEngine(ruleSet);
-            var exclusions = HostsFile.DescribeDesyncExclusions(ruleSet, hostsPath, tunnelUp: effectiveSettings.TunnelCarriesRoutes);
-            var holes = HostsFile.ShieldHoleSet(HostsFile.CollectShieldHoles(ruleSet, exclusions));
-
-            IReadOnlyList<UserRuleEntry> userRules = [];
-            var uPath = rulesPath ?? UserRulesFile.DefaultPath;
-            if (File.Exists(uPath))
-            {
-                try { userRules = RulesShare.Read(uPath); }
-                catch (Exception ex) when (ex is RuleConfigurationException or IOException or UnauthorizedAccessException) { }
-            }
-
-            var liveExPath = excludePath ?? WinwsCommandLine.DefaultExcludeListPath;
-            var liveKpPath = keepPath ?? WinwsCommandLine.DefaultKeepListPath;
-            var liveExcluded = ShieldSync.ReadListFile(liveExPath).ToHashSet(StringComparer.OrdinalIgnoreCase);
-            var liveKeep = ShieldSync.ReadListFile(liveKpPath).ToHashSet(StringComparer.OrdinalIgnoreCase);
-
-            var grouped = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
-            var now = DateTimeOffset.Now;
-
-            void AddNote(string ruleNote, string label)
-            {
-                if (!grouped.TryGetValue(ruleNote, out var list))
-                    grouped[ruleNote] = list = [];
-
-                if (!list.Contains(label, StringComparer.OrdinalIgnoreCase))
-                    list.Add(label);
-            }
-
-            foreach (var (host, label) in ShieldCheckHosts)
-            {
-                var why = HostsFile.BypassFor(exclusions, host, holes);
-                if (why is DesyncBypass.Direct or DesyncBypass.VpnWithoutTunnel)
-                {
-                    var decision = engine.Evaluate(new ConnectionEvent
-                    {
-                        Timestamp = now,
-                        Protocol = ProtocolKind.Tcp,
-                        Hostname = host,
-                        RemotePort = 443,
-                    });
-
-                    string ruleNote;
-                    if (decision.Rule is { } rule)
-                    {
-                        var name = RulesShare.NameOf(new UserRuleEntry
-                        {
-                            Match = rule.Match,
-                            Value = rule.Value,
-                            Mode = rule.Mode,
-                        });
-
-                        var userEntry = userRules.FirstOrDefault(e => e.Enabled && !e.Off && e.Match == rule.Match && e.Matches(rule.Value));
-                        if (userEntry is { Special: RouteSpecial.RelayPin } && RoutePins.StateOf(userEntry, hostsPath).Pinned == 0)
-                            ruleNote = $"правило «{name}» (старый пин посредника без строк в hosts → напрямую)";
-                        else if (why == DesyncBypass.VpnWithoutTunnel)
-                            ruleNote = $"правило «{name}» (через VPN, но туннель не поднят)";
-                        else
-                            ruleNote = $"правило «{name}» (напрямую)";
-                    }
-                    else
-                    {
-                        ruleNote = why == DesyncBypass.VpnWithoutTunnel ? "через VPN без туннеля" : "напрямую";
-                    }
-
-                    AddNote(ruleNote, label);
-                }
-                else if (why == DesyncBypass.None && liveExcluded.Count > 0 && ShieldSync.IsLiveShielded(host, liveExcluded, liveKeep))
-                {
-                    // Домена уже нет ни в правилах, ни в hosts, но он остался в живом desync-exclude.txt
-                    // от прошлого запуска движков (NZ-D886CB, 13.12).
-                    AddNote("устаревший файл щита desync-exclude.txt (перезапустите движки)", label);
-                }
-            }
-
-            return grouped
-                .Select(p => $"{string.Join(", ", p.Value)} ← {p.Key}")
-                .ToList();
-        }
-        catch (Exception ex) when (ex is RuleConfigurationException or IOException or UnauthorizedAccessException)
-        {
-            return [];
-        }
-    }
+        string? keepPath = null) =>
+        ShieldSync.FindBypassedDomains(settings, ShieldCheckHosts, rulesPath, hostsPath, baseRulesPath, excludePath, keepPath);
 
     /// <summary>Проверяет, есть ли у текущего пресета QUIC по имени и UDP-секция голоса (после AddressSectionsOff).</summary>
     public static (bool PresetHasQuic, bool PresetHasVoiceIpFallback, string? PresetVoiceBlob, IReadOnlyList<string> AvailableVoiceBlobs) InspectPreset(
@@ -501,11 +403,21 @@ public static class DiscordTuneRun
             }
             catch (UnauthorizedAccessException)
             {
+                if (removedPrevPin && prev is { Off: false, Enabled: true })
+                {
+                    try { RoutePins.Apply(prev, haveIpV6, hostsPath, solutions); }
+                    catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+                }
                 UndoHostsOnly();
                 return new([], "hosts не записался: нужны права администратора");
             }
             catch (IOException ex)
             {
+                if (removedPrevPin && prev is { Off: false, Enabled: true })
+                {
+                    try { RoutePins.Apply(prev, haveIpV6, hostsPath, solutions); }
+                    catch (Exception restoreEx) when (restoreEx is IOException or UnauthorizedAccessException) { }
+                }
                 UndoHostsOnly();
                 return new([], "hosts не записался: " + ex.Message);
             }
@@ -797,6 +709,9 @@ public static class DiscordTuneRun
         var ipFallbackOpenedGroups = new List<string>();
         var ipFallbackOpenedLabels = new List<string>();
 
+        await RecipeTrial.TrialGate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
         // 1) Если часть упала из-за SYN-подделки IP fallback (№52) ИЛИ на 162.159.128.0/17 не проходит TLS
         // при работающем TCP (отчёт Mathias Duke, MTS, 13.12: syndata в IP fallback портила TLS даже с
         // рабочим ClientHello-рецептом) — сперва проверим пресет (+ текущие рецепты) без IP fallback на Discord.
@@ -911,6 +826,11 @@ public static class DiscordTuneRun
                 }
             }
         }
+        }
+        finally
+        {
+            RecipeTrial.TrialGate.Release();
+        }
 
         foreach (var key in remaining)
         {
@@ -1004,10 +924,14 @@ public static class DiscordTuneRun
     {
         DiscordTargetResult? Find(DiscordPartKind kind) => report.Targets.FirstOrDefault(t => t.Kind == kind);
 
-        static bool IsGroupUnsolved(IReadOnlyList<DiscordTargetResult> targets, DiscordRecipePick? pick)
+        bool IsGroupUnsolved(string groupKey, IReadOnlyList<DiscordTargetResult> targets, DiscordRecipePick? pick)
         {
             var failed = targets.Where(t => t.Measured && !t.Healthy).ToList();
             if (failed.Count == 0)
+                return false;
+
+            // Если группа уже открылась снятием IP fallback — пин сервиса не нужен.
+            if (trials.IpFallbackOpenedGroups.Contains(groupKey, StringComparer.OrdinalIgnoreCase))
                 return false;
 
             if (!failed.All(t => t.BlockedByIp) && pick is { Found: true })
@@ -1042,7 +966,7 @@ public static class DiscordTuneRun
         bool imagesPinAdded = false;
         if (!imagesGroup.Any(t => t.Tunnelled)
             && !HasProxyRule("config/lists/discord-images.txt", "config/lists/discord.txt")
-            && IsGroupUnsolved(imagesGroup, trials.Images))
+            && IsGroupUnsolved("images", imagesGroup, trials.Images))
         {
             var failedImg = imagesGroup.Where(t => t.Measured && !t.Healthy).ToList();
             if (failedImg.Count > 0)
@@ -1061,14 +985,14 @@ public static class DiscordTuneRun
             var failedDiscord = new List<DiscordTargetResult>();
 
             var updatesGroup = updates is null ? new List<DiscordTargetResult>() : [updates];
-            if (IsGroupUnsolved(updatesGroup, trials.Updates))
+            if (IsGroupUnsolved("updates", updatesGroup, trials.Updates))
                 failedDiscord.AddRange(updatesGroup.Where(t => t.Measured && !t.Healthy));
 
             var mainGroup = new[] { main, gateway }.OfType<DiscordTargetResult>().ToList();
-            if (IsGroupUnsolved(mainGroup, trials.Main))
+            if (IsGroupUnsolved("main", mainGroup, trials.Main))
                 failedDiscord.AddRange(mainGroup.Where(t => t.Measured && !t.Healthy));
 
-            if (!imagesPinAdded && cdn is { Measured: true, Healthy: false } && IsGroupUnsolved(imagesGroup, trials.Images))
+            if (!imagesPinAdded && cdn is { Measured: true, Healthy: false } && IsGroupUnsolved("images", imagesGroup, trials.Images))
                 failedDiscord.Add(cdn);
 
             if (failedDiscord.Count > 0)
@@ -1080,7 +1004,7 @@ public static class DiscordTuneRun
         if (DiscordTuner.NeedsVoiceControlFix(report, symptoms)
             && !voiceGroup.Any(t => t.Tunnelled)
             && !HasProxyRule("config/lists/discord-media.txt")
-            && IsGroupUnsolved(voiceGroup, trials.VoiceControl))
+            && IsGroupUnsolved("voice", voiceGroup, trials.VoiceControl))
         {
             var failedVoice = voiceGroup.Where(t => t.Measured && !t.Healthy).ToList();
             if (failedVoice.Count > 0)

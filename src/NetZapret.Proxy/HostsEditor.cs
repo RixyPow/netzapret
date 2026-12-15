@@ -112,6 +112,12 @@ public static class HostsEditor
     /// </summary>
     private static readonly object FileLock = new();
 
+    private static string[] ReadLinesLocked(string path)
+    {
+        lock (FileLock)
+            return File.ReadAllLines(path);
+    }
+
     /// <summary>
     /// Разбирает файл построчно, сохраняя и выключенные записи.
     /// </summary>
@@ -125,7 +131,7 @@ public static class HostsEditor
         string[] lines;
         try
         {
-            lines = File.ReadAllLines(path ?? HostsFile.DefaultPath);
+            lines = ReadLinesLocked(path ?? HostsFile.DefaultPath);
         }
         catch (Exception)
         {
@@ -548,7 +554,7 @@ public static class HostsEditor
             if (!File.Exists(target))
                 return result;
 
-            var lines = File.ReadAllLines(target);
+            var lines = ReadLinesLocked(target);
             var (start, end) = FindBlock(lines);
 
             if (start < 0)
@@ -625,7 +631,7 @@ public static class HostsEditor
             if (!File.Exists(target))
                 return result;
 
-            var lines = File.ReadAllLines(target);
+            var lines = ReadLinesLocked(target);
             var (start, end) = FindBlock(lines);
 
             if (start < 0)
@@ -727,7 +733,7 @@ public static class HostsEditor
         if (!File.Exists(target))
             return new Dictionary<string, IReadOnlyList<string>>();
 
-        var lines = File.ReadAllLines(target).ToList();
+        var lines = ReadLinesLocked(target).ToList();
         var (start, end) = FindBlock(lines);
 
         if (start >= 0)
@@ -1041,7 +1047,7 @@ public static class HostsEditor
 
         try
         {
-            lines = File.ReadAllLines(target);
+            lines = ReadLinesLocked(target);
         }
         catch (IOException)
         {
@@ -1101,7 +1107,7 @@ public static class HostsEditor
 
         try
         {
-            return FindBlock(File.ReadAllLines(target)).Start >= 0;
+            return FindBlock(ReadLinesLocked(target)).Start >= 0;
         }
         catch (IOException)
         {
@@ -1118,7 +1124,7 @@ public static class HostsEditor
         if (!File.Exists(target))
             return result;
 
-        var lines = File.ReadAllLines(target).ToList();
+        var lines = ReadLinesLocked(target).ToList();
         var (start, end) = FindBlock(lines);
 
         if (start < 0)
@@ -1148,7 +1154,7 @@ public static class HostsEditor
         if (!File.Exists(target))
             return [];
 
-        return ForeignHostNamesFromLines(File.ReadAllLines(target));
+        return ForeignHostNamesFromLines(ReadLinesLocked(target));
     }
 
     /// <summary>
@@ -1163,7 +1169,7 @@ public static class HostsEditor
         if (!File.Exists(target))
             return [];
 
-        return ForeignHostEntriesFromLines(File.ReadAllLines(target));
+        return ForeignHostEntriesFromLines(ReadLinesLocked(target));
     }
 
     internal static IReadOnlyList<string> ForeignHostNamesFromLines(IReadOnlyList<string> lines) =>

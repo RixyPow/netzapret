@@ -19,30 +19,6 @@ public sealed record CatalogProfile
     public int Answers { get; init; }
 }
 
-/// <summary>Сервис в каталоге Zapret.</summary>
-public sealed record CatalogService
-{
-    public required string Id { get; init; }
-
-    public required string Name { get; init; }
-
-    /// <summary><c>ai</c>, <c>other</c> либо <c>direct</c>.</summary>
-    public required string Category { get; init; }
-
-    /// <summary>
-    /// <c>dns</c> — адрес берётся из выбранного профиля;
-    /// <c>hosts</c> — адрес зашит в каталоге.
-    /// </summary>
-    /// <remarks>
-    /// Различие существенное. Сервису вида <c>dns</c> нужен профиль, и смена
-    /// профиля меняет ему адрес; у сервиса вида <c>hosts</c> адрес один
-    /// и профиль ему не нужен.
-    /// </remarks>
-    public required string Kind { get; init; }
-
-    public int Domains { get; init; }
-}
-
 /// <summary>
 /// Читает каталог сервисов, который Zapret возит с собой.
 /// </summary>
@@ -151,44 +127,6 @@ public sealed class ZapretCatalog
         {
             // Схему ведём не мы: она может измениться с обновлением Zapret.
             // Пустой список честнее падения — раздел просто не появится.
-        }
-
-        return result;
-    }
-
-    public IReadOnlyList<CatalogService> Services()
-    {
-        var result = new List<CatalogService>();
-
-        try
-        {
-            using var connection = Open();
-            using var command = connection.CreateCommand();
-
-            command.CommandText = """
-                select s.service_id, s.name, s.category, s.kind, count(d.domain_id)
-                from services s
-                left join domains d on d.service_id = s.service_id
-                group by s.service_id, s.name, s.category, s.kind, s.sort_order
-                order by s.kind, s.sort_order
-                """;
-
-            using var reader = command.ExecuteReader();
-
-            while (reader.Read())
-            {
-                result.Add(new CatalogService
-                {
-                    Id = reader.GetString(0),
-                    Name = reader.GetString(1),
-                    Category = reader.GetString(2),
-                    Kind = reader.GetString(3),
-                    Domains = reader.GetInt32(4),
-                });
-            }
-        }
-        catch (Exception)
-        {
         }
 
         return result;

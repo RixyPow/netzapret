@@ -23,6 +23,7 @@ public sealed class SingBoxRunner : IAsyncDisposable
 {
     private readonly string _executablePath;
     private readonly string _configPath;
+    private readonly object _sync = new();
     private Process? _process;
     private int? _registeredPid;
     private bool _disposed;
@@ -33,12 +34,33 @@ public sealed class SingBoxRunner : IAsyncDisposable
         _configPath = configPath;
     }
 
-    public int? ProcessId => _process is { HasExited: false } ? _process.Id : null;
+    public int? ProcessId
+    {
+        get
+        {
+            lock (_sync)
+                return _process is { HasExited: false } ? _process.Id : null;
+        }
+    }
 
-    public bool IsRunning => _process is { HasExited: false };
+    public bool IsRunning
+    {
+        get
+        {
+            lock (_sync)
+                return _process is { HasExited: false };
+        }
+    }
 
     /// <summary>Код возврата, если процесс уже завершился.</summary>
-    public int? ExitCode => _process is { HasExited: true } ? _process.ExitCode : null;
+    public int? ExitCode
+    {
+        get
+        {
+            lock (_sync)
+                return _process is { HasExited: true } ? _process.ExitCode : null;
+        }
+    }
 
     /// <summary>
     /// Запускает процесс и ждёт, пока указанный порт не начнёт принимать соединения.
@@ -46,10 +68,20 @@ public sealed class SingBoxRunner : IAsyncDisposable
     /// <returns><c>true</c>, если инбаунд ответил до истечения таймаута.</returns>
     public async Task<bool> StartAsync(int readinessPort, TimeSpan timeout, CancellationToken cancellationToken)
     {
-        ObjectDisposedException.ThrowIf(_disposed, this);
+        Process? previous = null;
+        lock (_sync)
+        {
+            ObjectDisposedException.ThrowIf(_disposed, this);
 
-        if (IsRunning)
-            throw new InvalidOperationException("Процесс уже запущен.");
+            if (_process is { HasExited: false })
+                throw new InvalidOperationException("Процесс уже запущен.");
+
+            previous = _process;
+            _process = null;
+            UnregisterProcessLocked();
+        }
+
+        previous?.Dispose();
 
         var startInfo = new ProcessStartInfo
         {
@@ -64,13 +96,24 @@ public sealed class SingBoxRunner : IAsyncDisposable
             // нечитаемый канал Windows (4 КБ) способен подвесить дочерний процесс.
         };
 
-        _process = Process.Start(startInfo)
+        var started = Process.Start(startInfo)
             ?? throw new InvalidOperationException($"Не удалось запустить {_executablePath}.");
 
-        _registeredPid = _process.Id;
-        EphemeralProcesses.Register(_registeredPid.Value);
+        lock (_sync)
+        {
+            if (_disposed)
+            {
+                try { started.Kill(entireProcessTree: true); } catch (Exception) { }
+                started.Dispose();
+                throw new ObjectDisposedException(nameof(SingBoxRunner));
+            }
 
-        return await WaitForPortAsync(readinessPort, timeout, cancellationToken).ConfigureAwait(false);
+            _process = started;
+            _registeredPid = started.Id;
+            EphemeralProcesses.Register(_registeredPid.Value);
+        }
+
+        return await WaitForPortAsync(started, readinessPort, timeout, cancellationToken).ConfigureAwait(false);
     }
 
     /// <summary>
@@ -94,14 +137,17 @@ public sealed class SingBoxRunner : IAsyncDisposable
         }
     }
 
-    private async Task<bool> WaitForPortAsync(int port, TimeSpan timeout, CancellationToken cancellationToken)
+    private async Task<bool> WaitForPortAsync(Process process, int port, TimeSpan timeout, CancellationToken cancellationToken)
     {
         var deadline = DateTime.UtcNow + timeout;
 
         while (DateTime.UtcNow < deadline)
         {
-            if (_process is { HasExited: true })
-                return false;
+            lock (_sync)
+            {
+                if (_disposed || !ReferenceEquals(_process, process) || process.HasExited)
+                    return false;
+            }
 
             if (await IsPortAcceptingAsync(port, TimeSpan.FromMilliseconds(500), cancellationToken).ConfigureAwait(false))
                 return true;
@@ -114,10 +160,15 @@ public sealed class SingBoxRunner : IAsyncDisposable
 
     public async Task StopAsync(TimeSpan timeout, CancellationToken cancellationToken)
     {
-        if (_process is null || _process.HasExited)
+        Process? proc;
+        lock (_sync)
         {
-            UnregisterProcess();
-            return;
+            proc = _process;
+            if (proc is null || proc.HasExited)
+            {
+                UnregisterProcessLocked();
+                return;
+            }
         }
 
         // sing-box не обрабатывает сигналы в Windows-консоли без своего окна,
@@ -125,8 +176,8 @@ public sealed class SingBoxRunner : IAsyncDisposable
         // а TUN-адаптер удаляется вместе с процессом.
         try
         {
-            _process.Kill(entireProcessTree: true);
-            await _process.WaitForExitAsync(cancellationToken).WaitAsync(timeout, cancellationToken).ConfigureAwait(false);
+            proc.Kill(entireProcessTree: true);
+            await proc.WaitForExitAsync(cancellationToken).WaitAsync(timeout, cancellationToken).ConfigureAwait(false);
         }
         catch (Exception)
         {
@@ -134,11 +185,15 @@ public sealed class SingBoxRunner : IAsyncDisposable
         }
         finally
         {
-            UnregisterProcess();
+            lock (_sync)
+            {
+                if (ReferenceEquals(_process, proc))
+                    UnregisterProcessLocked();
+            }
         }
     }
 
-    private void UnregisterProcess()
+    private void UnregisterProcessLocked()
     {
         if (_registeredPid is { } pid)
         {
@@ -149,14 +204,37 @@ public sealed class SingBoxRunner : IAsyncDisposable
 
     public async ValueTask DisposeAsync()
     {
-        if (_disposed)
-            return;
+        Process? proc;
+        lock (_sync)
+        {
+            if (_disposed)
+                return;
 
-        _disposed = true;
+            _disposed = true;
+            proc = _process;
+        }
 
-        await StopAsync(TimeSpan.FromSeconds(5), CancellationToken.None).ConfigureAwait(false);
-        UnregisterProcess();
-        _process?.Dispose();
-        _process = null;
+        if (proc is not null)
+        {
+            try
+            {
+                if (!proc.HasExited)
+                {
+                    proc.Kill(entireProcessTree: true);
+                    await proc.WaitForExitAsync(CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(5)).ConfigureAwait(false);
+                }
+            }
+            catch (Exception)
+            {
+            }
+        }
+
+        lock (_sync)
+        {
+            UnregisterProcessLocked();
+            _process = null;
+        }
+
+        proc?.Dispose();
     }
 }

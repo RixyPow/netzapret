@@ -146,6 +146,7 @@ public sealed class ConfigSnapshotStore : IDisposable
             timeout = TimeSpan.FromMinutes(10);
 
         CancellationTokenSource nextCts = new();
+        CancellationToken token;
         PendingAutoRollback pending = new(snapshotId, reason, DateTime.UtcNow + timeout);
 
         lock (_sync)
@@ -159,13 +160,14 @@ public sealed class ConfigSnapshotStore : IDisposable
             CancelTimerLocked();
             _rollbackTimerCts = nextCts;
             _pending = pending;
+            token = nextCts.Token;
         }
 
         _ = Task.Run(async () =>
         {
             try
             {
-                await Task.Delay(timeout, nextCts.Token).ConfigureAwait(false);
+                await Task.Delay(timeout, token).ConfigureAwait(false);
             }
             catch (OperationCanceledException)
             {

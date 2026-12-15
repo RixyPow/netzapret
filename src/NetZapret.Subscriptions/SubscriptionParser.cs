@@ -118,7 +118,13 @@ public static class SubscriptionParser
             || text.StartsWith("<script", StringComparison.OrdinalIgnoreCase)
             || text.StartsWith("<title", StringComparison.OrdinalIgnoreCase)
             || text.StartsWith("<div", StringComparison.OrdinalIgnoreCase)
-            || text.StartsWith("<form", StringComparison.OrdinalIgnoreCase))
+            || text.StartsWith("<form", StringComparison.OrdinalIgnoreCase)
+            || text.StartsWith("<?xml", StringComparison.OrdinalIgnoreCase)
+            || text.StartsWith("<center", StringComparison.OrdinalIgnoreCase)
+            || text.StartsWith("<h1", StringComparison.OrdinalIgnoreCase)
+            || text.StartsWith("<style", StringComparison.OrdinalIgnoreCase)
+            || text.StartsWith("<link", StringComparison.OrdinalIgnoreCase)
+            || text.StartsWith("<pre", StringComparison.OrdinalIgnoreCase))
         {
             return true;
         }

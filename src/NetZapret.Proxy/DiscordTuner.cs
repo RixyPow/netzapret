@@ -739,8 +739,8 @@ public static class DiscordTuner
             text.Contains("cdn.discordapp.com", StringComparison.OrdinalIgnoreCase)
             || text.Contains("media.discordapp.net", StringComparison.OrdinalIgnoreCase)
             || text.Contains("images-ext-1.discordapp.net", StringComparison.OrdinalIgnoreCase)
-            || text.Equals("discordapp.com", StringComparison.OrdinalIgnoreCase)
-            || text.Equals("discordapp.net", StringComparison.OrdinalIgnoreCase);
+            || text.Contains("discordapp.com", StringComparison.OrdinalIgnoreCase)
+            || text.Contains("discordapp.net", StringComparison.OrdinalIgnoreCase);
 
         return report.ForeignHosts.Any(CoversQuicHost)
             || ctx.ShieldBypassedDomains.Any(CoversQuicHost);

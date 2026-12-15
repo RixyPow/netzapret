@@ -106,7 +106,7 @@ public static class GitHubProbe
 {
     public static IReadOnlyList<GitHubProbeTarget> Targets { get; } =
     [
-        new("github.com", "сайт и 302-резерв", "HEAD", $"/RixyPow/netzapret/releases/latest"),
+        new("github.com", "сайт и 302-резерв", "HEAD", $"/{UpdateCheck.Repository}/releases/latest"),
         new("api.github.com", "REST API обновлений", "GET", $"/repos/{UpdateCheck.Repository}/releases/latest"),
         new("raw.githubusercontent.com", "каталог модов и raw", "HEAD", $"/{UpdateCheck.Repository}/master/mods/catalog.json"),
         new("release-assets.githubusercontent.com", "скачивание архивов", null, null),
@@ -178,8 +178,8 @@ public static class GitHubProbe
                 (int)sw.ElapsedMilliseconds, "DNS не вернул адресов", target.IsMirror);
         }
 
-        bool viaTunnel = IsFakeIp(ip);
-        bool sinkhole = IsSinkholeIp(ip);
+        bool viaTunnel = TunnelHealth.IsFakeIp(ip);
+        bool sinkhole = DnsSpoof.IsSinkhole(ip);
         if (sinkhole)
         {
             return new GitHubHostProbe(target.Host, target.Role, ip.ToString(), viaTunnel, IsSinkhole: true, false, false, null, null, null,
@@ -449,29 +449,6 @@ public static class GitHubProbe
             return $"ни один узел GitHub не ответил по текущему маршруту ({failedNames}){tunnelNote}{cdnNote}";
 
         return $"часть узлов GitHub не отвечает ({failedNames}){tunnelNote}{cdnNote}";
-    }
-
-    private static bool IsFakeIp(IPAddress ip)
-    {
-        if (ip.AddressFamily != AddressFamily.InterNetwork)
-            return false;
-
-        var b = ip.GetAddressBytes();
-        return b[0] == 198 && (b[1] & 0xFE) == 18;
-    }
-
-    private static bool IsSinkholeIp(IPAddress ip)
-    {
-        if (IPAddress.IsLoopback(ip) || ip.Equals(IPAddress.Any) || ip.Equals(IPAddress.IPv6Any))
-            return true;
-
-        if (ip.AddressFamily == AddressFamily.InterNetwork)
-        {
-            var b = ip.GetAddressBytes();
-            return b[0] == 0 || b[0] == 127;
-        }
-
-        return false;
     }
 
     private static string Short(Exception ex)

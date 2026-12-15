@@ -112,7 +112,10 @@ public static class VideoNodesRun
     }
 
     /// <summary>Работал ли рецепт узлов во время замера: в пресете (YT FIX / V14) или надстройкой.</summary>
-    public static bool RecipeOn(AppSettings settings) => settings.Youtube is { Nodes: true } || PresetHasRecipe(settings);
+    public static bool RecipeOn(AppSettings settings) =>
+        settings.Youtube is { Nodes: true }
+        || settings.Youtube?.ExtraWindowCidrs?.Count > 0
+        || PresetHasRecipe(settings);
 
     /// <summary>Рецепт узлов — в самом пресете (YT FIX / V14).</summary>
     public static bool PresetHasRecipe(AppSettings settings) =>
@@ -208,7 +211,7 @@ public static class VideoNodesRun
         return new YoutubeTunerContext
         {
             CurrentTune = settings.Youtube,
-            RecipeOn = settings.Youtube is { Nodes: true } || info.HasRecipe,
+            RecipeOn = settings.Youtube is { Nodes: true } || settings.Youtube?.ExtraWindowCidrs?.Count > 0 || info.HasRecipe,
             PresetHasRecipe = info.HasRecipe,
             PresetHasQuicUpgrade = info.HasQuicUpgrade,
             PresetFarMs = info.FarMs,
@@ -467,101 +470,8 @@ public static class VideoNodesRun
         string? hostsPath = null,
         string? baseRulesPath = null,
         string? excludePath = null,
-        string? keepPath = null)
-    {
-        try
-        {
-            var effectiveBase = baseRulesPath ?? settings.RulesPath;
-            if (string.IsNullOrWhiteSpace(effectiveBase) || !File.Exists(effectiveBase))
-                return [];
-
-            var effectiveSettings = string.Equals(effectiveBase, settings.RulesPath, StringComparison.OrdinalIgnoreCase)
-                ? settings
-                : settings with { RulesPath = effectiveBase };
-
-            var mode = effectiveSettings.Engines.Mode;
-            var loaded = RuleSetLoader.LoadFor(effectiveSettings, mode, userPath: rulesPath ?? UserRulesFile.DefaultPath);
-            var ruleSet = loaded.RuleSet with { Operating = mode };
-            RuleSetExpander.Expand(ruleSet, ZapretPaths.Discover()?.Root);
-            var engine = new RuleEngine(ruleSet);
-            var exclusions = HostsFile.DescribeDesyncExclusions(ruleSet, hostsPath, tunnelUp: effectiveSettings.TunnelCarriesRoutes);
-            var holes = HostsFile.ShieldHoleSet(HostsFile.CollectShieldHoles(ruleSet, exclusions));
-
-            IReadOnlyList<UserRuleEntry> userRules = [];
-            var uPath = rulesPath ?? UserRulesFile.DefaultPath;
-            if (File.Exists(uPath))
-            {
-                try { userRules = RulesShare.Read(uPath); }
-                catch (Exception ex) when (ex is RuleConfigurationException or IOException or UnauthorizedAccessException) { }
-            }
-
-            var liveExPath = excludePath ?? WinwsCommandLine.DefaultExcludeListPath;
-            var liveKpPath = keepPath ?? WinwsCommandLine.DefaultKeepListPath;
-            var liveExcluded = ShieldSync.ReadListFile(liveExPath).ToHashSet(StringComparer.OrdinalIgnoreCase);
-            var liveKeep = ShieldSync.ReadListFile(liveKpPath).ToHashSet(StringComparer.OrdinalIgnoreCase);
-
-            var grouped = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
-            var now = DateTimeOffset.Now;
-
-            void AddNote(string ruleNote, string label)
-            {
-                if (!grouped.TryGetValue(ruleNote, out var list))
-                    grouped[ruleNote] = list = [];
-                if (!list.Contains(label, StringComparer.OrdinalIgnoreCase))
-                    list.Add(label);
-            }
-
-            foreach (var (host, label) in YoutubeShieldCheckHosts)
-            {
-                var why = HostsFile.BypassFor(exclusions, host, holes);
-                if (why is DesyncBypass.Direct or DesyncBypass.VpnWithoutTunnel)
-                {
-                    var decision = engine.Evaluate(new ConnectionEvent
-                    {
-                        Timestamp = now,
-                        Protocol = ProtocolKind.Tcp,
-                        Hostname = host,
-                        RemotePort = 443,
-                    });
-
-                    string ruleNote;
-                    if (decision.Rule is { } rule)
-                    {
-                        var name = RulesShare.NameOf(new UserRuleEntry
-                        {
-                            Match = rule.Match,
-                            Value = rule.Value,
-                            Mode = rule.Mode,
-                        });
-
-                        var userEntry = userRules.FirstOrDefault(e => e.Enabled && !e.Off && e.Match == rule.Match && e.Matches(rule.Value));
-                        if (userEntry is { Special: RouteSpecial.RelayPin } && RoutePins.StateOf(userEntry, hostsPath).Pinned == 0)
-                            ruleNote = $"правило «{name}» (старый пин посредника без строк в hosts → напрямую)";
-                        else if (why == DesyncBypass.VpnWithoutTunnel)
-                            ruleNote = $"правило «{name}» (через VPN, но туннель не поднят)";
-                        else
-                            ruleNote = $"правило «{name}» (напрямую)";
-                    }
-                    else
-                    {
-                        ruleNote = why == DesyncBypass.VpnWithoutTunnel ? "через VPN без туннеля" : "напрямую";
-                    }
-
-                    AddNote(ruleNote, label);
-                }
-                else if (why == DesyncBypass.None && liveExcluded.Count > 0 && ShieldSync.IsLiveShielded(host, liveExcluded, liveKeep))
-                {
-                    AddNote("устаревший файл щита desync-exclude.txt (перезапустите движки)", label);
-                }
-            }
-
-            return grouped.Select(p => $"{string.Join(", ", p.Value)} ← {p.Key}").ToList();
-        }
-        catch (Exception ex) when (ex is RuleConfigurationException or IOException or UnauthorizedAccessException)
-        {
-            return [];
-        }
-    }
+        string? keepPath = null) =>
+        ShieldSync.FindBypassedDomains(settings, YoutubeShieldCheckHosts, rulesPath, hostsPath, baseRulesPath, excludePath, keepPath);
 
     /// <summary>Находит пользовательские рецепты YouTube в <c>rules.user.yaml</c>, которые стоят выше секций пресета с <c>nz_first2:reset</c>.</summary>
     internal static IReadOnlyList<string> FindCustomYoutubeRecipes(string? rulesPath = null)
@@ -666,6 +576,9 @@ public static class VideoNodesRun
 
                 if (basePreset is not null)
                 {
+                    await RecipeTrial.TrialGate.WaitAsync(cancellationToken).ConfigureAwait(false);
+                    try
+                    {
                     var candidates = CandidateRecipes
                         .Select(RecipeCatalog.Find)
                         .OfType<CatalogRecipe>()
@@ -833,6 +746,11 @@ public static class VideoNodesRun
 
                         if (videoPick is null)
                             videoPick = new YoutubeRecipePick(null, null, "ни один из проверенных рецептов не открыл проблемные узлы", triedVideo);
+                    }
+                    }
+                    finally
+                    {
+                        RecipeTrial.TrialGate.Release();
                     }
                 }
             }

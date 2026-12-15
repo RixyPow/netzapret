@@ -144,6 +144,13 @@ internal static class PresetAddonHelpers
             ? step["--lua-desync=".Length..]
             : step;
 
+    /// <summary>Короткое имя файла списка без пути и префикса <c>nz-</c>.</summary>
+    public static string BareListName(string path)
+    {
+        var name = Path.GetFileName(path.Replace('\\', '/'));
+        return name.StartsWith("nz-", StringComparison.OrdinalIgnoreCase) ? name[3..] : name;
+    }
+
     public static ZapretSection TcpHostlistSection(
         string name,
         string hostlistArg,

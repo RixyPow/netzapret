@@ -396,7 +396,7 @@ public static class DiscordNodes
             var stream = client.GetStream();
             await stream.WriteAsync(BrowserHello.Build(sni), limit.Token).ConfigureAwait(false);
 
-            var answer = await BrowserHello.ReadAnswerAsync(stream, sw, cancellationToken).ConfigureAwait(false);
+            var answer = await BrowserHello.ReadAnswerAsync(stream, sw, limit.Token).ConfigureAwait(false);
             bool tlsOk = BlockCheck.Reached(answer);
             int tlsMs = Math.Max(1, (int)answer.Elapsed.TotalMilliseconds);
 
@@ -535,6 +535,21 @@ public static class DiscordNodes
                                 bodyAcc.Write(raw, headerLen, keep);
                         }
                     }
+
+                    // Если заголовок закончился в текущем буфере, но часть буфера не влезла в 16 КБ headerAcc,
+                    // остаток buffer[toHeader..read] относится к телу и не должен теряться.
+                    int leftover = read - toHeader;
+                    if (leftover > 0)
+                    {
+                        bodyBytes += leftover;
+                        UpdateTail(buffer.AsSpan(toHeader, leftover), tail, ref tailLen);
+                        if (bodyAcc is not null && bodyAcc.Length < maxBytes)
+                        {
+                            int keep = Math.Min(leftover, maxBytes - (int)bodyAcc.Length);
+                            if (keep > 0)
+                                bodyAcc.Write(buffer, toHeader, keep);
+                        }
+                    }
                 }
                 else
                 {
@@ -550,7 +565,7 @@ public static class DiscordNodes
 
                 if (headersParsed && IsHttpResponseComplete(status, contentLength, chunked, bodyBytes, tail, tailLen))
                 {
-                    var text = bodyAcc is not null ? Encoding.UTF8.GetString(bodyAcc.GetBuffer(), 0, (int)bodyAcc.Length) : null;
+                    var text = DecodeCapturedBody(bodyAcc, chunked);
                     return (true, total, text, $"HTTP {status}, {total} Б");
                 }
             }
@@ -560,7 +575,7 @@ public static class DiscordNodes
                 bool completeOnEof = contentLength is null || bodyBytes >= contentLength.Value || bodyBytes >= HttpEnoughBodyBytes;
                 if (completeOnEof)
                 {
-                    var text = bodyAcc is not null ? Encoding.UTF8.GetString(bodyAcc.GetBuffer(), 0, (int)bodyAcc.Length) : null;
+                    var text = DecodeCapturedBody(bodyAcc, chunked);
                     return (true, total, text, $"HTTP {status}, {total} Б");
                 }
 
@@ -581,6 +596,18 @@ public static class DiscordNodes
         {
             return (false, total, null, total > 0 ? $"обрыв после TLS на {total} Б" : $"обрыв HTTPS ({ex.GetBaseException().GetType().Name})");
         }
+    }
+
+    private static string? DecodeCapturedBody(MemoryStream? bodyAcc, bool chunked)
+    {
+        if (bodyAcc is null)
+            return null;
+
+        var raw = bodyAcc.ToArray();
+        if (chunked && PageAssets.Unchunk(raw) is { } unchunked)
+            raw = unchunked;
+
+        return Encoding.UTF8.GetString(raw);
     }
 
     /// <summary>Извлекает путь файла обновлений на <c>stable.dl2.discordapp.net</c> из JSON-манифеста.</summary>
@@ -782,6 +809,7 @@ public static class DiscordNodes
         var recentLines = new Queue<string>(400);
         int updateFailures = 0;
         DiscordVoiceLearn.RtcEndpoint? latestRtc = null;
+        DiscordVoiceLearn.VoiceEndpoint? latest = null;
 
         foreach (var path in logs)
         {
@@ -802,7 +830,14 @@ public static class DiscordNodes
 
                     bool isConn = line.Contains("Creating connection to ", StringComparison.Ordinal);
                     if (isConn)
+                    {
                         connLines.AppendLine(line);
+                        if (DiscordVoiceLearn.TryParseVoiceEndpoint(line) is { } ep
+                            && (latest is null || string.CompareOrdinal(ep.Time, latest.Time) >= 0))
+                        {
+                            latest = ep;
+                        }
+                    }
 
                     if (DiscordVoiceLearn.TryParseRtcServer(line) is { } rtc
                         && (latestRtc is null || string.CompareOrdinal(rtc.Time, latestRtc.Time) >= 0))
@@ -840,7 +875,6 @@ public static class DiscordNodes
         var attempts = DiscordVoiceLearn.RecentAttempts(recentLines, listLines, max: 6);
         var addresses = DiscordVoiceLearn.Addresses(connLines.ToString());
         var missing = DiscordVoiceLearn.Missing(addresses, listLines);
-        var latest = DiscordVoiceLearn.LatestEndpoint(appData);
 
         return new DiscordLogInsights
         {

@@ -763,15 +763,19 @@ public static class VideoNodes
         bool? internetReachable = null;
         var measuredNodes = nodes.Where(n => n.Measured).ToList();
         var measuredParts = parts.Where(p => p.Measured).ToList();
-        bool nodesAllDead = measuredNodes.Count > 0
-            ? measuredNodes.All(n => n.Tcp == 0 && n.PingMs is null)
-            : nodes.Any(n => !n.Tunnelled);
-        bool partsAllDead = measuredParts.Count > 0
-            ? measuredParts.All(p => p.TcpOk == 0 && p.AsideTcpOk != true)
-            : parts.Any(p => !p.Tunnelled);
+        bool hasUntunnelledNodes = nodes.Any(n => !n.Tunnelled);
+        bool hasUntunnelledParts = parts.Any(p => !p.Tunnelled);
+        bool nodesAllDead = measuredNodes.Count == 0
+            || measuredNodes.All(n => n.Tcp == 0 && n.PingMs is null);
+        bool partsAllDead = measuredParts.Count == 0
+            || measuredParts.All(p => p.TcpOk == 0 && p.AsideTcpOk != true);
 
-        if (nodesAllDead && partsAllDead)
+        if ((hasUntunnelledNodes || hasUntunnelledParts)
+            && (!hasUntunnelledNodes || nodesAllDead)
+            && (!hasUntunnelledParts || partsAllDead))
+        {
             internetReachable = await DiscordNodes.ProbeInternetAsync(cancellationToken).ConfigureAwait(false);
+        }
 
         return new VideoNodesReport
         {

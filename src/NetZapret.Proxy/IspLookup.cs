@@ -518,62 +518,111 @@ public static class IspLookup
         Func<int> getPreferredDoh,
         CancellationToken cancellationToken)
     {
-        foreach (var (host, path) in IpEndpoints)
+        if (cancellationToken.IsCancellationRequested)
+            return null;
+
+        // Опрашиваем все 3 независимых сервиса параллельно и отменяем остальных,
+        // как только первый вернул валидный публичный IPv4.
+        var raceCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        int initialDoh = getPreferredDoh();
+
+        var tasks = IpEndpoints
+            .Select(ep => ProbeSingleIpEndpointAsync(ep.Host, ep.Path, nic, rememberDoh, initialDoh, raceCts.Token))
+            .ToList();
+        var remaining = new List<Task<IPAddress?>>(tasks);
+
+        try
         {
-            if (cancellationToken.IsCancellationRequested)
-                break;
-
-            using var step = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-            step.CancelAfter(EndpointTimeout);
-
-            try
+            while (remaining.Count > 0)
             {
-                var target = await ResolveDirectIpv4Async(host, nic, rememberDoh, getPreferredDoh(), step.Token)
-                    .ConfigureAwait(false);
+                var finished = await Task.WhenAny(remaining).ConfigureAwait(false);
+                remaining.Remove(finished);
 
-                if (target is null)
-                    continue;
-
-                using var handler = new SocketsHttpHandler
+                IPAddress? ip;
+                try
                 {
-                    UseProxy = false,
-                    AllowAutoRedirect = false,
-                    ConnectTimeout = EndpointTimeout,
-                    ConnectCallback = async (context, ct) =>
-                    {
-                        var socket = new Socket(target.AddressFamily, SocketType.Stream, ProtocolType.Tcp);
-                        try
-                        {
-                            DnsSurvey.Bind(socket, nic);
-                            await socket.ConnectAsync(target, context.DnsEndPoint.Port, ct).ConfigureAwait(false);
-                            return new NetworkStream(socket, ownsSocket: true);
-                        }
-                        catch
-                        {
-                            socket.Dispose();
-                            throw;
-                        }
-                    },
-                };
-
-                using var http = new HttpClient(handler) { Timeout = EndpointTimeout };
-                http.DefaultRequestHeaders.UserAgent.ParseAdd("NetZapret");
-
-                using var response = await http.GetAsync($"https://{host}{path}", HttpCompletionOption.ResponseHeadersRead, step.Token).ConfigureAwait(false);
-                if (!response.IsSuccessStatusCode)
+                    ip = await finished.ConfigureAwait(false);
+                }
+                catch (Exception)
+                {
                     continue;
+                }
 
-                var body = await ReadBodyCappedAsync(response.Content, 4096, step.Token).ConfigureAwait(false);
-                if (ParsePublicIpv4(body) is { } ip)
+                if (ip is not null)
+                {
+                    raceCts.Cancel();
                     return ip;
+                }
             }
-            catch (Exception) when (!cancellationToken.IsCancellationRequested)
-            {
-                // Следующая точка определения адреса.
-            }
-        }
 
-        return null;
+            return null;
+        }
+        finally
+        {
+            try { raceCts.Cancel(); } catch (ObjectDisposedException) { }
+            _ = Task.WhenAll(tasks).ContinueWith(
+                _ => raceCts.Dispose(),
+                CancellationToken.None,
+                TaskContinuationOptions.ExecuteSynchronously,
+                TaskScheduler.Default);
+        }
+    }
+
+    private static async Task<IPAddress?> ProbeSingleIpEndpointAsync(
+        string host,
+        string path,
+        int? nic,
+        Action<int> rememberDoh,
+        int preferredDoh,
+        CancellationToken cancellationToken)
+    {
+        using var step = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        step.CancelAfter(EndpointTimeout);
+
+        try
+        {
+            var target = await ResolveDirectIpv4Async(host, nic, rememberDoh, preferredDoh, step.Token)
+                .ConfigureAwait(false);
+
+            if (target is null)
+                return null;
+
+            using var handler = new SocketsHttpHandler
+            {
+                UseProxy = false,
+                AllowAutoRedirect = false,
+                ConnectTimeout = EndpointTimeout,
+                ConnectCallback = async (context, ct) =>
+                {
+                    var socket = new Socket(target.AddressFamily, SocketType.Stream, ProtocolType.Tcp);
+                    try
+                    {
+                        DnsSurvey.Bind(socket, nic);
+                        await socket.ConnectAsync(target, context.DnsEndPoint.Port, ct).ConfigureAwait(false);
+                        return new NetworkStream(socket, ownsSocket: true);
+                    }
+                    catch
+                    {
+                        socket.Dispose();
+                        throw;
+                    }
+                },
+            };
+
+            using var http = new HttpClient(handler) { Timeout = EndpointTimeout };
+            http.DefaultRequestHeaders.UserAgent.ParseAdd("NetZapret");
+
+            using var response = await http.GetAsync($"https://{host}{path}", HttpCompletionOption.ResponseHeadersRead, step.Token).ConfigureAwait(false);
+            if (!response.IsSuccessStatusCode)
+                return null;
+
+            var body = await ReadBodyCappedAsync(response.Content, 4096, step.Token).ConfigureAwait(false);
+            return ParsePublicIpv4(body);
+        }
+        catch (Exception) when (!cancellationToken.IsCancellationRequested)
+        {
+            return null;
+        }
     }
 
     private static async Task<string> ReadBodyCappedAsync(HttpContent content, int maxBytes, CancellationToken cancellationToken)

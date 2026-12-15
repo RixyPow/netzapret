@@ -346,7 +346,7 @@ public static class TunnelCapture
     }
 
     /// <summary>Семейство, первый и последний адрес сети; не разобралась — <c>null</c>.</summary>
-    private static (AddressFamily Family, UInt128 First, UInt128 Last)? Span(string? cidr)
+    internal static (AddressFamily Family, UInt128 First, UInt128 Last)? Span(string? cidr)
     {
         if (string.IsNullOrWhiteSpace(cidr))
             return null;

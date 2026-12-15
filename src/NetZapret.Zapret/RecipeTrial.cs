@@ -41,6 +41,9 @@ public sealed class RecipeTrial : IAsyncDisposable
 
     private RecipeTrial(Process process) => _process = process;
 
+    /// <summary>Сериализует запись <see cref="ListPath"/> и запуск пробного winws2 на общих портах пробы.</summary>
+    public static readonly SemaphoreSlim TrialGate = new(1, 1);
+
     /// <summary>Файл имён пробного профиля.</summary>
     public static string ListPath => Path.GetFullPath(Path.Combine("runtime", "probe", "recipe.txt"));
 
@@ -54,7 +57,7 @@ public sealed class RecipeTrial : IAsyncDisposable
         OwnDesyncProfile? recipe,
         CancellationToken cancellationToken)
     {
-        var line = WinwsCommandLine.ProbeLine(preset, recipe);
+        var line = WinwsCommandLine.ProbeLine(preset, recipe, paths.Root);
 
         if (line is null)
             return (null, "у пресета свой фильтр перехвата файлом — сузить его до портов пробы нечем");
@@ -80,11 +83,16 @@ public sealed class RecipeTrial : IAsyncDisposable
 
         var said = new List<string>();
         var capturing = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var outEof = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var errEof = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
 
-        void Heard(string? text)
+        void Heard(string? text, TaskCompletionSource eof)
         {
             if (text is null)
+            {
+                eof.TrySetResult();
                 return;
+            }
 
             lock (said)
             {
@@ -107,8 +115,8 @@ public sealed class RecipeTrial : IAsyncDisposable
             return (null, "winws2 не запустился: " + ex.GetBaseException().Message);
         }
 
-        process.OutputDataReceived += (_, e) => Heard(e.Data);
-        process.ErrorDataReceived += (_, e) => Heard(e.Data);
+        process.OutputDataReceived += (_, e) => Heard(e.Data, outEof);
+        process.ErrorDataReceived += (_, e) => Heard(e.Data, errEof);
         process.BeginOutputReadLine();
         process.BeginErrorReadLine();
 
@@ -127,6 +135,16 @@ public sealed class RecipeTrial : IAsyncDisposable
                 // процесс закрыт, и обращение к свойствам бросит ObjectDisposedException.
                 bool exitedEarly = process.HasExited;
                 int exitCode = exitedEarly ? process.ExitCode : 0;
+
+                // При быстром выходе WaitForExitAsync может завершиться до прихода последних строк
+                // из асинхронных колбэков stdout/stderr — ждём EOF до 500 мс.
+                if (exitedEarly)
+                {
+                    await Task.WhenAny(
+                        Task.WhenAll(outEof.Task, errEof.Task),
+                        Task.Delay(TimeSpan.FromMilliseconds(500), CancellationToken.None)).ConfigureAwait(false);
+                }
+
                 string tail;
 
                 lock (said)

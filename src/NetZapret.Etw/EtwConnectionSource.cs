@@ -70,11 +70,10 @@ public sealed class EtwConnectionSource : IConnectionEventSource
 
     private const int MaxRecentUdp = 50_000;
 
+    private readonly object _lifecycleSync = new();
     private TraceEventSession? _session;
     private Thread? _pumpThread;
-    private long _receivedCount;
     private long _droppedCount;
-    private long _suppressedUdpCount;
     private DateTime _lastPruneUtc = DateTime.UtcNow;
     private int _disposed;
 
@@ -97,12 +96,7 @@ public sealed class EtwConnectionSource : IConnectionEventSource
 
     public string Name => "ETW Microsoft-Windows-Kernel-Network";
 
-    public long ReceivedCount => Interlocked.Read(ref _receivedCount);
-
     public long DroppedCount => Interlocked.Read(ref _droppedCount);
-
-    /// <summary>Сколько повторных UDP-датаграмм подавлено дедупликацией.</summary>
-    public long SuppressedUdpCount => Interlocked.Read(ref _suppressedUdpCount);
 
     /// <summary>
     /// Имена, подсмотренные в ответах DNS. Пусто, если наблюдение отключено.
@@ -111,10 +105,13 @@ public sealed class EtwConnectionSource : IConnectionEventSource
 
     public void Start()
     {
-        ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
+        lock (_lifecycleSync)
+        {
+            ObjectDisposedException.ThrowIf(_disposed != 0, this);
 
-        if (_session is not null)
-            throw new InvalidOperationException("Источник уже запущен.");
+            if (_session is not null)
+                throw new InvalidOperationException("Источник уже запущен.");
+        }
 
         StopStaleSession();
 
@@ -142,24 +139,43 @@ public sealed class EtwConnectionSource : IConnectionEventSource
                 session.Source.Dynamic.All += OnDynamicEvent;
             }
 
-            _session = session;
+            Thread pump;
+            lock (_lifecycleSync)
+            {
+                if (_disposed != 0)
+                {
+                    try { session.Stop(noThrow: true); } catch (Exception) { }
+                    session.Dispose();
+                    throw new ObjectDisposedException(nameof(EtwConnectionSource));
+                }
+
+                if (_session is not null)
+                {
+                    try { session.Stop(noThrow: true); } catch (Exception) { }
+                    session.Dispose();
+                    throw new InvalidOperationException("Источник уже запущен.");
+                }
+
+                _session = session;
+                // Process() блокирует до остановки сессии, поэтому живёт на своём потоке.
+                pump = new Thread(PumpEvents)
+                {
+                    IsBackground = true,
+                    Name = "netzapret-etw",
+                };
+                _pumpThread = pump;
+            }
+
+            pump.Start();
         }
         catch
         {
             // Ошибка включения провайдера не должна оставлять живую ядерную
             // сессию ETW: она пережила бы процесс (02.12).
-            session.Dispose();
+            if (!ReferenceEquals(Volatile.Read(ref _session), session))
+                session.Dispose();
             throw;
         }
-
-        // Process() блокирует до остановки сессии, поэтому живёт на своём потоке.
-        _pumpThread = new Thread(PumpEvents)
-        {
-            IsBackground = true,
-            Name = "netzapret-etw",
-        };
-
-        _pumpThread.Start();
     }
 
     /// <summary>
@@ -321,10 +337,7 @@ public sealed class EtwConnectionSource : IConnectionEventSource
             return false;
 
         if (protocol == ProtocolKind.Udp && !ShouldReportUdp(processId, remoteAddress, remotePort))
-        {
-            Interlocked.Increment(ref _suppressedUdpCount);
             return false;
-        }
 
         return true;
     }
@@ -338,8 +351,6 @@ public sealed class EtwConnectionSource : IConnectionEventSource
         ushort remotePort,
         bool loopback)
     {
-        Interlocked.Increment(ref _receivedCount);
-
         var connection = new ConnectionEvent
         {
             Timestamp = DateTimeOffset.Now,
@@ -397,14 +408,23 @@ public sealed class EtwConnectionSource : IConnectionEventSource
 
     public async ValueTask DisposeAsync()
     {
-        if (Interlocked.Exchange(ref _disposed, 1) != 0)
-            return;
+        TraceEventSession? session;
+        Thread? pump;
+
+        lock (_lifecycleSync)
+        {
+            if (_disposed != 0)
+                return;
+
+            _disposed = 1;
+            session = _session;
+            _session = null;
+            pump = _pumpThread;
+            _pumpThread = null;
+        }
 
         // Останавливает ETW-сессию и ждёт поток-насос вне вызывающего потока,
         // чтобы UI-поток при остановке наблюдения не блокировался на Join до 3 секунд.
-        var session = Interlocked.Exchange(ref _session, null);
-        var pump = Interlocked.Exchange(ref _pumpThread, null);
-
         if (session is not null || pump is not null)
         {
             await Task.Run(() =>

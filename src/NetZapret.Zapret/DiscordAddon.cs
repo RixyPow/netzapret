@@ -176,7 +176,9 @@ public static class DiscordAddon
         }
 
         // 6. Звук голоса по UDP: опциональная секция «Discord voice (IP fallback)» + подделка.
-        string? voiceBlob = ResolveVoiceBlob(tune.VoiceFakeBlob, zapretRoot, globals);
+        //    --blob=nz_dt_voice добавляем в globals только если он реально попал хотя бы в одну секцию.
+        string? voiceBlob = PresetAddonHelpers.ResolveBlobOrBuiltIn(tune.VoiceFakeBlob, VoiceBlobAlias, zapretRoot, out var voiceBlobDecl);
+        bool voiceBlobUsed = false;
 
         if (tune.VoiceIpFallback && !sections.Any(IsVoiceIpFallbackSection))
         {
@@ -190,6 +192,8 @@ public static class DiscordAddon
 
             var blob = voiceBlob ?? (declaredBlobs.Contains("stun_pat") ? "stun_pat" : "fake_default_udp");
             sections.Insert(at, VoiceIpFallbackSection(blob));
+            if (voiceBlob is not null && string.Equals(blob, voiceBlob, StringComparison.Ordinal))
+                voiceBlobUsed = true;
             changed = true;
         }
 
@@ -204,10 +208,14 @@ public static class DiscordAddon
                 if (!ReferenceEquals(updated, sections[i]))
                 {
                     sections[i] = updated;
+                    voiceBlobUsed = true;
                     changed = true;
                 }
             }
         }
+
+        if (voiceBlobUsed && voiceBlobDecl is not null && !globals.Contains(voiceBlobDecl))
+            globals.Add(voiceBlobDecl);
 
         return changed
             ? preset with { GlobalArguments = globals, Sections = sections }
@@ -304,78 +312,20 @@ public static class DiscordAddon
         return parts.Count == 0 ? "ничего не меняется" : string.Join("; ", parts);
     }
 
-    private static string RecipeTitle(string id) => RecipeCatalog.Find(id)?.Title ?? id;
+    private static string RecipeTitle(string id) => PresetAddonHelpers.RecipeTitle(id);
 
     private static IReadOnlyList<string>? ResolveSteps(
         string? recipeId,
         ZapretPreset preset,
         IReadOnlyDictionary<string, string>? providers,
-        IReadOnlySet<string> declaredBlobs)
-    {
-        if (string.IsNullOrWhiteSpace(recipeId))
-            return null;
+        IReadOnlySet<string> declaredBlobs) =>
+        PresetAddonHelpers.ResolveSteps(recipeId, preset, providers, declaredBlobs);
 
-        var recipe = RecipeCatalog.Find(recipeId);
-        if (recipe is null || recipe.Steps.Count == 0)
-            return null;
+    private static int FindFirstSection(List<ZapretSection> sections, Func<ZapretSection, bool> predicate) =>
+        PresetAddonHelpers.FindFirstSection(sections, predicate);
 
-        if (providers is not null)
-        {
-            if (!RecipeCatalog.Check(recipe, preset, providers).Runnable)
-                return null;
-        }
-        else if (recipe.Blobs.Any(b => !declaredBlobs.Contains(b)))
-        {
-            return null;
-        }
-
-        return recipe.Steps;
-    }
-
-    private static string? ResolveVoiceBlob(string? blobId, string? zapretRoot, List<string> globals)
-    {
-        if (string.IsNullOrWhiteSpace(blobId))
-            return null;
-
-        var clean = blobId.Trim();
-        if (FakeChoice.BuiltIns.Any(b => string.Equals(b.Id, clean, StringComparison.Ordinal)))
-            return clean;
-
-        if (!string.IsNullOrWhiteSpace(zapretRoot))
-        {
-            var binPath = Path.Combine(zapretRoot, "bin", clean);
-            if (!File.Exists(binPath))
-                return null;
-        }
-
-        var declaration = $"--blob={VoiceBlobAlias}:@bin/{clean}";
-        if (!globals.Contains(declaration))
-            globals.Add(declaration);
-
-        return VoiceBlobAlias;
-    }
-
-    private static int FindFirstSection(List<ZapretSection> sections, Func<ZapretSection, bool> predicate)
-    {
-        for (int i = 0; i < sections.Count; i++)
-        {
-            if (predicate(sections[i]))
-                return i;
-        }
-
-        return -1;
-    }
-
-    private static int FirstNonPassIndex(List<ZapretSection> sections)
-    {
-        for (int i = 0; i < sections.Count; i++)
-        {
-            if (!sections[i].IsPassThrough)
-                return i;
-        }
-
-        return sections.Count;
-    }
+    private static int FirstNonPassIndex(List<ZapretSection> sections) =>
+        PresetAddonHelpers.FirstNonPassIndex(sections);
 
     private static bool IsUpdatesSection(ZapretSection s) =>
         HasTcp(s) && s.HostListPaths.Any(p => Bare(p).Equals("discord-updates.txt", StringComparison.OrdinalIgnoreCase));
@@ -420,11 +370,7 @@ public static class DiscordAddon
     private static bool HasUdp(ZapretSection s) =>
         s.RawArguments.Any(a => a.StartsWith("--filter-udp=", StringComparison.OrdinalIgnoreCase));
 
-    private static string Bare(string path)
-    {
-        var name = Path.GetFileName(path.Replace('\\', '/'));
-        return name.StartsWith("nz-", StringComparison.OrdinalIgnoreCase) ? name[3..] : name;
-    }
+    private static string Bare(string path) => PresetAddonHelpers.BareListName(path);
 
     private static ZapretSection TcpHostlistSection(string name, string ports, string hostlist, IReadOnlyList<string> steps)
     {

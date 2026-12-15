@@ -304,18 +304,6 @@ public static class Doctor
             : Warn(said + " Вернётся сам, когда резолвер ответит; чтобы не зависеть от него — другой на вкладке DNS.");
     }
 
-    /// <summary>
-    /// Подменяет ли DNS провайдера ответы — в «Десинке», где имена спрашивает
-    /// Windows (<see cref="SystemDnsCheck"/>); <c>null</c> — резолвера системы нет.
-    /// </summary>
-    /// <remarks>
-    /// Три пакета UDP к резолверу системы, до 3 с на каждый: «Диагностика»
-    /// и отчёт и так идут в фоне, а без этой строки причина «сайт не найден»
-    /// в «Десинке» не видна ни человеку, ни разбору отчёта.
-    /// </remarks>
-    public static DoctorCheck? SystemDns() =>
-        SystemDnsChecks().FirstOrDefault();
-
     private static IReadOnlyList<DoctorCheck> SystemDnsChecks()
     {
         SystemDnsVerdict verdict;

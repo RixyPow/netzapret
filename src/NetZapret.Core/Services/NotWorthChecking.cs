@@ -22,8 +22,6 @@ public static class NotWorthChecking
 {
     public static bool Contains(string host) => Names.Contains(host);
 
-    public static IReadOnlyCollection<string> All => Names;
-
     private static readonly HashSet<string> Names = new(StringComparer.OrdinalIgnoreCase)
     {
         // Единственное оставшееся зеркало из старых. Остальные — twitter.com,

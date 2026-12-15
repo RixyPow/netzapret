@@ -1733,6 +1733,8 @@ public sealed class SingBoxService : SupervisedService
         _warm = false;
         _run++;
         Interlocked.Exchange(ref _picking, 0);
+        Interlocked.Exchange(ref _returnPicking, 0);
+        _returnTo = null;
         _watchCounter = 0;
         _watch.Forget();
         _pinnedPlaced = false;

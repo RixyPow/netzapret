@@ -433,6 +433,10 @@ public static class PinRefresh
         IReadOnlyDictionary<string, IReadOnlyList<string>> pins;
         IReadOnlyDictionary<string, string> profiles;
 
+        // Снимок списка посредников один раз на весь проход: исключает гонку со сменой каталога и повторное чтение диска.
+        var servers = IntermediaryDns.Servers;
+        var serversByKey = servers.ToDictionary(s => s.Key, s => s.Key, StringComparer.OrdinalIgnoreCase);
+
         try
         {
             // Пины на адреса самого сервиса (пометка nz:desync, решения
@@ -447,8 +451,8 @@ public static class PinRefresh
 
             // Незнакомый ключ (посредника убрали из списка) — как без профиля.
             profiles = HostsEditor.PinsVia(path)
-                .Where(p => pins.ContainsKey(p.Key) && IntermediaryDns.ByKey(p.Value) is not null)
-                .ToDictionary(p => p.Key, p => IntermediaryDns.ByKey(p.Value)!.Key, StringComparer.OrdinalIgnoreCase);
+                .Where(p => pins.ContainsKey(p.Key) && serversByKey.ContainsKey(p.Value))
+                .ToDictionary(p => p.Key, p => serversByKey[p.Value], StringComparer.OrdinalIgnoreCase);
         }
         catch (Exception ex)
         {
@@ -465,7 +469,7 @@ public static class PinRefresh
         // серверу идут одним соединением (IntermediaryDns.AskServerAsync).
         var asked = new List<(Intermediary Server, List<string> Own, List<string> Names)>();
 
-        foreach (var server in IntermediaryDns.Servers)
+        foreach (var server in servers)
         {
             var mine = names.Where(n => profiles.TryGetValue(n, out var key) && key == server.Key).ToList();
             var all = mine.Concat(names.Where(n => !profiles.ContainsKey(n))).ToList();
@@ -493,7 +497,7 @@ public static class PinRefresh
 
         foreach (var name in names.Where(n => !profiles.ContainsKey(n)))
         {
-            if (IntermediaryDns.Servers.FirstOrDefault(s => Given(s.Key, name).Intersect(pins[name], StringComparer.Ordinal).Any())
+            if (servers.FirstOrDefault(s => Given(s.Key, name).Intersect(pins[name], StringComparer.Ordinal).Any())
                 is { } owner)
             {
                 assigned[name] = owner.Key;
@@ -749,7 +753,7 @@ public static class PinRefresh
 
         if (pending.Any(profiles.ContainsKey))
         {
-            var ask = IntermediaryDns.Servers
+            var ask = servers
                 .Select(s => (Server: s, Names: pending.Where(n => profiles.TryGetValue(n, out var k) && k != s.Key).ToList()))
                 .Where(a => a.Names.Count > 0)
                 .ToList();
@@ -770,7 +774,7 @@ public static class PinRefresh
             var profile = Profile(name);
             bool found = false;
 
-            foreach (var server in IntermediaryDns.Servers.Where(s => s.Key != profile))
+            foreach (var server in servers.Where(s => s.Key != profile))
             {
                 var given = profiles.ContainsKey(name)
                     ? foreign.TryGetValue(server.Key + " " + name.ToLowerInvariant(), out var f)

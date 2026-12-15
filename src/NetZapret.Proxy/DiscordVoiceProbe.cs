@@ -137,8 +137,8 @@ public static class DiscordVoiceProbe
         var controlIp = controlResolveTask.Result;
         var gatewayIp = gatewayResolveTask.Result;
 
-        bool viaTunnel = controlIp is not null && IsFakeIp(controlIp);
-        bool gatewayViaTunnel = gatewayIp is not null && IsFakeIp(gatewayIp);
+        bool viaTunnel = controlIp is not null && TunnelHealth.IsFakeIp(controlIp);
+        bool gatewayViaTunnel = gatewayIp is not null && TunnelHealth.IsFakeIp(gatewayIp);
 
         var controlTasks = controlIp is null
             ? Array.Empty<Task<VoiceControlResult>>()
@@ -204,6 +204,8 @@ public static class DiscordVoiceProbe
         try
         {
             using var udp = new UdpClient(target.AddressFamily);
+            if (Core.ProbePorts.BoundAdapter is { } adapter)
+                Core.PhysicalNetwork.BindSocket(udp.Client, adapter);
             udp.Connect(target, port);
 
             var request = BuildIpDiscoveryRequest();
@@ -340,14 +342,5 @@ public static class DiscordVoiceProbe
             return $"управляющий канал{partialNote} и маршрут UDP отвечают (старый порт звонка уже закрыт сервером){gwNote}";
 
         return $"управляющий канал *.discord.media отвечает{partialNote}, но UDP звука не проходит (таймаут){gwNote}";
-    }
-
-    private static bool IsFakeIp(IPAddress ip)
-    {
-        if (ip.AddressFamily != AddressFamily.InterNetwork)
-            return false;
-
-        var b = ip.GetAddressBytes();
-        return b[0] == 198 && (b[1] & 0xFE) == 18;
     }
 }

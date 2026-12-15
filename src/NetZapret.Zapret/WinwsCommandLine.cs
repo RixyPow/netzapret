@@ -106,12 +106,13 @@ public static class WinwsCommandLine
         IReadOnlyList<IPAddress>? tunAddresses = null,
         Core.CaptureWidth capture = Core.CaptureWidth.Preset,
         string? keepList = null,
-        IReadOnlyList<string>? lans = null)
+        IReadOnlyList<string>? lans = null,
+        string? zapretRoot = null)
     {
         var arguments = BuildPreset(preset, excludeList, own, keepList);
 
         // Пересчёт окна — во все секции TCP, и в щит, и в свои профили (ScaleRamp).
-        ScaleRamp.Apply(arguments);
+        ScaleRamp.Apply(arguments, zapretRoot);
 
         PresetCapture.Apply(arguments, capture);
 
@@ -229,7 +230,7 @@ public static class WinwsCommandLine
     /// </para>
     /// </remarks>
     /// <returns><c>null</c> — у пресета свой <c>--wf-raw-filter</c> файлом, и перехват к портам пробы не сузить.</returns>
-    public static IReadOnlyList<string>? ProbeLine(ZapretPreset preset, OwnDesyncProfile? recipe)
+    public static IReadOnlyList<string>? ProbeLine(ZapretPreset preset, OwnDesyncProfile? recipe, string? zapretRoot = null)
     {
         List<string> arguments;
 
@@ -237,7 +238,7 @@ public static class WinwsCommandLine
         {
             arguments = [.. preset.GlobalArguments];
             AddSections(arguments, preset, excludeList: null, shielded: false);
-            ScaleRamp.Apply(arguments);
+            ScaleRamp.Apply(arguments, zapretRoot);
         }
         else
         {
@@ -432,10 +433,6 @@ public static class WinwsCommandLine
         }
     }
 
-    /// <summary>Ключи winws2, общие для всех профилей, — от места в строке не зависят.</summary>
-    private static readonly string[] GlobalKeys =
-        ["--blob", "--lua-init", "--wf-", "--ipcache-", "--ctrack-", "--debug", "--writable"];
-
     /// <summary>
     /// Делит голову пресета (всё до первого --new) на глобальные ключи и первый профиль.
     /// </summary>
@@ -452,7 +449,7 @@ public static class WinwsCommandLine
 
         foreach (var argument in head)
         {
-            if (GlobalKeys.Any(key => argument.StartsWith(key, StringComparison.OrdinalIgnoreCase)))
+            if (WinwsOptimizer.IsGlobalKey(argument))
                 globals.Add(argument);
             else
                 profile.Add(argument);

@@ -40,9 +40,6 @@ public sealed class DnsNameCache : IHostnameSource
 
     public int Count => _map.Count;
 
-    /// <summary>Сколько пар «адрес — имя» записано за всё время.</summary>
-    public long RecordedCount => Interlocked.Read(ref _recordedCount);
-
     public void Record(IPAddress address, string hostname)
     {
         if (string.IsNullOrWhiteSpace(hostname))

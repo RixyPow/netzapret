@@ -833,8 +833,10 @@ public static class EngineErrors
                 if (mentionsWinws)
                     return DiagnoseWinws(code, line, driverFilePresent: true, fromDriver: WinDivertDriver.IsDriverFailureLine(line));
 
+                var dnsPrefix = Proxy.DnsEngine.ServiceName + ":";
                 if (line.Contains("sing-box", StringComparison.OrdinalIgnoreCase)
-                    || line.Contains(Proxy.DnsEngine.ServiceName, StringComparison.OrdinalIgnoreCase))
+                    || line.StartsWith(dnsPrefix, StringComparison.OrdinalIgnoreCase)
+                    || line.Contains(" " + dnsPrefix, StringComparison.OrdinalIgnoreCase))
                 {
                     return DiagnoseSingBox(code, line);
                 }

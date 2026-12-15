@@ -240,14 +240,14 @@ public static class WinwsOptimizer
 
         int lengthBefore = EstimateCommandLineLength(arguments);
         int fileListsBefore = CountFileLists(arguments);
-        var initialStructure = Split(arguments);
-        int profilesBefore = initialStructure.Profiles.Count;
 
         // 1. Убираем лишний nz_first2:ramp с непересекающихся адресных/не-443 TCP-секций.
+        //    StripRedundant не меняет число профилей, поэтому Split достаточно вызвать один раз.
         int strippedRamps = ScaleRamp.StripRedundant(arguments, zapretRoot);
 
         // 2. Разбираем строку на глобальные ключи и профили.
         var (globals, profiles, emptyHead) = Split(arguments);
+        int profilesBefore = profiles.Count;
 
         // 3. Продлеваем таймаут ESTABLISHED в conntrack, если он не выключен и не задан явно.
         bool conntrackDisabled = globals.Any(a =>
@@ -510,10 +510,17 @@ public static class WinwsOptimizer
 
         bool needsQuotes = false;
         int extra = 0;
+        int backslashes = 0;
 
         for (int i = 0; i < arg.Length; i++)
         {
             char c = arg[i];
+
+            if (c == '\\')
+            {
+                backslashes++;
+                continue;
+            }
 
             if (c is ' ' or '\t' or '\n' or '\v')
             {
@@ -522,19 +529,17 @@ public static class WinwsOptimizer
             else if (c == '"')
             {
                 needsQuotes = true;
-                extra++;
+                // В правилах CommandLineToArgvW все '\' непосредственно перед '"' удваиваются, плюс '\' перед самой кавычкой.
+                extra += backslashes + 1;
             }
+
+            backslashes = 0;
         }
 
         if (!needsQuotes)
             return arg.Length;
 
-        int trailingBackslashes = 0;
-
-        for (int i = arg.Length - 1; i >= 0 && arg[i] == '\\'; i--)
-            trailingBackslashes++;
-
-        return arg.Length + 2 + extra + trailingBackslashes;
+        return arg.Length + 2 + extra + backslashes;
     }
 
     private static int CountFileLists(IReadOnlyList<string> arguments)
@@ -625,7 +630,7 @@ public static class WinwsOptimizer
         return result;
     }
 
-    private static bool IsGlobalKey(string arg) =>
+    internal static bool IsGlobalKey(string arg) =>
         GlobalPrefixes.Any(prefix => arg.StartsWith(prefix, StringComparison.OrdinalIgnoreCase));
 
     private static bool EnsureConntrackTimeouts(List<string> globals)
@@ -1472,23 +1477,13 @@ public static class WinwsOptimizer
     {
         long? size = null;
         bool exists = false;
-        bool isGzipHeader = false;
 
         try
         {
             var info = new FileInfo(fullPath);
             exists = info.Exists;
-
             if (exists)
-            {
                 size = info.Length;
-
-                if (info.Length >= 2)
-                {
-                    using var stream = File.OpenRead(fullPath);
-                    isGzipHeader = stream.ReadByte() == 0x1F && stream.ReadByte() == 0x8B;
-                }
-            }
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or NotSupportedException)
         {
@@ -1506,7 +1501,7 @@ public static class WinwsOptimizer
         if (!exists)
             return ("отсутствует на диске", null);
 
-        if (fullPath.EndsWith(".gz", StringComparison.OrdinalIgnoreCase) || isGzipHeader)
+        if (fullPath.EndsWith(".gz", StringComparison.OrdinalIgnoreCase))
             return ("gzip", size);
 
         if (size == 0)
@@ -1514,6 +1509,20 @@ public static class WinwsOptimizer
 
         if (size > MaxCandidateFileBytes)
             return ("крупный >64 КБ", size);
+
+        // Открываем файл для проверки заголовка gzip только для небольших оставшихся файлов.
+        if (size >= 2)
+        {
+            try
+            {
+                using var stream = File.OpenRead(fullPath);
+                if (stream.ReadByte() == 0x1F && stream.ReadByte() == 0x8B)
+                    return ("gzip", size);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or NotSupportedException)
+            {
+            }
+        }
 
         if (targetPrefix is not null && budgetSkippedPaths.Contains(targetPrefix + fullPath))
             return ("бюджет строки", size);
@@ -1563,6 +1572,8 @@ public static class WinwsOptimizer
         var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         int extraCount = 0;
 
+        bool checkExemptions = prefix.StartsWith("--hostlist", StringComparison.OrdinalIgnoreCase);
+
         for (int i = 0; i < profile.Count; i++)
         {
             if (!profile[i].StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
@@ -1575,6 +1586,10 @@ public static class WinwsOptimizer
 
             foreach (var token in profile[i][prefix.Length..].Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
             {
+                // В --hostlist-domains= порядок исключений с '!' значим (winws2): не склеиваем такие списки.
+                if (checkExemptions && token.StartsWith('!'))
+                    return;
+
                 if (seen.Add(token))
                     items.Add(token);
             }

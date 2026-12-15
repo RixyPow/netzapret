@@ -347,7 +347,7 @@ public static class BrowserHello
 
         try
         {
-            using var client = ProbePorts.Client(AddressFamily.InterNetwork);
+            using var client = ProbePorts.Client(via.AddressFamily);
             using var limit = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             limit.CancelAfter(connect);
 
@@ -357,7 +357,7 @@ public static class BrowserHello
 
             await stream.WriteAsync(Build(host, compact), limit.Token);
 
-            return await ReadAnswerAsync(stream, stopwatch, cancellationToken);
+            return await ReadAnswerAsync(stream, stopwatch, limit.Token);
         }
         catch (Exception ex) when (ex is SocketException or IOException)
         {
@@ -441,7 +441,7 @@ public static class BrowserHello
             {
                 await stream.ReadExactlyAsync(alert, wait.Token);
             }
-            catch (Exception)
+            catch (Exception) when (!cancellationToken.IsCancellationRequested)
             {
                 return new HelloResult(
                     HelloAnswer.Refused, "отказ без подробностей", stopwatch.Elapsed);
@@ -466,7 +466,7 @@ public static class BrowserHello
         {
             await stream.ReadExactlyAsync(first, wait.Token);
         }
-        catch (Exception)
+        catch (Exception) when (!cancellationToken.IsCancellationRequested)
         {
             return new HelloResult(
                 HelloAnswer.Reset, "запись рукопожатия оборвана", stopwatch.Elapsed);

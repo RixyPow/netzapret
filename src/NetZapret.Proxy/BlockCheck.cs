@@ -838,16 +838,6 @@ public sealed record TargetReport
     };
 }
 
-/// <summary>Что вообще умеет эта сеть.</summary>
-public sealed record NetworkBaseline
-{
-    public required bool Tls { get; init; }
-    public required bool Http { get; init; }
-    public required bool Doh { get; init; }
-    public required bool Icmp { get; init; }
-    public required bool IpV6 { get; init; }
-}
-
 /// <summary>
 /// Измеряет, что и как закрыто в этой сети.
 /// </summary>
@@ -914,56 +904,6 @@ public static class BlockCheck
     /// прошло с ним — у рецепта есть шанс.
     /// </remarks>
     public const string NameProbeAllowed = "4pda.to";
-
-    /// <summary>
-    /// Выясняет, что доступно в принципе.
-    /// </summary>
-    /// <remarks>
-    /// Без этого выводы поплывут: недоступный ICMP легко принять за блокировку,
-    /// а отсутствие IPv6 — за подмену адресов. Сперва отделяем свойства сети
-    /// от следов вмешательства.
-    /// </remarks>
-    public static async Task<NetworkBaseline> MeasureBaselineAsync(CancellationToken cancellationToken)
-    {
-        var tls = await TlsAsync("www.google.com", SslProtocols.None, cancellationToken);
-        var http = await HttpAsync("www.google.com", cancellationToken);
-
-        var doh = await DnsSurvey.DohQueryAsync(
-            "1.1.1.1", "1.1.1.1", "/dns-query", "example.com", DnsWire.TypeA, nic: null, cancellationToken);
-
-        bool icmp;
-        try
-        {
-            using var ping = new System.Net.NetworkInformation.Ping();
-            var reply = await ping.SendPingAsync("1.1.1.1", (int)Timeout.TotalMilliseconds);
-            icmp = reply.Status == System.Net.NetworkInformation.IPStatus.Success;
-        }
-        catch (Exception)
-        {
-            icmp = false;
-        }
-
-        bool ipv6;
-        try
-        {
-            var addresses = await Dns.GetHostAddressesAsync("ipv6.google.com", cancellationToken);
-            ipv6 = addresses.Any(a => a.AddressFamily == AddressFamily.InterNetworkV6)
-                && await TcpAsync("ipv6.google.com", 443, AddressFamily.InterNetworkV6, cancellationToken) is { Ok: true };
-        }
-        catch (Exception)
-        {
-            ipv6 = false;
-        }
-
-        return new NetworkBaseline
-        {
-            Tls = tls.Ok,
-            Http = http.Ok,
-            Doh = doh is { Code: 0, Addresses.Count: > 0 },
-            Icmp = icmp,
-            IpV6 = ipv6,
-        };
-    }
 
     /// <summary>
     /// Проверяет цель одной пробой.

@@ -111,9 +111,21 @@ public static class SiteFixer
         return host.Contains('.') ? host : null;
     }
 
+    /// <summary>Снимает префикс <c>www.</c> только если в остатке есть точка (чтобы <c>www.ru</c> не превращался в <c>ru</c>).</summary>
+    internal static string StripWww(string host)
+    {
+        if (host.StartsWith("www.", StringComparison.OrdinalIgnoreCase))
+        {
+            var rest = host[4..];
+            if (rest.Contains('.'))
+                return rest;
+        }
+
+        return host;
+    }
+
     /// <summary>Значение правила: вся зона сайта, без www.</summary>
-    public static string RuleValue(string host) =>
-        "*." + (host.StartsWith("www.", StringComparison.Ordinal) ? host[4..] : host);
+    public static string RuleValue(string host) => "*." + StripWww(host);
 
     /// <param name="stepDone">Каждый опробованный шаг — сразу, как кончился: окно показывает ход, а не ждёт минуту.</param>
     /// <param name="checkResources">Проверять ли автоматически сторонние ресурсы страницы, если главная открылась как есть.</param>
@@ -672,7 +684,7 @@ public static class SiteFixer
         var preset = AddressSectionsOff.Strip(new PresetReader().Load(presetPath), AddressSectionsOff.Read(), out _);
         preset = YoutubeAddon.Apply(preset, settings.Youtube, paths.Root);
         preset = DiscordAddon.Apply(preset, settings.Discord, paths.Root);
-        var bare = host.StartsWith("www.", StringComparison.Ordinal) ? host[4..] : host;
+        var bare = StripWww(host);
 
         if (step.Kind == RouteTry.Preset)
         {
@@ -742,21 +754,29 @@ public static class SiteFixer
         string host,
         CancellationToken cancellationToken)
     {
-        var bare = host.StartsWith("www.", StringComparison.Ordinal) ? host[4..] : host;
+        var bare = StripWww(host);
 
-        Directory.CreateDirectory(Path.GetDirectoryName(RecipeTrial.ListPath)!);
-        await File.WriteAllTextAsync(RecipeTrial.ListPath, bare + Environment.NewLine, cancellationToken);
-
-        var (trial, failure) = await RecipeTrial.StartAsync(paths, preset, recipe, cancellationToken);
-
-        if (trial is null)
-            return (false, failure ?? "пробный winws2 не поднялся", true);
-
-        await using (trial)
+        await RecipeTrial.TrialGate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
         {
-            var report = await BlockCheck.TrialAsync(host, cancellationToken);
+            Directory.CreateDirectory(Path.GetDirectoryName(RecipeTrial.ListPath)!);
+            await File.WriteAllTextAsync(RecipeTrial.ListPath, bare + Environment.NewLine, cancellationToken);
 
-            return (report.Opens, Said(report), false);
+            var (trial, failure) = await RecipeTrial.StartAsync(paths, preset, recipe, cancellationToken);
+
+            if (trial is null)
+                return (false, failure ?? "пробный winws2 не поднялся", true);
+
+            await using (trial)
+            {
+                var report = await BlockCheck.TrialAsync(host, cancellationToken);
+
+                return (report.Opens, Said(report), false);
+            }
+        }
+        finally
+        {
+            RecipeTrial.TrialGate.Release();
         }
     }
 
@@ -791,7 +811,7 @@ public static class SiteFixer
     /// запуске щит соберётся с ним же. Без записи (<paramref name="keep"/> —
     /// <c>false</c>) щит возвращается всегда.
     /// </remarks>
-    private static readonly SemaphoreSlim ShieldGate = new(1, 1);
+    internal static readonly SemaphoreSlim ShieldGate = new(1, 1);
 
     private static async Task<(SiteFixStep Step, bool Kept)?> TryShieldedAsync(
         string host,
@@ -811,11 +831,12 @@ public static class SiteFixer
             var originalExclude = await File.ReadAllTextAsync(excludePath, cancellationToken);
             bool hasKeepFile = File.Exists(keepPath);
             string? originalKeep = hasKeepFile ? await File.ReadAllTextAsync(keepPath, cancellationToken) : null;
-            var bare = host.StartsWith("www.", StringComparison.Ordinal) ? host[4..] : host;
+            var bare = StripWww(host);
 
             bool works = false;
             TargetReport? report = null;
             bool keepChanged = false;
+            bool strippedBroaderParentZone = false;
 
             try
             {
@@ -826,7 +847,7 @@ public static class SiteFixer
                 // --hostlist-exclude перебивает --hostlist, и проба «напрямую» всё равно шла бы через десинк.
                 if (originalKeep is not null)
                 {
-                    var patchedKeep = StripMatchingZones(originalKeep, [bare], out keepChanged);
+                    var patchedKeep = StripMatchingZones(originalKeep, [bare], out keepChanged, out strippedBroaderParentZone);
                     if (keepChanged)
                         AtomicFile.WriteAllText(keepPath, patchedKeep);
                 }
@@ -838,6 +859,7 @@ public static class SiteFixer
             }
             finally
             {
+                bool restoreKeep = keepChanged && originalKeep is not null && (!works || !keep || strippedBroaderParentZone);
                 if (!works || !keep)
                 {
                     try
@@ -847,16 +869,16 @@ public static class SiteFixer
                     catch (Exception)
                     {
                     }
+                }
 
-                    if (keepChanged && originalKeep is not null)
+                if (restoreKeep)
+                {
+                    try
                     {
-                        try
-                        {
-                            AtomicFile.WriteAllText(keepPath, originalKeep);
-                        }
-                        catch (Exception)
-                        {
-                        }
+                        AtomicFile.WriteAllText(keepPath, originalKeep!);
+                    }
+                    catch (Exception)
+                    {
                     }
                 }
             }
@@ -917,7 +939,7 @@ public static class SiteFixer
                 if (File.Exists(keepPath))
                 {
                     var originalKeep = await File.ReadAllTextAsync(keepPath, cancellationToken);
-                    var patchedKeep = StripMatchingZones(originalKeep, names, out bool keepModified);
+                    var patchedKeep = StripMatchingZones(originalKeep, names, out bool keepModified, out _);
                     if (keepModified)
                     {
                         AtomicFile.WriteAllText(keepPath, patchedKeep);
@@ -962,22 +984,43 @@ public static class SiteFixer
         }
     }
 
-    private static string StripMatchingZones(string content, IReadOnlyCollection<string> targets, out bool changed)
+    private static string StripMatchingZones(
+        string content,
+        IReadOnlyCollection<string> targets,
+        out bool changed,
+        out bool strippedBroaderParentZone)
     {
         changed = false;
+        strippedBroaderParentZone = false;
         var lines = content.Split('\n');
         var kept = new List<string>(lines.Length);
 
         foreach (var rawLine in lines)
         {
             var zone = rawLine.Trim().TrimStart('*', '.');
-            bool matches = zone.Length > 0
-                && targets.Any(t => t.Equals(zone, StringComparison.OrdinalIgnoreCase)
-                    || t.EndsWith("." + zone, StringComparison.OrdinalIgnoreCase));
+            bool exactMatch = false;
+            bool parentMatch = false;
 
-            if (matches)
+            if (zone.Length > 0)
+            {
+                foreach (var t in targets)
+                {
+                    if (t.Equals(zone, StringComparison.OrdinalIgnoreCase))
+                    {
+                        exactMatch = true;
+                        break;
+                    }
+
+                    if (t.EndsWith("." + zone, StringComparison.OrdinalIgnoreCase))
+                        parentMatch = true;
+                }
+            }
+
+            if (exactMatch || parentMatch)
             {
                 changed = true;
+                if (!exactMatch && parentMatch)
+                    strippedBroaderParentZone = true;
                 continue;
             }
 
@@ -1095,7 +1138,7 @@ public static class SiteFixer
     /// </summary>
     private static async Task<string?> UnpinAsync(string host, HostsEntry pin, CancellationToken cancellationToken)
     {
-        var bare = host.StartsWith("www.", StringComparison.Ordinal) ? host[4..] : host;
+        var bare = StripWww(host);
         var names = new HashSet<string>([bare, "www." + bare], StringComparer.OrdinalIgnoreCase);
 
         try
@@ -1121,21 +1164,21 @@ public static class SiteFixer
             try
             {
                 var file = UserRulesFile.Load();
-                bool removedRule = false;
-                for (int i = file.Entries.Count - 1; i >= 0; i--)
-                {
-                    var e = file.Entries[i];
-                    if (e.Special == RouteSpecial.RelayPin
+                var toRemove = file.Entries
+                    .Where(e => e.Special == RouteSpecial.RelayPin
                         && e.Match == MatchKind.Domain
                         && (e.Matches(RuleValue(host)) || e.Matches(bare) || e.Matches("www." + bare)))
-                    {
-                        file.Remove(e.Match, e.Value);
-                        removedRule = true;
-                    }
-                }
+                    .Select(e => (e.Match, e.Value))
+                    .Distinct()
+                    .ToList();
 
-                if (removedRule)
+                if (toRemove.Count > 0)
+                {
+                    foreach (var (match, value) in toRemove)
+                        file.Remove(match, value);
+
                     file.Save();
+                }
             }
             catch (Exception)
             {
@@ -1460,7 +1503,7 @@ public static class SiteFixer
             }
         }
 
-        var apex = host.StartsWith("www.", StringComparison.Ordinal) ? host[4..] : host;
+        var apex = StripWww(host);
         names.Add(apex);
 
         names.AddRange(names.Where(n => n.Count(c => c == '.') == 1).Select(n => "www." + n).ToList());

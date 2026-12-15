@@ -92,9 +92,6 @@ public sealed class TgWsProxyService : SupervisedService
 
     private volatile bool _listening;
 
-    /// <summary>Сколько ждать строки «Listening on», прежде чем судить по одному процессу.</summary>
-    public static readonly TimeSpan ListenGrace = TimeSpan.FromSeconds(10);
-
     protected override bool IsFailureLine(string line) =>
         base.IsFailureLine(line)
         || line.Contains("ERROR", StringComparison.Ordinal)

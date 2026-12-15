@@ -42,11 +42,6 @@ public static class DnsCryptProbe
     /// <summary>Папка временных замеров — рядом с рабочей, чтобы не трогать конфиг работающего.</summary>
     public static string ProbeDirectory => Path.Combine("runtime", "dnscrypt-probe");
 
-    /// <summary>Меряет все режимы разом.</summary>
-    /// <param name="active">Режим, который сейчас работает у движка: его спрашиваем на месте.</param>
-    public static Task<DnsCryptLatency[]> MeasureAllAsync(DnsCryptMode? active, CancellationToken cancellationToken) =>
-        Task.WhenAll(DnsCrypt.Modes.Select(mode => MeasureAsync(mode, mode == active, cancellationToken)));
-
     public static async Task<DnsCryptLatency> MeasureAsync(DnsCryptMode mode, bool running, CancellationToken cancellationToken)
     {
         // Работающий — на его же порту. Если вдруг не ответил (движки гасли),

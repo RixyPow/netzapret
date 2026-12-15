@@ -70,8 +70,18 @@ public static class YoutubeAddon
                     sections[i] = WithNameStep(sections[i], resetStep);
             }
 
-            // Над IP fallback, как в YT FIX: SYN к узлам должна взять секция по адресам узлов.
+            // Над IP fallback (или первой чисто адресной TCP-секцией), как в YT FIX:
+            // SYN к узлам должна взять секция по адресам узлов.
             int at = sections.FindIndex(s => s.Name.Contains("IP fallback", StringComparison.OrdinalIgnoreCase));
+            if (at < 0)
+            {
+                at = sections.FindIndex(s =>
+                    !s.IsPassThrough
+                    && s.HostListPaths.Count == 0
+                    && s.InlineDomains.Count == 0
+                    && s.RawArguments.Any(a => a.StartsWith("--filter-tcp=", StringComparison.OrdinalIgnoreCase))
+                    && (s.IpSetPaths.Count > 0 || s.RawArguments.Any(a => a.StartsWith("--ipset", StringComparison.OrdinalIgnoreCase))));
+            }
             if (at < 0)
                 at = sections.Count;
 
@@ -219,16 +229,25 @@ public static class YoutubeAddon
             if (cacheDropIp is not null)
                 sections.Insert(0, DropCacheQuicSection(cacheDropIp));
 
-            string? quicBlob = ResolveQuicBlob(tune.QuicFakeBlob, zapretRoot, globals);
+            string? quicBlob = PresetAddonHelpers.ResolveBlobOrBuiltIn(tune.QuicFakeBlob, QuicBlobAlias, zapretRoot, out var quicBlobDecl);
             if (quicBlob is not null)
             {
+                bool quicBlobUsed = false;
                 for (int i = 0; i < sections.Count; i++)
                 {
                     if (!IsVideoQuicSection(sections[i]))
                         continue;
 
-                    sections[i] = ReplaceFakeBlob(sections[i], quicBlob);
+                    var updated = ReplaceFakeBlob(sections[i], quicBlob);
+                    if (!ReferenceEquals(updated, sections[i]))
+                    {
+                        sections[i] = updated;
+                        quicBlobUsed = true;
+                    }
                 }
+
+                if (quicBlobUsed && quicBlobDecl is not null && !globals.Contains(quicBlobDecl))
+                    globals.Add(quicBlobDecl);
             }
 
             if (tune.QuicUpgrade)
@@ -288,7 +307,8 @@ public static class YoutubeAddon
     {
         var slot = FakeChoice.Slots(preset)
             .FirstOrDefault(s => s.Udp && (s.Section.Contains("youtube", StringComparison.OrdinalIgnoreCase)
-                                           || s.Hints.Contains("quic_google", StringComparison.OrdinalIgnoreCase)));
+                                           || s.Hints.Contains("quic_google", StringComparison.OrdinalIgnoreCase)
+                                           || s.Blob.Contains("quic", StringComparison.OrdinalIgnoreCase)));
         return slot is null ? null : (slot.BlobFile ?? slot.Blob);
     }
 
@@ -303,17 +323,19 @@ public static class YoutubeAddon
         {
             var t = raw is { Active: true } ? raw : new YoutubeTune();
 
+            var cleanCidrs = CleanIpv4Cidrs(t.ExtraWindowCidrs);
             bool nodes = !presetHasRecipe && t.Nodes;
+            bool nzAdded = !presetHasRecipe && (t.Nodes || cleanCidrs.Count > 0);
             bool doubled = nodes && t.Doubled && !t.DisableDoubled;
-            int far = nodes ? (t.OverrideFarMs ?? t.FarMs) : 0;
+            int far = nzAdded ? (t.OverrideFarMs ?? t.FarMs) : 0;
             bool quicUpgrade = !presetHasQuicUpgrade && !t.DropQuic && t.QuicUpgrade;
             string quicBlob = t.DropQuic ? string.Empty : Norm(t.QuicFakeBlob);
             string cacheIp = NormalizeIpv4(t.DropCacheQuicIp) ?? string.Empty;
             int? overrideFar = presetHasRecipe ? t.OverrideFarMs : null;
-            bool always = (nodes || presetHasRecipe) && t.AlwaysSmallWindow;
-            double? resetAfter = (nodes || presetHasRecipe) ? t.ResetAfterSeconds : null;
+            bool always = (nzAdded || presetHasRecipe) && t.AlwaysSmallWindow;
+            double? resetAfter = (nzAdded || presetHasRecipe) ? t.ResetAfterSeconds : null;
             bool disableDoubled = presetHasRecipe && t.DisableDoubled;
-            string cidrs = string.Join(',', CleanIpv4Cidrs(t.ExtraWindowCidrs).OrderBy(x => x, StringComparer.Ordinal));
+            string cidrs = string.Join(',', cleanCidrs.OrderBy(x => x, StringComparer.Ordinal));
 
             return string.Join('|',
                 nodes ? "1" : "0",
@@ -390,7 +412,7 @@ public static class YoutubeAddon
         return parts.Count == 0 ? "ничего не меняется" : string.Join("; ", parts);
     }
 
-    private static string RecipeTitle(string id) => RecipeCatalog.Find(id)?.Title ?? id;
+    private static string RecipeTitle(string id) => PresetAddonHelpers.RecipeTitle(id);
 
     private static bool HasWindowOverride(YoutubeTune tune, IReadOnlyList<string> extraCidrs) =>
         tune.OverrideFarMs is not null
@@ -550,53 +572,8 @@ public static class YoutubeAddon
         string? recipeId,
         ZapretPreset preset,
         IReadOnlyDictionary<string, string>? providers,
-        IReadOnlySet<string> declaredBlobs)
-    {
-        if (string.IsNullOrWhiteSpace(recipeId))
-            return null;
-
-        var recipe = RecipeCatalog.Find(recipeId);
-        if (recipe is null || recipe.Steps.Count == 0)
-            return null;
-
-        if (providers is not null)
-        {
-            if (!RecipeCatalog.Check(recipe, preset, providers).Runnable)
-                return null;
-        }
-        else if (recipe.Blobs.Any(b => !declaredBlobs.Contains(b)))
-        {
-            return null;
-        }
-
-        return recipe.Steps;
-    }
-
-    private static string? ResolveQuicBlob(string? blobId, string? zapretRoot, List<string> globals)
-    {
-        if (string.IsNullOrWhiteSpace(blobId))
-            return null;
-
-        var clean = blobId.Trim();
-        if (clean.Contains('/') || clean.Contains('\\') || clean.Contains("..", StringComparison.Ordinal))
-            return null;
-
-        if (FakeChoice.BuiltIns.Any(b => string.Equals(b.Id, clean, StringComparison.Ordinal)))
-            return clean;
-
-        if (!string.IsNullOrWhiteSpace(zapretRoot))
-        {
-            var binPath = Path.Combine(zapretRoot, "bin", clean);
-            if (!File.Exists(binPath))
-                return null;
-        }
-
-        var declaration = $"--blob={QuicBlobAlias}:@bin/{clean}";
-        if (!globals.Contains(declaration))
-            globals.Add(declaration);
-
-        return QuicBlobAlias;
-    }
+        IReadOnlySet<string> declaredBlobs) =>
+        PresetAddonHelpers.ResolveSteps(recipeId, preset, providers, declaredBlobs);
 
     private static ZapretSection ReplaceFakeBlob(ZapretSection section, string blobName)
     {
@@ -761,27 +738,11 @@ public static class YoutubeAddon
         return false;
     }
 
-    private static int FindFirstSection(List<ZapretSection> sections, Func<ZapretSection, bool> predicate)
-    {
-        for (int i = 0; i < sections.Count; i++)
-        {
-            if (predicate(sections[i]))
-                return i;
-        }
+    private static int FindFirstSection(List<ZapretSection> sections, Func<ZapretSection, bool> predicate) =>
+        PresetAddonHelpers.FindFirstSection(sections, predicate);
 
-        return -1;
-    }
-
-    private static int FirstNonPassIndex(List<ZapretSection> sections)
-    {
-        for (int i = 0; i < sections.Count; i++)
-        {
-            if (!sections[i].IsPassThrough)
-                return i;
-        }
-
-        return sections.Count;
-    }
+    private static int FirstNonPassIndex(List<ZapretSection> sections) =>
+        PresetAddonHelpers.FirstNonPassIndex(sections);
 
     private static ZapretSection TcpHostlistSection(string name, string ports, string hostlist, IReadOnlyList<string> steps)
     {
@@ -813,11 +774,7 @@ public static class YoutubeAddon
         return section with { RawArguments = raw, DesyncRecipes = [.. section.DesyncRecipes, step] };
     }
 
-    private static string Bare(string path)
-    {
-        var name = Path.GetFileName(path.Replace('\\', '/'));
-        return name.StartsWith("nz-", StringComparison.OrdinalIgnoreCase) ? name[3..] : name;
-    }
+    private static string Bare(string path) => PresetAddonHelpers.BareListName(path);
 
     private static ZapretSection WithNameStep(ZapretSection section, string step)
     {
@@ -864,13 +821,13 @@ public static class YoutubeAddon
         return new ZapretSection
         {
             Name = name,
-            HostListPaths = ["lists/googlevideo.txt"],
+            HostListPaths = ["lists/nz-googlevideo.txt"],
             InlineDomains = [],
             IpSetPaths = [],
             DesyncRecipes = [step],
             RawArguments =
             [
-                $"--name={name}", "--filter-udp=443", "--filter-l7=quic", "--hostlist=lists/googlevideo.txt",
+                $"--name={name}", "--filter-udp=443", "--filter-l7=quic", "--hostlist=lists/nz-googlevideo.txt",
                 $"--ipset-ip={ipset}",
                 "--out-range=-n8", "--payload=all", "--lua-desync=" + step,
             ],
@@ -886,13 +843,13 @@ public static class YoutubeAddon
         return new ZapretSection
         {
             Name = name,
-            HostListPaths = ["lists/googlevideo.txt"],
+            HostListPaths = ["lists/nz-googlevideo.txt"],
             InlineDomains = [],
             IpSetPaths = [],
             DesyncRecipes = [step],
             RawArguments =
             [
-                $"--name={name}", "--filter-udp=443", "--filter-l7=quic", "--hostlist=lists/googlevideo.txt",
+                $"--name={name}", "--filter-udp=443", "--filter-l7=quic", "--hostlist=lists/nz-googlevideo.txt",
                 $"--ipset-ip={cacheIp}",
                 "--out-range=-n8", "--payload=all", "--lua-desync=" + step,
             ],

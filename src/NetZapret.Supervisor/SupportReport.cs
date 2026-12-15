@@ -112,7 +112,7 @@ public static class SupportReport
         };
 
         // Что вокруг: чужие обходы, VPN-клиенты, адаптеры, DNS, маршруты, порты и прокси Windows.
-        // Без этого три отчёта подряд 28.09 кончались просьбой прислать вывод команд.
+        // Независимые read-only пробы запускаем параллельно: сокращает сбор отчёта с ~40 с до ~15–20 с.
         if (machine)
         {
             var ours = (state?.Services ?? [])
@@ -122,38 +122,42 @@ public static class SupportReport
                 .ToHashSet();
 
             var watchPorts = CollectWatchPorts(settings, singBoxConfigPath, singBoxJson);
-            parts.Add(("network.txt", NetworkSnapshot.Describe(ours, watchPorts, root ?? Environment.CurrentDirectory)));
+
+            var networkTask = Task.Run(() => NetworkSnapshot.Describe(ours, watchPorts, root ?? Environment.CurrentDirectory));
+            var setupApiTask = Task.Run(CollectWintunSetupApiLog);
+            var doctorTask = Task.Run(() => Section(() => Doctor.Describe(Doctor.Run(settings, elevation: false))));
+            var youtubeTask = Task.Run(() => Section(() => Youtube(settings)));
+            var voiceTask = Task.Run(() => Section(() => BuildVoiceReport(root, machine)));
+            var githubTask = Task.Run(() => Section(() => BuildGitHubReport(settings, state, root)));
+            var crashesTask = Task.Run(() => Section(WindowsCrashLog.Collect));
+
+            Task.WhenAll(new Task[] { networkTask, setupApiTask, doctorTask, youtubeTask, voiceTask, githubTask, crashesTask })
+                .GetAwaiter().GetResult();
+
+            parts.Add(("network.txt", networkTask.Result));
 
             // Хвост setupapi.dev.log по Wintun/netzapret: при отказе создания адаптера
             // sing-box даёт одну строчку, а реальный шаг и код ошибки ядра Windows пишет сюда.
-            if (CollectWintunSetupApiLog() is { Length: > 0 } setupApiWintun)
+            if (setupApiTask.Result is { Length: > 0 } setupApiWintun)
                 parts.Add(("setupapi-wintun.txt", setupApiWintun));
 
-            // Проверки «Диагностики» — те же, что человек видит в окне. №18
-            // (05.10): безопасный DNS Chrome и служба Flowseal были жёлтыми
-            // у него на экране, а в отчёт не попадали — пересказывал словами.
-            // Права не проверяются: отчёт собирает и nz без администратора.
-            parts.Add(("doctor.txt", Section(() => Doctor.Describe(Doctor.Run(settings, elevation: false)))));
+            // Проверки «Диагностики» — те же, что человек видит в окне.
+            parts.Add(("doctor.txt", doctorTask.Result));
 
             // YouTube: зарубежные узлы видео свежим замером — то же, что nz youtube.
-            // Жалобу «редкое не идёт, 4K тормозит» без него не разобрать: нужны
-            // задержки до узлов, QUIC и кэш провайдера, а проверку блокировок
-            // человек мог и не запускать. Около 20 с к сбору отчёта.
-            parts.Add(("youtube.txt", Section(() => Youtube(settings))));
+            parts.Add(("youtube.txt", youtubeTask.Result));
 
             // Голос Discord: журнал + живая проба основного шлюза, управляющего TCP/TLS и UDP IP Discovery (09.12).
-            parts.Add(("voice.txt", Section(() => BuildVoiceReport(root, machine))));
+            parts.Add(("voice.txt", voiceTask.Result));
 
             // GitHub: маршрут по правилам + живая проба узлов обновлений, модов, вики и резервного jsDelivr
             // по текущему маршруту и контрольно через туннель health-in.
-            parts.Add(("github.txt", Section(() => BuildGitHubReport(settings, state, root))));
+            parts.Add(("github.txt", githubTask.Result));
 
             // Падения процессов NetZapret из журнала Windows «Приложение» (EventID 1000 / 1026) за 7 дней.
-            parts.Add(("crashes.txt", Section(WindowsCrashLog.Collect)));
+            parts.Add(("crashes.txt", crashesTask.Result));
 
             // hosts целиком решает, куда уходит имя и трогает ли его десинк.
-            // №18: Instagram был прибит к адресам Meta, а узнали об этом
-            // из вложения, которое человек догадался прислать сам.
             if (Read(HostsFile.DefaultPath) is { } hosts)
                 parts.Add(("hosts.txt", HostsExcerpt(hosts)));
 
@@ -1307,7 +1311,11 @@ public static class SupportReport
         int launchStart = FindLastLaunchStart(lines, head, tailStart);
 
         if (launchStart < 0 || launch <= 0)
-            return Excerpt(text, head, tail);
+        {
+            return string.Join('\n', lines.Take(head))
+                + $"\n\n… пропущено строк: {lines.Length - head - tail} …\n\n"
+                + string.Join('\n', lines.Skip(tailStart));
+        }
 
         int launchEnd = Math.Min(launchStart + launch, tailStart);
         var result = new StringBuilder();
@@ -1395,8 +1403,9 @@ public static class SupportReport
         {
             try
             {
-                tunnelProxy = EngineKeys.Current(At(root, EngineKeys.DefaultConfigPath))
-                    ?.Proxy(EnginePorts.CurrentHealthPort());
+                var configPath = At(root, EngineKeys.DefaultConfigPath);
+                tunnelProxy = EngineKeys.Current(configPath)
+                    ?.Proxy(EnginePorts.CurrentHealthPort(configPath));
             }
             catch (Exception)
             {
@@ -1663,8 +1672,11 @@ public static class SupportReport
 
             // Движок под Cygwin пишет тот же путь по-своему:
             // /cygdrive/c/Users/имя — и имя в нём то же.
-            var cygwin = "/cygdrive/" + char.ToLowerInvariant(profile[0]) + profile[2..].Replace('\\', '/');
-            result = result.Replace(cygwin, "%USERPROFILE%", StringComparison.OrdinalIgnoreCase);
+            if (profile.Length >= 3 && profile[1] == ':')
+            {
+                var cygwin = "/cygdrive/" + char.ToLowerInvariant(profile[0]) + profile[2..].Replace('\\', '/');
+                result = result.Replace(cygwin, "%USERPROFILE%", StringComparison.OrdinalIgnoreCase);
+            }
 
             // А родная сборка winws2 (с 07.10) — прямыми слэшами, C:/Users/имя:
             // так пути ей и передаются (WinwsCommandLine.Forward).

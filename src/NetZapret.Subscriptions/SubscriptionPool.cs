@@ -193,6 +193,22 @@ public static class SubscriptionPool
         if (LocalSubscriptions.IsLocal(source.Url))
             return null;
 
+        // Проверяем наличие и возраст файла до разбора тела запаса, чтобы не парсить мегабайтный кэш зря.
+        try
+        {
+            var path = ReservePath(folder, source.Url);
+            if (!File.Exists(path))
+                return null;
+
+            var fileAge = now - new DateTimeOffset(File.GetLastWriteTime(path));
+            if (fileAge < FreshFor || fileAge >= StartFromReserveFor)
+                return null;
+        }
+        catch (Exception)
+        {
+            return null;
+        }
+
         if (LoadReserve(folder, source.Url) is not { } kept || kept.Info.Servers.Count == 0)
             return null;
 

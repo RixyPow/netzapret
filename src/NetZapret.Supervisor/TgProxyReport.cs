@@ -56,10 +56,11 @@ public static class TgProxyReport
         sb.AppendLine("Прокси Telegram (tg-ws-proxy)");
         sb.AppendLine();
 
+        int effectiveSocksPort = TgWsProxy.SocksPort(settings.TelegramProxySocksPort, settings.TelegramProxyPort);
         sb.AppendLine("Настройки");
         sb.AppendLine($"  включён: {(settings.TelegramProxy ? "да" : "нет")}; отдельно от движков: {(settings.TelegramProxyAlways ? "да" : "нет")}");
         sb.AppendLine($"  порт MTProto: {(settings.TelegramProxyLan ? "0.0.0.0" : "127.0.0.1")}:{settings.TelegramProxyPort}");
-        sb.AppendLine($"  SOCKS5: {(settings.TelegramProxySocks ? $"включён (порт {settings.TelegramProxySocksPort})" : "выключен")}");
+        sb.AppendLine($"  SOCKS5: {(settings.TelegramProxySocks ? $"включён (порт {effectiveSocksPort})" : "выключен")}");
         sb.AppendLine($"  автоподбор путей: {(settings.TelegramProxyAuto ? "включён" : "выключен")}; прямой DC2/DC4: {(settings.TelegramProxyDirect ? "да" : "нет")}; прямой DC1/3/5: {(settings.TelegramProxyDirectOther ? "да" : "нет")}; таймаут CF: {settings.TelegramProxyCfTimeout} с");
 
         if (!string.IsNullOrWhiteSpace(settings.TelegramProxyWorkerDomains))
@@ -338,9 +339,10 @@ public static class TgProxyReport
         using var cts = new CancellationTokenSource(ProbeBudget);
         var token = cts.Token;
 
+        int effectiveSocksPort = TgWsProxy.SocksPort(settings.TelegramProxySocksPort, settings.TelegramProxyPort);
         Task<string?> localMtTask = ProbeLocalPortAsync(settings.TelegramProxyPort, token);
         Task<string?> localSocksTask = settings.TelegramProxySocks
-            ? ProbeLocalPortAsync(settings.TelegramProxySocksPort, token)
+            ? ProbeLocalPortAsync(effectiveSocksPort, token)
             : Task.FromResult<string?>(null);
 
         Task<string?> directWsTask = ProbeWsPathAsync("149.154.167.220", "kws2.web.telegram.org", token);
@@ -354,7 +356,7 @@ public static class TgProxyReport
 
         sb.AppendLine($"  локальный порт MTProto (127.0.0.1:{settings.TelegramProxyPort}): {localMtTask.Result}");
         if (localSocksTask.Result is not null)
-            sb.AppendLine($"  локальный порт SOCKS5 (127.0.0.1:{settings.TelegramProxySocksPort}): {localSocksTask.Result}");
+            sb.AppendLine($"  локальный порт SOCKS5 (127.0.0.1:{effectiveSocksPort}): {localSocksTask.Result}");
         sb.AppendLine($"  прямой WS (kws2.web.telegram.org @ 149.154.167.220:443): {directWsTask.Result}");
         if (topBridge is not null && cfWsTask.Result is not null)
             sb.AppendLine($"  CF-мост (kws2.{topBridge.Domain}): {cfWsTask.Result}");
@@ -373,6 +375,10 @@ public static class TgProxyReport
             await client.ConnectAsync(IPAddress.Loopback, port, step.Token).ConfigureAwait(false);
             sw.Stop();
             return $"отвечает ({sw.ElapsedMilliseconds} мс)";
+        }
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+        {
+            return "таймаут";
         }
         catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
         {

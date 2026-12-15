@@ -295,6 +295,26 @@ public static class DiscordVoiceLearn
             : attempts.Skip(attempts.Count - max).ToList();
     }
 
+    /// <summary>Пробует извлечь голосовой сервер (<c>ip:port</c>) из одной строки журнала Discord.</summary>
+    public static VoiceEndpoint? TryParseVoiceEndpoint(string line)
+    {
+        if (!line.Contains("Creating connection to ", StringComparison.Ordinal))
+            return null;
+
+        var m = TimedEndpoint.Match(line);
+        if (!m.Success
+            || !IPAddress.TryParse(m.Groups["ip"].Value, out var ip)
+            || ip.AddressFamily != AddressFamily.InterNetwork
+            || !int.TryParse(m.Groups["port"].Value, out int port)
+            || port is <= 0 or > 65535)
+        {
+            return null;
+        }
+
+        var time = m.Groups["time"].Success ? m.Groups["time"].Value : null;
+        return new VoiceEndpoint(ip, port, time);
+    }
+
     /// <summary>Возвращает самый свежий ip:port голосового сервера из журналов Discord (для живой UDP-пробы).</summary>
     public static VoiceEndpoint? LatestEndpoint(string? appData = null)
     {
@@ -310,20 +330,11 @@ public static class DiscordVoiceLearn
                 using var reader = new StreamReader(stream, Encoding.UTF8);
                 while (reader.ReadLine() is { } line)
                 {
-                    if (!line.Contains("Creating connection to ", StringComparison.Ordinal))
+                    if (TryParseVoiceEndpoint(line) is not { } ep)
                         continue;
 
-                    var m = TimedEndpoint.Match(line);
-                    if (!m.Success
-                        || !IPAddress.TryParse(m.Groups["ip"].Value, out var ip)
-                        || ip.AddressFamily != AddressFamily.InterNetwork
-                        || !int.TryParse(m.Groups["port"].Value, out int port)
-                        || port is <= 0 or > 65535)
-                        continue;
-
-                    var time = m.Groups["time"].Success ? m.Groups["time"].Value : null;
-                    if (best is null || string.CompareOrdinal(time, best.Time) >= 0)
-                        best = new VoiceEndpoint(ip, port, time);
+                    if (best is null || string.CompareOrdinal(ep.Time, best.Time) >= 0)
+                        best = ep;
                 }
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)

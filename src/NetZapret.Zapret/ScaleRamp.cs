@@ -171,7 +171,7 @@ public static class ScaleRamp
 
     private static bool NeedsRamp(IReadOnlyList<string> section, ScaleScope scope, string? zapretRoot)
     {
-        if (!section.Any(a => a.StartsWith("--filter-tcp=", StringComparison.Ordinal)))
+        if (!section.Any(a => a.StartsWith("--filter-tcp=", StringComparison.OrdinalIgnoreCase)))
             return false;
 
         if (section.Any(a => a.StartsWith(Syn, StringComparison.Ordinal)))
@@ -287,10 +287,10 @@ public static class ScaleRamp
 
         foreach (var cidr in cidrs)
         {
-            if (ParseSpan(cidr) is not { } span)
+            if (TunnelCapture.Span(cidr) is not var (family, first, last))
                 return false;
 
-            spans.Add(span);
+            spans.Add(new AddressSpan(family, first, last));
         }
 
         return spans.Count > 0;
@@ -308,37 +308,5 @@ public static class ScaleRamp
         }
 
         return false;
-    }
-
-    private static AddressSpan? ParseSpan(string cidr)
-    {
-        var parts = cidr.Trim().Split('/');
-
-        if (parts.Length > 2 || !IPAddress.TryParse(parts[0], out var address))
-            return null;
-
-        int width = address.AddressFamily switch
-        {
-            AddressFamily.InterNetwork => 32,
-            AddressFamily.InterNetworkV6 => 128,
-            _ => 0,
-        };
-
-        int bits = width;
-
-        if (width == 0 || (parts.Length == 2 && (!int.TryParse(parts[1], out bits) || bits < 0 || bits > width)))
-            return null;
-
-        UInt128 value = 0;
-
-        foreach (var octet in address.GetAddressBytes())
-            value = (value << 8) | octet;
-
-        UInt128 host = bits == width
-            ? UInt128.Zero
-            : width == 128 ? UInt128.MaxValue >> bits : (UInt128.One << (width - bits)) - 1;
-
-        UInt128 start = value & ~host;
-        return new AddressSpan(address.AddressFamily, start, start | host);
     }
 }

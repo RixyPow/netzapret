@@ -300,13 +300,20 @@ public sealed class ProcessSupervisor
                     {
                         lastResumeHandledUtc = nowUtc;
                         var wallGap = wallJump ? elapsed - delay : (TimeSpan?)null;
-                        await HandleSystemResumeAsync(power, wallGap, cancellationToken);
-                        handledResumeGen = power.ResumeGeneration;
-                        handledSuspendGen = power.SuspendGeneration;
-                        lastResumeHandledUtc = _options.UtcNow();
-                        handledNetGen = Volatile.Read(ref networkEventGen);
-                        if (_options.LogNetworkChanges)
-                            lastNetwork = SafeReadPrimaryNetwork();
+                        bool completed = await HandleSystemResumeAsync(power, wallGap, cancellationToken);
+                        if (completed)
+                        {
+                            handledResumeGen = power.ResumeGeneration;
+                            handledSuspendGen = power.SuspendGeneration;
+                            lastResumeHandledUtc = _options.UtcNow();
+                            handledNetGen = Volatile.Read(ref networkEventGen);
+                            if (_options.LogNetworkChanges)
+                                lastNetwork = SafeReadPrimaryNetwork();
+                        }
+                        else
+                        {
+                            lastResumeHandledUtc = null;
+                        }
                     }
 
                     continue;
@@ -556,7 +563,7 @@ public sealed class ProcessSupervisor
         return minutes > 0 ? $"~{hours} ч {minutes} мин" : $"~{hours} ч";
     }
 
-    private async Task HandleSystemResumeAsync(
+    private async Task<bool> HandleSystemResumeAsync(
         PowerResumeWatcher power,
         TimeSpan? wallGap,
         CancellationToken cancellationToken)
@@ -573,7 +580,7 @@ public sealed class ProcessSupervisor
         }
 
         if (power.IsSuspended)
-            return;
+            return false;
 
         PhysicalNetwork.Invalidate();
 
@@ -604,10 +611,11 @@ public sealed class ProcessSupervisor
         }
 
         if (power.IsSuspended)
-            return;
+            return false;
 
         await CheckAllAsync(power, cancellationToken);
         SaveState();
+        return true;
     }
 
     private async Task CheckAllAsync(PowerResumeWatcher power, CancellationToken cancellationToken)

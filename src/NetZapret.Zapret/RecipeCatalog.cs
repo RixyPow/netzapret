@@ -176,14 +176,6 @@ public sealed record RecipeAvailability
 /// </remarks>
 public static class RecipeCatalog
 {
-    /// <summary>Модули, без которых не работает почти ничто.</summary>
-    /// <remarks>
-    /// zapret-lib.lua даёт основу, zapret-antidpi.lua — ходовые приёмы.
-    /// Пресет без них не пресет, но проверка всё равно идёт по общему
-    /// правилу: предполагать здесь нечего, когда можно посмотреть.
-    /// </remarks>
-    public const string Base = "zapret-antidpi.lua";
-
     /// <summary>Имя рецепта «не трогать» — он же приём движка.</summary>
     public const string Pass = "pass";
 
