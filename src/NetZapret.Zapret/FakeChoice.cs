@@ -411,13 +411,18 @@ public static class FakeChoice
 
                 bool isBuiltIn = BuiltIns.Any(b => b.Id == swap.Blob);
 
+                if (!isBuiltIn && !PresetAddonHelpers.IsSafeBlobFileName(swap.Blob))
+                    continue;
+
                 // Пропавший .bin на диске (удалён/переименован после обновления) уронил бы
                 // запуск всего winws2 — пропускаем такую подмену, оставляя образец пресета.
                 if (!isBuiltIn && !string.IsNullOrWhiteSpace(zapretRoot))
                 {
-                    var binPath = Path.Combine(zapretRoot, "bin", swap.Blob);
-                    if (!File.Exists(binPath))
+                    if (!PresetAddonHelpers.TryResolveBinBlobPath(zapretRoot, swap.Blob, out var binPath)
+                        || !File.Exists(binPath))
+                    {
                         continue;
+                    }
                 }
 
                 string blob;

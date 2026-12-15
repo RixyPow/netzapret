@@ -1622,6 +1622,23 @@ public static class SupportReport
     /// прочих ссылок оставило бы от них имя панели, а это лишнее. Путь профиля
     /// Windows заменяется, потому что в нём имя учётной записи человека.
     /// </remarks>
+    /// <summary>Собирает известные секреты установки (ссылки подписок, ключи и секрет прокси Telegram) для вычистки.</summary>
+    public static IReadOnlyList<string> CollectKnownSecrets(string? root = null, IEnumerable<string?>? extra = null)
+    {
+        var settings = AppSettings.Load(At(root, AppSettings.DefaultPath));
+        var (book, bookKeys) = BookSecrets(At(root, Path.Combine("config", "subscriptions.json")));
+
+        return (extra ?? [])
+            .Append(settings.SubscriptionUrl)
+            .Append(settings.TelegramProxySecret)
+            .Concat(book)
+            .Concat(bookKeys)
+            .Where(s => !string.IsNullOrWhiteSpace(s))
+            .Select(s => s!.Trim())
+            .Distinct(StringComparer.Ordinal)
+            .ToList();
+    }
+
     public static string Redact(string text, IReadOnlyList<string> secrets)
     {
         var result = Ansi.Replace(text, string.Empty);

@@ -188,9 +188,10 @@ public static partial class ReportSender
         }
 
         var extracted = ExtractMeta(submission.ArchivePath);
-        var scrubbedDescription = Clamp(LogSecrets.Scrub(description), MaxDescriptionChars);
+        var knownSecrets = SupportReport.CollectKnownSecrets();
+        var scrubbedDescription = Clamp(SupportReport.Redact(description, knownSecrets), MaxDescriptionChars);
         var scrubbedContact = NullIfEmpty(Clamp(
-            submission.Contact is null ? null : LogSecrets.Scrub(submission.Contact),
+            submission.Contact is null ? null : SupportReport.Redact(submission.Contact, knownSecrets),
             MaxContactChars));
         var prepared = submission with
         {

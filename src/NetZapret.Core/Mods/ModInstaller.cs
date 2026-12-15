@@ -154,6 +154,9 @@ public static class ModInstaller
         if (safeUrl is null)
             return ModInstallResult.Fail("Ссылка скачивания мода должна использовать HTTPS.");
 
+        if (!ModManifest.IsValidId(mod.Id))
+            return ModInstallResult.Fail("Некорректный идентификатор мода в каталоге.");
+
         var expectedSha = ModsCatalog.NormalizeSha256(mod.Sha256);
 
         if (expectedSha is null)
@@ -451,85 +454,89 @@ public static class ModInstaller
             }
 
             var targetDir = Path.Combine(modsRoot, manifest.Id);
-            var state = ModsState.Load(stateFile);
 
-            ModInstallResult StageAsPending(bool lockedByEngines)
+            lock (StateGate)
             {
-                var pendingDir = Path.Combine(stageBase, manifest.Id);
-                TryDeleteDirectory(pendingDir);
-                Directory.Move(tempExtract, pendingDir);
+                var state = ModsState.Load(stateFile);
 
-                // Неодобренный код (.dll, Lua, пресеты, маршруты) нельзя автоматически
-                // включать и помечать доверенным после отложенного обновления.
-                bool requiresTrust = inspected.RequiresTrustConfirmation;
-                bool enablePending = trust != ModTrust.Unverified
-                    ? enableAfterInstall || state.IsEnabled(manifest.Id)
-                    : !requiresTrust && enableAfterInstall;
-
-                var pending = new Dictionary<string, PendingModInstall>(state.PendingInstalls, StringComparer.OrdinalIgnoreCase)
+                ModInstallResult StageAsPending(bool lockedByEngines)
                 {
-                    [manifest.Id] = new PendingModInstall
+                    var pendingDir = Path.Combine(stageBase, manifest.Id);
+                    TryDeleteDirectorySafe(pendingDir);
+                    Directory.Move(tempExtract, pendingDir);
+
+                    // Неодобренный код (.dll, Lua, пресеты, маршруты) нельзя автоматически
+                    // включать и помечать доверенным после отложенного обновления.
+                    bool requiresTrust = inspected.RequiresTrustConfirmation;
+                    bool enablePending = trust != ModTrust.Unverified
+                        ? enableAfterInstall || state.IsEnabled(manifest.Id)
+                        : !requiresTrust && enableAfterInstall;
+
+                    var pending = new Dictionary<string, PendingModInstall>(state.PendingInstalls, StringComparer.OrdinalIgnoreCase)
                     {
-                        StagedDirectory = pendingDir,
-                        Trust = trust,
-                        EnableAfterInstall = enablePending,
-                    },
-                };
+                        [manifest.Id] = new PendingModInstall
+                        {
+                            StagedDirectory = pendingDir,
+                            Trust = trust,
+                            EnableAfterInstall = enablePending,
+                        },
+                    };
 
-                var deletes = state.PendingDeletes
-                    .Where(x => !string.Equals(x, manifest.Id, StringComparison.OrdinalIgnoreCase))
-                    .ToList();
+                    var deletes = state.PendingDeletes
+                        .Where(x => !string.Equals(x, manifest.Id, StringComparison.OrdinalIgnoreCase))
+                        .ToList();
 
-                (state with { PendingInstalls = pending, PendingDeletes = deletes }).Save(stateFile);
+                    (state with { PendingInstalls = pending, PendingDeletes = deletes }).Save(stateFile);
 
-                var msg = lockedByEngines
-                    ? $"Обновление «{manifest.Name}» ({manifest.Version}) подготовлено, но файлы мода сейчас заняты работающим обходом. Остановите движки на «Главной» и нажмите «Обновить» (или перезапустите окно)."
-                    : trust == ModTrust.Unverified && requiresTrust
-                        ? $"Обновление «{manifest.Name}» ({manifest.Version}) подготовлено и применится после перезапуска окна. После перезапуска подтвердите включение новой версии."
-                        : $"Обновление «{manifest.Name}» ({manifest.Version}) подготовлено и применится после перезапуска окна.";
+                    var msg = lockedByEngines
+                        ? $"Обновление «{manifest.Name}» ({manifest.Version}) подготовлено, но файлы мода сейчас заняты работающим обходом. Остановите движки на «Главной» и нажмите «Обновить» (или перезапустите окно)."
+                        : trust == ModTrust.Unverified && requiresTrust
+                            ? $"Обновление «{manifest.Name}» ({manifest.Version}) подготовлено и применится после перезапуска окна. После перезапуска подтвердите включение новой версии."
+                            : $"Обновление «{manifest.Name}» ({manifest.Version}) подготовлено и применится после перезапуска окна.";
+
+                    return new ModInstallResult
+                    {
+                        Ok = true,
+                        Manifest = manifest,
+                        EntrySha256 = integritySha,
+                        RestartRequired = true,
+                        Message = msg,
+                    };
+                }
+
+                // Если мод сейчас загружен в процесс окна, откладываем замену до перезапуска.
+                if (isCurrentlyLoaded)
+                    return StageAsPending(lockedByEngines: false);
+
+                Directory.CreateDirectory(modsRoot);
+
+                try
+                {
+                    ReplacePreservingData(tempExtract, targetDir);
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                    // Файлы мода заняты фоновым процессом (например, супервизором или клиентом мода):
+                    // не ломаем текущую папку и не пугаем сырым Access Denied — ставим в отложенное обновление.
+                    return StageAsPending(lockedByEngines: true);
+                }
+
+                // Неодобренные моды при ручной установке не включаются молча — пользователь
+                // сначала включает их сам через окно предупреждения.
+                bool enable = trust != ModTrust.Unverified && enableAfterInstall;
+                state.WithInstalled(manifest.Id, integritySha, trust, enable).Save(stateFile);
 
                 return new ModInstallResult
                 {
                     Ok = true,
                     Manifest = manifest,
                     EntrySha256 = integritySha,
-                    RestartRequired = true,
-                    Message = msg,
+                    RestartRequired = false,
+                    Message = trust == ModTrust.Unverified
+                        ? $"Мод «{manifest.Name}» ({manifest.Version}) установлен. Включите его в списке, если доверяете автору."
+                        : $"Мод «{manifest.Name}» ({manifest.Version}) установлен.",
                 };
             }
-
-            // Если мод сейчас загружен в процесс окна, откладываем замену до перезапуска.
-            if (isCurrentlyLoaded)
-                return StageAsPending(lockedByEngines: false);
-
-            Directory.CreateDirectory(modsRoot);
-
-            try
-            {
-                ReplacePreservingData(tempExtract, targetDir);
-            }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-            {
-                // Файлы мода заняты фоновым процессом (например, супервизором или клиентом мода):
-                // не ломаем текущую папку и не пугаем сырым Access Denied — ставим в отложенное обновление.
-                return StageAsPending(lockedByEngines: true);
-            }
-
-            // Неодобренные моды при ручной установке не включаются молча — пользователь
-            // сначала включает их сам через окно предупреждения.
-            bool enable = trust != ModTrust.Unverified && enableAfterInstall;
-            state.WithInstalled(manifest.Id, integritySha, trust, enable).Save(stateFile);
-
-            return new ModInstallResult
-            {
-                Ok = true,
-                Manifest = manifest,
-                EntrySha256 = integritySha,
-                RestartRequired = false,
-                Message = trust == ModTrust.Unverified
-                    ? $"Мод «{manifest.Name}» ({manifest.Version}) установлен. Включите его в списке, если доверяете автору."
-                    : $"Мод «{manifest.Name}» ({manifest.Version}) установлен.",
-            };
         }
         catch (Exception ex)
         {
@@ -559,62 +566,69 @@ public static class ModInstaller
         var stateFile = statePath ?? ModsState.DefaultPath;
         var stageBase = Path.GetFullPath(stagingRoot ?? StagingRoot);
         var targetDir = Path.Combine(modsRoot, modId);
-        var state = ModsState.Load(stateFile);
 
-        ModInstallResult QueuePendingDelete(string message)
+        lock (StateGate)
         {
-            var deletes = state.PendingDeletes.ToList();
+            var state = ModsState.Load(stateFile);
 
-            if (!deletes.Contains(modId, StringComparer.OrdinalIgnoreCase))
-                deletes.Add(modId);
-
-            var pending = new Dictionary<string, PendingModInstall>(state.PendingInstalls, StringComparer.OrdinalIgnoreCase);
-
-            if (pending.Remove(modId, out var staged) && IsSafeStagedPath(staged.StagedDirectory, stageBase))
-                TryDeleteDirectory(staged.StagedDirectory);
-
-            (state.WithEnabled(modId, enabled: false) with
+            ModInstallResult QueuePendingDelete(string message)
             {
-                PendingDeletes = deletes,
-                PendingInstalls = pending,
-            }).Save(stateFile);
+                var deletes = state.PendingDeletes.ToList();
 
-            return new ModInstallResult
-            {
-                Ok = true,
-                RestartRequired = true,
-                Message = message,
-            };
-        }
+                if (!deletes.Contains(modId, StringComparer.OrdinalIgnoreCase))
+                    deletes.Add(modId);
 
-        if (isCurrentlyLoaded)
-            return QueuePendingDelete("Мод отключён и будет полностью удалён при перезапуске окна.");
+                var pending = new Dictionary<string, PendingModInstall>(state.PendingInstalls, StringComparer.OrdinalIgnoreCase);
 
-        try
-        {
-            if (!TryDeleteDirectoryAtomic(targetDir, out _))
-            {
-                // Файлы держит фоновый процесс (например, работающий супервизор или внешний exe мода):
-                // папка осталась целой (не полуудалённой), ставим в очередь и подсказываем остановить движки.
-                return QueuePendingDelete(
-                    "Мод отключён, но его файлы сейчас заняты работающим обходом. "
-                    + "Остановите движки на «Главной» и нажмите «Обновить» (или «Удалить» ещё раз), чтобы завершить удаление.");
+                if (pending.Remove(modId, out var staged) && IsSafeStagedPath(staged.StagedDirectory, stageBase))
+                    TryDeleteDirectorySafe(staged.StagedDirectory);
+
+                (state.WithEnabled(modId, enabled: false) with
+                {
+                    PendingDeletes = deletes,
+                    PendingInstalls = pending,
+                }).Save(stateFile);
+
+                return new ModInstallResult
+                {
+                    Ok = true,
+                    RestartRequired = true,
+                    Message = message,
+                };
             }
 
-            state.WithoutMod(modId).Save(stateFile);
+            if (isCurrentlyLoaded)
+                return QueuePendingDelete("Мод отключён и будет полностью удалён при перезапуске окна.");
 
-            return new ModInstallResult
+            try
             {
-                Ok = true,
-                RestartRequired = false,
-                Message = "Мод удалён.",
-            };
-        }
-        catch (Exception ex)
-        {
-            return ModInstallResult.Fail("Не удалось удалить мод: " + ex.GetBaseException().Message);
+                if (!TryDeleteDirectoryAtomic(targetDir, out _))
+                {
+                    // Файлы держит фоновый процесс (например, работающий супервизор или внешний exe мода):
+                    // папка осталась целой (не полуудалённой), ставим в очередь и подсказываем остановить движки.
+                    return QueuePendingDelete(
+                        "Мод отключён, но его файлы сейчас заняты работающим обходом. "
+                        + "Остановите движки на «Главной» и нажмите «Обновить» (или «Удалить» ещё раз), чтобы завершить удаление.");
+                }
+
+                state.WithoutMod(modId).Save(stateFile);
+
+                return new ModInstallResult
+                {
+                    Ok = true,
+                    RestartRequired = false,
+                    Message = "Мод удалён.",
+                };
+            }
+            catch (Exception ex)
+            {
+                return ModInstallResult.Fail("Не удалось удалить мод: " + ex.GetBaseException().Message);
+            }
         }
     }
+
+    /// <summary>Сериализует чтение-изменение-запись <c>mods.json</c> и подмену папок модов.</summary>
+    private static readonly object StateGate = new();
 
     /// <summary>
     /// Выполняет отложенные удаления и обновления модов на старте программы
@@ -631,106 +645,110 @@ public static class ModInstaller
         CleanupStaleTrash(modsRoot);
 
         var stateFile = statePath ?? ModsState.DefaultPath;
-        var state = ModsState.Load(stateFile);
 
-        if (state.PendingDeletes.Count == 0 && state.PendingInstalls.Count == 0)
-            return [];
-
-        var stageBase = Path.GetFullPath(stagingRoot ?? StagingRoot);
-        var log = new List<string>();
-        var next = state;
-
-        foreach (var id in state.PendingDeletes)
+        lock (StateGate)
         {
-            if (!ModManifest.IsValidId(id) || skipId?.Invoke(id) == true)
-                continue;
+            var state = ModsState.Load(stateFile);
 
-            var dir = Path.Combine(modsRoot, id);
+            if (state.PendingDeletes.Count == 0 && state.PendingInstalls.Count == 0)
+                return [];
 
-            if (TryDeleteDirectoryAtomic(dir, out var deleteErr))
+            var stageBase = Path.GetFullPath(stagingRoot ?? StagingRoot);
+            var log = new List<string>();
+            var next = state;
+
+            foreach (var id in state.PendingDeletes)
             {
-                next = next.WithoutMod(id);
-                failedById?.Remove(id);
-                log.Add($"удалён мод {id}");
-            }
-            else
-            {
-                if (failedById is not null)
-                    failedById[id] = deleteErr ?? "файлы заняты";
-                log.Add($"не удалось удалить мод {id} (файлы заняты): {deleteErr}");
-            }
-        }
+                if (!ModManifest.IsValidId(id) || skipId?.Invoke(id) == true)
+                    continue;
 
-        foreach (var (id, pending) in state.PendingInstalls)
-        {
-            if (!ModManifest.IsValidId(id) || skipId?.Invoke(id) == true)
-                continue;
+                var dir = Path.Combine(modsRoot, id);
 
-            void ClearPendingInstall()
-            {
-                var nextPending = new Dictionary<string, PendingModInstall>(next.PendingInstalls, StringComparer.OrdinalIgnoreCase);
-                nextPending.Remove(id);
-                next = next with { PendingInstalls = nextPending };
-            }
-
-            if (string.IsNullOrWhiteSpace(pending.StagedDirectory))
-            {
-                ClearPendingInstall();
-                continue;
-            }
-
-            // Защита от подмены mods.json: путь отложенного обновления обязан лежать строго
-            // внутри stagingRoot и не быть символической ссылкой, иначе чужая папка не трогается.
-            if (!IsSafeStagedPath(pending.StagedDirectory, stageBase))
-            {
-                ClearPendingInstall();
-                log.Add($"отложенное обновление {id} отклонено: путь за пределами временной папки модов");
-                continue;
-            }
-
-            if (!Directory.Exists(pending.StagedDirectory))
-            {
-                ClearPendingInstall();
-                continue;
-            }
-
-            try
-            {
-                var inspected = ModDiscovery.InspectFolder(pending.StagedDirectory, id);
-
-                if (inspected.Problem is not null)
+                if (TryDeleteDirectoryAtomic(dir, out var deleteErr))
                 {
-                    TryDeleteDirectorySafe(pending.StagedDirectory);
+                    next = next.WithoutMod(id);
+                    failedById?.Remove(id);
+                    log.Add($"удалён мод {id}");
+                }
+                else
+                {
+                    if (failedById is not null)
+                        failedById[id] = deleteErr ?? "файлы заняты";
+                    log.Add($"не удалось удалить мод {id} (файлы заняты): {deleteErr}");
+                }
+            }
+
+            foreach (var (id, pending) in state.PendingInstalls)
+            {
+                if (!ModManifest.IsValidId(id) || skipId?.Invoke(id) == true)
+                    continue;
+
+                void ClearPendingInstall()
+                {
+                    var nextPending = new Dictionary<string, PendingModInstall>(next.PendingInstalls, StringComparer.OrdinalIgnoreCase);
+                    nextPending.Remove(id);
+                    next = next with { PendingInstalls = nextPending };
+                }
+
+                if (string.IsNullOrWhiteSpace(pending.StagedDirectory))
+                {
                     ClearPendingInstall();
-                    log.Add($"отложенное обновление {id} пропущено: {inspected.Problem}");
                     continue;
                 }
 
-                Directory.CreateDirectory(modsRoot);
-                var target = Path.Combine(modsRoot, id);
-                ReplacePreservingData(pending.StagedDirectory, target);
-                TryDeleteDirectorySafe(pending.StagedDirectory);
-                ClearPendingInstall();
+                // Защита от подмены mods.json: путь отложенного обновления обязан лежать строго
+                // внутри stagingRoot и не быть символической ссылкой, иначе чужая папка не трогается.
+                if (!IsSafeStagedPath(pending.StagedDirectory, stageBase))
+                {
+                    ClearPendingInstall();
+                    log.Add($"отложенное обновление {id} отклонено: путь за пределами временной папки модов");
+                    continue;
+                }
 
-                // Защита в глубину: неодобренный код/Lua/пресеты/маршруты никогда не включаются молча.
-                bool enableNow = pending.EnableAfterInstall
-                    && (pending.Trust != ModTrust.Unverified || !inspected.RequiresTrustConfirmation);
-                next = next.WithInstalled(id, inspected.IntegritySha256, pending.Trust, enableNow);
-                failedById?.Remove(id);
-                log.Add($"применено обновление мода {id} ({inspected.Manifest?.Version})");
+                if (!Directory.Exists(pending.StagedDirectory))
+                {
+                    ClearPendingInstall();
+                    continue;
+                }
+
+                try
+                {
+                    var inspected = ModDiscovery.InspectFolder(pending.StagedDirectory, id);
+
+                    if (inspected.Problem is not null)
+                    {
+                        TryDeleteDirectorySafe(pending.StagedDirectory);
+                        ClearPendingInstall();
+                        log.Add($"отложенное обновление {id} пропущено: {inspected.Problem}");
+                        continue;
+                    }
+
+                    Directory.CreateDirectory(modsRoot);
+                    var target = Path.Combine(modsRoot, id);
+                    ReplacePreservingData(pending.StagedDirectory, target);
+                    TryDeleteDirectorySafe(pending.StagedDirectory);
+                    ClearPendingInstall();
+
+                    // Защита в глубину: неодобренный код/Lua/пресеты/маршруты никогда не включаются молча.
+                    bool enableNow = pending.EnableAfterInstall
+                        && (pending.Trust != ModTrust.Unverified || !inspected.RequiresTrustConfirmation);
+                    next = next.WithInstalled(id, inspected.IntegritySha256, pending.Trust, enableNow);
+                    failedById?.Remove(id);
+                    log.Add($"применено обновление мода {id} ({inspected.Manifest?.Version})");
+                }
+                catch (Exception ex)
+                {
+                    // При временной блокировке файлов оставляем запись в PendingInstalls,
+                    // чтобы следующий запуск повторил подмену, а не потерял обновление.
+                    if (failedById is not null)
+                        failedById[id] = ex.Message;
+                    log.Add($"ошибка отложенного обновления {id}: {ex.Message}");
+                }
             }
-            catch (Exception ex)
-            {
-                // При временной блокировке файлов оставляем запись в PendingInstalls,
-                // чтобы следующий запуск повторил подмену, а не потерял обновление.
-                if (failedById is not null)
-                    failedById[id] = ex.Message;
-                log.Add($"ошибка отложенного обновления {id}: {ex.Message}");
-            }
+
+            next.Save(stateFile);
+            return log;
         }
-
-        next.Save(stateFile);
-        return log;
     }
 
     private static string? ExtractSafely(

@@ -22,7 +22,7 @@ public static class LogSecrets
 {
     /// <summary>Ссылки прокси целиком: в них ключ стоит до адреса (закрывающие скобки/кавычки вокруг ссылки не съедаются).</summary>
     private static readonly Regex ProxyLink = new(
-        @"\b(?:vless|vmess|trojan|ss|ssr|hysteria2?|hy2|tuic|wireguard|wg|vpn|socks(?:4a?|5h?)?|anytls|naive\+https|molt)://[^\s)\]""'<>]+",
+        @"\b(?:vless|vmess|trojan|ss|ssr|shadowsocks|hysteria2?|hy2|tuic|juicity|wireguard|wg|vpn|socks(?:4a?|5h?)?|anytls|naive\+https|molt)://[^\s)\]""'<>]+",
         RegexOptions.Compiled | RegexOptions.IgnoreCase);
 
     /// <summary>Учётные данные в HTTP(S)-ссылке (user:pass@host) — имя узла сохраняется.</summary>
@@ -56,7 +56,7 @@ public static class LogSecrets
     /// Структура дампа — jc, s3, endpoint, allowed_ip — остаётся: по ней и разбирают.
     /// </remarks>
     private static readonly Regex KeyField = new(
-        @"(""?(?:password|passwd|private_?key|public_?key|pre_?shared_?key|header_?protection_?key|psk|short_id|shortId|uuid|token|gate_?token|(?:server|client)_?priv(?:ate)?(?:_?key)?|reality_?priv(?:ate)?(?:_?key)?|api_?key|auth_?key|secret|auth_str|obfs_password)""?\s*[:=]\s*)(""[^""]*""|[^\s,}\]]+)",
+        @"(""?(?:password|passwd|passphrase|private_?key|public_?key|pre_?shared_?key|header_?protection_?key|secret_?key|access_?key|master_?key|psk|short_id|shortId|uuid|token|gate_?token|(?:server|client)_?priv(?:ate)?(?:_?key)?|reality_?priv(?:ate)?(?:_?key)?|api_?key|auth_?key|secret|auth_str|obfs_password)""?\s*[:=]\s*)(""[^""]*""|[^\s,}\]]+)",
         RegexOptions.Compiled | RegexOptions.IgnoreCase);
 
     /// <summary>Токен авторизации вида <c>Bearer &lt;token&gt;</c> в заголовках и логах.</summary>
@@ -64,9 +64,14 @@ public static class LogSecrets
         @"\b(Bearer\s+)[^\s""',;}\]]+",
         RegexOptions.Compiled | RegexOptions.IgnoreCase);
 
+    /// <summary>Заголовок HTTP Basic-авторизации (<c>Basic &lt;base64&gt;</c>).</summary>
+    private static readonly Regex BasicAuth = new(
+        @"\b(Basic\s+)[A-Za-z0-9+/]{8,}={0,2}\b",
+        RegexOptions.Compiled | RegexOptions.IgnoreCase);
+
     /// <summary>Секреты в аргументах командной строки вида <c>--password secret</c>.</summary>
     private static readonly Regex CliSecretFlag = new(
-        @"(--(?:password|passwd|token|secret|api-key|auth-key|private-key)\s+)(""[^""]*""|[^\s""']+)",
+        @"(--(?:password|passwd|passphrase|token|secret|api-key|auth-key|private-key)\s+)(""[^""]*""|[^\s""']+)",
         RegexOptions.Compiled | RegexOptions.IgnoreCase);
 
     /// <summary>
@@ -80,7 +85,7 @@ public static class LogSecrets
     /// </remarks>
     private static readonly string[] KeyHints =
     [
-        "key", "secret", "pass", "psk", "short", "uuid", "token", "auth", "priv", "bearer",
+        "key", "secret", "pass", "psk", "short", "uuid", "token", "auth", "priv", "bearer", "basic",
     ];
 
     /// <summary>Строка (или кусок журнала) без секретов; где их нет — та же строка.</summary>
@@ -108,6 +113,9 @@ public static class LogSecrets
 
             if (result.Contains("bearer", StringComparison.OrdinalIgnoreCase))
                 result = BearerToken.Replace(result, "$1<скрыто>");
+
+            if (result.Contains("basic", StringComparison.OrdinalIgnoreCase))
+                result = BasicAuth.Replace(result, "$1<скрыто>");
 
             if (result.Contains("--", StringComparison.Ordinal))
                 result = CliSecretFlag.Replace(result, "$1<скрыто>");

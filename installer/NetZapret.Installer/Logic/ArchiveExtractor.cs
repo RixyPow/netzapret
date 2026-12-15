@@ -29,6 +29,8 @@ namespace NetZapret.Installer.Logic
     public static class ArchiveExtractor
     {
         public const string ExecutableName = "NetZapret.exe";
+        private const int MaxEntries = 8192;
+        private const long MaxTotalExtractedBytes = 1024L * 1024 * 1024;
 
         /// <summary>То же множество неприкосновенных личных файлов, что и в UpdateInstaller.Preserved.</summary>
         private static readonly HashSet<string> PreservedFiles = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
@@ -74,7 +76,11 @@ namespace NetZapret.Installer.Logic
 
             var fullTarget = Path.GetFullPath(targetDirectory.Trim())
                 .TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
-            var targetPrefix = fullTarget + Path.DirectorySeparatorChar;
+            if (fullTarget.Length == 2 && fullTarget[1] == ':')
+                fullTarget += Path.DirectorySeparatorChar;
+            var targetPrefix = fullTarget.EndsWith(Path.DirectorySeparatorChar.ToString(), StringComparison.Ordinal)
+                ? fullTarget
+                : fullTarget + Path.DirectorySeparatorChar;
 
             using var archive = ZipFile.OpenRead(zipPath);
 
@@ -116,12 +122,17 @@ namespace NetZapret.Installer.Logic
                 return StringComparer.OrdinalIgnoreCase.Compare(a.Item2, b.Item2);
             });
 
+            if (fileEntries.Count > MaxEntries)
+                throw new InvalidDataException($"Слишком много файлов в архиве ({fileEntries.Count}).");
+
             Directory.CreateDirectory(fullTarget);
 
             int done = 0;
             int total = fileEntries.Count;
             int extracted = 0;
             int preserved = 0;
+            long totalExtractedBytes = 0;
+            var copyBuffer = new byte[64 * 1024];
 
             foreach (var item in fileEntries)
             {
@@ -136,11 +147,14 @@ namespace NetZapret.Installer.Logic
                 if (!destPath.StartsWith(targetPrefix, StringComparison.OrdinalIgnoreCase))
                     throw new InvalidDataException($"Архив содержит небезопасный путь: {entry.FullName}");
 
-                if (ShouldPreserveExisting(relPath) && File.Exists(destPath))
+                // Канонический относительный путь после Path.GetFullPath — исключает обход вроде config/../config/netzapret.json.
+                var canonicalRel = destPath.Substring(targetPrefix.Length).Replace(Path.DirectorySeparatorChar, '/');
+
+                if (ShouldPreserveExisting(canonicalRel) && File.Exists(destPath))
                 {
                     preserved++;
                     done++;
-                    Report(progress, done, total, relPath);
+                    Report(progress, done, total, canonicalRel);
                     continue;
                 }
 
@@ -152,7 +166,18 @@ namespace NetZapret.Installer.Logic
                 {
                     using var src = entry.Open();
                     using var dst = new FileStream(destPath, FileMode.Create, FileAccess.Write, FileShare.None);
-                    src.CopyTo(dst);
+                    int read;
+                    while ((read = src.Read(copyBuffer, 0, copyBuffer.Length)) > 0)
+                    {
+                        totalExtractedBytes += read;
+                        if (totalExtractedBytes > MaxTotalExtractedBytes)
+                            throw new InvalidDataException("Размер распакованного архива превышает допустимый предел (1 ГБ).");
+                        dst.Write(copyBuffer, 0, read);
+                    }
+                }
+                catch (InvalidDataException)
+                {
+                    throw;
                 }
                 catch (IOException ex)
                 {

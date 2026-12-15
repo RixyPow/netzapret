@@ -136,6 +136,9 @@ namespace NetZapret.Installer
 
         private static void OpenUrl(string url)
         {
+            if (!ReleaseResolver.IsHttpsUrl(url))
+                return;
+
             try
             {
                 Process.Start(new ProcessStartInfo(url) { UseShellExecute = true });

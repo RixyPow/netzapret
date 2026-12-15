@@ -248,8 +248,13 @@ public static class ModDiscovery
         "--uid",
         "--gid",
         "--user",
+        "--writable",
         "--writeable",
         "--chroot",
+        "--chdir",
+        "--wf-save",
+        "--hostlist-auto",
+        "--hostlist-auto-debug",
     ];
 
     /// <summary>Проверяет, является ли файл или папка символической ссылкой / NTFS junction.</summary>
@@ -269,13 +274,17 @@ public static class ModDiscovery
     }
 
     /// <summary>
-    /// Проверяет файл пресета на ключи <c>winws2</c>, позволяющие писать произвольные файлы
-    /// или менять учётную запись/демонизацию от имени администратора.
+    /// Проверяет файл пресета на ключи <c>winws2</c>, позволяющие писать произвольные файлы,
+    /// выполнять встроенный Lua-код, подключать внешние файлы аргументов или менять учётную запись.
     /// </summary>
     public static string? FindDangerousWinwsFlag(string presetPath)
     {
-        if (!File.Exists(presetPath) || IsReparsePoint(presetPath))
+        if (!File.Exists(presetPath))
             return null;
+
+        // Символическая ссылка на файл пресета — отказ по умолчанию (fail-closed).
+        if (IsReparsePoint(presetPath))
+            return "<reparse-point>";
 
         try
         {
@@ -288,7 +297,18 @@ public static class ModDiscovery
 
                 foreach (var token in line.Split([' ', '\t'], StringSplitOptions.RemoveEmptyEntries))
                 {
-                    var key = token.Split('=', 2)[0];
+                    if (token.StartsWith('@') || token.StartsWith('$'))
+                        return token[..1] + "<file>";
+
+                    var parts = token.Split('=', 2);
+                    var key = parts[0];
+
+                    // Встроенный Lua-код (--lua-init=<code> без @файла) запрещён в пресетах модов.
+                    if (string.Equals(key, "--lua-init", StringComparison.OrdinalIgnoreCase)
+                        && (parts.Length < 2 || !parts[1].TrimStart('"').StartsWith('@')))
+                    {
+                        return "--lua-init";
+                    }
 
                     foreach (var forbidden in DangerousWinwsFlags)
                     {

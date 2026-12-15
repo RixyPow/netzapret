@@ -61,9 +61,11 @@ public sealed class SubscriptionClient : IDisposable
         _memory = memoryPath ?? AgentMemory.DefaultPath;
 
         _ownsClient = http is null;
-        _http = http ?? new HttpClient(new HttpClientHandler
+        _http = http ?? new HttpClient(new SocketsHttpHandler
         {
             AutomaticDecompression = DecompressionMethods.All,
+            AllowAutoRedirect = false,
+            PooledConnectionLifetime = TimeSpan.FromMinutes(2),
         }) { Timeout = DefaultTimeout };
 
         // Имя — на каждый запрос, а не в заголовки клиента: при отказе
@@ -125,6 +127,58 @@ public sealed class SubscriptionClient : IDisposable
         !cancellationToken.IsCancellationRequested
         && ex is TaskCanceledException or HttpRequestException { StatusCode: null };
 
+    /// <summary>
+    /// Выполняет GET-запрос подписки с ручным проходом редиректов (до 5 шагов),
+    /// запрещая понижение HTTPS → HTTP (иначе ссылка-токен и заголовки устройства ушли бы открыто).
+    /// </summary>
+    private static async Task<HttpResponseMessage> SendPreservingHttpsAsync(
+        HttpClient http,
+        Uri initialUri,
+        string agent,
+        CancellationToken cancellationToken)
+    {
+        var current = initialUri;
+        bool startedHttps = string.Equals(initialUri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase);
+
+        for (int hop = 0; hop <= 5; hop++)
+        {
+            using var request = new HttpRequestMessage(HttpMethod.Get, current);
+
+            if (!request.Headers.UserAgent.TryParseAdd(agent))
+                request.Headers.TryAddWithoutValidation("User-Agent", agent);
+
+            // Номер устройства — на каждый запрос: заранее не узнать, какая
+            // панель с привязкой к устройству, а лишний заголовок обычной
+            // панели ничего не стоит (DeviceIdentity).
+            foreach (var (name, value) in DeviceIdentity.Headers())
+                request.Headers.TryAddWithoutValidation(name, value);
+
+            var response = await http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken).ConfigureAwait(false);
+
+            if (response.StatusCode is HttpStatusCode.MovedPermanently or HttpStatusCode.Found
+                    or HttpStatusCode.SeeOther or HttpStatusCode.TemporaryRedirect or HttpStatusCode.PermanentRedirect
+                && response.Headers.Location is { } location
+                && hop < 5)
+            {
+                var next = location.IsAbsoluteUri ? location : new Uri(current, location);
+
+                if (startedHttps && !string.Equals(next.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase))
+                {
+                    response.Dispose();
+                    throw new HttpRequestException("Перенаправление подписки на небезопасный HTTP отклонено.");
+                }
+
+                response.Dispose();
+                current = next;
+                continue;
+            }
+
+            return response;
+        }
+
+        throw new HttpRequestException("Слишком много перенаправлений панели подписки.");
+    }
+
     private async Task<SubscriptionInfo> FetchWithAsync(HttpClient http, Uri target, CancellationToken cancellationToken)
     {
         HttpResponseMessage? response = null;
@@ -151,18 +205,7 @@ public sealed class SubscriptionClient : IDisposable
 
                 response?.Dispose();
 
-                using var request = new HttpRequestMessage(HttpMethod.Get, target);
-
-                if (!request.Headers.UserAgent.TryParseAdd(agent))
-                    request.Headers.TryAddWithoutValidation("User-Agent", agent);
-
-                // Номер устройства — на каждый запрос: заранее не узнать, какая
-                // панель с привязкой к устройству, а лишний заголовок обычной
-                // панели ничего не стоит (DeviceIdentity).
-                foreach (var (name, value) in DeviceIdentity.Headers())
-                    request.Headers.TryAddWithoutValidation(name, value);
-
-                response = await http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken).ConfigureAwait(false);
+                response = await SendPreservingHttpsAsync(http, target, agent, cancellationToken).ConfigureAwait(false);
 
                 // Отказ «такого нет» или «не для тебя» — пробуем другое имя;
                 // сбой самой панели (5xx) другим именем не лечится.
@@ -174,12 +217,12 @@ public sealed class SubscriptionClient : IDisposable
                 var info = await ParseAsync(response, cancellationToken).ConfigureAwait(false);
 
                 // Панель ответила «200», но пустым/неразбираемым телом без серверов (например,
-                // HTML-страница на незнакомый User-Agent — обсуждение №80) или заглушкой
+                // HTML-страница или пустое тело на незнакомый User-Agent — обсуждение №80) или заглушкой
                 // (список на один адрес без шифрования: замер 28.09, Trust — под sing-box
                 // 48 «серверов» на convert-flow.net:443 без TLS, под Happ — 123 настоящих
                 // с Reality). Пробуем следующий User-Agent, сохраняя первый ответ на случай,
                 // если лучше ничего не вернётся.
-                if (((info.Servers.Count == 0 && info.Errors.Count > 0) || LooksLikeStub(info)) && i < agents.Length - 1)
+                if ((info.Servers.Count == 0 || LooksLikeStub(info)) && i < agents.Length - 1)
                 {
                     stub ??= (info, LastBody ?? string.Empty, agent);
                     continue;

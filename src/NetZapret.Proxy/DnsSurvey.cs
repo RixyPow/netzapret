@@ -1,3 +1,4 @@
+using System.Buffers.Binary;
 using System.Diagnostics;
 using System.Net;
 using System.Net.NetworkInformation;
@@ -324,8 +325,14 @@ public static class DnsSurvey
     /// Свои — в конце: встроенный с тем же адресом DoH находится первым,
     /// и выбор, записанный до появления своего, читается как прежде.
     /// </remarks>
-    public static IReadOnlyList<DnsProvider> All =>
-        [.. Providers.Select(p => DnsProviderAddresses.Apply(p)), .. CustomDns.Load()];
+    public static IReadOnlyList<DnsProvider> All
+    {
+        get
+        {
+            var learned = DnsProviderAddresses.Load();
+            return [.. Providers.Select(p => DnsProviderAddresses.Apply(p, learned)), .. CustomDns.Load()];
+        }
+    }
 
     /// <summary>Провайдер по адресу DoH из настроек; <c>null</c> — не наш.</summary>
     /// <remarks>
@@ -409,6 +416,7 @@ public static class DnsSurvey
         Bind(socket, nic);
 
         var query = DnsWire.Query(name, type);
+        var txId = BinaryPrimitives.ReadUInt16BigEndian(query);
         var buffer = new byte[4096];
         var watch = Stopwatch.StartNew();
 
@@ -417,9 +425,24 @@ public static class DnsSurvey
             var endpoint = new IPEndPoint(address, port);
             await socket.SendToAsync(query, SocketFlags.None, endpoint, limit.Token).ConfigureAwait(false);
             var any = address.AddressFamily == AddressFamily.InterNetworkV6 ? IPAddress.IPv6Any : IPAddress.Any;
-            var received = await socket.ReceiveFromAsync(buffer, SocketFlags.None, new IPEndPoint(any, 0), limit.Token).ConfigureAwait(false);
 
-            return (DnsWire.Parse(buffer.AsSpan(0, received.ReceivedBytes)), watch.Elapsed.TotalMilliseconds, string.Empty);
+            // Сверяем источник пакета и TxID: случайные или подброшенные UDP-ответы с другого адреса/ID отбрасываются.
+            for (int tries = 0; tries < 4; tries++)
+            {
+                var received = await socket.ReceiveFromAsync(buffer, SocketFlags.None, new IPEndPoint(any, 0), limit.Token).ConfigureAwait(false);
+                if (received.RemoteEndPoint is not IPEndPoint src
+                    || !src.Address.Equals(address)
+                    || src.Port != port)
+                {
+                    continue;
+                }
+
+                var parsed = DnsWire.Parse(buffer.AsSpan(0, received.ReceivedBytes), txId);
+                if (parsed is not null)
+                    return (parsed, watch.Elapsed.TotalMilliseconds, string.Empty);
+            }
+
+            return (null, 0, "TIMEOUT");
         }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
         {
@@ -459,6 +482,7 @@ public static class DnsSurvey
             await socket.ConnectAsync(new IPEndPoint(address, port), limit.Token).ConfigureAwait(false);
 
             var query = DnsWire.Query(name, type);
+            var txId = BinaryPrimitives.ReadUInt16BigEndian(query);
             var framed = new byte[query.Length + 2];
             framed[0] = (byte)(query.Length >> 8);
             framed[1] = (byte)query.Length;
@@ -472,7 +496,7 @@ public static class DnsSurvey
             var body = new byte[(head[0] << 8) | head[1]];
             await ReceiveExactlyAsync(socket, body, limit.Token).ConfigureAwait(false);
 
-            return DnsWire.Parse(body);
+            return DnsWire.Parse(body, txId);
         }
         catch (Exception) when (!cancellationToken.IsCancellationRequested)
         {
@@ -604,6 +628,7 @@ public static class DnsSurvey
             for (int i = 0; i < Tries; i++)
             {
                 var query = DnsWire.Query(DnsProbeName, DnsWire.TypeA);
+                var txId = BinaryPrimitives.ReadUInt16BigEndian(query);
                 var framed = new byte[query.Length + 2];
                 framed[0] = (byte)(query.Length >> 8);
                 framed[1] = (byte)query.Length;
@@ -623,7 +648,7 @@ public static class DnsSurvey
                     var body = new byte[(head[0] << 8) | head[1]];
                     await stream.ReadExactlyAsync(body, limit.Token);
 
-                    if (DnsWire.Parse(body) is not null)
+                    if (DnsWire.Parse(body, txId) is not null)
                         best = Math.Min(best ?? double.MaxValue, watch.Elapsed.TotalMilliseconds);
                 }
                 catch (Exception) when (!cancellationToken.IsCancellationRequested)
@@ -648,6 +673,7 @@ public static class DnsSurvey
     internal static HttpClient DohClient(string address, int? nic, TimeSpan? timeout = null) =>
         new(new SocketsHttpHandler
         {
+            AllowAutoRedirect = false,
             ConnectTimeout = timeout ?? Timeout,
             ConnectCallback = async (context, cancellationToken) =>
             {
@@ -670,6 +696,7 @@ public static class DnsSurvey
         })
         {
             Timeout = timeout ?? Timeout,
+            MaxResponseContentBufferSize = 64 * 1024,
             DefaultRequestVersion = HttpVersion.Version20,
             DefaultVersionPolicy = HttpVersionPolicy.RequestVersionOrLower,
         };
@@ -855,6 +882,7 @@ public static class DnsSurvey
         private readonly object _clientsLock = new();
         private readonly Dictionary<string, HttpClient> _clients = new(StringComparer.Ordinal);
         private readonly System.Collections.Concurrent.ConcurrentDictionary<IPAddress, Task<string?>> _networks = new();
+        private readonly CancellationTokenSource _sessionCts = new();
 
         public HttpClient ClientFor(string address)
         {
@@ -867,11 +895,24 @@ public static class DnsSurvey
             }
         }
 
-        public Task<string?> NetworkOfAsync(IPAddress address, CancellationToken cancellationToken) =>
-            _networks.GetOrAdd(address, ip => LookupNetworkUncachedAsync(ip, nic, this, cancellationToken));
+        public async Task<string?> NetworkOfAsync(IPAddress address, CancellationToken cancellationToken)
+        {
+            var task = _networks.GetOrAdd(address, ip => LookupNetworkUncachedAsync(ip, nic, this, _sessionCts.Token));
+            try
+            {
+                return await task.WaitAsync(cancellationToken).ConfigureAwait(false);
+            }
+            catch (Exception)
+            {
+                if (task.IsFaulted || task.IsCanceled)
+                    _networks.TryRemove(KeyValuePair.Create(address, task));
+                throw;
+            }
+        }
 
         public void Dispose()
         {
+            _sessionCts.Cancel();
             lock (_clientsLock)
             {
                 foreach (var client in _clients.Values)
@@ -879,6 +920,7 @@ public static class DnsSurvey
 
                 _clients.Clear();
             }
+            _sessionCts.Dispose();
         }
     }
 
@@ -1065,15 +1107,17 @@ public static class DnsSurvey
                     && !string.Equals(network, own, StringComparison.OrdinalIgnoreCase);
             }
 
-            // Подмена: те же закрытые имена, что у честного, — у этого по UDP.
+            // Подмена: те же закрытые имена, что у честного, — параллельно по UDP.
+            var probeTasks = SpoofProbes
+                .Select(async name => (Name: name, Result: await UdpAsync(server, name, DnsWire.TypeA, nic, cancellationToken).ConfigureAwait(false)))
+                .ToArray();
+            var probed = await Task.WhenAll(probeTasks).ConfigureAwait(false);
+
             var answers = new Dictionary<string, IReadOnlyList<IPAddress>>();
-
-            foreach (var name in SpoofProbes)
+            foreach (var (name, res) in probed)
             {
-                var (answer, _, _) = await UdpAsync(server, name, DnsWire.TypeA, nic, cancellationToken).ConfigureAwait(false);
-
-                if (answer is not null)
-                    answers[name] = answer.Addresses;
+                if (res.Answer is not null)
+                    answers[name] = res.Answer.Addresses;
             }
 
             var shared = answers.Values
@@ -1156,26 +1200,32 @@ public static class DnsSurvey
 
             try
             {
-                bool any = false;
+                if (SpoofProbes.Count == 0)
+                    return result;
 
-                foreach (var name in SpoofProbes)
+                // Первый запрос подтверждает, что этот эталон отвечает; остальные 4 идут параллельно по тому же HTTP/2.
+                var firstName = SpoofProbes[0];
+                var first = await DohQueryAsync(http, resolver.TlsName, resolver.DohPath, firstName, DnsWire.TypeA, cancellationToken).ConfigureAwait(false);
+                if (first is null)
+                    continue;
+
+                result[firstName] = first.Addresses;
+
+                if (SpoofProbes.Count > 1)
                 {
-                    var answer = await DohQueryAsync(http, resolver.TlsName, resolver.DohPath, name, DnsWire.TypeA, cancellationToken).ConfigureAwait(false);
+                    var restTasks = SpoofProbes
+                        .Skip(1)
+                        .Select(async name => (Name: name, Answer: await DohQueryAsync(http, resolver.TlsName, resolver.DohPath, name, DnsWire.TypeA, cancellationToken).ConfigureAwait(false)))
+                        .ToArray();
 
-                    if (answer is not null)
+                    foreach (var (name, answer) in await Task.WhenAll(restTasks).ConfigureAwait(false))
                     {
-                        result[name] = answer.Addresses;
-                        any = true;
-                    }
-                    else if (!any)
-                    {
-                        // Первый же вопрос к эталону не прошёл — идём к следующему эталону.
-                        break;
+                        if (answer is not null)
+                            result[name] = answer.Addresses;
                     }
                 }
 
-                if (any)
-                    return result;
+                return result;
             }
             finally
             {

@@ -595,17 +595,25 @@ public static class MihomoConfigParser
             : null;
 
     /// <summary>Разворачивает YAML-слияние <c>&lt;&lt;: *anchor</c>, если оно есть в записи.</summary>
+    private static Dictionary<string, YamlNode> Flatten(YamlMappingNode node)
+    {
+        int budget = 256;
+        return Flatten(node, new HashSet<YamlNode>(ReferenceEqualityComparer.Instance), 0, ref budget);
+    }
+
     private static Dictionary<string, YamlNode> Flatten(
         YamlMappingNode node,
-        HashSet<YamlNode>? visited = null,
-        int depth = 0)
+        HashSet<YamlNode> visited,
+        int depth,
+        ref int budget)
     {
         var result = new Dictionary<string, YamlNode>(StringComparer.OrdinalIgnoreCase);
 
-        // Защита от циклических и чрезмерно глубоких YAML-якорей (&a { <<: *a }).
-        visited ??= new HashSet<YamlNode>(ReferenceEqualityComparer.Instance);
-        if (depth > 16 || !visited.Add(node))
+        // Защита от циклов и экспоненциального раздувания DAG-якорей («billion laughs»).
+        if (depth > 16 || budget <= 0 || !visited.Add(node))
             return result;
+
+        budget--;
 
         try
         {
@@ -613,14 +621,17 @@ public static class MihomoConfigParser
             {
                 if (merged is YamlMappingNode single)
                 {
-                    foreach (var kv in Flatten(single, visited, depth + 1))
+                    foreach (var kv in Flatten(single, visited, depth + 1, ref budget))
                         result[kv.Key] = kv.Value;
                 }
                 else if (merged is YamlSequenceNode seq)
                 {
                     foreach (var child in seq.Children.OfType<YamlMappingNode>())
                     {
-                        foreach (var kv in Flatten(child, visited, depth + 1))
+                        if (budget <= 0)
+                            break;
+
+                        foreach (var kv in Flatten(child, visited, depth + 1, ref budget))
                             result[kv.Key] = kv.Value;
                     }
                 }

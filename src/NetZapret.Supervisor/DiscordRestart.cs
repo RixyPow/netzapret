@@ -98,7 +98,11 @@ public static class DiscordRestart
     {
         try
         {
-            var explorer = new ProcessStartInfo("explorer.exe");
+            var winDir = Environment.GetFolderPath(Environment.SpecialFolder.Windows);
+            var explorerExe = string.IsNullOrWhiteSpace(winDir)
+                ? "explorer.exe"
+                : Path.Combine(winDir, "explorer.exe");
+            var explorer = new ProcessStartInfo(explorerExe);
             explorer.ArgumentList.Add(exePath);
             using var started = Process.Start(explorer);
             if (started is not null)

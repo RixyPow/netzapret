@@ -633,10 +633,24 @@ public static class WinwsCommandLine
 
             try
             {
-                var parent = Path.GetDirectoryName(Path.GetFullPath(Path.Combine(zapretRoot, dir)));
+                var rootFull = Path.GetFullPath(zapretRoot);
+                var rootPrefix = rootFull.EndsWith(Path.DirectorySeparatorChar)
+                    ? rootFull
+                    : rootFull + Path.DirectorySeparatorChar;
+                var targetFull = Path.GetFullPath(Path.Combine(rootFull, dir));
 
-                if (!string.IsNullOrEmpty(parent))
+                // Не даём произвольному пресету создавать каталоги за пределами корня zapret.
+                if (!targetFull.StartsWith(rootPrefix, StringComparison.OrdinalIgnoreCase))
+                    continue;
+
+                var parent = Path.GetDirectoryName(targetFull);
+
+                if (!string.IsNullOrEmpty(parent)
+                    && (string.Equals(parent, rootFull, StringComparison.OrdinalIgnoreCase)
+                        || parent.StartsWith(rootPrefix, StringComparison.OrdinalIgnoreCase)))
+                {
                     Directory.CreateDirectory(parent);
+                }
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
             {

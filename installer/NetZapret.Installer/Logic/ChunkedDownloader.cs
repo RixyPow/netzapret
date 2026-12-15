@@ -65,6 +65,8 @@ namespace NetZapret.Installer.Logic
         public static long ChunkSize { get; set; } = 4L * 1024 * 1024;
         public static TimeSpan ReadStallTimeout { get; set; } = TimeSpan.FromSeconds(25);
         public static int MaxRetries { get; set; } = 4;
+        public const long MaxArchiveBytes = 512L * 1024 * 1024;
+        private const int MaxRedirects = 5;
 
         private const int ReadBufferSize = 64 * 1024;
 
@@ -139,6 +141,9 @@ namespace NetZapret.Installer.Logic
 
                 var probe = await ProbeRangeAsync(http, url, cancellationToken).ConfigureAwait(false);
                 long totalSize = probe.TotalSize > 0 ? probe.TotalSize : expectedSize;
+                if (totalSize > MaxArchiveBytes)
+                    throw new InvalidDataException($"Размер архива ({totalSize} Б) превышает допустимый предел.");
+
                 var effectiveUrl = probe.FinalUrl ?? url;
 
                 if (probe.SupportsRange && totalSize >= ParallelMinSize && ParallelConnections > 1)
@@ -206,16 +211,13 @@ namespace NetZapret.Installer.Logic
         {
             try
             {
-                using var req = new HttpRequestMessage(HttpMethod.Get, url);
-                req.Version = HttpVersion.Version11;
-                req.Headers.Range = new RangeHeaderValue(0, 0);
-
                 using var cts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
                 cts.CancelAfter(ReadStallTimeout);
 
-                using var resp = await http.SendAsync(
-                    req,
-                    HttpCompletionOption.ResponseHeadersRead,
+                using var resp = await SendPreservingSchemeAsync(
+                    http,
+                    url,
+                    range: new RangeHeaderValue(0, 0),
                     cts.Token).ConfigureAwait(false);
 
                 var finalUrl = resp.RequestMessage?.RequestUri?.AbsoluteUri;
@@ -241,6 +243,10 @@ namespace NetZapret.Installer.Logic
                 };
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch (InvalidDataException)
             {
                 throw;
             }
@@ -307,17 +313,14 @@ namespace NetZapret.Installer.Logic
                         try
                         {
                             var targetUrl = Volatile.Read(ref currentUrl);
-                            using var req = new HttpRequestMessage(HttpMethod.Get, targetUrl);
-                            req.Version = HttpVersion.Version11;
-                            req.Headers.Range = new RangeHeaderValue(chunk.Current, chunk.End);
-
                             HttpResponseMessage? resp = null;
                             try
                             {
                                 using var headerTimeout = CreateStallRegistration(null, failCts.Token);
-                                resp = await http.SendAsync(
-                                    req,
-                                    HttpCompletionOption.ResponseHeadersRead,
+                                resp = await SendPreservingSchemeAsync(
+                                    http,
+                                    targetUrl,
+                                    range: new RangeHeaderValue(chunk.Current, chunk.End),
                                     headerTimeout.Token).ConfigureAwait(false);
 
                                 // Подписанная ссылка GitHub Azure/S3 могла протухнуть — обновляем через исходный URL.
@@ -330,6 +333,9 @@ namespace NetZapret.Installer.Logic
 
                                 if (resp.StatusCode != HttpStatusCode.PartialContent)
                                     throw new HttpRequestException($"Сервер вернул HTTP {(int)resp.StatusCode} вместо 206 Partial Content.");
+
+                                if (resp.Content.Headers.ContentRange?.From is long rangeFrom && rangeFrom != chunk.Current)
+                                    throw new IOException($"Сервер вернул неожиданный диапазон начиная с {rangeFrom} вместо {chunk.Current}.");
 
                                 var resolved = resp.RequestMessage?.RequestUri?.AbsoluteUri;
                                 if (!string.IsNullOrEmpty(resolved))
@@ -377,6 +383,12 @@ namespace NetZapret.Installer.Logic
                         }
                         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
                         {
+                            throw;
+                        }
+                        catch (InvalidDataException ex)
+                        {
+                            Interlocked.CompareExchange(ref firstError, ex, null);
+                            failCts.Cancel();
                             throw;
                         }
                         catch (Exception ex)
@@ -443,17 +455,18 @@ namespace NetZapret.Installer.Logic
                 HttpResponseMessage? resp = null;
                 try
                 {
-                    using var req = new HttpRequestMessage(HttpMethod.Get, url);
-                    req.Version = HttpVersion.Version11;
-
                     using var headerTimeout = CreateStallRegistration(null, cancellationToken);
-                    resp = await http.SendAsync(
-                        req,
-                        HttpCompletionOption.ResponseHeadersRead,
+                    resp = await SendPreservingSchemeAsync(
+                        http,
+                        url,
+                        range: null,
                         headerTimeout.Token).ConfigureAwait(false);
 
                     resp.EnsureSuccessStatusCode();
                     long total = resp.Content.Headers.ContentLength ?? expectedSize;
+                    if (total > MaxArchiveBytes)
+                        throw new InvalidDataException($"Размер архива ({total} Б) превышает допустимый предел.");
+
                     long downloaded = 0;
                     var reportWatch = Stopwatch.StartNew();
                     long lastReportMs = 0;
@@ -473,8 +486,11 @@ namespace NetZapret.Installer.Logic
                         if (read <= 0)
                             break;
 
-                        await fs.WriteAsync(buffer, 0, read, cancellationToken).ConfigureAwait(false);
                         downloaded += read;
+                        if (downloaded > MaxArchiveBytes)
+                            throw new InvalidDataException("Размер скачиваемого архива превышает допустимый предел.");
+
+                        await fs.WriteAsync(buffer, 0, read, cancellationToken).ConfigureAwait(false);
 
                         long nowMs = reportWatch.ElapsedMilliseconds;
                         if (nowMs - lastReportMs >= 100)
@@ -505,6 +521,10 @@ namespace NetZapret.Installer.Logic
                     return;
                 }
                 catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+                {
+                    throw;
+                }
+                catch (InvalidDataException)
                 {
                     throw;
                 }
@@ -573,11 +593,64 @@ namespace NetZapret.Installer.Logic
             return BitConverter.ToString(sha.Hash!).Replace("-", string.Empty).ToLowerInvariant();
         }
 
+        private static async Task<HttpResponseMessage> SendPreservingSchemeAsync(
+            HttpClient http,
+            string url,
+            RangeHeaderValue? range,
+            CancellationToken cancellationToken)
+        {
+            var current = new Uri(url, UriKind.Absolute);
+            bool requireHttps = current.Scheme == Uri.UriSchemeHttps;
+
+            for (int hop = 0; ; hop++)
+            {
+                using var req = new HttpRequestMessage(HttpMethod.Get, current);
+                req.Version = HttpVersion.Version11;
+                if (range != null)
+                    req.Headers.Range = range;
+
+                var resp = await http.SendAsync(
+                    req,
+                    HttpCompletionOption.ResponseHeadersRead,
+                    cancellationToken).ConfigureAwait(false);
+
+                int code = (int)resp.StatusCode;
+                if ((code == 301 || code == 302 || code == 303 || code == 307 || code == 308)
+                    && resp.Headers.Location != null)
+                {
+                    if (hop >= MaxRedirects)
+                    {
+                        resp.Dispose();
+                        throw new InvalidDataException("Слишком много перенаправлений при скачивании архива.");
+                    }
+
+                    var next = resp.Headers.Location.IsAbsoluteUri
+                        ? resp.Headers.Location
+                        : new Uri(current, resp.Headers.Location);
+                    resp.Dispose();
+
+                    if (requireHttps && next.Scheme != Uri.UriSchemeHttps)
+                        throw new InvalidDataException("Перенаправление с HTTPS на HTTP запрещено.");
+
+                    if (next.Scheme != Uri.UriSchemeHttps && next.Scheme != Uri.UriSchemeHttp)
+                        throw new InvalidDataException("Перенаправление на небезопасную схему запрещено.");
+
+                    if (next.Scheme == Uri.UriSchemeHttps)
+                        requireHttps = true;
+
+                    current = next;
+                    continue;
+                }
+
+                return resp;
+            }
+        }
+
         private static HttpClient CreateDownloadClient()
         {
             var handler = new HttpClientHandler
             {
-                AllowAutoRedirect = true,
+                AllowAutoRedirect = false,
                 AutomaticDecompression = DecompressionMethods.None,
             };
 

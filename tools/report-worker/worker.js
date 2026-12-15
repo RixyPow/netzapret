@@ -155,6 +155,10 @@ export default {
         if (!sendMsg.ok) {
           return json({ ok: true, id: ticketId, warning: "Полное описание не доставлено отдельным сообщением." }, 200);
         }
+        const msgBody = await sendMsg.json().catch(() => null);
+        if (!msgBody || msgBody.ok !== true) {
+          return json({ ok: true, id: ticketId, warning: "Полное описание не доставлено отдельным сообщением." }, 200);
+        }
       } catch {
         return json({ ok: true, id: ticketId, warning: "Полное описание не доставлено отдельным сообщением." }, 200);
       }

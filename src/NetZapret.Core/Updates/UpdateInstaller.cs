@@ -192,6 +192,7 @@ public static class UpdateInstaller
 
         if (release.ArchiveSize > 0 && actual != release.ArchiveSize)
         {
+            TryDeleteArchive(archive);
             throw new InvalidOperationException(
                 $"Скачано {actual} Б вместо обещанных {release.ArchiveSize} Б — закачка оборвалась.");
         }
@@ -202,6 +203,7 @@ public static class UpdateInstaller
         // без повторного чтения ~110 МБ с диска и без гонки с проверкой антивируса.
         if (release.ArchiveSha256 is { } expected && !string.Equals(actualSha, expected, StringComparison.OrdinalIgnoreCase))
         {
+            TryDeleteArchive(archive);
             throw new InvalidOperationException(
                 "Скачанный архив не совпал с отпечатком выпуска на GitHub (SHA-256): он испорчен в дороге или подменён. Обновление отменено.");
         }
@@ -443,7 +445,7 @@ public static class UpdateInstaller
         {
             try
             {
-                ZipFile.ExtractToDirectory(archive, unpacked);
+                ExtractZipSafely(archive, unpacked, cancellationToken);
                 break;
             }
             // Сам отказ «занят» — уже повод ждать: держатель мог отпустить файл
@@ -484,6 +486,79 @@ public static class UpdateInstaller
             && Directory.GetFiles(unpacked).Length == 0
                 ? Directory.GetDirectories(unpacked)[0]
                 : unpacked;
+    }
+
+    /// <summary>Предел числа записей и распакованного объёма архива обновления (защита от zip-бомбы).</summary>
+    private const int MaxArchiveEntries = 8192;
+    private const long MaxExtractedBytes = 1024L * 1024 * 1024;
+
+    private static void ExtractZipSafely(string archivePath, string destinationDirectory, CancellationToken cancellationToken)
+    {
+        var fullRoot = Path.GetFullPath(destinationDirectory);
+        var rootPrefix = fullRoot.EndsWith(Path.DirectorySeparatorChar)
+            ? fullRoot
+            : fullRoot + Path.DirectorySeparatorChar;
+        Directory.CreateDirectory(fullRoot);
+
+        using var zip = ZipFile.OpenRead(archivePath);
+        if (zip.Entries.Count > MaxArchiveEntries)
+            throw new InvalidOperationException($"В архиве слишком много файлов ({zip.Entries.Count}).");
+
+        long totalBytes = 0;
+        var buffer = new byte[81920];
+
+        foreach (var entry in zip.Entries)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+
+            if (string.IsNullOrEmpty(entry.FullName))
+                continue;
+
+            var normalized = entry.FullName.Replace('/', Path.DirectorySeparatorChar);
+            var destPath = Path.GetFullPath(Path.Combine(fullRoot, normalized));
+
+            if (!destPath.StartsWith(rootPrefix, StringComparison.OrdinalIgnoreCase)
+                && !string.Equals(destPath, fullRoot, StringComparison.OrdinalIgnoreCase))
+            {
+                throw new InvalidOperationException($"Небезопасный путь внутри архива: {entry.FullName}.");
+            }
+
+            if (entry.FullName.EndsWith('/') || entry.FullName.EndsWith('\\'))
+            {
+                Directory.CreateDirectory(destPath);
+                continue;
+            }
+
+            var parent = Path.GetDirectoryName(destPath);
+            if (!string.IsNullOrEmpty(parent))
+                Directory.CreateDirectory(parent);
+
+            using var src = entry.Open();
+            using var dst = File.Create(destPath);
+
+            int read;
+            while ((read = src.Read(buffer, 0, buffer.Length)) > 0)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                totalBytes += read;
+                if (totalBytes > MaxExtractedBytes)
+                    throw new InvalidOperationException("Распакованный архив превышает допустимый размер.");
+
+                dst.Write(buffer, 0, read);
+            }
+        }
+    }
+
+    private static void TryDeleteArchive(string path)
+    {
+        try
+        {
+            if (File.Exists(path))
+                File.Delete(path);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+        }
     }
 
     /// <summary>ERROR_SHARING_VIOLATION и ERROR_LOCK_VIOLATION: файл занят другим процессом.</summary>
@@ -660,7 +735,7 @@ public static class UpdateInstaller
         lines.Add("echo.");
         lines.Add("echo Update failed: some files could not be replaced.");
         lines.Add("echo Files copied before the error are new already, the rest are old.");
-        lines.Add("echo Details: %LOG%");
+        lines.Add("echo Details: \"%LOG%\"");
         lines.Add("echo NetZapret starts again. Restart Windows and update once more.");
         lines.Add("start \"\" \"%TARGET%\\%LAUNCH%\"");
         lines.Add("pause");

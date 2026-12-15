@@ -58,24 +58,31 @@ internal static partial class PageAssets
         var styles = new List<string>();
         var seen = new HashSet<string>(StringComparer.Ordinal);
 
-        foreach (Match m in ScriptSrc().Matches(html))
-            Add(host, m.Groups[1].Value, scripts, seen);
-
-        foreach (Match m in LinkTag().Matches(html))
+        try
         {
-            var tag = m.Value;
-            var href = Href().Match(tag);
+            foreach (Match m in ScriptSrc().Matches(html))
+                Add(host, m.Groups[1].Value, scripts, seen);
 
-            if (!href.Success)
-                continue;
+            foreach (Match m in LinkTag().Matches(html))
+            {
+                var tag = m.Value;
+                var href = Href().Match(tag);
 
-            // Предзагрузка модуля — тоже скрипт: так грузят сборку SvelteKit
-            // и Vite, у 7tv.app в разметке нет ни одного <script src> своей
-            // зоны, только modulepreload (20.10).
-            if (ModulePreloadRel().IsMatch(tag))
-                Add(host, href.Groups[1].Value, scripts, seen);
-            else if (StylesheetRel().IsMatch(tag))
-                Add(host, href.Groups[1].Value, styles, seen);
+                if (!href.Success)
+                    continue;
+
+                // Предзагрузка модуля — тоже скрипт: так грузят сборку SvelteKit
+                // и Vite, у 7tv.app в разметке нет ни одного <script src> своей
+                // зоны, только modulepreload (20.10).
+                if (ModulePreloadRel().IsMatch(tag))
+                    Add(host, href.Groups[1].Value, scripts, seen);
+                else if (StylesheetRel().IsMatch(tag))
+                    Add(host, href.Groups[1].Value, styles, seen);
+            }
+        }
+        catch (RegexMatchTimeoutException)
+        {
+            // Аномальная разметка с катастрофическим откатом — используем уже собранное.
         }
 
         return
@@ -289,18 +296,18 @@ internal static partial class PageAssets
     }
 
     /// <summary>Ссылка скрипта одной группой, в какие бы кавычки ни была взята.</summary>
-    [GeneratedRegex(@"<script\b[^>]*?\ssrc\s*=\s*[""']?([^""'\s>]+)", RegexOptions.IgnoreCase | RegexOptions.Singleline)]
+    [GeneratedRegex(@"<script\b[^>]*?\ssrc\s*=\s*[""']?([^""'\s>]+)", RegexOptions.IgnoreCase | RegexOptions.Singleline, matchTimeoutMilliseconds: 1000)]
     private static partial Regex ScriptSrc();
 
-    [GeneratedRegex(@"<link\b[^>]*>", RegexOptions.IgnoreCase | RegexOptions.Singleline)]
+    [GeneratedRegex(@"<link\b[^>]*>", RegexOptions.IgnoreCase | RegexOptions.Singleline, matchTimeoutMilliseconds: 1000)]
     private static partial Regex LinkTag();
 
-    [GeneratedRegex(@"\srel\s*=\s*[""']?[^""'>]*\bstylesheet\b", RegexOptions.IgnoreCase)]
+    [GeneratedRegex(@"\srel\s*=\s*[""']?[^""'>]*\bstylesheet\b", RegexOptions.IgnoreCase, matchTimeoutMilliseconds: 1000)]
     private static partial Regex StylesheetRel();
 
-    [GeneratedRegex(@"\srel\s*=\s*[""']?[^""'>]*\bmodulepreload\b", RegexOptions.IgnoreCase)]
+    [GeneratedRegex(@"\srel\s*=\s*[""']?[^""'>]*\bmodulepreload\b", RegexOptions.IgnoreCase, matchTimeoutMilliseconds: 1000)]
     private static partial Regex ModulePreloadRel();
 
-    [GeneratedRegex(@"\shref\s*=\s*[""']?([^""'\s>]+)", RegexOptions.IgnoreCase)]
+    [GeneratedRegex(@"\shref\s*=\s*[""']?([^""'\s>]+)", RegexOptions.IgnoreCase, matchTimeoutMilliseconds: 1000)]
     private static partial Regex Href();
 }

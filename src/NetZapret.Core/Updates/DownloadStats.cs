@@ -42,6 +42,7 @@ public static class DownloadStats
         var http = new HttpClient(handler)
         {
             Timeout = TimeSpan.FromSeconds(proxy is null ? 10 : 15),
+            MaxResponseContentBufferSize = 4 * 1024 * 1024,
         };
 
         // GitHub отклоняет запросы без User-Agent.

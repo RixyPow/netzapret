@@ -162,8 +162,13 @@ namespace NetZapret.Installer.Logic
             if (chosen == null || string.IsNullOrWhiteSpace(chosen.BrowserDownloadUrl))
                 return null;
 
+            if (!IsHttpsUrl(chosen.BrowserDownloadUrl!))
+                return null;
+
             var tag = dto.TagName!;
+            var expectedPrefix = $"https://github.com/{Repository}/";
             var htmlUrl = !string.IsNullOrWhiteSpace(dto.HtmlUrl)
+                && dto.HtmlUrl!.StartsWith(expectedPrefix, StringComparison.OrdinalIgnoreCase)
                 ? dto.HtmlUrl!
                 : $"https://github.com/{Repository}/releases/tag/{Uri.EscapeDataString(tag)}";
 
@@ -255,6 +260,13 @@ namespace NetZapret.Installer.Logic
             return trimmed.Length == 64 && Sha256Hex.IsMatch(trimmed)
                 ? trimmed.ToLowerInvariant()
                 : null;
+        }
+
+        public static bool IsHttpsUrl(string? url)
+        {
+            return !string.IsNullOrWhiteSpace(url)
+                && Uri.TryCreate(url!.Trim(), UriKind.Absolute, out var uri)
+                && uri.Scheme == Uri.UriSchemeHttps;
         }
 
         internal static HttpClient CreateHttpClient(bool allowAutoRedirect, int timeoutSeconds)

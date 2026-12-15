@@ -32,25 +32,37 @@ public static class DiscordCache
     public static IReadOnlyList<string> CacheDirs(string? appData = null)
     {
         var root = appData ?? Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
-        if (string.IsNullOrWhiteSpace(root) || !Directory.Exists(root))
+        if (string.IsNullOrWhiteSpace(root) || !Directory.Exists(root) || IsReparsePoint(root))
             return [];
 
         var dirs = new List<string>();
         foreach (var channel in ChannelFolders)
         {
             var baseDir = Path.Combine(root, channel);
-            if (!Directory.Exists(baseDir))
+            if (!Directory.Exists(baseDir) || IsReparsePoint(baseDir))
                 continue;
 
             foreach (var sub in CacheSubdirs)
             {
                 var path = Path.Combine(baseDir, sub);
-                if (Directory.Exists(path))
+                if (Directory.Exists(path) && !IsReparsePoint(path))
                     dirs.Add(path);
             }
         }
 
         return dirs;
+    }
+
+    private static bool IsReparsePoint(string path)
+    {
+        try
+        {
+            return (File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return true;
+        }
     }
 
     /// <summary>Есть ли на диске хотя бы одна папка кэша клиента Discord.</summary>

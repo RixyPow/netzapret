@@ -371,7 +371,7 @@ public static class NetworkSnapshot
 
                 var psi = new ProcessStartInfo
                 {
-                    FileName = "pnputil.exe",
+                    FileName = Path.Combine(Environment.SystemDirectory, "pnputil.exe"),
                     UseShellExecute = false,
                     CreateNoWindow = true,
                     RedirectStandardOutput = true,
@@ -513,9 +513,22 @@ public static class NetworkSnapshot
             lines.Add("выключен");
 
         if (!string.IsNullOrWhiteSpace(pac))
-            lines.Add($"PAC (AutoConfigURL): {pac.Trim()}");
+            lines.Add($"PAC (AutoConfigURL): {StripPacSecrets(pac.Trim())}");
 
         return lines;
+    }
+
+    /// <summary>Убирает учётные данные, путь и параметры запроса из URL PAC-скрипта (могут содержать токен).</summary>
+    public static string StripPacSecrets(string pac)
+    {
+        if (Uri.TryCreate(pac, UriKind.Absolute, out var uri)
+            && (uri.Scheme == Uri.UriSchemeHttp || uri.Scheme == Uri.UriSchemeHttps))
+        {
+            var authority = uri.IsDefaultPort ? uri.IdnHost : $"{uri.IdnHost}:{uri.Port}";
+            return $"{uri.Scheme}://{authority}/…";
+        }
+
+        return StripProxyCredentials(pac);
     }
 
     /// <summary>Убирает «user:pass@» из строки ProxyServer, если прокси задан с паролем.</summary>

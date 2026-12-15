@@ -63,7 +63,13 @@ public static class DnsProviderAddresses
         if (!provider.AddressesByName || string.IsNullOrWhiteSpace(provider.TlsName))
             return provider;
 
-        var learned = Load(path);
+        return Apply(provider, Load(path));
+    }
+
+    internal static DnsProvider Apply(DnsProvider provider, IReadOnlyDictionary<string, LearnedAddress> learned)
+    {
+        if (!provider.AddressesByName || string.IsNullOrWhiteSpace(provider.TlsName))
+            return provider;
 
         if (!learned.TryGetValue(provider.TlsName, out var entry) || !IsUsableIpv4(entry.Address))
             return provider;

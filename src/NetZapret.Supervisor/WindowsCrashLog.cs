@@ -60,7 +60,7 @@ public static class WindowsCrashLog
 
             var psi = new ProcessStartInfo
             {
-                FileName = "wevtutil.exe",
+                FileName = Path.Combine(Environment.SystemDirectory, "wevtutil.exe"),
                 UseShellExecute = false,
                 CreateNoWindow = true,
                 RedirectStandardOutput = true,

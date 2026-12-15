@@ -190,7 +190,7 @@ public static class AutostartTask
     {
         var startInfo = new ProcessStartInfo
         {
-            FileName = "schtasks.exe",
+            FileName = Path.Combine(Environment.SystemDirectory, "schtasks.exe"),
             RedirectStandardOutput = true,
             RedirectStandardError = true,
             UseShellExecute = false,

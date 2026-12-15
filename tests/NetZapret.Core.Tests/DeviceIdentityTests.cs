@@ -186,6 +186,53 @@ public sealed class DeviceIdentityTests
         }
     }
 
+    [Fact]
+    public async Task EmptyOkResponseFallsBackToHapp()
+    {
+        var handler = new EmptyForSingBox();
+
+        using var client = new SubscriptionClient(new HttpClient(handler), memoryPath: Memory());
+        var info = await client.FetchAsync(new Uri("https://panel.example/sub/empty"), CancellationToken.None);
+
+        Assert.Equal(["sing-box/1.14.0", "Happ/3.4.0"], handler.Agents);
+        Assert.Single(info.Servers);
+    }
+
+    [Fact]
+    public async Task HttpsToHttpRedirectIsRejected()
+    {
+        var handler = new DowngradeRedirect();
+
+        using var client = new SubscriptionClient(new HttpClient(handler), memoryPath: Memory());
+        await Assert.ThrowsAsync<HttpRequestException>(() =>
+            client.FetchAsync(new Uri("https://panel.example/sub/secret"), CancellationToken.None));
+    }
+
+    private sealed class EmptyForSingBox : HttpMessageHandler
+    {
+        public List<string> Agents { get; } = [];
+
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            var agent = request.Headers.UserAgent.ToString();
+            Agents.Add(agent);
+            var body = agent.StartsWith("Happ/", StringComparison.Ordinal)
+                ? "vless://11111111-2222-3333-4444-555555555555@example.com:443?security=tls&type=tcp#Test"
+                : string.Empty;
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(body) });
+        }
+    }
+
+    private sealed class DowngradeRedirect : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            var resp = new HttpResponseMessage(HttpStatusCode.Found);
+            resp.Headers.Location = new Uri("http://panel.example/sub/secret");
+            return Task.FromResult(resp);
+        }
+    }
+
     private sealed class Capture : HttpMessageHandler
     {
         public HttpRequestMessage? Request { get; private set; }
@@ -193,7 +240,10 @@ public sealed class DeviceIdentityTests
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
             Request = request;
-            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(string.Empty) });
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent("vless://11111111-2222-3333-4444-555555555555@example.com:443?security=tls&type=tcp#Test"),
+            });
         }
     }
 }

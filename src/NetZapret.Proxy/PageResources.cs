@@ -153,7 +153,15 @@ public static partial class PageResources
 
         // Вырезаем HTML-комментарии (в т. ч. условные <!--[if lt IE 9]>), чтобы
         // старые отключённые скрипты и CDN не съедали слоты и не звали чинить мёртвые домены.
-        var cleanHtml = HtmlComments().Replace(html, " ");
+        string cleanHtml;
+        try
+        {
+            cleanHtml = HtmlComments().Replace(html, " ");
+        }
+        catch (RegexMatchTimeoutException)
+        {
+            cleanHtml = html;
+        }
 
         var byKey = new Dictionary<string, (string Host, PageResourceKind Kind, int Count, string? SampleUrl)>(StringComparer.OrdinalIgnoreCase);
         var trackerKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -198,45 +206,52 @@ public static partial class PageResources
             }
         }
 
-        // 1. Скрипты.
-        foreach (Match m in ScriptSrc().Matches(cleanHtml))
-            Collect(m.Groups[1].Value, PageResourceKind.Script);
-
-        // 2. <link rel=... href=...> — стили, предзагрузка модулей, preconnect.
-        foreach (Match m in LinkTag().Matches(cleanHtml))
+        try
         {
-            var tag = m.Value;
-            var href = HrefAttr().Match(tag);
-            if (!href.Success)
-                continue;
+            // 1. Скрипты.
+            foreach (Match m in ScriptSrc().Matches(cleanHtml))
+                Collect(m.Groups[1].Value, PageResourceKind.Script);
 
-            if (ModulePreloadRel().IsMatch(tag))
-                Collect(href.Groups[1].Value, PageResourceKind.Script);
-            else if (StylesheetRel().IsMatch(tag))
-                Collect(href.Groups[1].Value, PageResourceKind.Style);
-            else if (PreloadOrConnectRel().IsMatch(tag))
-                Collect(href.Groups[1].Value, PageResourceKind.Hint);
-        }
-
-        // 3. Фреймы (плееры, капчи, виджеты).
-        foreach (Match m in IframeSrc().Matches(cleanHtml))
-            Collect(m.Groups[1].Value, PageResourceKind.Frame);
-
-        // 4. Медиа: img/source/video/audio (src, srcset, poster).
-        foreach (Match m in MediaSrc().Matches(cleanHtml))
-            Collect(m.Groups[1].Value, PageResourceKind.Media);
-
-        foreach (Match m in MediaPoster().Matches(cleanHtml))
-            Collect(m.Groups[1].Value, PageResourceKind.Media);
-
-        foreach (Match m in SrcSetAttr().Matches(cleanHtml))
-        {
-            foreach (var part in m.Groups[1].Value.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+            // 2. <link rel=... href=...> — стили, предзагрузка модулей, preconnect.
+            foreach (Match m in LinkTag().Matches(cleanHtml))
             {
-                var url = part.Split(' ', '\t', '\r', '\n')[0];
-                if (url.Length > 0)
-                    Collect(url, PageResourceKind.Media);
+                var tag = m.Value;
+                var href = HrefAttr().Match(tag);
+                if (!href.Success)
+                    continue;
+
+                if (ModulePreloadRel().IsMatch(tag))
+                    Collect(href.Groups[1].Value, PageResourceKind.Script);
+                else if (StylesheetRel().IsMatch(tag))
+                    Collect(href.Groups[1].Value, PageResourceKind.Style);
+                else if (PreloadOrConnectRel().IsMatch(tag))
+                    Collect(href.Groups[1].Value, PageResourceKind.Hint);
             }
+
+            // 3. Фреймы (плееры, капчи, виджеты).
+            foreach (Match m in IframeSrc().Matches(cleanHtml))
+                Collect(m.Groups[1].Value, PageResourceKind.Frame);
+
+            // 4. Медиа: img/source/video/audio (src, srcset, poster).
+            foreach (Match m in MediaSrc().Matches(cleanHtml))
+                Collect(m.Groups[1].Value, PageResourceKind.Media);
+
+            foreach (Match m in MediaPoster().Matches(cleanHtml))
+                Collect(m.Groups[1].Value, PageResourceKind.Media);
+
+            foreach (Match m in SrcSetAttr().Matches(cleanHtml))
+            {
+                foreach (var part in m.Groups[1].Value.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+                {
+                    var url = part.Split(' ', '\t', '\r', '\n')[0];
+                    if (url.Length > 0)
+                        Collect(url, PageResourceKind.Media);
+                }
+            }
+        }
+        catch (RegexMatchTimeoutException)
+        {
+            // Аномальная разметка с катастрофическим откатом — возвращаем уже найденные ресурсы.
         }
 
         AddSteamAkamaiMirrors(byKey);
@@ -406,13 +421,7 @@ public static partial class PageResources
         string host,
         CancellationToken cancellationToken)
     {
-        using var handler = new SocketsHttpHandler
-        {
-            AutomaticDecompression = DecompressionMethods.GZip | DecompressionMethods.Deflate | DecompressionMethods.Brotli,
-            AllowAutoRedirect = true,
-            MaxAutomaticRedirections = 3,
-            ConnectTimeout = TimeSpan.FromSeconds(5),
-        };
+        using var handler = CreateSafeHandler(TimeSpan.FromSeconds(5));
 
         using var client = new HttpClient(handler)
         {
@@ -420,15 +429,20 @@ public static partial class PageResources
             MaxResponseContentBufferSize = HtmlLimit,
         };
 
-        using var request = new HttpRequestMessage(HttpMethod.Get, $"https://{host}/");
-        request.Headers.TryAddWithoutValidation("User-Agent", BrowserUserAgent);
-        request.Headers.TryAddWithoutValidation("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8");
-        request.Headers.TryAddWithoutValidation("Accept-Language", "ru-RU,ru;q=0.9,en;q=0.8");
-
         try
         {
-            using var response = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken)
-                .ConfigureAwait(false);
+            var initialUri = new Uri($"https://{host}/");
+            using var response = await SendFollowingSafeRedirectsAsync(
+                client,
+                initialUri,
+                maxRedirects: 3,
+                configure: req =>
+                {
+                    req.Headers.TryAddWithoutValidation("User-Agent", BrowserUserAgent);
+                    req.Headers.TryAddWithoutValidation("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8");
+                    req.Headers.TryAddWithoutValidation("Accept-Language", "ru-RU,ru;q=0.9,en;q=0.8");
+                },
+                cancellationToken).ConfigureAwait(false);
 
             var finalHost = response.RequestMessage?.RequestUri?.IdnHost?.ToLowerInvariant().TrimEnd('.') ?? host;
             int status = (int)response.StatusCode;
@@ -496,19 +510,14 @@ public static partial class PageResources
         string pageHost,
         CancellationToken cancellationToken)
     {
-        using var handler = new SocketsHttpHandler
+        if (!Uri.TryCreate(sampleUrl, UriKind.Absolute, out var initialUri)
+            || (initialUri.Scheme != Uri.UriSchemeHttps && initialUri.Scheme != Uri.UriSchemeHttp))
         {
-            AutomaticDecompression = DecompressionMethods.GZip | DecompressionMethods.Deflate | DecompressionMethods.Brotli,
-            AllowAutoRedirect = true,
-            MaxAutomaticRedirections = 2,
-            ConnectTimeout = SampleTimeout,
-        };
+            return original;
+        }
 
+        using var handler = CreateSafeHandler(SampleTimeout);
         using var client = new HttpClient(handler) { Timeout = Timeout.InfiniteTimeSpan };
-        using var request = new HttpRequestMessage(HttpMethod.Get, sampleUrl);
-        request.Headers.TryAddWithoutValidation("User-Agent", BrowserUserAgent);
-        request.Headers.TryAddWithoutValidation("Accept", "*/*");
-        request.Headers.TryAddWithoutValidation("Referer", $"https://{pageHost}/");
 
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         linked.CancelAfter(SampleTimeout);
@@ -517,8 +526,17 @@ public static partial class PageResources
 
         try
         {
-            using var response = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, linked.Token)
-                .ConfigureAwait(false);
+            using var response = await SendFollowingSafeRedirectsAsync(
+                client,
+                initialUri,
+                maxRedirects: 2,
+                configure: req =>
+                {
+                    req.Headers.TryAddWithoutValidation("User-Agent", BrowserUserAgent);
+                    req.Headers.TryAddWithoutValidation("Accept", "*/*");
+                    req.Headers.TryAddWithoutValidation("Referer", $"https://{pageHost}/");
+                },
+                linked.Token).ConfigureAwait(false);
 
             int status = (int)response.StatusCode;
             if (status == 451)
@@ -752,36 +770,144 @@ public static partial class PageResources
         "analytics.tiktok.com",
     ];
 
-    [GeneratedRegex(@"<!--.*?-->", RegexOptions.Singleline)]
+    private static SocketsHttpHandler CreateSafeHandler(TimeSpan connectTimeout) =>
+        new()
+        {
+            AutomaticDecompression = DecompressionMethods.GZip | DecompressionMethods.Deflate | DecompressionMethods.Brotli,
+            AllowAutoRedirect = false,
+            ConnectTimeout = connectTimeout,
+            ConnectCallback = async (context, ct) =>
+            {
+                // Блокируем SSRF на локальные и внутрисетевые адреса (Clash API, health-in, роутер)
+                // при перенаправлениях или вредоносных ссылках из HTML; fakeip (198.18.0.0/15) разрешён,
+                // т. к. через него работает туннель sing-box.
+                var host = context.DnsEndPoint.Host;
+                IPAddress[] addresses = IPAddress.TryParse(host, out var literal)
+                    ? [literal]
+                    : await Dns.GetHostAddressesAsync(host, ct).ConfigureAwait(false);
+
+                IPAddress? chosen = null;
+                foreach (var addr in addresses)
+                {
+                    if (IsForbiddenLocalAddress(addr))
+                        throw new HttpRequestException("перенаправление на локальный или частный адрес запрещено");
+
+                    chosen ??= addr;
+                }
+
+                if (chosen is null)
+                    throw new System.Net.Sockets.SocketException((int)System.Net.Sockets.SocketError.HostNotFound);
+
+                var socket = new System.Net.Sockets.Socket(chosen.AddressFamily, System.Net.Sockets.SocketType.Stream, System.Net.Sockets.ProtocolType.Tcp);
+                try
+                {
+                    await socket.ConnectAsync(chosen, context.DnsEndPoint.Port, ct).ConfigureAwait(false);
+                    return new System.Net.Sockets.NetworkStream(socket, ownsSocket: true);
+                }
+                catch
+                {
+                    socket.Dispose();
+                    throw;
+                }
+            },
+        };
+
+    internal static bool IsForbiddenLocalAddress(IPAddress address)
+    {
+        if (address.IsIPv4MappedToIPv6)
+            address = address.MapToIPv4();
+
+        // fakeip туннеля sing-box (198.18.0.0/15, fc00::/18) не блокируем: внешние имена
+        // при работающем TUN разрешаются именно в него.
+        if (TunnelHealth.IsFakeIp(address))
+            return false;
+
+        if (DnsSpoof.IsSinkhole(address) || DnsSpoof.IsPrivate(address))
+            return true;
+
+        if (address.AddressFamily == System.Net.Sockets.AddressFamily.InterNetworkV6)
+        {
+            if (address.IsIPv6LinkLocal || address.IsIPv6SiteLocal || address.IsIPv6Multicast)
+                return true;
+
+            var b = address.GetAddressBytes();
+            if ((b[0] & 0xFE) == 0xFC)
+                return true;
+        }
+
+        return false;
+    }
+
+    private static async Task<HttpResponseMessage> SendFollowingSafeRedirectsAsync(
+        HttpClient client,
+        Uri initialUri,
+        int maxRedirects,
+        Action<HttpRequestMessage> configure,
+        CancellationToken cancellationToken)
+    {
+        var current = initialUri;
+        bool requireHttps = current.Scheme == Uri.UriSchemeHttps;
+
+        for (int hop = 0; ; hop++)
+        {
+            using var req = new HttpRequestMessage(HttpMethod.Get, current);
+            configure(req);
+
+            var response = await client.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, cancellationToken)
+                .ConfigureAwait(false);
+
+            int code = (int)response.StatusCode;
+            if (code is 301 or 302 or 303 or 307 or 308
+                && response.Headers.Location is { } location
+                && hop < maxRedirects)
+            {
+                var next = location.IsAbsoluteUri ? location : new Uri(current, location);
+                response.Dispose();
+
+                if (next.Scheme != Uri.UriSchemeHttps && (requireHttps || next.Scheme != Uri.UriSchemeHttp))
+                    throw new HttpRequestException("перенаправление на небезопасную схему запрещено");
+
+                if (next.Scheme == Uri.UriSchemeHttps)
+                    requireHttps = true;
+
+                current = next;
+                continue;
+            }
+
+            return response;
+        }
+    }
+
+    [GeneratedRegex(@"<!--.*?-->", RegexOptions.Singleline, matchTimeoutMilliseconds: 1000)]
     private static partial Regex HtmlComments();
 
-    [GeneratedRegex(@"<script\b[^>]*?\ssrc\s*=\s*[""']?([^""'\s>]+)", RegexOptions.IgnoreCase | RegexOptions.Singleline)]
+    [GeneratedRegex(@"<script\b[^>]*?\ssrc\s*=\s*[""']?([^""'\s>]+)", RegexOptions.IgnoreCase | RegexOptions.Singleline, matchTimeoutMilliseconds: 1000)]
     private static partial Regex ScriptSrc();
 
-    [GeneratedRegex(@"<link\b[^>]*>", RegexOptions.IgnoreCase | RegexOptions.Singleline)]
+    [GeneratedRegex(@"<link\b[^>]*>", RegexOptions.IgnoreCase | RegexOptions.Singleline, matchTimeoutMilliseconds: 1000)]
     private static partial Regex LinkTag();
 
-    [GeneratedRegex(@"\srel\s*=\s*[""']?[^""'>]*\bstylesheet\b", RegexOptions.IgnoreCase)]
+    [GeneratedRegex(@"\srel\s*=\s*[""']?[^""'>]*\bstylesheet\b", RegexOptions.IgnoreCase, matchTimeoutMilliseconds: 1000)]
     private static partial Regex StylesheetRel();
 
-    [GeneratedRegex(@"\srel\s*=\s*[""']?[^""'>]*\bmodulepreload\b", RegexOptions.IgnoreCase)]
+    [GeneratedRegex(@"\srel\s*=\s*[""']?[^""'>]*\bmodulepreload\b", RegexOptions.IgnoreCase, matchTimeoutMilliseconds: 1000)]
     private static partial Regex ModulePreloadRel();
 
-    [GeneratedRegex(@"\srel\s*=\s*[""']?[^""'>]*\b(?:preload|preconnect|dns-prefetch)\b", RegexOptions.IgnoreCase)]
+    [GeneratedRegex(@"\srel\s*=\s*[""']?[^""'>]*\b(?:preload|preconnect|dns-prefetch)\b", RegexOptions.IgnoreCase, matchTimeoutMilliseconds: 1000)]
     private static partial Regex PreloadOrConnectRel();
 
-    [GeneratedRegex(@"\shref\s*=\s*[""']?([^""'\s>]+)", RegexOptions.IgnoreCase)]
+    [GeneratedRegex(@"\shref\s*=\s*[""']?([^""'\s>]+)", RegexOptions.IgnoreCase, matchTimeoutMilliseconds: 1000)]
     private static partial Regex HrefAttr();
 
-    [GeneratedRegex(@"<iframe\b[^>]*?\ssrc\s*=\s*[""']?([^""'\s>]+)", RegexOptions.IgnoreCase | RegexOptions.Singleline)]
+    [GeneratedRegex(@"<iframe\b[^>]*?\ssrc\s*=\s*[""']?([^""'\s>]+)", RegexOptions.IgnoreCase | RegexOptions.Singleline, matchTimeoutMilliseconds: 1000)]
     private static partial Regex IframeSrc();
 
-    [GeneratedRegex(@"<(?:img|source|video|audio)\b[^>]*?\ssrc\s*=\s*[""']?([^""'\s>]+)", RegexOptions.IgnoreCase | RegexOptions.Singleline)]
+    [GeneratedRegex(@"<(?:img|source|video|audio)\b[^>]*?\ssrc\s*=\s*[""']?([^""'\s>]+)", RegexOptions.IgnoreCase | RegexOptions.Singleline, matchTimeoutMilliseconds: 1000)]
     private static partial Regex MediaSrc();
 
-    [GeneratedRegex(@"<video\b[^>]*?\sposter\s*=\s*[""']?([^""'\s>]+)", RegexOptions.IgnoreCase | RegexOptions.Singleline)]
+    [GeneratedRegex(@"<video\b[^>]*?\sposter\s*=\s*[""']?([^""'\s>]+)", RegexOptions.IgnoreCase | RegexOptions.Singleline, matchTimeoutMilliseconds: 1000)]
     private static partial Regex MediaPoster();
 
-    [GeneratedRegex(@"<(?:img|source)\b[^>]*?\ssrcset\s*=\s*[""']([^""']+)[""']", RegexOptions.IgnoreCase | RegexOptions.Singleline)]
+    [GeneratedRegex(@"<(?:img|source)\b[^>]*?\ssrcset\s*=\s*[""']([^""']+)[""']", RegexOptions.IgnoreCase | RegexOptions.Singleline, matchTimeoutMilliseconds: 1000)]
     private static partial Regex SrcSetAttr();
 }

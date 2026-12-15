@@ -71,10 +71,6 @@ public static class ModsCatalog
     public const string CatalogUrl =
         $"https://raw.githubusercontent.com/{UpdateCheck.Repository}/master/mods/catalog.json";
 
-    /// <summary>Резервное зеркало каталога на jsDelivr — на случай блокировки <c>raw.githubusercontent.com</c>.</summary>
-    public const string CatalogMirrorUrl =
-        $"https://cdn.jsdelivr.net/gh/{UpdateCheck.Repository}@master/mods/catalog.json";
-
     public static string LocalPath => Path.Combine("mods", "catalog.json");
 
     public static string CachePath => Path.Combine("runtime", "mods-catalog.json");
@@ -97,6 +93,7 @@ public static class ModsCatalog
         return new HttpClient(handler)
         {
             Timeout = TimeSpan.FromSeconds(proxy is null ? 10 : 15),
+            MaxResponseContentBufferSize = 4 * 1024 * 1024,
         };
     }
 
@@ -255,6 +252,14 @@ public static class ModsCatalog
 
                     using var response = await client.SendAsync(request, cancellationToken).ConfigureAwait(false);
                     response.EnsureSuccessStatusCode();
+
+                    if (Uri.TryCreate(candidateUrl, UriKind.Absolute, out var origUri)
+                        && string.Equals(origUri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase)
+                        && response.RequestMessage?.RequestUri is { } finalUri
+                        && !string.Equals(finalUri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase))
+                    {
+                        throw new InvalidOperationException("Перенаправление каталога модов на небезопасный HTTP отклонено.");
+                    }
 
                     var json = await response.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
                     var parsed = Parse(json);

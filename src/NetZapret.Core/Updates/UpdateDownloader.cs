@@ -255,7 +255,7 @@ internal static class UpdateDownloader
                     if (speed < minBytesPerSecond)
                     {
                         // Переспрашиваем провайдер туннеля: движки могли успеть подняться уже во время закачки.
-                        var tunnel = SafeResolveTunnel(tunnelProvider);
+                        var tunnel = UpdateCheck.SafeResolveTunnel(tunnelProvider);
                         if (tunnel is not null)
                         {
                             Volatile.Write(ref _resolvedTunnel, tunnel);
@@ -406,7 +406,7 @@ internal static class UpdateDownloader
             if (completed)
                 return sha256;
 
-            var tunnel = fallbackTunnel ?? SafeResolveTunnel(tunnelProvider);
+            var tunnel = fallbackTunnel ?? UpdateCheck.SafeResolveTunnel(tunnelProvider);
             if (tunnel is null)
                 throw new InvalidOperationException("Не удалось скачать обновление напрямую, а туннель недоступен.");
 
@@ -478,6 +478,8 @@ internal static class UpdateDownloader
                 var contentRange = probeResponse.Content.Headers.ContentRange;
                 long total = contentRange?.Length ?? release.ArchiveSize;
                 var effectiveUri = probeResponse.RequestMessage?.RequestUri ?? originalUri;
+                EnsureNoHttpsDowngrade(originalUri, effectiveUri);
+                EnsureArchiveSizeWithinLimit(total);
                 var etag = probeResponse.Headers.ETag?.Tag;
 
                 if (total >= ParallelMinSize && ParallelConnections > 1)
@@ -541,7 +543,7 @@ internal static class UpdateDownloader
                     supportsRange: true,
                     reporter,
                     bytes => Interlocked.Exchange(ref singlePhaseBytes, bytes),
-                    () => canFallback && SafeResolveTunnel(tunnelProvider) is not null,
+                    () => canFallback && UpdateCheck.SafeResolveTunnel(tunnelProvider) is not null,
                     phaseCts.Token).ConfigureAwait(false);
 
                 return (true, singleSha, null);
@@ -578,7 +580,7 @@ internal static class UpdateDownloader
                     supportsRange: false,
                     reporter,
                     bytes => Interlocked.Exchange(ref singlePhaseBytes, bytes),
-                    () => canFallback && SafeResolveTunnel(tunnelProvider) is not null,
+                    () => canFallback && UpdateCheck.SafeResolveTunnel(tunnelProvider) is not null,
                     phaseCts.Token).ConfigureAwait(false);
 
                 return (true, sha, null);
@@ -590,7 +592,7 @@ internal static class UpdateDownloader
         catch (Exception ex) when (canFallback && !cancellationToken.IsCancellationRequested
             && (ex is OperationCanceledException or IOException or HttpRequestException or TimeoutException))
         {
-            var fallback = watchdog?.ResolvedTunnel ?? SafeResolveTunnel(tunnelProvider);
+            var fallback = watchdog?.ResolvedTunnel ?? UpdateCheck.SafeResolveTunnel(tunnelProvider);
             if (fallback is not null)
                 return (false, string.Empty, fallback);
 
@@ -721,6 +723,11 @@ internal static class UpdateDownloader
                 // Гарантируем, что все воркеры закончили работу с handle до его закрытия.
             }
 
+            // Если один из воркеров получил 200 вместо 206, а другой раньше упал с IOException,
+            // Task.WhenAll пробрасывает только первое исключение — поднимаем RangeNotSupportedException явно.
+            if (workers.Any(t => t.Exception?.InnerExceptions.Any(e => e is RangeNotSupportedException) == true))
+                throw new RangeNotSupportedException();
+
             throw;
         }
     }
@@ -745,11 +752,10 @@ internal static class UpdateDownloader
             throw new IOException($"Сервер вернул фрагмент со смещения {range.From} вместо {chunk.Current}.");
 
         await using var stream = await response.Content.ReadAsStreamAsync(workersToken).ConfigureAwait(false);
-        using var stallCts = CancellationTokenSource.CreateLinkedTokenSource(workersToken);
 
         while (!chunk.Done)
         {
-            int read = await ReadWithStallTimeoutAsync(stream, buffer, stallCts, workersToken).ConfigureAwait(false);
+            int read = await ReadWithStallTimeoutAsync(stream, buffer, workersToken).ConfigureAwait(false);
             if (read == 0)
             {
                 if (!chunk.Done)
@@ -814,6 +820,8 @@ internal static class UpdateDownloader
                     continue;
                 }
 
+                EnsureNoHttpsDowngrade(originalUri, response.RequestMessage?.RequestUri ?? targetUri);
+
                 if (from is not null && response.StatusCode == HttpStatusCode.OK)
                 {
                     // Сервер не поддержал докачку — начинаем с нуля.
@@ -831,10 +839,14 @@ internal static class UpdateDownloader
                     response.EnsureSuccessStatusCode();
                 }
 
-                if (response.StatusCode == HttpStatusCode.PartialContent
-                    && response.Content.Headers.ContentRange is { HasLength: true } cr)
+                if (response.StatusCode == HttpStatusCode.PartialContent)
                 {
-                    total = cr.Length!.Value;
+                    var cr = response.Content.Headers.ContentRange;
+                    if (from is not null && (cr is not { HasRange: true } || cr.From != written))
+                        throw new IOException($"Сервер вернул фрагмент со смещения {cr?.From} вместо {written}.");
+
+                    if (cr is { HasLength: true })
+                        total = cr.Length!.Value;
                 }
                 else if (response.StatusCode == HttpStatusCode.OK
                     && response.Content.Headers.ContentLength is { } cl)
@@ -842,14 +854,18 @@ internal static class UpdateDownloader
                     total = cl;
                 }
 
+                EnsureArchiveSizeWithinLimit(total);
+
                 await using var stream = await response.Content.ReadAsStreamAsync(phaseToken).ConfigureAwait(false);
-                using var stallCts = CancellationTokenSource.CreateLinkedTokenSource(phaseToken);
 
                 while (true)
                 {
-                    int read = await ReadWithStallTimeoutAsync(stream, buffer, stallCts, phaseToken).ConfigureAwait(false);
+                    int read = await ReadWithStallTimeoutAsync(stream, buffer, phaseToken).ConfigureAwait(false);
                     if (read == 0)
                         break;
+
+                    if (written + read > MaxArchiveBytes)
+                        throw new InvalidOperationException("Размер скачиваемого архива превышает допустимый предел.");
 
                     await RandomAccess.WriteAsync(handle, buffer.AsMemory(0, read), written, phaseToken).ConfigureAwait(false);
                     written += read;
@@ -897,19 +913,23 @@ internal static class UpdateDownloader
         Action<long> onBytes,
         CancellationToken phaseToken)
     {
+        EnsureArchiveSizeWithinLimit(total);
+
         using var hasher = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
         await using var source = await response.Content.ReadAsStreamAsync(phaseToken).ConfigureAwait(false);
         await using var target = File.Create(destination);
-        using var stallCts = CancellationTokenSource.CreateLinkedTokenSource(phaseToken);
 
         var buffer = new byte[ReadBufferSize];
         long written = 0;
 
         while (true)
         {
-            int read = await ReadWithStallTimeoutAsync(source, buffer, stallCts, phaseToken).ConfigureAwait(false);
+            int read = await ReadWithStallTimeoutAsync(source, buffer, phaseToken).ConfigureAwait(false);
             if (read == 0)
                 break;
+
+            if (written + read > MaxArchiveBytes)
+                throw new InvalidOperationException("Размер скачиваемого архива превышает допустимый предел.");
 
             hasher.AppendData(buffer, 0, read);
             await target.WriteAsync(buffer.AsMemory(0, read), phaseToken).ConfigureAwait(false);
@@ -946,18 +966,36 @@ internal static class UpdateDownloader
         }
     }
 
+    /// <summary>Верхний предел размера скачиваемого архива обновления (защита от подменённого Content-Range / OOM).</summary>
+    private const long MaxArchiveBytes = 512L * 1024 * 1024;
+
+    private static void EnsureArchiveSizeWithinLimit(long total)
+    {
+        if (total > MaxArchiveBytes)
+            throw new InvalidOperationException("Размер архива обновления превышает допустимый предел.");
+    }
+
+    private static void EnsureNoHttpsDowngrade(Uri originalUri, Uri effectiveUri)
+    {
+        if (string.Equals(originalUri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase)
+            && !string.Equals(effectiveUri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase))
+        {
+            throw new InvalidOperationException("Перенаправление загрузки обновления на небезопасный HTTP отклонено.");
+        }
+    }
+
     private static async Task<int> ReadWithStallTimeoutAsync(
         Stream stream,
         byte[] buffer,
-        CancellationTokenSource stallCts,
         CancellationToken outerToken)
     {
+        // Новый связанный CTS на каждое чтение исключает гонку повторного использования:
+        // сработавший сразу после ReadAsync таймер не портит следующее чтение.
+        using var stallCts = CancellationTokenSource.CreateLinkedTokenSource(outerToken);
         stallCts.CancelAfter(ReadStallTimeout);
         try
         {
-            int read = await stream.ReadAsync(buffer, stallCts.Token).ConfigureAwait(false);
-            stallCts.CancelAfter(Timeout.InfiniteTimeSpan);
-            return read;
+            return await stream.ReadAsync(buffer, stallCts.Token).ConfigureAwait(false);
         }
         catch (OperationCanceledException) when (!outerToken.IsCancellationRequested)
         {
@@ -1026,21 +1064,6 @@ internal static class UpdateDownloader
 
         http.DefaultRequestHeaders.Add("User-Agent", "NetZapret");
         return http;
-    }
-
-    private static IWebProxy? SafeResolveTunnel(Func<IWebProxy?>? provider)
-    {
-        if (provider is null)
-            return null;
-
-        try
-        {
-            return provider();
-        }
-        catch (Exception)
-        {
-            return null;
-        }
     }
 
     private static void TryDeleteQuietly(string path)

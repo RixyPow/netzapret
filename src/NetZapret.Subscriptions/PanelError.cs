@@ -48,8 +48,24 @@ public static class PanelError
                 => "панель отказала в соединении — сервер жив, но порт закрыт",
             SocketException => "панель недоступна — соединение не установилось",
             TimeoutException or TaskCanceledException => "панель не ответила вовремя",
-            _ => inner.Message,
+            UriFormatException => "некорректный адрес панели подписки",
+            _ => SanitizeFallback(inner.Message),
         };
+    }
+
+    /// <summary>Убирает из запасного текста исключения любые ссылки (ссылка подписки — секрет).</summary>
+    private static string SanitizeFallback(string? message)
+    {
+        if (string.IsNullOrWhiteSpace(message))
+            return "не удалось прочитать панель подписки";
+
+        var cleaned = System.Text.RegularExpressions.Regex.Replace(
+            message,
+            @"(?:https?|vless|vmess|trojan|ss|ssr|hysteria2?|hy2|tuic|anytls|wg|wireguard|happ|socks5?|molt)://\S+",
+            "<ссылка скрыта>",
+            System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+
+        return cleaned.Length > 200 ? cleaned[..200] + "…" : cleaned;
     }
 
     /// <summary>Код ответа панели словами.</summary>

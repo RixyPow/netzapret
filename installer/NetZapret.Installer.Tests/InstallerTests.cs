@@ -172,6 +172,50 @@ namespace NetZapret.Installer.Tests
         }
 
         [Fact]
+        public void ArchiveExtractor_preserves_personal_file_even_with_dotdot_entry()
+        {
+            var zipPath = Path.Combine(_tempDir, "dotdot-preserve.zip");
+            using (var zip = ZipFile.Open(zipPath, ZipArchiveMode.Create))
+            {
+                WriteEntry(zip, "NetZapret.exe", "new-exe");
+                WriteEntry(zip, "config/../config/netzapret.json", "overwritten");
+            }
+
+            var target = Path.Combine(_tempDir, "dotdot-install");
+            Directory.CreateDirectory(Path.Combine(target, "config"));
+            File.WriteAllText(Path.Combine(target, "config", "netzapret.json"), "my-real-settings");
+
+            var result = ArchiveExtractor.Extract(zipPath, target, null, CancellationToken.None);
+
+            Assert.Equal(1, result.PreservedFiles);
+            Assert.Equal("my-real-settings", File.ReadAllText(Path.Combine(target, "config", "netzapret.json")));
+        }
+
+        [Fact]
+        public void ReleaseResolver_rejects_non_https_download_and_sanitizes_html_url()
+        {
+            var nonHttps = @"{
+                ""tag_name"": ""v1.9.1"",
+                ""html_url"": ""https://evil.example/phish"",
+                ""assets"": [
+                    { ""name"": ""NetZapret-1.9.1.zip"", ""size"": 100, ""browser_download_url"": ""http://evil.example/NetZapret-1.9.1.zip"" }
+                ]
+            }";
+            Assert.Null(ReleaseResolver.ParseApiJson(nonHttps));
+
+            var hostileHtml = @"{
+                ""tag_name"": ""v1.9.1"",
+                ""html_url"": ""file:///C:/Windows/System32/calc.exe"",
+                ""assets"": [
+                    { ""name"": ""NetZapret-1.9.1.zip"", ""size"": 100, ""browser_download_url"": ""https://github.com/RixyPow/netzapret/releases/download/v1.9.1/NetZapret-1.9.1.zip"" }
+                ]
+            }";
+            var parsed = ReleaseResolver.ParseApiJson(hostileHtml);
+            Assert.NotNull(parsed);
+            Assert.Equal("https://github.com/RixyPow/netzapret/releases/tag/v1.9.1", parsed!.HtmlUrl);
+        }
+
+        [Fact]
         public void ArchiveExtractor_rejects_archive_without_netzapret_exe()
         {
             var zipPath = Path.Combine(_tempDir, "other.zip");

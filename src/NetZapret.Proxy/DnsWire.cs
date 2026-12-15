@@ -1,5 +1,6 @@
 using System.Buffers.Binary;
 using System.Net;
+using System.Security.Cryptography;
 using System.Text;
 
 namespace NetZapret.Proxy;
@@ -21,7 +22,7 @@ public static class DnsWire
     public static byte[] Query(string name, ushort type)
     {
         var body = new List<byte>();
-        ushort id = (ushort)Random.Shared.Next(1, ushort.MaxValue);
+        ushort id = (ushort)RandomNumberGenerator.GetInt32(1, ushort.MaxValue + 1);
 
         body.AddRange([(byte)(id >> 8), (byte)id, 0x01, 0x00, 0, 1, 0, 0, 0, 0, 0, 0]);
 

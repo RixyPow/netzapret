@@ -95,6 +95,7 @@ internal static class PanelBypass
         return new HttpClient(new SocketsHttpHandler
         {
             UseProxy = false,
+            AllowAutoRedirect = false,
             AutomaticDecompression = DecompressionMethods.All,
             ConnectTimeout = timeout,
             ConnectCallback = async (context, cancellationToken) =>
@@ -143,6 +144,7 @@ internal static class PanelBypass
         using var doh = new HttpClient(new SocketsHttpHandler
         {
             UseProxy = false,
+            AllowAutoRedirect = false,
             ConnectCallback = async (_, token) =>
             {
                 var ip = IPAddress.Parse(server);
@@ -163,6 +165,7 @@ internal static class PanelBypass
         })
         {
             Timeout = ResolveTimeout,
+            MaxResponseContentBufferSize = 64 * 1024,
         };
 
         doh.DefaultRequestHeaders.Accept.Add(new("application/dns-json"));

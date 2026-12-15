@@ -348,14 +348,19 @@ public static class DohResolver
     {
         try
         {
+            if (string.IsNullOrWhiteSpace(host) || host.AsSpan().ContainsAny('\r', '\n'))
+                return false;
+
             using var client = new System.Net.Sockets.TcpClient();
             using var budget = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             budget.CancelAfter(TimeSpan.FromSeconds(6));
 
             await client.ConnectAsync(address, 443, budget.Token);
 
+            // Проверка сертификата обязательна: иначе заглушка провайдера или чужой узел
+            // на порту 443 прошёл бы проверку и попал в hosts в качестве пина.
             using var ssl = new System.Net.Security.SslStream(
-                client.GetStream(), leaveInnerStreamOpen: false, (_, _, _, _) => true);
+                client.GetStream(), leaveInnerStreamOpen: false);
 
             await ssl.AuthenticateAsClientAsync(
                 new System.Net.Security.SslClientAuthenticationOptions { TargetHost = host },
