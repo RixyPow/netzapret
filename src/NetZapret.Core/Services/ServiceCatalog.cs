@@ -153,6 +153,20 @@ public sealed record ServicePart
     /// для sing-box одно и то же (<c>SingBoxConfigCompiler</c>).
     /// </remarks>
     public bool Bulk { get; init; }
+
+    /// <summary>
+    /// Дополнительные поддомены, которые всегда включаются в «Проверку блокировок»
+    /// вместе с этой частью (и в общей, и в точечной проверке).
+    /// </summary>
+    /// <remarks>
+    /// Для случаев, когда в списке части лежит только голая зона CDN (пропущенная
+    /// в <see cref="NotWorthChecking"/> из-за отсутствия записи A), а ломаются
+    /// конкретные рабочие поддомены. Замер 15.12: <c>steamstatic.com</c> в
+    /// <c>steam.txt</c> пропускался, а <c>store.akamai.steamstatic.com</c> и
+    /// <c>shared.akamai.steamstatic.com</c> получали от 1.1.1.2 мёртвые адреса
+    /// <c>2.21.89/173.x</c>, и проверка Steam оставалась зелёной.
+    /// </remarks>
+    public IReadOnlyList<string>? ExtraCheckHosts { get; init; }
 }
 
 /// <summary>
@@ -239,6 +253,28 @@ public static class ServiceCatalog
             .ToHashSet(StringComparer.OrdinalIgnoreCase)).Contains(list.Trim());
 
     private static HashSet<string>? _bulk;
+
+    /// <summary>Дополнительные цели проверки блокировок (<see cref="ServicePart.ExtraCheckHosts"/>) по пути списка.</summary>
+    public static IReadOnlyList<string> ExtraCheckHostsFor(string? list)
+    {
+        if (string.IsNullOrWhiteSpace(list))
+            return [];
+
+        var map = _extraCheckHosts ??= All
+            .SelectMany(s => s.Parts)
+            .Where(p => p.ExtraCheckHosts is { Count: > 0 })
+            .GroupBy(p => p.List, StringComparer.OrdinalIgnoreCase)
+            .ToDictionary(
+                g => g.Key,
+                g => (IReadOnlyList<string>)g.SelectMany(p => p.ExtraCheckHosts!)
+                    .Distinct(StringComparer.OrdinalIgnoreCase)
+                    .ToList(),
+                StringComparer.OrdinalIgnoreCase);
+
+        return map.TryGetValue(list.Trim(), out var hosts) ? hosts : [];
+    }
+
+    private static Dictionary<string, IReadOnlyList<string>>? _extraCheckHosts;
 
     /// <summary>
     /// Видео Amazon IVS (live-video.net) — одна часть у Twitch и Kick.
@@ -539,6 +575,7 @@ public static class ServiceCatalog
                     Name = "Загрузки и всё прочее",
                     List = "config/lists/steam.txt",
                     Note = "игры идут десятками гигабайт — через туннель не стоит",
+                    ExtraCheckHosts = ["store.akamai.steamstatic.com", "shared.akamai.steamstatic.com"],
                 },
             ],
         },

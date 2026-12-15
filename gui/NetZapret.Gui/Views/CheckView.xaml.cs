@@ -1069,6 +1069,15 @@ public partial class CheckView : UserControl
                     if (taken.Add(host))
                         picked.Add((host, label));
                 }
+
+                if (RouteKeys.Parse(key) is { Kind: RouteKeys.HostList, Value: var listPath })
+                {
+                    foreach (var extra in ServiceCatalog.ExtraCheckHostsFor(listPath))
+                    {
+                        if (taken.Add(extra))
+                            picked.Add((extra, label));
+                    }
+                }
             }
 
             picked.AddRange(RecentNodes.Pick(RecentNodes.FromDnsCache(), routeZones, taken));
@@ -1128,6 +1137,15 @@ public partial class CheckView : UserControl
 
                     targets.Add((host, $"{service.Name} · {part.Name}"));
                     taken++;
+                }
+
+                if (part.ExtraCheckHosts is { Count: > 0 })
+                {
+                    foreach (var extra in part.ExtraCheckHosts)
+                    {
+                        if (seen.Add(extra))
+                            targets.Add((extra, $"{service.Name} · {part.Name}"));
+                    }
                 }
             }
         }

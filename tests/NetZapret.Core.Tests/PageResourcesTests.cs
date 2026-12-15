@@ -207,4 +207,37 @@ public sealed class PageResourcesTests
         Assert.Empty(invalid.Resources);
         Assert.Equal(0, invalid.TotalFound);
     }
+
+    [Fact]
+    public void Steam_fastly_cdn_adds_akamai_mirrors_without_merging_subdomains()
+    {
+        const string html = """
+            <!doctype html>
+            <html>
+            <head>
+              <link rel="stylesheet" href="https://store.fastly.steamstatic.com/public/shared/css/motiva_sans.css?v=1&amp;_cdn=fastly">
+            </head>
+            <body>
+              <img src="https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/1365720/header.jpg">
+            </body>
+            </html>
+            """;
+
+        var list = PageResources.Extract("store.steampowered.com", html);
+
+        Assert.Contains(list.Resources, r => r.Host == "store.fastly.steamstatic.com");
+        Assert.Contains(list.Resources, r => r.Host == "shared.fastly.steamstatic.com");
+
+        var storeAkamai = Assert.Single(list.Resources, r => r.Host == "store.akamai.steamstatic.com");
+        Assert.Equal(PageResourceKind.Style, storeAkamai.Kind);
+        Assert.Equal(
+            "https://store.akamai.steamstatic.com/public/shared/css/motiva_sans.css?v=1&_cdn=akamai",
+            storeAkamai.SampleUrl);
+
+        var sharedAkamai = Assert.Single(list.Resources, r => r.Host == "shared.akamai.steamstatic.com");
+        Assert.Equal(PageResourceKind.Media, sharedAkamai.Kind);
+        Assert.Equal(
+            "https://shared.akamai.steamstatic.com/store_item_assets/steam/apps/1365720/header.jpg",
+            sharedAkamai.SampleUrl);
+    }
 }

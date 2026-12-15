@@ -1,4 +1,5 @@
-﻿using System.Diagnostics;
+﻿using System.Collections.Concurrent;
+using System.Diagnostics;
 using System.Net;
 using System.Net.Security;
 using System.Net.Sockets;
@@ -1557,29 +1558,31 @@ public static class BlockCheck
         // Первое лечится VPN, второе — сменой резолвера, и путать их дорого.
         if (kind == BlockKind.Full && !viaTunnel && !trial)
         {
-            var honest = await DohResolveAsync(host, cancellationToken);
-
             // Сравнивается весь набор системного резолвера, а не первые три
             // из него. Обрезанный список давал ложное «резолвер виноват» там,
             // где резолверы отвечают одинаково: у updates.discord.com пять
             // адресов, и четвёртый честного набора неизбежно «отсутствовал»
             // в показанной тройке.
+            //
+            // Спрашиваем три независимых эталонных DoH (Google, Cloudflare, Quad9),
+            // а не один 1.1.1.1: 15.12 при выбранном Cloudflare 1.1.1.2 сам 1.1.1.1
+            // отдавал тот же мёртвый пул Akamai 2.21.89/173.x, тогда как Google
+            // (2.17.144.x) и Quad9 (2.18.64.x) отвечали напрямую за 0,14–0,27 с.
             var mine = real.Select(a => a.ToString()).ToHashSet(StringComparer.Ordinal);
-            var other = honest.FirstOrDefault(a => !mine.Contains(a));
 
-            if (other is not null && await AnswersAsync(other, cancellationToken))
+            if (await FindWorkingAlternativeAsync(host, mine, cancellationToken) is { } alt)
             {
                 return new TargetReport
                 {
                     Host = host,
                     Service = service,
-                    Tcp = Failed($"{real[0]} молчит, а {other} от честного резолвера отвечает"),
+                    Tcp = Failed($"{real[0]} молчит, а {alt.Address} ({alt.Provider}) отвечает"),
                     Tls = tls,
                     Version = walk.Version,
                     Http = http,
                     Data = data,
                     Kind = BlockKind.Dns,
-                    Addresses = honest.Take(3).ToList(),
+                    Addresses = alt.Addresses.Take(3).ToList(),
 
                     // Адреса взяты у честного резолвера, мимо fakeip, —
                     // значит замер заведомо шёл не через туннель, что бы
@@ -2378,8 +2381,29 @@ public static class BlockCheck
             Tls = new ProbeOutcome { Ok = true, Elapsed = handshake.Elapsed },
             Version = Name(ssl.SslProtocol),
             Spoof = DnsSpoof.Judge(host, real, shown),
-            Data = await ReadBodyAsync(ssl, host, talked, cancellationToken),
+            Data = await ReadBodyAsync(ssl, host, talked, cancellationToken, DefaultProbePath(host)),
         };
+    }
+
+    /// <summary>
+    /// Путь HTTP-запроса по умолчанию для проверки хоста.
+    /// </summary>
+    /// <remarks>
+    /// У <c>store/community.{akamai,fastly}.steamstatic.com</c> голый корень
+    /// <c>/</c> всегда отвечает 403 Access Denied (замер 15.12), из-за чего
+    /// исправный CDN выглядел бы жёлтым «сайт отказал»; при этом базовый
+    /// стилевой файл Steam отвечает 200 OK на всех живых узлах.
+    /// </remarks>
+    internal static string DefaultProbePath(string host)
+    {
+        var clean = host.Trim().TrimEnd('.');
+
+        return clean.Equals("store.akamai.steamstatic.com", StringComparison.OrdinalIgnoreCase)
+            || clean.Equals("community.akamai.steamstatic.com", StringComparison.OrdinalIgnoreCase)
+            || clean.Equals("store.fastly.steamstatic.com", StringComparison.OrdinalIgnoreCase)
+            || clean.Equals("community.fastly.steamstatic.com", StringComparison.OrdinalIgnoreCase)
+            ? "/public/shared/css/motiva_sans.css"
+            : "/";
     }
 
     /// <summary>Несостоявшееся рукопожатие — словами.</summary>
@@ -3736,9 +3760,254 @@ public static class BlockCheck
         return null;
     }
 
+    private sealed record HonestDoh(string Name, string Address, string TlsName, string Path);
+
+    /// <summary>
+    /// Независимые честные DoH-эталоны без цензуры для сверки мёртвых адресов и подмен.
+    /// </summary>
+    /// <remarks>
+    /// Запросы идут по физическому адаптеру (<see cref="DnsSurvey.DohClient"/>)
+    /// поверх HTTP/2, поэтому не попадают под <c>BuildDohRejects</c> в TUN
+    /// и не зависят от одного-единственного 1.1.1.1 (у которого может быть
+    /// тот же мёртвый пул CDN, что у 1.1.1.2, либо блок DoH у оператора).
+    /// </remarks>
+    private static readonly HonestDoh[] HonestDohResolvers =
+    [
+        new("Google", "8.8.4.4", "dns.google", "/dns-query"),
+        new("Cloudflare", "1.1.1.1", "cloudflare-dns.com", "/dns-query"),
+        new("Quad9", "9.9.9.9", "dns.quad9.net", "/dns-query"),
+    ];
+
+    private static readonly ConcurrentDictionary<(string Address, int? Nic), HttpClient> SharedHonestDohClients = new();
+
+    private static HttpClient HonestDohClient(string address, int? nic) =>
+        SharedHonestDohClients.GetOrAdd((address, nic), key => DnsSurvey.DohClient(key.Address, key.Nic, Timeout));
+
+    private static async Task<IReadOnlyList<string>> QueryHonestDohAsync(
+        HonestDoh resolver,
+        string host,
+        int? nic,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            using var cts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            cts.CancelAfter(Timeout);
+
+            var client = HonestDohClient(resolver.Address, nic);
+            var answer = await DnsSurvey.DohQueryAsync(client, resolver.TlsName, resolver.Path, host, 1, cts.Token)
+                .ConfigureAwait(false);
+
+            if (answer is not { Code: 0 })
+                return [];
+
+            return answer.Addresses
+                .Where(a => a.AddressFamily == AddressFamily.InterNetwork)
+                .Select(a => a.ToString())
+                .Distinct(StringComparer.Ordinal)
+                .ToList();
+        }
+        catch (Exception) when (!cancellationToken.IsCancellationRequested)
+        {
+            return [];
+        }
+    }
+
+    private static Task<(string Provider, string Address, IReadOnlyList<string> Addresses)?> FindWorkingAlternativeAsync(
+        string host,
+        IReadOnlySet<string> dead,
+        CancellationToken cancellationToken)
+    {
+        int? nic = DnsSurvey.PhysicalInterface();
+        var byName = HonestDohResolvers.ToDictionary(r => r.Name, StringComparer.Ordinal);
+
+        return PickWorkingAlternativeAsync(
+            HonestDohResolvers.Select(r => r.Name).ToList(),
+            dead,
+            (name, ct) => QueryHonestDohAsync(byName[name], host, nic, ct),
+            AnswersAsync,
+            cancellationToken);
+    }
+
+    /// <summary>
+    /// Ищет рабочий IPv4-адрес у независимых эталонных резолверов взамен молчащих <paramref name="dead"/>.
+    /// </summary>
+    /// <remarks>
+    /// Все резолверы опрашиваются параллельно, и первый подтверждённый рабочий адрес
+    /// отменяет оставшиеся запросы — один заблокированный DoH не задерживает проверку.
+    /// </remarks>
+    internal static async Task<(string Provider, string Address, IReadOnlyList<string> Addresses)?> PickWorkingAlternativeAsync(
+        IReadOnlyList<string> providers,
+        IReadOnlySet<string> dead,
+        Func<string, CancellationToken, Task<IReadOnlyList<string>>> resolve,
+        Func<string, CancellationToken, Task<bool>> answers,
+        CancellationToken cancellationToken)
+    {
+        if (providers.Count == 0)
+            return null;
+
+        var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        var token = linked.Token;
+        var checkedIps = new ConcurrentDictionary<string, Task<bool>>(StringComparer.Ordinal);
+
+        async Task<(string Provider, string Address, IReadOnlyList<string> Addresses)?> ProbeProviderAsync(string provider)
+        {
+            try
+            {
+                var raw = await resolve(provider, token).ConfigureAwait(false);
+                var valid = new List<string>();
+
+                foreach (var item in raw)
+                {
+                    if (!IPAddress.TryParse(item, out var ip)
+                        || ip.AddressFamily != AddressFamily.InterNetwork
+                        || IsStub(ip)
+                        || TunnelHealth.IsFakeIp(ip)
+                        || DnsSpoof.IsPrivate(ip))
+                    {
+                        continue;
+                    }
+
+                    valid.Add(ip.ToString());
+                }
+
+                // Пробуем до двух новых адресов от резолвера: у CDN вроде Akamai один
+                // ответ может содержать адреса из двух разных /24-подсетей.
+                int tried = 0;
+
+                foreach (var candidate in valid)
+                {
+                    if (dead.Contains(candidate))
+                        continue;
+
+                    if (tried >= 2)
+                        break;
+
+                    tried++;
+
+                    var ok = await checkedIps.GetOrAdd(
+                        candidate,
+                        ip => SafeAnswersAsync(ip, answers, token)).ConfigureAwait(false);
+
+                    if (ok)
+                        return (provider, candidate, valid);
+                }
+            }
+            catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+            {
+            }
+            catch (Exception) when (!cancellationToken.IsCancellationRequested)
+            {
+            }
+
+            return null;
+        }
+
+        static async Task<bool> SafeAnswersAsync(
+            string ip,
+            Func<string, CancellationToken, Task<bool>> probe,
+            CancellationToken ct)
+        {
+            try
+            {
+                return await probe(ip, ct).ConfigureAwait(false);
+            }
+            catch (Exception) when (!ct.IsCancellationRequested)
+            {
+                return false;
+            }
+        }
+
+        var pending = providers.Select(ProbeProviderAsync).ToList();
+
+        try
+        {
+            while (pending.Count > 0)
+            {
+                var finished = await Task.WhenAny(pending).ConfigureAwait(false);
+                pending.Remove(finished);
+
+                if (await finished.ConfigureAwait(false) is { } hit)
+                {
+                    linked.Cancel();
+                    return hit;
+                }
+            }
+
+            return null;
+        }
+        finally
+        {
+            // Гасим оставшиеся ветки и освобождаем linked только после их завершения,
+            // чтобы не получить ObjectDisposedException в ещё идущей ветке.
+            linked.Cancel();
+            if (pending.Count > 0)
+            {
+                _ = Task.WhenAll(pending).ContinueWith(
+                    _ => linked.Dispose(),
+                    CancellationToken.None,
+                    TaskContinuationOptions.ExecuteSynchronously,
+                    TaskScheduler.Default);
+            }
+            else
+            {
+                linked.Dispose();
+            }
+        }
+    }
+
     private static async Task<HashSet<string>> DohResolveAsync(string host, CancellationToken cancellationToken)
     {
-        var result = new HashSet<string>(StringComparer.Ordinal);
+        int? nic = DnsSurvey.PhysicalInterface();
+        var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        var token = linked.Token;
+        var pending = HonestDohResolvers
+            .Select(r => QueryHonestDohAsync(r, host, nic, token))
+            .ToList();
+
+        try
+        {
+            while (pending.Count > 0)
+            {
+                var finished = await Task.WhenAny(pending).ConfigureAwait(false);
+                pending.Remove(finished);
+
+                IReadOnlyList<string> ips;
+                try
+                {
+                    ips = await finished.ConfigureAwait(false);
+                }
+                catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+                {
+                    continue;
+                }
+
+                if (ips.Count > 0)
+                {
+                    linked.Cancel();
+                    return ips.ToHashSet(StringComparer.Ordinal);
+                }
+            }
+        }
+        finally
+        {
+            linked.Cancel();
+            if (pending.Count > 0)
+            {
+                _ = Task.WhenAll(pending).ContinueWith(
+                    _ => linked.Dispose(),
+                    CancellationToken.None,
+                    TaskContinuationOptions.ExecuteSynchronously,
+                    TaskScheduler.Default);
+            }
+            else
+            {
+                linked.Dispose();
+            }
+        }
+
+        // Запасной JSON-запрос к 1.1.1.1, если все прямые HTTP/2-клиенты не ответили.
+        var fallback = new HashSet<string>(StringComparer.Ordinal);
 
         try
         {
@@ -3757,7 +4026,7 @@ public static class BlockCheck
             using var document = System.Text.Json.JsonDocument.Parse(json);
 
             if (!document.RootElement.TryGetProperty("Answer", out var answers))
-                return result;
+                return fallback;
 
             foreach (var answer in answers.EnumerateArray())
             {
@@ -3765,7 +4034,7 @@ public static class BlockCheck
                     && IPAddress.TryParse(data.GetString(), out var address)
                     && address.AddressFamily == AddressFamily.InterNetwork)
                 {
-                    result.Add(address.ToString());
+                    fallback.Add(address.ToString());
                 }
             }
         }
@@ -3773,6 +4042,6 @@ public static class BlockCheck
         {
         }
 
-        return result;
+        return fallback;
     }
 }

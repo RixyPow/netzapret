@@ -239,6 +239,8 @@ public static partial class PageResources
             }
         }
 
+        AddSteamAkamaiMirrors(byKey);
+
         var ordered = byKey.Values
             .OrderBy(v => v.Kind)
             .ThenByDescending(v => v.Count)
@@ -248,6 +250,49 @@ public static partial class PageResources
 
         var capped = ordered.Count <= limit ? ordered : ordered.Take(limit).ToList();
         return new PageResourceList(capped, ordered.Count, trackerKeys.Count);
+    }
+
+    /// <summary>
+    /// Если страница Steam без браузерных кук отдала Fastly CDN
+    /// (<c>store/shared/community.fastly.steamstatic.com</c>), дописывает
+    /// парные хосты Akamai — в браузере Steam часто закрепляет именно Akamai,
+    /// и его пулы могут не отвечать при живом Fastly (замер 15.12).
+    /// </summary>
+    private static void AddSteamAkamaiMirrors(
+        Dictionary<string, (string Host, PageResourceKind Kind, int Count, string? SampleUrl)> byKey)
+    {
+        const string fastlySuffix = ".fastly.steamstatic.com";
+        const string akamaiSuffix = ".akamai.steamstatic.com";
+
+        var mirrors = new List<(string Key, string Host, PageResourceKind Kind, string? SampleUrl)>();
+
+        foreach (var entry in byKey.Values)
+        {
+            if (!entry.Host.EndsWith(fastlySuffix, StringComparison.OrdinalIgnoreCase))
+                continue;
+
+            var prefix = entry.Host[..^fastlySuffix.Length];
+            if (!prefix.Equals("store", StringComparison.OrdinalIgnoreCase)
+                && !prefix.Equals("shared", StringComparison.OrdinalIgnoreCase)
+                && !prefix.Equals("community", StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+
+            var mirrorHost = prefix + akamaiSuffix;
+            if (byKey.ContainsKey(mirrorHost))
+                continue;
+
+            string? mirrorSample = entry.SampleUrl is { Length: > 0 } url
+                ? url.Replace(fastlySuffix, akamaiSuffix, StringComparison.OrdinalIgnoreCase)
+                    .Replace("_cdn=fastly", "_cdn=akamai", StringComparison.OrdinalIgnoreCase)
+                : null;
+
+            mirrors.Add((mirrorHost, mirrorHost, entry.Kind, mirrorSample));
+        }
+
+        foreach (var m in mirrors)
+            byKey.TryAdd(m.Key, (m.Host, m.Kind, 1, m.SampleUrl));
     }
 
     /// <summary>
@@ -631,6 +676,7 @@ public static partial class PageResources
     {
         "cloudflare.com", "googleapis.com", "gstatic.com", "cloudfront.net",
         "amazonaws.com", "akamaized.net", "akamaihd.net", "fastly.net",
+        "steamstatic.com",
         "azureedge.net", "b-cdn.net", "r2.dev", "pages.dev", "workers.dev",
         "netlify.app", "vercel.app", "github.io", "githubusercontent.com",
     };

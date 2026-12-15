@@ -591,6 +591,22 @@ internal sealed partial class ModAutomationHost
                     if (targets.Count >= maxHosts)
                         break;
                 }
+
+                if (part.ExtraCheckHosts is { Count: > 0 })
+                {
+                    foreach (var extra in part.ExtraCheckHosts)
+                    {
+                        if (targets.Count >= maxHosts)
+                            break;
+
+                        var cleanExtra = extra.Trim().TrimStart('*', '.').ToLowerInvariant();
+                        if (cleanExtra.Length > 0 && seenHosts.Add(cleanExtra))
+                            targets.Add((service.Name, cleanExtra));
+                    }
+
+                    if (targets.Count >= maxHosts)
+                        break;
+                }
             }
 
             if (targets.Count >= maxHosts)

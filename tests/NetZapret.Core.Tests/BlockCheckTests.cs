@@ -776,4 +776,88 @@ public class BlockCheckTests
     [InlineData(null, false)]
     public void Http3_is_offered_only_by_a_final_h3_entry(string? altSvc, bool offered) =>
         Assert.Equal(offered, BlockCheck.OffersHttp3(altSvc));
+
+    [Theory]
+    [InlineData("store.akamai.steamstatic.com", "/public/shared/css/motiva_sans.css")]
+    [InlineData("community.akamai.steamstatic.com", "/public/shared/css/motiva_sans.css")]
+    [InlineData("store.fastly.steamstatic.com", "/public/shared/css/motiva_sans.css")]
+    [InlineData("community.fastly.steamstatic.com", "/public/shared/css/motiva_sans.css")]
+    [InlineData("shared.akamai.steamstatic.com", "/")]
+    [InlineData("example.com", "/")]
+    public void Steam_cdn_roots_use_real_asset_path_instead_of_403_root(string host, string expectedPath) =>
+        Assert.Equal(expectedPath, BlockCheck.DefaultProbePath(host));
+
+    [Fact]
+    public async Task PickWorkingAlternative_finds_live_ip_from_another_resolver_when_cloudflare_also_gives_dead_pool()
+    {
+        var dead = new HashSet<string>(StringComparer.Ordinal) { "2.21.173.32", "2.21.173.35" };
+
+        var hit = await BlockCheck.PickWorkingAlternativeAsync(
+            ["Cloudflare", "Google", "Quad9"],
+            dead,
+            (provider, _) => Task.FromResult<IReadOnlyList<string>>(provider switch
+            {
+                "Cloudflare" => ["2.21.89.73", "2.21.173.32"],
+                "Google" => ["2.17.144.35", "2.17.144.42"],
+                "Quad9" => ["2.18.64.218"],
+                _ => [],
+            }),
+            (ip, _) => Task.FromResult(ip.StartsWith("2.17.", StringComparison.Ordinal)),
+            CancellationToken.None);
+
+        Assert.NotNull(hit);
+        Assert.Equal("Google", hit!.Value.Provider);
+        Assert.Equal("2.17.144.35", hit.Value.Address);
+    }
+
+    [Fact]
+    public async Task PickWorkingAlternative_skips_stubs_private_and_fakeip_and_returns_null_when_all_dead()
+    {
+        var dead = new HashSet<string>(StringComparer.Ordinal) { "2.21.173.32" };
+        var probed = new List<string>();
+
+        var hit = await BlockCheck.PickWorkingAlternativeAsync(
+            ["Google", "Cloudflare"],
+            dead,
+            (provider, _) => Task.FromResult<IReadOnlyList<string>>(provider switch
+            {
+                "Google" => ["127.0.0.1", "192.168.1.1", "198.18.0.5", "2.21.173.32"],
+                "Cloudflare" => ["2.21.89.91"],
+                _ => [],
+            }),
+            (ip, _) =>
+            {
+                lock (probed)
+                    probed.Add(ip);
+                return Task.FromResult(false);
+            },
+            CancellationToken.None);
+
+        Assert.Null(hit);
+        Assert.Equal(["2.21.89.91"], probed);
+    }
+
+    [Fact]
+    public async Task PickWorkingAlternative_returns_without_waiting_for_hung_resolver()
+    {
+        var dead = new HashSet<string>(StringComparer.Ordinal) { "2.21.173.32" };
+
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(3));
+        var hit = await BlockCheck.PickWorkingAlternativeAsync(
+            ["Cloudflare", "Google"],
+            dead,
+            async (provider, ct) =>
+            {
+                if (provider == "Cloudflare")
+                    await Task.Delay(TimeSpan.FromSeconds(30), ct);
+
+                return ["2.17.144.35"];
+            },
+            (ip, _) => Task.FromResult(ip == "2.17.144.35"),
+            cts.Token);
+
+        Assert.NotNull(hit);
+        Assert.Equal("Google", hit!.Value.Provider);
+        Assert.Equal("2.17.144.35", hit.Value.Address);
+    }
 }

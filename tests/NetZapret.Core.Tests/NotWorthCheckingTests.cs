@@ -62,4 +62,20 @@ public sealed class NotWorthCheckingTests
     {
         Assert.True(NotWorthChecking.Contains("ProtonMail.COM"));
     }
+
+    /// <summary>
+    /// Апекс <c>steamstatic.com</c> пропущен (нет записи A), но конкретные Akamai-поддомены
+    /// Steam закреплены в <see cref="ServicePart.ExtraCheckHosts"/> и идут в проверку блокировок.
+    /// </summary>
+    [Fact]
+    public void Steam_extra_check_hosts_cover_akamai_cdn_subdomains()
+    {
+        Assert.True(NotWorthChecking.Contains("steamstatic.com"));
+
+        var extras = ServiceCatalog.ExtraCheckHostsFor("config/lists/steam.txt");
+
+        Assert.Contains("store.akamai.steamstatic.com", extras);
+        Assert.Contains("shared.akamai.steamstatic.com", extras);
+        Assert.All(extras, host => Assert.False(NotWorthChecking.Contains(host)));
+    }
 }
