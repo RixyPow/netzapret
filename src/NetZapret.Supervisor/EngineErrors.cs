@@ -204,6 +204,26 @@ public static class EngineErrors
                     Permanent: true);
             }
 
+            // Нехватка привилегий Windows для установки/создания адаптера Wintun (ERROR_PRIVILEGE_NOT_HELD, 1314;
+            // отчёт NZ-C5C628, 15.12: даже при правах администратора антивирус, политика или Vanguard могут
+            // резать SeDebugPrivilege / SeLoadDriverPrivilege). Повторять старт бесконечно бессмысленно.
+            if (ContainsAny(fatal, "privilege is not held", "не обладает требуемыми правами"))
+            {
+                var advice = vanguard is { Present: true }
+                    ? "Windows не дала процессу привилегию для создания адаптера TUN (Wintun), рядом обнаружен Riot Vanguard — "
+                        + "добавьте папку NetZapret в исключения антивируса, проверьте права SeDebugPrivilege / SeLoadDriverPrivilege "
+                        + "и выполните полную перезагрузку компьютера"
+                    : "Windows не дала процессу привилегию для создания адаптера TUN (Wintun) — добавьте папку NetZapret "
+                        + "в исключения антивируса, проверьте права SeDebugPrivilege / SeLoadDriverPrivilege (whoami /priv) "
+                        + "и перезагрузите компьютер";
+
+                return new EngineErrorMatch(
+                    "NZ-SB-WINTUN-LOAD",
+                    "sing-box: не хватает привилегий Windows для адаптера Wintun (ERROR_PRIVILEGE_NOT_HELD)",
+                    advice,
+                    Permanent: true);
+            }
+
             if (ContainsAny(fatal, "Access is denied", "blocked from loading", "digital signature",
                 "cannot find the file", "Failed to setup adapter", "The system cannot find"))
             {

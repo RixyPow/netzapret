@@ -290,6 +290,31 @@ public sealed class ProblemDetectorTests
         var scan = EngineErrors.ScanReport(null, null, [("sing-box.log", fatal)]);
         Assert.Single(scan, f => f.Code == "NZ-SB-TUN-ADDR-INUSE");
 
+        // Ошибка ERROR_PRIVILEGE_NOT_HELD при создании Wintun (отчёт NZ-C5C628, 15.12):
+        // классифицируется как NZ-SB-WINTUN-LOAD (Permanent: true), чтобы sing-box не крутил
+        // бесконечные перезапуски, и упоминает SeDebugPrivilege / Vanguard.
+        const string privFatal = "FATAL[0000] start service: start inbound: start inbound/tun[tun-in]: "
+            + "configure tun interface: A required privilege is not held by the client.";
+        var privMatch = EngineErrors.DiagnoseSingBox(1, privFatal);
+        Assert.NotNull(privMatch);
+        Assert.Equal("NZ-SB-WINTUN-LOAD", privMatch.Code);
+        Assert.True(privMatch.Permanent);
+        Assert.Contains("SeDebugPrivilege", privMatch.Advice);
+
+        var privVanguard = EngineErrors.DiagnoseSingBox(
+            1, privFatal, new NetZapret.Core.Diagnostics.VanguardState(false, null, false, true));
+        Assert.NotNull(privVanguard);
+        Assert.Equal("NZ-SB-WINTUN-LOAD", privVanguard.Code);
+        Assert.Contains("Vanguard", privVanguard.Advice);
+
+        var privRu = EngineErrors.DiagnoseSingBox(1, "configure tun interface: Клиент не обладает требуемыми правами.");
+        Assert.NotNull(privRu);
+        Assert.Equal("NZ-SB-WINTUN-LOAD", privRu.Code);
+        Assert.True(privRu.Permanent);
+
+        var privScan = EngineErrors.ScanReport(null, null, [("sing-box.log", privFatal)]);
+        Assert.Single(privScan, f => f.Code == "NZ-SB-WINTUN-LOAD");
+
         var faultedState = State(new ServiceState
         {
             Name = NetZapret.Proxy.DnsEngine.ServiceName,

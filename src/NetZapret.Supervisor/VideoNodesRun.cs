@@ -399,8 +399,11 @@ public static class VideoNodesRun
 
         // Если живой кэш провайдера (не площадка Google) после применения перестал
         // отвечать и по TCP, и по QUIC — настройка его сломала (№63, Aclerr, 14.11).
+        // Если же ещё до применения HTTPS /generate_204 на нём провалился (отчёт NZ-306BA7,
+        // 15.12: зарубежный узел rr1---tzfraa-cd с таймаутом HTTPS), ложный откат не делаем.
         bool cacheBroken = before.CacheNode is { GoogleSite: false, Measured: true } cb
             && (cb.Tcp > 0 || cb.Quic > 0)
+            && before.CacheHttpOk != false
             && after.CacheNode is { GoogleSite: false, Measured: true } ca
             && ca.Tcp == 0 && ca.Quic == 0;
 

@@ -902,6 +902,18 @@ public static class Doctor
 
                 if (CheckForeignHosts(settings, context.ExpandedEngine, foreignNames, ownPins.Keys.ToHashSet(StringComparer.OrdinalIgnoreCase), fromFlowseal, presetZones) is { } foreignWarn)
                     lines.Add(foreignWarn);
+
+                if (File.Exists(UserRulesFile.DefaultPath))
+                {
+                    try
+                    {
+                        var userEntries = RulesShare.Read(UserRulesFile.DefaultPath);
+                        lines.AddRange(CheckDeadSpecialPins(userEntries));
+                    }
+                    catch (Exception)
+                    {
+                    }
+                }
             }
         }
         catch (Exception ex)
@@ -1014,6 +1026,60 @@ public static class Doctor
         return Warn($"В hosts вне блока NetZapret прибиты имена из правил десинка ({sample}{more}). "
             + "NetZapret выводит прибитые в hosts имена из-под десинка — если эти сайты или медиа не грузятся, "
             + "удалите чужие записи из hosts и перезапустите движки.");
+    }
+
+    /// <summary>
+    /// Находит включённые особые маршруты пинов (<c>relay-pin</c> / <c>service-pin</c>),
+    /// чьих строк в <c>hosts</c> уже нет (<c>0 из N</c>): осиротевший <c>relay-pin</c> с
+    /// <c>mode: direct</c> продолжает перекрывать списки сервиса, отключая и десинк, и VPN
+    /// (отчёт NZ-306BA7, 15.12: <c>*.discord.com → direct</c> при 0 из 4 строк в hosts).
+    /// </summary>
+    internal static IReadOnlyList<DoctorCheck> CheckDeadSpecialPins(
+        IReadOnlyList<UserRuleEntry> entries,
+        string? hostsPath = null,
+        IReadOnlyList<PinSolution>? solutions = null)
+    {
+        if (entries.Count == 0)
+            return [];
+
+        var deadRelay = new List<string>();
+        var deadService = new List<string>();
+
+        foreach (var entry in entries)
+        {
+            if (!entry.Enabled || entry.Off || entry.Special is not (RouteSpecial.RelayPin or RouteSpecial.ServicePin))
+                continue;
+
+            var state = RoutePins.StateOf(entry, hostsPath, solutions);
+            if (state.Total <= 0 || state.Pinned > 0 || state.Moved.Count > 0)
+                continue;
+
+            var label = $"{RulesShare.NameOf(entry)} (в hosts 0 из {state.Total})";
+            if (entry.Special == RouteSpecial.RelayPin)
+                deadRelay.Add(label);
+            else
+                deadService.Add(label);
+        }
+
+        var result = new List<DoctorCheck>();
+
+        if (deadRelay.Count > 0)
+        {
+            var sample = string.Join(", ", deadRelay.Take(4))
+                + (deadRelay.Count > 4 ? $" и ещё {deadRelay.Count - 4}" : string.Empty);
+            result.Add(UserBad($"В «Маршрутах» осталось правило старого пина посредника без строк в hosts: {sample}. "
+                + "Пока оно включено, эти адреса идут напрямую мимо десинка и VPN — удалите правило на вкладке «Маршруты» и перезапустите движки."));
+        }
+
+        if (deadService.Count > 0)
+        {
+            var sample = string.Join(", ", deadService.Take(4))
+                + (deadService.Count > 4 ? $" и ещё {deadService.Count - 4}" : string.Empty);
+            result.Add(Warn($"В «Маршрутах» осталось правило пина сервиса без строк в hosts: {sample} — "
+                + "поставьте пин заново или удалите правило на вкладке «Маршруты»."));
+        }
+
+        return result;
     }
 
     private static int ForeignHostDisplayPriority(string name)

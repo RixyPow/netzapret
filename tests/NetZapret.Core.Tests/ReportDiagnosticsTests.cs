@@ -477,6 +477,110 @@ public sealed class ReportDiagnosticsTests
     }
 
     [Fact]
+    public void Doctor_CheckDeadSpecialPins_flags_orphaned_relay_pin_as_bad_and_service_pin_as_warn()
+    {
+        // Сценарий NZ-306BA7 (15.12): осиротевшее правило *.discord.com (special: relay-pin, mode: direct)
+        // при 0 из 4 строк в hosts молча отключает и десинк, и VPN для Discord.
+        var hostsPath = Path.Combine(Path.GetTempPath(), $"nz-dead-pins-{Guid.NewGuid():N}.txt");
+        try
+        {
+            File.WriteAllText(hostsPath, "127.0.0.1 localhost\n87.228.47.204 alive.example.com\n9.9.9.9 moved.example.com\n");
+
+            var entries = new List<NetZapret.Core.Rules.UserRuleEntry>
+            {
+                new()
+                {
+                    Match = NetZapret.Core.Rules.MatchKind.Domain,
+                    Value = "*.discord.com",
+                    Mode = NetZapret.Core.Rules.RoutingMode.Direct,
+                    Special = NetZapret.Core.Rules.RouteSpecial.RelayPin,
+                    Pin = "автоподбор",
+                    PinHosts = new Dictionary<string, IReadOnlyList<string>>(StringComparer.OrdinalIgnoreCase)
+                    {
+                        ["discord.com"] = ["162.159.136.232"],
+                        ["updates.discord.com"] = ["162.159.128.233"],
+                    },
+                },
+                new()
+                {
+                    Match = NetZapret.Core.Rules.MatchKind.Domain,
+                    Value = "*.alive.example.com",
+                    Mode = NetZapret.Core.Rules.RoutingMode.Direct,
+                    Special = NetZapret.Core.Rules.RouteSpecial.RelayPin,
+                    Pin = "Comss",
+                    PinHosts = new Dictionary<string, IReadOnlyList<string>>(StringComparer.OrdinalIgnoreCase)
+                    {
+                        ["alive.example.com"] = ["87.228.47.204"],
+                    },
+                },
+                new()
+                {
+                    Match = NetZapret.Core.Rules.MatchKind.Domain,
+                    Value = "*.moved.example.com",
+                    Mode = NetZapret.Core.Rules.RoutingMode.Direct,
+                    Special = NetZapret.Core.Rules.RouteSpecial.RelayPin,
+                    Pin = "Comss",
+                    PinHosts = new Dictionary<string, IReadOnlyList<string>>(StringComparer.OrdinalIgnoreCase)
+                    {
+                        ["moved.example.com"] = ["1.2.3.4"],
+                    },
+                },
+                new()
+                {
+                    Match = NetZapret.Core.Rules.MatchKind.Domain,
+                    Value = "*.disabled.example.com",
+                    Mode = NetZapret.Core.Rules.RoutingMode.Direct,
+                    Enabled = false,
+                    Special = NetZapret.Core.Rules.RouteSpecial.RelayPin,
+                    Pin = "автоподбор",
+                    PinHosts = new Dictionary<string, IReadOnlyList<string>>(StringComparer.OrdinalIgnoreCase)
+                    {
+                        ["disabled.example.com"] = ["1.2.3.4"],
+                    },
+                },
+                new()
+                {
+                    Match = NetZapret.Core.Rules.MatchKind.Domain,
+                    Value = "*.svc.example.com",
+                    Mode = NetZapret.Core.Rules.RoutingMode.Desync,
+                    Special = NetZapret.Core.Rules.RouteSpecial.ServicePin,
+                    Pin = "svc-test",
+                },
+            };
+
+            var solutions = new List<NetZapret.Proxy.PinSolution>
+            {
+                new()
+                {
+                    Id = "svc-test",
+                    Name = "Тест сервиса",
+                    Pins = [new NetZapret.Proxy.PinSolutionGroup(["162.159.137.232"], ["svc.example.com"])],
+                },
+            };
+
+            var checks = Doctor.CheckDeadSpecialPins(entries, hostsPath, solutions);
+            Assert.Equal(2, checks.Count);
+
+            var bad = Assert.Single(checks, c => c.Level == DoctorLevel.Bad);
+            Assert.False(bad.OfferReport);
+            Assert.Contains("discord.com", bad.Text);
+            Assert.Contains("0 из 2", bad.Text);
+            Assert.DoesNotContain("alive.example.com", bad.Text);
+            Assert.DoesNotContain("moved.example.com", bad.Text);
+            Assert.DoesNotContain("disabled.example.com", bad.Text);
+
+            var svcWarn = Assert.Single(checks, c => c.Level == DoctorLevel.Warn);
+            Assert.Contains("svc.example.com", svcWarn.Text);
+            Assert.Contains("0 из 1", svcWarn.Text);
+        }
+        finally
+        {
+            if (File.Exists(hostsPath))
+                File.Delete(hostsPath);
+        }
+    }
+
+    [Fact]
     public void Doctor_CheckStaleShield_warns_about_leftover_excluded_domains()
     {
         Assert.Null(Doctor.CheckStaleShield([]));

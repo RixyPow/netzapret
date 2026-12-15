@@ -241,6 +241,13 @@ public sealed class YoutubeTuneTests
 
         Assert.True(worse);
         Assert.Contains("кэш провайдера перестал отвечать", said);
+
+        // Если ещё до применения HTTPS /generate_204 на «кэше» не работал (отчёт NZ-306BA7,
+        // 15.12: зарубежный rr1---tzfraa-cd с таймаутом HTTPS), ложного отката быть не должно.
+        var beforeBrokenHttp = before with { CacheHttpOk = false };
+        var (worseAfterDeadHttp, saidAfterDeadHttp) = Supervisor.VideoNodesRun.Compare(beforeBrokenHttp, after);
+        Assert.False(worseAfterDeadHttp);
+        Assert.DoesNotContain("кэш провайдера перестал отвечать", saidAfterDeadHttp);
     }
 
     /// <summary>При рецепте с удвоением окна сводка честно указывает 131 КБ.</summary>
