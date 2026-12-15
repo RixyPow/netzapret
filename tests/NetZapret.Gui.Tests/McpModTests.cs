@@ -880,7 +880,7 @@ public sealed class McpModTests
     {
         var root = FindRepoRoot();
         var catalogPath = Path.Combine(root, "mods", "catalog.json");
-        var archivePath = Path.Combine(root, "docs", "mods", "mcp-1.2.2.nzmod");
+        var archivePath = Path.Combine(root, "docs", "mods", "mcp-1.2.3.nzmod");
 
         Assert.True(File.Exists(catalogPath));
         Assert.True(File.Exists(archivePath));
@@ -888,7 +888,7 @@ public sealed class McpModTests
         var mods = ModsCatalog.Parse(File.ReadAllText(catalogPath, Encoding.UTF8));
         var mcp = Assert.Single(mods, m => m.Id == "mcp");
 
-        Assert.Equal("1.2.2", mcp.Version);
+        Assert.Equal("1.2.3", mcp.Version);
         Assert.Equal(mcp.Version, McpProtocolHandler.ModVersion);
         Assert.Equal(ModTrust.Official, mcp.Trust);
         Assert.Equal(ModManifest.CurrentApiVersion, mcp.ApiVersion);
@@ -913,10 +913,29 @@ public sealed class McpModTests
         Assert.Equal(McpScope.Read, McpProtocolHandler.GetToolScope("manage_route_bundles", new JsonObject { ["action"] = " import_preview " }));
         Assert.Equal(McpScope.Control, McpProtocolHandler.GetToolScope("manage_route_bundles", new JsonObject { ["action"] = " import_apply " }));
 
-        // IPv6 loopback с портом должен приниматься Host/Origin проверками.
+        // IPv6 loopback с портом должен приниматься Host/Origin проверками, а битый хвост/порт — отклоняться.
         Assert.True(McpHttpServer.IsAllowedHost("[::1]:21095"));
+        Assert.True(McpHttpServer.IsAllowedHost("[::1]"));
         Assert.True(McpHttpServer.IsAllowedOrigin("http://[::1]:21095"));
         Assert.False(McpHttpServer.IsAllowedHost("evil.example:21095"));
+        Assert.False(McpHttpServer.IsAllowedHost("localhost:evil.com"));
+        Assert.False(McpHttpServer.IsAllowedHost("localhost:0"));
+        Assert.False(McpHttpServer.IsAllowedHost("[::1]evil"));
+        Assert.False(McpHttpServer.IsAllowedHost("[::1]:notaport"));
+
+        // capture_watch без явного enableProgramLearning=false требует прав Control.
+        Assert.Equal(McpScope.Control, McpProtocolHandler.GetToolScope("capture_watch", new JsonObject()));
+        Assert.Equal(McpScope.Control, McpProtocolHandler.GetToolScope("capture_watch", new JsonObject { ["enableProgramLearning"] = true }));
+        Assert.Equal(McpScope.NetworkTest, McpProtocolHandler.GetToolScope("capture_watch", new JsonObject { ["enableProgramLearning"] = false }));
+
+        // ScrubSecretText скрывает Basic, учётные данные в URL, socks/anytls, tg://proxy и secret=.
+        var scrubbed = McpProtocolHandler.ScrubSecretText(
+            "Authorization: Basic dXNlcjpwYXNz https://alice:secret123@panel.example/sub socks5://u:p@1.2.3.4:1080 anytls://pw@host:443 tg://proxy?server=1.1.1.1&secret=0123456789abcdef0123456789abcdef");
+        Assert.DoesNotContain("dXNlcjpwYXNz", scrubbed);
+        Assert.DoesNotContain("alice:secret123", scrubbed);
+        Assert.DoesNotContain("u:p@1.2.3.4", scrubbed);
+        Assert.DoesNotContain("pw@host", scrubbed);
+        Assert.DoesNotContain("0123456789abcdef0123456789abcdef", scrubbed);
 
         // ImportRouteBundle отклоняет UNC-пути (NTLM SSRF) и не-YAML файлы.
         using var host = new NetZapret.Gui.Mods.ModAutomationHost(_ => { });
@@ -924,6 +943,26 @@ public sealed class McpModTests
         Assert.False(unc.Ok);
         var nonYaml = host.ImportRouteBundle(@"C:\Windows\win.ini", apply: false);
         Assert.False(nonYaml.Ok);
+    }
+
+    [Fact]
+    public async Task Protocol_NonStringMethodOrToolName_ReturnsJsonRpcErrorInsteadOf500()
+    {
+        var fake = new FakeAutomation();
+        var handler = new McpProtocolHandler(fake, () => new McpSettings
+        {
+            AllowReadAndDiagnostics = true,
+            AllowNetworkTestsAndAba = true,
+            AllowControlAndEdits = true,
+        });
+
+        var badMethod = await handler.HandleJsonAsync("""{"jsonrpc":"2.0","id":1,"method":123}""", CancellationToken.None);
+        Assert.NotNull(badMethod);
+        Assert.Equal(-32600, JsonNode.Parse(badMethod!)!["error"]!["code"]!.GetValue<int>());
+
+        var badToolName = await handler.HandleJsonAsync("""{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":999}}""", CancellationToken.None);
+        Assert.NotNull(badToolName);
+        Assert.True(JsonNode.Parse(badToolName!)!["result"]!["isError"]!.GetValue<bool>());
     }
 
     private static string FindRepoRoot()

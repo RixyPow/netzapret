@@ -45,7 +45,7 @@ public sealed class McpProtocolHandler
     private static string ResolveModVersion()
     {
         var v = typeof(McpProtocolHandler).Assembly.GetName().Version;
-        return v is not null ? $"{v.Major}.{v.Minor}.{Math.Max(0, v.Build)}" : "1.2.2";
+        return v is not null ? $"{v.Major}.{v.Minor}.{Math.Max(0, v.Build)}" : "1.2.3";
     }
 
     private static readonly string AgentInstructions = $"""
@@ -132,7 +132,7 @@ public sealed class McpProtocolHandler
     private async Task<JsonObject?> HandleSingleAsync(JsonObject req, CancellationToken cancellationToken)
     {
         var id = req["id"]?.DeepClone();
-        var method = req["method"]?.GetValue<string>();
+        var method = Str(req, "method");
         var paramsObj = req["params"] as JsonObject;
 
         if (string.IsNullOrWhiteSpace(method))
@@ -195,7 +195,7 @@ public sealed class McpProtocolHandler
         catch (Exception ex)
         {
             sw.Stop();
-            var msg = ex.GetBaseException().Message;
+            var msg = ScrubSecretText(ex.GetBaseException().Message);
             _onCall?.Invoke(new McpCallRecord(DateTime.Now, method, null, false, sw.ElapsedMilliseconds, msg));
             return id is null ? null : ErrorResponse(id, -32603, msg);
         }
@@ -393,7 +393,7 @@ public sealed class McpProtocolHandler
 
     private async Task<JsonObject> HandleToolCallAsync(JsonObject? p, CancellationToken cancellationToken)
     {
-        var name = p?["name"]?.GetValue<string>()?.Trim();
+        var name = Str(p, "name")?.Trim();
         var args = p?["arguments"] as JsonObject ?? new JsonObject();
 
         if (string.IsNullOrWhiteSpace(name))
@@ -607,15 +607,36 @@ public sealed class McpProtocolHandler
 
         var cleaned = System.Text.RegularExpressions.Regex.Replace(
             text,
-            @"(?:vless|vmess|trojan|ss|ssr|hysteria|hysteria2|hy2|tuic|wireguard|wg|vpn)://\S+",
+            @"(?:vless|vmess|trojan|ss|ssr|hysteria|hysteria2|hy2|tuic|wireguard|wg|vpn|anytls|socks5h?|socks4a?)://\S+",
             "[ключ скрыт]",
             System.Text.RegularExpressions.RegexOptions.IgnoreCase,
             TimeSpan.FromMilliseconds(150));
 
         cleaned = System.Text.RegularExpressions.Regex.Replace(
             cleaned,
-            @"Bearer\s+[A-Za-z0-9._\-+/=]+",
-            "Bearer [скрыто]",
+            @"tg://proxy\?\S+",
+            "[ключ скрыт]",
+            System.Text.RegularExpressions.RegexOptions.IgnoreCase,
+            TimeSpan.FromMilliseconds(150));
+
+        cleaned = System.Text.RegularExpressions.Regex.Replace(
+            cleaned,
+            @"(https?://)([^/\s:@]+:[^/\s@]+)@",
+            "$1[скрыто]@",
+            System.Text.RegularExpressions.RegexOptions.IgnoreCase,
+            TimeSpan.FromMilliseconds(150));
+
+        cleaned = System.Text.RegularExpressions.Regex.Replace(
+            cleaned,
+            @"(Bearer|Basic)\s+[A-Za-z0-9._\-+/=]+",
+            "$1 [скрыто]",
+            System.Text.RegularExpressions.RegexOptions.IgnoreCase,
+            TimeSpan.FromMilliseconds(150));
+
+        cleaned = System.Text.RegularExpressions.Regex.Replace(
+            cleaned,
+            @"(\bsecret=)[0-9a-fA-F]{16,}",
+            "$1[скрыто]",
             System.Text.RegularExpressions.RegexOptions.IgnoreCase,
             TimeSpan.FromMilliseconds(150));
 
@@ -1115,7 +1136,7 @@ public sealed class McpProtocolHandler
         if (!settings.AllowReadAndDiagnostics)
             throw new InvalidOperationException("Чтение и диагностика отключены в настройках мода MCP.");
 
-        var uri = p?["uri"]?.GetValue<string>() ?? string.Empty;
+        var uri = Str(p, "uri") ?? string.Empty;
         object data = uri switch
         {
             "netzapret://status" => _api.GetStatus(),
@@ -1157,7 +1178,7 @@ public sealed class McpProtocolHandler
 
     private static JsonObject HandlePromptsGet(JsonObject? p)
     {
-        var name = p?["name"]?.GetValue<string>() ?? string.Empty;
+        var name = Str(p, "name") ?? string.Empty;
         var args = p?["arguments"] as JsonObject;
 
         string text = name switch
@@ -1240,8 +1261,11 @@ public sealed class McpProtocolHandler
                 ? McpScope.NetworkTest
                 : McpScope.Control,
             "control_tg_proxy" when action == "tune" && Bool(args, "save") == false => McpScope.NetworkTest,
+            // capture_watch по умолчанию дописывает маршруты программ (enableProgramLearning != false),
+            // поэтому без явного enableProgramLearning=false требует прав Control.
+            "capture_watch" => Bool(args, "enableProgramLearning") == false ? McpScope.NetworkTest : McpScope.Control,
 
-            "probe_site" or "probe_batch" or "run_blockcheck" or "capture_watch"
+            "probe_site" or "probe_batch" or "run_blockcheck"
                 or "check_dns" or "check_youtube" or "check_server" or "speed_test" or "fix_site" or "aba_test" => McpScope.NetworkTest,
 
             "manage_snapshots" when action is "list" or "status" => McpScope.Read,

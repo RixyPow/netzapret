@@ -775,11 +775,11 @@ internal sealed partial class ModAutomationHost
             return new ModRouteBundleResult(false, "Допускаются только файлы пакетов маршрутов с расширением .yaml или .yml.", null, null, [], null);
         }
 
+        if (HasReparsePointInPath(full))
+            return new ModRouteBundleResult(false, "Символические ссылки и точки повторной обработки не допускаются для импорта пакета маршрутов.", full, null, [], null);
+
         if (!File.Exists(full))
             return new ModRouteBundleResult(false, $"Файл «{full}» не найден.", full, null, [], null);
-
-        if ((File.GetAttributes(full) & FileAttributes.ReparsePoint) != 0)
-            return new ModRouteBundleResult(false, "Символические ссылки не допускаются для импорта пакета маршрутов.", full, null, [], null);
 
         if (!RouteBundles.Looks(full))
             return new ModRouteBundleResult(false, "Файл не похож на пакет маршрутов NetZapret (нет метки export: netzapret-route).", full, null, [], null);
@@ -823,6 +823,37 @@ internal sealed partial class ModAutomationHost
         {
             return new ModRouteBundleResult(false, "Не удалось импортировать пакет маршрутов: " + ex.GetBaseException().Message, full, null, [], null);
         }
+    }
+
+    internal static bool HasReparsePointInPath(string fullPath)
+    {
+        var current = fullPath.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+        var root = Path.GetPathRoot(fullPath)?.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+
+        while (!string.IsNullOrEmpty(current) && !string.Equals(current, root, StringComparison.OrdinalIgnoreCase))
+        {
+            try
+            {
+                if (File.Exists(current) || Directory.Exists(current))
+                {
+                    if ((File.GetAttributes(current) & FileAttributes.ReparsePoint) != 0)
+                        return true;
+                }
+            }
+            catch (Exception)
+            {
+                // Невозможно проверить атрибуты существующего сегмента — безопаснее отказать.
+                return true;
+            }
+
+            var parent = Path.GetDirectoryName(current);
+            if (string.IsNullOrEmpty(parent) || string.Equals(parent, current, StringComparison.OrdinalIgnoreCase))
+                break;
+
+            current = parent;
+        }
+
+        return false;
     }
 
     public async Task<ModUpdatesStatus> CheckUpdatesAndCatalogAsync(CancellationToken cancellationToken = default)

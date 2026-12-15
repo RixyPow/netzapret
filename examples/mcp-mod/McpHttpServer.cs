@@ -260,14 +260,23 @@ public sealed class McpHttpServer : IDisposable
 
             using var readCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             readCts.CancelAfter(BodyReadTimeout);
+            // HttpListenerRequest.InputStream.ReadAsync на Windows HTTP.sys может игнорировать
+            // CancellationToken при зависшем клиенте — принудительно рвём соединение по таймауту,
+            // чтобы медленный клиент не удерживал слот _concurrency навсегда.
+            using var abortReg = readCts.Token.Register(() =>
+            {
+                try { res.Abort(); } catch (Exception) { }
+            });
             string? body;
             try
             {
                 body = await ReadBodyLimitedAsync(req.InputStream, MaxBodyBytes, readCts.Token).ConfigureAwait(false);
             }
-            catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+            catch (Exception ex) when (
+                readCts.IsCancellationRequested
+                && !cancellationToken.IsCancellationRequested
+                && (ex is OperationCanceledException or HttpListenerException or IOException or ObjectDisposedException))
             {
-                await WriteTextAsync(res, 408, "Request body timeout.").ConfigureAwait(false);
                 closed = true;
                 return;
             }
@@ -329,20 +338,41 @@ public sealed class McpHttpServer : IDisposable
             return false;
 
         var h = host.Trim();
+        string? portPart = null;
+
         if (h.StartsWith('['))
         {
             int endBracket = h.IndexOf(']');
             if (endBracket <= 0)
                 return false;
 
+            var tail = h[(endBracket + 1)..];
+            if (tail.Length > 0)
+            {
+                if (!tail.StartsWith(':') || tail.Length == 1)
+                    return false;
+
+                portPart = tail[1..];
+            }
+
             h = h[..(endBracket + 1)];
         }
         else
         {
-            int colon = h.LastIndexOf(':');
-            if (colon > 0)
+            int colon = h.IndexOf(':');
+            if (colon >= 0)
+            {
+                // Больше одного двоеточия без скобок — невалидный Host.
+                if (h.IndexOf(':', colon + 1) >= 0)
+                    return false;
+
+                portPart = h[(colon + 1)..];
                 h = h[..colon];
+            }
         }
+
+        if (portPart is not null && (!ushort.TryParse(portPart, out var port) || port == 0))
+            return false;
 
         return string.Equals(h, "127.0.0.1", StringComparison.OrdinalIgnoreCase)
             || string.Equals(h, "localhost", StringComparison.OrdinalIgnoreCase)

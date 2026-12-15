@@ -445,7 +445,7 @@ internal sealed class ModRuntime
         SyncZapretAssetsQuiet();
         SyncStagedSupervisorServices();
         RefreshSnapshots();
-        TabsChanged?.Invoke();
+        RaiseTabsChanged();
     }
 
     /// <summary>
@@ -462,7 +462,7 @@ internal sealed class ModRuntime
     {
         RetryUnloadedPending();
         RefreshSnapshots();
-        Changed?.Invoke();
+        RaiseChanged();
     }
 
     /// <summary>
@@ -483,7 +483,7 @@ internal sealed class ModRuntime
             return;
 
         ApplySnapshot(installed, state);
-        Changed?.Invoke();
+        RaiseChanged();
     }
 
     /// <summary>
@@ -639,9 +639,9 @@ internal sealed class ModRuntime
 
     Done:
         if (notifyChanged)
-            Changed?.Invoke();
+            RaiseChanged();
         if (notifyTabs)
-            TabsChanged?.Invoke();
+            RaiseTabsChanged();
         if (restartReason is not null)
             _offerRestart?.Invoke(restartReason);
 
@@ -653,6 +653,7 @@ internal sealed class ModRuntime
     {
         bool hadEngineHooks = false;
         string resultMessage;
+        IMod? instanceToStop = null;
 
         lock (_lifecycleSync)
         {
@@ -672,7 +673,6 @@ internal sealed class ModRuntime
             state.Save(_statePath);
 
             LoadedMod? toStop = null;
-            IMod? instanceToStop = null;
             List<ModProtocolHandler> protocolsToStop = [];
             List<(string FullId, ModDnsResolver Resolver)> dnsToStop = [];
 
@@ -723,15 +723,6 @@ internal sealed class ModRuntime
 
             if (toStop is not null)
             {
-                try
-                {
-                    instanceToStop?.Shutdown();
-                }
-                catch (Exception ex)
-                {
-                    _log($"ошибка остановки мода «{modId}»: {LogSecrets.Scrub(ex.GetBaseException().Message)}");
-                }
-
                 RestartRecommended = true;
                 _log($"мод «{modId}» отключён (сборка освободится после перезапуска окна)");
             }
@@ -745,8 +736,22 @@ internal sealed class ModRuntime
                 : "Мод выключен.";
         }
 
-        Changed?.Invoke();
-        TabsChanged?.Invoke();
+        // Вызываем Shutdown вне _lifecycleSync, чтобы мод, синхронно обращающийся к UI Dispatcher
+        // или к API хоста при остановке, не создавал взаимную блокировку (AB-BA deadlock).
+        if (instanceToStop is not null)
+        {
+            try
+            {
+                instanceToStop.Shutdown();
+            }
+            catch (Exception ex)
+            {
+                _log($"ошибка остановки мода «{modId}»: {LogSecrets.Scrub(ex.GetBaseException().Message)}");
+            }
+        }
+
+        RaiseChanged();
+        RaiseTabsChanged();
 
         if (hadEngineHooks)
             _offerRestart?.Invoke($"Мод «{modId}» выключен");
@@ -784,8 +789,8 @@ internal sealed class ModRuntime
         SyncZapretAssetsQuiet();
         SyncStagedSupervisorServices();
         RefreshSnapshots();
-        Changed?.Invoke();
-        TabsChanged?.Invoke();
+        RaiseChanged();
+        RaiseTabsChanged();
 
         _log(result.Ok
             ? $"удаление мода «{modId}»: {result.Message}"
@@ -840,8 +845,8 @@ internal sealed class ModRuntime
         SyncZapretAssetsQuiet();
         SyncStagedSupervisorServices();
         RefreshSnapshots();
-        Changed?.Invoke();
-        TabsChanged?.Invoke();
+        RaiseChanged();
+        RaiseTabsChanged();
 
         _log(result.Ok
             ? $"установка мода «{mod.Id}» v{mod.Version} из каталога: {result.Message}"
@@ -871,7 +876,7 @@ internal sealed class ModRuntime
         SyncZapretAssetsQuiet();
         SyncStagedSupervisorServices();
         RefreshSnapshots();
-        Changed?.Invoke();
+        RaiseChanged();
 
         _log($"установка из архива {Path.GetFileName(archivePath)}: {(result.Ok ? "ок" : "отказ")} — {result.Message}");
 
@@ -907,7 +912,7 @@ internal sealed class ModRuntime
         SyncZapretAssetsQuiet();
         SyncStagedSupervisorServices();
         ApplySnapshot(installed, state);
-        Changed?.Invoke();
+        RaiseChanged();
 
         _log($"установка из архива {Path.GetFileName(archivePath)}: {(result.Ok ? "ок" : "отказ")} — {result.Message}");
 
@@ -1336,8 +1341,9 @@ internal sealed class ModRuntime
     public void ShutdownAll()
     {
         List<(string Id, IMod? Instance)> toStop;
-        List<ModDnsResolver> dnsToStop = [];
+        List<(string ModId, string FullId, ModDnsResolver Resolver)> dnsToStop = [];
         List<ModProtocolHandler> protocolsToStop = [];
+        ModAutomationHost? automationToDispose = null;
 
         lock (_lifecycleSync)
         {
@@ -1351,7 +1357,7 @@ internal sealed class ModRuntime
                         continue;
 
                     toStop.Add((id, loaded.Instance));
-                    dnsToStop.AddRange(loaded.DnsResolvers.Select(d => d.Resolver));
+                    dnsToStop.AddRange(loaded.DnsResolvers.Select(d => (id, d.FullId, d.Resolver)));
                     protocolsToStop.AddRange(loaded.ProtocolHandlers);
                     loaded.Active = false;
                     loaded.Instance = null;
@@ -1361,31 +1367,67 @@ internal sealed class ModRuntime
                 }
             }
 
+            foreach (var (id, _) in toStop)
+                CustomDnsResolvers.SetDnsEngineRequired(id, false);
+
             foreach (var proto in protocolsToStop)
             {
                 CustomKeyProtocols.Unregister(proto.Scheme);
                 try { proto.OnPrepareActiveKeys?.Invoke([]); } catch (Exception) { }
             }
 
-            foreach (var dns in dnsToStop)
+            foreach (var (_, fullId, dns) in dnsToStop)
             {
+                CustomDnsResolvers.Unregister(fullId);
                 try { dns.OnPrepareActive?.Invoke(null); } catch (Exception) { }
             }
 
-            foreach (var (id, instance) in toStop)
-            {
-                try
-                {
-                    instance?.Shutdown();
-                }
-                catch (Exception ex)
-                {
-                    _log($"ошибка остановки мода «{id}»: {LogSecrets.Scrub(ex.GetBaseException().Message)}");
-                }
-            }
-
             if (_automation.IsValueCreated)
-                _automation.Value.Dispose();
+                automationToDispose = _automation.Value;
+        }
+
+        // Shutdown модов и очистка автоматизации выполняются вне _lifecycleSync,
+        // чтобы исключить взаимную блокировку с фоновыми потоками и UI Dispatcher.
+        foreach (var (id, instance) in toStop)
+        {
+            try
+            {
+                instance?.Shutdown();
+            }
+            catch (Exception ex)
+            {
+                _log($"ошибка остановки мода «{id}»: {LogSecrets.Scrub(ex.GetBaseException().Message)}");
+            }
+        }
+
+        try
+        {
+            automationToDispose?.Dispose();
+        }
+        catch (Exception)
+        {
+        }
+    }
+
+    private void RaiseChanged() => InvokeSafely(Changed, "Changed");
+
+    private void RaiseTabsChanged() => InvokeSafely(TabsChanged, "TabsChanged");
+
+    private void InvokeSafely(Action? handlers, string eventName)
+    {
+        if (handlers is null)
+            return;
+
+        foreach (var del in handlers.GetInvocationList())
+        {
+            try
+            {
+                ((Action)del).Invoke();
+            }
+            catch (Exception ex)
+            {
+                _log($"ошибка подписчика {eventName}: {LogSecrets.Scrub(ex.GetBaseException().Message)}");
+            }
         }
     }
 
@@ -1585,7 +1627,7 @@ internal sealed class ModRuntime
         if (changed)
             _entries = updated;
 
-        Changed?.Invoke();
+        RaiseChanged();
     }
 
     private void RefreshSnapshots()
@@ -1897,7 +1939,7 @@ internal sealed class ModRuntime
             }
 
             if (notify)
-                _runtime.TabsChanged?.Invoke();
+                _runtime.RaiseTabsChanged();
         }
 
         public void SetTabBadge(string tabId, bool shown)
@@ -1916,7 +1958,7 @@ internal sealed class ModRuntime
             }
 
             if (changed)
-                _runtime.TabsChanged?.Invoke();
+                _runtime.RaiseTabsChanged();
         }
 
         public void RegisterRailButton(ModRailButton button)
@@ -1936,7 +1978,7 @@ internal sealed class ModRuntime
             }
 
             if (notify)
-                _runtime.TabsChanged?.Invoke();
+                _runtime.RaiseTabsChanged();
         }
 
         public void RegisterHomeAction(ModHomeAction action)
@@ -1956,7 +1998,7 @@ internal sealed class ModRuntime
             }
 
             if (notify)
-                _runtime.Changed?.Invoke();
+                _runtime.RaiseChanged();
         }
 
         public void RegisterTrayItem(ModTrayItem item)
@@ -2092,7 +2134,7 @@ internal sealed class ModRuntime
             _runtime._log($"мод «{_installed.Id}» зарегистрировал DNS-резолвер «{registered.Name}» ({registered.ProtocolLabel} {registered.EndpointDisplay})");
 
             if (notify)
-                _runtime.Changed?.Invoke();
+                _runtime.RaiseChanged();
         }
 
         public void RegisterTunnelExit(Func<ModTunnelExit?> provider)
@@ -2232,7 +2274,7 @@ internal sealed class ModRuntime
 
                 SubscriptionBook.SaveKeys([.. book.Keys, trimmed], inPool: true);
                 _runtime._log($"мод «{_installed.Id}» добавил ключ «{server.Tag}» ({scheme}://) в «Отдельные ключи»");
-                _runtime.Changed?.Invoke();
+                _runtime.RaiseChanged();
                 message = $"Ключ «{server.Tag}» добавлен в «Отдельные ключи» на вкладке «VPN».";
                 return true;
             }

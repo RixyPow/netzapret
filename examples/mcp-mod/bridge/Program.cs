@@ -37,12 +37,22 @@ while ((line = await Console.In.ReadLineAsync()) is not null)
         continue;
 
     var captured = line;
+    string? requestKey = TryExtractRequestIdKey(captured);
+    CancellationTokenSource? requestCts = null;
+    if (requestKey is not null)
+    {
+        requestCts = new CancellationTokenSource();
+        inFlight[requestKey] = requestCts;
+    }
+
     int seq = Interlocked.Increment(ref taskSeq);
+    var registered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
     var task = Task.Run(async () =>
     {
         try
         {
-            await ForwardAsync(captured, settingsPath, http, writeLock, inFlight).ConfigureAwait(false);
+            await registered.Task.ConfigureAwait(false);
+            await ForwardAsync(captured, requestKey, requestCts, settingsPath, http, writeLock, inFlight).ConfigureAwait(false);
         }
         finally
         {
@@ -50,6 +60,7 @@ while ((line = await Console.In.ReadLineAsync()) is not null)
         }
     });
     activeTasks[seq] = task;
+    registered.TrySetResult();
 }
 
 if (!activeTasks.IsEmpty)
@@ -59,68 +70,65 @@ if (!activeTasks.IsEmpty)
 
 static async Task ForwardAsync(
     string line,
+    string? requestKey,
+    CancellationTokenSource? cts,
     string settingsPath,
     HttpClient http,
     SemaphoreSlim writeLock,
     ConcurrentDictionary<string, CancellationTokenSource> inFlight)
 {
-    if (!TryReadEndpoint(settingsPath, out var url, out var token, out var err))
-    {
-        await WriteJsonRpcErrorAsync(line, -32001, err, writeLock).ConfigureAwait(false);
-        return;
-    }
-
-    string? requestKey = TryExtractRequestIdKey(line);
-    CancellationTokenSource? cts = null;
-    if (requestKey is not null)
-    {
-        cts = new CancellationTokenSource();
-        inFlight[requestKey] = cts;
-    }
-
     try
     {
-        using var req = new HttpRequestMessage(HttpMethod.Post, url)
+        if (!TryReadEndpoint(settingsPath, out var url, out var token, out var err))
         {
-            Content = new StringContent(line, Encoding.UTF8, "application/json"),
-        };
-        req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
-
-        using var resp = await http.SendAsync(req, cts?.Token ?? CancellationToken.None).ConfigureAwait(false);
-
-        if ((int)resp.StatusCode == 202)
-            return;
-
-        var body = await resp.Content.ReadAsStringAsync(cts?.Token ?? CancellationToken.None).ConfigureAwait(false);
-
-        if (!resp.IsSuccessStatusCode)
-        {
-            await WriteJsonRpcErrorAsync(line, -32002, $"NetZapret MCP вернул HTTP {(int)resp.StatusCode}: {body}", writeLock).ConfigureAwait(false);
+            await WriteJsonRpcErrorAsync(line, -32001, err, writeLock).ConfigureAwait(false);
             return;
         }
 
-        if (!string.IsNullOrWhiteSpace(body))
+        try
         {
-            var singleLine = body.Replace("\r", string.Empty).Replace("\n", string.Empty);
-            await WriteLineLockedAsync(singleLine, writeLock).ConfigureAwait(false);
+            using var req = new HttpRequestMessage(HttpMethod.Post, url)
+            {
+                Content = new StringContent(line, Encoding.UTF8, "application/json"),
+            };
+            req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
+
+            using var resp = await http.SendAsync(req, cts?.Token ?? CancellationToken.None).ConfigureAwait(false);
+
+            if ((int)resp.StatusCode == 202)
+                return;
+
+            var body = await resp.Content.ReadAsStringAsync(cts?.Token ?? CancellationToken.None).ConfigureAwait(false);
+
+            if (!resp.IsSuccessStatusCode)
+            {
+                await WriteJsonRpcErrorAsync(line, -32002, $"NetZapret MCP вернул HTTP {(int)resp.StatusCode}: {body}", writeLock).ConfigureAwait(false);
+                return;
+            }
+
+            if (!string.IsNullOrWhiteSpace(body))
+            {
+                var singleLine = body.Replace("\r", string.Empty).Replace("\n", string.Empty);
+                await WriteLineLockedAsync(singleLine, writeLock).ConfigureAwait(false);
+            }
         }
-    }
-    catch (OperationCanceledException) when (cts?.IsCancellationRequested == true)
-    {
-        // Запрос отменён клиентом через notifications/cancelled.
-    }
-    catch (Exception ex)
-    {
-        await WriteJsonRpcErrorAsync(
-            line,
-            -32003,
-            $"Не удалось подключиться к NetZapret MCP ({url}). Убедитесь, что NetZapret запущен и MCP-сервер включён. ({ex.GetBaseException().Message})",
-            writeLock).ConfigureAwait(false);
+        catch (OperationCanceledException) when (cts?.IsCancellationRequested == true)
+        {
+            // Запрос отменён клиентом через notifications/cancelled.
+        }
+        catch (Exception ex)
+        {
+            await WriteJsonRpcErrorAsync(
+                line,
+                -32003,
+                $"Не удалось подключиться к NetZapret MCP ({url}). Убедитесь, что NetZapret запущен и MCP-сервер включён. ({ex.GetBaseException().Message})",
+                writeLock).ConfigureAwait(false);
+        }
     }
     finally
     {
-        if (requestKey is not null)
-            inFlight.TryRemove(requestKey, out _);
+        if (requestKey is not null && cts is not null)
+            inFlight.TryRemove(KeyValuePair.Create(requestKey, cts));
         cts?.Dispose();
     }
 }

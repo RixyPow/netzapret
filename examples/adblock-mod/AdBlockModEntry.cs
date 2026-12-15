@@ -50,16 +50,19 @@ public sealed class AdBlockModEntry : IMod
     /// <summary>Отключает фоновый таймер автообновления (используется в модульных тестах).</summary>
     internal bool DisableAutoUpdateLoop { get; set; }
 
-    internal AdBlockCompiler Compiler => _compiler;
-
-    internal AdBlockSettings CurrentSettings => _settings;
-
     public void Initialize(IModContext context)
     {
         _disposed = false;
         _context = context;
         _settings = AdBlockSettings.Load(context.Mod.DataDirectory);
-        _http = new HttpClient { Timeout = TimeSpan.FromSeconds(30) };
+        _http = new HttpClient(new SocketsHttpHandler
+        {
+            AllowAutoRedirect = false,
+            PooledConnectionLifetime = TimeSpan.FromMinutes(2),
+        })
+        {
+            Timeout = TimeSpan.FromSeconds(30),
+        };
         _lifetimeCts = new CancellationTokenSource();
 
         // Мгновенно гарантируем валидные файлы rule_set на диске, чтобы хук sing-box
@@ -176,23 +179,29 @@ public sealed class AdBlockModEntry : IMod
         var cts = _lifetimeCts;
         try { cts?.Cancel(); } catch (Exception) { }
 
-        // Освобождаем CTS и HttpClient только если фоновых операций под _workGate нет,
-        // иначе не провоцируем ObjectDisposedException в отменяемой задаче.
-        if (_workGate.Wait(200))
+        // Освобождаем CTS и HttpClient, если фоновых операций под _workGate нет;
+        // если фоновая операция не успела отмениться за 500 мс — обнуляем ссылки,
+        // чтобы не провоцировать ObjectDisposedException в отменяемой задаче.
+        if (_workGate.Wait(500))
         {
             try
             {
                 _lifetimeCts = null;
                 try { cts?.Dispose(); } catch (Exception) { }
 
-                var http = _http;
-                _http = null;
+                var http = Interlocked.Exchange(ref _http, null);
                 try { http?.Dispose(); } catch (Exception) { }
             }
             finally
             {
                 _workGate.Release();
             }
+        }
+        else
+        {
+            _lifetimeCts = null;
+            var http = Interlocked.Exchange(ref _http, null);
+            try { http?.CancelPendingRequests(); } catch (Exception) { }
         }
     }
 
@@ -799,12 +808,18 @@ public sealed class AdBlockModEntry : IMod
 
     private async Task ClearExceptionsAsync()
     {
-        if (_context is null || _settings.Exceptions.Count == 0)
+        if (_disposed || _context is null || _settings.Exceptions.Count == 0)
             return;
 
-        await WaitWorkGateOnPoolAsync().ConfigureAwait(false);
+        var ct = GetLifeToken();
+        bool entered = false;
         try
         {
+            await WaitWorkGateOnPoolAsync(ct).ConfigureAwait(false);
+            entered = true;
+            if (_disposed || ct.IsCancellationRequested)
+                return;
+
             var next = (_settings with { Exceptions = [] }).Normalize();
             var built = _compiler.RebuildAllowlistOnly(_context.Mod.DataDirectory, next, log: _context.Log);
             _settings = next;
@@ -814,16 +829,29 @@ public sealed class AdBlockModEntry : IMod
             if (built.Ok)
                 FlushDnsCacheQuietInBackground();
         }
+        catch (OperationCanceledException)
+        {
+        }
+        catch (Exception ex)
+        {
+            if (!_disposed)
+            {
+                _lastStatusNote = "Ошибка очистки исключений: " + ex.GetBaseException().Message;
+                _context.Log(_lastStatusNote);
+            }
+        }
         finally
         {
-            _workGate.Release();
-            NotifyUi();
+            if (entered)
+                _workGate.Release();
+            if (!_disposed)
+                NotifyUi();
         }
     }
 
     private async Task AddCustomBlockedAsync(string rawInput)
     {
-        if (_context is null)
+        if (_disposed || _context is null)
             return;
 
         var domains = AdBlockListParser.ParseUserInput(rawInput);
@@ -834,9 +862,15 @@ public sealed class AdBlockModEntry : IMod
             return;
         }
 
-        await WaitWorkGateOnPoolAsync().ConfigureAwait(false);
+        var ct = GetLifeToken();
+        bool entered = false;
         try
         {
+            await WaitWorkGateOnPoolAsync(ct).ConfigureAwait(false);
+            entered = true;
+            if (_disposed || ct.IsCancellationRequested)
+                return;
+
             var merged = new List<string>(_settings.CustomBlocked);
             int added = 0;
 
@@ -871,21 +905,40 @@ public sealed class AdBlockModEntry : IMod
             if (built.Ok)
                 FlushDnsCacheQuietInBackground();
         }
+        catch (OperationCanceledException)
+        {
+        }
+        catch (Exception ex)
+        {
+            if (!_disposed)
+            {
+                _lastStatusNote = "Ошибка добавления в чёрный список: " + ex.GetBaseException().Message;
+                _context.Log(_lastStatusNote);
+            }
+        }
         finally
         {
-            _workGate.Release();
-            NotifyUi();
+            if (entered)
+                _workGate.Release();
+            if (!_disposed)
+                NotifyUi();
         }
     }
 
     private async Task RemoveCustomBlockedAsync(string domain)
     {
-        if (_context is null)
+        if (_disposed || _context is null)
             return;
 
-        await WaitWorkGateOnPoolAsync().ConfigureAwait(false);
+        var ct = GetLifeToken();
+        bool entered = false;
         try
         {
+            await WaitWorkGateOnPoolAsync(ct).ConfigureAwait(false);
+            entered = true;
+            if (_disposed || ct.IsCancellationRequested)
+                return;
+
             var nextList = _settings.CustomBlocked
                 .Where(d => !string.Equals(d, domain, StringComparison.OrdinalIgnoreCase))
                 .ToList();
@@ -904,22 +957,41 @@ public sealed class AdBlockModEntry : IMod
             if (built.Ok)
                 FlushDnsCacheQuietInBackground();
         }
+        catch (OperationCanceledException)
+        {
+        }
+        catch (Exception ex)
+        {
+            if (!_disposed)
+            {
+                _lastStatusNote = "Ошибка удаления из чёрного списка: " + ex.GetBaseException().Message;
+                _context.Log(_lastStatusNote);
+            }
+        }
         finally
         {
-            _workGate.Release();
-            NotifyUi();
+            if (entered)
+                _workGate.Release();
+            if (!_disposed)
+                NotifyUi();
         }
     }
 
     private async Task ToggleSourceAsync(string sourceId, bool enabled)
     {
-        if (_context is null)
+        if (_disposed || _context is null)
             return;
 
+        var ct = GetLifeToken();
         bool needsDownload = false;
-        await WaitWorkGateOnPoolAsync().ConfigureAwait(false);
+        bool entered = false;
         try
         {
+            await WaitWorkGateOnPoolAsync(ct).ConfigureAwait(false);
+            entered = true;
+            if (_disposed || ct.IsCancellationRequested)
+                return;
+
             var nextSources = _settings.Sources
                 .Select(s => string.Equals(s.Id, sourceId, StringComparison.OrdinalIgnoreCase)
                     ? s with { Enabled = enabled }
@@ -944,26 +1016,40 @@ public sealed class AdBlockModEntry : IMod
             if (!needsDownload && built.Ok)
                 FlushDnsCacheQuietInBackground();
         }
+        catch (OperationCanceledException)
+        {
+            return;
+        }
+        catch (Exception ex)
+        {
+            if (!_disposed)
+            {
+                _lastStatusNote = "Ошибка переключения источника: " + ex.GetBaseException().Message;
+                _context.Log(_lastStatusNote);
+            }
+            return;
+        }
         finally
         {
-            _workGate.Release();
-            NotifyUi();
+            if (entered)
+                _workGate.Release();
+            if (!_disposed)
+                NotifyUi();
         }
 
-        if (needsDownload)
+        if (needsDownload && !_disposed)
             await UpdateListsAsync().ConfigureAwait(false);
     }
 
     private async Task AddCustomSourceAsync(string name, string url)
     {
-        if (_context is null)
+        if (_disposed || _context is null)
             return;
 
         var trimmedUrl = url.Trim();
-        if (!Uri.TryCreate(trimmedUrl, UriKind.Absolute, out var uri) ||
-            !string.Equals(uri.Scheme, "https", StringComparison.OrdinalIgnoreCase))
+        if (!Uri.TryCreate(trimmedUrl, UriKind.Absolute, out var uri) || !AdBlockCompiler.IsSafeRemoteHttpsUri(uri))
         {
-            _lastStatusNote = "Ссылка на список должна начинаться с https://";
+            _lastStatusNote = "Ссылка на список должна быть внешним адресом https://";
             NotifyUi();
             return;
         }
@@ -971,9 +1057,15 @@ public sealed class AdBlockModEntry : IMod
         var displayName = string.IsNullOrWhiteSpace(name) ? uri.Host : name.Trim();
         var id = "custom-" + Guid.NewGuid().ToString("N")[..8];
 
-        await WaitWorkGateOnPoolAsync().ConfigureAwait(false);
+        var ct = GetLifeToken();
+        bool entered = false;
         try
         {
+            await WaitWorkGateOnPoolAsync(ct).ConfigureAwait(false);
+            entered = true;
+            if (_disposed || ct.IsCancellationRequested)
+                return;
+
             var nextSources = new List<AdBlockSource>(_settings.Sources)
             {
                 new()
@@ -991,23 +1083,45 @@ public sealed class AdBlockModEntry : IMod
             _settings.Save(_context.Mod.DataDirectory);
             _lastStatusNote = $"Добавлен источник «{displayName}» — загружаю…";
         }
+        catch (OperationCanceledException)
+        {
+            return;
+        }
+        catch (Exception ex)
+        {
+            if (!_disposed)
+            {
+                _lastStatusNote = "Ошибка добавления источника: " + ex.GetBaseException().Message;
+                _context.Log(_lastStatusNote);
+            }
+            return;
+        }
         finally
         {
-            _workGate.Release();
-            NotifyUi();
+            if (entered)
+                _workGate.Release();
+            if (!_disposed)
+                NotifyUi();
         }
 
-        await UpdateListsAsync().ConfigureAwait(false);
+        if (!_disposed)
+            await UpdateListsAsync().ConfigureAwait(false);
     }
 
     private async Task RemoveCustomSourceAsync(string sourceId)
     {
-        if (_context is null)
+        if (_disposed || _context is null)
             return;
 
-        await WaitWorkGateOnPoolAsync().ConfigureAwait(false);
+        var ct = GetLifeToken();
+        bool entered = false;
         try
         {
+            await WaitWorkGateOnPoolAsync(ct).ConfigureAwait(false);
+            entered = true;
+            if (_disposed || ct.IsCancellationRequested)
+                return;
+
             var nextSources = _settings.Sources
                 .Where(s => !string.Equals(s.Id, sourceId, StringComparison.OrdinalIgnoreCase))
                 .ToList();
@@ -1035,10 +1149,23 @@ public sealed class AdBlockModEntry : IMod
             if (built.Ok)
                 FlushDnsCacheQuietInBackground();
         }
+        catch (OperationCanceledException)
+        {
+        }
+        catch (Exception ex)
+        {
+            if (!_disposed)
+            {
+                _lastStatusNote = "Ошибка удаления источника: " + ex.GetBaseException().Message;
+                _context.Log(_lastStatusNote);
+            }
+        }
         finally
         {
-            _workGate.Release();
-            NotifyUi();
+            if (entered)
+                _workGate.Release();
+            if (!_disposed)
+                NotifyUi();
         }
     }
 
@@ -1294,28 +1421,36 @@ public sealed class AdBlockModEntry : IMod
 
     private async Task FlushWindowsDnsCacheAsync()
     {
+        if (_disposed)
+            return;
+
         _lastStatusNote = "Сбрасываю кэш DNS Windows…";
         NotifyUi();
 
         try
         {
             var (ok, detail) = await Task.Run(RunIpconfigFlushDns).ConfigureAwait(false);
+            if (_disposed)
+                return;
+
             _lastStatusNote = detail;
             _context?.Log(ok ? "кэш DNS Windows сброшен" : detail);
         }
         catch (Exception ex)
         {
-            _lastStatusNote = "Не удалось сбросить кэш DNS: " + ex.GetBaseException().Message;
+            if (!_disposed)
+                _lastStatusNote = "Не удалось сбросить кэш DNS: " + ex.GetBaseException().Message;
         }
         finally
         {
-            NotifyUi();
+            if (!_disposed)
+                NotifyUi();
         }
     }
 
     private void FlushDnsCacheQuietInBackground()
     {
-        if (DisableAutoUpdateLoop)
+        if (DisableAutoUpdateLoop || _disposed)
             return;
 
         _ = Task.Run(() =>
@@ -1323,7 +1458,8 @@ public sealed class AdBlockModEntry : IMod
             try
             {
                 var (ok, detail) = RunIpconfigFlushDns();
-                _context?.Log(ok ? "кэш DNS Windows сброшен автоматически" : detail);
+                if (!_disposed)
+                    _context?.Log(ok ? "кэш DNS Windows сброшен автоматически" : detail);
             }
             catch (Exception)
             {
@@ -1333,9 +1469,10 @@ public sealed class AdBlockModEntry : IMod
 
     private static (bool Ok, string Message) RunIpconfigFlushDns()
     {
+        var ipconfig = Path.Combine(Environment.SystemDirectory, "ipconfig.exe");
         var psi = new ProcessStartInfo
         {
-            FileName = "ipconfig.exe",
+            FileName = File.Exists(ipconfig) ? ipconfig : "ipconfig.exe",
             Arguments = "/flushdns",
             UseShellExecute = false,
             CreateNoWindow = true,

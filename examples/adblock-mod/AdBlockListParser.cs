@@ -314,6 +314,13 @@ internal static class AdBlockListParser
     /// </summary>
     public static List<string> CollapseSubdomains(IReadOnlySet<string> domains)
     {
+        var result = CollapseSubdomainsUnsorted(domains);
+        result.Sort(StringComparer.Ordinal);
+        return result;
+    }
+
+    internal static List<string> CollapseSubdomainsUnsorted(IReadOnlySet<string> domains)
+    {
         if (domains.Count == 0)
             return [];
 
@@ -325,7 +332,6 @@ internal static class AdBlockListParser
                 result.Add(domain);
         }
 
-        result.Sort(StringComparer.Ordinal);
         return result;
     }
 

@@ -59,6 +59,7 @@ internal sealed class AdBlockCompiler
     private HashSet<string> _userExceptions = new(StringComparer.Ordinal);
     private int _collapsedBlockedCount;
     private bool _enabled = true;
+    private bool _indexLoaded;
 
     public static string ListsDirectory(string dataDir) => Path.Combine(dataDir, "lists");
 
@@ -408,7 +409,7 @@ internal sealed class AdBlockCompiler
         var userExceptions = new HashSet<string>(settings.Exceptions, StringComparer.Ordinal);
 
         // Избегаем повторного прогона CollapseSubdomains на 100k–200k доменов,
-        // когда пользовательские списки пусты (самый частый случай).
+        // когда пользовательские списки пусты, и сортируем не более одного раза.
         List<string> collapsedBlocked;
         HashSet<string> collapsedListBlocked;
         if (customBlocked.Count == 0)
@@ -418,7 +419,7 @@ internal sealed class AdBlockCompiler
         }
         else
         {
-            collapsedListBlocked = new HashSet<string>(AdBlockListParser.CollapseSubdomains(listBlocked), StringComparer.Ordinal);
+            collapsedListBlocked = new HashSet<string>(AdBlockListParser.CollapseSubdomainsUnsorted(listBlocked), StringComparer.Ordinal);
             var combinedBlocked = new HashSet<string>(collapsedListBlocked, StringComparer.Ordinal);
             combinedBlocked.UnionWith(customBlocked);
             collapsedBlocked = AdBlockListParser.CollapseSubdomains(combinedBlocked);
@@ -433,7 +434,7 @@ internal sealed class AdBlockCompiler
         }
         else
         {
-            collapsedListAllowed = new HashSet<string>(AdBlockListParser.CollapseSubdomains(listAllowed), StringComparer.Ordinal);
+            collapsedListAllowed = new HashSet<string>(AdBlockListParser.CollapseSubdomainsUnsorted(listAllowed), StringComparer.Ordinal);
             var combinedAllowed = new HashSet<string>(collapsedListAllowed, StringComparer.Ordinal);
             combinedAllowed.UnionWith(userExceptions);
             collapsedAllowed = AdBlockListParser.CollapseSubdomains(combinedAllowed);
@@ -447,6 +448,7 @@ internal sealed class AdBlockCompiler
             _userExceptions = userExceptions;
             _collapsedBlockedCount = collapsedBlocked.Count;
             _enabled = settings.Enabled;
+            _indexLoaded = true;
         }
 
         return (collapsedBlocked, collapsedAllowed, listAllowed.Count, userExceptions.Count);
@@ -464,6 +466,15 @@ internal sealed class AdBlockCompiler
     {
         Directory.CreateDirectory(dataDir);
         singBoxExe ??= FindSingBoxExe();
+
+        // Если пользователь успел поменять исключения до завершения фонового прогрева индекса,
+        // сначала догружаем исключения @@|| из кэша списков с диска, чтобы не затереть их.
+        bool needLoad;
+        lock (_indexSync)
+            needLoad = !_indexLoaded;
+
+        if (needLoad)
+            LoadIndexFromDisk(dataDir, settings, preParsed: null, log);
 
         HashSet<string> listAllowed;
         int blockedCount;
@@ -897,11 +908,63 @@ internal sealed class AdBlockCompiler
         {
             Proxy = proxy,
             UseProxy = true,
+            AllowAutoRedirect = false,
             PooledConnectionLifetime = TimeSpan.FromMinutes(2),
         })
         {
             Timeout = TimeSpan.FromSeconds(30),
         };
+
+    private const int MaxRedirects = 5;
+
+    internal static bool IsSafeRemoteHttpsUri(Uri uri)
+    {
+        if (!string.Equals(uri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase))
+            return false;
+
+        var host = uri.IdnHost;
+        if (string.IsNullOrWhiteSpace(host))
+            return false;
+
+        if (string.Equals(host, "localhost", StringComparison.OrdinalIgnoreCase)
+            || host.EndsWith(".localhost", StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+
+        if (IPAddress.TryParse(host, out var ip))
+            return !IsLocalOrPrivateAddress(ip);
+
+        return true;
+    }
+
+    private static bool IsLocalOrPrivateAddress(IPAddress ip)
+    {
+        if (ip.IsIPv4MappedToIPv6)
+            ip = ip.MapToIPv4();
+
+        if (IPAddress.IsLoopback(ip) || ip.Equals(IPAddress.Any) || ip.Equals(IPAddress.IPv6Any))
+            return true;
+
+        if (ip.AddressFamily == System.Net.Sockets.AddressFamily.InterNetwork)
+        {
+            var b = ip.GetAddressBytes();
+            return b[0] is 0 or 10 or 127
+                || (b[0] == 100 && (b[1] & 0xC0) == 64)
+                || (b[0] == 169 && b[1] == 254)
+                || (b[0] == 172 && b[1] is >= 16 and <= 31)
+                || (b[0] == 192 && b[1] == 168)
+                || b[0] >= 224;
+        }
+
+        if (ip.AddressFamily == System.Net.Sockets.AddressFamily.InterNetworkV6)
+        {
+            var b = ip.GetAddressBytes();
+            return ip.IsIPv6LinkLocal || ip.IsIPv6SiteLocal || ip.IsIPv6Multicast || (b[0] & 0xFE) == 0xFC;
+        }
+
+        return true;
+    }
 
     private static async Task<(string? Text, string? Error)> TryFetchUriAsync(
         HttpClient httpClient,
@@ -910,25 +973,46 @@ internal sealed class AdBlockCompiler
     {
         try
         {
-            using var req = new HttpRequestMessage(HttpMethod.Get, uri);
-            req.Headers.UserAgent.ParseAdd("NetZapret-AdBlockMod/1.0");
-
-            using var resp = await httpClient.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, cancellationToken)
-                .ConfigureAwait(false);
-            if (!resp.IsSuccessStatusCode)
-                return (null, $"HTTP {(int)resp.StatusCode} {resp.ReasonPhrase}");
-
-            if (resp.RequestMessage?.RequestUri is { } finalUri
-                && !string.Equals(finalUri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase))
+            var current = uri;
+            for (int hop = 0; hop <= MaxRedirects; hop++)
             {
-                return (null, "Сервер перенаправил загрузку на незащищённый адрес (не HTTPS).");
+                if (!IsSafeRemoteHttpsUri(current))
+                    return (null, "Допускаются только внешние адреса https:// (без localhost и частных IP).");
+
+                using var req = new HttpRequestMessage(HttpMethod.Get, current);
+                req.Headers.UserAgent.ParseAdd("NetZapret-AdBlockMod/1.0");
+
+                using var resp = await httpClient.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, cancellationToken)
+                    .ConfigureAwait(false);
+
+                int status = (int)resp.StatusCode;
+                if (status is 301 or 302 or 303 or 307 or 308 && resp.Headers.Location is { } loc)
+                {
+                    if (hop == MaxRedirects)
+                        return (null, "Слишком много перенаправлений при загрузке списка.");
+
+                    var nextUri = loc.IsAbsoluteUri ? loc : new Uri(current, loc);
+                    if (!IsSafeRemoteHttpsUri(nextUri))
+                        return (null, "Сервер перенаправил загрузку на небезопасный адрес (не внешний HTTPS).");
+
+                    current = nextUri;
+                    continue;
+                }
+
+                if (!resp.IsSuccessStatusCode)
+                    return (null, $"HTTP {status} {resp.ReasonPhrase}");
+
+                if (resp.RequestMessage?.RequestUri is { } finalUri && !IsSafeRemoteHttpsUri(finalUri))
+                    return (null, "Сервер перенаправил загрузку на небезопасный адрес (не внешний HTTPS).");
+
+                if (resp.Content.Headers.ContentLength is > MaxListBytes)
+                    return (null, "Список превышает предел 32 МБ.");
+
+                var text = await ReadLimitedUtf8Async(resp.Content, MaxListBytes, cancellationToken).ConfigureAwait(false);
+                return (text, null);
             }
 
-            if (resp.Content.Headers.ContentLength is > MaxListBytes)
-                return (null, "Список превышает предел 32 МБ.");
-
-            var text = await ReadLimitedUtf8Async(resp.Content, MaxListBytes, cancellationToken).ConfigureAwait(false);
-            return (text, null);
+            return (null, "Слишком много перенаправлений при загрузке списка.");
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {

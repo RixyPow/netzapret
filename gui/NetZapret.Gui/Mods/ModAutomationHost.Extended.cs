@@ -758,7 +758,9 @@ internal sealed partial class ModAutomationHost
                     }
                     finally
                     {
-                        // Если сессию забрал внешний потребитель (окно/nz), не оставляем ложный Running=true.
+                        // Если сессию забрал внешний потребитель (окно/nz) или она сама завершилась
+                        // без вызова StopWatchAsync, освобождаем ETW-ресурсы и CTS здесь, чтобы не текла сессия.
+                        bool tookOwnership = false;
                         lock (_watchSync)
                         {
                             if (ReferenceEquals(_bgWatch, watch))
@@ -767,7 +769,14 @@ internal sealed partial class ModAutomationHost
                                 _bgWatchCts = null;
                                 _bgWatchLoop = null;
                                 _bgWatchLearning = false;
+                                tookOwnership = true;
                             }
+                        }
+
+                        if (tookOwnership)
+                        {
+                            try { await watch.DisposeAsync().ConfigureAwait(false); } catch (Exception) { }
+                            cts.Dispose();
                         }
                     }
                 });

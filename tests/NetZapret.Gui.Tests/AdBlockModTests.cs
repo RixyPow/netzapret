@@ -297,7 +297,7 @@ public sealed class AdBlockModTests
         try
         {
             var root = FindRepoRoot();
-            var archivePath = Path.Combine(root, "docs", "mods", "adblock-1.0.8.nzmod");
+            var archivePath = Path.Combine(root, "docs", "mods", "adblock-1.0.9.nzmod");
             Assert.True(File.Exists(archivePath), $"Не найден архив мода: {archivePath}");
 
             var modsDir = Path.Combine(temp, "mods");
@@ -415,7 +415,7 @@ public sealed class AdBlockModTests
     {
         var root = FindRepoRoot();
         var catalogPath = Path.Combine(root, "mods", "catalog.json");
-        var archivePath = Path.Combine(root, "docs", "mods", "adblock-1.0.8.nzmod");
+        var archivePath = Path.Combine(root, "docs", "mods", "adblock-1.0.9.nzmod");
 
         Assert.True(File.Exists(catalogPath));
         Assert.True(File.Exists(archivePath));
@@ -423,7 +423,7 @@ public sealed class AdBlockModTests
         var mods = ModsCatalog.Parse(File.ReadAllText(catalogPath, Encoding.UTF8));
         var adblock = Assert.Single(mods, m => m.Id == "adblock");
 
-        Assert.Equal("1.0.8", adblock.Version);
+        Assert.Equal("1.0.9", adblock.Version);
         Assert.Equal(ModTrust.Official, adblock.Trust);
         Assert.Equal(ModManifest.CurrentApiVersion, adblock.ApiVersion);
         Assert.Equal("\uEA18", adblock.Icon);
@@ -587,7 +587,7 @@ public sealed class AdBlockModTests
         try
         {
             var root = FindRepoRoot();
-            var archivePath = Path.Combine(root, "docs", "mods", "adblock-1.0.8.nzmod");
+            var archivePath = Path.Combine(root, "docs", "mods", "adblock-1.0.9.nzmod");
             Assert.True(File.Exists(archivePath), $"Не найден архив мода: {archivePath}");
 
             var modsDir = Path.Combine(temp, "mods");
@@ -725,6 +725,86 @@ public sealed class AdBlockModTests
             Assert.True(requested.Count >= 2);
             Assert.Contains(requested, u => u.StartsWith("https://raw.githubusercontent.com/", StringComparison.OrdinalIgnoreCase));
             Assert.Contains(requested, u => u.StartsWith("https://cdn.jsdelivr.net/", StringComparison.OrdinalIgnoreCase));
+        }
+        finally
+        {
+            TryDelete(temp);
+        }
+    }
+
+    [Fact]
+    public void RebuildAllowlistOnly_LoadsDiskIndexFirst_PreservingListExceptions()
+    {
+        var temp = CreateTempDir();
+        try
+        {
+            var settings = new AdBlockSettings
+            {
+                Enabled = true,
+                Sources =
+                [
+                    new AdBlockSource { Id = "custom", Name = "Custom", Url = "https://example.test/list.txt", Enabled = true },
+                ],
+                Exceptions = ["manual.example"],
+                CustomBlocked = [],
+            };
+
+            var listsDir = Path.Combine(temp, "lists");
+            Directory.CreateDirectory(listsDir);
+            File.WriteAllText(
+                Path.Combine(listsDir, "custom.txt"),
+                "||ads.example^\n@@||safe.ads.example^\n",
+                new UTF8Encoding(false));
+
+            var first = new AdBlockCompiler();
+            first.RebuildAll(temp, settings);
+
+            // Новый экземпляр компилятора (как после перезапуска окна без предварительного RebuildAll):
+            // RebuildAllowlistOnly должен сперва подгрузить индекс с диска и сохранить @@||safe.ads.example^.
+            var fresh = new AdBlockCompiler();
+            fresh.RebuildAllowlistOnly(temp, settings with { Exceptions = ["manual.example", "other.example"] });
+
+            var allowJson = File.ReadAllText(Path.Combine(temp, "adblock-allow.json"), Encoding.UTF8);
+            Assert.Contains("safe.ads.example", allowJson);
+            Assert.Contains("other.example", allowJson);
+        }
+        finally
+        {
+            TryDelete(temp);
+        }
+    }
+
+    [Fact]
+    public async Task FetchSourcesAsync_RejectsRedirectToPrivateLoopbackHost()
+    {
+        var temp = CreateTempDir();
+        try
+        {
+            var settings = new AdBlockSettings
+            {
+                Enabled = true,
+                Sources =
+                [
+                    new AdBlockSource { Id = "custom", Name = "Custom", Url = "https://lists.example.test/list.txt", Enabled = true },
+                ],
+            };
+
+            var requested = new List<string>();
+            using var http = new HttpClient(new StubHttpHandler(req =>
+            {
+                requested.Add(req.RequestUri!.ToString());
+                var resp = new HttpResponseMessage(System.Net.HttpStatusCode.Found);
+                resp.Headers.Location = new Uri("https://127.0.0.1:8443/internal");
+                return resp;
+            }));
+
+            var compiler = new AdBlockCompiler();
+            var (updated, succeeded, failed, _, _) = await compiler.FetchSourcesAsync(temp, settings, http);
+
+            Assert.Equal(0, succeeded);
+            Assert.Equal(1, failed);
+            Assert.Single(requested);
+            Assert.NotNull(updated.Sources[0].LastError);
         }
         finally
         {

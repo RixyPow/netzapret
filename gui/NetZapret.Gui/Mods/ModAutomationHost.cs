@@ -556,7 +556,7 @@ internal sealed partial class ModAutomationHost : IModAutomation, IDisposable
             ? state.Services.Where(s => s.ProcessId.HasValue).Select(s => s.ProcessId!.Value).ToHashSet()
             : new HashSet<int>();
 
-        return LogSecrets.Scrub(NetworkSnapshot.Describe(ours));
+        return SupportReport.Redact(NetworkSnapshot.Describe(ours), SupportReport.CollectKnownSecrets());
     }
 
     // -------------------------------------------------------------------------
@@ -2632,6 +2632,7 @@ internal sealed partial class ModAutomationHost : IModAutomation, IDisposable
             using var fs = new FileStream(fullPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
             using var sr = new StreamReader(fs, Encoding.UTF8);
 
+            var secrets = SupportReport.CollectKnownSecrets();
             var queue = new Queue<string>(Math.Min(limit + 1, 2048));
             string? line;
             while ((line = sr.ReadLine()) is not null)
@@ -2643,7 +2644,7 @@ internal sealed partial class ModAutomationHost : IModAutomation, IDisposable
                     continue;
                 }
 
-                queue.Enqueue(LogSecrets.Scrub(line));
+                queue.Enqueue(SupportReport.Redact(line, secrets));
                 if (queue.Count > limit)
                     queue.Dequeue();
             }
