@@ -642,16 +642,21 @@ public sealed class ProcessSupervisor
 
             if (!service.IsProcessAlive)
             {
-                if (service.RecordUnexpectedExit() is { } exitCode)
+                // Если старт только что сорвался и супервизор сам погасил службу (Dead),
+                // причина уже записана строкой «не запустился» — не путаем журнал ложным «процесс исчез».
+                if (_health[service.Name] != ServiceHealth.Dead)
                 {
-                    var codeTag = !string.IsNullOrWhiteSpace(service.LastErrorCode)
-                        ? $" [{service.LastErrorCode}]"
-                        : string.Empty;
-                    Log($"{service.Name}: процесс исчез — процесс завершился с кодом {EngineErrors.FormatExitCode(exitCode)}{codeTag}");
-                }
-                else
-                {
-                    Log($"{service.Name}: процесс исчез");
+                    if (service.RecordUnexpectedExit() is { } exitCode)
+                    {
+                        var codeTag = !string.IsNullOrWhiteSpace(service.LastErrorCode)
+                            ? $" [{service.LastErrorCode}]"
+                            : string.Empty;
+                        Log($"{service.Name}: процесс исчез — процесс завершился с кодом {EngineErrors.FormatExitCode(exitCode)}{codeTag}");
+                    }
+                    else
+                    {
+                        Log($"{service.Name}: процесс исчез");
+                    }
                 }
 
                 await ScheduleRestartAsync(service, cancellationToken);
@@ -701,6 +706,10 @@ public sealed class ProcessSupervisor
                 if (_health[service.Name] != ServiceHealth.Degraded)
                     Log($"{service.Name}: трафик не идёт, но движок отвечает — перезапуск не поможет");
 
+                // Движок ответил по Clash API, значит он жив: одиночные прошлые промахи
+                // (например, короткий фриз ОС) не должны копиться между живыми ответами
+                // и приводить к перезапуску исправного движка (отчёт NZ-CEAFDE, 16.12).
+                _degradedStreak[service.Name] = 0;
                 SetHealth(service, SupervisorRules.HealthFor(check));
                 continue;
             }

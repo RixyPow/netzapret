@@ -94,6 +94,64 @@ public sealed class SingBoxHealthCheckTests : IDisposable
         Assert.Equal(ServiceCheck.Healthy, check);
     }
 
+    [Fact]
+    public void SingBoxServiceUsesExtendedReadinessAndClashTimeouts()
+    {
+        using var tunnel = new SingBoxService("sing-box.exe", "singbox.json", healthPort: 9090);
+        using var dns = new SingBoxService("sing-box.exe", "dns.json", healthPort: 9091, dnsOnly: true);
+
+        Assert.Equal(TimeSpan.FromSeconds(40), tunnel.ReadinessTimeout);
+        Assert.Equal(TimeSpan.FromSeconds(40), dns.ReadinessTimeout);
+        Assert.Equal(TimeSpan.FromSeconds(5), tunnel.ClashAliveTimeout);
+        Assert.Equal(TimeSpan.FromSeconds(5), dns.ClashAliveTimeout);
+    }
+
+    [Fact]
+    public async Task SlowClashApiWithinFiveSecondsIsAcceptedAsHealthy()
+    {
+        const string secret = "slow-secret-789";
+        await using var server = StartMockHttp((requestLine, headers) =>
+        {
+            if (!headers.Contains($"Authorization: Bearer {secret}", StringComparison.Ordinal))
+                return "HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+
+            if (requestLine.StartsWith("GET /version ", StringComparison.Ordinal))
+            {
+                // Прежний 2-секундный таймаут обрывал такой ответ на перегруженной машине (NZ-CEAFDE).
+                Thread.Sleep(2300);
+                return "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 18\r\nConnection: close\r\n\r\n{\"version\":\"1.14\"}";
+            }
+
+            if (requestLine.StartsWith("GET /configs ", StringComparison.Ordinal))
+                return "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 15\r\nConnection: close\r\n\r\n{\"mode\":\"Rule\"}";
+
+            return "HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n";
+        });
+
+        var config = WriteConfig(server.Port, secret);
+        using var service = new SingBoxService("sing-box.exe", config, healthPort: server.Port, dnsOnly: true);
+
+        var check = await service.CheckFunctionalAsync(CancellationToken.None);
+
+        Assert.Equal(ServiceCheck.Healthy, check);
+    }
+
+    [Fact]
+    public void ReadinessTimeoutWritesDiagnosticNoteToSingBoxLog()
+    {
+        var logPath = Path.Combine(Path.GetTempPath(), $"nz-sb-timeout-{Guid.NewGuid():N}.log");
+        _tempFiles.Add(logPath);
+
+        using (var service = new SingBoxService("sing-box.exe", "singbox.json", healthPort: 9090))
+        {
+            service.OutputLogPath = logPath;
+            service.NoteReadinessTimeout(TimeSpan.FromSeconds(40));
+        }
+
+        var log = File.ReadAllText(logPath);
+        Assert.Contains("Clash API (127.0.0.1:9090) не ответил за 40 с", log);
+    }
+
     private string WriteConfig(int clashPort, string secret)
     {
         var path = Path.Combine(Path.GetTempPath(), $"nz-sb-check-{Guid.NewGuid():N}.json");

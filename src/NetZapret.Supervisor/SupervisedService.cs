@@ -390,7 +390,13 @@ public abstract class SupervisedService : IDisposable
 
         LastError = "функциональная проверка не прошла за отведённое время";
         LastErrorCode = EngineErrors.StartTimeout;
+        NoteReadinessTimeout(readinessTimeout);
         return (false, false);
+    }
+
+    /// <summary>Вызывается, когда процесс остался жив, но не прошёл проверку готовности за отведённое время.</summary>
+    protected internal virtual void NoteReadinessTimeout(TimeSpan timeout)
+    {
     }
 
     public async Task StopAsync(CancellationToken cancellationToken)
@@ -1842,6 +1848,14 @@ public sealed class SingBoxService : SupervisedService
     // Ради DNS — своё имя: по «sing-box» окно узнаёт туннель (DnsEngine.ServiceName).
     public override string Name => _dnsOnly ? DnsEngine.ServiceName : "sing-box";
 
+    /// <summary>
+    /// Увеличенный лимит готовности для sing-box: на медленных машинах (HDD, проверка 109 МБ
+    /// антивирусом, старая Windows 10 PnP Wintun) открытие адаптера TUN и Clash API занимает
+    /// 14–25+ с (отчёт NZ-CEAFDE, 16.12). На быстрых ПК цикл выходит сразу по первому ответу
+    /// Clash API (1–3 с) или при немедленном выходе процесса, так что задержка не добавляется.
+    /// </summary>
+    public override TimeSpan? ReadinessTimeout => TimeSpan.FromSeconds(40);
+
     public override IReadOnlyList<string> EngineProcessNames => ["sing-box"];
 
     public override string? ValidatePrerequisites()
@@ -1889,10 +1903,22 @@ public sealed class SingBoxService : SupervisedService
     /// <c>sing-box</c> в ту же секунду падал с <c>WSAEADDRINUSE</c> (11 раз
     /// подряд в <c>sing-box.log.1</c>).
     /// </remarks>
+    /// <summary>
+    /// Таймаут одной проверки живости Clash API на loopback.
+    /// 5 с вместо 2 с (отчёт NZ-CEAFDE, 16.12): при закрытом порте Windows возвращает отказ
+    /// сразу, живой движок отвечает за миллисекунды, а короткий фриз перегруженной ОС
+    /// на 2–3 с перестаёт вызывать ложные промахи и перезапуски.
+    /// </summary>
+    internal TimeSpan ClashAliveTimeout { get; init; } = TimeSpan.FromSeconds(5);
+
+    protected internal override void NoteReadinessTimeout(TimeSpan timeout) =>
+        Note($"Clash API (127.0.0.1:{_healthPort}) не ответил за {timeout.TotalSeconds:0} с — "
+            + "процесс жив, но движок не успел поднять TUN или открыть порт управления.");
+
     private async Task<bool> IsClashAliveAsync(CancellationToken cancellationToken)
     {
         using var limit = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        limit.CancelAfter(TimeSpan.FromSeconds(2));
+        limit.CancelAfter(ClashAliveTimeout);
 
         using var api = new ClashApi($"127.0.0.1:{_healthPort}", Talk, EngineKeys.Current(_configPath));
         return await api.AliveAsync(limit.Token).ConfigureAwait(false);

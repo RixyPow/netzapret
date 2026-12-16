@@ -55,6 +55,8 @@ public sealed class ProcessSupervisorTests : IDisposable
 
         public Task? ReadyGate { get; set; }
 
+        public Func<ServiceCheck>? NextAnswer { get; set; }
+
         public int Checks;
 
         public Process? Current => Process;
@@ -72,11 +74,13 @@ public sealed class ProcessSupervisorTests : IDisposable
             if (ReadyGate is { } gate)
                 await gate.WaitAsync(cancellationToken);
 
+            var reply = NextAnswer is { } next ? next() : Answer;
+
             // Как sing-box: при мёртвом выходе называет причину.
-            if (Answer == ServiceCheck.UpstreamDown)
+            if (reply == ServiceCheck.UpstreamDown)
                 LastError = "выходы подписки не отвечают";
 
-            return Answer;
+            return reply;
         }
 
         protected override ProcessStartInfo BuildStartInfo()
@@ -369,6 +373,77 @@ public sealed class ProcessSupervisorTests : IDisposable
         Assert.Null(service.Current);
 
         await Stop(cts, run);
+    }
+
+    /// <summary>
+    /// Живой ответ движка при мёртвом выходе (UpstreamDown) сбрасывает счётчик промахов:
+    /// одиночные сбои Clash API на перегруженной машине, перемежаемые живыми ответами,
+    /// не должны копиться до перезапуска исправного движка (отчёт NZ-CEAFDE, 16.12).
+    /// </summary>
+    [Fact]
+    public async Task UpstreamDownResetsDegradedStreakAndDoesNotRestart()
+    {
+        int step = 0;
+        var started = false;
+        var phaseBroken = false;
+        var service = new FakeService();
+        service.NextAnswer = () =>
+        {
+            if (!started)
+                return ServiceCheck.Healthy;
+
+            if (phaseBroken)
+                return ServiceCheck.Broken;
+
+            // Чередуем 2×Broken и 1×UpstreamDown — без сброса на UpstreamDown
+            // на третьем Broken служба ушла бы в перезапуск.
+            int n = Interlocked.Increment(ref step);
+            return (n % 3 == 0) ? ServiceCheck.UpstreamDown : ServiceCheck.Broken;
+        };
+
+        var options = Options(degraded: 3);
+        using var cts = new CancellationTokenSource();
+
+        var run = new ProcessSupervisor([service], options).RunAsync(cts.Token);
+        var first = await WaitFor(options, s => s.Health == ServiceHealth.Healthy && s.ProcessId is not null, "первый старт");
+
+        started = true;
+        var duringFlaky = await WaitFor(options,
+            s => s.Health == ServiceHealth.Degraded && Volatile.Read(ref step) >= 12,
+            "двенадцать проверок с чередованием Broken/UpstreamDown");
+
+        Assert.Equal(0, duringFlaky.RestartCount);
+        Assert.Equal(first.ProcessId, duringFlaky.ProcessId);
+
+        // Настоящие 3 провала подряд по-прежнему приводят к перезапуску.
+        phaseBroken = true;
+        var restarted = await WaitFor(options, s => s.RestartCount >= 1, "перезапуск после трёх Broken подряд");
+        started = false;
+        Assert.Equal(1, restarted.RestartCount);
+
+        await Stop(cts, run);
+    }
+
+    /// <summary>
+    /// После срыва старта (NZ-START-TIMEOUT) супервизор сам гасит процесс и не должен
+    /// на следующем тике писать в журнал ложное «процесс исчез» (отчёт NZ-CEAFDE, 16.12).
+    /// </summary>
+    [Fact]
+    public async Task FailedStartDoesNotLogMisleadingProcessVanished()
+    {
+        var service = new FakeService { Answer = ServiceCheck.Broken };
+        var options = Options(maxRestarts: 1);
+        using var cts = new CancellationTokenSource();
+
+        var run = new ProcessSupervisor([service], options).RunAsync(cts.Token);
+        await WaitFor(options, s => s.Health == ServiceHealth.Faulted, "исчерпание попыток при срыве старта");
+
+        await Stop(cts, run);
+
+        var log = File.ReadAllText(options.LogPath!);
+        Assert.Contains("проба: не запустился — [NZ-START-TIMEOUT]", log);
+        Assert.Contains("проба: перезапуск #1", log);
+        Assert.DoesNotContain("проба: процесс исчез", log);
     }
 
     /// <summary>Служба, всегда падающая с постоянным отказом драйвера.</summary>
