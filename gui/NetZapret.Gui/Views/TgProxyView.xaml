@@ -379,8 +379,9 @@
                                     <Path Data="{StaticResource TelegramPlane}" Stretch="Uniform" Width="16" Height="14"
                                           Margin="0,1,9,0" VerticalAlignment="Center"
                                           Fill="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" />
-                                    <!-- Вес — кнопки: общий стиль TextBlock его не наследует. -->
+                                    <!-- Вес и цвет — кнопки: общий стиль TextBlock их не наследует. -->
                                     <TextBlock Text="Подключить Telegram" VerticalAlignment="Center"
+                                               Foreground="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"
                                                FontWeight="{Binding FontWeight, RelativeSource={RelativeSource AncestorType=Button}}" />
                                 </StackPanel>
                             </Button>

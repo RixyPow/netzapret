@@ -39,13 +39,16 @@ public partial class RoutesSettingsWindow : Window
 
         MaxHeight = Math.Min(MaxHeight, SystemParameters.WorkArea.Height - 40);
 
-        Show(AppSettings.Load(AppSettings.DefaultPath));
-
-        Closed += (_, _) =>
+        try
         {
-            _life.Cancel();
-            _life.Dispose();
-        };
+            Show(AppSettings.Load(AppSettings.DefaultPath));
+        }
+        catch (Exception ex)
+        {
+            Status.Text = "Настройки не прочитались: " + ex.GetBaseException().Message;
+        }
+
+        Closed += (_, _) => _life.Cancel();
 
         Loaded += async (_, _) =>
         {

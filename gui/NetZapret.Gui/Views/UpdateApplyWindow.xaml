@@ -14,7 +14,7 @@
         Окно — копия программы из runtime\update\updater (UpdateApplier):
         сама программа к этому времени закрыта.
     -->
-    <Grid Margin="28,22,28,20">
+    <Grid LayoutTransform="{DynamicResource UiScaleTransform}" Margin="28,22,28,20">
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto" />
             <RowDefinition Height="*" />

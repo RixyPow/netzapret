@@ -1002,7 +1002,7 @@ internal static class SupervisorHost
         // это расшифрованная игра на их адаптере (LocalNetworks.VirtualLans, 14.10).
         var lans = NetZapret.Core.Rules.LocalNetworks.VirtualLans;
 
-        var built = WinwsCommandLine.Build(preset, exclude, own, gameFilter, servers, fakeRange, udpOff, tun, settings.Capture, keep, lans).ToList();
+        var built = WinwsCommandLine.Build(preset, exclude, own, gameFilter, servers, fakeRange, udpOff, tun, settings.Capture, keep, lans, paths.Root).ToList();
 
         // Подделки, выбранные у секций в «Десинке» (FakeChoice, №51): пресет по имени
         // файла — так же его называет выбор пресета (ZapretPaths.FindPreset).

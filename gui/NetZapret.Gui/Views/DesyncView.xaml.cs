@@ -178,9 +178,7 @@ public partial class DesyncView : UserControl
         Unloaded += (_, _) =>
         {
             _reloadGen++;
-            _counting?.Cancel();
-            _counting?.Dispose();
-            _counting = null;
+            Interlocked.Exchange(ref _counting, null)?.Cancel();
             DetachYoutubeWindows();
             DetachDiscordWindows();
         };
@@ -479,12 +477,10 @@ public partial class DesyncView : UserControl
         if (root is null)
             return;
 
-        var prevCounting = _counting;
-        _counting = new CancellationTokenSource();
-        prevCounting?.Cancel();
-        prevCounting?.Dispose();
+        var counting = new CancellationTokenSource();
+        Interlocked.Exchange(ref _counting, counting)?.Cancel();
 
-        var token = _counting.Token;
+        var token = counting.Token;
         var pending = new List<(PresetRow Row, string Path, DateTime? Written, ZapretPreset? Preset)>();
 
         foreach (var row in rows)
@@ -512,72 +508,87 @@ public partial class DesyncView : UserControl
         }
 
         if (pending.Count == 0)
+        {
+            Interlocked.CompareExchange(ref _counting, null, counting);
+            counting.Dispose();
             return;
+        }
 
         _ = Task.Run(async () =>
         {
-            await Task.Delay(CountingDelay, token);
-
-            var reader = new PresetReader();
-
-            foreach (var (row, path, knownWritten, loadedPreset) in pending)
+            try
             {
-                if (token.IsCancellationRequested)
-                    return;
+                await Task.Delay(CountingDelay, token);
 
-                DateTime written;
-                if (knownWritten is { } w)
+                var reader = new PresetReader();
+
+                foreach (var (row, path, knownWritten, loadedPreset) in pending)
                 {
-                    written = w;
-                }
-                else
-                {
+                    if (token.IsCancellationRequested)
+                        return;
+
+                    DateTime written;
+                    if (knownWritten is { } w)
+                    {
+                        written = w;
+                    }
+                    else
+                    {
+                        try
+                        {
+                            if (!System.IO.File.Exists(path))
+                                continue;
+                            written = System.IO.File.GetLastWriteTimeUtc(path);
+                        }
+                        catch (Exception)
+                        {
+                            continue;
+                        }
+
+                        if (Coverage.TryGetValue(path, out var cached) && cached.Written == written)
+                        {
+                            if (!token.IsCancellationRequested)
+                                _ = Dispatcher.BeginInvoke(() => row.Detail += Covered(cached.Domains, cached.Addresses));
+                            continue;
+                        }
+                    }
+
+                    int domains;
+                    int addresses;
+
                     try
                     {
-                        if (!System.IO.File.Exists(path))
-                            continue;
-                        written = System.IO.File.GetLastWriteTimeUtc(path);
+                        var preset = loadedPreset ?? reader.Load(path);
+
+                        domains = reader.CollectCoveredDomains(preset, root).Count;
+                        addresses = reader.CollectCoveredAddresses(preset, root).Count;
                     }
                     catch (Exception)
                     {
+                        // Список, на который ссылается пресет, мог не приехать
+                        // с установкой Zapret. Пресет от этого не перестаёт быть
+                        // выбираемым — просто покрытие неизвестно.
                         continue;
                     }
 
-                    if (Coverage.TryGetValue(path, out var cached) && cached.Written == written)
-                    {
-                        if (!token.IsCancellationRequested)
-                            _ = Dispatcher.BeginInvoke(() => row.Detail += Covered(cached.Domains, cached.Addresses));
-                        continue;
-                    }
+                    Coverage[path] = (written, domains, addresses);
+
+                    if (token.IsCancellationRequested)
+                        return;
+
+                    // Без ожидания и без пересборки: строка обновит себя сама.
+                    _ = Dispatcher.BeginInvoke(() => row.Detail += Covered(domains, addresses));
                 }
-
-                int domains;
-                int addresses;
-
-                try
-                {
-                    var preset = loadedPreset ?? reader.Load(path);
-
-                    domains = reader.CollectCoveredDomains(preset, root).Count;
-                    addresses = reader.CollectCoveredAddresses(preset, root).Count;
-                }
-                catch (Exception)
-                {
-                    // Список, на который ссылается пресет, мог не приехать
-                    // с установкой Zapret. Пресет от этого не перестаёт быть
-                    // выбираемым — просто покрытие неизвестно.
-                    continue;
-                }
-
-                Coverage[path] = (written, domains, addresses);
-
-                if (token.IsCancellationRequested)
-                    return;
-
-                // Без ожидания и без пересборки: строка обновит себя сама.
-                _ = Dispatcher.BeginInvoke(() => row.Detail += Covered(domains, addresses));
             }
-        }, token);
+            catch (OperationCanceledException)
+            {
+            }
+            finally
+            {
+                Interlocked.CompareExchange(ref _counting, null, counting);
+                counting.Dispose();
+            }
+        });
     }
 
     private static string Covered(int domains, int addresses) => $" · {domains} доменов, {addresses} подсетей";
@@ -1461,6 +1472,16 @@ public partial class DesyncView : UserControl
         var files = Dropped(e);
 
         if (files.Count == 0)
+            return;
+
+        // Выносим импорт и возможное модальное окно MessageBox из обработчика OLE Drop,
+        // чтобы не блокировать проводник Windows на время ответа пользователя.
+        _ = Dispatcher.BeginInvoke(() => ImportDroppedFiles(files));
+    }
+
+    private void ImportDroppedFiles(IReadOnlyList<string> files)
+    {
+        if (!IsLoaded)
             return;
 
         var taken = new List<string>();

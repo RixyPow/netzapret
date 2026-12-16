@@ -205,6 +205,14 @@ public static class Glass
                 return;
             }
 
+            // Карточка далеко за пределами видимой области окна — не дёргаем
+            // ImageBrush.Viewport (и MIL-перерисовку) на каждом кадре прокрутки.
+            // Запас в 48 точек гарантирует, что карточка обновит кисть ещё до входа в кадр.
+            const double margin = 48;
+            if (at.Y + border.ActualHeight < -margin || at.Y > Root.ActualHeight + margin
+                || at.X + border.ActualWidth < -margin || at.X > Root.ActualWidth + margin)
+                return;
+
             var rect = new Rect(-at.X, -at.Y, Root.ActualWidth, Root.ActualHeight);
 
             // LayoutUpdated зовётся на любую перекладку окна; кисть

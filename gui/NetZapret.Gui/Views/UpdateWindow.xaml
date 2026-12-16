@@ -151,13 +151,14 @@
                 </StackPanel>
 
                 <Button x:Name="SkipButton" Style="{StaticResource Ghost}" Content="Пропустить версию" Click="OnSkip" Padding="14,8" Margin="0,0,8,0" />
-                <Button x:Name="LaterButton" Style="{StaticResource Ghost}" Content="Позже" Click="OnLater" Padding="14,8" />
+                <Button x:Name="LaterButton" Style="{StaticResource Ghost}" Content="Позже" IsCancel="True" Click="OnLater" Padding="14,8" />
                 <Button x:Name="InstallButton" Style="{StaticResource Primary}" Click="OnInstall"
                         Padding="18,9" Margin="8,0,0,0" IsDefault="True" ToolTipService.ShowOnDisabled="True">
                     <StackPanel Orientation="Horizontal">
                         <TextBlock FontFamily="{StaticResource IconFont}" FontSize="13" Text="&#xE896;" Margin="0,0,8,0" VerticalAlignment="Center"
                                    Foreground="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" />
-                        <TextBlock x:Name="InstallButtonText" Text="Обновить" VerticalAlignment="Center" />
+                        <TextBlock x:Name="InstallButtonText" Text="Обновить" VerticalAlignment="Center"
+                                   Foreground="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" />
                     </StackPanel>
                 </Button>
             </StackPanel>

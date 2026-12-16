@@ -69,17 +69,21 @@ public partial class YoutubeTuneWindow : Window
     {
         InitializeComponent();
 
-        var saved = AppSettings.Load(AppSettings.DefaultPath).Youtube;
-        if (saved is not null)
-            _symptoms = saved.Symptoms;
+        try
+        {
+            var saved = AppSettings.Load(AppSettings.DefaultPath).Youtube;
+            if (saved is not null)
+                _symptoms = saved.Symptoms;
+        }
+        catch (Exception)
+        {
+        }
 
         ShowSymptomsStep();
 
         Closed += (_, _) =>
         {
-            _work?.Cancel();
-            _work?.Dispose();
-            _work = null;
+            Interlocked.Exchange(ref _work, null)?.Cancel();
         };
     }
 
@@ -262,11 +266,9 @@ public partial class YoutubeTuneWindow : Window
         if (_busy)
             return;
 
-        var previousWork = _work;
-        _work = new CancellationTokenSource();
-        previousWork?.Cancel();
-        previousWork?.Dispose();
-        var token = _work.Token;
+        using var work = new CancellationTokenSource();
+        Interlocked.Exchange(ref _work, work)?.Cancel();
+        var token = work.Token;
 
         _onSymptomsStep = false;
         SetBusy(true);
@@ -307,6 +309,7 @@ public partial class YoutubeTuneWindow : Window
         }
         finally
         {
+            Interlocked.CompareExchange(ref _work, null, work);
             SetBusy(false);
         }
     }
@@ -391,26 +394,22 @@ public partial class YoutubeTuneWindow : Window
         if (_busy || _before is not { } before || _decision is not { Tune: { } tune } decision)
             return;
 
-        if (_work is null || _work.IsCancellationRequested)
-        {
-            _work?.Dispose();
-            _work = new CancellationTokenSource();
-        }
-
-        var token = _work.Token;
-        var currentSettings = AppSettings.Load(AppSettings.DefaultPath);
-        var info = VideoNodesRun.InspectPreset(currentSettings);
-        var previous = currentSettings.Youtube;
-        _previous = previous;
-        _appliedPins = [];
-        _appliedHaveIpV6 = false;
-        _applied = true;
+        using var work = new CancellationTokenSource();
+        Interlocked.Exchange(ref _work, work)?.Cancel();
+        var token = work.Token;
 
         SetBusy(true);
         ShowSteps(3);
 
         try
         {
+            var currentSettings = AppSettings.Load(AppSettings.DefaultPath);
+            var info = VideoNodesRun.InspectPreset(currentSettings);
+            var previous = currentSettings.Youtube;
+            _previous = previous;
+            _appliedPins = [];
+            _appliedHaveIpV6 = false;
+            _applied = true;
             if (decision.ServicePin is { Found: true } pin)
             {
                 Status.Text = $"Записываю пин «{pin.SolutionName}» в hosts и «Маршруты»…";
@@ -546,6 +545,7 @@ public partial class YoutubeTuneWindow : Window
         }
         finally
         {
+            Interlocked.CompareExchange(ref _work, null, work);
             SetBusy(false);
         }
     }
@@ -553,7 +553,15 @@ public partial class YoutubeTuneWindow : Window
     /// <summary>«Откатить» видно, пока настройка стоит или её только что применили.</summary>
     private void ShowRollback()
     {
-        var saved = AppSettings.Load(AppSettings.DefaultPath).Youtube;
+        YoutubeTune? saved = null;
+        try
+        {
+            saved = AppSettings.Load(AppSettings.DefaultPath).Youtube;
+        }
+        catch (Exception)
+        {
+        }
+
         Rollback.Visibility = _applied
             || _appliedPins.Count > 0
             || saved is { Active: true }
@@ -584,6 +592,7 @@ public partial class YoutubeTuneWindow : Window
         var back = _applied ? _previous : null;
         var rollbackPins = _appliedPins;
         var rollbackIpV6 = _appliedHaveIpV6;
+        bool primaryWasEnabled = PrimaryAction.IsEnabled;
 
         SetBusy(true);
 
@@ -639,6 +648,8 @@ public partial class YoutubeTuneWindow : Window
         finally
         {
             SetBusy(false);
+            if (IsLoaded)
+                PrimaryAction.IsEnabled = primaryWasEnabled;
         }
     }
 

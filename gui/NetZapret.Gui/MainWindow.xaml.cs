@@ -100,7 +100,13 @@ public partial class MainWindow : Window
         // Меню — как оставили в прошлый раз; Ctrl+K — поиск «Что нужно сделать?» (11.11).
         ApplyRail(settings.RailCompact);
         SyncModTabs();
-        _onModTabs = () => Dispatcher.BeginInvoke(() => SyncModTabs());
+        _onModTabs = () => Dispatcher.BeginInvoke(() =>
+        {
+            if (!IsLoaded)
+                return;
+
+            SyncModTabs();
+        });
         ModRuntime.Current.TabsChanged += _onModTabs;
         PreviewKeyDown += OnWindowKey;
         ShowIcon();
@@ -112,9 +118,11 @@ public partial class MainWindow : Window
         // Там же и того же размера, где окно было в прошлый раз (10.11).
         WindowPlacement.Prepare(this, settings.Window);
 
+        // Тёмный/светлый заголовок DWM — сразу в SourceInitialized и при смене темы.
+        TitleBarTheme.Follow(this);
+
         SourceInitialized += (_, _) =>
         {
-            DarkenTitleBar();
             AllowDropFromExplorer();
             WindowAutomation.WatchSettingChange(this);
         };
@@ -254,7 +262,15 @@ public partial class MainWindow : Window
         if (release is null)
             return;
 
-        var settings = AppSettings.Load(AppSettings.DefaultPath);
+        AppSettings settings;
+        try
+        {
+            settings = AppSettings.Load(AppSettings.DefaultPath);
+        }
+        catch (Exception)
+        {
+            return;
+        }
 
         if (!settings.OnboardingDone || !UpdateNotice.ShouldOffer(release, settings))
             return;
@@ -263,7 +279,13 @@ public partial class MainWindow : Window
 
         // Следующим ходом очереди: из IsVisibleChanged модальное окно
         // поднимать рано — главное ещё не дорисовано.
-        Dispatcher.BeginInvoke(new Action(() => ShowUpdateWindow(release)), DispatcherPriority.ApplicationIdle);
+        Dispatcher.BeginInvoke(new Action(() =>
+        {
+            if (!IsLoaded || !IsVisible)
+                return;
+
+            ShowUpdateWindow(release);
+        }), DispatcherPriority.ApplicationIdle);
     }
 
     /// <summary>Окно «Доступно обновление» и то, что человек в нём выбрал.</summary>
@@ -856,6 +878,9 @@ public partial class MainWindow : Window
             // выехавшая вместе с ним, потерялась бы среди прочего.
             await Task.Delay(TimeSpan.FromSeconds(1.5));
 
+            if (!IsLoaded)
+                return;
+
             GreetingTitle.Text = $"NetZapret обновлён до {current}";
             GreetingToast.BeginAnimation(OpacityProperty, null);
             GreetingToast.Visibility = Visibility.Visible;
@@ -1090,43 +1115,6 @@ public partial class MainWindow : Window
             // Номер сборки — удобство разработчика. Его отсутствие
             // не повод не показать окно.
             return null;
-        }
-    }
-
-    /// <summary>Идентификатор атрибута тёмного оформления рамки.</summary>
-    private const int UseImmersiveDarkMode = 20;
-
-    [DllImport("dwmapi.dll", SetLastError = true)]
-    private static extern int DwmSetWindowAttribute(nint window, int attribute, ref int value, int size);
-
-    /// <summary>
-    /// Просит систему нарисовать заголовок окна тёмным.
-    /// </summary>
-    /// <remarks>
-    /// <para>
-    /// Само окно тёмное, а рамку и заголовок рисует Windows, и по умолчанию
-    /// они светлые. Белая полоса над тёмным содержимым — первое, что видно
-    /// при запуске, и выглядит она поломкой, а не задумкой.
-    /// </para>
-    /// <para>
-    /// Отказ не проверяется намеренно: на сборках Windows старше 2020 года
-    /// атрибута нет, вызов вернёт ошибку, и заголовок останется светлым.
-    /// Это некрасиво, но работать не мешает, а падать из-за оформления
-    /// не стоит ничего.
-    /// </para>
-    /// </remarks>
-    private void DarkenTitleBar()
-    {
-        try
-        {
-            var handle = new WindowInteropHelper(this).Handle;
-            int enabled = 1;
-
-            DwmSetWindowAttribute(handle, UseImmersiveDarkMode, ref enabled, sizeof(int));
-        }
-        catch (Exception)
-        {
-            // Оформление не стоит того, чтобы из-за него не открылось окно.
         }
     }
 }

@@ -239,9 +239,7 @@ public partial class WatchView : UserControl
         {
             _flush.Stop();
             _detailsGen++;
-            _probe?.Cancel();
-            _probe?.Dispose();
-            _probe = null;
+            Interlocked.Exchange(ref _probe, null)?.Cancel();
 
             lock (Gate)
             {
@@ -1118,9 +1116,6 @@ public partial class WatchView : UserControl
         public const string Search = "\uE721";
         public const string Info = "\uE946";
         public const string Route = "\uE816";
-        public const string Vpn = "\uE774";
-        public const string Desync = "\uE9E9";
-        public const string Direct = "\uE72A";
         public const string Copy = "\uE8C8";
         public const string Filter = "\uE71C";
     }
@@ -1262,11 +1257,9 @@ public partial class WatchView : UserControl
         var title = $"Проверка: {target}";
 
         int gen = ++_detailsGen;
-        var prevProbe = _probe;
-        _probe = new CancellationTokenSource();
-        prevProbe?.Cancel();
-        prevProbe?.Dispose();
-        var token = _probe.Token;
+        using var probe = new CancellationTokenSource();
+        Interlocked.Exchange(ref _probe, probe)?.Cancel();
+        var token = probe.Token;
 
         ShowDetails(title, "Проверяю — до полуминуты, если имя молчит…");
 
@@ -1292,6 +1285,10 @@ public partial class WatchView : UserControl
         {
             if (gen == _detailsGen && IsLoaded)
                 ShowDetails(title, "Не вышло: " + ex.GetBaseException().Message);
+        }
+        finally
+        {
+            Interlocked.CompareExchange(ref _probe, null, probe);
         }
     }
 
@@ -1394,14 +1391,12 @@ public partial class WatchView : UserControl
         var prevWork = Interlocked.Exchange(ref _work, null);
         try { prevWork?.Cancel(); }
         catch (ObjectDisposedException) { }
-        prevWork?.Dispose();
 
         if (_open is { } openView)
             openView.SyncFlushTimer();
 
-        if (_watch is { } watch)
+        if (Interlocked.Exchange(ref _watch, null) is { } watch)
         {
-            _watch = null;
             var before = _stopping;
 
             _stopping = Task.Run(async () =>

@@ -26,22 +26,26 @@ public partial class DesyncView
     private static string WhenDiscord(DiscordTune tune) =>
         tune.Measured is { } at ? $" {at:dd.MM HH:mm}" : string.Empty;
 
-    private readonly List<(DiscordTuneWindow Window, Action Handler)> _discordWindows = [];
+    private readonly List<(DiscordTuneWindow Window, Action Handler, EventHandler ClosedHandler)> _discordWindows = [];
 
     private void DetachDiscordWindows()
     {
-        foreach (var (window, handler) in _discordWindows)
+        foreach (var (window, handler, closedHandler) in _discordWindows)
+        {
             window.Changed -= handler;
+            window.Closed -= closedHandler;
+        }
 
         _discordWindows.Clear();
     }
 
     private void OnDiscordTune(object sender, RoutedEventArgs e)
     {
-        // Не открываем второе параллельное окно автонастройки, чтобы два прогона не спорили за движки.
-        if (_discordWindows.Count > 0)
+        // Не открываем второе параллельное окно автонастройки даже после переключения вкладок,
+        // чтобы два прогона не спорили за движки.
+        var existing = Application.Current?.Windows.OfType<DiscordTuneWindow>().FirstOrDefault(w => w.IsLoaded);
+        if (existing is not null)
         {
-            var existing = _discordWindows[0].Window;
             if (existing.WindowState == WindowState.Minimized)
                 existing.WindowState = WindowState.Normal;
             existing.Activate();
@@ -55,20 +59,29 @@ public partial class DesyncView
             if (!IsLoaded)
                 return;
 
-            var settings = AppSettings.Load(AppSettings.DefaultPath);
-            ShowDiscord(settings);
-            ShowChosen(settings);
-            ShowCapture(settings);
+            try
+            {
+                var settings = AppSettings.Load(AppSettings.DefaultPath);
+                ShowDiscord(settings);
+                ShowChosen(settings);
+                ShowCapture(settings);
+            }
+            catch (Exception)
+            {
+            }
         });
 
-        window.Changed += OnChanged;
-        _discordWindows.Add((window, OnChanged));
-
-        window.Closed += (_, _) =>
+        EventHandler? onClosed = null;
+        onClosed = (_, _) =>
         {
             window.Changed -= OnChanged;
+            window.Closed -= onClosed;
             _discordWindows.RemoveAll(pair => ReferenceEquals(pair.Window, window));
         };
+
+        window.Changed += OnChanged;
+        window.Closed += onClosed;
+        _discordWindows.Add((window, OnChanged, onClosed));
 
         window.Show();
     }

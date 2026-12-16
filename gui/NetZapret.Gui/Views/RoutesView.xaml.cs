@@ -161,8 +161,6 @@ public sealed record PartRow : INotifyPropertyChanged
     /// </remarks>
     public bool Own { get; init; }
 
-    public Visibility RemoveShown => Own ? Visibility.Visible : Visibility.Collapsed;
-
     private static readonly PropertyChangedEventArgs IconChangedArgs = new(nameof(Icon));
     private static readonly PropertyChangedEventArgs IconShownChangedArgs = new(nameof(IconShown));
     private static readonly PropertyChangedEventArgs LetterShownChangedArgs = new(nameof(LetterShown));
@@ -203,10 +201,6 @@ public sealed record PartRow : INotifyPropertyChanged
     /// Вложенным частям сдвиг карточки как раз нужен — он и показывает
     /// вложенность, — а строке верхнего уровня нужно только поле внутри.
     /// </remarks>
-    public double Lead { get; init; }
-
-    public Thickness IconMargin => new(Lead, 0, 12, 0);
-
     /// <summary>Папка по каталогу; <c>null</c> — маршрут сам по себе.</summary>
     /// <remarks>
     /// Человек может переложить маршрут в другую папку или вынуть его
@@ -439,8 +433,6 @@ public sealed record ServiceRow(string Name, IReadOnlyList<PartRow> Parts) : INo
 
     private bool _autoFill;
 
-    public Visibility ProgramShown => Program is null ? Visibility.Collapsed : Visibility.Visible;
-
     /// <summary>Имя папки на экране; переименованная хранит прежнее в <see cref="Name"/>.</summary>
     public string? Label { get; init; }
 
@@ -483,9 +475,6 @@ public sealed record ServiceRow(string Name, IReadOnlyList<PartRow> Parts) : INo
     /// </remarks>
     public bool Single => !IsFolder && Parts.Count == 1;
 
-    /// <summary>Шапка — только у того, что вправду сворачивается.</summary>
-    public Visibility HeaderShown => Single ? Visibility.Collapsed : Visibility.Visible;
-
     public Visibility PartsShown =>
         (Single || Expanded) && ShownParts.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
 
@@ -502,8 +491,6 @@ public sealed record ServiceRow(string Name, IReadOnlyList<PartRow> Parts) : INo
     /// двадцать четыре правее карточки папки, и видно её по самой карточке,
     /// а не по сдвигу значка внутри неё.
     /// </remarks>
-    public Thickness PartsMargin => Single ? new Thickness(0) : new Thickness(24, 0, 0, 0);
-
     /// <summary>
     /// Значок сервиса — тот же, что у первой его части.
     /// </summary>
@@ -582,6 +569,7 @@ public sealed record ServiceRow(string Name, IReadOnlyList<PartRow> Parts) : INo
 public partial class RoutesView : UserControl
 {
     private CancellationTokenSource? _icons;
+    private readonly DispatcherTimer _searchDebounce = new() { Interval = TimeSpan.FromMilliseconds(120) };
 
     /// <summary>Пока идёт первичное заполнение, выбор в списках не считается выбором человека.</summary>
     private bool _filling;
@@ -604,6 +592,12 @@ public partial class RoutesView : UserControl
         // Список, вставленный в поле поиска, — в окно «Добавить списком» (RoutesView.List).
         DataObject.AddPastingHandler(Search, OnSearchPaste);
 
+        _searchDebounce.Tick += (_, _) =>
+        {
+            _searchDebounce.Stop();
+            Filter();
+        };
+
         // По показу, а не по Loaded: с 21.10 уход из раздела его прячет, а не
         // отцепляет (Shared), и Loaded приходит один раз. Перечитать надо при
         // каждом возвращении — правила могли поменять в другом разделе или в nz.
@@ -616,10 +610,9 @@ public partial class RoutesView : UserControl
             else
             {
                 // Прерываем и подгрузку значков, и порционную достройку карточек на скрытой вкладке.
+                _searchDebounce.Stop();
                 _fill++;
-                _icons?.Cancel();
-                _icons?.Dispose();
-                _icons = null;
+                Interlocked.Exchange(ref _icons, null)?.Cancel();
             }
         };
     }
@@ -824,8 +817,9 @@ public partial class RoutesView : UserControl
             // каждом заходе, и без этого он начинал бы с букв, а значки
             // проступали бы заново — при живом кэше в памяти.
             // С диска, если в памяти пусто: после перезапуска памяти нет вовсе,
-            // и список открывался буквами при полном кэше на диске.
-            Icon = host.Contains('.') && !IsAddress(host) ? SiteIcons.Cached(host) : null,
+            // Только из памяти на потоке окна — чтение кэша с диска делает StartIcons в фоне,
+            // чтобы открытие «Маршрутов» не тормозило на 80 синхронных чтениях .ico.
+            Icon = host.Contains('.') && !IsAddress(host) ? SiteIcons.FromMemory(host) : null,
             Key = RouteKeys.Make(kind, part.Part.List),
             Title = part.Part.Name,
 
@@ -878,12 +872,10 @@ public partial class RoutesView : UserControl
     /// </remarks>
     private void StartIcons(IReadOnlyList<ServiceRow> services)
     {
-        var prevIcons = _icons;
-        _icons = new CancellationTokenSource();
-        prevIcons?.Cancel();
-        prevIcons?.Dispose();
+        var icons = new CancellationTokenSource();
+        Interlocked.Exchange(ref _icons, icons)?.Cancel();
 
-        var token = _icons.Token;
+        var token = icons.Token;
 
         // Значок сервиса ставится частям сразу, до сети: при возврате в раздел
         // он уже в памяти, и мигания «буквы, потом картинки» не будет.
@@ -892,50 +884,61 @@ public partial class RoutesView : UserControl
 
         _ = Task.Run(async () =>
         {
-            foreach (var service in services)
+            try
             {
-                foreach (var part in service.Parts)
+                foreach (var service in services)
                 {
-                    if (token.IsCancellationRequested)
-                        return;
-
-                    var host = Host(part);
-
-                    // Про что уже спрашивали, того не спрашиваем: значок либо
-                    // проставлен при сборке строки, либо его нет вовсе.
-                    if (host is null || SiteIcons.Known(host))
-                        continue;
-
-                    var icon = await SiteIcons.ForAsync(host, token);
-
-                    if (icon is null || token.IsCancellationRequested)
-                        continue;
-
-                    var capturedPart = part;
-                    var capturedService = service;
-                    var capturedIcon = icon;
-
-                    _ = Dispatcher.BeginInvoke(() =>
+                    foreach (var part in service.Parts)
                     {
                         if (token.IsCancellationRequested)
                             return;
 
-                        capturedPart.Icon = capturedIcon;
-                        capturedService.NotifyIconChanged();
+                        var host = Host(part);
+
+                        // Про что уже спрашивали, того не спрашиваем: значок либо
+                        // проставлен при сборке строки, либо его нет вовсе.
+                        if (host is null || SiteIcons.Known(host))
+                            continue;
+
+                        var icon = await SiteIcons.ForAsync(host, token);
+
+                        if (icon is null || token.IsCancellationRequested)
+                            continue;
+
+                        var capturedPart = part;
+                        var capturedService = service;
+                        var capturedIcon = icon;
+
+                        _ = Dispatcher.BeginInvoke(() =>
+                        {
+                            if (token.IsCancellationRequested)
+                                return;
+
+                            capturedPart.Icon = capturedIcon;
+                            capturedService.NotifyIconChanged();
+                        });
+                    }
+
+                    if (token.IsCancellationRequested)
+                        return;
+
+                    var doneService = service;
+                    _ = Dispatcher.BeginInvoke(() =>
+                    {
+                        if (!token.IsCancellationRequested && LendServiceIcon(doneService))
+                            doneService.NotifyIconChanged();
                     });
                 }
-
-                if (token.IsCancellationRequested)
-                    return;
-
-                var doneService = service;
-                _ = Dispatcher.BeginInvoke(() =>
-                {
-                    if (!token.IsCancellationRequested && LendServiceIcon(doneService))
-                        doneService.NotifyIconChanged();
-                });
             }
-        }, token);
+            catch (OperationCanceledException)
+            {
+            }
+            finally
+            {
+                Interlocked.CompareExchange(ref _icons, null, icons);
+                icons.Dispose();
+            }
+        });
     }
 
     private RuleEngine? _pendingOrderEngine;
@@ -1371,7 +1374,7 @@ public partial class RoutesView : UserControl
 
             var part = new PartRow
             {
-                Icon = SiteIcons.Cached(domain),
+                Icon = SiteIcons.FromMemory(domain),
                 Key = "own|" + entry.Value,
                 Title = title,
                 Probe = domain,
@@ -1397,7 +1400,6 @@ public partial class RoutesView : UserControl
                 CanPin = true,
                 Own = true,
                 Letter = domain.Length > 0 ? domain[..1].ToUpperInvariant() : "·",
-                Lead = 24,
             };
 
             rows.Add(part);
@@ -1430,7 +1432,6 @@ public partial class RoutesView : UserControl
                 Own = true,
                 Letter = entry.Value.Length > 0 ? entry.Value[..1].ToUpperInvariant() : "·",
                 Icon = programIcons.GetValueOrDefault(entry.Value),
-                Lead = 24,
             };
 
             rows.Add(part);
@@ -1461,7 +1462,6 @@ public partial class RoutesView : UserControl
                 CanPin = false,
                 Own = true,
                 Letter = "#",
-                Lead = 24,
             };
 
             rows.Add(part);
@@ -1504,7 +1504,7 @@ public partial class RoutesView : UserControl
 
             if (folder is not null && programs.TryGetValue(folder, out var program))
             {
-                rows.Add(new ServiceRow(folder, parts.Select(p => p with { Lead = 0 }).ToList())
+                rows.Add(new ServiceRow(folder, parts)
                 {
                     IsFolder = true,
                     Program = program.Program,
@@ -1522,12 +1522,12 @@ public partial class RoutesView : UserControl
 
             if (folder is null)
             {
-                var single = parts[0] with { Title = Title(parts[0]), Folder = null, Lead = 0 };
+                var single = parts[0] with { Title = Title(parts[0]), Folder = null };
                 rows.Add(new ServiceRow(single.Title, [single]) { Keys = keys });
                 continue;
             }
 
-            rows.Add(new ServiceRow(folder, parts.Select(p => p with { Title = Title(p), Folder = folder, Lead = 0 }).ToList())
+            rows.Add(new ServiceRow(folder, parts.Select(p => p with { Title = Title(p), Folder = folder }).ToList())
             {
                 IsFolder = true,
                 Keys = keys,
@@ -1775,9 +1775,23 @@ public partial class RoutesView : UserControl
     /// а прибивается <c>api.openai.com</c>. При точном сравнении кнопка врала
     /// бы «пина нет» над живым пином.
     /// </remarks>
-    private static bool Covers(IReadOnlyList<string> zones, string name) =>
-        zones.Any(zone => string.Equals(zone, name, StringComparison.OrdinalIgnoreCase)
-            || name.EndsWith("." + zone, StringComparison.OrdinalIgnoreCase));
+    private static bool Covers(IReadOnlyList<string> zones, string name)
+    {
+        foreach (var zone in zones)
+        {
+            if (string.Equals(zone, name, StringComparison.OrdinalIgnoreCase))
+                return true;
+
+            int dot = name.Length - zone.Length - 1;
+            if (dot > 0 && name[dot] == '.'
+                && name.AsSpan(dot + 1).Equals(zone.AsSpan(), StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
 
     /// <summary>Всё, что собрано; поиск отбирает из этого, не перечитывая правила.</summary>
     private IReadOnlyList<ServiceRow> _all = [];
@@ -1787,43 +1801,6 @@ public partial class RoutesView : UserControl
 
     /// <summary>Все ключи маршрутов в показанном порядке — от него считает перетаскивание.</summary>
     private List<string> _keyOrder = [];
-
-    /// <summary>
-    /// Перерисовывает показанное.
-    /// </summary>
-    /// <remarks>
-    /// Строки — простые объекты без уведомлений: городить их ради значка
-    /// и треугольника не стоит. Перерисовывается именно показанное, а не всё
-    /// собранное: при поиске в списке лежит отобранное, и подмена его полным
-    /// набором отбирала бы у человека то, что он только что набрал.
-    /// </remarks>
-    /// <summary>
-    /// Перерисовывает список.
-    /// </summary>
-    /// <remarks>
-    /// Под признаком заполнения, и это не перестраховка. Сброс источника
-    /// пересоздаёт строки, каждый список маршрута заново получает свой
-    /// SelectedIndex, и WPF считает это выбором человека: раскрытие папки
-    /// записывало правило и вызывало уведомление о перезапуске — по разу
-    /// на каждую часть внутри.
-    /// </remarks>
-    private void Redraw()
-    {
-        var was = _filling;
-        _filling = true;
-
-        try
-        {
-            // На месте, а не заменой списка: замена пересоздаёт все карточки,
-            // а их сотня без виртуализации (13.10).
-            foreach (var card in _cards)
-                card.Refresh();
-        }
-        finally
-        {
-            _filling = was;
-        }
-    }
 
     /// <summary>Открывает или закрывает папку.</summary>
     /// <remarks>
@@ -1922,7 +1899,14 @@ public partial class RoutesView : UserControl
         }
     }
 
-    private void OnSearch(object sender, TextChangedEventArgs e) => Filter();
+    private void OnSearch(object sender, TextChangedEventArgs e)
+    {
+        _searchDebounce.Stop();
+        if (string.IsNullOrEmpty(Search.Text))
+            Filter();
+        else
+            _searchDebounce.Start();
+    }
 
     /// <summary>Отбор по маршруту: <c>null</c> — все, иначе <see cref="PartRow.Applied"/> (0 — напрямую, 1 — десинк, 2 — VPN).</summary>
     private int? _route;
@@ -2154,8 +2138,17 @@ public partial class RoutesView : UserControl
 
     private void OnSearchKey(object sender, System.Windows.Input.KeyEventArgs e)
     {
-        if (e.Key == System.Windows.Input.Key.Enter && AddOffer.Visibility == Visibility.Visible)
-            AddOwn();
+        if (e.Key == System.Windows.Input.Key.Enter)
+        {
+            if (_searchDebounce.IsEnabled)
+            {
+                _searchDebounce.Stop();
+                Filter();
+            }
+
+            if (AddOffer.Visibility == Visibility.Visible)
+                AddOwn();
+        }
     }
 
     private static bool Matches(string service, PartRow part, string needle) =>
@@ -2508,13 +2501,6 @@ public partial class RoutesView : UserControl
         }
     }
 
-    /// <summary>«Убрать» в шапке папки программы: маршруты, списки и запись — разом.</summary>
-    private void OnRemoveProgram(object sender, RoutedEventArgs e)
-    {
-        if (sender is FrameworkElement { Tag: string program })
-            RemoveProgram(program);
-    }
-
     private void RemoveProgram(string program)
     {
         if (MessageBox.Show(Window.GetWindow(this),
@@ -2780,12 +2766,6 @@ public partial class RoutesView : UserControl
     /// он тем же способом, что у пина и выбора маршрута: один вид ключа
     /// на все действия над строкой.
     /// </remarks>
-    private void OnRemoveOwn(object sender, RoutedEventArgs e)
-    {
-        if (sender is Button { Tag: string key })
-            RemoveOwn(key);
-    }
-
     private void RemoveOwn(string key)
     {
         if (RouteKeys.Parse(key) is not var (kind, value)

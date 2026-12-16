@@ -310,8 +310,17 @@ internal sealed class TrayIcon : IDisposable
             return;
 
         var dispatcher = Application.Current?.Dispatcher;
-        if (dispatcher is not null && (dispatcher.HasShutdownStarted || dispatcher.HasShutdownFinished))
-            return;
+        if (dispatcher is not null)
+        {
+            if (dispatcher.HasShutdownStarted || dispatcher.HasShutdownFinished)
+                return;
+
+            if (!dispatcher.CheckAccess())
+            {
+                try { dispatcher.BeginInvoke(OnThemeChanged); } catch (Exception) { }
+                return;
+            }
+        }
 
         if (ThemedIcon() is not { } next)
             return;
@@ -767,21 +776,31 @@ internal sealed class TrayIcon : IDisposable
     }
 
     /// <summary>Показывает окно, создавая его, если программа поднялась в трей.</summary>
-    public static void Show() => Application.Current.Dispatcher.Invoke(() =>
+    public static void Show()
     {
-        // По типу, а не по MainWindow: в режиме --tray первым окном создаётся
-        // меню трея, и WPF сам назначает главным его. Тогда «Открыть окно»
-        // показывало бы то же меню.
-        var window = Application.Current.Windows.OfType<MainWindow>().FirstOrDefault() ?? new MainWindow();
-        Application.Current.MainWindow = window;
+        var app = Application.Current;
+        if (app is null || app.Dispatcher.HasShutdownStarted || app.Dispatcher.HasShutdownFinished)
+            return;
 
-        window.Show();
+        app.Dispatcher.Invoke(() =>
+        {
+            if (App.Exiting)
+                return;
 
-        if (window.WindowState == WindowState.Minimized)
-            window.WindowState = WindowState.Normal;
+            // По типу, а не по MainWindow: в режиме --tray первым окном создаётся
+            // меню трея, и WPF сам назначает главным его. Тогда «Открыть окно»
+            // показывало бы то же меню.
+            var window = app.Windows.OfType<MainWindow>().FirstOrDefault() ?? new MainWindow();
+            app.MainWindow = window;
 
-        window.Activate();
-    });
+            window.Show();
+
+            if (window.WindowState == WindowState.Minimized)
+                window.WindowState = WindowState.Normal;
+
+            window.Activate();
+        });
+    }
 
     /// <summary>
     /// Закрывает интерфейс, по просьбе — вместе с движками.

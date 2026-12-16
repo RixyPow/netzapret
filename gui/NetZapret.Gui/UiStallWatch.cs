@@ -78,7 +78,14 @@ internal static class UiStallWatch
         var signal = new Action(() =>
         {
             _anyVisible = AnyWindowVisible();
-            answered.Set();
+            try
+            {
+                answered.Set();
+            }
+            catch (ObjectDisposedException)
+            {
+                // Сторож уже вышел при остановке Dispatcher — игнорируем запоздавший тик.
+            }
         });
         var currentProcess = GetCurrentProcess();
         var clock = new Stopwatch();

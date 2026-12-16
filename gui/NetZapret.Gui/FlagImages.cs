@@ -31,9 +31,6 @@ public static class FlagImages
 
     private static string Folder => Path.Combine(AppContext.BaseDirectory, "Assets", "flags");
 
-    /// <summary>Есть ли вообще папка с флагами.</summary>
-    public static bool Any => Directory.Exists(Folder);
-
     /// <summary>
     /// Флаг по коду страны; <c>null</c> — картинки нет.
     /// </summary>

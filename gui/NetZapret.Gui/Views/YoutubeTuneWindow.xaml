@@ -64,7 +64,7 @@
 
             <StackPanel Grid.Column="2" Orientation="Horizontal">
                 <Button x:Name="CloseButton" Style="{StaticResource Ghost}" Padding="14,10" Margin="0,0,8,0"
-                        Content="Закрыть" Click="OnClose" />
+                        Content="Закрыть" IsCancel="True" Click="OnClose" />
                 <Button x:Name="PrimaryAction" Style="{StaticResource Primary}" Padding="18,10"
                         Content="Проверить" Click="OnPrimary" />
             </StackPanel>

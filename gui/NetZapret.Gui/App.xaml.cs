@@ -198,7 +198,11 @@ public partial class App : Application
                     File.Move(Core.Updates.UpdateInstaller.LogFile, Core.Updates.UpdateInstaller.FailedLogFile, overwrite: true);
 
                     var notice = ProblemDetector.FromUpdateFailure(failed);
-                    _ = Task.Delay(TimeSpan.FromSeconds(2)).ContinueWith(_ => ProblemOffer.Notify(notice));
+                    _ = Task.Delay(TimeSpan.FromSeconds(2)).ContinueWith(_ =>
+                    {
+                        if (!Exiting && !Dispatcher.HasShutdownStarted)
+                            ProblemOffer.Notify(notice);
+                    }, TaskContinuationOptions.OnlyOnRanToCompletion);
                 }
             }
             catch (Exception)
@@ -249,15 +253,31 @@ public partial class App : Application
         // Правый щелчок по тексту — «Копировать», во всех вкладках сразу.
         TextCopy.Register();
 
+        // Тёмный/светлый заголовок DWM и UseLayoutRounding — единым путём для всех окон.
+        TitleBarTheme.RegisterGlobal();
+
         SingleInstance.OnShowRequested(TrayIcon.Show);
 
         // Выход по просьбе --quit — тем же путём, что пункт меню трея:
         // признак Exiting, иначе крестик окна отменил бы закрытие.
-        SingleInstance.OnQuitRequested(() => Dispatcher.Invoke(() =>
+        SingleInstance.OnQuitRequested(() =>
         {
-            Exiting = true;
-            Shutdown(0);
-        }));
+            try
+            {
+                if (Dispatcher.HasShutdownStarted)
+                    return;
+
+                Dispatcher.Invoke(() =>
+                {
+                    Exiting = true;
+                    Shutdown(0);
+                });
+            }
+            catch (Exception)
+            {
+                // Окно уже закрывается.
+            }
+        });
 
         // Фаза 1 модов — ДО применения темы: выполняем отложенные удаления/обновления
         // (до того, как Themes.Apply откроет файлы тем модов) и проверяем предохранитель
@@ -989,9 +1009,12 @@ public partial class App : Application
         if (error is null)
             return;
 
+        var secrets = SupportReport.CollectKnownSecrets();
+        var safeMessage = SupportReport.Redact(error.Message, secrets);
+
         lock (Told)
         {
-            if (!Told.Add(error.GetType().Name + ": " + error.Message))
+            if (!Told.Add(error.GetType().Name + ": " + safeMessage))
                 return;
         }
 
@@ -999,7 +1022,7 @@ public partial class App : Application
             ? "Произошёл сбой, и окно закроется.\n\n"
             : "Произошёл сбой. Окно продолжит работу, но этот раздел мог не досчитать.\n\n";
 
-        text += error.GetType().Name + ": " + error.Message;
+        text += error.GetType().Name + ": " + safeMessage;
 
         // Место в коде — в конце и мелочью. Человеку оно ни к чему, а нам
         // без него остаётся гадать по одному сообщению.
@@ -1012,7 +1035,7 @@ public partial class App : Application
             Directory.CreateDirectory("logs");
 
             // Текст исключения бывает с куском конфига — ключи без значения, как во всех журналах.
-            File.AppendAllText(log, $"{DateTime.Now:yyyy-MM-dd HH:mm:ss}  {Supervisor.LogSecrets.Scrub(error.ToString())}\n\n");
+            File.AppendAllText(log, $"{DateTime.Now:yyyy-MM-dd HH:mm:ss}  {SupportReport.Redact(error.ToString(), secrets)}\n\n");
             text += $"\n\nЗаписано в {Path.GetFullPath(log)}";
         }
         catch (Exception)

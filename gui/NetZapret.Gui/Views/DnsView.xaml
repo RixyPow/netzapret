@@ -60,17 +60,17 @@
                             <ColumnDefinition Width="Auto" />
                         </Grid.ColumnDefinitions>
                         <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto" />
                             <RowDefinition Height="*" />
                             <RowDefinition Height="Auto" />
                         </Grid.RowDefinitions>
 
-                        <Border Style="{StaticResource IconTile}" Margin="0,0,14,0">
+                        <Border Grid.Row="0" Grid.RowSpan="2" Style="{StaticResource IconTile}" Margin="0,0,14,0">
                             <TextBlock Style="{StaticResource TileGlyph}" Text="&#xE9D9;" />
                         </Border>
 
-                        <Grid Grid.Column="1" Margin="0,0,12,0">
+                        <Grid Grid.Row="0" Grid.Column="1" Margin="0,0,12,0">
                             <Grid.RowDefinitions>
-                                <RowDefinition Height="Auto" />
                                 <RowDefinition Height="Auto" />
                                 <RowDefinition Height="Auto" />
                             </Grid.RowDefinitions>
@@ -83,21 +83,18 @@
                                        TextWrapping="Wrap" TextTrimming="WordEllipsis"
                                        LineHeight="17" LineStackingStrategy="BlockLineHeight" Height="51"
                                        Visibility="Collapsed" />
-
-                            <!--
-                                Когда был обзор и кто вышел быстрее — постоянно на виду,
-                                как состояние автозамены в соседней карточке: без них
-                                низ карточки пустовал, а узнать, мерилось ли вообще,
-                                можно было только по таблице ниже.
-                            -->
-                            <StackPanel Grid.Row="2">
-                                <TextBlock x:Name="SurveyWhen" Style="{StaticResource Caption}" Margin="0,8,0,0"
-                                           TextTrimming="CharacterEllipsis" />
-                                <TextBlock x:Name="SurveyBest" Style="{StaticResource Caption}" Margin="0,3,0,0"
-                                           TextTrimming="CharacterEllipsis" />
-                            </StackPanel>
-
                         </Grid>
+
+                        <!--
+                            Когда был обзор и кто вышел быстрее — на всю ширину под заголовком
+                            и кнопкой (ColumnSpan=2), чтобы текст не резался рядом с кнопкой.
+                        -->
+                        <StackPanel Grid.Row="1" Grid.Column="1" Grid.ColumnSpan="2" VerticalAlignment="Top">
+                            <TextBlock x:Name="SurveyWhen" Style="{StaticResource Caption}" Margin="0,8,0,0"
+                                       TextTrimming="CharacterEllipsis" />
+                            <TextBlock x:Name="SurveyBest" Style="{StaticResource Caption}" Margin="0,3,0,0"
+                                       TextTrimming="CharacterEllipsis" />
+                        </StackPanel>
 
                         <!--
                             Автовыбор — здесь, внизу карточки, вровень с автозаменой
@@ -105,7 +102,7 @@
                             по DoH после каждого), а отдельной строкой во всю ширину
                             под таблицей занимал место (05.11, по просьбе владельца).
                         -->
-                        <Grid Grid.Row="1" Grid.Column="1" Grid.ColumnSpan="2" Margin="0,10,0,0">
+                        <Grid Grid.Row="2" Grid.Column="1" Grid.ColumnSpan="2" Margin="0,10,0,0">
                             <Grid.ColumnDefinitions>
                                 <ColumnDefinition Width="*" />
                                 <ColumnDefinition Width="Auto" />
@@ -143,15 +140,16 @@
                             <ColumnDefinition Width="Auto" />
                         </Grid.ColumnDefinitions>
                         <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto" />
                             <RowDefinition Height="*" />
                             <RowDefinition Height="Auto" />
                         </Grid.RowDefinitions>
 
-                        <Border Style="{StaticResource IconTile}" Margin="0,0,14,0">
+                        <Border Grid.Row="0" Grid.RowSpan="2" Style="{StaticResource IconTile}" Margin="0,0,14,0">
                             <TextBlock Style="{StaticResource TileGlyph}" Text="&#xE718;" />
                         </Border>
 
-                        <StackPanel Grid.Column="1" Margin="0,0,12,0">
+                        <StackPanel Grid.Row="0" Grid.Column="1" Margin="0,0,12,0">
                             <StackPanel Orientation="Horizontal">
                                 <TextBlock Text="Адреса в hosts" FontWeight="SemiBold" VerticalAlignment="Center" />
                                 <ContentControl Style="{StaticResource Info}" Margin="2,0,0,0"
@@ -168,22 +166,20 @@
                                        TextWrapping="Wrap" TextTrimming="WordEllipsis"
                                        LineHeight="17" LineStackingStrategy="BlockLineHeight" Height="51"
                                        Visibility="Collapsed" />
+                        </StackPanel>
 
-                            <!--
-                                Состояние автозамены постоянно на виду: без него
-                                не видно, работает ли она вообще, — проверка сама
-                                шла молча, и узнать о ней можно было только из журнала.
-                                По строке ровно, чтобы высота не зависела от числа
-                                подозреваемых.
-                            -->
+                        <!--
+                            Состояние автозамены — на всю ширину под заголовком и кнопкой
+                            (ColumnSpan=2), чтобы длинная строка читалась целиком без обрезания.
+                        -->
+                        <StackPanel Grid.Row="1" Grid.Column="1" Grid.ColumnSpan="2" VerticalAlignment="Top">
                             <TextBlock x:Name="PinsWhen" Style="{StaticResource Caption}" Margin="0,8,0,0"
                                        TextTrimming="CharacterEllipsis" />
                             <TextBlock x:Name="PinsWatched" Style="{StaticResource Caption}" Margin="0,3,0,0"
                                        TextTrimming="CharacterEllipsis" />
-
                         </StackPanel>
 
-                        <Grid Grid.Row="1" Grid.Column="1" Grid.ColumnSpan="2" Margin="0,10,0,0">
+                        <Grid Grid.Row="2" Grid.Column="1" Grid.ColumnSpan="2" Margin="0,10,0,0">
                             <Grid.ColumnDefinitions>
                                 <ColumnDefinition Width="*" />
                                 <ColumnDefinition Width="Auto" />
@@ -257,7 +253,7 @@
                             -->
                             <Grid Grid.Row="2" Margin="0,10,0,0">
                                 <Grid.ColumnDefinitions>
-                                    <ColumnDefinition Width="Auto" MinWidth="136" />
+                                    <ColumnDefinition Width="Auto" MinWidth="104" />
                                     <ColumnDefinition Width="8" />
                                     <ColumnDefinition Width="*" />
                                 </Grid.ColumnDefinitions>
@@ -374,6 +370,8 @@
                                 адаптеров или включённый DoH в браузере); в покое обе Collapsed.
                             -->
                             <StackPanel Grid.Row="4">
+                                <TextBlock x:Name="DnsLeakGuardHint" Style="{StaticResource Caption}" Margin="0,8,0,0"
+                                           TextWrapping="Wrap" Visibility="Collapsed" />
                                 <TextBlock x:Name="AdapterDnsHint" Style="{StaticResource Caption}" Margin="0,8,0,0"
                                            TextWrapping="Wrap" Visibility="Collapsed" />
                                 <TextBlock x:Name="BrowserDohWarning" Style="{StaticResource Caption}" Margin="0,8,0,0"
@@ -482,7 +480,9 @@
                                                     <TextBlock Text="{Binding Name, Mode=OneTime}" FontWeight="SemiBold" FontSize="14"
                                                                TextTrimming="CharacterEllipsis" MaxWidth="190" />
                                                     <TextBlock Text="{Binding Shown}" Style="{StaticResource Mono}"
-                                                               Foreground="{DynamicResource Muted}" Margin="0,2,0,0" />
+                                                               Foreground="{DynamicResource Muted}" Margin="0,2,0,0"
+                                                               TextTrimming="CharacterEllipsis" MaxWidth="190"
+                                                               ToolTip="{Binding Shown}" />
                                                     <!--
                                                         Пометка по обзору у этого человека, не списком (ResolverRow.Badge).
                                                         Место под неё занято всегда (BadgeShown — Hidden, не Collapsed):

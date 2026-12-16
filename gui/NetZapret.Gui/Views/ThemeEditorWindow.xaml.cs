@@ -653,7 +653,8 @@ public partial class ThemeEditorWindow : Window
         {
             _ready = false;
 
-            while (Themes.Preview(Preview()).Count > 0 && DimChoice.SelectedIndex < Dims.Length - 1)
+            var settings = AppSettings.Load(AppSettings.DefaultPath);
+            while (Themes.Check(Preview(), settings).Count > 0 && DimChoice.SelectedIndex < Dims.Length - 1)
                 DimChoice.SelectedIndex++;
 
             _ready = true;

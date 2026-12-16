@@ -633,7 +633,7 @@
                                     в том же порядке, что там.
                                 -->
                                 <Button Grid.Column="2" x:Name="PresetMenu" Style="{StaticResource Ghost}"
-                                        Padding="12,7" Margin="10,0,0,0" VerticalAlignment="Top" Click="OnPresetMenu">
+                                        Padding="12,7" Margin="10,0,0,0" VerticalAlignment="Center" Click="OnPresetMenu">
                                     <StackPanel Orientation="Horizontal">
                                         <TextBlock Text="Изменить" VerticalAlignment="Center" />
                                         <Path Style="{StaticResource Chevron}" Margin="10,1,0,0">

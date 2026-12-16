@@ -79,9 +79,7 @@ public partial class HostsView : UserControl
         Unloaded += (_, _) =>
         {
             _reloadGen++;
-            _work?.Cancel();
-            _work?.Dispose();
-            _work = null;
+            Interlocked.Exchange(ref _work, null)?.Cancel();
         };
     }
 
@@ -612,26 +610,6 @@ public partial class HostsView : UserControl
 
     // --- Повторы ---
 
-    /// <summary>
-    /// Карточка повторов: сколько, каких и что из них можно убрать.
-    /// </summary>
-    /// <remarks>
-    /// Спорящие адреса называются отдельно и не убираются кнопкой. Сейчас
-    /// они не действуют — выше то же имя прибито к другому, — но удаливший
-    /// верхнюю запись получит нижнюю, и это решение человека, а не наше.
-    /// </remarks>
-    private void ShowRepeats()
-    {
-        try
-        {
-            ApplyRepeats(HostsDuplicates.Find());
-        }
-        catch (Exception)
-        {
-            ApplyRepeats(null);
-        }
-    }
-
     private void ApplyRepeats(HostsDuplicateReport? repeats)
     {
         _repeats = repeats;
@@ -710,11 +688,9 @@ public partial class HostsView : UserControl
     /// </remarks>
     private async void OnCheck(object sender, RoutedEventArgs e)
     {
-        var previousWork = _work;
-        _work = new CancellationTokenSource();
-        previousWork?.Cancel();
-        previousWork?.Dispose();
-        var token = _work.Token;
+        using var work = new CancellationTokenSource();
+        Interlocked.Exchange(ref _work, work)?.Cancel();
+        var token = work.Token;
 
         CheckButton.IsEnabled = false;
         CheckButton.Content = "Проверяю…";
@@ -765,8 +741,12 @@ public partial class HostsView : UserControl
         }
         finally
         {
-            CheckButton.IsEnabled = true;
-            CheckButton.Content = "Проверить адреса";
+            Interlocked.CompareExchange(ref _work, null, work);
+            if (IsLoaded)
+            {
+                CheckButton.IsEnabled = true;
+                CheckButton.Content = "Проверить адреса";
+            }
         }
     }
 

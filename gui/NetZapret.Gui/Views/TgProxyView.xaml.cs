@@ -30,9 +30,7 @@ public partial class TgProxyView : UserControl
         Unloaded += (_, _) =>
         {
             _stateGen++;
-            _tuneWork?.Cancel();
-            _tuneWork?.Dispose();
-            _tuneWork = null;
+            Interlocked.Exchange(ref _tuneWork, null)?.Cancel();
         };
 
         // Мерцание только пока вкладка на экране (и не в свёрнутом/скрытом окне).
@@ -448,11 +446,8 @@ public partial class TgProxyView : UserControl
         if (_tuning)
             return;
 
-        var prev = _tuneWork;
-        var work = new CancellationTokenSource();
-        _tuneWork = work;
-        prev?.Cancel();
-        prev?.Dispose();
+        using var work = new CancellationTokenSource();
+        Interlocked.Exchange(ref _tuneWork, work)?.Cancel();
         var token = work.Token;
 
         _tuning = true;
@@ -490,11 +485,7 @@ public partial class TgProxyView : UserControl
         {
             _tuning = false;
 
-            if (ReferenceEquals(_tuneWork, work))
-            {
-                _tuneWork = null;
-                work.Dispose();
-            }
+            Interlocked.CompareExchange(ref _tuneWork, null, work);
 
             if (IsLoaded)
                 TuneButton.IsEnabled = true;

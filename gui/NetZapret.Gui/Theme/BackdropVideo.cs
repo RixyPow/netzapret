@@ -113,6 +113,7 @@ public static class BackdropVideo
     {
         _layer = layer;
         Show();
+        Update();
     }
 
     /// <summary>Окно закрылось — его слой больше не держим (если он ещё наш) и снимаем живую кисть видео.</summary>
@@ -215,8 +216,9 @@ public static class BackdropVideo
 
         // Стоящий фон — первым кадром, а не чернотой: пауза до первого
         // показа кадра не рисует ничего. Делаем этот толчок один раз,
-        // а не на каждом событии окна.
-        if (!_primed)
+        // а не на каждом событии окна — и только когда есть живой слой окна
+        // (в --tray до показа окна Media Foundation незачем прогревать).
+        if (!_primed && _layer is not null && Mine(_layer))
         {
             player.Play();
             player.Pause();

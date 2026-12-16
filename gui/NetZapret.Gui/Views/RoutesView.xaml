@@ -241,26 +241,30 @@
                             <StackPanel Orientation="Horizontal">
                                 <RadioButton x:Name="FilterAll" Style="{StaticResource Segment}" GroupName="RouteFilter" Tag="" IsChecked="True" Click="OnRouteFilter">
                                     <StackPanel Orientation="Horizontal">
-                                        <TextBlock Text="Все" />
-                                        <TextBlock x:Name="CountAll" Margin="6,0,0,0" FontWeight="SemiBold" />
+                                        <TextBlock Text="Все" Foreground="{Binding Foreground, RelativeSource={RelativeSource AncestorType=RadioButton}}" />
+                                        <TextBlock x:Name="CountAll" Margin="6,0,0,0" FontWeight="SemiBold"
+                                                   Foreground="{Binding Foreground, RelativeSource={RelativeSource AncestorType=RadioButton}}" />
                                     </StackPanel>
                                 </RadioButton>
                                 <RadioButton Style="{StaticResource Segment}" GroupName="RouteFilter" Tag="2" Click="OnRouteFilter" Margin="3,0,0,0">
                                     <StackPanel Orientation="Horizontal">
-                                        <TextBlock Text="Через VPN" />
-                                        <TextBlock x:Name="CountVpn" Margin="6,0,0,0" FontWeight="SemiBold" />
+                                        <TextBlock Text="Через VPN" Foreground="{Binding Foreground, RelativeSource={RelativeSource AncestorType=RadioButton}}" />
+                                        <TextBlock x:Name="CountVpn" Margin="6,0,0,0" FontWeight="SemiBold"
+                                                   Foreground="{Binding Foreground, RelativeSource={RelativeSource AncestorType=RadioButton}}" />
                                     </StackPanel>
                                 </RadioButton>
                                 <RadioButton Style="{StaticResource Segment}" GroupName="RouteFilter" Tag="1" Click="OnRouteFilter" Margin="3,0,0,0">
                                     <StackPanel Orientation="Horizontal">
-                                        <TextBlock Text="Десинк" />
-                                        <TextBlock x:Name="CountDesync" Margin="6,0,0,0" FontWeight="SemiBold" />
+                                        <TextBlock Text="Десинк" Foreground="{Binding Foreground, RelativeSource={RelativeSource AncestorType=RadioButton}}" />
+                                        <TextBlock x:Name="CountDesync" Margin="6,0,0,0" FontWeight="SemiBold"
+                                                   Foreground="{Binding Foreground, RelativeSource={RelativeSource AncestorType=RadioButton}}" />
                                     </StackPanel>
                                 </RadioButton>
                                 <RadioButton Style="{StaticResource Segment}" GroupName="RouteFilter" Tag="0" Click="OnRouteFilter" Margin="3,0,0,0">
                                     <StackPanel Orientation="Horizontal">
-                                        <TextBlock Text="Напрямую" />
-                                        <TextBlock x:Name="CountDirect" Margin="6,0,0,0" FontWeight="SemiBold" />
+                                        <TextBlock Text="Напрямую" Foreground="{Binding Foreground, RelativeSource={RelativeSource AncestorType=RadioButton}}" />
+                                        <TextBlock x:Name="CountDirect" Margin="6,0,0,0" FontWeight="SemiBold"
+                                                   Foreground="{Binding Foreground, RelativeSource={RelativeSource AncestorType=RadioButton}}" />
                                     </StackPanel>
                                 </RadioButton>
                             </StackPanel>
@@ -289,8 +293,10 @@
                                 ToolTip="Свой сайт, адрес или подсеть — или программа: папка из доменов и адресов, которые она открывает.">
                             <StackPanel Orientation="Horizontal">
                                 <TextBlock FontFamily="{StaticResource IconFont}" Text="&#xE710;" FontSize="13"
-                                           VerticalAlignment="Center" Margin="0,0,8,0" />
-                                <TextBlock Text="Добавить правило" VerticalAlignment="Center" />
+                                           VerticalAlignment="Center" Margin="0,0,8,0"
+                                           Foreground="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" />
+                                <TextBlock Text="Добавить правило" VerticalAlignment="Center"
+                                           Foreground="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" />
                             </StackPanel>
                         </Button>
                     </StackPanel>

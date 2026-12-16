@@ -492,57 +492,66 @@ public partial class DnsView : UserControl
     /// </summary>
     private void StartLogos()
     {
-        var previous = _logos;
-        _logos = new CancellationTokenSource();
-        previous?.Cancel();
-        previous?.Dispose();
+        var logos = new CancellationTokenSource();
+        Interlocked.Exchange(ref _logos, logos)?.Cancel();
 
-        var token = _logos.Token;
+        var token = logos.Token;
         var rows = _rows;
 
         _ = Task.Run(async () =>
         {
-            foreach (var row in rows)
+            try
             {
-                if (token.IsCancellationRequested)
-                    return;
-
-                foreach (var service in row.ServiceSites)
+                foreach (var row in rows)
                 {
-                    if (token.IsCancellationRequested || SiteIcons.Known(service))
+                    if (token.IsCancellationRequested)
+                        return;
+
+                    foreach (var service in row.ServiceSites)
+                    {
+                        if (token.IsCancellationRequested || SiteIcons.Known(service))
+                            continue;
+
+                        if (await SiteIcons.ForAsync(service, token) is null || token.IsCancellationRequested)
+                            continue;
+
+                        var icons = ServiceIconsOf(row);
+
+                        _ = Dispatcher.BeginInvoke(DispatcherPriority.Background, () =>
+                        {
+                            if (token.IsCancellationRequested)
+                                return;
+
+                            row.ServiceIcons = icons;
+                        });
+                    }
+
+                    if (row.Site is not { } site || SiteIcons.Known(site))
                         continue;
 
-                    if (await SiteIcons.ForAsync(service, token) is null || token.IsCancellationRequested)
-                        continue;
+                    var icon = await SiteIcons.ForAsync(site, token);
 
-                    var icons = ServiceIconsOf(row);
+                    if (icon is null || token.IsCancellationRequested)
+                        continue;
 
                     _ = Dispatcher.BeginInvoke(DispatcherPriority.Background, () =>
                     {
                         if (token.IsCancellationRequested)
                             return;
 
-                        row.ServiceIcons = icons;
+                        row.Icon = icon;
                     });
                 }
-
-                if (row.Site is not { } site || SiteIcons.Known(site))
-                    continue;
-
-                var icon = await SiteIcons.ForAsync(site, token);
-
-                if (icon is null || token.IsCancellationRequested)
-                    continue;
-
-                _ = Dispatcher.BeginInvoke(DispatcherPriority.Background, () =>
-                {
-                    if (token.IsCancellationRequested)
-                        return;
-
-                    row.Icon = icon;
-                });
             }
-        }, token);
+            catch (OperationCanceledException)
+            {
+            }
+            finally
+            {
+                Interlocked.CompareExchange(ref _logos, null, logos);
+                logos.Dispose();
+            }
+        });
     }
 
     private static IReadOnlyList<BitmapSource> ServiceIconsOf(ResolverRow row) =>
@@ -588,15 +597,9 @@ public partial class DnsView : UserControl
             _loadGen++;
             _fillGen++;
             _surveyFillGen++;
-            _life?.Cancel();
-            _life?.Dispose();
-            _life = null;
-            _work?.Cancel();
-            _work?.Dispose();
-            _work = null;
-            _logos?.Cancel();
-            _logos?.Dispose();
-            _logos = null;
+            Interlocked.Exchange(ref _life, null)?.Cancel();
+            Interlocked.Exchange(ref _work, null)?.Cancel();
+            Interlocked.Exchange(ref _logos, null)?.Cancel();
         };
     }
 
@@ -1296,12 +1299,17 @@ public partial class DnsView : UserControl
         if (!settings.DnsLeakGuard)
         {
             DnsLeakGuardWord.Text = "выкл.";
+            DnsLeakGuardHint.Text = string.Empty;
+            DnsLeakGuardHint.Visibility = Visibility.Collapsed;
             return;
         }
 
-        DnsLeakGuardWord.Text = settings.NeedsProxy || settings.NeedsDnsEngine
-            ? "вкл."
-            : "вкл. · ждёт движка (в «Десинке» выберите путь «через туннель»)";
+        bool ready = settings.NeedsProxy || settings.NeedsDnsEngine;
+        DnsLeakGuardWord.Text = ready ? "вкл." : "ждёт";
+        DnsLeakGuardHint.Text = ready
+            ? string.Empty
+            : "Защита от утечки ждёт движка: в «Десинке» выберите путь DNS «через туннель» или включите «Гибрид» / «Туннель».";
+        DnsLeakGuardHint.Visibility = ready ? Visibility.Collapsed : Visibility.Visible;
     }
 
     private void OnDnsLeakGuard(object sender, RoutedEventArgs e)
@@ -1420,11 +1428,8 @@ public partial class DnsView : UserControl
     private async Task<RouterDnsCheck?> CheckRouterAsync(string address, bool enabled)
     {
         int gen = ++_routerCheckGen;
-        var prev = _routerCheckCts;
-        var current = CancellationTokenSource.CreateLinkedTokenSource(LifeToken());
-        _routerCheckCts = current;
-        prev?.Cancel();
-        prev?.Dispose();
+        using var current = CancellationTokenSource.CreateLinkedTokenSource(LifeToken());
+        Interlocked.Exchange(ref _routerCheckCts, current)?.Cancel();
 
         var token = current.Token;
         RouterDnsSwitch.IsEnabled = RouterDnsUse.IsEnabled = RouterDnsTest.IsEnabled = false;
@@ -1452,10 +1457,7 @@ public partial class DnsView : UserControl
         }
         finally
         {
-            if (ReferenceEquals(_routerCheckCts, current))
-                _routerCheckCts = null;
-
-            current.Dispose();
+            Interlocked.CompareExchange(ref _routerCheckCts, null, current);
 
             if (IsLoaded && gen == _routerCheckGen)
                 RouterDnsSwitch.IsEnabled = RouterDnsUse.IsEnabled = RouterDnsTest.IsEnabled = true;
@@ -1976,11 +1978,8 @@ public partial class DnsView : UserControl
         SurveyButton.IsEnabled = false;
         SurveyHead.Visibility = Visibility.Visible;
 
-        var previousWork = _work;
-        var work = new CancellationTokenSource();
-        _work = work;
-        previousWork?.Cancel();
-        previousWork?.Dispose();
+        using var work = new CancellationTokenSource();
+        Interlocked.Exchange(ref _work, work)?.Cancel();
 
         var token = work.Token;
         var done = new List<DnsSurveyRow>();
@@ -2163,6 +2162,8 @@ public partial class DnsView : UserControl
                 ShowSurveyWhen();
                 SurveyButton.IsEnabled = true;
             }
+
+            Interlocked.CompareExchange(ref _work, null, work);
         }
     }
 

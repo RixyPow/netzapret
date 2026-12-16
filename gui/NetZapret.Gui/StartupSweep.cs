@@ -51,7 +51,8 @@ internal static class StartupSweep
 
         var cts = new CancellationTokenSource();
         var prev = Interlocked.Exchange(ref _stop, cts);
-        prev?.Dispose();
+        try { prev?.Cancel(); }
+        catch (ObjectDisposedException) { }
         var token = cts.Token;
         _running = Task.Run(() => RunAsync(token));
     }
@@ -69,6 +70,8 @@ internal static class StartupSweep
     {
         var cts = Interlocked.Exchange(ref _stop, null);
 
+        bool completed = true;
+
         if (_running is { IsCompleted: false } running)
         {
             try { cts?.Cancel(); }
@@ -76,7 +79,7 @@ internal static class StartupSweep
 
             try
             {
-                running.Wait(TimeSpan.FromSeconds(6));
+                completed = running.Wait(TimeSpan.FromSeconds(6));
             }
             catch (Exception)
             {
@@ -84,7 +87,8 @@ internal static class StartupSweep
             }
         }
 
-        cts?.Dispose();
+        if (completed)
+            cts?.Dispose();
     }
 
     private static async Task RunAsync(CancellationToken cancellationToken)

@@ -656,7 +656,7 @@
                                     Content="Показать все" Click="OnShowAll" VerticalAlignment="Top" />
                         </Grid>
 
-                        <Grid Margin="0,14,0,0">
+                        <Grid x:Name="QuickStrip" Margin="0,14,0,0" Visibility="Collapsed">
                             <Grid.ColumnDefinitions>
                                 <ColumnDefinition Width="Auto" />
                                 <ColumnDefinition Width="*" />

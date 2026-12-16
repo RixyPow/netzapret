@@ -621,6 +621,7 @@ public partial class CheckView : UserControl
     {
         bool running = false;
         bool interrupted = false;
+        CancellationTokenSource? work = null;
 
         try
         {
@@ -652,10 +653,8 @@ public partial class CheckView : UserControl
             View.ShowPanel(null);
             View.ShowSetup(running);
 
-            var prevWork = _work;
-            _work = new CancellationTokenSource();
-            prevWork?.Cancel();
-            prevWork?.Dispose();
+            work = new CancellationTokenSource();
+            Interlocked.Exchange(ref _work, work)?.Cancel();
             _running = true;
 
             View.RunButton.IsEnabled = false;
@@ -664,7 +663,7 @@ public partial class CheckView : UserControl
             View.FlakyButton.IsEnabled = false;
             View.Recount();
 
-            var token = _work.Token;
+            var token = work.Token;
             var scopeTarget = _target;
             bool scopeDeep = _deep;
 
@@ -739,26 +738,26 @@ public partial class CheckView : UserControl
             // Обстановка выясняется до проб, а не после. Мёртвый туннель
             // обесценивает вердикты по проксируемым именам, и знать об этом
             // надо раньше, чем они появятся на экране.
-            await ReadSetupAsync(settings, running, _work.Token);
+            await ReadSetupAsync(settings, running, token);
 
             // Зарубежные узлы видео YouTube — рядом с основным прогоном, а не после:
             // это до полуминуты, а адреса у узлов свои, и пробам имён они не мешают.
             // Проверка youtube.com спрашивает узел провайдера и про них не скажет
             // ничего (10.11: «популярное играет, редкое не идёт»).
             var video = !_measuredBypassDesync && VideoNodes.Concerns(targets.Select(t => t.Host))
-                ? MeasureVideoAsync(settings, _work.Token)
+                ? MeasureVideoAsync(settings, token)
                 : null;
 
             var discordProbeTask = !_measuredBypassDesync
                 && targets.Any(t => t.Host.Contains("discord", StringComparison.OrdinalIgnoreCase))
-                ? MeasureDiscordAsync(_work.Token)
+                ? MeasureDiscordAsync(token)
                 : null;
 
             var tgProbeTask = !_measuredBypassDesync
                 && (settings.TelegramProxy
                     || targets.Any(t => t.Host.Contains("telegram", StringComparison.OrdinalIgnoreCase)
                         || t.Host.Equals("t.me", StringComparison.OrdinalIgnoreCase)))
-                ? MeasureTelegramAsync(settings, _work.Token)
+                ? MeasureTelegramAsync(settings, token)
                 : null;
 
             bool canProbeWithoutDesync = !_measuredBypassDesync && running && settings.NeedsDesync
@@ -768,7 +767,7 @@ public partial class CheckView : UserControl
                 targets,
                 engine,
                 running && settings.TunnelCarriesRoutes,
-                _work.Token,
+                token,
                 bypassDesync: _measuredBypassDesync,
                 checkWithoutDesync: canProbeWithoutDesync);
 
@@ -804,6 +803,11 @@ public partial class CheckView : UserControl
             // возврате на вкладку, восстанавливал по нему состояние кнопок:
             // проверка давно закончилась, а «Проверить» больше не нажималась.
             _running = false;
+            if (work is not null)
+            {
+                Interlocked.CompareExchange(ref _work, null, work);
+                work.Dispose();
+            }
 
             View.RunButton.IsEnabled = true;
             View.StopButton.IsEnabled = false;

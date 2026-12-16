@@ -71,17 +71,21 @@ public partial class DiscordTuneWindow : Window
         InitializeComponent();
 
         // Если раньше уже делали автонастройку — подставим прежние симптомы для удобства.
-        var saved = AppSettings.Load(AppSettings.DefaultPath).Discord;
-        if (saved is not null)
-            _symptoms = saved.Symptoms;
+        try
+        {
+            var saved = AppSettings.Load(AppSettings.DefaultPath).Discord;
+            if (saved is not null)
+                _symptoms = saved.Symptoms;
+        }
+        catch (Exception)
+        {
+        }
 
         ShowSymptomsStep();
 
         Closed += (_, _) =>
         {
-            _work?.Cancel();
-            _work?.Dispose();
-            _work = null;
+            Interlocked.Exchange(ref _work, null)?.Cancel();
         };
     }
 
@@ -268,11 +272,9 @@ public partial class DiscordTuneWindow : Window
         if (_busy)
             return;
 
-        var previousWork = _work;
-        _work = new CancellationTokenSource();
-        previousWork?.Cancel();
-        previousWork?.Dispose();
-        var token = _work.Token;
+        using var work = new CancellationTokenSource();
+        Interlocked.Exchange(ref _work, work)?.Cancel();
+        var token = work.Token;
 
         _onSymptomsStep = false;
         SetBusy(true);
@@ -314,6 +316,7 @@ public partial class DiscordTuneWindow : Window
         }
         finally
         {
+            Interlocked.CompareExchange(ref _work, null, work);
             SetBusy(false);
         }
     }
@@ -399,31 +402,27 @@ public partial class DiscordTuneWindow : Window
         if (_busy || _before is not { } before || _decision is not { Tune: { } tune } decision)
             return;
 
-        if (_work is null || _work.IsCancellationRequested)
-        {
-            _work?.Dispose();
-            _work = new CancellationTokenSource();
-        }
-
-        var token = _work.Token;
-        var currentSettings = AppSettings.Load(AppSettings.DefaultPath);
-        var (hasQuic, hasVoiceIp, _, _) = DiscordTuneRun.InspectPreset(currentSettings);
-        var previous = currentSettings.Discord;
-        var previousCapture = currentSettings.Capture;
-        CaptureWidth? newCapture = decision.SuggestCapturePreset ? CaptureWidth.Preset : null;
-
-        _previous = previous;
-        _previousCapture = previousCapture;
-        _changedCapture = newCapture is not null && newCapture != previousCapture;
-        _appliedPins = [];
-        _appliedHaveIpV6 = false;
-        _applied = true;
+        using var work = new CancellationTokenSource();
+        Interlocked.Exchange(ref _work, work)?.Cancel();
+        var token = work.Token;
 
         SetBusy(true);
         ShowSteps(3);
 
         try
         {
+            var currentSettings = AppSettings.Load(AppSettings.DefaultPath);
+            var (hasQuic, hasVoiceIp, _, _) = DiscordTuneRun.InspectPreset(currentSettings);
+            var previous = currentSettings.Discord;
+            var previousCapture = currentSettings.Capture;
+            CaptureWidth? newCapture = decision.SuggestCapturePreset ? CaptureWidth.Preset : null;
+
+            _previous = previous;
+            _previousCapture = previousCapture;
+            _changedCapture = newCapture is not null && newCapture != previousCapture;
+            _appliedPins = [];
+            _appliedHaveIpV6 = false;
+            _applied = true;
             if (decision.ServicePins.Count > 0)
             {
                 Status.Text = "Записываю пин сервиса в hosts и «Маршруты»…";
@@ -558,16 +557,25 @@ public partial class DiscordTuneWindow : Window
         }
         finally
         {
+            Interlocked.CompareExchange(ref _work, null, work);
             SetBusy(false);
         }
     }
 
     private void ShowRollback()
     {
-        Rollback.Visibility =
-            _applied || _appliedPins.Count > 0 || AppSettings.Load(AppSettings.DefaultPath).Discord is { Active: true }
-                ? Visibility.Visible
-                : Visibility.Collapsed;
+        bool savedActive = false;
+        try
+        {
+            savedActive = AppSettings.Load(AppSettings.DefaultPath).Discord is { Active: true };
+        }
+        catch (Exception)
+        {
+        }
+
+        Rollback.Visibility = _applied || _appliedPins.Count > 0 || savedActive
+            ? Visibility.Visible
+            : Visibility.Collapsed;
         UpdateLeftFooterMargins();
     }
 
@@ -632,6 +640,7 @@ public partial class DiscordTuneWindow : Window
         CaptureWidth? backCapture = _applied && _changedCapture ? _previousCapture : null;
         var rollbackPins = _appliedPins;
         var rollbackIpV6 = _appliedHaveIpV6;
+        bool primaryWasEnabled = PrimaryAction.IsEnabled;
 
         SetBusy(true);
 
@@ -683,6 +692,8 @@ public partial class DiscordTuneWindow : Window
         finally
         {
             SetBusy(false);
+            if (IsLoaded)
+                PrimaryAction.IsEnabled = primaryWasEnabled;
         }
     }
 

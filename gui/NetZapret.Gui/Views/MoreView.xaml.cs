@@ -38,12 +38,8 @@ public partial class MoreView : UserControl
         };
         Unloaded += (_, _) =>
         {
-            _check?.Cancel();
-            _check?.Dispose();
-            _check = null;
-            _rollback?.Cancel();
-            _rollback?.Dispose();
-            _rollback = null;
+            Interlocked.Exchange(ref _check, null)?.Cancel();
+            Interlocked.Exchange(ref _rollback, null)?.Cancel();
         };
     }
 
@@ -435,11 +431,9 @@ public partial class MoreView : UserControl
     /// </remarks>
     private async void OnCheckNow(object sender, RoutedEventArgs e)
     {
-        var previous = _check;
-        _check = new CancellationTokenSource();
-        previous?.Cancel();
-        previous?.Dispose();
-        var token = _check.Token;
+        using var check = new CancellationTokenSource();
+        Interlocked.Exchange(ref _check, check)?.Cancel();
+        var token = check.Token;
 
         CheckNowButton.IsEnabled = false;
         SayCheck("Спрашиваю GitHub…");
@@ -467,7 +461,9 @@ public partial class MoreView : UserControl
         }
         finally
         {
-            CheckNowButton.IsEnabled = true;
+            Interlocked.CompareExchange(ref _check, null, check);
+            if (IsLoaded)
+                CheckNowButton.IsEnabled = true;
         }
     }
 
@@ -488,11 +484,9 @@ public partial class MoreView : UserControl
             return;
         }
 
-        var previous = _rollback;
-        _rollback = new CancellationTokenSource();
-        previous?.Cancel();
-        previous?.Dispose();
-        var token = _rollback.Token;
+        using var rollback = new CancellationTokenSource();
+        Interlocked.Exchange(ref _rollback, rollback)?.Cancel();
+        var token = rollback.Token;
 
         RollbackButton.IsEnabled = false;
         SayRollback("Загружаю список версий с GitHub…");
@@ -533,6 +527,7 @@ public partial class MoreView : UserControl
         }
         finally
         {
+            Interlocked.CompareExchange(ref _rollback, null, rollback);
             if (IsLoaded)
                 RollbackButton.IsEnabled = true;
         }

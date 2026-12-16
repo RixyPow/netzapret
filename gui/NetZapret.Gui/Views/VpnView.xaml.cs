@@ -415,17 +415,22 @@ public partial class VpnView : UserControl
         {
             Mods.ModRuntime.Current.Changed -= onModsChanged;
             _reshowTimer?.Stop();
-            _work?.Cancel();
-            _reading?.Cancel();
-            _reading?.Dispose();
-            _reading = null;
+            Interlocked.Exchange(ref _work, null)?.Cancel();
+            Interlocked.Exchange(ref _reading, null)?.Cancel();
         };
 
         _exitTimer.Tick += async (_, _) =>
         {
-            await ShowExitAsync();
-            await ProbeExitAsync();
-            await RefreshMeasuresAsync();
+            try
+            {
+                await ShowExitAsync();
+                await ProbeExitAsync();
+                await RefreshMeasuresAsync();
+            }
+            catch (Exception)
+            {
+                // Периодический опрос состояния туннеля не должен ронять окно.
+            }
         };
     }
 
@@ -917,12 +922,10 @@ public partial class VpnView : UserControl
         // при каждом заходе, отменял этим общий токен — и замер, начатый
         // секундой раньше, обрывался на первом же сервере. Снаружи выглядело
         // как «кнопка срабатывает не всегда».
-        var prevReading = _reading;
-        _reading = new CancellationTokenSource();
-        prevReading?.Cancel();
-        prevReading?.Dispose();
+        using var reading = new CancellationTokenSource();
+        Interlocked.Exchange(ref _reading, reading)?.Cancel();
 
-        var token = _reading.Token;
+        var token = reading.Token;
         int gen = ++_loadGen;
 
         RefreshButton.IsEnabled = false;
@@ -1020,6 +1023,8 @@ public partial class VpnView : UserControl
         }
         finally
         {
+            Interlocked.CompareExchange(ref _reading, null, reading);
+
             if (gen == _loadGen && IsLoaded)
             {
                 RefreshButton.IsEnabled = true;
@@ -2650,14 +2655,6 @@ public partial class VpnView : UserControl
             Remove(name);
     }
 
-    private void OnRemove(object sender, RoutedEventArgs e)
-    {
-        e.Handled = true;
-
-        if (sender is FrameworkElement { Tag: string name })
-            Remove(name);
-    }
-
     private void Remove(string name)
     {
         try
@@ -2919,12 +2916,10 @@ public partial class VpnView : UserControl
             }
         }
 
-        var prevWork = _work;
-        _work = new CancellationTokenSource();
-        prevWork?.Cancel();
-        prevWork?.Dispose();
+        using var work = new CancellationTokenSource();
+        Interlocked.Exchange(ref _work, work)?.Cancel();
 
-        var token = _work.Token;
+        var token = work.Token;
         _sweeping = true;
         _stoppedByHand = false;
 
@@ -3073,11 +3068,7 @@ public partial class VpnView : UserControl
             _sweeping = false;
             _stoppedByHand = false;
 
-            if (_work is { } active && active.Token == token)
-            {
-                active.Dispose();
-                _work = null;
-            }
+            Interlocked.CompareExchange(ref _work, null, work);
 
             // Незамеренные остались бы с подписью «идёт замер» навсегда,
             // если прогон прервали на середине.
@@ -3403,6 +3394,8 @@ public partial class VpnView : UserControl
         // до двадцати пяти штук. Замер 10.11: перекладки окна при заходе —
         // 144–163 мс вместо 204–219. Плитка — запись, сравнивается по значению;
         // кисти, шрифты и флаги у равных плиток — те же объекты.
+        QuickStrip.Visibility = tiles.Count > 1 ? Visibility.Visible : Visibility.Collapsed;
+
         if (QuickServers.ItemsSource is not List<QuickTile> shown || !shown.SequenceEqual(tiles))
             QuickServers.ItemsSource = tiles;
 

@@ -14,7 +14,6 @@
     <Grid LayoutTransform="{DynamicResource UiScaleTransform}" Margin="28,24,28,24">
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto" />
-            <RowDefinition Height="Auto" />
             <RowDefinition Height="*" MinHeight="120" />
             <RowDefinition Height="Auto" />
             <RowDefinition Height="Auto" />
@@ -29,12 +28,12 @@
                             Content="Сайты или адреса — по строке, через запятую или пробел; ссылки тоже годятся. example.com покрывает и поддомены. Путь — один на весь список, отдельный сайт поправляется потом в его строке." />
         </StackPanel>
 
-        <TextBox Grid.Row="2" x:Name="ListBox" Margin="0,14,0,0" AcceptsReturn="True" TextWrapping="NoWrap"
+        <TextBox Grid.Row="1" x:Name="ListBox" Margin="0,14,0,0" AcceptsReturn="True" TextWrapping="NoWrap"
                  VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Auto"
                  VerticalContentAlignment="Top" TextChanged="OnChanged"
                  gui:Hint.Text="7tv.app&#x0a;7tv.io&#x0a;203.0.113.0/24" />
 
-        <Grid Grid.Row="3" Margin="0,14,0,0">
+        <Grid Grid.Row="2" Margin="0,14,0,0">
             <Grid.ColumnDefinitions>
                 <ColumnDefinition Width="*" />
                 <ColumnDefinition Width="Auto" />
@@ -52,7 +51,7 @@
                           VerticalAlignment="Center" Click="OnChanged" />
         </Grid>
 
-        <StackPanel Grid.Row="4" Orientation="Horizontal" Margin="0,16,0,0">
+        <StackPanel Grid.Row="3" Orientation="Horizontal" Margin="0,16,0,0">
             <TextBlock Text="Путь" FontWeight="SemiBold" VerticalAlignment="Center" Margin="0,0,12,0" />
 
             <Border CornerRadius="11" Padding="3" Background="{DynamicResource Surface}"
@@ -65,14 +64,14 @@
             </Border>
         </StackPanel>
 
-        <StackPanel Grid.Row="5" Margin="0,14,0,0">
+        <StackPanel Grid.Row="4" Margin="0,14,0,0">
             <TextBlock Text="Папка" FontWeight="SemiBold" Margin="0,0,0,6" />
             <TextBox x:Name="FolderBox" gui:Hint.Text="необязательно — например, Twitch" />
         </StackPanel>
 
-        <TextBlock Grid.Row="6" x:Name="Summary" Style="{StaticResource Caption}" Margin="0,14,0,0" TextWrapping="Wrap" />
+        <TextBlock Grid.Row="5" x:Name="Summary" Style="{StaticResource Caption}" Margin="0,14,0,0" TextWrapping="Wrap" />
 
-        <StackPanel Grid.Row="7" Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,18,0,0">
+        <StackPanel Grid.Row="6" Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,18,0,0">
             <Button Style="{StaticResource Ghost}" Content="Отмена" IsCancel="True" Margin="0,0,8,0" Click="OnCancel" />
             <Button x:Name="Confirm" Style="{StaticResource Primary}" Content="Добавить" Click="OnAdd" />
         </StackPanel>

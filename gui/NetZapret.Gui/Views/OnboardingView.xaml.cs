@@ -90,9 +90,7 @@ public partial class OnboardingView : UserControl
         Loaded += (_, _) => Show(_step);
         Unloaded += (_, _) =>
         {
-            _subWork?.Cancel();
-            _subWork?.Dispose();
-            _subWork = null;
+            Interlocked.Exchange(ref _subWork, null)?.Cancel();
         };
     }
 
@@ -502,11 +500,9 @@ public partial class OnboardingView : UserControl
         ModeDone.IsEnabled = false;
         VpnStatus.Text = "Загружаю список серверов…";
 
-        var prev = _subWork;
-        _subWork = new CancellationTokenSource();
-        prev?.Cancel();
-        prev?.Dispose();
-        var token = _subWork.Token;
+        using var subWork = new CancellationTokenSource();
+        Interlocked.Exchange(ref _subWork, subWork)?.Cancel();
+        var token = subWork.Token;
 
         try
         {
@@ -537,11 +533,12 @@ public partial class OnboardingView : UserControl
         catch (Exception ex)
         {
             if (IsLoaded)
-                VpnStatus.Text = "Не удалось загрузить: " + ex.GetBaseException().Message;
+                VpnStatus.Text = "Не удалось загрузить: " + PanelError.Describe(ex);
             return false;
         }
         finally
         {
+            Interlocked.CompareExchange(ref _subWork, null, subWork);
             _loadingSub = false;
             if (IsLoaded)
             {

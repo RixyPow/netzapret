@@ -23,7 +23,11 @@ public static class RestartOffer
 {
     public static void Show(string what) => Application.Current?.Dispatcher.BeginInvoke(() =>
     {
-        var window = Application.Current.Windows.OfType<MainWindow>().FirstOrDefault();
+        var app = Application.Current;
+        if (app is null || App.Exiting)
+            return;
+
+        var window = app.Windows.OfType<MainWindow>().FirstOrDefault();
         bool seen = window is { IsVisible: true, IsActive: true } && window.WindowState != WindowState.Minimized;
 
         if (window is { IsVisible: true } && window.WindowState != WindowState.Minimized)

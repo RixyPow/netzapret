@@ -25,7 +25,8 @@
                                 BorderThickness="1.5"
                                 CornerRadius="10"
                                 Padding="{TemplateBinding Padding}">
-                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" />
+                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"
+                                              ContentTemplateSelector="{StaticResource ButtonCaptionSelector}" />
                         </Border>
                         <ControlTemplate.Triggers>
                             <Trigger Property="IsMouseOver" Value="True">
@@ -152,8 +153,7 @@
                 <ItemsControl x:Name="CatalogList" Focusable="False">
                     <ItemsControl.ItemsPanel>
                         <ItemsPanelTemplate>
-                            <!-- Все карточки модов одной высоты — по самой высокой в списке. -->
-                            <UniformGrid Columns="1" />
+                            <StackPanel />
                         </ItemsPanelTemplate>
                     </ItemsControl.ItemsPanel>
                     <ItemsControl.ItemTemplate>
@@ -253,8 +253,7 @@
                 <ItemsControl x:Name="InstalledList" Focusable="False">
                     <ItemsControl.ItemsPanel>
                         <ItemsPanelTemplate>
-                            <!-- Все карточки модов одной высоты — по самой высокой в списке. -->
-                            <UniformGrid Columns="1" />
+                            <StackPanel />
                         </ItemsPanelTemplate>
                     </ItemsControl.ItemsPanel>
                     <ItemsControl.ItemTemplate>

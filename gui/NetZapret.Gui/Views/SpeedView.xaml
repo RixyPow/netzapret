@@ -72,15 +72,19 @@
                             <Button x:Name="ViaTunnel" Style="{StaticResource SegmentOff}" Click="OnTunnel">
                                 <StackPanel Orientation="Horizontal">
                                     <TextBlock FontFamily="{StaticResource IconFont}" Text="&#xE774;" FontSize="13"
-                                               VerticalAlignment="Center" Margin="0,0,8,0" />
-                                    <TextBlock Text="Через туннель" VerticalAlignment="Center" />
+                                               VerticalAlignment="Center" Margin="0,0,8,0"
+                                               Foreground="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" />
+                                    <TextBlock Text="Через туннель" VerticalAlignment="Center"
+                                               Foreground="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" />
                                 </StackPanel>
                             </Button>
                             <Button x:Name="Direct" Style="{StaticResource SegmentOff}" Click="OnDirect" Margin="4,0,0,0">
                                 <StackPanel Orientation="Horizontal">
                                     <TextBlock FontFamily="{StaticResource IconFont}" Text="&#xE80F;" FontSize="13"
-                                               VerticalAlignment="Center" Margin="0,0,8,0" />
-                                    <TextBlock Text="Напрямую" VerticalAlignment="Center" />
+                                               VerticalAlignment="Center" Margin="0,0,8,0"
+                                               Foreground="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" />
+                                    <TextBlock Text="Напрямую" VerticalAlignment="Center"
+                                               Foreground="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" />
                                 </StackPanel>
                             </Button>
                         </StackPanel>
@@ -179,8 +183,10 @@
                                     HorizontalAlignment="Center" MinWidth="190" Margin="0,10,0,0">
                                 <StackPanel Orientation="Horizontal">
                                     <TextBlock x:Name="GoGlyph" FontFamily="{StaticResource IconFont}" Text="&#xE768;"
-                                               FontSize="12" VerticalAlignment="Center" Margin="0,1,9,0" />
-                                    <TextBlock x:Name="GoText" Text="Начать замер" VerticalAlignment="Center" />
+                                               FontSize="12" VerticalAlignment="Center" Margin="0,1,9,0"
+                                               Foreground="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" />
+                                    <TextBlock x:Name="GoText" Text="Начать замер" VerticalAlignment="Center"
+                                               Foreground="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" />
                                 </StackPanel>
                             </Button>
                         </StackPanel>

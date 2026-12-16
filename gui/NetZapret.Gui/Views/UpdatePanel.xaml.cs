@@ -47,9 +47,7 @@ public partial class UpdatePanel : UserControl
         Unloaded += (_, _) =>
         {
             UpdateRun.StateChanged -= OnRunStateChanged;
-            _work?.Cancel();
-            _work?.Dispose();
-            _work = null;
+            Interlocked.Exchange(ref _work, null)?.Cancel();
         };
     }
 
@@ -204,19 +202,18 @@ public partial class UpdatePanel : UserControl
     /// </remarks>
     private async void OnCheckUpdate(object sender, RoutedEventArgs e)
     {
-        var prev = _work;
-        _work = new CancellationTokenSource();
-        prev?.Cancel();
-        prev?.Dispose();
+        using var work = new CancellationTokenSource();
+        Interlocked.Exchange(ref _work, work)?.Cancel();
+        var token = work.Token;
 
         UpdateButton.IsEnabled = false;
         Say("Спрашиваю GitHub…");
 
         try
         {
-            var (found, text, failed) = await AskAsync(_work.Token);
+            var (found, text, failed) = await AskAsync(token);
 
-            if (!IsLoaded)
+            if (!IsLoaded || token.IsCancellationRequested)
                 return;
 
             _release = found is not null && UpdateCheck.IsNewer(found.Version, UpdateCheck.Current) ? found : null;
@@ -226,8 +223,17 @@ public partial class UpdatePanel : UserControl
             if (found is not null)
                 (Window.GetWindow(this) as MainWindow)?.ShowUpdateWindow(found);
         }
+        catch (OperationCanceledException)
+        {
+        }
+        catch (Exception ex)
+        {
+            if (IsLoaded)
+                Say("Не удалось проверить: " + ex.GetBaseException().Message, failed: true);
+        }
         finally
         {
+            Interlocked.CompareExchange(ref _work, null, work);
             if (IsLoaded)
                 UpdateButton.IsEnabled = !UpdateRun.Busy;
         }

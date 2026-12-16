@@ -207,10 +207,9 @@ public partial class ModsView : UserControl
 
     private void OnLoaded(object sender, RoutedEventArgs e)
     {
-        _life?.Cancel();
-        _life?.Dispose();
-        _life = new CancellationTokenSource();
-        var token = _life.Token;
+        var life = new CancellationTokenSource();
+        Interlocked.Exchange(ref _life, life)?.Cancel();
+        var token = life.Token;
 
         _runtime.Changed -= OnRuntimeChanged;
         _runtime.Changed += OnRuntimeChanged;
@@ -221,9 +220,7 @@ public partial class ModsView : UserControl
     private void OnUnloaded(object sender, RoutedEventArgs e)
     {
         _runtime.Changed -= OnRuntimeChanged;
-        _life?.Cancel();
-        _life?.Dispose();
-        _life = null;
+        Interlocked.Exchange(ref _life, null)?.Cancel();
     }
 
     private void OnRuntimeChanged() => Dispatcher.BeginInvoke(() =>
@@ -1054,9 +1051,16 @@ public partial class ModsView : UserControl
             var full = Path.GetFullPath(Path.Combine(root, relativePath));
 
             // Защита от выхода за пределы папки мода через «..».
-            if (!full.StartsWith(root + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase)
-                || !File.Exists(full))
+            if (!full.StartsWith(root + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase))
+                return null;
+
+            if (_fileIconCache.TryGetValue(full, out var existing) && existing.WriteUtc == DateTime.MinValue)
+                return null;
+
+            if (!File.Exists(full))
             {
+                // Кэшируем отсутствие файла, чтобы не дёргать File.Exists при каждом обновлении списка.
+                _fileIconCache[full] = (DateTime.MinValue, null);
                 return null;
             }
 

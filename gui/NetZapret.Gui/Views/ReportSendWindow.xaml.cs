@@ -29,9 +29,6 @@ public partial class ReportSendWindow : Window
     /// <summary>Итоговое сообщение отправки (для строки статуса вызывающего раздела).</summary>
     public string? OutcomeMessage { get; private set; }
 
-    /// <summary>Отмечена ли галочка «Не показывать больше».</summary>
-    public bool SuppressFuturePrompts => DontShowAgain.IsChecked == true;
-
     public ReportSendWindow(
         SupportReportResult report,
         IWebProxy? tunnelProxy,

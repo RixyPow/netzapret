@@ -65,9 +65,7 @@ public partial class SubscriptionAddWindow : Window
 
         Closed += (_, _) =>
         {
-            _lookup?.Cancel();
-            _lookup?.Dispose();
-            _lookup = null;
+            Interlocked.Exchange(ref _lookup, null)?.Cancel();
             _largeKeys = null;
             _localBody = null;
         };
@@ -358,10 +356,8 @@ public partial class SubscriptionAddWindow : Window
     /// </remarks>
     private async Task LookupAsync(string url)
     {
-        var previous = _lookup;
-        var cancel = _lookup = new CancellationTokenSource();
-        previous?.Cancel();
-        previous?.Dispose();
+        using var cancel = new CancellationTokenSource();
+        Interlocked.Exchange(ref _lookup, cancel)?.Cancel();
         var token = cancel.Token;
         _askedUrl = url;
 
@@ -396,6 +392,10 @@ public partial class SubscriptionAddWindow : Window
             if (!token.IsCancellationRequested && IsLoaded)
                 Say("Панель не ответила: " + PanelError.Describe(ex) + ". Добавить всё равно можно — программа переспросит сама.");
         }
+        finally
+        {
+            Interlocked.CompareExchange(ref _lookup, null, cancel);
+        }
     }
 
     /// <summary>Название панели, если оно ещё не занято; иначе с номером.</summary>
@@ -415,7 +415,7 @@ public partial class SubscriptionAddWindow : Window
 
     protected override void OnClosed(EventArgs e)
     {
-        _lookup?.Cancel();
+        Interlocked.Exchange(ref _lookup, null)?.Cancel();
         base.OnClosed(e);
     }
 

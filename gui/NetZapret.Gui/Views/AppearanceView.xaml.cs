@@ -29,7 +29,10 @@ public partial class AppearanceView : UserControl
             try
             {
                 var (settings, loads) = await Task.Run(() =>
-                    (AppSettings.Load(AppSettings.DefaultPath), ThemeLoader.LoadAll()));
+                {
+                    _ = SystemFonts.Value;
+                    return (AppSettings.Load(AppSettings.DefaultPath), ThemeLoader.LoadAll());
+                });
 
                 if (IsLoaded && gen == _themeLoadGen)
                     ShowTheme(settings, loads);

@@ -157,6 +157,30 @@ public static class Themes
     /// вместе с кнопкой, которой её чинить. Остаётся последняя читаемая,
     /// а причина возвращается словами.
     /// </remarks>
+    /// <summary>
+    /// Проверяет контраст и читаемость темы без подмены живого словаря окна
+    /// (для подбора затемнения в <c>ThemeEditorWindow.OnFix</c>).
+    /// </summary>
+    internal static IReadOnlyList<string> Check(Theme theme, AppSettings? settings = null)
+    {
+        var problems = ThemeContrast.Check(theme).Select(f => "не читается: " + f).ToList();
+
+        if (problems.Count > 0)
+            return problems;
+
+        try
+        {
+            var dictionary = Build(theme, problems, Appearance.From(settings ?? AppSettings.Load(AppSettings.DefaultPath)));
+            BackdropVideo.Discard(dictionary);
+        }
+        catch (Exception ex)
+        {
+            problems.Add("не собралась: " + ex.GetBaseException().Message);
+        }
+
+        return problems;
+    }
+
     public static IReadOnlyList<string> Preview(Theme theme, AppSettings? settings = null)
     {
         var problems = ThemeContrast.Check(theme).Select(f => "не читается: " + f).ToList();

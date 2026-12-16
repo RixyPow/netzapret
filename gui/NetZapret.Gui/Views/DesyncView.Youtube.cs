@@ -29,23 +29,26 @@ public partial class DesyncView
     private static string When(YoutubeTune tune) =>
         tune.Measured is { } at ? $" {at:dd.MM HH:mm}" : string.Empty;
 
-    private readonly List<(YoutubeTuneWindow Window, Action Handler)> _youtubeWindows = [];
+    private readonly List<(YoutubeTuneWindow Window, Action Handler, EventHandler ClosedHandler)> _youtubeWindows = [];
 
     private void DetachYoutubeWindows()
     {
-        foreach (var (window, handler) in _youtubeWindows)
+        foreach (var (window, handler, closedHandler) in _youtubeWindows)
+        {
             window.Changed -= handler;
+            window.Closed -= closedHandler;
+        }
 
         _youtubeWindows.Clear();
     }
 
     private void OnYoutubeTune(object sender, RoutedEventArgs e)
     {
-        // Если окно автонастройки уже открыто — поднимаем его вместо запуска
-        // второго параллельного прогона, который конфликтовал бы за движки.
-        if (_youtubeWindows.Count > 0)
+        // Если окно автонастройки уже открыто (в том числе из прежнего экземпляра вкладки) —
+        // поднимаем его вместо запуска второго параллельного прогона.
+        var existing = Application.Current?.Windows.OfType<YoutubeTuneWindow>().FirstOrDefault(w => w.IsLoaded);
+        if (existing is not null)
         {
-            var existing = _youtubeWindows[0].Window;
             if (existing.WindowState == WindowState.Minimized)
                 existing.WindowState = WindowState.Normal;
             existing.Activate();
@@ -59,19 +62,28 @@ public partial class DesyncView
             if (!IsLoaded)
                 return;
 
-            var settings = AppSettings.Load(AppSettings.DefaultPath);
-            ShowYoutube(settings);
-            ShowChosen(settings);
+            try
+            {
+                var settings = AppSettings.Load(AppSettings.DefaultPath);
+                ShowYoutube(settings);
+                ShowChosen(settings);
+            }
+            catch (Exception)
+            {
+            }
         });
 
-        window.Changed += OnChanged;
-        _youtubeWindows.Add((window, OnChanged));
-
-        window.Closed += (_, _) =>
+        EventHandler? onClosed = null;
+        onClosed = (_, _) =>
         {
             window.Changed -= OnChanged;
+            window.Closed -= onClosed;
             _youtubeWindows.RemoveAll(pair => ReferenceEquals(pair.Window, window));
         };
+
+        window.Changed += OnChanged;
+        window.Closed += onClosed;
+        _youtubeWindows.Add((window, OnChanged, onClosed));
 
         window.Show();
     }

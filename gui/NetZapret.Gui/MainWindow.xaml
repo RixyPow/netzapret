@@ -245,7 +245,8 @@
                             <StackPanel Orientation="Horizontal">
                                 <TextBlock Style="{StaticResource LineGlyph}" Text="&#xE734;" Margin="0,0,8,0"
                                            Foreground="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" />
-                                <TextBlock Text="Звезда на GitHub" VerticalAlignment="Center" />
+                                <TextBlock Text="Звезда на GitHub" VerticalAlignment="Center"
+                                           Foreground="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" />
                             </StackPanel>
                         </Button>
                     </StackPanel>
@@ -287,7 +288,8 @@
                             <StackPanel Orientation="Horizontal">
                                 <TextBlock Style="{StaticResource LineGlyph}" Text="&#xE724;" Margin="0,0,8,0"
                                            Foreground="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" />
-                                <TextBlock x:Name="ProblemToastSendLabel" Text="Отправить отчёт" VerticalAlignment="Center" />
+                                <TextBlock x:Name="ProblemToastSendLabel" Text="Отправить отчёт" VerticalAlignment="Center"
+                                           Foreground="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" />
                             </StackPanel>
                         </Button>
                     </StackPanel>
@@ -351,7 +353,7 @@
                 <Border CornerRadius="12" BorderThickness="1.5" BorderBrush="{DynamicResource Border}"
                         Background="{DynamicResource Surface}">
                     <DockPanel>
-                        <Grid DockPanel.Dock="Top" Height="35" Margin="16,0">
+                        <Grid DockPanel.Dock="Top" Height="38" Margin="16,0">
                             <Grid.ColumnDefinitions>
                                 <ColumnDefinition Width="Auto" />
                                 <ColumnDefinition Width="*" />

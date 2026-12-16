@@ -209,7 +209,7 @@
                             <Grid>
                                 <TextBlock Style="{StaticResource TileGlyph}" Text="&#xE9E9;" FontSize="34"
                                            Foreground="{DynamicResource Accent}" />
-                                <Border CornerRadius="13" Background="{DynamicResource SideArt}" />
+                                <Border CornerRadius="12.5" Background="{DynamicResource SideArt}" />
                             </Grid>
                         </Border>
 
@@ -241,7 +241,8 @@
                             <StackPanel Orientation="Horizontal">
                                 <TextBlock Style="{StaticResource LineGlyph}" Text="&#xE70F;" Margin="0,0,9,0"
                                            Foreground="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" />
-                                <TextBlock Text="Открыть в редакторе" VerticalAlignment="Center" />
+                                <TextBlock Text="Открыть в редакторе" VerticalAlignment="Center"
+                                           Foreground="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" />
                             </StackPanel>
                         </Button>
                     </Grid>

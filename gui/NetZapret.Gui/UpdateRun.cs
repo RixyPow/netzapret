@@ -318,12 +318,12 @@ internal static class UpdateRun
         try
         {
             var installedAt = Path.GetFullPath(".");
-            bool unloadDriver = UpdateApplier.NeedsDriverUnload(plan.StagedAt, installedAt);
+            bool unloadDriver = await Task.Run(() => UpdateApplier.NeedsDriverUnload(plan.StagedAt, installedAt));
 
             report("Останавливаю движки…");
             await EngineControl.StopAsync(rollback ? "откат программы" : "обновление программы", CancellationToken.None, unloadDriver);
 
-            var script = UpdateInstaller.WriteApplyScript(plan, installedAt);
+            var script = await Task.Run(() => UpdateInstaller.WriteApplyScript(plan, installedAt));
 
             // Что дописано руками в наши списки, переносится в новые — сказать
             // об этом сейчас: после подмены окна, которое могло бы сказать, нет.
@@ -338,10 +338,11 @@ internal static class UpdateRun
                 Journal.Write("обновление", $"{release.Version}:{carried}");
 
             // Окно подмены — копией самой программы (UpdateApplier, 12.10);
-            // не вышло (рабочая сборка, нет места) — прежний сценарий cmd.
+            // копирование ~70 МБ делаем в фоне, чтобы окно не замирало перед выходом.
+            // Не вышло (рабочая сборка, нет места) — прежний сценарий cmd.
             // Сценарий ключей не передаёт: в трей после него не вернуться,
             // программа откроется окном.
-            if (!StartApplier(release, plan, installedAt, via, toTray))
+            if (!await Task.Run(() => StartApplier(release, plan, installedAt, via, toTray)))
             {
                 Process.Start(new ProcessStartInfo
                 {

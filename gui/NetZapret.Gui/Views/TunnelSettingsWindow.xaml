@@ -203,13 +203,13 @@
 
                                         <Grid Grid.Column="0" Width="18" Height="18" Margin="0,0,10,0"
                                               VerticalAlignment="Center">
-                                            <Image Source="{Binding Icon}" Width="16" Height="16"
-                                                   Visibility="{Binding IconShown}"
+                                            <Image Source="{Binding Icon, Mode=OneTime}" Width="16" Height="16"
+                                                   Visibility="{Binding IconShown, Mode=OneTime}"
                                                    RenderOptions.BitmapScalingMode="HighQuality" />
                                             <TextBlock FontFamily="{StaticResource IconFont}" Text="&#xE71D;"
                                                        FontSize="14" Foreground="{DynamicResource Muted}"
                                                        HorizontalAlignment="Center" VerticalAlignment="Center"
-                                                       Visibility="{Binding GlyphShown}" />
+                                                       Visibility="{Binding GlyphShown, Mode=OneTime}" />
                                         </Grid>
 
                                         <TextBlock Grid.Column="1" Text="{Binding Name, Mode=OneTime}"
@@ -1021,7 +1021,7 @@
             <TextBlock x:Name="Status" Style="{StaticResource Caption}" Margin="4,0,0,0"
                        TextWrapping="Wrap" />
 
-            <Button Style="{StaticResource Ghost}" Content="Закрыть" Click="OnClose"
+            <Button Style="{StaticResource Ghost}" Content="Закрыть" IsCancel="True" Click="OnClose"
                     HorizontalAlignment="Right" Margin="0,12,0,0" MinWidth="110" />
         </StackPanel>
     </Grid>

@@ -158,7 +158,7 @@
                         <ItemsControl.ItemTemplate>
                             <DataTemplate>
                                 <StackPanel>
-                                    <Border Style="{StaticResource RowLine}" Visibility="{Binding LineShown}" />
+                                    <Border Style="{StaticResource RowLine}" Visibility="{Binding LineShown, Mode=OneTime}" />
 
                                     <Grid Margin="16,13">
                                         <Grid.ColumnDefinitions>
@@ -168,25 +168,25 @@
                                         </Grid.ColumnDefinitions>
 
                                         <StackPanel Grid.Column="0" VerticalAlignment="Center" Margin="0,0,12,0"
-                                                    Opacity="{Binding Fade}">
+                                                    Opacity="{Binding Fade, Mode=OneTime}">
                                             <StackPanel Orientation="Horizontal">
-                                                <TextBlock Text="{Binding Title}" VerticalAlignment="Center" />
+                                                <TextBlock Text="{Binding Title, Mode=OneTime}" VerticalAlignment="Center" />
 
                                                 <ContentControl Style="{StaticResource Info}" Margin="2,0,0,0"
-                                                                Content="{Binding Info}" />
+                                                                Content="{Binding Info, Mode=OneTime}" />
                                             </StackPanel>
 
                                             <TextBlock Style="{StaticResource Caption}" Margin="0,4,0,0" TextWrapping="Wrap"
-                                                       Text="{Binding Caption}" />
+                                                       Text="{Binding Caption, Mode=OneTime}" />
                                         </StackPanel>
 
-                                        <TextBlock Grid.Column="1" Text="{Binding Word}" Style="{StaticResource Caption}"
+                                        <TextBlock Grid.Column="1" Text="{Binding Word, Mode=OneTime}" Style="{StaticResource Caption}"
                                                    VerticalAlignment="Center" Margin="0,0,10,0" />
 
                                         <ToggleButton Grid.Column="2" Style="{StaticResource Switch}"
-                                                      IsChecked="{Binding On, Mode=OneWay}"
-                                                      IsEnabled="{Binding Available}"
-                                                      Tag="{Binding Id}"
+                                                      IsChecked="{Binding On, Mode=OneTime}"
+                                                      IsEnabled="{Binding Available, Mode=OneTime}"
+                                                      Tag="{Binding Id, Mode=OneTime}"
                                                       Click="OnSolution" VerticalAlignment="Center" />
                                     </Grid>
                                 </StackPanel>
@@ -201,7 +201,7 @@
             <TextBlock x:Name="Status" Style="{StaticResource Caption}" Margin="4,0,0,0"
                        TextWrapping="Wrap" />
 
-            <Button Style="{StaticResource Ghost}" Content="Закрыть" Click="OnClose"
+            <Button Style="{StaticResource Ghost}" Content="Закрыть" IsCancel="True" Click="OnClose"
                     HorizontalAlignment="Right" Margin="0,12,0,0" MinWidth="110" />
         </StackPanel>
     </Grid>
