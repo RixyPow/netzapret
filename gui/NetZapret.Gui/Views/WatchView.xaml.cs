@@ -1186,6 +1186,16 @@ public partial class WatchView : UserControl
             }));
         }
 
+        if (NetZapret.Core.Rules.ProgramRoutes.Normalize(entry.Process) is { } programExe
+            && entry.Mode != WatchRoute.Engine)
+        {
+            menu.Items.Add(MenuEntry(Glyph.Route, $"Маршрут для программы {programExe}", () =>
+            {
+                RoutesView.PendingReveal = programExe;
+                (Window.GetWindow(this) as MainWindow)?.Open("routes");
+            }));
+        }
+
         menu.Items.Add(new Separator());
 
         if (entry.Host is { } name)

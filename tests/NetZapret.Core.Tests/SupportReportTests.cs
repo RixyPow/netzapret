@@ -454,6 +454,10 @@ public sealed class SupportReportTests : IDisposable
             }
             """);
         File.WriteAllText(Path.Combine(_root, "runtime", "desync-own.json"), """[{"Name":"pass"}]""");
+        File.WriteAllText(Path.Combine(_root, "runtime", "desync-apps.json"), """{"DirectAppListPath":"direct.txt"}""");
+        var desyncAppsDir = Path.Combine(_root, "runtime", "desync-apps");
+        Directory.CreateDirectory(desyncAppsDir);
+        File.WriteAllText(Path.Combine(desyncAppsDir, "direct.txt"), "KLETKA.exe\n");
         File.WriteAllText(Path.Combine(_root, "runtime", "desync-ipset-off.txt"), "photon-network.txt\n");
         File.WriteAllText(Path.Combine(_root, "runtime", "desync-udp-off.txt"), "43.229.64.0/22\n");
         File.WriteAllText(Path.Combine(_root, "runtime", "winws2-args.txt"), "Пресет: Test\n--wf-tcp-out=80,443\n");
@@ -482,7 +486,8 @@ public sealed class SupportReportTests : IDisposable
         {
             "gui.log", "dnscrypt-proxy.log", "dnscrypt-proxy.1.log",
             "tg-ws-proxy-state.json", "tg-proxy-tune.json",
-            "desync-own.json", "desync-ipset-off.txt", "desync-udp-off.txt", "winws2-args.txt",
+            "desync-own.json", "desync-apps.json", "desync-apps/direct.txt",
+            "desync-ipset-off.txt", "desync-udp-off.txt", "winws2-args.txt",
             "resolver-verdicts.json", "dns-provider-addresses.json", "pin-suspects.json", "router-dns-state.json",
             "reach/reach-19001.log", "dns-user.txt",
         })

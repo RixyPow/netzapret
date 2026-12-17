@@ -653,7 +653,8 @@ public sealed record ModUserRuleInfo(
     string? Recipe,
     string? Server,
     string? Special,
-    string? Pin);
+    string? Pin,
+    string? UdpRecipe = null);
 
 /// <summary>Запрос на добавление или изменение правила в <c>rules.user.yaml</c>.</summary>
 public sealed record ModSetRuleRequest
@@ -670,6 +671,9 @@ public sealed record ModSetRuleRequest
     /// <summary>Идентификатор рецепта десинка (только при mode=desync).</summary>
     public string? Recipe { get; init; }
 
+    /// <summary>UDP- или игровой рецепт программы (<c>game-filter</c>, <c>game-udp-fake</c>, <c>game-udp-stun</c>, <c>udp-udplen</c>, <c>udp-quic</c>, <c>pass</c>; только для match=process при mode=desync).</summary>
+    public string? UdpRecipe { get; init; }
+
     /// <summary>Пул (<c>pool:id</c>) или тег сервера (только при mode=proxy).</summary>
     public string? Server { get; init; }
 
@@ -683,7 +687,7 @@ public sealed record ModSetRuleRequest
     public string? Pin { get; init; }
 }
 
-/// <summary>Маршрут программы («папка программы» с автопополнением доменов и адресов).</summary>
+/// <summary>Маршрут программы: единое правило <c>MatchKind.Process</c> (<c>IsUnified = true</c>) либо прежняя смешанная папка из двух списков.</summary>
 public sealed record ModProgramRouteInfo(
     string Program,
     bool AutoFill,
@@ -697,7 +701,12 @@ public sealed record ModProgramRouteInfo(
     string AddressesMode,
     bool AddressesOff,
     string? AddressesServer,
-    IReadOnlyList<string> Addresses);
+    IReadOnlyList<string> Addresses,
+    bool IsUnified = false,
+    string? Mode = null,
+    string? Recipe = null,
+    string? UdpRecipe = null,
+    string? Server = null);
 
 /// <summary>Свой список имён/адресов из <c>config/lists/own/</c>.</summary>
 public sealed record ModOwnListInfo(

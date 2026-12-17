@@ -247,6 +247,27 @@ public static class SupportReport
         AddFile(parts, "desync-exclude.txt", At(root, Path.Combine("runtime", "desync-exclude.txt")));
         AddFile(parts, "desync-keep.txt", At(root, Path.Combine("runtime", "desync-keep.txt")));
         AddFile(parts, "desync-own.json", At(root, Path.Combine("runtime", "desync-own.json")));
+        AddFile(parts, "desync-apps.json", At(root, NetZapret.Zapret.ProcessDesyncLists.DefaultPath));
+
+        var desyncAppsDir = At(root, NetZapret.Zapret.WinwsCommandLine.ProcessListsDirectory);
+        if (Directory.Exists(desyncAppsDir))
+        {
+            try
+            {
+                foreach (var appList in Directory.EnumerateFiles(desyncAppsDir, "*.txt")
+                    .OrderBy(p => p, StringComparer.OrdinalIgnoreCase))
+                {
+                    AddFile(parts, "desync-apps/" + Path.GetFileName(appList), appList);
+                }
+            }
+            catch (IOException)
+            {
+            }
+            catch (UnauthorizedAccessException)
+            {
+            }
+        }
+
         AddFile(parts, "desync-ipset-off.txt", At(root, Path.Combine("runtime", "desync-ipset-off.txt")));
         AddFile(parts, "desync-udp-off.txt", At(root, Path.Combine("runtime", "desync-udp-off.txt")));
         AddFile(parts, "winws2-args.txt", At(root, NetZapret.Zapret.WinwsCommandLine.DefaultArgsSnapshotPath));

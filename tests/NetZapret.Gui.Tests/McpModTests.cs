@@ -880,7 +880,7 @@ public sealed class McpModTests
     {
         var root = FindRepoRoot();
         var catalogPath = Path.Combine(root, "mods", "catalog.json");
-        var archivePath = Path.Combine(root, "docs", "mods", "mcp-1.2.3.nzmod");
+        var archivePath = Path.Combine(root, "docs", "mods", "mcp-1.2.4.nzmod");
 
         Assert.True(File.Exists(catalogPath));
         Assert.True(File.Exists(archivePath));
@@ -888,7 +888,7 @@ public sealed class McpModTests
         var mods = ModsCatalog.Parse(File.ReadAllText(catalogPath, Encoding.UTF8));
         var mcp = Assert.Single(mods, m => m.Id == "mcp");
 
-        Assert.Equal("1.2.3", mcp.Version);
+        Assert.Equal("1.2.4", mcp.Version);
         Assert.Equal(mcp.Version, McpProtocolHandler.ModVersion);
         Assert.Equal(ModTrust.Official, mcp.Trust);
         Assert.Equal(ModManifest.CurrentApiVersion, mcp.ApiVersion);
@@ -963,6 +963,30 @@ public sealed class McpModTests
         var badToolName = await handler.HandleJsonAsync("""{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":999}}""", CancellationToken.None);
         Assert.NotNull(badToolName);
         Assert.True(JsonNode.Parse(badToolName!)!["result"]!["isError"]!.GetValue<bool>());
+    }
+
+    [Fact]
+    public async Task SetUserRule_ForwardsUdpRecipeToModAutomation()
+    {
+        var fake = new FakeAutomation();
+        var handler = new McpProtocolHandler(fake, () => new McpSettings
+        {
+            AllowReadAndDiagnostics = true,
+            AllowNetworkTestsAndAba = true,
+            AllowControlAndEdits = true,
+        });
+
+        var raw = await handler.HandleJsonAsync(
+            """{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"set_user_rule","arguments":{"match":"process","value":"Helldivers2.exe","mode":"desync","udpRecipe":"game-filter"}}}""",
+            CancellationToken.None);
+
+        Assert.NotNull(raw);
+        Assert.False(JsonNode.Parse(raw!)!["result"]?["isError"]?.GetValue<bool>() ?? false);
+        Assert.NotNull(fake.LastRule);
+        Assert.Equal("process", fake.LastRule!.Match);
+        Assert.Equal("Helldivers2.exe", fake.LastRule.Value);
+        Assert.Equal("desync", fake.LastRule.Mode);
+        Assert.Equal("game-filter", fake.LastRule.UdpRecipe);
     }
 
     private static string FindRepoRoot()

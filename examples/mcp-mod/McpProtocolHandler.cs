@@ -45,7 +45,7 @@ public sealed class McpProtocolHandler
     private static string ResolveModVersion()
     {
         var v = typeof(McpProtocolHandler).Assembly.GetName().Version;
-        return v is not null ? $"{v.Major}.{v.Minor}.{Math.Max(0, v.Build)}" : "1.2.3";
+        return v is not null ? $"{v.Major}.{v.Minor}.{Math.Max(0, v.Build)}" : "1.2.4";
     }
 
     private static readonly string AgentInstructions = $"""
@@ -61,10 +61,11 @@ public sealed class McpProtocolHandler
            - Если главный домен открывается, а падает поддомен/CDN или конкретный IP из DNS-пула, прогоняй fix_site и рецепты десинка с pinnedIp именно по проблемному адресу: обрыв на штатном рецепте нередко пробивается другим рецептом десинка без VPN.
            - Если десинк не помог — проверь пины (check_and_refresh_pins(action="pick", apply=false) / manage_hosts_pins / set_service_route с special="service-pin"|"relay-pin").
            - Переводи сервис в VPN (tunnel) только после замера, показавшего, что десинк и пины не помогают (либо мешает геоблок самого сервиса).
-        5. Правила по программе и играм:
-           - В режиме «Гибрид» (Selective) правило process в sing-box не видит голые IP мимо TUN. Поэтому для игр и программ предпочтительно использовать add_program_route / update_program_route — это «папка программы» с двумя списками (домены и адреса) и автопополнением по «Наблюдению», работающая при любом перехвате.
-           - Если программу нужно полностью пустить мимо VPN-туннеля (прямой обход в sing-box) — используй manage_tunnel_settings(action="add_bypass_program", program="game.exe").
-           - Обычное правило set_user_rule(match="process") полезно в полном «Туннеле» (ProxyAll / ProxyStrict).
+        5. Правила по программе и играм (единая модель MatchKind.Process):
+           - Программа задаётся единым правилом через set_user_rule(match="process", value="game.exe", mode="direct"|"desync"|"proxy"|"off") либо через add_program_route / update_program_route.
+           - direct — выводит программу и из VPN (sing-box process_path_regex), и из десинка (winws2 --applist, весь TCP/UDP/ICMP) без списков и ETW.
+           - desync — выводит из VPN; можно задать TCP-рецепт (recipe) и/или UDP-/игровой рецепт (udpRecipe: game-filter для точечного Game Filter TCP+UDP 1024-65535 только для этой игры, game-udp-fake, game-udp-stun, udp-udplen, udp-quic, pass для щита «Не трогать UDP»).
+           - proxy — в «Туннеле» работает нативно по процессу; в «Гибриде» без полного перехвата TUN использует списки доменов/адресов программы и автопополнение ETW (домены/IP правятся через update_program_route).
         6. Не угадывай пресеты, Game Filter, фейки или рецепты вслепую — проверяй гипотезы через aba_test (атомарный A1 → B → откат к A → A2 с фиксацией IP и гарантированным откатом). Для мгновенной проверки другого VPN-сервера без перезапуска движков используй get_live_tunnel и select_live_server.
         7. Изменения делай по одному; после изменения настроек/правил вызови control_engines(action="restart"), перепроверь проблемные хосты через probe_site / probe_batch и обязательно подтверди правку через manage_snapshots(action="confirm") — иначе при включённом AutoRollbackGuard NetZapret сам откатит конфиг по таймеру.
         8. Не дёргай check_server пачками по десятку серверов подряд, не меняй рабочие маршруты, не относящиеся к задаче, и пользуйся штатными инструментами для «Настроек туннеля» (manage_tunnel_settings), TG Proxy (get_tg_proxy_status / control_tg_proxy), своих DNS (manage_custom_dns), пакетов маршрутов (manage_route_bundles), обновлений (check_updates), локального архива (create_support_report) и модов (list_mods / set_mod_enabled / list_mod_actions / invoke_mod_action).
@@ -236,7 +237,7 @@ public sealed class McpProtocolHandler
             ToolDef("list_services", "Список сервисов и их частей из каталога маршрутов с текущим режимом, рецептом, пулом и заводским значением.", Schema(
                 ("filter", "string", "Необязательный фильтр по имени сервиса, части или списку", false))),
             ToolDef("list_user_rules", "Список пользовательских правил из rules.user.yaml в порядке вычисления (с индексами).", EmptySchema()),
-            ToolDef("list_program_routes", "Список маршрутов по программам («папки программ» с автопополнением доменов и адресов).", EmptySchema()),
+            ToolDef("list_program_routes", "Список маршрутов по программам: единые правила MatchKind.Process (включая recipe и udpRecipe) и оставшиеся смешанные папки.", EmptySchema()),
             ToolDef("list_own_lists", "Список собственных пользовательских списков из config/lists/own/.", EmptySchema()),
             ToolDef("list_presets_and_recipes", "Список всех пресетов winws2, каталога рецептов десинка и слотов/образцов фейков.", Schema(
                 ("presetName", "string", "Необязательное имя пресета для чтения слотов фейков (по умолчанию текущий)", false),
@@ -305,6 +306,7 @@ public sealed class McpProtocolHandler
                 ("value", "string", "Значение: домен (example.com или *.example.com), имя exe, IP/CIDR или путь к списку", true),
                 ("mode", "string", "Режим: proxy (vpn), desync, direct, off", true),
                 ("recipe", "string", "Идентификатор рецепта десинка из каталога (только для desync)", false),
+                ("udpRecipe", "string", "UDP-/игровой рецепт для match=process при mode=desync: game-filter, game-udp-fake, game-udp-stun, udp-udplen, udp-quic, pass", false),
                 ("server", "string", "Тег сервера или пул pool:<id> (только для proxy)", false),
                 ("before", "string", "Значение более широкого правила того же типа, перед которым встать", false),
                 ("special", "string", "Особый маршрут: service-pin, relay-pin или tg-proxy", false),
@@ -327,8 +329,8 @@ public sealed class McpProtocolHandler
                 ("server", "string", "Пул pool:<id> или тег сервера (для proxy)", false),
                 ("special", "string", "Особый маршрут: service-pin, relay-pin или tg-proxy", false),
                 ("pin", "string", "Подпись источника пина или решения для особого маршрута", false))),
-            ToolDef("add_program_route", "Создаёт маршрут по программе («папка программы»): два списка (домены и адреса) + автопополнение по «Наблюдению», работает и в «Гибриде», и в «Туннеле».", BuildProgramRouteSchema(isAdd: true)),
-            ToolDef("update_program_route", "Обновляет маршрут программы: автопополнение, режимы доменов/адресов, добавление и удаление доменов/IP.", BuildProgramRouteSchema(isAdd: false)),
+            ToolDef("add_program_route", "Создаёт единое правило по программе (MatchKind.Process: winws2 --applist + sing-box process_path_regex; при proxy в Гибриде — списки и автопополнение ETW). При разных domainsMode/addressesMode сохраняет смешанную папку.", BuildProgramRouteSchema(isAdd: true)),
+            ToolDef("update_program_route", "Обновляет правило программы: режим, TCP-рецепт, автопополнение ETW и списки доменов/IP (для смены udpRecipe используй set_user_rule с match='process').", BuildProgramRouteSchema(isAdd: false)),
             ToolDef("remove_program_route", "Удаляет маршрут программы вместе с её списками.", Schema(
                 ("program", "string", "Имя файла программы (например, game.exe)", true))),
             ToolDef("save_own_list", "Создаёт или обновляет собственный список доменов/адресов в config/lists/own/ и опционально назначает ему маршрут.", BuildOwnListSchema()),
@@ -1191,9 +1193,9 @@ public sealed class McpProtocolHandler
                 "4) После подтверждения замером примени минимальное исправление, перезапусти движки (control_engines), перепроверь проблемные хосты через probe_site и подтверди через manage_snapshots(action='confirm').",
             "fix_game" =>
                 $"Нужно настроить NetZapret для игры «{Str(args, "game_exe") ?? "game.exe"}». " +
-                "1) Вызови get_status и get_watch(processFilter=имя игры) либо capture_watch(processFilter=имя игры), чтобы увидеть все реальные домены и IP серверов игры. " +
-                "2) Создай маршрут по программе через add_program_route с autoFill=true и найденными доменами/IP. " +
-                "3) Если игра рвёт UDP-матчи — проверь влияние Game Filter через aba_test(settingsPatchB={gameFilter:true}). " +
+                "1) Вызови get_status, list_program_routes и при необходимости get_watch / capture_watch(processFilter=имя игры), чтобы увидеть реальные соединения игры. " +
+                "2) Для игры с проблемами UDP-матчмейкинга сначала пробуй точечный Game Filter только для неё: set_user_rule(match='process', value=имя игры, mode='desync', udpRecipe='game-filter') (или game-udp-fake / game-udp-stun / pass, если мешает пресет). " +
+                "3) Если десинк не помогает — переведи игру в VPN через set_user_rule(match='process', value=имя игры, mode='proxy') и при работе в Гибриде пополни списки через update_program_route. " +
                 "4) Перезапусти движки при необходимости, подтверди через manage_snapshots(action='confirm') и объясни пользователю, что настроено.",
             "fix_youtube" =>
                 "Проведи диагностику YouTube: вызови get_status, where('youtube.com'), where('googlevideo.com') и check_youtube(computeAutoTune=true, applyAutoTune=false). " +
@@ -1337,14 +1339,23 @@ public sealed class McpProtocolHandler
 
         var special = Str(o, "special");
         var pin = Str(o, "pin");
-        return !string.IsNullOrWhiteSpace(special) || !string.IsNullOrWhiteSpace(pin)
-            ? ApplySpecialRuleFields(req, special, pin)
-            : req;
+        if (!string.IsNullOrWhiteSpace(special) || !string.IsNullOrWhiteSpace(pin))
+            req = ApplySpecialRuleFields(req, special, pin);
+
+        var udpRecipe = Str(o, "udpRecipe") ?? Str(o, "udp_recipe");
+        if (!string.IsNullOrWhiteSpace(udpRecipe))
+            req = ApplyUdpRecipeField(req, udpRecipe);
+
+        return req;
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
     private static ModSetRuleRequest ApplySpecialRuleFields(ModSetRuleRequest req, string? special, string? pin) =>
         req with { Special = special, Pin = pin };
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static ModSetRuleRequest ApplyUdpRecipeField(ModSetRuleRequest req, string? udpRecipe) =>
+        req with { UdpRecipe = udpRecipe };
 
     private static ModSettingsPatch ParseSettingsPatch(JsonObject o)
     {

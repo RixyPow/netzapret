@@ -629,7 +629,8 @@ internal sealed partial class ModAutomationHost : IModAutomation, IDisposable
                 e.Recipe,
                 e.Server,
                 e.Special != RouteSpecial.None ? RouteSpecials.Word(e.Special) : null,
-                e.Pin))
+                e.Pin,
+                e.UdpRecipe))
             .ToList();
     }
 
@@ -674,6 +675,8 @@ internal sealed partial class ModAutomationHost : IModAutomation, IDisposable
             {
                 if (rawValue.IndexOfAny(['\r', '\n']) >= 0)
                     return new ModActionResult(false, "Некорректное имя процесса.");
+                if (ProgramRoutes.Normalize(rawValue) is { } normalizedExe)
+                    value = normalizedExe;
                 break;
             }
         }
@@ -725,13 +728,40 @@ internal sealed partial class ModAutomationHost : IModAutomation, IDisposable
             recipe = found.Id;
         }
 
-        file.Set(match, value, mode, recipe: recipe, before: request.Before, server: request.Server);
+        string? udpRecipe = null;
+        if (mode == RoutingMode.Desync && !string.IsNullOrWhiteSpace(request.UdpRecipe))
+        {
+            if (match != MatchKind.Process)
+                return new ModActionResult(false, "UDP- и игровые рецепты применяются только к правилам программ (match=process).");
+
+            var foundUdp = UdpRecipeCatalog.Find(request.UdpRecipe.Trim());
+            if (foundUdp is null)
+            {
+                var known = string.Join(", ", UdpRecipeCatalog.All.Select(r => r.Id));
+                return new ModActionResult(false, $"UDP-рецепт «{request.UdpRecipe}» не найден. Доступно: {known}.");
+            }
+
+            udpRecipe = foundUdp.Id;
+        }
+
+        file.Set(match, value, mode, recipe: recipe, before: request.Before, server: request.Server, udpRecipe: udpRecipe);
         file.Save();
-        _log($"правило {FormatMatchKind(match)}:{value} → {FormatRoutingMode(mode)}" + (recipe is null ? "" : $" (рецепт {recipe})"));
+
+        if (match == MatchKind.Process && mode == RoutingMode.Proxy)
+            ProgramRoutes.EnsureLists(value);
+
+        var detailParts = new List<string>();
+        if (recipe is not null)
+            detailParts.Add($"рецепт {recipe}");
+        if (udpRecipe is not null)
+            detailParts.Add($"UDP {udpRecipe}");
+        var detailSuffix = detailParts.Count == 0 ? string.Empty : $" ({string.Join(", ", detailParts)})";
+
+        _log($"правило {FormatMatchKind(match)}:{value} → {FormatRoutingMode(mode)}{detailSuffix}");
 
         return new ModActionResult(
             true,
-            $"Записано правило {FormatMatchKind(match)}:{value} → {FormatRoutingMode(mode)}" + (recipe is null ? "." : $" (рецепт {recipe})."),
+            $"Записано правило {FormatMatchKind(match)}:{value} → {FormatRoutingMode(mode)}{detailSuffix}.",
             NeedsRestart: true);
     }
 
@@ -858,9 +888,47 @@ internal sealed partial class ModAutomationHost : IModAutomation, IDisposable
         var settings = AppSettings.Load(AppSettings.DefaultPath);
         var rules = UserRulesFile.Load(UserRulesFile.DefaultPath);
         var result = new List<ModProgramRouteInfo>();
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
+        // 1. Единые правила по программам (MatchKind.Process, 17.12).
+        foreach (var entry in rules.Entries.Where(e => e.Match == MatchKind.Process))
+        {
+            var program = ProgramRoutes.Normalize(entry.Value) ?? entry.Value.Trim();
+            if (!seen.Add(program))
+                continue;
+
+            var dPath = ProgramRoutes.DomainsPath(program);
+            var aPath = ProgramRoutes.AddressesPath(program);
+            var modeWord = entry.Off ? "off" : FormatRoutingMode(entry.Mode);
+            var autoFill = ProgramRoutes.IsAutoFillEnabled(settings, program);
+
+            result.Add(new ModProgramRouteInfo(
+                program,
+                autoFill,
+                dPath,
+                modeWord,
+                entry.Off,
+                entry.Off ? null : entry.Recipe,
+                entry.Off ? null : entry.Server,
+                ProgramRoutes.Entries(dPath),
+                aPath,
+                modeWord,
+                entry.Off,
+                entry.Off ? null : entry.Server,
+                ProgramRoutes.Entries(aPath),
+                IsUnified: true,
+                Mode: modeWord,
+                Recipe: entry.Off ? null : entry.Recipe,
+                UdpRecipe: entry.Off ? null : entry.UdpRecipe,
+                Server: entry.Off ? null : entry.Server));
+        }
+
+        // 2. Оставшиеся смешанные старые папки из settings.ProgramRoutes.
         foreach (var pr in settings.ProgramRoutes)
         {
+            if (!seen.Add(pr.Program) || !ProgramRoutes.HasLegacyLists(rules.Entries, pr.Program))
+                continue;
+
             var dPath = ProgramRoutes.DomainsPath(pr.Program);
             var aPath = ProgramRoutes.AddressesPath(pr.Program);
 
@@ -880,7 +948,8 @@ internal sealed partial class ModAutomationHost : IModAutomation, IDisposable
                 aRule is null || aRule.Off ? "off" : FormatRoutingMode(aRule.Mode),
                 aRule is null || aRule.Off,
                 aRule?.Server,
-                ProgramRoutes.Entries(aPath)));
+                ProgramRoutes.Entries(aPath),
+                IsUnified: false));
         }
 
         return result;
@@ -900,11 +969,31 @@ internal sealed partial class ModAutomationHost : IModAutomation, IDisposable
         if (normalized is null)
             return new ModActionResult(false, $"«{programExe}» не похоже на имя программы (*.exe).");
 
-        bool created = ProgramRoutes.Add(normalized, AppSettings.DefaultPath, UserRulesFile.DefaultPath);
-        if (!created)
+        // Если явно запрошены два разных режима для доменов и адресов — сохраняем прежнюю смешанную папку.
+        bool mixedRequest = !string.IsNullOrWhiteSpace(domainsMode)
+            && !string.IsNullOrWhiteSpace(addressesMode)
+            && !string.Equals(domainsMode.Trim(), addressesMode.Trim(), StringComparison.OrdinalIgnoreCase);
+
+        if (mixedRequest)
         {
-            // Программа уже есть — просто обновим её параметры.
-            return UpdateProgramRoute(
+            bool createdLegacy = ProgramRoutes.Add(normalized, AppSettings.DefaultPath, UserRulesFile.DefaultPath);
+            if (!createdLegacy)
+            {
+                return UpdateProgramRoute(
+                    normalized,
+                    autoFill: autoFill,
+                    domainsMode: domainsMode,
+                    addressesMode: addressesMode,
+                    domainsRecipe: domainsRecipe,
+                    server: server,
+                    addDomains: initialDomains,
+                    addAddresses: initialAddresses);
+            }
+
+            if (!autoFill)
+                ProgramRoutes.SetAutoFill(normalized, false, AppSettings.DefaultPath);
+
+            var legacyUpdate = UpdateProgramRoute(
                 normalized,
                 autoFill: autoFill,
                 domainsMode: domainsMode,
@@ -913,16 +1002,23 @@ internal sealed partial class ModAutomationHost : IModAutomation, IDisposable
                 server: server,
                 addDomains: initialDomains,
                 addAddresses: initialAddresses);
+
+            if (!legacyUpdate.Ok)
+                return legacyUpdate;
+
+            _log($"добавлена смешанная папка программы «{normalized}» (autoFill={autoFill})");
+            return new ModActionResult(true, $"Добавлена папка программы «{normalized}». {legacyUpdate.Message}", NeedsRestart: true);
         }
 
+        bool created = ProgramRoutes.AddProcess(normalized, AppSettings.DefaultPath, UserRulesFile.DefaultPath);
         if (!autoFill)
             ProgramRoutes.SetAutoFill(normalized, false, AppSettings.DefaultPath);
 
         var update = UpdateProgramRoute(
             normalized,
             autoFill: autoFill,
-            domainsMode: domainsMode,
-            addressesMode: addressesMode,
+            domainsMode: domainsMode ?? addressesMode,
+            addressesMode: null,
             domainsRecipe: domainsRecipe,
             server: server,
             addDomains: initialDomains,
@@ -931,8 +1027,11 @@ internal sealed partial class ModAutomationHost : IModAutomation, IDisposable
         if (!update.Ok)
             return update;
 
-        _log($"добавлен маршрут программы «{normalized}» (autoFill={autoFill})");
-        return new ModActionResult(true, $"Добавлена программа «{normalized}». {update.Message}", NeedsRestart: true);
+        _log($"{(created ? "добавлено" : "обновлено")} единое правило программы «{normalized}» (autoFill={autoFill})");
+        return new ModActionResult(
+            true,
+            $"{(created ? "Добавлена" : "Обновлена")} программа «{normalized}» (единое правило). {update.Message}",
+            NeedsRestart: true);
     }
 
     public ModActionResult UpdateProgramRoute(
@@ -951,15 +1050,56 @@ internal sealed partial class ModAutomationHost : IModAutomation, IDisposable
         if (normalized is null)
             return new ModActionResult(false, $"«{programExe}» не похоже на имя программы (*.exe).");
 
+        var rules = UserRulesFile.Load(UserRulesFile.DefaultPath);
+        var processRule = rules.Entries.FirstOrDefault(e =>
+            e.Match == MatchKind.Process && string.Equals(e.Value, normalized, StringComparison.OrdinalIgnoreCase));
+
+        var dPath = ProgramRoutes.DomainsPath(normalized);
+        var aPath = ProgramRoutes.AddressesPath(normalized);
+
+        if (processRule is not null)
+        {
+            if (autoFill.HasValue)
+                ProgramRoutes.SetAutoFill(normalized, autoFill.Value, AppSettings.DefaultPath);
+
+            if (addDomains is { Count: > 0 } || removeDomains is { Count: > 0 }
+                || addAddresses is { Count: > 0 } || removeAddresses is { Count: > 0 })
+            {
+                ProgramRoutes.EnsureLists(normalized);
+
+                if (addDomains is { Count: > 0 } || removeDomains is { Count: > 0 })
+                    EditOwnListFile(dPath, addDomains, removeDomains, isAddressList: false);
+
+                if (addAddresses is { Count: > 0 } || removeAddresses is { Count: > 0 })
+                    EditOwnListFile(aPath, addAddresses, removeAddresses, isAddressList: true);
+            }
+
+            var unifiedMode = !string.IsNullOrWhiteSpace(domainsMode) ? domainsMode : addressesMode;
+            if (!string.IsNullOrWhiteSpace(unifiedMode))
+            {
+                var res = SetUserRule(new ModSetRuleRequest
+                {
+                    Match = "process",
+                    Value = normalized,
+                    Mode = unifiedMode,
+                    Recipe = domainsRecipe ?? (processRule.Off ? null : processRule.Recipe),
+                    UdpRecipe = processRule.Off ? null : processRule.UdpRecipe,
+                    Server = server ?? (processRule.Off ? null : processRule.Server),
+                });
+                if (!res.Ok)
+                    return res;
+            }
+
+            _log($"обновлён маршрут программы «{normalized}»");
+            return new ModActionResult(true, $"Маршрут программы «{normalized}» обновлён.", NeedsRestart: true);
+        }
+
         var settings = AppSettings.Load(AppSettings.DefaultPath);
         if (!settings.ProgramRoutes.Any(p => string.Equals(p.Program, normalized, StringComparison.OrdinalIgnoreCase)))
             return new ModActionResult(false, $"Программа «{normalized}» не добавлена в «Маршруты». Сначала вызовите добавление программы.");
 
         if (autoFill.HasValue)
             ProgramRoutes.SetAutoFill(normalized, autoFill.Value, AppSettings.DefaultPath);
-
-        var dPath = ProgramRoutes.DomainsPath(normalized);
-        var aPath = ProgramRoutes.AddressesPath(normalized);
 
         if (addDomains is { Count: > 0 } || removeDomains is { Count: > 0 })
             EditOwnListFile(dPath, addDomains, removeDomains, isAddressList: false);
@@ -1004,7 +1144,7 @@ internal sealed partial class ModAutomationHost : IModAutomation, IDisposable
         if (normalized is null)
             return new ModActionResult(false, $"«{programExe}» не похоже на имя программы (*.exe).");
 
-        ProgramRoutes.Remove(normalized, AppSettings.DefaultPath, UserRulesFile.DefaultPath);
+        ProgramRoutes.RemoveProcess(normalized, AppSettings.DefaultPath, UserRulesFile.DefaultPath);
         _log($"удалён маршрут программы «{normalized}»");
         return new ModActionResult(true, $"Программа «{normalized}» и её списки удалены.", NeedsRestart: true);
     }

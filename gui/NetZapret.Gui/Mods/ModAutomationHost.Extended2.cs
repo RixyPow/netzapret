@@ -666,13 +666,19 @@ internal sealed partial class ModAutomationHost
             routes.AddRange(catalogService.Parts.Select(p => (p.ByAddress ? MatchKind.IpSet : MatchKind.HostList, p.List)));
         }
 
-        // 2. Программа (папка *.exe).
-        if (routes.Count == 0 && ProgramRoutes.Normalize(query) is { } prog
-            && settings.ProgramRoutes.Any(p => string.Equals(p.Program, prog, StringComparison.OrdinalIgnoreCase)))
+        // 2. Программа (*.exe): единое правило MatchKind.Process либо прежняя папка из двух списков.
+        if (routes.Count == 0 && ProgramRoutes.Normalize(query) is { } prog)
         {
-            folder = prog;
-            routes.Add((MatchKind.HostList, ProgramRoutes.DomainsPath(prog)));
-            routes.Add((MatchKind.HostList, ProgramRoutes.AddressesPath(prog)));
+            if (rules.Entries.Any(e => e.Match == MatchKind.Process && string.Equals(e.Value, prog, StringComparison.OrdinalIgnoreCase)))
+            {
+                routes.Add((MatchKind.Process, prog));
+            }
+            else if (settings.ProgramRoutes.Any(p => string.Equals(p.Program, prog, StringComparison.OrdinalIgnoreCase)))
+            {
+                folder = prog;
+                routes.Add((MatchKind.HostList, ProgramRoutes.DomainsPath(prog)));
+                routes.Add((MatchKind.HostList, ProgramRoutes.AddressesPath(prog)));
+            }
         }
 
         // 3. Пользовательский список из config/lists/own/.

@@ -290,7 +290,7 @@
                         -->
                         <Button x:Name="AddProgramButton" Style="{StaticResource Primary}" Margin="8,0,0,0"
                                 VerticalAlignment="Center" Click="OnAddProgram"
-                                ToolTip="Свой сайт, адрес или подсеть — или программа: папка из доменов и адресов, которые она открывает.">
+                                ToolTip="Свой сайт, адрес, подсеть или программа (*.exe).">
                             <StackPanel Orientation="Horizontal">
                                 <TextBlock FontFamily="{StaticResource IconFont}" Text="&#xE710;" FontSize="13"
                                            VerticalAlignment="Center" Margin="0,0,8,0"

@@ -1460,36 +1460,9 @@ public partial class RoutesView : UserControl
                     (mode, tip) = (tcpLabel, tcpTip);
                 }
             }
-            else
-            {
-                (mode, tip) = (Describe(entry.Mode), null);
-            }
-
-            string detail;
-            if (entry.Off)
-            {
-                detail = "программа · выключена";
-            }
             else if (entry.Mode == RoutingMode.Direct)
             {
-                detail = "программа · мимо VPN и десинка (--applist)";
-            }
-            else if (entry.Mode == RoutingMode.Desync)
-            {
-                bool hasTcp = !string.IsNullOrWhiteSpace(entry.Recipe);
-                detail = (hasTcp, hasUdpText) switch
-                {
-                    (true, true) => "программа · свои рецепты TCP и UDP (--applist)",
-                    (false, true) => udpInfo switch
-                    {
-                        { IsGameFilter: true } => "программа · точечный Game Filter (--applist)",
-                        { IsPass: true } => "программа · UDP не трогать (--applist)",
-                        not null => "программа · игровой UDP-рецепт (--applist)",
-                        null => "программа · неизвестный UDP-рецепт",
-                    },
-                    (true, false) => "программа · свой рецепт по процессу (--applist)",
-                    (false, false) => "программа · десинк по секциям пресета (мимо VPN)",
-                };
+                (mode, tip) = (Describe(entry.Mode), "Мимо VPN и мимо десинка (winws2 --applist, весь TCP и UDP).");
             }
             else if (settings.Mode == OperatingMode.Selective)
             {
@@ -1497,16 +1470,34 @@ public partial class RoutesView : UserControl
                 int addressesCount = programListLines.GetValueOrDefault(ProgramRoutes.AddressesPath(entry.Value))?.Count ?? 0;
                 bool autoFill = ProgramRoutes.IsAutoFillEnabled(settings, entry.Value);
 
-                detail = domainsCount == 0 && addressesCount == 0
+                var proxyTip = domainsCount == 0 && addressesCount == 0
                     ? autoFill
-                        ? "программа · гибридный захват (списки пусты — запустите программу, автопополнение ETW включено)"
-                        : "программа · гибридный захват (списки пусты)"
-                    : $"программа · гибридный захват ({Count(domainsCount, "домен", "домена", "доменов")}, {Count(addressesCount, "сеть", "сети", "сетей")})"
-                        + (autoFill ? " · ETW" : string.Empty);
+                        ? "Гибридный захват в VPN: списки пока пусты — запустите программу, автопополнение ETW соберёт домены и сети."
+                        : "Гибридный захват в VPN: списки пусты, автопополнение ETW выключено."
+                    : $"Гибридный захват в VPN ({Count(domainsCount, "домен", "домена", "доменов")}, {Count(addressesCount, "сеть", "сети", "сетей")})"
+                        + (autoFill ? "; автопополнение ETW включено." : ".");
+                (mode, tip) = (Describe(entry.Mode), proxyTip);
             }
             else
             {
-                detail = "программа · нативно через VPN (весь трафик)";
+                (mode, tip) = (Describe(entry.Mode), "Весь трафик программы идёт через VPN нативно по процессу.");
+            }
+
+            // Короткая подпись слева (у Detail MaxWidth=240), подробности — в Mode и подсказке при наведении.
+            string detail;
+            if (!entry.Off && entry.Mode == RoutingMode.Proxy && settings.Mode == OperatingMode.Selective)
+            {
+                int domainsCount = programListLines.GetValueOrDefault(ProgramRoutes.DomainsPath(entry.Value))?.Count ?? 0;
+                int addressesCount = programListLines.GetValueOrDefault(ProgramRoutes.AddressesPath(entry.Value))?.Count ?? 0;
+                bool autoFill = ProgramRoutes.IsAutoFillEnabled(settings, entry.Value);
+
+                detail = domainsCount == 0 && addressesCount == 0
+                    ? autoFill ? "программа · ETW" : "программа"
+                    : $"программа · {Count(domainsCount, "домен", "домена", "доменов")}, {Count(addressesCount, "сеть", "сети", "сетей")}";
+            }
+            else
+            {
+                detail = "программа";
             }
 
             var part = new PartRow
@@ -2600,7 +2591,7 @@ public partial class RoutesView : UserControl
             Reload();
 
             Status.Text = $"Добавлена «{program}» (выключена). Выберите путь в строке ниже: "
-                + "Напрямую (мимо VPN и десинка), Десинк (со своим рецептом) или Через VPN.";
+                + "Напрямую, Десинк (с рецептом TCP/UDP или Game Filter) или Через VPN.";
         }
         catch (Exception ex)
         {
