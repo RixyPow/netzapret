@@ -145,8 +145,13 @@
                                           ToolTip="Сама ставить самый быстрый по DoH резолвер после каждого обзора" />
                         </Grid>
 
-                        <Button Grid.Column="2" x:Name="SurveyButton" Style="{StaticResource Primary}" Padding="18,9"
-                                Content="Проверить" Click="OnSurvey" VerticalAlignment="Top" />
+                        <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Top">
+                            <Button x:Name="SurveyTableButton" Style="{StaticResource Ghost}" Padding="14,8" Margin="0,0,8,0"
+                                    Content="Таблица" Click="OnShowSurveyTable" Visibility="Collapsed"
+                                    ToolTip="Открыть таблицу последнего обзора резолверов" />
+                            <Button x:Name="SurveyButton" Style="{StaticResource Primary}" Padding="18,8"
+                                    Content="Проверить" Click="OnSurvey" />
+                        </StackPanel>
                     </Grid>
                 </gui:Card>
 
@@ -505,55 +510,6 @@
                             </StackPanel>
                         </Expander>
                     </Border>
-                </StackPanel>
-            </gui:Card>
-
-            <!-- Таблица обзора — во всю ширину, когда есть что показать. -->
-            <gui:Card x:Name="SurveyHead" Style="{StaticResource Card}" Margin="0,14,0,0" Visibility="Collapsed">
-                <StackPanel>
-                    <Grid Margin="0,0,0,6">
-                        <Grid.ColumnDefinitions>
-                            <ColumnDefinition Width="170" />
-                            <ColumnDefinition Width="80" />
-                            <ColumnDefinition Width="80" />
-                            <ColumnDefinition Width="92" />
-                            <ColumnDefinition Width="*" />
-                            <ColumnDefinition Width="64" />
-                        </Grid.ColumnDefinitions>
-
-                        <TextBlock Grid.Column="0" Text="ПРОВАЙДЕР" Style="{StaticResource Caption}" />
-                        <TextBlock Grid.Column="1" Text="DoH" Style="{StaticResource Caption}" />
-                        <TextBlock Grid.Column="2" Text="DoT" Style="{StaticResource Caption}" />
-                        <TextBlock Grid.Column="3" Text="UDP" Style="{StaticResource Caption}" />
-                        <TextBlock Grid.Column="4" Text="КТО ОТВЕЧАЕТ НА UDP" Style="{StaticResource Caption}" />
-                        <TextBlock Grid.Column="5" Text="ПОДМЕНА" Style="{StaticResource Caption}" />
-                    </Grid>
-
-                    <ItemsControl x:Name="Survey">
-                        <ItemsControl.ItemTemplate>
-                            <DataTemplate>
-                                <Grid Margin="0,3,0,3">
-                                    <Grid.ColumnDefinitions>
-                                        <ColumnDefinition Width="170" />
-                                        <ColumnDefinition Width="80" />
-                                        <ColumnDefinition Width="80" />
-                                        <ColumnDefinition Width="92" />
-                                        <ColumnDefinition Width="*" />
-                                        <ColumnDefinition Width="64" />
-                                    </Grid.ColumnDefinitions>
-
-                                    <TextBlock Grid.Column="0" Text="{Binding Name, Mode=OneTime}" FontWeight="SemiBold"
-                                               TextTrimming="CharacterEllipsis" ToolTip="{Binding Name, Mode=OneTime}" Margin="0,0,8,0" />
-                                    <TextBlock Grid.Column="1" Text="{Binding Doh, Mode=OneTime}" Style="{StaticResource Mono}" Foreground="{Binding DohColor, Mode=OneTime}" />
-                                    <TextBlock Grid.Column="2" Text="{Binding Dot, Mode=OneTime}" Style="{StaticResource Mono}" Foreground="{Binding DotColor, Mode=OneTime}" />
-                                    <TextBlock Grid.Column="3" Text="{Binding Udp, Mode=OneTime}" Style="{StaticResource Mono}" Foreground="{Binding UdpColor, Mode=OneTime}" />
-                                    <TextBlock Grid.Column="4" Text="{Binding Real, Mode=OneTime}" Style="{StaticResource Mono}" Foreground="{Binding RealColor, Mode=OneTime}"
-                                               TextTrimming="CharacterEllipsis" ToolTip="{Binding Real, Mode=OneTime}" Margin="0,0,8,0" />
-                                    <TextBlock Grid.Column="5" Text="{Binding Spoof, Mode=OneTime}" Style="{StaticResource Mono}" Foreground="{Binding SpoofColor, Mode=OneTime}" />
-                                </Grid>
-                            </DataTemplate>
-                        </ItemsControl.ItemTemplate>
-                    </ItemsControl>
                 </StackPanel>
             </gui:Card>
 

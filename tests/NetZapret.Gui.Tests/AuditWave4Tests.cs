@@ -40,6 +40,7 @@ public sealed class AuditWave4Tests
             AssertHasCancelButton(new RoutesSettingsWindow());
             AssertHasCancelButton(new RouteAddWindow());
             AssertHasCancelButton(new RouteOrderWindow());
+            AssertHasCancelButton(new DnsSurveyWindow());
         });
     }
 

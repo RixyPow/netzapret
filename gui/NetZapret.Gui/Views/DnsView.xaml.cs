@@ -408,7 +408,7 @@ public sealed class SurveyRow
 /// </remarks>
 public partial class DnsView : UserControl
 {
-    private CancellationTokenSource? _work;
+    private DnsSurveyWindow? _surveyWindow;
 
     /// <summary>Последний обзор за сеанс: строки, итог словами и время.</summary>
     private sealed record LastSurvey(IReadOnlyList<DnsSurveyRow> Rows, string Status, DateTime At)
@@ -428,7 +428,22 @@ public partial class DnsView : UserControl
     /// </remarks>
     private static LastSurvey? _last;
 
-    /// <summary>Показывает последний обзор: таблицу и задержки в списке.</summary>
+    /// <summary>Запоминает итог обзора из <see cref="DnsSurveyWindow"/>, даже если вкладка DNS сейчас не открыта.</summary>
+    internal static void RecordSurveyOutcome(
+        IReadOnlyList<DnsSurveyRow> rows,
+        IReadOnlyList<DnsCryptLatency> crypt,
+        string status,
+        DateTime at,
+        bool cancelled,
+        bool applyAutoPickWhenDetached)
+    {
+        _last = new LastSurvey(rows, status, at) { Crypt = [.. crypt] };
+
+        if (!cancelled && applyAutoPickWhenDetached)
+            TryApplyAutoPickSettings(rows, out _, out _);
+    }
+
+    /// <summary>Показывает последний обзор: задержки в каталоге и итог в карточке.</summary>
     private void ShowLast(bool updateStatus = true)
     {
         if (_last is not { } last)
@@ -442,11 +457,7 @@ public partial class DnsView : UserControl
         foreach (var crypt in last.Crypt)
             FillCrypt(choices, crypt);
 
-        var surveyRows = new ObservableCollection<SurveyRow>();
-        Survey.ItemsSource = surveyRows;
-        SurveyHead.Visibility = Visibility.Visible;
-        StartSurveyFill(surveyRows, last.Rows.Select(SurveyRow.From).ToArray());
-        SaySurvey($"{last.Status} Проверено в {last.At:HH:mm}.");
+        SaySurvey(string.Empty);
 
         if (updateStatus)
             Status.Text = $"Задержка — из обзора в {last.At:HH:mm}.";
@@ -455,6 +466,11 @@ public partial class DnsView : UserControl
     /// <summary>Две строки под итогом обзора: когда мерилось и кто быстрее всех по DoH.</summary>
     private void ShowSurveyWhen()
     {
+        SurveyTableButton.Visibility = _last is not null || DnsSurveyWindow.Current is not null
+            ? Visibility.Visible
+            : Visibility.Collapsed;
+        SurveyButton.IsEnabled = DnsSurveyWindow.Current?.IsRunning != true;
+
         if (_last is not { } last)
         {
             SurveyWhen.Text = _verdictsAt is { } verdictsAt
@@ -467,8 +483,11 @@ public partial class DnsView : UserControl
 
         int answered = last.Rows.Count(r => r.DohMs is not null);
         int asked = last.Rows.Count(r => r.Provider.TlsAddress is not null);
+        int spoofed = last.Rows.Count(r => r.Spoofed > 0);
 
-        SurveyWhen.Text = $"Обзор в {last.At:HH:mm}: по DoH ответили {answered} из {asked}.";
+        SurveyWhen.Text = spoofed > 0
+            ? $"Обзор в {last.At:HH:mm}: по DoH {answered} из {asked} · подмена UDP у {spoofed}."
+            : $"Обзор в {last.At:HH:mm}: по DoH ответили {answered} из {asked}.";
 
         var best = last.Rows
             .Where(r => r.Provider.Choosable && r.DohMs is not null)
@@ -479,7 +498,7 @@ public partial class DnsView : UserControl
             ? "Ни один резолвер, годный туннелю, по DoH не ответил."
             : $"Быстрее всех — {best.Provider.Name}, {best.DohMs:0} мс.";
 
-        SurveyWhen.ToolTip = SurveyWhen.Text;
+        SurveyWhen.ToolTip = last.Status.Length > 0 ? $"{SurveyWhen.Text}\n\n{last.Status}" : SurveyWhen.Text;
         SurveyBest.ToolTip = SurveyBest.Text;
     }
 
@@ -642,16 +661,16 @@ public partial class DnsView : UserControl
             DnsAdvancedExpander.IsExpanded = _rememberedAdvancedExpanded;
             Mods.ModRuntime.Current.Changed -= _onModsChanged;
             Mods.ModRuntime.Current.Changed += _onModsChanged;
+            AttachSurveyWindow(DnsSurveyWindow.Current);
             Reload();
         };
         Unloaded += (_, _) =>
         {
             Mods.ModRuntime.Current.Changed -= _onModsChanged;
+            DetachSurveyWindow();
             _loadGen++;
             _fillGen++;
-            _surveyFillGen++;
             Interlocked.Exchange(ref _life, null)?.Cancel();
-            Interlocked.Exchange(ref _work, null)?.Cancel();
             Interlocked.Exchange(ref _logos, null)?.Cancel();
         };
     }
@@ -737,7 +756,6 @@ public partial class DnsView : UserControl
     /// <summary>Номер фоновой загрузки и порционной достройки: новый вход или уход с вкладки отменяют прежнюю.</summary>
     private int _loadGen;
     private int _fillGen;
-    private int _surveyFillGen;
 
     /// <summary>Последний снимок системных резолверов и списка провайдеров, чтобы не дёргать адаптеры повторно на клике.</summary>
     private IReadOnlyList<string> _systemResolvers = [];
@@ -750,35 +768,6 @@ public partial class DnsView : UserControl
 
     /// <summary>Сколько карточек достраивать за один фоновый тик очереди окна.</summary>
     private const int LaterRows = 5;
-
-    /// <summary>Сколько строк таблицы обзора добавлять за один тик (все 44 разом занимали ~370 мс, замер 27.11).</summary>
-    private const int SurveyBatch = 10;
-
-    /// <summary>
-    /// Наполняет таблицу обзора порциями, чтобы открытие сорока с лишним строк
-    /// не вешало поток окна в одном кадре.
-    /// </summary>
-    private void StartSurveyFill(ObservableCollection<SurveyRow> target, SurveyRow[] planned)
-    {
-        int gen = ++_surveyFillGen;
-        int index = 0;
-
-        void Step()
-        {
-            if (gen != _surveyFillGen || !IsLoaded)
-                return;
-
-            int end = Math.Min(index + SurveyBatch, planned.Length);
-
-            while (index < end)
-                target.Add(planned[index++]);
-
-            if (index < planned.Length)
-                Dispatcher.BeginInvoke(Step, DispatcherPriority.Background);
-        }
-
-        Step();
-    }
 
     private sealed record DnsSnapshot(
         AppSettings Settings,
@@ -2448,27 +2437,38 @@ public partial class DnsView : UserControl
     /// записывает выбор и отмечает строку. Тот же — не выбор: без смены
     /// не зовём и перезапуск.
     /// </remarks>
-    private void PickFastest(IReadOnlyList<DnsSurveyRow> all, IReadOnlyList<ResolverRow> choices)
+    /// <summary>Применяет автовыбор к настройкам, если он включён; возвращает обновлённые настройки при смене.</summary>
+    private static bool TryApplyAutoPickSettings(
+        IReadOnlyList<DnsSurveyRow> all,
+        out AppSettings? changed,
+        out DnsProvider? best,
+        out string? message)
     {
+        changed = null;
+        best = null;
+        message = null;
+
         var settings = AppSettings.Load(AppSettings.DefaultPath);
 
         if (!settings.DnsAuto || settings.UseRouterDns || settings.DnsCryptActive is not null || settings.ModDnsActive is not null)
-            return;
+            return false;
 
-        if (DnsSurvey.Fastest(all) is not { TlsAddress: { } address } best)
+        if (DnsSurvey.Fastest(all) is not { TlsAddress: { } address } fastest)
         {
-            Status.Text = "Автовыбор: ни один резолвер для туннеля не ответил по DoH — выбор не менялся.";
-            return;
+            message = "Автовыбор: ни один резолвер для туннеля не ответил по DoH — выбор не менялся.";
+            return false;
         }
+
+        best = fastest;
 
         if (settings.DnsServer == address)
         {
-            Status.Text = $"Автовыбор: быстрейший и так стоит — {best.Name}.";
-            return;
+            message = $"Автовыбор: быстрейший и так стоит — {fastest.Name}.";
+            return false;
         }
 
         var sameAsSpare = settings.SpareDnsServer is not null
-            && DnsProviderAddresses.Matches(best, settings.SpareDnsServer);
+            && DnsProviderAddresses.Matches(fastest, settings.SpareDnsServer);
         var next = settings with
         {
             DnsServer = address,
@@ -2476,12 +2476,28 @@ public partial class DnsView : UserControl
         };
         next.Save(AppSettings.DefaultPath);
 
+        changed = next;
+        message = $"Автовыбор: {fastest.Name} · {address}. Применится при следующем запуске движков.";
+        return true;
+    }
+
+    private static void TryApplyAutoPickSettings(IReadOnlyList<DnsSurveyRow> all, out AppSettings? changed, out DnsProvider? best) =>
+        TryApplyAutoPickSettings(all, out changed, out best, out _);
+
+    private void PickFastest(IReadOnlyList<DnsSurveyRow> all, IReadOnlyList<ResolverRow> choices)
+    {
+        bool switched = TryApplyAutoPickSettings(all, out var next, out var best, out var message);
+
+        if (message is not null)
+            Status.Text = message;
+
+        if (!switched || next is null || best?.TlsAddress is not { } address)
+            return;
+
         foreach (var row in choices)
             row.Chosen = row.Address == address;
 
         ShowChosen(next);
-
-        Status.Text = $"Автовыбор: {best.Name} · {address}. Применится при следующем запуске движков.";
         this.Offer($"Резолвер сменён на {best.Name}");
 
         if (next.AdapterDns == AdapterDnsMode.Resolver)
@@ -2539,204 +2555,134 @@ public partial class DnsView : UserControl
     }
 
     /// <summary>
-    /// Обзор резолверов — кто отвечает на самом деле и подменяет ли.
+    /// Обзор резолверов отдельным окном (<see cref="DnsSurveyWindow"/>).
     /// </summary>
-    /// <remarks>
-    /// Строки появляются по мере готовности: провайдеров пятнадцать, и таблица,
-    /// молчащая до последнего, выглядела бы зависшей.
-    /// </remarks>
-    private async void OnSurvey(object sender, RoutedEventArgs e)
+    private void OnSurvey(object sender, RoutedEventArgs e) => OpenSurveyWindow(startNow: true);
+
+    private void OnShowSurveyTable(object sender, RoutedEventArgs e) => OpenSurveyWindow(startNow: false);
+
+    private void OpenSurveyWindow(bool startNow)
     {
+        _ = DnsSurveyWindow.Open(
+            Window.GetWindow(this),
+            _last?.Rows,
+            _last?.Status,
+            _last?.At,
+            startNow,
+            beforeStart: AttachSurveyWindow);
+
+        ShowSurveyWhen();
+    }
+
+    private void AttachSurveyWindow(DnsSurveyWindow? window)
+    {
+        if (ReferenceEquals(_surveyWindow, window))
+            return;
+
+        DetachSurveyWindow();
+        _surveyWindow = window;
+
+        if (window is null)
+            return;
+
+        window.Started += OnSurveyStarted;
+        window.RowMeasured += OnSurveyRowMeasured;
+        window.CryptMeasured += OnSurveyCryptMeasured;
+        window.Finished += OnSurveyFinished;
+        window.Failed += OnSurveyFailed;
+        window.Closed += OnSurveyWindowClosed;
+    }
+
+    private void DetachSurveyWindow()
+    {
+        if (_surveyWindow is not { } window)
+            return;
+
+        window.Started -= OnSurveyStarted;
+        window.RowMeasured -= OnSurveyRowMeasured;
+        window.CryptMeasured -= OnSurveyCryptMeasured;
+        window.Finished -= OnSurveyFinished;
+        window.Failed -= OnSurveyFailed;
+        window.Closed -= OnSurveyWindowClosed;
+        _surveyWindow = null;
+    }
+
+    private void OnSurveyWindowClosed(object? sender, EventArgs e)
+    {
+        DetachSurveyWindow();
+
+        if (IsLoaded)
+            ShowSurveyWhen();
+    }
+
+    private void OnSurveyStarted()
+    {
+        if (!IsLoaded)
+            return;
+
         SurveyButton.IsEnabled = false;
-        SurveyHead.Visibility = Visibility.Visible;
+        SurveyTableButton.Visibility = Visibility.Visible;
+        SaySurvey(string.Empty);
+        SurveyWhen.Text = "Проверяю… Подробности в окне обзора.";
+        SurveyBest.Text = string.Empty;
 
-        using var work = new CancellationTokenSource();
-        Interlocked.Exchange(ref _work, work)?.Cancel();
-
-        var token = work.Token;
-        var done = new List<DnsSurveyRow>();
-        IReadOnlyList<DnsProvider> providers = [];
-
-        try
+        foreach (var choice in _rows)
         {
-            SaySurvey("Проверяю… Запросы идут мимо туннеля, через адаптер.");
+            if (choice.Address.StartsWith(ModDnsTag, StringComparison.Ordinal))
+                continue;
 
-            // Чтение каталога провайдеров и настроек — в фоне, чтобы кнопка обзора не замирала на диске.
-            var (loadedProviders, active) = await Task.Run(() =>
-                (DnsSurvey.All, AppSettings.Load(AppSettings.DefaultPath).DnsCryptActive), token);
-
-            if (!ReferenceEquals(_work, work) || !IsLoaded)
-                return;
-
-            providers = loadedProviders;
-
-            // Один список и для заготовки, и для обзора: строки ищутся по провайдеру.
-            // По имени, а не по ссылке: у провайдера с AddressesByName обзор может
-            // вернуть обновлённую запись с новым адресом DoH.
-            var planned = providers.Select(SurveyRow.Waiting).ToArray();
-            var rows = new ObservableCollection<SurveyRow>();
-            var place = providers
-                .Select((p, i) => (p, i))
-                .GroupBy(x => x.p.Name, StringComparer.Ordinal)
-                .ToDictionary(g => g.Key, g => g.First().i, StringComparer.Ordinal);
-            Survey.ItemsSource = rows;
-            StartSurveyFill(rows, planned);
-
-            var choices = _rows;
-
-            foreach (var choice in choices)
-            {
-                if (choice.Address.StartsWith(ModDnsTag, StringComparison.Ordinal))
-                    continue;
-
-                choice.Latency = "…";
-                choice.Key = "Faint";
-            }
-
-            // Шифрованные обзор не меряет — это dnscrypt-proxy, а не адрес DoH;
-            // их меряет свой замер, параллельно (DnsCryptProbe).
-            var measured = new List<DnsCryptLatency>();
-            var crypt = Task.WhenAll(DnsCrypt.Modes.Select(async mode =>
-            {
-                try
-                {
-                    var result = await Task.Run(() => DnsCryptProbe.MeasureAsync(mode, mode == active, token), token);
-                    lock (measured)
-                        measured.Add(result);
-
-                    if (ReferenceEquals(_work, work) && IsLoaded)
-                        FillCrypt(choices, result);
-                }
-                catch (Exception)
-                {
-                    // Отмена обзора или сбой пробы dnscrypt-proxy не должны ронять обзор.
-                }
-            }));
-
-            var progress = new Progress<DnsSurveyRow>(row =>
-            {
-                if (!ReferenceEquals(_work, work) || !IsLoaded)
-                    return;
-
-                if (place.TryGetValue(row.Provider.Name, out var at))
-                {
-                    var updated = SurveyRow.From(row);
-                    planned[at] = updated;
-
-                    if (at < rows.Count)
-                        rows[at] = updated;
-                }
-
-                done.Add(row);
-                Fill(choices, row);
-
-                var choice = choices.FirstOrDefault(r => r.Address == ResolverVerdicts.Key(row.Provider))
-                    ?? choices.FirstOrDefault(r => !r.Address.StartsWith(CryptTag, StringComparison.Ordinal)
-                        && !r.Address.StartsWith(ModDnsTag, StringComparison.Ordinal)
-                        && string.Equals(r.Name, row.Provider.Name, StringComparison.Ordinal));
-
-                if (choice is not null)
-                    ShowVerdict(choice, ResolverVerdicts.Judge(row, DateTime.Now));
-            });
-
-            var all = await DnsSurvey.SurveyAllAsync(providers, progress, token);
-
-            if (!ReferenceEquals(_work, work) || !IsLoaded)
-                return;
-
-            // Порядок — как в списке провайдеров: обновляем на месте только отличающиеся строки,
-            // чтобы не перестраивать таблицу из сорока с лишним записей целиком.
-            if (planned.Length == all.Count)
-            {
-                for (int i = 0; i < all.Count; i++)
-                {
-                    if (!ReferenceEquals(planned[i].Source, all[i]))
-                    {
-                        var updated = SurveyRow.From(all[i]);
-                        planned[i] = updated;
-
-                        if (i < rows.Count)
-                            rows[i] = updated;
-                    }
-                }
-            }
-            else
-            {
-                var fresh = new ObservableCollection<SurveyRow>();
-                Survey.ItemsSource = fresh;
-                StartSurveyFill(fresh, all.Select(SurveyRow.From).ToArray());
-            }
-
-            PickFastest(all, choices);
-
-            await crypt;
-
-            if (!ReferenceEquals(_work, work) || !IsLoaded)
-                return;
-
-            var intercepted = all.Where(r => r.Spoofed > 0).Select(r => r.Provider.Name).ToList();
-
-            SaySurvey(intercepted.Count == 0
-                ? "Подмены по UDP не найдено."
-                : $"По UDP подменяют ответы: {string.Join(", ", intercepted)}. "
-                  + "Обычный DNS к ним перехвачен по дороге — пользуйтесь DoH или DoT.");
-
-            List<DnsCryptLatency> cryptSnapshot;
-            lock (measured)
-                cryptSnapshot = [.. measured];
-
-            _last = new LastSurvey(all, SurveyStatus.Text, DateTime.Now) { Crypt = cryptSnapshot };
-            var remembered = await Task.Run(() => ResolverVerdicts.Remember(all, _last.At));
-            if (ReferenceEquals(_work, work) && IsLoaded)
-            {
-                ShowVerdicts(remembered);
-                ShowSpareDns(AppSettings.Load(AppSettings.DefaultPath));
-            }
+            choice.Latency = "…";
+            choice.Key = "Faint";
         }
-        catch (OperationCanceledException)
-        {
-            if (ReferenceEquals(_work, work) && IsLoaded)
-                SaySurvey("Обзор прерван.");
+    }
 
-            // Прерван уходом с вкладки — что успели, то и запомнили (не затирая новый обзор).
-            if (done.Count > 0 && (_work is null || ReferenceEquals(_work, work)))
-            {
-                try
-                {
-                    var snapshot = done.ToList();
-                    var at = DateTime.Now;
-                    _last = new LastSurvey(snapshot, $"Обзор прерван: проверено {snapshot.Count} из {providers.Count}.", at);
-                    var remembered = await Task.Run(() => ResolverVerdicts.Remember(snapshot, at));
-                    if (ReferenceEquals(_work, work) && IsLoaded)
-                    {
-                        ShowVerdicts(remembered);
-                        ShowSpareDns(AppSettings.Load(AppSettings.DefaultPath));
-                    }
-                }
-                catch (Exception ex)
-                {
-                    Journal.Write("DNS", "не удалось сохранить частичный итог обзора: " + ex.GetBaseException().Message);
-                }
-            }
-        }
-        catch (Exception ex)
-        {
-            if (ReferenceEquals(_work, work) && IsLoaded)
-                SaySurvey("Обзор не удался: " + ex.GetBaseException().Message);
+    private void OnSurveyRowMeasured(DnsSurveyRow row)
+    {
+        if (!IsLoaded)
+            return;
 
-            // В три строки карточки длинное сообщение исключения не влезает.
-            Journal.Write("DNS", "обзор резолверов не удался: " + ex.GetBaseException().Message);
-        }
-        finally
-        {
-            if (ReferenceEquals(_work, work) && IsLoaded)
-            {
-                ShowSurveyWhen();
-                SurveyButton.IsEnabled = true;
-            }
+        var choices = _rows;
+        Fill(choices, row);
 
-            Interlocked.CompareExchange(ref _work, null, work);
-        }
+        var choice = choices.FirstOrDefault(r => r.Address == ResolverVerdicts.Key(row.Provider))
+            ?? choices.FirstOrDefault(r => !r.Address.StartsWith(CryptTag, StringComparison.Ordinal)
+                && !r.Address.StartsWith(ModDnsTag, StringComparison.Ordinal)
+                && string.Equals(r.Name, row.Provider.Name, StringComparison.Ordinal));
+
+        if (choice is not null)
+            ShowVerdict(choice, ResolverVerdicts.Judge(row, DateTime.Now));
+    }
+
+    private void OnSurveyCryptMeasured(DnsCryptLatency result)
+    {
+        if (IsLoaded)
+            FillCrypt(_rows, result);
+    }
+
+    private void OnSurveyFinished(DnsSurveyFinished result)
+    {
+        if (!IsLoaded)
+            return;
+
+        if (!result.Cancelled)
+            PickFastest(result.Rows, _rows);
+
+        SaySurvey(string.Empty);
+
+        if (result.Verdicts is not null)
+            ShowVerdicts(result.Verdicts);
+
+        ShowSpareDns(AppSettings.Load(AppSettings.DefaultPath));
+        ShowSurveyWhen();
+    }
+
+    private void OnSurveyFailed(string message)
+    {
+        if (!IsLoaded)
+            return;
+
+        SaySurvey("Обзор не удался: " + message);
+        ShowSurveyWhen();
     }
 
     /// <summary>
