@@ -15,26 +15,54 @@ namespace NetZapret.Supervisor;
 /// переехало сюда, чтобы окно и nz отвечали одними словами (CLAUDE.md:
 /// логика — в библиотеках).
 /// </remarks>
+/// <summary>Структурированный результат разбора маршрута и DNS — общий для GUI, MCP и <c>nz where</c>.</summary>
+public sealed record RouteAnalysis(
+    string Target,
+    RuleDecision Decision,
+    RoutingMode EffectiveMode,
+    string EnginesDescription,
+    string? DesyncNote,
+    DnsResolutionInfo? Dns,
+    IReadOnlyList<string> Lines);
+
 public static class RouteWhy
 {
     /// <summary>Строки объяснения; первая — сама цель.</summary>
-    public static IReadOnlyList<string> Explain(string target, AppSettings? settings = null)
+    public static IReadOnlyList<string> Explain(string target, AppSettings? settings = null) =>
+        Analyze(target, settings).Lines;
+
+    /// <summary>Полный структурированный разбор маршрута и DNS для цели (домен, IP или программа).</summary>
+    public static RouteAnalysis Analyze(string target, AppSettings? settings = null, ConnectionEvent? connectionOverride = null)
     {
         target = target.Trim();
         settings ??= AppSettings.Load(AppSettings.DefaultPath);
 
         var (engine, _) = NetZapret.Zapret.RuleSetExpander.LoadFor(settings);
-        var connection = ConnectionEvent.Describe(target);
+        var connection = connectionOverride ?? ConnectionEvent.Describe(target);
         var decision = engine.Evaluate(connection);
         var engines = settings.Engines;
         bool tunnelUp = settings.TunnelCarriesRoutes;
+        var effectiveMode = engines.Effective(decision.Mode, tunnelUp);
+
+        var rawRuleDns = DnsProfiles.NormalizeId(decision.Rule?.Dns);
+        var ruleDnsNote = rawRuleDns is { Length: > 0 } rDns
+            ? $" · DNS: {DnsProfiles.DescribeRuleDns(rDns, settings.DnsProfiles, DnsPath.ProviderName)}"
+              + (settings.IgnoreRouteDns ? " (отключён флагом ignoreRouteDns = true)" : string.Empty)
+            : string.Empty;
 
         var lines = new List<string>
         {
             $"в правилах:       {Word(decision.Mode)}"
-                + (decision.Rule is null ? "  (по умолчанию)" : $"  ({decision.Rule})"),
-            $"при выключателях: {Word(engines.Effective(decision.Mode, tunnelUp))}  ({engines.Describe()})",
+                + (decision.Rule is null ? "  (по умолчанию)" : $"  ({decision.Rule}{ruleDnsNote})"),
+            $"при выключателях: {Word(effectiveMode)}  ({engines.Describe()})",
         };
+
+        if (rawRuleDns is not null && settings.IgnoreRouteDns)
+        {
+            lines.Add("примечание DNS:   точечный DNS правила отключён глобальным флагом «Игнорировать DNS в маршрутах» (ignoreRouteDns = true)");
+        }
+
+        string? desyncNote = null;
 
         if (decision.Rule is { Match: MatchKind.Process } processRule)
         {
@@ -94,26 +122,38 @@ public static class RouteWhy
             var bypass = HostsFile.BypassFor(exclusions, host, HostsFile.CollectShieldHoles(engine.RuleSet, exclusions));
 
             if (bypass != DesyncBypass.None)
-                lines.Add($"десинк:           {HostsFile.DescribeBypass(bypass)}");
+            {
+                desyncNote = HostsFile.DescribeBypass(bypass);
+                lines.Add($"десинк:           {desyncNote}");
+            }
         }
 
         // Через что разрешается имя — сейчас, по hosts и конфигу работающего
         // движка (DnsPath). 30.09 имена мимо VPN разрешались через туннель,
         // и при заминке сервера пропадали у всей машины.
+        DnsResolutionInfo? dnsInfo = null;
         if (connection.Hostname is { } name)
         {
-            var steps = DnsPath.Explain(
-                name,
-                HostsFile.Read(),
-                EngineConfig(),
-                SupervisorState.Load(SupervisorState.DefaultPath)?.EngineAnswersDns() == true,
-                SystemResolvers.Discover());
+            var hosts = HostsFile.Read();
+            var engineConfig = EngineConfig();
+            bool engineAnswersDns = SupervisorState.Load(SupervisorState.DefaultPath)?.EngineAnswersDns() == true;
+            var sysResolvers = SystemResolvers.Discover();
+
+            dnsInfo = DnsPath.Analyze(name, settings, decision, hosts, engineConfig, engineAnswersDns, sysResolvers);
+            var steps = DnsPath.Explain(name, hosts, engineConfig, engineAnswersDns, sysResolvers);
 
             for (int i = 0; i < steps.Count; i++)
                 lines.Add((i == 0 ? "DNS:              " : "                  ") + steps[i]);
         }
 
-        return lines;
+        return new RouteAnalysis(
+            target,
+            decision,
+            effectiveMode,
+            engines.Describe(),
+            desyncNote,
+            dnsInfo,
+            lines);
     }
 
     /// <summary>Конфиг работающего движка; не прочитался — <c>null</c>.</summary>

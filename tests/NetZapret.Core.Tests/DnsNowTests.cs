@@ -33,7 +33,22 @@ public sealed class DnsNowTests
         var said = DnsNow.Describe(Quad9, Alive(new ServiceState { Name = "winws2", Health = ServiceHealth.Healthy }), null);
 
         Assert.Contains("сама Windows", said);
-        Assert.Contains("через туннель", said);
+        Assert.Contains("DNS-движок выключен", said);
+    }
+
+    [Fact]
+    public void SplitDnsShowsDirectAndTunnelResolvers()
+    {
+        var split = AppSettings.Fresh.WithDnsMode(DnsMode.Split) with
+        {
+            DirectDnsServer = "77.88.8.8",
+            TunnelDnsServer = "1.1.1.1",
+        };
+
+        var said = DnsNow.Describe(split, Alive(Engine()), "77.88.8.8");
+        Assert.Contains("Yandex (77.88.8.8)", said);
+        Assert.Contains("Cloudflare (1.1.1.1)", said);
+        Assert.Contains("Split-DNS", said);
     }
 
     [Fact]
@@ -61,5 +76,40 @@ public sealed class DnsNowTests
 
         Assert.StartsWith("Сейчас: Google (8.8.4.4)", said);
         Assert.Contains("после перезапуска", said);
+    }
+
+    [Fact]
+    public void LiveConfig_shows_honest_running_state_and_pending_restart_delta()
+    {
+        var liveSplit = new NetZapret.Proxy.DnsLiveConfig(
+            IsSplit: true,
+            IsTunnel: false,
+            IsRouter: false,
+            IsLocalProxy: false,
+            DirectServer: "1.1.1.1",
+            TunnelServer: "9.9.9.10",
+            RemoteServer: null,
+            RemotePort: null);
+
+        var matching = new AppSettings
+        {
+            PresetName = "Universal V14 Lite",
+            WarpEnabled = true,
+            DirectDnsServer = "1.1.1.1",
+            TunnelDnsServer = "9.9.9.10",
+        }.With(new NetZapret.Core.Rules.EngineChoice { Desync = true, Tunnel = true }).WithDnsMode(DnsMode.Split);
+
+        var same = DnsNow.DescribeLive(matching, Alive(Engine()), liveSplit);
+        Assert.StartsWith("Сейчас: прямой Cloudflare (1.1.1.1), туннель Quad9 без фильтра (9.9.9.10), раздельный.", same);
+        Assert.DoesNotContain("после перезапуска", same);
+
+        // Пользователь переключил на «Через туннель» + AdGuard, но движки ещё не перезапустил:
+        // строка обязана показать реально работающий Split и «→ после перезапуска: …».
+        var changed = matching.WithDnsMode(DnsMode.Tunnel) with { TunnelDnsServer = "94.140.14.14" };
+        var pending = DnsNow.DescribeLive(changed, Alive(Engine()), liveSplit);
+        Assert.StartsWith("Сейчас: прямой Cloudflare (1.1.1.1), туннель Quad9 без фильтра (9.9.9.10), раздельный", pending);
+        Assert.Contains("→ после перезапуска:", pending);
+        Assert.Contains("94.140.14.14", pending);
+        Assert.Contains("через туннель", pending);
     }
 }

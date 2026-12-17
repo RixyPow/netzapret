@@ -959,13 +959,17 @@ public sealed class SingBoxService : SupervisedService
     /// <summary>Выбранный резолвер не отвечает ни по DoH, ни по TCP, запасной тоже — остаётся туннель.</summary>
     private bool DnsNeedsTunnel => !_directDnsOk && !_directTcpOk && !_spareOk;
 
+    /// <summary>Есть ли у конфига возможность шифрованного аварийного отката прямого DNS в туннель.</summary>
+    private bool CanFallbackDnsToTunnel =>
+        _dnsViaAuto || (_directDns ??= DnsUpstream.FromConfig(_configPath))?.TunnelFallback == true;
+
     /// <summary>
-    /// Следит ли надзор за резолвером: при «авто» — всегда, при «напрямую» и в DNS-движке —
-    /// когда в конфиге есть запасной резолвер или ступень TCP/53.
+    /// Следит ли надзор за резолвером: при «авто»/Split-DNS — всегда, при «напрямую» и в DNS-движке —
+    /// когда в конфиге есть запасной резолвер, ступень TCP/53 или туннельный фолбэк.
     /// </summary>
     private bool DnsWatched => _dnsViaAuto
         || (_directDns ??= DnsUpstream.FromConfig(_configPath)) is { } upstream
-            && (upstream.Spare is not null || upstream.TcpFallback);
+            && (upstream.Spare is not null || upstream.TcpFallback || upstream.TunnelFallback);
 
     /// <summary>
     /// Проверяет, отвечает ли резолвер движка напрямую, мимо туннеля, и, если
@@ -1200,13 +1204,15 @@ public sealed class SingBoxService : SupervisedService
     /// <param name="tunnelOk">Туннель пропускает трафик: в него можно увести DNS при «авто».</param>
     private async Task ApplyDnsPathAsync(bool tunnelOk, CancellationToken cancellationToken)
     {
-        var step = DnsLadder.Choose(_directDnsOk, _directTcpOk, _spareOk, _dnsViaAuto && tunnelOk);
-        bool viaTunnel = step == DnsLadder.Step.Tunnel;
+        bool splitFallback = (_directDns ??= DnsUpstream.FromConfig(_configPath))?.TunnelFallback == true;
+        var step = DnsLadder.Choose(_directDnsOk, _directTcpOk, _spareOk, CanFallbackDnsToTunnel && tunnelOk);
+        bool viaTunnel = !splitFallback && step == DnsLadder.Step.Tunnel;
 
         var mode = step switch
         {
             DnsLadder.Step.Tcp => SingBoxOptions.DnsTcpMode,
             DnsLadder.Step.Spare => SingBoxOptions.DnsSpareMode,
+            DnsLadder.Step.Tunnel when splitFallback => SingBoxOptions.DnsTunnelFallbackMode,
             _ => SingBoxOptions.DnsRuleMode,
         };
 
@@ -1982,7 +1988,7 @@ public sealed class SingBoxService : SupervisedService
             // так же редко; туннель для «авто» — через вход health-in. Здоровья
             // службы она не меняет.
             if (DnsWatched)
-                await WatchDnsAsync(tunnel: _dnsViaAuto, cancellationToken);
+                await WatchDnsAsync(tunnel: CanFallbackDnsToTunnel, cancellationToken);
 
             return ServiceCheck.Healthy;
         }

@@ -246,6 +246,7 @@ public static class SupportReport
         AddFile(parts, "rules.user.yaml", At(root, Path.Combine("config", "rules.user.yaml")));
         AddFile(parts, "desync-exclude.txt", At(root, Path.Combine("runtime", "desync-exclude.txt")));
         AddFile(parts, "desync-keep.txt", At(root, Path.Combine("runtime", "desync-keep.txt")));
+        AddFile(parts, "desync-doh.txt", At(root, Path.Combine("runtime", "desync-doh.txt")));
         AddFile(parts, "desync-own.json", At(root, Path.Combine("runtime", "desync-own.json")));
         AddFile(parts, "desync-apps.json", At(root, NetZapret.Zapret.ProcessDesyncLists.DefaultPath));
 
@@ -463,8 +464,13 @@ public static class SupportReport
         text.AppendLine((settings.UseRouterDns ? $"DNS: роутер {settings.RouterDnsAddress}:53, UDP/LAN"
             : settings.DnsCryptActive is { } crypt ? $"DNS: {DnsCrypt.Describe(crypt).Title} (dnscrypt-proxy)"
             : settings.ModDnsActive is { } modDns ? $"DNS: {modDns.Name} (мод, {modDns.ProtocolLabel} {modDns.EndpointDisplay})"
-            : $"DNS: {settings.DnsServer}, {DnsRoutes.Word(settings.DnsVia)}"
-              + (settings.SpareDnsServer is { } spare && settings.DnsVia != DnsRoute.Tunnel ? $", запасной {spare}" : string.Empty))
+            : settings.EffectiveDnsMode == DnsMode.Split
+                ? $"DNS: прямой {settings.EffectiveDirectDnsServer}, туннель {settings.EffectiveTunnelDnsServer}, {DnsModes.Word(DnsMode.Split)}, десинк — {DnsModes.DesyncWord(settings.DesyncDnsVia)}"
+                  + (settings.SpareDnsServer is { } splitSpare ? $", запасной {splitSpare}" : string.Empty)
+            : $"DNS: {(settings.EffectiveDnsMode == DnsMode.Tunnel ? settings.EffectiveTunnelDnsServer : settings.EffectiveDirectDnsServer)}, {DnsModes.ShortWord(settings.EffectiveDnsMode)}"
+              + (settings.SpareDnsServer is { } spare && settings.EffectiveDnsMode != DnsMode.Tunnel ? $", запасной {spare}" : string.Empty))
+            + $"; авто-десинк DoH: {YesNo(settings.AutoDesyncDirectDoh)}; откат TCP/53: {YesNo(settings.AllowPlaintextTcpFallback)}; leak guard: {YesNo(settings.DnsLeakGuardActive)}"
+            + (settings.IgnoreRouteDns ? "; DNS маршрутов игнорируются" : string.Empty)
             + (settings.NeedsDnsEngine ? " (туннеля нет — отвечает движок без выхода)" : string.Empty));
         text.AppendLine($"WARP: {YesNo(settings.WarpEnabled)}");
         text.AppendLine($"Подписок: {subscriptions} (ссылки в отчёт не входят)");
@@ -891,6 +897,7 @@ public static class SupportReport
             if (root.TryGetProperty("dns", out var dns) && dns.ValueKind == JsonValueKind.Object)
             {
                 var dnsServers = new List<string>();
+                var dnsDetails = new List<string>();
                 if (dns.TryGetProperty("servers", out var srvs) && srvs.ValueKind == JsonValueKind.Array)
                 {
                     foreach (var s in srvs.EnumerateArray())
@@ -900,12 +907,19 @@ public static class SupportReport
                         var sTag = s.TryGetProperty("tag", out var stg) && stg.ValueKind == JsonValueKind.String ? stg.GetString() : "?";
                         var sType = s.TryGetProperty("type", out var stp) && stp.ValueKind == JsonValueKind.String ? stp.GetString() : "?";
                         dnsServers.Add($"{sTag}:{sType}");
+
+                        var sAddr = s.TryGetProperty("server", out var sa) && sa.ValueKind == JsonValueKind.String ? sa.GetString() : null;
+                        var sDetour = s.TryGetProperty("detour", out var sd) && sd.ValueKind == JsonValueKind.String ? sd.GetString() : null;
+                        if (!string.IsNullOrWhiteSpace(sAddr))
+                            dnsDetails.Add($"{sTag}={sAddr}{(string.IsNullOrWhiteSpace(sDetour) ? string.Empty : $"({sDetour})")}");
                     }
                 }
 
                 var dnsFinal = dns.TryGetProperty("final", out var df) && df.ValueKind == JsonValueKind.String ? df.GetString() : "?";
                 var dnsRules = dns.TryGetProperty("rules", out var dr) && dr.ValueKind == JsonValueKind.Array ? dr.GetArrayLength() : 0;
                 text.AppendLine($"  DNS: серверы [{string.Join(", ", dnsServers)}], правил {dnsRules}, final={dnsFinal}");
+                if (dnsDetails.Count > 0)
+                    text.AppendLine($"  DNS-апстримы: {string.Join(", ", dnsDetails)}");
             }
 
             if (root.TryGetProperty("route", out var route) && route.ValueKind == JsonValueKind.Object)

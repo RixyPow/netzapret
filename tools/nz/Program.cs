@@ -76,6 +76,7 @@ int Status()
 
     Console.WriteLine($"режим:   {settings.Engines.Describe()}");
     Console.WriteLine($"пресет:  {settings.PresetName ?? "не выбран"}");
+    Console.WriteLine($"DNS:     {DnsModes.FormatCompact(settings)}");
 
     if (state is null)
     {
@@ -253,17 +254,17 @@ int DnsMode(string? choice)
 
     if (choice is { Length: > 0 })
     {
-        var route = DnsRoutes.Parse(choice.Replace('-', ' '));
+        var parsedMode = DnsModes.Parse(choice.Replace('-', ' '));
 
-        if (route is null)
+        if (parsedMode is null)
         {
-            Console.Error.WriteLine("nz dns-mode авто | напрямую | туннель");
+            Console.Error.WriteLine("nz dns-mode раздельный | напрямую | туннель");
             return 2;
         }
 
-        if (settings.DnsVia != route)
+        if (settings.EffectiveDnsMode != parsedMode || settings.DnsMode != parsedMode)
         {
-            settings = settings with { DnsVia = route.Value };
+            settings = settings.WithDnsMode(parsedMode.Value);
             settings.Save(AppSettings.DefaultPath);
             Console.WriteLine("записано; применится при следующем запуске движков");
         }
@@ -273,7 +274,7 @@ int DnsMode(string? choice)
         }
     }
 
-    Console.WriteLine($"в настройках: {settings.DnsServer}, {DnsRoutes.Word(settings.DnsVia)}");
+    Console.WriteLine($"в настройках: {DnsModes.FormatCompact(settings)} ({DnsModes.Word(settings.EffectiveDnsMode)})");
 
     // Что делает работающий движок — может отставать от настроек до перезапуска.
     var config = RouteWhy.EngineConfig();
