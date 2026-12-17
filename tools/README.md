@@ -247,6 +247,24 @@ bol-van `v1.0.8` (25.11) уже входит сюда. Правки движка
 `--dry-run --debug=1` построчно и фильтр `--wf-save` (2 748–5 916 Б) побайтно
 совпали с `-128`. Вживую на пакетах в паре с `WinwsOptimizer` не проверено.
 
+С 17.12 — `v1.0.9-136-g6f1382e-native` (SHA-256
+`8cb19c9d6e53a61a4c3cf7fdd6fcdce0a4025b550c1e38ba0f5698735a69b990`, сверен
+с описанием выпуска 16.12 на зеркале `git2.zapret.moe`), в
+`tools\zapret2-native-v1.0.9-136-g6f1382e\`; `-103-g63c6fe1` — в своей папке
+как `winws2-native.exe.bak`. Внутри `bol-van/zapret2 v1.0.9` и подтяжки
+`upstream/master` (откат падавшей очистки Lua-состояния `16c72de`, фильтр
+программ `--applist` / `--filter-applist` / `--filter-applist-neg` /
+`--filter-app-status`), плюс правки форка: быстрый поиск процессов через
+слой `WinDivert SOCKET` (`d31c10f`, `applist_fast.c`), встроенные `luaposix`
+и `linenoise` для `--interpreter` (`6f1382e`) и фикс `wssize_fixer` (`42d71ba`).
+Сверка 17.12 против `-103` на 42 прогонах (все 21 пресетов с `WinwsOptimizer`
+и без, уже с новыми `vendor/zapret-gui/lua/*` из 21.1.7.323): код 0 везде,
+`lua_compat_ver 6`, вывод `--dry-run --debug=1` построчно и фильтр `--wf-save`
+(5 518–5 920 Б) побайтно совпали; отдельно проверены `--applist` (inline,
+`@файл`, пустой файл, пробелы в имени, отказ при `--ctrack-disable=1`),
+`--interpreter` (`posix.glob`, `linenoise`) и `wssize_fixer` в новом
+`zapret-antidpi.lua`. Вживую на пакетах и `WinDivert SOCKET` не проверено.
+
 `winws2.exe` под `tools\` должен быть один: сборка берёт последний найденный.
 Прежний, `binaries\windows-x86_64\winws2.exe` из выпуска
 [bol-van/zapret2](https://github.com/bol-van/zapret2/releases), лежит

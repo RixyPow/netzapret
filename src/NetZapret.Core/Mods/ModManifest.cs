@@ -255,6 +255,8 @@ public static class ModDiscovery
         "--wf-save",
         "--hostlist-auto",
         "--hostlist-auto-debug",
+        "--interpreter",
+        "--lua-mods",
     ];
 
     /// <summary>Проверяет, является ли файл или папка символической ссылкой / NTFS junction.</summary>

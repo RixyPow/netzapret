@@ -19,6 +19,8 @@ public sealed class SecurityHardeningTests
     [InlineData("--hostlist-auto=auto.txt")]
     [InlineData("--hostlist-auto-debug=dbg.txt")]
     [InlineData("--chdir=C:/Windows")]
+    [InlineData("--interpreter")]
+    [InlineData("--lua-mods=1")]
     [InlineData("@evil.txt")]
     [InlineData("$evil.txt")]
     [InlineData("--lua-init=os.execute('calc')")]
