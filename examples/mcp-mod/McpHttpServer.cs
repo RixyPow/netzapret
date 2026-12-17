@@ -67,7 +67,9 @@ public sealed class McpHttpServer : IDisposable
     public string EndpointUrl => $"http://127.0.0.1:{(BoundPort > 0 ? BoundPort : _getSettings().Port)}/mcp";
 
     private readonly SemaphoreSlim _concurrency = new(16, 16);
-    private static readonly TimeSpan BodyReadTimeout = TimeSpan.FromSeconds(30);
+
+    /// <summary>Таймаут чтения тела HTTP-запроса (не распространяется на выполнение самого инструмента).</summary>
+    internal TimeSpan BodyReadTimeout { get; init; } = TimeSpan.FromSeconds(30);
 
     public bool Start(int port, out string? error)
     {
@@ -258,27 +260,40 @@ public sealed class McpHttpServer : IDisposable
                 return;
             }
 
-            using var readCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-            readCts.CancelAfter(BodyReadTimeout);
-            // HttpListenerRequest.InputStream.ReadAsync на Windows HTTP.sys может игнорировать
-            // CancellationToken при зависшем клиенте — принудительно рвём соединение по таймауту,
-            // чтобы медленный клиент не удерживал слот _concurrency навсегда.
-            using var abortReg = readCts.Token.Register(() =>
-            {
-                try { res.Abort(); } catch (Exception) { }
-            });
             string? body;
-            try
+            using (var readCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken))
             {
-                body = await ReadBodyLimitedAsync(req.InputStream, MaxBodyBytes, readCts.Token).ConfigureAwait(false);
-            }
-            catch (Exception ex) when (
-                readCts.IsCancellationRequested
-                && !cancellationToken.IsCancellationRequested
-                && (ex is OperationCanceledException or HttpListenerException or IOException or ObjectDisposedException))
-            {
-                closed = true;
-                return;
+                readCts.CancelAfter(BodyReadTimeout);
+                // HttpListenerRequest.InputStream.ReadAsync на Windows HTTP.sys может игнорировать
+                // CancellationToken при зависшем клиенте — принудительно рвём соединение по таймауту,
+                // чтобы медленный клиент не удерживал слот _concurrency навсегда.
+                // Регистрацию и readCts обязательно освобождаем ДО _protocol.HandleJsonAsync:
+                // долгие инструменты (aba_test, capture_watch >= 30 с, сборка/отправка отчёта)
+                // идут дольше BodyReadTimeout (отчёт 17.12).
+                using (readCts.Token.Register(() =>
+                {
+                    try { res.Abort(); } catch (Exception) { }
+                }))
+                {
+                    try
+                    {
+                        body = await ReadBodyLimitedAsync(req.InputStream, MaxBodyBytes, readCts.Token).ConfigureAwait(false);
+                    }
+                    catch (Exception ex) when (
+                        readCts.IsCancellationRequested
+                        && !cancellationToken.IsCancellationRequested
+                        && (ex is OperationCanceledException or HttpListenerException or IOException or ObjectDisposedException))
+                    {
+                        closed = true;
+                        return;
+                    }
+                }
+
+                if (readCts.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
+                {
+                    closed = true;
+                    return;
+                }
             }
 
             if (body is null)

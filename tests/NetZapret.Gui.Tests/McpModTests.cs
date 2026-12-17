@@ -106,8 +106,14 @@ public sealed class McpModTests
         public ModDoctorReport RunDoctor() => new("ok", 0, 0, 5, []);
         public ModWhereResult ExplainRoute(string target) => new(target, ["в правилах: десинк"]);
 
-        public Task<ModProbeResult> ProbeSiteAsync(string host, string mode = "auto", string? pinnedIp = null, CancellationToken cancellationToken = default) =>
-            Task.FromResult(new ModProbeResult
+        public TimeSpan ProbeDelay { get; set; } = TimeSpan.Zero;
+
+        public async Task<ModProbeResult> ProbeSiteAsync(string host, string mode = "auto", string? pinnedIp = null, CancellationToken cancellationToken = default)
+        {
+            if (ProbeDelay > TimeSpan.Zero)
+                await Task.Delay(ProbeDelay, cancellationToken);
+
+            return new ModProbeResult
             {
                 Host = host,
                 ProbeMode = mode,
@@ -119,7 +125,8 @@ public sealed class McpModTests
                 Data = "ок",
                 DnsSpoof = "Honest",
                 AnsweredIp = pinnedIp ?? "1.1.1.1",
-            });
+            };
+        }
 
         public Task<ModBatchProbeResult> ProbeBatchAsync(IReadOnlyList<string> hosts, string mode = "auto", CancellationToken cancellationToken = default) =>
             Task.FromResult(new ModBatchProbeResult([], []));
@@ -880,7 +887,7 @@ public sealed class McpModTests
     {
         var root = FindRepoRoot();
         var catalogPath = Path.Combine(root, "mods", "catalog.json");
-        var archivePath = Path.Combine(root, "docs", "mods", "mcp-1.2.4.nzmod");
+        var archivePath = Path.Combine(root, "docs", "mods", "mcp-1.2.5.nzmod");
 
         Assert.True(File.Exists(catalogPath));
         Assert.True(File.Exists(archivePath));
@@ -888,7 +895,7 @@ public sealed class McpModTests
         var mods = ModsCatalog.Parse(File.ReadAllText(catalogPath, Encoding.UTF8));
         var mcp = Assert.Single(mods, m => m.Id == "mcp");
 
-        Assert.Equal("1.2.4", mcp.Version);
+        Assert.Equal("1.2.5", mcp.Version);
         Assert.Equal(mcp.Version, McpProtocolHandler.ModVersion);
         Assert.Equal(ModTrust.Official, mcp.Trust);
         Assert.Equal(ModManifest.CurrentApiVersion, mcp.ApiVersion);
@@ -987,6 +994,136 @@ public sealed class McpModTests
         Assert.Equal("Helldivers2.exe", fake.LastRule.Value);
         Assert.Equal("desync", fake.LastRule.Mode);
         Assert.Equal("game-filter", fake.LastRule.UdpRecipe);
+    }
+
+    /// <summary>
+    /// Регрессия MCP 1.2.3 (отчёт 17.12): таймер чтения тела запроса (<see cref="McpHttpServer.BodyReadTimeout"/>)
+    /// должен освобождаться сразу после чтения тела, не обрывая долгие инструменты вроде aba_test или capture_watch.
+    /// </summary>
+    [Fact]
+    public async Task HttpServer_LongRunningToolExceedingBodyReadTimeout_SucceedsWithoutAbort()
+    {
+        var api = new FakeAutomation { ProbeDelay = TimeSpan.FromMilliseconds(450) };
+        var token = McpSettings.GenerateToken();
+        int port = FindFreeLoopbackPort();
+        var settings = new McpSettings
+        {
+            Enabled = true,
+            Port = port,
+            AuthToken = token,
+            AllowReadAndDiagnostics = true,
+            AllowNetworkTestsAndAba = true,
+        };
+        var protocol = new McpProtocolHandler(api, () => settings);
+
+        using var server = new McpHttpServer(protocol, () => settings, _ => { })
+        {
+            BodyReadTimeout = TimeSpan.FromMilliseconds(120),
+        };
+        Assert.True(server.Start(port, out var err), err);
+
+        using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(5) };
+        using var req = new HttpRequestMessage(HttpMethod.Post, $"http://127.0.0.1:{port}/mcp")
+        {
+            Content = new StringContent(
+                """{"jsonrpc":"2.0","id":77,"method":"tools/call","params":{"name":"probe_site","arguments":{"host":"youtube.com"}}}""",
+                Encoding.UTF8,
+                "application/json"),
+        };
+        req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
+
+        using var resp = await http.SendAsync(req);
+        Assert.Equal(HttpStatusCode.OK, resp.StatusCode);
+
+        var body = await resp.Content.ReadAsStringAsync();
+        var parsed = JsonNode.Parse(body)!;
+        Assert.Equal(77, parsed["id"]!.GetValue<int>());
+        Assert.False(parsed["result"]!["isError"]!.GetValue<bool>());
+        Assert.Contains("youtube.com", parsed["result"]!["content"]![0]!["text"]!.GetValue<string>());
+    }
+
+    /// <summary>
+    /// Зависший клиент, не досылающий тело POST, всё равно обрывается по <see cref="McpHttpServer.BodyReadTimeout"/>
+    /// и не удерживает слот параллельности.
+    /// </summary>
+    [Fact]
+    public async Task HttpServer_StalledRequestBody_AbortsAfterBodyReadTimeoutAndReleasesSlot()
+    {
+        var api = new FakeAutomation();
+        var token = McpSettings.GenerateToken();
+        int port = FindFreeLoopbackPort();
+        var settings = new McpSettings
+        {
+            Enabled = true,
+            Port = port,
+            AuthToken = token,
+            AllowReadAndDiagnostics = true,
+        };
+        var protocol = new McpProtocolHandler(api, () => settings);
+
+        using var server = new McpHttpServer(protocol, () => settings, _ => { })
+        {
+            BodyReadTimeout = TimeSpan.FromMilliseconds(150),
+        };
+        Assert.True(server.Start(port, out var err), err);
+
+        using (var client = new TcpClient())
+        {
+            await client.ConnectAsync(IPAddress.Loopback, port);
+            using var stream = client.GetStream();
+            var headers = Encoding.ASCII.GetBytes(
+                $"POST /mcp HTTP/1.1\r\n"
+                + $"Host: 127.0.0.1:{port}\r\n"
+                + $"Authorization: Bearer {token}\r\n"
+                + "Content-Type: application/json\r\n"
+                + "Content-Length: 200\r\n\r\n"
+                + "{\"id\":");
+            await stream.WriteAsync(headers);
+            await stream.FlushAsync();
+
+            var buf = new byte[64];
+            using var waitCts = new CancellationTokenSource(TimeSpan.FromSeconds(3));
+            bool aborted = false;
+            try
+            {
+                int n = await stream.ReadAsync(buf, waitCts.Token);
+                aborted = n == 0;
+            }
+            catch (IOException)
+            {
+                aborted = true;
+            }
+
+            Assert.True(aborted, "Ожидали обрыв зависшего POST-соединения после BodyReadTimeout.");
+        }
+
+        // После обрыва зависшего клиента обычный запрос продолжает обслуживаться штатно.
+        using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(5) };
+        using var req = new HttpRequestMessage(HttpMethod.Post, $"http://127.0.0.1:{port}/mcp")
+        {
+            Content = new StringContent("""{"jsonrpc":"2.0","id":88,"method":"ping"}""", Encoding.UTF8, "application/json"),
+        };
+        req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
+        using var resp = await http.SendAsync(req);
+        Assert.Equal(HttpStatusCode.OK, resp.StatusCode);
+    }
+
+    [Fact]
+    public async Task Protocol_Where_AcceptsHostAliasFallback()
+    {
+        var api = new FakeAutomation();
+        var handler = new McpProtocolHandler(api, () => new McpSettings { AllowReadAndDiagnostics = true });
+
+        var byTarget = await handler.HandleJsonAsync(
+            """{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"where","arguments":{"target":"youtube.com"}}}""",
+            CancellationToken.None);
+        Assert.Contains("youtube.com", byTarget);
+
+        var byHost = await handler.HandleJsonAsync(
+            """{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"where","arguments":{"host":"googlevideo.com"}}}""",
+            CancellationToken.None);
+        Assert.False(JsonNode.Parse(byHost!)!["result"]!["isError"]!.GetValue<bool>());
+        Assert.Contains("googlevideo.com", byHost);
     }
 
     private static string FindRepoRoot()

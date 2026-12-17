@@ -45,7 +45,7 @@ public sealed class McpProtocolHandler
     private static string ResolveModVersion()
     {
         var v = typeof(McpProtocolHandler).Assembly.GetName().Version;
-        return v is not null ? $"{v.Major}.{v.Minor}.{Math.Max(0, v.Build)}" : "1.2.4";
+        return v is not null ? $"{v.Major}.{v.Minor}.{Math.Max(0, v.Build)}" : "1.2.5";
     }
 
     private static readonly string AgentInstructions = $"""
@@ -273,7 +273,7 @@ public sealed class McpProtocolHandler
                 ("pinnedIp", "string", "Необязательный фиксированный IPv4/IPv6 для пробы строго к этому узлу", false))),
             ToolDef("probe_batch", "Пакетная проверка до 20 сайтов с поиском общих почерков поломок.", SchemaArray("hosts", "Список доменов для проверки (1..20)", true, ("mode", "string", "auto, direct, desync или tunnel", false))),
             ToolDef("run_blockcheck", "Полный блокчек по каталогу сервисов NetZapret (как раздел «Проверка блокировок» в окне): сводка по сервисам, список проблемных сайтов и общие почерки поломок Signatures.", BuildBlockCheckSchema()),
-            ToolDef("capture_watch", "Запускает живое ETW-наблюдение за сетевыми соединениями на N секунд (3..60 с), собирает домены и IP программ (опционально с автопополнением маршрутов программ) и возвращает сводку.", Schema(
+            ToolDef("capture_watch", "Запускает живое ETW-наблюдение за НОВЫМИ сетевыми соединениями на N секунд (3..60 с), собирает домены и IP программ (опционально с автопополнением маршрутов программ) и возвращает сводку. Уже открытые долгие потоки (например, YouTube SABR) в захват не попадают — для них нужен новый запрос или перезагрузка страницы.", Schema(
                 ("durationSeconds", "integer", "Длительность захвата в секундах (3..60, по умолчанию 10)", false),
                 ("processFilter", "string", "Необязательный фильтр по имени программы", false),
                 ("hostFilter", "string", "Необязательный фильтр по домену или IP", false),
@@ -322,7 +322,7 @@ public sealed class McpProtocolHandler
                 ("index", "integer", "Индекс правила", true),
                 ("enabled", "boolean", "Целевое состояние (если не задано — инвертирует)", false))),
             ToolDef("set_service_route", "Меняет маршрут части сервиса из каталога (Discord, YouTube, Telegram, игры и др.), назначает особый маршрут (service-pin/relay-pin/tg-proxy) или сбрасывает к заводскому ('default').", Schema(
-                ("serviceOrList", "string", "Название сервиса (например 'Discord') или путь к списку ('config/lists/discord-media.txt')", true),
+                ("serviceOrList", "string", "Название сервиса (например 'Discord') или латинский путь к списку ('config/lists/discord-media.txt', 'config/lists/googlevideo.txt' — надёжнее, если клиент портит кириллицу)", true),
                 ("partName", "string", "Название части сервиса (например 'Голос'), если указано имя сервиса", false),
                 ("mode", "string", "proxy, desync, direct, off или default (сброс; при заданном special можно опустить)", false),
                 ("recipe", "string", "Рецепт десинка (для desync)", false),
@@ -420,7 +420,7 @@ public sealed class McpProtocolHandler
                 "get_status" => _api.GetStatus(),
                 "get_settings" => _api.GetSettings(),
                 "run_doctor" => _api.RunDoctor(),
-                "where" => _api.ExplainRoute(Str(args, "target") ?? string.Empty),
+                "where" => _api.ExplainRoute(Str(args, "target") ?? Str(args, "host") ?? string.Empty),
                 "list_services" => _api.ListServices(Str(args, "filter")),
                 "list_user_rules" => _api.ListUserRules(),
                 "list_program_routes" => _api.ListProgramRoutes(),
