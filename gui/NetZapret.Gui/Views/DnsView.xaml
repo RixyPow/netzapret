@@ -570,19 +570,33 @@
                          gui:Hint.Text="Поиск по названию, IP или тегу…" />
             </WrapPanel>
 
-            <TextBlock x:Name="Status" Style="{StaticResource Caption}" Margin="2,8,0,0" TextWrapping="Wrap" />
+            <!-- Пустой Status схлопывается, чтобы не держать пустую строку между шапкой каталога и категориями (18.12). -->
+            <TextBlock x:Name="Status" Margin="2,6,0,2" TextWrapping="Wrap">
+                <TextBlock.Style>
+                    <Style TargetType="TextBlock" BasedOn="{StaticResource Caption}">
+                        <Style.Triggers>
+                            <Trigger Property="Text" Value="">
+                                <Setter Property="Visibility" Value="Collapsed" />
+                            </Trigger>
+                            <Trigger Property="Text" Value="{x:Null}">
+                                <Setter Property="Visibility" Value="Collapsed" />
+                            </Trigger>
+                        </Style.Triggers>
+                    </Style>
+                </TextBlock.Style>
+            </TextBlock>
 
-            <TextBlock x:Name="ResolverSearchEmpty" Style="{StaticResource Caption}" Margin="2,12,0,0"
+            <TextBlock x:Name="ResolverSearchEmpty" Style="{StaticResource Caption}" Margin="2,10,0,0"
                        Text="Ничего не нашлось." Visibility="Collapsed" />
 
-            <ItemsControl x:Name="Resolvers" Margin="0,4,0,0">
+            <ItemsControl x:Name="Resolvers" Margin="0,2,0,0">
                 <ItemsControl.ItemTemplate>
                     <!-- Раздел: сворачиваемый блок (Expander) с заголовком, числом и пояснением (ResolverGroup). -->
                     <DataTemplate>
                         <Expander Style="{StaticResource GroupExpander}"
                                   IsExpanded="{Binding IsExpanded, Mode=TwoWay}"
                                   Visibility="{Binding GroupVisibility}"
-                                  Margin="0,10,0,0">
+                                  Margin="0,6,0,0">
                             <Expander.Header>
                                 <WrapPanel>
                                     <TextBlock Text="{Binding Title, Mode=OneTime}" FontWeight="SemiBold" FontSize="14.5" />
