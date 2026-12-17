@@ -265,9 +265,9 @@
                                         DoH — по TCP, затем туннель» читалось как «DoH по TCP».
                                         Что делает каждый, — в подсказке ниже и в справке.
                                     -->
-                                    <ComboBoxItem Content="авто" Tag="Auto" />
-                                    <ComboBoxItem Content="напрямую" Tag="Direct" />
-                                    <ComboBoxItem Content="через туннель" Tag="Tunnel" />
+                                    <ComboBoxItem Content="Авто" Tag="Auto" />
+                                    <ComboBoxItem Content="Напрямую" Tag="Direct" />
+                                    <ComboBoxItem Content="Через туннель" Tag="Tunnel" />
                                 </ComboBox>
 
                                 <ComboBox Grid.Column="2" x:Name="SpareDnsMode" HorizontalAlignment="Stretch"
@@ -338,9 +338,9 @@
 
                             <ComboBox Grid.Row="2" x:Name="AdapterDnsChoice" Margin="0,10,0,0" HorizontalAlignment="Stretch"
                                       SelectionChanged="OnAdapterDns">
-                                <ComboBoxItem Content="не трогать DNS адаптеров" Tag="Keep" />
-                                <ComboBoxItem Content="автоматически — от сети (роутер)" Tag="Automatic" />
-                                <ComboBoxItem x:Name="AdapterDnsResolverItem" Content="выбранный резолвер" Tag="Resolver" />
+                                <ComboBoxItem Content="Не трогать DNS адаптеров" Tag="Keep" />
+                                <ComboBoxItem Content="Автоматически — от сети (роутер)" Tag="Automatic" />
+                                <ComboBoxItem x:Name="AdapterDnsResolverItem" Content="Выбранный резолвер" Tag="Resolver" />
                             </ComboBox>
 
                             <Grid Grid.Row="3" Margin="0,10,0,0" VerticalAlignment="Center">

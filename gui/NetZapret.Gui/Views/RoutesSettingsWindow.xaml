@@ -19,7 +19,7 @@
             <RowDefinition Height="Auto" />
         </Grid.RowDefinitions>
 
-        <ScrollViewer Grid.Row="0" Style="{StaticResource PageScroll}" Padding="22,20,22,0">
+        <ScrollViewer Grid.Row="0" Style="{StaticResource PageScroll}" Padding="22,20,22,12">
             <StackPanel>
                 <TextBlock Text="Настройки маршрутов" Style="{StaticResource Title}" />
 
@@ -45,9 +45,9 @@
 
                                 <ComboBox Grid.Column="1" x:Name="SortBox" Width="168" SelectedIndex="0"
                                           SelectionChanged="OnSortChanged" VerticalAlignment="Center">
-                                    <ComboBoxItem Content="по умолчанию" />
-                                    <ComboBoxItem Content="по алфавиту" />
-                                    <ComboBoxItem Content="по методу" />
+                                    <ComboBoxItem Content="По умолчанию" />
+                                    <ComboBoxItem Content="По алфавиту" />
+                                    <ComboBoxItem Content="По методу" />
                                 </ComboBox>
                             </Grid>
 
@@ -269,6 +269,7 @@
                     решениями» — раздел «Напрямую» каталога hosts Zapret GUI.
                     Адрес прописывается как есть, десинк остаётся (PinSolutions).
                 -->
+                <StackPanel x:Name="SolutionsSection" Visibility="Collapsed">
                 <StackPanel Orientation="Horizontal" Margin="4,19,0,4">
                     <TextBlock Text="ПИНЫ НАПРЯМУЮ" Style="{StaticResource GroupHead}" Margin="0" VerticalAlignment="Center" />
                     <ContentControl Style="{StaticResource Info}" Margin="2,0,0,0"
@@ -276,7 +277,7 @@
                 </StackPanel>
 
 
-                <gui:Card Style="{StaticResource SettingsGroup}">
+                <gui:Card Style="{StaticResource SettingsGroup}" Margin="0,0,0,4">
                     <ItemsControl x:Name="Solutions">
                         <ItemsControl.ItemTemplate>
                             <DataTemplate>
@@ -317,6 +318,7 @@
                         </ItemsControl.ItemTemplate>
                     </ItemsControl>
                 </gui:Card>
+                </StackPanel>
             </StackPanel>
         </ScrollViewer>
 

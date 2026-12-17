@@ -178,6 +178,7 @@
                 </Grid.ColumnDefinitions>
 
                 <TextBox Grid.Column="0" x:Name="ProgramSearch" TextChanged="OnProgramSearch"
+                         gui:Hint.Clearable="True"
                          gui:Hint.Text="Поиск по названию, .exe или пути…" />
 
                 <Button Grid.Column="1" Style="{StaticResource Ghost}" Content="Выбрать .exe…"

@@ -358,6 +358,9 @@ public partial class VpnView : UserControl
     /// <summary>Сортировать по задержке, а не по порядку подписки.</summary>
     private bool _byLatency;
 
+    /// <summary>Быстрый фильтр по списку серверов.</summary>
+    private string _serverQuery = string.Empty;
+
     public VpnView()
     {
         InitializeComponent();
@@ -802,10 +805,11 @@ public partial class VpnView : UserControl
         _shownFlagKey = "\0cloud";
         CurrentFlag.SetResourceReference(Border.BackgroundProperty, "Raised");
         CurrentCountry.Text = string.Empty;
+        CurrentGlobe.Visibility = Visibility.Collapsed;
         CurrentCloud.Visibility = Visibility.Visible;
     }
 
-    /// <summary>Флаг картинкой, а нет картинки — буквами страны.</summary>
+    /// <summary>Флаг картинкой, а нет картинки — буквами страны или значком глобуса.</summary>
     private void ShowFlag(string country)
     {
         if (_shownFlagKey == country)
@@ -827,11 +831,19 @@ public partial class VpnView : UserControl
 
             CurrentFlag.Background = brush;
             CurrentCountry.Text = string.Empty;
+            CurrentGlobe.Visibility = Visibility.Collapsed;
+        }
+        else if (country.Length == 2)
+        {
+            CurrentFlag.SetResourceReference(Border.BackgroundProperty, "Raised");
+            CurrentCountry.Text = country;
+            CurrentGlobe.Visibility = Visibility.Collapsed;
         }
         else
         {
             CurrentFlag.SetResourceReference(Border.BackgroundProperty, "Raised");
-            CurrentCountry.Text = country.Length == 2 ? country : "•";
+            CurrentCountry.Text = string.Empty;
+            CurrentGlobe.Visibility = Visibility.Visible;
         }
     }
 
@@ -1468,14 +1480,35 @@ public partial class VpnView : UserControl
 
         items.Add(SubsBlock);
 
+        bool hasAnyServers = _rows.Any(r => r.Servers.Count > 0);
+        ServerSearch.Visibility = hasAnyServers || _serverQuery.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+
+        int matchedTotal = 0;
         foreach (var row in _rows)
         {
             row.Fade = _paused ? 0.55 : 1;
+
+            if (_serverQuery.Length > 0)
+            {
+                var matched = row.Servers.Where(s => MatchesServerFilter(s, _serverQuery)).ToList();
+                if (matched.Count == 0)
+                    continue;
+
+                matchedTotal += matched.Count;
+                items.Add(row);
+                items.AddRange(matched);
+                continue;
+            }
+
             items.Add(row);
 
             if (row.Open)
                 items.AddRange(row.Servers);
         }
+
+        ServerFilterEmpty.Visibility = _serverQuery.Length > 0 && matchedTotal == 0
+            ? Visibility.Visible
+            : Visibility.Collapsed;
 
         items.Add(Footer);
 
@@ -1532,6 +1565,30 @@ public partial class VpnView : UserControl
     /// </remarks>
     private static bool Same(object shown, object next) =>
         shown is ServerRow was && next is ServerRow now && was == now;
+
+    private void OnServerSearch(object sender, TextChangedEventArgs e)
+    {
+        var next = ServerSearch.Text.Trim();
+        if (next == _serverQuery)
+            return;
+
+        _serverQuery = next;
+        ShowPage();
+    }
+
+    /// <summary>Проверяет, подходит ли строка сервера под быстрый фильтр по имени, стране, протоколу или адресу.</summary>
+    internal static bool MatchesServerFilter(ServerRow server, string query)
+    {
+        if (string.IsNullOrWhiteSpace(query))
+            return true;
+
+        return server.Name.Contains(query, StringComparison.OrdinalIgnoreCase)
+            || server.Country.Contains(query, StringComparison.OrdinalIgnoreCase)
+            || server.Address.Contains(query, StringComparison.OrdinalIgnoreCase)
+            || server.Protocol.Contains(query, StringComparison.OrdinalIgnoreCase)
+            || server.Chip.Contains(query, StringComparison.OrdinalIgnoreCase)
+            || (server.Description?.Contains(query, StringComparison.OrdinalIgnoreCase) ?? false);
+    }
 
     /// <summary>Содержимое списка вкладки — постоянное, меняется по месту (ShowPage).</summary>
     private readonly System.Collections.ObjectModel.ObservableCollection<object> _items = [];
@@ -3499,7 +3556,7 @@ public partial class VpnView : UserControl
             SubsHeader.BringIntoView();
     }
 
-    private string _recentShown = string.Empty;
+    private string? _recentShown;
 
     /// <summary>«Недавние серверы»: последние разные выходы из журнала, свежие первыми.</summary>
     private void ShowRecent(string? current)
@@ -3514,6 +3571,11 @@ public partial class VpnView : UserControl
             return;
 
         _recentShown = shown;
+
+        bool hasRecent = recent.Count > 0;
+        RecentCard.Visibility = hasRecent ? Visibility.Visible : Visibility.Collapsed;
+        RecentGap.Width = hasRecent ? new GridLength(12) : new GridLength(0);
+        RecentColumn.Width = hasRecent ? new GridLength(290) : new GridLength(0);
 
         var text = (FontFamily)FindResource("UiFont");
         var muted = (Brush)FindResource("Muted");
@@ -3543,7 +3605,7 @@ public partial class VpnView : UserControl
                 warp ? Visibility.Visible : Visibility.Collapsed);
         }).ToList();
 
-        RecentEmpty.Visibility = recent.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+        RecentEmpty.Visibility = Visibility.Collapsed;
     }
 
     /// <summary>Сводка у заголовка подписок: сколько в работе и серверов.</summary>

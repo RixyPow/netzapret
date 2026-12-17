@@ -24,7 +24,7 @@
 
         <TextBlock Grid.Row="1" x:Name="Summary" Style="{StaticResource Caption}" Margin="0,6,0,0" TextWrapping="Wrap" />
 
-        <Grid Grid.Row="2" Margin="16,16,16,8">
+        <Grid Grid.Row="2" Margin="18,16,38,8">
             <Grid.ColumnDefinitions>
                 <ColumnDefinition Width="44" />
                 <ColumnDefinition Width="96" />
@@ -46,7 +46,7 @@
                       VirtualizingPanel.ScrollUnit="Pixel">
             <ItemsControl.Template>
                 <ControlTemplate TargetType="ItemsControl">
-                    <ScrollViewer Style="{StaticResource PageScroll}" CanContentScroll="True" Focusable="False"
+                    <ScrollViewer Style="{StaticResource PageScroll}" Padding="0,0,20,0" CanContentScroll="True" Focusable="False"
                                   VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
                         <ItemsPresenter />
                     </ScrollViewer>

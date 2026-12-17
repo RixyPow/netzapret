@@ -1,5 +1,7 @@
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
+using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Media.Animation;
 using System.Windows.Shapes;
@@ -76,6 +78,7 @@ public partial class OnboardingView : UserControl
     private int _step = 1;
     private bool _loadingSub;
     private CancellationTokenSource? _subWork;
+    private UniformGrid? _themeGrid;
 
     public OnboardingView()
     {
@@ -161,6 +164,74 @@ public partial class OnboardingView : UserControl
     }
 
     private void OnBack(object sender, RoutedEventArgs e) => Show(Math.Max(1, _step - 1));
+
+    /// <summary>Количество колонок плиток тем на шаге 2 по ширине области.</summary>
+    internal static int ThemeColumnsForWidth(double width) => width switch
+    {
+        < 660 => 3,
+        < 860 => 4,
+        _ => 5,
+    };
+
+    private void OnThemeGridLoaded(object sender, RoutedEventArgs e)
+    {
+        if (sender is UniformGrid grid)
+        {
+            _themeGrid = grid;
+            UpdateThemeColumns(ThemeList.ActualWidth);
+        }
+    }
+
+    private void OnThemeListSize(object sender, SizeChangedEventArgs e) =>
+        UpdateThemeColumns(e.NewSize.Width);
+
+    private void UpdateThemeColumns(double width)
+    {
+        if (_themeGrid is null || width <= 0)
+            return;
+
+        int cols = ThemeColumnsForWidth(width);
+        if (_themeGrid.Columns != cols)
+            _themeGrid.Columns = cols;
+    }
+
+    private void OnPreviewKeyDown(object sender, KeyEventArgs e)
+    {
+        if (e.Key == Key.Escape && _step > 1)
+        {
+            Show(_step - 1);
+            e.Handled = true;
+            return;
+        }
+
+        if (e.Key != Key.Enter || _loadingSub)
+            return;
+
+        if (Keyboard.FocusedElement is PasswordBox)
+        {
+            if (SubLink.Password.Trim().Length > 0)
+            {
+                OnAddSubscription(this, new RoutedEventArgs());
+                e.Handled = true;
+            }
+            return;
+        }
+
+        // Если фокус на кнопке/переключателе — даём сработать ей самой.
+        if (Keyboard.FocusedElement is ButtonBase)
+            return;
+
+        if (_step == 1)
+        {
+            Show(2);
+            e.Handled = true;
+        }
+        else if (_step == 2)
+        {
+            Show(3);
+            e.Handled = true;
+        }
+    }
 
     // --- Движение ------------------------------------------------------------
 

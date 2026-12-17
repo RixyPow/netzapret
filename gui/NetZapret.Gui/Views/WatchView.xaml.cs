@@ -304,6 +304,37 @@ public partial class WatchView : UserControl
     {
         PowerButton.Content = running ? "Остановить" : "Начать";
         ButtonGlyph.SetLead(PowerButton, running ? Glyph.Stop : Glyph.Play);
+        ShowEmpty();
+    }
+
+    private void ShowEmpty()
+    {
+        if (_rows.Count > 0)
+        {
+            EmptyState.Visibility = Visibility.Collapsed;
+            return;
+        }
+
+        bool hasStored;
+        lock (Gate)
+            hasStored = _store.Count > 0;
+
+        EmptyState.Visibility = Visibility.Visible;
+        if (hasStored)
+        {
+            EmptyTitle.Text = "Ничего не подошло под отбор";
+            EmptyHint.Text = "Сбросьте поиск или фильтры «Программа», «Куда», «Правило».";
+        }
+        else if (_watch is not null)
+        {
+            EmptyTitle.Text = "Жду соединений…";
+            EmptyHint.Text = "Откройте сайт или программу — здесь сразу появятся их соединения и сработавшие правила.";
+        }
+        else
+        {
+            EmptyTitle.Text = "Наблюдение остановлено";
+            EmptyHint.Text = "Нажмите «Начать», чтобы видеть живые соединения и правила.";
+        }
     }
 
     private async void OnPower(object sender, RoutedEventArgs e)
@@ -735,6 +766,7 @@ public partial class WatchView : UserControl
                 _rows.RemoveAt(_rows.Count - 1);
         }
 
+        ShowEmpty();
         ShowCounters();
 
         if (++_ticks % SideEvery == 0)
@@ -777,6 +809,8 @@ public partial class WatchView : UserControl
 
         foreach (var row in shown)
             _rows.Add(row);
+
+        ShowEmpty();
     }
 
     private void ShowFilters()
@@ -1457,6 +1491,7 @@ public partial class WatchView : UserControl
         _matchedBase = _watch?.Matched ?? 0;
         _startedAt = DateTimeOffset.Now;
 
+        ShowEmpty();
         ShowCounters();
         ShowSide();
     }

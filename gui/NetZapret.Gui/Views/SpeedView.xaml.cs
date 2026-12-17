@@ -253,8 +253,8 @@ public partial class SpeedView : UserControl
     {
         _tunnel = tunnel;
 
-        ViaTunnel.Style = (Style)FindResource(tunnel ? "SegmentOn" : "SegmentOff");
-        Direct.Style = (Style)FindResource(tunnel ? "SegmentOff" : "SegmentOn");
+        ViaTunnel.IsChecked = tunnel;
+        Direct.IsChecked = !tunnel;
 
         var shot = tunnel ? _tunnelShot : _directShot;
 
@@ -503,8 +503,8 @@ public partial class SpeedView : UserControl
 
     private void ShowRunning(bool running)
     {
-        GoText.Text = running ? "Остановить" : "Начать замер";
-        GoGlyph.Text = running ? "" : "";
+        Go.Content = running ? "Остановить" : "Начать замер";
+        ButtonGlyph.SetLead(Go, running ? "\uE71A" : "\uE768");
 
         ViaTunnel.IsEnabled = !running;
         Direct.IsEnabled = !running;
@@ -754,12 +754,12 @@ public partial class SpeedView : UserControl
         try
         {
             Clipboard.SetText(SpeedVerdict.Copy(history[0], SpeedVerdict.Pair(history[0], history), UpdateCheck.Current));
-            CopyText.Text = "Скопировано";
+            CopyButton.Content = "Скопировано";
         }
         catch (Exception)
         {
             // Буфер обмена занят другой программой — бывает, и не наша беда.
-            CopyText.Text = "Буфер занят — ещё раз";
+            CopyButton.Content = "Буфер занят — ещё раз";
         }
     }
 

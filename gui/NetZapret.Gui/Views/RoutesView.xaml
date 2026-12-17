@@ -207,6 +207,7 @@
                     </Grid.RowDefinitions>
 
                     <TextBox x:Name="Search" TextChanged="OnSearch" KeyDown="OnSearchKey" VerticalAlignment="Center"
+                             gui:Hint.Clearable="True"
                              gui:Hint.Text="Найти сайт, программу или маршрут — или добавить свой" />
 
                     <StackPanel x:Name="SearchTools" Grid.Column="1" Orientation="Horizontal" Margin="10,0,0,0">

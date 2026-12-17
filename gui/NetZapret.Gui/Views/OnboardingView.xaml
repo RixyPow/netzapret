@@ -2,7 +2,8 @@
              xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              xmlns:gui="clr-namespace:NetZapret.Gui"
-             Background="{DynamicResource Chrome}">
+             Background="{DynamicResource Chrome}"
+             PreviewKeyDown="OnPreviewKeyDown">
 
     <!--
         Мастер по макетам владельца 08.11: на всё окно (меню на это время
@@ -174,10 +175,10 @@
                         в «Оформлении», но рисунок растягивается Viewbox'ом — пропорции
                         и толщины те же, только крупнее. Подпись — обычным текстом.
                     -->
-                    <ItemsControl x:Name="ThemeList" Margin="-8,16,-8,0" Focusable="False">
+                    <ItemsControl x:Name="ThemeList" Margin="-8,16,-8,0" Focusable="False" SizeChanged="OnThemeListSize">
                         <ItemsControl.ItemsPanel>
                             <ItemsPanelTemplate>
-                                <UniformGrid Columns="5" />
+                                <UniformGrid Columns="5" Loaded="OnThemeGridLoaded" />
                             </ItemsPanelTemplate>
                         </ItemsControl.ItemsPanel>
 

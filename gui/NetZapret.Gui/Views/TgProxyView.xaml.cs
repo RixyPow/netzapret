@@ -330,6 +330,16 @@ public partial class TgProxyView : UserControl
         HowButton.Content = open ? "Скрыть пояснение" : "Как это работает?";
     }
 
+    /// <summary>Раскрывает или сворачивает блок ручной настройки и текущих параметров прокси.</summary>
+    private void OnManualToggle(object sender, RoutedEventArgs e)
+    {
+        bool open = ManualBody.Visibility != Visibility.Visible;
+
+        ManualBody.Visibility = open ? Visibility.Visible : Visibility.Collapsed;
+        ManualToggleWord.Text = open ? "Скрыть" : "Показать";
+        Chevrons.Turn(ManualChevron, open);
+    }
+
     private bool? _narrow;
 
     /// <summary>
@@ -351,13 +361,6 @@ public partial class TgProxyView : UserControl
         HealthTile.Margin = narrow ? new Thickness(0) : new Thickness(0, 0, 7, 0);
         AddressTile.Margin = narrow ? new Thickness(0, 12, 0, 0) : new Thickness(7, 0, 7, 0);
         TypeTile.Margin = narrow ? new Thickness(0, 12, 0, 0) : new Thickness(7, 0, 0, 0);
-
-        Grid.SetColumn(ManualCard, narrow ? 0 : 1);
-        Grid.SetRow(ManualCard, narrow ? 1 : 0);
-        Grid.SetColumnSpan(ConnectCard, narrow ? 2 : 1);
-        Grid.SetColumnSpan(ManualCard, narrow ? 2 : 1);
-        ConnectCard.Margin = narrow ? new Thickness(0) : new Thickness(0, 0, 7, 0);
-        ManualCard.Margin = narrow ? new Thickness(0, 12, 0, 0) : new Thickness(7, 0, 0, 0);
 
         // Ссылка с секретом — около 80 знаков: в колонке узкого окна от неё
         // оставалось «tg:/…» (снимок 21.10).

@@ -120,7 +120,9 @@ public partial class RoutesSettingsWindow : Window
     {
         try
         {
-            Solutions.ItemsSource = PinSolutionRows.Build(_solutions, _ipV6, s => PinSolutions.StateOf(s));
+            var rows = PinSolutionRows.Build(_solutions, _ipV6, s => PinSolutions.StateOf(s));
+            Solutions.ItemsSource = rows;
+            SolutionsSection.Visibility = rows.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
         }
         catch (Exception ex)
         {

@@ -7,44 +7,6 @@
              DragOver="OnDragOver"
              Drop="OnDropFile">
 
-    <UserControl.Resources>
-        <!-- Переключатель подвкладок «Каталог / Установленные»: рамка 1,5 и чётные отступы. -->
-        <Style x:Key="ModSegment" TargetType="RadioButton">
-            <Setter Property="FontFamily" Value="{DynamicResource UiFont}" />
-            <Setter Property="FontSize" Value="13" />
-            <Setter Property="Foreground" Value="{DynamicResource Muted}" />
-            <Setter Property="Cursor" Value="Hand" />
-            <Setter Property="Focusable" Value="False" />
-            <Setter Property="Padding" Value="16,8" />
-            <Setter Property="Template">
-                <Setter.Value>
-                    <ControlTemplate TargetType="RadioButton">
-                        <Border x:Name="Box"
-                                Background="{DynamicResource Raised}"
-                                BorderBrush="{DynamicResource Border}"
-                                BorderThickness="1.5"
-                                CornerRadius="10"
-                                Padding="{TemplateBinding Padding}">
-                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"
-                                              ContentTemplateSelector="{StaticResource ButtonCaptionSelector}" />
-                        </Border>
-                        <ControlTemplate.Triggers>
-                            <Trigger Property="IsMouseOver" Value="True">
-                                <Setter TargetName="Box" Property="BorderBrush" Value="{DynamicResource Muted}" />
-                            </Trigger>
-                            <Trigger Property="IsChecked" Value="True">
-                                <Setter TargetName="Box" Property="Background" Value="{DynamicResource Surface}" />
-                                <Setter TargetName="Box" Property="BorderBrush" Value="{DynamicResource Accent}" />
-                                <Setter Property="Foreground" Value="{DynamicResource Text}" />
-                                <Setter Property="FontWeight" Value="SemiBold" />
-                            </Trigger>
-                        </ControlTemplate.Triggers>
-                    </ControlTemplate>
-                </Setter.Value>
-            </Setter>
-        </Style>
-    </UserControl.Resources>
-
     <ScrollViewer Style="{StaticResource PageScroll}" Padding="32,28,32,28">
         <StackPanel>
 
@@ -133,14 +95,18 @@
                     <ColumnDefinition Width="*" />
                 </Grid.ColumnDefinitions>
 
-                <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center">
-                    <RadioButton x:Name="InstalledTab" GroupName="ModSectionTabs" Style="{StaticResource ModSegment}"
-                                 Content="Установленные" Margin="0,0,8,0" Checked="OnTabSwitch" />
-                    <RadioButton x:Name="CatalogTab" GroupName="ModSectionTabs" Style="{StaticResource ModSegment}"
-                                 Content="Каталог" Checked="OnTabSwitch" />
-                </StackPanel>
+                <Border Grid.Column="0" CornerRadius="11" Padding="3" VerticalAlignment="Center"
+                        Background="{DynamicResource Surface}" BorderBrush="{DynamicResource Border}" BorderThickness="1.5">
+                    <StackPanel Orientation="Horizontal">
+                        <RadioButton x:Name="InstalledTab" GroupName="ModSectionTabs" Style="{StaticResource Segment}"
+                                     Padding="14,0" Content="Установленные" Checked="OnTabSwitch" />
+                        <RadioButton x:Name="CatalogTab" GroupName="ModSectionTabs" Style="{StaticResource Segment}"
+                                     Padding="14,0" Content="Каталог" Margin="3,0,0,0" Checked="OnTabSwitch" />
+                    </StackPanel>
+                </Border>
 
                 <TextBox x:Name="SearchBox" Grid.Column="1" Margin="16,0,0,0" VerticalAlignment="Center"
+                         gui:Hint.Clearable="True"
                          gui:Hint.Text="Поиск по названию, автору или описанию"
                          TextChanged="OnSearchChanged" />
             </Grid>

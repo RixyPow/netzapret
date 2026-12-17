@@ -1,4 +1,6 @@
 using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Input;
 
 namespace NetZapret.Gui;
 
@@ -51,6 +53,86 @@ public static class Hint
     public static bool GetEmpty(DependencyObject element) => (bool)element.GetValue(EmptyProperty);
 
     public static void SetEmpty(DependencyObject element, bool value) => element.SetValue(EmptyProperty, value);
+
+    /// <summary>
+    /// Показывать кнопку сброса «×» и очищать непустое поле по клавише Esc.
+    /// </summary>
+    public static readonly DependencyProperty ClearableProperty = DependencyProperty.RegisterAttached(
+        "Clearable", typeof(bool), typeof(Hint), new PropertyMetadata(false, OnClearable));
+
+    public static bool GetClearable(DependencyObject element) => (bool)element.GetValue(ClearableProperty);
+
+    public static void SetClearable(DependencyObject element, bool value) => element.SetValue(ClearableProperty, value);
+
+    /// <summary>Есть ли текст в очищаемом поле (для видимости кнопки «×» в шаблоне).</summary>
+    public static readonly DependencyProperty HasTextProperty = DependencyProperty.RegisterAttached(
+        "HasText", typeof(bool), typeof(Hint), new PropertyMetadata(false));
+
+    public static bool GetHasText(DependencyObject element) => (bool)element.GetValue(HasTextProperty);
+
+    public static void SetHasText(DependencyObject element, bool value) => element.SetValue(HasTextProperty, value);
+
+    /// <summary>Команда кнопки «×» внутри шаблона TextBox.</summary>
+    public static readonly RoutedCommand ClearCommand = new("ClearTextBox", typeof(Hint));
+
+    static Hint()
+    {
+        CommandManager.RegisterClassCommandBinding(
+            typeof(TextBox),
+            new CommandBinding(ClearCommand, OnClearExecuted, OnCanClear));
+    }
+
+    private static void OnCanClear(object sender, CanExecuteRoutedEventArgs e)
+    {
+        e.CanExecute = sender is TextBox box && !box.IsReadOnly && box.IsEnabled && box.Text.Length > 0;
+        e.Handled = true;
+    }
+
+    private static void OnClearExecuted(object sender, ExecutedRoutedEventArgs e)
+    {
+        if (sender is not TextBox box || box.IsReadOnly || !box.IsEnabled)
+            return;
+
+        box.Clear();
+        box.Focus();
+        e.Handled = true;
+    }
+
+    private static void OnClearable(DependencyObject element, DependencyPropertyChangedEventArgs e)
+    {
+        if (element is not TextBox box)
+            return;
+
+        box.TextChanged -= OnClearableTextChanged;
+        box.PreviewKeyDown -= OnClearablePreviewKeyDown;
+
+        if (e.NewValue is true)
+        {
+            box.TextChanged += OnClearableTextChanged;
+            box.PreviewKeyDown += OnClearablePreviewKeyDown;
+            SetHasText(box, box.Text.Length > 0);
+        }
+        else
+        {
+            SetHasText(box, false);
+        }
+    }
+
+    private static void OnClearableTextChanged(object sender, TextChangedEventArgs e)
+    {
+        if (sender is TextBox box)
+            SetHasText(box, box.Text.Length > 0);
+    }
+
+    private static void OnClearablePreviewKeyDown(object sender, KeyEventArgs e)
+    {
+        // Если поле пустое — Esc не перехватываем, чтобы он закрывал диалоговые окна (IsCancel).
+        if (e.Key == Key.Escape && sender is TextBox { IsReadOnly: false, IsEnabled: true } box && box.Text.Length > 0)
+        {
+            box.Clear();
+            e.Handled = true;
+        }
+    }
 
     private static void OnText(DependencyObject element, DependencyPropertyChangedEventArgs e)
     {
