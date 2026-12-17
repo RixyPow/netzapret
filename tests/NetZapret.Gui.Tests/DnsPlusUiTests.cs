@@ -83,33 +83,36 @@ public sealed class DnsPlusUiTests
                 defaultRouteMode: RoutingMode.Proxy,
                 routerAddress: "192.168.31.1");
 
-            var row = (StackPanel)window.FindName("DnsRuleRow");
+            var row = (Border)window.FindName("DnsRuleRow");
+            var expander = (Expander)window.FindName("DnsRuleExpander");
+            var summary = (TextBlock)window.FindName("DnsRuleSummary");
             var modeChoice = (ComboBox)window.FindName("DnsRuleChoice");
+            var customRow = (Grid)window.FindName("DnsCustomRow");
             var picker = (ResolverPicker)window.FindName("DnsResolverPicker");
-            var resolverButton = (ToggleButton)picker.FindName("PickerButton");
             var resolverLabel = (TextBlock)picker.FindName("SelectedLabel");
-            var routeRow = (Border)window.FindName("DnsCustomRouteRow");
             var directRadio = (RadioButton)window.FindName("DnsCustomDirectRadio");
             var tunnelRadio = (RadioButton)window.FindName("DnsCustomTunnelRadio");
 
+            // По умолчанию блок DNS свёрнут, в сводке показан текущий резолвер режима (1.1.1.1).
             Assert.Equal(Visibility.Visible, row.Visibility);
+            Assert.False(expander.IsExpanded);
+            Assert.Equal(Visibility.Visible, summary.Visibility);
+            Assert.Contains("1.1.1.1", summary.Text);
             Assert.Equal(5, modeChoice.Items.Count);
             Assert.Null(window.SelectedDns);
-            Assert.True(resolverButton.IsEnabled);
-            Assert.Contains("1.1.1.1", resolverLabel.Text);
-            Assert.Equal(Visibility.Collapsed, routeRow.Visibility);
+            Assert.Equal(Visibility.Collapsed, customRow.Visibility);
 
-            // Повторный выбор того же резолвера НЕ переключает верхний список на «свой…».
+            // Повторный выбор того же резолвера НЕ переключает верхний список на «свой резолвер…».
             window.SelectResolverFromPopup("1.1.1.1");
             Assert.Equal(string.Empty, ((ComboBoxItem)modeChoice.SelectedItem).Tag as string);
             Assert.Null(window.SelectedDns);
-            Assert.Equal(Visibility.Collapsed, routeRow.Visibility);
+            Assert.Equal(Visibility.Collapsed, customRow.Visibility);
 
-            // Выбор ДРУГОГО резолвера в Popup автоматически ставит верхний в «свой…»
-            // и открывает переключатель пути напрямую / через VPN.
+            // Выбор ДРУГОГО резолвера в Popup автоматически ставит верхний в «свой резолвер…»
+            // и открывает компактную строку с выбором резолвера и пути напрямую / через VPN.
             window.SelectResolverFromPopup("9.9.9.9");
             Assert.Equal("custom", ((ComboBoxItem)modeChoice.SelectedItem).Tag as string);
-            Assert.Equal(Visibility.Visible, routeRow.Visibility);
+            Assert.Equal(Visibility.Visible, customRow.Visibility);
             Assert.True(tunnelRadio.IsChecked);
             Assert.Equal("tunnel:9.9.9.9", window.SelectedDns);
             Assert.Contains("9.9.9.9", resolverLabel.Text);
@@ -119,26 +122,42 @@ public sealed class DnsPlusUiTests
             directRadio.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
             Assert.Equal("direct:9.9.9.9", window.SelectedDns);
 
-            // Переход на «прямой DNS» показывает в кнопке прямой резолвер (77.88.8.8) и прячет переключатель пути.
-            modeChoice.SelectedItem = modeChoice.Items.OfType<ComboBoxItem>().First(i => (i.Tag as string) == DnsProfiles.Direct);
+            // Переход на «прямой DNS» показывает прямой резолвер (77.88.8.8) в пункте списка и прячет строку «свой…».
+            var directItem = modeChoice.Items.OfType<ComboBoxItem>().First(i => (i.Tag as string) == DnsProfiles.Direct);
+            modeChoice.SelectedItem = directItem;
             Assert.Equal(DnsProfiles.Direct, window.SelectedDns);
-            Assert.True(resolverButton.IsEnabled);
-            Assert.Contains("77.88.8.8", resolverLabel.Text);
-            Assert.Equal(Visibility.Collapsed, routeRow.Visibility);
+            Assert.Contains("77.88.8.8", (string)directItem.Content);
+            Assert.Equal(Visibility.Collapsed, customRow.Visibility);
 
-            // Переход на «свой…» из «прямого DNS» сохраняет ранее активный резолвер (77.88.8.8).
+            // Переход на «свой резолвер…» из «прямого DNS» сохраняет ранее активный резолвер (77.88.8.8).
             modeChoice.SelectedItem = modeChoice.Items.OfType<ComboBoxItem>().First(i => (i.Tag as string) == "custom");
             Assert.Contains("77.88.8.8", resolverLabel.Text);
-            Assert.Equal(Visibility.Visible, routeRow.Visibility);
+            Assert.Equal(Visibility.Visible, customRow.Visibility);
             Assert.True(directRadio.IsChecked);
             Assert.Equal("direct:77.88.8.8", window.SelectedDns);
 
-            // Выбор «DNS роутера» делает кнопку неактивной с IP роутера.
-            modeChoice.SelectedItem = modeChoice.Items.OfType<ComboBoxItem>().First(i => (i.Tag as string) == DnsProfiles.Router);
+            // Выбор «DNS роутера» показывает IP роутера в пункте списка и прячет строку «свой…».
+            var routerItem = modeChoice.Items.OfType<ComboBoxItem>().First(i => (i.Tag as string) == DnsProfiles.Router);
+            modeChoice.SelectedItem = routerItem;
             Assert.Equal(DnsProfiles.Router, window.SelectedDns);
-            Assert.False(resolverButton.IsEnabled);
-            Assert.Equal("DNS роутера (192.168.31.1)", resolverLabel.Text);
-            Assert.Equal(Visibility.Collapsed, routeRow.Visibility);
+            Assert.Contains("192.168.31.1", (string)routerItem.Content);
+            Assert.Equal(Visibility.Collapsed, customRow.Visibility);
+
+            // При открытии окна с уже заданным точечным DNS блок сразу раскрыт.
+            var withCustom = new PathWindow(
+                title: "Proton",
+                current: PathPick.Proxy,
+                pool: null,
+                defaultLabel: null,
+                canRecipe: true,
+                desyncNote: string.Empty,
+                pools: null,
+                dns: "tunnel:9.9.9.10",
+                dnsSettings: settings,
+                defaultRouteMode: RoutingMode.Proxy,
+                routerAddress: "192.168.31.1");
+            Assert.True(((Expander)withCustom.FindName("DnsRuleExpander")).IsExpanded);
+            Assert.Equal(Visibility.Visible, ((Grid)withCustom.FindName("DnsCustomRow")).Visibility);
         });
     }
 
@@ -973,7 +992,7 @@ public sealed class DnsPlusUiTests
                 dns: "direct:77.88.8.8",
                 dnsSettings: settings);
 
-            var row = (StackPanel)window.FindName("DnsRuleRow");
+            var row = (Border)window.FindName("DnsRuleRow");
             Assert.Equal(Visibility.Collapsed, row.Visibility);
             Assert.Null(window.SelectedDns);
         });
