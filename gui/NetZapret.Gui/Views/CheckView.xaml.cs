@@ -2236,6 +2236,7 @@ public partial class CheckView : UserControl
                 new("Пресет", settings.DescribePreset()),
                 new("Сервер", server ?? "не определён"),
                 new("Туннель", TunnelHealth.Describe(_tunnel)),
+                new("DNS", DnsModes.FormatCompact(settings)),
             };
 
             if (exit.Address is { Length: > 0 })
@@ -2554,25 +2555,54 @@ public partial class CheckView : UserControl
     /// <summary>Панель: выбранное имя целиком, а без выбора — итог прогона.</summary>
     internal void ShowPanel(CheckRow? row)
     {
+        var dnsInfo = row is null ? null : AnalyzeDnsFor(row.Host);
+
         SummaryPane.Visibility = row is null ? Visibility.Visible : Visibility.Collapsed;
         DetailPane.Visibility = row is null ? Visibility.Collapsed : Visibility.Visible;
+        if (DetailPane.Children.OfType<StageChain>().FirstOrDefault() is { } chain)
+            chain.DnsInfo = dnsInfo;
         DetailPane.DataContext = row;
-        Details.ItemsSource = row is null ? null : DetailsOf(row);
+        Details.ItemsSource = row is null ? null : DetailsOf(row, dnsInfo);
         DetailResources.Show(row?.Resources);
 
         PanelScroll.ScrollToTop();
         Recount();
     }
 
+    internal static DnsResolutionInfo? AnalyzeDnsFor(string host, AppSettings? settings = null, RuleEngine? engine = null)
+    {
+        if (string.IsNullOrWhiteSpace(host))
+            return null;
+
+        try
+        {
+            var effectiveSettings = settings ?? _settings ?? AppSettings.Load(AppSettings.DefaultPath);
+            var effectiveEngine = engine ?? _engine;
+            var decision = effectiveEngine?.Evaluate(ConnectionEvent.Describe(host));
+            var hosts = ReadHosts();
+            var engineConfig = RouteWhy.EngineConfig();
+            bool engineAnswersDns = SupervisorState.Load(SupervisorState.DefaultPath)?.EngineAnswersDns() == true;
+            var sysResolvers = SystemResolvers.Discover();
+
+            return DnsPath.Analyze(host, effectiveSettings, decision, hosts, engineConfig, engineAnswersDns, sysResolvers);
+        }
+        catch (Exception)
+        {
+            return null;
+        }
+    }
+
     /// <summary>«Подробности» — то, чему в таблице места нет.</summary>
-    private static List<DetailLine> DetailsOf(CheckRow row)
+    internal static List<DetailLine> DetailsOf(CheckRow row, DnsResolutionInfo? dnsInfo = null)
     {
         var report = row.Report;
         var lines = new List<DetailLine>();
 
         if (report.Tunnelled)
         {
-            lines.Add(new("Адреса", "подставной адрес движка — имя разрешает туннель на своей стороне"));
+            lines.Add(new("Адреса", dnsInfo?.RealUpstreamLabel is { Length: > 0 } realUpstream
+                ? $"подставной адрес движка — реальный DNS: {realUpstream}"
+                : "подставной адрес движка — имя разрешает туннель на своей стороне"));
         }
         else if (report.Addresses.Count > 0)
         {
@@ -2585,7 +2615,10 @@ public partial class CheckView : UserControl
         if (row.Network != "—")
             lines.Add(new("Сеть", row.Network));
 
-        lines.Add(new("DNS", report.Spoof.Spoofed
+        if (dnsInfo is not null)
+            lines.Add(new("DNS-путь", dnsInfo.Detail));
+
+        lines.Add(new("Подмена DNS", report.Spoof.Spoofed
             ? "подменён — " + report.Spoof.Advice
             : report.Spoof.Verdict == DnsVerdict.Unknown ? "не проверялся" : "не подменён"));
 

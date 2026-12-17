@@ -8,8 +8,8 @@ using NetZapret.Core;
 using NetZapret.Core.Connections;
 using NetZapret.Core.Rules;
 using NetZapret.Gui.Mods;
+using NetZapret.Proxy;
 using NetZapret.Supervisor;
-using NetZapret.Zapret;
 
 namespace NetZapret.Gui.Views;
 
@@ -309,18 +309,19 @@ public partial class DoctorView : UserControl
         LayTiles();
     }
 
-    /// <summary>Цепочка ответа: в один ряд на широком окне, два по два — на узком.</summary>
-    private void LayChain(bool narrow)
+    /// <summary>Цепочка ответа: 5 звеньев в один ряд на широком окне, 3 + 2 — на узком.</summary>
+    internal void LayChain(bool narrow)
     {
-        Place(LinkPath, narrow ? 1 : 0, narrow ? 0 : 4);
-        Place(Arrow3, narrow ? 1 : 0, narrow ? 1 : 5);
-        Place(LinkTarget, narrow ? 1 : 0, narrow ? 2 : 6);
+        Place(LinkDns, narrow ? 1 : 0, narrow ? 0 : 6);
+        Place(Arrow4, narrow ? 1 : 0, narrow ? 1 : 7);
+        Place(LinkTarget, narrow ? 1 : 0, narrow ? 2 : 8);
 
-        LinkPath.Margin = LinkTarget.Margin = new Thickness(0, narrow ? 12 : 0, 0, 0);
-        Arrow2.Visibility = narrow ? Visibility.Collapsed : Visibility.Visible;
+        LinkDns.Margin = LinkTarget.Margin = new Thickness(0, narrow ? 12 : 0, 0, 0);
+        Arrow4.Margin = new Thickness(10, narrow ? 12 : 0, 10, 0);
+        Arrow3.Visibility = narrow ? Visibility.Collapsed : Visibility.Visible;
 
         // Пустые колонки со звёздочкой забирали бы половину ширины.
-        for (int c = 3; c < 7; c++)
+        for (int c = 5; c < 9; c++)
         {
             Chain.ColumnDefinitions[c].Width = narrow
                 ? new GridLength(0)
@@ -577,15 +578,11 @@ public partial class DoctorView : UserControl
 
         try
         {
-            // Загрузка правил и раскрытие списков доменов — в фоне, чтобы
+            // Загрузка правил, раскрытие списков и разбор DNS — в фоне, чтобы
             // проверка адреса не останавливала поток окна.
-            var decision = await Task.Run(() =>
+            var analysis = await Task.Run(() =>
             {
                 var settings = AppSettings.Load(AppSettings.DefaultPath);
-
-                var engine = RuleSetLoader.LoadFor(settings);
-
-                RuleSetExpander.Expand(engine.RuleSet, ZapretPaths.Discover()?.Root);
 
                 var connection = new ConnectionEvent
                 {
@@ -603,11 +600,14 @@ public partial class DoctorView : UserControl
                     Direction = ConnectionDirection.Outbound,
                 };
 
-                return engine.Evaluate(connection);
+                var queryTarget = host.Length > 0 ? host : addressText.Length > 0 ? addressText : exe;
+                return RouteWhy.Analyze(queryTarget, settings, connectionOverride: connection);
             });
 
             if (!IsLoaded || gen != _askGen)
                 return;
+
+            var decision = analysis.Decision;
 
             // Десинк — цветом оговорки, а не поломки: в макете он был красным,
             // и рядом с «Поломок 1» читался как беда.
@@ -629,6 +629,15 @@ public partial class DoctorView : UserControl
                 _ => "из поставки",
             };
 
+            var dnsLink = analysis.Dns is { } d
+                ? new RouteLink(
+                    "\uE968",
+                    "DNS",
+                    d.ResolverLabel,
+                    d.ShortLabel == "fakeip" ? "подставной адрес (fakeip)" : d.ShortLabel,
+                    DnsLinkKind(d.Kind))
+                : new RouteLink("\uE968", "DNS", "не задано", null, "Muted", Empty: true);
+
             var target = host.Length > 0 ? $"{host}:{port}" : address is not null ? $"{address}:{port}" : $"порт {port}";
 
             ShowChain(
@@ -636,10 +645,11 @@ public partial class DoctorView : UserControl
                 new RouteLink("\uE8FD", "Правило", source,
                     rule is null ? "по умолчанию" : $"{rule.Match.ToString().ToLowerInvariant()} «{rule.Value}»", "Muted"),
                 new RouteLink(glyph, "Путь", mode, null, kind),
+                dnsLink,
                 new RouteLink("\uE909", "Назначение", target,
                     host.Length > 0 && address is not null ? address.ToString() : null, "Muted"));
 
-            AnswerWhy.Text = rule is not null
+            var why = rule is not null
                 ? $"Сработало правило: {rule.Match.ToString().ToLowerInvariant()} «{rule.Value}»"
                   + (decision.Reason is null ? "." : $" — {decision.Reason}.")
                   + rule.Source switch
@@ -655,6 +665,11 @@ public partial class DoctorView : UserControl
                   + (decision.HadUnevaluableDomainRules
                       ? " Часть доменных правил проверить было нечем: имя не задано."
                       : string.Empty);
+
+            if (analysis.Dns is { } dnsInfo)
+                why += $"\nDNS: {dnsInfo.Detail.TrimEnd('.')}.";
+
+            AnswerWhy.Text = why;
         }
         catch (Exception ex)
         {
@@ -663,7 +678,14 @@ public partial class DoctorView : UserControl
         }
     }
 
-    private void ShowChain(RouteLink program, RouteLink rule, RouteLink path, RouteLink target)
+    internal static string DnsLinkKind(DnsResolutionKind kind) => kind switch
+    {
+        DnsResolutionKind.FakeIp or DnsResolutionKind.Tunnel => "Accent",
+        DnsResolutionKind.CustomDirect or DnsResolutionKind.CustomTunnel or DnsResolutionKind.Router or DnsResolutionKind.Hosts => "Warn",
+        _ => "Muted",
+    };
+
+    internal void ShowChain(RouteLink program, RouteLink rule, RouteLink path, RouteLink dns, RouteLink target)
     {
         AnswerCard.Visibility = Visibility.Visible;
         Chain.Visibility = Visibility.Visible;
@@ -672,6 +694,7 @@ public partial class DoctorView : UserControl
         LinkProgram.Content = program;
         LinkRule.Content = rule;
         LinkPath.Content = path;
+        LinkDns.Content = dns;
         LinkTarget.Content = target;
     }
 

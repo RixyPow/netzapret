@@ -340,6 +340,7 @@
                                         <Grid.ColumnDefinitions>
                                             <ColumnDefinition Width="Auto" />
                                             <ColumnDefinition Width="*" />
+                                            <ColumnDefinition Width="Auto" />
                                         </Grid.ColumnDefinitions>
 
                                         <TextBlock Grid.Column="0" Text="{Binding Detail, Mode=OneTime}" Style="{StaticResource Caption}"
@@ -349,6 +350,15 @@
                                                    ToolTip="{Binding ModeHint}">
                                             <Run Text=" · " Foreground="{DynamicResource Muted}" /><Run Text="{Binding Mode, Mode=OneWay}" />
                                         </TextBlock>
+                                        <Border Grid.Column="2" Margin="6,0,0,0" Padding="6,1" CornerRadius="5"
+                                                Background="{DynamicResource Raised}" VerticalAlignment="Center"
+                                                Opacity="{Binding DnsBadgeOpacity, Mode=OneTime}"
+                                                Visibility="{Binding DnsShown, Mode=OneTime}"
+                                                ToolTip="{Binding DnsTip, Mode=OneTime}">
+                                            <TextBlock Text="{Binding DnsBadge, Mode=OneTime}" FontSize="11"
+                                                       TextDecorations="{Binding DnsTextDecorations, Mode=OneTime}"
+                                                       Foreground="{DynamicResource Muted}" TextTrimming="CharacterEllipsis" MaxWidth="160" />
+                                        </Border>
                                     </Grid>
                                 </StackPanel>
 

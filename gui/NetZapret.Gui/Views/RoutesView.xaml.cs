@@ -85,7 +85,30 @@ public sealed record PartRow : INotifyPropertyChanged
     /// </remarks>
     public string? ModeTip { get; init; }
 
-    public string ModeHint => ModeTip ?? Mode;
+    public string ModeHint => string.IsNullOrEmpty(DnsTip)
+        ? (ModeTip ?? Mode)
+        : (ModeTip ?? Mode) + "\n" + DnsTip;
+
+    /// <summary>Ключ персонального DNS правила (<c>dns:</c> в <c>rules.user.yaml</c>); <c>null</c> — по режиму.</summary>
+    public string? DnsKey { get; set; }
+
+    /// <summary>Краткая подпись персонального DNS в строке маршрута.</summary>
+    public string? DnsBadge { get; set; }
+
+    /// <summary>Подробная подсказка персонального DNS при наведении.</summary>
+    public string? DnsTip { get; set; }
+
+    /// <summary>Временно ли отключён персональный DNS правила настройкой «Игнорировать DNS в маршрутах».</summary>
+    public bool DnsIgnored { get; set; }
+
+    /// <summary>Прозрачность метки персонального DNS (приглушена при <see cref="DnsIgnored"/>).</summary>
+    public double DnsBadgeOpacity => DnsIgnored ? 0.55 : 1.0;
+
+    /// <summary>Перечёркивание текста метки персонального DNS при <see cref="DnsIgnored"/>.</summary>
+    public TextDecorationCollection? DnsTextDecorations => DnsIgnored ? TextDecorations.Strikethrough : null;
+
+    /// <summary>Видимость метки персонального DNS в строке маршрута.</summary>
+    public Visibility DnsShown => !string.IsNullOrEmpty(DnsBadge) ? Visibility.Visible : Visibility.Collapsed;
 
     /// <summary>Имя выбранного рецепта — для поиска; <c>null</c> — своего рецепта нет.</summary>
     public string? Recipe { get; init; }
@@ -404,7 +427,7 @@ public sealed record ServiceRow(string Name, IReadOnlyList<PartRow> Parts) : INo
             .Concat(Parts.Select(p => string.Join('',
                 p.Key, p.Title, p.Detail, p.Mode, p.ModeTip ?? string.Empty, p.Choice, p.Applied, p.HasPin, p.CanRoute, p.CanPin, p.Movable, p.Own, p.Explicit, p.DefaultLabel ?? string.Empty,
                 p.ListPath ?? string.Empty, p.Folder ?? string.Empty, p.HomeFolder ?? string.Empty, p.Probe ?? string.Empty,
-                p.Recipe ?? string.Empty, p.UdpRecipe ?? string.Empty, p.PoolId ?? string.Empty, p.Special, p.SpecialPin ?? string.Empty, p.SpecialNames,
+                p.Recipe ?? string.Empty, p.UdpRecipe ?? string.Empty, p.PoolId ?? string.Empty, p.DnsKey ?? string.Empty, p.DnsBadge ?? string.Empty, p.DnsIgnored, p.Special, p.SpecialPin ?? string.Empty, p.SpecialNames,
                 (p.Color as SolidColorBrush)?.Color.ToString() ?? string.Empty, p.Letter))));
 
     /// <summary>
@@ -719,8 +742,10 @@ public partial class RoutesView : UserControl
             // Без «Selective Routing» пулов не видно и здесь: маршрут в пул
             // идёт «через VPN» в пул по умолчанию, так его и показываем.
             _pools = settings.SelectiveRouting == true ? settings.Pools : null;
+            _dnsProfiles = settings.DnsProfiles;
             MarkPools(services, userRules, _pools ?? []);
             MarkSpecials(services, userRules);
+            MarkCustomDns(services, userRules, settings);
 
             // Раскрытые папки переживают перерисовку. Прежде любое действие
             // внутри папки — пин, свой маршрут, обновление списка — собирало
@@ -1017,6 +1042,7 @@ public partial class RoutesView : UserControl
     /// <param name="known">Зоны строк, прочитанные в фоне; чего нет — дочитывается здесь.</param>
     /// <summary>Пулы серверов, заведённые на вкладке VPN, — для окна пути; <c>null</c> — «Selective Routing» выключен.</summary>
     private IReadOnlyList<ServerPool>? _pools;
+    private IReadOnlyList<DnsProfile>? _dnsProfiles;
 
     /// <summary>
     /// Маршрут «через VPN» в свой пул — пул назван на кнопке пути и в подписи
@@ -1072,6 +1098,35 @@ public partial class RoutesView : UserControl
             part.SpecialNames = entry.PinHosts.Count;
             part.Mode = RouteSpecials.Describe(entry.Special, entry.Pin)
                 + (entry.Recipe is { } recipe ? $" · рецепт {recipe}" : string.Empty);
+        }
+    }
+
+    /// <summary>
+    /// Персональный DNS маршрута (<c>dns:</c> в <c>rules.user.yaml</c>) — отдельной меткой в строке.
+    /// </summary>
+    internal static void MarkCustomDns(IReadOnlyList<ServiceRow> services, UserRulesFile rules, AppSettings settings)
+    {
+        if (!rules.Entries.Any(e => !string.IsNullOrWhiteSpace(e.Dns) && e.Enabled && !e.Off))
+            return;
+
+        foreach (var part in services.SelectMany(s => s.Parts))
+        {
+            if (RouteKeys.Parse(part.Key) is not var (kind, value))
+                continue;
+
+            var match = RouteKeys.MatchOf(kind, value);
+            var entry = rules.Entries.FirstOrDefault(e => e.Match == match && e.Matches(value));
+
+            if (entry is not { Off: false, Enabled: true } || string.IsNullOrWhiteSpace(entry.Dns))
+                continue;
+
+            part.DnsKey = entry.Dns;
+            part.DnsIgnored = settings.IgnoreRouteDns;
+            part.DnsBadge = "DNS: " + DnsProfiles.DescribeRuleDns(entry.Dns, settings.DnsProfiles, DnsPath.ProviderName, compact: true);
+            var dnsTip = "DNS для этого маршрута: " + DnsProfiles.DescribeRuleDns(entry.Dns, settings.DnsProfiles, DnsPath.ProviderName, compact: false);
+            part.DnsTip = settings.IgnoreRouteDns
+                ? dnsTip + "\nВременно отключено настройкой «Игнорировать DNS в маршрутах» на вкладке DNS."
+                : dnsTip;
         }
     }
 
@@ -2116,7 +2171,10 @@ public partial class RoutesView : UserControl
         || (part.Example?.Contains(needle, StringComparison.OrdinalIgnoreCase) ?? false)
         || (part.Recipe?.Contains(needle, StringComparison.OrdinalIgnoreCase) ?? false)
         || (part.UdpRecipe?.Contains(needle, StringComparison.OrdinalIgnoreCase) ?? false)
-        || (UdpRecipeCatalog.Find(part.UdpRecipe)?.Title.Contains(needle, StringComparison.OrdinalIgnoreCase) ?? false);
+        || (UdpRecipeCatalog.Find(part.UdpRecipe)?.Title.Contains(needle, StringComparison.OrdinalIgnoreCase) ?? false)
+        || (part.DnsKey?.Contains(needle, StringComparison.OrdinalIgnoreCase) ?? false)
+        || (part.DnsBadge?.Contains(needle, StringComparison.OrdinalIgnoreCase) ?? false)
+        || (part.DnsTip?.Contains(needle, StringComparison.OrdinalIgnoreCase) ?? false);
 
     /// <summary>
     /// Предлагает своему домену завести файл списка.
@@ -2976,8 +3034,21 @@ public partial class RoutesView : UserControl
                         ? "Чинит пресет; свой рецепт — кнопкой «Рецепт…», когда десинк выбран."
                         : "Чинят секции пресета по адресам — своего рецепта у адресов нет.";
 
+            var existingDns = parsed is var (peekKind, peekValue)
+                ? UserRulesFile.Load().Entries
+                    .FirstOrDefault(e => e.Match == RouteKeys.MatchOf(peekKind, peekValue) && e.Matches(peekValue))?.Dns
+                : null;
+            var dnsSettings = AppSettings.Load(AppSettings.DefaultPath);
+            var defaultRouteMode = row.Applied switch
+            {
+                1 => RoutingMode.Desync,
+                2 => RoutingMode.Proxy,
+                _ => RoutingMode.Direct,
+            };
+
             var window = new PathWindow(row.Title, current, row.PoolId, row.DefaultLabel, canRecipe, desyncNote, _pools,
-                probe: row.Probe is { Length: > 0 } probe ? probe : null, specials: specials, program: programOptions)
+                probe: row.Probe is { Length: > 0 } probe ? probe : null, specials: specials, program: programOptions,
+                dns: existingDns, dnsSettings: dnsSettings, defaultRouteMode: defaultRouteMode)
             {
                 Owner = Window.GetWindow(this),
             };
@@ -3006,15 +3077,32 @@ public partial class RoutesView : UserControl
             // Ушли с особого пути — его пины снимаются, пометка тоже.
             bool left = row.Special != RouteSpecial.None && LeaveSpecial(row, value, match);
 
+            bool dnsChanged = !string.Equals(DnsProfiles.NormalizeId(existingDns), DnsProfiles.NormalizeId(window.SelectedDns), StringComparison.OrdinalIgnoreCase);
+
             switch (window.Picked)
             {
                 case PathPick.Default:
-                    if (row.Explicit)
+                    if (dnsChanged && window.SelectedDns is not null)
+                    {
+                        var mode = row.Applied switch
+                        {
+                            1 => RoutingMode.Desync,
+                            2 => RoutingMode.Proxy,
+                            _ => RoutingMode.Direct,
+                        };
+                        Write(row.Key, value, match, mode, recipe: null, dns: window.SelectedDns);
+                    }
+                    else if (row.Explicit)
+                    {
                         ResetRoute(row);
+                    }
                     break;
 
                 case PathPick.Direct:
-                    Choose(row, 0);
+                    if (dnsChanged)
+                        Write(row.Key, value, match, RoutingMode.Direct, recipe: null, dns: window.SelectedDns);
+                    else
+                        Choose(row, 0, window.SelectedDns);
                     break;
 
                 case PathPick.Off:
@@ -3023,12 +3111,13 @@ public partial class RoutesView : UserControl
 
                 case PathPick.Desync when window.RecipeWanted && (isProgram || row.Probe is { Length: > 0 }):
                     AskLater(row.Key, value, isProgram ? string.Empty : row.Probe!, match, RoutingMode.Desync,
-                        udpRecipe: isProgram ? window.UdpRecipe : null);
+                        udpRecipe: isProgram ? window.UdpRecipe : null,
+                        dns: window.SelectedDns);
                     break;
 
                 // Рецепт нашёл автоподбор окна — пишется в правило самого маршрута.
                 case PathPick.Desync when window.FoundRecipe is { } found:
-                    Write(row.Key, value, match, RoutingMode.Desync, recipe: found);
+                    Write(row.Key, value, match, RoutingMode.Desync, recipe: found, dns: window.SelectedDns);
                     break;
 
                 case PathPick.Desync when isProgram:
@@ -3042,7 +3131,16 @@ public partial class RoutesView : UserControl
                     break;
 
                 case PathPick.Desync:
-                    Choose(row, 1);
+                    if (dnsChanged && row.Explicit && row.Applied == 1)
+                    {
+                        var existingRecipe = UserRulesFile.Load().Entries
+                            .FirstOrDefault(e => e.Match == match && e.Matches(value))?.Recipe;
+                        Write(row.Key, value, match, RoutingMode.Desync, recipe: existingRecipe, dns: window.SelectedDns);
+                    }
+                    else
+                    {
+                        Choose(row, 1, window.SelectedDns);
+                    }
                     break;
 
                 case PathPick.Proxy:
@@ -3056,12 +3154,13 @@ public partial class RoutesView : UserControl
                             ProgramRoutes.SetAutoFill(value, on: true, AppSettings.DefaultPath);
                     }
 
-                    // Тот же путь в тот же пул — не выбор: правило не переписываем.
-                    if (row.Explicit && row.Applied == 2 && row.PoolId == window.Pool)
+                    // Тот же путь в тот же пул и тем же DNS — не выбор: правило не переписываем.
+                    if (row.Explicit && row.Applied == 2 && row.PoolId == window.Pool && !dnsChanged)
                         break;
 
                     Write(row.Key, value, match, RoutingMode.Proxy, recipe: null,
-                        server: window.Pool is { } pool ? ServerPools.RuleServer(pool) : null);
+                        server: window.Pool is { } pool ? ServerPools.RuleServer(pool) : null,
+                        dns: window.SelectedDns);
                     break;
             }
 
@@ -3319,10 +3418,10 @@ public partial class RoutesView : UserControl
     /// перезапускаем: движки несут весь трафик машины, и ронять их в ответ
     /// на выбор в списке — не та цена, на которую человек соглашался.
     /// </remarks>
-    private void Choose(PartRow current, int choice)
+    private void Choose(PartRow current, int choice, string? dns = null)
     {
         // Выбор того же самого — не выбор: правило не переписываем.
-        if (choice == current.Applied)
+        if (choice == current.Applied && dns is null)
             return;
 
         var key = current.Key;
@@ -3366,11 +3465,11 @@ public partial class RoutesView : UserControl
             // а мы на нём открываем второе модальное окно. Тогда первое
             // остаётся на экране, но нажать в нём ничего нельзя — поверх
             // стоит модальное, и «выбрать» не отзывается вовсе.
-            AskLater(key, parts[1], example, match, mode);
+            AskLater(key, parts[1], example, match, mode, dns);
             return;
         }
 
-        Write(key, parts[1], match, mode, recipe: null);
+        Write(key, parts[1], match, mode, recipe: null, dns: dns);
     }
 
     /// <summary>Не спрашиваем ли рецепт прямо сейчас.</summary>
@@ -3386,7 +3485,8 @@ public partial class RoutesView : UserControl
         string example,
         MatchKind match,
         RoutingMode mode,
-        string? udpRecipe = null)
+        string? udpRecipe = null,
+        string? dns = null)
     {
         if (_asking)
             return;
@@ -3406,7 +3506,7 @@ public partial class RoutesView : UserControl
                     return;
                 }
 
-                Write(key, list, match, mode, recipe, udpRecipe: udpRecipe);
+                Write(key, list, match, mode, recipe, udpRecipe: udpRecipe, dns: dns);
             }
             finally
             {
@@ -3415,7 +3515,7 @@ public partial class RoutesView : UserControl
         }), DispatcherPriority.Background);
     }
 
-    private void Write(string key, string list, MatchKind match, RoutingMode mode, string? recipe, string? server = null, string? udpRecipe = null)
+    private void Write(string key, string list, MatchKind match, RoutingMode mode, string? recipe, string? server = null, string? udpRecipe = null, string? dns = null)
     {
         var parts = key.Split('|', 2);
 
@@ -3427,7 +3527,7 @@ public partial class RoutesView : UserControl
             var within = ServiceCatalog.All.SelectMany(s => s.Parts)
                 .FirstOrDefault(p => string.Equals(p.List, parts[1], StringComparison.OrdinalIgnoreCase))?.Within;
 
-            file.Set(match, parts[1], mode, recipe, before: within, server: server, udpRecipe: udpRecipe);
+            file.Set(match, parts[1], mode, recipe, before: within, server: server, udpRecipe: udpRecipe, dns: dns);
             file.Save();
 
             // Перечитываем сразу: подпись слева и сводка папки считаются при
@@ -3438,16 +3538,19 @@ public partial class RoutesView : UserControl
 
             var pool = ServerPools.Find(_pools ?? [], ServerPools.IdOf(server));
             var udpTitle = UdpRecipeCatalog.Find(udpRecipe)?.ShortTitle ?? udpRecipe;
+            var dnsNote = !string.IsNullOrWhiteSpace(dns)
+                ? $" · DNS: {DnsProfiles.DescribeRuleDns(dns, _dnsProfiles, DnsPath.ProviderName, compact: true)}"
+                : string.Empty;
 
             Status.Text = pool is not null
-                ? $"Записано: {parts[1]} → через VPN, пул «{pool.Name}». Применится при следующем запуске движков."
+                ? $"Записано: {parts[1]} → через VPN, пул «{pool.Name}»{dnsNote}. Применится при следующем запуске движков."
                 : !string.IsNullOrEmpty(recipe) && !string.IsNullOrEmpty(udpTitle)
-                ? $"Записано: {parts[1]} → десинк (TCP: «{recipe}», UDP: «{udpTitle}»). Применится при следующем запуске движков."
+                ? $"Записано: {parts[1]} → десинк (TCP: «{recipe}», UDP: «{udpTitle}»){dnsNote}. Применится при следующем запуске движков."
                 : !string.IsNullOrEmpty(udpTitle)
-                ? $"Записано: {parts[1]} → десинк ({udpTitle}). Применится при следующем запуске движков."
+                ? $"Записано: {parts[1]} → десинк ({udpTitle}){dnsNote}. Применится при следующем запуске движков."
                 : string.IsNullOrEmpty(recipe)
-                ? $"Записано: {parts[1]} → {Describe(mode)}. Применится при следующем запуске движков."
-                : $"Записано: {parts[1]} → десинк рецептом «{recipe}». "
+                ? $"Записано: {parts[1]} → {Describe(mode)}{dnsNote}. Применится при следующем запуске движков."
+                : $"Записано: {parts[1]} → десинк рецептом «{recipe}»{dnsNote}. "
                   + "Применится при следующем запуске движков.";
 
             // VPN выбран, а имена прибиты — пин перебьёт маршрут (PinConflict).

@@ -248,7 +248,7 @@
                             Padding="14,12" Margin="0,12,0,0" Visibility="Collapsed">
                         <StackPanel>
                             <!--
-                                Цепочка «программа → правило → путь → назначение».
+                                Цепочка «программа → правило → путь → DNS → назначение».
                                 Цвет — пути, а не «маршрут определён»: ответ есть
                                 всегда, и зелёная галочка ничего бы не сообщала.
                                 Страны выхода и секции пресета здесь нет: движок
@@ -268,6 +268,8 @@
                                     <ColumnDefinition Width="*" />
                                     <ColumnDefinition Width="Auto" />
                                     <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="Auto" />
+                                    <ColumnDefinition Width="*" />
                                 </Grid.ColumnDefinitions>
 
                                 <ContentControl x:Name="LinkProgram" Grid.Column="0" Focusable="False"
@@ -279,7 +281,10 @@
                                 <ContentControl x:Name="LinkPath" Grid.Column="4" Focusable="False"
                                                 ContentTemplate="{StaticResource LinkTemplate}" />
                                 <Path x:Name="Arrow3" Grid.Column="5" Style="{StaticResource Chevron}" Margin="10,0" />
-                                <ContentControl x:Name="LinkTarget" Grid.Column="6" Focusable="False"
+                                <ContentControl x:Name="LinkDns" Grid.Column="6" Focusable="False"
+                                                ContentTemplate="{StaticResource LinkTemplate}" />
+                                <Path x:Name="Arrow4" Grid.Column="7" Style="{StaticResource Chevron}" Margin="10,0" />
+                                <ContentControl x:Name="LinkTarget" Grid.Column="8" Focusable="False"
                                                 ContentTemplate="{StaticResource LinkTemplate}" />
                             </Grid>
 

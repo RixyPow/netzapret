@@ -731,12 +731,7 @@ public partial class StatusView : UserControl
 
         if (_advanced)
         {
-            DnsValue.Text = settings.UseRouterDns
-                ? RouterDnsConnection.ConfigWarning(settings) is not null
-                    ? $"Запасной DoH · {settings.DnsServer} (DNS роутера недоступен)"
-                    : $"Роутер · {settings.RouterDnsAddress}:53 · UDP"
-                : settings.DnsCryptActive is { } crypt ? $"{DnsCrypt.Describe(crypt).Title} · dnscrypt-proxy"
-                : settings.DnsServer;
+            ShowDnsValue(settings);
             SubscriptionValue.Text = seen.Subscriptions;
         }
 
@@ -1762,6 +1757,15 @@ public partial class StatusView : UserControl
     /// <summary>DNS роутера недоступен — работает запасной DoH.</summary>
     private WarningRow? _routerDnsWarning;
 
+    /// <summary>Краткая сводка активного DNS и подробная подсказка для блока «Параметры подключения».</summary>
+    internal void ShowDnsValue(AppSettings settings)
+    {
+        DnsValue.Text = settings.UseRouterDns && RouterDnsConnection.ConfigWarning(settings) is not null
+            ? $"Запасной DoH · {settings.EffectiveDirectDnsServer} (DNS роутера недоступен)"
+            : DnsModes.FormatCompact(settings);
+        DnsValue.ToolTip = DnsModes.FormatDetails(settings, DnsPath.ProviderName);
+    }
+
     /// <summary>
     /// DNS роутера выбран, а не годится — карточкой предупреждений.
     /// </summary>
@@ -1773,7 +1777,7 @@ public partial class StatusView : UserControl
     {
         WarningRow? row = !_advanced && settings.UseRouterDns && RouterDnsConnection.ConfigWarning(settings) is not null
             ? new WarningRow("DNS роутера недоступен",
-                $"Имена спрашиваются у запасного DoH — {settings.DnsServer}. Проверить роутер — вкладка DNS.")
+                $"Имена спрашиваются у запасного DoH — {settings.EffectiveDirectDnsServer}. Проверить роутер — вкладка DNS.")
             : null;
 
         if (row == _routerDnsWarning)
@@ -2032,7 +2036,10 @@ public partial class StatusView : UserControl
         Updates.ShowView(advanced, settings);
 
         if (advanced)
+        {
             ShowAutostart();
+            ShowDnsValue(settings);
+        }
 
         ShowLayout(advanced);
         ShowFooterRow();

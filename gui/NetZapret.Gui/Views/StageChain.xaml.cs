@@ -21,6 +21,12 @@ public partial class StageChain : UserControl
         typeof(StageChain),
         new PropertyMetadata(null, OnReportChanged));
 
+    public static readonly DependencyProperty DnsInfoProperty = DependencyProperty.Register(
+        nameof(DnsInfo),
+        typeof(DnsResolutionInfo),
+        typeof(StageChain),
+        new PropertyMetadata(null, OnReportChanged));
+
     public StageChain()
     {
         InitializeComponent();
@@ -33,6 +39,13 @@ public partial class StageChain : UserControl
     {
         get => (TargetReport?)GetValue(ReportProperty);
         set => SetValue(ReportProperty, value);
+    }
+
+    /// <summary>Сведения о пути DNS для обогащения чипа DNS; <c>null</c> — без уточнения резолвера.</summary>
+    public DnsResolutionInfo? DnsInfo
+    {
+        get => (DnsResolutionInfo?)GetValue(DnsInfoProperty);
+        set => SetValue(DnsInfoProperty, value);
     }
 
     private static void OnReportChanged(DependencyObject d, DependencyPropertyChangedEventArgs e) =>
@@ -67,7 +80,7 @@ public partial class StageChain : UserControl
             return;
         }
 
-        var stages = report.Stages();
+        var stages = ProbeChain.Of(report, DnsInfo);
         var main = new List<StageChip>(5);
         var side = new List<StageChip>(2);
 

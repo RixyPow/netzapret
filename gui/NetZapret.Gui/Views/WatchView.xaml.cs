@@ -1,5 +1,6 @@
 using System.Collections.ObjectModel;
 using System.Diagnostics;
+using System.Net;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
@@ -9,6 +10,7 @@ using NetZapret.Core.Connections;
 using NetZapret.Core.Rules;
 using NetZapret.Proxy;
 using NetZapret.Supervisor;
+using NetZapret.Zapret;
 
 namespace NetZapret.Gui.Views;
 
@@ -32,6 +34,191 @@ public sealed record WatchLegendLine(WatchRoute Route, Brush Brush, string Word,
 
 /// <summary>Строка «Шумят больше всех» или «Сайты».</summary>
 public sealed record WatchTopLine(string Name, int Count, double Bar, double Track, string Hint, bool IsSite);
+
+/// <summary>Кэш DNS-апстримов и пользовательских правил с <c>dns:</c> на время сеанса наблюдения.</summary>
+internal sealed class WatchDnsContext
+{
+    public static WatchDnsContext Empty { get; } = new(
+        new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase),
+        [],
+        []);
+
+    private readonly IReadOnlyDictionary<string, string> _upstreamByIp;
+    private readonly IReadOnlyList<(string DnsKey, IReadOnlyList<string> Zones)> _ruleDns;
+    private readonly IReadOnlyList<DnsProfile> _profiles;
+
+    private WatchDnsContext(
+        IReadOnlyDictionary<string, string> upstreamByIp,
+        IReadOnlyList<(string DnsKey, IReadOnlyList<string> Zones)> ruleDns,
+        IReadOnlyList<DnsProfile> profiles)
+    {
+        _upstreamByIp = upstreamByIp;
+        _ruleDns = ruleDns;
+        _profiles = profiles;
+    }
+
+    public static WatchDnsContext Build(AppSettings settings, UserRulesFile? userRules = null, string? zapretRoot = null)
+    {
+        var map = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+
+        static string ProviderLabel(string ip)
+        {
+            var name = DnsPath.ProviderName(ip);
+            return string.IsNullOrWhiteSpace(name) ? ip : $"{name} ({ip})";
+        }
+
+        if (settings.UseRouterDns && !string.IsNullOrWhiteSpace(settings.RouterDnsAddress))
+            map.TryAdd(settings.RouterDnsAddress.Trim(), "DNS роутера");
+
+        var direct = settings.EffectiveDirectDnsServer.Trim();
+        var tunnel = settings.EffectiveTunnelDnsServer.Trim();
+
+        if (settings.EffectiveDnsMode == DnsMode.Split)
+        {
+            if (string.Equals(direct, tunnel, StringComparison.OrdinalIgnoreCase))
+            {
+                if (direct.Length > 0)
+                    map.TryAdd(direct, $"DoH · {ProviderLabel(direct)}");
+            }
+            else
+            {
+                if (direct.Length > 0)
+                    map.TryAdd(direct, $"прямой DoH · {ProviderLabel(direct)}");
+                if (tunnel.Length > 0)
+                    map.TryAdd(tunnel, $"туннельный DoH · {ProviderLabel(tunnel)}");
+            }
+        }
+        else if (settings.EffectiveDnsMode == DnsMode.Tunnel)
+        {
+            if (tunnel.Length > 0)
+                map.TryAdd(tunnel, $"туннельный DoH · {ProviderLabel(tunnel)}");
+        }
+        else
+        {
+            if (direct.Length > 0)
+                map.TryAdd(direct, $"прямой DoH · {ProviderLabel(direct)}");
+        }
+
+        if (!string.Equals(settings.SpareDnsServer, "none", StringComparison.OrdinalIgnoreCase))
+        {
+            try
+            {
+                var spareIp = DnsSpare.For(direct, settings.SpareDnsServer).TlsAddress;
+                if (!string.IsNullOrWhiteSpace(spareIp))
+                    map.TryAdd(spareIp.Trim(), $"запасной DoH · {ProviderLabel(spareIp.Trim())}");
+            }
+            catch (Exception)
+            {
+            }
+        }
+
+        foreach (var profile in settings.DnsProfiles)
+        {
+            var server = profile.Server.Trim();
+            if (server.Length > 0 && IPAddress.TryParse(server, out _))
+                map.TryAdd(server, $"DNS-профиль «{profile.Name}» ({server})");
+        }
+
+        if (settings.UseRouterForLocalZones && !string.IsNullOrWhiteSpace(settings.RouterDnsAddress))
+            map.TryAdd(settings.RouterDnsAddress.Trim(), "DNS роутера");
+
+        var ruleDns = new List<(string DnsKey, IReadOnlyList<string> Zones)>();
+        if (!settings.IgnoreRouteDns)
+        {
+            try
+            {
+                var rules = userRules ?? UserRulesFile.Load();
+                var root = zapretRoot ?? ZapretPaths.Discover()?.Root;
+
+                foreach (var entry in rules.Entries)
+                {
+                    if (!entry.Enabled || entry.Off || string.IsNullOrWhiteSpace(entry.Dns))
+                        continue;
+
+                    IReadOnlyList<string> zones = entry.Match switch
+                    {
+                        MatchKind.Domain => [entry.Value.TrimStart('*', '.').ToLowerInvariant()],
+                        MatchKind.HostList => HostListReader.Read(entry.Value, root, out _),
+                        _ => [],
+                    };
+
+                    if (zones.Count > 0)
+                        ruleDns.Add((entry.Dns, zones));
+                }
+            }
+            catch (Exception)
+            {
+            }
+        }
+
+        return new WatchDnsContext(map, ruleDns, settings.DnsProfiles);
+    }
+
+    public bool TryDescribeEngineDns(string process, string ip, int port, out string description)
+    {
+        description = string.Empty;
+        if (port is not (443 or 853 or 53))
+            return false;
+
+        if (!IsDnsEngineProcess(process))
+            return false;
+
+        if (!_upstreamByIp.TryGetValue(ip, out var found))
+            return false;
+
+        description = found;
+        return true;
+    }
+
+    public bool TryDescribeRuleDns(string? host, out string compact, out string full)
+    {
+        compact = string.Empty;
+        full = string.Empty;
+
+        if (string.IsNullOrWhiteSpace(host) || _ruleDns.Count == 0)
+            return false;
+
+        var clean = host.Trim().TrimEnd('.');
+        foreach (var (dnsKey, zones) in _ruleDns)
+        {
+            if (!MatchesAnyZone(clean, zones))
+                continue;
+
+            compact = DnsProfiles.DescribeRuleDns(dnsKey, _profiles, DnsPath.ProviderName, compact: true);
+            full = DnsProfiles.DescribeRuleDns(dnsKey, _profiles, DnsPath.ProviderName, compact: false);
+            return true;
+        }
+
+        return false;
+    }
+
+    private static bool IsDnsEngineProcess(string process) =>
+        string.Equals(process, "netzapret.exe", StringComparison.OrdinalIgnoreCase)
+        || string.Equals(process, "sing-box.exe", StringComparison.OrdinalIgnoreCase)
+        || string.Equals(process, "dnscrypt-proxy.exe", StringComparison.OrdinalIgnoreCase);
+
+    private static bool MatchesAnyZone(string host, IReadOnlyList<string> zones)
+    {
+        foreach (var raw in zones)
+        {
+            var zone = raw.TrimStart('*', '.');
+            if (zone.Length == 0)
+                continue;
+
+            if (string.Equals(host, zone, StringComparison.OrdinalIgnoreCase))
+                return true;
+
+            int dot = host.Length - zone.Length - 1;
+            if (dot > 0 && host[dot] == '.'
+                && host.AsSpan(dot + 1).Equals(zone.AsSpan(), StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+}
 
 /// <summary>
 /// Показывает соединения по мере появления и правило, применённое к каждому.
@@ -157,6 +344,7 @@ public partial class WatchView : UserControl
 
     private static CancellationTokenSource? _work;
     private static ConnectionWatch? _watch;
+    private static volatile WatchDnsContext _dnsContext = WatchDnsContext.Empty;
     private static Dictionary<WatchRoute, Brush> _brushes = [];
     private static DateTimeOffset _startedAt;
 
@@ -496,12 +684,16 @@ public partial class WatchView : UserControl
     /// Тот же сеанс, что у nz watch (ConnectionWatch): те же правила, что у сборки
     /// конфига, и тот же журнал наблюдения.
     /// </summary>
-    private static ConnectionWatch Create() =>
-        ConnectionWatch.Start(
-            AppSettings.Load(AppSettings.DefaultPath),
+    private static ConnectionWatch Create()
+    {
+        var settings = AppSettings.Load(AppSettings.DefaultPath);
+        _dnsContext = WatchDnsContext.Build(settings);
+        return ConnectionWatch.Start(
+            settings,
             ConnectionWatch.DefaultJournal,
             new ProgramRouteLearner(AppSettings.DefaultPath,
                 games: () => AutoFillWatch.LearnedGames(AppSettings.Load(AppSettings.DefaultPath))));
+    }
 
     private static void Failed(Exception ex)
     {
@@ -605,10 +797,28 @@ public partial class WatchView : UserControl
         }
     }
 
-    private static WatchRow Row(WatchEntry entry)
+    private static WatchRow Row(WatchEntry entry) => BuildRow(entry, _dnsContext);
+
+    internal static WatchRow BuildRow(WatchEntry entry, WatchDnsContext? dnsContext = null)
     {
         var colour = _brushes.TryGetValue(entry.Mode, out var brush) ? brush : Brushes.Gray;
         bool named = entry.Host is not null;
+        var ctx = dnsContext ?? WatchDnsContext.Empty;
+
+        var ruleName = entry.RuleName;
+        var ruleShown = entry.RuleShown;
+
+        if (ctx.TryDescribeEngineDns(entry.Process, entry.Ip, PortOf(entry.Address), out var upstream))
+        {
+            ruleName = upstream;
+            ruleShown = entry.Dropped ? "система отбросила · " + upstream : upstream;
+        }
+        else if (entry.Mode is not (WatchRoute.Local or WatchRoute.Engine)
+            && ctx.TryDescribeRuleDns(entry.Host, out var dnsCompact, out var dnsFull))
+        {
+            ruleName = $"{entry.RuleName} · DNS: {dnsCompact}";
+            ruleShown = $"{entry.RuleShown} · DNS: {dnsFull}";
+        }
 
         return new WatchRow(
             entry.Time.ToLocalTime().ToString("HH:mm:ss.fff"),
@@ -626,9 +836,15 @@ public partial class WatchView : UserControl
             entry.Endpoint,
             named ? entry.Address : string.Empty,
             named ? Visibility.Visible : Visibility.Collapsed,
-            entry.RuleName,
-            entry.RuleShown,
+            ruleName,
+            ruleShown,
             entry);
+    }
+
+    private static int PortOf(string address)
+    {
+        int colon = address.LastIndexOf(':');
+        return colon >= 0 && int.TryParse(address.AsSpan(colon + 1), out int port) ? port : 0;
     }
 
     private const int MaxTrackedKeys = 20_000;
@@ -759,7 +975,9 @@ public partial class WatchView : UserControl
             || e.Process.Contains(_search, StringComparison.OrdinalIgnoreCase)
             || e.Endpoint.Contains(_search, StringComparison.OrdinalIgnoreCase)
             || e.Address.Contains(_search, StringComparison.OrdinalIgnoreCase)
-            || e.RuleShown.Contains(_search, StringComparison.OrdinalIgnoreCase);
+            || e.RuleShown.Contains(_search, StringComparison.OrdinalIgnoreCase)
+            || row.RuleName.Contains(_search, StringComparison.OrdinalIgnoreCase)
+            || row.Rule.Contains(_search, StringComparison.OrdinalIgnoreCase);
     }
 
     /// <summary>Таблица заново из запомненного — после смены отбора.</summary>
