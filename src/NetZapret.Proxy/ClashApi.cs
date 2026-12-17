@@ -1,9 +1,31 @@
+using System.Net;
 using System.Net.Http.Headers;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 
 namespace NetZapret.Proxy;
+
+/// <summary>Чем закончился замер выхода через Clash API.</summary>
+public enum ClashMeasureStatus
+{
+    /// <summary>Выход ответил, задержка измерена.</summary>
+    Ok,
+
+    /// <summary>Clash API ответил ошибкой — не ответил сам прокси-сервер (таймаут или сбой соединения).</summary>
+    ServerFailed,
+
+    /// <summary>Не ответил сам локальный Clash API (движок остановлен, упал, сменил секрет или порт закрыт).</summary>
+    ApiUnavailable,
+}
+
+/// <summary>Итог замера выхода через Clash API с различением отказа прокси и самого движка.</summary>
+public readonly record struct ClashMeasureResult(ClashMeasureStatus Status, TimeSpan? Delay)
+{
+    public bool IsOk => Status == ClashMeasureStatus.Ok;
+
+    public bool IsApiUnavailable => Status == ClashMeasureStatus.ApiUnavailable;
+}
 
 /// <summary>
 /// Разговор с работающим движком через его Clash API.
@@ -96,6 +118,23 @@ public sealed class ClashApi : IDisposable
         string tag,
         string url,
         TimeSpan timeout,
+        CancellationToken cancellationToken) =>
+        (await MeasureDetailedAsync(tag, url, timeout, cancellationToken).ConfigureAwait(false)).Delay;
+
+    /// <summary>
+    /// Просит движок замерить свой выход, отличая отказ самого прокси (<see cref="ClashMeasureStatus.ServerFailed"/>)
+    /// от недоступности локального Clash API (<see cref="ClashMeasureStatus.ApiUnavailable"/>).
+    /// </summary>
+    /// <remarks>
+    /// При остановке или падении <c>sing-box</c> локальный порт <c>127.0.0.1:9090</c> мгновенно
+    /// отвечает отказом соединения; если принимать это за отказ прокси-сервера, фоновый перебор
+    /// за секунду пролетает по всей подписке и отравляет <c>server-health.json</c> ложными промахами
+    /// (отчёт NZ-4B40E9, 17.12).
+    /// </remarks>
+    public async Task<ClashMeasureResult> MeasureDetailedAsync(
+        string tag,
+        string url,
+        TimeSpan timeout,
         CancellationToken cancellationToken)
     {
         try
@@ -106,17 +145,20 @@ public sealed class ClashApi : IDisposable
 
             using var response = await SendAsync(HttpMethod.Get, query, null, cancellationToken).ConfigureAwait(false);
 
+            // 401/403 — перезапустился движок с новым секретом или на порту чужой слушатель;
+            // 404 — тега нет в текущем конфиге. В обоих случаях сам прокси не проверялся.
+            if (response.StatusCode is HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden or HttpStatusCode.NotFound)
+                return new ClashMeasureResult(ClashMeasureStatus.ApiUnavailable, null);
+
             var body = await response.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
 
-            // Неудачный замер приходит с кодом ошибки и телом {"message":"Timeout"}.
-            // Отличать его от отказа сети не нужно: и то и другое означает
-            // «через этот выход не прошло».
+            // Неудачный замер приходит с HTTP 5xx/504 и телом {"message":"Timeout"}.
             if (!response.IsSuccessStatusCode)
-                return null;
+                return new ClashMeasureResult(ClashMeasureStatus.ServerFailed, null);
 
             return JsonNode.Parse(body)?["delay"]?.GetValue<int>() is { } ms
-                ? TimeSpan.FromMilliseconds(ms)
-                : null;
+                ? new ClashMeasureResult(ClashMeasureStatus.Ok, TimeSpan.FromMilliseconds(ms))
+                : new ClashMeasureResult(ClashMeasureStatus.ServerFailed, null);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
@@ -126,7 +168,9 @@ public sealed class ClashApi : IDisposable
         }
         catch (Exception)
         {
-            return null;
+            // Отказ сокета (Connection refused), обрыв ответа Clash API при выходе sing-box
+            // или таймаут локального HTTP-запроса — сам движок не ответил, не прокси.
+            return new ClashMeasureResult(ClashMeasureStatus.ApiUnavailable, null);
         }
     }
 
@@ -178,16 +222,38 @@ public sealed class ClashApi : IDisposable
     /// выигрыш во времени.
     /// </remarks>
     /// <param name="servers">Тег выхода и вход, к которому он подключается.</param>
-    public async Task MeasureGentlyAsync(
+    public Task MeasureGentlyAsync(
         IReadOnlyList<(string Tag, string Entry)> servers,
         string url,
         TimeSpan timeout,
         Action<string, TimeSpan?> onResult,
         CancellationToken cancellationToken,
         int perEntry = 1,
+        int total = 8) =>
+        MeasureGentlyDetailedAsync(
+            servers,
+            url,
+            timeout,
+            (tag, result) => onResult(tag, result.Delay),
+            cancellationToken,
+            perEntry,
+            total);
+
+    /// <summary>
+    /// То же, что <see cref="MeasureGentlyAsync"/>, но передаёт полный <see cref="ClashMeasureResult"/>
+    /// и прекращает новые запросы, если локальный Clash API перестал отвечать.
+    /// </summary>
+    public async Task MeasureGentlyDetailedAsync(
+        IReadOnlyList<(string Tag, string Entry)> servers,
+        string url,
+        TimeSpan timeout,
+        Action<string, ClashMeasureResult> onResult,
+        CancellationToken cancellationToken,
+        int perEntry = 1,
         int total = 8)
     {
         using var all = new SemaphoreSlim(total);
+        int apiUnavailable = 0;
 
         var byEntry = servers
             .GroupBy(s => s.Entry, StringComparer.OrdinalIgnoreCase)
@@ -207,7 +273,20 @@ public sealed class ClashApi : IDisposable
 
                     try
                     {
-                        onResult(server.Tag, await MeasureAsync(server.Tag, url, timeout, cancellationToken).ConfigureAwait(false));
+                        ClashMeasureResult result;
+
+                        if (Volatile.Read(ref apiUnavailable) != 0)
+                        {
+                            result = new ClashMeasureResult(ClashMeasureStatus.ApiUnavailable, null);
+                        }
+                        else
+                        {
+                            result = await MeasureDetailedAsync(server.Tag, url, timeout, cancellationToken).ConfigureAwait(false);
+                            if (result.IsApiUnavailable)
+                                Volatile.Write(ref apiUnavailable, 1);
+                        }
+
+                        onResult(server.Tag, result);
                     }
                     finally
                     {

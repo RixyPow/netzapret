@@ -593,18 +593,18 @@ public partial class VpnView : UserControl
 
         try
         {
-            var delay = await Task.Run(async () =>
+            var measured = await Task.Run(async () =>
             {
                 var settings = AppSettings.Load(AppSettings.DefaultPath);
 
                 using var api = new ClashApi();
-                return await api.MeasureAsync(tag, Ping.UrlOf(settings), Ping.TimeoutOf(settings), CancellationToken.None).ConfigureAwait(false);
+                return await api.MeasureDetailedAsync(tag, Ping.UrlOf(settings), Ping.TimeoutOf(settings), CancellationToken.None).ConfigureAwait(false);
             });
 
-            if (!IsLoaded)
+            if (!IsLoaded || measured.IsApiUnavailable)
                 return;
 
-            _probe = (tag, delay is not null, delay?.TotalMilliseconds, DateTimeOffset.Now);
+            _probe = (tag, measured.IsOk, measured.Delay?.TotalMilliseconds, DateTimeOffset.Now);
             ShowCurrent();
         }
         catch (Exception)

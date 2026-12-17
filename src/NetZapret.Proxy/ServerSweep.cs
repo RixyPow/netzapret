@@ -129,17 +129,31 @@ public static class ServerSweep
                     .ToDictionary(g => g.Key, g => g.First(), StringComparer.Ordinal);
 
                 rest = servers.Where(s => !inEngine.Contains(s.Tag)).ToList();
+                var fallbackToProbe = new List<ProxyServer>();
 
-                await api.MeasureGentlyAsync(
+                await api.MeasureGentlyDetailedAsync(
                     servers.Where(s => inEngine.Contains(s.Tag)).Select(s => (s.Tag, Entry(s))).ToList(),
                     url,
                     timeout,
-                    (tag, delay) =>
+                    (tag, result) =>
                     {
+                        // Движок остановился или Clash API перестал отвечать посреди замера —
+                        // не пишем промах в server-health.json, а отдаём сервер отдельному пробнику.
+                        if (result.IsApiUnavailable)
+                        {
+                            if (byTag.TryGetValue(tag, out var unavailable))
+                            {
+                                lock (sync)
+                                    fallbackToProbe.Add(unavailable);
+                            }
+
+                            return;
+                        }
+
                         // В режиме автовыбора ML-KEM молчащий в движке сервер REALITY
                         // мог отказать именно из-за постквантового ключа (или его отсутствия):
                         // отложим запись промаха и перепроверим пробником в обратном режиме.
-                        if (delay is null && autoMlkem
+                        if (!result.IsOk && autoMlkem
                             && byTag.TryGetValue(tag, out var server)
                             && server.Security.Equals("reality", StringComparison.OrdinalIgnoreCase))
                         {
@@ -148,10 +162,13 @@ public static class ServerSweep
                             return;
                         }
 
-                        Record(tag, delay is not null, delay?.TotalMilliseconds);
+                        Record(tag, result.IsOk, result.Delay?.TotalMilliseconds);
                     },
                     cancellationToken,
                     perEntry: PerEntry).ConfigureAwait(false);
+
+                if (fallbackToProbe.Count > 0)
+                    rest = [.. rest, .. fallbackToProbe];
             }
         }
 
@@ -269,15 +286,19 @@ public static class ServerSweep
         {
             cancellationToken.ThrowIfCancellationRequested();
 
-            var delay = await api.MeasureAsync(server.Tag, Ping.UrlOf(settings), TimeSpan.FromSeconds(15), cancellationToken).ConfigureAwait(false);
+            var result = await api.MeasureDetailedAsync(server.Tag, Ping.UrlOf(settings), TimeSpan.FromSeconds(15), cancellationToken).ConfigureAwait(false);
 
             cancellationToken.ThrowIfCancellationRequested();
+
+            // Движок остановился посреди замера — не списываем отказ Clash API в промах сервера.
+            if (result.IsApiUnavailable)
+                break;
 
             health.Set(new ServerHealth
             {
                 Tag = server.Tag,
-                Success = delay is not null,
-                LatencyMs = delay?.TotalMilliseconds,
+                Success = result.IsOk,
+                LatencyMs = result.Delay?.TotalMilliseconds,
                 CheckedAt = DateTimeOffset.Now,
             });
         }

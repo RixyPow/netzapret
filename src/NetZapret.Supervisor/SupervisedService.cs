@@ -220,6 +220,11 @@ public abstract class SupervisedService : IDisposable
     /// <summary>Перед каждым запуском процесса — то, что нужно узнать заранее (замеры для ключей).</summary>
     protected virtual Task PrepareAsync(CancellationToken cancellationToken) => Task.CompletedTask;
 
+    /// <summary>Движок сейчас будет остановлен — прервать фоновые задачи до выхода процесса.</summary>
+    protected virtual void OnStopping()
+    {
+    }
+
     /// <summary>Движок остановлен — прибрать то, что после него осталось снаружи.</summary>
     protected virtual void OnStopped()
     {
@@ -409,6 +414,11 @@ public abstract class SupervisedService : IDisposable
 
         try
         {
+            // Отменяем фоновые задачи (перебор серверов, прогрев) ДО остановки процесса:
+            // иначе во время штатного выхода sing-box закрывает Clash API раньше OnStopped(),
+            // и фоновый перебор успевает списать Connection refused в промахи всей подписке (NZ-4B40E9, 17.12).
+            OnStopping();
+
             bool wasAlive = !Process.HasExited;
             ConsoleInterrupt.StopResult? gentle = null;
             try
@@ -1489,7 +1499,7 @@ public sealed class SingBoxService : SupervisedService
                     // проверка трафика пойдёт через заведомо ответивший сервер.
                     using var warm = new ClashApi($"127.0.0.1:{_healthPort}", Talk, EngineKeys.Current(_configPath));
 
-                    if (await PickOneByOneAsync(warm, token) is { } best && run == _run)
+                    if (await PickOneByOneAsync(warm, token) is { Tag: { } best } && run == _run)
                         await SelectMirroredAsync(warm, SelectorGroup, best, token);
                 }
                 catch (Exception)
@@ -1603,6 +1613,11 @@ public sealed class SingBoxService : SupervisedService
 
     protected override bool IsPermanentStartFailure(int exitCode, string? fatal) =>
         DiagnoseExit(exitCode, fatal)?.Permanent == true;
+
+    protected override void OnStopping()
+    {
+        CancelRunTasks();
+    }
 
     protected override void OnStopped()
     {
@@ -2222,10 +2237,13 @@ public sealed class SingBoxService : SupervisedService
         // (до 01.10 выбор человека так терялся до перезапуска).
         if (_pinnedPlaced)
         {
-            var pinned = await api.MeasureAsync(_preferredExit!, _watchUrl, CheckTimeout, cancellationToken);
-            Record(_preferredExit!, pinned);
+            var pinned = await api.MeasureDetailedAsync(_preferredExit!, _watchUrl, CheckTimeout, cancellationToken);
+            if (pinned.IsApiUnavailable)
+                return false;
 
-            if (pinned is not null)
+            Record(_preferredExit!, pinned.Delay);
+
+            if (pinned.IsOk)
             {
                 _returnTo = _preferredExit;
                 return true;
@@ -2241,16 +2259,23 @@ public sealed class SingBoxService : SupervisedService
         // Если фоновый подбор уже нашёл живой выход — перепроверяем его и снимаем обход.
         if (_returnTo is { } found && found != _preferredExit)
         {
-            var recheck = await api.MeasureAsync(found, _watchUrl, CheckTimeout, cancellationToken);
-            Record(found, recheck);
-            if (recheck is not null)
+            var recheck = await api.MeasureDetailedAsync(found, _watchUrl, CheckTimeout, cancellationToken);
+            if (recheck.IsApiUnavailable)
+                return false;
+
+            Record(found, recheck.Delay);
+            if (recheck.IsOk)
                 return true;
 
             _returnTo = null;
         }
 
         // В обходе селектор стоит на direct — меряем автоподбор, а не его.
-        if (await api.MeasureAsync(LatencyGroup, _watchUrl, CheckTimeout, cancellationToken) is not null)
+        var latency = await api.MeasureDetailedAsync(LatencyGroup, _watchUrl, CheckTimeout, cancellationToken);
+        if (latency.IsApiUnavailable)
+            return false;
+
+        if (latency.IsOk)
         {
             _returnTo = null;
             return true;
@@ -2277,8 +2302,8 @@ public sealed class SingBoxService : SupervisedService
                 using var api = new ClashApi($"127.0.0.1:{_healthPort}", Talk, EngineKeys.Current(_configPath));
                 var found = await PickOneByOneAsync(api, stop, notifyNoLive: true);
 
-                if (run == _run && !stop.IsCancellationRequested && _bypass.Engaged && found is not null)
-                    _returnTo = found;
+                if (run == _run && !stop.IsCancellationRequested && _bypass.Engaged && found.Tag is { } tag)
+                    _returnTo = tag;
             }
             catch (Exception)
             {
@@ -2328,10 +2353,16 @@ public sealed class SingBoxService : SupervisedService
     /// пока жив, — и 28.09 туннель качало: 22:49 мёртв, 22:51 жив, 22:51:54 мёртв.
     /// </para>
     /// </remarks>
+    /// <summary>Итог поочерёдного перебора серверов: <c>Aborted = true</c>, если перебор прерван остановкой движка, потерей Clash API или сети.</summary>
+    internal readonly record struct PickOutcome(string? Tag, bool Aborted);
+
+    /// <summary>Путь к файлу памяти замеров; <c>null</c> — штатный <see cref="ServerHealthCache.DefaultPath"/> (для изоляции тестов).</summary>
+    internal string? HealthCachePath { get; init; }
+
     /// <param name="except">Кого не проверять: закреплённый сервер, которому ищем замену.</param>
     /// <param name="group">Чей автоподбор перебирать: пула по умолчанию или пула серверов.</param>
-    /// <returns>Поставленный сервер; <c>null</c> — живых нет.</returns>
-    private async Task<string?> PickOneByOneAsync(
+    /// <returns>Поставленный сервер; <c>Tag == null</c> — живых нет или перебор прерван.</returns>
+    internal async Task<PickOutcome> PickOneByOneAsync(
         ClashApi api, CancellationToken cancellationToken, string? except = null, bool notifyNoLive = false,
         string group = LatencyGroup)
     {
@@ -2340,7 +2371,7 @@ public sealed class SingBoxService : SupervisedService
         // 23.10 прогрев так перебрал все 58 серверов за минуту до того, как
         // подключился Wi-Fi, и каждому записался промах.
         if (IsSuspended || !NetworkUp())
-            return null;
+            return new PickOutcome(null, Aborted: true);
 
         await _pickGate.WaitAsync(cancellationToken);
 
@@ -2349,16 +2380,16 @@ public sealed class SingBoxService : SupervisedService
         try
         {
             if (IsSuspended || !NetworkUp())
-                return null;
+                return new PickOutcome(null, Aborted: true);
 
             int run = _run;
             var members = await api.MembersAsync(group, cancellationToken);
 
-            if (members is null) return null;
+            if (members is null) return new PickOutcome(null, Aborted: true);
             if (members.Count == 0)
             {
                 if (notifyNoLive && run == _run) RequestSubscriptionRefresh();
-                return null;
+                return new PickOutcome(null, Aborted: false);
             }
 
             // Первый ответивший, в порядке последних замеров, — а не лучший из
@@ -2368,25 +2399,35 @@ public sealed class SingBoxService : SupervisedService
             // обычно и есть быстрейший, и находится за секунды.
             //
             // Мигающие — после стабильных (27.10): до того их не было в группе вовсе.
-            var ordered = ServerHealthCache.Load()
+            var ordered = ServerHealthCache.Load(HealthCachePath)
                 .PickOrder(members.Where(tag => tag != except), _stableFirst);
 
             foreach (var tag in ordered)
             {
-                var delay = await api.MeasureAsync(tag, _watchUrl, CheckTimeout, cancellationToken);
-                batch.Add((tag, delay, DateTimeOffset.Now));
+                if (run != _run || cancellationToken.IsCancellationRequested || IsSuspended || !NetworkUp())
+                    return new PickOutcome(null, Aborted: true);
 
-                if (delay is not null)
-                    return tag;
+                var result = await api.MeasureDetailedAsync(tag, _watchUrl, CheckTimeout, cancellationToken);
+
+                // Если сам Clash API не ответил (движок остановлен, упал или перезапустился),
+                // это не промах прокси-сервера — прерываем перебор, чтобы не отравить server-health.json
+                // серией мгновенных промахов по всей подписке (отчёт NZ-4B40E9, 17.12).
+                if (result.IsApiUnavailable || run != _run || cancellationToken.IsCancellationRequested)
+                    return new PickOutcome(null, Aborted: true);
+
+                batch.Add((tag, result.Delay, DateTimeOffset.Now));
+
+                if (result.IsOk)
+                    return new PickOutcome(tag, Aborted: false);
 
                 // Сеть пропала посреди перебора — остальных проверять незачем.
                 if (IsSuspended || !NetworkUp())
-                    return null;
+                    return new PickOutcome(null, Aborted: true);
             }
 
             cancellationToken.ThrowIfCancellationRequested();
             if (notifyNoLive && run == _run) RequestSubscriptionRefresh();
-            return null;
+            return new PickOutcome(null, Aborted: false);
         }
         finally
         {
@@ -2397,11 +2438,11 @@ public sealed class SingBoxService : SupervisedService
         }
     }
 
-    private static void RecordBatch(IReadOnlyList<(string Tag, TimeSpan? Delay, DateTimeOffset At)> items)
+    private void RecordBatch(IReadOnlyList<(string Tag, TimeSpan? Delay, DateTimeOffset At)> items)
     {
         try
         {
-            var cache = ServerHealthCache.Load();
+            var cache = ServerHealthCache.Load(HealthCachePath);
 
             foreach (var (tag, delay, at) in items)
             {
@@ -2414,7 +2455,7 @@ public sealed class SingBoxService : SupervisedService
                 });
             }
 
-            cache.Save();
+            cache.Save(HealthCachePath);
         }
         catch (Exception)
         {
@@ -2438,11 +2479,11 @@ public sealed class SingBoxService : SupervisedService
     /// (<see cref="ServerHealthCache.Save"/>).
     /// </para>
     /// </remarks>
-    private static void Record(string tag, TimeSpan? delay)
+    private void Record(string tag, TimeSpan? delay)
     {
         try
         {
-            var cache = ServerHealthCache.Load();
+            var cache = ServerHealthCache.Load(HealthCachePath);
 
             cache.Set(new ServerHealth
             {
@@ -2452,7 +2493,7 @@ public sealed class SingBoxService : SupervisedService
                 CheckedAt = DateTimeOffset.Now,
             });
 
-            cache.Save();
+            cache.Save(HealthCachePath);
         }
         catch (Exception)
         {
@@ -2529,8 +2570,11 @@ public sealed class SingBoxService : SupervisedService
         using var api = new ClashApi($"127.0.0.1:{_healthPort}", Talk, EngineKeys.Current(_configPath));
 
         var exit = await CurrentExitAsync(api, cancellationToken);
-        var delay = await api.MeasureAsync(exit ?? SelectorGroup, _watchUrl, CheckTimeout, cancellationToken);
+        var measured = await api.MeasureDetailedAsync(exit ?? SelectorGroup, _watchUrl, CheckTimeout, cancellationToken);
+        if (measured.IsApiUnavailable)
+            return;
 
+        var delay = measured.Delay;
         if (exit is not null)
             Record(exit, delay);
 
@@ -2544,7 +2588,11 @@ public sealed class SingBoxService : SupervisedService
         // ответа закреплённого с разницей в 5 с — это один ответ.
         if (planned && replaced)
         {
-            var pinned = await api.MeasureAsync(_preferredExit!, _watchUrl, CheckTimeout, cancellationToken);
+            var pinnedResult = await api.MeasureDetailedAsync(_preferredExit!, _watchUrl, CheckTimeout, cancellationToken);
+            if (pinnedResult.IsApiUnavailable)
+                return;
+
+            var pinned = pinnedResult.Delay;
             Record(_preferredExit!, pinned);
 
             if (_watch.OnPinned(pinned is not null) == ExitAction.Restore
@@ -2594,20 +2642,20 @@ public sealed class SingBoxService : SupervisedService
             try
             {
                 using var api = new ClashApi($"127.0.0.1:{_healthPort}", Talk, EngineKeys.Current(_configPath));
-                var best = await PickOneByOneAsync(api, stop, except, notifyNoLive: true);
+                var pick = await PickOneByOneAsync(api, stop, except, notifyNoLive: true);
 
                 // Пока искали, движок могли перезапустить либо включить обход на direct —
                 // тогда перебивать селектор нельзя (обход сам вернёт выход через _returnTo).
-                if (run != _run || stop.IsCancellationRequested || _bypass.Engaged)
+                if (pick.Aborted || run != _run || stop.IsCancellationRequested || _bypass.Engaged)
                 {
-                    if (run == _run && !stop.IsCancellationRequested && _bypass.Engaged && best is not null)
-                        _returnTo = best;
+                    if (run == _run && !stop.IsCancellationRequested && _bypass.Engaged && pick.Tag is { } found)
+                        _returnTo = found;
                     return;
                 }
 
-                if (best is not null && await SelectMirroredAsync(api, SelectorGroup, best, stop))
+                if (pick.Tag is { } best && await SelectMirroredAsync(api, SelectorGroup, best, stop))
                     Note($"{why} — поставлен «{best}», первый ответивший при проверке по одному.{promise}");
-                else if (best is null)
+                else if (pick.Tag is null)
                     Note($"{why}, и ни один сервер автоподбора не ответил.");
             }
             catch (Exception)
@@ -2834,7 +2882,7 @@ public sealed class SingBoxService : SupervisedService
                 if (!pool.Present || pool.PinnedPlaced)
                     continue;
 
-                if (await PickOneByOneAsync(api, cancellationToken, group: pool.Latency) is { } best && run == _run)
+                if (await PickOneByOneAsync(api, cancellationToken, group: pool.Latency) is { Tag: { } best } && run == _run)
                     await SelectMirroredAsync(api, pool.Selector, best, cancellationToken);
             }
             catch (Exception)
@@ -2862,7 +2910,7 @@ public sealed class SingBoxService : SupervisedService
         if (_exitCheckSeconds <= 0 || _pools.Count == 0 || IsSuspended || InResumeGrace)
             return;
 
-        var measured = new Dictionary<string, TimeSpan?>(StringComparer.Ordinal);
+        var measured = new Dictionary<string, ClashMeasureResult>(StringComparer.Ordinal);
         ClashApi? api = null;
         bool? networkUp = null;
 
@@ -2894,21 +2942,24 @@ public sealed class SingBoxService : SupervisedService
     }
 
     /// <summary>Замер сервера, не больше одного за опрос; итог — в общий файл замеров.</summary>
-    private async Task<TimeSpan?> MeasureOnceAsync(
-        ClashApi api, string tag, Dictionary<string, TimeSpan?> measured, CancellationToken cancellationToken)
+    private async Task<ClashMeasureResult> MeasureOnceAsync(
+        ClashApi api, string tag, Dictionary<string, ClashMeasureResult> measured, CancellationToken cancellationToken)
     {
         if (measured.TryGetValue(tag, out var known))
             return known;
 
-        var delay = await api.MeasureAsync(tag, _watchUrl, CheckTimeout, cancellationToken);
-        measured[tag] = delay;
-        Record(tag, delay);
+        var result = await api.MeasureDetailedAsync(tag, _watchUrl, CheckTimeout, cancellationToken);
+        if (result.IsApiUnavailable)
+            return result;
 
-        return delay;
+        measured[tag] = result;
+        Record(tag, result.Delay);
+
+        return result;
     }
 
     private async Task WatchPoolAsync(
-        ClashApi api, PoolState pool, bool planned, Dictionary<string, TimeSpan?> measured,
+        ClashApi api, PoolState pool, bool planned, Dictionary<string, ClashMeasureResult> measured,
         CancellationToken cancellationToken)
     {
         var selected = await api.SelectedAsync(pool.Selector, cancellationToken);
@@ -2931,17 +2982,22 @@ public sealed class SingBoxService : SupervisedService
             ? await api.SelectedAsync(pool.Latency, cancellationToken)
             : selected;
 
-        var delay = exit is null
-            ? await api.MeasureAsync(pool.Selector, _watchUrl, CheckTimeout, cancellationToken)
+        var result = exit is null
+            ? await api.MeasureDetailedAsync(pool.Selector, _watchUrl, CheckTimeout, cancellationToken)
             : await MeasureOnceAsync(api, exit, measured, cancellationToken);
+
+        if (result.IsApiUnavailable)
+            return;
 
         bool replaced = pool.PinnedPlaced && pool.Watch.Replaced(exit);
 
         if (planned && replaced)
         {
             var pinned = await MeasureOnceAsync(api, pool.Pinned!, measured, cancellationToken);
+            if (pinned.IsApiUnavailable)
+                return;
 
-            if (pool.Watch.OnPinned(pinned is not null) == ExitAction.Restore
+            if (pool.Watch.OnPinned(pinned.IsOk) == ExitAction.Restore
                 && await SelectMirroredAsync(api, pool.Selector, pool.Pinned!, cancellationToken))
             {
                 Note($"пул «{pool.Pool.Name}»: выбранный сервер «{pool.Pinned}» снова отвечает — пул возвращён на него.");
@@ -2949,7 +3005,7 @@ public sealed class SingBoxService : SupervisedService
             }
         }
 
-        if (pool.Watch.OnCurrent(delay is not null) != ExitAction.Replace)
+        if (pool.Watch.OnCurrent(result.IsOk) != ExitAction.Replace)
             return;
 
         bool standIn = pool.PinnedPlaced && exit == pool.Pinned;
@@ -2982,13 +3038,23 @@ public sealed class SingBoxService : SupervisedService
                 string? best = null;
                 if (returning && pool.PinnedPlaced && pool.Pinned is { } pinned)
                 {
-                    var pinnedDelay = await api.MeasureAsync(pinned, _watchUrl, CheckTimeout, stop);
-                    Record(pinned, pinnedDelay);
-                    if (pinnedDelay is not null)
+                    var pinnedResult = await api.MeasureDetailedAsync(pinned, _watchUrl, CheckTimeout, stop);
+                    if (pinnedResult.IsApiUnavailable || run != _run || stop.IsCancellationRequested)
+                        return;
+
+                    Record(pinned, pinnedResult.Delay);
+                    if (pinnedResult.IsOk)
                         best = pinned;
                 }
 
-                best ??= await PickOneByOneAsync(api, stop, except, group: pool.Latency);
+                if (best is null)
+                {
+                    var pick = await PickOneByOneAsync(api, stop, except, group: pool.Latency);
+                    if (pick.Aborted || run != _run || stop.IsCancellationRequested)
+                        return;
+
+                    best = pick.Tag;
+                }
 
                 if (run != _run || stop.IsCancellationRequested)
                     return;
