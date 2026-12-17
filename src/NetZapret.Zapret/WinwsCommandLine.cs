@@ -122,6 +122,17 @@ public static class WinwsCommandLine
 
         PresetCapture.Apply(arguments, capture);
 
+        // Если у программ включён точечный Game Filter или игровой UDP-рецепт,
+        // автоматически расширяем перехват WinDivert на игровые порты 1024-65535
+        // (после PresetCapture, чтобы работало даже при узком захвате «Только сайты»).
+        if (processDesync is { HasAny: true } && !HasConntrackDisabled(preset))
+        {
+            bool wideTcp = processDesync.UdpProfiles.Any(p => !p.IsPass && p.NeedsWideTcp && HasEntries(p.AppListPath));
+            bool wideUdp = processDesync.UdpProfiles.Any(p => !p.IsPass && p.NeedsWideUdp && HasEntries(p.AppListPath));
+            if (wideTcp || wideUdp)
+                GameFilter.WidenPorts(arguments, wideTcp, wideUdp);
+        }
+
         if (gameFilter)
             GameFilter.Apply(arguments);
 
@@ -168,11 +179,15 @@ public static class WinwsCommandLine
 
         var processPass = new List<(string ListName, ProcessDesyncProfile Profile)>();
         var processActive = new List<(string ListName, ProcessDesyncProfile Profile)>();
+        var processUdpPass = new List<(string ListName, ProcessUdpDesyncProfile Profile)>();
+        var processUdpActive = new List<(string ListName, ProcessUdpDesyncProfile Profile)>();
 
         if (useProcessDesync)
         {
             int passIndex = 0;
             int activeIndex = 0;
+            int udpPassIndex = 0;
+            int udpActiveIndex = 0;
 
             foreach (var profile in processDesync!.Profiles)
             {
@@ -184,6 +199,17 @@ public static class WinwsCommandLine
                 else
                     processActive.Add(($"nz_app_r{activeIndex++}", profile));
             }
+
+            foreach (var udpProfile in processDesync.UdpProfiles)
+            {
+                if (!HasEntries(udpProfile.AppListPath))
+                    continue;
+
+                if (udpProfile.IsPass)
+                    processUdpPass.Add(($"nz_app_up{udpPassIndex++}", udpProfile));
+                else if (udpProfile.IsGameFilterTcp || udpProfile.Steps.Count > 0)
+                    processUdpActive.Add(($"nz_app_u{udpActiveIndex++}", udpProfile));
+            }
         }
 
         // Щиты «не трогать» — самыми первыми профилями, раньше и пресета, и своих
@@ -194,7 +220,8 @@ public static class WinwsCommandLine
         // поэтому идут вперёд, а первый профиль — после щитов, своим --new.
         // Без щитов и --applist голова остаётся ровно как в файле.
         bool shielded = HasEntries(excludeList);
-        bool rewriteHead = shielded || processDirect || processPass.Count > 0 || processActive.Count > 0;
+        bool rewriteHead = shielded || processDirect || processPass.Count > 0 || processActive.Count > 0
+            || processUdpPass.Count > 0 || processUdpActive.Count > 0;
 
         if (rewriteHead)
         {
@@ -208,7 +235,13 @@ public static class WinwsCommandLine
             foreach (var (listName, profile) in processPass)
                 arguments.Add($"--applist={listName}:@{Forward(profile.AppListPath)}");
 
+            foreach (var (listName, profile) in processUdpPass)
+                arguments.Add($"--applist={listName}:@{Forward(profile.AppListPath)}");
+
             foreach (var (listName, profile) in processActive)
+                arguments.Add($"--applist={listName}:@{Forward(profile.AppListPath)}");
+
+            foreach (var (listName, profile) in processUdpActive)
                 arguments.Add($"--applist={listName}:@{Forward(profile.AppListPath)}");
 
             bool emittedProfile = false;
@@ -225,7 +258,21 @@ public static class WinwsCommandLine
                 if (emittedProfile)
                     arguments.Add("--new");
 
+                // Щит только на TCP: если у программы одновременно выбран активный UDP-рецепт,
+                // он должен получить свой UDP-трафик ниже, не перекрытый полным щитом.
                 arguments.Add($"--name=NetZapret: программа ({profile.Name})");
+                arguments.Add("--filter-tcp=*");
+                arguments.Add($"--filter-applist={listName}");
+                emittedProfile = true;
+            }
+
+            foreach (var (listName, _) in processUdpPass)
+            {
+                if (emittedProfile)
+                    arguments.Add("--new");
+
+                arguments.Add("--name=NetZapret: программа UDP не трогать");
+                arguments.Add("--filter-udp=*");
                 arguments.Add($"--filter-applist={listName}");
                 emittedProfile = true;
             }
@@ -279,10 +326,12 @@ public static class WinwsCommandLine
         foreach (var profile in ownPass)
             arguments.AddRange(OwnProfile(profile, excludeList, shielded));
 
-        if (ownActive.Count > 0 || processActive.Count > 0)
+        if (ownActive.Count > 0 || processActive.Count > 0 || processUdpActive.Count > 0)
         {
             bool useRuIpset = string.IsNullOrWhiteSpace(zapretRoot)
                 || File.Exists(Path.Combine(zapretRoot, "lists", "ipset-ru.txt"));
+            bool useExcludeIpset = string.IsNullOrWhiteSpace(zapretRoot)
+                || File.Exists(Path.Combine(zapretRoot, "lists", "ipset-exclude.txt"));
 
             foreach (var section in preset.Sections)
             {
@@ -295,6 +344,16 @@ public static class WinwsCommandLine
 
             foreach (var (listName, profile) in processActive)
                 arguments.AddRange(ProcessProfile(profile, listName, useRuIpset));
+
+            foreach (var (listName, udpProfile) in processUdpActive)
+                arguments.AddRange(ProcessUdpProfile(udpProfile, listName, useRuIpset, useExcludeIpset));
+
+            if (processUdpActive.Count > 0)
+            {
+                GameFilter.EnsureModulesAndBlobs(
+                    arguments,
+                    processUdpActive.SelectMany(p => p.Profile.RequiredBlobs));
+            }
 
             foreach (var section in preset.Sections)
             {
@@ -333,6 +392,52 @@ public static class WinwsCommandLine
             arguments.Add("--ipset-exclude=lists/ipset-ru.txt");
 
         arguments.Add(OutRange);
+
+        foreach (var step in profile.Steps)
+            arguments.Add($"--lua-desync={step}");
+
+        return arguments;
+    }
+
+    /// <summary>
+    /// UDP- или игровой профиль отдельной программы (<c>--filter-applist</c>).
+    /// </summary>
+    /// <remarks>
+    /// Исключает локальные/RFC1918 сети (<c>lists/ipset-exclude.txt</c>) и российские подсети
+    /// (<c>lists/ipset-ru.txt</c>), чтобы поддельные UDP-пакеты не ломали локальные игры и российские серверы.
+    /// Хостлист-исключения не ставятся (как в <see cref="ProcessProfile"/>: ломают работу по голым IP/UDP).
+    /// </remarks>
+    private static List<string> ProcessUdpProfile(
+        ProcessUdpDesyncProfile profile,
+        string listName,
+        bool useRuIpset,
+        bool useExcludeIpset)
+    {
+        var arguments = new List<string>
+        {
+            "--new",
+            $"--name=NetZapret: программа ({profile.Name})",
+            profile.IsGameFilterTcp ? $"--filter-tcp={profile.Ports}" : $"--filter-udp={profile.Ports}",
+            $"--filter-applist={listName}",
+        };
+
+        if (useExcludeIpset)
+            arguments.Add("--ipset-exclude=lists/ipset-exclude.txt");
+
+        if (useRuIpset)
+            arguments.Add("--ipset-exclude=lists/ipset-ru.txt");
+
+        if (!string.IsNullOrWhiteSpace(profile.OutRange))
+            arguments.Add(profile.OutRange);
+
+        if (profile.IsGameFilterTcp)
+        {
+            arguments.AddRange(GameFilter.TcpSteps);
+            return arguments;
+        }
+
+        if (!string.IsNullOrWhiteSpace(profile.Payload))
+            arguments.Add(profile.Payload);
 
         foreach (var step in profile.Steps)
             arguments.Add($"--lua-desync={step}");
@@ -672,7 +777,8 @@ public static class WinwsCommandLine
     public static ProcessDesyncConfig WriteProcessLists(
         IReadOnlyList<string> directPrograms,
         IReadOnlyList<(string Name, IReadOnlyList<string> Steps, IReadOnlyList<string> Programs)> byRecipe,
-        string? directory = null)
+        string? directory = null,
+        IReadOnlyList<(UdpRecipe Recipe, bool IncludeGameFilterTcp, IReadOnlyList<string> Programs, bool WithQuicUpgrade)>? byUdpRecipe = null)
     {
         var root = directory ?? ProcessListsDirectory;
         var directSet = new List<string>();
@@ -688,6 +794,24 @@ public static class WinwsCommandLine
         foreach (var program in directPrograms)
             AddDirect(program);
 
+        // Программы с активным (не pass) UDP-рецептом: если у них на TCP стоит «Не трогать» (pass),
+        // их нельзя склеивать в общий прямой щит (directSet перекрывает и UDP), они должны получить
+        // отдельный TCP-щит (--filter-tcp=*).
+        var udpActivePrograms = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        foreach (var (recipe, _, programs, _) in byUdpRecipe ?? [])
+        {
+            if (recipe.IsPass)
+                continue;
+
+            foreach (var program in programs)
+            {
+                var entry = NormalizeAppListEntry(program);
+                if (entry is not null && !directSeen.Contains(entry))
+                    udpActivePrograms.Add(entry);
+            }
+        }
+
         var recipeGroups = new List<(string Name, IReadOnlyList<string> Steps, List<string> Programs)>();
 
         foreach (var (name, steps, programs) in byRecipe)
@@ -695,12 +819,32 @@ public static class WinwsCommandLine
             if (steps.Count == 0 || programs.Count == 0)
                 continue;
 
-            // Рецепт «Не трогать» (pass) эквивалентен пустому программному щиту:
-            // объединяем с прямыми программами, чтобы не плодить лишний список и профиль.
             if (RecipeCatalog.IsPass(steps))
             {
+                var tcpOnlyPass = new List<string>();
+                var tcpOnlySeen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
                 foreach (var program in programs)
-                    AddDirect(program);
+                {
+                    var entry = NormalizeAppListEntry(program);
+                    if (entry is null || directSeen.Contains(entry))
+                        continue;
+
+                    if (udpActivePrograms.Contains(entry))
+                    {
+                        if (tcpOnlySeen.Add(entry))
+                            tcpOnlyPass.Add(entry);
+                    }
+                    else
+                    {
+                        // Без активного UDP-рецепта «Не трогать» эквивалентно общему прямому щиту.
+                        AddDirect(entry);
+                    }
+                }
+
+                if (tcpOnlyPass.Count > 0)
+                    recipeGroups.Add((name, steps, tcpOnlyPass));
+
                 continue;
             }
 
@@ -718,8 +862,45 @@ public static class WinwsCommandLine
                 recipeGroups.Add((name, steps, cleaned));
         }
 
+        // Объединяем UDP-группы по идентификатору рецепта (например, game-filter с TCP и без TCP
+        // делят один общий UDP-список, а для TCP-части пишется отдельный файл gf-tcp.txt).
+        var udpMerged = new Dictionary<string, (UdpRecipe Recipe, bool WithQuicUpgrade, List<string> Programs, HashSet<string> Seen)>(StringComparer.OrdinalIgnoreCase);
+        var gfTcpPrograms = new List<string>();
+        var gfTcpSeen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        foreach (var (recipe, includeGfTcp, programs, withQuicUpgrade) in byUdpRecipe ?? [])
+        {
+            if (programs.Count == 0)
+                continue;
+
+            if (!udpMerged.TryGetValue(recipe.Id, out var bucket))
+            {
+                bucket = (recipe, withQuicUpgrade, [], new HashSet<string>(StringComparer.OrdinalIgnoreCase));
+                udpMerged[recipe.Id] = bucket;
+            }
+            else if (withQuicUpgrade && !bucket.WithQuicUpgrade)
+            {
+                bucket = (bucket.Recipe, true, bucket.Programs, bucket.Seen);
+                udpMerged[recipe.Id] = bucket;
+            }
+
+            foreach (var program in programs)
+            {
+                var entry = NormalizeAppListEntry(program);
+                if (entry is null || directSeen.Contains(entry))
+                    continue;
+
+                if (bucket.Seen.Add(entry))
+                    bucket.Programs.Add(entry);
+
+                if (recipe.IsGameFilter && includeGfTcp && gfTcpSeen.Add(entry))
+                    gfTcpPrograms.Add(entry);
+            }
+        }
+
         string? directPath = null;
         var profiles = new List<ProcessDesyncProfile>();
+        var udpProfiles = new List<ProcessUdpDesyncProfile>();
 
         try
         {
@@ -751,6 +932,66 @@ public static class WinwsCommandLine
                     AppListPath = Path.GetFullPath(path),
                 });
             }
+
+            if (gfTcpPrograms.Count > 0)
+            {
+                var path = Path.Combine(root, "gf-tcp.txt");
+                NetZapret.Core.AtomicFile.WriteAllText(
+                    path,
+                    string.Join(Environment.NewLine, gfTcpPrograms) + Environment.NewLine);
+
+                udpProfiles.Add(new ProcessUdpDesyncProfile
+                {
+                    RecipeId = "game-filter-tcp",
+                    Name = "Game Filter TCP",
+                    Ports = GameFilter.Ports,
+                    OutRange = "--out-range=-n4",
+                    AppListPath = Path.GetFullPath(path),
+                    IsGameFilterTcp = true,
+                    NeedsWideTcp = true,
+                    RequiredBlobs =
+                    [
+                        new(GameFilter.BlobStun, GameFilter.BlobStunFile),
+                        new(GameFilter.BlobTls, GameFilter.BlobTlsFile),
+                    ],
+                });
+            }
+
+            foreach (var (_, (recipe, withQuicUpgrade, programs, _)) in udpMerged)
+            {
+                if (programs.Count == 0)
+                    continue;
+
+                var path = Path.Combine(root, "udp-" + Sanitize(recipe.Id) + ".txt");
+                NetZapret.Core.AtomicFile.WriteAllText(
+                    path,
+                    string.Join(Environment.NewLine, programs) + Environment.NewLine);
+
+                IReadOnlyList<string> effectiveSteps = recipe.OptionalQuicUpgrade && withQuicUpgrade
+                    ? [.. recipe.Steps, UdpRecipeCatalog.QuicUpgradeStep]
+                    : recipe.Steps;
+
+                // Для UDP-секции game-filter нужен только BlobUdp (TCP-образцы привязаны к gf-tcp.txt,
+                // чтобы при ручном TCP-рецепте не тащить лишние stun2/tls блобы).
+                IReadOnlyList<UdpRecipeBlob> blobs = recipe.IsGameFilter
+                    ? [new(GameFilter.BlobUdp, GameFilter.BlobUdpFile)]
+                    : recipe.RequiredBlobs;
+
+                udpProfiles.Add(new ProcessUdpDesyncProfile
+                {
+                    RecipeId = recipe.Id,
+                    Name = recipe.ShortTitle,
+                    Ports = recipe.Ports,
+                    OutRange = recipe.OutRange,
+                    Payload = recipe.Payload,
+                    Steps = effectiveSteps,
+                    AppListPath = Path.GetFullPath(path),
+                    IsPass = recipe.IsPass,
+                    NeedsWideTcp = false,
+                    NeedsWideUdp = recipe.NeedsWideUdp,
+                    RequiredBlobs = blobs,
+                });
+            }
         }
         catch (IOException)
         {
@@ -761,6 +1002,7 @@ public static class WinwsCommandLine
         {
             DirectAppListPath = directPath,
             Profiles = profiles,
+            UdpProfiles = udpProfiles,
         };
     }
 

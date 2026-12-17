@@ -53,6 +53,7 @@ public static class RulesShare
                 Value = r.Value,
                 Mode = r.Mode,
                 Recipe = r.Recipe,
+                UdpRecipe = r.Mode == RoutingMode.Desync && r.Match == MatchKind.Process ? r.UdpRecipe : null,
                 Server = r.Mode == RoutingMode.Proxy ? r.Server : null,
                 Enabled = r.Enabled,
                 Off = r.Off,
@@ -97,7 +98,8 @@ public static class RulesShare
         || one.Off != other.Off
         || one.Special != other.Special
         || !string.Equals(one.Pin ?? string.Empty, other.Pin ?? string.Empty, StringComparison.OrdinalIgnoreCase)
-        || !string.Equals(one.Recipe ?? string.Empty, other.Recipe ?? string.Empty, StringComparison.OrdinalIgnoreCase);
+        || !string.Equals(one.Recipe ?? string.Empty, other.Recipe ?? string.Empty, StringComparison.OrdinalIgnoreCase)
+        || !string.Equals(one.UdpRecipe ?? string.Empty, other.UdpRecipe ?? string.Empty, StringComparison.OrdinalIgnoreCase);
 
     /// <summary>
     /// Правила на списки, файлов которых здесь нет.
@@ -136,11 +138,20 @@ public static class RulesShare
         var was = before.DescribeMode() + (before.Enabled ? string.Empty : " (выкл.)");
         var now = after.DescribeMode() + (after.Enabled ? string.Empty : " (выкл.)");
 
-        // Тот же маршрут — значит сменился рецепт.
+        // Тот же маршрут — значит сменился рецепт или UDP-рецепт.
         if (was == now)
         {
-            was += $" ({before.Recipe ?? "рецепт пресета"})";
-            now += $" ({after.Recipe ?? "рецепт пресета"})";
+            static string RecipeText(UserRuleEntry entry) =>
+                (entry.Recipe, entry.UdpRecipe) switch
+                {
+                    (not null, not null) => $"{entry.Recipe}, UDP: {entry.UdpRecipe}",
+                    (not null, null) => entry.Recipe,
+                    (null, not null) => $"UDP: {entry.UdpRecipe}",
+                    _ => "рецепт пресета",
+                };
+
+            was += $" ({RecipeText(before)})";
+            now += $" ({RecipeText(after)})";
         }
 
         return $"{NameOf(after)}: {was} → {now}";

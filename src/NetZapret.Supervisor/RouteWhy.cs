@@ -48,12 +48,35 @@ public static class RouteWhy
                 }
                 else if (effective == RoutingMode.Desync)
                 {
+                    var udpRecipe = NetZapret.Zapret.UdpRecipeCatalog.Find(processRule.UdpRecipe);
+                    bool hasUdp = !string.IsNullOrWhiteSpace(processRule.UdpRecipe);
+
                     if (string.IsNullOrWhiteSpace(processRule.Recipe))
-                        lines.Add("десинк:           по секциям пресета (выведена из VPN)");
+                    {
+                        lines.Add(udpRecipe is { IsGameFilter: true }
+                            ? "десинк (TCP):     точечный Game Filter (порты 1024–65535, --applist) + секции пресета"
+                            : "десинк:           по секциям пресета (выведена из VPN)");
+                    }
                     else if (string.Equals(processRule.Recipe.Trim(), "pass", StringComparison.OrdinalIgnoreCase))
-                        lines.Add("десинк:           не трогает эту программу (--applist, рецепт «Не трогать»)");
+                    {
+                        lines.Add(hasUdp && udpRecipe is not { IsPass: true }
+                            ? "десинк (TCP):     не трогает TCP этой программы (--applist, рецепт «Не трогать»)"
+                            : "десинк:           не трогает эту программу (--applist, рецепт «Не трогать»)");
+                    }
                     else
+                    {
                         lines.Add($"десинк:           свой рецепт «{processRule.Recipe}» по процессу (--applist, кроме российских сетей)");
+                    }
+
+                    if (hasUdp)
+                    {
+                        lines.Add(udpRecipe switch
+                        {
+                            { IsPass: true } => "десинк (UDP):     не трогает UDP этой программы (--applist, мимо пресета и Game Filter)",
+                            not null => $"десинк (UDP):     {udpRecipe.Title} (--applist, порты {udpRecipe.Ports})",
+                            null => $"десинк (UDP):     неизвестный рецепт «{processRule.UdpRecipe}» (профиль не создастся)",
+                        });
+                    }
                 }
             }
 

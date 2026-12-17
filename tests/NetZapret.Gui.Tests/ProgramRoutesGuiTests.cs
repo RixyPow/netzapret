@@ -69,6 +69,49 @@ public sealed class ProgramRoutesGuiTests
         });
     }
 
+    [Fact]
+    public void PathWindow_for_program_desync_shows_tcp_and_udp_recipe_controls()
+    {
+        Sta.Run(() =>
+        {
+            var window = new PathWindow(
+                title: "Helldivers2.exe",
+                current: PathPick.Desync,
+                pool: null,
+                defaultLabel: null,
+                canRecipe: true,
+                desyncNote: "TCP: по секциям пресета",
+                pools: null,
+                probe: null,
+                specials: null,
+                program: new PathProgramOptions
+                {
+                    Program = "Helldivers2.exe",
+                    HybridMode = true,
+                    CaptureSitesOnly = true,
+                    UdpRecipe = "game-filter",
+                });
+
+            try
+            {
+                window.ApplyTemplate();
+
+                Assert.Equal("game-filter", window.UdpRecipe);
+
+                var texts = CollectTexts(window);
+                Assert.Contains(texts, t => t.Contains("Рецепт TCP", StringComparison.Ordinal));
+                Assert.Contains(texts, t => t.Contains("UDP и игры: Game Filter", StringComparison.Ordinal));
+                Assert.Contains(texts, t => t.Contains("Game Filter (игры TCP + UDP)", StringComparison.Ordinal));
+                // При выбранном game-filter перехват 1024-65535 расширяется сам — предупреждения про «Только сайты» нет.
+                Assert.DoesNotContain(texts, t => t.Contains("Только сайты", StringComparison.Ordinal));
+            }
+            finally
+            {
+                window.Close();
+            }
+        });
+    }
+
     private static List<string> CollectTexts(DependencyObject root)
     {
         var result = new List<string>();

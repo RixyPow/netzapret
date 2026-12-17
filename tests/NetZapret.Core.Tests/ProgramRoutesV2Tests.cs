@@ -410,4 +410,300 @@ public sealed class ProgramRoutesV2Tests : IDisposable
         Assert.Contains(checks, c => c.Level == DoctorLevel.Warn && c.Text.Contains("--ctrack-disable", StringComparison.Ordinal));
         Assert.Contains(checks, c => c.Level == DoctorLevel.Warn && c.Text.Contains("Только сайты", StringComparison.Ordinal));
     }
+
+    [Fact]
+    public void UdpRecipe_roundtrips_in_user_rules_share_and_route_bundles()
+    {
+        var rulesPath = FileIn("rules.user.yaml");
+        var settingsPath = FileIn("netzapret.json");
+        var bundlePath = FileIn("game-bundle.yaml");
+
+        var rules = UserRulesFile.Load(rulesPath);
+        rules.Set(MatchKind.Process, "Helldivers2.exe", RoutingMode.Desync, recipe: "tls-multisplit-sni", udpRecipe: "game-filter");
+        rules.Set(MatchKind.Domain, "*.example.org", RoutingMode.Desync, recipe: "tls-multisplit-sni", udpRecipe: "game-filter");
+        rules.Save();
+
+        var reloaded = UserRulesFile.Load(rulesPath);
+        var proc = Assert.Single(reloaded.Entries, e => e.Match == MatchKind.Process);
+        Assert.Equal("game-filter", proc.UdpRecipe);
+        Assert.Equal("tls-multisplit-sni", proc.Recipe);
+
+        // На доменных правилах udp_recipe не хранится.
+        var dom = Assert.Single(reloaded.Entries, e => e.Match == MatchKind.Domain);
+        Assert.Null(dom.UdpRecipe);
+
+        // RulesShare видит смену только UdpRecipe.
+        var modified = reloaded.Entries.Select(e =>
+            e.Match == MatchKind.Process ? e with { UdpRecipe = "game-udp-stun" } : e).ToList();
+        var diff = RulesShare.Compare(reloaded.Entries, modified);
+        var change = Assert.Single(diff.Changed);
+        Assert.Contains("game-filter", RulesShare.Describe(change.Before, change.After), StringComparison.Ordinal);
+        Assert.Contains("game-udp-stun", RulesShare.Describe(change.Before, change.After), StringComparison.Ordinal);
+
+        // RouteBundles экспортирует, читает и применяет udp_recipe.
+        var settings = AppSettings.Fresh;
+        settings.Save(settingsPath);
+        var bundle = RouteBundles.Export([(MatchKind.Process, "Helldivers2.exe")], folder: null, reloaded, settings, _dir);
+        Assert.Equal("game-filter", Assert.Single(bundle.Routes).UdpRecipe);
+
+        RouteBundles.Write(bundle, bundlePath);
+        var readBack = RouteBundles.Read(bundlePath);
+        Assert.Equal("game-filter", Assert.Single(readBack.Routes).UdpRecipe);
+
+        var targetRulesPath = FileIn("rules.target.yaml");
+        var targetSettingsPath = FileIn("settings.target.json");
+        AppSettings.Fresh.Save(targetSettingsPath);
+        var plan = RouteBundles.Plan(readBack, UserRulesFile.Load(targetRulesPath), AppSettings.Fresh, _dir);
+        Assert.Equal(RouteImportAction.Add, Assert.Single(plan.Steps).Action);
+
+        RouteBundles.Apply(plan, targetRulesPath, targetSettingsPath, _dir, backupFolder: FileIn("backup"));
+        var imported = Assert.Single(UserRulesFile.Load(targetRulesPath).Entries, e => e.Match == MatchKind.Process);
+        Assert.Equal("game-filter", imported.UdpRecipe);
+        Assert.Equal("tls-multisplit-sni", imported.Recipe);
+
+        // Смена режима на Direct очищает udp_recipe.
+        reloaded.Set(MatchKind.Process, "Helldivers2.exe", RoutingMode.Direct);
+        reloaded.Save();
+        var afterDirect = Assert.Single(UserRulesFile.Load(rulesPath).Entries, e => e.Match == MatchKind.Process);
+        Assert.Null(afterDirect.UdpRecipe);
+        Assert.Null(afterDirect.Recipe);
+    }
+
+    [Fact]
+    public void WinwsCommandLine_builds_targeted_game_filter_widens_ports_and_deduplicates_blobs()
+    {
+        var preset = new ZapretPreset
+        {
+            Name = "NarrowPreset",
+            FilePath = FileIn("narrow.txt"),
+            GlobalArguments =
+            [
+                "--lua-init=@lua/zapret-lib.lua",
+                "--wf-tcp-out=80,443",
+                "--wf-udp-out=443",
+                "--name=FirstSection",
+                "--filter-tcp=443",
+                "--hostlist=lists/zapret-moe.txt",
+                "--lua-desync=multisplit:pos=1",
+            ],
+            Sections =
+            [
+                new ZapretSection
+                {
+                    Name = "YouTube",
+                    HostListPaths = ["lists/youtube.txt"],
+                    InlineDomains = [],
+                    IpSetPaths = [],
+                    DesyncRecipes = ["multisplit:pos=1"],
+                    RawArguments =
+                    [
+                        "--name=YouTube",
+                        "--filter-tcp=443",
+                        "--hostlist=lists/youtube.txt",
+                        "--lua-desync=multisplit:pos=1",
+                    ],
+                },
+            ],
+        };
+
+        var gfRecipe = UdpRecipeCatalog.Find(UdpRecipeCatalog.GameFilterId)!;
+        var appDir = Path.Combine(_dir, "apps-gf");
+        var processConfig = WinwsCommandLine.WriteProcessLists(
+            directPrograms: [],
+            byRecipe: [("split-sni", ["multisplit:pos=1,midsld"], ["GameB.exe"])],
+            directory: appDir,
+            byUdpRecipe:
+            [
+                (gfRecipe, IncludeGameFilterTcp: true, ["GameA.exe"], WithQuicUpgrade: false),
+                (gfRecipe, IncludeGameFilterTcp: false, ["GameB.exe"], WithQuicUpgrade: false),
+            ]);
+
+        // gf-tcp.txt — только GameA.exe (у GameB свой TCP-рецепт), udp-game-filter.txt — обе игры.
+        var gfTcpProfile = Assert.Single(processConfig.UdpProfiles, p => p.IsGameFilterTcp);
+        var gfUdpProfile = Assert.Single(processConfig.UdpProfiles, p => !p.IsGameFilterTcp && p.RecipeId == UdpRecipeCatalog.GameFilterId);
+        Assert.Equal(["GameA.exe"], File.ReadAllLines(gfTcpProfile.AppListPath));
+        Assert.Equal(["GameA.exe", "GameB.exe"], File.ReadAllLines(gfUdpProfile.AppListPath));
+
+        // Даже при узком перехвате CaptureWidth.Sites порты 1024-65535 расширяются автоматически.
+        var args = WinwsCommandLine.Build(
+            preset,
+            gameFilter: false,
+            capture: CaptureWidth.Sites,
+            processDesync: processConfig);
+
+        Assert.Contains(args, a => a.StartsWith("--wf-tcp-out=", StringComparison.Ordinal) && GameFilter.Covers(a["--wf-tcp-out=".Length..]));
+        Assert.Contains(args, a => a.StartsWith("--wf-udp-out=", StringComparison.Ordinal) && GameFilter.Covers(a["--wf-udp-out=".Length..]));
+        Assert.Contains("--name=NetZapret: программа (Game Filter TCP)", args);
+        Assert.Contains("--name=NetZapret: программа (Game Filter)", args);
+        Assert.Contains("--filter-tcp=1024-65535", args);
+        Assert.Contains("--filter-udp=1024-65535", args);
+        Assert.Contains("--ipset-exclude=lists/ipset-exclude.txt", args);
+        Assert.Contains("--ipset-exclude=lists/ipset-ru.txt", args);
+
+        // zapret-antidpi.lua добавляется строго ПОСЛЕ уже имеющегося zapret-lib.lua.
+        int libIdx = args.ToList().FindIndex(a => a.EndsWith("zapret-lib.lua", StringComparison.OrdinalIgnoreCase));
+        int antidpiIdx = args.ToList().FindIndex(a => a.EndsWith("zapret-antidpi.lua", StringComparison.OrdinalIgnoreCase));
+        Assert.True(libIdx >= 0 && antidpiIdx > libIdx);
+
+        // При совмещении с глобальным GameFilter ни один --blob= не дублируется.
+        var combined = WinwsCommandLine.Build(
+            preset,
+            gameFilter: true,
+            capture: CaptureWidth.Sites,
+            processDesync: processConfig);
+
+        Assert.Single(combined, a => a.StartsWith("--blob=nz_game_stun:", StringComparison.OrdinalIgnoreCase));
+        Assert.Single(combined, a => a.StartsWith("--blob=nz_game_tls:", StringComparison.OrdinalIgnoreCase));
+        Assert.Single(combined, a => a.StartsWith("--blob=nz_game_udp:", StringComparison.OrdinalIgnoreCase));
+        Assert.Single(combined, a => a.EndsWith("zapret-antidpi.lua", StringComparison.OrdinalIgnoreCase));
+
+        // WinwsOptimizer сохраняет все нужные блобы и программные профили.
+        var optArgs = combined.ToList();
+        WinwsOptimizer.Apply(optArgs, zapretRoot: null);
+        Assert.Contains(optArgs, a => a.StartsWith("--blob=nz_game_udp:", StringComparison.OrdinalIgnoreCase));
+        Assert.Contains("--name=NetZapret: программа (Game Filter TCP)", optArgs);
+        Assert.Contains("--name=NetZapret: программа (Game Filter)", optArgs);
+    }
+
+    [Fact]
+    public void WinwsCommandLine_builds_udp_pass_shield_all_recipes_and_tcp_pass_with_active_udp()
+    {
+        var preset = new ZapretPreset
+        {
+            Name = "FullPreset",
+            FilePath = FileIn("full.txt"),
+            GlobalArguments =
+            [
+                "--lua-init=@lua/zapret-lib.lua",
+                "--lua-init=@lua/zapret-antidpi.lua",
+                "--lua-init=@lua/nz-quic-upgrade.lua",
+                "--wf-tcp-out=80,443",
+                "--wf-udp-out=443",
+                "--name=First",
+                "--filter-tcp=443",
+                "--hostlist=lists/zapret-moe.txt",
+                "--lua-desync=multisplit:pos=1",
+            ],
+            Sections =
+            [
+                new ZapretSection
+                {
+                    Name = "Discord",
+                    HostListPaths = ["lists/discord.txt"],
+                    InlineDomains = [],
+                    IpSetPaths = [],
+                    DesyncRecipes = ["multisplit:pos=1"],
+                    RawArguments =
+                    [
+                        "--name=Discord",
+                        "--filter-tcp=443",
+                        "--hostlist=lists/discord.txt",
+                        "--lua-desync=multisplit:pos=1",
+                    ],
+                },
+            ],
+        };
+
+        var appDir = Path.Combine(_dir, "apps-all-udp");
+        var processConfig = WinwsCommandLine.WriteProcessLists(
+            directPrograms: ["DirectApp.exe"],
+            byRecipe:
+            [
+                // TcpPassGame имеет активный UDP-рецепт — нельзя склеивать в direct.txt!
+                // PlainPassApp не имеет UDP-рецепта — склеивается в direct.txt.
+                ("pass", ["pass"], ["TcpPassGame.exe", "PlainPassApp.exe"]),
+            ],
+            directory: appDir,
+            byUdpRecipe:
+            [
+                (UdpRecipeCatalog.Find("game-udp-fake")!, false, ["TcpPassGame.exe"], false),
+                (UdpRecipeCatalog.Find("game-udp-stun")!, false, ["VoiceApp.exe"], false),
+                (UdpRecipeCatalog.Find("udp-udplen")!, false, ["LenGame.exe"], false),
+                (UdpRecipeCatalog.Find("udp-quic")!, false, ["BrowserApp.exe"], UdpRecipeCatalog.HasQuicUpgrade(preset)),
+                (UdpRecipeCatalog.Find(UdpRecipeCatalog.PassId)!, false, ["NoUdpApp.exe"], false),
+            ]);
+
+        var directLines = File.ReadAllLines(processConfig.DirectAppListPath!);
+        Assert.Contains("DirectApp.exe", directLines);
+        Assert.Contains("PlainPassApp.exe", directLines);
+        Assert.DoesNotContain("TcpPassGame.exe", directLines);
+
+        // TcpPassGame остался отдельным TCP-щитом.
+        var tcpPassProfile = Assert.Single(processConfig.Profiles);
+        Assert.Equal(["TcpPassGame.exe"], File.ReadAllLines(tcpPassProfile.AppListPath));
+
+        var excludePath = FileIn("exclude.txt");
+        File.WriteAllText(excludePath, "bank.ru\n");
+
+        var args = WinwsCommandLine.Build(preset, excludeList: excludePath, processDesync: processConfig).ToList();
+
+        // Порядок щитов: прямой → TCP pass → UDP pass → доменный щит.
+        int directAt = args.IndexOf("--filter-applist=nz_app_direct");
+        int tcpPassAt = args.IndexOf("--filter-applist=nz_app_p0");
+        int udpPassAt = args.IndexOf("--filter-applist=nz_app_up0");
+        int domainShieldAt = args.IndexOf("--name=NetZapret: не трогать");
+
+        Assert.True(directAt > 0 && directAt < tcpPassAt && tcpPassAt < udpPassAt && udpPassAt < domainShieldAt);
+
+        // TCP pass имеет --filter-tcp=*, UDP pass имеет --filter-udp=* (без --lua-desync).
+        Assert.Equal("--filter-tcp=*", args[tcpPassAt - 1]);
+        Assert.Equal("--filter-udp=*", args[udpPassAt - 1]);
+
+        // QUIC получил quic_upgrade (модуль есть в пресете) и нужный blob.
+        Assert.Contains("--blob=nz_prog_quic:@bin/quic_initial_www_google_com.bin", args);
+        Assert.Contains("--payload=quic_initial", args);
+        Assert.Contains("--lua-desync=quic_upgrade", args);
+        Assert.Contains("--lua-desync=udplen:increment=2:min=64", args);
+        Assert.Contains("--lua-desync=fake:blob=nz_game_stun:repeats=6:payload=all", args);
+        Assert.Contains("--lua-desync=fake:blob=nz_game_udp:repeats=10:payload=all", args);
+
+        // --wf-udp-out расширен до 1024-65535, а --wf-tcp-out остался 80,443 (game-filter TCP не включался).
+        Assert.Contains(args, a => a.StartsWith("--wf-udp-out=", StringComparison.Ordinal) && GameFilter.Covers(a["--wf-udp-out=".Length..]));
+        Assert.Contains("--wf-tcp-out=80,443", args);
+
+        // Сериализация/чтение ProcessDesyncLists сохраняет все UdpProfiles.
+        var jsonPath = FileIn("desync-apps.json");
+        ProcessDesyncLists.Write(processConfig, jsonPath);
+        var loaded = ProcessDesyncLists.Read(jsonPath);
+        Assert.Equal(processConfig.UdpProfiles.Count, loaded.UdpProfiles.Count);
+    }
+
+    [Fact]
+    public void Doctor_checks_udp_recipes_wf_raw_unknown_id_and_sites_capture_exemption()
+    {
+        var settings = new AppSettings
+        {
+            Mode = OperatingMode.Selective,
+            DesyncEnabled = true,
+            TunnelEnabled = true,
+            Capture = CaptureWidth.Sites,
+        };
+
+        var ruleSet = new RuleSet
+        {
+            Operating = OperatingMode.Selective,
+            DefaultMode = RoutingMode.Desync,
+            Rules =
+            [
+                new RoutingRule { Match = MatchKind.Process, Value = "GameGF.exe", Mode = RoutingMode.Desync, Recipe = "tls-multisplit-sni", UdpRecipe = "game-filter", Source = RuleSource.User },
+                new RoutingRule { Match = MatchKind.Process, Value = "BrokenGame.exe", Mode = RoutingMode.Desync, UdpRecipe = "no-such-udp", Source = RuleSource.User },
+            ],
+        };
+
+        var rawPreset = new ZapretPreset
+        {
+            Name = "RawFilterPreset",
+            FilePath = FileIn("raw.txt"),
+            GlobalArguments = ["--wf-raw=outbound and tcp", "--ctrack-disable=1"],
+            Sections = [],
+        };
+
+        var checks = Doctor.CheckProcessRules(settings, ruleSet, rawPreset);
+
+        Assert.Contains(checks, c => c.Level == DoctorLevel.Warn && c.Text.Contains("--ctrack-disable", StringComparison.Ordinal));
+        Assert.Contains(checks, c => c.Level == DoctorLevel.Warn && c.Text.Contains("--wf-raw=", StringComparison.Ordinal));
+        Assert.Contains(checks, c => c.Level == DoctorLevel.Warn && c.Text.Contains("no-such-udp", StringComparison.Ordinal));
+        // GameGF.exe с game-filter сам расширяет порты — ложной жалобы про «Только сайты» быть не должно.
+        Assert.DoesNotContain(checks, c => c.Text.Contains("Только сайты", StringComparison.Ordinal));
+    }
 }

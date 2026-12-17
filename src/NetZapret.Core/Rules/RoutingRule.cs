@@ -43,6 +43,13 @@ public sealed class RoutingRule
     public string? Recipe { get; init; }
 
     /// <summary>
+    /// UDP- или игровой рецепт десинка для правила программы (<see cref="MatchKind.Process"/>
+    /// при <see cref="RoutingMode.Desync"/>), например <c>game-filter</c>, <c>game-udp-fake</c>
+    /// или <c>pass</c>. Игнорируется для прочих типов правил и режимов.
+    /// </summary>
+    public string? UdpRecipe { get; init; }
+
+    /// <summary>
     /// Индекс в исходном списке — для диагностики. Проставляется при загрузке
     /// конфига и перезаписывается в <see cref="RuleEngine.Build"/>, чтобы номера
     /// в логе всегда соответствовали порядку строк в файле.

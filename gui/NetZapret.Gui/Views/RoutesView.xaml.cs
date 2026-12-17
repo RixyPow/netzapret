@@ -90,6 +90,9 @@ public sealed record PartRow : INotifyPropertyChanged
     /// <summary>Имя выбранного рецепта — для поиска; <c>null</c> — своего рецепта нет.</summary>
     public string? Recipe { get; init; }
 
+    /// <summary>Выбранный UDP- или игровой рецепт программы; <c>null</c> — по пресету.</summary>
+    public string? UdpRecipe { get; init; }
+
     /// <summary>
     /// Куда идёт часть, одним словом — для шапки папки.
     /// </summary>
@@ -401,7 +404,7 @@ public sealed record ServiceRow(string Name, IReadOnlyList<PartRow> Parts) : INo
             .Concat(Parts.Select(p => string.Join('',
                 p.Key, p.Title, p.Detail, p.Mode, p.ModeTip ?? string.Empty, p.Choice, p.Applied, p.HasPin, p.CanRoute, p.CanPin, p.Movable, p.Own, p.Explicit, p.DefaultLabel ?? string.Empty,
                 p.ListPath ?? string.Empty, p.Folder ?? string.Empty, p.HomeFolder ?? string.Empty, p.Probe ?? string.Empty,
-                p.Recipe ?? string.Empty, p.PoolId ?? string.Empty, p.Special, p.SpecialPin ?? string.Empty, p.SpecialNames,
+                p.Recipe ?? string.Empty, p.UdpRecipe ?? string.Empty, p.PoolId ?? string.Empty, p.Special, p.SpecialPin ?? string.Empty, p.SpecialNames,
                 (p.Color as SolidColorBrush)?.Color.ToString() ?? string.Empty, p.Letter))));
 
     /// <summary>
@@ -1419,13 +1422,48 @@ public partial class RoutesView : UserControl
                 _ => ("Accent", 2),
             };
 
-            var (mode, tip) = entry.Off
-                ? ("выключено — правило не действует", (string?)null)
-                : entry.Mode == RoutingMode.Desync && !string.IsNullOrWhiteSpace(entry.Recipe)
-                    ? RecipeLabel(entry.Recipe)
-                    : entry.Mode == RoutingMode.Desync
-                        ? ("десинк — по пресету", (string?)null)
-                        : (Describe(entry.Mode), (string?)null);
+            var udpInfo = !entry.Off && entry.Mode == RoutingMode.Desync
+                ? UdpRecipeCatalog.Find(entry.UdpRecipe)
+                : null;
+            bool hasUdpText = !entry.Off && entry.Mode == RoutingMode.Desync && !string.IsNullOrWhiteSpace(entry.UdpRecipe);
+
+            string mode;
+            string? tip;
+
+            if (entry.Off)
+            {
+                (mode, tip) = ("выключено — правило не действует", null);
+            }
+            else if (entry.Mode == RoutingMode.Desync)
+            {
+                bool hasTcp = !string.IsNullOrWhiteSpace(entry.Recipe);
+                var (tcpLabel, tcpTip) = hasTcp ? RecipeLabel(entry.Recipe!) : ("десинк — по пресету", null);
+                var udpShort = udpInfo?.ShortTitle ?? entry.UdpRecipe?.Trim();
+                var udpTip = udpInfo is not null
+                    ? $"UDP и игры: {udpInfo.Title}\n{udpInfo.What}"
+                    : hasUdpText
+                        ? $"UDP-рецепт «{entry.UdpRecipe}» не найден в каталоге."
+                        : null;
+
+                if (hasTcp && hasUdpText)
+                {
+                    mode = $"{tcpLabel} · {udpShort}";
+                    tip = tcpTip is null ? udpTip : tcpTip + "\n\n" + udpTip;
+                }
+                else if (hasUdpText)
+                {
+                    mode = $"десинк: {udpShort}";
+                    tip = udpTip;
+                }
+                else
+                {
+                    (mode, tip) = (tcpLabel, tcpTip);
+                }
+            }
+            else
+            {
+                (mode, tip) = (Describe(entry.Mode), null);
+            }
 
             string detail;
             if (entry.Off)
@@ -1438,9 +1476,20 @@ public partial class RoutesView : UserControl
             }
             else if (entry.Mode == RoutingMode.Desync)
             {
-                detail = string.IsNullOrWhiteSpace(entry.Recipe)
-                    ? "программа · десинк по секциям пресета (мимо VPN)"
-                    : "программа · свой рецепт по процессу (--applist)";
+                bool hasTcp = !string.IsNullOrWhiteSpace(entry.Recipe);
+                detail = (hasTcp, hasUdpText) switch
+                {
+                    (true, true) => "программа · свои рецепты TCP и UDP (--applist)",
+                    (false, true) => udpInfo switch
+                    {
+                        { IsGameFilter: true } => "программа · точечный Game Filter (--applist)",
+                        { IsPass: true } => "программа · UDP не трогать (--applist)",
+                        not null => "программа · игровой UDP-рецепт (--applist)",
+                        null => "программа · неизвестный UDP-рецепт",
+                    },
+                    (true, false) => "программа · свой рецепт по процессу (--applist)",
+                    (false, false) => "программа · десинк по секциям пресета (мимо VPN)",
+                };
             }
             else if (settings.Mode == OperatingMode.Selective)
             {
@@ -1467,7 +1516,8 @@ public partial class RoutesView : UserControl
                 Detail = detail,
                 Mode = mode,
                 ModeTip = tip,
-                Recipe = tip is null ? null : entry.Recipe,
+                Recipe = !entry.Off && entry.Mode == RoutingMode.Desync ? entry.Recipe : null,
+                UdpRecipe = !entry.Off && entry.Mode == RoutingMode.Desync ? entry.UdpRecipe : null,
                 Color = (Brush)Application.Current.FindResource(color),
                 Choice = choice,
                 Applied = choice,
@@ -2218,7 +2268,9 @@ public partial class RoutesView : UserControl
         || part.Title.Contains(needle, StringComparison.OrdinalIgnoreCase)
         || part.Detail.Contains(needle, StringComparison.OrdinalIgnoreCase)
         || (part.Example?.Contains(needle, StringComparison.OrdinalIgnoreCase) ?? false)
-        || (part.Recipe?.Contains(needle, StringComparison.OrdinalIgnoreCase) ?? false);
+        || (part.Recipe?.Contains(needle, StringComparison.OrdinalIgnoreCase) ?? false)
+        || (part.UdpRecipe?.Contains(needle, StringComparison.OrdinalIgnoreCase) ?? false)
+        || (UdpRecipeCatalog.Find(part.UdpRecipe)?.Title.Contains(needle, StringComparison.OrdinalIgnoreCase) ?? false);
 
     /// <summary>
     /// Предлагает своему домену завести файл списка.
@@ -2980,6 +3032,7 @@ public partial class RoutesView : UserControl
                     AutoFill = ProgramRoutes.IsAutoFillEnabled(currentSettings, programName),
                     DomainCount = ProgramRoutes.Entries(ProgramRoutes.DomainsPath(programName)).Count,
                     AddressCount = ProgramRoutes.Entries(ProgramRoutes.AddressesPath(programName)).Count,
+                    UdpRecipe = row.UdpRecipe,
                     OnAutoFillChanged = on =>
                     {
                         try
@@ -2997,10 +3050,12 @@ public partial class RoutesView : UserControl
                 };
             }
 
-            var desyncNote = row.Applied == 1
-                ? row.Mode
-                : isProgram
-                    ? "По секциям пресета; свой рецепт — кнопкой «Рецепт…»."
+            var desyncNote = isProgram
+                ? row.Applied == 1 && !string.IsNullOrWhiteSpace(row.Recipe)
+                    ? FormatProgramTcpNote(RecipeLabel(row.Recipe).Mode)
+                    : "TCP: по секциям пресета"
+                : row.Applied == 1
+                    ? row.Mode
                     : canRecipe
                         ? "Чинит пресет; свой рецепт — кнопкой «Рецепт…», когда десинк выбран."
                         : "Чинят секции пресета по адресам — своего рецепта у адресов нет.";
@@ -3051,12 +3106,23 @@ public partial class RoutesView : UserControl
                     break;
 
                 case PathPick.Desync when window.RecipeWanted && (isProgram || row.Probe is { Length: > 0 }):
-                    AskLater(row.Key, value, isProgram ? string.Empty : row.Probe!, match, RoutingMode.Desync);
+                    AskLater(row.Key, value, isProgram ? string.Empty : row.Probe!, match, RoutingMode.Desync,
+                        udpRecipe: isProgram ? window.UdpRecipe : null);
                     break;
 
                 // Рецепт нашёл автоподбор окна — пишется в правило самого маршрута.
                 case PathPick.Desync when window.FoundRecipe is { } found:
                     Write(row.Key, value, match, RoutingMode.Desync, recipe: found);
+                    break;
+
+                case PathPick.Desync when isProgram:
+                    if (row.Applied != 1
+                        || !string.Equals(row.UdpRecipe ?? string.Empty, window.UdpRecipe ?? string.Empty, StringComparison.OrdinalIgnoreCase))
+                    {
+                        Write(row.Key, value, match, RoutingMode.Desync,
+                            recipe: row.Applied == 1 ? row.Recipe : null,
+                            udpRecipe: window.UdpRecipe);
+                    }
                     break;
 
                 case PathPick.Desync:
@@ -3403,7 +3469,8 @@ public partial class RoutesView : UserControl
         string list,
         string example,
         MatchKind match,
-        RoutingMode mode)
+        RoutingMode mode,
+        string? udpRecipe = null)
     {
         if (_asking)
             return;
@@ -3423,7 +3490,7 @@ public partial class RoutesView : UserControl
                     return;
                 }
 
-                Write(key, list, match, mode, recipe);
+                Write(key, list, match, mode, recipe, udpRecipe: udpRecipe);
             }
             finally
             {
@@ -3432,7 +3499,7 @@ public partial class RoutesView : UserControl
         }), DispatcherPriority.Background);
     }
 
-    private void Write(string key, string list, MatchKind match, RoutingMode mode, string? recipe, string? server = null)
+    private void Write(string key, string list, MatchKind match, RoutingMode mode, string? recipe, string? server = null, string? udpRecipe = null)
     {
         var parts = key.Split('|', 2);
 
@@ -3444,7 +3511,7 @@ public partial class RoutesView : UserControl
             var within = ServiceCatalog.All.SelectMany(s => s.Parts)
                 .FirstOrDefault(p => string.Equals(p.List, parts[1], StringComparison.OrdinalIgnoreCase))?.Within;
 
-            file.Set(match, parts[1], mode, recipe, before: within, server: server);
+            file.Set(match, parts[1], mode, recipe, before: within, server: server, udpRecipe: udpRecipe);
             file.Save();
 
             // Перечитываем сразу: подпись слева и сводка папки считаются при
@@ -3454,9 +3521,14 @@ public partial class RoutesView : UserControl
             Reload();
 
             var pool = ServerPools.Find(_pools ?? [], ServerPools.IdOf(server));
+            var udpTitle = UdpRecipeCatalog.Find(udpRecipe)?.ShortTitle ?? udpRecipe;
 
             Status.Text = pool is not null
                 ? $"Записано: {parts[1]} → через VPN, пул «{pool.Name}». Применится при следующем запуске движков."
+                : !string.IsNullOrEmpty(recipe) && !string.IsNullOrEmpty(udpTitle)
+                ? $"Записано: {parts[1]} → десинк (TCP: «{recipe}», UDP: «{udpTitle}»). Применится при следующем запуске движков."
+                : !string.IsNullOrEmpty(udpTitle)
+                ? $"Записано: {parts[1]} → десинк ({udpTitle}). Применится при следующем запуске движков."
                 : string.IsNullOrEmpty(recipe)
                 ? $"Записано: {parts[1]} → {Describe(mode)}. Применится при следующем запуске движков."
                 : $"Записано: {parts[1]} → десинк рецептом «{recipe}». "
@@ -3674,6 +3746,11 @@ public partial class RoutesView : UserControl
 
         return ("десинк: " + Technique(found.Steps), tip + ":\n" + string.Join("\n", found.Steps));
     }
+
+    private static string FormatProgramTcpNote(string recipeMode) =>
+        recipeMode.StartsWith("десинк: ", StringComparison.OrdinalIgnoreCase)
+            ? "TCP: " + recipeMode["десинк: ".Length..]
+            : "TCP: " + recipeMode;
 
     /// <summary>Свой рецепт части каталога, если он действует; иначе <c>null</c>.</summary>
     private string? ChosenRecipe(ServiceRouting.PartStatus part) =>

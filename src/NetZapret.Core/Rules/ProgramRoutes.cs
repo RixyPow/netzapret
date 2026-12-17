@@ -142,7 +142,8 @@ public static class ProgramRoutes
         RoutingMode mode = RoutingMode.Direct,
         string? recipe = null,
         string? server = null,
-        string? root = null)
+        string? root = null,
+        string? udpRecipe = null)
     {
         if (Normalize(program) is not { } normalized)
             return false;
@@ -155,7 +156,7 @@ public static class ProgramRoutes
         if (off)
             rules.SetOff(MatchKind.Process, normalized);
         else
-            rules.Set(MatchKind.Process, normalized, mode, recipe: recipe, server: server);
+            rules.Set(MatchKind.Process, normalized, mode, recipe: recipe, server: server, udpRecipe: udpRecipe);
 
         int idx = IndexOfProcess(rules, normalized);
         if (idx > 0)

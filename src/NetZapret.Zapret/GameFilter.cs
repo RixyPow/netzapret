@@ -59,53 +59,126 @@ public static class GameFilter
     // Свои имена образцов, с приставкой: пресет мог объявить stun2 или
     // tls_max под теми же именами, а два объявления одного имени движок
     // не обязан переносить молча.
-    private const string BlobStun = "nz_game_stun";
-    private const string BlobTls = "nz_game_tls";
-    private const string BlobUdp = "nz_game_udp";
+    internal const string BlobStun = "nz_game_stun";
+    internal const string BlobTls = "nz_game_tls";
+    internal const string BlobUdp = "nz_game_udp";
+
+    internal const string BlobStunFile = "@bin/stun2.bin";
+    internal const string BlobTlsFile = "@bin/tls_clienthello_www_sferum_ru.bin";
+    internal const string BlobUdpFile = "@bin/ACTIVE_GAME_UDP.bin";
 
     // Приветствие — www.sferum.ru, как у Flowseal с 1.10.4 (20.10): там
     // стандартная подделка TLS в ALT11, ALT12, EXP и в секциях game filter
     // сменена с max.ru на sferum, причина в выпуске не названа. Файл
     // приезжает из установки Zapret GUI вместе с прежним. Помогает ли
     // смена играм, не замерено — как и сам game filter.
-    private static readonly string[] Globals =
+    internal static readonly IReadOnlyList<UdpRecipeBlob> AllBlobs =
     [
-        $"--blob={BlobStun}:@bin/stun2.bin",
-        $"--blob={BlobTls}:@bin/tls_clienthello_www_sferum_ru.bin",
-        $"--blob={BlobUdp}:@bin/ACTIVE_GAME_UDP.bin",
+        new(BlobStun, BlobStunFile),
+        new(BlobTls, BlobTlsFile),
+        new(BlobUdp, BlobUdpFile),
     ];
 
-    /// <summary>Модули, в которых объявлены fake и multisplit.</summary>
+    /// <summary>
+    /// TCP-ступени Game Filter (Flowseal ALT11 2.0.0) — общие для глобального
+    /// <see cref="Apply"/> и точечного игрового профиля отдельной программы (<c>--filter-applist</c>).
+    /// </summary>
+    internal static readonly IReadOnlyList<string> TcpSteps =
+    [
+        "--payload=tls_client_hello",
+        $"--lua-desync=fake:blob={BlobStun}:tcp_ts=-600000:repeats=8",
+        $"--lua-desync=fake:blob={BlobTls}:tcp_ts=-600000:repeats=8",
+        $"--lua-desync=multisplit:pos=1:seqovl=661:seqovl_pattern={BlobTls}",
+        "--payload=http_req",
+        $"--lua-desync=fake:blob={BlobTls}:tcp_ts=-600000:repeats=8",
+        $"--lua-desync=multisplit:pos=1:seqovl=661:seqovl_pattern={BlobTls}",
+        "--payload=unknown",
+        $"--lua-desync=fake:blob={BlobStun}:tcp_ts=-600000:repeats=8:payload=all",
+        $"--lua-desync=fake:blob={BlobTls}:tcp_ts=-600000:repeats=8:payload=all",
+        $"--lua-desync=multisplit:pos=1:seqovl=661:seqovl_pattern={BlobTls}:payload=all",
+    ];
+
+    /// <summary>Модули, в которых объявлены fake, multisplit и udplen.</summary>
     private static readonly string[] Modules = ["zapret-lib.lua", "zapret-antidpi.lua"];
 
-    /// <summary>Дописывает game filter к готовой строке запуска.</summary>
-    public static void Apply(List<string> arguments)
+    /// <summary>
+    /// Гарантирует, что нужные Lua-модули и образцы <c>--blob=</c> объявлены в глобальной части
+    /// командной строки без дублей (при совмещении глобального и программного Game Filter).
+    /// </summary>
+    internal static void EnsureModulesAndBlobs(List<string> arguments, IEnumerable<UdpRecipeBlob> blobs)
     {
-        // Глобальные ключи от места в строке не зависят (WinwsCommandLine.SplitGlobals),
-        // поэтому идут в самое начало — там их не перепутать с ключами профиля.
-        var head = new List<string>();
+        var missingModules = new List<string>();
 
         foreach (var module in Modules)
         {
             if (!arguments.Any(a => a.StartsWith("--lua-init=", StringComparison.OrdinalIgnoreCase)
                     && a.EndsWith(module, StringComparison.OrdinalIgnoreCase)))
             {
-                head.Add($"--lua-init=@lua/{module}");
+                missingModules.Add($"--lua-init=@lua/{module}");
             }
         }
 
-        head.AddRange(Globals);
+        if (missingModules.Count > 0)
+        {
+            // Вставляем сразу после последнего --lua-init=, чтобы zapret-antidpi.lua
+            // всегда грузился после уже подключённого в пресете zapret-lib.lua.
+            int lastLua = arguments.FindLastIndex(a => a.StartsWith("--lua-init=", StringComparison.OrdinalIgnoreCase));
+            arguments.InsertRange(lastLua >= 0 ? lastLua + 1 : 0, missingModules);
+        }
+
+        var missingBlobs = new List<string>();
+        var addedNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        foreach (var blob in blobs)
+        {
+            if (!addedNames.Add(blob.Name))
+                continue;
+
+            var prefix = $"--blob={blob.Name}:";
+            if (!arguments.Any(a => a.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)))
+                missingBlobs.Add($"{prefix}{blob.File}");
+        }
+
+        if (missingBlobs.Count > 0)
+        {
+            int insertAt = arguments.FindLastIndex(a => a.StartsWith("--lua-init=", StringComparison.OrdinalIgnoreCase));
+            arguments.InsertRange(insertAt >= 0 ? insertAt + 1 : 0, missingBlobs);
+        }
+    }
+
+    /// <summary>
+    /// Расширяет перехват WinDivert на игровые порты <c>1024-65535</c> для TCP и/или UDP,
+    /// если в пресете не задан сырой фильтр <c>--wf-raw=</c>.
+    /// </summary>
+    internal static void WidenPorts(List<string> arguments, bool widenTcp, bool widenUdp)
+    {
+        if ((!widenTcp && !widenUdp)
+            || arguments.Any(a => a.StartsWith("--wf-raw=", StringComparison.OrdinalIgnoreCase)))
+        {
+            return;
+        }
+
+        var head = new List<string>();
+
+        if (widenTcp)
+            Widen(arguments, head, "--wf-tcp-out=");
+
+        if (widenUdp)
+            Widen(arguments, head, "--wf-udp-out=");
+
+        if (head.Count > 0)
+            arguments.InsertRange(0, head);
+    }
+
+    /// <summary>Дописывает game filter к готовой строке запуска.</summary>
+    public static void Apply(List<string> arguments)
+    {
+        EnsureModulesAndBlobs(arguments, AllBlobs);
 
         // Перехват шире на порты игр. Без этого WinDivert их не отдаст движку,
         // и секции ниже не увидели бы ни одного пакета. Если у пресета задан
         // целиком сырой фильтр --wf-raw=, порты к нему не дописываем.
-        if (!arguments.Any(a => a.StartsWith("--wf-raw=", StringComparison.OrdinalIgnoreCase)))
-        {
-            Widen(arguments, head, "--wf-tcp-out=");
-            Widen(arguments, head, "--wf-udp-out=");
-        }
-
-        arguments.InsertRange(0, head);
+        WidenPorts(arguments, widenTcp: true, widenUdp: true);
 
         // Перевод секций GameFilter из Flowseal/zapret-discord-youtube 2.0.0
         // (general (ALT11).bat, 03.12; перенесено 08.12): TCP разделён по виду
@@ -121,17 +194,7 @@ public static class GameFilter
             $"--ipset={OwnList}",
             "--ipset-exclude=lists/ipset-exclude.txt",
             "--out-range=-n4",
-            "--payload=tls_client_hello",
-            $"--lua-desync=fake:blob={BlobStun}:tcp_ts=-600000:repeats=8",
-            $"--lua-desync=fake:blob={BlobTls}:tcp_ts=-600000:repeats=8",
-            $"--lua-desync=multisplit:pos=1:seqovl=661:seqovl_pattern={BlobTls}",
-            "--payload=http_req",
-            $"--lua-desync=fake:blob={BlobTls}:tcp_ts=-600000:repeats=8",
-            $"--lua-desync=multisplit:pos=1:seqovl=661:seqovl_pattern={BlobTls}",
-            "--payload=unknown",
-            $"--lua-desync=fake:blob={BlobStun}:tcp_ts=-600000:repeats=8:payload=all",
-            $"--lua-desync=fake:blob={BlobTls}:tcp_ts=-600000:repeats=8:payload=all",
-            $"--lua-desync=multisplit:pos=1:seqovl=661:seqovl_pattern={BlobTls}:payload=all",
+            .. TcpSteps,
 
             "--new",
             $"--name={UdpName}",

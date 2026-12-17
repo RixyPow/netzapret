@@ -87,6 +87,9 @@ public sealed record PathProgramOptions
     /// <summary>Сколько адресов/подсетей сейчас в списке захвата программы.</summary>
     public int AddressCount { get; init; }
 
+    /// <summary>Выбранный UDP- или игровой рецепт программы (<see cref="UdpRecipeCatalog"/>); <c>null</c> — по пресету.</summary>
+    public string? UdpRecipe { get; init; }
+
     /// <summary>Переключение автопополнения ETW.</summary>
     public Action<bool>? OnAutoFillChanged { get; init; }
 
@@ -131,6 +134,9 @@ public partial class PathWindow : Window
 
     /// <summary>Нажато «Рецепт…» — выбрать рецепт десинка следом.</summary>
     public bool RecipeWanted { get; private set; }
+
+    /// <summary>Выбранный UDP- или игровой рецепт для программы (<see cref="UdpRecipeCatalog"/>); <c>null</c> — по пресету.</summary>
+    public string? UdpRecipe { get; private set; }
 
     /// <summary>Рецепт, найденный автоподбором (идентификатор каталога); пишется при «десинке».</summary>
     public string? FoundRecipe { get; private set; }
@@ -194,6 +200,7 @@ public partial class PathWindow : Window
         _specials = specials ?? new PathSpecials();
         _program = program;
         _programAutoFill = program?.AutoFill ?? true;
+        UdpRecipe = string.IsNullOrWhiteSpace(program?.UdpRecipe) ? null : program.UdpRecipe.Trim();
 
         // Окно растёт по содержимому вниз от места, где открылось: ход
         // автоподбора добавляет строки, и 03.11 у владельца (экран 1080
@@ -264,15 +271,20 @@ public partial class PathWindow : Window
                 "Мимо VPN и мимо десинка, без списков.",
                 tip: "Программа выводится из туннеля (sing-box) и из перехвата десинка (winws2 --applist, весь TCP и UDP) нативно по имени процесса — списки доменов и адресов не нужны."));
 
+            var udpInfo = UdpRecipeCatalog.Find(UdpRecipe);
             var progDesyncNote = _desyncNote;
-            if (_program.CaptureSitesOnly)
+
+            if (udpInfo is not null)
+                progDesyncNote += $"\nUDP и игры: {udpInfo.Title}";
+
+            if (_program.CaptureSitesOnly && udpInfo?.IsGameFilter != true)
             {
-                progDesyncNote += "\nПерехват «Только сайты» (80/443) — нестандартные порты игр в десинк не попадут.";
+                progDesyncNote += "\nПерехват «Только сайты» (80/443) — нестандартные порты TCP в десинк не попадут.";
             }
 
             Options.Children.Add(Card(PathPick.Desync, "Десинк", progDesyncNote,
-                Picked == PathPick.Desync && _canRecipe ? RecipeButton() : null,
-                tip: "Выводит программу из VPN. Без рецепта работают секции пресета; со своим рецептом — применяется ко всему TCP программы (кроме российских сетей) через --applist."));
+                Picked == PathPick.Desync ? ProgramDesyncInside() : null,
+                tip: "Выводит программу из VPN.\n\nTCP: без рецепта работают секции пресета; свой рецепт применяется ко всему TCP программы (кроме российских сетей) через --applist.\n\nUDP и игры: точечный Game Filter (Flowseal ALT11, TCP+UDP 1024–65535), игровой UDP-десинк, QUIC/HTTP3 или щит «Не трогать UDP» только для этой программы."));
         }
         else
         {
@@ -542,6 +554,97 @@ public partial class PathWindow : Window
         };
 
         return button;
+    }
+
+    /// <summary>Кнопки внутри карточки «Десинк» для программы: рецепт TCP и выбор UDP-/игрового рецепта.</summary>
+    private UIElement ProgramDesyncInside()
+    {
+        var panel = new WrapPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 10, 0, 0) };
+
+        if (_canRecipe)
+        {
+            var tcpBtn = new Button { Content = "Рецепт TCP…", Margin = new Thickness(0, 0, 8, 4) };
+            tcpBtn.SetResourceReference(StyleProperty, "Ghost");
+            tcpBtn.Click += (_, e) =>
+            {
+                e.Handled = true;
+                Picked = PathPick.Desync;
+                RecipeWanted = true;
+                DialogResult = true;
+            };
+            panel.Children.Add(tcpBtn);
+        }
+
+        var currentUdp = UdpRecipeCatalog.Find(UdpRecipe);
+        var udpLabel = currentUdp is not null ? $"UDP и игры: {currentUdp.ShortTitle}" : "UDP и игры: по пресету";
+
+        var udpBtn = new Button
+        {
+            Content = udpLabel,
+            Margin = new Thickness(0, 0, 0, 4),
+            ToolTip = currentUdp?.What ?? "Выбрать точечный Game Filter, игровой UDP-рецепт, QUIC или «Не трогать UDP» только для этой программы.",
+        };
+        udpBtn.SetResourceReference(StyleProperty, "Ghost");
+        ButtonGlyph.SetMenu(udpBtn, true);
+        udpBtn.Click += (_, e) =>
+        {
+            e.Handled = true;
+            OpenUdpRecipeMenu(udpBtn);
+        };
+
+        panel.Children.Add(udpBtn);
+        return panel;
+    }
+
+    private void OpenUdpRecipeMenu(Button anchor)
+    {
+        var menu = new ContextMenu
+        {
+            PlacementTarget = anchor,
+            Placement = System.Windows.Controls.Primitives.PlacementMode.Bottom,
+        };
+
+        var iconFont = (System.Windows.Media.FontFamily)FindResource("IconFont");
+        var accent = (System.Windows.Media.Brush)FindResource("Accent");
+
+        MenuItem MakeItem(string title, string? tip, bool selected, Action onPick)
+        {
+            var item = new MenuItem { Header = title, ToolTip = tip };
+            if (selected)
+                item.Icon = new TextBlock { Text = "\uE73E", FontFamily = iconFont, Foreground = accent };
+            item.Click += (_, _) => onPick();
+            return item;
+        }
+
+        menu.Items.Add(MakeItem(
+            "По пресету",
+            "Отдельный UDP-профиль не создаётся — действуют секции выбранного пресета.",
+            string.IsNullOrWhiteSpace(UdpRecipe),
+            () =>
+            {
+                UdpRecipe = null;
+                Picked = PathPick.Desync;
+                Rebuild();
+            }));
+
+        menu.Items.Add(new Separator { Style = (Style)FindResource("MenuLine") });
+
+        foreach (var recipe in UdpRecipeCatalog.All)
+        {
+            bool selected = string.Equals(UdpRecipe, recipe.Id, StringComparison.OrdinalIgnoreCase);
+            menu.Items.Add(MakeItem(
+                recipe.Title,
+                recipe.What,
+                selected,
+                () =>
+                {
+                    UdpRecipe = recipe.Id;
+                    Picked = PathPick.Desync;
+                    Rebuild();
+                }));
+        }
+
+        menu.IsOpen = true;
     }
 
     /// <summary>Пулы под «через VPN»: пул по умолчанию и свои.</summary>

@@ -27,6 +27,9 @@ public sealed record SharedRoute
     /// <summary>Свой рецепт десинка; <c>null</c> — решает пресет.</summary>
     public string? Recipe { get; init; }
 
+    /// <summary>UDP- или игровой рецепт программы; <c>null</c> — по пресету.</summary>
+    public string? UdpRecipe { get; init; }
+
     /// <summary>Пул серверов по имени; <c>null</c> — пул по умолчанию.</summary>
     /// <remarks>
     /// Имя, а не ключ: ключ пула — восемь случайных знаков (<see cref="ServerPools.Create"/>),
@@ -59,7 +62,13 @@ public sealed record SharedRoute
         var mode = Default ? "по умолчанию" : Off ? "выключено" : Mode switch
         {
             RoutingMode.Proxy => Pool is { } pool ? $"VPN, пул «{pool}»" : "VPN",
-            RoutingMode.Desync => Recipe is { } recipe ? $"десинк, рецепт «{recipe}»" : "десинк",
+            RoutingMode.Desync => (Recipe, UdpRecipe) switch
+            {
+                (not null, not null) => $"десинк, рецепт «{Recipe}», UDP «{UdpRecipe}»",
+                (not null, null) => $"десинк, рецепт «{Recipe}»",
+                (null, not null) => $"десинк, UDP «{UdpRecipe}»",
+                _ => "десинк",
+            },
             _ => "напрямую",
         };
 
@@ -283,6 +292,7 @@ public static class RouteBundles
                     Off = entry.Off,
                     Enabled = entry.Enabled,
                     Recipe = !entry.Off && entry.Mode == RoutingMode.Desync ? entry.Recipe : null,
+                    UdpRecipe = !entry.Off && entry.Mode == RoutingMode.Desync && entry.Match == MatchKind.Process ? entry.UdpRecipe : null,
                     Pool = PoolOf(entry, settings),
                     List = list,
                     Priority = index,
@@ -360,6 +370,9 @@ public static class RouteBundles
 
                 if (route.Recipe is { } recipe)
                     text.AppendLine($"    recipe: {Quote(recipe)}");
+
+                if (route.UdpRecipe is { } udpRecipe)
+                    text.AppendLine($"    udp_recipe: {Quote(udpRecipe)}");
 
                 if (!route.Enabled)
                     text.AppendLine("    enabled: false");
@@ -453,6 +466,7 @@ public static class RouteBundles
                 Off = off,
                 Enabled = raw.Enabled ?? true,
                 Recipe = string.IsNullOrWhiteSpace(raw.Recipe) ? null : raw.Recipe.Trim(),
+                UdpRecipe = string.IsNullOrWhiteSpace(raw.UdpRecipe) ? null : raw.UdpRecipe.Trim(),
                 Pool = string.IsNullOrWhiteSpace(raw.Pool) ? null : raw.Pool.Trim(),
                 Priority = raw.Priority,
                 List = raw.List?.Where(l => l is not null).Select(l => l.Trim()).ToList(),
@@ -730,7 +744,7 @@ public static class RouteBundles
         {
             return Skip(route.Match switch
             {
-                MatchKind.Process => "правила по программе сняты — программа теперь папка своих списков",
+                MatchKind.Process => "имя программы не годится (нужен файл *.exe без пути)",
                 MatchKind.HostList or MatchKind.IpSet => "в этой версии программы такого маршрута нет",
                 _ => "не похоже ни на имя, ни на адрес",
             });
@@ -746,6 +760,7 @@ public static class RouteBundles
         {
             Value = target,
             Recipe = !route.Default && !route.Off && route.Mode == RoutingMode.Desync ? route.Recipe : null,
+            UdpRecipe = !route.Default && !route.Off && route.Mode == RoutingMode.Desync && route.Match == MatchKind.Process ? route.UdpRecipe : null,
             Pool = !route.Default && !route.Off && route.Mode == RoutingMode.Proxy ? route.Pool : null,
             List = listed
                 ? (route.List ?? []).Select(Clean).OfType<string>().Distinct(StringComparer.OrdinalIgnoreCase).ToList()
@@ -861,9 +876,11 @@ public static class RouteBundles
         if (!route.Off)
         {
             var recipe = before.Mode == RoutingMode.Desync ? before.Recipe : null;
+            var udpRecipe = before.Mode == RoutingMode.Desync && before.Match == MatchKind.Process ? before.UdpRecipe : null;
 
             if (before.Mode != route.Mode
                 || !string.Equals(recipe ?? string.Empty, route.Recipe ?? string.Empty, StringComparison.OrdinalIgnoreCase)
+                || !string.Equals(udpRecipe ?? string.Empty, route.UdpRecipe ?? string.Empty, StringComparison.OrdinalIgnoreCase)
                 || !string.Equals(before.Server ?? string.Empty, server ?? string.Empty, StringComparison.OrdinalIgnoreCase))
             {
                 return false;
@@ -883,6 +900,7 @@ public static class RouteBundles
             Off = entry.Off,
             Enabled = entry.Enabled,
             Recipe = !entry.Off && entry.Mode == RoutingMode.Desync ? entry.Recipe : null,
+            UdpRecipe = !entry.Off && entry.Mode == RoutingMode.Desync && entry.Match == MatchKind.Process ? entry.UdpRecipe : null,
             Pool = PoolOf(entry, settings),
         }.DescribeMode();
 
@@ -962,7 +980,7 @@ public static class RouteBundles
         if (route.Off)
             rules.SetOff(route.Match, route.Value, before: within);
         else
-            rules.Set(route.Match, route.Value, route.Mode, route.Recipe, before: within, server: step.Server);
+            rules.Set(route.Match, route.Value, route.Mode, route.Recipe, before: within, server: step.Server, udpRecipe: route.UdpRecipe);
 
         if (!route.Enabled && IndexOf(rules, route.Match, route.Value) is var at and >= 0)
             rules.ReplaceAt(at, rules.Entries[at] with { Enabled = false });
@@ -1212,6 +1230,7 @@ public static class RouteBundles
         public string? Value { get; set; }
         public string? Mode { get; set; }
         public string? Recipe { get; set; }
+        public string? UdpRecipe { get; set; }
         public string? Pool { get; set; }
         public bool? Enabled { get; set; }
         public int? Priority { get; set; }

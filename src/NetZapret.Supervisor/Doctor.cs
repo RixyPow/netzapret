@@ -785,14 +785,30 @@ public static class Doctor
         bool needsApplist = processRules.Any(r =>
             r.Mode == RoutingMode.Direct
             || (r.Mode == RoutingMode.Proxy && !settings.TunnelCarriesRoutes)
-            || (r.Mode == RoutingMode.Desync && !string.IsNullOrWhiteSpace(r.Recipe)));
+            || (r.Mode == RoutingMode.Desync
+                && (!string.IsNullOrWhiteSpace(r.Recipe) || !string.IsNullOrWhiteSpace(r.UdpRecipe))));
 
         var recipePrograms = processRules
             .Where(r => r.Mode == RoutingMode.Desync
                 && !string.IsNullOrWhiteSpace(r.Recipe)
-                && !string.Equals(r.Recipe.Trim(), "pass", StringComparison.OrdinalIgnoreCase))
+                && !string.Equals(r.Recipe.Trim(), "pass", StringComparison.OrdinalIgnoreCase)
+                && !string.Equals(r.UdpRecipe?.Trim(), UdpRecipeCatalog.GameFilterId, StringComparison.OrdinalIgnoreCase))
             .Select(r => r.Value)
             .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToList();
+
+        var wideUdpPrograms = processRules
+            .Where(r => r.Mode == RoutingMode.Desync
+                && UdpRecipeCatalog.Find(r.UdpRecipe) is { } udp
+                && (udp.NeedsWideUdp || udp.NeedsWideTcp))
+            .Select(r => r.Value)
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToList();
+
+        var unknownUdp = processRules
+            .Where(r => r.Mode == RoutingMode.Desync
+                && !string.IsNullOrWhiteSpace(r.UdpRecipe)
+                && UdpRecipeCatalog.Find(r.UdpRecipe) is null)
             .ToList();
 
         var checks = new List<DoctorCheck>();
@@ -801,6 +817,21 @@ public static class Doctor
         {
             checks.Add(Warn($"В выбранном пресете «{activePreset.Name}» выключен conntrack (--ctrack-disable): "
                 + "правила десинка по программам (--applist) не применятся. Выберите другой пресет на вкладке «Десинк»."));
+        }
+
+        if (wideUdpPrograms.Count > 0 && activePreset is not null
+            && activePreset.GlobalArguments.Any(a => a.StartsWith("--wf-raw=", StringComparison.OrdinalIgnoreCase)))
+        {
+            var sample = string.Join(", ", wideUdpPrograms.Take(4))
+                + (wideUdpPrograms.Count > 4 ? $" и ещё {wideUdpPrograms.Count - 4}" : string.Empty);
+            checks.Add(Warn($"В выбранном пресете «{activePreset.Name}» задан сырой фильтр перехвата (--wf-raw=): "
+                + $"автоматически расширить игровые порты 1024–65535 для {sample} не выйдет — выберите обычный пресет."));
+        }
+
+        if (unknownUdp.Count > 0)
+        {
+            var sample = string.Join(", ", unknownUdp.Take(3).Select(r => $"{r.Value} («{r.UdpRecipe}»)"));
+            checks.Add(Warn($"Неизвестный UDP-рецепт у правил программ: {sample}. Выберите рецепт заново в «Маршрутах»."));
         }
 
         if (recipePrograms.Count > 0 && settings.Capture == CaptureWidth.Sites)

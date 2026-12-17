@@ -1016,7 +1016,8 @@ internal static class SupervisorHost
             else
             {
                 Console.WriteLine($"Программы в десинке (--applist): напрямую — {(processDesync.HasDirect ? "есть" : "нет")}, "
-                    + $"профилей со своим рецептом — {processDesync.Profiles.Count}.");
+                    + $"TCP-профилей — {processDesync.Profiles.Count}, "
+                    + $"UDP/игровых профилей — {processDesync.UdpProfiles.Count}.");
             }
         }
 

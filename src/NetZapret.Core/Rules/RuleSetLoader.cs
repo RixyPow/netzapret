@@ -389,6 +389,7 @@ public static class RuleSetLoader
                 Off = off,
                 Server = string.IsNullOrWhiteSpace(raw.Server) ? null : raw.Server.Trim(),
                 Recipe = string.IsNullOrWhiteSpace(raw.Recipe) ? null : raw.Recipe.Trim(),
+                UdpRecipe = string.IsNullOrWhiteSpace(raw.UdpRecipe) ? null : raw.UdpRecipe.Trim(),
                 Enabled = raw.Enabled ?? true,
                 Ordinal = i,
                 Special = off ? RouteSpecial.None : RouteSpecials.Parse(raw.Special),
@@ -532,6 +533,9 @@ public static class RuleSetLoader
 
         /// <summary>Чем чинить имя при <c>mode: desync</c>.</summary>
         public string? Recipe { get; set; }
+
+        /// <summary>UDP- или игровой рецепт для правила программы при <c>mode: desync</c>.</summary>
+        public string? UdpRecipe { get; set; }
 
         /// <summary>Выключенное правило хранится, но не применяется.</summary>
         public bool? Enabled { get; set; }

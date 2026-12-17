@@ -90,6 +90,7 @@ public sealed class UserRulesFile
                     Value = r.Value,
                     Mode = r.Mode,
                     Recipe = r.Recipe,
+                    UdpRecipe = r.Mode == RoutingMode.Desync && r.Match == MatchKind.Process ? r.UdpRecipe : null,
                     Server = r.Mode == RoutingMode.Proxy ? r.Server : null,
                     Enabled = r.Enabled,
                     Off = r.Off,
@@ -166,7 +167,7 @@ public sealed class UserRulesFile
     /// и пометка уходит.
     /// </remarks>
     public void Set(MatchKind match, string value, RoutingMode mode, string? recipe = null, string? before = null,
-        string? server = null)
+        string? server = null, string? udpRecipe = null)
     {
         var was = _entries.FirstOrDefault(e => e.Match == match && e.Matches(value.Trim()));
         bool keep = was is { Off: false } && was.Special != RouteSpecial.None && RouteSpecials.ModeOf(was.Special) == mode;
@@ -180,7 +181,11 @@ public sealed class UserRulesFile
             // Рецепт хранится только у десинка: у прочих режимов ему нечего
             // означать, а оставленный при смене режима он всплыл бы потом
             // необъяснимой строкой в файле. Пул — так же, только у VPN.
+            // UDP-рецепт — только у программы в режиме десинка.
             Recipe = mode == RoutingMode.Desync ? recipe : null,
+            UdpRecipe = mode == RoutingMode.Desync && match == MatchKind.Process && !string.IsNullOrWhiteSpace(udpRecipe)
+                ? udpRecipe.Trim()
+                : null,
             Server = mode == RoutingMode.Proxy && !string.IsNullOrWhiteSpace(server) ? server.Trim() : null,
             Enabled = true,
             Special = keep ? was!.Special : RouteSpecial.None,
@@ -461,6 +466,12 @@ public sealed class UserRulesFile
                 if (!string.IsNullOrWhiteSpace(entry.Recipe))
                     builder.AppendLine($"    recipe: {Quote(entry.Recipe)}");
 
+                if (!entry.Off && entry.Mode == RoutingMode.Desync && entry.Match == MatchKind.Process
+                    && !string.IsNullOrWhiteSpace(entry.UdpRecipe))
+                {
+                    builder.AppendLine($"    udp_recipe: {Quote(entry.UdpRecipe)}");
+                }
+
                 if (!entry.Off && RouteSpecials.Word(entry.Special) is { } special)
                 {
                     builder.AppendLine($"    special: {special}");
@@ -531,6 +542,9 @@ public sealed record UserRuleEntry
 
     /// <summary>Чем чинить имя; <c>null</c> — решает пресет.</summary>
     public string? Recipe { get; init; }
+
+    /// <summary>UDP- или игровой рецепт программы (<see cref="MatchKind.Process"/>); <c>null</c> — по пресету.</summary>
+    public string? UdpRecipe { get; init; }
 
     /// <summary>
     /// Куда в VPN: пул (<see cref="ServerPools.RuleServer"/>) или тег сервера;

@@ -862,7 +862,7 @@ internal static class TunnelConfig
 
     /// <summary>
     /// Раскладывает правила по программам (<see cref="MatchKind.Process"/>) в списки <c>--applist</c>
-    /// для <c>winws2</c>: прямой щит (весь TCP/UDP/ICMP) и профили программ со своим рецептом.
+    /// для <c>winws2</c>: прямой щит (весь TCP/UDP/ICMP), профили TCP-рецептов и UDP-/игровые профили.
     /// </summary>
     private static void WriteProcessDesync(AppSettings settings, RuleSet ruleSet, string? zapretRoot)
     {
@@ -870,6 +870,7 @@ internal static class TunnelConfig
         {
             var directPrograms = new List<string>();
             var byRecipe = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
+            var byUdpRecipe = new Dictionary<(string UdpId, bool IncludeGameFilterTcp), List<string>>();
             var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             bool tunnelUp = settings.TunnelCarriesRoutes;
 
@@ -886,78 +887,115 @@ internal static class TunnelConfig
                 {
                     directPrograms.Add(entry);
                 }
-                else if (rule.Mode == RoutingMode.Desync && !string.IsNullOrWhiteSpace(rule.Recipe))
+                else if (rule.Mode == RoutingMode.Desync)
                 {
-                    var key = rule.Recipe.Trim();
-                    if (!byRecipe.TryGetValue(key, out var list))
+                    if (!string.IsNullOrWhiteSpace(rule.Recipe))
                     {
-                        list = [];
-                        byRecipe[key] = list;
+                        var key = rule.Recipe.Trim();
+                        if (!byRecipe.TryGetValue(key, out var list))
+                        {
+                            list = [];
+                            byRecipe[key] = list;
+                        }
+
+                        list.Add(entry);
                     }
 
-                    list.Add(entry);
+                    if (!string.IsNullOrWhiteSpace(rule.UdpRecipe))
+                    {
+                        var udpId = rule.UdpRecipe.Trim();
+                        bool includeGfTcp = string.Equals(udpId, UdpRecipeCatalog.GameFilterId, StringComparison.OrdinalIgnoreCase)
+                            && string.IsNullOrWhiteSpace(rule.Recipe);
+                        var udpKey = (udpId.ToLowerInvariant(), includeGfTcp);
+
+                        if (!byUdpRecipe.TryGetValue(udpKey, out var udpList))
+                        {
+                            udpList = [];
+                            byUdpRecipe[udpKey] = udpList;
+                        }
+
+                        udpList.Add(entry);
+                    }
                 }
             }
 
-            if (directPrograms.Count == 0 && byRecipe.Count == 0)
+            if (directPrograms.Count == 0 && byRecipe.Count == 0 && byUdpRecipe.Count == 0)
             {
                 ProcessDesyncLists.Write(WinwsCommandLine.WriteProcessLists([], []));
                 return;
             }
 
             var resolvedGroups = new List<(string Name, IReadOnlyList<string> Steps, IReadOnlyList<string> Programs)>();
+            var resolvedUdpGroups = new List<(UdpRecipe Recipe, bool IncludeGameFilterTcp, IReadOnlyList<string> Programs, bool WithQuicUpgrade)>();
 
-            if (byRecipe.Count > 0)
+            ZapretPreset? loadedPreset = null;
+            bool needPreset = byRecipe.Count > 0
+                || byUdpRecipe.Keys.Any(k => UdpRecipeCatalog.Find(k.UdpId)?.OptionalQuicUpgrade == true);
+
+            if (needPreset && settings.PresetName is { } name && ZapretPaths.FindPreset(name) is { } presetPath)
             {
-                var presetPath = settings.PresetName is { } name
-                    ? ZapretPaths.FindPreset(name)
-                    : null;
+                loadedPreset = YoutubeAddon.Apply(new PresetReader().Load(presetPath), settings.Youtube, zapretRoot);
+                loadedPreset = DiscordAddon.Apply(loadedPreset, settings.Discord, zapretRoot);
+            }
 
-                if (presetPath is not null)
+            if (byRecipe.Count > 0 && loadedPreset is not null)
+            {
+                IReadOnlyDictionary<string, string>? providers = null;
+                try
                 {
-                    var preset = YoutubeAddon.Apply(new PresetReader().Load(presetPath), settings.Youtube, zapretRoot);
-                    preset = DiscordAddon.Apply(preset, settings.Discord, zapretRoot);
+                    if (ZapretPaths.Discover() is { } paths)
+                        providers = LuaModules.Providers(LuaModules.Scan(paths.LuaDirectory));
+                }
+                catch (Exception)
+                {
+                }
 
-                    IReadOnlyDictionary<string, string>? providers = null;
-                    try
+                foreach (var (recipeName, programs) in byRecipe)
+                {
+                    var recipe = RecipeResolver.Find(loadedPreset, recipeName, providers);
+
+                    if (!recipe.Found)
                     {
-                        if (ZapretPaths.Discover() is { } paths)
-                            providers = LuaModules.Providers(LuaModules.Scan(paths.LuaDirectory));
+                        Note($"рецепт программы «{recipeName}» не найден ни в пресете «{loadedPreset.Name}», "
+                            + $"ни в каталоге — профиль не создан ({string.Join(", ", programs)})");
+                        continue;
                     }
-                    catch (Exception)
+
+                    if (recipe.MissingModules.Count > 0)
                     {
+                        Note($"рецепт программы «{recipeName}» требует модулей, которых пресет «{loadedPreset.Name}» "
+                            + $"не подключает: {string.Join(", ", recipe.MissingModules)} — профиль не создан");
+                        continue;
                     }
 
-                    foreach (var (recipeName, programs) in byRecipe)
+                    if (!recipe.Runnable)
                     {
-                        var recipe = RecipeResolver.Find(preset, recipeName, providers);
-
-                        if (!recipe.Found)
-                        {
-                            Note($"рецепт программы «{recipeName}» не найден ни в пресете «{preset.Name}», "
-                                + $"ни в каталоге — профиль не создан ({string.Join(", ", programs)})");
-                            continue;
-                        }
-
-                        if (recipe.MissingModules.Count > 0)
-                        {
-                            Note($"рецепт программы «{recipeName}» требует модулей, которых пресет «{preset.Name}» "
-                                + $"не подключает: {string.Join(", ", recipe.MissingModules)} — профиль не создан");
-                            continue;
-                        }
-
-                        if (!recipe.Runnable)
-                        {
-                            Note($"рецепт программы «{recipeName}» несовместим с пресетом «{preset.Name}» — профиль не создан");
-                            continue;
-                        }
-
-                        resolvedGroups.Add((recipeName, recipe.Steps, programs));
+                        Note($"рецепт программы «{recipeName}» несовместим с пресетом «{loadedPreset.Name}» — профиль не создан");
+                        continue;
                     }
+
+                    resolvedGroups.Add((recipeName, recipe.Steps, programs));
                 }
             }
 
-            ProcessDesyncLists.Write(WinwsCommandLine.WriteProcessLists(directPrograms, resolvedGroups));
+            bool hasQuicUpgrade = UdpRecipeCatalog.HasQuicUpgrade(loadedPreset);
+
+            foreach (var ((udpId, includeGfTcp), programs) in byUdpRecipe)
+            {
+                var udpRecipe = UdpRecipeCatalog.Find(udpId);
+                if (udpRecipe is null)
+                {
+                    Note($"UDP-рецепт программы «{udpId}» не найден в каталоге — профиль не создан ({string.Join(", ", programs)})");
+                    continue;
+                }
+
+                resolvedUdpGroups.Add((udpRecipe, includeGfTcp, programs, hasQuicUpgrade));
+            }
+
+            ProcessDesyncLists.Write(WinwsCommandLine.WriteProcessLists(
+                directPrograms,
+                resolvedGroups,
+                byUdpRecipe: resolvedUdpGroups));
         }
         catch (Exception)
         {

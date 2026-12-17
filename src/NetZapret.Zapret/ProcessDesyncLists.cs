@@ -18,15 +18,55 @@ public sealed record ProcessDesyncProfile
 }
 
 /// <summary>
-/// Набор списков программ для <c>winws2 --applist</c>: программы «напрямую» (щит) и программы со своим рецептом.
+/// UDP- или игровой профиль десинка по процессам (<c>--filter-applist</c>).
+/// </summary>
+public sealed record ProcessUdpDesyncProfile
+{
+    public required string RecipeId { get; init; }
+
+    public required string Name { get; init; }
+
+    /// <summary>Порты для <c>--filter-udp=</c> (или <c>--filter-tcp=</c> при <see cref="IsGameFilterTcp"/>).</summary>
+    public required string Ports { get; init; }
+
+    public string? OutRange { get; init; }
+
+    public string? Payload { get; init; }
+
+    /// <summary>Шаги <c>--lua-desync</c> по порядку, без ключа; пусто для щита и <see cref="IsGameFilterTcp"/>.</summary>
+    public IReadOnlyList<string> Steps { get; init; } = [];
+
+    /// <summary>Полный путь к файлу списка программ (<c>@file</c> для <c>--applist</c>).</summary>
+    public required string AppListPath { get; init; }
+
+    /// <summary>Точечный TCP-профиль Game Filter (Flowseal ALT11, порты <c>1024-65535</c>).</summary>
+    public bool IsGameFilterTcp { get; init; }
+
+    /// <summary>Пустой щит «Не трогать UDP» без Lua (<c>--filter-udp=*</c>).</summary>
+    public bool IsPass { get; init; }
+
+    public bool NeedsWideTcp { get; init; }
+
+    public bool NeedsWideUdp { get; init; }
+
+    /// <summary>Образцы <c>--blob=</c>, необходимые этому профилю.</summary>
+    public IReadOnlyList<UdpRecipeBlob> RequiredBlobs { get; init; } = [];
+}
+
+/// <summary>
+/// Набор списков программ для <c>winws2 --applist</c>: программы «напрямую» (щит),
+/// профили TCP-рецептов и UDP-/игровые профили.
 /// </summary>
 public sealed record ProcessDesyncConfig
 {
     /// <summary>Полный путь к файлу программ, которые десинк не трогает вовсе (весь TCP/UDP/ICMP).</summary>
     public string? DirectAppListPath { get; init; }
 
-    /// <summary>Профили программ с выбранным рецептом десинка.</summary>
+    /// <summary>Профили программ с выбранным TCP-рецептом десинка.</summary>
     public IReadOnlyList<ProcessDesyncProfile> Profiles { get; init; } = [];
+
+    /// <summary>UDP- и игровые профили программ (включая точечный Game Filter и щит «Не трогать UDP»).</summary>
+    public IReadOnlyList<ProcessUdpDesyncProfile> UdpProfiles { get; init; } = [];
 
     /// <summary>Есть ли непустой путь к списку программ «напрямую».</summary>
     [JsonIgnore]
@@ -34,7 +74,7 @@ public sealed record ProcessDesyncConfig
 
     /// <summary>Есть ли хоть одно правило десинка по процессам.</summary>
     [JsonIgnore]
-    public bool HasAny => HasDirect || Profiles.Count > 0;
+    public bool HasAny => HasDirect || Profiles.Count > 0 || UdpProfiles.Count > 0;
 }
 
 /// <summary>
@@ -95,10 +135,17 @@ public static class ProcessDesyncLists
                 .Where(p => p.Steps.Count > 0 && !string.IsNullOrWhiteSpace(p.AppListPath) && File.Exists(p.AppListPath))
                 .ToList();
 
+            var udpProfiles = (config.UdpProfiles ?? [])
+                .Where(p => !string.IsNullOrWhiteSpace(p.AppListPath)
+                    && File.Exists(p.AppListPath)
+                    && (p.IsPass || p.IsGameFilterTcp || p.Steps.Count > 0))
+                .ToList();
+
             return new ProcessDesyncConfig
             {
                 DirectAppListPath = direct,
                 Profiles = profiles,
+                UdpProfiles = udpProfiles,
             };
         }
         catch (Exception)
