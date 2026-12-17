@@ -1991,6 +1991,7 @@ public partial class RoutesView : UserControl
     private void Filter()
     {
         var needle = Search.Text.Trim();
+        var query = DomainInput.SearchNeedle(needle);
 
         ShowRouteCounts();
 
@@ -2031,14 +2032,16 @@ public partial class RoutesView : UserControl
 
         // Ищем и по названию сервиса, и по имени части, и по домену из примера:
         // человек помнит «где у меня ютуб» одним из трёх, и заставлять его
-        // угадывать нужное — значит сделать поиск бесполезным.
+        // угадывать нужное — значит сделать поиск бесполезным. Вставленная целиком
+        // ссылка приводится к домену (DomainInput.SearchNeedle), чтобы находилось
+        // и уже существующее, и только что добавленное правило.
         //
         // Найденное раскрывается само: искали часть, а не папку, и заставлять
         // открывать её вручную значит отдать половину найденного обратно.
         foreach (var s in _all)
         {
             s.Narrow(s.Parts
-                .Where(p => needle.Length == 0 || Matches(s.Shown, p, needle) || Matches(s.Name, p, needle))
+                .Where(p => query.Length == 0 || Matches(s.Shown, p, query) || Matches(s.Name, p, query))
                 .Where(p => (!_programsOnly || IsProgramPart(s, p)) && (_route is null || p.Applied == _route))
                 .ToList());
         }
@@ -2071,8 +2074,8 @@ public partial class RoutesView : UserControl
         // Нашлось — значит, такое уже есть, и второе правило на него было бы
         // двойником, спорящим с первым.
         var program = found.Count == 0 ? ProgramInput(needle) : null;
-        var subnet = found.Count == 0 && program is null ? AddressInput.Normalize(needle) : null;
-        var domain = found.Count == 0 && program is null && subnet is null ? DomainInput.Normalize(needle) : null;
+        var subnet = found.Count == 0 && program is null ? AddressInput.Normalize(query) : null;
+        var domain = found.Count == 0 && program is null && subnet is null ? DomainInput.Normalize(query) : null;
 
         // Программа с 13.10 — папка из доменов и адресов (ProgramRoutes), а не
         // правило по процессу, снятое 04.10: его и предлагаем.
@@ -2082,7 +2085,19 @@ public partial class RoutesView : UserControl
             AddOfferText.Text = $"«{program}» — программа. Добавить единое правило (сперва выключено) — работает в VPN и в десинке (--applist).";
 
         if (domain is not null)
-            AddOfferText.Text = $"«{domain}» в списке нет. Добавить своим доменом — сперва «напрямую», дальше правится в его строке.";
+        {
+            if (CoveredBy(domain) is var (serviceShown, coverPart))
+            {
+                var who = string.Equals(serviceShown, coverPart.Title, StringComparison.OrdinalIgnoreCase)
+                    ? serviceShown
+                    : $"{serviceShown} → {coverPart.Title}";
+                AddOfferText.Text = $"«{domain}» уже ведёт «{who}» ({coverPart.RouteLabel}). Добавить отдельным своим доменом — сперва «напрямую», перекроет общий список.";
+            }
+            else
+            {
+                AddOfferText.Text = $"«{domain}» в списке нет. Добавить своим доменом — сперва «напрямую», дальше правится в его строке.";
+            }
+        }
 
         if (subnet is not null)
             AddOfferText.Text = $"«{subnet}» — {(subnet.Contains('/') ? "подсеть" : "адрес")}. Добавить своим правилом — сперва «напрямую», дальше правится в его строке.";
@@ -2090,8 +2105,47 @@ public partial class RoutesView : UserControl
         Status.Text = found.Count > 0
             ? $"Найдено маршрутов: {found.Sum(s => s.Found)}."
             : domain is null && subnet is null && program is null
-                    ? $"По «{needle}» ничего нет. Чтобы добавить свой домен, впишите имя сайта, например example.com, или подсеть — 203.0.113.0/24."
+                    ? $"По «{query}» ничего нет. Чтобы добавить свой домен, впишите имя сайта, например example.com, или подсеть — 203.0.113.0/24."
                     : string.Empty;
+    }
+
+    private (string Service, PartRow Part)? CoveredBy(string host)
+    {
+        if (_engine is null
+            || _engine.Evaluate(NetZapret.Core.Connections.ConnectionEvent.Describe(host)).Rule is not { } rule
+            || rule.Source == RuleSource.Fallback)
+        {
+            return null;
+        }
+
+        foreach (var service in _all)
+        {
+            var part = service.Parts.FirstOrDefault(p =>
+                RouteKeys.Parse(p.Key) is (_, var value) && SameValue(value, rule.Value));
+
+            if (part is not null)
+                return (service.Shown, part);
+        }
+
+        return null;
+    }
+
+    private void EnsureDirectVisible()
+    {
+        if (_programsOnly || (_route is not null && _route != 0))
+        {
+            _programsOnly = false;
+            _route = null;
+            FilterAll.IsChecked = true;
+        }
+    }
+
+    private void SetSearchSilently(string text)
+    {
+        if (!string.Equals(Search.Text, text, StringComparison.Ordinal))
+            Search.Text = text;
+
+        _searchDebounce.Stop();
     }
 
     private void OnSearchKey(object sender, System.Windows.Input.KeyEventArgs e)
@@ -2397,7 +2451,7 @@ public partial class RoutesView : UserControl
         switch (window.ResultKind)
         {
             case RouteAddKind.Sites when window.SitePlan is { Count: > 0 } plan:
-                ApplySiteList(plan, window.SiteMode, window.SiteFolder);
+                ApplySiteList(plan, window.SiteMode, window.SiteFolder, window.SiteRecipe);
                 break;
 
             case RouteAddKind.Programs when window.SelectedPrograms.Count > 0:
@@ -2669,29 +2723,30 @@ public partial class RoutesView : UserControl
     /// </remarks>
     private void AddOwn()
     {
-        // Программа — папкой из доменов и адресов (ProgramRoutes, 13.10).
+        // Программа — единое правило процесса (ProgramRoutes).
         if (ProgramRoutes.Normalize(ProgramInput(Search.Text)) is { } program)
         {
             AddProgram(program);
             return;
         }
 
-        if (AddressInput.Normalize(Search.Text) is { } subnet)
+        var normalizedInput = DomainInput.SearchNeedle(Search.Text);
+
+        if (AddressInput.Normalize(normalizedInput) is { } subnet)
         {
             AddSubnet(subnet);
             return;
         }
 
-        if (DomainInput.Normalize(Search.Text) is null)
+        if (DomainInput.Normalize(normalizedInput) is null)
         {
             Status.Text = "Это не похоже на имя сайта. Нужно что-то вроде example.com.";
             return;
         }
 
-        // Поле не очищается: по нему же отфильтрован список, и добавленный
-        // домен остаётся на экране одной строкой — ровно той, где его
-        // дальше править.
-        AddOwnDomain(Search.Text);
+        // Ссылка в поиске сворачивается до созданного домена (внутри AddOwnDomain):
+        // добавленный маршрут сразу остаётся на экране одной строкой без ручной правки поля.
+        AddOwnDomain(normalizedInput);
     }
 
     /// <summary>
@@ -2720,6 +2775,11 @@ public partial class RoutesView : UserControl
 
             if (reveal)
                 PendingReveal = name;
+            else
+            {
+                EnsureDirectVisible();
+                SetSearchSilently(name);
+            }
 
             Reload();
 
@@ -2745,6 +2805,8 @@ public partial class RoutesView : UserControl
             file.Set(MatchKind.Ip, subnet, RoutingMode.Direct, recipe: null);
             file.Save();
             PlaceAdded(RouteKeys.Make(RouteKeys.Subnet, subnet));
+            EnsureDirectVisible();
+            SetSearchSilently(subnet);
 
             Reload();
 

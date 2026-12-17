@@ -208,6 +208,23 @@ public static class SiteFixer
         return result;
     }
 
+    /// <summary>
+    /// Подбор только рецепта десинка без записи правила (окно «Добавить маршрут → Десинк»):
+    /// проверяет имя (если оно сейчас идёт через VPN — мимо туннеля и без десинка),
+    /// затем пробует пресет и рецепты каталога пробным <see cref="RecipeTrial"/>.
+    /// </summary>
+    public static async Task<SiteFixResult> PickDesyncRecipeAsync(
+        string input,
+        IProgress<string>? progress,
+        CancellationToken cancellationToken,
+        IProgress<SiteFixStep>? stepDone = null)
+    {
+        var result = await RunDesyncRecipePickAsync(input, progress, cancellationToken, stepDone)
+            .ConfigureAwait(false);
+        AppendLog("pick-recipe", result);
+        return result;
+    }
+
     private static void AppendLog(string kind, SiteFixResult result)
     {
         if (string.IsNullOrWhiteSpace(result.Host))
@@ -652,6 +669,158 @@ public static class SiteFixer
                         + "(или у пресета свой фильтр перехвата файлом)"
                     : null;
 
+    private static async Task<SiteFixResult> RunDesyncRecipePickAsync(
+        string input,
+        IProgress<string>? progress,
+        CancellationToken cancellationToken,
+        IProgress<SiteFixStep>? stepDone)
+    {
+        var host = HostOf(input);
+        var steps = new StepLog(stepDone);
+
+        if (host is null)
+            return new(null, steps, null, false, "Не понял адрес. Впишите имя сайта, например example.com.");
+
+        var state = SupervisorState.Load(SupervisorState.DefaultPath);
+
+        if (state is null || !state.IsSupervisorAlive())
+        {
+            return new(host, steps, null, false,
+                "Движки не запущены — проверить рецепты десинка не на чем. Запустите движки на «Главной» и повторите.");
+        }
+
+        if (WhyNoTrial(state, Environment.IsPrivilegedProcess) is { } whyNoTrial)
+        {
+            var reason = char.ToUpperInvariant(whyNoTrial[0]) + whyNoTrial[1..] + ".";
+            return new(host, steps, null, false, reason,
+                Advice: "Подбор рецептов работает, когда запущен десинк (режим «Десинк» или «Гибрид»).");
+        }
+
+        var settings = AppSettings.Load(AppSettings.DefaultPath);
+        var (engine, _) = NetZapret.Zapret.RuleSetExpander.LoadFor(settings);
+        var decision = engine.Evaluate(ConnectionEvent.Describe(host));
+        var route = settings.Engines.Effective(decision.Mode, settings.TunnelCarriesRoutes);
+
+        if (route == RoutingMode.Desync && decision.Rule?.Recipe is { } own
+            && own.Trim().Equals(RecipeCatalog.Pass, StringComparison.OrdinalIgnoreCase))
+        {
+            route = RoutingMode.Direct;
+        }
+
+        // Если сайт сейчас идёт через VPN, обычная проба уйдёт в туннель и ничего не скажет
+        // о блокировке провайдера — проверяем напрямую мимо туннеля и без десинка.
+        bool aroundTunnel = route == RoutingMode.Proxy;
+        TargetReport now;
+
+        if (aroundTunnel)
+        {
+            progress?.Report($"Проверяю {host} мимо VPN и без десинка…");
+            now = await BlockCheck.ProbeAroundTunnelAsync(host, null, desync: false, cancellationToken).ConfigureAwait(false);
+            steps.Add(new("без десинка (мимо VPN)", now.Opens, Said(now), Report: now));
+        }
+        else
+        {
+            progress?.Report($"Проверяю {host} как есть…");
+            now = await BlockCheck.CheckAsync(host, null, cancellationToken, throughTunnel: false).ConfigureAwait(false);
+            steps.Add(new($"как есть ({Word(route)})", now.Opens, Said(now), Report: now));
+        }
+
+        if (!now.Opens && now.Kind != BlockKind.None && !now.BehindBotWall && DeadPin(host) is { } dead)
+        {
+            var stuck = PinAdvice(host, dead, failed: null);
+            return new(host, steps, null, false, stuck, Advice: stuck);
+        }
+
+        if (!aroundTunnel && await OursAsync(host, now, route, state, settings, steps, progress, cancellationToken).ConfigureAwait(false) is { } ours)
+            return ours;
+
+        if (now.BehindBotWall)
+        {
+            var wall = $"{host} отвечает проверкой на робота — саму страницу проба не видит и не может отличить рабочий рецепт.";
+            return new(host, steps, null, false, wall,
+                Advice: "Выберите рецепт вручную (например, «По пресету» или из списка) и проверьте сайт в браузере.");
+        }
+
+        if (now.Kind == BlockKind.None)
+        {
+            if (!aroundTunnel && route == RoutingMode.Desync)
+            {
+                var currentRecipe = decision.Rule?.Recipe?.Trim();
+                if (!string.IsNullOrEmpty(currentRecipe)
+                    && !currentRecipe.Equals(RecipeCatalog.Pass, StringComparison.OrdinalIgnoreCase))
+                {
+                    var title = RecipeCatalog.Find(currentRecipe)?.Title ?? currentRecipe;
+                    return new(host, steps, null, false,
+                        $"{host} уже открывается с рецептом «{title}».",
+                        Recipe: title,
+                        Found: RoutingMode.Desync,
+                        RecipeId: currentRecipe);
+                }
+
+                return new(host, steps, null, false,
+                    $"{host} уже открывается с десинком пресета — отдельный рецепт не нужен.",
+                    Found: RoutingMode.Desync);
+            }
+
+            return new(host, steps, null, false,
+                $"{host} открывается напрямую и без десинка — рецепт ему не нужен.",
+                Advice: "Можно переключить путь на «Напрямую» или оставить «Десинк» по пресету.",
+                Found: RoutingMode.Direct);
+        }
+
+        if (now.Kind is BlockKind.TlsByAddress or BlockKind.Full or BlockKind.HttpsPort)
+        {
+            return new(host, steps, null, false,
+                $"{host} режут по адресу ({Said(now)}) — десинк это не снимет.",
+                Advice: "Выберите путь «Через VPN» или подберите запасной адрес / пин в «Маршрутах».");
+        }
+
+        if (now.Kind is BlockKind.GeoBlock or BlockKind.Forbidden)
+        {
+            return new(host, steps, null, false,
+                $"{host} отвечает отказом ({Said(now)}) — десинк страну не меняет.",
+                Advice: "Выберите путь «Через VPN» или пин посредника в «Маршрутах».");
+        }
+
+        if (now.Kind is not (BlockKind.TlsDpi or BlockKind.Stall or BlockKind.TlsWhiteOnly or BlockKind.LongHello))
+        {
+            var remedy = now.Remedy();
+            return new(host, steps, null, false,
+                $"Рецепт десинка тут не поможет: {remedy}.",
+                Advice: remedy);
+        }
+
+        // Если сайт ещё не на десинке, сначала проверим, справится ли сам пресет целиком.
+        if (aroundTunnel || route != RoutingMode.Desync)
+        {
+            var presetStep = new RoutePlanStep(RouteTry.Preset, [], "десинк пресета");
+            if (await TryDesyncAsync(host, presetStep, state, settings, steps, progress, cancellationToken, aroundTunnel).ConfigureAwait(false) is { } presetOk)
+            {
+                return new(host, steps, null, true,
+                    $"{host} открывается с десинком пресета ({presetOk.Detail}) — отдельный рецепт не нужен.",
+                    Found: RoutingMode.Desync);
+            }
+        }
+
+        var recipeOrder = now.Kind == BlockKind.TlsDpi
+            ? RoutePlan.ClientHelloOrder
+            : RoutePlan.WhiteNameOrder;
+        var recipesStep = new RoutePlanStep(RouteTry.Recipes, recipeOrder, "подбор рецепта десинка");
+
+        if (await TryDesyncAsync(host, recipesStep, state, settings, steps, progress, cancellationToken, aroundTunnel).ConfigureAwait(false) is { } found)
+        {
+            return new(host, steps, null, true,
+                $"{host} открывается с рецептом «{found.Title}» ({found.Detail}).",
+                Recipe: found.Title,
+                Found: RoutingMode.Desync,
+                RecipeId: found.Id);
+        }
+
+        return new(host, steps, null, false,
+            $"{host} не открылся ни с одним из опробованных рецептов десинка.",
+            Advice: "Попробуйте путь «Через VPN» или подберите пин в «Маршрутах».");
+    }
+
     /// <summary>
     /// Пробует десинк пробным winws2: пресет целиком либо рецепты по очереди; первый открывший — ответ.
     /// </summary>
@@ -662,7 +831,8 @@ public static class SiteFixer
         AppSettings settings,
         StepLog steps,
         IProgress<string>? progress,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        bool aroundTunnel = false)
     {
         string label = step.Kind == RouteTry.Preset ? "десинк пресета" : "рецепты десинка";
 
@@ -690,7 +860,7 @@ public static class SiteFixer
         {
             progress?.Report($"Пробую {host} с десинком пресета «{preset.Name}»…");
 
-            var outcome = await TrialAsync(paths, preset, null, host, cancellationToken);
+            var outcome = await TrialAsync(paths, preset, null, host, cancellationToken, aroundTunnel);
             steps.Add(new(label, outcome.Works, outcome.Detail, RouteTry.Preset));
 
             return outcome.Works ? (null, "десинк пресета", outcome.Detail) : null;
@@ -732,7 +902,7 @@ public static class SiteFixer
                 Ports = ports,
             };
 
-            var outcome = await TrialAsync(paths, preset, profile, host, cancellationToken);
+            var outcome = await TrialAsync(paths, preset, profile, host, cancellationToken, aroundTunnel);
             steps.Add(new($"рецепт «{recipe.Title}»", outcome.Works, outcome.Detail, RouteTry.Recipes, recipe.Title));
 
             if (outcome.Works)
@@ -752,7 +922,8 @@ public static class SiteFixer
         ZapretPreset preset,
         OwnDesyncProfile? recipe,
         string host,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        bool aroundTunnel = false)
     {
         var bare = StripWww(host);
 
@@ -769,7 +940,9 @@ public static class SiteFixer
 
             await using (trial)
             {
-                var report = await BlockCheck.TrialAsync(host, cancellationToken);
+                var report = aroundTunnel
+                    ? await BlockCheck.ProbeAroundTunnelAsync(host, null, desync: false, cancellationToken)
+                    : await BlockCheck.TrialAsync(host, cancellationToken);
 
                 return (report.Opens, Said(report), false);
             }

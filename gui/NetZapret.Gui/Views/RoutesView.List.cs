@@ -2,6 +2,7 @@ using System.Windows;
 using NetZapret.Core;
 using NetZapret.Core.Rules;
 using NetZapret.Core.Services;
+using NetZapret.Zapret;
 
 namespace NetZapret.Gui.Views;
 
@@ -44,14 +45,15 @@ public partial class RoutesView
         OpenAddWindow(RouteAddTab.Site, initialText: text);
     }
 
-    private void ApplySiteList(RouteListPlan plan, RoutingMode mode, string? targetFolder)
+    private void ApplySiteList(RouteListPlan plan, RoutingMode mode, string? targetFolder, string? recipe = null)
     {
         _addInto = null;
 
         try
         {
             var file = UserRulesFile.Load();
-            var written = RouteListInput.Write(plan, mode, file);
+            var appliedRecipe = mode == RoutingMode.Desync && !string.IsNullOrWhiteSpace(recipe) ? recipe.Trim() : null;
+            var written = RouteListInput.Write(plan, mode, file, appliedRecipe);
             file.Save();
 
             if (targetFolder is { } folder)
@@ -75,10 +77,14 @@ public partial class RoutesView
             Search.Text = string.Empty;
             Reload();
 
+            var recipeNote = appliedRecipe is not null && plan.Sites.Count > 0
+                ? $" ({RecipeCatalog.Find(appliedRecipe)?.Title ?? appliedRecipe})"
+                : string.Empty;
+
             var path = mode switch
             {
                 RoutingMode.Proxy => "через VPN",
-                RoutingMode.Desync => "десинк",
+                RoutingMode.Desync => "десинк" + recipeNote,
                 _ => "напрямую",
             };
 

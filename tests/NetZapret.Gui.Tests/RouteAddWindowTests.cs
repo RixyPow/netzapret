@@ -5,6 +5,7 @@ using System.Windows.Controls.Primitives;
 using NetZapret.Core;
 using NetZapret.Core.Rules;
 using NetZapret.Gui.Views;
+using NetZapret.Supervisor;
 using Xunit;
 
 namespace NetZapret.Gui.Tests;
@@ -50,6 +51,88 @@ public sealed class RouteAddWindowTests
             Assert.True(confirm.IsEnabled);
             Assert.Equal("Добавить 2", confirm.Content);
             Assert.Equal("Работа", ((TextBox)window.FindName("FolderBox")).Text);
+
+            window.Close();
+        });
+    }
+
+    [Fact]
+    public void RouteAddWindow_shows_desync_recipe_and_autopick_only_for_desync_mode()
+    {
+        Sta.Run(() =>
+        {
+            var window = new RouteAddWindow(RouteAddTab.Site);
+
+            var desyncRow = (UIElement)window.FindName("SiteDesyncRow");
+            var autoPick = (Button)window.FindName("SiteAutoPickButton");
+            var listBox = (TextBox)window.FindName("ListBox");
+            var siteDesync = (RadioButton)window.FindName("SiteDesync");
+            var siteVpn = (RadioButton)window.FindName("SiteVpn");
+
+            Assert.Equal(Visibility.Collapsed, desyncRow.Visibility);
+
+            siteDesync.IsChecked = true;
+            Assert.Equal(Visibility.Visible, desyncRow.Visibility);
+            Assert.False(autoPick.IsEnabled);
+
+            // Только подсеть — автоподбор рецепта по домену недоступен.
+            listBox.Text = "203.0.113.0/24";
+            Assert.False(autoPick.IsEnabled);
+
+            // Полная ссылка с доменом — автоподбор активен.
+            listBox.Text = "https://open.spotify.com/desktop/auth/success";
+            Assert.True(autoPick.IsEnabled);
+
+            // Смена пути на VPN прячет строку рецепта.
+            siteVpn.IsChecked = true;
+            Assert.Equal(Visibility.Collapsed, desyncRow.Visibility);
+
+            window.Close();
+        });
+    }
+
+    [Fact]
+    public void RouteAddWindow_applies_picked_desync_recipe_and_updates_summary()
+    {
+        Sta.Run(() =>
+        {
+            var window = new RouteAddWindow(RouteAddTab.Site, initialText: "example.com");
+
+            ((RadioButton)window.FindName("SiteDesync")).IsChecked = true;
+
+            var result = new SiteFixResult(
+                Host: "example.com",
+                Steps: [new SiteFixStep("рецепт «Наложение приветствием 4pda»", true, "открывается", RouteTry.Recipes, "Наложение приветствием 4pda")],
+                Applied: null,
+                NeedsRestart: true,
+                Summary: "example.com открывается с рецептом «Наложение приветствием 4pda».",
+                Recipe: "Наложение приветствием 4pda",
+                Found: RoutingMode.Desync,
+                RecipeId: "seqovl-4pda");
+
+            window.ShowSiteRecipePick(result);
+
+            var recipeButton = (Button)window.FindName("SiteRecipeButton");
+            Assert.Equal("Наложение приветствием 4pda", recipeButton.Content);
+
+            // Переключение на «Через VPN» при неудаче десинка через кнопку плашки итога.
+            var failed = new SiteFixResult(
+                Host: "example.com",
+                Steps: [new SiteFixStep("как есть (напрямую)", false, "режут по адресу")],
+                Applied: null,
+                NeedsRestart: false,
+                Summary: "example.com режут по адресу — десинк это не снимет.",
+                Advice: "Выберите путь «Через VPN».");
+
+            window.ShowSiteRecipePick(failed);
+
+            var siteFix = (FixProgress)window.FindName("SiteFix");
+            var plateAction = (Button)siteFix.FindName("PlateAction");
+            Assert.Equal(Visibility.Visible, plateAction.Visibility);
+            Assert.Equal("Выбрать «Через VPN»", plateAction.Content);
+
+            plateAction.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+            Assert.True(((RadioButton)window.FindName("SiteVpn")).IsChecked);
 
             window.Close();
         });
