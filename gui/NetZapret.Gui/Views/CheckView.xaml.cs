@@ -283,8 +283,14 @@ public partial class CheckView : UserControl
     /// cdn.bsky.app (его CDN и так чередует адреса) и botstop.com («сторона
     /// не даёт наш TLS», в итог не идёт).
     /// </para>
+    /// <para>
+    /// 18.12 (прогоны 00:04 и 00:52, 207 имён): 8 слотов одновременно с фоновыми
+    /// пробами YouTube (14 задач), Discord и Telegram роняли TLS на первых
+    /// доменах и давали TCP 0/30 на узлах видео (поодиночке 3/3 и 30/30).
+    /// Фоновые пробы разведены после основного прогона, а параллельность снижена до 6.
+    /// </para>
     /// </remarks>
-    private const int Parallelism = 8;
+    private const int Parallelism = 6;
 
     /// <summary>
     /// Строки и ход проверки живут дольше самого раздела.
@@ -430,12 +436,8 @@ public partial class CheckView : UserControl
 
         DetailResources.Fixed += result =>
         {
-            if (result.Applied is { } applied && result.NeedsRestart)
-            {
-                View.Offer($"Маршрут для {result.Host}: " + (applied == RoutingMode.Proxy
-                    ? "через VPN"
-                    : result.Recipe is { } recipe ? $"десинк, {recipe}" : "десинк"));
-            }
+            if (result.Applied is not null && result.NeedsRestart)
+                View.Offer(SiteFix.OfferMessage(result));
         };
 
         Unloaded += (_, _) =>
@@ -740,29 +742,13 @@ public partial class CheckView : UserControl
             // надо раньше, чем они появятся на экране.
             await ReadSetupAsync(settings, running, token);
 
-            // Зарубежные узлы видео YouTube — рядом с основным прогоном, а не после:
-            // это до полуминуты, а адреса у узлов свои, и пробам имён они не мешают.
-            // Проверка youtube.com спрашивает узел провайдера и про них не скажет
-            // ничего (10.11: «популярное играет, редкое не идёт»).
-            var video = !_measuredBypassDesync && VideoNodes.Concerns(targets.Select(t => t.Host))
-                ? MeasureVideoAsync(settings, token)
-                : null;
-
-            var discordProbeTask = !_measuredBypassDesync
-                && targets.Any(t => t.Host.Contains("discord", StringComparison.OrdinalIgnoreCase))
-                ? MeasureDiscordAsync(token)
-                : null;
-
-            var tgProbeTask = !_measuredBypassDesync
-                && (settings.TelegramProxy
-                    || targets.Any(t => t.Host.Contains("telegram", StringComparison.OrdinalIgnoreCase)
-                        || t.Host.Equals("t.me", StringComparison.OrdinalIgnoreCase)))
-                ? MeasureTelegramAsync(settings, token)
-                : null;
-
             bool canProbeWithoutDesync = !_measuredBypassDesync && running && settings.NeedsDesync
                 && SupervisorState.Load(SupervisorState.DefaultPath)?.Services.FirstOrDefault(s => s.Name == "winws2") is { KeepsProbesOut: true };
 
+            // Основной прогон идёт отдельно от тяжёлых фоновых проб YouTube/Discord/Telegram:
+            // раньше они стартовали залпом в одну секунду (8 слотов + 14 задач VideoNodes +
+            // Discord/TG + загрузка иконок), роняя TLS на первых доменах и узлах видео
+            // (18.12, прогоны 00:04 и 00:52: 0/30 на VideoNodes при 30/30 в одиночку).
             await RunAsync(
                 targets,
                 engine,
@@ -771,19 +757,31 @@ public partial class CheckView : UserControl
                 bypassDesync: _measuredBypassDesync,
                 checkWithoutDesync: canProbeWithoutDesync);
 
-            if (video is not null)
+            if (!_measuredBypassDesync && VideoNodes.Concerns(targets.Select(t => t.Host)))
             {
-                if (!video.IsCompleted)
-                    Say("Досматриваю зарубежные узлы видео YouTube…");
-
-                (_video, _videoNote) = await video;
+                Say("Проверяю зарубежные узлы видео YouTube…");
+                (_video, _videoNote) = await MeasureVideoAsync(settings, token);
             }
 
-            if (discordProbeTask is not null)
-                _discordProbe = await discordProbeTask;
+            bool checkDiscord = !_measuredBypassDesync
+                && targets.Any(t => t.Host.Contains("discord", StringComparison.OrdinalIgnoreCase));
+            bool checkTg = !_measuredBypassDesync
+                && (settings.TelegramProxy
+                    || targets.Any(t => t.Host.Contains("telegram", StringComparison.OrdinalIgnoreCase)
+                        || t.Host.Equals("t.me", StringComparison.OrdinalIgnoreCase)));
 
-            if (tgProbeTask is not null)
-                _tgProbe = await tgProbeTask;
+            if (checkDiscord || checkTg)
+            {
+                Say("Проверяю Discord и Telegram…");
+                var discordProbeTask = checkDiscord ? MeasureDiscordAsync(token) : null;
+                var tgProbeTask = checkTg ? MeasureTelegramAsync(settings, token) : null;
+
+                if (discordProbeTask is not null)
+                    _discordProbe = await discordProbeTask;
+
+                if (tgProbeTask is not null)
+                    _tgProbe = await tgProbeTask;
+            }
 
             await Summarise(engine);
         }
@@ -3021,51 +3019,55 @@ public partial class CheckView : UserControl
         row.FixSummary = "Подбираю маршрут…";
         row.FixInk = (Brush)FindResource("Muted");
 
-        var progress = new Progress<string>(text => row.FixSummary = text);
+        bool done = false;
+        var progress = new Progress<string>(text =>
+        {
+            if (!done)
+                row.FixSummary = text;
+        });
         var stepDone = new Progress<SiteFixStep>(step =>
         {
-            bool skipped = step.Detail.StartsWith("не пробовал", StringComparison.Ordinal)
-                || step.Detail.StartsWith("не проверял", StringComparison.Ordinal);
+            if (done)
+                return;
 
-            row.FixLines.Add(new DotLine(
-                step.Recipe ?? step.Path,
-                step.Detail,
-                (Brush)FindResource(step.Works ? "Accent" : skipped ? "Warn" : "Danger")));
+            row.FixLines.Add(View.FixStepLine(step));
             row.FixMoved();
         });
 
         try
         {
-            var result = await Task.Run(() => SiteFixer.FixAsync(row.Host, progress, CancellationToken.None, stepDone));
+            var engineForFix = _engine;
+            bool tunnelUp = _measuredWithEngines && (_settings?.TunnelCarriesRoutes == true);
 
-            row.FixSummary = result.Summary;
-            row.FixInk = (Brush)FindResource(result.Applied is null && result.Pinned is null ? "Muted" : "Accent");
-
-            if (result.Resources is { } res)
+            var (result, bypass) = await Task.Run(async () =>
             {
-                row.Resources = res;
-                if (_selected == row)
-                    View.DetailResources.Show(res);
-            }
+                var fixResult = await SiteFixer.FixAsync(row.Host, progress, CancellationToken.None, stepDone).ConfigureAwait(false);
+                var b = DesyncBypass.None;
+
+                if (engineForFix is not null)
+                {
+                    var bypassed = HostsFile.DescribeDesyncExclusions(engineForFix.RuleSet, tunnelUp: tunnelUp);
+                    var holes = HostsFile.ShieldHoleSet(HostsFile.CollectShieldHoles(engineForFix.RuleSet, bypassed));
+                    b = HostsFile.BypassFor(bypassed, row.Host, holes);
+                }
+
+                return (fixResult, b);
+            });
+
+            done = true;
+
+            View.ApplyFixOutcome(row, result, bypass);
 
             Journal.Write("починка сайта", $"{result.Host}: "
                 + string.Join("; ", result.Steps.Select(s => $"{s.Path} — {(s.Works ? "да" : "нет")}, {s.Detail}"))
                 + result.Outcome());
 
-            if (result.Applied is { } applied)
-            {
-                row.ShowReveal();
-
-                if (result.NeedsRestart)
-                {
-                    View.Offer($"Маршрут для {result.Host}: " + (applied == RoutingMode.Proxy
-                        ? "через VPN"
-                        : result.Recipe is { } recipe ? $"десинк, {recipe}" : "десинк"));
-                }
-            }
+            if (result.Applied is not null && result.NeedsRestart)
+                View.Offer(SiteFix.OfferMessage(result));
         }
         catch (Exception ex)
         {
+            done = true;
             row.FixSummary = "Подбор не удался: " + ex.GetBaseException().Message;
             row.FixInk = (Brush)FindResource("Warn");
         }
@@ -3074,6 +3076,93 @@ public partial class CheckView : UserControl
             _fixing = false;
             View.FixButton.IsEnabled = true;
         }
+    }
+
+    private DotLine FixStepLine(SiteFixStep step)
+    {
+        bool skipped = step.Detail.StartsWith("не пробовал", StringComparison.Ordinal)
+            || step.Detail.StartsWith("не проверял", StringComparison.Ordinal);
+
+        return new DotLine(
+            step.Recipe ?? step.Path,
+            step.Detail,
+            (Brush)FindResource(step.Works ? "Accent" : skipped ? "Warn" : "Danger"));
+    }
+
+    /// <summary>
+    /// Применяет итог <see cref="SiteFixer.FixAsync"/> к строке таблицы и панели подробностей:
+    /// обновляет вердикт, стадии и адреса по свежей пробе «как есть», чтобы верхняя плашка
+    /// не противоречила итогу подбора под кнопкой (18.12).
+    /// </summary>
+    internal CheckRow ApplyFixOutcome(CheckRow row, SiteFixResult result, DesyncBypass bypass)
+    {
+        var summaryInk = (Brush)FindResource(
+            result.Applied is not null || result.Pinned is not null ? "Accent"
+            : result.Dns is { Length: > 0 } ? "Warn"
+            : "Muted");
+
+        bool showReveal = result.Applied is not null || result.Dns is { Length: > 0 };
+
+        void CopyFixTo(CheckRow target)
+        {
+            if (result.Steps.Count > 0)
+            {
+                target.FixLines.Clear();
+                foreach (var step in result.Steps)
+                    target.FixLines.Add(FixStepLine(step));
+                target.FixMoved();
+            }
+
+            target.FixSummary = result.Summary;
+            target.FixInk = summaryInk;
+
+            if (result.Resources is { } res)
+                target.Resources = res;
+
+            if (showReveal)
+                target.ShowReveal();
+        }
+
+        var latestReport = result.Steps.LastOrDefault(s => s.Report is not null)?.Report;
+        if (latestReport is null)
+        {
+            CopyFixTo(row);
+            if (result.Resources is { } res && ReferenceEquals(_selected, row))
+                DetailResources.Show(res);
+            return row;
+        }
+
+        var updatedReport = latestReport with { Service = row.Report.Service };
+        var fresh = Row(updatedReport, updatedReport.Tunnelled, bypass);
+        fresh.Icon = row.Icon;
+        fresh.Resources = result.Resources ?? row.Resources;
+
+        foreach (var line in row.Paths)
+            fresh.Paths.Add(line);
+
+        CopyFixTo(fresh);
+
+        bool wasSelected = ReferenceEquals(_selected, row);
+        int at = Collected.IndexOf(row);
+        if (at >= 0)
+            Collected[at] = fresh;
+
+        _reports.RemoveAll(r => r.Host == row.Host);
+        _reports.Add(updatedReport);
+
+        if (wasSelected)
+        {
+            _selected = fresh;
+            Rows.SelectedItem = fresh;
+            Rows.ScrollIntoView(fresh);
+            // Если включён отбор «Недоступны», а свежая проба открыла сайт,
+            // ListBox снимет SelectedItem — возвращаем _selected, чтобы панель
+            // осталась на обновлённом сайте и догрузила DNS-путь.
+            _selected = fresh;
+            ShowPanel(fresh);
+        }
+
+        return fresh;
     }
 
     private void OnReveal(object sender, RoutedEventArgs e)

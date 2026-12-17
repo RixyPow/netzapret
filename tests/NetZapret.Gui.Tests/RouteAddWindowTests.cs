@@ -2,10 +2,13 @@ using System.IO;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
+using System.Windows.Media;
 using NetZapret.Core;
 using NetZapret.Core.Rules;
 using NetZapret.Gui.Views;
+using NetZapret.Proxy;
 using NetZapret.Supervisor;
+using NetZapret.Zapret;
 using Xunit;
 
 namespace NetZapret.Gui.Tests;
@@ -465,6 +468,119 @@ public sealed class RouteAddWindowTests
             Assert.Contains("закрывает наш десинк", head.Text);
 
             window.Close();
+        });
+    }
+
+    [Fact]
+    public void CheckView_ApplyFixOutcome_updates_stale_row_to_open_and_preserves_fix_details()
+    {
+        Sta.Run(() =>
+        {
+            var view = new CheckView();
+
+            var staleReport = new TargetReport
+            {
+                Host = "vencord.dev",
+                Service = "Discord · Клиент",
+                Addresses = ["188.114.97.1"],
+                Answered = "188.114.97.1",
+                Tcp = new() { Ok = true, Elapsed = TimeSpan.FromMilliseconds(17) },
+                Tls = new() { Ok = false, Detail = "нет ответа за 4 с" },
+                Http = new() { Ok = false },
+                Data = new() { Ok = false },
+                Kind = BlockKind.TlsDpi,
+            };
+
+            var staleRow = new CheckRow
+            {
+                Report = staleReport,
+                Host = "vencord.dev",
+                Title = "Discord",
+                Mark = string.Empty,
+                MarkShown = Visibility.Collapsed,
+                Tcp = "ок",
+                Tls = "нет",
+                Http = "—",
+                Data = "—",
+                Verdict = "DPI по TLS",
+                Why = "нет ответа за 4 с",
+                WhyShown = Visibility.Visible,
+                Bypass = string.Empty,
+                BypassShown = Visibility.Collapsed,
+                Warning = string.Empty,
+                Section = string.Empty,
+                Remedy = "Десинк.",
+                Actionable = true,
+                Status = "Недоступен",
+                StatusInk = Brushes.Red,
+                StatusWordInk = Brushes.Red,
+                StatusTint = Brushes.Transparent,
+                Latency = "—",
+                LatencyInk = Brushes.Black,
+                Route = "десинк",
+                RouteGlyph = "\uE9E9",
+                RouteInk = Brushes.Black,
+                RouteTip = "Десинк",
+                Network = "Cloudflare",
+                Brief = "DPI по TLS",
+                Explain = "DPI по TLS.",
+            };
+
+            var freshReport = new TargetReport
+            {
+                Host = "vencord.dev",
+                Addresses = ["188.114.97.1"],
+                Answered = "188.114.97.1",
+                Tcp = new() { Ok = true, Elapsed = TimeSpan.FromMilliseconds(15) },
+                Tls = new() { Ok = true, Elapsed = TimeSpan.FromMilliseconds(42) },
+                Version = "1.3",
+                Http = new() { Ok = false },
+                Data = new() { Ok = true, Received = 4096, StatusCode = 200 },
+                Kind = BlockKind.None,
+            };
+
+            var fixResult = new SiteFixResult(
+                Host: "vencord.dev",
+                Steps:
+                [
+                    new SiteFixStep("как есть (десинк)", true, "доступен, 188.114.97.1", Report: freshReport),
+                    new SiteFixStep("ресурсы страницы", true, "сторонних ресурсов на странице нет"),
+                ],
+                Applied: null,
+                NeedsRestart: false,
+                Summary: "vencord.dev открывается как есть (десинк) — маршрут менять незачем.");
+
+            var updated = view.ApplyFixOutcome(staleRow, fixResult, DesyncBypass.None);
+
+            // Строка должна стать зелёной «Доступен», а не спорить с итогом подбора.
+            Assert.NotSame(staleRow, updated);
+            Assert.Equal("Доступен", updated.Status);
+            Assert.Equal(BlockKind.None, updated.Report.Kind);
+            Assert.Equal("Discord · Клиент", updated.Report.Service);
+            Assert.Equal("Discord", updated.Title);
+            Assert.False(updated.Actionable);
+            Assert.Equal(2, updated.FixLines.Count);
+            Assert.Contains("открывается как есть", updated.FixSummary);
+            Assert.Equal(Visibility.Collapsed, updated.RevealShown);
+
+            // Если подбор записал точечный DNS — кнопка «Показать в „Маршрутах“» должна появиться.
+            var dnsFix = new SiteFixResult(
+                Host: "vencord.dev",
+                Steps:
+                [
+                    new SiteFixStep("как есть (десинк)", false, "DPI по TLS", Report: staleReport),
+                    new SiteFixStep("DNS Cloudflare", true, "даёт 1.2.3.4", RouteTry.Dns),
+                ],
+                Applied: RoutingMode.Desync,
+                NeedsRestart: true,
+                Summary: "Записан точечный DNS.",
+                Found: RoutingMode.Desync,
+                Dns: "direct:1.1.1.1",
+                DnsLabel: "Cloudflare");
+
+            var updatedDns = view.ApplyFixOutcome(staleRow, dnsFix, DesyncBypass.None);
+            Assert.Equal(Visibility.Visible, updatedDns.RevealShown);
+            Assert.Equal(2, updatedDns.FixLines.Count);
         });
     }
 }
