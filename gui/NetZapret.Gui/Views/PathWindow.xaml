@@ -59,94 +59,9 @@
                                         Content="Необязательно: можно назначить этому домену или списку отдельный DNS (прямой, туннельный, DNS роутера или любой резолвер из каталога напрямую либо через VPN). Записывается в поле dns в rules.user.yaml." />
                     </StackPanel>
                     <ComboBox x:Name="DnsRuleChoice" HorizontalAlignment="Stretch" SelectionChanged="OnDnsChoiceChanged" />
-                    <Grid Margin="0,8,0,0">
-                        <ToggleButton x:Name="DnsResolverButton" HorizontalAlignment="Stretch"
-                                      Focusable="False" Cursor="Hand" Click="OnDnsResolverButtonClick">
-                            <ToggleButton.Template>
-                                <ControlTemplate TargetType="ToggleButton">
-                                    <Border x:Name="Shape"
-                                            Background="{DynamicResource Raised}"
-                                            BorderBrush="{DynamicResource Border}"
-                                            BorderThickness="1.5" CornerRadius="10">
-                                        <Grid>
-                                            <Grid.ColumnDefinitions>
-                                                <ColumnDefinition Width="*" />
-                                                <ColumnDefinition Width="Auto" />
-                                            </Grid.ColumnDefinitions>
-                                            <ContentPresenter Grid.Column="0" Margin="12,7" VerticalAlignment="Center" />
-                                            <Path Grid.Column="1" Margin="0,0,12,0" VerticalAlignment="Center"
-                                                  Data="M 0 0 L 4 4 L 8 0" Stroke="{DynamicResource Muted}"
-                                                  StrokeThickness="1.4" />
-                                        </Grid>
-                                    </Border>
-                                    <ControlTemplate.Triggers>
-                                        <Trigger Property="IsMouseOver" Value="True">
-                                            <Setter TargetName="Shape" Property="BorderBrush" Value="{DynamicResource Muted}" />
-                                        </Trigger>
-                                        <Trigger Property="IsChecked" Value="True">
-                                            <Setter TargetName="Shape" Property="BorderBrush" Value="{DynamicResource Accent}" />
-                                        </Trigger>
-                                        <Trigger Property="IsEnabled" Value="False">
-                                            <Setter Property="Opacity" Value="0.45" />
-                                        </Trigger>
-                                    </ControlTemplate.Triggers>
-                                </ControlTemplate>
-                            </ToggleButton.Template>
-                            <TextBlock x:Name="DnsResolverLabel" FontSize="13" Foreground="{DynamicResource Text}"
-                                       TextTrimming="CharacterEllipsis" />
-                        </ToggleButton>
-
-                        <!--
-                            Popup открывается вверх (Placement="Top") с потолком высоты 280;
-                            строка поиска закреплена нижней строкой прямо над кнопкой,
-                            чтобы при фильтрации поле поиска не прыгало.
-                        -->
-                        <Popup x:Name="DnsResolverPopup"
-                               PlacementTarget="{Binding ElementName=DnsResolverButton}"
-                               Placement="Top"
-                               StaysOpen="False"
-                               AllowsTransparency="True"
-                               PopupAnimation="Fade"
-                               MaxHeight="280"
-                               Opened="OnDnsResolverPopupOpened"
-                               Closed="OnDnsResolverPopupClosed">
-                            <Border Background="{DynamicResource Surface}"
-                                    BorderBrush="{DynamicResource Border}" BorderThickness="1.5"
-                                    CornerRadius="10" Margin="0,0,0,4"
-                                    MinWidth="{Binding ActualWidth, ElementName=DnsResolverButton}"
-                                    MaxHeight="280"
-                                    LayoutTransform="{DynamicResource UiScaleTransform}">
-                                <Grid>
-                                    <Grid.RowDefinitions>
-                                        <RowDefinition Height="*" />
-                                        <RowDefinition Height="Auto" />
-                                    </Grid.RowDefinitions>
-
-                                    <ScrollViewer x:Name="DnsResolverScroll" Grid.Row="0"
-                                                  VerticalScrollBarVisibility="Auto" Margin="4,4,4,0">
-                                        <StackPanel>
-                                            <ItemsControl x:Name="DnsResolverList" />
-                                            <TextBlock x:Name="DnsResolverEmpty"
-                                                       Text="Ничего не найдено"
-                                                       Style="{StaticResource Caption}"
-                                                       HorizontalAlignment="Center"
-                                                       Margin="10,16"
-                                                       Visibility="Collapsed" />
-                                        </StackPanel>
-                                    </ScrollViewer>
-
-                                    <Border Grid.Row="1" BorderBrush="{DynamicResource Border}" BorderThickness="0,1,0,0"
-                                            Margin="4,4,4,0" Padding="2,6,2,6">
-                                        <TextBox x:Name="DnsResolverSearch"
-                                                 gui:Hint.Search="True" gui:Hint.Clearable="True"
-                                                 gui:Hint.Text="Поиск по названию или IP…"
-                                                 TextChanged="OnDnsResolverSearchChanged"
-                                                 PreviewKeyDown="OnDnsResolverSearchKeyDown" />
-                                    </Border>
-                                </Grid>
-                            </Border>
-                        </Popup>
-                    </Grid>
+                    <gui:ResolverPicker x:Name="DnsResolverPicker" Margin="0,8,0,0"
+                                        PopupPlacement="Top" PopupMaxHeight="280"
+                                        SelectionChanged="OnDnsResolverPicked" />
                     <Border x:Name="DnsCustomRouteRow" Margin="0,8,0,0" Visibility="Collapsed"
                             HorizontalAlignment="Left" CornerRadius="10" Padding="3"
                             Background="{DynamicResource Raised}" BorderBrush="{DynamicResource Border}" BorderThickness="1.5">

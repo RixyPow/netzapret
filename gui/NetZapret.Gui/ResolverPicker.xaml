@@ -49,19 +49,20 @@
                MaxHeight="300"
                Opened="OnPopupOpened"
                Closed="OnPopupClosed">
-            <Border Background="{DynamicResource Surface}"
+            <Border x:Name="PickerPopupFrame"
+                    Background="{DynamicResource Surface}"
                     BorderBrush="{DynamicResource Border}" BorderThickness="1.5"
                     CornerRadius="10" Margin="0,4,0,0"
                     MinWidth="{Binding ActualWidth, ElementName=PickerButton}"
                     MaxHeight="300"
                     LayoutTransform="{DynamicResource UiScaleTransform}">
-                <Grid>
+                <Grid x:Name="PickerPopupGrid">
                     <Grid.RowDefinitions>
-                        <RowDefinition Height="Auto" />
-                        <RowDefinition Height="*" />
+                        <RowDefinition x:Name="TopRow" Height="Auto" />
+                        <RowDefinition x:Name="BottomRow" Height="*" />
                     </Grid.RowDefinitions>
 
-                    <Border Grid.Row="0" BorderBrush="{DynamicResource Border}" BorderThickness="0,0,0,1"
+                    <Border x:Name="PickerSearchHost" Grid.Row="0" BorderBrush="{DynamicResource Border}" BorderThickness="0,0,0,1"
                             Margin="4,4,4,0" Padding="2,4,2,6">
                         <TextBox x:Name="PickerSearch"
                                  gui:Hint.Search="True" gui:Hint.Clearable="True"

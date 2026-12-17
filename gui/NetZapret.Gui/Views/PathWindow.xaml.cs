@@ -210,10 +210,11 @@ public partial class PathWindow : Window
         _program = program;
         _programAutoFill = program?.AutoFill ?? true;
         UdpRecipe = string.IsNullOrWhiteSpace(program?.UdpRecipe) ? null : program.UdpRecipe.Trim();
-        SelectedDns = DnsProfiles.NormalizeId(dns);
+        SelectedDns = program is null ? DnsProfiles.NormalizeId(dns) : null;
         _dnsSettings = dnsSettings;
         _defaultRouteMode = defaultRouteMode;
-        _routerAddress = ResolveRouterAddress(dnsSettings, routerAddress);
+        _routerAddress = InitialRouterAddress(dnsSettings, routerAddress);
+        _shouldProbeRouter = string.IsNullOrWhiteSpace(routerAddress) && dnsSettings is not null;
 
         // Окно растёт по содержимому вниз от места, где открылось: ход
         // автоподбора добавляет строки, и 03.11 у владельца (экран 1080
@@ -271,8 +272,14 @@ public partial class PathWindow : Window
                 ResourcesNeedRestart = true;
         };
 
-        if (canRecipe)
+        // В sing-box DNS маршрутизируется по доменам, не по имени процесса (MatchKind.Process),
+        // поэтому блок выбора DNS показывается только для доменных маршрутов и списков.
+        if (canRecipe && _program is null)
+        {
             InitDnsPicker();
+            if (_shouldProbeRouter)
+                Loaded += OnLoadedResolveRouter;
+        }
 
         Rebuild();
     }
@@ -978,7 +985,8 @@ public partial class PathWindow : Window
 
     private readonly AppSettings? _dnsSettings;
     private readonly RoutingMode? _defaultRouteMode;
-    private readonly string? _routerAddress;
+    private readonly bool _shouldProbeRouter;
+    private string? _routerAddress;
 
     private IReadOnlyList<DnsProvider> _dnsCatalog = [];
     private bool _fillingDns;
@@ -987,26 +995,40 @@ public partial class PathWindow : Window
     private string? _customResolverAddress;
     private bool _customViaTunnel;
 
-    private static string? ResolveRouterAddress(AppSettings? settings, string? explicitAddress)
+    private static string? InitialRouterAddress(AppSettings? settings, string? explicitAddress)
     {
         if (RouterDnsSettings.TryNormalize(explicitAddress, out var cleanExplicit))
             return cleanExplicit;
 
-        if (settings is null)
-            return null;
+        if (settings is not null && RouterDnsSettings.TryNormalize(settings.RouterDnsAddress, out var configured))
+            return configured;
 
+        return null;
+    }
+
+    /// <summary>Определяет LAN-адрес роутера в фоне после показа окна, не блокируя UI-поток конструктора.</summary>
+    private async void OnLoadedResolveRouter(object sender, RoutedEventArgs e)
+    {
+        Loaded -= OnLoadedResolveRouter;
+        var settings = _dnsSettings;
+        if (settings is null)
+            return;
+
+        string? found = null;
         try
         {
-            if (RouterDnsConnection.TryFindLocalZonesRouter(settings) is { } found)
-                return found.Address;
+            found = await Task.Run(() => RouterDnsConnection.TryFindLocalZonesRouter(settings)?.Address);
         }
         catch (Exception)
         {
         }
 
-        return RouterDnsSettings.TryNormalize(settings.RouterDnsAddress, out var configured)
-            ? configured
-            : null;
+        if (!IsLoaded || string.IsNullOrWhiteSpace(found) || string.Equals(found, _routerAddress, StringComparison.Ordinal))
+            return;
+
+        _routerAddress = found;
+        if (_selectedDnsMode == DnsProfiles.Router)
+            DnsResolverPicker.SetDisplayOnly($"DNS роутера ({found})");
     }
 
     private void InitDnsPicker()
@@ -1126,76 +1148,28 @@ public partial class PathWindow : Window
         return provider is not null ? $"{provider.Name} · {provider.TlsAddress}" : address;
     }
 
-    private void PopulateResolverList(string? query)
+    private IReadOnlyList<ResolverPickerItem> BuildResolverPickerItems(string? currentAddress)
     {
-        DnsResolverList.Items.Clear();
+        var items = new List<ResolverPickerItem>(_dnsCatalog.Count + 1);
 
-        var matches = new List<(string Label, string Address)>();
-
-        if (!string.IsNullOrWhiteSpace(_shownResolverAddress)
-            && !_dnsCatalog.Any(p => string.Equals(p.TlsAddress, _shownResolverAddress, StringComparison.OrdinalIgnoreCase))
-            && (string.IsNullOrWhiteSpace(query) || _shownResolverAddress.Contains(query.Trim(), StringComparison.OrdinalIgnoreCase)))
+        if (!string.IsNullOrWhiteSpace(currentAddress)
+            && !_dnsCatalog.Any(p => string.Equals(p.TlsAddress, currentAddress, StringComparison.OrdinalIgnoreCase)))
         {
-            matches.Add((_shownResolverAddress, _shownResolverAddress));
+            items.Add(new ResolverPickerItem(currentAddress, currentAddress, currentAddress));
         }
 
         foreach (var provider in _dnsCatalog)
         {
-            if (!MatchesResolverQuery(provider, query))
-                continue;
-
-            matches.Add(($"{provider.Name} · {provider.TlsAddress}", provider.TlsAddress!));
+            var search = string.Join(' ',
+                provider.Name,
+                provider.TlsAddress ?? string.Empty,
+                provider.TlsName ?? string.Empty,
+                string.Join(' ', provider.Udp),
+                provider.Note ?? string.Empty);
+            items.Add(new ResolverPickerItem(provider.TlsAddress!, $"{provider.Name} · {provider.TlsAddress}", search));
         }
 
-        foreach (var (label, address) in matches)
-        {
-            bool active = string.Equals(address, _shownResolverAddress, StringComparison.OrdinalIgnoreCase);
-            var itemBtn = BuildResolverPopupItem(label, address, active);
-            DnsResolverList.Items.Add(itemBtn);
-        }
-
-        DnsResolverEmpty.Visibility = matches.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
-    }
-
-    private Button BuildResolverPopupItem(string label, string address, bool selected)
-    {
-        var text = new TextBlock
-        {
-            Text = label,
-            FontSize = 13,
-            FontWeight = selected ? FontWeights.SemiBold : FontWeights.Normal,
-            TextTrimming = TextTrimming.CharacterEllipsis,
-        };
-        text.SetResourceReference(TextBlock.ForegroundProperty, "Text");
-
-        var btn = new Button
-        {
-            Content = text,
-            Tag = address,
-            HorizontalContentAlignment = HorizontalAlignment.Left,
-            Cursor = Cursors.Hand,
-            Focusable = false,
-        };
-
-        var borderFactory = new FrameworkElementFactory(typeof(Border));
-        borderFactory.Name = "ItemShape";
-        borderFactory.SetValue(Border.CornerRadiusProperty, new CornerRadius(6));
-        borderFactory.SetValue(Border.PaddingProperty, new Thickness(10, 7, 10, 7));
-        borderFactory.SetResourceReference(Border.BackgroundProperty, selected ? "Raised" : "TransparentBrush");
-        if (!selected)
-            borderFactory.SetValue(Border.BackgroundProperty, System.Windows.Media.Brushes.Transparent);
-
-        var presenterFactory = new FrameworkElementFactory(typeof(ContentPresenter));
-        borderFactory.AppendChild(presenterFactory);
-
-        var template = new ControlTemplate(typeof(Button)) { VisualTree = borderFactory };
-        var hoverTrigger = new Trigger { Property = UIElement.IsMouseOverProperty, Value = true };
-        hoverTrigger.Setters.Add(new Setter(Border.BackgroundProperty, new DynamicResourceExtension("Raised"), "ItemShape"));
-        template.Triggers.Add(hoverTrigger);
-        btn.Template = template;
-
-        btn.Click += (_, _) => SelectResolverFromPopup(address);
-        return btn;
+        return items;
     }
 
     internal static bool MatchesResolverQuery(DnsProvider provider, string? query)
@@ -1219,71 +1193,18 @@ public partial class PathWindow : Window
         return true;
     }
 
-    private void OnDnsResolverButtonClick(object sender, RoutedEventArgs e)
+    private void OnDnsResolverPicked(object? sender, string chosen)
     {
-        if (_selectedDnsMode == DnsProfiles.Router)
-        {
-            DnsResolverButton.IsChecked = false;
-            return;
-        }
-
-        DnsResolverPopup.IsOpen = DnsResolverButton.IsChecked == true;
-    }
-
-    private void OnDnsResolverPopupOpened(object? sender, EventArgs e)
-    {
-        PopulateResolverList(DnsResolverSearch.Text);
-        DnsResolverScroll.ScrollToTop();
-        _ = Dispatcher.BeginInvoke(() =>
-        {
-            DnsResolverSearch.Focus();
-            Keyboard.Focus(DnsResolverSearch);
-        }, System.Windows.Threading.DispatcherPriority.Input);
-    }
-
-    private void OnDnsResolverPopupClosed(object? sender, EventArgs e)
-    {
-        DnsResolverButton.IsChecked = false;
-        if (!string.IsNullOrEmpty(DnsResolverSearch.Text))
-            DnsResolverSearch.Text = string.Empty;
-    }
-
-    private void OnDnsResolverSearchChanged(object sender, TextChangedEventArgs e)
-    {
-        if (_selectedDnsMode == DnsProfiles.Router)
+        if (_fillingDns)
             return;
 
-        PopulateResolverList(DnsResolverSearch.Text);
-        DnsResolverScroll.ScrollToTop();
+        SelectResolverFromPopup(chosen);
     }
 
-    private void OnDnsResolverSearchKeyDown(object sender, KeyEventArgs e)
-    {
-        if (e.Key == Key.Escape && string.IsNullOrEmpty(DnsResolverSearch.Text))
-        {
-            DnsResolverPopup.IsOpen = false;
-            e.Handled = true;
-            return;
-        }
-
-        if (e.Key == Key.Enter && DnsResolverList.Items.Count > 0
-            && DnsResolverList.Items[0] is Button { Tag: string firstAddress })
-        {
-            SelectResolverFromPopup(firstAddress);
-            e.Handled = true;
-        }
-    }
-
-    internal void FilterResolverList(string query)
-    {
-        DnsResolverSearch.Text = query;
-        PopulateResolverList(query);
-    }
+    internal void FilterResolverList(string query) => DnsResolverPicker.Filter(query);
 
     internal void SelectResolverFromPopup(string chosen)
     {
-        DnsResolverPopup.IsOpen = false;
-
         if (_selectedDnsMode == DnsProfiles.Router)
             return;
 
@@ -1309,7 +1230,7 @@ public partial class PathWindow : Window
 
         _customResolverAddress = chosen;
         _shownResolverAddress = chosen;
-        DnsResolverLabel.Text = FormatResolverLabel(chosen);
+        DnsResolverPicker.SelectTagSilently(chosen);
         SelectedDns = DnsProfiles.MakeCustom(_customResolverAddress, _customViaTunnel);
     }
 
@@ -1319,13 +1240,10 @@ public partial class PathWindow : Window
 
         if (_selectedDnsMode == DnsProfiles.Router)
         {
-            DnsResolverPopup.IsOpen = false;
             var label = _routerAddress is { Length: > 0 } ip
                 ? $"DNS роутера ({ip})"
                 : "DNS роутера (локальная сеть)";
-            DnsResolverLabel.Text = label;
-            DnsResolverButton.IsEnabled = false;
-            DnsResolverButton.IsChecked = false;
+            DnsResolverPicker.SetDisplayOnly(label);
             DnsCustomRouteRow.Visibility = Visibility.Collapsed;
             _shownResolverAddress = DnsProfiles.Router;
 
@@ -1340,9 +1258,8 @@ public partial class PathWindow : Window
             _customResolverAddress = address;
             _shownResolverAddress = address;
 
-            DnsResolverButton.IsEnabled = true;
-            DnsResolverLabel.Text = FormatResolverLabel(address);
-            PopulateResolverList(DnsResolverSearch.Text);
+            DnsResolverPicker.EnableSelection();
+            DnsResolverPicker.SetItems(BuildResolverPickerItems(address), address);
             DnsCustomRouteRow.Visibility = Visibility.Visible;
             DnsCustomDirectRadio.IsChecked = !_customViaTunnel;
             DnsCustomTunnelRadio.IsChecked = _customViaTunnel;
@@ -1355,9 +1272,8 @@ public partial class PathWindow : Window
             var (address, _) = ActiveResolverForMode(_selectedDnsMode);
             _shownResolverAddress = address;
 
-            DnsResolverButton.IsEnabled = true;
-            DnsResolverLabel.Text = FormatResolverLabel(address);
-            PopulateResolverList(DnsResolverSearch.Text);
+            DnsResolverPicker.EnableSelection();
+            DnsResolverPicker.SetItems(BuildResolverPickerItems(address), address);
             DnsCustomRouteRow.Visibility = Visibility.Collapsed;
 
             if (!preserveSelectedDns)

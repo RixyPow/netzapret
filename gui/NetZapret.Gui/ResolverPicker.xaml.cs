@@ -30,15 +30,54 @@ public partial class ResolverPicker : UserControl
     /// <summary>Количество доступных пунктов в списке.</summary>
     public int ItemCount => _items.Count;
 
-    /// <summary>Куда открывать выпадающий список (<c>Bottom</c> по умолчанию).</summary>
+    /// <summary>Куда открывать выпадающий список (<c>Bottom</c> по умолчанию; при <c>Top</c> поиск крепится снизу у кнопки).</summary>
     public PlacementMode PopupPlacement
     {
         get => PickerPopup.Placement;
-        set => PickerPopup.Placement = value;
+        set
+        {
+            PickerPopup.Placement = value;
+            bool top = value == PlacementMode.Top;
+            TopRow.Height = top ? new GridLength(1, GridUnitType.Star) : GridLength.Auto;
+            BottomRow.Height = top ? GridLength.Auto : new GridLength(1, GridUnitType.Star);
+            Grid.SetRow(PickerScroll, top ? 0 : 1);
+            Grid.SetRow(PickerSearchHost, top ? 1 : 0);
+            PickerPopupFrame.Margin = top ? new Thickness(0, 0, 0, 4) : new Thickness(0, 4, 0, 0);
+            PickerSearchHost.BorderThickness = top ? new Thickness(0, 1, 0, 0) : new Thickness(0, 0, 0, 1);
+            PickerSearchHost.Padding = top ? new Thickness(2, 6, 2, 6) : new Thickness(2, 4, 2, 6);
+            PickerScroll.Margin = top ? new Thickness(4, 4, 4, 0) : new Thickness(4, 4, 4, 4);
+        }
+    }
+
+    /// <summary>Максимальная высота выпадающего списка (по умолчанию 300).</summary>
+    public double PopupMaxHeight
+    {
+        get => PickerPopup.MaxHeight;
+        set
+        {
+            PickerPopup.MaxHeight = value;
+            PickerPopupFrame.MaxHeight = value;
+        }
     }
 
     /// <summary>Поднимается, когда пользователь выбрал другой пункт из списка.</summary>
     public event EventHandler<string>? SelectionChanged;
+
+    /// <summary>Закрывает выпадающий список и переводит кнопку в режим только отображения подписи.</summary>
+    public void SetDisplayOnly(string label)
+    {
+        PickerPopup.IsOpen = false;
+        PickerButton.IsChecked = false;
+        PickerButton.IsEnabled = false;
+        SelectedLabel.Text = label;
+        PickerButton.ToolTip = label;
+    }
+
+    /// <summary>Включает выбор из списка и отображает текущий выбранный пункт.</summary>
+    public void EnableSelection()
+    {
+        PickerButton.IsEnabled = true;
+    }
 
     /// <summary>Заполняет список пунктов и выставляет активный без поднятия <see cref="SelectionChanged"/>.</summary>
     public void SetItems(IReadOnlyList<ResolverPickerItem> items, string? selectedTag)

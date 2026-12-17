@@ -1229,7 +1229,14 @@ internal sealed partial class ModAutomationHost : IModAutomation, IDisposable
             }
 
             _log($"обновлён маршрут программы «{normalized}»");
-            return new ModActionResult(true, $"Маршрут программы «{normalized}» обновлён.", NeedsRestart: true);
+            var msg = $"Маршрут программы «{normalized}» обновлён.";
+            if (!string.IsNullOrWhiteSpace(domainsDns))
+            {
+                msg += " Примечание: аргумент domainsDns не применяется к единому правилу процесса (MatchKind.Process) — "
+                    + "в sing-box DNS маршрутизируется по доменам. Назначьте dns: точечно домену или списку через set_user_rule / save_own_list.";
+            }
+
+            return new ModActionResult(true, msg, NeedsRestart: true);
         }
 
         var settings = AppSettings.Load(AppSettings.DefaultPath);

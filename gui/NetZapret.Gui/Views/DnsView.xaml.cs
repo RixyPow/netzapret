@@ -868,6 +868,8 @@ public partial class DnsView : UserControl
         var pinWatch = PinRefresh.Watch();
         var verdicts = ResolverVerdicts.Load();
 
+        var activeAddress = ActiveSimpleResolverAddress(settings);
+
         // Те же провайдеры, что в обзоре, — все, кого sing-box может
         // спрашивать по DoH. Свои — и без DoH тоже, чтобы их можно было убрать.
         var shown = all
@@ -879,7 +881,7 @@ public partial class DnsView : UserControl
                 Note = p.Note ?? string.Empty,
                 Chosen = !settings.UseRouterDns && settings.DnsCryptActive is null && settings.ModDnsActive is null
                     && p.Choosable
-                    && DnsProviderAddresses.Matches(p, settings.DnsServer),
+                    && DnsProviderAddresses.Matches(p, activeAddress),
                 Own = p.Own,
                 Choosable = p.Choosable,
                 Udp = p.Udp.Count > 0 ? p.Udp[0] : string.Empty,
@@ -1119,16 +1121,63 @@ public partial class DnsView : UserControl
         }, DispatcherPriority.Background);
     }
 
+    /// <summary>
+    /// Адрес резолвера, который реально применяется движком в простом режиме
+    /// (в «Напрямую»/«Десинке» — <see cref="AppSettings.EffectiveDirectDnsServer"/>,
+    /// в «Через туннель» — <see cref="AppSettings.EffectiveTunnelDnsServer"/>,
+    /// в «Раздельном» — базовый <see cref="AppSettings.DnsServer"/> каталога).
+    /// </summary>
+    internal static string ActiveSimpleResolverAddress(AppSettings settings)
+    {
+        bool isDesyncOnly = !settings.NeedsProxy && settings.NeedsDesync;
+        if (isDesyncOnly || settings.EffectiveDnsMode == DnsMode.Direct)
+            return settings.EffectiveDirectDnsServer;
+
+        if (settings.EffectiveDnsMode == DnsMode.Tunnel)
+            return settings.EffectiveTunnelDnsServer;
+
+        return settings.DnsServer;
+    }
+
+    /// <summary>
+    /// Применяет клик по обычному резолверу из каталога: в простых режимах
+    /// синхронизирует также явный <see cref="AppSettings.DirectDnsServer"/> /
+    /// <see cref="AppSettings.TunnelDnsServer"/>, если он ранее задавался в Split-DNS,
+    /// иначе компилятор продолжал бы читать старый переопределённый адрес.
+    /// </summary>
+    internal static AppSettings ApplyCatalogResolverChoice(AppSettings settings, string address, bool sameAsSpare)
+    {
+        bool isDesyncOnly = !settings.NeedsProxy && settings.NeedsDesync;
+        var mode = isDesyncOnly ? DnsMode.Direct : settings.EffectiveDnsMode;
+
+        return settings with
+        {
+            DnsServer = address,
+            DirectDnsServer = mode == DnsMode.Direct && !string.IsNullOrWhiteSpace(settings.DirectDnsServer)
+                ? address
+                : settings.DirectDnsServer,
+            TunnelDnsServer = mode == DnsMode.Tunnel && !string.IsNullOrWhiteSpace(settings.TunnelDnsServer)
+                ? address
+                : settings.TunnelDnsServer,
+            DnsCrypt = null,
+            ModDns = null,
+            DnsAuto = false,
+            UseRouterDns = false,
+            SpareDnsServer = sameAsSpare ? null : settings.SpareDnsServer,
+        };
+    }
+
     private void ShowChosen(
         AppSettings settings,
         IReadOnlyList<DnsProvider>? all = null,
         IReadOnlyList<string>? systemResolvers = null)
     {
         var providers = all ?? (_allProviders.Count > 0 ? _allProviders : DnsSurvey.All);
-        var known = FindProviderByAddress(providers, settings.DnsServer);
+        var activeAddress = ActiveSimpleResolverAddress(settings);
+        var known = FindProviderByAddress(providers, activeAddress);
 
         ChosenName.Text = known is null
-            ? settings.DnsServer
+            ? activeAddress
             : $"{known.Name} · {known.TlsAddress}";
 
         if (settings.UseRouterDns)
@@ -1226,7 +1275,7 @@ public partial class DnsView : UserControl
     {
         var providers = all ?? (_allProviders.Count > 0 ? _allProviders : DnsSurvey.All);
         var primaryAddress = !settings.UseRouterDns && settings.DnsCryptActive is null && settings.ModDnsActive is null
-            ? FindProviderByAddress(providers, settings.DnsServer)?.TlsAddress ?? settings.DnsServer
+            ? FindProviderByAddress(providers, settings.EffectiveDirectDnsServer)?.TlsAddress ?? settings.EffectiveDirectDnsServer
             : null;
 
         var auto = DnsSpare.AutoFor(primaryAddress, _verdicts);
@@ -2155,21 +2204,18 @@ public partial class DnsView : UserControl
                 ? settings with { DnsCrypt = address[CryptTag.Length..], ModDns = null, DnsAuto = false, UseRouterDns = false }
                 : isModDns
                     ? settings with { ModDns = address[ModDnsTag.Length..], DnsCrypt = null, DnsAuto = false, UseRouterDns = false }
-                : settings with
-                {
-                    DnsServer = address,
-                    DnsCrypt = null,
-                    ModDns = null,
-                    DnsAuto = false,
-                    UseRouterDns = false,
-                    SpareDnsServer = sameAsSpare ? null : settings.SpareDnsServer,
-                };
+                : ApplyCatalogResolverChoice(settings, address, sameAsSpare);
             settings.Save(AppSettings.DefaultPath);
 
             ShowChosen(settings, providers);
 
+            var activeAddress = ActiveSimpleResolverAddress(settings);
             foreach (var row in _rows)
-                row.Chosen = row.Address == address;
+            {
+                row.Chosen = isCrypt || isModDns
+                    ? row.Address == address
+                    : row.Address == activeAddress;
+            }
 
             var name = _rows.FirstOrDefault(r => r.Address == address)?.Name ?? address;
             bool splitOverridesBoth = IsSplitOverridingBoth(settings, isCrypt, isModDns);

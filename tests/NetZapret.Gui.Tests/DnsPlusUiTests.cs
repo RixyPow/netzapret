@@ -84,8 +84,9 @@ public sealed class DnsPlusUiTests
 
             var row = (StackPanel)window.FindName("DnsRuleRow");
             var modeChoice = (ComboBox)window.FindName("DnsRuleChoice");
-            var resolverButton = (ToggleButton)window.FindName("DnsResolverButton");
-            var resolverLabel = (TextBlock)window.FindName("DnsResolverLabel");
+            var picker = (ResolverPicker)window.FindName("DnsResolverPicker");
+            var resolverButton = (ToggleButton)picker.FindName("PickerButton");
+            var resolverLabel = (TextBlock)picker.FindName("SelectedLabel");
             var routeRow = (Border)window.FindName("DnsCustomRouteRow");
             var directRadio = (RadioButton)window.FindName("DnsCustomDirectRadio");
             var tunnelRadio = (RadioButton)window.FindName("DnsCustomTunnelRadio");
@@ -255,10 +256,11 @@ public sealed class DnsPlusUiTests
                 defaultRouteMode: RoutingMode.Proxy);
 
             var modeChoice = (ComboBox)window.FindName("DnsRuleChoice");
-            var popup = (Popup)window.FindName("DnsResolverPopup");
-            var list = (ItemsControl)window.FindName("DnsResolverList");
-            var empty = (TextBlock)window.FindName("DnsResolverEmpty");
-            var search = (TextBox)window.FindName("DnsResolverSearch");
+            var picker = (ResolverPicker)window.FindName("DnsResolverPicker");
+            var popup = (Popup)picker.FindName("PickerPopup");
+            var list = (ItemsControl)picker.FindName("PickerList");
+            var empty = (TextBlock)picker.FindName("PickerEmpty");
+            var search = (TextBox)picker.FindName("PickerSearch");
 
             Assert.Equal(PlacementMode.Top, popup.Placement);
             Assert.Equal(280, popup.MaxHeight);
@@ -283,8 +285,8 @@ public sealed class DnsPlusUiTests
             Assert.Equal("Ничего не найдено", empty.Text);
 
             // Закрытие Popup автоматически очищает строку поиска.
-            typeof(PathWindow).GetMethod("OnDnsResolverPopupClosed", BindingFlags.Instance | BindingFlags.NonPublic)!
-                .Invoke(window, [popup, EventArgs.Empty]);
+            typeof(ResolverPicker).GetMethod("OnPopupClosed", BindingFlags.Instance | BindingFlags.NonPublic)!
+                .Invoke(picker, [popup, EventArgs.Empty]);
             Assert.Equal(string.Empty, search.Text);
         });
     }
@@ -890,6 +892,62 @@ public sealed class DnsPlusUiTests
         var splitOneCatalog = splitBoth with { DirectDnsServer = null };
         var normalMsg = DnsView.FormatChooseStatus(splitOneCatalog, "Quad9", isCrypt: false, isModDns: false);
         Assert.Equal("DNS движка: Quad9. Применится при следующем запуске движков.", normalMsg);
+    }
+
+    [Fact]
+    public void DnsView_catalog_choice_in_simple_modes_updates_effective_tunnel_and_direct_servers()
+    {
+        var afterSplitInTunnel = new AppSettings
+        {
+            WarpEnabled = true,
+            DnsServer = "8.8.4.4",
+            DirectDnsServer = "77.88.8.8",
+            TunnelDnsServer = "1.1.1.1",
+        }.With(new EngineChoice { Desync = true, Tunnel = true }).WithDnsMode(DnsMode.Tunnel);
+
+        Assert.Equal("1.1.1.1", DnsView.ActiveSimpleResolverAddress(afterSplitInTunnel));
+
+        var pickedTunnel = DnsView.ApplyCatalogResolverChoice(afterSplitInTunnel, "9.9.9.9", sameAsSpare: false);
+        Assert.Equal("9.9.9.9", pickedTunnel.DnsServer);
+        Assert.Equal("9.9.9.9", pickedTunnel.EffectiveTunnelDnsServer);
+        Assert.Equal("77.88.8.8", pickedTunnel.DirectDnsServer);
+
+        var afterSplitInDirect = afterSplitInTunnel.WithDnsMode(DnsMode.Direct);
+        Assert.Equal("77.88.8.8", DnsView.ActiveSimpleResolverAddress(afterSplitInDirect));
+
+        var pickedDirect = DnsView.ApplyCatalogResolverChoice(afterSplitInDirect, "9.9.9.9", sameAsSpare: false);
+        Assert.Equal("9.9.9.9", pickedDirect.DnsServer);
+        Assert.Equal("9.9.9.9", pickedDirect.EffectiveDirectDnsServer);
+        Assert.Equal("1.1.1.1", pickedDirect.TunnelDnsServer);
+    }
+
+    [Fact]
+    public void PathWindow_hides_dns_picker_for_unified_program_process_rule()
+    {
+        Sta.Run(() =>
+        {
+            var settings = new AppSettings
+            {
+                PresetName = "Universal V14 Lite",
+                WarpEnabled = true,
+            }.With(new EngineChoice { Desync = true, Tunnel = true }).WithDnsMode(DnsMode.Split);
+
+            var window = new PathWindow(
+                title: "game.exe",
+                current: PathPick.Proxy,
+                pool: null,
+                defaultLabel: null,
+                canRecipe: true,
+                desyncNote: string.Empty,
+                pools: null,
+                program: new PathProgramOptions { Program = "game.exe" },
+                dns: "direct:77.88.8.8",
+                dnsSettings: settings);
+
+            var row = (StackPanel)window.FindName("DnsRuleRow");
+            Assert.Equal(Visibility.Collapsed, row.Visibility);
+            Assert.Null(window.SelectedDns);
+        });
     }
 
     private sealed class DummyPresentationSource : PresentationSource

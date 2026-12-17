@@ -3139,12 +3139,16 @@ public partial class RoutesView : UserControl
             // Ушли с особого пути — его пины снимаются, пометка тоже.
             bool left = row.Special != RouteSpecial.None && LeaveSpecial(row, value, match);
 
-            bool dnsChanged = !string.Equals(DnsProfiles.NormalizeId(existingDns), DnsProfiles.NormalizeId(window.SelectedDns), StringComparison.OrdinalIgnoreCase);
+            // В sing-box DNS маршрутизируется по доменам, не по имени процесса (MatchKind.Process),
+            // поэтому для единых правил программ точечный dns: не записывается.
+            var selectedDns = isProgram ? null : window.SelectedDns;
+            bool dnsChanged = !isProgram
+                && !string.Equals(DnsProfiles.NormalizeId(existingDns), DnsProfiles.NormalizeId(selectedDns), StringComparison.OrdinalIgnoreCase);
 
             switch (window.Picked)
             {
                 case PathPick.Default:
-                    if (dnsChanged && window.SelectedDns is not null)
+                    if (dnsChanged && selectedDns is not null)
                     {
                         var mode = row.Applied switch
                         {
@@ -3152,7 +3156,7 @@ public partial class RoutesView : UserControl
                             2 => RoutingMode.Proxy,
                             _ => RoutingMode.Direct,
                         };
-                        Write(row.Key, value, match, mode, recipe: null, dns: window.SelectedDns);
+                        Write(row.Key, value, match, mode, recipe: null, dns: selectedDns);
                     }
                     else if (row.Explicit)
                     {
@@ -3162,9 +3166,9 @@ public partial class RoutesView : UserControl
 
                 case PathPick.Direct:
                     if (dnsChanged)
-                        Write(row.Key, value, match, RoutingMode.Direct, recipe: null, dns: window.SelectedDns);
+                        Write(row.Key, value, match, RoutingMode.Direct, recipe: null, dns: selectedDns);
                     else
-                        Choose(row, 0, window.SelectedDns);
+                        Choose(row, 0, selectedDns);
                     break;
 
                 case PathPick.Off:
@@ -3174,12 +3178,12 @@ public partial class RoutesView : UserControl
                 case PathPick.Desync when window.RecipeWanted && (isProgram || row.Probe is { Length: > 0 }):
                     AskLater(row.Key, value, isProgram ? string.Empty : row.Probe!, match, RoutingMode.Desync,
                         udpRecipe: isProgram ? window.UdpRecipe : null,
-                        dns: window.SelectedDns);
+                        dns: selectedDns);
                     break;
 
                 // Рецепт нашёл автоподбор окна — пишется в правило самого маршрута.
                 case PathPick.Desync when window.FoundRecipe is { } found:
-                    Write(row.Key, value, match, RoutingMode.Desync, recipe: found, dns: window.SelectedDns);
+                    Write(row.Key, value, match, RoutingMode.Desync, recipe: found, dns: selectedDns);
                     break;
 
                 case PathPick.Desync when isProgram:
@@ -3197,11 +3201,11 @@ public partial class RoutesView : UserControl
                     {
                         var existingRecipe = UserRulesFile.Load().Entries
                             .FirstOrDefault(e => e.Match == match && e.Matches(value))?.Recipe;
-                        Write(row.Key, value, match, RoutingMode.Desync, recipe: existingRecipe, dns: window.SelectedDns);
+                        Write(row.Key, value, match, RoutingMode.Desync, recipe: existingRecipe, dns: selectedDns);
                     }
                     else
                     {
-                        Choose(row, 1, window.SelectedDns);
+                        Choose(row, 1, selectedDns);
                     }
                     break;
 
@@ -3222,7 +3226,7 @@ public partial class RoutesView : UserControl
 
                     Write(row.Key, value, match, RoutingMode.Proxy, recipe: null,
                         server: window.Pool is { } pool ? ServerPools.RuleServer(pool) : null,
-                        dns: window.SelectedDns);
+                        dns: selectedDns);
                     break;
             }
 
@@ -3527,7 +3531,7 @@ public partial class RoutesView : UserControl
             // а мы на нём открываем второе модальное окно. Тогда первое
             // остаётся на экране, но нажать в нём ничего нельзя — поверх
             // стоит модальное, и «выбрать» не отзывается вовсе.
-            AskLater(key, parts[1], example, match, mode, dns);
+            AskLater(key, parts[1], example, match, mode, dns: dns);
             return;
         }
 
