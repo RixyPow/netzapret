@@ -2121,7 +2121,7 @@ public partial class StatusView : UserControl
         }
 
         // Режим: сегменты — подробному, плитки — простому.
-        ModeCaption.Text = advanced ? "Режим работы NZ" : "Режим работы";
+        ModeCaption.Text = "Режим работы";
         ModeSegments.Visibility = advanced ? Visibility.Visible : Visibility.Collapsed;
         ModeTiles.Visibility = simple;
 

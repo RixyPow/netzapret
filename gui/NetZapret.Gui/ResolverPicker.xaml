@@ -63,10 +63,11 @@
 
                     <Border Grid.Row="0" BorderBrush="{DynamicResource Border}" BorderThickness="0,0,0,1"
                             Margin="4,4,4,0" Padding="2,4,2,6">
-                        <gui:SearchBox x:Name="PickerSearch"
-                                       gui:Hint.Text="Поиск по названию или IP…"
-                                       TextChanged="OnSearchChanged"
-                                       PreviewKeyDown="OnSearchKeyDown" />
+                        <TextBox x:Name="PickerSearch"
+                                 gui:Hint.Search="True" gui:Hint.Clearable="True"
+                                 gui:Hint.Text="Поиск по названию или IP…"
+                                 TextChanged="OnSearchChanged"
+                                 PreviewKeyDown="OnSearchKeyDown" />
                     </Border>
 
                     <ScrollViewer x:Name="PickerScroll" Grid.Row="1"

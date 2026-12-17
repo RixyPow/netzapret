@@ -111,4 +111,37 @@ public sealed class RouteListInputTests
         Assert.Equal(["youtube.com", "ya.ru", "7tv.app"], plan.Sites);
         Assert.Equal(["youtube.com"], plan.Overrides);
     }
+
+    [Fact]
+    public void Write_applies_desync_recipe_only_to_domains_in_desync_mode()
+    {
+        var path = Path.Combine(Path.GetTempPath(), $"nz-routelist-recipe-{Guid.NewGuid():N}.yaml");
+
+        try
+        {
+            var file = UserRulesFile.Load(path);
+            var plan = RouteListInput.Plan("7tv.app\n203.0.113.0/24", engine: null, file.Entries, RoutingMode.Desync);
+
+            RouteListInput.Write(plan, RoutingMode.Desync, file, recipe: "seqovl-4pda");
+            file.Save();
+
+            var reloaded = UserRulesFile.Load(path);
+            var domainEntry = Assert.Single(reloaded.Entries, e => e.Match == MatchKind.Domain);
+            var ipEntry = Assert.Single(reloaded.Entries, e => e.Match == MatchKind.Ip);
+
+            Assert.Equal(RoutingMode.Desync, domainEntry.Mode);
+            Assert.Equal("seqovl-4pda", domainEntry.Recipe);
+            Assert.Equal(RoutingMode.Desync, ipEntry.Mode);
+            Assert.Null(ipEntry.Recipe);
+
+            // В режимах не-десинка рецепт не записывается даже если передан.
+            var proxyFile = UserRulesFile.Empty(path);
+            RouteListInput.Write(plan, RoutingMode.Proxy, proxyFile, recipe: "seqovl-4pda");
+            Assert.All(proxyFile.Entries, e => Assert.Null(e.Recipe));
+        }
+        finally
+        {
+            File.Delete(path);
+        }
+    }
 }

@@ -117,7 +117,7 @@ public sealed class ReportSendWindowTests : IDisposable
             Assert.Equal(notice.Title, main.ProblemToastTitle.Text);
             Assert.Equal(notice.Body, main.ProblemToastBody.Text);
             Assert.True(main.ProblemToastSend.IsEnabled);
-            Assert.Equal("Отправить отчёт", main.ProblemToastSendLabel.Text);
+            Assert.Equal("Отправить отчёт", main.ProblemToastSend.Content);
         });
     }
 }

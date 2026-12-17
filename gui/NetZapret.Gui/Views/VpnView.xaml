@@ -463,8 +463,8 @@
                 <Grid Margin="0,22,0,0">
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="*" MinWidth="360" />
-                        <ColumnDefinition Width="12" />
-                        <ColumnDefinition Width="290" />
+                        <ColumnDefinition x:Name="RecentGap" Width="0" />
+                        <ColumnDefinition x:Name="RecentColumn" Width="0" />
                     </Grid.ColumnDefinitions>
 
                     <gui:Card Grid.Column="0" Style="{StaticResource Card}" Padding="22,20">
@@ -481,6 +481,9 @@
                                     <Grid>
                                         <TextBlock x:Name="CurrentCountry" HorizontalAlignment="Center" VerticalAlignment="Center"
                                                    FontWeight="SemiBold" FontSize="17" Foreground="{DynamicResource Muted}" />
+                                        <TextBlock x:Name="CurrentGlobe" FontFamily="{StaticResource IconFont}" Text="&#xE774;"
+                                                   FontSize="22" Foreground="{DynamicResource Muted}"
+                                                   HorizontalAlignment="Center" VerticalAlignment="Center" Visibility="Collapsed" />
                                         <!-- У WARP флага нет — логотип Cloudflare (до 03.11 — облачко шрифта). -->
                                         <Image x:Name="CurrentCloud" Source="{StaticResource CloudflareLogo}" Width="46"
                                                HorizontalAlignment="Center" VerticalAlignment="Center" Visibility="Collapsed" />
@@ -572,7 +575,8 @@
                         Недавние серверы — через которые шёл трафик, свежие первыми
                         (ExitHistory: пишется, когда программа спрашивает движок о выходе).
                     -->
-                    <gui:Card Grid.Column="2" Style="{StaticResource Card}" Padding="18,16">
+                    <gui:Card x:Name="RecentCard" Grid.Column="2" Style="{StaticResource Card}" Padding="18,16"
+                              Visibility="Collapsed">
                         <StackPanel>
                             <StackPanel Orientation="Horizontal">
                                 <TextBlock Text="Недавние серверы" FontWeight="SemiBold" VerticalAlignment="Center" />
@@ -907,6 +911,13 @@
                            Foreground="{DynamicResource Warn}" Visibility="Collapsed"
                            Text="На паузе: туннель идёт через WARP. Выключите WARP выше — и он вернётся к подпискам." />
 
+                <TextBox x:Name="ServerSearch" Margin="0,12,0,0" TextChanged="OnServerSearch"
+                         gui:Hint.Search="True" gui:Hint.Clearable="True" Visibility="Collapsed"
+                         gui:Hint.Text="Фильтр серверов по имени, стране, протоколу или адресу" />
+
+                <TextBlock x:Name="ServerFilterEmpty" Style="{StaticResource Caption}" Margin="4,10,0,0"
+                           Visibility="Collapsed" Text="Ни один сервер не подошёл под фильтр." />
+
                 <!--
                     Новая подписка — отдельным окном (SubscriptionAddWindow,
                     владелец 01.10: «как в Happ»). До того здесь стояла
@@ -930,11 +941,8 @@
                     выглядел зависанием: строки оживали по одной, а понять,
                     идёт ли ещё что-то, было не по чему.
                 -->
-                <ProgressBar x:Name="Progress" Height="6" Margin="4,10,0,0"
-                             Visibility="Collapsed" Minimum="0"
-                             Background="{DynamicResource Border}"
-                             Foreground="{DynamicResource Accent}"
-                             BorderThickness="0" />
+                <ProgressBar x:Name="Progress" Margin="4,10,0,0"
+                             Visibility="Collapsed" Minimum="0" />
             </StackPanel>
 
             <TextBlock x:Name="Footer" Style="{StaticResource Caption}" Margin="4,10,0,0" TextWrapping="Wrap"

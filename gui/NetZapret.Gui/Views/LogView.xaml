@@ -37,8 +37,8 @@
                           SelectionChanged="OnSource" Margin="0,0,8,0">
                     <ComboBoxItem Content="sing-box" />
                     <ComboBoxItem Content="winws2" />
-                    <ComboBoxItem Content="супервизор" />
-                    <ComboBoxItem Content="окно" />
+                    <ComboBoxItem Content="Супервизор" />
+                    <ComboBoxItem Content="Окно" />
                 </ComboBox>
 
                 <Button x:Name="ErrorsButton" Style="{StaticResource Ghost}"

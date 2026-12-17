@@ -48,8 +48,6 @@
                     <StackPanel>
                         <StackPanel Orientation="Horizontal">
                             <TextBlock Text="Сайт не открывается?" FontWeight="SemiBold" VerticalAlignment="Center" />
-                            <TextBlock Text="· проверка, тестовый режим" Style="{StaticResource Caption}"
-                                       VerticalAlignment="Center" Margin="6,0,0,0" />
                             <ContentControl Style="{StaticResource Info}" Margin="2,0,0,0"
                                             Content="Проверит сайт, по тому, что закрыто, подберёт путь — напрямую, десинк с рецептом или VPN — и запишет первый сработавший. Идёт до минуты; движки должны быть запущены.&#x0a;&#x0a;«Напрямую» действует сразу, рецепт и VPN — после перезапуска движков." />
                         </StackPanel>
@@ -61,6 +59,7 @@
                             </Grid.ColumnDefinitions>
 
                             <TextBox Grid.Column="0" x:Name="FixSite" Margin="0,0,8,0" KeyDown="OnFixKey"
+                                     gui:Hint.Clearable="True"
                                      gui:Hint.Text="https://aternos.org/go/ или просто aternos.org" />
 
                             <Button Grid.Column="1" x:Name="FixButton" Style="{StaticResource Ghost}"
@@ -100,65 +99,10 @@
                 </gui:Card>
 
                 <!--
-                    Автозапуск — здесь с 11.11: на «Главной» он стоял карточкой с 30.09,
-                    а включают его один раз. Что он поднимает — режим с «Главной».
+                    Системные настройки — одной карточкой с разделителями (как «Обслуживание»):
+                    автозапуск, мастер первого запуска, исключение Defender и UI Automation.
                 -->
-                <TextBlock Text="Запуск" FontWeight="SemiBold" FontSize="15" Margin="4,22,0,10" />
-
-                <gui:Card Style="{StaticResource Card}">
-                    <Grid>
-                        <Grid.ColumnDefinitions>
-                            <ColumnDefinition Width="*" />
-                            <ColumnDefinition Width="Auto" />
-                        </Grid.ColumnDefinitions>
-
-                        <StackPanel Grid.Column="0" VerticalAlignment="Center" Margin="0,0,16,0">
-                            <StackPanel Orientation="Horizontal">
-                                <TextBlock Text="Автозапуск при входе в Windows" FontWeight="SemiBold" VerticalAlignment="Center" />
-                                <ContentControl Style="{StaticResource Info}" Margin="2,0,0,0"
-                                                Content="Задача планировщика с правами администратора — запроса UAC при входе нет. Поднимает то же, что кнопка «Запустить»." />
-                            </StackPanel>
-
-                            <!--
-                                Что поднимется — режим с «Главной»; своего выбора у автозапуска
-                                нет намеренно. На месте этой строки — слова о задаче, когда
-                                с ней не всё ясно: проверяется, не читается, устарела.
-                            -->
-                            <TextBlock x:Name="AutostartValue" Style="{StaticResource Caption}" Margin="0,5,0,0" TextWrapping="Wrap" />
-                        </StackPanel>
-
-                        <!--
-                            Положение ставится по ответу планировщика, не по щелчку:
-                            отказал планировщик — выключатель вернётся.
-                        -->
-                        <ToggleButton Grid.Column="1" x:Name="AutostartSwitch" Style="{StaticResource Switch}"
-                                      Click="OnAutostart" VerticalAlignment="Center" />
-                    </Grid>
-                </gui:Card>
-
-                <TextBlock Text="Первый запуск" FontWeight="SemiBold" FontSize="15" Margin="4,22,0,10" />
-
-                <gui:Card Style="{StaticResource Card}">
-                    <Grid>
-                        <Grid.ColumnDefinitions>
-                            <ColumnDefinition Width="*" />
-                            <ColumnDefinition Width="Auto" />
-                        </Grid.ColumnDefinitions>
-
-                        <StackPanel Grid.Column="0" VerticalAlignment="Center" Margin="0,0,16,0">
-                            <StackPanel Orientation="Horizontal">
-                                <TextBlock Text="Мастер первого запуска" FontWeight="SemiBold" VerticalAlignment="Center" />
-                                <ContentControl Style="{StaticResource Info}" Margin="2,0,0,0"
-                                                Content="Знакомство, тема, режим работы и подписка на VPN. Ничего из настроенного не сбрасывает." />
-                            </StackPanel>
-                        </StackPanel>
-
-                        <Button Grid.Column="1" Style="{StaticResource Ghost}"
-                                Content="Повторить" Click="OnRestartOnboarding" VerticalAlignment="Center" />
-                    </Grid>
-                </gui:Card>
-
-                <TextBlock Text="Антивирус" FontWeight="SemiBold" FontSize="15" Margin="4,22,0,10" />
+                <TextBlock Text="Система" FontWeight="SemiBold" FontSize="15" Margin="4,22,0,10" />
 
                 <gui:Card Style="{StaticResource Card}">
                     <StackPanel>
@@ -170,49 +114,101 @@
 
                             <StackPanel Grid.Column="0" VerticalAlignment="Center" Margin="0,0,16,0">
                                 <StackPanel Orientation="Horizontal">
-                                    <TextBlock Text="Папка программы в исключениях Defender" Style="{StaticResource Caption}" VerticalAlignment="Center" />
+                                    <TextBlock Text="Автозапуск при входе в Windows" FontWeight="SemiBold" VerticalAlignment="Center" />
+                                    <ContentControl Style="{StaticResource Info}" Margin="2,0,0,0"
+                                                    Content="Задача планировщика с правами администратора — запроса UAC при входе нет. Поднимает то же, что кнопка «Запустить»." />
+                                </StackPanel>
+
+                                <!--
+                                    Что поднимется — режим с «Главной»; своего выбора у автозапуска
+                                    нет намеренно. На месте этой строки — слова о задаче, когда
+                                    с ней не всё ясно: проверяется, не читается, устарела.
+                                -->
+                                <TextBlock x:Name="AutostartValue" Style="{StaticResource Caption}" Margin="0,5,0,0" TextWrapping="Wrap" />
+                            </StackPanel>
+
+                            <!--
+                                Положение ставится по ответу планировщика, не по щелчку:
+                                отказал планировщик — выключатель вернётся.
+                            -->
+                            <ToggleButton Grid.Column="1" x:Name="AutostartSwitch" Style="{StaticResource Switch}"
+                                          Click="OnAutostart" VerticalAlignment="Center" />
+                        </Grid>
+
+                        <Border Height="1" Background="{DynamicResource Border}" Margin="0,16,0,16" />
+
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+
+                            <StackPanel Grid.Column="0" VerticalAlignment="Center" Margin="0,0,16,0">
+                                <StackPanel Orientation="Horizontal">
+                                    <TextBlock Text="Мастер первого запуска" FontWeight="SemiBold" VerticalAlignment="Center" />
+                                    <ContentControl Style="{StaticResource Info}" Margin="2,0,0,0"
+                                                    Content="Знакомство, тема, режим работы и подписка на VPN. Ничего из настроенного не сбрасывает." />
+                                </StackPanel>
+                            </StackPanel>
+
+                            <Button Grid.Column="1" Style="{StaticResource Ghost}"
+                                    Content="Повторить" Click="OnRestartOnboarding" VerticalAlignment="Center" />
+                        </Grid>
+
+                        <Border Height="1" Background="{DynamicResource Border}" Margin="0,16,0,16" />
+
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+
+                            <StackPanel Grid.Column="0" VerticalAlignment="Center" Margin="0,0,16,0">
+                                <StackPanel Orientation="Horizontal">
+                                    <TextBlock Text="Папка программы в исключениях Defender" FontWeight="SemiBold" VerticalAlignment="Center" />
                                     <ContentControl Style="{StaticResource Info}" Margin="2,0,0,0"
                                                     Content="Исключается одна папка, защита не выключается. Без исключения Defender может удалить winws2.exe: в нём библиотека WinDivert." />
                                 </StackPanel>
-                                <TextBlock x:Name="DefenderValue" FontSize="15" FontWeight="SemiBold" Margin="0,4,0,0" />
                             </StackPanel>
 
-                            <Button Grid.Column="1" x:Name="DefenderButton" Style="{StaticResource Ghost}"
+                            <TextBlock Grid.Column="1" x:Name="DefenderValue" Style="{StaticResource Caption}"
+                                       VerticalAlignment="Center" Margin="0,0,12,0" />
+
+                            <Button Grid.Column="2" x:Name="DefenderButton" Style="{StaticResource Ghost}"
                                     Content="Добавить" Click="OnExclude" VerticalAlignment="Center" />
                         </Grid>
-                    </StackPanel>
-                </gui:Card>
 
-                <!--
-                    Отдача дерева UI Automation: по умолчанию выключена для ускорения окна,
-                    но автоматически активна при включённом экранном дикторе Windows (02.12).
-                -->
-                <TextBlock Text="Доступность" FontWeight="SemiBold" FontSize="15" Margin="4,22,0,10" />
+                        <Border Height="1" Background="{DynamicResource Border}" Margin="0,16,0,16" />
 
-                <gui:Card Style="{StaticResource Card}">
-                    <Grid>
-                        <Grid.ColumnDefinitions>
-                            <ColumnDefinition Width="*" />
-                            <ColumnDefinition Width="Auto" />
-                            <ColumnDefinition Width="Auto" />
-                        </Grid.ColumnDefinitions>
+                        <!--
+                            Отдача дерева UI Automation: по умолчанию выключена для ускорения окна,
+                            но автоматически активна при включённом экранном дикторе Windows (02.12).
+                        -->
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
 
-                        <StackPanel Grid.Column="0" VerticalAlignment="Center" Margin="0,0,16,0">
-                            <StackPanel Orientation="Horizontal">
-                                <TextBlock Text="Поддержка экранного диктора (UI Automation)" FontWeight="SemiBold" VerticalAlignment="Center" />
-                                <ContentControl Style="{StaticResource Info}" Margin="2,0,0,0"
-                                                Content="Открывает дерево элементов окна для экранного диктора и программ автоматизации. По умолчанию выключена: сторонние программы с UI Automation замедляют переходы по разделам.&#x0a;&#x0a;Если в Windows включён экранный диктор, поддержка работает автоматически даже при выключенном переключателе." />
+                            <StackPanel Grid.Column="0" VerticalAlignment="Center" Margin="0,0,16,0">
+                                <StackPanel Orientation="Horizontal">
+                                    <TextBlock Text="Поддержка экранного диктора (UI Automation)" FontWeight="SemiBold" VerticalAlignment="Center" />
+                                    <ContentControl Style="{StaticResource Info}" Margin="2,0,0,0"
+                                                    Content="Открывает дерево элементов окна для экранного диктора и программ автоматизации. По умолчанию выключена: сторонние программы с UI Automation замедляют переходы по разделам.&#x0a;&#x0a;Если в Windows включён экранный диктор, поддержка работает автоматически даже при выключенном переключателе." />
+                                </StackPanel>
+                                <TextBlock x:Name="UiAutomationNote" Style="{StaticResource Caption}" Margin="0,4,0,0"
+                                           TextWrapping="Wrap" Visibility="Collapsed" />
                             </StackPanel>
-                            <TextBlock x:Name="UiAutomationNote" Style="{StaticResource Caption}" Margin="0,4,0,0"
-                                       TextWrapping="Wrap" Visibility="Collapsed" />
-                        </StackPanel>
 
-                        <TextBlock Grid.Column="1" x:Name="UiAutomationWord" Style="{StaticResource Caption}"
-                                   VerticalAlignment="Center" Margin="0,0,10,0" />
+                            <TextBlock Grid.Column="1" x:Name="UiAutomationWord" Style="{StaticResource Caption}"
+                                       VerticalAlignment="Center" Margin="0,0,10,0" />
 
-                        <ToggleButton Grid.Column="2" x:Name="UiAutomationSwitch" Style="{StaticResource Switch}"
-                                      Click="OnUiAutomationSwitch" VerticalAlignment="Center" />
-                    </Grid>
+                            <ToggleButton Grid.Column="2" x:Name="UiAutomationSwitch" Style="{StaticResource Switch}"
+                                          Click="OnUiAutomationSwitch" VerticalAlignment="Center" />
+                        </Grid>
+                    </StackPanel>
                 </gui:Card>
 
 
@@ -261,13 +257,8 @@
 
                         <WrapPanel Margin="0,10,0,0">
                             <!-- Вики NetZapret на GitHub (с 04.12 вместо «Документация» на README). -->
-                            <Button x:Name="WikiLink" Style="{StaticResource Ghost}" Click="OnLink" Margin="0,0,8,8">
-                                <StackPanel Orientation="Horizontal">
-                                    <TextBlock Style="{StaticResource LineGlyph}" Text="&#xE82D;" Margin="0,0,8,0"
-                                               Foreground="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" />
-                                    <TextBlock Text="Вики" VerticalAlignment="Center" />
-                                </StackPanel>
-                            </Button>
+                            <Button x:Name="WikiLink" Style="{StaticResource Ghost}" Content="Вики"
+                                    gui:ButtonGlyph.Lead="&#xE82D;" Click="OnLink" Margin="0,0,8,8" />
                             <Button x:Name="RepositoryLink" Style="{StaticResource Ghost}" Click="OnLink" Margin="0,0,8,8">
                                 <StackPanel Orientation="Horizontal">
                                     <Path Style="{StaticResource LineShape}" Data="{StaticResource GitHubMark}" />
@@ -475,7 +466,7 @@
                             </StackPanel>
 
                             <Button Grid.Column="1" x:Name="ResetSettingsButton" Style="{StaticResource Destructive}"
-                                    Content="Сбросить" Click="OnResetSettings" VerticalAlignment="Center" />
+                                    Content="Сбросить" Padding="18,9" Click="OnResetSettings" VerticalAlignment="Center" />
                         </Grid>
 
                         <Border Height="1" Background="{DynamicResource Border}" Margin="0,16,0,16" />
@@ -497,7 +488,7 @@
                             </StackPanel>
 
                             <Button Grid.Column="1" x:Name="ForgetRoutesButton" Style="{StaticResource Destructive}"
-                                    Content="Забыть" Click="OnForgetRoutes" VerticalAlignment="Center" />
+                                    Content="Забыть" Padding="18,9" Click="OnForgetRoutes" VerticalAlignment="Center" />
                         </Grid>
 
                         <Border Height="1" Background="{DynamicResource Border}" Margin="0,16,0,16" />
@@ -537,7 +528,7 @@
                             </StackPanel>
 
                             <Button Grid.Column="1" x:Name="ResetNetworkButton" Style="{StaticResource Destructive}"
-                                    Content="Сбросить" Click="OnResetNetwork" VerticalAlignment="Center" />
+                                    Content="Сбросить" Padding="18,9" Click="OnResetNetwork" VerticalAlignment="Center" />
                         </Grid>
 
                     </StackPanel>

@@ -184,17 +184,25 @@ public static class RouteListInput
 
     /// <summary>
     /// Записывает план в файл своих правил — тем же видом, что поле «Маршрутов»:
-    /// сайт — <c>*.имя</c>, адрес — правилом <c>ip</c>. Без рецепта: десинк
-    /// без рецепта решает пресет. Сохраняет вызывающий.
+    /// сайт — <c>*.имя</c>, адрес — правилом <c>ip</c>. Рецепт десинка (<paramref name="recipe"/>)
+    /// применяется только к доменам в режиме <see cref="RoutingMode.Desync"/> — у адресных
+    /// правил своего рецепта нет. Сохраняет вызывающий.
     /// </summary>
     /// <returns>Записанные значения правил по порядку.</returns>
-    public static IReadOnlyList<(MatchKind Match, string Value)> Write(RouteListPlan plan, RoutingMode mode, UserRulesFile file)
+    public static IReadOnlyList<(MatchKind Match, string Value)> Write(
+        RouteListPlan plan,
+        RoutingMode mode,
+        UserRulesFile file,
+        string? recipe = null)
     {
         var written = new List<(MatchKind, string)>();
+        var appliedRecipe = mode == RoutingMode.Desync && !string.IsNullOrWhiteSpace(recipe)
+            ? recipe.Trim()
+            : null;
 
         foreach (var site in plan.Sites)
         {
-            file.Set(MatchKind.Domain, "*." + site, mode, recipe: null);
+            file.Set(MatchKind.Domain, "*." + site, mode, recipe: appliedRecipe);
             written.Add((MatchKind.Domain, "*." + site));
         }
 

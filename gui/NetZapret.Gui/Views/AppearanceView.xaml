@@ -218,9 +218,9 @@
                                 <TextBlock Text="Затемнение фона" FontWeight="SemiBold" VerticalAlignment="Center" />
                                 <ComboBox Grid.Column="1" x:Name="DimChoice" VerticalAlignment="Center"
                                           SelectionChanged="OnDim">
-                                    <ComboBoxItem Content="как задумал автор" />
-                                    <ComboBoxItem Content="темнее" />
-                                    <ComboBoxItem Content="намного темнее" />
+                                    <ComboBoxItem Content="Как задумал автор" />
+                                    <ComboBoxItem Content="Темнее" />
+                                    <ComboBoxItem Content="Намного темнее" />
                                 </ComboBox>
                             </Grid>
                         </StackPanel>

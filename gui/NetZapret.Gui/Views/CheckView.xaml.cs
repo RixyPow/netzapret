@@ -483,9 +483,9 @@ public partial class CheckView : UserControl
             BypassDesyncCheck.IsChecked = _bypassDesync;
             BypassDesyncCheck.IsEnabled = !_running;
             ResourcesButton.IsEnabled = !_scanningResources;
-            ResourcesButtonText.Text = _scanningResources ? "Проверяю ресурсы…" : "Проверить ресурсы страницы";
+            ResourcesButton.Content = _scanningResources ? "Проверяю ресурсы…" : "Проверить ресурсы страницы";
             FlakyButton.IsEnabled = !_rechecking && !_running;
-            FlakyButtonText.Text = _rechecking ? "Проверяю стабильность…" : "Проверить стабильность (3×)";
+            FlakyButton.Content = _rechecking ? "Проверяю стабильность…" : "Проверить стабильность (3×)";
 
             if (_selected is not null && Collected.Contains(_selected))
                 Rows.SelectedItem = _selected;
@@ -2753,7 +2753,7 @@ public partial class CheckView : UserControl
         View.RecheckButton.IsEnabled = false;
         View.FlakyButton.IsEnabled = false;
         if (flakyTries > 1)
-            View.FlakyButtonText.Text = "Проверяю стабильность…";
+            View.FlakyButton.Content = "Проверяю стабильность…";
         Say(flakyTries > 1 ? $"Проверяю стабильность {host} ({flakyTries}×)…" : $"Проверяю {host}…");
 
         try
@@ -2865,7 +2865,7 @@ public partial class CheckView : UserControl
             _rechecking = false;
             View.RecheckButton.IsEnabled = true;
             View.FlakyButton.IsEnabled = !_running;
-            View.FlakyButtonText.Text = "Проверить стабильность (3×)";
+            View.FlakyButton.Content = "Проверить стабильность (3×)";
         }
     }
 
@@ -3024,7 +3024,7 @@ public partial class CheckView : UserControl
 
         _scanningResources = true;
         View.ResourcesButton.IsEnabled = false;
-        View.ResourcesButtonText.Text = "Проверяю ресурсы…";
+        View.ResourcesButton.Content = "Проверяю ресурсы…";
         View.DetailResources.Start($"Загружаю страницу {row.Host}…");
 
         var progress = new Progress<string>(text =>
@@ -3053,7 +3053,7 @@ public partial class CheckView : UserControl
         {
             _scanningResources = false;
             View.ResourcesButton.IsEnabled = true;
-            View.ResourcesButtonText.Text = "Проверить ресурсы страницы";
+            View.ResourcesButton.Content = "Проверить ресурсы страницы";
         }
     }
 

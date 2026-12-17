@@ -921,7 +921,7 @@ public partial class MainWindow : Window
         _problemNotice = notice;
         ProblemToastTitle.Text = notice.Title;
         ProblemToastBody.Text = notice.Body;
-        ProblemToastSendLabel.Text = "Отправить отчёт";
+        ProblemToastSend.Content = "Отправить отчёт";
         ProblemToastSend.IsEnabled = true;
         ProblemToastLater.IsEnabled = true;
         ProblemToastClose.IsEnabled = true;
@@ -974,7 +974,7 @@ public partial class MainWindow : Window
             Motion.Arrive(ProblemToast, dy: 18);
         }
 
-        ProblemToastSendLabel.Text = "Собираю отчёт…";
+        ProblemToastSend.Content = "Собираю отчёт…";
         ProblemToastSend.IsEnabled = false;
         ProblemToastLater.IsEnabled = false;
         ProblemToastClose.IsEnabled = false;
@@ -999,7 +999,7 @@ public partial class MainWindow : Window
         if (outcome.StartsWith("Отчёт не собрался:", StringComparison.Ordinal))
         {
             ProblemToastBody.Text = outcome;
-            ProblemToastSendLabel.Text = "Повторить";
+            ProblemToastSend.Content = "Повторить";
             ProblemToastSend.IsEnabled = true;
             ProblemToastLater.IsEnabled = true;
             ProblemToastClose.IsEnabled = true;

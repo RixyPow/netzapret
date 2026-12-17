@@ -238,17 +238,15 @@
                     </gui:Card>
                 </UniformGrid>
 
-                <!-- Лупа поверх поля: отступ 17, шаблон складывает Padding дважды (см. Hint.cs). -->
                 <Grid Grid.Row="1" Margin="0,12,0,0">
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="*" />
                         <ColumnDefinition Width="Auto" />
                     </Grid.ColumnDefinitions>
 
-                    <TextBox x:Name="Search" TextChanged="OnSearch" Padding="17,7,11,7"
+                    <TextBox x:Name="Search" TextChanged="OnSearch"
+                             gui:Hint.Search="True" gui:Hint.Clearable="True"
                              gui:Hint.Text="Поиск по имени, адресу, источнику или подписи" />
-                    <TextBlock Style="{StaticResource LineGlyph}" Text="&#xE721;" FontSize="14"
-                               HorizontalAlignment="Left" Margin="14,0,0,0" IsHitTestVisible="False" />
 
                     <Button Grid.Column="1" x:Name="ShowButton" Style="{StaticResource Ghost}" MinWidth="150"
                             Content="Все записи" Click="OnShowMenu" Margin="8,0,0,0" gui:ButtonGlyph.Menu="True" />
@@ -267,7 +265,7 @@
                             <RowDefinition Height="*" />
                         </Grid.RowDefinitions>
 
-                        <Grid Margin="16,10,16,8">
+                        <Grid Margin="16,10,22,8">
                             <Grid.ColumnDefinitions>
                                 <ColumnDefinition Width="30" />
                                 <ColumnDefinition Width="20" />
@@ -299,7 +297,7 @@
                                       ScrollViewer.CanContentScroll="True">
                             <ItemsControl.Template>
                                 <ControlTemplate TargetType="ItemsControl">
-                                    <ScrollViewer VerticalScrollBarVisibility="Auto" Padding="16,0,16,8"
+                                    <ScrollViewer Style="{StaticResource PageScroll}" VerticalScrollBarVisibility="Auto" Padding="16,0,22,8"
                                                   CanContentScroll="True" Focusable="False">
                                         <ItemsPresenter />
                                     </ScrollViewer>
@@ -401,7 +399,8 @@
                     </Grid>
                 </gui:Card>
 
-                <gui:Card Grid.Row="3" Style="{StaticResource Card}" Padding="14,8" Margin="0,12,0,0">
+                <gui:Card Grid.Row="3" x:Name="BulkBar" Style="{StaticResource Card}" Padding="14,8" Margin="0,12,0,0"
+                          BorderBrush="{DynamicResource Accent}" Visibility="Collapsed">
                     <WrapPanel>
                         <TextBlock x:Name="SelectedText" Text="Выбрано: 0" VerticalAlignment="Center"
                                    Margin="0,0,14,0" MinWidth="90" />

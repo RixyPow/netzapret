@@ -269,6 +269,7 @@
                                                 Content="Блокирует открытые запросы Windows на порт 53 мимо туннеля фильтрами Windows (WFP), пока работает DNS-движок. Закрывает параллельную отправку имён роутеру и провайдеру (SMHNR).&#x0a;&#x0a;После остановки движков фильтры снимаются сами; настройки Windows и реестр не меняются." />
                                 <TextBlock x:Name="DnsLeakGuardWord" Style="{StaticResource Caption}"
                                            VerticalAlignment="Center" Margin="6,0,8,0"
+                                           TextTrimming="CharacterEllipsis"
                                            ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}" />
                                 <ToggleButton x:Name="DnsLeakGuardSwitch" Style="{StaticResource Switch}"
                                               VerticalAlignment="Center" Click="OnDnsLeakGuard" />
@@ -563,9 +564,10 @@
                                     Content="Нажмите на строку, чтобы туннель спрашивал этого резолвера. Задержка — по DoH из обзора выше." />
                 </StackPanel>
 
-                <gui:SearchBox x:Name="ResolverSearch" Width="300" VerticalAlignment="Center"
-                               TextChanged="OnResolverSearch"
-                               gui:Hint.Text="Поиск по названию, IP или тегу…" />
+                <TextBox x:Name="ResolverSearch" Width="300" VerticalAlignment="Center"
+                         TextChanged="OnResolverSearch"
+                         gui:Hint.Search="True" gui:Hint.Clearable="True"
+                         gui:Hint.Text="Поиск по названию, IP или тегу…" />
             </WrapPanel>
 
             <TextBlock x:Name="Status" Style="{StaticResource Caption}" Margin="2,8,0,0" TextWrapping="Wrap" />

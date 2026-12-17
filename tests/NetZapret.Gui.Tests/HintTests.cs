@@ -28,6 +28,15 @@ public sealed class HintTests
     public static TheoryData<string, Func<Control>> Fields => new()
     {
         { "поле", () => new TextBox() },
+        {
+            "поле поиска с лупой и крестиком", () =>
+            {
+                var box = new TextBox();
+                Hint.SetSearch(box, true);
+                Hint.SetClearable(box, true);
+                return box;
+            }
+        },
         { "поле со своим отступом", () => new TextBox { Padding = new Thickness(10, 8, 10, 8) } },
         { "поле пароля", () => new PasswordBox() },
         { "поле пароля со своим отступом", () => new PasswordBox { Padding = new Thickness(10, 8, 10, 8) } },

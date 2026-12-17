@@ -291,14 +291,9 @@
                                VerticalAlignment="Center" Margin="0,0,16,0" />
 
                     <StackPanel Grid.Column="1" x:Name="HeaderLinks" Orientation="Horizontal" VerticalAlignment="Center">
-                        <Button Style="{StaticResource Ghost}" Click="OnWiki" Margin="0,0,8,0"
-                                ToolTip="Вики NetZapret: устройство, разбор проблем и руководство по модам">
-                            <StackPanel Orientation="Horizontal">
-                                <TextBlock Style="{StaticResource LineGlyph}" Text="&#xE82D;" Margin="0,0,8,0"
-                                           Foreground="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" />
-                                <TextBlock Text="Вики" VerticalAlignment="Center" />
-                            </StackPanel>
-                        </Button>
+                        <Button Style="{StaticResource Ghost}" Content="Вики" local:ButtonGlyph.Lead="&#xE82D;"
+                                Click="OnWiki" Margin="0,0,8,0"
+                                ToolTip="Вики NetZapret: устройство, разбор проблем и руководство по модам" />
                         <Button Style="{StaticResource Ghost}" Click="OnGitHub" Margin="0,0,8,0"
                                 ToolTip="Исходники, выпуски, вопросы и обсуждения">
                             <StackPanel Orientation="Horizontal">
@@ -385,14 +380,9 @@
                         </StackPanel>
 
                         <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center">
-                            <Button Style="{StaticResource Ghost}" Click="OnStar" Margin="0,0,8,0"
-                                    ToolTip="Страница NetZapret на GitHub — звезда справа вверху">
-                                <StackPanel Orientation="Horizontal">
-                                    <TextBlock Style="{StaticResource LineGlyph}" Text="&#xE734;" Margin="0,0,8,0"
-                                               Foreground="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" />
-                                    <TextBlock Text="Звезда на GitHub" VerticalAlignment="Center" />
-                                </StackPanel>
-                            </Button>
+                            <Button Style="{StaticResource Ghost}" Content="Звезда на GitHub" local:ButtonGlyph.Lead="&#xE734;"
+                                    Click="OnStar" Margin="0,0,8,0"
+                                    ToolTip="Страница NetZapret на GitHub — звезда справа вверху" />
                             <Button Style="{StaticResource Ghost}" Click="OnTelegram" Margin="0,0,8,0"
                                     ToolTip="Новости в телеграм-канале">
                                 <StackPanel Orientation="Horizontal">
@@ -787,7 +777,7 @@
                 <local:Card Grid.Row="10" Style="{StaticResource Card}" Margin="0,8,0,0" Padding="14,12,14,12">
                     <StackPanel>
                         <!-- Подпись — как «Текущий пресет» у соседних карточек и с тем же отступом слева. -->
-                        <TextBlock x:Name="ModeCaption" Text="Режим работы NZ" Style="{StaticResource Caption}" FontSize="12.5" Margin="4,0,0,6" />
+                        <TextBlock x:Name="ModeCaption" Text="Режим работы" Style="{StaticResource Caption}" FontSize="12.5" Margin="4,0,0,6" />
 
                         <Grid x:Name="ModeSegments">
                             <Grid.ColumnDefinitions>

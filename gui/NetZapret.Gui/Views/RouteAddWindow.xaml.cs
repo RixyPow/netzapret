@@ -7,9 +7,11 @@ using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using Microsoft.Win32;
 using NetZapret.Core;
+using NetZapret.Core.Connections;
 using NetZapret.Core.Programs;
 using NetZapret.Core.Rules;
 using NetZapret.Proxy;
+using NetZapret.Supervisor;
 using NetZapret.Zapret;
 
 namespace NetZapret.Gui.Views;
@@ -125,6 +127,9 @@ public partial class RouteAddWindow : Window
     private readonly Dictionary<string, DiscoveredProgram> _picked = new(StringComparer.OrdinalIgnoreCase);
 
     private readonly List<ProgramPickRow> _visibleProgramRows = [];
+    private string? _siteRecipe;
+    private CancellationTokenSource? _sitePicking;
+    private RoutingMode? _siteFixActionMode;
     private string? _progUdpRecipe;
 
     // --- Итоги окна ---
@@ -134,6 +139,7 @@ public partial class RouteAddWindow : Window
     public RouteListPlan? SitePlan { get; private set; }
     public RoutingMode SiteMode { get; private set; } = RoutingMode.Direct;
     public string? SiteFolder { get; private set; }
+    public string? SiteRecipe { get; private set; }
 
     public IReadOnlyList<DiscoveredProgram> SelectedPrograms { get; private set; } = [];
     public RoutingMode ProgramMode { get; private set; } = RoutingMode.Desync;
@@ -175,6 +181,7 @@ public partial class RouteAddWindow : Window
 
         Closed += (_, _) =>
         {
+            _sitePicking?.Cancel();
             _life.Cancel();
             _life.Dispose();
             _iconLoad?.Cancel();
@@ -205,6 +212,9 @@ public partial class RouteAddWindow : Window
     {
         if (!_ready)
             return;
+
+        if (ActiveTab != RouteAddTab.Site)
+            _sitePicking?.Cancel();
 
         SwitchPanels();
         UpdateConfirmAndSummary();
@@ -258,14 +268,291 @@ public partial class RouteAddWindow : Window
 
     private void OnSiteChanged(object sender, RoutedEventArgs e)
     {
-        if (_ready && ActiveTab == RouteAddTab.Site)
+        if (!_ready || ActiveTab != RouteAddTab.Site)
+            return;
+
+        if (ChosenSiteMode != RoutingMode.Desync)
+            _sitePicking?.Cancel();
+
+        ShowSitePlan();
+    }
+
+    private string? FirstSiteProbeHost(RouteListPlan plan)
+    {
+        if (plan.Sites.Count > 0)
+            return plan.Sites[0];
+
+        foreach (var part in RouteListInput.Split(ListBox.Text))
+        {
+            if (DomainInput.Normalize(part) is { } host)
+                return ToSite.IsChecked == true ? WatchEntry.SiteOf(host) : host;
+        }
+
+        return null;
+    }
+
+    private void SetSiteFixVisible(bool visible)
+    {
+        SiteFixScroll.Visibility = visible ? Visibility.Visible : Visibility.Collapsed;
+        SiteListRow.Height = visible ? new GridLength(76) : new GridLength(1, GridUnitType.Star);
+        SiteFixRow.Height = visible ? new GridLength(1, GridUnitType.Star) : GridLength.Auto;
+    }
+
+    private void UpdateSiteRecipeLabel()
+    {
+        var title = string.IsNullOrWhiteSpace(_siteRecipe)
+            ? null
+            : RecipeCatalog.Find(_siteRecipe)?.Title ?? _siteRecipe;
+        SiteRecipeButton.Content = title is not null ? title : "По пресету";
+    }
+
+    private void OnPickSiteRecipe(object sender, RoutedEventArgs e)
+    {
+        if (_sitePicking is not null)
+            return;
+
+        var menu = new ContextMenu
+        {
+            PlacementTarget = SiteRecipeButton,
+            Placement = System.Windows.Controls.Primitives.PlacementMode.Bottom,
+        };
+
+        var iconFont = (FontFamily)FindResource("IconFont");
+        var accent = (Brush)FindResource("Accent");
+
+        MenuItem MakeItem(string title, string? tip, bool selected, Action onPick)
+        {
+            var item = new MenuItem { Header = title, ToolTip = tip };
+            if (selected)
+                item.Icon = new TextBlock { Text = "\uE73E", FontFamily = iconFont, Foreground = accent };
+            item.Click += (_, _) => onPick();
+            return item;
+        }
+
+        menu.Items.Add(MakeItem(
+            "По пресету",
+            "Отдельный профиль не создаётся — действуют секции выбранного пресета.",
+            string.IsNullOrWhiteSpace(_siteRecipe),
+            () =>
+            {
+                _siteRecipe = null;
+                UpdateSiteRecipeLabel();
+                ShowSitePlan();
+            }));
+
+        if (_preset is not null)
+        {
+            var probe = FirstSiteProbeHost(BuildSitePlan());
+            menu.Items.Add(MakeItem(
+                "Выбрать и проверить в окне рецептов…",
+                "Открыть полный список рецептов пресета и каталога с проверкой каждого по очереди.",
+                false,
+                () =>
+                {
+                    var window = new RecipeWindow(probe ?? "сайта", probe ?? string.Empty, _preset, presetOnlyIfKnown: false)
+                    {
+                        Owner = this,
+                    };
+
+                    if (window.ShowDialog() != true)
+                        return;
+
+                    _siteRecipe = string.IsNullOrEmpty(window.Chosen) ? null : window.Chosen;
+                    UpdateSiteRecipeLabel();
+                    ShowSitePlan();
+                }));
+        }
+
+        menu.Items.Add(new Separator { Style = (Style)FindResource("MenuLine") });
+
+        foreach (var recipe in RecipeCatalog.All)
+        {
+            if (recipe.Id.Equals(RecipeCatalog.Pass, StringComparison.OrdinalIgnoreCase))
+                continue;
+
+            bool selected = string.Equals(_siteRecipe, recipe.Id, StringComparison.OrdinalIgnoreCase);
+            menu.Items.Add(MakeItem(
+                recipe.Title,
+                recipe.What,
+                selected,
+                () =>
+                {
+                    _siteRecipe = recipe.Id;
+                    UpdateSiteRecipeLabel();
+                    ShowSitePlan();
+                }));
+        }
+
+        menu.IsOpen = true;
+    }
+
+    private async void OnAutoPickSiteRecipe(object sender, RoutedEventArgs e)
+    {
+        if (_sitePicking is not null)
+        {
+            _sitePicking.Cancel();
+            return;
+        }
+
+        var plan = BuildSitePlan();
+        var probe = FirstSiteProbeHost(plan);
+        if (probe is null)
+            return;
+
+        var cts = CancellationTokenSource.CreateLinkedTokenSource(_life.Token);
+        _sitePicking = cts;
+        var token = cts.Token;
+
+        _siteFixActionMode = null;
+        SiteAutoPickButton.Content = "Остановить";
+        ButtonGlyph.SetLead(SiteAutoPickButton, "\uE71A");
+        SiteRecipeButton.IsEnabled = false;
+        Confirm.IsEnabled = false;
+        SetSiteFixVisible(true);
+        SiteFix.Start();
+
+        var progress = new Progress<string>(SiteFix.Now);
+        var stepDone = new Progress<SiteFixStep>(step =>
+        {
+            SiteFix.Add(step);
+            SiteFixScroll.ScrollToEnd();
+        });
+
+        try
+        {
+            var result = await Task.Run(() => SiteFixer.PickDesyncRecipeAsync(probe, progress, token, stepDone), token);
+
+            if (!IsLoaded || token.IsCancellationRequested)
+                return;
+
+            SiteFix.Finish(result.Steps);
+            ShowSiteRecipePick(result);
+            SiteFixScroll.ScrollToHome();
+
+            Journal.Write("автоподбор", $"добавление маршрута «{probe}» (рецепт десинка): "
+                + string.Join("; ", result.Steps.Select(s => $"{s.Path} — {(s.Works ? "да" : "нет")}, {s.Detail}"))
+                + (result.Found is { } found
+                    ? $" → {found}" + (result.RecipeId is { } id ? $", рецепт {id}" : string.Empty)
+                    : " → не подобран"));
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested)
+        {
+            if (IsLoaded && !_life.IsCancellationRequested)
+            {
+                SiteFix.Outcome(FixProgress.Glyphs.Warning, "Warn", "Автоподбор остановлен", null);
+                SiteFixScroll.ScrollToHome();
+            }
+        }
+        catch (Exception ex)
+        {
+            if (IsLoaded)
+            {
+                SiteFix.Outcome(FixProgress.Glyphs.Warning, "Warn", "Подбор рецепта не удался", ex.GetBaseException().Message);
+                SiteFixScroll.ScrollToHome();
+            }
+        }
+        finally
+        {
+            if (ReferenceEquals(_sitePicking, cts))
+                _sitePicking = null;
+
+            cts.Dispose();
+
+            if (IsLoaded)
+            {
+                SiteAutoPickButton.Content = "Автоподбор рецепта";
+                ButtonGlyph.SetLead(SiteAutoPickButton, "\uE945");
+                SiteRecipeButton.IsEnabled = true;
+
+                if (ActiveTab == RouteAddTab.Site)
+                    ShowSitePlan();
+            }
+        }
+    }
+
+    internal void ShowSiteRecipePick(SiteFixResult result)
+    {
+        SetSiteFixVisible(true);
+
+        if (result.Steps.Count == 0)
+        {
+            _siteFixActionMode = null;
+            SiteFix.Outcome(FixProgress.Glyphs.Warning, "Warn", result.Summary, result.Advice);
+            return;
+        }
+
+        if (result.Found == RoutingMode.Desync)
+        {
+            _siteFixActionMode = null;
+            _siteRecipe = result.RecipeId;
+            UpdateSiteRecipeLabel();
             ShowSitePlan();
+
+            if (result.RecipeId is not null)
+            {
+                SiteFix.Outcome(FixProgress.Glyphs.Ok, "Accent",
+                    $"Подобран рецепт «{result.Recipe}»",
+                    "Рецепт выбран выше — запишется по «Добавить», заработает после перезапуска движков.");
+            }
+            else
+            {
+                SiteFix.Outcome(FixProgress.Glyphs.Ok, "Accent",
+                    "Открывается с десинком пресета",
+                    "Отдельный рецепт не нужен — оставил «По пресету».");
+            }
+
+            return;
+        }
+
+        if (result.Found == RoutingMode.Direct || result.Ours is not null)
+        {
+            _siteFixActionMode = RoutingMode.Direct;
+            var head = result.Ours is { } section
+                ? $"Закрывает наш десинк ({section})"
+                : $"{result.Host} открывается напрямую и без десинка";
+
+            SiteFix.Outcome(
+                result.Ours is not null ? FixProgress.Glyphs.Warning : FixProgress.Glyphs.Ok,
+                result.Ours is not null ? "Warn" : "Accent",
+                head,
+                result.Advice ?? result.Summary,
+                action: "Выбрать «Напрямую»");
+            return;
+        }
+
+        _siteFixActionMode = RoutingMode.Proxy;
+        SiteFix.Outcome(FixProgress.Glyphs.No, "Danger",
+            result.Summary,
+            result.Advice,
+            action: "Выбрать «Через VPN»");
+    }
+
+    private void OnSiteFixAction(object sender, RoutedEventArgs e)
+    {
+        if (_siteFixActionMode == RoutingMode.Direct)
+            SiteDirect.IsChecked = true;
+        else if (_siteFixActionMode == RoutingMode.Proxy)
+            SiteVpn.IsChecked = true;
     }
 
     private void ShowSitePlan()
     {
         var plan = BuildSitePlan();
         var mode = ChosenSiteMode;
+        bool desync = mode == RoutingMode.Desync;
+        var probe = FirstSiteProbeHost(plan);
+
+        SiteDesyncRow.Visibility = desync ? Visibility.Visible : Visibility.Collapsed;
+        if (!desync)
+            SetSiteFixVisible(false);
+
+        SiteAutoPickButton.IsEnabled = _sitePicking is not null || probe is not null;
+        SiteAutoPickButton.ToolTip = probe is null
+            ? "Впишите хотя бы один сайт (например, example.com) — рецепты подбираются по имени сайта."
+            : plan.Sites.Count > 1
+                ? $"Проверит первый сайт ({probe}) и подберёт рабочий рецепт десинка для всего списка."
+                : $"Проверит {probe} и подберёт рабочий рецепт десинка через пробный winws2.";
+
         var lines = new List<string>();
 
         lines.Add(plan.Count == 0
@@ -288,12 +575,23 @@ public partial class RouteAddWindow : Window
         if (plan.NotNames.Count > 0)
             lines.Add($"Не похоже на сайт или адрес: {Some(plan.NotNames)}.");
 
-        if (mode == RoutingMode.Desync && plan.Count > 0)
-            lines.Add("Десинк без рецепта действует по спискам пресета. Свой рецепт можно выбрать потом в строке сайта.");
+        if (desync && plan.Count > 0)
+        {
+            if (!string.IsNullOrWhiteSpace(_siteRecipe))
+            {
+                var title = RecipeCatalog.Find(_siteRecipe)?.Title ?? _siteRecipe;
+                lines.Add($"Рецепт десинка: «{title}»"
+                    + (plan.Subnets.Count > 0 ? " (для сайтов; адреса и подсети идут без рецепта)." : "."));
+            }
+            else
+            {
+                lines.Add("Десинк без рецепта действует по спискам пресета. Рецепт можно выбрать выше или подобрать автоподбором.");
+            }
+        }
 
         SiteSummary.Text = string.Join("\n", lines);
         Confirm.Content = plan.Count > 0 ? $"Добавить {plan.Count}" : "Добавить";
-        Confirm.IsEnabled = plan.Count > 0;
+        Confirm.IsEnabled = plan.Count > 0 && _sitePicking is null;
     }
 
     // ==================== Вкладка 2: Программы ====================
@@ -942,6 +1240,7 @@ public partial class RouteAddWindow : Window
                 SitePlan = plan;
                 SiteMode = ChosenSiteMode;
                 SiteFolder = folder.Length == 0 ? null : folder;
+                SiteRecipe = SiteMode == RoutingMode.Desync ? _siteRecipe : null;
                 DialogResult = true;
                 return;
             }

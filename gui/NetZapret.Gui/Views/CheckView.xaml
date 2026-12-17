@@ -307,6 +307,7 @@
             в «Маршрутах»: искать и добавлять в одном поле.
         -->
         <TextBox x:Name="Search" Grid.Row="3" Margin="0,10,0,0" TextChanged="OnSearch" KeyDown="OnSearchKey"
+                 gui:Hint.Search="True" gui:Hint.Clearable="True"
                  gui:Hint.Text="Найти имя или сервис — или проверить своё (Enter)" />
 
         <Grid x:Name="Main" Grid.Row="4" Margin="0,16,0,0" SizeChanged="OnMainSize">
@@ -333,7 +334,7 @@
                         <RowDefinition Height="*" />
                     </Grid.RowDefinitions>
 
-                    <Grid Margin="16,4,10,8">
+                    <Grid Margin="16,4,22,8">
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="*" MinWidth="150" />
                             <ColumnDefinition Width="{DynamicResource StatusColumn}" />
@@ -364,7 +365,8 @@
                              ScrollViewer.HorizontalScrollBarVisibility="Disabled">
                         <ListBox.Template>
                             <ControlTemplate TargetType="ListBox">
-                                <ScrollViewer VerticalScrollBarVisibility="Auto" CanContentScroll="True" Focusable="False">
+                                <ScrollViewer Style="{StaticResource PageScroll}" Padding="0,0,12,0"
+                                              VerticalScrollBarVisibility="Auto" CanContentScroll="True" Focusable="False">
                                     <ItemsPresenter />
                                 </ScrollViewer>
                             </ControlTemplate>
@@ -570,35 +572,20 @@
                                 <Button x:Name="FixButton" Style="{StaticResource Primary}" Content="Подобрать маршрут"
                                         Click="OnFix" Margin="4" Padding="10,9" Visibility="{Binding ActionShown}"
                                         ToolTip="Проверить имя всеми путями и записать первый открывший — как «Сайт не открывается?»" />
-                                <Button x:Name="RecheckButton" Style="{StaticResource Ghost}" Click="OnRecheck" Margin="4" Padding="10,9"
-                                        ToolTip="Проверить это имя ещё раз">
-                                    <StackPanel Orientation="Horizontal">
-                                        <TextBlock Text="&#xE72C;" FontFamily="{StaticResource IconFont}" FontSize="13"
-                                                   Margin="0,1,8,0" VerticalAlignment="Center" />
-                                        <TextBlock Text="Перепроверить" />
-                                    </StackPanel>
-                                </Button>
+                                <Button x:Name="RecheckButton" Style="{StaticResource Ghost}" Content="Перепроверить"
+                                        gui:ButtonGlyph.Lead="&#xE72C;" Click="OnRecheck" Margin="4" Padding="10,9"
+                                        ToolTip="Проверить это имя ещё раз" />
                             </UniformGrid>
 
-                            <Button x:Name="ResourcesButton" Style="{StaticResource Ghost}" Click="OnScanResources"
+                            <Button x:Name="ResourcesButton" Style="{StaticResource Ghost}" Content="Проверить ресурсы страницы"
+                                    gui:ButtonGlyph.Lead="&#xE774;" Click="OnScanResources"
                                     Margin="0,8,0,0" Padding="10,8" HorizontalContentAlignment="Center"
-                                    ToolTip="Скачать главную страницу и проверить, открываются ли её сторонние домены (скрипты, стили, картинки, фреймы)">
-                                <StackPanel Orientation="Horizontal">
-                                    <TextBlock Text="&#xE774;" FontFamily="{StaticResource IconFont}" FontSize="13"
-                                               Margin="0,1,8,0" VerticalAlignment="Center" />
-                                    <TextBlock x:Name="ResourcesButtonText" Text="Проверить ресурсы страницы" />
-                                </StackPanel>
-                            </Button>
+                                    ToolTip="Скачать главную страницу и проверить, открываются ли её сторонние домены (скрипты, стили, картинки, фреймы)" />
 
-                            <Button x:Name="FlakyButton" Style="{StaticResource Ghost}" Click="OnCheckFlaky"
+                            <Button x:Name="FlakyButton" Style="{StaticResource Ghost}" Content="Проверить стабильность (3×)"
+                                    gui:ButtonGlyph.Lead="&#xE72C;" Click="OnCheckFlaky"
                                     Margin="0,6,0,0" Padding="10,8" HorizontalContentAlignment="Center"
-                                    ToolTip="Проверить это имя 3 раза подряд, чтобы поймать плавающую блокировку «через раз»">
-                                <StackPanel Orientation="Horizontal">
-                                    <TextBlock Text="&#xE72C;" FontFamily="{StaticResource IconFont}" FontSize="13"
-                                               Margin="0,1,8,0" VerticalAlignment="Center" />
-                                    <TextBlock x:Name="FlakyButtonText" Text="Проверить стабильность (3×)" />
-                                </StackPanel>
-                            </Button>
+                                    ToolTip="Проверить это имя 3 раза подряд, чтобы поймать плавающую блокировку «через раз»" />
 
                             <views:ResourceScanPanel x:Name="DetailResources" Margin="0,8,0,0" />
 

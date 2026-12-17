@@ -296,6 +296,7 @@ public partial class HostsView : UserControl
             ? $"Выбрано: {count}, из них скрыто отбором {hidden}"
             : $"Выбрано: {count}";
 
+        BulkBar.Visibility = count > 0 ? Visibility.Visible : Visibility.Collapsed;
         DeleteButton.IsEnabled = count > 0;
         EnableButton.IsEnabled = selected.Any(l => !l.Row.Enabled);
         DisableButton.IsEnabled = selected.Any(l => l.Row.Enabled);

@@ -143,17 +143,9 @@
                     <RowDefinition x:Name="TableRow" Height="*" />
                 </Grid.RowDefinitions>
 
-                <!--
-                    Лупа поверх поля. Отступ слева 17: шаблон поля складывает
-                    Padding дважды (см. Hint.cs), и текст с подсказкой встают
-                    на 37,5 — сразу за лупой.
-                -->
-                <Grid Grid.Row="0">
-                    <TextBox x:Name="Search" TextChanged="OnSearch" Padding="17,7,11,7"
-                             gui:Hint.Text="Поиск по имени, адресу, программе, правилу" />
-                    <TextBlock Style="{StaticResource LineGlyph}" Text="&#xE721;" FontSize="14"
-                               HorizontalAlignment="Left" Margin="14,0,0,0" IsHitTestVisible="False" />
-                </Grid>
+                <TextBox Grid.Row="0" x:Name="Search" TextChanged="OnSearch"
+                         gui:Hint.Search="True" gui:Hint.Clearable="True"
+                         gui:Hint.Text="Поиск по имени, адресу, программе, правилу" />
 
                 <!-- Счётчики: имён и адресов рядом — разрыв выдаёт браузер со своим DoH. -->
                 <UniformGrid Grid.Row="1" Rows="1" Margin="0,12,0,0">
@@ -228,7 +220,7 @@
                     Заголовок таблицы отдельной строкой, а не первым элементом
                     списка: список переписывается целиком, и заголовок уезжал бы.
                 -->
-                <Grid Grid.Row="2" Margin="16,14,16,6">
+                <Grid Grid.Row="2" Margin="18,14,24,6">
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="90" />
                         <ColumnDefinition Width="98" />
@@ -254,6 +246,7 @@
                     VirtualizingStackPanel получает бесконечную высоту и строит всё.
                 -->
                 <gui:Card x:Name="TableCard" Grid.Row="3" Style="{StaticResource Card}" Padding="0">
+                    <Grid>
                         <ItemsControl x:Name="Rows"
                                       VirtualizingPanel.IsVirtualizing="True"
                                       VirtualizingPanel.VirtualizationMode="Recycling"
@@ -261,7 +254,7 @@
                                       ScrollViewer.CanContentScroll="True">
                             <ItemsControl.Template>
                                 <ControlTemplate TargetType="ItemsControl">
-                                    <ScrollViewer VerticalScrollBarVisibility="Auto" Padding="16,8"
+                                    <ScrollViewer Style="{StaticResource PageScroll}" VerticalScrollBarVisibility="Auto" Padding="16,8,22,8"
                                                   CanContentScroll="True" Focusable="False">
                                         <ItemsPresenter />
                                     </ScrollViewer>
@@ -319,6 +312,18 @@
                                 </DataTemplate>
                             </ItemsControl.ItemTemplate>
                         </ItemsControl>
+
+                        <StackPanel x:Name="EmptyState" VerticalAlignment="Center" HorizontalAlignment="Center"
+                                    Margin="24" IsHitTestVisible="False">
+                            <TextBlock FontFamily="{StaticResource IconFont}" Text="&#xE9D2;" FontSize="32"
+                                       Foreground="{DynamicResource Faint}" HorizontalAlignment="Center" />
+                            <TextBlock x:Name="EmptyTitle" Text="Наблюдение остановлено" FontSize="15" FontWeight="SemiBold"
+                                       Foreground="{DynamicResource Muted}" HorizontalAlignment="Center" Margin="0,10,0,0" />
+                            <TextBlock x:Name="EmptyHint" Text="Нажмите «Начать», чтобы видеть живые соединения и правила."
+                                       Style="{StaticResource Caption}" TextAlignment="Center" TextWrapping="Wrap"
+                                       MaxWidth="360" HorizontalAlignment="Center" Margin="0,4,0,0" />
+                        </StackPanel>
+                    </Grid>
                 </gui:Card>
             </Grid>
 

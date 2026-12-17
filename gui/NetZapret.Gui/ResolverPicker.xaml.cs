@@ -11,7 +11,7 @@ namespace NetZapret.Gui;
 public sealed record ResolverPickerItem(string Tag, string Label, string SearchText);
 
 /// <summary>
-/// Кнопка-селектор резолвера с выпадающим <see cref="Popup"/> и встроенным <see cref="SearchBox"/>,
+/// Кнопка-селектор резолвера с выпадающим <see cref="Popup"/> и строкой поиска (<see cref="Hint.SearchProperty"/>),
 /// единообразная с выбором резолвера в <c>PathWindow</c>.
 /// </summary>
 public partial class ResolverPicker : UserControl

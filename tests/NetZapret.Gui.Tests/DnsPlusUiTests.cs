@@ -168,21 +168,32 @@ public sealed class DnsPlusUiTests
     }
 
     [Fact]
-    public void SearchBox_clear_button_and_escape_key_reset_text_without_closing_dialog()
+    public void Search_textbox_clear_button_and_escape_key_reset_text_without_closing_dialog()
     {
         Sta.Run(() =>
         {
-            var box = new SearchBox { Width = 260 };
+            var box = new TextBox
+            {
+                Style = (Style)Application.Current.FindResource(typeof(TextBox)),
+                Width = 260,
+            };
+            Hint.SetSearch(box, true);
+            Hint.SetClearable(box, true);
             Hint.SetText(box, "Поиск по названию, IP или тегу…");
+            box.ApplyTemplate();
             box.Measure(new Size(260, 40));
             box.Arrange(new Rect(0, 0, 260, 40));
-            box.ApplyTemplate();
+            box.UpdateLayout();
 
-            // Каретка ввода должна стоять ровно в начале текста подсказки (без двойного Padding).
+            // Каретка ввода должна стоять ровно в начале текста подсказки (с учётом встроенной лупы).
             var hint = (TextBlock)box.Template.FindName("HintText", box);
             var hintStart = hint.TranslatePoint(new Point(hint.Padding.Left, 0), box);
             var caret = box.GetRectFromCharacterIndex(0);
             Assert.Equal(caret.X, hintStart.X, 0.01);
+
+            var searchGlyph = (TextBlock)box.Template.FindName("PART_SearchGlyph", box);
+            Assert.NotNull(searchGlyph);
+            Assert.Equal(Visibility.Visible, searchGlyph.Visibility);
 
             var clearBtn = (Button)box.Template.FindName("PART_ClearButton", box);
             Assert.NotNull(clearBtn);
@@ -191,8 +202,9 @@ public sealed class DnsPlusUiTests
             box.Text = "cloudflare";
             Assert.Equal(Visibility.Visible, clearBtn.Visibility);
 
-            // Клик по крестику очищает поле.
-            clearBtn.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+            // Команда кнопки очистки очищает поле.
+            Assert.True(Hint.ClearCommand.CanExecute(null, box));
+            Hint.ClearCommand.Execute(null, box);
             Assert.Equal(string.Empty, box.Text);
             Assert.Equal(Visibility.Collapsed, clearBtn.Visibility);
 
@@ -246,7 +258,7 @@ public sealed class DnsPlusUiTests
             var popup = (Popup)window.FindName("DnsResolverPopup");
             var list = (ItemsControl)window.FindName("DnsResolverList");
             var empty = (TextBlock)window.FindName("DnsResolverEmpty");
-            var search = (SearchBox)window.FindName("DnsResolverSearch");
+            var search = (TextBox)window.FindName("DnsResolverSearch");
 
             Assert.Equal(PlacementMode.Top, popup.Placement);
             Assert.Equal(280, popup.MaxHeight);

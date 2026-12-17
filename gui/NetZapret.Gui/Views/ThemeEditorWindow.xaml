@@ -97,9 +97,9 @@
                                 </Grid.ColumnDefinitions>
                                 <TextBlock Text="Укладка" VerticalAlignment="Center" />
                                 <ComboBox Grid.Column="1" x:Name="FitChoice" SelectionChanged="OnChanged">
-                                    <ComboBoxItem Content="на всё окно" />
-                                    <ComboBoxItem Content="целиком" />
-                                    <ComboBoxItem Content="плиткой" />
+                                    <ComboBoxItem Content="На всё окно" />
+                                    <ComboBoxItem Content="Целиком" />
+                                    <ComboBoxItem Content="Плиткой" />
                                 </ComboBox>
                             </Grid>
                             <Grid Margin="0,0,0,8">
@@ -117,10 +117,10 @@
                                 </Grid.ColumnDefinitions>
                                 <TextBlock Text="Размытие под карточками" VerticalAlignment="Center" />
                                 <ComboBox Grid.Column="1" x:Name="BlurChoice" SelectionChanged="OnChanged">
-                                    <ComboBoxItem Content="нет" />
-                                    <ComboBoxItem Content="слабое" />
-                                    <ComboBoxItem Content="среднее" />
-                                    <ComboBoxItem Content="сильное" />
+                                    <ComboBoxItem Content="Нет" />
+                                    <ComboBoxItem Content="Слабое" />
+                                    <ComboBoxItem Content="Среднее" />
+                                    <ComboBoxItem Content="Сильное" />
                                 </ComboBox>
                             </Grid>
                             <Grid>

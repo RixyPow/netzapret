@@ -28,4 +28,24 @@ public sealed class DomainInputTests
     [InlineData(null)]
     public void ASearchIsNotAName(string? text) =>
         Assert.Null(DomainInput.Normalize(text));
+
+    [Theory]
+    [InlineData("https://open.spotify.com/desktop/auth/success", "open.spotify.com")]
+    [InlineData("https://www.example.com/page?x=1#top", "example.com")]
+    [InlineData("https://www.ru/news", "www.ru")]
+    [InlineData("http://cdn.example.com:8443/a", "cdn.example.com")]
+    [InlineData("*.example.com", "example.com")]
+    [InlineData("www.example.org", "example.org")]
+    [InlineData("http://1.2.3.4:8080/health", "1.2.3.4")]
+    [InlineData("203.0.113.5/24", "203.0.113.0/24")]
+    [InlineData("203.0.113.0/24", "203.0.113.0/24")]
+    [InlineData("дискорд", "дискорд")]
+    [InlineData("spotify", "spotify")]
+    [InlineData("game-filter", "game-filter")]
+    [InlineData("KLETKA.exe", "KLETKA.exe")]
+    [InlineData("203.0.113", "203.0.113")]
+    [InlineData("", "")]
+    [InlineData(null, "")]
+    public void SearchNeedle_extracts_host_from_urls_without_breaking_plain_queries(string? text, string expected) =>
+        Assert.Equal(expected, DomainInput.SearchNeedle(text));
 }

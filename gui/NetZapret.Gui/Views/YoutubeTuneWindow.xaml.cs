@@ -90,6 +90,8 @@ public partial class YoutubeTuneWindow : Window
     private void SetBusy(bool busy)
     {
         _busy = busy;
+        BusyBar.IsIndeterminate = busy;
+        BusyBar.Visibility = busy ? Visibility.Visible : Visibility.Collapsed;
         if (busy)
         {
             PrimaryAction.IsEnabled = false;
@@ -106,6 +108,27 @@ public partial class YoutubeTuneWindow : Window
         }
     }
 
+    /// <summary>На шаге 4 убирает неактивную «Применить» и делает «Готово» главным действием.</summary>
+    internal void SetDoneState(bool done)
+    {
+        if (done)
+        {
+            PrimaryAction.Visibility = Visibility.Collapsed;
+            CloseButton.Style = (Style)Application.Current.Resources["Primary"];
+            CloseButton.Margin = new Thickness(0);
+            CloseButton.Padding = new Thickness(18, 10, 18, 10);
+            CloseButton.Content = "Готово";
+        }
+        else
+        {
+            PrimaryAction.Visibility = Visibility.Visible;
+            CloseButton.Style = (Style)Application.Current.Resources["Ghost"];
+            CloseButton.Margin = new Thickness(0, 0, 8, 0);
+            CloseButton.Padding = new Thickness(14, 10, 14, 10);
+            CloseButton.Content = "Закрыть";
+        }
+    }
+
     /// <summary>Полоса шагов: до <paramref name="current"/> — пройдены.</summary>
     private void ShowSteps(int current)
     {
@@ -114,35 +137,40 @@ public partial class YoutubeTuneWindow : Window
         for (int i = 0; i < Steps.Length; i++)
         {
             bool done = i < current, now = i == current;
-            var brush = now ? Res("Accent") : done ? Res("Text") : Res("Faint");
+
+            var label = new TextBlock
+            {
+                Text = (done ? "✓  " : $"{i + 1}  ") + Steps[i],
+                FontWeight = FontWeights.SemiBold,
+            };
+            label.SetResourceReference(TextBlock.ForegroundProperty, now ? "Accent" : done ? "Text" : "Faint");
 
             var pill = new Border
             {
                 CornerRadius = new CornerRadius(14),
                 BorderThickness = new Thickness(1.5),
-                BorderBrush = now ? Res("Accent") : Res("Border"),
-                Background = now ? Res("Raised") : Brushes.Transparent,
                 Padding = new Thickness(14, 6, 16, 6),
-                Child = new TextBlock
-                {
-                    Text = (done ? "✓  " : $"{i + 1}  ") + Steps[i],
-                    FontWeight = FontWeights.SemiBold,
-                    Foreground = brush,
-                },
+                Child = label,
             };
+            pill.SetResourceReference(Border.BorderBrushProperty, now ? "Accent" : "Border");
+            if (now)
+                pill.SetResourceReference(Border.BackgroundProperty, "Raised");
+            else
+                pill.Background = Brushes.Transparent;
 
             StepBar.Children.Add(pill);
 
             if (i < Steps.Length - 1)
             {
-                StepBar.Children.Add(new Border
+                var line = new Border
                 {
                     Width = 24,
                     Height = 1.5,
                     Margin = new Thickness(8, 0, 8, 0),
                     VerticalAlignment = VerticalAlignment.Center,
-                    Background = Res("Border"),
-                });
+                };
+                line.SetResourceReference(Border.BackgroundProperty, "Border");
+                StepBar.Children.Add(line);
             }
         }
     }
@@ -169,17 +197,19 @@ public partial class YoutubeTuneWindow : Window
                 VerticalAlignment = VerticalAlignment.Center,
             };
 
+            var iconGlyph = new TextBlock
+            {
+                Style = (Style)Application.Current.Resources["TileGlyph"],
+                Text = item.Glyph,
+            };
+            iconGlyph.SetResourceReference(TextBlock.ForegroundProperty, "Accent");
+
             var iconBox = new Border
             {
                 Style = (Style)Application.Current.Resources["IconTile"],
                 Margin = new Thickness(0, 0, 14, 0),
                 VerticalAlignment = VerticalAlignment.Center,
-                Child = new TextBlock
-                {
-                    Style = (Style)Application.Current.Resources["TileGlyph"],
-                    Text = item.Glyph,
-                    Foreground = Res("Accent"),
-                },
+                Child = iconGlyph,
             };
 
             var texts = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 14, 0) };
@@ -215,9 +245,9 @@ public partial class YoutubeTuneWindow : Window
                 Style = (Style)Application.Current.Resources["Choice"],
                 Margin = new Thickness(0, 0, 0, 12),
                 Padding = new Thickness(14, 12, 14, 12),
-                BorderBrush = selected ? Res("Accent") : Res("Border"),
                 Content = grid,
             };
+            tile.SetResourceReference(Control.BorderBrushProperty, selected ? "Accent" : "Border");
 
             tile.Click += (_, _) =>
             {
@@ -227,7 +257,7 @@ public partial class YoutubeTuneWindow : Window
                 _symptoms ^= item.Flag;
                 bool nowOn = _symptoms.HasFlag(item.Flag);
                 toggle.IsChecked = nowOn;
-                tile.BorderBrush = nowOn ? Res("Accent") : Res("Border");
+                tile.SetResourceReference(Control.BorderBrushProperty, nowOn ? "Accent" : "Border");
             };
 
             Body.Children.Add(tile);
@@ -235,9 +265,9 @@ public partial class YoutubeTuneWindow : Window
 
         BackSymptoms.Visibility = Visibility.Collapsed;
         Remeasure.Visibility = Visibility.Collapsed;
+        SetDoneState(false);
         PrimaryAction.Content = "Проверить";
         PrimaryAction.IsEnabled = true;
-        CloseButton.Content = "Закрыть";
         ShowRollback();
         BodyScroll.ScrollToTop();
     }
@@ -271,6 +301,7 @@ public partial class YoutubeTuneWindow : Window
         var token = work.Token;
 
         _onSymptomsStep = false;
+        SetDoneState(false);
         SetBusy(true);
         ShowSteps(1);
         Body.Children.Clear();
@@ -318,6 +349,7 @@ public partial class YoutubeTuneWindow : Window
     internal void ShowMeasureOutcome(VideoNodesReport? report, YoutubeDecision? decision, string? why)
     {
         _onSymptomsStep = false;
+        SetDoneState(false);
         Body.Children.Clear();
         BackSymptoms.Visibility = Visibility.Visible;
         Remeasure.Visibility = Visibility.Visible;
@@ -440,7 +472,7 @@ public partial class YoutubeTuneWindow : Window
             {
                 ShowSteps(4);
                 Status.Text = "Записано. В работе десинка ничего не меняется — движки не перезапускались.";
-                CloseButton.Content = "Готово";
+                SetDoneState(true);
                 return;
             }
 
@@ -508,7 +540,7 @@ public partial class YoutubeTuneWindow : Window
                     ? "Готово: не хуже, чем было, — настройка остаётся."
                     : $"Настройка остаётся: TCP {before.Tcp} → {after.Tcp} из {after.Tries} — в пределах разброса одинаковых прогонов (до {VideoNodesRun.Spread}), "
                         + "отличить от случайности нельзя. Узлы без фильтра в таблице показывают, теряет ли сейчас сама сеть.";
-                CloseButton.Content = "Готово";
+                SetDoneState(true);
                 return;
             }
 
@@ -592,9 +624,12 @@ public partial class YoutubeTuneWindow : Window
         var back = _applied ? _previous : null;
         var rollbackPins = _appliedPins;
         var rollbackIpV6 = _appliedHaveIpV6;
+        bool wasDone = PrimaryAction.Visibility != Visibility.Visible;
         bool primaryWasEnabled = PrimaryAction.IsEnabled;
 
         SetBusy(true);
+        if (wasDone)
+            SetDoneState(false);
 
         try
         {
@@ -649,7 +684,7 @@ public partial class YoutubeTuneWindow : Window
         {
             SetBusy(false);
             if (IsLoaded)
-                PrimaryAction.IsEnabled = primaryWasEnabled;
+                PrimaryAction.IsEnabled = !wasDone && primaryWasEnabled;
         }
     }
 
@@ -664,8 +699,6 @@ public partial class YoutubeTuneWindow : Window
             parts.Add($"пин: «{pin.SolutionName}»");
         return parts.Count == 0 ? "ничего не меняется" : string.Join("; ", parts);
     }
-
-    private static Brush Res(string key) => (Brush)Application.Current.Resources[key];
 
     private static TextBlock Head(string text, double top = 0) => new()
     {
@@ -691,7 +724,8 @@ public partial class YoutubeTuneWindow : Window
 
             if (!head)
             {
-                var rule = new Border { BorderBrush = Res("Border"), BorderThickness = new Thickness(0, 1, 0, 0) };
+                var rule = new Border { BorderThickness = new Thickness(0, 1, 0, 0) };
+                rule.SetResourceReference(Border.BorderBrushProperty, "Border");
                 Grid.SetRow(rule, row);
                 Grid.SetColumnSpan(rule, widths.Length);
                 grid.Children.Add(rule);
@@ -705,11 +739,11 @@ public partial class YoutubeTuneWindow : Window
                     TextWrapping = c == cells.Count - 1 ? TextWrapping.Wrap : TextWrapping.NoWrap,
                     TextTrimming = TextTrimming.CharacterEllipsis,
                     Margin = new Thickness(2, head ? 0 : 8, 12, head ? 6 : 8),
-                    Foreground = head ? Res("Muted") : cells[c].Brush is { } b ? Res(b) : Res("Text"),
                     FontSize = head ? 12 : 13,
                     FontWeight = head ? FontWeights.SemiBold : FontWeights.Normal,
                     ToolTip = head ? null : cells[c].Text,
                 };
+                cell.SetResourceReference(TextBlock.ForegroundProperty, head ? "Muted" : cells[c].Brush is { } b ? b : "Text");
 
                 Grid.SetRow(cell, row);
                 Grid.SetColumn(cell, c);

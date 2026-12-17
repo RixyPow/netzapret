@@ -1627,8 +1627,8 @@ public partial class DnsView : UserControl
         var addresses = AdapterDns.ResolverAddresses(settings, out var refusal);
 
         AdapterDnsResolverItem.Content = refusal is null
-            ? $"выбранный резолвер — {string.Join(", ", addresses)}"
-            : "выбранный резолвер";
+            ? $"Выбранный резолвер — {string.Join(", ", addresses)}"
+            : "Выбранный резолвер";
 
         // Как у пути DNS: показ состояния не должен записывать его обратно.
         _filling = true;
