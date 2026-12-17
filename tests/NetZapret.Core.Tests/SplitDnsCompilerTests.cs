@@ -387,4 +387,200 @@ public sealed class SplitDnsCompilerTests
         var check = SingBoxCheck.Run(json);
         Assert.True(check.Ok, check.Said);
     }
+
+    [Fact]
+    public void SplitDns_failover_with_desync_via_tunnel_and_proxy_all_covers_direct_rules_without_hijacking_tunnel()
+    {
+        const string desyncDefaultYaml = """
+            mode: selective
+            rules:
+              - match: domain
+                value: "*.ru"
+                mode: direct
+              - match: domain
+                value: "*.discord.com"
+                mode: proxy
+            default:
+              mode: desync
+            """;
+
+        var spare = DnsSurvey.All.First(p => p.TlsAddress == "9.9.9.10");
+
+        // 1. Hybrid + Split + DesyncDnsViaTunnel (final = dns-tunnel):
+        // *.ru получает точечные clash_mode-правила dns-spare и dns-tunnel-fallback,
+        // а внизу НЕТ общего правила clash_mode: dns-spare (иначе оно угнало бы desync-домены из туннеля).
+        var (_, hybridTunnelJson) = Compile(desyncDefaultYaml, new SingBoxOptions
+        {
+            Scope = TunnelScope.ProxyOnly,
+            DnsMode = DnsMode.Split,
+            DesyncDnsViaTunnel = true,
+            DirectDnsServer = "77.88.8.8",
+            DirectDnsServerName = "common.dot.dns.yandex.net",
+            TunnelDnsServer = "1.1.1.1",
+            TunnelDnsServerName = "cloudflare-dns.com",
+            DnsSpare = spare,
+            DnsServerAddresses = ["192.168.1.1/32"],
+        });
+
+        var hybridDoc = JsonNode.Parse(hybridTunnelJson)!;
+        var hybridRules = hybridDoc["dns"]!["rules"]!.AsArray().OfType<JsonObject>().ToList();
+        Assert.Equal(SingBoxOptions.DnsTunnelTag, (string?)hybridDoc["dns"]!["final"]);
+
+        // Общих правил clash_mode без домена внизу быть не должно.
+        Assert.DoesNotContain(hybridRules, r =>
+            (string?)r["clash_mode"] == SingBoxOptions.DnsSpareMode
+            && !r.ContainsKey("domain_suffix") && !r.ContainsKey("domain") && !r.ContainsKey("rule_set"));
+
+        // Для *.ru перед dns-direct стоят dns-spare и dns-tunnel-fallback.
+        int ruDirectIdx = hybridRules.FindIndex(r =>
+            (string?)r["server"] == SingBoxOptions.DnsDirectTag
+            && r["domain_suffix"] is JsonArray a && a.Any(x => (string?)x == "ru"));
+        int ruSpareIdx = hybridRules.FindIndex(r =>
+            (string?)r["clash_mode"] == SingBoxOptions.DnsSpareMode
+            && (string?)r["server"] == SingBoxOptions.DnsSpareTag
+            && r["domain_suffix"] is JsonArray a && a.Any(x => (string?)x == "ru"));
+        int ruTunnelFbIdx = hybridRules.FindIndex(r =>
+            (string?)r["clash_mode"] == SingBoxOptions.DnsTunnelFallbackMode
+            && (string?)r["server"] == SingBoxOptions.DnsTunnelTag
+            && r["domain_suffix"] is JsonArray a && a.Any(x => (string?)x == "ru"));
+        Assert.True(ruSpareIdx >= 0 && ruTunnelFbIdx > ruSpareIdx && ruDirectIdx > ruTunnelFbIdx);
+
+        // DnsUpstream.FromConfig видит TunnelFallback = true и HasDnsPath = false.
+        var tmpFile = Path.Combine(Path.GetTempPath(), $"nz-split-fb-{Guid.NewGuid():N}.json");
+        try
+        {
+            File.WriteAllText(tmpFile, hybridTunnelJson);
+            var upstream = DnsUpstream.FromConfig(tmpFile);
+            Assert.NotNull(upstream);
+            Assert.True(upstream.TunnelFallback);
+            Assert.False(upstream.HasDnsPath);
+        }
+        finally
+        {
+            if (File.Exists(tmpFile))
+                File.Delete(tmpFile);
+        }
+
+        Assert.True(SingBoxCheck.Run(hybridTunnelJson).Ok);
+
+        // 2. Tunnel (ProxyAll) + Split: то же самое для *.ru и без угона остальных доменов в spare.
+        const string proxyAllYaml = """
+            mode: proxy_all
+            rules:
+              - match: domain
+                value: "*.ru"
+                mode: direct
+            default:
+              mode: proxy
+            """;
+
+        var (_, proxyAllJson) = Compile(proxyAllYaml, new SingBoxOptions
+        {
+            Scope = TunnelScope.Everything,
+            DnsMode = DnsMode.Split,
+            DirectDnsServer = "77.88.8.8",
+            DirectDnsServerName = "common.dot.dns.yandex.net",
+            TunnelDnsServer = "1.1.1.1",
+            TunnelDnsServerName = "cloudflare-dns.com",
+            DnsSpare = spare,
+            DnsServerAddresses = ["192.168.1.1/32"],
+        });
+
+        var proxyAllDoc = JsonNode.Parse(proxyAllJson)!;
+        var proxyAllRules = proxyAllDoc["dns"]!["rules"]!.AsArray().OfType<JsonObject>().ToList();
+        Assert.Equal(SingBoxOptions.DnsTunnelTag, (string?)proxyAllDoc["dns"]!["final"]);
+        Assert.DoesNotContain(proxyAllRules, r =>
+            (string?)r["clash_mode"] == SingBoxOptions.DnsSpareMode
+            && !r.ContainsKey("domain_suffix") && !r.ContainsKey("domain") && !r.ContainsKey("rule_set"));
+        Assert.Contains(proxyAllRules, r =>
+            (string?)r["clash_mode"] == SingBoxOptions.DnsTunnelFallbackMode
+            && (string?)r["server"] == SingBoxOptions.DnsTunnelTag);
+        Assert.True(SingBoxCheck.Run(proxyAllJson).Ok);
+    }
+
+    [Fact]
+    public void Large_hostlist_is_deduplicated_into_inline_rule_set_between_route_and_dns()
+    {
+        var largeDomains = Enumerable.Range(1, 300).Select(i => $"blocked-{i}.ru").ToArray();
+        var bigRule = new RoutingRule
+        {
+            Match = MatchKind.HostList,
+            Value = "config/lists/test-large.txt",
+            Mode = RoutingMode.Proxy,
+        };
+        bigRule.LoadHostList(largeDomains);
+
+        var ruRule = new RoutingRule
+        {
+            Match = MatchKind.Domain,
+            Value = "*.ru",
+            Mode = RoutingMode.Direct,
+        };
+
+        var ruleSet = new RuleSet
+        {
+            Operating = OperatingMode.ProxyAll,
+            DefaultMode = RoutingMode.Proxy,
+            Rules = [bigRule, ruRule],
+        };
+
+        var compiler = new SingBoxConfigCompiler();
+        var result = compiler.Compile(ruleSet, [WireGuardExit], new SingBoxOptions
+        {
+            Scope = TunnelScope.Everything,
+            DnsMode = DnsMode.Split,
+            DirectDnsServer = "77.88.8.8",
+            DirectDnsServerName = "common.dot.dns.yandex.net",
+            TunnelDnsServer = "1.1.1.1",
+            TunnelDnsServerName = "cloudflare-dns.com",
+            DnsServerAddresses = ["192.168.1.1/32"],
+        });
+
+        var doc = JsonNode.Parse(result.Json)!;
+        var ruleSets = doc["route"]!["rule_set"] as JsonArray;
+        Assert.NotNull(ruleSets);
+        Assert.Single(ruleSets!);
+        Assert.Equal("inline", (string?)ruleSets![0]!["type"]);
+
+        // Массив из 300 доменов не повторяется 4 раза — на него ссылаются через rule_set.
+        int occurrences = result.Json.Split("blocked-150.ru").Length - 1;
+        Assert.Equal(1, occurrences);
+
+        // DnsPath.Match и MatchRealUpstreamTag корректно понимают встроенный rule_set.
+        var (tag, _) = DnsPath.Match(doc["dns"], "blocked-150.ru");
+        Assert.Equal("fake", tag);
+        Assert.Equal(SingBoxOptions.DnsTunnelTag, DnsPath.MatchRealUpstreamTag(doc["dns"], "blocked-150.ru"));
+
+        var check = SingBoxCheck.Run(result.Json);
+        Assert.True(check.Ok, check.Said);
+    }
+
+    [Fact]
+    public void ProxyStrict_with_SplitDns_compiles_pure_tunnel_dns_without_unused_dns_direct()
+    {
+        const string yaml = """
+            mode: proxy_strict
+            rules: []
+            default:
+              mode: proxy
+            """;
+
+        var (_, json) = Compile(yaml, new SingBoxOptions
+        {
+            Scope = TunnelScope.Everything,
+            DnsMode = DnsMode.Split,
+            DirectDnsServer = "77.88.8.8",
+            DirectDnsServerName = "common.dot.dns.yandex.net",
+            TunnelDnsServer = "1.1.1.1",
+            TunnelDnsServerName = "cloudflare-dns.com",
+            DnsServerAddresses = ["192.168.1.1/32"],
+        });
+
+        var doc = JsonNode.Parse(json)!;
+        var serverTags = doc["dns"]!["servers"]!.AsArray().Select(s => (string?)s!["tag"]).ToList();
+        Assert.DoesNotContain(SingBoxOptions.DnsDirectTag, serverTags);
+        Assert.Contains("remote", serverTags);
+        Assert.Equal("remote", (string?)doc["dns"]!["final"]);
+        Assert.True(SingBoxCheck.Run(json).Ok);
+    }
 }

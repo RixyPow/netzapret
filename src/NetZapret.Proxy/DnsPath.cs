@@ -157,15 +157,16 @@ public static class DnsPath
     /// <summary>Первое совпавшее правило DNS движка; не совпало ни одно — final.</summary>
     internal static (string Tag, string? Why) Match(JsonNode? dns, string name)
     {
+        var inlineRuleSets = LoadInlineRuleSets(dns);
+
         foreach (var rule in (dns?["rules"] as JsonArray ?? []).OfType<JsonObject>())
         {
-            // Правило с условием, которого здесь не проверить (набор правил,
+            // Правило с условием, которого здесь не проверить (внешний набор правил,
             // логическая композиция type=logical/rules, процесс, переключённый режим clash_mode),
             // честнее пропустить, чем выдать за совпавшее: иначе правило запасного режима
             // dns-spare или логическое правило AdBlock (type=logical, rules=[rule_set]) без
             // top-level domain перехватывало разбор всех имён (живой замер 09.12).
-            if (rule.ContainsKey("rule_set")
-                || rule.ContainsKey("process_name")
+            if (rule.ContainsKey("process_name")
                 || rule.ContainsKey("clash_mode")
                 || rule.ContainsKey("rules")
                 || string.Equals((string?)rule["type"], "logical", StringComparison.OrdinalIgnoreCase))
@@ -173,13 +174,21 @@ public static class DnsPath
                 continue;
             }
 
+            bool hasRuleSet = rule.ContainsKey("rule_set");
+            bool ruleSetMatched = false;
+            if (hasRuleSet)
+            {
+                if (!TryMatchInlineRuleSets(rule, inlineRuleSets, name, out ruleSetMatched))
+                    continue;
+            }
+
             bool hasName = rule.ContainsKey("domain") || rule.ContainsKey("domain_suffix") || rule.ContainsKey("domain_regex");
             bool exact = Names(rule, "domain").Any(d => d == name);
             bool suffix = !exact && Names(rule, "domain_suffix").Any(s => name == s || name.EndsWith("." + s, StringComparison.Ordinal));
             bool regex = !exact && !suffix && MatchesRegex(rule, name);
-            bool matched = exact || suffix || regex;
+            bool matched = exact || suffix || regex || ruleSetMatched;
 
-            if (hasName && !matched)
+            if ((hasName || hasRuleSet) && !matched)
                 continue;
 
             // Правило без server с action: predefined (например, use-application-dns.net → NXDOMAIN)
@@ -194,9 +203,9 @@ public static class DnsPath
             if (string.Equals((string?)rule["action"], "predefined", StringComparison.OrdinalIgnoreCase))
             {
                 var rcode = (string?)rule["rcode"] ?? "NOERROR";
-                var whyPredefined = !hasName
+                var whyPredefined = !(hasName || hasRuleSet)
                     ? "правило для всех имён"
-                    : exact ? "имя в правиле DNS" : suffix ? "домен в правиле DNS" : "маска в правиле DNS";
+                    : exact ? "имя в правиле DNS" : (suffix || ruleSetMatched) ? "домен в правиле DNS" : "маска в правиле DNS";
 
                 return ($"predefined:{rcode}", whyPredefined);
             }
@@ -204,14 +213,66 @@ public static class DnsPath
             if ((string?)rule["server"] is not { } server)
                 continue;
 
-            var why = !hasName
+            var why = !(hasName || hasRuleSet)
                 ? "правило для всех имён"
-                : exact ? "имя в правиле DNS" : suffix ? "домен в правиле DNS" : "маска в правиле DNS";
+                : exact ? "имя в правиле DNS" : (suffix || ruleSetMatched) ? "домен в правиле DNS" : "маска в правиле DNS";
 
             return (server, why);
         }
 
         return ((string?)dns?["final"] ?? "?", "ни одно правило не подошло — резолвер по умолчанию");
+    }
+
+    private static Dictionary<string, IReadOnlyList<string>>? LoadInlineRuleSets(JsonNode? dns)
+    {
+        if (dns?.Parent?["route"]?["rule_set"] is not JsonArray ruleSets || ruleSets.Count == 0)
+            return null;
+
+        Dictionary<string, IReadOnlyList<string>>? map = null;
+        foreach (var rs in ruleSets.OfType<JsonObject>())
+        {
+            if (!string.Equals((string?)rs["type"], "inline", StringComparison.OrdinalIgnoreCase))
+                continue;
+
+            if ((string?)rs["tag"] is not { Length: > 0 } tag || rs["rules"] is not JsonArray rsRules)
+                continue;
+
+            var suffixes = new List<string>();
+            foreach (var sub in rsRules.OfType<JsonObject>())
+                suffixes.AddRange(Names(sub, "domain_suffix"));
+
+            if (suffixes.Count == 0)
+                continue;
+
+            map ??= new Dictionary<string, IReadOnlyList<string>>(StringComparer.Ordinal);
+            map[tag] = suffixes;
+        }
+
+        return map;
+    }
+
+    private static bool TryMatchInlineRuleSets(
+        JsonObject rule,
+        Dictionary<string, IReadOnlyList<string>>? inlineRuleSets,
+        string name,
+        out bool matched)
+    {
+        matched = false;
+        if (inlineRuleSets is null)
+            return false;
+
+        bool anyTag = false;
+        foreach (var tag in RawStrings(rule, "rule_set"))
+        {
+            anyTag = true;
+            if (!inlineRuleSets.TryGetValue(tag, out var suffixes))
+                return false;
+
+            if (!matched && suffixes.Any(s => name == s || name.EndsWith("." + s, StringComparison.Ordinal)))
+                matched = true;
+        }
+
+        return anyTag;
     }
 
     private static bool MatchesRegex(JsonObject rule, string name)
@@ -649,10 +710,11 @@ public static class DnsPath
     /// </summary>
     internal static string? MatchRealUpstreamTag(JsonNode? dns, string name)
     {
+        var inlineRuleSets = LoadInlineRuleSets(dns);
+
         foreach (var rule in (dns?["rules"] as JsonArray ?? []).OfType<JsonObject>())
         {
-            if (rule.ContainsKey("rule_set")
-                || rule.ContainsKey("process_name")
+            if (rule.ContainsKey("process_name")
                 || rule.ContainsKey("clash_mode")
                 || rule.ContainsKey("rules")
                 || string.Equals((string?)rule["type"], "logical", StringComparison.OrdinalIgnoreCase))
@@ -667,13 +729,18 @@ public static class DnsPath
             if (string.Equals((string?)srv?["type"], "fakeip", StringComparison.OrdinalIgnoreCase))
                 continue;
 
+            bool hasRuleSet = rule.ContainsKey("rule_set");
+            bool ruleSetMatched = false;
+            if (hasRuleSet && !TryMatchInlineRuleSets(rule, inlineRuleSets, name, out ruleSetMatched))
+                continue;
+
             bool hasName = rule.ContainsKey("domain") || rule.ContainsKey("domain_suffix") || rule.ContainsKey("domain_regex");
-            if (hasName)
+            if (hasName || hasRuleSet)
             {
                 bool exact = Names(rule, "domain").Any(d => d == name);
                 bool suffix = !exact && Names(rule, "domain_suffix").Any(s => name == s || name.EndsWith("." + s, StringComparison.Ordinal));
                 bool regex = !exact && !suffix && MatchesRegex(rule, name);
-                if (!exact && !suffix && !regex)
+                if (!exact && !suffix && !regex && !ruleSetMatched)
                     continue;
             }
 

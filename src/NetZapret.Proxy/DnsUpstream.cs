@@ -52,6 +52,9 @@ public sealed record DnsUpstream(string Type, string Server, string? Name, strin
     /// </summary>
     public bool TunnelFallback { get; init; }
 
+    /// <summary>Есть ли в <c>outbounds</c> селектор пути DNS (<see cref="SingBoxOptions.DnsPathTag"/>).</summary>
+    public bool HasDnsPath { get; init; }
+
     /// <summary>Нестандартный порт резолвера (<c>server_port</c>), если задан в конфиге.</summary>
     public int? Port { get; init; }
 
@@ -73,6 +76,19 @@ public sealed record DnsUpstream(string Type, string Server, string? Name, strin
             DnsUpstream? spare = null;
             bool tcp = false;
             bool tunnelFallback = false;
+            bool hasDnsPath = false;
+
+            if (document.RootElement.TryGetProperty("outbounds", out var outbounds) && outbounds.ValueKind == JsonValueKind.Array)
+            {
+                foreach (var outbound in outbounds.EnumerateArray())
+                {
+                    if (Text(outbound, "tag") == SingBoxOptions.DnsPathTag)
+                    {
+                        hasDnsPath = true;
+                        break;
+                    }
+                }
+            }
 
             foreach (var server in servers.EnumerateArray())
             {
@@ -114,7 +130,9 @@ public sealed record DnsUpstream(string Type, string Server, string? Name, strin
             }
 
             var primary = direct ?? remote;
-            return primary is null ? null : primary with { TcpFallback = tcp, Spare = spare, TunnelFallback = tunnelFallback };
+            return primary is null
+                ? null
+                : primary with { TcpFallback = tcp, Spare = spare, TunnelFallback = tunnelFallback, HasDnsPath = hasDnsPath };
         }
         catch (Exception ex) when (ex is IOException or JsonException or UnauthorizedAccessException)
         {

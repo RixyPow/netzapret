@@ -941,8 +941,11 @@ public sealed class SingBoxService : SupervisedService
 
         _dnsMode = SingBoxOptions.DnsRuleMode;
 
-        // Переключатель пути есть только у «авто» с выходом; нет его — нечего и проверять.
-        if (_dnsViaAuto && await api.SelectedAsync(SingBoxOptions.DnsPathTag, cancellationToken) is { } path
+        // Переключатель пути есть только у «авто» с выходом и селектором dns-path; в Split-DNS его нет.
+        var upstream = _directDns ??= DnsUpstream.FromConfig(_configPath);
+        bool hasDnsPath = _dnsViaAuto && (upstream is null || upstream.HasDnsPath);
+
+        if (hasDnsPath && await api.SelectedAsync(SingBoxOptions.DnsPathTag, cancellationToken) is { } path
             && !string.Equals(path, "direct", StringComparison.Ordinal))
         {
             if (!await api.SelectAsync(SingBoxOptions.DnsPathTag, "direct", cancellationToken))
@@ -960,8 +963,17 @@ public sealed class SingBoxService : SupervisedService
     private bool DnsNeedsTunnel => !_directDnsOk && !_directTcpOk && !_spareOk;
 
     /// <summary>Есть ли у конфига возможность шифрованного аварийного отката прямого DNS в туннель.</summary>
-    private bool CanFallbackDnsToTunnel =>
-        _dnsViaAuto || (_directDns ??= DnsUpstream.FromConfig(_configPath))?.TunnelFallback == true;
+    private bool CanFallbackDnsToTunnel
+    {
+        get
+        {
+            var upstream = _directDns ??= DnsUpstream.FromConfig(_configPath);
+            if (upstream is null)
+                return _dnsViaAuto;
+
+            return upstream.TunnelFallback || (_dnsViaAuto && upstream.HasDnsPath);
+        }
+    }
 
     /// <summary>
     /// Следит ли надзор за резолвером: при «авто»/Split-DNS — всегда, при «напрямую» и в DNS-движке —
@@ -1204,9 +1216,11 @@ public sealed class SingBoxService : SupervisedService
     /// <param name="tunnelOk">Туннель пропускает трафик: в него можно увести DNS при «авто».</param>
     private async Task ApplyDnsPathAsync(bool tunnelOk, CancellationToken cancellationToken)
     {
-        bool splitFallback = (_directDns ??= DnsUpstream.FromConfig(_configPath))?.TunnelFallback == true;
+        var upstream = _directDns ??= DnsUpstream.FromConfig(_configPath);
+        bool splitFallback = upstream?.TunnelFallback == true;
         var step = DnsLadder.Choose(_directDnsOk, _directTcpOk, _spareOk, CanFallbackDnsToTunnel && tunnelOk);
-        bool viaTunnel = !splitFallback && step == DnsLadder.Step.Tunnel;
+        bool canUseDnsPath = upstream is null || upstream.HasDnsPath;
+        bool viaTunnel = !splitFallback && canUseDnsPath && step == DnsLadder.Step.Tunnel;
 
         var mode = step switch
         {
