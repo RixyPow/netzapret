@@ -390,6 +390,7 @@ public static class RuleSetLoader
                 Server = string.IsNullOrWhiteSpace(raw.Server) ? null : raw.Server.Trim(),
                 Recipe = string.IsNullOrWhiteSpace(raw.Recipe) ? null : raw.Recipe.Trim(),
                 UdpRecipe = string.IsNullOrWhiteSpace(raw.UdpRecipe) ? null : raw.UdpRecipe.Trim(),
+                Dns = DnsProfiles.NormalizeId(raw.Dns),
                 Enabled = raw.Enabled ?? true,
                 Ordinal = i,
                 Special = off ? RouteSpecial.None : RouteSpecials.Parse(raw.Special),
@@ -536,6 +537,9 @@ public static class RuleSetLoader
 
         /// <summary>UDP- или игровой рецепт для правила программы при <c>mode: desync</c>.</summary>
         public string? UdpRecipe { get; set; }
+
+        /// <summary>Точечный DNS для маршрута (<c>direct</c>, <c>tunnel</c>, <c>router</c> или профиль).</summary>
+        public string? Dns { get; set; }
 
         /// <summary>Выключенное правило хранится, но не применяется.</summary>
         public bool? Enabled { get; set; }

@@ -124,6 +124,33 @@ public sealed class RulesShareTests : IDisposable
     }
 
     [Fact]
+    public void A_changed_dns_is_detected_and_described()
+    {
+        var baseRule = Rule(MatchKind.Domain, "*.proton.me", RoutingMode.Proxy);
+        var withDns = baseRule with { Dns = "tunnel:9.9.9.10" };
+        var sameDnsUpper = baseRule with { Dns = " TUNNEL:9.9.9.10 " };
+
+        Assert.True(RulesShare.Compare([withDns], [sameDnsUpper]).Same);
+
+        var diffDnsOnly = RulesShare.Compare([baseRule], [withDns]);
+        var change = Assert.Single(diffDnsOnly.Changed);
+        var text = RulesShare.Describe(change.Before, change.After);
+        Assert.Contains("DNS:", text);
+        Assert.Contains("по режиму", text);
+        Assert.Contains("9.9.9.10", text);
+        Assert.DoesNotContain("рецепт пресета", text);
+
+        var diffModeAndDns = RulesShare.Compare(
+            [Rule(MatchKind.Domain, "*.proton.me", RoutingMode.Desync) with { Dns = "direct" }],
+            [Rule(MatchKind.Domain, "*.proton.me", RoutingMode.Proxy) with { Dns = "tunnel" }]);
+        var bothText = RulesShare.Describe(diffModeAndDns.Changed[0].Before, diffModeAndDns.Changed[0].After);
+        Assert.Contains("десинк", bothText);
+        Assert.Contains("VPN", bothText);
+        Assert.Contains("прямой DNS", bothText);
+        Assert.Contains("туннельный DNS", bothText);
+    }
+
+    [Fact]
     public void The_same_routes_are_no_difference()
     {
         var rules = new[] { Rule(MatchKind.Domain, "*.github.com", RoutingMode.Direct) };
