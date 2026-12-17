@@ -935,7 +935,7 @@ public sealed class McpProtocolHandler
             selectiveRouting = settings.SelectiveRouting,
             dnsProviders = _api.ListDnsProviders(),
             dnsCryptModes = _api.ListDnsCryptModes(),
-            dnsState = BuildDnsState(settings),
+            dnsState = TryBuildDnsState(settings),
             customDns = TryListCustomDns(),
         };
     }
@@ -1016,8 +1016,29 @@ public sealed class McpProtocolHandler
         string? dns) =>
         _api.SaveOwnListWithDns(name, entries, replace, mode, recipe, server, dns);
 
+    private static object TryBuildDnsState(ModSettingsSnapshot s)
+    {
+        try
+        {
+            return BuildSplitDnsState(s);
+        }
+        catch (Exception ex) when (ex is MissingMethodException or TypeLoadException)
+        {
+            return new
+            {
+                dnsServer = s.DnsServer,
+                spareDnsServer = s.SpareDnsServer,
+                useRouterDns = s.UseRouterDns,
+                routerDnsAddress = s.RouterDnsAddress,
+                dnsLeakGuard = s.DnsLeakGuard,
+                dnsCrypt = s.DnsCrypt,
+                adapterDns = s.AdapterDns,
+            };
+        }
+    }
+
     [MethodImpl(MethodImplOptions.NoInlining)]
-    private static object BuildDnsState(ModSettingsSnapshot s) => new
+    private static object BuildSplitDnsState(ModSettingsSnapshot s) => new
     {
         dnsMode = s.DnsMode,
         dnsServer = s.DnsServer,
@@ -1546,9 +1567,11 @@ public sealed class McpProtocolHandler
             Mode = Str(o, "mode") ?? string.Empty,
             Recipe = Str(o, "recipe"),
             Server = Str(o, "server"),
-            Dns = o.ContainsKey("dns") ? (Str(o, "dns") ?? string.Empty) : null,
             Before = Str(o, "before"),
         };
+
+        if (o.ContainsKey("dns"))
+            req = ApplyRuleDnsField(req, Str(o, "dns") ?? string.Empty);
 
         var special = Str(o, "special");
         var pin = Str(o, "pin");
@@ -1561,6 +1584,10 @@ public sealed class McpProtocolHandler
 
         return req;
     }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static ModSetRuleRequest ApplyRuleDnsField(ModSetRuleRequest req, string dns) =>
+        req with { Dns = dns };
 
     [MethodImpl(MethodImplOptions.NoInlining)]
     private static ModSetRuleRequest ApplySpecialRuleFields(ModSetRuleRequest req, string? special, string? pin) =>
@@ -1594,16 +1621,7 @@ public sealed class McpProtocolHandler
             YoutubeDropQuic = Bool(o, "youtubeDropQuic"),
             ClearYoutubeTune = Bool(o, "clearYoutubeTune"),
             DnsVia = Str(o, "dnsVia"),
-            DnsMode = Str(o, "dnsMode"),
-            DnsEngineInDesync = Bool(o, "dnsEngineInDesync"),
             DnsServer = Str(o, "dnsServer"),
-            DirectDnsServer = o.ContainsKey("directDnsServer") ? (Str(o, "directDnsServer") ?? string.Empty) : null,
-            TunnelDnsServer = o.ContainsKey("tunnelDnsServer") ? (Str(o, "tunnelDnsServer") ?? string.Empty) : null,
-            DesyncDnsVia = Str(o, "desyncDnsVia"),
-            AllowPlaintextTcpFallback = Bool(o, "allowPlaintextTcpFallback"),
-            AutoDesyncDirectDoh = Bool(o, "autoDesyncDirectDoh"),
-            UseRouterForLocalZones = Bool(o, "useRouterForLocalZones"),
-            IgnoreRouteDns = Bool(o, "ignoreRouteDns"),
             SpareDnsServer = o.ContainsKey("spareDnsServer") ? (Str(o, "spareDnsServer") ?? string.Empty) : null,
             DnsAuto = Bool(o, "dnsAuto"),
             DnsCrypt = o.ContainsKey("dnsCrypt") ? (Str(o, "dnsCrypt") ?? string.Empty) : null,
@@ -1647,10 +1665,39 @@ public sealed class McpProtocolHandler
             LogsEnabled = Bool(o, "logsEnabled"),
         };
 
-        return HasExtendedSettingsPatch181(o)
-            ? ApplyExtendedSettingsPatch181(patch, o)
-            : patch;
+        if (HasExtendedSettingsPatch181(o))
+            patch = ApplyExtendedSettingsPatch181(patch, o);
+
+        if (HasSplitDnsSettingsPatch(o))
+            patch = ApplySplitDnsSettingsPatch(patch, o);
+
+        return patch;
     }
+
+    private static bool HasSplitDnsSettingsPatch(JsonObject o) =>
+        o.ContainsKey("dnsMode")
+        || o.ContainsKey("dnsEngineInDesync")
+        || o.ContainsKey("directDnsServer")
+        || o.ContainsKey("tunnelDnsServer")
+        || o.ContainsKey("desyncDnsVia")
+        || o.ContainsKey("allowPlaintextTcpFallback")
+        || o.ContainsKey("autoDesyncDirectDoh")
+        || o.ContainsKey("useRouterForLocalZones")
+        || o.ContainsKey("ignoreRouteDns");
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static ModSettingsPatch ApplySplitDnsSettingsPatch(ModSettingsPatch patch, JsonObject o) => patch with
+    {
+        DnsMode = Str(o, "dnsMode"),
+        DnsEngineInDesync = Bool(o, "dnsEngineInDesync"),
+        DirectDnsServer = o.ContainsKey("directDnsServer") ? (Str(o, "directDnsServer") ?? string.Empty) : null,
+        TunnelDnsServer = o.ContainsKey("tunnelDnsServer") ? (Str(o, "tunnelDnsServer") ?? string.Empty) : null,
+        DesyncDnsVia = Str(o, "desyncDnsVia"),
+        AllowPlaintextTcpFallback = Bool(o, "allowPlaintextTcpFallback"),
+        AutoDesyncDirectDoh = Bool(o, "autoDesyncDirectDoh"),
+        UseRouterForLocalZones = Bool(o, "useRouterForLocalZones"),
+        IgnoreRouteDns = Bool(o, "ignoreRouteDns"),
+    };
 
     private static bool HasExtendedSettingsPatch181(JsonObject o) =>
         o.ContainsKey("youtubeQuicUpgrade")

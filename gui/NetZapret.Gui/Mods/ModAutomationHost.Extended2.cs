@@ -1669,15 +1669,15 @@ internal sealed partial class ModAutomationHost
             catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
             {
                 try { proc.Kill(entireProcessTree: true); } catch (Exception) { }
-                return (true, $"{label} — заблокирован WFP (таймаут nslookup)");
+                return (true, $"{label} — нет ответа (таймаут nslookup: порт 53 заблокирован WFP или недоступен в сети)");
             }
 
             var output = (await stdoutTask.ConfigureAwait(false)) + "\n" + (await stderrTask.ConfigureAwait(false));
-            bool answered = ParseNslookupAnswered(output);
+            bool answered = ParseNslookupAnswered(output, targetIp);
 
             return answered
                 ? (false, $"{label} — прошёл открытый UDP DNS (nslookup получил ответ)")
-                : (true, $"{label} — заблокирован WFP (таймаут nslookup)");
+                : (true, $"{label} — нет ответа (таймаут nslookup: порт 53 заблокирован WFP или недоступен в сети)");
         }
         catch (OperationCanceledException)
         {
@@ -1689,12 +1689,12 @@ internal sealed partial class ModAutomationHost
         }
     }
 
-    internal static bool ParseNslookupAnswered(string output)
+    internal static bool ParseNslookupAnswered(string output, string? targetIp = null)
     {
         if (string.IsNullOrWhiteSpace(output))
             return false;
 
-        bool sawName = false;
+        bool sawAnswerHeader = false;
         foreach (var rawLine in output.Split('\n'))
         {
             var line = rawLine.Trim();
@@ -1702,16 +1702,31 @@ internal sealed partial class ModAutomationHost
                 continue;
 
             if (line.StartsWith("Name:", StringComparison.OrdinalIgnoreCase)
-                || line.StartsWith("Имя:", StringComparison.OrdinalIgnoreCase))
+                || line.StartsWith("Имя:", StringComparison.OrdinalIgnoreCase)
+                || line.Contains("example.com", StringComparison.OrdinalIgnoreCase))
             {
-                sawName = true;
+                sawAnswerHeader = true;
                 continue;
             }
 
-            if (sawName && (line.StartsWith("Address:", StringComparison.OrdinalIgnoreCase)
+            if (!sawAnswerHeader)
+                continue;
+
+            if (line.StartsWith("Address:", StringComparison.OrdinalIgnoreCase)
                 || line.StartsWith("Addresses:", StringComparison.OrdinalIgnoreCase)
                 || line.StartsWith("Адрес:", StringComparison.OrdinalIgnoreCase)
-                || line.StartsWith("Адреса:", StringComparison.OrdinalIgnoreCase)))
+                || line.StartsWith("Адреса:", StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+
+            // Независимо от языка ОС: любая строка после заголовка ответа с IP-адресом,
+            // отличным от адреса самого опрашиваемого DNS-сервера, означает полученный ответ.
+            var colon = line.IndexOf(':');
+            var candidate = (colon >= 0 ? line[(colon + 1)..] : line).Trim();
+            if (IPAddress.TryParse(candidate, out _)
+                && (string.IsNullOrWhiteSpace(targetIp)
+                    || !string.Equals(candidate, targetIp, StringComparison.OrdinalIgnoreCase)))
             {
                 return true;
             }
