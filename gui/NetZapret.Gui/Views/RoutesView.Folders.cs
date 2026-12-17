@@ -19,8 +19,8 @@ public partial class RoutesView
     /// <summary>Папка, в которую ляжет следующий добавленный свой маршрут; <c>null</c> — никуда.</summary>
     private string? _addInto;
 
-    /// <summary>«Добавить папку»: пустая папка, куда перетаскивают маршруты.</summary>
-    private void OnAddFolder(object sender, RoutedEventArgs e)
+    /// <summary>Создать пустую папку — вызывается из «Настроек маршрутов».</summary>
+    private void CreateFolder()
     {
         var window = new FolderNameWindow("Новая папка", Taken()) { Owner = Window.GetWindow(this) };
 
@@ -44,18 +44,14 @@ public partial class RoutesView
         }
     }
 
-    /// <summary>«+ Добавить маршрут в эту папку»: поле поиска ждёт сайт, адрес или подсеть.</summary>
+    /// <summary>«+ Добавить маршрут в эту папку»: сразу открывает окно добавления с подставленной папкой.</summary>
     private void OnAddIntoFolder(object sender, RoutedEventArgs e)
     {
         if (sender is not FrameworkElement { DataContext: ServiceRow folder })
             return;
 
         _addInto = folder.Name;
-        Search.Text = string.Empty;
-        Search.Focus();
-
-        Status.Text = $"Впишите сайт, адрес или подсеть в поле выше — новый маршрут ляжет в папку «{folder.Shown}». "
-            + "Существующий маршрут — перетащите на папку.";
+        OpenAddWindow(RouteAddTab.Site, folderOverride: folder.Name);
     }
 
     /// <summary>

@@ -1,0 +1,405 @@
+<Window x:Class="NetZapret.Gui.Views.RouteAddWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:gui="clr-namespace:NetZapret.Gui"
+        Title="Добавить маршрут" Width="740" Height="680" MinWidth="560" MinHeight="520"
+        WindowStartupLocation="CenterOwner"
+        Background="{DynamicResource Backdrop}"
+        AllowDrop="True"
+        DragOver="OnWindowDragOver"
+        DragLeave="OnWindowDragLeave"
+        Drop="OnWindowDrop">
+
+    <Window.Resources>
+        <!-- Флажок выбора программы в списке (как на вкладке «Файл hosts»). -->
+        <Style x:Key="PickCheck" TargetType="CheckBox">
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="Focusable" Value="False" />
+            <Setter Property="VerticalAlignment" Value="Center" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="CheckBox">
+                        <Border x:Name="Box" Width="18" Height="18" CornerRadius="4"
+                                Background="Transparent" BorderThickness="1.5"
+                                BorderBrush="{DynamicResource Border}">
+                            <TextBlock x:Name="Mark" Text="&#xE73E;" FontFamily="{DynamicResource IconFont}"
+                                       FontSize="11" Foreground="{DynamicResource OnAccent}" Visibility="Collapsed"
+                                       HorizontalAlignment="Center" VerticalAlignment="Center" />
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsChecked" Value="True">
+                                <Setter TargetName="Box" Property="Background" Value="{DynamicResource AccentFill}" />
+                                <Setter TargetName="Box" Property="BorderBrush" Value="{DynamicResource AccentFill}" />
+                                <Setter TargetName="Mark" Property="Visibility" Value="Visible" />
+                            </Trigger>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Box" Property="BorderBrush" Value="{DynamicResource Muted}" />
+                            </Trigger>
+                            <Trigger Property="IsEnabled" Value="False">
+                                <Setter Property="Opacity" Value="0.4" />
+                                <Setter Property="Cursor" Value="Arrow" />
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <!-- Подвкладка окна — в том же стиле, что в «Модах». -->
+        <Style x:Key="AddTab" TargetType="RadioButton">
+            <Setter Property="FontFamily" Value="{DynamicResource UiFont}" />
+            <Setter Property="FontSize" Value="13" />
+            <Setter Property="Foreground" Value="{DynamicResource Muted}" />
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="Focusable" Value="False" />
+            <Setter Property="Padding" Value="16,8" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="RadioButton">
+                        <Border x:Name="Box"
+                                Background="{DynamicResource Raised}"
+                                BorderBrush="{DynamicResource Border}"
+                                BorderThickness="1.5"
+                                CornerRadius="10"
+                                Padding="{TemplateBinding Padding}">
+                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"
+                                              ContentTemplateSelector="{StaticResource ButtonCaptionSelector}" />
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Box" Property="BorderBrush" Value="{DynamicResource Muted}" />
+                            </Trigger>
+                            <Trigger Property="IsChecked" Value="True">
+                                <Setter TargetName="Box" Property="Background" Value="{DynamicResource Surface}" />
+                                <Setter TargetName="Box" Property="BorderBrush" Value="{DynamicResource Accent}" />
+                                <Setter Property="Foreground" Value="{DynamicResource Text}" />
+                                <Setter Property="FontWeight" Value="SemiBold" />
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+    </Window.Resources>
+
+    <Grid LayoutTransform="{DynamicResource UiScaleTransform}" Margin="28,24,28,24">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="*" />
+            <RowDefinition Height="Auto" />
+        </Grid.RowDefinitions>
+
+        <!-- Шапка окна. -->
+        <StackPanel Grid.Row="0" Orientation="Horizontal">
+            <TextBlock Text="Добавить маршрут" Style="{StaticResource Title}" FontSize="20" VerticalAlignment="Center" />
+            <ContentControl Style="{StaticResource Info}" Margin="4,0,0,0"
+                            Content="Сюда можно добавить один сайт, адрес, подсеть или целый список, выбрать одну или несколько программ, либо загрузить маршруты из файла (.yaml или .txt)." />
+        </StackPanel>
+
+        <!-- Три вкладки: сайт/список, программа, файл. -->
+        <StackPanel Grid.Row="1" Orientation="Horizontal" Margin="0,16,0,0">
+            <RadioButton x:Name="TabSite" GroupName="RouteAddTabs" Style="{StaticResource AddTab}"
+                         Content="Сайт или список" Margin="0,0,8,0" Checked="OnTabChanged" />
+            <RadioButton x:Name="TabProgram" GroupName="RouteAddTabs" Style="{StaticResource AddTab}"
+                         Content="Программа" Margin="0,0,8,0" Checked="OnTabChanged" />
+            <RadioButton x:Name="TabFile" GroupName="RouteAddTabs" Style="{StaticResource AddTab}"
+                         Content="Из файла" Checked="OnTabChanged" />
+        </StackPanel>
+
+        <!-- Вкладка 1: Сайт, адрес, подсеть или список. -->
+        <Grid Grid.Row="2" x:Name="SitePanel" Margin="0,16,0,0">
+            <Grid.RowDefinitions>
+                <RowDefinition Height="*" MinHeight="120" />
+                <RowDefinition Height="Auto" />
+                <RowDefinition Height="Auto" />
+                <RowDefinition Height="Auto" />
+                <RowDefinition Height="Auto" />
+            </Grid.RowDefinitions>
+
+            <TextBox Grid.Row="0" x:Name="ListBox" AcceptsReturn="True" TextWrapping="NoWrap"
+                     VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Auto"
+                     VerticalContentAlignment="Top" TextChanged="OnSiteChanged"
+                     gui:Hint.Text="example.com — один сайт, адрес (1.2.3.4), подсеть (203.0.113.0/24) или список по строкам" />
+
+            <Grid Grid.Row="1" Margin="0,14,0,0">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+
+                <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,12,0">
+                    <TextBlock Text="Сводить к сайту" VerticalAlignment="Center" />
+                    <ContentControl Style="{StaticResource Info}" Margin="2,0,0,0"
+                                    Content="cdn.example.com станет example.com: имена сетей доставки меняются, и правило на точное имя завтра не совпадёт ни с чем." />
+                </StackPanel>
+
+                <ToggleButton Grid.Column="1" x:Name="ToSite" Style="{StaticResource Switch}" IsChecked="True"
+                              VerticalAlignment="Center" Click="OnSiteChanged" />
+            </Grid>
+
+            <StackPanel Grid.Row="2" Orientation="Horizontal" Margin="0,14,0,0">
+                <TextBlock Text="Путь" FontWeight="SemiBold" VerticalAlignment="Center" Margin="0,0,12,0" />
+
+                <Border CornerRadius="11" Padding="3" Background="{DynamicResource Surface}"
+                        BorderBrush="{DynamicResource Border}" BorderThickness="1.5">
+                    <StackPanel Orientation="Horizontal">
+                        <RadioButton x:Name="SiteDirect" Style="{StaticResource Segment}" Padding="14,0" GroupName="SitePath" Content="Напрямую" IsChecked="True" Checked="OnSiteChanged" />
+                        <RadioButton x:Name="SiteDesync" Style="{StaticResource Segment}" Padding="14,0" GroupName="SitePath" Content="Десинк" Checked="OnSiteChanged" />
+                        <RadioButton x:Name="SiteVpn" Style="{StaticResource Segment}" Padding="14,0" GroupName="SitePath" Content="Через VPN" Checked="OnSiteChanged" />
+                    </StackPanel>
+                </Border>
+            </StackPanel>
+
+            <StackPanel Grid.Row="3" Margin="0,14,0,0">
+                <TextBlock Text="Папка" FontWeight="SemiBold" Margin="0,0,0,6" />
+                <TextBox x:Name="FolderBox" gui:Hint.Text="необязательно — например, Twitch" />
+            </StackPanel>
+
+            <TextBlock Grid.Row="4" x:Name="SiteSummary" Style="{StaticResource Caption}" Margin="0,12,0,0" TextWrapping="Wrap" />
+        </Grid>
+
+        <!-- Вкладка 2: Выбор программ (запущенные, игры, установленные, .exe). -->
+        <Grid Grid.Row="2" x:Name="ProgramPanel" Margin="0,16,0,0" Visibility="Collapsed">
+            <Grid.RowDefinitions>
+                <RowDefinition Height="Auto" />
+                <RowDefinition Height="Auto" />
+                <RowDefinition Height="Auto" />
+                <RowDefinition Height="*" />
+                <RowDefinition Height="Auto" />
+                <RowDefinition Height="Auto" />
+            </Grid.RowDefinitions>
+
+            <!-- Поиск + кнопка выбора .exe вручную. -->
+            <Grid Grid.Row="0">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+
+                <TextBox Grid.Column="0" x:Name="ProgramSearch" TextChanged="OnProgramSearch"
+                         gui:Hint.Text="Поиск по названию, .exe или пути…" />
+
+                <Button Grid.Column="1" Style="{StaticResource Ghost}" Content="Выбрать .exe…"
+                        gui:ButtonGlyph.Lead="&#xE8E5;" Margin="10,0,0,0" Padding="14,8"
+                        Click="OnPickExeFiles"
+                        ToolTip="Указать один или несколько .exe файлов вручную (можно также перетащить .exe прямо в это окно)" />
+            </Grid>
+
+            <!-- Разделы каталога + счётчик выбранного. -->
+            <Grid Grid.Row="1" Margin="0,10,0,0">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+
+                <Border Grid.Column="0" CornerRadius="11" Padding="3" Background="{DynamicResource Surface}"
+                        BorderBrush="{DynamicResource Border}" BorderThickness="1.5" VerticalAlignment="Center">
+                    <StackPanel Orientation="Horizontal">
+                        <RadioButton x:Name="CatRunning" Style="{StaticResource Segment}" GroupName="ProgramCat"
+                                     IsChecked="True" Padding="12,0" Checked="OnProgramCategoryChanged">
+                            <StackPanel Orientation="Horizontal">
+                                <TextBlock Text="Запущенные" Foreground="{Binding Foreground, RelativeSource={RelativeSource AncestorType=RadioButton}}" />
+                                <TextBlock x:Name="CountRunning" Margin="6,0,0,0" Opacity="0.72"
+                                           Foreground="{Binding Foreground, RelativeSource={RelativeSource AncestorType=RadioButton}}" />
+                            </StackPanel>
+                        </RadioButton>
+                        <RadioButton x:Name="CatGames" Style="{StaticResource Segment}" GroupName="ProgramCat"
+                                     Padding="12,0" Checked="OnProgramCategoryChanged">
+                            <StackPanel Orientation="Horizontal">
+                                <TextBlock Text="Игры" Foreground="{Binding Foreground, RelativeSource={RelativeSource AncestorType=RadioButton}}" />
+                                <TextBlock x:Name="CountGames" Margin="6,0,0,0" Opacity="0.72"
+                                           Foreground="{Binding Foreground, RelativeSource={RelativeSource AncestorType=RadioButton}}" />
+                            </StackPanel>
+                        </RadioButton>
+                        <RadioButton x:Name="CatInstalled" Style="{StaticResource Segment}" GroupName="ProgramCat"
+                                     Padding="12,0" Checked="OnProgramCategoryChanged">
+                            <StackPanel Orientation="Horizontal">
+                                <TextBlock Text="Установленные" Foreground="{Binding Foreground, RelativeSource={RelativeSource AncestorType=RadioButton}}" />
+                                <TextBlock x:Name="CountInstalled" Margin="6,0,0,0" Opacity="0.72"
+                                           Foreground="{Binding Foreground, RelativeSource={RelativeSource AncestorType=RadioButton}}" />
+                            </StackPanel>
+                        </RadioButton>
+                    </StackPanel>
+                </Border>
+
+                <Button Grid.Column="2" x:Name="ClearPickedButton" Style="{StaticResource Ghost}"
+                        Content="Сбросить выбор" Padding="10,6" Visibility="Collapsed"
+                        Click="OnClearPickedPrograms" VerticalAlignment="Center" />
+            </Grid>
+
+            <TextBlock Grid.Row="2" x:Name="ProgramStatus" Style="{StaticResource Caption}" Margin="4,8,0,6"
+                       TextWrapping="Wrap" Text="Ищу программы…" />
+
+            <!-- Виртуализированный список программ с флажками и значками. -->
+            <ItemsControl Grid.Row="3" x:Name="ProgramList"
+                          VirtualizingPanel.IsVirtualizing="True"
+                          VirtualizingPanel.VirtualizationMode="Recycling"
+                          VirtualizingPanel.ScrollUnit="Pixel"
+                          ScrollViewer.CanContentScroll="True">
+                <ItemsControl.Template>
+                    <ControlTemplate TargetType="ItemsControl">
+                        <ScrollViewer Style="{StaticResource PageScroll}" CanContentScroll="True" Focusable="False">
+                            <ItemsPresenter />
+                        </ScrollViewer>
+                    </ControlTemplate>
+                </ItemsControl.Template>
+
+                <ItemsControl.ItemsPanel>
+                    <ItemsPanelTemplate>
+                        <VirtualizingStackPanel />
+                    </ItemsPanelTemplate>
+                </ItemsControl.ItemsPanel>
+
+                <ItemsControl.ItemTemplate>
+                    <DataTemplate>
+                        <Button Style="{StaticResource Choice}" Margin="0,0,0,6" Padding="12,9"
+                                Click="OnToggleProgramRow" ToolTip="{Binding Path, Mode=OneTime}"
+                                BorderBrush="{Binding RowBorder}"
+                                Opacity="{Binding RowOpacity}">
+                            <Grid>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="Auto" />
+                                    <ColumnDefinition Width="Auto" />
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="Auto" />
+                                </Grid.ColumnDefinitions>
+
+                                <CheckBox Grid.Column="0" Style="{StaticResource PickCheck}"
+                                          IsChecked="{Binding Selected, Mode=OneWay}"
+                                          IsEnabled="{Binding CanPick, Mode=OneTime}"
+                                          IsHitTestVisible="False" Margin="0,0,12,0" />
+
+                                <Grid Grid.Column="1" Width="28" Height="28" Margin="0,0,12,0" VerticalAlignment="Center">
+                                    <Border Background="{DynamicResource Raised}" CornerRadius="6"
+                                            Visibility="{Binding LetterShown}">
+                                        <TextBlock Text="{Binding Letter, Mode=OneTime}" FontSize="12" FontWeight="SemiBold"
+                                                   Foreground="{DynamicResource Muted}"
+                                                   HorizontalAlignment="Center" VerticalAlignment="Center" />
+                                    </Border>
+
+                                    <Image Source="{Binding Icon}" Stretch="Uniform"
+                                           RenderOptions.BitmapScalingMode="HighQuality"
+                                           Visibility="{Binding IconShown}" />
+                                </Grid>
+
+                                <StackPanel Grid.Column="2" VerticalAlignment="Center" Margin="0,0,10,0">
+                                    <Grid>
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="Auto" />
+                                            <ColumnDefinition Width="*" />
+                                        </Grid.ColumnDefinitions>
+
+                                        <TextBlock Grid.Column="0" Text="{Binding DisplayName, Mode=OneTime}"
+                                                   FontWeight="SemiBold" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
+
+                                        <TextBlock Grid.Column="1" Text="{Binding ExeHint, Mode=OneTime}"
+                                                   Style="{StaticResource Mono}" FontSize="11.5"
+                                                   Foreground="{DynamicResource Muted}" Margin="8,0,0,0"
+                                                   VerticalAlignment="Center" TextTrimming="CharacterEllipsis"
+                                                   Visibility="{Binding ExeHintShown, Mode=OneTime}" />
+                                    </Grid>
+
+                                    <TextBlock Text="{Binding Path, Mode=OneTime}" Style="{StaticResource Caption}"
+                                               Margin="0,2,0,0" TextTrimming="CharacterEllipsis" />
+                                </StackPanel>
+
+                                <Border Grid.Column="3" CornerRadius="7" Padding="8,2" VerticalAlignment="Center"
+                                        Background="{DynamicResource Raised}"
+                                        BorderBrush="{DynamicResource Border}" BorderThickness="1.5"
+                                        Visibility="{Binding BadgeShown, Mode=OneTime}">
+                                    <TextBlock Text="{Binding Badge, Mode=OneTime}" FontSize="11.5"
+                                               Foreground="{DynamicResource Muted}" />
+                                </Border>
+                            </Grid>
+                        </Button>
+                    </DataTemplate>
+                </ItemsControl.ItemTemplate>
+            </ItemsControl>
+
+            <!-- Путь для выбранных программ (+ UDP/игровой рецепт для Десинка). -->
+            <WrapPanel Grid.Row="4" Orientation="Horizontal" Margin="0,12,0,0">
+                <TextBlock Text="Путь" FontWeight="SemiBold" VerticalAlignment="Center" Margin="0,0,12,4" />
+
+                <Border CornerRadius="11" Padding="3" Background="{DynamicResource Surface}"
+                        BorderBrush="{DynamicResource Border}" BorderThickness="1.5" Margin="0,0,10,4">
+                    <StackPanel Orientation="Horizontal">
+                        <RadioButton x:Name="ProgDirect" Style="{StaticResource Segment}" Padding="14,0" GroupName="ProgPath" Content="Напрямую" Checked="OnProgramRouteChanged" />
+                        <RadioButton x:Name="ProgDesync" Style="{StaticResource Segment}" Padding="14,0" GroupName="ProgPath" Content="Десинк" IsChecked="True" Checked="OnProgramRouteChanged" />
+                        <RadioButton x:Name="ProgVpn" Style="{StaticResource Segment}" Padding="14,0" GroupName="ProgPath" Content="Через VPN" Checked="OnProgramRouteChanged" />
+                    </StackPanel>
+                </Border>
+
+                <Button x:Name="ProgUdpButton" Style="{StaticResource Ghost}" Content="UDP и игры: по пресету"
+                        gui:ButtonGlyph.Menu="True" Padding="12,7" Margin="0,0,0,4"
+                        Click="OnPickProgUdp"
+                        ToolTip="Точечный Game Filter (TCP+UDP 1024–65535), игровой UDP-десинк, QUIC или «Не трогать UDP» для выбранных программ." />
+            </WrapPanel>
+
+            <TextBlock Grid.Row="5" x:Name="ProgramSummary" Style="{StaticResource Caption}" Margin="4,8,0,0"
+                       TextWrapping="Wrap" />
+        </Grid>
+
+        <!-- Вкладка 3: Загрузка из файла с перетаскиванием. -->
+        <Grid Grid.Row="2" x:Name="FilePanel" Margin="0,16,0,0" Visibility="Collapsed">
+            <Grid.RowDefinitions>
+                <RowDefinition Height="Auto" />
+                <RowDefinition Height="*" />
+            </Grid.RowDefinitions>
+
+            <Border Grid.Row="0" x:Name="DropZone" CornerRadius="14" Padding="24,26"
+                    Background="{DynamicResource Surface}"
+                    BorderBrush="{DynamicResource Border}" BorderThickness="1.5">
+                <StackPanel HorizontalAlignment="Center">
+                    <TextBlock Text="&#xE898;" FontFamily="{DynamicResource IconFont}" FontSize="30"
+                               Foreground="{DynamicResource Accent}" HorizontalAlignment="Center" />
+                    <TextBlock Text="Перетащите файл сюда" FontSize="15" FontWeight="SemiBold"
+                               HorizontalAlignment="Center" Margin="0,10,0,0" />
+                    <TextBlock Style="{StaticResource Caption}" TextAlignment="Center" TextWrapping="Wrap"
+                               Margin="0,6,0,0" MaxWidth="460"
+                               Text="Поддерживаются .yaml (пакет маршрута, папка или файл всех маршрутов) и .txt (список доменов, адресов и подсетей)." />
+                    <Button Style="{StaticResource Ghost}" Content="Выбрать файл…"
+                            gui:ButtonGlyph.Lead="&#xE8E5;" Margin="0,14,0,0" Padding="16,8"
+                            HorizontalAlignment="Center" Click="OnBrowseFile" />
+                </StackPanel>
+            </Border>
+
+            <gui:Card Grid.Row="1" x:Name="FilePreviewCard" Style="{StaticResource Card}" Margin="0,14,0,0"
+                      Visibility="Collapsed">
+                <Grid>
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="*" />
+                    </Grid.RowDefinitions>
+
+                    <Grid Grid.Row="0">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+
+                        <TextBlock Grid.Column="0" x:Name="FileNameText" FontWeight="SemiBold" FontSize="14"
+                                   TextTrimming="CharacterEllipsis" VerticalAlignment="Center" Margin="0,0,10,0" />
+
+                        <Border Grid.Column="1" x:Name="FileKindPill" CornerRadius="7" Padding="9,2"
+                                Background="{DynamicResource Raised}"
+                                BorderBrush="{DynamicResource Border}" BorderThickness="1.5" VerticalAlignment="Center">
+                            <TextBlock x:Name="FileKindText" FontSize="11.5" Foreground="{DynamicResource Muted}" />
+                        </Border>
+                    </Grid>
+
+                    <ScrollViewer Grid.Row="1" Margin="0,10,0,0" Style="{StaticResource PageScroll}">
+                        <TextBlock x:Name="FileSummary" Style="{StaticResource Caption}" TextWrapping="Wrap" />
+                    </ScrollViewer>
+                </Grid>
+            </gui:Card>
+        </Grid>
+
+        <!-- Кнопки внизу окна. -->
+        <StackPanel Grid.Row="3" Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,18,0,0">
+            <Button Style="{StaticResource Ghost}" Content="Отмена" IsCancel="True" Margin="0,0,8,0" Click="OnCancel" />
+            <Button x:Name="Confirm" Style="{StaticResource Primary}" Content="Добавить" Click="OnConfirm" />
+        </StackPanel>
+    </Grid>
+</Window>

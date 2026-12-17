@@ -41,33 +41,20 @@ public partial class RoutesView
 
     private void AddList(string text)
     {
-        RouteListWindow window;
+        OpenAddWindow(RouteAddTab.Site, initialText: text);
+    }
 
-        try
-        {
-            window = new RouteListWindow(text, _engine, UserRulesFile.Load().Entries, _addInto, ProgramNames())
-            {
-                Owner = Window.GetWindow(this),
-            };
-        }
-        catch (Exception ex)
-        {
-            Status.Text = "Не удалось прочитать маршруты: " + ex.GetBaseException().Message;
-            return;
-        }
-
-        if (window.ShowDialog() != true || window.Plan is not { Count: > 0 } plan)
-            return;
-
+    private void ApplySiteList(RouteListPlan plan, RoutingMode mode, string? targetFolder)
+    {
         _addInto = null;
 
         try
         {
             var file = UserRulesFile.Load();
-            var written = RouteListInput.Write(plan, window.Mode, file);
+            var written = RouteListInput.Write(plan, mode, file);
             file.Save();
 
-            if (window.Folder is { } folder)
+            if (targetFolder is { } folder)
             {
                 var settings = AppSettings.Load(AppSettings.DefaultPath);
                 var moved = settings.RouteFolders;
@@ -88,7 +75,7 @@ public partial class RoutesView
             Search.Text = string.Empty;
             Reload();
 
-            var path = window.Mode switch
+            var path = mode switch
             {
                 RoutingMode.Proxy => "через VPN",
                 RoutingMode.Desync => "десинк",
@@ -96,7 +83,7 @@ public partial class RoutesView
             };
 
             Status.Text = $"Записано {plan.Count} → {path}"
-                + (window.Folder is { } shown ? $", в папке «{shown}»" : string.Empty)
+                + (targetFolder is { } shown ? $", в папке «{shown}»" : string.Empty)
                 + ". Путь отдельного сайта меняется в его строке. Применится при следующем запуске движков.";
 
             this.Offer($"Добавлено маршрутов: {plan.Count}");

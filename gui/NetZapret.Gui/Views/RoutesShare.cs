@@ -25,6 +25,9 @@ public partial class RoutesView
     /// <summary>Сколько строк каждого вида перечислять в вопросе — дальше «и ещё N».</summary>
     private const int ListedInQuestion = 6;
 
+    /// <summary>Краткая подпись про сохранение файла маршрутов — для окна «Настройки маршрутов».</summary>
+    private string _saveSummary = "rules.user.yaml — без ссылок подписок и ключей.";
+
     /// <remarks>Правила, пины и противоречия прочитаны в фоне (<see cref="RoutesData"/>).</remarks>
     private void ShowShare(RoutesData data)
     {
@@ -33,16 +36,17 @@ public partial class RoutesView
             var rules = data.Rules.Entries;
             var pins = data.Pins;
 
-            var tip = $"Записать ваши маршруты ({rules.Count}) в файл, чтобы отдать другому человеку. "
-                + "Ссылок подписок и ключей в нём нет.";
+            var summary = $"Своих маршрутов: {rules.Count}";
 
             if (RulesShare.OnOwnLists(rules) is > 0 and var own)
-                tip += $" Правил на свои списки: {own} — их домены в файл не входят.";
+                summary += $" (своих списков: {own} — их домены в файл не входят)";
 
             if (pins.Count > 0)
-                tip += $" Пины ({pins.Count}) остаются на этой машине.";
+                summary += $". Пины ({pins.Count}) остаются на этой машине.";
+            else
+                summary += ".";
 
-            ExportButton.ToolTip = tip;
+            _saveSummary = summary;
 
             var clashes = data.Clashes;
 
@@ -51,12 +55,12 @@ public partial class RoutesView
         }
         catch (Exception ex)
         {
-            ExportButton.ToolTip = "Маршруты не прочитались: " + ex.GetBaseException().Message;
+            _saveSummary = "Маршруты не прочитались: " + ex.GetBaseException().Message;
             ClashesBox.Visibility = Visibility.Collapsed;
         }
     }
 
-    private void OnSaveRoutes(object sender, RoutedEventArgs e)
+    private void SaveRoutesFile(Window? owner = null)
     {
         var source = UserRulesFile.DefaultPath;
 
@@ -73,7 +77,7 @@ public partial class RoutesView
             Filter = "Маршруты NetZapret (*.yaml)|*.yaml|Все файлы|*.*",
         };
 
-        if (dialog.ShowDialog() != true)
+        if (dialog.ShowDialog(owner ?? Window.GetWindow(this)) != true)
             return;
 
         try
@@ -108,7 +112,7 @@ public partial class RoutesView
     /// </remarks>
     private bool _loadingRoutes;
 
-    private async void OnLoadRoutes(object sender, RoutedEventArgs e)
+    private async Task LoadRoutesFileAsync(Window? owner = null)
     {
         if (_loadingRoutes)
             return;
@@ -123,7 +127,7 @@ public partial class RoutesView
                 Filter = "Маршруты NetZapret (*.yaml)|*.yaml|Все файлы|*.*",
             };
 
-            if (dialog.ShowDialog() != true)
+            if (dialog.ShowDialog(owner ?? Window.GetWindow(this)) != true)
                 return;
 
             // Файл одного маршрута или папки (RouteBundles, 03.11) — загружается
@@ -161,11 +165,31 @@ public partial class RoutesView
                 return;
             }
 
-            if (MessageBox.Show(Question(diff, incoming), "Загрузить маршруты из файла?",
+            if (MessageBox.Show(owner ?? Window.GetWindow(this), Question(diff, incoming), "Загрузить маршруты из файла?",
                     MessageBoxButton.OKCancel, MessageBoxImage.Warning) != MessageBoxResult.OK)
             {
                 return;
             }
+
+            await ApplyFullRulesAsync(incoming);
+        }
+        catch (Exception ex)
+        {
+            if (IsLoaded)
+                Status.Text = "Не удалось загрузить: " + ex.GetBaseException().Message;
+        }
+        finally
+        {
+            _loadingRoutes = false;
+        }
+    }
+
+    /// <summary>Применяет уже подтверждённый список правил из файла (с резервной копией в runtime и перекладкой пинов).</summary>
+    private async Task ApplyFullRulesAsync(IReadOnlyList<UserRuleEntry> incoming)
+    {
+        try
+        {
+            var current = UserRulesFile.Load().Entries;
 
             var (backup, pins) = await Task.Run(async () =>
             {
@@ -205,10 +229,6 @@ public partial class RoutesView
         {
             if (IsLoaded)
                 Status.Text = "Не удалось загрузить: " + ex.GetBaseException().Message;
-        }
-        finally
-        {
-            _loadingRoutes = false;
         }
     }
 

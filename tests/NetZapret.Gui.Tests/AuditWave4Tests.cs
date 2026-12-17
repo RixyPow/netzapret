@@ -38,6 +38,8 @@ public sealed class AuditWave4Tests
             AssertHasCancelButton(new YoutubeTuneWindow());
             AssertHasCancelButton(new TunnelSettingsWindow());
             AssertHasCancelButton(new RoutesSettingsWindow());
+            AssertHasCancelButton(new RouteAddWindow());
+            AssertHasCancelButton(new RouteOrderWindow());
         });
     }
 

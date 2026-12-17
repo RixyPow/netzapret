@@ -1,4 +1,5 @@
 using System.Windows;
+using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
 using NetZapret.Core;
 using NetZapret.Core.Rules;
@@ -6,6 +7,20 @@ using NetZapret.Zapret;
 using NetZapret.Proxy;
 
 namespace NetZapret.Gui.Views;
+
+/// <summary>Действия вкладки «Маршруты», вынесенные в окно «Настройки маршрутов».</summary>
+internal sealed record RoutesSettingsActions(
+    RouteOrderBy CurrentOrder,
+    Action<RouteOrderBy> OnOrderChanged,
+    Func<bool> IsAllExpanded,
+    Func<bool> OnToggleAllFolders,
+    Action OnCreateFolder,
+    Action OnReload,
+    Action<Window> OnOpenOrder,
+    Action<Window> OnSaveRoutes,
+    Action<Window> OnLoadRoutes,
+    string OrderSummary,
+    string SaveSummary);
 
 /// <summary>
 /// Настройки маршрутов — отдельным окном, как «Настройки туннеля» у вкладки VPN.
@@ -19,6 +34,8 @@ namespace NetZapret.Gui.Views;
 /// </remarks>
 public partial class RoutesSettingsWindow : Window
 {
+    private readonly RoutesSettingsActions? _actions;
+    private bool _syncingSort;
     /// <summary>
     /// Пины сервиса без своей части в «Маршрутах» (ntc.party, Render, Supercell).
     /// </summary>
@@ -33,11 +50,27 @@ public partial class RoutesSettingsWindow : Window
 
     private readonly CancellationTokenSource _life = new();
 
-    public RoutesSettingsWindow()
+    public RoutesSettingsWindow() : this(null)
     {
+    }
+
+    internal RoutesSettingsWindow(RoutesSettingsActions? actions)
+    {
+        _actions = actions;
         InitializeComponent();
 
         MaxHeight = Math.Min(MaxHeight, SystemParameters.WorkArea.Height - 40);
+
+        if (actions is not null)
+        {
+            ToolsSection.Visibility = Visibility.Visible;
+            _syncingSort = true;
+            SortBox.SelectedIndex = (int)actions.CurrentOrder;
+            _syncingSort = false;
+            ExpandFoldersButton.Content = actions.IsAllExpanded() ? "Свернуть всё" : "Раскрыть всё";
+            OrderSummaryText.Text = actions.OrderSummary;
+            SaveSummaryText.Text = actions.SaveSummary;
+        }
 
         try
         {
@@ -267,6 +300,61 @@ public partial class RoutesSettingsWindow : Window
             Status.Text = "Не удалось записать: " + ex.GetBaseException().Message;
             Show(AppSettings.Load(AppSettings.DefaultPath));
         }
+    }
+
+    private void OnSortChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (!IsInitialized || _syncingSort || _actions is null || SortBox.SelectedIndex < 0)
+            return;
+
+        var order = (RouteOrderBy)SortBox.SelectedIndex;
+        _actions.OnOrderChanged(order);
+        Status.Text = order switch
+        {
+            RouteOrderBy.Name => "Список отсортирован по алфавиту.",
+            RouteOrderBy.Method => "Список отсортирован по методу.",
+            _ => "Список в порядке по умолчанию.",
+        };
+    }
+
+    private void OnCreateFolder(object sender, RoutedEventArgs e)
+    {
+        if (_actions is null)
+            return;
+
+        Close();
+        _actions.OnCreateFolder();
+    }
+
+    private void OnToggleFolders(object sender, RoutedEventArgs e)
+    {
+        if (_actions is null)
+            return;
+
+        bool opened = _actions.OnToggleAllFolders();
+        ExpandFoldersButton.Content = opened ? "Свернуть всё" : "Раскрыть всё";
+        Status.Text = opened ? "Все папки раскрыты." : "Все папки свёрнуты.";
+    }
+
+    private void OnReloadRoutes(object sender, RoutedEventArgs e)
+    {
+        _actions?.OnReload();
+        Status.Text = "Правила и списки перечитаны с диска.";
+    }
+
+    private void OnOpenOrder(object sender, RoutedEventArgs e) =>
+        _actions?.OnOpenOrder(this);
+
+    private void OnSaveFile(object sender, RoutedEventArgs e) =>
+        _actions?.OnSaveRoutes(this);
+
+    private void OnLoadFile(object sender, RoutedEventArgs e)
+    {
+        if (_actions is null)
+            return;
+
+        Close();
+        _actions.OnLoadRoutes(Owner ?? this);
     }
 
     private void OnClose(object sender, RoutedEventArgs e) => Close();

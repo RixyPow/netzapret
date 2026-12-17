@@ -172,55 +172,29 @@
                             <TextBlock Text="Маршруты" Style="{StaticResource Title}" />
 
                             <ContentControl Style="{StaticResource Info}" Margin="6,0,0,0"
-                                            Content="Куда идёт каждый сервис: напрямую, через десинк или через VPN. Выбор пишется в config\rules.user.yaml и действует со следующего запуска движков.&#x0a;&#x0a;Строки и папки перетаскиваются мышью: между строками — новый порядок, на папку — внутрь, на одиночный маршрут — новая папка из двух. Путь маршрута от этого не меняется.&#x0a;&#x0a;example.com покрывает и поддомены.&#x0a;&#x0a;«Десинк» — мимо туннеля, чинит пресет: имя, которого нет в его списках, не тронет никто. «Напрямую» — мимо туннеля и десинка, как прибитое в hosts.&#x0a;&#x0a;Программа — папка «Домены» и «Адреса»: сначала пустые и выключенные, пополняются наблюдением, пока программа запущена. Путь каждому выберите сами." />
+                                            Content="Куда идёт каждый сервис или программа: напрямую, через десинк или через VPN. Выбор пишется в config\rules.user.yaml и действует со следующего запуска движков.&#x0a;&#x0a;Строки и папки перетаскиваются мышью: между строками — новый порядок, на папку — внутрь, на одиночный маршрут — новая папка из двух. Путь маршрута от этого не меняется.&#x0a;&#x0a;example.com покрывает и поддомены.&#x0a;&#x0a;«Десинк» — мимо туннеля, чинит пресет: имя, которого нет в его списках, не тронет никто. «Напрямую» — мимо туннеля и десинка.&#x0a;&#x0a;Программы (*.exe) работают единым правилом в VPN и десинке (с поддержкой точечного Game Filter и UDP-рецептов)." />
                         </StackPanel>
 
                         <TextBlock x:Name="OwnSummary" Style="{StaticResource Caption}"
                                    Margin="0,6,0,0" TextWrapping="Wrap" Visibility="Collapsed" />
                     </StackPanel>
 
-                    <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Top">
-                        <!--
-                            Список, а не кнопка. Кнопка подписывалась
-                            действием — «По алфавиту», — и какой порядок
-                            стоит сейчас, по ней было не понять; с третьим
-                            вариантом стало бы вовсе не угадать.
-                        -->
-                        <ComboBox x:Name="Sort" Width="164" SelectedIndex="0" Margin="0,0,8,0"
-                                  VerticalAlignment="Center" SelectionChanged="OnSort"
-                                  ToolTip="По умолчанию — порядок каталога и ваш, оставленный перетаскиванием. По методу — рядом всё, что идёт одним путём.">
-                            <ComboBoxItem Content="по умолчанию" />
-                            <ComboBoxItem Content="по алфавиту" />
-                            <ComboBoxItem Content="по методу" />
-                        </ComboBox>
+                    <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+                        <Button x:Name="SettingsButton" Style="{StaticResource Ghost}" Content="Настройки"
+                                gui:ButtonGlyph.Lead="&#xE713;" Padding="14,8" Margin="0,0,8,0"
+                                Click="OnSettings"
+                                ToolTip="Сортировка, папки, порядок вычисления, файл маршрутов и настройки сервисов." />
 
-                        <Button x:Name="ExpandButton" Style="{StaticResource Ghost}"
-                                Content="Раскрыть всё" Click="OnExpandAll" Margin="0,0,8,0"
-                                ToolTip="Раскрывает все папки разом." />
-
-                        <!-- Как «Настройки» у вкладки VPN (владелец, 05.10): то, что задают однажды. -->
-                        <Button Style="{StaticResource Ghost}" Content="Настройки" Click="OnSettings" Margin="0,0,8,0"
-                                ToolTip="Перезапуск Discord после смены маршрута, пополнение адресов его голоса." />
-
-                        <Button x:Name="ReloadButton" Style="{StaticResource Ghost}"
-                                Content="Перечитать" Click="OnReload"
-                                ToolTip="Перечитывает правила, пресет и файл hosts с диска. Нужно, если правили их снаружи программы." />
+                        <Button x:Name="AddRuleButton" Style="{StaticResource Primary}" Content="Добавить"
+                                gui:ButtonGlyph.Lead="&#xE710;" Padding="16,8"
+                                Click="OnAddRule"
+                                ToolTip="Добавить сайт, список, программу или загрузить маршруты из файла." />
                     </StackPanel>
                 </Grid>
 
                 <!--
-                    Одно поле на поиск и на свой домен (владелец, 23.09).
-                    Прежде их было два, и вписать имя значило сперва решить,
-                    ищешь ты его или добавляешь. Теперь вписанное ищется,
-                    а если такого нет и это похоже на имя сайта, под полем
-                    появляется предложение добавить.
-
-                    Рядом — отбор по маршруту (макет владельца 04.10) и, по макету
-                    13.10, «Добавить папку» и «Добавить правило». Прежняя карточка
-                    «Свой сайт или программа» с кнопкой программы ушла: программа —
-                    пункт меню «Добавить правило», счёт своих правил — строка под
-                    заголовком. В узком окне отбор с кнопками уходит под поле
-                    (OnSearchRowSize).
+                    Одно поле на поиск и быстрое добавление нового домена, адреса или программы;
+                    рядом — компактные фильтры по маршруту и программам.
                 -->
                 <Grid x:Name="SearchRow" Margin="0,16,0,0" SizeChanged="OnSearchRowSize">
                     <Grid.ColumnDefinitions>
@@ -267,38 +241,15 @@
                                                    Foreground="{Binding Foreground, RelativeSource={RelativeSource AncestorType=RadioButton}}" />
                                     </StackPanel>
                                 </RadioButton>
+                                <RadioButton x:Name="FilterPrograms" Style="{StaticResource Segment}" GroupName="RouteFilter" Tag="programs" Click="OnRouteFilter" Margin="3,0,0,0">
+                                    <StackPanel Orientation="Horizontal">
+                                        <TextBlock Text="Программы" Foreground="{Binding Foreground, RelativeSource={RelativeSource AncestorType=RadioButton}}" />
+                                        <TextBlock x:Name="CountPrograms" Margin="6,0,0,0" FontWeight="SemiBold"
+                                                   Foreground="{Binding Foreground, RelativeSource={RelativeSource AncestorType=RadioButton}}" />
+                                    </StackPanel>
+                                </RadioButton>
                             </StackPanel>
                         </Border>
-
-                        <!--
-                            Залита «Добавить правило», а не папка (владелец 13.10): правило —
-                            главное действие раздела, папка только раскладывает уже добавленное.
-                        -->
-                        <Button Style="{StaticResource Ghost}" Margin="10,0,0,0" VerticalAlignment="Center"
-                                Click="OnAddFolder" ToolTip="Пустая папка — перетащите в неё маршруты.">
-                            <StackPanel Orientation="Horizontal">
-                                <TextBlock FontFamily="{StaticResource IconFont}" Text="&#xE710;" FontSize="13"
-                                           VerticalAlignment="Center" Margin="0,0,8,0" />
-                                <TextBlock Text="Добавить папку" VerticalAlignment="Center" />
-                            </StackPanel>
-                        </Button>
-
-                        <!--
-                            Программа — пунктом этого меню, как «Добавить…» в Happ
-                            (владелец 01.10): из запущенных или файлом. С 13.10 —
-                            папка программы из доменов и адресов (ProgramRoutes).
-                        -->
-                        <Button x:Name="AddProgramButton" Style="{StaticResource Primary}" Margin="8,0,0,0"
-                                VerticalAlignment="Center" Click="OnAddProgram"
-                                ToolTip="Свой сайт, адрес, подсеть или программа (*.exe).">
-                            <StackPanel Orientation="Horizontal">
-                                <TextBlock FontFamily="{StaticResource IconFont}" Text="&#xE710;" FontSize="13"
-                                           VerticalAlignment="Center" Margin="0,0,8,0"
-                                           Foreground="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" />
-                                <TextBlock Text="Добавить правило" VerticalAlignment="Center"
-                                           Foreground="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" />
-                            </StackPanel>
-                        </Button>
                     </StackPanel>
                 </Grid>
 
@@ -627,80 +578,12 @@
                 </ItemsControl.ItemTemplateSelector>
             </ItemsControl>
 
+            <!--
+                Нижняя полоса «Порядок вычисления» и «Маршруты файлом» переехала
+                в окно «Настройки маршрутов». Внизу вкладки показываются только
+                предупреждения о противоречиях (RouteClashes), когда они реально есть.
+            -->
             <StackPanel Grid.Row="2">
-
-                <!--
-                    Порядок вычисления и «сохранить / загрузить» — одной
-                    полосой, и это исправление 23.09.
-
-                    Отдельной карточкой над порядком нижняя полоса выросла
-                    вдвое. Растёт она за счёт списка: тот берёт всё, что
-                    осталось от полос сверху и снизу, и у владельца на окне
-                    в 877 точек от него остались две с половиной строки.
-
-                    До 30.09 здесь была «Книга» — свой формат «имя: маршрут»
-                    с переводом туда и обратно. Владелец: делиться самим
-                    файлом правил (RulesShare) — это одно и то же, а перевод
-                    отстал от правил для программ и своих списков.
-
-                    Порядок вычисления: список выше сгруппирован по сервисам —
-                    так о маршрутах и думают, — но группировка прячет главное:
-                    побеждает правило, до которого очередь доходит раньше.
-                    Свёрнут по умолчанию: правил под сотню, и разворачивают
-                    их, когда правило написано, а не срабатывает.
-                -->
-                <Grid Margin="0,14,0,0">
-                    <Grid.ColumnDefinitions>
-                        <ColumnDefinition Width="*" />
-                        <ColumnDefinition Width="Auto" />
-                    </Grid.ColumnDefinitions>
-
-                    <Button Grid.Column="0" Style="{StaticResource Choice}" Click="OnOrderToggle">
-                        <Grid>
-                            <Grid.ColumnDefinitions>
-                                <ColumnDefinition Width="Auto" />
-                                <ColumnDefinition Width="*" />
-                            </Grid.ColumnDefinitions>
-
-                            <Path x:Name="OrderChevron" Grid.Column="0"
-                                  Style="{StaticResource Chevron}" Margin="0,0,12,0" />
-
-                            <StackPanel Grid.Column="1">
-                                <StackPanel Orientation="Horizontal">
-                                    <TextBlock Text="Порядок вычисления" FontWeight="SemiBold" VerticalAlignment="Center" />
-                                    <ContentControl Style="{StaticResource Info}" Margin="2,0,0,0"
-                                                    Content="Побеждает правило, до которого очередь доходит раньше. Свои правила с ручкой ⠿ перетаскиваются внутри своей группы." />
-                                </StackPanel>
-                                <TextBlock x:Name="OrderSummary" Style="{StaticResource Caption}"
-                                           Margin="0,5,0,0" TextTrimming="CharacterEllipsis" />
-                            </StackPanel>
-                        </Grid>
-                    </Button>
-
-                    <StackPanel Grid.Column="1" Orientation="Horizontal"
-                                VerticalAlignment="Center" Margin="12,0,0,0">
-                        <TextBlock Text="Маршруты файлом" FontWeight="SemiBold" VerticalAlignment="Center" />
-
-                        <ContentControl Style="{StaticResource Info}" Margin="2,0,8,0"
-                                        Content="Ваши маршруты — файл config\rules.user.yaml, с маршрутами программ и правилами по адресам; ссылок подписок и ключей в нём нет. Свои списки доменов (config\lists\own) и пины с ним не едут.&#x0a;&#x0a;Загрузка заменяет маршруты целиком: сперва покажет, что изменится, а прежний файл сохранит копией в runtime.&#x0a;&#x0a;Один маршрут или папку со списками отдаёт «⋯» → «Экспорт…»; такой файл, загруженный «Загрузить» или «Добавить правило» → «Из файла…», заменит только свой маршрут или папку." />
-
-                        <Button x:Name="ExportButton" Style="{StaticResource Ghost}"
-                                Content="Сохранить" Click="OnSaveRoutes" Margin="0,0,8,0" Padding="12,7" />
-
-                        <Button x:Name="ImportButton" Style="{StaticResource Ghost}"
-                                Content="Загрузить" Click="OnLoadRoutes" Padding="12,7"
-                                ToolTip="Прочитать маршруты из файла. Покажет, что изменится, и спросит перед записью." />
-                    </StackPanel>
-                </Grid>
-
-                <!--
-                    Противоречия в своих правилах и пинах (RouteClashes).
-                    Показываются только когда есть: пустая строка
-                    «противоречий нет» на каждом заходе превратилась
-                    бы в шум, который перестают читать. Свой свиток —
-                    по той же причине, что у порядка: полоса под списком
-                    растёт за его счёт.
-                -->
                 <ScrollViewer x:Name="ClashesBox" MaxHeight="160" Margin="0,10,0,0"
                               VerticalScrollBarVisibility="Auto" Visibility="Collapsed">
                     <ItemsControl x:Name="Clashes">
@@ -719,110 +602,6 @@
                         </ItemsControl.ItemTemplate>
                     </ItemsControl>
                 </ScrollViewer>
-
-                <StackPanel x:Name="OrderPanel" Visibility="Collapsed" Margin="0,10,0,0">
-                    <Grid Margin="16,0,16,8">
-                        <Grid.ColumnDefinitions>
-                            <ColumnDefinition Width="44" />
-                            <ColumnDefinition Width="96" />
-                            <ColumnDefinition Width="*" />
-                            <ColumnDefinition Width="86" />
-                            <ColumnDefinition Width="96" />
-                        </Grid.ColumnDefinitions>
-
-                        <TextBlock Grid.Column="0" Text="#" Style="{StaticResource Caption}" />
-                        <TextBlock Grid.Column="1" Text="ТИП" Style="{StaticResource Caption}" />
-                        <TextBlock Grid.Column="2" Text="ЗНАЧЕНИЕ" Style="{StaticResource Caption}" />
-                        <TextBlock Grid.Column="3" Text="РЕЖИМ" Style="{StaticResource Caption}" />
-                        <TextBlock Grid.Column="4" Text="СЕРВЕР" Style="{StaticResource Caption}" />
-                    </Grid>
-
-                    <!--
-                        Своя высота и свой свиток. Полоса под списком больше
-                        не растягивает раздел — растягивать некуда, — и сотня
-                        правил, развёрнутая целиком, выдавила бы список
-                        сервисов с экрана. Виртуализация здесь по той же
-                        причине, что и там: строк под сотню, а видно десяток.
-                    -->
-                    <ItemsControl x:Name="Order" MaxHeight="320"
-                                  VirtualizingPanel.IsVirtualizing="True"
-                                  VirtualizingPanel.VirtualizationMode="Recycling"
-                                  VirtualizingPanel.ScrollUnit="Pixel">
-                        <ItemsControl.Template>
-                            <ControlTemplate TargetType="ItemsControl">
-                                <ScrollViewer CanContentScroll="True" Focusable="False"
-                                              VerticalScrollBarVisibility="Auto"
-                                              HorizontalScrollBarVisibility="Disabled">
-                                    <ItemsPresenter />
-                                </ScrollViewer>
-                            </ControlTemplate>
-                        </ItemsControl.Template>
-
-                        <ItemsControl.ItemsPanel>
-                            <ItemsPanelTemplate>
-                                <VirtualizingStackPanel />
-                            </ItemsPanelTemplate>
-                        </ItemsControl.ItemsPanel>
-
-                        <ItemsControl.ItemTemplate>
-                            <!--
-                                Свои правила таскаются за строку — в пределах
-                                своей группы движка (RuleEngine.Tier). Ручка
-                                слева видна только у них: заводские стоят
-                                в rules.yaml, и переставлять их отсюда нечем.
-                            -->
-                            <DataTemplate>
-                                <gui:Card Style="{StaticResource Card}" Margin="0,0,0,4" Padding="16,9"
-                                        AllowDrop="True"
-                                        PreviewMouseLeftButtonDown="OnRulePress"
-                                        MouseMove="OnRuleDrag"
-                                        DragOver="OnRuleDragOver"
-                                        Drop="OnRuleDrop">
-                                    <Grid>
-                                        <Grid.ColumnDefinitions>
-                                            <ColumnDefinition Width="44" />
-                                            <ColumnDefinition Width="96" />
-                                            <ColumnDefinition Width="*" />
-                                            <ColumnDefinition Width="86" />
-                                            <ColumnDefinition Width="96" />
-                                        </Grid.ColumnDefinitions>
-
-                                        <StackPanel Grid.Column="0" Orientation="Horizontal">
-                                            <TextBlock Text="⠿" Foreground="{DynamicResource Faint}"
-                                                       Margin="-10,0,4,0" Cursor="SizeNS"
-                                                       Visibility="{Binding GripShown, Mode=OneTime}"
-                                                       ToolTip="Перетащите, чтобы поменять порядок" />
-                                            <TextBlock Text="{Binding Ordinal, Mode=OneTime}"
-                                                       Style="{StaticResource Mono}"
-                                                       Foreground="{DynamicResource Muted}" />
-                                        </StackPanel>
-
-                                        <TextBlock Grid.Column="1" Text="{Binding Kind, Mode=OneTime}"
-                                                   Style="{StaticResource Mono}"
-                                                   Foreground="{DynamicResource Muted}" />
-
-                                        <TextBlock Grid.Column="2" Text="{Binding Value, Mode=OneTime}"
-                                                   Style="{StaticResource Mono}"
-                                                   TextTrimming="CharacterEllipsis"
-                                                   ToolTip="{Binding Value, Mode=OneTime}" Margin="0,0,8,0" />
-
-                                        <TextBlock Grid.Column="3" Text="{Binding Mode, Mode=OneTime}"
-                                                   Style="{StaticResource Mono}"
-                                                   Foreground="{Binding Color, Mode=OneTime}" />
-
-                                        <TextBlock Grid.Column="4" Text="{Binding Server, Mode=OneTime}"
-                                                   Style="{StaticResource Mono}"
-                                                   Foreground="{DynamicResource Muted}"
-                                                   TextTrimming="CharacterEllipsis" />
-                                    </Grid>
-                                </gui:Card>
-                            </DataTemplate>
-                        </ItemsControl.ItemTemplate>
-                    </ItemsControl>
-
-                    <TextBlock x:Name="OrderNote" Style="{StaticResource Caption}"
-                               Margin="4,10,0,0" TextWrapping="Wrap" Visibility="Collapsed" />
-                </StackPanel>
             </StackPanel>
         </Grid>
     </Grid>

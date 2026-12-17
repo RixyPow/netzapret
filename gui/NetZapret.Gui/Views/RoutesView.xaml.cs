@@ -944,213 +944,16 @@ public partial class RoutesView : UserControl
         });
     }
 
-    private RuleEngine? _pendingOrderEngine;
-    private bool _orderDirty;
+    /// <summary>Краткая подпись порядка вычисления — для окна «Настройки маршрутов».</summary>
+    private string _orderSummary = "process → domain → ip → default.";
 
     /// <summary>
-    /// Показывает правила в том порядке, в каком их вычисляет движок.
+    /// Обновляет сводку порядка вычисления правил; сама таблица открывается отдельным окном из «Настроек маршрутов».
     /// </summary>
-    /// <remarks>
-    /// Список сервисов выше сгруппирован — так о маршрутах и думают, — но
-    /// группировка прячет главное: побеждает правило, до которого очередь
-    /// доходит раньше. Перекрытое в файле есть, а не применяется никогда,
-    /// и увидеть это можно только здесь. Пока панель свёрнута, строки
-    /// откладываются до раскрытия (<see cref="OnOrderToggle"/>).
-    /// </remarks>
     private void ShowOrder(RuleEngine engine)
     {
         var ruleSet = engine.RuleSet;
-
-        // Кто побеждает и как переставлять — в подсказке «i» у заголовка.
-        OrderSummary.Text = $"{ruleSet.Rules.Count} правил, порядок: process → domain → ip → default.";
-
-        // Строкой — только когда порядок не действует. Про источник имён
-        // (fakeip) прежде писалось при любых доменных правилах — то есть
-        // всегда, и сделать с этим человек ничего не мог.
-        OrderNote.Text = ruleSet.Operating != OperatingMode.Selective
-            ? "В этом режиме правила не вычисляются — они показаны для справки."
-            : string.Empty;
-        OrderNote.Visibility = OrderNote.Text.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
-
-        _pendingOrderEngine = engine;
-        _orderDirty = true;
-
-        if (OrderPanel.Visibility == Visibility.Visible)
-            FillOrder(engine);
-    }
-
-    private void FillOrder(RuleEngine engine)
-    {
-        var ruleSet = engine.RuleSet;
-
-        // Свои правила узнаются в файле по паре «тип + значение» — тем же
-        // ключом, каким их находит Set. Номер из движка не годится: он
-        // считается без выключенных записей, и после первой выключенной
-        // перестановка сдвигала бы не ту строку. Берём уже прочитанные _own.
-        var own = _own.Entries;
-
-        int FindOwnIndex(MatchKind match, string value)
-        {
-            for (int i = 0; i < own.Count; i++)
-            {
-                if (own[i].Match == match && own[i].Matches(value))
-                    return i;
-            }
-
-            return -1;
-        }
-
-        var rows = ruleSet.Rules.Select(rule => new RuleRow(
-            rule.Ordinal.ToString(),
-            rule.Match.ToString().ToLowerInvariant(),
-            rule.Value,
-            rule.Mode.ToString().ToLowerInvariant(),
-            rule.Mode == RoutingMode.Proxy ? rule.Server ?? ruleSet.DefaultServer ?? "auto" : "—",
-            (Brush)FindResource(ColorOf(rule.Mode)))
-        {
-            UserIndex = rule.Source == RuleSource.User
-                ? FindOwnIndex(rule.Match, rule.Value)
-                : -1,
-            Tier = RuleEngine.Tier(rule.Match, rule.Source, rule.Value),
-        }).ToList();
-
-        // Умолчание — последней строкой: это тоже решение, и без него таблица
-        // обрывается там, где ответ ещё не дан.
-        rows.Add(new RuleRow(
-            "—",
-            "default",
-            "*",
-            ruleSet.DefaultMode.ToString().ToLowerInvariant(),
-            ruleSet.DefaultServer ?? "—",
-            (Brush)FindResource(ColorOf(ruleSet.DefaultMode))));
-
-        Order.ItemsSource = rows;
-        _orderDirty = false;
-    }
-
-    private static string ColorOf(RoutingMode mode) => mode switch
-    {
-        RoutingMode.Direct => "Muted",
-        RoutingMode.Desync => "Warn",
-        _ => "Accent",
-    };
-
-    /// <summary>Где нажали на строку порядка — чтобы отличить перетаскивание от щелчка.</summary>
-    private Point? _dragFrom;
-
-    private void OnRulePress(object sender, System.Windows.Input.MouseButtonEventArgs e)
-    {
-        _dragFrom = sender is FrameworkElement { DataContext: RuleRow { Movable: true } }
-            ? e.GetPosition(this)
-            : null;
-    }
-
-    /// <summary>
-    /// Начинает перетаскивание своего правила.
-    /// </summary>
-    /// <remarks>
-    /// Только когда мышь ушла дальше системного порога: иначе всякое
-    /// нажатие с дрожью руки становилось бы перестановкой.
-    /// </remarks>
-    private void OnRuleDrag(object sender, System.Windows.Input.MouseEventArgs e)
-    {
-        if (_dragFrom is not { } from || e.LeftButton != System.Windows.Input.MouseButtonState.Pressed)
-            return;
-
-        var moved = e.GetPosition(this) - from;
-
-        if (Math.Abs(moved.Y) < SystemParameters.MinimumVerticalDragDistance
-            && Math.Abs(moved.X) < SystemParameters.MinimumHorizontalDragDistance)
-        {
-            return;
-        }
-
-        _dragFrom = null;
-
-        if (sender is FrameworkElement { DataContext: RuleRow row } element)
-            DragDrop.DoDragDrop(element, row, DragDropEffects.Move);
-    }
-
-    private void OnRuleDragOver(object sender, DragEventArgs e)
-    {
-        e.Effects = CanDrop(e, out _, out _) ? DragDropEffects.Move : DragDropEffects.None;
-        e.Handled = true;
-    }
-
-    /// <summary>
-    /// Переставляет своё правило и сохраняет порядок в rules.user.yaml.
-    /// </summary>
-    /// <remarks>
-    /// <para>
-    /// Просьба владельца 26.09. Внутри группы движок проверяет правила
-    /// в порядке файла, а файл ведёт программа — менять порядок было нечем.
-    /// </para>
-    /// <para>
-    /// Только свои и только внутри группы (<see cref="RuleEngine.Tier"/>).
-    /// Правило по процессу всё равно проверится раньше любого доменного,
-    /// а своё — раньше заводского, куда бы его ни уронили; разрешить такую
-    /// перестановку значило бы показать порядок, которого у движка нет.
-    /// </para>
-    /// </remarks>
-    private void OnRuleDrop(object sender, DragEventArgs e)
-    {
-        e.Handled = true;
-
-        if (!CanDrop(e, out var source, out var target))
-        {
-            if (source is not null && target is not null && source != target)
-                Status.Text = "Переставить можно только внутри своей группы: правило по процессу "
-                    + "проверяется раньше доменного, доменное — раньше адресного, а ваше — раньше "
-                    + "заводского, куда бы его ни поставить.";
-
-            return;
-        }
-
-        try
-        {
-            var file = UserRulesFile.Load();
-
-            if (!file.Move(source!.UserIndex, target!.UserIndex))
-                return;
-
-            file.Save();
-            Reload();
-
-            // Раскрытым: перестановку делали, глядя в него, и свёрнутый после
-            // сохранения список заставил бы искать, куда встало правило.
-            OrderPanel.Visibility = Visibility.Visible;
-            Chevrons.Turn(OrderChevron, true);
-
-            Status.Text = $"Порядок сохранён: {source.Value} встал на место {target.Value}. "
-                + "Применится при следующем запуске движков.";
-        }
-        catch (Exception ex)
-        {
-            Status.Text = "Не удалось сохранить порядок: " + ex.GetBaseException().Message;
-        }
-    }
-
-    private static bool CanDrop(DragEventArgs e, out RuleRow? source, out RuleRow? target)
-    {
-        source = e.Data.GetData(typeof(RuleRow)) as RuleRow;
-        target = (e.OriginalSource as FrameworkElement)?.DataContext as RuleRow
-            ?? (e.Source as FrameworkElement)?.DataContext as RuleRow;
-
-        return source is { Movable: true }
-            && target is { Movable: true }
-            && source != target
-            && source.Tier == target.Tier;
-    }
-
-    private void OnOrderToggle(object sender, RoutedEventArgs e)
-    {
-        var open = OrderPanel.Visibility != Visibility.Visible;
-
-        if (open && _orderDirty && _pendingOrderEngine is not null)
-            FillOrder(_pendingOrderEngine);
-
-        OrderPanel.Visibility = open ? Visibility.Visible : Visibility.Collapsed;
-        Chevrons.Turn(OrderChevron, open);
+        _orderSummary = $"{ruleSet.Rules.Count} правил · process → domain → ip → default.";
     }
 
     /// <summary>
@@ -1202,8 +1005,6 @@ public partial class RoutesView : UserControl
 
         return System.Net.IPAddress.TryParse(address, out _);
     }
-
-    private void OnReload(object sender, RoutedEventArgs e) => Reload();
 
     /// <summary>
     /// Отмечает части, чьи имена прибиты в hosts.
@@ -1952,33 +1753,19 @@ public partial class RoutesView : UserControl
     /// <summary>Чем раскладывать; подробности — в <see cref="RouteOrder"/>.</summary>
     private RouteOrderBy _order;
 
-    private void OnSort(object sender, SelectionChangedEventArgs e)
-    {
-        // Список поднимает событие прямо при разборе разметки — когда
-        // применяется SelectedIndex="0", — а соседние элементы к этому
-        // мгновению ещё не созданы. Отсюда NullReferenceException
-        // на создании вкладки, который и поймала проверка.
-        if (!IsInitialized || Sort is null || Sort.SelectedIndex < 0)
-            return;
-
-        _order = (RouteOrderBy)Sort.SelectedIndex;
-
-        // Пересобираем показ, не перечитывая правила: порядок — дело показа,
-        // и лезть за ним на диск незачем.
-        Filter();
-    }
-
-    /// <summary>Раскладывает так, как выбрано в списке.</summary>
+    /// <summary>Раскладывает так, как выбрано в настройках маршрутов.</summary>
     private IReadOnlyList<ServiceRow> InChosenOrder(IEnumerable<ServiceRow> rows) =>
         RouteOrder.Apply(rows, _order);
 
-    /// <summary>«Настройки маршрутов» — отдельным окном, как у вкладки VPN.</summary>
-    private void OnSettings(object sender, RoutedEventArgs e) =>
-        new RoutesSettingsWindow { Owner = Window.GetWindow(this) }.ShowDialog();
-
-    private void OnExpandAll(object sender, RoutedEventArgs e)
+    private bool AreAllFoldersExpanded()
     {
-        bool open = ExpandButton.Content as string == "Раскрыть всё";
+        var folders = _all.Where(s => s.IsFolder).ToList();
+        return folders.Count > 0 && folders.All(s => s.Open);
+    }
+
+    private bool ToggleAllFolders()
+    {
+        bool open = !AreAllFoldersExpanded();
 
         var was = _filling;
         _filling = true;
@@ -1993,13 +1780,46 @@ public partial class RoutesView : UserControl
                 service.Open = open;
                 Remember(service.Name, open);
             }
-
-            ExpandButton.Content = open ? "Свернуть всё" : "Раскрыть всё";
         }
         finally
         {
             _filling = was;
         }
+
+        return open;
+    }
+
+    /// <summary>«Настройки маршрутов» — отдельным окном, с сортировкой, папками, порядком вычисления и файлами.</summary>
+    private void OnSettings(object sender, RoutedEventArgs e)
+    {
+        var actions = new RoutesSettingsActions(
+            CurrentOrder: _order,
+            OnOrderChanged: order =>
+            {
+                _order = order;
+                Filter();
+            },
+            IsAllExpanded: AreAllFoldersExpanded,
+            OnToggleAllFolders: ToggleAllFolders,
+            OnCreateFolder: CreateFolder,
+            OnReload: Reload,
+            OnOpenOrder: owner =>
+            {
+                new RouteOrderWindow(_engine, () =>
+                {
+                    Reload();
+                    this.Offer("Порядок правил изменён");
+                })
+                {
+                    Owner = owner,
+                }.ShowDialog();
+            },
+            OnSaveRoutes: SaveRoutesFile,
+            OnLoadRoutes: owner => _ = LoadRoutesFileAsync(owner),
+            OrderSummary: _orderSummary,
+            SaveSummary: _saveSummary);
+
+        new RoutesSettingsWindow(actions) { Owner = Window.GetWindow(this) }.ShowDialog();
     }
 
     private void OnSearch(object sender, TextChangedEventArgs e)
@@ -2014,9 +1834,31 @@ public partial class RoutesView : UserControl
     /// <summary>Отбор по маршруту: <c>null</c> — все, иначе <see cref="PartRow.Applied"/> (0 — напрямую, 1 — десинк, 2 — VPN).</summary>
     private int? _route;
 
+    /// <summary>Отбор «Программы»: показывать только правила и папки программ.</summary>
+    private bool _programsOnly;
+
+    private static bool IsProgramPart(ServiceRow service, PartRow part) =>
+        service.Program is not null
+        || part.Key.StartsWith(RouteKeys.Program + "|", StringComparison.Ordinal);
+
     private void OnRouteFilter(object sender, RoutedEventArgs e)
     {
-        _route = sender is FrameworkElement { Tag: string tag } && int.TryParse(tag, out var route) ? route : null;
+        var tag = (sender as FrameworkElement)?.Tag as string;
+
+        if (string.Equals(tag, "programs", StringComparison.Ordinal))
+        {
+            _programsOnly = true;
+            _route = null;
+        }
+        else
+        {
+            _programsOnly = false;
+            _route = int.TryParse(tag, out var route) ? route : null;
+        }
+
+        if (!_programsOnly && _route is null && string.IsNullOrWhiteSpace(Search.Text))
+            Status.Text = string.Empty;
+
         _reveal = null;
         Filter();
     }
@@ -2079,6 +1921,7 @@ public partial class RoutesView : UserControl
     private void Reveal(string host, bool addMissing = false)
     {
         _route = null;
+        _programsOnly = false;
         FilterAll.IsChecked = true;
 
         if (_engine is not null
@@ -2119,14 +1962,15 @@ public partial class RoutesView : UserControl
         CountVpn.Text = parts.Count(p => p.Applied == 2).ToString();
         CountDesync.Text = parts.Count(p => p.Applied == 1).ToString();
         CountDirect.Text = parts.Count(p => p.Applied == 0).ToString();
+        CountPrograms.Text = _all.Sum(s => s.Parts.Count(p => IsProgramPart(s, p))).ToString();
     }
 
     /// <summary>Узко — отбор под полем поиска, широко — рядом с ним.</summary>
     private void OnSearchRowSize(object sender, SizeChangedEventArgs e)
     {
-        // Порог — чтобы полю рядом с отбором и двумя кнопками осталось место
-        // под подсказку хотя бы наполовину: отбор с кнопками — около семисот точек.
-        bool below = e.NewSize.Width < 1060;
+        // Кнопки «Добавить» и «Добавить папку» ушли из строки поиска — теперь
+        // порог переноса меньше и полю хватает ширины на большинстве окон.
+        bool below = e.NewSize.Width < 920;
 
         Grid.SetRow(SearchTools, below ? 1 : 0);
         Grid.SetColumn(SearchTools, below ? 0 : 1);
@@ -2175,7 +2019,7 @@ public partial class RoutesView : UserControl
 
         _reveal = null;
 
-        if (needle.Length == 0 && _route is null)
+        if (needle.Length == 0 && _route is null && !_programsOnly)
         {
             AddOffer.Visibility = Visibility.Collapsed;
 
@@ -2195,7 +2039,7 @@ public partial class RoutesView : UserControl
         {
             s.Narrow(s.Parts
                 .Where(p => needle.Length == 0 || Matches(s.Shown, p, needle) || Matches(s.Name, p, needle))
-                .Where(p => _route is null || p.Applied == _route)
+                .Where(p => (!_programsOnly || IsProgramPart(s, p)) && (_route is null || p.Applied == _route))
                 .ToList());
         }
 
@@ -2205,9 +2049,20 @@ public partial class RoutesView : UserControl
         if (needle.Length == 0)
         {
             AddOffer.Visibility = Visibility.Collapsed;
-            Status.Text = found.Count > 0
-                ? $"Маршрутов {RouteWords(_route!.Value)}: {found.Sum(s => s.Found)} — в {found.Count} {InServices(found.Count)}."
-                : $"Ничего не идёт {RouteWords(_route!.Value)}.";
+
+            if (_programsOnly)
+            {
+                Status.Text = found.Count > 0
+                    ? $"Программ в маршрутах: {found.Sum(s => s.Found)}."
+                    : "Программ в маршрутах пока нет. Нажмите «Добавить» → вкладка «Программа».";
+            }
+            else
+            {
+                Status.Text = found.Count > 0
+                    ? $"Маршрутов {RouteWords(_route!.Value)}: {found.Sum(s => s.Found)} — в {found.Count} {InServices(found.Count)}."
+                    : $"Ничего не идёт {RouteWords(_route!.Value)}.";
+            }
+
             return;
         }
 
@@ -2497,63 +2352,133 @@ public partial class RoutesView : UserControl
 
     private void OnAddOwn(object sender, RoutedEventArgs e) => AddOwn();
 
-    /// <summary>
-    /// «Добавить правило» (макет владельца 13.10): свой сайт, адрес или подсеть —
-    /// полем поиска; программа — из запущенных или файлом, как в Happ.
-    /// </summary>
-    private void OnAddProgram(object sender, RoutedEventArgs e)
+    /// <summary>«Добавить» — единое всплывающее окно с вкладками: сайт/список, программа, файл.</summary>
+    private void OnAddRule(object sender, RoutedEventArgs e)
     {
-        var menu = new ContextMenu
-        {
-            PlacementTarget = AddProgramButton,
-            Placement = System.Windows.Controls.Primitives.PlacementMode.Bottom,
-        };
+        var initialTab = _programsOnly ? RouteAddTab.Program : RouteAddTab.Site;
+        OpenAddWindow(initialTab);
+    }
 
-        menu.Items.Add(MenuEntry("", "Сайт, адрес или подсеть…", () =>
+    private void OpenAddWindow(RouteAddTab initialTab, string initialText = "", string? folderOverride = null)
+    {
+        RouteAddWindow window;
+
+        try
         {
+            var rules = UserRulesFile.Load();
+            var existingPrograms = rules.Entries
+                .Where(entry => entry.Match == MatchKind.Process)
+                .Select(entry => entry.Value)
+                .Concat(AppSettings.Load(AppSettings.DefaultPath).ProgramRoutes.Select(p => p.Program))
+                .ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+            window = new RouteAddWindow(
+                initialTab: initialTab,
+                initialText: initialText,
+                engine: _engine,
+                own: rules.Entries,
+                folder: folderOverride ?? _addInto,
+                reservedFolders: ProgramNames(),
+                preset: _preset,
+                existingPrograms: existingPrograms)
+            {
+                Owner = Window.GetWindow(this),
+            };
+        }
+        catch (Exception ex)
+        {
+            Status.Text = "Не удалось открыть окно добавления: " + ex.GetBaseException().Message;
+            return;
+        }
+
+        if (window.ShowDialog() != true)
+            return;
+
+        switch (window.ResultKind)
+        {
+            case RouteAddKind.Sites when window.SitePlan is { Count: > 0 } plan:
+                ApplySiteList(plan, window.SiteMode, window.SiteFolder);
+                break;
+
+            case RouteAddKind.Programs when window.SelectedPrograms.Count > 0:
+                AddProgramsBatch(window.SelectedPrograms, window.ProgramMode, window.ProgramUdpRecipe);
+                break;
+
+            case RouteAddKind.Bundle when window.FileBundlePlan is { } bundlePlan:
+                ApplyBundlePlan(bundlePlan);
+                break;
+
+            case RouteAddKind.FullRules when window.FileFullRules is { Count: > 0 } fullRules:
+                _ = ApplyFullRulesAsync(fullRules);
+                break;
+        }
+    }
+
+    private void AddProgramsBatch(IReadOnlyList<DiscoveredProgram> programs, RoutingMode mode, string? udpRecipe)
+    {
+        var added = new List<string>();
+        var skipped = new List<string>();
+
+        try
+        {
+            foreach (var program in programs)
+            {
+                if (!string.IsNullOrWhiteSpace(program.Path))
+                    ProgramIcons.Remember(program.ExeName, program.Path);
+
+                if (ProgramRoutes.AddProcess(
+                    program.ExeName,
+                    AppSettings.DefaultPath,
+                    UserRulesFile.DefaultPath,
+                    off: false,
+                    mode: mode,
+                    udpRecipe: mode == RoutingMode.Desync ? udpRecipe : null))
+                {
+                    added.Add(program.ExeName);
+                }
+                else
+                {
+                    skipped.Add(program.ExeName);
+                }
+            }
+
+            if (added.Count == 0)
+            {
+                Status.Text = skipped.Count == 1
+                    ? $"«{skipped[0]}» уже есть в маршрутах."
+                    : "Выбранные программы уже есть в маршрутах.";
+                return;
+            }
+
             Search.Text = string.Empty;
-            Search.Focus();
-            Status.Text = "Впишите сайт (example.com), адрес или подсеть в поле поиска — если такого нет, появится «Добавить».";
-        }));
-        menu.Items.Add(MenuEntry("", "Списком…", () => AddList(string.Empty)));
-        menu.Items.Add(new Separator { Style = (Style)FindResource("MenuLine") });
-        menu.Items.Add(MenuEntry("", "Программа из запущенных…", PickRunningProgram));
-        menu.Items.Add(MenuEntry("", "Программа файлом…", PickProgramFile));
-        menu.Items.Add(new Separator { Style = (Style)FindResource("MenuLine") });
+            Reload();
 
-        // Маршрут или папка, которые отдали «Экспортом…» (RouteBundles, 03.11).
-        menu.Items.Add(MenuEntry("", "Из файла…", ImportFromFile));
-        menu.IsOpen = true;
+            var pathWord = mode switch
+            {
+                RoutingMode.Proxy => "через VPN",
+                RoutingMode.Desync => "десинк",
+                _ => "напрямую",
+            };
+            var udpNote = mode == RoutingMode.Desync && UdpRecipeCatalog.Find(udpRecipe) is { } udp
+                ? $" ({udp.ShortTitle})"
+                : string.Empty;
+
+            Status.Text = added.Count == 1
+                ? $"Добавлена «{added[0]}» → {pathWord}{udpNote}. Применится при следующем запуске движков."
+                : $"Добавлено {Ru.Count(added.Count, "программа", "программы", "программ")} → {pathWord}{udpNote}: "
+                    + string.Join(", ", added.Take(4)) + (added.Count > 4 ? $" и ещё {added.Count - 4}" : string.Empty)
+                    + ". Применится при следующем запуске движков.";
+
+            this.Offer(added.Count == 1 ? $"Добавлена программа «{added[0]}»" : $"Добавлено программ: {added.Count}");
+        }
+        catch (Exception ex)
+        {
+            Status.Text = "Не удалось записать: " + ex.GetBaseException().Message;
+        }
     }
 
     private static MenuItem MenuEntry(string glyph, string text, Action act) =>
         ContextMenuItems.Entry(glyph, text, act);
-
-    private void PickRunningProgram()
-    {
-        var window = new ProgramPickerWindow { Owner = Window.GetWindow(this) };
-
-        if (window.ShowDialog() == true && window.Chosen is { } chosen)
-        {
-            ProgramIcons.Remember(chosen.Name, chosen.Path);
-            AddProgram(chosen.Name);
-        }
-    }
-
-    private void PickProgramFile()
-    {
-        var dialog = new Microsoft.Win32.OpenFileDialog
-        {
-            Title = "Программа",
-            Filter = "Программы|*.exe",
-        };
-
-        if (dialog.ShowDialog(Window.GetWindow(this)) == true)
-        {
-            ProgramIcons.Remember(System.IO.Path.GetFileName(dialog.FileName), dialog.FileName);
-            AddProgram(System.IO.Path.GetFileName(dialog.FileName));
-        }
-    }
 
     /// <summary>
     /// Заводит единое правило программы по имени файла (<see cref="MatchKind.Process"/>, 17.12).

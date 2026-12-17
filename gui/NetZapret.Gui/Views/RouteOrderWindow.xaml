@@ -1,0 +1,128 @@
+<Window x:Class="NetZapret.Gui.Views.RouteOrderWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:gui="clr-namespace:NetZapret.Gui"
+        Title="Порядок вычисления" Width="760" Height="640" MinWidth="560" MinHeight="440"
+        WindowStartupLocation="CenterOwner"
+        Background="{DynamicResource Backdrop}">
+
+    <Grid LayoutTransform="{DynamicResource UiScaleTransform}" Margin="28,24,28,24">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="*" />
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
+        </Grid.RowDefinitions>
+
+        <StackPanel Grid.Row="0" Orientation="Horizontal">
+            <TextBlock Text="Порядок вычисления" Style="{StaticResource Title}" FontSize="20" VerticalAlignment="Center" />
+            <ContentControl Style="{StaticResource Info}" Margin="4,0,0,0"
+                            Content="Движок проверяет правила сверху вниз и останавливается на первом совпавшем: сначала процессы, затем домены, затем адреса, в конце — умолчание.&#x0a;&#x0a;Свои правила с ручкой «⠿» слева можно перетаскивать внутри своей группы; заводские правила стоят ниже своих." />
+        </StackPanel>
+
+        <TextBlock Grid.Row="1" x:Name="Summary" Style="{StaticResource Caption}" Margin="0,6,0,0" TextWrapping="Wrap" />
+
+        <Grid Grid.Row="2" Margin="16,16,16,8">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="44" />
+                <ColumnDefinition Width="96" />
+                <ColumnDefinition Width="*" />
+                <ColumnDefinition Width="86" />
+                <ColumnDefinition Width="96" />
+            </Grid.ColumnDefinitions>
+
+            <TextBlock Grid.Column="0" Text="#" Style="{StaticResource Caption}" />
+            <TextBlock Grid.Column="1" Text="ТИП" Style="{StaticResource Caption}" />
+            <TextBlock Grid.Column="2" Text="ЗНАЧЕНИЕ" Style="{StaticResource Caption}" />
+            <TextBlock Grid.Column="3" Text="РЕЖИМ" Style="{StaticResource Caption}" />
+            <TextBlock Grid.Column="4" Text="СЕРВЕР" Style="{StaticResource Caption}" />
+        </Grid>
+
+        <ItemsControl Grid.Row="3" x:Name="Order"
+                      VirtualizingPanel.IsVirtualizing="True"
+                      VirtualizingPanel.VirtualizationMode="Recycling"
+                      VirtualizingPanel.ScrollUnit="Pixel">
+            <ItemsControl.Template>
+                <ControlTemplate TargetType="ItemsControl">
+                    <ScrollViewer Style="{StaticResource PageScroll}" CanContentScroll="True" Focusable="False"
+                                  VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+                        <ItemsPresenter />
+                    </ScrollViewer>
+                </ControlTemplate>
+            </ItemsControl.Template>
+
+            <ItemsControl.ItemsPanel>
+                <ItemsPanelTemplate>
+                    <VirtualizingStackPanel />
+                </ItemsPanelTemplate>
+            </ItemsControl.ItemsPanel>
+
+            <ItemsControl.ItemTemplate>
+                <DataTemplate>
+                    <gui:Card Style="{StaticResource Card}" Margin="0,0,0,4" Padding="16,9"
+                              AllowDrop="True"
+                              PreviewMouseLeftButtonDown="OnRulePress"
+                              MouseMove="OnRuleDrag"
+                              DragOver="OnRuleDragOver"
+                              Drop="OnRuleDrop">
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="44" />
+                                <ColumnDefinition Width="96" />
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="86" />
+                                <ColumnDefinition Width="96" />
+                            </Grid.ColumnDefinitions>
+
+                            <StackPanel Grid.Column="0" Orientation="Horizontal">
+                                <TextBlock Text="⠿" Foreground="{DynamicResource Faint}"
+                                           Margin="-10,0,4,0" Cursor="SizeNS"
+                                           Visibility="{Binding GripShown, Mode=OneTime}"
+                                           ToolTip="Перетащите, чтобы поменять порядок" />
+                                <TextBlock Text="{Binding Ordinal, Mode=OneTime}"
+                                           Style="{StaticResource Mono}"
+                                           Foreground="{DynamicResource Muted}" />
+                            </StackPanel>
+
+                            <TextBlock Grid.Column="1" Text="{Binding Kind, Mode=OneTime}"
+                                       Style="{StaticResource Mono}"
+                                       Foreground="{DynamicResource Muted}" />
+
+                            <TextBlock Grid.Column="2" Text="{Binding Value, Mode=OneTime}"
+                                       Style="{StaticResource Mono}"
+                                       TextTrimming="CharacterEllipsis"
+                                       ToolTip="{Binding Value, Mode=OneTime}" Margin="0,0,8,0" />
+
+                            <TextBlock Grid.Column="3" Text="{Binding Mode, Mode=OneTime}"
+                                       Style="{StaticResource Mono}"
+                                       Foreground="{Binding Color, Mode=OneTime}" />
+
+                            <TextBlock Grid.Column="4" Text="{Binding Server, Mode=OneTime}"
+                                       Style="{StaticResource Mono}"
+                                       Foreground="{DynamicResource Muted}"
+                                       TextTrimming="CharacterEllipsis" />
+                        </Grid>
+                    </gui:Card>
+                </DataTemplate>
+            </ItemsControl.ItemTemplate>
+        </ItemsControl>
+
+        <TextBlock Grid.Row="4" x:Name="Note" Style="{StaticResource Caption}" Margin="4,10,0,0"
+                   TextWrapping="Wrap" Visibility="Collapsed" />
+
+        <Grid Grid.Row="5" Margin="0,16,0,0">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*" />
+                <ColumnDefinition Width="Auto" />
+            </Grid.ColumnDefinitions>
+
+            <TextBlock Grid.Column="0" x:Name="Status" Style="{StaticResource Caption}" VerticalAlignment="Center"
+                       TextWrapping="Wrap" Margin="0,0,12,0" />
+
+            <Button Grid.Column="1" Style="{StaticResource Ghost}" Content="Закрыть" IsCancel="True"
+                    Click="OnClose" MinWidth="110" />
+        </Grid>
+    </Grid>
+</Window>

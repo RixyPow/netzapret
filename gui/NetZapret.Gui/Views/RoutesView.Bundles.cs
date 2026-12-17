@@ -102,19 +102,6 @@ public partial class RoutesView
         return $"NetZapret — {(name.Length == 0 ? "маршрут" : name)}.yaml";
     }
 
-    /// <summary>«Добавить правило» → «Из файла…».</summary>
-    private void ImportFromFile()
-    {
-        var dialog = new OpenFileDialog
-        {
-            Title = "Маршрут или папка из файла",
-            Filter = BundleFilter,
-        };
-
-        if (dialog.ShowDialog(Window.GetWindow(this)) == true)
-            ImportBundle(dialog.FileName);
-    }
-
     /// <summary>
     /// Загружает пакет — со спросом и перечнем: что появится, что заменится, чего не будет.
     /// </summary>
@@ -133,7 +120,7 @@ public partial class RoutesView
         }
         catch (Exception ex)
         {
-            Status.Text = $"Файл не загрузился: {ex.GetBaseException().Message}. Файл всех маршрутов — кнопкой «Загрузить» внизу.";
+            Status.Text = $"Файл не загрузился: {ex.GetBaseException().Message}. Файл всех маршрутов — через «Настройки» или «Добавить → Из файла».";
             return;
         }
 
@@ -161,14 +148,27 @@ public partial class RoutesView
                 return;
             }
 
+            ApplyBundlePlan(plan);
+        }
+        catch (Exception ex)
+        {
+            Status.Text = "Не удалось загрузить: " + ex.GetBaseException().Message;
+        }
+    }
+
+    /// <summary>Применяет уже подтверждённый план импорта пакета маршрутов (из диалога или окна «Добавить маршрут»).</summary>
+    private void ApplyBundlePlan(RouteImportPlan plan)
+    {
+        try
+        {
             var result = RouteBundles.Apply(plan);
 
-            if (bundle.Folder is { } folder)
+            if (plan.Bundle.Folder is { } folder)
                 _open.Add(folder);
 
             Reload();
 
-            Status.Text = $"Загружено: {bundle.Caption} — добавлено {result.Added}, заменено {result.Replaced}. "
+            Status.Text = $"Загружено: {plan.Bundle.Caption} — добавлено {result.Added}, заменено {result.Replaced}. "
                 + "Применится при следующем запуске движков."
                 + (result.Backup is null ? string.Empty : $" Прежнее — в {result.Backup}.");
 

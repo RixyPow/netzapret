@@ -23,6 +23,129 @@
             <StackPanel>
                 <TextBlock Text="Настройки маршрутов" Style="{StaticResource Title}" />
 
+                <!-- Редкие действия вкладки «Маршруты»: сортировка, папки, перечитка, порядок и файлы. -->
+                <StackPanel x:Name="ToolsSection" Visibility="Collapsed">
+                    <TextBlock Text="СПИСОК И ПАПКИ" Style="{StaticResource GroupHead}" Margin="4,22,0,7" />
+
+                    <gui:Card Style="{StaticResource SettingsGroup}">
+                        <StackPanel>
+                            <Grid Margin="16,13">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="Auto" />
+                                </Grid.ColumnDefinitions>
+
+                                <StackPanel Grid.Column="0" VerticalAlignment="Center" Margin="0,0,12,0">
+                                    <StackPanel Orientation="Horizontal">
+                                        <TextBlock Text="Сортировка списка" VerticalAlignment="Center" />
+                                        <ContentControl Style="{StaticResource Info}" Margin="2,0,0,0"
+                                                        Content="Влияет только на показ списка на вкладке «Маршруты», а не на порядок вычисления правил движками." />
+                                    </StackPanel>
+                                </StackPanel>
+
+                                <ComboBox Grid.Column="1" x:Name="SortBox" Width="168" SelectedIndex="0"
+                                          SelectionChanged="OnSortChanged" VerticalAlignment="Center">
+                                    <ComboBoxItem Content="по умолчанию" />
+                                    <ComboBoxItem Content="по алфавиту" />
+                                    <ComboBoxItem Content="по методу" />
+                                </ComboBox>
+                            </Grid>
+
+                            <Border Style="{StaticResource RowLine}" />
+
+                            <Grid Margin="16,13">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="Auto" />
+                                </Grid.ColumnDefinitions>
+
+                                <StackPanel Grid.Column="0" VerticalAlignment="Center" Margin="0,0,12,0">
+                                    <TextBlock Text="Папки маршрутов" VerticalAlignment="Center" />
+                                    <TextBlock Style="{StaticResource Caption}" Margin="0,3,0,0" TextWrapping="Wrap"
+                                               Text="Сложить маршруты в папку можно и перетаскиванием друг на друга." />
+                                </StackPanel>
+
+                                <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+                                    <Button Style="{StaticResource Ghost}" Content="Создать папку…"
+                                            Padding="12,7" Margin="0,0,8,0" Click="OnCreateFolder" />
+                                    <Button x:Name="ExpandFoldersButton" Style="{StaticResource Ghost}" Content="Раскрыть всё"
+                                            Padding="12,7" Click="OnToggleFolders" />
+                                </StackPanel>
+                            </Grid>
+
+                            <Border Style="{StaticResource RowLine}" />
+
+                            <Grid Margin="16,13">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="Auto" />
+                                </Grid.ColumnDefinitions>
+
+                                <StackPanel Grid.Column="0" VerticalAlignment="Center" Margin="0,0,12,0">
+                                    <TextBlock Text="Правила на диске" VerticalAlignment="Center" />
+                                    <TextBlock Style="{StaticResource Caption}" Margin="0,3,0,0" TextWrapping="Wrap"
+                                               Text="Перечитать rules.user.yaml, списки и hosts после внешней правки." />
+                                </StackPanel>
+
+                                <Button Grid.Column="1" Style="{StaticResource Ghost}" Content="Перечитать"
+                                        Padding="12,7" VerticalAlignment="Center" Click="OnReloadRoutes" />
+                            </Grid>
+                        </StackPanel>
+                    </gui:Card>
+
+                    <TextBlock Text="ФАЙЛЫ И ПОРЯДОК" Style="{StaticResource GroupHead}" Margin="4,22,0,7" />
+
+                    <gui:Card Style="{StaticResource SettingsGroup}">
+                        <StackPanel>
+                            <Grid Margin="16,13">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="Auto" />
+                                </Grid.ColumnDefinitions>
+
+                                <StackPanel Grid.Column="0" VerticalAlignment="Center" Margin="0,0,12,0">
+                                    <StackPanel Orientation="Horizontal">
+                                        <TextBlock Text="Порядок вычисления" VerticalAlignment="Center" />
+                                        <ContentControl Style="{StaticResource Info}" Margin="2,0,0,0"
+                                                        Content="Полная таблица правил движка сверху вниз. Свои правила можно переставлять перетаскиванием внутри своей группы." />
+                                    </StackPanel>
+                                    <TextBlock x:Name="OrderSummaryText" Style="{StaticResource Caption}" Margin="0,3,0,0"
+                                               TextWrapping="Wrap" />
+                                </StackPanel>
+
+                                <Button Grid.Column="1" Style="{StaticResource Ghost}" Content="Открыть…"
+                                        Padding="12,7" VerticalAlignment="Center" Click="OnOpenOrder" />
+                            </Grid>
+
+                            <Border Style="{StaticResource RowLine}" />
+
+                            <Grid Margin="16,13">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="Auto" />
+                                </Grid.ColumnDefinitions>
+
+                                <StackPanel Grid.Column="0" VerticalAlignment="Center" Margin="0,0,12,0">
+                                    <StackPanel Orientation="Horizontal">
+                                        <TextBlock Text="Все маршруты файлом" VerticalAlignment="Center" />
+                                        <ContentControl Style="{StaticResource Info}" Margin="2,0,0,0"
+                                                        Content="Сохраняет ваш файл правил (без ссылок подписок и ключей) или загружает чужой с показом отличий и копией прежнего в runtime." />
+                                    </StackPanel>
+                                    <TextBlock x:Name="SaveSummaryText" Style="{StaticResource Caption}" Margin="0,3,0,0"
+                                               TextWrapping="Wrap" />
+                                </StackPanel>
+
+                                <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+                                    <Button x:Name="SaveFileButton" Style="{StaticResource Ghost}" Content="Сохранить…"
+                                            Padding="12,7" Margin="0,0,8,0" Click="OnSaveFile" />
+                                    <Button Style="{StaticResource Ghost}" Content="Загрузить…"
+                                            Padding="12,7" Click="OnLoadFile" />
+                                </StackPanel>
+                            </Grid>
+                        </StackPanel>
+                    </gui:Card>
+                </StackPanel>
+
                 <TextBlock Text="DISCORD" Style="{StaticResource GroupHead}" Margin="4,22,0,7" />
 
                 <gui:Card Style="{StaticResource SettingsGroup}">
