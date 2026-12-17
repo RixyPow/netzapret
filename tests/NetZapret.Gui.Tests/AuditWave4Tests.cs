@@ -1,5 +1,7 @@
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Media;
+using System.Windows.Shapes;
 using NetZapret.Gui.Views;
 using Xunit;
 
@@ -26,6 +28,26 @@ public sealed class AuditWave4Tests
             var presenter = FindDescendant<ContentPresenter>(radio);
             Assert.NotNull(presenter);
             Assert.NotNull(presenter!.ContentTemplateSelector);
+
+            var checkBox = new CheckBox { Content = "Проверка", IsChecked = true };
+            checkBox.Measure(new Size(300, 100));
+            checkBox.Arrange(new Rect(0, 0, 300, 40));
+            var box = Assert.IsType<Border>(checkBox.Template.FindName("Box", checkBox));
+            var mark = Assert.IsType<Path>(checkBox.Template.FindName("Check", checkBox));
+            var pen = new Pen(Brushes.White, mark.StrokeThickness)
+            {
+                StartLineCap = mark.StrokeStartLineCap,
+                EndLineCap = mark.StrokeEndLineCap,
+                LineJoin = mark.StrokeLineJoin,
+            };
+            var strokeBounds = mark.Data.GetRenderBounds(pen);
+            var origin = mark.TranslatePoint(new Point(0, 0), box);
+            double leftGap = origin.X + strokeBounds.Left;
+            double rightGap = box.ActualWidth - (origin.X + strokeBounds.Right);
+            double topGap = origin.Y + strokeBounds.Top;
+            double bottomGap = box.ActualHeight - (origin.Y + strokeBounds.Bottom);
+            Assert.True(Math.Abs(leftGap - rightGap) <= 0.5, $"Галочка смещена по горизонтали: left={leftGap:F2}, right={rightGap:F2}");
+            Assert.True(Math.Abs(topGap - bottomGap) <= 0.5, $"Галочка смещена по вертикали: top={topGap:F2}, bottom={bottomGap:F2}");
         });
     }
 
