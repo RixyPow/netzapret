@@ -390,4 +390,32 @@ public sealed class UserRulesDnsTests : IDisposable
         var checkDirect = SingBoxCheck.Run(directJson);
         Assert.True(checkDirect.Ok, checkDirect.Said);
     }
+
+    [Fact]
+    public void UserRulesFile_Set_preserves_existing_dns_unless_explicitly_cleared_or_replaced()
+    {
+        var path = Path.Combine(_dir, "rules.user.preserve.yaml");
+        var file = UserRulesFile.Load(path);
+
+        file.Set(MatchKind.Domain, "*.sberbank.ru", RoutingMode.Direct, dns: "direct:77.88.8.8");
+        // Вызов без dns (как из SiteFixer или перекладки маршрута) не должен стирать выбор DNS.
+        file.Set(MatchKind.Domain, "*.sberbank.ru", RoutingMode.Desync, recipe: "fake-tls");
+        Assert.Equal("direct:77.88.8.8", file.Entries[0].Dns);
+
+        // Явная замена на другой DNS.
+        file.Set(MatchKind.Domain, "*.sberbank.ru", RoutingMode.Proxy, dns: "tunnel:1.1.1.1");
+        Assert.Equal("tunnel:1.1.1.1", file.Entries[0].Dns);
+
+        // Явный сброс через clearDns: true.
+        file.Set(MatchKind.Domain, "*.sberbank.ru", RoutingMode.Direct, clearDns: true);
+        Assert.Null(file.Entries[0].Dns);
+
+        // Явный сброс через пустую строку и защита: у MatchKind.Process dns не хранится.
+        file.Set(MatchKind.Domain, "*.sberbank.ru", RoutingMode.Direct, dns: "router");
+        file.Set(MatchKind.Domain, "*.sberbank.ru", RoutingMode.Direct, dns: "");
+        Assert.Null(file.Entries[0].Dns);
+
+        file.Set(MatchKind.Process, "chrome.exe", RoutingMode.Proxy, dns: "tunnel:1.1.1.1");
+        Assert.Null(file.Entries.Single(e => e.Match == MatchKind.Process).Dns);
+    }
 }

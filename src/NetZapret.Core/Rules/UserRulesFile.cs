@@ -168,10 +168,21 @@ public sealed class UserRulesFile
     /// и пометка уходит.
     /// </remarks>
     public void Set(MatchKind match, string value, RoutingMode mode, string? recipe = null, string? before = null,
-        string? server = null, string? udpRecipe = null, string? dns = null)
+        string? server = null, string? udpRecipe = null, string? dns = null, bool clearDns = false)
     {
         var was = _entries.FirstOrDefault(e => e.Match == match && e.Matches(value.Trim()));
         bool keep = was is { Off: false } && was.Special != RouteSpecial.None && RouteSpecials.ModeOf(was.Special) == mode;
+
+        // Если caller не передаёт dns (SiteFixer, перекладка, старые вызовы),
+        // прежний выбор DNS для доменного правила сохраняется; явный сброс —
+        // clearDns: true либо dns: "" / "default". Для process/ip/ipset dns не действует.
+        string? nextDns = match is MatchKind.Domain or MatchKind.HostList
+            ? dns is not null
+                ? DnsProfiles.NormalizeId(dns)
+                : clearDns
+                    ? null
+                    : was is { Off: false } ? was.Dns : null
+            : null;
 
         Put(new UserRuleEntry
         {
@@ -188,7 +199,7 @@ public sealed class UserRulesFile
                 ? udpRecipe.Trim()
                 : null,
             Server = mode == RoutingMode.Proxy && !string.IsNullOrWhiteSpace(server) ? server.Trim() : null,
-            Dns = DnsProfiles.NormalizeId(dns),
+            Dns = nextDns,
             Enabled = true,
             Special = keep ? was!.Special : RouteSpecial.None,
             Pin = keep ? was!.Pin : null,

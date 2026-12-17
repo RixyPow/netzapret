@@ -1300,7 +1300,8 @@ public sealed class SingBoxConfigCompiler
         bool extraDirect = false;
         bool extraTunnel = false;
 
-        if (!options.IgnoreRouteDns && !options.RouterDns && !options.IsLocalDnsUpstream)
+        if (!options.IgnoreRouteDns && !options.RouterDns && !options.IsLocalDnsUpstream
+            && ruleSet.Operating != OperatingMode.ProxyStrict)
         {
             var referenced = ruleSet.Rules
                 .Where(r => r.Enabled && !r.Off && r.Match is MatchKind.Domain or MatchKind.HostList && !string.IsNullOrWhiteSpace(r.Dns))

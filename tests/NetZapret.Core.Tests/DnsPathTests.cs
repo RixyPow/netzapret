@@ -172,4 +172,39 @@ public sealed class DnsPathTests
         Assert.Contains(directSteps, s => s.Contains("напрямую, мимо туннеля", StringComparison.Ordinal));
         Assert.Contains(directSteps, s => s.Contains("rule_set", StringComparison.Ordinal));
     }
+
+    [Fact]
+    public void Analyze_in_ProxyStrict_ignores_per_rule_dns_and_uses_tunnel_dns()
+    {
+        var loaded = RuleSetLoader.Load("""
+            mode: selective
+            rules:
+              - match: domain
+                value: "*.sberbank.ru"
+                mode: direct
+                dns: direct:77.88.8.8
+            """);
+
+        var settings = new AppSettings
+        {
+            PresetName = "Universal V14 Lite",
+            WarpEnabled = true,
+            DirectDnsServer = "77.88.8.8",
+            TunnelDnsServer = "1.1.1.1",
+        }.With(new EngineChoice { Desync = false, Tunnel = true, IgnoreExclusions = true })
+         .WithDnsMode(DnsMode.Split);
+
+        var decision = new RuleDecision { Mode = RoutingMode.Direct, Rule = loaded.RuleSet.Rules[0] };
+
+        var withFake = DnsPath.Analyze("online.sberbank.ru", settings, decision);
+        Assert.Null(withFake.RuleDns);
+        Assert.Equal(DnsResolutionKind.FakeIp, withFake.Kind);
+        Assert.Contains("1.1.1.1", withFake.RealUpstreamLabel);
+        Assert.Contains("(VPN)", withFake.RealUpstreamLabel);
+
+        var withoutFake = DnsPath.Analyze("online.sberbank.ru", settings with { FakeIpInFullTunnel = false }, decision);
+        Assert.Null(withoutFake.RuleDns);
+        Assert.Equal(DnsResolutionKind.Tunnel, withoutFake.Kind);
+        Assert.Contains("1.1.1.1", withoutFake.ResolverLabel);
+    }
 }

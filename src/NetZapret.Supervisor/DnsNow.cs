@@ -39,23 +39,24 @@ public static class DnsNow
         if (engine.DnsNotice is { Length: > 0 } notice)
             return "Сейчас: " + notice + ".";
 
+        var compiledMode = EffectiveCompiledMode(settings);
         bool isSplit = engine.Name != DnsEngine.ServiceName
             && !settings.UseRouterDns
             && settings.DnsCryptActive is null
             && settings.ModDnsActive is not { IsLoopback: true }
-            && settings.DnsMode == DnsMode.Split;
+            && compiledMode == DnsMode.Split;
 
         var resolver = settings.UseRouterDns ? $"роутер {settings.RouterDnsAddress}"
             : settings.DnsCryptActive is { } crypt ? DnsCrypt.Describe(crypt).Title + " через dnscrypt-proxy"
             : settings.ModDnsActive is { } modDns ? $"{modDns.Name} (мод)"
             : isSplit && !string.Equals(settings.EffectiveDirectDnsServer, settings.EffectiveTunnelDnsServer, StringComparison.OrdinalIgnoreCase)
                 ? $"прямой: {DnsSpare.Describe(settings.EffectiveDirectDnsServer)}, туннель: {DnsSpare.Describe(settings.EffectiveTunnelDnsServer)}"
-            : DnsSpare.Describe(settings.EffectiveDnsMode == DnsMode.Tunnel ? settings.EffectiveTunnelDnsServer : settings.EffectiveDirectDnsServer);
+            : DnsSpare.Describe(compiledMode == DnsMode.Tunnel ? settings.EffectiveTunnelDnsServer : settings.EffectiveDirectDnsServer);
 
         var path = engine.Name == DnsEngine.ServiceName ? "движком, напрямую"
             : settings.ModDnsActive is { IsLoopback: true } || settings.DnsCryptActive is not null || settings.UseRouterDns ? "напрямую"
             : isSplit ? "раздельный (Split-DNS)"
-            : settings.EffectiveDnsMode == DnsMode.Tunnel ? "через туннель"
+            : compiledMode == DnsMode.Tunnel ? "через туннель"
             : "напрямую";
 
         var said = $"Сейчас: {resolver}, {path}.";
@@ -63,7 +64,7 @@ public static class DnsNow
         // Выбран другой, а движок ещё со старым — сказать, у кого спрашивают на деле.
         // Учитываем и переключения на/с DNS роутера / DNSCrypt, и автообновлённые
         // адреса (AddressesByName: settings.DnsServer может хранить старый адрес).
-        var expectedDnsTarget = settings.EffectiveDnsMode == DnsMode.Tunnel
+        var expectedDnsTarget = compiledMode == DnsMode.Tunnel
             ? settings.EffectiveTunnelDnsServer
             : settings.EffectiveDirectDnsServer;
         var expectedServer = settings.UseRouterDns
@@ -168,7 +169,8 @@ public static class DnsNow
         if (!settings.NeedsProxy && settings.NeedsDnsEngine)
             return $"{DnsSpare.Describe(settings.EffectiveDirectDnsServer)}, напрямую (DNS-движок)";
 
-        if (settings.EffectiveDnsMode == DnsMode.Split)
+        var mode = EffectiveCompiledMode(settings);
+        if (mode == DnsMode.Split)
         {
             var d = settings.EffectiveDirectDnsServer;
             var t = settings.EffectiveTunnelDnsServer;
@@ -178,11 +180,16 @@ public static class DnsNow
             return $"{servers}, раздельный";
         }
 
-        if (settings.EffectiveDnsMode == DnsMode.Tunnel)
+        if (mode == DnsMode.Tunnel)
             return $"{DnsSpare.Describe(settings.EffectiveTunnelDnsServer)}, через туннель";
 
         return $"{DnsSpare.Describe(settings.EffectiveDirectDnsServer)}, напрямую";
     }
+
+    private static DnsMode EffectiveCompiledMode(AppSettings settings) =>
+        settings.EffectiveDnsMode == DnsMode.Split && settings.Mode == Core.Rules.OperatingMode.ProxyStrict
+            ? DnsMode.Tunnel
+            : settings.EffectiveDnsMode;
 
     private static bool MatchesSettings(DnsLiveConfig live, bool runningDnsOnly, AppSettings settings)
     {
@@ -206,7 +213,7 @@ public static class DnsNow
             return !live.IsSplit && !live.IsTunnel && !live.IsRouter && !live.IsLocalProxy
                 && SameAddress(live.DirectServer ?? live.RemoteServer, settings.EffectiveDirectDnsServer);
 
-        var mode = settings.EffectiveDnsMode;
+        var mode = EffectiveCompiledMode(settings);
         if (mode == DnsMode.Split)
             return live.IsSplit
                 && SameAddress(live.DirectServer, settings.EffectiveDirectDnsServer)

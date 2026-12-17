@@ -780,6 +780,9 @@ internal sealed partial class ModAutomationHost : IModAutomation, IDisposable
             if (!DnsProfiles.TryValidateRuleDns(request.Dns, settings.DnsProfiles, out var normalizedDns, out var dnsError))
                 return new ModActionResult(false, dnsError ?? $"Некорректное значение dns «{request.Dns}».");
 
+            if (normalizedDns is not null && match is not (MatchKind.Domain or MatchKind.HostList))
+                return new ModActionResult(false, "Переопределение DNS применяется только к доменным правилам и спискам доменов (domain/hostlist).");
+
             effectiveDns = normalizedDns;
         }
         else
@@ -788,7 +791,8 @@ internal sealed partial class ModAutomationHost : IModAutomation, IDisposable
             effectiveDns = existingEntry?.Dns;
         }
 
-        file.Set(match, value, mode, recipe: recipe, before: request.Before, server: request.Server, udpRecipe: udpRecipe, dns: effectiveDns);
+        file.Set(match, value, mode, recipe: recipe, before: request.Before, server: request.Server, udpRecipe: udpRecipe, dns: effectiveDns,
+            clearDns: request.Dns is not null && effectiveDns is null);
         file.Save();
 
         if (match == MatchKind.Process && mode == RoutingMode.Proxy)

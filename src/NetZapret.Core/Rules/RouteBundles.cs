@@ -37,6 +37,9 @@ public sealed record SharedRoute
     /// </remarks>
     public string? Pool { get; init; }
 
+    /// <summary>Переопределение DNS для доменного маршрута (<c>direct</c>, <c>tunnel</c>, <c>router</c>, <c>direct:&lt;IP&gt;</c>, <c>tunnel:&lt;IP&gt;</c> или профиль); <c>null</c> — по режиму.</summary>
+    public string? Dns { get; init; }
+
     /// <summary>
     /// Имена и адреса своего списка; <c>null</c> — список не свой: часть каталога
     /// везёт сама программа, у своего домена и подсети списка нет.
@@ -71,6 +74,9 @@ public sealed record SharedRoute
             },
             _ => "напрямую",
         };
+
+        if (!Default && !Off && Dns is { Length: > 0 } dns)
+            mode += $", DNS: {DnsProfiles.DescribeRuleDns(dns, compact: true)}";
 
         return Enabled ? mode : mode + " (запись отключена)";
     }
@@ -294,6 +300,7 @@ public static class RouteBundles
                     Recipe = !entry.Off && entry.Mode == RoutingMode.Desync ? entry.Recipe : null,
                     UdpRecipe = !entry.Off && entry.Mode == RoutingMode.Desync && entry.Match == MatchKind.Process ? entry.UdpRecipe : null,
                     Pool = PoolOf(entry, settings),
+                    Dns = !entry.Off && entry.Match is MatchKind.Domain or MatchKind.HostList ? DnsProfiles.NormalizeId(entry.Dns) : null,
                     List = list,
                     Priority = index,
                 });
@@ -373,6 +380,9 @@ public static class RouteBundles
 
                 if (route.UdpRecipe is { } udpRecipe)
                     text.AppendLine($"    udp_recipe: {Quote(udpRecipe)}");
+
+                if (route.Dns is { } dns)
+                    text.AppendLine($"    dns: {Quote(dns)}");
 
                 if (!route.Enabled)
                     text.AppendLine("    enabled: false");
@@ -468,6 +478,7 @@ public static class RouteBundles
                 Recipe = string.IsNullOrWhiteSpace(raw.Recipe) ? null : raw.Recipe.Trim(),
                 UdpRecipe = string.IsNullOrWhiteSpace(raw.UdpRecipe) ? null : raw.UdpRecipe.Trim(),
                 Pool = string.IsNullOrWhiteSpace(raw.Pool) ? null : raw.Pool.Trim(),
+                Dns = DnsProfiles.NormalizeId(raw.Dns),
                 Priority = raw.Priority,
                 List = raw.List?.Where(l => l is not null).Select(l => l.Trim()).ToList(),
             });
@@ -756,12 +767,23 @@ public static class RouteBundles
         if (route.Default && (listed || route.Match is MatchKind.Domain or MatchKind.Ip))
             return Skip("свой маршрут без пути");
 
+        string? cleanedDns = null;
+        if (!route.Default && !route.Off && route.Match is MatchKind.Domain or MatchKind.HostList
+            && !string.IsNullOrWhiteSpace(route.Dns))
+        {
+            if (DnsProfiles.TryValidateRuleDns(route.Dns, settings.DnsProfiles, out var validDns, out _))
+                cleanedDns = validDns;
+            else
+                note = Join(note, $"DNS «{route.Dns}» у вас не найден — пойдёт по общему режиму DNS");
+        }
+
         var cleaned = route with
         {
             Value = target,
             Recipe = !route.Default && !route.Off && route.Mode == RoutingMode.Desync ? route.Recipe : null,
             UdpRecipe = !route.Default && !route.Off && route.Mode == RoutingMode.Desync && route.Match == MatchKind.Process ? route.UdpRecipe : null,
             Pool = !route.Default && !route.Off && route.Mode == RoutingMode.Proxy ? route.Pool : null,
+            Dns = cleanedDns,
             List = listed
                 ? (route.List ?? []).Select(Clean).OfType<string>().Distinct(StringComparer.OrdinalIgnoreCase).ToList()
                 : null,
@@ -877,11 +899,13 @@ public static class RouteBundles
         {
             var recipe = before.Mode == RoutingMode.Desync ? before.Recipe : null;
             var udpRecipe = before.Mode == RoutingMode.Desync && before.Match == MatchKind.Process ? before.UdpRecipe : null;
+            var dns = before.Match is MatchKind.Domain or MatchKind.HostList ? DnsProfiles.NormalizeId(before.Dns) : null;
 
             if (before.Mode != route.Mode
                 || !string.Equals(recipe ?? string.Empty, route.Recipe ?? string.Empty, StringComparison.OrdinalIgnoreCase)
                 || !string.Equals(udpRecipe ?? string.Empty, route.UdpRecipe ?? string.Empty, StringComparison.OrdinalIgnoreCase)
-                || !string.Equals(before.Server ?? string.Empty, server ?? string.Empty, StringComparison.OrdinalIgnoreCase))
+                || !string.Equals(before.Server ?? string.Empty, server ?? string.Empty, StringComparison.OrdinalIgnoreCase)
+                || !string.Equals(dns ?? string.Empty, route.Dns ?? string.Empty, StringComparison.OrdinalIgnoreCase))
             {
                 return false;
             }
@@ -902,6 +926,7 @@ public static class RouteBundles
             Recipe = !entry.Off && entry.Mode == RoutingMode.Desync ? entry.Recipe : null,
             UdpRecipe = !entry.Off && entry.Mode == RoutingMode.Desync && entry.Match == MatchKind.Process ? entry.UdpRecipe : null,
             Pool = PoolOf(entry, settings),
+            Dns = !entry.Off && entry.Match is MatchKind.Domain or MatchKind.HostList ? DnsProfiles.NormalizeId(entry.Dns) : null,
         }.DescribeMode();
 
     private static string? PoolOf(UserRuleEntry entry, AppSettings settings) =>
@@ -980,7 +1005,7 @@ public static class RouteBundles
         if (route.Off)
             rules.SetOff(route.Match, route.Value, before: within);
         else
-            rules.Set(route.Match, route.Value, route.Mode, route.Recipe, before: within, server: step.Server, udpRecipe: route.UdpRecipe);
+            rules.Set(route.Match, route.Value, route.Mode, route.Recipe, before: within, server: step.Server, udpRecipe: route.UdpRecipe, dns: route.Dns, clearDns: route.Dns is null);
 
         if (!route.Enabled && IndexOf(rules, route.Match, route.Value) is var at and >= 0)
             rules.ReplaceAt(at, rules.Entries[at] with { Enabled = false });
@@ -1232,6 +1257,7 @@ public static class RouteBundles
         public string? Recipe { get; set; }
         public string? UdpRecipe { get; set; }
         public string? Pool { get; set; }
+        public string? Dns { get; set; }
         public bool? Enabled { get; set; }
         public int? Priority { get; set; }
         public List<string>? List { get; set; }

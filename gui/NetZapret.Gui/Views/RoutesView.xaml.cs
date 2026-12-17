@@ -3593,7 +3593,7 @@ public partial class RoutesView : UserControl
             var within = ServiceCatalog.All.SelectMany(s => s.Parts)
                 .FirstOrDefault(p => string.Equals(p.List, parts[1], StringComparison.OrdinalIgnoreCase))?.Within;
 
-            file.Set(match, parts[1], mode, recipe, before: within, server: server, udpRecipe: udpRecipe, dns: dns);
+            file.Set(match, parts[1], mode, recipe, before: within, server: server, udpRecipe: udpRecipe, dns: dns, clearDns: dns is null);
             file.Save();
 
             // Перечитываем сразу: подпись слева и сводка папки считаются при

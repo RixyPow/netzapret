@@ -54,7 +54,9 @@ public sealed class DnsNowTests
     [Fact]
     public void AHealthyEngineNamesTheResolverAndThePath()
     {
-        Assert.Equal("Сейчас: Quad9 без фильтра (9.9.9.10), напрямую.", DnsNow.Describe(Quad9, Alive(Engine()), "9.9.9.10"));
+        // DnsVia = Auto при DnsMode = null по обратной миграции означает Split-DNS.
+        Assert.Equal("Сейчас: Quad9 без фильтра (9.9.9.10), раздельный (Split-DNS).", DnsNow.Describe(Quad9, Alive(Engine()), "9.9.9.10"));
+        Assert.Equal("Сейчас: Quad9 без фильтра (9.9.9.10), напрямую.", DnsNow.Describe(Quad9 with { DnsVia = DnsRoute.Direct }, Alive(Engine()), "9.9.9.10"));
         Assert.EndsWith("через туннель.", DnsNow.Describe(Quad9 with { DnsVia = DnsRoute.Tunnel }, Alive(Engine()), "9.9.9.10"));
         Assert.EndsWith("движком, напрямую.", DnsNow.Describe(Quad9, Alive(Engine(NetZapret.Proxy.DnsEngine.ServiceName)), "9.9.9.10"));
     }
@@ -111,5 +113,36 @@ public sealed class DnsNowTests
         Assert.Contains("→ после перезапуска:", pending);
         Assert.Contains("94.140.14.14", pending);
         Assert.Contains("через туннель", pending);
+    }
+
+    [Fact]
+    public void ProxyStrictWithSplitDnsDescribesAndMatchesCompiledTunnelDns()
+    {
+        var strict = new AppSettings
+        {
+            PresetName = "Universal V14 Lite",
+            WarpEnabled = true,
+            DirectDnsServer = "77.88.8.8",
+            TunnelDnsServer = "1.1.1.1",
+        }.With(new NetZapret.Core.Rules.EngineChoice { Desync = false, Tunnel = true, IgnoreExclusions = true })
+         .WithDnsMode(DnsMode.Split);
+
+        var described = DnsNow.Describe(strict, Alive(Engine()), "1.1.1.1");
+        Assert.Contains("Cloudflare (1.1.1.1)", described);
+        Assert.EndsWith("через туннель.", described);
+
+        var liveTunnel = new NetZapret.Proxy.DnsLiveConfig(
+            IsSplit: false,
+            IsTunnel: true,
+            IsRouter: false,
+            IsLocalProxy: false,
+            DirectServer: null,
+            TunnelServer: "1.1.1.1",
+            RemoteServer: "1.1.1.1",
+            RemotePort: null);
+
+        var liveText = DnsNow.DescribeLive(strict, Alive(Engine()), liveTunnel);
+        Assert.Equal("Сейчас: Cloudflare (1.1.1.1), через туннель.", liveText);
+        Assert.DoesNotContain("после перезапуска", liveText);
     }
 }

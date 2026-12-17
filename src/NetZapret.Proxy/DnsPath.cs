@@ -363,7 +363,8 @@ public static class DnsPath
         IReadOnlyList<string>? systemResolvers = null)
     {
         name = name.Trim().TrimEnd('.').ToLowerInvariant();
-        var ruleDns = settings.IgnoreRouteDns ? null : DnsProfiles.NormalizeId(decision?.Rule?.Dns);
+        bool proxyStrict = settings.Mode == OperatingMode.ProxyStrict;
+        var ruleDns = settings.IgnoreRouteDns || proxyStrict ? null : DnsProfiles.NormalizeId(decision?.Rule?.Dns);
 
         if (hosts is not null && hosts.TryGetValue(name, out var pinned) && pinned.Count > 0)
         {
@@ -614,9 +615,12 @@ public static class DnsPath
                     "локальная зона (.lan/.local) блокируется ответом NXDOMAIN");
         }
 
+        bool proxyStrict = settings.Mode == OperatingMode.ProxyStrict && settings.NeedsProxy;
+
         if (settings.UseRouterDns)
         {
-            if (decision?.Mode == RoutingMode.Proxy && settings.NeedsProxy)
+            if ((decision?.Mode == RoutingMode.Proxy || proxyStrict) && settings.NeedsProxy
+                && (!proxyStrict || settings.FakeIpInFullTunnel))
             {
                 return new DnsResolutionInfo(
                     DnsResolutionKind.FakeIp,
@@ -639,8 +643,25 @@ public static class DnsPath
         var directSrv = FormatServerLabel(settings.EffectiveDirectDnsServer);
         var tunnelSrv = FormatServerLabel(settings.EffectiveTunnelDnsServer);
 
-        if (decision?.Mode == RoutingMode.Proxy && settings.NeedsProxy)
+        if ((decision?.Mode == RoutingMode.Proxy || proxyStrict) && settings.NeedsProxy)
         {
+            if (proxyStrict && !settings.FakeIpInFullTunnel)
+            {
+                return settings.EffectiveDnsMode == DnsMode.Direct
+                    ? new DnsResolutionInfo(
+                        DnsResolutionKind.Direct,
+                        "прямой",
+                        $"{directSrv} (прям.)",
+                        $"полный туннель без исключений (FakeIP выкл.): {directSrv} напрямую",
+                        ServerTag: "remote")
+                    : new DnsResolutionInfo(
+                        DnsResolutionKind.Tunnel,
+                        "туннель",
+                        $"{tunnelSrv} (VPN)",
+                        $"полный туннель без исключений (FakeIP выкл.): {tunnelSrv} через VPN",
+                        ServerTag: "remote");
+            }
+
             var realUpstream = settings.EffectiveDnsMode == DnsMode.Direct
                 ? $"{directSrv} (прям.)"
                 : $"{tunnelSrv} (VPN)";
