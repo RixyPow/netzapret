@@ -53,6 +53,22 @@ public sealed class AuditWave4Tests
         });
     }
 
+    [Fact]
+    public void EngineControl_ManualGeneration_ignores_autostart_and_increments_on_manual_action()
+    {
+        Assert.True(EngineControl.IsAutostartCaller("автозапуск при входе"));
+        Assert.True(EngineControl.IsAutostartCaller("Автозапуск при входе: прежние движки"));
+        Assert.False(EngineControl.IsAutostartCaller("«Перезапустить» во всплывающем сообщении"));
+        Assert.False(EngineControl.IsAutostartCaller("кнопка «Запустить» на «Главной»"));
+
+        long before = EngineControl.ManualGeneration;
+        EngineControl.MarkIfManual("автозапуск при входе");
+        Assert.Equal(before, EngineControl.ManualGeneration);
+
+        EngineControl.MarkIfManual("«Перезапустить» во всплывающем сообщении");
+        Assert.Equal(before + 1, EngineControl.ManualGeneration);
+    }
+
     private static void AssertHasCancelButton(Window window)
     {
         var cancelButtons = FindLogicalDescendants<Button>(window).Where(b => b.IsCancel).ToList();

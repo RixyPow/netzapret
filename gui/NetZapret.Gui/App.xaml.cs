@@ -537,16 +537,27 @@ public partial class App : Application
     {
         TimeSpan[] waits = [TimeSpan.Zero, TimeSpan.FromSeconds(20), TimeSpan.FromSeconds(45)];
 
+        long manualBefore = EngineControl.ManualGeneration;
+        bool TakenOverManually() => EngineControl.ManualGeneration != manualBefore;
+
         for (int attempt = 0; attempt < waits.Length; attempt++)
         {
-            if (Exiting)
+            if (Exiting || TakenOverManually())
+            {
+                if (TakenOverManually())
+                    Note("автозапуск: управление движками взято вручную — автозапуск завершён");
                 return;
+            }
 
             if (waits[attempt] > TimeSpan.Zero)
                 await Task.Delay(waits[attempt]).ConfigureAwait(false);
 
-            if (Exiting)
+            if (Exiting || TakenOverManually())
+            {
+                if (TakenOverManually())
+                    Note("автозапуск: управление движками взято вручную — автозапуск завершён");
                 return;
+            }
 
             try
             {
@@ -569,8 +580,12 @@ public partial class App : Application
                 if (state?.IsSupervisorAlive() == true)
                     await EngineControl.StopAsync("автозапуск при входе: прежние движки", CancellationToken.None, unloadDriver: false).ConfigureAwait(false);
 
-                if (Exiting)
+                if (Exiting || TakenOverManually())
+                {
+                    if (TakenOverManually())
+                        Note("автозапуск: управление движками взято вручную — автозапуск завершён");
                     return;
+                }
 
                 // На холодном входе USB Wi-Fi / DHCP поднимаются позже задачи планировщика:
                 // если собрать конфиг гибрида до появления системных DNS, они не попадут
@@ -592,13 +607,21 @@ public partial class App : Application
                     }
                 }
 
-                if (Exiting)
+                if (Exiting || TakenOverManually())
+                {
+                    if (TakenOverManually())
+                        Note("автозапуск: управление движками взято вручную — автозапуск завершён");
                     return;
+                }
 
                 var outcome = await EngineControl.StartAsync("автозапуск при входе", CancellationToken.None).ConfigureAwait(false);
 
-                if (Exiting)
+                if (Exiting || TakenOverManually())
+                {
+                    if (TakenOverManually())
+                        Note("автозапуск: управление движками взято вручную — автозапуск завершён");
                     return;
+                }
 
                 if (!outcome.Ok)
                 {
@@ -606,9 +629,16 @@ public partial class App : Application
                     continue;
                 }
 
-                if (await WaitUntilHealthyAsync().ConfigureAwait(false))
+                var waitResult = await WaitUntilHealthyAsync(manualBefore).ConfigureAwait(false);
+                if (waitResult == AutostartWait.Running)
                 {
                     Note($"автозапуск: движки подняты с попытки {attempt + 1}");
+                    return;
+                }
+
+                if (waitResult == AutostartWait.HandedOver)
+                {
+                    Note("автозапуск: управление движками взято вручную — автозапуск завершён");
                     return;
                 }
 
@@ -617,12 +647,19 @@ public partial class App : Application
             }
             catch (Exception ex)
             {
+                if (Exiting || TakenOverManually())
+                {
+                    if (TakenOverManually())
+                        Note("автозапуск: управление движками взято вручную — автозапуск завершён");
+                    return;
+                }
+
                 Note($"автозапуск, попытка {attempt + 1} из {waits.Length}: "
                     + ex.GetBaseException().Message);
             }
         }
 
-        if (Exiting)
+        if (Exiting || TakenOverManually())
             return;
 
         Note("автозапуск: движки поднять не удалось. Откройте окно и запустите руками.");
@@ -693,31 +730,48 @@ public partial class App : Application
     /// ждать живой подписки — а её может не быть неделями, и всё это время
     /// автозапуск сносил бы исправные движки и поднимал заново.
     /// </remarks>
-    private static async Task<bool> WaitUntilHealthyAsync()
+    private enum AutostartWait
+    {
+        Running,
+        TimedOutOrDead,
+        HandedOver,
+    }
+
+    private static async Task<AutostartWait> WaitUntilHealthyAsync(long manualBefore)
     {
         var until = DateTime.UtcNow + HealthyWithin;
 
         while (DateTime.UtcNow < until)
         {
             if (Exiting)
-                return false;
+                return AutostartWait.TimedOutOrDead;
+
+            if (EngineControl.ManualGeneration != manualBefore)
+                return AutostartWait.HandedOver;
 
             await Task.Delay(TimeSpan.FromSeconds(2)).ConfigureAwait(false);
 
             if (Exiting)
-                return false;
+                return AutostartWait.TimedOutOrDead;
+
+            if (EngineControl.ManualGeneration != manualBefore)
+                return AutostartWait.HandedOver;
 
             var state = State();
 
             if (EngineHealth.Running(state))
-                return true;
+                return AutostartWait.Running;
 
             // Супервизор сдался — ждать больше нечего, его лесенка кончилась.
             if (state is not null && !state.IsSupervisorAlive())
-                return false;
+                return EngineControl.ManualGeneration != manualBefore
+                    ? AutostartWait.HandedOver
+                    : AutostartWait.TimedOutOrDead;
         }
 
-        return false;
+        return EngineControl.ManualGeneration != manualBefore
+            ? AutostartWait.HandedOver
+            : AutostartWait.TimedOutOrDead;
     }
 
     /// <summary>Состояние, оставленное супервизором.</summary>

@@ -59,15 +59,7 @@ public static class SystemResolvers
 
                 foreach (var address in adapter.GetIPProperties().DnsAddresses)
                 {
-                    // Петлевые резолверы заводить в туннель бессмысленно и опасно:
-                    // получилась бы петля через собственный процесс.
-                    if (IPAddress.IsLoopback(address))
-                        continue;
-
-                    // Заглушки Windows для адаптеров без IPv6 DNS (fec0:0:0:ffff::1..3, RFC 3879):
-                    // реально туда запросы не ходят, но без отсева они ломали WaitForAnyAsync
-                    // на холодном старте и вызывали ложный перезапуск через 20 с при TunnelIpv6=Off.
-                    if (IsWindowsSiteLocalDns(address))
+                    if (IsIgnoredResolverAddress(address))
                         continue;
 
                     var cidr = ToPrefix(address);
@@ -83,6 +75,28 @@ public static class SystemResolvers
         }
 
         return result;
+    }
+
+    /// <summary>
+    /// Адреса DNS, которые нельзя заводить в <c>route_address</c> туннеля:
+    /// петля (<c>127.0.0.1</c>/<c>::1</c>), пустые и широковещательные адреса
+    /// (<c>0.0.0.0</c>, <c>::</c>, <c>255.255.255.255</c> — отчёт NZ-1671B9, 16.12),
+    /// а также заглушки Windows без IPv6 DNS (<c>fec0:0:0:ffff::1..3</c>).
+    /// </summary>
+    internal static bool IsIgnoredResolverAddress(IPAddress address)
+    {
+        if (IPAddress.IsLoopback(address))
+            return true;
+
+        var normalized = address.IsIPv4MappedToIPv6 ? address.MapToIPv4() : address;
+        if (normalized.Equals(IPAddress.Any)
+            || normalized.Equals(IPAddress.IPv6Any)
+            || normalized.Equals(IPAddress.Broadcast))
+        {
+            return true;
+        }
+
+        return IsWindowsSiteLocalDns(address);
     }
 
     /// <summary>

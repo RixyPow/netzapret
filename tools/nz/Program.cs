@@ -110,7 +110,8 @@ int Status()
         // выбранному серверу называет надзор.
         var remark = state.Services.First(s => s.Name == "sing-box").Remark;
 
-        var word = NetZapret.Proxy.TunnelStatus.StandingWord(server, automatic, settings.PreferredServer, remark);
+        var word = NetZapret.Proxy.TunnelStatus.StandingWord(
+            server, automatic, NetZapret.Proxy.TunnelStatus.EffectivePreferredExit(settings), remark);
 
         Console.WriteLine();
         Console.WriteLine(server is null

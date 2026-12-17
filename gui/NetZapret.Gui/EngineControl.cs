@@ -41,6 +41,23 @@ internal static class EngineControl
 
     private static int _starting;
     private static int _stopping;
+    private static long _manualGeneration;
+
+    /// <summary>
+    /// Счётчик ручных операций с движками (всё, кроме автозапуска).
+    /// Автозапуск сверяет его и сразу уступает управление, если пользователь сам нажал
+    /// «Запустить», «Перезапустить» или «Остановить» (отчёт NZ-C86DAE, 16.12).
+    /// </summary>
+    public static long ManualGeneration => Volatile.Read(ref _manualGeneration);
+
+    internal static bool IsAutostartCaller(string who) =>
+        who.StartsWith("автозапуск", StringComparison.OrdinalIgnoreCase);
+
+    internal static void MarkIfManual(string who)
+    {
+        if (!IsAutostartCaller(who))
+            Interlocked.Increment(ref _manualGeneration);
+    }
 
     /// <summary>
     /// Движки поднимаются: идёт запуск или перезапуск, либо супервизор жив,
@@ -99,6 +116,7 @@ internal static class EngineControl
     /// </param>
     public static async Task<EngineOutcome> StartAsync(string who, CancellationToken cancellationToken)
     {
+        MarkIfManual(who);
         Journal.Write("движки", $"запуск — {who}");
         Interlocked.Increment(ref _starting);
 
@@ -119,7 +137,7 @@ internal static class EngineControl
 
             // На промежуточных попытках автозапуска (пока сеть ещё поднимается)
             // уведомление не показываем — StartOnLogonAsync сообщит, если сорвутся все попытки.
-            if (!outcome.Ok && !who.StartsWith("автозапуск", StringComparison.OrdinalIgnoreCase))
+            if (!outcome.Ok && !IsAutostartCaller(who))
             {
                 ProblemOffer.Notify(
                     ProblemDetector.FromEngineStartFailure("Не удалось запустить движки", outcome.Message),
@@ -294,6 +312,7 @@ internal static class EngineControl
     public static async Task<string> StopAsync(
         string who, CancellationToken cancellationToken, bool unloadDriver = true)
     {
+        MarkIfManual(who);
         Journal.Write("движки", $"остановка — {who}");
         Interlocked.Increment(ref _stopping);
 
@@ -317,6 +336,7 @@ internal static class EngineControl
 
     public static async Task<EngineOutcome> RestartAsync(string who, CancellationToken cancellationToken)
     {
+        MarkIfManual(who);
         Journal.Write("движки", $"перезапуск — {who}");
         Interlocked.Increment(ref _starting);
 
@@ -324,7 +344,7 @@ internal static class EngineControl
         {
             var outcome = await RestartTurnAsync(who, cancellationToken);
 
-            if (!outcome.Ok && !who.StartsWith("автозапуск", StringComparison.OrdinalIgnoreCase))
+            if (!outcome.Ok && !IsAutostartCaller(who))
             {
                 ProblemOffer.Notify(
                     ProblemDetector.FromEngineStartFailure("Перезапустить движки не вышло", outcome.Message),

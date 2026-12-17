@@ -224,6 +224,31 @@ public static class EngineErrors
                     Permanent: true);
             }
 
+            // Wintun не смог инициализировать виртуальный адаптер за 15 с (ERROR_NOT_READY, 21;
+            // отчёты NZ-6FA90E / NZ-C86DAE, 16.12: воспроизводится даже после перезагрузки при активном ESET).
+            if (ContainsAny(fatal, "device is not ready", "Устройство не готово"))
+            {
+                return new EngineErrorMatch(
+                    "NZ-SB-WINTUN-LOAD",
+                    "sing-box: виртуальный адаптер Wintun не готов к работе (ERROR_NOT_READY)",
+                    "Windows не смогла поднять виртуальный адаптер TUN (Wintun) — часто этому мешает антивирус "
+                        + "или сетевой фильтр (например, ESET / Kaspersky): добавьте папку NetZapret и sing-box.exe "
+                        + "в исключения антивируса и выполните полную перезагрузку компьютера",
+                    Permanent: true);
+            }
+
+            // Таймаут Windows PnP при создании/настройке Wintun (WAIT_TIMEOUT, 258; отчёт NZ-C86DAE, 16.12).
+            // Может быть разовой задержкой PnP — повтор имеет смысл (Permanent: false).
+            if (ContainsAny(fatal, "wait operation timed out", "Превышен таймаут ожидания"))
+            {
+                return new EngineErrorMatch(
+                    "NZ-SB-WINTUN-LOAD",
+                    "sing-box: превышено время ожидания адаптера Wintun (WAIT_TIMEOUT)",
+                    "Windows не успела создать адаптер TUN (Wintun) за отведённое время — проверьте исключения "
+                        + "антивируса и перезапустите движки; если повторяется — перезагрузите компьютер",
+                    Permanent: false);
+            }
+
             if (ContainsAny(fatal, "Access is denied", "blocked from loading", "digital signature",
                 "cannot find the file", "Failed to setup adapter", "The system cannot find"))
             {

@@ -53,6 +53,20 @@ public sealed class AuditBatch2Tests : IDisposable
 
         var missedV4 = SystemResolvers.MissedByConfig(cfgPath, () => ["192.168.1.1/32", "1.1.1.1/32", "fd7d:1234::1/128"]);
         Assert.Equal(["1.1.1.1/32"], missedV4);
+
+        // Нулевые и широковещательные DNS-адреса адаптера (отчёт NZ-1671B9, 16.12)
+        // не должны попадать в route_address TUN и диагностику.
+        Assert.True(SystemResolvers.IsIgnoredResolverAddress(IPAddress.Any));
+        Assert.True(SystemResolvers.IsIgnoredResolverAddress(IPAddress.IPv6Any));
+        Assert.True(SystemResolvers.IsIgnoredResolverAddress(IPAddress.Broadcast));
+        Assert.True(SystemResolvers.IsIgnoredResolverAddress(IPAddress.Parse("::ffff:0.0.0.0")));
+        Assert.True(SystemResolvers.IsIgnoredResolverAddress(IPAddress.Loopback));
+        Assert.True(SystemResolvers.IsIgnoredResolverAddress(IPAddress.IPv6Loopback));
+        Assert.True(SystemResolvers.IsIgnoredResolverAddress(IPAddress.Parse("fec0:0:0:ffff::1")));
+        Assert.False(SystemResolvers.IsIgnoredResolverAddress(IPAddress.Parse("192.168.0.1")));
+        Assert.False(SystemResolvers.IsIgnoredResolverAddress(IPAddress.Parse("8.8.4.4")));
+        Assert.False(SystemResolvers.IsIgnoredResolverAddress(IPAddress.Parse("2001:4860:4860::8888")));
+        Assert.False(SystemResolvers.IsIgnoredResolverAddress(IPAddress.Parse("fe80::8eae:dbff:feb1:6985")));
     }
 
     [Fact]

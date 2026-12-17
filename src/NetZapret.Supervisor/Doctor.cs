@@ -476,14 +476,7 @@ public static class Doctor
                     break;
 
                 case TunnelNameKind.Real:
-                    var cause = missed.Count > 0
-                        ? "Причина — резолвер вне туннеля, строка выше."
-                        : linkLocal.Count > 0
-                            ? $"Возможная причина — резолвер роутера по локальному IPv6 ({string.Join(", ", linkLocal)}): "
-                              + "запросы к такому адресу Windows шлёт прямо в адаптер, мимо туннеля."
-                            : "Частая причина — другая программа, перехватывающая DNS (YogaDNS, Simple DNSCrypt, "
-                              + "AdGuard, другой VPN): закройте её и перезапустите движки. Если всё то же — "
-                              + "ipconfig /flushdns и проверить снова: Windows могла запомнить адрес до запуска движков.";
+                    var cause = FormatRealTunnelNameCause(missed.Count > 0, linkLocal);
 
                     var text = $"{verdict.Name} по правилу «через VPN» получил настоящий адрес "
                         + $"{string.Join(", ", verdict.Real.Take(3))}, а не подставной: DNS этого имени спрашивается "
@@ -505,6 +498,19 @@ public static class Doctor
 
         return lines;
     }
+
+    internal static string FormatRealTunnelNameCause(bool hasMissedResolvers, IReadOnlyList<string> linkLocalResolvers) =>
+        hasMissedResolvers
+            ? "Причина — резолвер вне туннеля, строка выше."
+            : linkLocalResolvers.Count > 0
+                ? $"Возможная причина — резолвер роутера по локальному IPv6 ({string.Join(", ", linkLocalResolvers)}): "
+                  + "запросы к такому адресу Windows шлёт прямо в адаптер, мимо туннеля. "
+                  + "Также на Windows 11 запросы могут уходить мимо 53 порта через встроенный DoH "
+                  + "(«Шифрование DNS» у адаптера для 8.8.8.8 / 1.1.1.1) или сторонний VPN/DNS-клиент (Cloudflare WARP, YogaDNS)."
+                : "Частая причина — встроенный DoH в Windows 11 (проверьте «Шифрование DNS» у адаптера) или "
+                  + "другая программа, перехватывающая DNS (YogaDNS, Simple DNSCrypt, AdGuard, другой VPN): "
+                  + "отключите их и перезапустите движки. Если всё то же — ipconfig /flushdns и проверить снова: "
+                  + "Windows могла запомнить адрес до запуска движков.";
 
     /// <summary>
     /// Проверяет, есть ли в собранном <c>singbox.json</c> хотя бы один VPN-выход (отчёт NZ-7C5F6D, 14.12):
@@ -779,7 +785,7 @@ public static class Doctor
             ? Ok($"Конфиг собран {File.GetLastWriteTime(path):dd.MM.yyyy} в {File.GetLastWriteTime(path):HH:mm}: {path}")
             : Warn($"{path} не собран — соберётся при первом запуске движков."));
 
-        lines.Add(settings.PreferredServer is { } server
+        lines.Add(TunnelStatus.EffectivePreferredExit(settings) is { } server
             ? Ok($"Сервер выбран: {server}.")
             : Ok("Сервер подбирается по задержке."));
 

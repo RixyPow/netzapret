@@ -78,6 +78,13 @@ public static class TunnelStatus
         };
 
     /// <summary>
+    /// Действующий выбранный выход из настроек с учётом WARP: при включённом WARP
+    /// подписки стоят на паузе, и выбранный в подписке сервер не применяется (отчёт NZ-C6AA86, 16.12).
+    /// </summary>
+    public static string? EffectivePreferredExit(AppSettings settings) =>
+        Warp.PreferredExit(settings);
+
+    /// <summary>
     /// Строка «Сервер» на «Главной»: имя выхода, а при автоподборе — «(авто)» следом.
     /// </summary>
     /// <remarks>

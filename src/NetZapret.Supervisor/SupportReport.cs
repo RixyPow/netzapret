@@ -636,7 +636,7 @@ public static class SupportReport
 
                     return server is null
                         ? "движок не ответил"
-                        : $"{server} ({TunnelStatus.StandingWord(server, automatic, settings.PreferredServer, remark)})";
+                        : $"{server} ({TunnelStatus.StandingWord(server, automatic, TunnelStatus.EffectivePreferredExit(settings), remark)})";
                 });
 
                 text.AppendLine($"Выход сейчас: {exit.Trim()}");

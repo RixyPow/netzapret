@@ -315,6 +315,40 @@ public sealed class ProblemDetectorTests
         var privScan = EngineErrors.ScanReport(null, null, [("sing-box.log", privFatal)]);
         Assert.Single(privScan, f => f.Code == "NZ-SB-WINTUN-LOAD");
 
+        // ERROR_NOT_READY и WAIT_TIMEOUT при создании Wintun (отчёты NZ-6FA90E / NZ-C86DAE, 16.12).
+        const string notReadyFatal = "FATAL[0015] start service: start inbound: start inbound/tun[tun-in]: "
+            + "configure tun interface: The device is not ready for use.";
+        var notReady = EngineErrors.DiagnoseSingBox(1, notReadyFatal);
+        Assert.NotNull(notReady);
+        Assert.Equal("NZ-SB-WINTUN-LOAD", notReady.Code);
+        Assert.True(notReady.Permanent);
+        Assert.Contains("ESET", notReady.Advice);
+
+        var notReadyRu = EngineErrors.DiagnoseSingBox(1, "configure tun interface: Устройство не готово.");
+        Assert.NotNull(notReadyRu);
+        Assert.Equal("NZ-SB-WINTUN-LOAD", notReadyRu.Code);
+        Assert.True(notReadyRu.Permanent);
+
+        const string waitTimeoutFatal = "FATAL[0015] start service: start inbound: start inbound/tun[tun-in]: "
+            + "configure tun interface: The wait operation timed out.";
+        var waitTimeout = EngineErrors.DiagnoseSingBox(1, waitTimeoutFatal);
+        Assert.NotNull(waitTimeout);
+        Assert.Equal("NZ-SB-WINTUN-LOAD", waitTimeout.Code);
+        Assert.False(waitTimeout.Permanent);
+
+        var notReadyScan = EngineErrors.ScanReport(null, null, [("sing-box.log", notReadyFatal + "\n" + waitTimeoutFatal)]);
+        var notReadyFinding = Assert.Single(notReadyScan, f => f.Code == "NZ-SB-WINTUN-LOAD");
+        Assert.Equal(2, notReadyFinding.Count);
+
+        // Подсказка Doctor про реальный адрес вместо подставного упоминает встроенный DoH Windows 11 (NZ-C6AA86).
+        var causeWithLinkLocal = Doctor.FormatRealTunnelNameCause(hasMissedResolvers: false, ["fe80::1/128"]);
+        Assert.Contains("fe80::1/128", causeWithLinkLocal);
+        Assert.Contains("встроенный DoH", causeWithLinkLocal);
+
+        var causeGeneral = Doctor.FormatRealTunnelNameCause(hasMissedResolvers: false, []);
+        Assert.Contains("встроенный DoH", causeGeneral);
+        Assert.Contains("YogaDNS", causeGeneral);
+
         var faultedState = State(new ServiceState
         {
             Name = NetZapret.Proxy.DnsEngine.ServiceName,

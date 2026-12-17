@@ -305,4 +305,29 @@ public sealed class TunnelStatusTests
             File.Delete(configPath);
         }
     }
+
+    /// <summary>
+    /// При включённом WARP подписки на паузе — summary.txt, Doctor и nz status не должны
+    /// показывать старый PreferredServer подписки с «применится при запуске движков» (NZ-C6AA86, 16.12).
+    /// </summary>
+    [Fact]
+    public void EffectivePreferredExit_uses_warp_when_warp_is_enabled()
+    {
+        var warpSettings = new NetZapret.Core.AppSettings
+        {
+            WarpEnabled = true,
+            PreferredServer = "🇫🇮 Финляндия",
+        };
+
+        var preferred = TunnelStatus.EffectivePreferredExit(warpSettings);
+        Assert.Equal(NetZapret.Subscriptions.Warp.MasqueTag, preferred);
+        Assert.Equal("закреплён", TunnelStatus.StandingWord(NetZapret.Subscriptions.Warp.MasqueTag, false, preferred, null));
+
+        var subSettings = new NetZapret.Core.AppSettings
+        {
+            WarpEnabled = false,
+            PreferredServer = "🇫🇮 Финляндия",
+        };
+        Assert.Equal("🇫🇮 Финляндия", TunnelStatus.EffectivePreferredExit(subSettings));
+    }
 }
