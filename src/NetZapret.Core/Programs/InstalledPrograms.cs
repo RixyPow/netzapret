@@ -702,7 +702,7 @@ public static class InstalledPrograms
             try
             {
                 var linkName = Path.GetFileNameWithoutExtension(lnk);
-                if (IsJunkLinkName(linkName))
+                if (string.IsNullOrWhiteSpace(linkName) || IsJunkLinkName(linkName))
                     continue;
 
                 var target = ResolveShortcutTarget(lnk);

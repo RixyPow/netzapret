@@ -35,14 +35,34 @@ public static class RunningPrograms
             if (process.Id is 0 or 4)
                 continue;
 
-            if (PathOf(process.Id) is { } path && !found.ContainsKey(path))
-                found[path] = new RunningProgram(System.IO.Path.GetFileName(path), path);
+            if (TryCreate(PathOf(process.Id)) is { } program && !found.ContainsKey(program.Path))
+                found[program.Path] = program;
         }
 
         return found.Values
             .OrderBy(p => p.Name, StringComparer.OrdinalIgnoreCase)
             .ThenBy(p => p.Path, StringComparer.OrdinalIgnoreCase)
             .ToList();
+    }
+
+    /// <summary>
+    /// Преобразует путь запущенного процесса в запись для выбора в «Маршрутах».
+    /// </summary>
+    /// <remarks>
+    /// В Windows процесс может быть запущен из файла без расширения <c>.exe</c>
+    /// (например, служебный агент <c>hosted-compute-agent</c> или временная копия
+    /// <c>provjobd.exe2232627891</c>, пойманные на раннере GitHub Actions 17.12).
+    /// Правила программ (<see cref="Rules.ProgramRoutes.Normalize"/>) принимают
+    /// только имена <c>*.exe</c>, поэтому такие процессы сразу отсеиваются —
+    /// выбрать их в маршрут всё равно нельзя.
+    /// </remarks>
+    internal static RunningProgram? TryCreate(string? path)
+    {
+        if (string.IsNullOrWhiteSpace(path))
+            return null;
+
+        var name = Rules.ProgramRoutes.Normalize(path);
+        return name is null ? null : new RunningProgram(name, path);
     }
 
     /// <summary>

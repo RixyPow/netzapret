@@ -28,6 +28,31 @@ public sealed class RunningProgramsTests
     }
 
     [Theory]
+    [InlineData(@"C:\Apps\Discord\Discord.exe", "Discord.exe")]
+    [InlineData(@"C:\Windows\System32\NOTEPAD.EXE", "NOTEPAD.EXE")]
+    [InlineData(@"C:\ProgramData\GitHub\HostedComputeAgent\hosted-compute-agent", null)]
+    [InlineData(@"C:\Users\RUNNER~1\AppData\Local\Temp\provjobd.exe2232627891", null)]
+    [InlineData(@"C:\Windows\System32\mode.com", null)]
+    [InlineData(@"C:\Apps\.exe", null)]
+    [InlineData("", null)]
+    [InlineData(null, null)]
+    public void TryCreate_keeps_only_routable_exe_processes(string? path, string? expectedName)
+    {
+        var program = RunningPrograms.TryCreate(path);
+
+        if (expectedName is null)
+        {
+            Assert.Null(program);
+        }
+        else
+        {
+            Assert.NotNull(program);
+            Assert.Equal(expectedName, program!.Name);
+            Assert.Equal(path, program.Path);
+        }
+    }
+
+    [Theory]
     [InlineData("diablo", true)]          // по имени, без учёта регистра
     [InlineData("Battle.net", true)]      // по пути
     [InlineData("", true)]                // пусто — подходит всё
