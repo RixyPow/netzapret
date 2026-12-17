@@ -789,7 +789,10 @@ public partial class DnsView : UserControl
         PinWatch PinWatch,
         IReadOnlyDictionary<string, ResolverVerdict> Verdicts,
         IReadOnlyList<ResolverRow> Rows,
-        IReadOnlyList<(ResolverGroup Group, IReadOnlyList<ResolverRow> Rows)> Plan);
+        IReadOnlyList<(ResolverGroup Group, IReadOnlyList<ResolverRow> Rows)> Plan,
+        int RouteDnsCount);
+
+    private int _routeDnsCount;
 
     private void Reload(bool clearStatus = true)
     {
@@ -959,7 +962,8 @@ public partial class DnsView : UserControl
             })
             .ToList();
 
-        return new DnsSnapshot(settings, all, systemResolvers, systemError, browserBypasses, pinWatch, verdicts, rows, plan);
+        int routeDnsCount = CountCustomRouteDnsRules();
+        return new DnsSnapshot(settings, all, systemResolvers, systemError, browserBypasses, pinWatch, verdicts, rows, plan, routeDnsCount);
     }
 
     private void ApplySnapshot(DnsSnapshot snapshot, bool clearStatus)
@@ -967,6 +971,7 @@ public partial class DnsView : UserControl
         _allProviders = snapshot.AllProviders;
         _systemResolvers = snapshot.SystemResolvers ?? [];
         _verdicts = snapshot.Verdicts;
+        _routeDnsCount = snapshot.RouteDnsCount;
 
         ShowChosen(snapshot.Settings, snapshot.AllProviders, _systemResolvers);
         ShowSystem(snapshot.SystemResolvers, snapshot.SystemError);
@@ -1391,10 +1396,9 @@ public partial class DnsView : UserControl
         LocalZonesRouterSwitch.IsChecked = settings.UseRouterForLocalZones;
         LocalZonesRouterSwitch.IsEnabled = !customUpstream;
 
-        int routeDnsCount = CountCustomRouteDnsRules();
         IgnoreRouteDnsSwitch.IsChecked = settings.IgnoreRouteDns;
         IgnoreRouteDnsSwitch.IsEnabled = !customUpstream;
-        RouteDnsCountWord.Text = $"(правил: {routeDnsCount})";
+        RouteDnsCountWord.Text = $"(правил: {_routeDnsCount})";
 
         PlaintextTcpFallbackSwitch.IsChecked = settings.AllowPlaintextTcpFallback;
         PlaintextTcpFallbackSwitch.IsEnabled = !customUpstream;

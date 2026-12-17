@@ -2552,10 +2552,27 @@ public partial class CheckView : UserControl
 
     private void OnWikiBasics(object sender, RoutedEventArgs e) => ShellOpen.Open(About.WikiBasics);
 
+    private sealed record PanelDnsSnapshot(
+        DateTime CapturedUtc,
+        AppSettings Settings,
+        IReadOnlyDictionary<string, List<System.Net.IPAddress>>? Hosts,
+        System.Text.Json.Nodes.JsonNode? EngineConfig,
+        bool EngineAnswersDns,
+        IReadOnlyList<string> SystemResolvers);
+
+    private static volatile PanelDnsSnapshot? _panelDnsSnapshot;
+    private int _panelDnsGen;
+
     /// <summary>Панель: выбранное имя целиком, а без выбора — итог прогона.</summary>
     internal void ShowPanel(CheckRow? row)
     {
-        var dnsInfo = row is null ? null : AnalyzeDnsFor(row.Host);
+        int gen = ++_panelDnsGen;
+
+        // Если свежий снимок уже в памяти (< 5 с) — считаем DNS мгновенно без I/O на потоке окна;
+        // иначе сначала рисуем панель, а singbox.json / hosts / адаптеры читаем в фоне.
+        var cached = _panelDnsSnapshot;
+        bool fresh = cached is not null && (DateTime.UtcNow - cached.CapturedUtc) < TimeSpan.FromSeconds(5);
+        var dnsInfo = row is not null && fresh ? AnalyzeDnsWithSnapshot(row.Host, cached!, _engine) : null;
 
         SummaryPane.Visibility = row is null ? Visibility.Visible : Visibility.Collapsed;
         DetailPane.Visibility = row is null ? Visibility.Collapsed : Visibility.Visible;
@@ -2567,6 +2584,62 @@ public partial class CheckView : UserControl
 
         PanelScroll.ScrollToTop();
         Recount();
+
+        if (row is not null && !fresh)
+            _ = RefreshPanelDnsAsync(row, gen);
+    }
+
+    private async Task RefreshPanelDnsAsync(CheckRow row, int gen)
+    {
+        DnsResolutionInfo? dnsInfo;
+        try
+        {
+            var settings = _settings;
+            var engine = _engine;
+            dnsInfo = await Task.Run(() =>
+            {
+                var snap = CapturePanelDnsSnapshot(settings);
+                _panelDnsSnapshot = snap;
+                return AnalyzeDnsWithSnapshot(row.Host, snap, engine);
+            });
+        }
+        catch (Exception)
+        {
+            return;
+        }
+
+        if (!IsLoaded || gen != _panelDnsGen || !ReferenceEquals(_selected, row))
+            return;
+
+        if (DetailPane.Children.OfType<StageChain>().FirstOrDefault() is { } chain)
+            chain.DnsInfo = dnsInfo;
+        Details.ItemsSource = DetailsOf(row, dnsInfo);
+    }
+
+    private static PanelDnsSnapshot CapturePanelDnsSnapshot(AppSettings? settings)
+    {
+        var effectiveSettings = settings ?? AppSettings.Load(AppSettings.DefaultPath);
+        var hosts = ReadHosts();
+        var engineConfig = RouteWhy.EngineConfig();
+        bool engineAnswersDns = SupervisorState.Load(SupervisorState.DefaultPath)?.EngineAnswersDns() == true;
+        var sysResolvers = SystemResolvers.Discover();
+        return new PanelDnsSnapshot(DateTime.UtcNow, effectiveSettings, hosts, engineConfig, engineAnswersDns, sysResolvers);
+    }
+
+    private static DnsResolutionInfo? AnalyzeDnsWithSnapshot(string host, PanelDnsSnapshot snap, RuleEngine? engine)
+    {
+        if (string.IsNullOrWhiteSpace(host))
+            return null;
+
+        try
+        {
+            var decision = engine?.Evaluate(ConnectionEvent.Describe(host));
+            return DnsPath.Analyze(host, snap.Settings, decision, snap.Hosts, snap.EngineConfig, snap.EngineAnswersDns, snap.SystemResolvers);
+        }
+        catch (Exception)
+        {
+            return null;
+        }
     }
 
     internal static DnsResolutionInfo? AnalyzeDnsFor(string host, AppSettings? settings = null, RuleEngine? engine = null)
@@ -2576,15 +2649,8 @@ public partial class CheckView : UserControl
 
         try
         {
-            var effectiveSettings = settings ?? _settings ?? AppSettings.Load(AppSettings.DefaultPath);
-            var effectiveEngine = engine ?? _engine;
-            var decision = effectiveEngine?.Evaluate(ConnectionEvent.Describe(host));
-            var hosts = ReadHosts();
-            var engineConfig = RouteWhy.EngineConfig();
-            bool engineAnswersDns = SupervisorState.Load(SupervisorState.DefaultPath)?.EngineAnswersDns() == true;
-            var sysResolvers = SystemResolvers.Discover();
-
-            return DnsPath.Analyze(host, effectiveSettings, decision, hosts, engineConfig, engineAnswersDns, sysResolvers);
+            var snap = CapturePanelDnsSnapshot(settings ?? _settings);
+            return AnalyzeDnsWithSnapshot(host, snap, engine ?? _engine);
         }
         catch (Exception)
         {

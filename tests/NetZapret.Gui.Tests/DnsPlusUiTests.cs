@@ -10,6 +10,7 @@ using NetZapret.Core.Rules;
 using NetZapret.Gui;
 using NetZapret.Gui.Views;
 using NetZapret.Proxy;
+using NetZapret.Supervisor;
 using Xunit;
 
 namespace NetZapret.Gui.Tests;
@@ -686,6 +687,34 @@ public sealed class DnsPlusUiTests
             var ignoredCtx = WatchDnsContext.Build(settings with { IgnoreRouteDns = true }, rules);
             var ignoredRow = WatchView.BuildRow(appConn, ignoredCtx);
             Assert.DoesNotContain(" · DNS: ", ignoredRow.RuleName);
+
+            // Inline direct:<ip> регистрируется как собственный DoH-апстрим движка,
+            // а при наличии RuleEngine более раннее правило без dns: затеняет нижнее правило с dns:.
+            var customRules = UserRulesFile.Empty();
+            customRules.Set(MatchKind.Domain, "api.example.org", RoutingMode.Direct);
+            customRules.Set(MatchKind.Domain, "*.example.org", RoutingMode.Direct, dns: "direct:94.140.15.16");
+
+            var engine = RuleSetLoader.Load("""
+                mode: selective
+                rules:
+                  - match: domain
+                    value: "api.example.org"
+                    mode: direct
+                  - match: domain
+                    value: "*.example.org"
+                    mode: direct
+                    dns: "direct:94.140.15.16"
+                default:
+                  mode: direct
+                """);
+
+            var engineCtx = WatchDnsContext.Build(settings, customRules, engine: engine);
+            Assert.True(engineCtx.TryDescribeEngineDns("sing-box.exe", "94.140.15.16", 443, out var adgDesc));
+            Assert.Contains("94.140.15.16", adgDesc);
+            Assert.False(engineCtx.TryDescribeRuleDns("api.example.org", out _, out _));
+            Assert.True(engineCtx.TryDescribeRuleDns("www.example.org", out var wwwCompact, out var wwwFull));
+            Assert.Contains("AdGuard", wwwCompact, StringComparison.OrdinalIgnoreCase);
+            Assert.Contains("94.140.15.16", wwwFull);
         });
     }
 
