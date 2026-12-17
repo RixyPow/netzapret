@@ -126,6 +126,15 @@ internal static class SiteFix
 
         var rule = SiteFixer.RuleValue(result.Host);
 
+        if (result.Applied is not null && result.Dns is { Length: > 0 })
+        {
+            fix.Outcome(FixProgress.Glyphs.Ok, "Accent",
+                $"Записан DNS «{result.DnsLabel ?? result.Dns}» для {rule}",
+                "С этим резолвером сайт открывается без смены пути. Заработает после перезапуска движков.",
+                Reveal);
+            return;
+        }
+
         switch (result.Applied)
         {
             case RoutingMode.Direct:

@@ -242,6 +242,7 @@ public partial class FixProgress : UserControl
         RouteTry.Recipes => "Рецепты десинка",
         RouteTry.Vpn => "Через VPN",
         RouteTry.Around => "Мимо десинка",
+        RouteTry.Dns => step.Path.StartsWith("DNS ", StringComparison.Ordinal) ? step.Path : "Другие DNS-резолверы",
         RouteTry.CloudflareSpare => step.Path.StartsWith("запасной", StringComparison.Ordinal)
             ? "Запасной адрес Cloudflare " + step.Path[(step.Path.LastIndexOf(' ') + 1)..]
             : "Пин в hosts",

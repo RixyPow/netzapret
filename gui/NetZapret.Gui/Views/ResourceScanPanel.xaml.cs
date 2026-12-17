@@ -338,7 +338,9 @@ public partial class ResourceScanPanel : UserControl
             row.CanFix = false;
             row.ActionShown = Visibility.Collapsed;
             SetTone(row, "Accent", "Accent");
-            row.Status = applied switch
+            row.Status = result.Dns is { Length: > 0 }
+                ? $"Записан DNS «{result.DnsLabel ?? result.Dns}»" + suffix
+                : applied switch
             {
                 RoutingMode.Direct => "Записан маршрут «напрямую»" + suffix,
                 RoutingMode.Desync => result.Recipe is { } r

@@ -53,6 +53,11 @@ public enum RouteTry
     TgProxy,
 
     /// <summary>
+    /// Другой DNS-резолвер (точечный <c>dns:</c> для маршрута): другой узел CDN, обход заглушки, фильтра или подмены.
+    /// </summary>
+    Dns,
+
+    /// <summary>
     /// Мимо десинка — с портов пробы, которые основной winws2 не перехватывает.
     /// </summary>
     /// <remarks>Не шаг плана: так подбор узнаёт, не закрыл ли имя сам десинк (<see cref="SiteFixer"/>).</remarks>
@@ -115,6 +120,7 @@ public sealed record RoutePlan(IReadOnlyList<RoutePlanStep> Steps, string? Advic
     /// <param name="cloudflare">Имя на адресе Cloudflare (<see cref="CloudflareNet"/>): есть запасные адреса.</param>
     /// <param name="servicePin">У имени есть пин сервиса (<see cref="RouteTry.ServicePin"/>).</param>
     /// <param name="relay">Имя можно прибить к посреднику (<see cref="RouteTry.RelayPin"/>): не подсеть.</param>
+    /// <param name="dns">Пробовать ли другие DNS-резолверы (<see cref="RouteTry.Dns"/>), где смена DNS может починить доступ.</param>
     public static RoutePlan For(
         TargetReport report,
         RoutingMode route,
@@ -122,10 +128,17 @@ public sealed record RoutePlan(IReadOnlyList<RoutePlanStep> Steps, string? Advic
         bool tunnel,
         bool cloudflare = false,
         bool servicePin = false,
-        bool relay = false)
+        bool relay = false,
+        bool dns = false)
     {
         var steps = new List<RoutePlanStep>();
         bool vpn = tunnel && route != RoutingMode.Proxy;
+
+        void Dns(string why)
+        {
+            if (dns && route != RoutingMode.Proxy)
+                steps.Add(new(RouteTry.Dns, [], why));
+        }
 
         // Пины — дешевле VPN (ни трафика подписки, ни выхода в чужой стране) и
         // встают перед ним. Пину сервиса нужен десинк: его имена чинит рецепт.
@@ -179,17 +192,19 @@ public sealed record RoutePlan(IReadOnlyList<RoutePlanStep> Steps, string? Advic
                         report.Kind == BlockKind.TlsWhiteOnly ? "подделка разрешённого имени" : "рецепт на рукопожатие"));
                 }
 
+                Dns("десинк не помог — проверить, не даёт ли другой DNS узел CDN в чистой подсети");
                 Service("у сервиса есть узлы, которые не режут, — с десинком поверх");
                 Relay("посредник везёт имя мимо провайдера");
                 Vpn("десинк не помог");
                 return new(steps, null);
 
             case BlockKind.TlsByAddress or BlockKind.Full or BlockKind.HttpsPort:
+                Dns("режут адрес или мёртвый узел CDN — проверить, не даёт ли другой DNS рабочий узел");
                 Spare("режут адрес, а сайт на Cloudflare — он отвечает и на запасном");
                 Service("режут адрес — у сервиса есть другие узлы");
                 Relay("режут адрес — посредник ходит к сервису сам");
                 Vpn("режут адрес — десинку тут нечего прятать");
-                return new(steps, "Без VPN — только другой адрес того же сервиса, если он на CDN вроде Cloudflare: "
+                return new(steps, "Без VPN — только другой DNS или другой адрес того же сервиса, если он на CDN вроде Cloudflare: "
                     + "подстановкой адреса.");
 
             // Режут длину приветствия, а не имя: десинк пресета, разбивающий
@@ -199,6 +214,7 @@ public sealed record RoutePlan(IReadOnlyList<RoutePlanStep> Steps, string? Advic
                 if (desync && route == RoutingMode.Direct)
                     steps.Add(new(RouteTry.Preset, [], "десинк пресета"));
 
+                Dns("проверить, не даёт ли другой DNS узел без обрезки длинного приветствия");
                 Spare("на ntc.party 8.6.112.x и 8.47.69.x этот блок не трогал");
                 Relay("посредник получает приветствие уже за границей");
                 Vpn("короткое приветствие проходит, браузерное — нет");
@@ -208,12 +224,14 @@ public sealed record RoutePlan(IReadOnlyList<RoutePlanStep> Steps, string? Advic
             // Нейросеть без пина: сперва пин — он дешевле VPN (решение владельца 05.11).
             // Подбор пина — своё окно, сам «Сайт не открывается?» его не ставит.
             case BlockKind.GeoBlock when report.PinFirst:
+                Dns("проверить, не открывается ли сайт на узле CDN от другого DNS");
                 Relay("сайт отказывает по стране — посредник отвечает из-за границы, VPN не нужен");
                 Vpn("сайт отказывает по стране, а пина у имени нет — без пина нужен выход в другой стране");
                 return new(steps, "Сначала пин на посредника: «Маршруты» → путь маршрута → «Пин посредника» — посредник отвечает "
                     + "из-за границы, VPN не нужен. Не нашёлся рабочий — VPN.");
 
             case BlockKind.GeoBlock:
+                Dns("проверить, не открывается ли сайт на узле CDN от другого DNS");
                 Relay("сайт отказывает по стране — посредник отвечает из-за границы");
                 Vpn("сайт отказывает по стране — нужен выход в другой стране");
                 return new(steps, "Без VPN — посредник: пин из каталога на вкладке «Файл hosts» или Zapret DNS "
@@ -223,10 +241,18 @@ public sealed record RoutePlan(IReadOnlyList<RoutePlanStep> Steps, string? Advic
             // но сюда приходят с «не открывается» в браузере — значит отказ
             // и там. Выход в другой стране проверяется замером, как и везде.
             case BlockKind.Forbidden:
+                Dns("проверить, не открывается ли сайт на узле CDN от другого DNS");
                 Relay("сайт отказал, причину не назвал — проверить посредником из-за границы");
                 Vpn("сайт отказал, причину не назвал — проверить выходом в другой стране");
                 return new(steps, "Связь исправна, отказал сам сайт. В браузере открывается — "
                     + "отказали только проверке, чинить нечего.");
+
+            // Заглушка 127.0.0.1 / 0.0.0.0: например, гео-отказ CDN по ECS (image.tmdb.org у Google
+            // против рабочего IP у Cloudflare) или фильтрующий DNS (AdGuard / Quad9-filter).
+            case BlockKind.Sinkhole when dns:
+                Dns("резолвер отдаёт заглушку — другой DNS без ECS или фильтра может дать рабочий адрес");
+                Vpn("если все резолверы отдают заглушку — через VPN имя разрешает выход");
+                return new(steps, $"Без VPN — {report.Remedy()}.");
 
             // Резолвер движка даёт нерабочий адрес. Лучшее лекарство — другой
             // резолвер (его ищет подбор, SiteFixer), а маршрутом помогает VPN:
@@ -235,6 +261,7 @@ public sealed record RoutePlan(IReadOnlyList<RoutePlanStep> Steps, string? Advic
             // картинки Steam на Akamai). Пин в hosts так не обойти — его подбор
             // отсекает раньше.
             case BlockKind.Dns:
+                Dns("резолвер не находит имя или даёт мёртвый адрес — проверить другие DNS");
                 Vpn("резолвер даёт нерабочий адрес — через VPN имя разрешает выход");
                 return new(steps, $"Без VPN — {report.Remedy()}.");
 

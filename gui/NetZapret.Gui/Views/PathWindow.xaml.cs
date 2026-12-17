@@ -772,6 +772,7 @@ public partial class PathWindow : Window
                 + (result.Found is { } found
                     ? $" → отмечен путь {(result.Special != RouteSpecial.None ? RouteSpecials.Describe(result.Special, result.PinSource) : found.ToString())}"
                       + (result.RecipeId is { } id ? $", рецепт {id}" : string.Empty)
+                      + (result.Dns is { Length: > 0 } dns ? $", dns {dns}" : string.Empty)
                     : " → путь не найден"));
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested)
@@ -938,6 +939,16 @@ public partial class PathWindow : Window
             Fix.Outcome(FixProgress.Glyphs.Ok, "Accent", $"Открывается через посредника {result.PinSource}",
                 "Отмечено ниже — пин встанет в hosts по «Готово», действует сразу.");
             Rebuild();
+            return;
+        }
+
+        if (result.Dns is { Length: > 0 } pickedDns && result.Found is not null && DnsRuleRow.Visibility == Visibility.Visible)
+        {
+            ApplyPickedDns(pickedDns);
+            Fix.Outcome(FixProgress.Glyphs.Ok, "Accent",
+                $"Открывается с DNS «{result.DnsLabel ?? pickedDns}»", apply);
+            Rebuild();
+            KeepOnScreen();
             return;
         }
 
@@ -1139,6 +1150,40 @@ public partial class PathWindow : Window
         DnsRuleSummary.SetResourceReference(
             TextBlock.ForegroundProperty,
             _selectedDnsMode == DnsModeDefaultTag ? "Muted" : "Accent");
+    }
+
+    /// <summary>Выставляет в блоке DNS окна найденный автоподбором резолвер и раскрывает спойлер.</summary>
+    internal void ApplyPickedDns(string dns)
+    {
+        var normalized = DnsProfiles.NormalizeId(dns);
+        if (normalized is null)
+            return;
+
+        SelectedDns = normalized;
+
+        if (normalized is DnsProfiles.Direct or DnsProfiles.Tunnel or DnsProfiles.Router)
+        {
+            _selectedDnsMode = normalized;
+        }
+        else if (DnsProfiles.TryParseCustom(normalized, out var customServer, out var customViaTunnel))
+        {
+            _selectedDnsMode = DnsModeCustomTag;
+            _customResolverAddress = CanonicalResolverAddress(customServer);
+            _customViaTunnel = customViaTunnel;
+        }
+        else
+        {
+            _selectedDnsMode = DnsModeCustomTag;
+            _customResolverAddress = CanonicalResolverAddress(normalized);
+            _customViaTunnel = false;
+        }
+
+        _fillingDns = true;
+        SelectDnsModeItem(_selectedDnsMode);
+        DnsRuleExpander.IsExpanded = true;
+        _fillingDns = false;
+
+        ApplyDnsUi(preserveSelectedDns: true);
     }
 
     private void OnDnsExpanderToggled(object sender, RoutedEventArgs e)

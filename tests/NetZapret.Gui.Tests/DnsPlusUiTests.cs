@@ -998,6 +998,54 @@ public sealed class DnsPlusUiTests
         });
     }
 
+    [Fact]
+    public void PathWindow_ApplyPickedDns_selects_resolver_and_expands_dns_spoiler()
+    {
+        Sta.Run(() =>
+        {
+            var settings = new AppSettings
+            {
+                PresetName = "Universal V14 Lite",
+                SubscriptionUrl = "https://panel.example/sub",
+                DirectDnsServer = "77.88.8.8",
+                TunnelDnsServer = "1.1.1.1",
+            }.With(new EngineChoice { Desync = true, Tunnel = true }).WithDnsMode(DnsMode.Split);
+
+            var window = new PathWindow(
+                title: "TMDB",
+                current: PathPick.Direct,
+                pool: null,
+                defaultLabel: null,
+                canRecipe: true,
+                desyncNote: string.Empty,
+                pools: null,
+                dns: null,
+                dnsSettings: settings,
+                defaultRouteMode: RoutingMode.Direct,
+                routerAddress: "192.168.31.1");
+
+            var expander = (Expander)window.FindName("DnsRuleExpander");
+            var customRow = (Grid)window.FindName("DnsCustomRow");
+            var modeChoice = (ComboBox)window.FindName("DnsRuleChoice");
+            var directRadio = (RadioButton)window.FindName("DnsCustomDirectRadio");
+
+            Assert.False(expander.IsExpanded);
+
+            window.ApplyPickedDns("direct:1.1.1.1");
+            Assert.True(expander.IsExpanded);
+            Assert.Equal("direct:1.1.1.1", window.SelectedDns);
+            Assert.Equal("custom", ((ComboBoxItem)modeChoice.SelectedItem).Tag as string);
+            Assert.Equal(Visibility.Visible, customRow.Visibility);
+            Assert.True(directRadio.IsChecked);
+
+            window.ApplyPickedDns(DnsProfiles.Tunnel);
+            Assert.True(expander.IsExpanded);
+            Assert.Equal(DnsProfiles.Tunnel, window.SelectedDns);
+            Assert.Equal(DnsProfiles.Tunnel, ((ComboBoxItem)modeChoice.SelectedItem).Tag as string);
+            Assert.Equal(Visibility.Collapsed, customRow.Visibility);
+        });
+    }
+
     private sealed class DummyPresentationSource : PresentationSource
     {
         public override Visual? RootVisual { get; set; }
