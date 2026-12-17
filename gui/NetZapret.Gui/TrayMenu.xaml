@@ -3,6 +3,7 @@
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         Title="NetZapret" WindowStyle="None" ResizeMode="NoResize" AllowsTransparency="True" Background="Transparent"
         ShowInTaskbar="False" Topmost="True" SizeToContent="WidthAndHeight"
+        UseLayoutRounding="True"
         ShowActivated="True" Deactivated="OnDeactivated" KeyDown="OnKeyDown"
 >
 
@@ -19,8 +20,10 @@
         под карточками окна (Themes.RenderLayer). Подробности — TrayMenu.Blurred.
     -->
     <Window.Resources>
-        <!-- Строка выхода: плоская, подсветка при наведении, как пункт меню. -->
+        <!-- Строка выхода и пункта мода: плоская, подсветка при наведении, как пункт меню. -->
         <Style x:Key="MenuRow" TargetType="Button">
+            <Setter Property="FontFamily" Value="{DynamicResource UiFont}" />
+            <Setter Property="FontSize" Value="12.5" />
             <Setter Property="Foreground" Value="{DynamicResource Text}" />
             <Setter Property="Background" Value="Transparent" />
             <Setter Property="Cursor" Value="Hand" />
@@ -30,7 +33,7 @@
                     <ControlTemplate TargetType="Button">
                         <Border x:Name="Plate" Background="{TemplateBinding Background}"
                                 CornerRadius="6" Padding="{TemplateBinding Padding}">
-                            <ContentPresenter HorizontalAlignment="Left" VerticalAlignment="Center"
+                            <ContentPresenter HorizontalAlignment="Stretch" VerticalAlignment="Center"
                                               ContentTemplateSelector="{StaticResource ButtonCaptionSelector}" />
                         </Border>
                         <ControlTemplate.Triggers>
@@ -100,7 +103,7 @@
             фоне одна рамка терялась (владелец 24.09: «более выраженные края»),
             а кромка отделяет карточку и на тёмной теме, и на светлой.
         -->
-        <Border x:Name="Plate" Width="280" CornerRadius="10.5" BorderThickness="1.5">
+        <Border x:Name="Plate" Width="292" CornerRadius="10.5" BorderThickness="1.5">
             <Border.BorderBrush>
                 <SolidColorBrush Color="{DynamicResource TextColor}" Opacity="0.12" />
             </Border.BorderBrush>
@@ -200,7 +203,7 @@
                 </Grid>
 
                 <!-- Пункты меню, добавленные активными модами; пусто — скрыто. -->
-                <StackPanel x:Name="ModSection" Visibility="Collapsed">
+                <StackPanel x:Name="ModSection" Visibility="Collapsed" Margin="0,0,0,-6">
                     <Border Height="1" Margin="-4,10,-4,4" Background="{DynamicResource Border}" />
                     <StackPanel x:Name="ModItems" />
                 </StackPanel>

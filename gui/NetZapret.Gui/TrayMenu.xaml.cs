@@ -160,8 +160,11 @@ public partial class TrayMenu : Window
     /// <summary>Добавляет пункты контекстного меню трея, зарегистрированные активными модами.</summary>
     internal void RenderModItems()
     {
-        var items = ModRuntime.Current.ActiveTrayItems;
+        RenderModItems(ModRuntime.Current.ActiveTrayItems);
+    }
 
+    internal void RenderModItems(IReadOnlyList<RegisteredTrayItem> items)
+    {
         // Render вызывается раз в две секунды по таймеру: не пересобираем дерево
         // кнопок, если список пунктов модов не изменился.
         if (items.Count == _renderedModItems.Length)
@@ -171,11 +174,12 @@ public partial class TrayMenu : Window
             {
                 var reg = items[i];
                 var prev = _renderedModItems[i];
+                var effectiveIcon = reg.Item.Icon ?? reg.FallbackIcon;
                 if (prev.ModId != reg.ModId
                     || prev.ModName != reg.ModName
                     || prev.Title != reg.Item.Title
                     || prev.IsDanger != reg.Item.IsDanger
-                    || prev.Icon != reg.Item.Icon)
+                    || prev.Icon != effectiveIcon)
                 {
                     same = false;
                     break;
@@ -187,7 +191,7 @@ public partial class TrayMenu : Window
         }
 
         _renderedModItems = items
-            .Select(reg => (reg.ModId, reg.ModName, reg.Item.Title, reg.Item.IsDanger, reg.Item.Icon))
+            .Select(reg => (reg.ModId, reg.ModName, reg.Item.Title, reg.Item.IsDanger, reg.Item.Icon ?? reg.FallbackIcon))
             .ToArray();
 
         ModItems.Children.Clear();
@@ -199,6 +203,8 @@ public partial class TrayMenu : Window
         }
 
         ModSection.Visibility = Visibility.Visible;
+
+        bool hasAnyIcon = items.Any(reg => (reg.Item.Icon ?? reg.FallbackIcon) is not null);
 
         foreach (var reg in items)
         {
@@ -213,17 +219,37 @@ public partial class TrayMenu : Window
             if (reg.Item.IsDanger)
                 button.SetResourceReference(ForegroundProperty, "Danger");
 
-            if (reg.Item.Icon is { } icon)
+            var icon = reg.Item.Icon ?? reg.FallbackIcon;
+            if (hasAnyIcon)
             {
-                var row = new StackPanel { Orientation = Orientation.Horizontal };
-                var visual = ModUi.Icon(icon, 13, reg.Item.IsDanger ? "Danger" : "Accent");
-                visual.Margin = new Thickness(0, 0, 8, 0);
-                row.Children.Add(visual);
-                row.Children.Add(new TextBlock
+                // Фиксированная колонка под значок (16×16): векторные щиты, глифы шрифта
+                // и пункты без значка стоят ровно по одной вертикальной линии.
+                var row = new Grid();
+                row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(16) });
+                row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+
+                if (icon is not null)
+                {
+                    var visual = ModUi.Icon(icon, 13, reg.Item.IsDanger ? "Danger" : "Accent");
+                    visual.HorizontalAlignment = HorizontalAlignment.Center;
+                    visual.VerticalAlignment = VerticalAlignment.Center;
+                    Grid.SetColumn(visual, 0);
+                    row.Children.Add(visual);
+                }
+
+                var label = new TextBlock
                 {
                     Text = reg.Item.Title,
+                    FontSize = 12.5,
+                    Margin = new Thickness(8, 0, 0, 0),
                     VerticalAlignment = VerticalAlignment.Center,
-                });
+                    TextTrimming = TextTrimming.CharacterEllipsis,
+                };
+                if (reg.Item.IsDanger)
+                    label.SetResourceReference(TextBlock.ForegroundProperty, "Danger");
+                Grid.SetColumn(label, 1);
+                row.Children.Add(label);
+
                 button.Content = row;
             }
             else

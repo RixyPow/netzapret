@@ -4,6 +4,8 @@ using System.Windows.Controls.Primitives;
 using System.Windows.Media;
 using System.Windows.Shapes;
 using NetZapret.Core.Rules;
+using NetZapret.Gui.Mods;
+using NetZapret.ModApi;
 using NetZapret.Supervisor;
 using Xunit;
 
@@ -124,6 +126,72 @@ public sealed class TrayMenuTests
 
             ((RadioButton)menu.FindName("ModeRoute")).RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
             Assert.Equal(WorkMode.Route, chosen);
+
+            menu.Close();
+        });
+    }
+
+    [Fact]
+    public void MenuRowUsesThemeUiFontAndAlignsModItems()
+    {
+        Sta.Run(() =>
+        {
+            var menu = new TrayMenu(() => { }, _ => { }, () => { }, _ => { });
+            var rowStyle = (Style)menu.FindResource("MenuRow");
+            Assert.Contains(rowStyle.Setters.OfType<Setter>(), s => s.Property == Control.FontFamilyProperty);
+            Assert.Contains(rowStyle.Setters.OfType<Setter>(), s => s.Property == Control.FontSizeProperty && Equals(s.Value, 12.5));
+
+            var fallback = ModIcon.FromGlyph("\uE99A");
+            var items = new[]
+            {
+                new RegisteredTrayItem("adblock", "AdBlock", new ModTrayItem("a", "Открыть AdBlock", () => { }, Icon: ModIcon.FromGlyph("\uE7E8"))),
+                new RegisteredTrayItem("mcp", "MCP", new ModTrayItem("m", "Открыть MCP", () => { }), FallbackIcon: fallback),
+                new RegisteredTrayItem("plain", "Plain", new ModTrayItem("p", "Без значка", () => { }, IsDanger: true)),
+            };
+
+            menu.RenderModItems(items);
+            Assert.Equal(Visibility.Visible, menu.ModSection.Visibility);
+            Assert.Equal(3, menu.ModItems.Children.Count);
+
+            var firstButton = menu.ModItems.Children[0];
+            // Повторный вызов с тем же набором не пересобирает дерево кнопок.
+            menu.RenderModItems(items);
+            Assert.Same(firstButton, menu.ModItems.Children[0]);
+
+            menu.Left = -10000;
+            menu.Top = -10000;
+            menu.Show();
+            menu.UpdateLayout();
+
+            var uiFont = (FontFamily)Application.Current.FindResource("UiFont");
+            var danger = ((SolidColorBrush)Application.Current.FindResource("Danger")).Color;
+
+            double[] labelXs = new double[3];
+            for (int i = 0; i < 3; i++)
+            {
+                var btn = (Button)menu.ModItems.Children[i];
+                Assert.Equal(uiFont, btn.FontFamily);
+                Assert.Equal(12.5, btn.FontSize);
+
+                var grid = Assert.IsType<Grid>(btn.Content);
+                Assert.Equal(16, grid.ColumnDefinitions[0].Width.Value);
+
+                var label = grid.Children.OfType<TextBlock>().Single(t => Grid.GetColumn(t) == 1);
+                Assert.Equal(12.5, label.FontSize);
+                labelXs[i] = label.TranslatePoint(new Point(0, 0), menu.ModItems).X;
+
+                // Второй пункт получил значок из FallbackIcon, третий — без значка, но с красной подписью.
+                if (i == 1)
+                    Assert.Contains(grid.Children.Cast<UIElement>(), c => Grid.GetColumn(c) == 0);
+                if (i == 2)
+                {
+                    Assert.DoesNotContain(grid.Children.Cast<UIElement>(), c => Grid.GetColumn(c) == 0);
+                    Assert.Equal(danger, ((SolidColorBrush)label.Foreground).Color);
+                }
+            }
+
+            Assert.Equal(labelXs[0], labelXs[1], precision: 1);
+            Assert.Equal(labelXs[0], labelXs[2], precision: 1);
 
             menu.Close();
         });

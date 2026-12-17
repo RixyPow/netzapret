@@ -41,7 +41,7 @@ internal sealed record RegisteredRailButton(string ModId, string ModName, ModRai
 internal sealed record RegisteredHomeAction(string ModId, string ModName, ModHomeAction Action);
 
 /// <summary>Пункт меню мода в трее.</summary>
-internal sealed record RegisteredTrayItem(string ModId, string ModName, ModTrayItem Item);
+internal sealed record RegisteredTrayItem(string ModId, string ModName, ModTrayItem Item, ModIcon? FallbackIcon = null);
 
 /// <summary>Задача мода в поиске Ctrl+K.</summary>
 internal sealed record RegisteredSearchTask(string ModId, string ModName, ModSearchTask Task);
@@ -336,7 +336,28 @@ internal sealed class ModRuntime
         get
         {
             lock (_loadedSync)
-                return _loaded.Values.Where(l => l.Active).SelectMany(l => l.TrayItems).ToList();
+            {
+                var result = new List<RegisteredTrayItem>();
+                foreach (var loaded in _loaded.Values)
+                {
+                    if (!loaded.Active || loaded.TrayItems.Count == 0)
+                        continue;
+
+                    var fallback = loaded.Tabs.FirstOrDefault()?.Icon
+                        ?? loaded.RailButtons.FirstOrDefault()?.Button.Icon
+                        ?? loaded.HomeActions.FirstOrDefault()?.Action.Icon
+                        ?? loaded.Context?.ManifestIcon;
+
+                    foreach (var reg in loaded.TrayItems)
+                    {
+                        result.Add(reg.Item.Icon is null && fallback is not null
+                            ? reg with { FallbackIcon = fallback }
+                            : reg);
+                    }
+                }
+
+                return result;
+            }
         }
     }
 
@@ -1877,6 +1898,8 @@ internal sealed class ModRuntime
         private readonly object _themeSync = new();
         private Action? _themeChanged;
 
+        internal ModIcon? ManifestIcon { get; }
+
         public ModHostContext(ModRuntime runtime, InstalledMod installed, LoadedMod loaded)
         {
             _runtime = runtime;
@@ -1884,6 +1907,9 @@ internal sealed class ModRuntime
             _loaded = loaded;
 
             var m = installed.Manifest!;
+            ManifestIcon = string.IsNullOrWhiteSpace(m.Icon)
+                ? null
+                : ModIcon.FromGlyph(m.Icon.Trim());
             Mod = new ModMetadata(
                 m.Id,
                 m.Name,
