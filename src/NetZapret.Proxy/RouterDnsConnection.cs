@@ -25,6 +25,51 @@ public static class RouterDnsConnection
         }
     }
 
+    /// <summary>
+    /// Ищет доступный DNS роутера в локальной сети для разрешения локальных зон (<c>.lan</c>, <c>.local</c>)
+    /// при включённом <see cref="AppSettings.UseRouterForLocalZones"/>. Не бросает исключений:
+    /// если локальный роутер не найден, возвращается <c>null</c> (локальные зоны получат <c>NXDOMAIN</c>).
+    /// </summary>
+    public static (string Address, string InterfaceName)? TryFindLocalZonesRouter(
+        AppSettings settings,
+        IReadOnlyList<string>? systemResolvers = null,
+        Func<string, Lan>? find = null)
+    {
+        if (!settings.UseRouterForLocalZones || settings.UseRouterDns)
+            return null;
+
+        var candidates = new List<string>();
+        if (RouterDnsSettings.TryNormalize(settings.RouterDnsAddress, out var configured))
+            candidates.Add(configured);
+
+        foreach (var raw in systemResolvers ?? [])
+        {
+            int slash = raw.IndexOf('/');
+            var plain = slash < 0 ? raw : raw[..slash];
+            if (RouterDnsSettings.TryNormalize(plain, out var lanIp)
+                && !candidates.Contains(lanIp, StringComparer.Ordinal))
+            {
+                candidates.Add(lanIp);
+            }
+        }
+
+        var finder = find ?? Find;
+        foreach (var candidate in candidates)
+        {
+            try
+            {
+                var lan = finder(candidate);
+                return (candidate, lan.Name);
+            }
+            catch (Exception ex) when (ex is ArgumentException or InvalidOperationException
+                or NetworkInformationException or SocketException or PlatformNotSupportedException)
+            {
+            }
+        }
+
+        return null;
+    }
+
     /// <summary>Читаем сохранённый результат сборки, не сам конфиг; маленькое состояние кэшируется.</summary>
     public static string? ConfigWarning(AppSettings requested)
     {

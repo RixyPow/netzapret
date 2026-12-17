@@ -42,6 +42,10 @@ namespace NetZapret.Proxy;
 /// Использовать свой резолвер как живого DoH-посредника в «Маршрутах» → «Пин посредника»
 /// и в автозамене пинов (<see cref="IntermediaryDns"/>), не переводя на него весь DNS.
 /// </param>
+/// <param name="IsRussian">
+/// Российский резолвер: исключается из авто-десинка прямого DoH (<c>DohDesync</c>),
+/// так как десинк SNI ему не нужен и способен нарушать рукопожатие.
+/// </param>
 public sealed record DnsProvider(
     string Name,
     IReadOnlyList<string> Udp,
@@ -56,7 +60,8 @@ public sealed record DnsProvider(
     bool AddressesByName = false,
     IReadOnlyList<string>? FormerAddresses = null,
     IReadOnlyList<string>? UdpV6 = null,
-    bool Intermediary = false)
+    bool Intermediary = false,
+    bool IsRussian = false)
 {
     /// <summary>
     /// Годится ли в DNS туннеля: у sing-box апстрим — DoH по адресу.
@@ -173,7 +178,8 @@ public static class DnsSurvey
             UdpV6: ["2606:4700:4700::1111", "2606:4700:4700::1001"]),
         new("Yandex", ["77.88.8.8", "77.88.8.1"], "77.88.8.8", "common.dot.dns.yandex.net",
             Note: "российский, быстрый",
-            UdpV6: ["2a02:6b8::feed:0ff", "2a02:6b8:0:1::feed:0ff"]),
+            UdpV6: ["2a02:6b8::feed:0ff", "2a02:6b8:0:1::feed:0ff"],
+            IsRussian: true),
 
         // С фильтрацией («Безопасные» в Zapret GUI 21.1.7.314).
         new("Quad9", ["9.9.9.9", "149.112.112.112"], "9.9.9.9", "dns.quad9.net",
@@ -193,15 +199,18 @@ public static class DnsSurvey
             UdpV6: ["2620:119:35::35", "2620:119:53::53"]),
         new("Яндекс Безопасный", ["77.88.8.88", "77.88.8.2"], "77.88.8.88", "safe.dot.dns.yandex.net",
             Note: "антивирус, российский", Group: DnsGroup.Filtering,
-            UdpV6: ["2a02:6b8::feed:bad", "2a02:6b8:0:1::feed:bad"]),
+            UdpV6: ["2a02:6b8::feed:bad", "2a02:6b8:0:1::feed:bad"],
+            IsRussian: true),
         new("Яндекс Семейный", ["77.88.8.7", "77.88.8.3"], "77.88.8.7", "family.dot.dns.yandex.net",
             Note: "без 18+, российский", Group: DnsGroup.Filtering,
-            UdpV6: ["2a02:6b8::feed:a11", "2a02:6b8:0:1::feed:a11"]),
+            UdpV6: ["2a02:6b8::feed:a11", "2a02:6b8:0:1::feed:a11"],
+            IsRussian: true),
         // BI.ZONE (21.1.7.314): шаблон public.sdns.bi.zone; замер 26.11 — .32.7 молчит на 443, .32.8 отвечает (h2).
         new("BI.ZONE", ["185.191.32.7", "185.191.32.8"], "185.191.32.8",
             "public.sdns.bi.zone", "/9c0205cf-e32e-418e-adc0-e2575ebcf394",
             Note: "антивирус, российский", Group: DnsGroup.Filtering,
-            AddressesByName: true, FormerAddresses: ["185.191.32.7"]),
+            AddressesByName: true, FormerAddresses: ["185.191.32.7"],
+            IsRussian: true),
         new("DNS4EU Защитный", ["86.54.11.1", "86.54.11.201"], "86.54.11.1", "protective.joindns4.eu",
             Note: "антивирус, Евросоюз", Group: DnsGroup.Filtering,
             UdpV6: ["2a13:1001::86:54:11:1", "2a13:1001::86:54:11:201"]),
@@ -312,9 +321,9 @@ public static class DnsSurvey
             UdpV6: ["2620:74:1b::1:1", "2620:74:1c::2:2"]),
         new("XBOX DNS", ["111.88.96.54", "111.88.96.55"], "111.88.96.54", "xbox-dns.ru",
             Note: "российский посредник: ИИ отключён с 08.10",
-            ForTunnel: false, Group: DnsGroup.Intermediary),
-        new("MSK-IX", ["62.76.76.62", "62.76.62.76"]),
-        new("НСДИ", ["195.208.4.1", "195.208.5.1"]),
+            ForTunnel: false, Group: DnsGroup.Intermediary, IsRussian: true),
+        new("MSK-IX", ["62.76.76.62", "62.76.62.76"], IsRussian: true),
+        new("НСДИ", ["195.208.4.1", "195.208.5.1"], IsRussian: true),
     ];
 
     /// <summary>

@@ -58,8 +58,9 @@ public static class DnsEngine
         IReadOnlyList<string>? directBypassIps = null,
         IReadOnlyList<string>? directBypassDomains = null)
     {
-        var provider = DnsSurvey.ByAddress(settings.DnsServer);
-        var dnsServer = provider?.TlsAddress ?? settings.DnsServer;
+        var directTarget = settings.EffectiveDirectDnsServer;
+        var provider = DnsSurvey.ByAddress(directTarget);
+        var dnsServer = provider?.TlsAddress ?? directTarget;
         var modDns = settings.ModDnsActive;
 
         IReadOnlyList<string> bypassProcesses = directProcessNames ?? [];
@@ -77,6 +78,10 @@ public static class DnsEngine
                 .Distinct(StringComparer.OrdinalIgnoreCase).ToList();
         }
 
+        var localRouter = !settings.UseRouterDns && settings.DnsCryptActive is null && modDns is not { IsLoopback: true }
+            ? RouterDnsConnection.TryFindLocalZonesRouter(settings, systemResolvers)
+            : null;
+
         return new SingBoxConfigCompiler().Compile(NoRoutes, [], new SingBoxOptions
         {
             ClashApiListen = clashApiListen ?? $"127.0.0.1:{TunnelStatus.DefaultClashPort}",
@@ -84,6 +89,7 @@ public static class DnsEngine
             TunStack = settings.TunStack,
             Ipv6 = NetZapret.Core.Diagnostics.WindowsIpv6.Effective(settings.TunnelIpv6),
             DnsServerAddresses = systemResolvers,
+            DnsMode = DnsMode.Direct,
             DnsServer = settings.UseRouterDns ? settings.RouterDnsAddress
                 : settings.DnsCryptActive is not null ? DnsCrypt.Address
                 : modDns is not null ? modDns.Host
@@ -102,6 +108,9 @@ public static class DnsEngine
             RouterDns = settings.UseRouterDns,
             RouterDnsInterface = settings.UseRouterDns
                 ? routerInterface ?? RouterDnsConnection.Find(settings.RouterDnsAddress).Name : null,
+            HandleLocalZones = !settings.UseRouterDns && settings.DnsCryptActive is null && modDns is not { IsLoopback: true },
+            LocalZonesRouterAddress = localRouter?.Address,
+            LocalZonesRouterInterface = localRouter?.InterfaceName,
             DnsServerName = modDns is not null ? modDns.ServerName : provider?.TlsName,
             DnsServerPath = modDns is not null ? modDns.Path : provider?.DohPath,
 
@@ -111,12 +120,14 @@ public static class DnsEngine
                 ? null
                 : DnsSpare.For(modDns?.Host ?? dnsServer, settings.SpareDnsServer),
 
-            // Туннеля нет: «через туннель» в настройках здесь означает
-            // «через движок», а сам запрос к резолверу идёт напрямую.
-            // Ступень TCP/53 нужна и здесь: если оператор закрыл DoH на 443,
-            // без неё движок сразу падает в DnsDown (отчёты NZ-6EA3DF, NZ-244BE4 11.12).
+            // Туннеля нет: запросы идут напрямую по DoH (защита от блокировки SNI — авто-десинк winws2).
+            // Нешифрованный откат на TCP:53 выключен по умолчанию (аудит 17.12.2026) и включается
+            // только явной настройкой AllowPlaintextTcpFallback.
             DnsThroughTunnel = false,
-            DnsTcpFallback = true,
+            DnsTcpFallback = settings.AllowPlaintextTcpFallback,
+            AllowPlaintextTcpFallback = settings.AllowPlaintextTcpFallback,
+            IgnoreRouteDns = settings.IgnoreRouteDns,
+            DnsProfiles = settings.DnsProfiles,
 
             // Вход проверки вёл бы в никуда: выхода нет, final — direct,
             // и замер «через туннель» мерил бы домашнюю сеть.

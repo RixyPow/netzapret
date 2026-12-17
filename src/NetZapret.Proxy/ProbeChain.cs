@@ -42,11 +42,11 @@ public sealed record ProbeStage(
 /// </remarks>
 public static class ProbeChain
 {
-    public static IReadOnlyList<ProbeStage> Of(TargetReport report)
+    public static IReadOnlyList<ProbeStage> Of(TargetReport report, DnsResolutionInfo? dnsInfo = null)
     {
         var stages = new List<ProbeStage>(7);
 
-        var dns = DnsStage(report, out bool dnsFailed, out bool foreignCert);
+        var dns = DnsStage(report, dnsInfo, out bool dnsFailed, out bool foreignCert);
         stages.Add(dns);
 
         var tcp = TcpStage(report, dnsFailed, foreignCert, out bool tcpPassed);
@@ -71,7 +71,7 @@ public static class ProbeChain
         return stages;
     }
 
-    private static ProbeStage DnsStage(TargetReport report, out bool failed, out bool foreignCert)
+    private static ProbeStage DnsStage(TargetReport report, DnsResolutionInfo? dnsInfo, out bool failed, out bool foreignCert)
     {
         foreignCert = report.Kind == BlockKind.Dns && report.Spoof.Verdict == DnsVerdict.ForeignCertificate;
 
@@ -114,6 +114,8 @@ public static class ProbeChain
             var detail = report.Addresses.Count > 0
                 ? $"подставной адрес {report.Addresses[0]} (через туннель)"
                 : "подставной адрес туннеля";
+            if (dnsInfo?.RealUpstreamLabel is { Length: > 0 } realUpstream)
+                detail += $" · реальный DNS: {realUpstream}";
             return new("DNS", StageTone.Ok, "fakeip", detail);
         }
 
@@ -123,6 +125,13 @@ public static class ProbeChain
                 ? $"адрес {ip} (всего {report.Addresses.Count})"
                 : $"адрес {ip}"
             : "адрес получен";
+
+        if (dnsInfo is not null)
+        {
+            var shortLabel = dnsInfo.ShortLabel;
+            var enriched = $"{dnsInfo.ResolverLabel} · {okDetail}";
+            return new("DNS", StageTone.Ok, shortLabel, enriched);
+        }
 
         return new("DNS", StageTone.Ok, string.Empty, okDetail);
     }
