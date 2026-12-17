@@ -123,17 +123,192 @@ public static class ProgramRoutes
             .Save(settingsPath);
     }
 
+    /// <summary>
+    /// Заводит единое правило программы (<see cref="MatchKind.Process"/>) в начале файла правил.
+    /// </summary>
+    /// <returns><c>false</c> — имя не похоже на <c>*.exe</c> или правило по этой программе уже есть.</returns>
+    /// <remarks>
+    /// В новой модели (17.12) программа — одна строка, а не папка из двух списков:
+    /// «напрямую» и «десинк» работают нативно через <c>winws2 --applist</c> и <c>sing-box</c>,
+    /// а «через VPN» в «Туннеле» — нативно через <c>sing-box</c>. Файлы списков
+    /// (<see cref="DomainsPath"/>, <see cref="AddressesPath"/>) создаются только по мере
+    /// надобности (для выборочного захвата VPN в «Гибриде» — <see cref="EnsureLists"/>).
+    /// </remarks>
+    public static bool AddProcess(
+        string program,
+        string settingsPath,
+        string rulesPath,
+        bool off = true,
+        RoutingMode mode = RoutingMode.Direct,
+        string? recipe = null,
+        string? server = null,
+        string? root = null)
+    {
+        if (Normalize(program) is not { } normalized)
+            return false;
+
+        var rules = UserRulesFile.Load(rulesPath);
+
+        if (rules.Entries.Any(e => e.Match == MatchKind.Process && Same(e.Value, normalized)))
+            return false;
+
+        if (off)
+            rules.SetOff(MatchKind.Process, normalized);
+        else
+            rules.Set(MatchKind.Process, normalized, mode, recipe: recipe, server: server);
+
+        int idx = IndexOfProcess(rules, normalized);
+        if (idx > 0)
+            rules.Move(idx, 0);
+
+        rules.Save();
+
+        if (!off && mode == RoutingMode.Proxy)
+            EnsureLists(normalized, root);
+
+        return true;
+    }
+
+    /// <summary>
+    /// Убирает единое правило программы, её вспомогательные списки, настройку автопополнения
+    /// и возможное устаревшее исключение из <see cref="AppSettings.TunnelBypassPrograms"/>.
+    /// </summary>
+    public static void RemoveProcess(string program, string settingsPath, string rulesPath, string? root = null)
+    {
+        var target = Normalize(program) ?? program.Trim();
+
+        var rules = UserRulesFile.Load(rulesPath);
+        rules.Remove(MatchKind.Process, target);
+        rules.Remove(MatchKind.HostList, DomainsPath(target));
+        rules.Remove(MatchKind.HostList, AddressesPath(target));
+        rules.Save();
+
+        OwnLists.Delete(DomainsPath(target), root);
+        OwnLists.Delete(AddressesPath(target), root);
+
+        var settings = AppSettings.Load(settingsPath);
+        var keptRoutes = settings.ProgramRoutes.Where(p => !Same(p.Program, target)).ToList();
+        var keptBypass = TunnelBypassPrograms.Clean(settings.TunnelBypassPrograms)
+            .Where(p => !Same(p, target))
+            .ToList();
+
+        if (keptRoutes.Count != settings.ProgramRoutes.Count || keptBypass.Count != settings.TunnelBypassPrograms.Count)
+        {
+            (settings with { ProgramRoutes = keptRoutes, TunnelBypassPrograms = keptBypass }).Save(settingsPath);
+        }
+    }
+
+    /// <summary>Создаёт пустые вспомогательные списки доменов и адресов программы, если их ещё нет.</summary>
+    public static void EnsureLists(string program, string? root = null)
+    {
+        WriteHeader(DomainsPath(program), program, "домены", root);
+        WriteHeader(AddressesPath(program), program, "адреса", root);
+    }
+
+    /// <summary>Включено ли автопополнение списков для программы (по умолчанию включено).</summary>
+    public static bool IsAutoFillEnabled(AppSettings settings, string program) =>
+        settings.ProgramRoutes.FirstOrDefault(p => Same(p.Program, program))?.AutoFill ?? true;
+
+    /// <summary>
+    /// Есть ли в пользовательских правилах прежняя папка из списков <c>programs/*.txt</c> для этой программы
+    /// (остаётся после миграции только для смешанных ручных настроек, где домены и адреса ведут в разные пути).
+    /// </summary>
+    public static bool HasLegacyLists(IReadOnlyList<UserRuleEntry> entries, string program)
+    {
+        var domains = DomainsPath(program);
+        var addresses = AddressesPath(program);
+
+        return entries.Any(e => e.Match == MatchKind.HostList && (e.Matches(domains) || e.Matches(addresses)));
+    }
+
+    /// <summary>
+    /// Программы с активным единым правилом «через VPN» (<see cref="MatchKind.Process"/>),
+    /// которым в «Гибриде» нужен выборочный захват списков в TUN.
+    /// </summary>
+    public static IReadOnlyList<string> HybridProxyPrograms(RuleSet ruleSet) =>
+        ruleSet.Rules
+            .Where(r => r.Enabled && !r.Off && r.Match == MatchKind.Process && r.Mode == RoutingMode.Proxy)
+            .Select(r => Normalize(r.Value))
+            .OfType<string>()
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToList();
+
+    /// <summary>
+    /// Программы, ради которых в данный момент нужно запускать фоновое ETW-наблюдение:
+    /// в «Гибриде» — единые правила «через VPN» с включённым автопополнением и уцелевшие
+    /// смешанные старые папки с активным правилом. В «Туннеле» и «Десинке» ETW для программ не нужен.
+    /// </summary>
+    public static IReadOnlyList<string> ActiveAutoFillPrograms(
+        AppSettings settings,
+        IReadOnlyList<UserRuleEntry> userRules)
+    {
+        var result = new List<string>();
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        bool hybridTunnel = settings.Mode == OperatingMode.Selective && settings.TunnelCarriesRoutes;
+
+        if (hybridTunnel)
+        {
+            foreach (var entry in userRules)
+            {
+                if (!entry.Enabled || entry.Off || entry.Match != MatchKind.Process || entry.Mode != RoutingMode.Proxy)
+                    continue;
+
+                if (Normalize(entry.Value) is { } name
+                    && IsAutoFillEnabled(settings, name)
+                    && seen.Add(name))
+                {
+                    result.Add(name);
+                }
+            }
+        }
+
+        // Устаревшие (смешанные) папки, оставшиеся без единого MatchKind.Process:
+        // продолжаем их пополнять, пока у папки включено AutoFill и хотя бы один список активен.
+        var bypassActive = settings.Engines.Tunnel && !settings.Engines.IgnoreExclusions;
+
+        foreach (var route in settings.ProgramRoutes)
+        {
+            if (!route.AutoFill || !seen.Add(route.Program))
+                continue;
+
+            if (userRules.Any(e => e.Match == MatchKind.Process && Same(e.Value, route.Program)))
+                continue;
+
+            if (bypassActive && TunnelBypassPrograms.Contains(settings.TunnelBypassPrograms, route.Program))
+                continue;
+
+            if (!HasLegacyLists(userRules, route.Program))
+                continue;
+
+            result.Add(route.Program);
+        }
+
+        return result;
+    }
+
     /// <summary>Включает или выключает автопополнение программы.</summary>
     public static void SetAutoFill(string program, bool on, string settingsPath)
     {
+        var target = Normalize(program) ?? program.Trim();
         var settings = AppSettings.Load(settingsPath);
+        bool found = false;
 
-        (settings with
-        {
-            ProgramRoutes = settings.ProgramRoutes
-                .Select(p => Same(p.Program, program) ? p with { AutoFill = on } : p)
-                .ToList(),
-        }).Save(settingsPath);
+        var updated = settings.ProgramRoutes
+            .Select(p =>
+            {
+                if (!Same(p.Program, target))
+                    return p;
+
+                found = true;
+                return p with { AutoFill = on };
+            })
+            .ToList();
+
+        if (!found)
+            updated.Add(new ProgramRoute(target, on));
+
+        (settings with { ProgramRoutes = updated }).Save(settingsPath);
     }
 
     /// <summary>Строки списка — домены или адреса, без комментариев.</summary>
@@ -224,6 +399,17 @@ public static class ProgramRoutes
         for (int i = 0; i < rules.Entries.Count; i++)
         {
             if (rules.Entries[i].Match == MatchKind.HostList && rules.Entries[i].Matches(value))
+                return i;
+        }
+
+        return -1;
+    }
+
+    private static int IndexOfProcess(UserRulesFile rules, string program)
+    {
+        for (int i = 0; i < rules.Entries.Count; i++)
+        {
+            if (rules.Entries[i].Match == MatchKind.Process && Same(rules.Entries[i].Value, program))
                 return i;
         }
 

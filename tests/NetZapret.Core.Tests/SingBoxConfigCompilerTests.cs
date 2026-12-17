@@ -962,7 +962,7 @@ public class SingBoxConfigCompilerTests
     }
 
     [Fact]
-    public void ProcessRuleUsesPathOrNameDependingOnTheValue()
+    public void ProcessRuleUsesCaseInsensitivePathRegex()
     {
         var root = CompileToJson("""
             mode: selective
@@ -975,8 +975,13 @@ public class SingBoxConfigCompilerTests
                 mode: direct
             """, Server());
 
-        Assert.Contains(Rules(root), r => r.TryGetProperty("process_name", out _));
-        Assert.Contains(Rules(root), r => r.TryGetProperty("process_path", out _));
+        var regexes = Rules(root)
+            .Where(r => r.TryGetProperty("process_path_regex", out _))
+            .SelectMany(r => r.GetProperty("process_path_regex").EnumerateArray().Select(e => e.GetString()!))
+            .ToList();
+
+        Assert.Contains(@"(?i)(^|[/\\])somegame\.exe$", regexes);
+        Assert.Contains(@"(?i)^C:[/\\]Program Files[/\\]App[/\\]app\.exe$", regexes);
     }
 
     [Fact]

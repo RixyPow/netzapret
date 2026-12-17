@@ -36,8 +36,34 @@ public static class RouteWhy
             $"при выключателях: {Word(engines.Effective(decision.Mode, tunnelUp))}  ({engines.Describe()})",
         };
 
-        if (decision.Rule is { Match: MatchKind.Process, Source: RuleSource.Setting } && settings.NeedsDesync)
-            lines.Add("десинк:           процессы не различает (исключение действует только на VPN)");
+        if (decision.Rule is { Match: MatchKind.Process } processRule)
+        {
+            var effective = engines.Effective(decision.Mode, tunnelUp);
+
+            if (settings.NeedsDesync)
+            {
+                if (effective == RoutingMode.Direct)
+                {
+                    lines.Add("десинк:           не трогает эту программу (--applist, весь TCP и UDP)");
+                }
+                else if (effective == RoutingMode.Desync)
+                {
+                    if (string.IsNullOrWhiteSpace(processRule.Recipe))
+                        lines.Add("десинк:           по секциям пресета (выведена из VPN)");
+                    else if (string.Equals(processRule.Recipe.Trim(), "pass", StringComparison.OrdinalIgnoreCase))
+                        lines.Add("десинк:           не трогает эту программу (--applist, рецепт «Не трогать»)");
+                    else
+                        lines.Add($"десинк:           свой рецепт «{processRule.Recipe}» по процессу (--applist, кроме российских сетей)");
+                }
+            }
+
+            if (effective == RoutingMode.Proxy && tunnelUp)
+            {
+                lines.Add(settings.Mode == OperatingMode.Selective
+                    ? "туннель:          выборочный захват в Гибриде (списки программы + правило процесса в sing-box)"
+                    : "туннель:          нативно по процессу (весь трафик программы)");
+            }
+        }
 
         if (connection.Hostname is { } host && settings.NeedsDesync)
         {

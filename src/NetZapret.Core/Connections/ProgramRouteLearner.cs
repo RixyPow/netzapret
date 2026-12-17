@@ -60,6 +60,7 @@ public sealed class ProgramRouteLearner
     private static readonly IpCidrRange Fake = IpCidrRange.Parse("198.18.0.0/15");
 
     private readonly string _settingsPath;
+    private readonly string? _rulesPath;
     private readonly string? _root;
     private readonly Func<DateTime> _clock;
     private readonly Func<IReadOnlyList<LearnedGame>>? _games;
@@ -76,9 +77,11 @@ public sealed class ProgramRouteLearner
         string? settingsPath = null,
         string? root = null,
         Func<DateTime>? clock = null,
-        Func<IReadOnlyList<LearnedGame>>? games = null)
+        Func<IReadOnlyList<LearnedGame>>? games = null,
+        string? rulesPath = null)
     {
         _settingsPath = settingsPath ?? AppSettings.DefaultPath;
+        _rulesPath = rulesPath;
         _root = root;
         _clock = clock ?? (() => DateTime.UtcNow);
         _games = games;
@@ -174,7 +177,10 @@ public sealed class ProgramRouteLearner
     /// </remarks>
     public static bool DecidedByPerson(RoutingRule rule) =>
         rule.Source is RuleSource.User or RuleSource.Setting or RuleSource.Fallback
-        && !(rule.Match == MatchKind.HostList && ProgramRoutes.IsProgramList(rule.Value));
+        && !(rule.Match == MatchKind.HostList && ProgramRoutes.IsProgramList(rule.Value))
+        // Единое правило «программа → VPN» в «Гибриде» как раз требует обучения своих списков
+        // выборочного захвата; а «программа → напрямую/десинк» работает нативно и обучения не требует.
+        && !(rule.Match == MatchKind.Process && rule.Mode == RoutingMode.Proxy);
 
     /// <summary>Сеть адреса, от её начала: «45.82.160.17» → «45.82.160.0/24».</summary>
     public static string Network(IPAddress address)
@@ -219,24 +225,54 @@ public sealed class ProgramRouteLearner
         _readAt = _clock();
 
         var known = new Dictionary<string, Known>(StringComparer.OrdinalIgnoreCase);
+        var settings = AppSettings.Load(_settingsPath);
 
-        foreach (var route in AppSettings.Load(_settingsPath).ProgramRoutes.Where(p => p.AutoFill))
+        // 1. Новые единые правила «программа → VPN» в «Гибриде»: списки доменов/адресов
+        //    пополняются для выборочного захвата в TUN, пока включено автопополнение.
+        var rulesPath = _rulesPath
+            ?? (Path.GetDirectoryName(_settingsPath) is { Length: > 0 } dir
+                ? Path.Combine(dir, "rules.user.yaml")
+                : UserRulesFile.DefaultPath);
+
+        IReadOnlyList<UserRuleEntry> userRules = [];
+        try
         {
-            var entry = new Known
-            {
-                Program = route.Program,
-                DomainsList = ProgramRoutes.DomainsPath(route.Program),
-                AddressesList = ProgramRoutes.AddressesPath(route.Program),
-            };
+            if (File.Exists(rulesPath))
+                userRules = RulesShare.Read(rulesPath);
+        }
+        catch (Exception)
+        {
+            userRules = [];
+        }
 
-            foreach (var domain in ProgramRoutes.Entries(entry.DomainsList, _root))
+        if (settings.Mode == OperatingMode.Selective && settings.TunnelCarriesRoutes)
+        {
+            foreach (var rule in userRules)
             {
-                if (AddressInput.Normalize(domain) is null)
-                    entry.Domains.Add(domain);
+                if (!rule.Enabled || rule.Off || rule.Match != MatchKind.Process || rule.Mode != RoutingMode.Proxy)
+                    continue;
+
+                if (ProgramRoutes.Normalize(rule.Value) is not { } program
+                    || !ProgramRoutes.IsAutoFillEnabled(settings, program)
+                    || known.ContainsKey(program))
+                {
+                    continue;
+                }
+
+                known[program] = LoadKnown(program);
             }
+        }
 
-            ReadNetworks(entry);
-            known[route.Program] = entry;
+        // 2. Устаревшие (смешанные) папки из settings.ProgramRoutes без единого правила по процессу.
+        foreach (var route in settings.ProgramRoutes.Where(p => p.AutoFill))
+        {
+            if (known.ContainsKey(route.Program))
+                continue;
+
+            if (userRules.Any(e => e.Match == MatchKind.Process && ProgramRoutes.Same(e.Value, route.Program)))
+                continue;
+
+            known[route.Program] = LoadKnown(route.Program);
         }
 
         foreach (var game in Games())
@@ -251,6 +287,25 @@ public sealed class ProgramRouteLearner
         }
 
         _known = known;
+    }
+
+    private Known LoadKnown(string program)
+    {
+        var entry = new Known
+        {
+            Program = program,
+            DomainsList = ProgramRoutes.DomainsPath(program),
+            AddressesList = ProgramRoutes.AddressesPath(program),
+        };
+
+        foreach (var domain in ProgramRoutes.Entries(entry.DomainsList, _root))
+        {
+            if (AddressInput.Normalize(domain) is null)
+                entry.Domains.Add(domain);
+        }
+
+        ReadNetworks(entry);
+        return entry;
     }
 
     /// <summary>Игры к пополнению; не прочитались правила — никаких, до следующего раза.</summary>

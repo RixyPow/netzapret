@@ -37,16 +37,12 @@ public sealed class RulesShareTests : IDisposable
     }
 
     /// <summary>
-    /// Правила для программ с файлом не едут, пока обход по программе на
-    /// переработке (04.10, Rules.ProgramRulesOff); прочее едет как было.
+    /// <summary>
+    /// Правила для программ (<see cref="MatchKind.Process"/>) едут вместе с файлом правил
+    /// наравне с доменными и списочными правилами (после реворка 17.12).
     /// </summary>
-    /// <remarks>
-    /// До 04.10 этот тест требовал обратного: книга теряла правила программ,
-    /// и их стали возить. Теперь их сняли у всех, и чужой файл не должен
-    /// возвращать их в обход.
-    /// </remarks>
     [Fact]
-    public void A_shared_file_leaves_program_routes_behind()
+    public void A_shared_file_keeps_program_routes()
     {
         var path = Write("routes.yaml", """
             rules:
@@ -61,9 +57,12 @@ public sealed class RulesShareTests : IDisposable
 
         var rules = RulesShare.Read(path);
 
-        Assert.Single(rules);
-        Assert.Equal(MatchKind.HostList, rules[0].Match);
-        Assert.Equal("multisplit", rules[0].Recipe);
+        Assert.Equal(2, rules.Count);
+        Assert.Equal(MatchKind.Process, rules[0].Match);
+        Assert.Equal("Fallout76.exe", rules[0].Value);
+        Assert.Equal(RoutingMode.Proxy, rules[0].Mode);
+        Assert.Equal(MatchKind.HostList, rules[1].Match);
+        Assert.Equal("multisplit", rules[1].Recipe);
     }
 
     /// <summary>

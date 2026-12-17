@@ -58,16 +58,17 @@ internal static class AutoFillWatch
                 {
                     var settings = AppSettings.Load(AppSettings.DefaultPath);
 
-                    // И игры каталога, чьи серверы дописываются сейчас (21.10, ARC Raiders).
-                    // Программы, выведенные из VPN целиком («Настройки туннеля» → «Программы мимо VPN»),
-                    // при работающем туннеле не требуют автопополнения ETW: их трафик идёт мимо VPN
-                    // без списков адресов, и держать ради них сессию ETW ядра незачем.
-                    bool bypassActive = settings.Engines.Tunnel && !settings.Engines.IgnoreExclusions;
+                    // Автопополнение ETW нужно только программам «Через VPN» в «Гибриде»
+                    // (с включённым автопополнением), оставшимся старым смешанным папкам
+                    // и обучаемым играм каталога. Для «Напрямую», «Десинка» и режима «Туннель»
+                    // списки больше не нужны — там работают нативные --applist и process_path_regex.
+                    var userRules = File.Exists(UserRulesFile.DefaultPath)
+                        ? RulesShare.Read(UserRulesFile.DefaultPath)
+                        : [];
 
-                    wanted = settings.ProgramRoutes
-                        .Where(p => p.AutoFill && !(bypassActive && TunnelBypassPrograms.Contains(settings.TunnelBypassPrograms, p.Program)))
-                        .Select(p => p.Program)
+                    wanted = ProgramRoutes.ActiveAutoFillPrograms(settings, userRules)
                         .Concat(LearnedGames(settings).Select(g => g.Program))
+                        .Distinct(StringComparer.OrdinalIgnoreCase)
                         .ToList();
 
                     settingsStamp = nextSettings;

@@ -355,15 +355,21 @@ public partial class RoutesView
             ownListsInfo[entry.Value] = (ownZones, addrCount);
         }
 
-        // Списки доменов/адресов папок программ тоже читаем в фоне.
+        // Списки доменов/адресов папок программ и гибридных правил MatchKind.Process → Proxy читаем в фоне.
         var programListLines = new Dictionary<string, IReadOnlyList<string>>(StringComparer.OrdinalIgnoreCase);
-        foreach (var program in settings.ProgramRoutes)
+        var listPrograms = settings.ProgramRoutes.Select(p => p.Program)
+            .Concat(userRules.Entries
+                .Where(e => e.Match == MatchKind.Process && !e.Off && e.Mode == RoutingMode.Proxy)
+                .Select(e => e.Value))
+            .Distinct(StringComparer.OrdinalIgnoreCase);
+
+        foreach (var programName in listPrograms)
         {
-            var domainsPath = ProgramRoutes.DomainsPath(program.Program);
+            var domainsPath = ProgramRoutes.DomainsPath(programName);
             if (!programListLines.ContainsKey(domainsPath))
                 programListLines[domainsPath] = ProgramRoutes.Entries(domainsPath);
 
-            var addressesPath = ProgramRoutes.AddressesPath(program.Program);
+            var addressesPath = ProgramRoutes.AddressesPath(programName);
             if (!programListLines.ContainsKey(addressesPath))
                 programListLines[addressesPath] = ProgramRoutes.Entries(addressesPath);
         }

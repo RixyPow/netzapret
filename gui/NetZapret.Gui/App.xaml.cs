@@ -211,19 +211,31 @@ public partial class App : Application
             }
         });
 
-        // Правила по программе — сняты, пока обход по программе на переработке
-        // (Rules.ProgramRulesOff, владелец 04.10). Один раз, до окна и до
-        // движков: автозапуск поднял бы их со старыми правилами.
+        // Одноразовый перевод прежних TunnelBypassPrograms и однозначных папок
+        // ProgramRoutes на единые правила по процессу (MatchKind.Process, 17.12).
+        // Выполняется до окна и до движков, чтобы автозапуск сразу поднялся с новыми правилами.
         try
         {
-            var removed = Core.Rules.ProgramRulesOff.RemoveOnce(AppSettings.DefaultPath, Core.Rules.UserRulesFile.DefaultPath);
+            var migrated = Core.Rules.ProgramRoutesMigration.MigrateOnce(
+                AppSettings.DefaultPath, Core.Rules.UserRulesFile.DefaultPath);
 
-            if (removed.Count > 0)
-                Journal.Write("маршруты", "сняты правила по программе (на переработке): " + string.Join(", ", removed));
+            if (migrated.AnyChanged || migrated.KeptMixed.Count > 0)
+            {
+                var parts = new List<string>();
+                if (migrated.MigratedBypass.Count > 0)
+                    parts.Add("из «Программ мимо VPN» → напрямую: " + string.Join(", ", migrated.MigratedBypass));
+                if (migrated.MigratedFolders.Count > 0)
+                    parts.Add("из папок программ → единое правило: " + string.Join(", ", migrated.MigratedFolders));
+                if (migrated.KeptMixed.Count > 0)
+                    parts.Add("оставлены папками (разные режимы доменов/адресов): " + string.Join(", ", migrated.KeptMixed));
+
+                if (parts.Count > 0)
+                    Journal.Write("маршруты", "перенос правил по программам: " + string.Join("; ", parts));
+            }
         }
         catch (Exception ex)
         {
-            Journal.Write("маршруты", "снять правила по программе не вышло: " + ex.GetBaseException().Message);
+            Journal.Write("маршруты", "перенести правила по программам не вышло: " + ex.GetBaseException().Message);
         }
 
         // Часть «Звук голоса (адреса)» получила отдельную IP-секцию десинка (09.12):

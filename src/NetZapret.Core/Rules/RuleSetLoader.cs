@@ -177,11 +177,11 @@ public static class RuleSetLoader
 
         var hiding = settings.HideVpnFromRussianApps ? VpnHiding.Rules() : [];
 
-        // Исключения программ из VPN действуют только в режимах с туннелем:
-        // в «Десинке» туннеля нет, а winws2 процессы не различает, и правило
-        // вводило бы в заблуждение «Наблюдение» и nz where. В ProxyStrict
-        // правила и так не применяются (RuleEngine и SingBoxConfigCompiler).
-        var bypassPrograms = raw.Operating is OperatingMode.Selective or OperatingMode.ProxyAll
+        // Устаревший список исключений программ из настроек (TunnelBypassPrograms):
+        // обычные установки мигрируют его в MatchKind.Process (ProgramRoutesMigration),
+        // но при записи через API модов или старом конфиге правило действует и в «Десинке»
+        // (через winws2 --applist), и в «Гибриде» / «Туннеле». В ProxyStrict не применяется.
+        var bypassPrograms = raw.Operating is OperatingMode.DesyncOnly or OperatingMode.Selective or OperatingMode.ProxyAll
             && settings.TunnelBypassPrograms.Count > 0
                 ? TunnelBypassPrograms.Rules(settings.TunnelBypassPrograms)
                 : [];

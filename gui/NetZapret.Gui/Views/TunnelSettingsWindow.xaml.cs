@@ -200,97 +200,17 @@ public partial class TunnelSettingsWindow : Window
                     : string.Empty);
     }
 
-    private void OnAddBypassProgram(object sender, RoutedEventArgs e)
+    private void OnOpenProgramRoutes(object sender, RoutedEventArgs e)
     {
-        var menu = new ContextMenu
-        {
-            PlacementTarget = BypassProgramAdd,
-            Placement = System.Windows.Controls.Primitives.PlacementMode.Bottom,
-        };
-
-        menu.Items.Add(MenuEntry("\uE71D", "Из запущенных программ…", PickRunningBypassProgram));
-        menu.Items.Add(MenuEntry("\uE8E5", "Выбрать файл (.exe)…", PickBypassProgramFile));
-        menu.Items.Add(MenuEntry("\uE70F", "Вписать имя файла…", () =>
-        {
-            BypassProgramOwnRow.Visibility = Visibility.Visible;
-            BypassProgramBox.Focus();
-            Status.Text = "Введите имя файла программы (например, uTorrent.exe) и нажмите «Сохранить».";
-        }));
-
-        menu.IsOpen = true;
-    }
-
-    private static MenuItem MenuEntry(string glyph, string text, Action act) =>
-        ContextMenuItems.Entry(glyph, text, act);
-
-    private void PickRunningBypassProgram()
-    {
-        var window = new ProgramPickerWindow { Owner = this };
-
-        if (window.ShowDialog() == true && window.Chosen is { } chosen)
-        {
-            ProgramIcons.Remember(chosen.Name, chosen.Path);
-            AddBypassProgram(chosen.Name);
-        }
-    }
-
-    private void PickBypassProgramFile()
-    {
-        var dialog = new Microsoft.Win32.OpenFileDialog
-        {
-            Title = "Программа мимо VPN",
-            Filter = "Программы|*.exe",
-        };
-
-        if (dialog.ShowDialog(this) == true)
-        {
-            var name = Path.GetFileName(dialog.FileName);
-            ProgramIcons.Remember(name, dialog.FileName);
-            AddBypassProgram(name);
-        }
-    }
-
-    private void OnBypassProgramOwn(object sender, RoutedEventArgs e)
-    {
-        if (AddBypassProgram(BypassProgramBox.Text))
-        {
-            BypassProgramBox.Text = string.Empty;
-            BypassProgramOwnRow.Visibility = Visibility.Collapsed;
-        }
-    }
-
-    private void OnBypassProgramKey(object sender, System.Windows.Input.KeyEventArgs e)
-    {
-        if (e.Key == System.Windows.Input.Key.Enter)
-            OnBypassProgramOwn(sender, e);
-    }
-
-    private bool AddBypassProgram(string? raw)
-    {
-        var current = AppSettings.Load(AppSettings.DefaultPath);
-        var updated = TunnelBypassPrograms.TryAdd(current, raw, out var normalized, out bool alreadyExists);
-
-        if (normalized is null)
-        {
-            Status.Text = "Нужно имя исполняемого файла, например uTorrent.exe.";
-            return false;
-        }
-
-        if (alreadyExists || updated is null)
-        {
-            Status.Text = $"«{normalized}» уже есть в списке.";
-            return false;
-        }
-
-        Save(s => TunnelBypassPrograms.TryAdd(s, normalized, out _, out _) ?? s,
-            $"«{normalized}» пойдёт мимо VPN.");
-        return true;
+        var owner = Owner as MainWindow ?? Application.Current?.MainWindow as MainWindow;
+        Close();
+        owner?.Open("routes");
     }
 
     private void OnRemoveBypassProgram(object sender, RoutedEventArgs e)
     {
         if (sender is FrameworkElement { Tag: string name })
-            Save(s => TunnelBypassPrograms.Remove(s, name), $"«{name}» убрана из исключений VPN.");
+            Save(s => TunnelBypassPrograms.Remove(s, name), $"«{name}» убрана из устаревшего списка исключений.");
     }
 
     /// <summary>Показ идёт — изменение выбора не запись.</summary>

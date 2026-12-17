@@ -1099,6 +1099,7 @@ public static class WinwsOptimizer
                 || arg.StartsWith("--ipset", StringComparison.OrdinalIgnoreCase)
                 || arg.StartsWith("--cookie", StringComparison.OrdinalIgnoreCase)
                 || arg.StartsWith("--filter-applist", StringComparison.OrdinalIgnoreCase)
+                || arg.StartsWith("--filter-app-status", StringComparison.OrdinalIgnoreCase)
                 || arg.StartsWith("--filter-ssid", StringComparison.OrdinalIgnoreCase))
             {
                 return new CoalesceEntry { Profile = profile, Transport = transport, Mergeable = false };

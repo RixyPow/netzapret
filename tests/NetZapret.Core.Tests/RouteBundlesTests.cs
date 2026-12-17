@@ -449,7 +449,10 @@ public sealed class RouteBundlesTests : IDisposable
                 value: "config/lists/no-such-service.txt"
                 mode: proxy
               - match: process
-                value: "Fallout76.exe"
+                value: "C:/Games/Fallout76.exe"
+                mode: proxy
+              - match: process
+                value: "../evil.exe"
                 mode: proxy
               - match: hostlist
                 value: "config/lists/own/programs/repo.exe.domains.txt"

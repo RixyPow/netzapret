@@ -66,6 +66,38 @@ public sealed record PathSpecials
 }
 
 /// <summary>
+/// Дополнительные сведения для окна пути единого правила программы (<see cref="MatchKind.Process"/>).
+/// </summary>
+public sealed record PathProgramOptions
+{
+    public required string Program { get; init; }
+
+    /// <summary>Текущий режим — «Гибрид» (выборочный TUN без полного перехвата).</summary>
+    public bool HybridMode { get; init; }
+
+    /// <summary>Включён ли узкий перехват «Только сайты» (80/443) на вкладке «Десинк».</summary>
+    public bool CaptureSitesOnly { get; init; }
+
+    /// <summary>Включено ли автопополнение списков ETW при запуске программы.</summary>
+    public bool AutoFill { get; init; }
+
+    /// <summary>Сколько доменов сейчас в списке захвата программы.</summary>
+    public int DomainCount { get; init; }
+
+    /// <summary>Сколько адресов/подсетей сейчас в списке захвата программы.</summary>
+    public int AddressCount { get; init; }
+
+    /// <summary>Переключение автопополнения ETW.</summary>
+    public Action<bool>? OnAutoFillChanged { get; init; }
+
+    /// <summary>Открыть файл доменов программы.</summary>
+    public Action? OnOpenDomains { get; init; }
+
+    /// <summary>Открыть файл адресов программы.</summary>
+    public Action? OnOpenAddresses { get; init; }
+}
+
+/// <summary>
 /// Путь маршрута отдельным окном: выключено, напрямую, десинк с рецептом,
 /// через VPN с пулом серверов.
 /// </summary>
@@ -113,6 +145,8 @@ public partial class PathWindow : Window
     public bool ResourcesNeedRestart { get; private set; }
 
     private readonly PathSpecials _specials;
+    private readonly PathProgramOptions? _program;
+    private bool _programAutoFill;
 
     private readonly string? _defaultLabel;
     private readonly bool _canRecipe;
@@ -152,11 +186,14 @@ public partial class PathWindow : Window
         string desyncNote,
         IReadOnlyList<ServerPool>? pools,
         string? probe = null,
-        PathSpecials? specials = null)
+        PathSpecials? specials = null,
+        PathProgramOptions? program = null)
     {
         InitializeComponent();
 
         _specials = specials ?? new PathSpecials();
+        _program = program;
+        _programAutoFill = program?.AutoFill ?? true;
 
         // Окно растёт по содержимому вниз от места, где открылось: ход
         // автоподбора добавляет строки, и 03.11 у владельца (экран 1080
@@ -221,10 +258,29 @@ public partial class PathWindow : Window
     {
         Options.Children.Clear();
 
-        Options.Children.Add(Card(PathPick.Direct, "Напрямую", null, tip: "Мимо VPN и без десинка — как без программы."));
+        if (_program is not null)
+        {
+            Options.Children.Add(Card(PathPick.Direct, "Напрямую",
+                "Мимо VPN и мимо десинка, без списков.",
+                tip: "Программа выводится из туннеля (sing-box) и из перехвата десинка (winws2 --applist, весь TCP и UDP) нативно по имени процесса — списки доменов и адресов не нужны."));
 
-        Options.Children.Add(Card(PathPick.Desync, "Десинк", _desyncNote,
-            Picked == PathPick.Desync && _canRecipe ? RecipeButton() : null));
+            var progDesyncNote = _desyncNote;
+            if (_program.CaptureSitesOnly)
+            {
+                progDesyncNote += "\nПерехват «Только сайты» (80/443) — нестандартные порты игр в десинк не попадут.";
+            }
+
+            Options.Children.Add(Card(PathPick.Desync, "Десинк", progDesyncNote,
+                Picked == PathPick.Desync && _canRecipe ? RecipeButton() : null,
+                tip: "Выводит программу из VPN. Без рецепта работают секции пресета; со своим рецептом — применяется ко всему TCP программы (кроме российских сетей) через --applist."));
+        }
+        else
+        {
+            Options.Children.Add(Card(PathPick.Direct, "Напрямую", null, tip: "Мимо VPN и без десинка — как без программы."));
+
+            Options.Children.Add(Card(PathPick.Desync, "Десинк", _desyncNote,
+                Picked == PathPick.Desync && _canRecipe ? RecipeButton() : null));
+        }
 
         // Особые пути — между десинком и VPN: дешевле туннеля (ни трафика
         // подписки, ни выхода в другой стране), но пишут системный hosts.
@@ -256,11 +312,97 @@ public partial class PathWindow : Window
                     + "когда прокси добавлен в нём один раз — ссылкой с вкладки «TG Proxy»."));
         }
 
-        Options.Children.Add(Card(PathPick.Proxy, "Через VPN", ProxyNote(),
-            Picked == PathPick.Proxy && _poolsOn ? PoolList() : null));
+        if (_program is not null)
+        {
+            var proxyNote = _program.HybridMode
+                ? ProxyNote() + "\nВыборочный захват в «Гибриде» по спискам программы (ETW)."
+                : ProxyNote() + "\nНативно по процессу в «Туннеле», без списков.";
 
-        Options.Children.Add(Card(PathPick.Off, "Выключено", null,
-            tip: "Не действует ни этот маршрут, ни заводское правило на тот же список — имена решают другие правила."));
+            var proxyTip = _program.HybridMode
+                ? "В «Гибриде» без полного перехвата TUN: домены и адреса программы дописываются при её запуске (ETW), а в VPN уходит только трафик этой программы.\n\nДля полного захвата всех соединений без списков переключите режим на «Туннель» или используйте локальный прокси."
+                : "В режиме «Туннель» работает нативно по процессу в sing-box (весь трафик программы поверх *.ru, без списков).";
+
+            Options.Children.Add(Card(PathPick.Proxy, "Через VPN", proxyNote,
+                Picked == PathPick.Proxy ? ProgramProxyInside() : null,
+                tip: proxyTip));
+
+            Options.Children.Add(Card(PathPick.Off, "Выключено", null,
+                tip: "Правило программы сохранено, но не действует — её трафик идёт по общим правилам и пресету."));
+        }
+        else
+        {
+            Options.Children.Add(Card(PathPick.Proxy, "Через VPN", ProxyNote(),
+                Picked == PathPick.Proxy && _poolsOn ? PoolList() : null));
+
+            Options.Children.Add(Card(PathPick.Off, "Выключено", null,
+                tip: "Не действует ни этот маршрут, ни заводское правило на тот же список — имена решают другие правила."));
+        }
+    }
+
+    private UIElement? ProgramProxyInside()
+    {
+        if (_program is null)
+            return _poolsOn ? PoolList() : null;
+
+        if (!_poolsOn && !_program.HybridMode)
+            return null;
+
+        var panel = new StackPanel();
+
+        if (_poolsOn)
+            panel.Children.Add(PoolList());
+
+        if (_program.HybridMode)
+        {
+            var hybridBox = new StackPanel { Margin = new Thickness(0, 10, 0, 0) };
+
+            var autoFill = new CheckBox
+            {
+                Content = "Автопополнение списков при запуске программы (ETW)",
+                IsChecked = _programAutoFill,
+                Margin = new Thickness(0, 0, 0, 8),
+            };
+            autoFill.Click += (_, e) =>
+            {
+                e.Handled = true;
+                _programAutoFill = autoFill.IsChecked == true;
+                _program.OnAutoFillChanged?.Invoke(_programAutoFill);
+            };
+            hybridBox.Children.Add(autoFill);
+
+            var buttons = new WrapPanel { Orientation = Orientation.Horizontal };
+
+            var domainsBtn = new Button
+            {
+                Content = $"Домены ({_program.DomainCount})…",
+                Margin = new Thickness(0, 0, 8, 0),
+            };
+            domainsBtn.SetResourceReference(StyleProperty, "Ghost");
+            domainsBtn.Click += (_, e) =>
+            {
+                e.Handled = true;
+                _program.OnOpenDomains?.Invoke();
+            };
+
+            var addressesBtn = new Button
+            {
+                Content = $"Адреса ({_program.AddressCount})…",
+            };
+            addressesBtn.SetResourceReference(StyleProperty, "Ghost");
+            addressesBtn.Click += (_, e) =>
+            {
+                e.Handled = true;
+                _program.OnOpenAddresses?.Invoke();
+            };
+
+            buttons.Children.Add(domainsBtn);
+            buttons.Children.Add(addressesBtn);
+            hybridBox.Children.Add(buttons);
+
+            panel.Children.Add(hybridBox);
+        }
+
+        return panel;
     }
 
     private string RelayNote() =>

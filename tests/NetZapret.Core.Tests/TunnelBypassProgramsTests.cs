@@ -122,11 +122,14 @@ public sealed class TunnelBypassProgramsTests : IDisposable
     }
 
     [Fact]
-    public void DesyncOnly_does_not_load_process_bypass_rules()
+    public void DesyncOnly_loads_process_bypass_rules_for_winws_applist()
     {
         var engine = RuleSetLoader.LoadFor(Settings(OperatingMode.DesyncOnly, "uTorrent.exe"), userPath: _userPath);
 
-        Assert.DoesNotContain(engine.RuleSet.Rules, r => r.Match == MatchKind.Process);
+        Assert.Contains(engine.RuleSet.Rules, r =>
+            r.Match == MatchKind.Process
+            && r.Mode == RoutingMode.Direct
+            && string.Equals(r.Value, "uTorrent.exe", StringComparison.OrdinalIgnoreCase));
     }
 
     [Fact]
@@ -179,13 +182,14 @@ public sealed class TunnelBypassProgramsTests : IDisposable
 
         int bypassAt = Array.FindIndex(rules, r =>
             r.TryGetProperty("outbound", out var ob) && ob.GetString() == "direct"
-            && r.TryGetProperty("process_name", out var pn)
-            && pn.EnumerateArray().Select(e => e.GetString()).SequenceEqual(["uTorrent.exe", "qbittorrent.exe"]));
+            && r.TryGetProperty("process_path_regex", out var pn)
+            && pn.EnumerateArray().Select(e => e.GetString()).SequenceEqual(
+                [@"(?i)(^|[/\\])uTorrent\.exe$", @"(?i)(^|[/\\])qbittorrent\.exe$"]));
 
         int pinnedAt = Array.FindIndex(rules, r =>
             r.TryGetProperty("type", out var t) && t.GetString() == "logical");
 
-        Assert.True(bypassAt >= 0, "Правило process_name → direct не попало в sing-box конфиг.");
+        Assert.True(bypassAt >= 0, "Правило process_path_regex → direct не попало в sing-box конфиг.");
         Assert.True(pinnedAt >= 0, "Правило прибитого адреса не попало в конфиг.");
         Assert.True(bypassAt < pinnedAt, "Исключение программы должно стоять раньше PinnedProxyAddresses.");
 
@@ -210,7 +214,7 @@ public sealed class TunnelBypassProgramsTests : IDisposable
     }
 
     [Fact]
-    public void RouteWhy_explains_desync_limitation_in_hybrid_mode()
+    public void RouteWhy_explains_native_applist_desync_shield_in_hybrid_mode()
     {
         var settings = new AppSettings
         {
@@ -224,6 +228,6 @@ public sealed class TunnelBypassProgramsTests : IDisposable
         var lines = RouteWhy.Explain("uTorrent.exe", settings);
 
         Assert.Contains(lines, l => l.Contains("напрямую", StringComparison.Ordinal));
-        Assert.Contains(lines, l => l.Contains("процессы не различает", StringComparison.Ordinal));
+        Assert.Contains(lines, l => l.Contains("--applist", StringComparison.Ordinal));
     }
 }

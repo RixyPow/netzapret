@@ -47,13 +47,13 @@ public static class RulesShare
     /// </remarks>
     public static IReadOnlyList<UserRuleEntry> Read(string path) =>
         RuleSetLoader.LoadRawRules(path)
-            .Where(r => r.Match != MatchKind.Process)
             .Select(r => new UserRuleEntry
             {
                 Match = r.Match,
                 Value = r.Value,
                 Mode = r.Mode,
                 Recipe = r.Recipe,
+                Server = r.Mode == RoutingMode.Proxy ? r.Server : null,
                 Enabled = r.Enabled,
                 Off = r.Off,
                 Special = r.Special,

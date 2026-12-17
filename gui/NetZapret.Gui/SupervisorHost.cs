@@ -976,6 +976,9 @@ internal static class SupervisorHost
         // потому что правила читаются там, а запуск живёт тут.
         var own = OwnDesyncLists.Read();
 
+        // Профили по процессам (--applist): программы «напрямую» и программы со своим рецептом.
+        var processDesync = ProcessDesyncLists.Read();
+
         var settings = AppSettings.Load(AppSettings.DefaultPath);
         bool gameFilter = settings.GameFilter;
 
@@ -1002,7 +1005,20 @@ internal static class SupervisorHost
         // это расшифрованная игра на их адаптере (LocalNetworks.VirtualLans, 14.10).
         var lans = NetZapret.Core.Rules.LocalNetworks.VirtualLans;
 
-        var built = WinwsCommandLine.Build(preset, exclude, own, gameFilter, servers, fakeRange, udpOff, tun, settings.Capture, keep, lans, paths.Root).ToList();
+        var built = WinwsCommandLine.Build(preset, exclude, own, gameFilter, servers, fakeRange, udpOff, tun, settings.Capture, keep, lans, paths.Root, processDesync).ToList();
+
+        if (processDesync.HasAny)
+        {
+            if (WinwsCommandLine.HasConntrackDisabled(preset))
+            {
+                Console.WriteLine($"Программные правила десинка (--applist) не применены: в пресете «{preset.Name}» выключен conntrack (--ctrack-disable).");
+            }
+            else
+            {
+                Console.WriteLine($"Программы в десинке (--applist): напрямую — {(processDesync.HasDirect ? "есть" : "нет")}, "
+                    + $"профилей со своим рецептом — {processDesync.Profiles.Count}.");
+            }
+        }
 
         // Подделки, выбранные у секций в «Десинке» (FakeChoice, №51): пресет по имени
         // файла — так же его называет выбор пресета (ZapretPaths.FindPreset).

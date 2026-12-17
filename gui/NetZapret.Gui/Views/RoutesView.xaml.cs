@@ -704,13 +704,13 @@ public partial class RoutesView : UserControl
             // а отдельная карточка ничего этого не давала и вдобавок делила
             // список надвое по признаку, который человеку безразличен —
             // по тому, знали мы это имя заранее или нет.
-            placed.AddRange(OwnRows(userRules, data.OwnListsInfo, data.ProgramIconsByKey).Select(p => ((string?)null, p.Key, p)));
+            placed.AddRange(OwnRows(settings, userRules, data.OwnListsInfo, data.ProgramListLines, data.ProgramIconsByKey).Select(p => ((string?)null, p.Key, p)));
 
             // Порядок человека (перетаскивание) — поверх порядка каталога.
             var ordered = RouteFolders.Order(placed, settings.RouteOrder);
             _keyOrder = ordered.Select(item => item.Key).ToList();
 
-            var services = Arranged(ordered, settings);
+            var services = Arranged(ordered, settings, userRules);
 
             MarkPins(services, data.Pins, data.PinZones, zapretRoot);
             // Без «Selective Routing» пулов не видно и здесь: маршрут в пул
@@ -1314,8 +1314,10 @@ public partial class RoutesView : UserControl
     /// </para>
     /// </remarks>
     private IReadOnlyList<PartRow> OwnRows(
+        AppSettings settings,
         UserRulesFile userRules,
         IReadOnlyDictionary<string, (IReadOnlyList<string> Zones, int AddressCount)> ownListsInfo,
+        IReadOnlyDictionary<string, IReadOnlyList<string>> programListLines,
         IReadOnlyDictionary<string, BitmapSource?> programIcons)
     {
         var rows = new List<PartRow>();
@@ -1405,8 +1407,9 @@ public partial class RoutesView : UserControl
             rows.Add(part);
         }
 
-        // Свои программы — правило по имени процесса (обсуждение №10, 29.09).
-        // Пина у программы нет: у неё нет имени сайта, только процесс.
+        // Свои программы — единое правило по имени процесса (17.12: --applist в winws2
+        // и process_path_regex в sing-box; в «Гибриде» при «Через VPN» — выборочный захват
+        // через набранные ETW списки программы без полного перехвата TUN).
         foreach (var entry in userRules.Entries.Where(e => e.Match == MatchKind.Process))
         {
             var (color, choice) = entry.Off ? ("Muted", PartRow.Off) : entry.Mode switch
@@ -1416,14 +1419,55 @@ public partial class RoutesView : UserControl
                 _ => ("Accent", 2),
             };
 
+            var (mode, tip) = entry.Off
+                ? ("выключено — правило не действует", (string?)null)
+                : entry.Mode == RoutingMode.Desync && !string.IsNullOrWhiteSpace(entry.Recipe)
+                    ? RecipeLabel(entry.Recipe)
+                    : entry.Mode == RoutingMode.Desync
+                        ? ("десинк — по пресету", (string?)null)
+                        : (Describe(entry.Mode), (string?)null);
+
+            string detail;
+            if (entry.Off)
+            {
+                detail = "программа · выключена";
+            }
+            else if (entry.Mode == RoutingMode.Direct)
+            {
+                detail = "программа · мимо VPN и десинка (--applist)";
+            }
+            else if (entry.Mode == RoutingMode.Desync)
+            {
+                detail = string.IsNullOrWhiteSpace(entry.Recipe)
+                    ? "программа · десинк по секциям пресета (мимо VPN)"
+                    : "программа · свой рецепт по процессу (--applist)";
+            }
+            else if (settings.Mode == OperatingMode.Selective)
+            {
+                int domainsCount = programListLines.GetValueOrDefault(ProgramRoutes.DomainsPath(entry.Value))?.Count ?? 0;
+                int addressesCount = programListLines.GetValueOrDefault(ProgramRoutes.AddressesPath(entry.Value))?.Count ?? 0;
+                bool autoFill = ProgramRoutes.IsAutoFillEnabled(settings, entry.Value);
+
+                detail = domainsCount == 0 && addressesCount == 0
+                    ? autoFill
+                        ? "программа · гибридный захват (списки пусты — запустите программу, автопополнение ETW включено)"
+                        : "программа · гибридный захват (списки пусты)"
+                    : $"программа · гибридный захват ({Count(domainsCount, "домен", "домена", "доменов")}, {Count(addressesCount, "сеть", "сети", "сетей")})"
+                        + (autoFill ? " · ETW" : string.Empty);
+            }
+            else
+            {
+                detail = "программа · нативно через VPN (весь трафик)";
+            }
+
             var part = new PartRow
             {
                 Key = RouteKeys.Make(RouteKeys.Program, entry.Value),
                 Title = entry.Value,
-                Detail = entry.Mode == RoutingMode.Proxy
-                    ? "программа · пока правило стоит, туннель забирает весь трафик машины: всё без маршрута идёт мимо VPN, но через движок туннеля. Сети Riot остаются мимо него"
-                    : "программа",
-                Mode = entry.Off ? "выключено — правило не действует" : Describe(entry.Mode),
+                Detail = detail,
+                Mode = mode,
+                ModeTip = tip,
+                Recipe = tip is null ? null : entry.Recipe,
                 Color = (Brush)Application.Current.FindResource(color),
                 Choice = choice,
                 Applied = choice,
@@ -1485,9 +1529,17 @@ public partial class RoutesView : UserControl
     /// </remarks>
     private static List<ServiceRow> Arranged(
         IReadOnlyList<(string? Folder, string Key, PartRow Part)> placed,
-        AppSettings settings)
+        AppSettings settings,
+        UserRulesFile userRules)
     {
-        var programs = settings.ProgramRoutes.ToDictionary(p => p.Program, StringComparer.OrdinalIgnoreCase);
+        var processRules = userRules.Entries
+            .Where(e => e.Match == MatchKind.Process)
+            .Select(e => e.Value)
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+        var programs = settings.ProgramRoutes
+            .Where(p => !processRules.Contains(p.Program) && ProgramRoutes.HasLegacyLists(userRules.Entries, p.Program))
+            .ToDictionary(p => p.Program, StringComparer.OrdinalIgnoreCase);
         var fixedKeys = placed.Where(p => !p.Part.Movable).Select(p => p.Key).ToHashSet(StringComparer.Ordinal);
         var moved = settings.RouteFolders
             .Where(m => !fixedKeys.Contains(m.Key) && !programs.ContainsKey(m.Value.Trim()))
@@ -1551,8 +1603,18 @@ public partial class RoutesView : UserControl
         IReadOnlyDictionary<string, IReadOnlyList<string>> programListLines,
         IReadOnlyDictionary<string, BitmapSource?> programIcons)
     {
+        // Старые папки из двух списков показываются только для смешанных папок,
+        // оставшихся после миграции (без единого правила MatchKind.Process).
+        var processRules = userRules.Entries
+            .Where(e => e.Match == MatchKind.Process)
+            .Select(e => e.Value)
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+
         foreach (var program in settings.ProgramRoutes)
         {
+            if (processRules.Contains(program.Program) || !ProgramRoutes.HasLegacyLists(userRules.Entries, program.Program))
+                continue;
+
             var icon = programIcons.GetValueOrDefault(program.Program);
 
             foreach (var domains in new[] { true, false })
@@ -2121,7 +2183,7 @@ public partial class RoutesView : UserControl
         AddOffer.Visibility = domain is null && subnet is null && program is null ? Visibility.Collapsed : Visibility.Visible;
 
         if (program is not null)
-            AddOfferText.Text = $"«{program}» — программа. Добавить её папку: домены и адреса, пустые и выключенные, пополняются по наблюдению.";
+            AddOfferText.Text = $"«{program}» — программа. Добавить единое правило (сперва выключено) — работает в VPN и в десинке (--applist).";
 
         if (domain is not null)
             AddOfferText.Text = $"«{domain}» в списке нет. Добавить своим доменом — сперва «напрямую», дальше правится в его строке.";
@@ -2325,6 +2387,24 @@ public partial class RoutesView : UserControl
             ex => Status.Text = "Не удалось открыть список: " + ex.GetBaseException().Message);
     }
 
+    private void OpenProgramListFile(string program, bool domains)
+    {
+        try
+        {
+            ProgramRoutes.EnsureLists(program);
+            var relative = domains ? ProgramRoutes.DomainsPath(program) : ProgramRoutes.AddressesPath(program);
+            var full = System.IO.Path.GetFullPath(relative);
+
+            Status.Text = $"Открыт {System.IO.Path.GetFileName(full)}. Правка применится при следующем запуске движков.";
+            ShellOpen.OpenInNotepad(full, this,
+                ex => Status.Text = "Не удалось открыть список: " + ex.GetBaseException().Message);
+        }
+        catch (Exception ex)
+        {
+            Status.Text = "Не удалось открыть список: " + ex.GetBaseException().Message;
+        }
+    }
+
     /// <summary>
     /// Подпись карточки «Свой домен».
     /// </summary>
@@ -2342,6 +2422,11 @@ public partial class RoutesView : UserControl
         // Свои программы — в том же счёте (с 01.10): они стоят в том же
         // списке ниже, и счёт без них говорил бы «своих правил нет» тому,
         // у кого заведена только игра.
+        var processRules = userRules.Entries
+            .Where(e => e.Match == MatchKind.Process)
+            .Select(e => e.Value)
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+
         var own = userRules.Entries
             .Where(entry => entry.Match is MatchKind.Domain or MatchKind.Process or MatchKind.Ip
                 || (entry.Match == MatchKind.HostList && OwnLists.IsOwn(entry.Value) && !ProgramRoutes.IsProgramList(entry.Value)))
@@ -2351,8 +2436,10 @@ public partial class RoutesView : UserControl
                 MatchKind.Process or MatchKind.Ip => entry.Value,
                 _ => OwnLists.NameOf(entry.Value),
             })
-            // Программа — одной строкой счёта, а не двумя списками.
-            .Concat(settings.ProgramRoutes.Select(p => p.Program))
+            // Оставшиеся старые папки программ — одной строкой счёта, без дубля с MatchKind.Process.
+            .Concat(settings.ProgramRoutes
+                .Where(p => !processRules.Contains(p.Program) && ProgramRoutes.HasLegacyLists(userRules.Entries, p.Program))
+                .Select(p => p.Program))
             .ToList();
 
         // Без своих правил строки нет: как добавить, говорит подсказка поля поиска.
@@ -2361,11 +2448,6 @@ public partial class RoutesView : UserControl
             : $"Своих правил: {own.Count} — {string.Join(", ", own.Take(3))}"
               + (own.Count > 3 ? $" и ещё {own.Count - 3}" : string.Empty)
               + ".";
-
-        // Снятые правила по программе (Rules.ProgramRulesOff, 04.10) — словами,
-        // а не молча: человек ставил игру «через VPN», и правило пропало.
-        if (settings.RemovedProgramRules is { Count: > 0 } removed)
-            OwnSummary.Text = (OwnSummary.Text + $" Прежние правила по программе сняты 04.10: {string.Join(", ", removed)}. Добавьте программу заново — теперь это папка из доменов и адресов.").TrimStart();
 
         OwnSummary.Visibility = OwnSummary.Text.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
     }
@@ -2431,39 +2513,42 @@ public partial class RoutesView : UserControl
     }
 
     /// <summary>
-    /// Заводит папку программы — «Домены» и «Адреса», пустые и выключенные (владелец 13.10).
+    /// Заводит единое правило программы по имени файла (<see cref="MatchKind.Process"/>, 17.12).
     /// </summary>
     /// <remarks>
-    /// <para>
-    /// По имени файла, а не по пути, и из окна выбора, и из файла: путь
-    /// в WindowsApps меняется с каждым обновлением (у Happ на снимке
-    /// владельца восемь строк claude.exe), имя переживает обновление.
-    /// </para>
-    /// <para>
-    /// Не правило по процессу, а два своих списка (<see cref="ProgramRoutes"/>):
-    /// правило по процессу в «Гибриде» не уводило игру в VPN (снято 04.10).
-    /// Наблюдение начинается сразу — без него пополнять нечем.
-    /// </para>
+    /// По имени файла, а не по пути: путь в WindowsApps меняется с каждым обновлением,
+    /// а имя файла переживает обновление и одинаково понимается <c>winws2 --applist</c>
+    /// и <c>sing-box process_path_regex</c>.
     /// </remarks>
     private void AddProgram(string program)
     {
         try
         {
-            if (!ProgramRoutes.Add(program, AppSettings.DefaultPath, UserRulesFile.DefaultPath))
+            var settings = AppSettings.Load(AppSettings.DefaultPath);
+            var userRules = UserRulesFile.Load();
+
+            if (ProgramRoutes.HasLegacyLists(userRules.Entries, program)
+                && !userRules.Entries.Any(e => e.Match == MatchKind.Process
+                    && string.Equals(e.Value, program, StringComparison.OrdinalIgnoreCase)))
             {
+                _open.Add(program);
                 Search.Text = program;
                 Status.Text = $"«{program}» уже есть — её папка ниже.";
                 return;
             }
 
-            _open.Add(program);
+            if (!ProgramRoutes.AddProcess(program, AppSettings.DefaultPath, UserRulesFile.DefaultPath))
+            {
+                Search.Text = program;
+                Status.Text = $"«{program}» уже есть в маршрутах ниже.";
+                return;
+            }
+
             Search.Text = program;
             Reload();
 
-            // Наблюдение не начинается здесь (19.10): его начнёт запуск самой
-            // программы (AutoFillWatch), и с её выходом оно остановится.
-            Status.Text = $"Добавлена «{program}»: домены и адреса пустые и выключены. Запустите программу — "
-                + "пока она работает, идёт «Наблюдение», и что она открывает, допишется само. Путь выберите в строках ниже.";
+            Status.Text = $"Добавлена «{program}» (выключена). Выберите путь в строке ниже: "
+                + "Напрямую (мимо VPN и десинка), Десинк (со своим рецептом) или Через VPN.";
         }
         catch (Exception ex)
         {
@@ -2776,14 +2861,21 @@ public partial class RoutesView : UserControl
 
         try
         {
-            var file = UserRulesFile.Load();
-            // И правило, и файл: свой список без правила — мусор, который
-            // никто не читает и никто не увидит.
-            file.Remove(RouteKeys.MatchOf(kind, value), value);
-            file.Save();
+            if (kind == RouteKeys.Program)
+            {
+                ProgramRoutes.RemoveProcess(value, AppSettings.DefaultPath, UserRulesFile.DefaultPath);
+            }
+            else
+            {
+                var file = UserRulesFile.Load();
+                // И правило, и файл: свой список без правила — мусор, который
+                // никто не читает и никто не увидит.
+                file.Remove(RouteKeys.MatchOf(kind, value), value);
+                file.Save();
 
-            if (kind == RouteKeys.Own)
-                OwnLists.Delete(value);
+                if (kind == RouteKeys.Own)
+                    OwnLists.Delete(value);
+            }
 
             // Перечитываем целиком: строка ушла из общего списка,
             // а не только из карточки.
@@ -2850,7 +2942,9 @@ public partial class RoutesView : UserControl
         try
         {
             var parsed = RouteKeys.Parse(row.Key);
-            bool canRecipe = row.Probe is { Length: > 0 } && parsed is (var kind, _) && RouteKeys.TakesRecipe(kind);
+            bool isProgram = parsed is (RouteKeys.Program, _);
+            bool canRecipe = parsed is (var kind, _) && RouteKeys.TakesRecipe(kind)
+                && (isProgram || row.Probe is { Length: > 0 });
 
             var current = !row.Explicit && row.DefaultLabel is not null
                 ? PathPick.Default
@@ -2873,14 +2967,46 @@ public partial class RoutesView : UserControl
             if (!IsLoaded || !IsVisible)
                 return;
 
+            PathProgramOptions? programOptions = null;
+            AppSettings? currentSettings = null;
+            if (isProgram && parsed is (_, var programName))
+            {
+                currentSettings = AppSettings.Load(AppSettings.DefaultPath);
+                programOptions = new PathProgramOptions
+                {
+                    Program = programName,
+                    HybridMode = currentSettings.Mode == OperatingMode.Selective,
+                    CaptureSitesOnly = currentSettings.NeedsDesync && currentSettings.Capture == CaptureWidth.Sites,
+                    AutoFill = ProgramRoutes.IsAutoFillEnabled(currentSettings, programName),
+                    DomainCount = ProgramRoutes.Entries(ProgramRoutes.DomainsPath(programName)).Count,
+                    AddressCount = ProgramRoutes.Entries(ProgramRoutes.AddressesPath(programName)).Count,
+                    OnAutoFillChanged = on =>
+                    {
+                        try
+                        {
+                            ProgramRoutes.SetAutoFill(programName, on, AppSettings.DefaultPath);
+                            Reload();
+                        }
+                        catch (Exception ex)
+                        {
+                            Status.Text = "Не удалось изменить автопополнение: " + ex.GetBaseException().Message;
+                        }
+                    },
+                    OnOpenDomains = () => OpenProgramListFile(programName, domains: true),
+                    OnOpenAddresses = () => OpenProgramListFile(programName, domains: false),
+                };
+            }
+
             var desyncNote = row.Applied == 1
                 ? row.Mode
-                : canRecipe
-                    ? "Чинит пресет; свой рецепт — кнопкой «Рецепт…», когда десинк выбран."
-                    : "Чинят секции пресета по адресам — своего рецепта у адресов нет.";
+                : isProgram
+                    ? "По секциям пресета; свой рецепт — кнопкой «Рецепт…»."
+                    : canRecipe
+                        ? "Чинит пресет; свой рецепт — кнопкой «Рецепт…», когда десинк выбран."
+                        : "Чинят секции пресета по адресам — своего рецепта у адресов нет.";
 
             var window = new PathWindow(row.Title, current, row.PoolId, row.DefaultLabel, canRecipe, desyncNote, _pools,
-                probe: row.Probe is { Length: > 0 } probe ? probe : null, specials: specials)
+                probe: row.Probe is { Length: > 0 } probe ? probe : null, specials: specials, program: programOptions)
             {
                 Owner = Window.GetWindow(this),
             };
@@ -2924,8 +3050,8 @@ public partial class RoutesView : UserControl
                     Choose(row, PartRow.Off);
                     break;
 
-                case PathPick.Desync when window.RecipeWanted && row.Probe is { Length: > 0 } example:
-                    AskLater(row.Key, value, example, match, RoutingMode.Desync);
+                case PathPick.Desync when window.RecipeWanted && (isProgram || row.Probe is { Length: > 0 }):
+                    AskLater(row.Key, value, isProgram ? string.Empty : row.Probe!, match, RoutingMode.Desync);
                     break;
 
                 // Рецепт нашёл автоподбор окна — пишется в правило самого маршрута.
@@ -2938,6 +3064,16 @@ public partial class RoutesView : UserControl
                     break;
 
                 case PathPick.Proxy:
+                    // Для программы «Через VPN» в «Гибриде» сразу готовим файлы списков
+                    // для выборочного захвата ETW, не трогая выбор автопополнения, если он уже задан.
+                    if (isProgram)
+                    {
+                        ProgramRoutes.EnsureLists(value);
+                        var latest = currentSettings ?? AppSettings.Load(AppSettings.DefaultPath);
+                        if (!latest.ProgramRoutes.Any(p => string.Equals(p.Program, value, StringComparison.OrdinalIgnoreCase)))
+                            ProgramRoutes.SetAutoFill(value, on: true, AppSettings.DefaultPath);
+                    }
+
                     // Тот же путь в тот же пул — не выбор: правило не переписываем.
                     if (row.Explicit && row.Applied == 2 && row.PoolId == window.Pool)
                         break;
@@ -3278,7 +3414,8 @@ public partial class RoutesView : UserControl
         {
             try
             {
-                if (!AskRecipe(ServiceName(list), example, key.StartsWith(RouteKeys.Own + "|", StringComparison.Ordinal), out var recipe))
+                var title = match == MatchKind.Process ? list : ServiceName(list);
+                if (!AskRecipe(title, example, key.StartsWith(RouteKeys.Own + "|", StringComparison.Ordinal), out var recipe))
                 {
                     // Отказ от выбора — отказ от всего действия. Список при
                     // этом остался на новом значении, и его надо вернуть.

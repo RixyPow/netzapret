@@ -186,8 +186,18 @@ public partial class RecipeWindow : Window
 
         Head.Text = $"Чем чинить {title}";
 
-        if (!string.Equals(title, domain, StringComparison.OrdinalIgnoreCase))
+        if (!string.IsNullOrWhiteSpace(domain)
+            && !string.Equals(title, domain, StringComparison.OrdinalIgnoreCase))
+        {
             Head.Text += $" — проверяю на {domain}";
+        }
+
+        if (string.IsNullOrWhiteSpace(domain))
+        {
+            Title = "Рецепт десинка для программы";
+            TestButton.Visibility = Visibility.Collapsed;
+            StopButton.Visibility = Visibility.Collapsed;
+        }
 
         TestButton.IsEnabled = false;
         Say("Читаю рецепты пресета…");
@@ -218,15 +228,18 @@ public partial class RecipeWindow : Window
                 // совпавшей секции, и ответ здесь обязан совпадать с тем, что
                 // покажет отчёт проверки.
                 string? matchedSection = null;
-                try
+                if (!string.IsNullOrWhiteSpace(domain))
                 {
-                    matchedSection = PresetZones.Build(preset, paths?.Root)
-                        .MatchFor(domain)?.Name;
-                }
-                catch (Exception)
-                {
-                    // Списки пресета могли не прочитаться. Пометка — удобство,
-                    // и её отсутствие не повод не дать выбрать рецепт.
+                    try
+                    {
+                        matchedSection = PresetZones.Build(preset, paths?.Root)
+                            .MatchFor(domain)?.Name;
+                    }
+                    catch (Exception)
+                    {
+                        // Списки пресета могли не прочитаться. Пометка — удобство,
+                        // и её отсутствие не повод не дать выбрать рецепт.
+                    }
                 }
 
                 // Приёмы, которые умеет движок. Нужны затем, чтобы из каталога
@@ -290,9 +303,14 @@ public partial class RecipeWindow : Window
                 ? "Ни одного рецепта не нашлось — ни в пресете, ни в каталоге."
                 : $"Рецептов: {_rows.Count} — из пресета «{preset.Name}» и из каталога.");
 
-            TestButton.IsEnabled = _rows.Count > 0;
+            TestButton.IsEnabled = _rows.Count > 0 && !string.IsNullOrWhiteSpace(_domain);
 
-            if (_presetOnlyIfKnown)
+            if (string.IsNullOrWhiteSpace(_domain))
+            {
+                PresetNote.Text = "Выбранный рецепт применится к TCP-трафику программы (кроме российских сетей) через --applist. "
+                    + "«Решает пресет» — без отдельного рецепта, сработают секции пресета.";
+            }
+            else if (_presetOnlyIfKnown)
             {
                 if (already is null)
                 {
@@ -411,7 +429,7 @@ public partial class RecipeWindow : Window
     /// </remarks>
     private async void OnTest(object sender, RoutedEventArgs e)
     {
-        if (_testing)
+        if (_testing || string.IsNullOrWhiteSpace(_domain))
             return;
 
         _testing = true;

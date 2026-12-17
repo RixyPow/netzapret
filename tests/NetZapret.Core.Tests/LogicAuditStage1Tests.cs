@@ -206,7 +206,8 @@ public sealed class LogicAuditStage1Tests
         var routeRules = JsonNode.Parse(json)!["route"]!["rules"]!.AsArray().OfType<JsonObject>().ToList();
         int procAt = routeRules.FindIndex(r =>
             (string?)r["outbound"] == "auto"
-            && r["process_name"] is JsonArray p && p.Any(x => (string?)x == "game.exe"));
+            && r["process_path_regex"] is JsonArray p
+            && p.Any(x => ((string?)x)?.Contains(@"game\.exe$", StringComparison.Ordinal) == true));
         int globAt = routeRules.FindIndex(r =>
             (string?)r["outbound"] == "auto"
             && r["domain_regex"] is JsonArray rx && rx.Any(x => ((string?)x)?.Contains("cdn-", StringComparison.Ordinal) == true));

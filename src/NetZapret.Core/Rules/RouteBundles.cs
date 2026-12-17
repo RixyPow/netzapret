@@ -253,7 +253,7 @@ public static class RouteBundles
 
             int index = IndexOf(rules, match, value);
             var entry = index >= 0 ? rules.Entries[index] : null;
-            bool own = match is MatchKind.Domain or MatchKind.Ip || OwnLists.IsOwn(value);
+            bool own = match is MatchKind.Domain or MatchKind.Ip or MatchKind.Process || OwnLists.IsOwn(value);
             bool program = ProgramRoutes.IsProgramList(value);
 
             // Свой маршрут без правила — его нет. У списка программы правило
@@ -651,8 +651,12 @@ public static class RouteBundles
                         && string.Equals(p.List, text, StringComparison.OrdinalIgnoreCase))
                     ?.List;
 
+            case MatchKind.Process:
+                return !text.Contains('/') && !text.Contains('\\')
+                    ? ProgramRoutes.Normalize(text)
+                    : null;
+
             default:
-                // Правила по программе сняты (ProgramRulesOff) и не везутся.
                 return null;
         }
     }
@@ -932,6 +936,7 @@ public static class RouteBundles
         {
             "own" => IndexOf(rules, OwnLists.IsOwn(value) ? MatchKind.HostList : MatchKind.Domain, value) >= 0,
             "net" => IndexOf(rules, MatchKind.Ip, value) >= 0,
+            "prog" => IndexOf(rules, MatchKind.Process, value) >= 0,
             "hostlist" => Portable(MatchKind.HostList, value) is not null,
             "ipset" => Portable(MatchKind.IpSet, value) is not null,
             _ => false,

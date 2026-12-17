@@ -95,6 +95,11 @@ public static class WinwsCommandLine
     /// Виртуальные локалки Радмина и Hamachi: десинк их не перехватывает
     /// (<see cref="TunnelCapture"/>). Без сетей строка остаётся как была.
     /// </param>
+    /// <param name="zapretRoot">Корень установки Zapret — нужен для проверки сетей и списков пресета.</param>
+    /// <param name="processDesync">
+    /// Правила десинка по процессам (<c>--applist</c> / <c>--filter-applist</c>):
+    /// программы «напрямую» (щит) и программы со своим рецептом.
+    /// </param>
     public static IReadOnlyList<string> Build(
         ZapretPreset preset,
         string? excludeList = null,
@@ -107,9 +112,10 @@ public static class WinwsCommandLine
         Core.CaptureWidth capture = Core.CaptureWidth.Preset,
         string? keepList = null,
         IReadOnlyList<string>? lans = null,
-        string? zapretRoot = null)
+        string? zapretRoot = null,
+        ProcessDesyncConfig? processDesync = null)
     {
-        var arguments = BuildPreset(preset, excludeList, own, keepList);
+        var arguments = BuildPreset(preset, excludeList, own, keepList, processDesync, zapretRoot);
 
         // Пересчёт окна — во все секции TCP, и в щит, и в свои профили (ScaleRamp).
         ScaleRamp.Apply(arguments, zapretRoot);
@@ -128,31 +134,116 @@ public static class WinwsCommandLine
         return arguments;
     }
 
+    /// <summary>
+    /// Выключен ли conntrack в глобальных аргументах пресета (<c>--ctrack-disable</c> / <c>=1</c>).
+    /// </summary>
+    /// <remarks>
+    /// В <c>winws2</c> сочетание <c>--ctrack-disable=1</c> и <c>--filter-applist</c>
+    /// завершает процесс с ошибкой на старте (проверено 17.12 на <c>v1.0.9-136</c>).
+    /// </remarks>
+    public static bool HasConntrackDisabled(ZapretPreset preset) =>
+        HasConntrackDisabled(preset.GlobalArguments);
+
+    /// <inheritdoc cref="HasConntrackDisabled(ZapretPreset)"/>
+    public static bool HasConntrackDisabled(IReadOnlyList<string> arguments) =>
+        arguments.Any(a =>
+            a.Equals("--ctrack-disable", StringComparison.OrdinalIgnoreCase)
+            || a.Equals("--ctrack-disable=1", StringComparison.OrdinalIgnoreCase));
+
     private static List<string> BuildPreset(
         ZapretPreset preset,
         string? excludeList,
         IReadOnlyList<OwnDesyncProfile>? own,
-        string? keepList = null)
+        string? keepList = null,
+        ProcessDesyncConfig? processDesync = null,
+        string? zapretRoot = null)
     {
         var arguments = new List<string>();
 
-        // Щит «не трогать» — самым первым профилем, раньше и пресета, и своих
-        // рецептов (Shield). До первого --new у пресета лежат вперемешку
-        // глобальные ключи и его первый профиль; глобальные от места не зависят,
-        // поэтому идут вперёд, а первый профиль — после щита, своим --new.
-        // Без щита голова остаётся ровно как в файле.
-        bool shielded = HasEntries(excludeList);
+        // Профили по процессам (--applist) несовместимы с --ctrack-disable=1:
+        // без conntrack winws2 не запускается вовсе, поэтому при таком стороннем
+        // пресете пропускаем программные профили и не роняем десинк.
+        bool useProcessDesync = processDesync is { HasAny: true } && !HasConntrackDisabled(preset);
+        bool processDirect = useProcessDesync && HasEntries(processDesync!.DirectAppListPath);
 
-        if (shielded)
+        var processPass = new List<(string ListName, ProcessDesyncProfile Profile)>();
+        var processActive = new List<(string ListName, ProcessDesyncProfile Profile)>();
+
+        if (useProcessDesync)
+        {
+            int passIndex = 0;
+            int activeIndex = 0;
+
+            foreach (var profile in processDesync!.Profiles)
+            {
+                if (profile.Steps.Count == 0 || !HasEntries(profile.AppListPath))
+                    continue;
+
+                if (RecipeCatalog.IsPass(profile.Steps))
+                    processPass.Add(($"nz_app_p{passIndex++}", profile));
+                else
+                    processActive.Add(($"nz_app_r{activeIndex++}", profile));
+            }
+        }
+
+        // Щиты «не трогать» — самыми первыми профилями, раньше и пресета, и своих
+        // рецептов. Программный щит (--filter-applist без портов и Lua) идёт ещё
+        // раньше доменного: так он закрывает весь TCP/UDP/ICMP программы до любого
+        // фильтра и не тратит LuaJIT. До первого --new у пресета лежат вперемешку
+        // глобальные ключи и его первый профиль; глобальные от места не зависят,
+        // поэтому идут вперёд, а первый профиль — после щитов, своим --new.
+        // Без щитов и --applist голова остаётся ровно как в файле.
+        bool shielded = HasEntries(excludeList);
+        bool rewriteHead = shielded || processDirect || processPass.Count > 0 || processActive.Count > 0;
+
+        if (rewriteHead)
         {
             var (globals, firstProfile) = SplitGlobals(preset.GlobalArguments);
 
             arguments.AddRange(globals);
-            arguments.AddRange(Shield(excludeList!, HasEntries(keepList) ? keepList : null));
+
+            if (processDirect)
+                arguments.Add($"--applist=nz_app_direct:@{Forward(processDesync!.DirectAppListPath!)}");
+
+            foreach (var (listName, profile) in processPass)
+                arguments.Add($"--applist={listName}:@{Forward(profile.AppListPath)}");
+
+            foreach (var (listName, profile) in processActive)
+                arguments.Add($"--applist={listName}:@{Forward(profile.AppListPath)}");
+
+            bool emittedProfile = false;
+
+            if (processDirect)
+            {
+                arguments.Add("--name=NetZapret: программы напрямую");
+                arguments.Add("--filter-applist=nz_app_direct");
+                emittedProfile = true;
+            }
+
+            foreach (var (listName, profile) in processPass)
+            {
+                if (emittedProfile)
+                    arguments.Add("--new");
+
+                arguments.Add($"--name=NetZapret: программа ({profile.Name})");
+                arguments.Add($"--filter-applist={listName}");
+                emittedProfile = true;
+            }
+
+            if (shielded)
+            {
+                if (emittedProfile)
+                    arguments.Add("--new");
+
+                arguments.AddRange(Shield(excludeList!, HasEntries(keepList) ? keepList : null));
+                emittedProfile = true;
+            }
 
             if (firstProfile.Count > 0)
             {
-                arguments.Add("--new");
+                if (emittedProfile)
+                    arguments.Add("--new");
+
                 arguments.AddRange(firstProfile);
             }
         }
@@ -168,7 +259,8 @@ public static class WinwsCommandLine
         //      секций автонастройки YouTube и Discord (AutoTuneOverrides.IsPrioritySection,
         //      отчёт NZ-511935 14.12): иначе старый рецепт из rules.user.yaml на
         //      googlevideo.com или discord.com перехватывал трафик раньше подобранного
-        //      автонастройкой рецепта.
+        //      автонастройкой рецепта. Доменные рецепты стоят выше программных, чтобы
+        //      точечный рецепт на сайт перебивал общий рецепт на всю программу.
         // Когда обычных своих профилей нет, все секции пресета идут подряд в исходном порядке.
         var ownPass = new List<OwnDesyncProfile>();
         var ownActive = new List<OwnDesyncProfile>();
@@ -187,8 +279,11 @@ public static class WinwsCommandLine
         foreach (var profile in ownPass)
             arguments.AddRange(OwnProfile(profile, excludeList, shielded));
 
-        if (ownActive.Count > 0)
+        if (ownActive.Count > 0 || processActive.Count > 0)
         {
+            bool useRuIpset = string.IsNullOrWhiteSpace(zapretRoot)
+                || File.Exists(Path.Combine(zapretRoot, "lists", "ipset-ru.txt"));
+
             foreach (var section in preset.Sections)
             {
                 if (AutoTuneOverrides.IsPrioritySection(section))
@@ -197,6 +292,9 @@ public static class WinwsCommandLine
 
             foreach (var profile in ownActive)
                 arguments.AddRange(OwnProfile(profile, excludeList, shielded));
+
+            foreach (var (listName, profile) in processActive)
+                arguments.AddRange(ProcessProfile(profile, listName, useRuIpset));
 
             foreach (var section in preset.Sections)
             {
@@ -208,6 +306,36 @@ public static class WinwsCommandLine
         {
             AddSections(arguments, preset, excludeList, shielded);
         }
+
+        return arguments;
+    }
+
+    /// <summary>
+    /// Профиль программы с выбранным рецептом десинка (<c>--filter-applist</c>).
+    /// </summary>
+    /// <remarks>
+    /// Не ставит <c>--hostlist-exclude</c>: в <c>winws2</c> любой хостлист переводит профиль
+    /// в режим <c>!PROFILE_HOSTLISTS_EMPTY</c> и отключает срабатывание на SYN, голых IP и UDP.
+    /// От российских сетей защищает <c>--ipset-exclude=lists/ipset-ru.txt</c>, а от исключённых
+    /// доменов — стоящий выше щит <c>NetZapret: не трогать</c>.
+    /// </remarks>
+    private static List<string> ProcessProfile(ProcessDesyncProfile profile, string listName, bool useRuIpset)
+    {
+        var arguments = new List<string>
+        {
+            "--new",
+            $"--name=NetZapret: программа ({profile.Name})",
+            "--filter-tcp=*",
+            $"--filter-applist={listName}",
+        };
+
+        if (useRuIpset)
+            arguments.Add("--ipset-exclude=lists/ipset-ru.txt");
+
+        arguments.Add(OutRange);
+
+        foreach (var step in profile.Steps)
+            arguments.Add($"--lua-desync={step}");
 
         return arguments;
     }
@@ -526,8 +654,135 @@ public static class WinwsCommandLine
     /// <summary>Где лежат дыры в щите: имена внутри его зон, которым оставлен десинк.</summary>
     public static string DefaultKeepListPath => Path.Combine("runtime", "desync-keep.txt");
 
-    /// <summary>Каталог для списков своих профилей.</summary>
+    /// <summary>Каталог для списков своих доменных профилей.</summary>
     public static string OwnListsDirectory => Path.Combine("runtime", "desync");
+
+    /// <summary>Каталог для файлов <c>--applist=@file</c> (отдельно от <see cref="OwnListsDirectory"/>, чтобы чистки не затирали друг друга).</summary>
+    public static string ProcessListsDirectory => Path.Combine("runtime", "desync-apps");
+
+    /// <summary>
+    /// Пишет на диск файлы <c>--applist=@file</c> для программ «напрямую» и программ со своим рецептом.
+    /// </summary>
+    /// <remarks>
+    /// Всегда использует файловый <c>@file</c>, а не встроенный <c>--applist=name:a,b</c>:
+    /// проверено 17.12 на <c>winws2 v1.0.9-136</c>, что встроенный вид ломается на запятых
+    /// и ведущем <c>@</c> в имени файла, а <c>@file</c> принимает пробелы, кириллицу, запятые,
+    /// <c>@</c>, любой регистр и читается один раз на старте без per-packet <c>stat()</c>.
+    /// </remarks>
+    public static ProcessDesyncConfig WriteProcessLists(
+        IReadOnlyList<string> directPrograms,
+        IReadOnlyList<(string Name, IReadOnlyList<string> Steps, IReadOnlyList<string> Programs)> byRecipe,
+        string? directory = null)
+    {
+        var root = directory ?? ProcessListsDirectory;
+        var directSet = new List<string>();
+        var directSeen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        void AddDirect(string raw)
+        {
+            var entry = NormalizeAppListEntry(raw);
+            if (entry is not null && directSeen.Add(entry))
+                directSet.Add(entry);
+        }
+
+        foreach (var program in directPrograms)
+            AddDirect(program);
+
+        var recipeGroups = new List<(string Name, IReadOnlyList<string> Steps, List<string> Programs)>();
+
+        foreach (var (name, steps, programs) in byRecipe)
+        {
+            if (steps.Count == 0 || programs.Count == 0)
+                continue;
+
+            // Рецепт «Не трогать» (pass) эквивалентен пустому программному щиту:
+            // объединяем с прямыми программами, чтобы не плодить лишний список и профиль.
+            if (RecipeCatalog.IsPass(steps))
+            {
+                foreach (var program in programs)
+                    AddDirect(program);
+                continue;
+            }
+
+            var cleaned = new List<string>();
+            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+            foreach (var program in programs)
+            {
+                var entry = NormalizeAppListEntry(program);
+                if (entry is not null && !directSeen.Contains(entry) && seen.Add(entry))
+                    cleaned.Add(entry);
+            }
+
+            if (cleaned.Count > 0)
+                recipeGroups.Add((name, steps, cleaned));
+        }
+
+        string? directPath = null;
+        var profiles = new List<ProcessDesyncProfile>();
+
+        try
+        {
+            Directory.CreateDirectory(root);
+
+            foreach (var stale in Directory.EnumerateFiles(root, "*.txt"))
+                File.Delete(stale);
+
+            if (directSet.Count > 0)
+            {
+                var path = Path.Combine(root, "direct.txt");
+                NetZapret.Core.AtomicFile.WriteAllText(
+                    path,
+                    string.Join(Environment.NewLine, directSet) + Environment.NewLine);
+                directPath = Path.GetFullPath(path);
+            }
+
+            foreach (var (name, steps, programs) in recipeGroups)
+            {
+                var path = Path.Combine(root, "recipe-" + Sanitize(name) + ".txt");
+                NetZapret.Core.AtomicFile.WriteAllText(
+                    path,
+                    string.Join(Environment.NewLine, programs) + Environment.NewLine);
+
+                profiles.Add(new ProcessDesyncProfile
+                {
+                    Name = name,
+                    Steps = steps,
+                    AppListPath = Path.GetFullPath(path),
+                });
+            }
+        }
+        catch (IOException)
+        {
+            return new ProcessDesyncConfig();
+        }
+
+        return new ProcessDesyncConfig
+        {
+            DirectAppListPath = directPath,
+            Profiles = profiles,
+        };
+    }
+
+    /// <summary>
+    /// Приводит запись правила процесса к имени файла для <c>winws2 --applist</c>
+    /// (<c>applist_fast.c</c> сопоставляет именно имя исполняемого файла без каталога).
+    /// </summary>
+    public static string? NormalizeAppListEntry(string? raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw))
+            return null;
+
+        var trimmed = raw.Trim().Trim('"');
+        if (trimmed.Length == 0)
+            return null;
+
+        var name = trimmed.IndexOfAny(['\\', '/']) >= 0
+            ? Path.GetFileName(trimmed)
+            : trimmed;
+
+        return string.IsNullOrWhiteSpace(name) || name.StartsWith('#') ? null : name;
+    }
 
     /// <summary>
     /// Раскладывает имена по рецептам и пишет их списки на диск.

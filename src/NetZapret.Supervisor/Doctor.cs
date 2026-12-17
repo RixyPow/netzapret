@@ -727,6 +727,16 @@ public static class Doctor
                 : Warn($"Правил, перекрытых другими: {conflicts.Count}. Побеждает то, "
                     + $"до которого очередь доходит раньше; например {conflicts[0].Loser.Value} "
                     + $"перекрыто {conflicts[0].Winner.Value}."));
+
+            ZapretPreset? activePreset = null;
+            if (settings.NeedsDesync && settings.PresetName is { } presetName
+                && ZapretPaths.FindPreset(presetName) is { } presetPath)
+            {
+                try { activePreset = new PresetReader().Load(presetPath); }
+                catch (Exception) { }
+            }
+
+            lines.AddRange(CheckProcessRules(settings, engine.RuleSet, activePreset));
         }
         catch (Exception ex)
         {
@@ -751,6 +761,57 @@ public static class Doctor
         }
 
         return lines;
+    }
+
+    /// <summary>
+    /// Проверяет совместимость активных правил по программам (<see cref="MatchKind.Process"/>)
+    /// с выбранным пресетом и шириной перехвата десинка.
+    /// </summary>
+    internal static IReadOnlyList<DoctorCheck> CheckProcessRules(
+        AppSettings settings,
+        RuleSet ruleSet,
+        ZapretPreset? activePreset)
+    {
+        if (!settings.NeedsDesync)
+            return [];
+
+        var processRules = ruleSet.Rules
+            .Where(r => r.Enabled && !r.Off && r.Match == MatchKind.Process)
+            .ToList();
+
+        if (processRules.Count == 0)
+            return [];
+
+        bool needsApplist = processRules.Any(r =>
+            r.Mode == RoutingMode.Direct
+            || (r.Mode == RoutingMode.Proxy && !settings.TunnelCarriesRoutes)
+            || (r.Mode == RoutingMode.Desync && !string.IsNullOrWhiteSpace(r.Recipe)));
+
+        var recipePrograms = processRules
+            .Where(r => r.Mode == RoutingMode.Desync
+                && !string.IsNullOrWhiteSpace(r.Recipe)
+                && !string.Equals(r.Recipe.Trim(), "pass", StringComparison.OrdinalIgnoreCase))
+            .Select(r => r.Value)
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToList();
+
+        var checks = new List<DoctorCheck>();
+
+        if (needsApplist && activePreset is not null && WinwsCommandLine.HasConntrackDisabled(activePreset))
+        {
+            checks.Add(Warn($"В выбранном пресете «{activePreset.Name}» выключен conntrack (--ctrack-disable): "
+                + "правила десинка по программам (--applist) не применятся. Выберите другой пресет на вкладке «Десинк»."));
+        }
+
+        if (recipePrograms.Count > 0 && settings.Capture == CaptureWidth.Sites)
+        {
+            var sample = string.Join(", ", recipePrograms.Take(4))
+                + (recipePrograms.Count > 4 ? $" и ещё {recipePrograms.Count - 4}" : string.Empty);
+            checks.Add(Warn($"Для программ со своим рецептом десинка ({sample}) сейчас выбран узкий перехват «Только сайты» (80/443): "
+                + "нестандартные порты игр и клиентов в десинк не попадут. На вкладке «Десинк» выберите «Как в пресете» или «Шире»."));
+        }
+
+        return checks;
     }
 
     private static IReadOnlyList<DoctorCheck> Proxy(AppSettings settings)

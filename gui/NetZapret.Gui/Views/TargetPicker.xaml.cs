@@ -87,8 +87,16 @@ public partial class TargetPicker : Window
 
         placed.AddRange(settings.MadeFolders.Select(name => ((string?)name, "folder|" + name, (string?)null)));
 
+        var processRules = own
+            .Where(e => e.Match == MatchKind.Process)
+            .Select(e => e.Value)
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+
         foreach (var program in settings.ProgramRoutes)
         {
+            if (processRules.Contains(program.Program) || !ProgramRoutes.HasLegacyLists(own, program.Program))
+                continue;
+
             placed.Add((program.Program, RouteKeys.Make(RouteKeys.HostList, ProgramRoutes.DomainsPath(program.Program)), "Домены"));
             placed.Add((program.Program, RouteKeys.Make(RouteKeys.HostList, ProgramRoutes.AddressesPath(program.Program)), null));
         }

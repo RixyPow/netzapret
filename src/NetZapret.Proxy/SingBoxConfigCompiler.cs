@@ -597,6 +597,19 @@ public sealed class SingBoxOptions
     /// из конфига правил.
     /// </summary>
     public IReadOnlyList<string> CaptureAddresses { get; init; } = Array.Empty<string>();
+
+    /// <summary>
+    /// Домены из списков программ «Через VPN» в режиме «Гибрид» (<c>config/lists/own/programs/*.domains.txt</c>):
+    /// в DNS получают FakeIP после всех явных правил маршрутов, чтобы соединения этих программ попадали
+    /// в узкий TUN без полного перехвата, но в <c>route.rules</c> направляются в VPN только правилом процесса.
+    /// </summary>
+    public IReadOnlyList<string> HybridProcessCaptureDomains { get; init; } = Array.Empty<string>();
+
+    /// <summary>
+    /// Адреса и подсети из списков программ «Через VPN» в режиме «Гибрид» (<c>*.addresses.txt</c>):
+    /// добавляются в <c>route_address</c> узкого TUN, чтобы трафик по голым IP доходил до правила процесса.
+    /// </summary>
+    public IReadOnlyList<string> HybridProcessCaptureAddresses { get; init; } = Array.Empty<string>();
 }
 
 /// <summary>
@@ -1267,7 +1280,9 @@ public sealed class SingBoxConfigCompiler
             {
                 // Сохраняем порядок доменных правил: прямым доменам нужны реальные ответы роутера,
                 // в том числе прямым исключениям полного туннеля; проксируемым оставляем FakeIP.
-                foreach (var rule in OrderedDomainRules(ruleSet, haveServers)) rules.Add(rule);
+                var hybridCapture = options.Scope == TunnelScope.ProxyOnly ? options.HybridProcessCaptureDomains : null;
+                foreach (var rule in OrderedDomainRules(ruleSet, haveServers, hybridProcessCaptureDomains: hybridCapture))
+                    rules.Add(rule);
             }
 
             // Панели подписок — до общего fakeip полного перехвата, иначе при мёртвом
@@ -1304,8 +1319,14 @@ public sealed class SingBoxConfigCompiler
             // пересекающееся с VPN ниже, пишется раньше и получает настоящий
             // адрес. Имена с маской посередине fakeip не получают, как и прежде
             // (у DNS роутера — получают регуляркой; там это было и до 19.10).
-            foreach (var rule in Merged(OrderedDomainRules(ruleSet, haveServers, proxyGlobs: false)))
+            foreach (var rule in Merged(OrderedDomainRules(
+                ruleSet,
+                haveServers,
+                proxyGlobs: false,
+                hybridProcessCaptureDomains: options.HybridProcessCaptureDomains)))
+            {
                 rules.Add(rule);
+            }
         }
         else if (options.Scope != TunnelScope.ProxyOnly)
         {
@@ -1506,7 +1527,11 @@ public sealed class SingBoxConfigCompiler
     /// пересекающееся с VPN ниже, — настоящий адрес.
     /// </summary>
     /// <param name="proxyGlobs">Давать ли fakeip именам с маской посередине (регуляркой).</param>
-    private static IEnumerable<JsonObject> OrderedDomainRules(RuleSet ruleSet, bool haveServers, bool proxyGlobs = true)
+    private static IEnumerable<JsonObject> OrderedDomainRules(
+        RuleSet ruleSet,
+        bool haveServers,
+        bool proxyGlobs = true,
+        IReadOnlyList<string>? hybridProcessCaptureDomains = null)
     {
         var applicable = (ruleSet.Operating switch
         {
@@ -1518,6 +1543,44 @@ public sealed class SingBoxConfigCompiler
         }).Where(r => r.Enabled && !r.Off).ToArray();
         var laterProxy = new DomainOverlapIndex();
         var result = new List<JsonObject>();
+
+        // Домены программ «Через VPN» в «Гибриде» встают самым нижним уровнем FakeIP-захвата
+        // (до обратного разворота списка — в начало result): все явные direct/desync правила выше
+        // увидят пересечение в laterProxy и получат настоящий адрес, а сами домены попадут в TUN
+        // без полного перехвата, где в VPN их направит только правило процесса.
+        if (haveServers && ruleSet.Operating == OperatingMode.Selective && hybridProcessCaptureDomains is { Count: > 0 })
+        {
+            var captureNames = new JsonArray();
+            var captureSeen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+            foreach (var raw in hybridProcessCaptureDomains)
+            {
+                var name = raw.Trim().TrimEnd('.');
+                if (name.StartsWith("*.", StringComparison.Ordinal))
+                    name = name[2..];
+                else if (name.StartsWith('.'))
+                    name = name[1..];
+
+                if (name.Length == 0 || name.IndexOfAny(['*', '?']) >= 0)
+                    continue;
+
+                if (captureSeen.Add(name))
+                {
+                    captureNames.Add(name);
+                    laterProxy.Add(name, suffix: true, glob: false);
+                }
+            }
+
+            if (captureNames.Count > 0)
+            {
+                result.Add(new JsonObject
+                {
+                    ["domain_suffix"] = captureNames,
+                    ["server"] = "fake",
+                    ["query_type"] = new JsonArray { "A", "AAAA" },
+                });
+            }
+        }
         // В гибриде remote уже является умолчанием. Запись remote нужна только
         // раньше пересекающегося fake-правила, а не для всего реестра блокировок.
         foreach (var rule in applicable.Reverse())
@@ -1886,6 +1949,12 @@ public sealed class SingBoxConfigCompiler
             // по голым адресам без DNS. Без них правило по процессу для такого
             // приложения не сработает — его трафик просто не дойдёт до туннеля.
             foreach (var cidr in options.CaptureAddresses)
+                captured.Add(cidr);
+
+            // Голые адреса из списков программ «Через VPN» в режиме «Гибрид»:
+            // попадают в узкий TUN без полного перехвата, а в route.rules направляются
+            // в VPN только для процесса из правила (прочим процессам достаётся final: direct).
+            foreach (var cidr in options.HybridProcessCaptureAddresses)
                 captured.Add(cidr);
 
             // Прибитые в hosts адреса проксируемых доменов. Правило на прокси
@@ -3202,24 +3271,44 @@ public sealed class SingBoxConfigCompiler
             _ => Array.Empty<RoutingRule>(),
         };
 
-        // Программы, выведенные из VPN целиком («Настройки туннеля» → «Программы мимо VPN»,
-        // TunnelBypassPrograms): ставятся единым правилом до PinnedProxyAddresses, чтобы
-        // и прибитые в hosts домены не уводили исключённую программу в VPN. В ProxyStrict
-        // applicable пуст — правило не пишется, как и прочие исключения.
-        var bypassProcessNames = new JsonArray();
-        var seenBypassProcesses = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        // Программы, выведенные из VPN (единое правило «Напрямую», а в «Гибриде» — и «Десинк»,
+        // плюс устаревшее TunnelBypassPrograms): ставятся единым регистронезависимым правилом
+        // process_path_regex → direct ДО PinnedProxyAddresses, чтобы и прибитые в hosts домены,
+        // и общие VPN-правила не уводили программу в VPN. Побеждает первое правило для процесса:
+        // если выше встретилось «Через VPN», ранний bypass на этот процесс не ставится.
+        // В ProxyStrict applicable пуст — правило не пишется, как и прочие исключения.
+        var earlyBypassRegexes = new JsonArray();
+        var earlyBypassRules = new HashSet<RoutingRule>();
+        var seenProcessDecision = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
         foreach (var rule in applicable)
         {
-            if (IsSettingProcessBypass(rule) && seenBypassProcesses.Add(rule.Value))
-                bypassProcessNames.Add(rule.Value);
+            if (rule.Match != MatchKind.Process || string.IsNullOrWhiteSpace(rule.Value))
+                continue;
+
+            var key = rule.Value.Trim().Trim('"');
+            if (!seenProcessDecision.Add(key))
+                continue;
+
+            bool goesDirectInSingBox = rule.Mode == RoutingMode.Direct
+                || (ruleSet.Operating == OperatingMode.Selective && rule.Mode == RoutingMode.Desync);
+
+            if (goesDirectInSingBox)
+            {
+                var regex = ProcessPathRegex(key);
+                if (!string.IsNullOrEmpty(regex))
+                {
+                    earlyBypassRules.Add(rule);
+                    earlyBypassRegexes.Add(regex);
+                }
+            }
         }
 
-        if (bypassProcessNames.Count > 0)
+        if (earlyBypassRegexes.Count > 0)
         {
             rules.Add(new JsonObject
             {
-                ["process_name"] = bypassProcessNames,
+                ["process_path_regex"] = earlyBypassRegexes,
                 ["outbound"] = "direct",
             });
         }
@@ -3326,7 +3415,7 @@ public sealed class SingBoxConfigCompiler
 
         foreach (var rule in applicable)
         {
-            if (IsSettingProcessBypass(rule))
+            if (earlyBypassRules.Contains(rule))
                 continue;
 
             var node = BuildRule(rule, tags, options, haveServers);
@@ -3434,13 +3523,41 @@ public sealed class SingBoxConfigCompiler
         return IPAddress.TryParse(host, out var ip) && LocalNetworks.IsLocal(ip);
     }
 
-    private static bool IsSettingProcessBypass(RoutingRule rule) =>
-        rule.Match == MatchKind.Process
-        && rule.Mode == RoutingMode.Direct
-        && rule.Source == RuleSource.Setting
-        && !string.IsNullOrWhiteSpace(rule.Value)
-        && !rule.Value.Contains('\\')
-        && !rule.Value.Contains('/');
+    /// <summary>
+    /// Строит регистронезависимое регулярное выражение <c>process_path_regex</c> для Windows (синтаксис Go RE2).
+    /// </summary>
+    /// <remarks>
+    /// Замер 17.12 на <c>sing-box 1.14.9-extended-2.7.5</c>: поле <c>process_name</c> на Windows
+    /// регистрозависимо (<c>Curl.exe</c> не совпадает с <c>curl.exe</c>), а <c>process_path_regex</c>
+    /// с флагом <c>(?i)</c> стабильно совпадает независимо от регистра имени и пути.
+    /// Экранируются только 14 метасимволов Go RE2 (без экранирования пробелов, которое делает <c>Regex.Escape</c>).
+    /// </remarks>
+    internal static string ProcessPathRegex(string value)
+    {
+        var trimmed = value.Trim().Trim('"');
+        if (trimmed.Length == 0)
+            return string.Empty;
+
+        bool isPath = trimmed.Contains('\\') || trimmed.Contains('/');
+        if (!isPath)
+            return "(?i)(^|[/\\\\])" + EscapeGoRegex(trimmed) + "$";
+
+        var parts = trimmed.Split(['\\', '/']);
+        return "(?i)^" + string.Join("[/\\\\]", parts.Select(EscapeGoRegex)) + "$";
+    }
+
+    private static string EscapeGoRegex(string text)
+    {
+        var sb = new StringBuilder(text.Length + 8);
+        foreach (char c in text)
+        {
+            if (c is '\\' or '.' or '+' or '*' or '?' or '(' or ')' or '|' or '[' or ']' or '{' or '}' or '^' or '$')
+                sb.Append('\\');
+            sb.Append(c);
+        }
+
+        return sb.ToString();
+    }
 
     private static JsonObject? BuildRule(
         RoutingRule rule,
@@ -3455,12 +3572,11 @@ public sealed class SingBoxConfigCompiler
         {
             case MatchKind.Process:
             {
-                // sing-box различает имя файла и полный путь разными полями.
-                var value = rule.Value;
-                bool isPath = value.Contains('\\') || value.Contains('/');
-                var array = new JsonArray { value };
+                var regex = ProcessPathRegex(rule.Value);
+                if (string.IsNullOrEmpty(regex))
+                    return null;
 
-                node[isPath ? "process_path" : "process_name"] = array;
+                node["process_path_regex"] = new JsonArray { regex };
                 break;
             }
 

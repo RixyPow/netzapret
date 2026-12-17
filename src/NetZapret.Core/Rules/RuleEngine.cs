@@ -109,7 +109,7 @@ public sealed class RuleEngine
             return FallbackTier;
 
         bool user = source == RuleSource.User;
-        bool ownName = match == MatchKind.Domain
+        bool ownName = match is MatchKind.Domain or MatchKind.Process
             || (match == MatchKind.HostList && OwnLists.IsOwn(value));
 
         // Правила из настроек («Прятать VPN», VpnHiding) — сразу за своими

@@ -1,0 +1,105 @@
+using System.Windows;
+using System.Windows.Controls;
+using NetZapret.Core;
+using NetZapret.Gui.Views;
+using Xunit;
+
+namespace NetZapret.Gui.Tests;
+
+/// <summary>
+/// Проверка GUI-части реворка маршрутов по программам (17.12):
+/// <see cref="RouteKeys.TakesRecipe"/> для программ и <see cref="PathWindow"/> с <see cref="PathProgramOptions"/>.
+/// </summary>
+public sealed class ProgramRoutesGuiTests
+{
+    [Fact]
+    public void RouteKeys_allows_recipe_for_program_rules()
+    {
+        Assert.True(RouteKeys.TakesRecipe(RouteKeys.Program));
+        Assert.True(RouteKeys.TakesRecipe(RouteKeys.HostList));
+        Assert.True(RouteKeys.TakesRecipe(RouteKeys.Own));
+        Assert.False(RouteKeys.TakesRecipe(RouteKeys.IpSet));
+        Assert.False(RouteKeys.TakesRecipe(RouteKeys.Subnet));
+    }
+
+    [Fact]
+    public void PathWindow_for_program_shows_applist_notes_and_hybrid_etw_controls()
+    {
+        Sta.Run(() =>
+        {
+            bool? autoFillChanged = null;
+
+            var window = new PathWindow(
+                title: "Diablo IV.exe",
+                current: PathPick.Proxy,
+                pool: null,
+                defaultLabel: null,
+                canRecipe: true,
+                desyncNote: "Выводит программу из VPN.",
+                pools: null,
+                probe: null,
+                specials: null,
+                program: new PathProgramOptions
+                {
+                    Program = "Diablo IV.exe",
+                    HybridMode = true,
+                    CaptureSitesOnly = true,
+                    AutoFill = true,
+                    DomainCount = 3,
+                    AddressCount = 2,
+                    OnAutoFillChanged = on => autoFillChanged = on,
+                });
+
+            try
+            {
+                window.ApplyTemplate();
+
+                var texts = CollectTexts(window);
+                Assert.Contains(texts, t => t.Contains("Мимо VPN и мимо десинка", StringComparison.Ordinal));
+                Assert.Contains(texts, t => t.Contains("Только сайты", StringComparison.Ordinal));
+                Assert.Contains(texts, t => t.Contains("Автопополнение списков при запуске программы", StringComparison.Ordinal));
+                Assert.Contains(texts, t => t.Contains("Домены (3)", StringComparison.Ordinal));
+                Assert.Contains(texts, t => t.Contains("Адреса (2)", StringComparison.Ordinal));
+                Assert.Null(autoFillChanged);
+            }
+            finally
+            {
+                window.Close();
+            }
+        });
+    }
+
+    private static List<string> CollectTexts(DependencyObject root)
+    {
+        var result = new List<string>();
+        Collect(root, result);
+        return result;
+    }
+
+    private static void Collect(object? node, List<string> result)
+    {
+        if (node is null)
+            return;
+
+        if (node is TextBlock tb && !string.IsNullOrEmpty(tb.Text))
+            result.Add(tb.Text);
+
+        if (node is ContentControl cc)
+        {
+            if (cc.Content is string s && !string.IsNullOrEmpty(s))
+                result.Add(s);
+            else
+                Collect(cc.Content, result);
+        }
+
+        if (node is Panel panel)
+        {
+            foreach (var child in panel.Children)
+                Collect(child, result);
+        }
+        else if (node is Decorator dec)
+        {
+            Collect(dec.Child, result);
+        }
+    }
+}

@@ -77,10 +77,9 @@ internal static class RouteKeys
     /// </summary>
     /// <remarks>
     /// У правил по адресам не спрашивается: рецепт применяется по имени
-    /// в приветствии TLS, а в таких пакетах имени нет вовсе — любой рецепт
-    /// отвечал бы «не помогает» независимо от собственных достоинств.
+    /// в приветствии TLS либо по имени процесса (<c>--filter-applist</c>).
     /// </remarks>
-    public static bool TakesRecipe(string kind) => kind is HostList or Own;
+    public static bool TakesRecipe(string kind) => kind is HostList or Own or Program;
 
     /// <summary>
     /// Зоны, которыми задана строка.

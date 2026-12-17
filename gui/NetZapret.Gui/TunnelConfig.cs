@@ -310,6 +310,32 @@ internal static class TunnelConfig
                 ? AddressListReader.Expand(ProgramCapture.KeepOut(ruleSet), zapretRoot, out _)
                 : [];
 
+            // Программы «Через VPN» в «Гибриде»: подтягиваем их набранные ETW/пользователем
+            // списки доменов и адресов для выборочного захвата в узкий TUN (без полного перехвата).
+            var hybridProcessDomains = new List<string>();
+            var hybridProcessAddresses = new List<string>();
+
+            if (narrow && ruleSet.Operating == OperatingMode.Selective && !settings.HybridProxyOnlyActive)
+            {
+                foreach (var program in ProgramRoutes.HybridProxyPrograms(ruleSet))
+                {
+                    foreach (var domain in ProgramRoutes.Entries(ProgramRoutes.DomainsPath(program)))
+                        hybridProcessDomains.Add(domain);
+
+                    foreach (var address in ProgramRoutes.Entries(ProgramRoutes.AddressesPath(program)))
+                    {
+                        var normalized = address.Contains('/')
+                            ? address
+                            : IPAddress.TryParse(address, out var parsedIp)
+                                ? parsedIp.AddressFamily == AddressFamily.InterNetworkV6 ? address + "/128" : address + "/32"
+                                : null;
+
+                        if (normalized is not null)
+                            hybridProcessAddresses.Add(normalized);
+                    }
+                }
+            }
+
             var dnsProvider = DnsSurvey.ByAddress(settings.DnsServer);
             var dnsServer = dnsProvider?.TlsAddress ?? settings.DnsServer;
 
@@ -413,6 +439,8 @@ internal static class TunnelConfig
                 Keys = EngineKeys.Generate(),
 
                 CaptureAddresses = capture,
+                HybridProcessCaptureDomains = hybridProcessDomains.Distinct(StringComparer.OrdinalIgnoreCase).ToList(),
+                HybridProcessCaptureAddresses = hybridProcessAddresses.Distinct(StringComparer.OrdinalIgnoreCase).ToList(),
                 DesyncAddresses = keptOut,
                 PinnedProxyAddresses = pinned.Addresses,
                 PinnedProxyNames = pinned.Names,
@@ -664,6 +692,10 @@ internal static class TunnelConfig
             // ни в один его список не делалось ничего.
             WriteOwnDesync(settings, ruleSet, zapretRoot);
 
+            // Правила по процессам (--applist): программы «напрямую» (щит) и
+            // программы с выбранным руками рецептом десинка.
+            WriteProcessDesync(settings, ruleSet, zapretRoot);
+
             // Игровой UDP Riot — из перехвата winws2, если его часть не на «десинке».
             UdpOffDesync.Write(UdpOffDesync.Choose(new RuleEngine(ruleSet), zapretRoot));
 
@@ -825,6 +857,111 @@ internal static class TunnelConfig
             // Своя настройка не должна мешать сборке конфига: без неё
             // всё работает ровно так, как работало до неё.
             OwnDesyncLists.Write([]);
+        }
+    }
+
+    /// <summary>
+    /// Раскладывает правила по программам (<see cref="MatchKind.Process"/>) в списки <c>--applist</c>
+    /// для <c>winws2</c>: прямой щит (весь TCP/UDP/ICMP) и профили программ со своим рецептом.
+    /// </summary>
+    private static void WriteProcessDesync(AppSettings settings, RuleSet ruleSet, string? zapretRoot)
+    {
+        try
+        {
+            var directPrograms = new List<string>();
+            var byRecipe = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
+            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            bool tunnelUp = settings.TunnelCarriesRoutes;
+
+            foreach (var rule in ruleSet.Rules)
+            {
+                if (!rule.Enabled || rule.Off || rule.Match != MatchKind.Process)
+                    continue;
+
+                var entry = WinwsCommandLine.NormalizeAppListEntry(rule.Value);
+                if (entry is null || !seen.Add(entry))
+                    continue;
+
+                if (rule.Mode == RoutingMode.Direct || (rule.Mode == RoutingMode.Proxy && !tunnelUp))
+                {
+                    directPrograms.Add(entry);
+                }
+                else if (rule.Mode == RoutingMode.Desync && !string.IsNullOrWhiteSpace(rule.Recipe))
+                {
+                    var key = rule.Recipe.Trim();
+                    if (!byRecipe.TryGetValue(key, out var list))
+                    {
+                        list = [];
+                        byRecipe[key] = list;
+                    }
+
+                    list.Add(entry);
+                }
+            }
+
+            if (directPrograms.Count == 0 && byRecipe.Count == 0)
+            {
+                ProcessDesyncLists.Write(WinwsCommandLine.WriteProcessLists([], []));
+                return;
+            }
+
+            var resolvedGroups = new List<(string Name, IReadOnlyList<string> Steps, IReadOnlyList<string> Programs)>();
+
+            if (byRecipe.Count > 0)
+            {
+                var presetPath = settings.PresetName is { } name
+                    ? ZapretPaths.FindPreset(name)
+                    : null;
+
+                if (presetPath is not null)
+                {
+                    var preset = YoutubeAddon.Apply(new PresetReader().Load(presetPath), settings.Youtube, zapretRoot);
+                    preset = DiscordAddon.Apply(preset, settings.Discord, zapretRoot);
+
+                    IReadOnlyDictionary<string, string>? providers = null;
+                    try
+                    {
+                        if (ZapretPaths.Discover() is { } paths)
+                            providers = LuaModules.Providers(LuaModules.Scan(paths.LuaDirectory));
+                    }
+                    catch (Exception)
+                    {
+                    }
+
+                    foreach (var (recipeName, programs) in byRecipe)
+                    {
+                        var recipe = RecipeResolver.Find(preset, recipeName, providers);
+
+                        if (!recipe.Found)
+                        {
+                            Note($"рецепт программы «{recipeName}» не найден ни в пресете «{preset.Name}», "
+                                + $"ни в каталоге — профиль не создан ({string.Join(", ", programs)})");
+                            continue;
+                        }
+
+                        if (recipe.MissingModules.Count > 0)
+                        {
+                            Note($"рецепт программы «{recipeName}» требует модулей, которых пресет «{preset.Name}» "
+                                + $"не подключает: {string.Join(", ", recipe.MissingModules)} — профиль не создан");
+                            continue;
+                        }
+
+                        if (!recipe.Runnable)
+                        {
+                            Note($"рецепт программы «{recipeName}» несовместим с пресетом «{preset.Name}» — профиль не создан");
+                            continue;
+                        }
+
+                        resolvedGroups.Add((recipeName, recipe.Steps, programs));
+                    }
+                }
+            }
+
+            ProcessDesyncLists.Write(WinwsCommandLine.WriteProcessLists(directPrograms, resolvedGroups));
+        }
+        catch (Exception)
+        {
+            ProcessDesyncLists.Write(new ProcessDesyncConfig());
         }
     }
 
