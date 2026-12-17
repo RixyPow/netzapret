@@ -99,10 +99,21 @@ internal sealed partial class ModAutomationHost : IModAutomation, IDisposable
             SupervisorAlive = alive,
             EnginesStarting = EngineControl.Coming && !alive,
             DnsVia = settings.DnsVia.ToString(),
+            DnsMode = settings.EffectiveDnsMode.ToString(),
             DnsServer = settings.DnsServer,
+            DirectDnsServer = settings.EffectiveDirectDnsServer,
+            TunnelDnsServer = settings.EffectiveTunnelDnsServer,
+            DesyncDnsVia = settings.DesyncDnsVia.ToString(),
+            DnsEngineInDesync = settings.EffectiveDnsEngineInDesync,
             DnsCrypt = settings.DnsCryptActive is { } dc ? NetZapret.Core.DnsCrypt.Key(dc) : null,
             UseRouterDns = settings.UseRouterDns,
             DnsLeakGuard = settings.DnsLeakGuard,
+            DnsLeakGuardActive = settings.DnsLeakGuardActive,
+            AutoDesyncDirectDoh = settings.AutoDesyncDirectDoh,
+            AllowPlaintextTcpFallback = settings.AllowPlaintextTcpFallback,
+            UseRouterForLocalZones = settings.UseRouterForLocalZones,
+            IgnoreRouteDns = settings.IgnoreRouteDns,
+            DnsSummary = DnsModes.FormatCompact(settings),
             AdapterDns = settings.AdapterDns.ToString(),
             PreferredServer = settings.PreferredServer,
             ActiveExit = activeExit,
@@ -133,7 +144,17 @@ internal sealed partial class ModAutomationHost : IModAutomation, IDisposable
                 ? new ModYoutubeTuneInfo(yt.Nodes, yt.Doubled, yt.FarMs, yt.DropQuic, yt.Summary) { QuicUpgrade = yt.QuicUpgrade }
                 : null,
             DnsVia = s.DnsVia.ToString(),
+            DnsMode = s.EffectiveDnsMode.ToString(),
+            DnsEngineInDesync = s.EffectiveDnsEngineInDesync,
+            DnsLeakGuardActive = s.DnsLeakGuardActive,
             DnsServer = s.DnsServer,
+            DirectDnsServer = s.DirectDnsServer,
+            TunnelDnsServer = s.TunnelDnsServer,
+            DesyncDnsVia = s.DesyncDnsVia.ToString(),
+            AllowPlaintextTcpFallback = s.AllowPlaintextTcpFallback,
+            AutoDesyncDirectDoh = s.AutoDesyncDirectDoh,
+            UseRouterForLocalZones = s.UseRouterForLocalZones,
+            IgnoreRouteDns = s.IgnoreRouteDns,
             SpareDnsServer = s.SpareDnsServer,
             DnsAuto = s.DnsAuto,
             DnsCrypt = s.DnsCrypt,
@@ -434,7 +455,11 @@ internal sealed partial class ModAutomationHost : IModAutomation, IDisposable
                 p.TlsAddress,
                 p.TlsName,
                 p.Choosable,
-                p.Note))
+                p.Note)
+            {
+                IsRussian = p.IsRussian,
+                DohPath = p.DohPath,
+            })
             .ToList();
 
     public IReadOnlyList<string> ListDnsCryptModes() =>
@@ -608,7 +633,10 @@ internal sealed partial class ModAutomationHost : IModAutomation, IDisposable
                     userEntry?.Pin,
                     st.DomainCount,
                     st.Example,
-                    st.Part.Note));
+                    st.Part.Note)
+                {
+                    Dns = userEntry?.Dns,
+                });
             }
         }
 
@@ -630,7 +658,8 @@ internal sealed partial class ModAutomationHost : IModAutomation, IDisposable
                 e.Server,
                 e.Special != RouteSpecial.None ? RouteSpecials.Word(e.Special) : null,
                 e.Pin,
-                e.UdpRecipe))
+                e.UdpRecipe,
+                e.Dns))
             .ToList();
     }
 
@@ -744,25 +773,66 @@ internal sealed partial class ModAutomationHost : IModAutomation, IDisposable
             udpRecipe = foundUdp.Id;
         }
 
-        file.Set(match, value, mode, recipe: recipe, before: request.Before, server: request.Server, udpRecipe: udpRecipe);
+        var settings = AppSettings.Load(AppSettings.DefaultPath);
+        string? effectiveDns;
+        if (request.Dns is not null)
+        {
+            if (!DnsProfiles.TryValidateRuleDns(request.Dns, settings.DnsProfiles, out var normalizedDns, out var dnsError))
+                return new ModActionResult(false, dnsError ?? $"Некорректное значение dns «{request.Dns}».");
+
+            effectiveDns = normalizedDns;
+        }
+        else
+        {
+            var existingEntry = file.Entries.FirstOrDefault(e => e.Match == match && e.Matches(value));
+            effectiveDns = existingEntry?.Dns;
+        }
+
+        file.Set(match, value, mode, recipe: recipe, before: request.Before, server: request.Server, udpRecipe: udpRecipe, dns: effectiveDns);
         file.Save();
 
         if (match == MatchKind.Process && mode == RoutingMode.Proxy)
             ProgramRoutes.EnsureLists(value);
 
-        var detailParts = new List<string>();
+        var details = new List<string>();
         if (recipe is not null)
-            detailParts.Add($"рецепт {recipe}");
+            details.Add($"рецепт {recipe}");
         if (udpRecipe is not null)
-            detailParts.Add($"UDP {udpRecipe}");
-        var detailSuffix = detailParts.Count == 0 ? string.Empty : $" ({string.Join(", ", detailParts)})";
+            details.Add($"UDP {udpRecipe}");
+        if (effectiveDns is not null)
+            details.Add($"DNS: {DnsProfiles.DescribeRuleDns(effectiveDns, settings.DnsProfiles, DnsPath.ProviderName)}");
+        else if (request.Dns is not null)
+            details.Add("DNS: по режиму");
 
-        _log($"правило {FormatMatchKind(match)}:{value} → {FormatRoutingMode(mode)}{detailSuffix}");
+        var suffix = details.Count == 0 ? string.Empty : $" ({string.Join(", ", details)})";
+        _log($"правило {FormatMatchKind(match)}:{value} → {FormatRoutingMode(mode)}{suffix}");
 
-        return new ModActionResult(
-            true,
-            $"Записано правило {FormatMatchKind(match)}:{value} → {FormatRoutingMode(mode)}{detailSuffix}.",
-            NeedsRestart: true);
+        var message = AppendIgnoreRouteDnsWarning(
+            $"Записано правило {FormatMatchKind(match)}:{value} → {FormatRoutingMode(mode)}{suffix}.",
+            request.Dns,
+            settings);
+
+        return new ModActionResult(true, message, NeedsRestart: true);
+    }
+
+    internal static string AppendIgnoreRouteDnsWarning(string message, string? dns, AppSettings? settings = null)
+    {
+        var current = settings ?? AppSettings.Load(AppSettings.DefaultPath);
+        if (!current.IgnoreRouteDns)
+            return message;
+
+        if (!DnsProfiles.TryValidateRuleDns(dns, current.DnsProfiles, out var normalizedDns, out _) || normalizedDns is null)
+            return message;
+
+        const string warning =
+            "Точечный DNS сохранён в правиле, но сейчас отключён глобальным флагом ignoreRouteDns = true "
+            + "(«DNS» → «Дополнительно» → «Игнорировать DNS в маршрутах»). "
+            + "Не выключай этот флаг без согласия пользователя.";
+
+        if (message.Contains("ignoreRouteDns = true", StringComparison.Ordinal))
+            return message;
+
+        return string.IsNullOrEmpty(message) ? warning : $"{message} {warning}";
     }
 
     public ModActionResult RemoveUserRule(string? match = null, string? value = null, int? index = null)
@@ -823,7 +893,16 @@ internal sealed partial class ModAutomationHost : IModAutomation, IDisposable
         return new ModActionResult(true, $"Правило «{current.Value}» {(target ? "включено" : "отключено")}.", NeedsRestart: true);
     }
 
-    public ModActionResult SetServicePartRoute(string serviceOrList, string? partName, string mode, string? recipe = null, string? server = null)
+    public ModActionResult SetServicePartRoute(string serviceOrList, string? partName, string mode, string? recipe = null, string? server = null) =>
+        SetServicePartRouteWithDns(serviceOrList, partName, mode, recipe, server, dns: null);
+
+    public ModActionResult SetServicePartRouteWithDns(
+        string serviceOrList,
+        string? partName,
+        string mode,
+        string? recipe = null,
+        string? server = null,
+        string? dns = null)
     {
         if (string.IsNullOrWhiteSpace(serviceOrList))
             return new ModActionResult(false, "Не указан сервис или список.");
@@ -872,15 +951,17 @@ internal sealed partial class ModAutomationHost : IModAutomation, IDisposable
             return new ModActionResult(true, $"Маршрут «{foundService} / {foundPart.Name}» сброшен к значению по умолчанию.", NeedsRestart: true);
         }
 
-        return SetUserRule(new ModSetRuleRequest
+        var res = SetUserRule(new ModSetRuleRequest
         {
             Match = FormatMatchKind(match),
             Value = foundPart.List,
             Mode = mode ?? string.Empty,
             Recipe = recipe,
             Server = server,
+            Dns = dns,
             Before = foundPart.Within,
         });
+        return res.Ok ? res with { Message = AppendIgnoreRouteDnsWarning(res.Message, dns) } : res;
     }
 
     public IReadOnlyList<ModProgramRouteInfo> ListProgramRoutes()
@@ -949,7 +1030,10 @@ internal sealed partial class ModAutomationHost : IModAutomation, IDisposable
                 aRule is null || aRule.Off,
                 aRule?.Server,
                 ProgramRoutes.Entries(aPath),
-                IsUnified: false));
+                IsUnified: false)
+            {
+                DomainsDns = dRule?.Dns,
+            });
         }
 
         return result;
@@ -963,7 +1047,28 @@ internal sealed partial class ModAutomationHost : IModAutomation, IDisposable
         string? domainsRecipe = null,
         string? server = null,
         IReadOnlyList<string>? initialDomains = null,
-        IReadOnlyList<string>? initialAddresses = null)
+        IReadOnlyList<string>? initialAddresses = null) =>
+        AddProgramRouteWithDns(
+            programExe,
+            autoFill,
+            domainsMode,
+            addressesMode,
+            domainsRecipe,
+            server,
+            initialDomains,
+            initialAddresses,
+            domainsDns: null);
+
+    public ModActionResult AddProgramRouteWithDns(
+        string programExe,
+        bool autoFill = true,
+        string? domainsMode = null,
+        string? addressesMode = null,
+        string? domainsRecipe = null,
+        string? server = null,
+        IReadOnlyList<string>? initialDomains = null,
+        IReadOnlyList<string>? initialAddresses = null,
+        string? domainsDns = null)
     {
         var normalized = ProgramRoutes.Normalize(programExe);
         if (normalized is null)
@@ -979,7 +1084,7 @@ internal sealed partial class ModAutomationHost : IModAutomation, IDisposable
             bool createdLegacy = ProgramRoutes.Add(normalized, AppSettings.DefaultPath, UserRulesFile.DefaultPath);
             if (!createdLegacy)
             {
-                return UpdateProgramRoute(
+                return UpdateProgramRouteWithDns(
                     normalized,
                     autoFill: autoFill,
                     domainsMode: domainsMode,
@@ -987,13 +1092,14 @@ internal sealed partial class ModAutomationHost : IModAutomation, IDisposable
                     domainsRecipe: domainsRecipe,
                     server: server,
                     addDomains: initialDomains,
-                    addAddresses: initialAddresses);
+                    addAddresses: initialAddresses,
+                    domainsDns: domainsDns);
             }
 
             if (!autoFill)
                 ProgramRoutes.SetAutoFill(normalized, false, AppSettings.DefaultPath);
 
-            var legacyUpdate = UpdateProgramRoute(
+            var legacyUpdate = UpdateProgramRouteWithDns(
                 normalized,
                 autoFill: autoFill,
                 domainsMode: domainsMode,
@@ -1001,20 +1107,24 @@ internal sealed partial class ModAutomationHost : IModAutomation, IDisposable
                 domainsRecipe: domainsRecipe,
                 server: server,
                 addDomains: initialDomains,
-                addAddresses: initialAddresses);
+                addAddresses: initialAddresses,
+                domainsDns: domainsDns);
 
             if (!legacyUpdate.Ok)
                 return legacyUpdate;
 
             _log($"добавлена смешанная папка программы «{normalized}» (autoFill={autoFill})");
-            return new ModActionResult(true, $"Добавлена папка программы «{normalized}». {legacyUpdate.Message}", NeedsRestart: true);
+            return new ModActionResult(
+                true,
+                AppendIgnoreRouteDnsWarning($"Добавлена папка программы «{normalized}». {legacyUpdate.Message}", domainsDns),
+                NeedsRestart: true);
         }
 
         bool created = ProgramRoutes.AddProcess(normalized, AppSettings.DefaultPath, UserRulesFile.DefaultPath);
         if (!autoFill)
             ProgramRoutes.SetAutoFill(normalized, false, AppSettings.DefaultPath);
 
-        var update = UpdateProgramRoute(
+        var update = UpdateProgramRouteWithDns(
             normalized,
             autoFill: autoFill,
             domainsMode: domainsMode ?? addressesMode,
@@ -1022,7 +1132,8 @@ internal sealed partial class ModAutomationHost : IModAutomation, IDisposable
             domainsRecipe: domainsRecipe,
             server: server,
             addDomains: initialDomains,
-            addAddresses: initialAddresses);
+            addAddresses: initialAddresses,
+            domainsDns: domainsDns);
 
         if (!update.Ok)
             return update;
@@ -1030,7 +1141,9 @@ internal sealed partial class ModAutomationHost : IModAutomation, IDisposable
         _log($"{(created ? "добавлено" : "обновлено")} единое правило программы «{normalized}» (autoFill={autoFill})");
         return new ModActionResult(
             true,
-            $"{(created ? "Добавлена" : "Обновлена")} программа «{normalized}» (единое правило). {update.Message}",
+            AppendIgnoreRouteDnsWarning(
+                $"{(created ? "Добавлена" : "Обновлена")} программа «{normalized}» (единое правило). {update.Message}",
+                domainsDns),
             NeedsRestart: true);
     }
 
@@ -1044,7 +1157,32 @@ internal sealed partial class ModAutomationHost : IModAutomation, IDisposable
         IReadOnlyList<string>? addDomains = null,
         IReadOnlyList<string>? removeDomains = null,
         IReadOnlyList<string>? addAddresses = null,
-        IReadOnlyList<string>? removeAddresses = null)
+        IReadOnlyList<string>? removeAddresses = null) =>
+        UpdateProgramRouteWithDns(
+            programExe,
+            autoFill,
+            domainsMode,
+            addressesMode,
+            domainsRecipe,
+            server,
+            addDomains,
+            removeDomains,
+            addAddresses,
+            removeAddresses,
+            domainsDns: null);
+
+    public ModActionResult UpdateProgramRouteWithDns(
+        string programExe,
+        bool? autoFill = null,
+        string? domainsMode = null,
+        string? addressesMode = null,
+        string? domainsRecipe = null,
+        string? server = null,
+        IReadOnlyList<string>? addDomains = null,
+        IReadOnlyList<string>? removeDomains = null,
+        IReadOnlyList<string>? addAddresses = null,
+        IReadOnlyList<string>? removeAddresses = null,
+        string? domainsDns = null)
     {
         var normalized = ProgramRoutes.Normalize(programExe);
         if (normalized is null)
@@ -1116,6 +1254,26 @@ internal sealed partial class ModAutomationHost : IModAutomation, IDisposable
                 Mode = domainsMode,
                 Recipe = domainsRecipe,
                 Server = server,
+                Dns = domainsDns,
+            });
+            if (!res.Ok)
+                return res;
+        }
+        else if (domainsDns is not null)
+        {
+            var currentRules = UserRulesFile.Load(UserRulesFile.DefaultPath);
+            var existing = currentRules.Entries.FirstOrDefault(e => e.Match == MatchKind.HostList && e.Matches(dPath));
+            if (existing is null || existing.Off)
+                return new ModActionResult(false, $"Для доменов программы «{normalized}» сначала включите режим (domainsMode), прежде чем задавать domainsDns.");
+
+            var res = SetUserRule(new ModSetRuleRequest
+            {
+                Match = "hostlist",
+                Value = dPath,
+                Mode = FormatRoutingMode(existing.Mode),
+                Recipe = domainsRecipe ?? existing.Recipe,
+                Server = server ?? existing.Server,
+                Dns = domainsDns,
             });
             if (!res.Ok)
                 return res;
@@ -1135,7 +1293,10 @@ internal sealed partial class ModAutomationHost : IModAutomation, IDisposable
         }
 
         _log($"обновлён маршрут программы «{normalized}»");
-        return new ModActionResult(true, $"Маршрут программы «{normalized}» обновлён.", NeedsRestart: true);
+        return new ModActionResult(
+            true,
+            AppendIgnoreRouteDnsWarning($"Маршрут программы «{normalized}» обновлён.", domainsDns, settings),
+            NeedsRestart: true);
     }
 
     public ModActionResult RemoveProgramRoute(string programExe)
@@ -1171,7 +1332,10 @@ internal sealed partial class ModAutomationHost : IModAutomation, IDisposable
                 rule?.Off ?? false,
                 rule?.Recipe,
                 rule?.Server,
-                OwnLists.Names(listPath)));
+                OwnLists.Names(listPath))
+            {
+                Dns = rule?.Dns,
+            });
         }
 
         return result;
@@ -1183,7 +1347,17 @@ internal sealed partial class ModAutomationHost : IModAutomation, IDisposable
         bool replace = false,
         string? mode = null,
         string? recipe = null,
-        string? server = null)
+        string? server = null) =>
+        SaveOwnListWithDns(name, entries, replace, mode, recipe, server, dns: null);
+
+    public ModActionResult SaveOwnListWithDns(
+        string name,
+        IReadOnlyList<string> entries,
+        bool replace = false,
+        string? mode = null,
+        string? recipe = null,
+        string? server = null,
+        string? dns = null)
     {
         var cleanName = OwnLists.Normalize(name);
         if (cleanName is null)
@@ -1219,13 +1393,36 @@ internal sealed partial class ModAutomationHost : IModAutomation, IDisposable
                 Mode = mode,
                 Recipe = recipe,
                 Server = server,
+                Dns = dns,
+            });
+            if (!r.Ok)
+                return r;
+        }
+        else if (dns is not null)
+        {
+            var rules = UserRulesFile.Load(UserRulesFile.DefaultPath);
+            var existing = rules.Entries.FirstOrDefault(e => e.Match == MatchKind.HostList && e.Matches(listPath));
+            if (existing is null || existing.Off)
+                return new ModActionResult(false, $"Чтобы задать dns для своего списка «{cleanName}», укажите также mode (proxy, desync или direct).");
+
+            var r = SetUserRule(new ModSetRuleRequest
+            {
+                Match = "hostlist",
+                Value = listPath,
+                Mode = FormatRoutingMode(existing.Mode),
+                Recipe = recipe ?? existing.Recipe,
+                Server = server ?? existing.Server,
+                Dns = dns,
             });
             if (!r.Ok)
                 return r;
         }
 
         _log($"сохранён свой список «{cleanName}» ({cleaned.Count} записей)");
-        return new ModActionResult(true, $"Список «{cleanName}» ({listPath}) сохранён.", NeedsRestart: true);
+        return new ModActionResult(
+            true,
+            AppendIgnoreRouteDnsWarning($"Список «{cleanName}» ({listPath}) сохранён.", dns),
+            NeedsRestart: true);
     }
 
     public ModActionResult RemoveOwnList(string name)
@@ -1430,8 +1627,76 @@ internal sealed partial class ModAutomationHost : IModAutomation, IDisposable
             if (!Enum.TryParse<DnsRoute>(patch.DnsVia.Trim(), ignoreCase: true, out var route))
                 return Fail($"Неизвестный путь DNS «{patch.DnsVia}». Доступно: Auto, Direct, Tunnel.");
 
-            updated = updated with { DnsVia = route };
+            updated = updated with { DnsVia = route, DnsMode = DnsModes.FromLegacyRoute(route) };
             changed.Add($"DnsVia={route}");
+        }
+
+        if (!string.IsNullOrWhiteSpace(patch.DnsMode))
+        {
+            if (!Enum.TryParse<DnsMode>(patch.DnsMode.Trim(), ignoreCase: true, out var dnsMode))
+                return Fail($"Неизвестный режим DNS «{patch.DnsMode}». Доступно: Split, Tunnel, Direct.");
+
+            updated = updated.WithDnsMode(dnsMode);
+            changed.Add($"DnsMode={dnsMode}");
+        }
+
+        if (patch.DnsEngineInDesync.HasValue)
+        {
+            updated = updated with { DnsEngineInDesync = patch.DnsEngineInDesync.Value };
+            changed.Add($"DnsEngineInDesync={patch.DnsEngineInDesync.Value}");
+        }
+
+        if (patch.DirectDnsServer is not null)
+        {
+            var direct = patch.DirectDnsServer.Trim();
+            if (direct.Length > 0 && !IPAddress.TryParse(direct, out _))
+                return Fail("DirectDnsServer должен быть IP-адресом или пустой строкой.");
+
+            updated = updated with { DirectDnsServer = direct.Length == 0 ? null : direct };
+            changed.Add($"DirectDns={direct}");
+        }
+
+        if (patch.TunnelDnsServer is not null)
+        {
+            var tunnel = patch.TunnelDnsServer.Trim();
+            if (tunnel.Length > 0 && !IPAddress.TryParse(tunnel, out _))
+                return Fail("TunnelDnsServer должен быть IP-адресом или пустой строкой.");
+
+            updated = updated with { TunnelDnsServer = tunnel.Length == 0 ? null : tunnel };
+            changed.Add($"TunnelDns={tunnel}");
+        }
+
+        if (!string.IsNullOrWhiteSpace(patch.DesyncDnsVia))
+        {
+            if (!Enum.TryParse<DesyncDnsRoute>(patch.DesyncDnsVia.Trim(), ignoreCase: true, out var desyncRoute))
+                return Fail($"Неизвестный путь DNS для десинка «{patch.DesyncDnsVia}». Доступно: Direct, Tunnel.");
+
+            updated = updated with { DesyncDnsVia = desyncRoute };
+            changed.Add($"DesyncDnsVia={desyncRoute}");
+        }
+
+        if (patch.AllowPlaintextTcpFallback.HasValue)
+        {
+            updated = updated with { AllowPlaintextTcpFallback = patch.AllowPlaintextTcpFallback.Value };
+            changed.Add($"AllowPlaintextTcpFallback={patch.AllowPlaintextTcpFallback.Value}");
+        }
+
+        if (patch.AutoDesyncDirectDoh.HasValue)
+        {
+            updated = updated with { AutoDesyncDirectDoh = patch.AutoDesyncDirectDoh.Value };
+            changed.Add($"AutoDesyncDirectDoh={patch.AutoDesyncDirectDoh.Value}");
+        }
+
+        if (patch.UseRouterForLocalZones.HasValue)
+        {
+            updated = updated with { UseRouterForLocalZones = patch.UseRouterForLocalZones.Value };
+            changed.Add($"UseRouterForLocalZones={patch.UseRouterForLocalZones.Value}");
+        }
+
+        if (patch.IgnoreRouteDns.HasValue)
+        {
+            updated = updated with { IgnoreRouteDns = patch.IgnoreRouteDns.Value };
+            changed.Add($"IgnoreRouteDns={patch.IgnoreRouteDns.Value}");
         }
 
         if (!string.IsNullOrWhiteSpace(patch.DnsServer))
@@ -2040,8 +2305,19 @@ internal sealed partial class ModAutomationHost : IModAutomation, IDisposable
         if (clean.Length == 0)
             return new ModWhereResult(string.Empty, ["Не указан домен, IP или программа."]);
 
-        var lines = RouteWhy.Explain(clean);
-        return new ModWhereResult(clean, lines);
+        var analysis = RouteWhy.Analyze(clean);
+        return new ModWhereResult(clean, analysis.Lines)
+        {
+            RouteMode = FormatRoutingMode(analysis.Decision.Mode),
+            EffectiveMode = FormatRoutingMode(analysis.EffectiveMode),
+            Rule = analysis.Decision.Rule?.ToString(),
+            RuleDns = analysis.Dns?.RuleDns ?? DnsProfiles.NormalizeId(analysis.Decision.Rule?.Dns),
+            DnsKind = analysis.Dns?.Kind.ToString(),
+            DnsResolver = analysis.Dns?.ResolverLabel,
+            DnsServerTag = analysis.Dns?.ServerTag,
+            UsesFakeIp = analysis.Dns?.UsesFakeIp ?? false,
+            RealUpstreamForFakeIp = analysis.Dns?.RealUpstreamLabel,
+        };
     }
 
     public async Task<ModProbeResult> ProbeSiteAsync(
@@ -2098,8 +2374,10 @@ internal sealed partial class ModAutomationHost : IModAutomation, IDisposable
             report = await BlockCheck.CheckAsync(cleanHost, null, cancellationToken, throughTunnel: expectsTunnel).ConfigureAwait(false);
         }
 
-        var findings = Signatures.Find([report], HostsFile.Read());
-        return MapProbeResult(report, modeKey, findings);
+        var hostsTable = HostsFile.Read();
+        var findings = Signatures.Find([report], hostsTable);
+        var dnsContext = DnsAnalyzeContext.Capture(hosts: hostsTable);
+        return MapProbeResult(report, modeKey, findings, dnsContext);
     }
 
     public async Task<ModBatchProbeResult> ProbeBatchAsync(
@@ -2150,7 +2428,8 @@ internal sealed partial class ModAutomationHost : IModAutomation, IDisposable
 
         var hostsTable = HostsFile.Read();
         var batchFindings = Signatures.Find(reports, hostsTable);
-        var mappedItems = reports.Select(r => MapProbeResult(r, modeKey, Signatures.Find([r], hostsTable))).ToList();
+        var dnsContext = DnsAnalyzeContext.Capture(settings, engine, hostsTable);
+        var mappedItems = reports.Select(r => MapProbeResult(r, modeKey, Signatures.Find([r], hostsTable), dnsContext)).ToList();
         var mappedBatch = batchFindings.Select(MapSignature).ToList();
 
         return new ModBatchProbeResult(mappedItems, mappedBatch);
@@ -2637,7 +2916,7 @@ internal sealed partial class ModAutomationHost : IModAutomation, IDisposable
 
                 foreach (var sc in request.ServiceChangesB)
                 {
-                    var srv = SetServicePartRoute(sc.ServiceOrList, sc.PartName, sc.Mode, sc.Recipe, sc.Server);
+                    var srv = SetServicePartRouteWithDns(sc.ServiceOrList, sc.PartName, sc.Mode, sc.Recipe, sc.Server, sc.Dns);
                     if (!srv.Ok)
                         return Task.FromResult((false, (string?)srv.Message));
                 }
@@ -2731,11 +3010,81 @@ internal sealed partial class ModAutomationHost : IModAutomation, IDisposable
                     ? new ModYoutubeCheckResult(y.Measured, y.Summary, null, y.TotalNodes, y.TcpOkCount, y.QuicOkCount, [], false, null, false)
                     : null);
 
-    private static ModProbeResult MapProbeResult(TargetReport r, string mode, IReadOnlyList<SignatureFinding> findings)
+    private sealed record DnsAnalyzeContext(
+        AppSettings Settings,
+        RuleEngine? Engine,
+        IReadOnlyDictionary<string, List<IPAddress>> Hosts,
+        JsonNode? EngineConfig,
+        bool EngineAnswersDns,
+        IReadOnlyList<string> SystemResolvers)
+    {
+        public static DnsAnalyzeContext? Capture(
+            AppSettings? settings = null,
+            RuleEngine? engine = null,
+            IReadOnlyDictionary<string, List<IPAddress>>? hosts = null)
+        {
+            try
+            {
+                var s = settings ?? AppSettings.Load(AppSettings.DefaultPath);
+                var e = engine;
+                if (e is null)
+                {
+                    try
+                    {
+                        (e, _) = RuleSetExpander.LoadFor(s);
+                    }
+                    catch (Exception)
+                    {
+                    }
+                }
+
+                var h = hosts ?? HostsFile.Read();
+                var cfg = RouteWhy.EngineConfig();
+                bool answersDns = SupervisorState.Load(SupervisorState.DefaultPath)?.EngineAnswersDns() == true;
+                var sys = NetZapret.Proxy.SystemResolvers.Discover();
+                return new DnsAnalyzeContext(s, e, h, cfg, answersDns, sys);
+            }
+            catch (Exception)
+            {
+                return null;
+            }
+        }
+
+        public DnsResolutionInfo? Analyze(string host)
+        {
+            if (string.IsNullOrWhiteSpace(host))
+                return null;
+
+            try
+            {
+                var decision = Engine?.Evaluate(Core.Connections.ConnectionEvent.Describe(host));
+                return DnsPath.Analyze(host, Settings, decision, Hosts, EngineConfig, EngineAnswersDns, SystemResolvers);
+            }
+            catch (Exception)
+            {
+                return null;
+            }
+        }
+    }
+
+    private static ModProbeResult MapProbeResult(
+        TargetReport r,
+        string mode,
+        IReadOnlyList<SignatureFinding> findings,
+        DnsAnalyzeContext? dnsContext = null)
     {
         double? ms = r.Tls.Elapsed > TimeSpan.Zero
             ? r.Tls.Elapsed.TotalMilliseconds
             : (r.Tcp.Elapsed > TimeSpan.Zero ? r.Tcp.Elapsed.TotalMilliseconds : null);
+
+        DnsResolutionInfo? dnsInfo = null;
+        try
+        {
+            dnsInfo = (dnsContext ?? DnsAnalyzeContext.Capture())?.Analyze(r.Host);
+        }
+        catch (Exception)
+        {
+        }
 
         return new ModProbeResult
         {
@@ -2758,6 +3107,8 @@ internal sealed partial class ModAutomationHost : IModAutomation, IDisposable
             EchName = r.EchName,
             EchHelloAccepted = r.EchHelloAccepted,
             Signatures = findings.Select(MapSignature).ToList(),
+            DnsKind = dnsInfo?.Kind.ToString(),
+            DnsResolver = dnsInfo?.ResolverLabel,
         };
     }
 

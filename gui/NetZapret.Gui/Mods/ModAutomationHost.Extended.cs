@@ -644,6 +644,7 @@ internal sealed partial class ModAutomationHost
 
         var hostsTable = HostsFile.Read();
         var batchFindings = Signatures.Find(reports, hostsTable);
+        var dnsContext = DnsAnalyzeContext.Capture(settings, engine, hostsTable);
 
         int open = 0, limited = 0, closed = 0, unknown = 0;
         var byService = new Dictionary<string, (int Total, int Open, int Limited, int Closed, int Unknown)>(StringComparer.OrdinalIgnoreCase);
@@ -668,7 +669,7 @@ internal sealed partial class ModAutomationHost
             }
 
             byService[svc] = agg;
-            var mapped = MapProbeResult(r, modeKey, Signatures.Find([r], hostsTable));
+            var mapped = MapProbeResult(r, modeKey, Signatures.Find([r], hostsTable), dnsContext);
             mappedAll.Add(mapped);
 
             if (reach is Reach.Closed or Reach.Limited || !r.Opens)

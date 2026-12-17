@@ -45,7 +45,7 @@ public sealed class McpProtocolHandler
     private static string ResolveModVersion()
     {
         var v = typeof(McpProtocolHandler).Assembly.GetName().Version;
-        return v is not null ? $"{v.Major}.{v.Minor}.{Math.Max(0, v.Build)}" : "1.2.5";
+        return v is not null ? $"{v.Major}.{v.Minor}.{Math.Max(0, v.Build)}" : "1.2.6";
     }
 
     private static readonly string AgentInstructions = $"""
@@ -70,6 +70,9 @@ public sealed class McpProtocolHandler
         7. Изменения делай по одному; после изменения настроек/правил вызови control_engines(action="restart"), перепроверь проблемные хосты через probe_site / probe_batch и обязательно подтверди правку через manage_snapshots(action="confirm") — иначе при включённом AutoRollbackGuard NetZapret сам откатит конфиг по таймеру.
         8. Не дёргай check_server пачками по десятку серверов подряд, не меняй рабочие маршруты, не относящиеся к задаче, и пользуйся штатными инструментами для «Настроек туннеля» (manage_tunnel_settings), TG Proxy (get_tg_proxy_status / control_tg_proxy), своих DNS (manage_custom_dns), пакетов маршрутов (manage_route_bundles), обновлений (check_updates), локального архива (create_support_report) и модов (list_mods / set_mod_enabled / list_mod_actions / invoke_mod_action).
         9. Отправка отчёта разработчику (send_support_report): сначала собери факты (get_status, run_doctor, пробы проблемных хостов, get_logs при ошибках), затем самостоятельно составь структурированное техническое описание проблемы на русском языке в поле description (до 2000 символов: симптомы, режим/пресет, коды ошибок NZ-*, результаты замеров и что уже пробовали — строго без ссылок подписок, ключей VPN, паролей и токенов). Если пользователь уже прямо попросил отправить отчёт — отправляй сразу; иначе сначала покажи составленное описание и спроси подтверждение (и контакт, только если человек сам хочет получить ответ). Обязательно сообщи пользователю выданный ticketId.
+        10. Split-DNS и точечный DNS по правилам: используй inspect_dns для разбора скомпилированной секции dns в singbox.json, авто-десинка прямого DoH (desync-doh.txt / winws2-args.txt) и статуса WFP Leak Guard; используй check_dns с testHosts, testActiveUpstreams и testLeakGuard для проверки реального разрешения доменов, FakeIP, живых DoH/DoT-апстримов и блокировки открытого UDP:53.
+            - Приоритет точечного DNS: если проблема касается отдельного сайта, сервиса, своего списка или программы — всегда сначала назначай точечный dns: (direct, tunnel, router, direct:<ip>, tunnel:<ip>, ИД профиля или "" / "default" для сброса) через set_user_rule, set_service_route, save_own_list, add_program_route или update_program_route. Глобальный DNS (update_settings: dnsMode, dnsServer, directDnsServer, tunnelDnsServer и др.) меняй только по прямому запросу пользователя или когда сломан сам глобальный DoH-резолвер.
+            - Если включён глобальный флаг ignoreRouteDns = true («DNS» → «Дополнительно» → «Игнорировать DNS в маршрутах»), НИКОГДА не выключай его самовольно через update_settings(ignoreRouteDns=false) без явного согласия пользователя — сообщи о флаге и спроси разрешение.
         """;
 
     private readonly IModAutomation _api;
@@ -242,7 +245,7 @@ public sealed class McpProtocolHandler
             ToolDef("list_presets_and_recipes", "Список всех пресетов winws2, каталога рецептов десинка и слотов/образцов фейков.", Schema(
                 ("presetName", "string", "Необязательное имя пресета для чтения слотов фейков (по умолчанию текущий)", false),
                 ("includeFakes", "boolean", "Включить ли список слотов и образцов подделок (по умолчанию true)", false))),
-            ToolDef("list_servers_and_dns", "Список серверов VPN (без ключей), пулов Selective Routing, DNS-провайдеров и режимов DnsCrypt.", EmptySchema()),
+            ToolDef("list_servers_and_dns", "Список серверов VPN (без ключей), пулов Selective Routing, DNS-провайдеров, пользовательских DNS, режимов DnsCrypt и сводки состояния Split-DNS (dnsState).", EmptySchema()),
             ToolDef("get_logs", "Читает хвост журнала (очищенный от секретов).", Schema(
                 ("source", "string", "Источник: supervisor, sing-box, winws2, tg-proxy, watch", true),
                 ("maxLines", "integer", "Сколько строк вернуть (1..500, по умолчанию 120)", false),
@@ -264,6 +267,7 @@ public sealed class McpProtocolHandler
                 ("presetName", "string", "Имя пресета (по умолчанию активный)", false),
                 ("matchHost", "string", "Для action=inspect: проверить, какая секция пресета перехватит этот домен", false),
                 ("newName", "string", "Для action=duplicate/rename: новое имя пресета", false))),
+            ToolDef("inspect_dns", "Безопасный разбор скомпилированной DNS-конфигурации sing-box (dns.servers, dns.rules, профили dns-profile-*, наличие remote-tcp), авто-десинка прямого DoH (desync-doh.txt и winws2-args.txt), статуса WFP Leak Guard и замечания сторожа (без секретов).", EmptySchema()),
             ToolDef("create_support_report", "Собирает диагностический архив поддержки в reports\\netzapret-report-*.zip (логи, Doctor, сеть, hosts, правила — строго без ссылок подписок и ключей).", EmptySchema()),
 
             // Тестирование сети и A/B/A
@@ -279,9 +283,7 @@ public sealed class McpProtocolHandler
                 ("hostFilter", "string", "Необязательный фильтр по домену или IP", false),
                 ("enableProgramLearning", "boolean", "Пополнять ли маршруты программ с autoFill=true (по умолчанию true)", false))),
             ToolDef("check_and_refresh_pins", "Проверка здоровья пинов в hosts (action=check), автозамена мёртвых пинов посредников (action=refresh) или подбор живых пинов для доменов через PinPicker (action=pick).", BuildPinCheckSchema()),
-            ToolDef("check_dns", "Проверка системного DNS на подмену и (опционально) замер провайдеров DoH/DoT/UDP и DNS роутера.", Schema(
-                ("surveyProviders", "boolean", "Проверить доступность и задержку всех DNS-провайдеров (занимает ~5-10 с)", false),
-                ("checkRouter", "boolean", "Проверить DNS роутера на подмену", false))),
+            ToolDef("check_dns", "Проверка системного DNS на подмену и (опционально) замер провайдеров DoH/DoT/UDP, DNS роутера, точечная проверка разрешения доменов (testHosts), замер активных апстримов (testActiveUpstreams) и проба защиты от утечки UDP:53 (testLeakGuard).", BuildCheckDnsSchema()),
             ToolDef("check_youtube", "Замер зарубежных узлов видео YouTube (TCP и QUIC) и расчёт/применение автонастройки YouTube.", Schema(
                 ("computeAutoTune", "boolean", "Посчитать рекомендации YoutubeTuner (по умолчанию true)", false),
                 ("applyAutoTune", "boolean", "Сразу сохранить рекомендованную настройку YouTube в settings (требует права управления)", false))),
@@ -308,6 +310,7 @@ public sealed class McpProtocolHandler
                 ("recipe", "string", "Идентификатор рецепта десинка из каталога (только для desync)", false),
                 ("udpRecipe", "string", "UDP-/игровой рецепт для match=process при mode=desync: game-filter, game-udp-fake, game-udp-stun, udp-udplen, udp-quic, pass", false),
                 ("server", "string", "Тег сервера или пул pool:<id> (только для proxy)", false),
+                ("dns", "string", "Точечный DNS для маршрута: direct, tunnel, router, direct:<ip>, tunnel:<ip> (например direct:77.88.8.8), ИД профиля, или пустая строка / 'default' для сброса", false),
                 ("before", "string", "Значение более широкого правила того же типа, перед которым встать", false),
                 ("special", "string", "Особый маршрут: service-pin, relay-pin или tg-proxy", false),
                 ("pin", "string", "Подпись источника пина или решения для особого маршрута", false))),
@@ -321,12 +324,13 @@ public sealed class McpProtocolHandler
             ToolDef("toggle_user_rule", "Временно включает или выключает пользовательское правило (enabled: true/false).", Schema(
                 ("index", "integer", "Индекс правила", true),
                 ("enabled", "boolean", "Целевое состояние (если не задано — инвертирует)", false))),
-            ToolDef("set_service_route", "Меняет маршрут части сервиса из каталога (Discord, YouTube, Telegram, игры и др.), назначает особый маршрут (service-pin/relay-pin/tg-proxy) или сбрасывает к заводскому ('default').", Schema(
+            ToolDef("set_service_route", "Меняет маршрут части сервиса из каталога (Discord, YouTube, Telegram, игры и др.), назначает особый маршрут (service-pin/relay-pin/tg-proxy), точечный DNS (dns) или сбрасывает к заводскому ('default').", Schema(
                 ("serviceOrList", "string", "Название сервиса (например 'Discord') или латинский путь к списку ('config/lists/discord-media.txt', 'config/lists/googlevideo.txt' — надёжнее, если клиент портит кириллицу)", true),
                 ("partName", "string", "Название части сервиса (например 'Голос'), если указано имя сервиса", false),
                 ("mode", "string", "proxy, desync, direct, off или default (сброс; при заданном special можно опустить)", false),
                 ("recipe", "string", "Рецепт десинка (для desync)", false),
                 ("server", "string", "Пул pool:<id> или тег сервера (для proxy)", false),
+                ("dns", "string", "Точечный DNS для части сервиса: direct, tunnel, router, direct:<ip>, tunnel:<ip>, ИД профиля, или пустая строка / 'default' для сброса", false),
                 ("special", "string", "Особый маршрут: service-pin, relay-pin или tg-proxy", false),
                 ("pin", "string", "Подпись источника пина или решения для особого маршрута", false))),
             ToolDef("add_program_route", "Создаёт единое правило по программе (MatchKind.Process: winws2 --applist + sing-box process_path_regex; при proxy в Гибриде — списки и автопополнение ETW). При разных domainsMode/addressesMode сохраняет смешанную папку.", BuildProgramRouteSchema(isAdd: true)),
@@ -336,7 +340,7 @@ public sealed class McpProtocolHandler
             ToolDef("save_own_list", "Создаёт или обновляет собственный список доменов/адресов в config/lists/own/ и опционально назначает ему маршрут.", BuildOwnListSchema()),
             ToolDef("remove_own_list", "Удаляет собственный список и его правило.", Schema(
                 ("name", "string", "Название списка", true))),
-            ToolDef("update_settings", "Изменяет любые настройки NetZapret: режим работы, выключатели движков, пресет winws2, Game Filter, ширину перехвата (CaptureWidth), подмены фейков (FakeSwap), автонастройку YouTube, DNS/DnsCrypt/роутер/DnsLeakGuard/AdapterDns, сервер VPN/WARP/KillSwitch/TlsFragment/RealityMlkem/FakeIpMemory/SelectiveRouting, локальный прокси, TG Proxy и автопополнение игр/голоса.", BuildSettingsPatchSchema()),
+            ToolDef("update_settings", "Изменяет глобальные настройки NetZapret: режим работы, выключатели движков, пресет winws2, Game Filter, ширину перехвата (CaptureWidth), подмены фейков (FakeSwap), автонастройку YouTube, глобальный DNS/DnsCrypt/роутер/DnsLeakGuard/AdapterDns, сервер VPN/WARP/KillSwitch/TlsFragment/RealityMlkem/FakeIpMemory/SelectiveRouting, локальный прокси, TG Proxy и автопополнение игр/голоса. ВАЖНО по DNS: при проблеме отдельного сайта/сервиса/программы предпочитай точечный dns: в правилах маршрутов, а глобальный DNS трогай только по прямому запросу пользователя или при поломке самого глобального DoH; не выключай ignoreRouteDns без согласия пользователя.", BuildSettingsPatchSchema()),
             ToolDef("set_adapter_dns", "Меняет режим DNS сетевых адаптеров Windows (Keep, Automatic, Resolver) и сразу применяет его через штатный AdapterDns.ApplyAsync (как на вкладке DNS).", Schema(
                 ("mode", "string", "Keep (не трогать), Automatic (автоматически / DHCP) или Resolver (вписать выбранный на вкладке DNS резолвер)", true))),
             ToolDef("manage_hosts_pins", "Ставит и снимает пины в блоке NetZapret файла hosts, включает/выключает готовые решения пинов и правит строки hosts (с автобекапом и FlushDns).", BuildHostsManageSchema()),
@@ -431,14 +435,7 @@ public sealed class McpProtocolHandler
                     recipes = _api.ListRecipes(),
                     fakes = Bool(args, "includeFakes") != false ? _api.ListFakes(Str(args, "presetName")) : null,
                 },
-                "list_servers_and_dns" => new
-                {
-                    servers = _api.ListServers(),
-                    pools = _api.GetSettings().Pools,
-                    selectiveRouting = _api.GetSettings().SelectiveRouting,
-                    dnsProviders = _api.ListDnsProviders(),
-                    dnsCryptModes = _api.ListDnsCryptModes(),
-                },
+                "list_servers_and_dns" => HandleListServersAndDns(),
                 "get_logs" => _api.ReadLogs(
                     Str(args, "source") ?? "supervisor",
                     Int(args, "maxLines") ?? 120,
@@ -456,6 +453,7 @@ public sealed class McpProtocolHandler
                 "list_mod_actions" => InvokeListModActions(),
                 "get_live_tunnel" => await InvokeGetLiveTunnelAsync(cancellationToken).ConfigureAwait(false),
                 "inspect_preset" => await HandleInspectPresetAsync(args, cancellationToken).ConfigureAwait(false),
+                "inspect_dns" => InvokeInspectDnsConfig(),
                 "create_support_report" => await InvokeCreateSupportReportAsync(cancellationToken).ConfigureAwait(false),
 
                 // Тестирование сети и A/B/A
@@ -481,10 +479,7 @@ public sealed class McpProtocolHandler
                     Bool(args, "enableProgramLearning") != false,
                     cancellationToken).ConfigureAwait(false),
                 "check_and_refresh_pins" => await HandleCheckAndRefreshPinsAsync(args, cancellationToken).ConfigureAwait(false),
-                "check_dns" => await _api.CheckDnsAsync(
-                    Bool(args, "surveyProviders") == true,
-                    Bool(args, "checkRouter") == true,
-                    cancellationToken).ConfigureAwait(false),
+                "check_dns" => await HandleCheckDnsAsync(args, cancellationToken).ConfigureAwait(false),
                 "check_youtube" => await _api.CheckYoutubeAsync(
                     Bool(args, "computeAutoTune") != false,
                     Bool(args, "applyAutoTune") == true,
@@ -506,34 +501,10 @@ public sealed class McpProtocolHandler
                 "move_user_rule" => WrapWithSnapshot("move_user_rule", settings, armRollback: false, () => _api.MoveUserRule(Int(args, "fromIndex") ?? -1, Int(args, "toIndex") ?? -1)),
                 "toggle_user_rule" => WrapWithSnapshot("toggle_user_rule", settings, armRollback: false, () => _api.ToggleUserRule(Int(args, "index") ?? -1, Bool(args, "enabled"))),
                 "set_service_route" => HandleSetServiceRoute(args, settings),
-                "add_program_route" => WrapWithSnapshot("add_program_route", settings, armRollback: false, () => _api.AddProgramRoute(
-                    Str(args, "program") ?? string.Empty,
-                    Bool(args, "autoFill") != false,
-                    Str(args, "domainsMode"),
-                    Str(args, "addressesMode"),
-                    Str(args, "domainsRecipe"),
-                    Str(args, "server"),
-                    StrList(args, "initialDomains"),
-                    StrList(args, "initialAddresses"))),
-                "update_program_route" => WrapWithSnapshot("update_program_route", settings, armRollback: false, () => _api.UpdateProgramRoute(
-                    Str(args, "program") ?? string.Empty,
-                    Bool(args, "autoFill"),
-                    Str(args, "domainsMode"),
-                    Str(args, "addressesMode"),
-                    Str(args, "domainsRecipe"),
-                    Str(args, "server"),
-                    StrList(args, "addDomains"),
-                    StrList(args, "removeDomains"),
-                    StrList(args, "addAddresses"),
-                    StrList(args, "removeAddresses"))),
+                "add_program_route" => HandleAddProgramRoute(args, settings),
+                "update_program_route" => HandleUpdateProgramRoute(args, settings),
                 "remove_program_route" => WrapWithSnapshot("remove_program_route", settings, armRollback: false, () => _api.RemoveProgramRoute(Str(args, "program") ?? string.Empty)),
-                "save_own_list" => WrapWithSnapshot("save_own_list", settings, armRollback: false, () => _api.SaveOwnList(
-                    Str(args, "name") ?? string.Empty,
-                    StrList(args, "entries"),
-                    Bool(args, "replace") == true,
-                    Str(args, "mode"),
-                    Str(args, "recipe"),
-                    Str(args, "server"))),
+                "save_own_list" => HandleSaveOwnList(args, settings),
                 "remove_own_list" => WrapWithSnapshot("remove_own_list", settings, armRollback: false, () => _api.RemoveOwnList(Str(args, "name") ?? string.Empty)),
                 "update_settings" => WrapWithSnapshot("update_settings", settings, armRollback: IsRiskySettingsPatch(args), () => _api.UpdateSettings(ParseSettingsPatch(args))),
                 "set_adapter_dns" => await HandleSetAdapterDnsAsync(args, settings, cancellationToken).ConfigureAwait(false),
@@ -849,12 +820,235 @@ public sealed class McpProtocolHandler
                 () => InvokeSetServicePartSpecialRoute(serviceOrList, partName, special, pin, recipe));
         }
 
+        var mode = Str(args, "mode") ?? string.Empty;
+        var server = Str(args, "server");
+
+        if (args.ContainsKey("dns"))
+        {
+            var dns = Str(args, "dns") ?? string.Empty;
+            return WrapWithSnapshot("set_service_route", settings, armRollback: false, () =>
+                InvokeSetServicePartRouteWithDns(serviceOrList, partName, mode, recipe, server, dns));
+        }
+
         return WrapWithSnapshot("set_service_route", settings, armRollback: false, () => _api.SetServicePartRoute(
             serviceOrList,
             partName,
-            Str(args, "mode") ?? string.Empty,
+            mode,
             recipe,
-            Str(args, "server")));
+            server));
+    }
+
+    private object HandleAddProgramRoute(JsonObject args, McpSettings settings)
+    {
+        var program = Str(args, "program") ?? string.Empty;
+        var autoFill = Bool(args, "autoFill") != false;
+        var domainsMode = Str(args, "domainsMode");
+        var addressesMode = Str(args, "addressesMode");
+        var domainsRecipe = Str(args, "domainsRecipe");
+        var server = Str(args, "server");
+        var initialDomains = StrList(args, "initialDomains");
+        var initialAddresses = StrList(args, "initialAddresses");
+
+        if (args.ContainsKey("domainsDns"))
+        {
+            var domainsDns = Str(args, "domainsDns") ?? string.Empty;
+            return WrapWithSnapshot("add_program_route", settings, armRollback: false, () =>
+                InvokeAddProgramRouteWithDns(program, autoFill, domainsMode, addressesMode, domainsRecipe, server, initialDomains, initialAddresses, domainsDns));
+        }
+
+        return WrapWithSnapshot("add_program_route", settings, armRollback: false, () => _api.AddProgramRoute(
+            program,
+            autoFill,
+            domainsMode,
+            addressesMode,
+            domainsRecipe,
+            server,
+            initialDomains,
+            initialAddresses));
+    }
+
+    private object HandleUpdateProgramRoute(JsonObject args, McpSettings settings)
+    {
+        var program = Str(args, "program") ?? string.Empty;
+        var autoFill = Bool(args, "autoFill");
+        var domainsMode = Str(args, "domainsMode");
+        var addressesMode = Str(args, "addressesMode");
+        var domainsRecipe = Str(args, "domainsRecipe");
+        var server = Str(args, "server");
+        var addDomains = StrList(args, "addDomains");
+        var removeDomains = StrList(args, "removeDomains");
+        var addAddresses = StrList(args, "addAddresses");
+        var removeAddresses = StrList(args, "removeAddresses");
+
+        if (args.ContainsKey("domainsDns"))
+        {
+            var domainsDns = Str(args, "domainsDns") ?? string.Empty;
+            return WrapWithSnapshot("update_program_route", settings, armRollback: false, () =>
+                InvokeUpdateProgramRouteWithDns(program, autoFill, domainsMode, addressesMode, domainsRecipe, server, addDomains, removeDomains, addAddresses, removeAddresses, domainsDns));
+        }
+
+        return WrapWithSnapshot("update_program_route", settings, armRollback: false, () => _api.UpdateProgramRoute(
+            program,
+            autoFill,
+            domainsMode,
+            addressesMode,
+            domainsRecipe,
+            server,
+            addDomains,
+            removeDomains,
+            addAddresses,
+            removeAddresses));
+    }
+
+    private object HandleSaveOwnList(JsonObject args, McpSettings settings)
+    {
+        var name = Str(args, "name") ?? string.Empty;
+        var entries = StrList(args, "entries");
+        var replace = Bool(args, "replace") == true;
+        var mode = Str(args, "mode");
+        var recipe = Str(args, "recipe");
+        var server = Str(args, "server");
+
+        if (args.ContainsKey("dns"))
+        {
+            var dns = Str(args, "dns") ?? string.Empty;
+            return WrapWithSnapshot("save_own_list", settings, armRollback: false, () =>
+                InvokeSaveOwnListWithDns(name, entries, replace, mode, recipe, server, dns));
+        }
+
+        return WrapWithSnapshot("save_own_list", settings, armRollback: false, () => _api.SaveOwnList(
+            name,
+            entries,
+            replace,
+            mode,
+            recipe,
+            server));
+    }
+
+    private object HandleListServersAndDns()
+    {
+        var settings = _api.GetSettings();
+        return new
+        {
+            servers = _api.ListServers(),
+            pools = settings.Pools,
+            selectiveRouting = settings.SelectiveRouting,
+            dnsProviders = _api.ListDnsProviders(),
+            dnsCryptModes = _api.ListDnsCryptModes(),
+            dnsState = BuildDnsState(settings),
+            customDns = TryListCustomDns(),
+        };
+    }
+
+    private Task<ModDnsCheckResult> HandleCheckDnsAsync(JsonObject args, CancellationToken cancellationToken)
+    {
+        bool survey = Bool(args, "surveyProviders") == true;
+        bool router = Bool(args, "checkRouter") == true;
+        var testHosts = args.ContainsKey("testHosts") ? StrList(args, "testHosts") : null;
+        bool testActiveUpstreams = Bool(args, "testActiveUpstreams") == true;
+        bool testLeakGuard = Bool(args, "testLeakGuard") == true;
+
+        if (testHosts is { Count: > 0 } || testActiveUpstreams || testLeakGuard)
+            return InvokeCheckDnsExtendedAsync(survey, router, testHosts, testActiveUpstreams, testLeakGuard, cancellationToken);
+
+        return _api.CheckDnsAsync(survey, router, cancellationToken);
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private object InvokeInspectDnsConfig() => _api.InspectDnsConfig();
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private Task<ModDnsCheckResult> InvokeCheckDnsExtendedAsync(
+        bool surveyProviders,
+        bool checkRouter,
+        IReadOnlyList<string>? testHosts,
+        bool testActiveUpstreams,
+        bool testLeakGuard,
+        CancellationToken cancellationToken) =>
+        _api.CheckDnsExtendedAsync(surveyProviders, checkRouter, testHosts, testActiveUpstreams, testLeakGuard, cancellationToken);
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private ModActionResult InvokeSetServicePartRouteWithDns(
+        string serviceOrList,
+        string? partName,
+        string mode,
+        string? recipe,
+        string? server,
+        string? dns) =>
+        _api.SetServicePartRouteWithDns(serviceOrList, partName, mode, recipe, server, dns);
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private ModActionResult InvokeAddProgramRouteWithDns(
+        string programExe,
+        bool autoFill,
+        string? domainsMode,
+        string? addressesMode,
+        string? domainsRecipe,
+        string? server,
+        IReadOnlyList<string>? initialDomains,
+        IReadOnlyList<string>? initialAddresses,
+        string? domainsDns) =>
+        _api.AddProgramRouteWithDns(programExe, autoFill, domainsMode, addressesMode, domainsRecipe, server, initialDomains, initialAddresses, domainsDns);
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private ModActionResult InvokeUpdateProgramRouteWithDns(
+        string programExe,
+        bool? autoFill,
+        string? domainsMode,
+        string? addressesMode,
+        string? domainsRecipe,
+        string? server,
+        IReadOnlyList<string>? addDomains,
+        IReadOnlyList<string>? removeDomains,
+        IReadOnlyList<string>? addAddresses,
+        IReadOnlyList<string>? removeAddresses,
+        string? domainsDns) =>
+        _api.UpdateProgramRouteWithDns(programExe, autoFill, domainsMode, addressesMode, domainsRecipe, server, addDomains, removeDomains, addAddresses, removeAddresses, domainsDns);
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private ModActionResult InvokeSaveOwnListWithDns(
+        string name,
+        IReadOnlyList<string> entries,
+        bool replace,
+        string? mode,
+        string? recipe,
+        string? server,
+        string? dns) =>
+        _api.SaveOwnListWithDns(name, entries, replace, mode, recipe, server, dns);
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static object BuildDnsState(ModSettingsSnapshot s) => new
+    {
+        dnsMode = s.DnsMode,
+        dnsServer = s.DnsServer,
+        directDnsServer = s.DirectDnsServer,
+        tunnelDnsServer = s.TunnelDnsServer,
+        desyncDnsVia = s.DesyncDnsVia,
+        spareDnsServer = s.SpareDnsServer,
+        useRouterDns = s.UseRouterDns,
+        routerDnsAddress = s.RouterDnsAddress,
+        useRouterForLocalZones = s.UseRouterForLocalZones,
+        ignoreRouteDns = s.IgnoreRouteDns,
+        dnsEngineInDesync = s.DnsEngineInDesync,
+        dnsLeakGuard = s.DnsLeakGuard,
+        dnsLeakGuardActive = s.DnsLeakGuardActive,
+        autoDesyncDirectDoh = s.AutoDesyncDirectDoh,
+        allowPlaintextTcpFallback = s.AllowPlaintextTcpFallback,
+        dnsCrypt = s.DnsCrypt,
+        adapterDns = s.AdapterDns,
+    };
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private IReadOnlyList<ModCustomDnsInfo> TryListCustomDns()
+    {
+        try
+        {
+            return _api.ListCustomDns();
+        }
+        catch (Exception ex) when (ex is MissingMethodException or TypeLoadException or NotSupportedException)
+        {
+            return [];
+        }
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
@@ -1127,6 +1321,7 @@ public sealed class McpProtocolHandler
             ResourceDef("netzapret://routes/programs", "Маршруты программ", "Папки программ и их списки доменов/адресов."),
             ResourceDef("netzapret://logs/supervisor", "Журнал супервизора", "Последние 100 строк supervisor.log (без секретов)."),
             ResourceDef("netzapret://dns/custom", "Свои DNS и DoH-посредники", "Пользовательские резолверы из config/dns.user.json."),
+            ResourceDef("netzapret://dns/config", "Скомпилированная конфигурация DNS", "Серверы и правила секции dns в singbox.json, авто-десинк DoH, Leak Guard и замечание сторожа (без секретов)."),
             ResourceDef("netzapret://mods/actions", "Действия активных модов", "Действия автоматизации, зарегистрированные активными модами (например, AdBlock)."),
             ResourceDef("netzapret://tunnel/settings", "Настройки туннеля", "Полный снимок «Настроек туннеля», включая обход по программам, проверки узлов, память серверов и предупреждения."),
         },
@@ -1147,6 +1342,7 @@ public sealed class McpProtocolHandler
             "netzapret://routes/programs" => _api.ListProgramRoutes(),
             "netzapret://logs/supervisor" => _api.ReadLogs("supervisor", 100),
             "netzapret://dns/custom" => InvokeListCustomDnsResource(),
+            "netzapret://dns/config" => InvokeInspectDnsConfig(),
             "netzapret://mods/actions" => InvokeListModActions(),
             "netzapret://tunnel/settings" => InvokeGetTunnelSettings(),
             _ => throw new InvalidOperationException($"Неизвестный ресурс «{uri}»."),
@@ -1175,6 +1371,7 @@ public sealed class McpProtocolHandler
             PromptDef("fix_youtube", "Диагностика узлов видео YouTube и настройка десинка/QUIC."),
             PromptDef("compare_presets_aba", "Честное A/B/A-сравнение двух пресетов winws2 на выбранных сайтах.", ("targets", "Домены через запятую", true), ("preset_b", "Имя пресета B для сравнения", true)),
             PromptDef("send_bug_report", "Сбор диагностики, самостоятельное заполнение описания проблемы и отправка отчёта разработчику NetZapret.", ("symptom", "Что не работает со слов пользователя (необязательно)", false)),
+            PromptDef("diagnose_dns", "Пошаговая диагностика Split-DNS, утечек UDP:53, авто-десинка DoH и точечного DNS (dns:) для маршрутов.", ("target", "Проблемный домен для проверки (необязательно)", false)),
         },
     };
 
@@ -1208,6 +1405,12 @@ public sealed class McpProtocolHandler
                 "2) Самостоятельно составь чёткое, краткое техническое описание проблемы на русском (до 2000 знаков) для поля description: что именно не работает, текущий режим/пресет/туннель, найденные коды ошибок NZ-* и почерки Signatures, что уже пробовали и какой был результат. Никаких ссылок подписок, ключей VPN, токенов и личных данных! " +
                 "3) Если пользователь ещё не подтвердил отправку — покажи составленное описание и спроси подтверждение (и контакт для ответа, только если человек сам захочет оставить его). " +
                 "4) Вызови send_support_report(description=..., contact=...) и сообщи пользователю выданный ticketId и способ доставки (напрямую или через туннель).",
+            "diagnose_dns" =>
+                $"Проведи пошаговую диагностику Split-DNS в NetZapret{(string.IsNullOrWhiteSpace(Str(args, "target")) ? string.Empty : $" для «{Str(args, "target")}»")}. " +
+                "1) Вызови get_status, list_servers_and_dns и inspect_dns — проверь режим DNS (Split/Tunnel/Direct), скомпилированные серверы (dns-direct, dns-tunnel, dns-router, dns-profile-*), отсутствие нешифрованного remote-tcp, авто-десинк прямого DoH (desync-doh.txt и winws2-args.txt), статус WFP Leak Guard и замечание сторожа. " +
+                "2) Вызови where для проблемного домена (если указан) и контрольных доменов (например ya.ru и discord.com), чтобы сравнить ожидаемый путь DNS (direct / fakeip / tunnel / router / правило dns:). " +
+                "3) Запусти check_dns с testActiveUpstreams=true, testLeakGuard=true и testHosts (проблемный + контрольные домены), чтобы проверить живые апстримы DoH/DoT, блокировку открытого UDP:53 и фактическое разрешение имён (включая FakeIP). " +
+                "4) Проверь флаг ignoreRouteDns (в inspect_dns / get_settings): если он включён, НИКОГДА не выключай ignoreRouteDns самовольно без явного согласия пользователя. Если проблема касается отдельного сайта/сервиса/программы — всегда предпочитай точечный dns: (direct, tunnel, router, direct:<ip>, tunnel:<ip> или сброс через '') через set_user_rule / set_service_route / save_own_list / add_program_route / update_program_route вместо правки глобального DNS (глобальный DNS меняй только по прямому запросу пользователя или если сломан сам глобальный DoH), затем перезапусти движки и перепроверь.",
             _ => throw new InvalidOperationException($"Неизвестный промпт «{name}»."),
         };
 
@@ -1245,7 +1448,7 @@ public sealed class McpProtocolHandler
                 or "list_presets_and_recipes" or "list_servers_and_dns"
                 or "get_logs" or "get_watch" or "get_network_snapshot" or "get_adapter_dns"
                 or "get_hosts_and_pins" or "get_tg_proxy_status" or "list_mods"
-                or "list_mod_actions" or "get_live_tunnel" or "create_support_report" => McpScope.Read,
+                or "list_mod_actions" or "get_live_tunnel" or "inspect_dns" or "create_support_report" => McpScope.Read,
 
             "inspect_preset" when action is "" or "inspect" or "dry_run" or "dryrun" => McpScope.Read,
             "manage_tunnel_settings" when action is "" or "get" => McpScope.Read,
@@ -1305,7 +1508,16 @@ public sealed class McpProtocolHandler
         || args.ContainsKey("ignoreExclusions")
         || args.ContainsKey("presetName")
         || args.ContainsKey("dnsVia")
+        || args.ContainsKey("dnsMode")
+        || args.ContainsKey("dnsEngineInDesync")
         || args.ContainsKey("dnsServer")
+        || args.ContainsKey("directDnsServer")
+        || args.ContainsKey("tunnelDnsServer")
+        || args.ContainsKey("desyncDnsVia")
+        || args.ContainsKey("allowPlaintextTcpFallback")
+        || args.ContainsKey("autoDesyncDirectDoh")
+        || args.ContainsKey("useRouterForLocalZones")
+        || args.ContainsKey("ignoreRouteDns")
         || args.ContainsKey("dnsCrypt")
         || args.ContainsKey("useRouterDns")
         || args.ContainsKey("adapterDns")
@@ -1334,6 +1546,7 @@ public sealed class McpProtocolHandler
             Mode = Str(o, "mode") ?? string.Empty,
             Recipe = Str(o, "recipe"),
             Server = Str(o, "server"),
+            Dns = o.ContainsKey("dns") ? (Str(o, "dns") ?? string.Empty) : null,
             Before = Str(o, "before"),
         };
 
@@ -1357,6 +1570,10 @@ public sealed class McpProtocolHandler
     private static ModSetRuleRequest ApplyUdpRecipeField(ModSetRuleRequest req, string? udpRecipe) =>
         req with { UdpRecipe = udpRecipe };
 
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static ModAbaServiceChange ApplyAbaServiceDns(ModAbaServiceChange change, string? dns) =>
+        change with { Dns = dns };
+
     private static ModSettingsPatch ParseSettingsPatch(JsonObject o)
     {
         var patch = new ModSettingsPatch
@@ -1377,7 +1594,16 @@ public sealed class McpProtocolHandler
             YoutubeDropQuic = Bool(o, "youtubeDropQuic"),
             ClearYoutubeTune = Bool(o, "clearYoutubeTune"),
             DnsVia = Str(o, "dnsVia"),
+            DnsMode = Str(o, "dnsMode"),
+            DnsEngineInDesync = Bool(o, "dnsEngineInDesync"),
             DnsServer = Str(o, "dnsServer"),
+            DirectDnsServer = o.ContainsKey("directDnsServer") ? (Str(o, "directDnsServer") ?? string.Empty) : null,
+            TunnelDnsServer = o.ContainsKey("tunnelDnsServer") ? (Str(o, "tunnelDnsServer") ?? string.Empty) : null,
+            DesyncDnsVia = Str(o, "desyncDnsVia"),
+            AllowPlaintextTcpFallback = Bool(o, "allowPlaintextTcpFallback"),
+            AutoDesyncDirectDoh = Bool(o, "autoDesyncDirectDoh"),
+            UseRouterForLocalZones = Bool(o, "useRouterForLocalZones"),
+            IgnoreRouteDns = Bool(o, "ignoreRouteDns"),
             SpareDnsServer = o.ContainsKey("spareDnsServer") ? (Str(o, "spareDnsServer") ?? string.Empty) : null,
             DnsAuto = Bool(o, "dnsAuto"),
             DnsCrypt = o.ContainsKey("dnsCrypt") ? (Str(o, "dnsCrypt") ?? string.Empty) : null,
@@ -1501,12 +1727,15 @@ public sealed class McpProtocolHandler
             {
                 if (item is JsonObject so)
                 {
-                    services.Add(new ModAbaServiceChange(
+                    var change = new ModAbaServiceChange(
                         Str(so, "serviceOrList") ?? string.Empty,
                         Str(so, "partName"),
                         Str(so, "mode") ?? string.Empty,
                         Str(so, "recipe"),
-                        Str(so, "server")));
+                        Str(so, "server"));
+                    if (so.ContainsKey("dns"))
+                        change = ApplyAbaServiceDns(change, Str(so, "dns") ?? string.Empty);
+                    services.Add(change);
                 }
             }
         }
@@ -1639,6 +1868,7 @@ public sealed class McpProtocolHandler
             ["domainsMode"] = new JsonObject { ["type"] = "string", ["description"] = "Режим для доменов программы: proxy, desync, direct, off" },
             ["addressesMode"] = new JsonObject { ["type"] = "string", ["description"] = "Режим для IP-адресов программы: proxy, desync, direct, off" },
             ["domainsRecipe"] = new JsonObject { ["type"] = "string", ["description"] = "Рецепт десинка для доменов (при domainsMode=desync)" },
+            ["domainsDns"] = new JsonObject { ["type"] = "string", ["description"] = "Точечный DNS для доменов программы: direct, tunnel, router, direct:<ip>, tunnel:<ip>, ИД профиля, или пустая строка / 'default' для сброса" },
             ["server"] = new JsonObject { ["type"] = "string", ["description"] = "Пул pool:<id> или тег сервера (при mode=proxy)" },
         };
 
@@ -1674,8 +1904,22 @@ public sealed class McpProtocolHandler
             ["mode"] = new JsonObject { ["type"] = "string", ["description"] = "Режим маршрута: proxy, desync, direct, off" },
             ["recipe"] = new JsonObject { ["type"] = "string", ["description"] = "Рецепт десинка (при mode=desync)" },
             ["server"] = new JsonObject { ["type"] = "string", ["description"] = "Пул или тег сервера (при mode=proxy)" },
+            ["dns"] = new JsonObject { ["type"] = "string", ["description"] = "Точечный DNS для правила списка: direct, tunnel, router, direct:<ip>, tunnel:<ip>, ИД профиля, или пустая строка / 'default' для сброса" },
         },
         ["required"] = new JsonArray("name", "entries"),
+    };
+
+    private static JsonObject BuildCheckDnsSchema() => new()
+    {
+        ["type"] = "object",
+        ["properties"] = new JsonObject
+        {
+            ["surveyProviders"] = new JsonObject { ["type"] = "boolean", ["description"] = "Проверить доступность и задержку всех DNS-провайдеров (занимает ~5-10 с)" },
+            ["checkRouter"] = new JsonObject { ["type"] = "boolean", ["description"] = "Проверить DNS роутера на подмену" },
+            ["testHosts"] = new JsonObject { ["type"] = "array", ["items"] = new JsonObject { ["type"] = "string" }, ["description"] = "Список доменов (до 20) для проверки фактического разрешения, FakeIP и сопоставления со Split-DNS" },
+            ["testActiveUpstreams"] = new JsonObject { ["type"] = "boolean", ["description"] = "Точечно замерить активные прямой и туннельный DoH/DoT-апстримы" },
+            ["testLeakGuard"] = new JsonObject { ["type"] = "boolean", ["description"] = "Проверить блокировку открытого UDP:53 (безопасная проба к 8.8.8.8:53 и 1.1.1.1:53)" },
+        },
     };
 
     private static JsonObject BuildPoolSchema() => new()
@@ -1725,8 +1969,17 @@ public sealed class McpProtocolHandler
             ["youtubeDropQuic"] = new JsonObject { ["type"] = "boolean" },
             ["youtubeQuicUpgrade"] = new JsonObject { ["type"] = "boolean", ["description"] = "Скрывать заголовок Alt-Svc для YouTube, чтобы браузер не переключался обратно на QUIC" },
             ["clearYoutubeTune"] = new JsonObject { ["type"] = "boolean" },
-            ["dnsVia"] = new JsonObject { ["type"] = "string", ["description"] = "Auto, Direct, Tunnel" },
+            ["dnsVia"] = new JsonObject { ["type"] = "string", ["description"] = "Auto, Direct, Tunnel (устаревший синоним dnsMode)" },
+            ["dnsMode"] = new JsonObject { ["type"] = "string", ["description"] = "Split, Tunnel, Direct" },
+            ["dnsEngineInDesync"] = new JsonObject { ["type"] = "boolean", ["description"] = "Включать DNS-движок NetZapret (TUN + DoH) в режиме Десинк" },
             ["dnsServer"] = new JsonObject { ["type"] = "string", ["description"] = "IP-адрес основного DoH-сервера" },
+            ["directDnsServer"] = new JsonObject { ["type"] = "string", ["description"] = "IP-адрес прямого DNS в Split-DNS (или пустая строка)" },
+            ["tunnelDnsServer"] = new JsonObject { ["type"] = "string", ["description"] = "IP-адрес туннельного DNS в Split-DNS (или пустая строка)" },
+            ["desyncDnsVia"] = new JsonObject { ["type"] = "string", ["description"] = "Direct или Tunnel — путь DNS для категории desync в Split-DNS" },
+            ["allowPlaintextTcpFallback"] = new JsonObject { ["type"] = "boolean", ["description"] = "Разрешить откат на открытый TCP:53 (по умолчанию false)" },
+            ["autoDesyncDirectDoh"] = new JsonObject { ["type"] = "boolean", ["description"] = "Авто-десинк SNI прямого зарубежного DoH в winws2" },
+            ["useRouterForLocalZones"] = new JsonObject { ["type"] = "boolean", ["description"] = "Отправлять локальные зоны (.lan/.local) в роутер LAN" },
+            ["ignoreRouteDns"] = new JsonObject { ["type"] = "boolean", ["description"] = "Игнорировать персональные настройки dns: в правилах маршрутов (не выключай без явного согласия пользователя)" },
             ["spareDnsServer"] = new JsonObject { ["type"] = "string" },
             ["dnsAuto"] = new JsonObject { ["type"] = "boolean" },
             ["dnsCrypt"] = new JsonObject { ["type"] = "string", ["description"] = "dnscrypt, anonymized, odoh или пустая строка для выключения" },
