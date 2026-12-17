@@ -33,12 +33,8 @@ internal static class SiteFix
         button.Content = "Проверяю…";
         fix.OnResourceFixed = fixedRes =>
         {
-            if (owner.IsLoaded && fixedRes.Applied is { } m && fixedRes.NeedsRestart)
-            {
-                owner.Offer($"Маршрут для {fixedRes.Host}: " + (m == RoutingMode.Proxy
-                    ? "через VPN"
-                    : fixedRes.Recipe is { } r ? $"десинк, {r}" : "десинк"));
-            }
+            if (owner.IsLoaded && fixedRes.Applied is not null && fixedRes.NeedsRestart)
+                owner.Offer(OfferMessage(fixedRes));
         };
         fix.Start();
 
@@ -72,12 +68,8 @@ internal static class SiteFix
                 + string.Join("; ", result.Steps.Select(s => $"{s.Path} — {(s.Works ? "да" : "нет")}, {s.Detail}"))
                 + result.Outcome());
 
-            if (result.Applied is { } applied && result.NeedsRestart)
-            {
-                owner.Offer($"Маршрут для {result.Host}: " + (applied == RoutingMode.Proxy
-                    ? "через VPN"
-                    : result.Recipe is { } recipe ? $"десинк, {recipe}" : "десинк"));
-            }
+            if (result.Applied is not null && result.NeedsRestart)
+                owner.Offer(OfferMessage(result));
 
             return result.Host;
         }
@@ -113,8 +105,25 @@ internal static class SiteFix
         (Window.GetWindow(from) as MainWindow)?.Open("routes");
     }
 
+    /// <summary>Текст плашки перезапуска после применённого автоподбором правила.</summary>
+    internal static string OfferMessage(SiteFixResult result)
+    {
+        if (result.Dns is { Length: > 0 })
+            return $"DNS «{result.DnsLabel ?? result.Dns}» для {result.Host}";
+
+        if (result.Special == RouteSpecial.RelayPin)
+            return $"Пин посредника для {result.Host}";
+
+        return $"Маршрут для {result.Host}: " + result.Applied switch
+        {
+            RoutingMode.Proxy => "через VPN",
+            RoutingMode.Direct => "напрямую",
+            _ => result.Recipe is { } r ? $"десинк, {r}" : "десинк",
+        };
+    }
+
     /// <summary>Итог подбора — плашкой над ходом.</summary>
-    private static void Show(SiteFixResult result, FixProgress fix)
+    internal static void Show(SiteFixResult result, FixProgress fix)
     {
         fix.Finish(result.Steps);
 
@@ -126,6 +135,18 @@ internal static class SiteFix
 
         var rule = SiteFixer.RuleValue(result.Host);
 
+        if (result.Applied is not null && result.Special == RouteSpecial.RelayPin)
+        {
+            var relay = string.IsNullOrWhiteSpace(result.PinSource) ? "посредника" : $"посредника {result.PinSource}";
+            fix.Outcome(FixProgress.Glyphs.Ok, "Accent",
+                $"Прибито через {relay} для {rule}",
+                result.NeedsRestart
+                    ? "Записан пин посредника. Заработает после перезапуска движков."
+                    : "Записан пин посредника в hosts. Действует уже сейчас.",
+                Reveal);
+            return;
+        }
+
         if (result.Applied is not null && result.Dns is { Length: > 0 })
         {
             fix.Outcome(FixProgress.Glyphs.Ok, "Accent",
@@ -135,11 +156,23 @@ internal static class SiteFix
             return;
         }
 
+        if (result.Applied is null && result.Dns is { Length: > 0 })
+        {
+            fix.Outcome(FixProgress.Glyphs.Warning, "Warn",
+                $"С DNS «{result.DnsLabel ?? result.Dns}» сайт открывается",
+                result.Advice ?? result.Summary,
+                Reveal);
+            return;
+        }
+
         switch (result.Applied)
         {
             case RoutingMode.Direct:
                 fix.Outcome(FixProgress.Glyphs.Ok, "Accent", $"Записан маршрут «напрямую» для {rule}",
-                    "Десинк этому сайту мешал. Действует уже сейчас.", Reveal);
+                    result.NeedsRestart
+                        ? "Десинк этому сайту мешал. Заработает после перезапуска движков."
+                        : "Десинк этому сайту мешал. Действует уже сейчас.",
+                    Reveal);
                 break;
 
             case RoutingMode.Desync:

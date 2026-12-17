@@ -504,17 +504,24 @@ public partial class RouteAddWindow : Window
             return;
         }
 
-        if (result.Found == RoutingMode.Direct || result.Ours is not null)
+        if (result.Ours is { } section)
+        {
+            _siteFixActionMode = null;
+            SiteFix.Outcome(
+                FixProgress.Glyphs.Warning,
+                "Warn",
+                $"Закрывает наш десинк ({section})",
+                result.Advice ?? result.Summary);
+            return;
+        }
+
+        if (result.Found == RoutingMode.Direct)
         {
             _siteFixActionMode = RoutingMode.Direct;
-            var head = result.Ours is { } section
-                ? $"Закрывает наш десинк ({section})"
-                : $"{result.Host} открывается напрямую и без десинка";
-
             SiteFix.Outcome(
-                result.Ours is not null ? FixProgress.Glyphs.Warning : FixProgress.Glyphs.Ok,
-                result.Ours is not null ? "Warn" : "Accent",
-                head,
+                FixProgress.Glyphs.Ok,
+                "Accent",
+                $"{result.Host} открывается напрямую и без десинка",
                 result.Advice ?? result.Summary,
                 action: "Выбрать «Напрямую»");
             return;

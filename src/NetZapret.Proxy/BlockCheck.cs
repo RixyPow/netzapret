@@ -2573,6 +2573,29 @@ public static class BlockCheck
     }
 
     /// <summary>
+    /// Проверяет HTTP-ответ на явный отказ по стране/региону: <c>451</c>,
+    /// переадресацию вида <c>302 → /unavailable-in-region</c> или <c>403</c> со словами о регионе в теле.
+    /// Проверка Cloudflare (<c>403</c> без слов о стране) отказом по стране не считается.
+    /// </summary>
+    public static string? DetectGeoRefusal(int statusCode, Uri? location, string? bodyText)
+    {
+        if (statusCode == 451)
+            return "ответ 451 (отказ по закону)";
+
+        if (statusCode is >= 300 and < 400 && location is not null && PinPicker.IsRegionRefusal(location))
+            return $"переадресация {statusCode} на отказ по региону ({location.AbsolutePath})";
+
+        if (statusCode == 403 && !string.IsNullOrWhiteSpace(bodyText))
+        {
+            var phrase = RegionPhrase(VisibleText(bodyText));
+            if (phrase is not null)
+                return $"ответ 403 с отказом по стране («{phrase}»)";
+        }
+
+        return null;
+    }
+
+    /// <summary>
     /// Путь HTTP-запроса по умолчанию для проверки хоста.
     /// </summary>
     /// <remarks>
@@ -2581,7 +2604,7 @@ public static class BlockCheck
     /// исправный CDN выглядел бы жёлтым «сайт отказал»; при этом базовый
     /// стилевой файл Steam отвечает 200 OK на всех живых узлах.
     /// </remarks>
-    internal static string DefaultProbePath(string host)
+    public static string DefaultProbePath(string host)
     {
         var clean = host.Trim().TrimEnd('.');
 

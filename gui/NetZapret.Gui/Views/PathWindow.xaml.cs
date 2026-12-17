@@ -913,7 +913,7 @@ public partial class PathWindow : Window
     }
 
     /// <summary>Итог автоподбора: открывший путь отмечается, записывает его «Готово».</summary>
-    private void ShowPick(SiteFixResult result)
+    internal void ShowPick(SiteFixResult result)
     {
         const string apply = "Отмечено ниже — запишется по «Готово», заработает после перезапуска движков.";
 
@@ -942,12 +942,39 @@ public partial class PathWindow : Window
             return;
         }
 
-        if (result.Dns is { Length: > 0 } pickedDns && result.Found is not null && DnsRuleRow.Visibility == Visibility.Visible)
+        if (result.Dns is { Length: > 0 } pickedDns)
         {
-            ApplyPickedDns(pickedDns);
-            Fix.Outcome(FixProgress.Glyphs.Ok, "Accent",
-                $"Открывается с DNS «{result.DnsLabel ?? pickedDns}»", apply);
-            Rebuild();
+            if (result.Found is { } dnsRoute && DnsRuleRow.Visibility == Visibility.Visible)
+            {
+                Picked = dnsRoute switch
+                {
+                    RoutingMode.Proxy => PathPick.Proxy,
+                    RoutingMode.Desync => PathPick.Desync,
+                    _ => PathPick.Direct,
+                };
+                if (dnsRoute == RoutingMode.Desync && result.RecipeId is not null)
+                    FoundRecipe = result.RecipeId;
+
+                ApplyPickedDns(pickedDns);
+                Fix.Outcome(FixProgress.Glyphs.Ok, "Accent",
+                    $"Открывается с DNS «{result.DnsLabel ?? pickedDns}»", apply);
+                Rebuild();
+                KeepOnScreen();
+                return;
+            }
+
+            Fix.Outcome(FixProgress.Glyphs.Warning, "Warn",
+                $"С DNS «{result.DnsLabel ?? pickedDns}» сайт открывается",
+                result.Advice ?? result.Summary);
+            KeepOnScreen();
+            return;
+        }
+
+        if (result.Found is null && result.Ours is { } section)
+        {
+            Fix.Outcome(FixProgress.Glyphs.Warning, "Warn",
+                $"{result.Host} закрывает наш десинк — секция «{section}»",
+                result.Advice ?? result.Summary);
             KeepOnScreen();
             return;
         }

@@ -1,3 +1,5 @@
+using NetZapret.Core.Rules;
+using NetZapret.Proxy;
 using NetZapret.Supervisor;
 using Xunit;
 
@@ -61,5 +63,72 @@ public sealed class SiteFixerTests
         Assert.Contains("«через VPN» для *.modrinth.com", text);
         Assert.Contains("рецепты десинка я не пробовал", text);
         Assert.DoesNotContain("только через VPN", text);
+    }
+
+    [Fact]
+    public void DetectGeoRefusal_catches_451_region_redirect_and_403_geo_body_but_allows_cloudflare_challenge()
+    {
+        Assert.NotNull(BlockCheck.DetectGeoRefusal(451, null, null));
+
+        var regionRedirect = new Uri("https://example.com/app-unavailable-in-region");
+        Assert.NotNull(BlockCheck.DetectGeoRefusal(302, regionRedirect, null));
+
+        var normalRedirect = new Uri("https://www.example.com/login");
+        Assert.Null(BlockCheck.DetectGeoRefusal(302, normalRedirect, null));
+
+        var geoBody = "<html><body><h1>Access denied</h1><p>This service is not available in your country.</p></body></html>";
+        Assert.NotNull(BlockCheck.DetectGeoRefusal(403, null, geoBody));
+
+        // Проверка Cloudflare на робота — не отказ по стране, браузер её пройдёт.
+        var cfChallenge = "<html><head><title>Just a moment...</title></head><body>Enable JavaScript and cookies to continue</body></html>";
+        Assert.Null(BlockCheck.DetectGeoRefusal(403, null, cfChallenge));
+        Assert.Null(BlockCheck.DetectGeoRefusal(200, null, geoBody));
+    }
+
+    [Fact]
+    public void SelectRecipesToTry_skips_current_failed_recipe_before_budget()
+    {
+        var order = RoutePlan.ClientHelloOrder;
+        var current = order[0];
+
+        var selected = SiteFixer.SelectRecipesToTry(order, skipRecipe: current, budget: SiteFixer.RecipeBudget);
+
+        Assert.Equal(SiteFixer.RecipeBudget, selected.Count);
+        Assert.DoesNotContain(selected, r => r.Id.Equals(current, StringComparison.OrdinalIgnoreCase));
+        Assert.Equal(order[1], selected[0].Id);
+        Assert.Equal(order[SiteFixer.RecipeBudget], selected[^1].Id);
+    }
+
+    [Theory]
+    [InlineData(BlockKind.Dns, true, false)]
+    [InlineData(BlockKind.Sinkhole, true, false)]
+    [InlineData(BlockKind.TlsByAddress, true, true)]
+    [InlineData(BlockKind.Full, true, true)]
+    [InlineData(BlockKind.GeoBlock, true, true)]
+    [InlineData(BlockKind.TlsByAddress, false, false)]
+    public void ShouldDeferUnappliedDns_defers_for_blocks_but_stops_for_pure_dns_and_sinkhole(
+        BlockKind kind,
+        bool hasMoreSteps,
+        bool expected)
+    {
+        Assert.Equal(expected, SiteFixer.ShouldDeferUnappliedDns(kind, hasMoreSteps));
+    }
+
+    [Fact]
+    public void ApplySave_clears_stale_dns_when_switching_to_proxy_and_preserves_for_desync_and_direct()
+    {
+        var file = UserRulesFile.Load(Path.Combine(Path.GetTempPath(), $"nz-sitefixer-test-{Guid.NewGuid():N}.yaml"));
+        file.Set(MatchKind.Domain, "*.example.com", RoutingMode.Desync, recipe: "multidisorder", dns: "direct:1.1.1.1");
+
+        // Смена рецепта десинка и перевод на «напрямую» сохраняют рабочий точечный DNS.
+        SiteFixer.ApplySave(file, "example.com", RoutingMode.Desync, recipe: "seqovl-4pda");
+        Assert.Equal("direct:1.1.1.1", Assert.Single(file.Entries).Dns);
+
+        SiteFixer.ApplySave(file, "example.com", RoutingMode.Direct);
+        Assert.Equal("direct:1.1.1.1", Assert.Single(file.Entries).Dns);
+
+        // Перевод на VPN без явного DNS снимает старый прямой dns:, чтобы имя разрешалось через туннель.
+        SiteFixer.ApplySave(file, "example.com", RoutingMode.Proxy);
+        Assert.Null(Assert.Single(file.Entries).Dns);
     }
 }

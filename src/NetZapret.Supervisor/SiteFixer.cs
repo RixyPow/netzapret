@@ -551,9 +551,15 @@ public static class SiteFixer
         // Проба других DNS не действует для списков адресов (ipset: recipes == false).
         var debug = new List<string>();
         IReadOnlyList<string>? DebugSnapshot() => debug.Count > 0 ? debug : null;
-        foreach (var step in plan.Steps.Where(s => (recipes || s.Kind is not (RouteTry.Recipes or RouteTry.Dns))
-            && (write || s.Kind != RouteTry.CloudflareSpare)))
+        var plannedSteps = plan.Steps
+            .Where(s => (recipes || s.Kind is not (RouteTry.Recipes or RouteTry.Dns))
+                && (write || s.Kind != RouteTry.CloudflareSpare))
+            .ToList();
+        SiteFixResult? deferredDnsAdvice = null;
+
+        for (int stepIndex = 0; stepIndex < plannedSteps.Count; stepIndex++)
         {
+            var step = plannedSteps[stepIndex];
             cancellationToken.ThrowIfCancellationRequested();
 
             switch (step.Kind)
@@ -561,7 +567,17 @@ public static class SiteFixer
                 case RouteTry.Dns:
                 {
                     if (await TryDnsAsync(host, now, route, decision.Rule?.Recipe, settings, write, steps, debug, progress, cancellationToken) is { } dnsResult)
+                    {
+                        bool unapplied = dnsResult.Applied is null && dnsResult.Found is null && dnsResult.Dns is { Length: > 0 };
+                        bool hasMoreSteps = stepIndex + 1 < plannedSteps.Count;
+                        if (unapplied && ShouldDeferUnappliedDns(now.Kind, hasMoreSteps))
+                        {
+                            deferredDnsAdvice = dnsResult;
+                            break;
+                        }
+
                         return dnsResult with { DebugLines = DebugSnapshot() };
+                    }
                     break;
                 }
 
@@ -569,9 +585,7 @@ public static class SiteFixer
                 {
                     progress?.Report($"Пробую {host} напрямую, без десинка…");
 
-                    if (await TryShieldedAsync(host, keep: write, cancellationToken) is not { } direct)
-                        break;
-
+                    var direct = await TryShieldedAsync(host, keep: write, cancellationToken);
                     steps.Add(direct.Step);
 
                     if (!direct.Step.Works)
@@ -585,15 +599,20 @@ public static class SiteFixer
 
                     Save(host, RoutingMode.Direct);
 
-                    return new(host, steps, RoutingMode.Direct, false,
+                    var timing = direct.NeedsRestart
+                        ? "заработает после перезапуска движков (домен остался в списке дыр щита desync-keep)."
+                        : "действует уже сейчас, перезапуск не нужен.";
+
+                    return new(host, steps, RoutingMode.Direct, direct.NeedsRestart,
                         $"{host} открывается напрямую, а десинк ему мешал. Записал маршрут «напрямую» "
-                        + $"для {RuleValue(host)} — действует уже сейчас, перезапуск не нужен.",
+                        + $"для {RuleValue(host)} — {timing}",
                         Found: RoutingMode.Direct, DebugLines: DebugSnapshot());
                 }
 
                 case RouteTry.Preset or RouteTry.Recipes:
                 {
-                    if (await TryDesyncAsync(host, step, state, settings, steps, progress, cancellationToken) is not { } desync)
+                    var skipRecipe = route == RoutingMode.Desync ? decision.Rule?.Recipe : null;
+                    if (await TryDesyncAsync(host, step, state, settings, steps, progress, cancellationToken, skipRecipe: skipRecipe) is not { } desync)
                         break;
 
                     var opens = $"{host} открывается {(desync.Id is null ? "с десинком пресета" : $"с рецептом «{desync.Title}»")}"
@@ -692,6 +711,9 @@ public static class SiteFixer
                 }
             }
         }
+
+        if (deferredDnsAdvice is not null)
+            return deferredDnsAdvice with { DebugLines = DebugSnapshot() };
 
         var tried = string.Join("; ", steps.Select(s => $"{s.Path} — {s.Detail}"));
         var advice = plan.Advice
@@ -870,6 +892,23 @@ public static class SiteFixer
                 Advice: remedy);
         }
 
+        // Если сайт уже идёт под десинком и рвётся на рукопожатии / первых байтах —
+        // сначала проверим, не мешает ли ему сам десинк (как в общем подборе RoutePlan).
+        if (!aroundTunnel && route == RoutingMode.Desync && now.Kind is BlockKind.TlsDpi or BlockKind.Stall)
+        {
+            progress?.Report($"Пробую {host} напрямую, без десинка…");
+            var direct = await TryShieldedAsync(host, keep: false, cancellationToken).ConfigureAwait(false);
+            steps.Add(direct.Step);
+
+            if (direct.Step.Works)
+            {
+                return new(host, steps, null, false,
+                    $"{host} открывается напрямую, а десинк ему мешал — рецепт не нужен.",
+                    Advice: "Переключите путь на «Напрямую» — без десинка сайт работает сам.",
+                    Found: RoutingMode.Direct);
+            }
+        }
+
         // Если сайт ещё не на десинке, сначала проверим, справится ли сам пресет целиком.
         if (aroundTunnel || route != RoutingMode.Desync)
         {
@@ -882,12 +921,22 @@ public static class SiteFixer
             }
         }
 
+        // На LongHello режут длину приветствия браузера, а не SNI: отдельного рецепта каталога
+        // под это нет (как и в RoutePlan.For), поэтому 8 рецептов WhiteNameOrder гонять бессмысленно.
+        if (now.Kind == BlockKind.LongHello)
+        {
+            return new(host, steps, null, false,
+                $"{host} режут по длине приветствия браузера (постквантовый ключ) — отдельные рецепты каталога это не лечат.",
+                Advice: "Попробуйте путь «Через VPN» или подберите запасной адрес / пин в «Маршрутах».");
+        }
+
         var recipeOrder = now.Kind == BlockKind.TlsDpi
             ? RoutePlan.ClientHelloOrder
             : RoutePlan.WhiteNameOrder;
         var recipesStep = new RoutePlanStep(RouteTry.Recipes, recipeOrder, "подбор рецепта десинка");
+        var skipRecipe = !aroundTunnel && route == RoutingMode.Desync ? decision.Rule?.Recipe : null;
 
-        if (await TryDesyncAsync(host, recipesStep, state, settings, steps, progress, cancellationToken, aroundTunnel).ConfigureAwait(false) is { } found)
+        if (await TryDesyncAsync(host, recipesStep, state, settings, steps, progress, cancellationToken, aroundTunnel, skipRecipe).ConfigureAwait(false) is { } found)
         {
             return new(host, steps, null, true,
                 $"{host} открывается с рецептом «{found.Title}» ({found.Detail}).",
@@ -902,6 +951,26 @@ public static class SiteFixer
     }
 
     /// <summary>
+    /// Отбирает годные рецепты для пробы: отбрасывает уже не сработавший текущий рецепт правила
+    /// до ограничения <paramref name="budget"/>, чтобы не тратить время и слот бюджета впустую.
+    /// </summary>
+    internal static IReadOnlyList<CatalogRecipe> SelectRecipesToTry(
+        IReadOnlyList<string> recipeIds,
+        string? skipRecipe,
+        Func<CatalogRecipe, bool>? isRunnable = null,
+        int budget = RecipeBudget)
+    {
+        var skip = string.IsNullOrWhiteSpace(skipRecipe) ? null : skipRecipe.Trim();
+        return recipeIds
+            .Select(RecipeCatalog.Find)
+            .OfType<CatalogRecipe>()
+            .Where(r => skip is null || !r.Id.Equals(skip, StringComparison.OrdinalIgnoreCase))
+            .Where(r => isRunnable is null || isRunnable(r))
+            .Take(budget)
+            .ToList();
+    }
+
+    /// <summary>
     /// Пробует десинк пробным winws2: пресет целиком либо рецепты по очереди; первый открывший — ответ.
     /// </summary>
     private static async Task<(string? Id, string Title, string Detail)?> TryDesyncAsync(
@@ -912,7 +981,8 @@ public static class SiteFixer
         StepLog steps,
         IProgress<string>? progress,
         CancellationToken cancellationToken,
-        bool aroundTunnel = false)
+        bool aroundTunnel = false,
+        string? skipRecipe = null)
     {
         string label = step.Kind == RouteTry.Preset ? "десинк пресета" : "рецепты десинка";
 
@@ -957,12 +1027,11 @@ public static class SiteFixer
             // Не прочиталось — годность рецептов не проверить; winws2 скажет сам.
         }
 
-        var runnable = step.Recipes
-            .Select(RecipeCatalog.Find)
-            .OfType<CatalogRecipe>()
-            .Where(r => providers is null || RecipeCatalog.Check(r, preset, providers).Runnable)
-            .Take(RecipeBudget)
-            .ToList();
+        var runnable = SelectRecipesToTry(
+            step.Recipes,
+            skipRecipe,
+            providers is null ? null : r => RecipeCatalog.Check(r, preset, providers).Runnable,
+            RecipeBudget);
 
         var presetZones = PresetZones.Build(preset, paths.Root);
         var ports = PresetPorts.ForDomains(presetZones, [bare]);
@@ -1066,7 +1135,7 @@ public static class SiteFixer
     /// </remarks>
     internal static readonly SemaphoreSlim ShieldGate = new(1, 1);
 
-    private static async Task<(SiteFixStep Step, bool Kept)?> TryShieldedAsync(
+    private static async Task<(SiteFixStep Step, bool Kept, bool NeedsRestart)> TryShieldedAsync(
         string host,
         bool keep,
         CancellationToken cancellationToken)
@@ -1079,7 +1148,7 @@ public static class SiteFixer
         try
         {
             if (!File.Exists(excludePath))
-                return null;
+                return (new SiteFixStep("напрямую", false, "не пробовал: файл щита desync-exclude.txt не найден", RouteTry.Direct), false, false);
 
             var originalExclude = await File.ReadAllTextAsync(excludePath, cancellationToken);
             bool hasKeepFile = File.Exists(keepPath);
@@ -1136,7 +1205,11 @@ public static class SiteFixer
                 }
             }
 
-            return (new SiteFixStep("напрямую", works, report is null ? "не проверилось" : Said(report), RouteTry.Direct), works && keep);
+            // Если в desync-keep.txt лежала более широкая родительская зона, finally вернул её обратно —
+            // значит до перезапуска движков winws2 всё ещё применяет десинк к этому поддомену.
+            bool needsRestart = works && keep && strippedBroaderParentZone;
+            bool kept = works && keep && !strippedBroaderParentZone;
+            return (new SiteFixStep("напрямую", works, report is null ? "не проверилось" : Said(report), RouteTry.Direct), kept, needsRestart);
         }
         finally
         {
@@ -1296,7 +1369,8 @@ public static class SiteFixer
         code < 500 && code != 451 && !(code == 403 && here == BlockKind.Forbidden);
 
     /// <summary>Запрос через вход проверки движка: он ведёт в туннель.</summary>
-    /// <remarks>Ответ сайта — путь рабочий: соединение через туннель прошло (<see cref="TunnelOpens"/>).</remarks>
+    /// <remarks>Ответ сайта — путь рабочий: соединение через туннель прошло (<see cref="TunnelOpens"/>),
+    /// а явный отказ по стране (451, редирект на region-refusal или 403 со словами о регионе) отсеивается.</remarks>
     private static async Task<SiteFixStep> ThroughTunnelAsync(string host, BlockKind here, CancellationToken cancellationToken)
     {
         try
@@ -1306,6 +1380,7 @@ public static class SiteFixer
                 Proxy = EngineKeys.Loopback(EnginePorts.CurrentHealthPort(), EngineKeys.Current()),
                 UseProxy = true,
                 AllowAutoRedirect = false,
+                AutomaticDecompression = System.Net.DecompressionMethods.All,
             };
 
             using var http = new HttpClient(handler) { Timeout = TimeSpan.FromSeconds(10) };
@@ -1315,7 +1390,8 @@ public static class SiteFixer
             // 12.11 через туннель: game8.co (CloudFront) без заголовка — 403 2 из 2,
             // с тем же, что у пробы проверки блокировок, — 200 2 из 2; мимо
             // туннеля — 403 с любым (отказ России). Подбор не предлагал VPN.
-            using var request = new HttpRequestMessage(HttpMethod.Get, $"https://{host}/");
+            // Путь берём из BlockCheck.DefaultProbePath (у CDN Steam корень / всегда 403).
+            using var request = new HttpRequestMessage(HttpMethod.Get, $"https://{host}{BlockCheck.DefaultProbePath(host)}");
             request.Headers.TryAddWithoutValidation("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64)");
             request.Headers.TryAddWithoutValidation("Accept", "text/html");
 
@@ -1323,6 +1399,25 @@ public static class SiteFixer
 
             int code = (int)response.StatusCode;
             bool works = TunnelOpens(code, here);
+
+            if (works)
+            {
+                Uri? location = null;
+                if (response.Headers.Location is { } rawLoc)
+                {
+                    if (rawLoc.IsAbsoluteUri)
+                        location = rawLoc;
+                    else if (request.RequestUri is not null && Uri.TryCreate(request.RequestUri, rawLoc, out var resolved))
+                        location = resolved;
+                }
+
+                string? body = code == 403
+                    ? await ReadBodyPrefixAsync(response.Content, 32 * 1024, cancellationToken).ConfigureAwait(false)
+                    : null;
+
+                if (BlockCheck.DetectGeoRefusal(code, location, body) is { } geoRefusal)
+                    return new("через VPN", false, $"выход VPN тоже получает отказ по стране: {geoRefusal}", RouteTry.Vpn);
+            }
 
             return new("через VPN", works,
                 !works && code == 403 ? "ответ 403 — тот же отказ, что и мимо туннеля" : $"ответ {code}", RouteTry.Vpn);
@@ -1334,6 +1429,32 @@ public static class SiteFixer
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
             return new("через VPN", false, ex.GetBaseException().Message, RouteTry.Vpn);
+        }
+    }
+
+    private static async Task<string?> ReadBodyPrefixAsync(HttpContent content, int maxBytes, CancellationToken cancellationToken)
+    {
+        using var cts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        cts.CancelAfter(TimeSpan.FromSeconds(3));
+        try
+        {
+            await using var stream = await content.ReadAsStreamAsync(cts.Token).ConfigureAwait(false);
+            var buffer = new byte[maxBytes];
+            int total = 0;
+
+            while (total < maxBytes)
+            {
+                int read = await stream.ReadAsync(buffer.AsMemory(total, maxBytes - total), cts.Token).ConfigureAwait(false);
+                if (read == 0)
+                    break;
+                total += read;
+            }
+
+            return total == 0 ? null : System.Text.Encoding.UTF8.GetString(buffer, 0, total);
+        }
+        catch (Exception) when (!cancellationToken.IsCancellationRequested)
+        {
+            return null;
         }
     }
 
@@ -1452,6 +1573,14 @@ public static class SiteFixer
             return ex.Message;
         }
     }
+
+    /// <summary>
+    /// Нужно ли отложить неприменимый совет про DNS (когда <see cref="CanApplyRouteDns"/> == <c>false</c>)
+    /// и продолжить оставшиеся шаги плана (запасной адрес Cloudflare, пин, VPN).
+    /// Для чистых проблем DNS/заглушки совет по смене резолвера возвращается сразу, чтобы не гнать сайт в VPN.
+    /// </summary>
+    internal static bool ShouldDeferUnappliedDns(BlockKind kind, bool hasMoreSteps) =>
+        hasMoreSteps && kind is not (BlockKind.Dns or BlockKind.Sinkhole);
 
     /// <summary>
     /// Можно ли автоматически записать и применить точечный <c>dns:</c> для правила в текущих настройках.
@@ -1937,10 +2066,19 @@ public static class SiteFixer
         }
     }
 
+    internal static void ApplySave(UserRulesFile file, string host, RoutingMode mode, string? recipe = null, string? dns = null)
+    {
+        // При переводе маршрута на VPN прежний точечный dns: (если не передан явно)
+        // снимаем — иначе маршрут «через VPN» останется прибитым к старому прямому резолверу.
+        // При Direct/Desync прежний пользовательский dns: сохраняем.
+        bool clearDns = mode == RoutingMode.Proxy && string.IsNullOrWhiteSpace(dns);
+        file.Set(MatchKind.Domain, RuleValue(host), mode, recipe, dns: dns, clearDns: clearDns);
+    }
+
     private static void Save(string host, RoutingMode mode, string? recipe = null, string? dns = null)
     {
         var file = UserRulesFile.Load();
-        file.Set(MatchKind.Domain, RuleValue(host), mode, recipe, dns: dns);
+        ApplySave(file, host, mode, recipe, dns);
         file.Save();
     }
 

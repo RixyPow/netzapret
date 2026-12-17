@@ -260,4 +260,211 @@ public sealed class RouteAddWindowTests
             Assert.Null(view.FindName("ExportButton"));
         });
     }
+
+    [Fact]
+    public void RouteAddWindow_does_not_offer_direct_when_our_syn_section_blocks_site()
+    {
+        Sta.Run(() =>
+        {
+            var window = new RouteAddWindow(RouteAddTab.Site, initialText: "discord.com");
+            ((RadioButton)window.FindName("SiteDesync")).IsChecked = true;
+
+            var ours = new SiteFixResult(
+                Host: "discord.com",
+                Steps:
+                [
+                    new SiteFixStep("как есть (десинк)", false, "порт 443 закрыт"),
+                    new SiteFixStep("мимо десинка", true, "соединение встаёт", RouteTry.Around),
+                ],
+                Applied: null,
+                NeedsRestart: false,
+                Summary: "discord.com закрывает наш десинк — «напрямую» тут не поможет.",
+                Advice: "Выключите часть с IP fallback.",
+                Ours: "discord.com (IP fallback)");
+
+            window.ShowSiteRecipePick(ours);
+
+            var siteFix = (FixProgress)window.FindName("SiteFix");
+            var plateAction = (Button)siteFix.FindName("PlateAction");
+            var plateHead = (TextBlock)siteFix.FindName("PlateHead");
+            Assert.Equal(Visibility.Collapsed, plateAction.Visibility);
+            Assert.Contains("Закрывает наш десинк", plateHead.Text);
+
+            // А если сайт действительно открывается напрямую — кнопка «Выбрать „Напрямую“» показывается и работает.
+            var direct = new SiteFixResult(
+                Host: "example.com",
+                Steps:
+                [
+                    new SiteFixStep("как есть (десинк)", false, "DPI по TLS"),
+                    new SiteFixStep("напрямую", true, "открывается", RouteTry.Direct),
+                ],
+                Applied: null,
+                NeedsRestart: false,
+                Summary: "example.com открывается напрямую, а десинк ему мешал.",
+                Advice: "Переключите путь на «Напрямую».",
+                Found: RoutingMode.Direct);
+
+            window.ShowSiteRecipePick(direct);
+            Assert.Equal(Visibility.Visible, plateAction.Visibility);
+            Assert.Equal("Выбрать «Напрямую»", plateAction.Content);
+            plateAction.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+            Assert.True(((RadioButton)window.FindName("SiteDirect")).IsChecked);
+
+            window.Close();
+        });
+    }
+
+    [Fact]
+    public void SiteFix_OfferMessage_describes_dns_relay_and_direct_accurately()
+    {
+        var dnsRes = new SiteFixResult("example.com", [], RoutingMode.Direct, true, "", Dns: "direct:1.1.1.1", DnsLabel: "Cloudflare");
+        Assert.Equal("DNS «Cloudflare» для example.com", SiteFix.OfferMessage(dnsRes));
+
+        var relayRes = new SiteFixResult("claude.ai", [], RoutingMode.Direct, true, "", Special: RouteSpecial.RelayPin, PinSource: "Comss");
+        Assert.Equal("Пин посредника для claude.ai", SiteFix.OfferMessage(relayRes));
+
+        var directRes = new SiteFixResult("sub.example.com", [], RoutingMode.Direct, true, "");
+        Assert.Equal("Маршрут для sub.example.com: напрямую", SiteFix.OfferMessage(directRes));
+
+        var proxyRes = new SiteFixResult("example.org", [], RoutingMode.Proxy, true, "");
+        Assert.Equal("Маршрут для example.org: через VPN", SiteFix.OfferMessage(proxyRes));
+
+        var desyncRes = new SiteFixResult("modrinth.com", [], RoutingMode.Desync, true, "", Recipe: "Наложение 4pda");
+        Assert.Equal("Маршрут для modrinth.com: десинк, Наложение 4pda", SiteFix.OfferMessage(desyncRes));
+    }
+
+    [Fact]
+    public void SiteFix_Show_renders_relay_pin_unapplied_dns_warn_and_direct_restart_honestly()
+    {
+        Sta.Run(() =>
+        {
+            var fix = new FixProgress();
+            var head = (TextBlock)fix.FindName("PlateHead");
+            var note = (TextBlock)fix.FindName("PlateNote");
+            var glyph = (TextBlock)fix.FindName("PlateGlyph");
+
+            // Пин посредника не должен маскироваться под «Записан маршрут напрямую».
+            var relay = new SiteFixResult(
+                Host: "claude.ai",
+                Steps: [new SiteFixStep("посредник Comss 1.2.3.4", true, "ответ 200", RouteTry.RelayPin)],
+                Applied: RoutingMode.Direct,
+                NeedsRestart: false,
+                Summary: "Прибито через Comss.",
+                Found: RoutingMode.Direct,
+                Special: RouteSpecial.RelayPin,
+                PinSource: "Comss");
+
+            SiteFix.Show(relay, fix);
+            Assert.Contains("Прибито через посредника Comss", head.Text);
+            Assert.Contains("Действует уже сейчас", note.Text);
+            Assert.Equal(FixProgress.Glyphs.Ok, glyph.Text);
+
+            // Неприменимый DNS показывается жёлтым предупреждением, а не красной ошибкой.
+            var unappliedDns = new SiteFixResult(
+                Host: "image.tmdb.org",
+                Steps: [new SiteFixStep("DNS Cloudflare", true, "даёт 1.2.3.4", RouteTry.Dns)],
+                Applied: null,
+                NeedsRestart: false,
+                Summary: "Через Cloudflare открывается.",
+                Advice: "Включите DNS-движок на вкладке DNS.",
+                Dns: "direct:1.1.1.1",
+                DnsLabel: "Cloudflare");
+
+            SiteFix.Show(unappliedDns, fix);
+            Assert.Equal(FixProgress.Glyphs.Warning, glyph.Text);
+            Assert.Contains("С DNS «Cloudflare» сайт открывается", head.Text);
+            Assert.Contains("Включите DNS-движок", note.Text);
+
+            // Direct с NeedsRestart == true честно предупреждает о перезапуске.
+            var directRestart = new SiteFixResult(
+                Host: "sub.example.com",
+                Steps: [new SiteFixStep("напрямую", true, "открывается", RouteTry.Direct)],
+                Applied: RoutingMode.Direct,
+                NeedsRestart: true,
+                Summary: "Открывается напрямую.",
+                Found: RoutingMode.Direct);
+
+            SiteFix.Show(directRestart, fix);
+            Assert.Contains("напрямую", head.Text);
+            Assert.Contains("после перезапуска движков", note.Text);
+        });
+    }
+
+    [Fact]
+    public void PathWindow_ShowPick_syncs_picked_route_with_dns_and_shows_warn_for_unapplied_dns_or_ours()
+    {
+        Sta.Run(() =>
+        {
+            var settings = new AppSettings
+            {
+                PresetName = "Universal V14 Lite",
+                SubscriptionUrl = "https://panel.example/sub",
+                DirectDnsServer = "77.88.8.8",
+                TunnelDnsServer = "1.1.1.1",
+            }.With(new EngineChoice { Desync = true, Tunnel = true }).WithDnsMode(DnsMode.Split);
+
+            var window = new PathWindow(
+                title: "TMDB",
+                current: PathPick.Proxy,
+                pool: null,
+                defaultLabel: null,
+                canRecipe: true,
+                desyncNote: string.Empty,
+                pools: null,
+                dns: null,
+                dnsSettings: settings,
+                defaultRouteMode: RoutingMode.Direct,
+                routerAddress: "192.168.31.1");
+
+            // Автоподбор нашёл рабочий DNS при пути Direct: окно должно синхронизировать Picked с Found.
+            var dnsPick = new SiteFixResult(
+                Host: "image.tmdb.org",
+                Steps: [new SiteFixStep("DNS Cloudflare", true, "даёт 1.2.3.4", RouteTry.Dns)],
+                Applied: null,
+                NeedsRestart: true,
+                Summary: "Открывается с Cloudflare.",
+                Found: RoutingMode.Direct,
+                Dns: "direct:1.1.1.1",
+                DnsLabel: "Cloudflare");
+
+            window.ShowPick(dnsPick);
+            Assert.Equal(PathPick.Direct, window.Picked);
+            Assert.Equal("direct:1.1.1.1", window.SelectedDns);
+
+            // Неприменимый DNS (Found == null) — жёлтое предупреждение, не красная ошибка.
+            var fix = (FixProgress)window.FindName("Fix");
+            var glyph = (TextBlock)fix.FindName("PlateGlyph");
+            var head = (TextBlock)fix.FindName("PlateHead");
+
+            var unappliedDns = new SiteFixResult(
+                Host: "image.tmdb.org",
+                Steps: [new SiteFixStep("DNS Cloudflare", true, "даёт 1.2.3.4", RouteTry.Dns)],
+                Applied: null,
+                NeedsRestart: false,
+                Summary: "Через Cloudflare открывается.",
+                Advice: "Выключите «Игнорировать DNS в маршрутах».",
+                Dns: "direct:1.1.1.1",
+                DnsLabel: "Cloudflare");
+
+            window.ShowPick(unappliedDns);
+            Assert.Equal(FixProgress.Glyphs.Warning, glyph.Text);
+            Assert.Contains("С DNS «Cloudflare» сайт открывается", head.Text);
+
+            // Наша SYN-секция — жёлтое предупреждение с именем секции, а не красное «не открылся».
+            var ours = new SiteFixResult(
+                Host: "discord.com",
+                Steps: [new SiteFixStep("как есть (десинк)", false, "порт 443 закрыт")],
+                Applied: null,
+                NeedsRestart: false,
+                Summary: "Закрывает наша секция.",
+                Advice: "Выключите часть с IP fallback.",
+                Ours: "discord.com (IP fallback)");
+
+            window.ShowPick(ours);
+            Assert.Equal(FixProgress.Glyphs.Warning, glyph.Text);
+            Assert.Contains("закрывает наш десинк", head.Text);
+
+            window.Close();
+        });
+    }
 }
