@@ -3283,6 +3283,10 @@ public sealed class WinwsService : SupervisedService
     internal Func<Core.Diagnostics.VanguardState> DetectVanguard { get; init; } =
         Core.Diagnostics.VanguardScan.Detect;
 
+    /// <summary>Переопределение поиска чужих обходов на WinDivert для тестов.</summary>
+    internal Func<IReadOnlyList<Core.Diagnostics.OtherBypass>> DetectNearby { get; init; } =
+        Nearby;
+
     /// <summary>Пауза после выгрузки драйвера, чтобы BFE/WFP освободил callout.</summary>
     internal TimeSpan UnloadSettleDelay { get; init; } = TimeSpan.FromMilliseconds(800);
 
@@ -3465,7 +3469,13 @@ public sealed class WinwsService : SupervisedService
     protected override EngineErrorMatch? DiagnoseExit(int exitCode, string? fatal)
     {
         bool fromDriver = NetZapret.Zapret.WinDivertDriver.IsDriverFailureLine(fatal);
-        var nearby = exitCode == NetZapret.Zapret.WinDivertDriver.NoSuchDevice ? Nearby() : null;
+        // При FWP_E_IN_USE / FWP_E_ALREADY_EXISTS чужой обход (например, служба «zapret» с winws.exe —
+        // отчёт NZ-74D054, 17.12) может удерживать объекты WFP; передаём его в диагноз так же, как при коде 433.
+        var nearby = exitCode is NetZapret.Zapret.WinDivertDriver.NoSuchDevice
+            or NetZapret.Zapret.WinDivertDriver.FilterInUse
+            or NetZapret.Zapret.WinDivertDriver.FilterAlreadyExists
+            ? DetectNearby()
+            : null;
         bool driverPresent = exitCode == NetZapret.Zapret.WinDivertDriver.FileNotFound && fromDriver && DriverFilePresent();
         var vanguard = (driverPresent
             || exitCode is NetZapret.Zapret.WinDivertDriver.PriorUnloadFailed

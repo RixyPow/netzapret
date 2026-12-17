@@ -520,6 +520,7 @@ public sealed class EngineExitReasonTests
         {
             UnloadSettleDelay = TimeSpan.Zero,
             DetectVanguard = () => new(false, null, false, false),
+            DetectNearby = () => [],
             UnloadDriverAsync = _ =>
             {
                 unloadCalls++;
@@ -641,6 +642,7 @@ public sealed class EngineExitReasonTests
         {
             UnloadSettleDelay = TimeSpan.Zero,
             DetectVanguard = () => new(false, null, false, false),
+            DetectNearby = () => [],
             UnloadDriverAsync = _ =>
             {
                 unloadCalls++;
@@ -818,6 +820,101 @@ public sealed class EngineExitReasonTests
         {
             if (File.Exists(emptyPath)) File.Delete(emptyPath);
             if (File.Exists(validPath)) File.Delete(validPath);
+        }
+    }
+
+    /// <summary>
+    /// Отчёт NZ-74D054 (17.12): при FWP_E_IN_USE / FWP_E_ALREADY_EXISTS чужой обход
+    /// (запущенный процесс или служба автозапуска вроде «zapret») должен попадать в диагноз
+    /// NZ-WD-WFP-INUSE как до, так и после выгрузки Monkey (и вместе с Riot Vanguard).
+    /// </summary>
+    [Fact]
+    public void FilterInUseNamesCompetingBypassProcessAndService()
+    {
+        Diagnostics.OtherBypass[] svcOnly = [new("Zapret (winws)", "служба «zapret»", Running: false)];
+        Diagnostics.OtherBypass[] runningAndSvc =
+        [
+            new("Zapret (winws)", "процесс winws.exe, №3860", Running: true),
+            new("Zapret (winws)", "служба «zapret»", Running: false),
+        ];
+
+        var beforeReset = NetZapret.Zapret.WinDivertDriver.Diagnose(
+            NetZapret.Zapret.WinDivertDriver.FilterInUse,
+            nearby: svcOnly,
+            afterDriverReset: false);
+        Assert.NotNull(beforeReset);
+        Assert.Equal("NZ-WD-WFP-INUSE", beforeReset!.Code);
+        Assert.False(beforeReset.Permanent);
+        Assert.Contains("служба «zapret»", beforeReset.Advice);
+        Assert.Contains("services.msc", beforeReset.Advice);
+
+        var afterResetSvc = NetZapret.Zapret.WinDivertDriver.Diagnose(
+            NetZapret.Zapret.WinDivertDriver.FilterInUse,
+            nearby: svcOnly,
+            afterDriverReset: true);
+        Assert.NotNull(afterResetSvc);
+        Assert.Equal("NZ-WD-WFP-INUSE", afterResetSvc!.Code);
+        Assert.True(afterResetSvc.Permanent);
+        Assert.Contains("WFP", afterResetSvc.Advice);
+        Assert.Contains("служба «zapret»", afterResetSvc.Advice);
+        Assert.Contains("Перезагрузка", afterResetSvc.Advice);
+
+        var afterResetRunning = NetZapret.Zapret.WinDivertDriver.Diagnose(
+            NetZapret.Zapret.WinDivertDriver.FilterAlreadyExists,
+            nearby: runningAndSvc,
+            afterDriverReset: true);
+        Assert.NotNull(afterResetRunning);
+        Assert.Equal("NZ-WD-WFP-INUSE", afterResetRunning!.Code);
+        Assert.True(afterResetRunning.Permanent);
+        Assert.Contains("процесс winws.exe, №3860", afterResetRunning.Advice);
+        Assert.Contains("служба «zapret»", afterResetRunning.Advice);
+        Assert.Contains("Перезагрузка", afterResetRunning.Advice);
+
+        var withVanguard = NetZapret.Zapret.WinDivertDriver.Diagnose(
+            NetZapret.Zapret.WinDivertDriver.FilterInUse,
+            nearby: svcOnly,
+            vanguard: new Diagnostics.VanguardState(false, null, false, DriverInstalled: true));
+        Assert.NotNull(withVanguard);
+        Assert.True(withVanguard!.Permanent);
+        Assert.Contains("Riot Vanguard", withVanguard.Advice);
+        Assert.Contains("служба «zapret»", withVanguard.Advice);
+    }
+
+    [Fact]
+    public async Task WinwsServiceIncludesNearbyBypassInWfpInUseErrorAfterUnload()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), $"nz-winws-nearby-wfp-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(dir);
+        var script = Path.Combine(dir, "fake-winws.cmd");
+        File.WriteAllText(script,
+            "@echo off\r\n"
+            + "echo windivert: error opening filter: The object is referenced by other objects so cannot be deleted. 1>&2\r\n"
+            + "exit /b -2144206838\r\n");
+
+        var cmdExe = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), "cmd.exe");
+        var service = new WinwsService(cmdExe, ["/c", script], dir)
+        {
+            UnloadSettleDelay = TimeSpan.Zero,
+            DetectVanguard = () => new(false, null, false, false),
+            DetectNearby = () => [new("Zapret (winws)", "служба «zapret»", Running: false)],
+            UnloadDriverAsync = _ => Task.FromResult(new NetZapret.Zapret.WinDivertDriver.UnloadResult(
+                true, "Драйвер перехвата выгружен (Monkey): файлы движка свободны.")),
+        };
+
+        try
+        {
+            bool started = await service.StartAsync(TimeSpan.FromSeconds(5), CancellationToken.None);
+            Assert.False(started);
+            Assert.Equal("NZ-WD-WFP-INUSE", service.LastErrorCode);
+            Assert.True(service.PermanentStartFailure);
+            Assert.Contains("служба «zapret»", service.LastError);
+            Assert.Contains("Перезагрузка", service.LastError);
+        }
+        finally
+        {
+            await service.StopAsync(CancellationToken.None);
+            service.Dispose();
+            try { Directory.Delete(dir, recursive: true); } catch { }
         }
     }
 }

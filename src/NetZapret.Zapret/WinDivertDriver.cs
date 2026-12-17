@@ -248,20 +248,65 @@ public static class WinDivertDriver
 
         if (exitCode == FilterInUse || exitCode == FilterAlreadyExists)
         {
+            var competingRunning = nearby?.Where(b => b.Running).ToList() ?? [];
+            var competingServices = nearby?.Where(b => !b.Running).ToList() ?? [];
+            bool hasCompeting = competingRunning.Count > 0 || competingServices.Count > 0;
+
+            string DescribeCompeting()
+            {
+                if (competingRunning.Count > 0)
+                {
+                    var runNames = string.Join(", ", competingRunning.Select(b => b.Name).Distinct());
+                    var runWhere = string.Join(", ", competingRunning.Select(b => b.Where));
+                    var part = $"{runNames} ({runWhere})";
+                    if (competingServices.Count > 0)
+                        part += $" и автозапуск {string.Join(", ", competingServices.Select(b => b.Where))}";
+                    return part;
+                }
+
+                var svcNames = string.Join(", ", competingServices.Select(b => b.Name).Distinct());
+                var svcWhere = string.Join(", ", competingServices.Select(b => b.Where));
+                return $"{svcNames} ({svcWhere})";
+            }
+
             if (vanguard?.Present == true)
             {
+                var extra = hasCompeting
+                    ? $". Кроме того, в системе найден другой обход — {DescribeCompeting()}: "
+                        + "остановите и отключите его службу перед перезагрузкой"
+                    : string.Empty;
+
                 return new WinDivertDiagnosis(
                     "NZ-WD-WFP-INUSE",
                     "WinDivert: фильтр WFP занят / Riot Vanguard (0x8032000A/09)",
                     "Windows не дала драйверу перехвата WinDivert открыть фильтр: прежний объект WFP остался "
                         + "занят в драйвере Monkey, рядом обнаружен Riot Vanguard. Античит может не давать "
                         + "выгрузить или заново открыть драйвер: нужна полная перезагрузка компьютера "
-                        + "(именно «Перезагрузка», не «Завершение работы»)",
+                        + "(именно «Перезагрузка», не «Завершение работы»)" + extra,
                     Permanent: true);
             }
 
             if (afterDriverReset)
             {
+                if (hasCompeting)
+                {
+                    var detail = competingRunning.Count > 0
+                        ? $"рядом работает другой обход — {DescribeCompeting()}. "
+                            + "Закройте его, отключите службу автозапуска и выполните полную перезагрузку компьютера "
+                            + "(именно «Перезагрузка», не «Завершение работы»)"
+                        : $"в системе найден другой обход — {DescribeCompeting()}, который запускается вместе "
+                            + "с Windows и может конфликтовать с объектами WFP. Отключите его службу (в services.msc "
+                            + "или удалите ту сборку) и выполните полную перезагрузку компьютера "
+                            + "(именно «Перезагрузка», не «Завершение работы»)";
+
+                    return new WinDivertDiagnosis(
+                        "NZ-WD-WFP-INUSE",
+                        "WinDivert: подсистема WFP / BFE занята, найден другой обход (0x8032000A/09)",
+                        "драйвер Monkey был выгружен, но Windows (подсистема WFP / служба BFE) всё равно не даёт "
+                            + "открыть фильтр — " + detail,
+                        Permanent: true);
+                }
+
                 return new WinDivertDiagnosis(
                     "NZ-WD-WFP-INUSE",
                     "WinDivert: подсистема WFP / BFE занята даже после выгрузки драйвера (0x8032000A/09)",
@@ -269,6 +314,22 @@ public static class WinDivertDriver
                         + "открыть фильтр — повторные запуски не помогут. Нужна полная перезагрузка компьютера "
                         + "(именно «Перезагрузка», не «Завершение работы»)",
                     Permanent: true);
+            }
+
+            if (hasCompeting)
+            {
+                var detail = competingRunning.Count > 0
+                    ? $"рядом работает другой обход — {DescribeCompeting()}. "
+                        + "Закройте его, отключите службу автозапуска и перезагрузите компьютер"
+                    : $"прежний ещё не освобождён; в системе найден другой обход — {DescribeCompeting()}, "
+                        + "который запускается вместе с Windows и может мешать WFP. Отключите его службу (services.msc), "
+                        + "остановите движки и перезагрузите компьютер";
+
+                return new WinDivertDiagnosis(
+                    "NZ-WD-WFP-INUSE",
+                    "WinDivert: фильтр WFP занят, найден другой обход (0x8032000A/09)",
+                    "Windows не дала драйверу перехвата WinDivert открыть фильтр: " + detail,
+                    Permanent: false);
             }
 
             return new WinDivertDiagnosis(
