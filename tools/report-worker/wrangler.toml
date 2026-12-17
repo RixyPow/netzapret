@@ -1,6 +1,30 @@
-name = "netzapret-report-worker"
+name = "reports"
 main = "worker.js"
 compatibility_date = "2026-12-08"
+preview_urls = false
+
+# Сохранять обычные переменные (TELEGRAM_CHAT_ID, TELEGRAM_THREAD_ID),
+# заданные в веб-панели Cloudflare, чтобы wrangler deploy их не затирал.
+keep_vars = true
+
+[observability]
+enabled = true
+
+# Бесплатный встроенный ограничитель частоты Cloudflare Workers (слой 1 от быстрых всплесков, 0 записей KV).
+# Допускает до 3 отправок за 60 секунд с одного хэша IP в пределах узла Cloudflare.
+[[ratelimits]]
+name = "REPORT_LIMITER"
+namespace_id = "1001"
+
+[ratelimits.simple]
+limit = 3
+period = 60
+
+# Бесплатное хранилище Cloudflare Workers KV (слой 2: строгий лимит 3 отправки за 10 минут на *.workers.dev).
+# При самостоятельном развёртывании создайте своё пространство: npx wrangler kv namespace create RATE_LIMIT_KV
+[[kv_namespaces]]
+binding = "RATE_LIMIT_KV"
+id = "b9c2fc0a317a4b9c8a41393c1ab73492"
 
 # Секреты НЕ хранить в этом файле — задавать командой:
 #   npx wrangler secret put TELEGRAM_BOT_TOKEN

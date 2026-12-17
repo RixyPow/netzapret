@@ -11,8 +11,8 @@
 const MAX_ARCHIVE_BYTES = 10 * 1024 * 1024; // 10 МБ
 const MAX_DESCRIPTION_CHARS = 2000;
 const MAX_CONTACT_CHARS = 120;
-const RATE_LIMIT_WINDOW_SEC = 600; // 10 минут
-const RATE_LIMIT_MAX = 3;          // не больше 3 отчётов за окно с одного IP
+const KV_WINDOW_SEC = 600; // 10 минут (если дополнительно подключён RATE_LIMIT_KV)
+const KV_MAX = 3;          // не больше 3 отчётов за окно KV с одного IP
 
 export default {
   async fetch(request, env) {
@@ -30,10 +30,18 @@ export default {
       return json({ ok: false, error: "Приёмник не настроен на сервере." }, 500);
     }
 
-    // Ограничение частоты по IP через встроенный Cache API Cloudflare (работает на бесплатном тарифе).
-    const limited = await checkRateLimit(request);
-    if (limited) {
-      return json({ ok: false, error: "Слишком много отправок подряд — попробуйте через 10 минут." }, 429);
+    // Ограничение частоты по IP через нативный Cloudflare Rate Limiting API (env.REPORT_LIMITER)
+    // и/или опциональный Workers KV (env.RATE_LIMIT_KV) — оба работают бесплатно на *.workers.dev.
+    const limitResult = await checkRateLimit(request, env);
+    if (limitResult.limited) {
+      const waitText = limitResult.retryAfter >= 120
+        ? "попробуйте через 10 минут."
+        : "попробуйте через минуту.";
+      return json(
+        { ok: false, error: `Слишком много отправок подряд — ${waitText}` },
+        429,
+        { "retry-after": String(limitResult.retryAfter) }
+      );
     }
 
     const rawContentLength = request.headers.get("content-length");
@@ -168,32 +176,41 @@ export default {
   },
 };
 
-async function checkRateLimit(request) {
+async function checkRateLimit(request, env) {
   try {
+    const hasBinding = Boolean(env.REPORT_LIMITER && typeof env.REPORT_LIMITER.limit === "function");
+    const hasKv = Boolean(env.RATE_LIMIT_KV && typeof env.RATE_LIMIT_KV.get === "function");
+    if (!hasBinding && !hasKv) {
+      return { limited: false, retryAfter: 0 };
+    }
+
     const ip = request.headers.get("cf-connecting-ip") || "unknown";
     const hashBuf = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(ip));
     const ipHash = Array.from(new Uint8Array(hashBuf).slice(0, 8))
       .map((b) => b.toString(16).padStart(2, "0"))
       .join("");
 
-    const cache = caches.default;
-    const key = new Request(`https://rate.netzapret.invalid/report/${ipHash}`);
-    const existing = await cache.match(key);
-    const count = existing ? Number(await existing.text()) || 0 : 0;
-
-    if (count >= RATE_LIMIT_MAX) {
-      return true;
+    if (hasBinding) {
+      const res = await env.REPORT_LIMITER.limit({ key: `report:${ipHash}` });
+      if (!res || !res.success) {
+        return { limited: true, retryAfter: 60 };
+      }
     }
 
-    await cache.put(
-      key,
-      new Response(String(count + 1), {
-        headers: { "cache-control": `max-age=${RATE_LIMIT_WINDOW_SEC}` },
-      })
-    );
-    return false;
-  } catch {
-    return false;
+    if (hasKv) {
+      const key = `report:${ipHash}`;
+      const existing = await env.RATE_LIMIT_KV.get(key);
+      const count = existing ? Number(existing) || 0 : 0;
+      if (count >= KV_MAX) {
+        return { limited: true, retryAfter: KV_WINDOW_SEC };
+      }
+      await env.RATE_LIMIT_KV.put(key, String(count + 1), { expirationTtl: KV_WINDOW_SEC });
+    }
+
+    return { limited: false, retryAfter: 0 };
+  } catch (err) {
+    console.error("rate_limit_err:", err instanceof Error ? err.message : String(err));
+    return { limited: false, retryAfter: 0 };
   }
 }
 
@@ -240,9 +257,9 @@ function escapeHtml(text) {
     .replace(/>/g, "&gt;");
 }
 
-function json(payload, status) {
+function json(payload, status, extraHeaders) {
   return new Response(JSON.stringify(payload), {
     status,
-    headers: { "content-type": "application/json; charset=utf-8" },
+    headers: { "content-type": "application/json; charset=utf-8", ...(extraHeaders || {}) },
   });
 }
