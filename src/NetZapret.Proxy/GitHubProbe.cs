@@ -113,6 +113,7 @@ public static class GitHubProbe
         new("objects.githubusercontent.com", "вложения и загрузки", null, null),
         new("rixypow.github.io", "вики (GitHub Pages)", "HEAD", "/netzapret-wiki/"),
         new("cdn.jsdelivr.net", "резервный CDN (моды и списки)", "HEAD", $"/gh/{UpdateCheck.Repository}@master/mods/catalog.json", IsMirror: true),
+        new(UpdateCheck.MirrorHost, "зеркало Codeberg (релизы и моды)", "HEAD", $"/{UpdateCheck.MirrorRepository}/releases/latest", IsMirror: true),
     ];
 
     private static readonly TimeSpan StepTimeout = TimeSpan.FromMilliseconds(3500);
@@ -240,11 +241,14 @@ public static class GitHubProbe
                     $"TCP ок ({tcpMs} мс), {proto} ок ({tlsMs} мс)", target.IsMirror);
             }
 
+            var accept = string.Equals(target.Host, "api.github.com", StringComparison.OrdinalIgnoreCase)
+                ? "application/vnd.github+json"
+                : "*/*";
             var reqBytes = Encoding.ASCII.GetBytes(
                 $"{target.HttpMethod} {target.HttpPath} HTTP/1.1\r\n"
                 + $"Host: {target.Host}\r\n"
                 + "User-Agent: NetZapret\r\n"
-                + "Accept: application/vnd.github+json\r\n"
+                + $"Accept: {accept}\r\n"
                 + "Connection: close\r\n\r\n");
 
             await ssl.WriteAsync(reqBytes, token).ConfigureAwait(false);
@@ -419,12 +423,18 @@ public static class GitHubProbe
     internal static string Diagnose(IReadOnlyList<GitHubHostProbe> hosts, GitHubTunnelProbe? tunnel)
     {
         var githubHosts = hosts.Where(h => !h.IsMirror).ToList();
-        var mirror = hosts.FirstOrDefault(h => h.IsMirror);
+        var mirrors = hosts.Where(h => h.IsMirror).ToList();
         var failed = githubHosts.Where(h => !h.Reachable).ToList();
 
         if (failed.Count == 0)
         {
-            var mirrorNote = mirror is { Reachable: false } ? "; резервный cdn.jsdelivr.net не отвечает" : string.Empty;
+            var failedMirrors = mirrors.Where(m => !m.Reachable).Select(m => m.Host).ToList();
+            var mirrorNote = failedMirrors.Count switch
+            {
+                0 => string.Empty,
+                1 => $"; резервный {failedMirrors[0]} не отвечает",
+                _ => $"; резервные {string.Join(", ", failedMirrors)} не отвечают",
+            };
             var rateNote = githubHosts.Any(h => h.HttpStatus == 403 && h.RateLimitRemaining == "0")
                 ? " (на api.github.com исчерпан лимит запросов, сработает 302-резерв)"
                 : string.Empty;
@@ -438,11 +448,16 @@ public static class GitHubProbe
             { Ok: false } => "; контрольно через туннель health-in тоже не ответил",
             null => "; туннель не запущен",
         };
-        var cdnNote = mirror switch
+        var okMirrors = mirrors.Where(m => m.Reachable).Select(m => m.Host).ToList();
+        var badMirrors = mirrors.Where(m => !m.Reachable).Select(m => m.Host).ToList();
+        var cdnNote = mirrors.Count switch
         {
-            { Reachable: true } => "; резервный cdn.jsdelivr.net доступен",
-            { Reachable: false } => "; резервный cdn.jsdelivr.net тоже недоступен",
-            null => string.Empty,
+            0 => string.Empty,
+            1 when okMirrors.Count == 1 => $"; резервный {okMirrors[0]} доступен",
+            1 => $"; резервный {badMirrors[0]} тоже недоступен",
+            _ when okMirrors.Count == mirrors.Count => $"; резервные {string.Join(" и ", okMirrors)} доступны",
+            _ when okMirrors.Count == 0 => $"; резервные {string.Join(" и ", badMirrors)} тоже недоступны",
+            _ => $"; резервный {string.Join(", ", okMirrors)} доступен, {string.Join(", ", badMirrors)} недоступен",
         };
 
         if (failed.Count == githubHosts.Count)

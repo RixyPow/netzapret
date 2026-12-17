@@ -23,6 +23,15 @@ public sealed record ReleaseInfo
     public string? Notes { get; init; }
 
     public DateTimeOffset? Published { get; init; }
+
+    /// <summary>Страница выпуска в браузере (GitHub или зеркало Codeberg); <c>null</c> — по умолчанию GitHub.</summary>
+    public string? PageUrl { get; init; }
+
+    /// <summary>Площадка, с которой получены сведения о выпуске («GitHub» или «Codeberg»).</summary>
+    public string Source { get; init; } = "GitHub";
+
+    /// <summary>Запасные HTTPS-ссылки на тот же архив (например, на зеркале Codeberg).</summary>
+    public IReadOnlyList<string> FallbackArchiveUrls { get; init; } = [];
 }
 
 /// <summary>
@@ -44,6 +53,18 @@ public sealed record ReleaseInfo
 public static class UpdateCheck
 {
     public const string Repository = "RixyPow/netzapret";
+
+    public const string MirrorHost = "codeberg.org";
+
+    public const string MirrorRepository = "RixyPow/netzapret";
+
+    public static string MirrorBaseUrl => $"https://{MirrorHost}/{MirrorRepository}";
+
+    public static string BuildGitHubArchiveUrl(string tag, string archiveName) =>
+        $"https://github.com/{Repository}/releases/download/{Uri.EscapeDataString(tag)}/{Uri.EscapeDataString(archiveName)}";
+
+    public static string BuildCodebergArchiveUrl(string tag, string archiveName) =>
+        $"https://{MirrorHost}/{MirrorRepository}/releases/download/{Uri.EscapeDataString(tag)}/{Uri.EscapeDataString(archiveName)}";
 
     /// <summary>
     /// Спрашивает GitHub про последний выпуск.
@@ -92,9 +113,9 @@ public static class UpdateCheck
     }
 
     /// <summary>
-    /// Спрашивает GitHub про последний выпуск: сначала напрямую (REST API, затем 302-редирект
-    /// <c>/releases/latest</c> без обращения к <c>api.github.com</c>), а при отказе и доступном
-    /// туннеле (<paramref name="tunnelProvider"/>) — тем же порядком через <c>health-in</c>.
+    /// Спрашивает последний выпуск: сначала напрямую (GitHub API → GitHub 302 → зеркало Codeberg API → Codeberg 303),
+    /// а при отказе и доступном туннеле (<paramref name="tunnelProvider"/>) — тем же порядком через <c>health-in</c>.
+    /// К зеркалу Codeberg обращение идёт только если GitHub не ответил.
     /// </summary>
     public static Task<ReleaseInfo?> LatestAsync(
         CancellationToken cancellationToken,
@@ -139,7 +160,7 @@ public static class UpdateCheck
 
         try
         {
-            // 1. Основной путь — REST API: даёт полный чейнджлог, размер и digest.
+            // 1. Основной путь — GitHub REST API: даёт полный чейнджлог, размер и digest.
             try
             {
                 var json = await http.GetStringAsync(
@@ -148,7 +169,7 @@ public static class UpdateCheck
 
                 using var document = JsonDocument.Parse(json);
 
-                if (Read(document.RootElement) is { ArchiveUrl.Length: > 0 } release)
+                if (Read(document.RootElement, source: "GitHub") is { ArchiveUrl.Length: > 0 } release)
                     return release;
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
@@ -160,8 +181,41 @@ public static class UpdateCheck
                 // Переходим на резерв без api.github.com (спасает при 403 по лимиту или блокировке API).
             }
 
-            // 2. Резерв без api.github.com — узнаём тег по 302-редиректу /releases/latest.
-            return await TryFetchLatestViaRedirectAsync(http, noRedirect, cancellationToken)
+            // 2. Резерв без api.github.com — узнаём тег по 302-редиректу github.com/.../releases/latest.
+            var viaGitHubRedirect = await TryFetchLatestViaRedirectAsync(
+                http, noRedirect, host: "github.com", repo: Repository, source: "GitHub", cancellationToken)
+                .ConfigureAwait(false);
+            if (viaGitHubRedirect is not null)
+                return viaGitHubRedirect;
+
+            // 3. Зеркало Codeberg REST API (формат Forgejo/Gitea совпадает с GitHub API).
+            try
+            {
+                var json = await GetJsonAsync(
+                    http,
+                    $"https://{MirrorHost}/api/v1/repos/{MirrorRepository}/releases/latest",
+                    cancellationToken).ConfigureAwait(false);
+
+                using var document = JsonDocument.Parse(json);
+
+                if (!IsDraftOrPrerelease(document.RootElement)
+                    && Read(document.RootElement, source: "Codeberg") is { ArchiveUrl.Length: > 0 } mirrorRelease)
+                {
+                    return mirrorRelease;
+                }
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch (Exception)
+            {
+                // Пробуем 303-редирект на самом Codeberg.
+            }
+
+            // 4. Резерв без API Codeberg — 303-редирект /releases/latest на Codeberg.
+            return await TryFetchLatestViaRedirectAsync(
+                http, noRedirect, host: MirrorHost, repo: MirrorRepository, source: "Codeberg", cancellationToken)
                 .ConfigureAwait(false);
         }
         finally
@@ -175,15 +229,27 @@ public static class UpdateCheck
         }
     }
 
+    private static async Task<string> GetJsonAsync(HttpClient http, string url, CancellationToken cancellationToken)
+    {
+        using var request = new HttpRequestMessage(HttpMethod.Get, url);
+        request.Headers.TryAddWithoutValidation("Accept", "application/json");
+        using var response = await http.SendAsync(request, cancellationToken).ConfigureAwait(false);
+        response.EnsureSuccessStatusCode();
+        return await response.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
+    }
+
     private static async Task<ReleaseInfo?> TryFetchLatestViaRedirectAsync(
         HttpClient http,
         HttpClient noRedirect,
+        string host,
+        string repo,
+        string source,
         CancellationToken cancellationToken)
     {
         try
         {
             using var response = await noRedirect.GetAsync(
-                $"https://github.com/{Repository}/releases/latest",
+                $"https://{host}/{repo}/releases/latest",
                 HttpCompletionOption.ResponseHeadersRead,
                 cancellationToken).ConfigureAwait(false);
 
@@ -201,8 +267,8 @@ public static class UpdateCheck
                 return null;
 
             var archiveName = $"NetZapret-{version}.zip";
-            var archiveUrl = $"https://github.com/{Repository}/releases/download/{Uri.EscapeDataString(tag)}/{Uri.EscapeDataString(archiveName)}";
-            var htmlUrl = $"https://github.com/{Repository}/releases/tag/{Uri.EscapeDataString(tag)}";
+            var archiveUrl = $"https://{host}/{repo}/releases/download/{Uri.EscapeDataString(tag)}/{Uri.EscapeDataString(archiveName)}";
+            var htmlUrl = $"https://{host}/{repo}/releases/tag/{Uri.EscapeDataString(tag)}";
 
             // Пробуем вытащить SHA-256 со страницы тега (подвал примечаний).
             string? sha256 = null;
@@ -220,6 +286,10 @@ public static class UpdateCheck
                 // Если страница тега не отдалась, архив всё равно проверим по структуре при распаковке.
             }
 
+            IReadOnlyList<string> fallbacks = string.Equals(source, "Codeberg", StringComparison.OrdinalIgnoreCase)
+                ? [BuildGitHubArchiveUrl(tag, archiveName)]
+                : [BuildCodebergArchiveUrl(tag, archiveName)];
+
             return new ReleaseInfo
             {
                 Version = version,
@@ -227,6 +297,9 @@ public static class UpdateCheck
                 ArchiveUrl = archiveUrl,
                 ArchiveSize = 0,
                 ArchiveSha256 = sha256,
+                PageUrl = htmlUrl,
+                Source = source,
+                FallbackArchiveUrls = fallbacks,
             };
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
@@ -317,19 +390,44 @@ public static class UpdateCheck
 
         try
         {
-            var json = await http.GetStringAsync(
-                $"https://api.github.com/repos/{Repository}/releases?per_page=30",
-                cancellationToken).ConfigureAwait(false);
+            // 1. Основной путь — GitHub REST API.
+            try
+            {
+                var json = await http.GetStringAsync(
+                    $"https://api.github.com/repos/{Repository}/releases?per_page=30",
+                    cancellationToken).ConfigureAwait(false);
 
-            return FromReleases(json);
-        }
-        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-        {
-            throw;
-        }
-        catch (Exception)
-        {
-            return [];
+                var github = FromReleases(json, source: "GitHub");
+                if (github.Count > 0)
+                    return github;
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch (Exception)
+            {
+                // Переходим на зеркало Codeberg.
+            }
+
+            // 2. Зеркало Codeberg (Forgejo API использует параметр limit вместо per_page).
+            try
+            {
+                var json = await GetJsonAsync(
+                    http,
+                    $"https://{MirrorHost}/api/v1/repos/{MirrorRepository}/releases?limit=30",
+                    cancellationToken).ConfigureAwait(false);
+
+                return FromReleases(json, source: "Codeberg");
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch (Exception)
+            {
+                return [];
+            }
         }
         finally
         {
@@ -354,7 +452,10 @@ public static class UpdateCheck
     }
 
     /// <summary>Разбирает ответ GitHub со списком выпусков; черновики и предварительные — мимо.</summary>
-    public static IReadOnlyList<ReleaseInfo> FromReleases(string json)
+    public static IReadOnlyList<ReleaseInfo> FromReleases(string json) => FromReleases(json, source: "GitHub");
+
+    /// <summary>Разбирает ответ GitHub или Codeberg со списком выпусков; черновики и предварительные — мимо.</summary>
+    public static IReadOnlyList<ReleaseInfo> FromReleases(string json, string source)
     {
         using var document = JsonDocument.Parse(json);
 
@@ -365,15 +466,16 @@ public static class UpdateCheck
 
         foreach (var item in document.RootElement.EnumerateArray())
         {
-            bool skipped = item.TryGetProperty("draft", out var d) && d.ValueKind == JsonValueKind.True
-                || item.TryGetProperty("prerelease", out var p) && p.ValueKind == JsonValueKind.True;
-
-            if (!skipped && Read(item) is { } release)
+            if (!IsDraftOrPrerelease(item) && Read(item, source) is { } release)
                 result.Add(release);
         }
 
         return result;
     }
+
+    private static bool IsDraftOrPrerelease(JsonElement item) =>
+        (item.TryGetProperty("draft", out var d) && d.ValueKind == JsonValueKind.True)
+        || (item.TryGetProperty("prerelease", out var p) && p.ValueKind == JsonValueKind.True);
 
     /// <summary>
     /// Нижняя граница версий для отката из окна: с 1.5.0 форматы настроек,
@@ -420,15 +522,17 @@ public static class UpdateCheck
             .ToList();
     }
 
-    /// <summary>Один выпуск из ответа GitHub; архива нет — пустая ссылка.</summary>
-    private static ReleaseInfo? Read(JsonElement root)
+    /// <summary>Один выпуск из ответа GitHub или Codeberg; архива нет — пустая ссылка.</summary>
+    private static ReleaseInfo? Read(JsonElement root, string source = "GitHub")
     {
         var tag = root.TryGetProperty("tag_name", out var t) ? t.GetString() : null;
 
         if (tag is null)
             return null;
 
+        var notes = root.TryGetProperty("body", out var b) ? b.GetString() : null;
         string url = string.Empty;
+        string? archiveName = null;
         long size = 0;
         string? sha256 = null;
 
@@ -441,16 +545,39 @@ public static class UpdateCheck
                 if (name is null || !name.EndsWith(".zip", StringComparison.OrdinalIgnoreCase))
                     continue;
 
-                url = asset.TryGetProperty("browser_download_url", out var u) && u.ValueKind == JsonValueKind.String
+                var rawUrl = asset.TryGetProperty("browser_download_url", out var u) && u.ValueKind == JsonValueKind.String
                     ? u.GetString() ?? string.Empty
                     : string.Empty;
+
+                if (rawUrl.Length > 0 && !IsSafeHttpsUrl(rawUrl))
+                    continue;
+
+                archiveName = name;
+                url = rawUrl;
                 size = asset.TryGetProperty("size", out var s) && s.ValueKind == JsonValueKind.Number && s.TryGetInt64(out var parsedSize)
                     ? parsedSize
                     : 0;
-                sha256 = Sha256(asset.TryGetProperty("digest", out var d) && d.ValueKind == JsonValueKind.String ? d.GetString() : null);
+                sha256 = Sha256(asset.TryGetProperty("digest", out var d) && d.ValueKind == JsonValueKind.String ? d.GetString() : null)
+                    ?? ExtractSha256FromText(notes, name);
                 break;
             }
         }
+
+        bool isCodeberg = string.Equals(source, "Codeberg", StringComparison.OrdinalIgnoreCase);
+        var host = isCodeberg ? MirrorHost : "github.com";
+        var repo = isCodeberg ? MirrorRepository : Repository;
+        var expectedPrefix = $"https://{host}/{repo}/";
+        var rawHtmlUrl = root.TryGetProperty("html_url", out var h) && h.ValueKind == JsonValueKind.String
+            ? h.GetString()
+            : null;
+        var pageUrl = !string.IsNullOrWhiteSpace(rawHtmlUrl)
+            && rawHtmlUrl.StartsWith(expectedPrefix, StringComparison.OrdinalIgnoreCase)
+            ? rawHtmlUrl
+            : $"https://{host}/{repo}/releases/tag/{Uri.EscapeDataString(tag)}";
+
+        IReadOnlyList<string> fallbacks = archiveName is not null && url.Length > 0
+            ? [isCodeberg ? BuildGitHubArchiveUrl(tag, archiveName) : BuildCodebergArchiveUrl(tag, archiveName)]
+            : [];
 
         return new ReleaseInfo
         {
@@ -459,12 +586,19 @@ public static class UpdateCheck
             ArchiveUrl = url,
             ArchiveSize = size,
             ArchiveSha256 = sha256,
-            Notes = root.TryGetProperty("body", out var b) ? b.GetString() : null,
+            Notes = notes,
             Published = root.TryGetProperty("published_at", out var p) && p.TryGetDateTimeOffset(out var when)
                 ? when
                 : null,
+            PageUrl = pageUrl,
+            Source = isCodeberg ? "Codeberg" : "GitHub",
+            FallbackArchiveUrls = fallbacks,
         };
     }
+
+    private static bool IsSafeHttpsUrl(string url) =>
+        Uri.TryCreate(url.Trim(), UriKind.Absolute, out var uri)
+        && string.Equals(uri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase);
 
     /// <summary>
     /// Хэш из поля <c>digest</c> GitHub («sha256:…») — 64 шестнадцатеричных знака

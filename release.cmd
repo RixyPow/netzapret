@@ -140,6 +140,24 @@ if not "%PUBLISHED%"=="0" (
     exit /b 1
 )
 
+rem Mirror the release to Codeberg when CODEBERG_TOKEN or config\codeberg.token is configured.
+rem Failure here warns loudly instead of aborting: the GitHub release is already live.
+set "HAS_CODEBERG="
+if defined CODEBERG_TOKEN set "HAS_CODEBERG=1"
+if exist "%ROOT%config\codeberg.token" set "HAS_CODEBERG=1"
+if defined HAS_CODEBERG (
+    echo Mirroring release v%VERSION% to Codeberg...
+    py -3 "%ROOT%tools\mirror\publish_codeberg.py" --tag "v%VERSION%" --zip "%ZIP%" --notes "%NOTES%" --push-git
+    if errorlevel 1 (
+        echo.
+        echo Warning: Codeberg mirror upload failed. GitHub release is live.
+        echo Retry manually once fixed:
+        echo   py -3 tools\mirror\publish_codeberg.py --tag v%VERSION% --zip dist\NetZapret-%VERSION%.zip --notes docs\release-notes.md --push-git
+    )
+) else (
+    echo Codeberg token not configured ^(config\codeberg.token or CODEBERG_TOKEN^) - skipping mirror upload.
+)
+
 rem The unpacked copy goes away with the release that produced it.
 rem
 rem dist\NetZapret\NetZapret.exe and build\NetZapret.exe look identical and sit

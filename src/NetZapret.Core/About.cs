@@ -26,7 +26,11 @@ public static class About
 
     public const string Repository = "https://github.com/" + UpdateCheck.Repository;
 
+    public const string MirrorRepository = "https://" + UpdateCheck.MirrorHost + "/" + UpdateCheck.MirrorRepository;
+
     public const string Wiki = "https://github.com/" + Author + "/netzapret-wiki";
+
+    public const string MirrorWiki = "https://" + UpdateCheck.MirrorHost + "/" + Author + "/netzapret-wiki";
 
     /// <summary>Вводная статья вики: как открывается сайт, виды блокировок и чем лечится каждый.</summary>
     public static readonly string WikiBasics =

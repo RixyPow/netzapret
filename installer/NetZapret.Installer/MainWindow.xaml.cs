@@ -46,7 +46,7 @@ namespace NetZapret.Installer
 
         private async Task RefreshLatestReleaseAsync()
         {
-            ReleaseSubtitle.Text = "Проверка последней версии на GitHub…";
+            ReleaseSubtitle.Text = "Проверка последней версии…";
             try
             {
                 _release = await ReleaseResolver.ResolveAsync(CancellationToken.None);
@@ -54,13 +54,16 @@ namespace NetZapret.Installer
                     ? " · " + DownloadProgress.FormatMegabytes(_release.ArchiveSize)
                     : string.Empty;
                 var shaPart = _release.Sha256 != null ? " · проверка SHA-256" : string.Empty;
-                ReleaseSubtitle.Text = $"Актуальный выпуск: v{_release.Version}{sizePart}{shaPart}";
+                var mirrorPart = string.Equals(_release.Source, "Codeberg", StringComparison.OrdinalIgnoreCase)
+                    ? " · зеркало Codeberg"
+                    : string.Empty;
+                ReleaseSubtitle.Text = $"Актуальный выпуск: v{_release.Version}{sizePart}{shaPart}{mirrorPart}";
             }
             catch (Exception ex)
             {
                 _release = null;
-                ReleaseSubtitle.Text = "Не удалось узнать версию с GitHub — можно повторить или выбрать .zip";
-                ShowError("Не удалось подключиться к GitHub", ex.Message);
+                ReleaseSubtitle.Text = "Не удалось узнать версию — можно повторить или выбрать .zip из Telegram (@netzapret23)";
+                ShowError("Не удалось подключиться к GitHub и зеркалу Codeberg", ex.Message);
             }
         }
 
@@ -211,7 +214,7 @@ namespace NetZapret.Installer
                 {
                     if (_release == null)
                     {
-                        ShowProgress("Поиск последней версии на GitHub…", string.Empty, 0, "Подключение к github.com");
+                        ShowProgress("Поиск последней версии…", string.Empty, 0, "Подключение к GitHub (резерв — Codeberg)");
                         Progress.IsIndeterminate = true;
                         _release = await ReleaseResolver.ResolveAsync(ct);
                         Progress.IsIndeterminate = false;
@@ -219,14 +222,20 @@ namespace NetZapret.Installer
                         var sizePart = _release.ArchiveSize > 0
                             ? " · " + DownloadProgress.FormatMegabytes(_release.ArchiveSize)
                             : string.Empty;
-                        ReleaseSubtitle.Text = $"Актуальный выпуск: v{_release.Version}{sizePart}";
+                        var mirrorPart = string.Equals(_release.Source, "Codeberg", StringComparison.OrdinalIgnoreCase)
+                            ? " · зеркало Codeberg"
+                            : string.Empty;
+                        ReleaseSubtitle.Text = $"Актуальный выпуск: v{_release.Version}{sizePart}{mirrorPart}";
                     }
 
                     tempZip = Path.Combine(
                         Path.GetTempPath(),
                         $"NetZapret-Setup-{Guid.NewGuid():N}.zip");
 
-                    ShowProgress($"Скачивание NetZapret v{_release.Version}…", string.Empty, 0, "Запуск многопоточной загрузки (4 потока)");
+                    var sourceNote = string.Equals(_release.Source, "Codeberg", StringComparison.OrdinalIgnoreCase)
+                        ? " с зеркала Codeberg"
+                        : string.Empty;
+                    ShowProgress($"Скачивание NetZapret v{_release.Version}{sourceNote}…", string.Empty, 0, "Запуск многопоточной загрузки (4 потока)");
 
                     var dlProgress = new Progress<DownloadProgress>(p =>
                     {
@@ -235,13 +244,13 @@ namespace NetZapret.Installer
                             Progress.IsIndeterminate = true;
                             StatusTitle.Text = "Проверка целостности SHA-256…";
                             StatusRight.Text = string.Empty;
-                            StatusDetail.Text = "Сверка скачанного архива с контрольной суммой GitHub";
+                            StatusDetail.Text = "Сверка скачанного архива с контрольной суммой выпуска";
                             return;
                         }
 
                         Progress.IsIndeterminate = p.TotalBytes <= 0;
                         Progress.Value = p.Fraction * 100.0;
-                        StatusTitle.Text = $"Скачивание NetZapret v{_release.Version}…";
+                        StatusTitle.Text = $"Скачивание NetZapret v{_release.Version}{sourceNote}…";
 
                         var speed = DownloadProgress.FormatSpeed(p.BytesPerSecond);
                         StatusRight.Text = p.TotalBytes > 0
@@ -254,13 +263,57 @@ namespace NetZapret.Installer
                         StatusDetail.Text = string.IsNullOrEmpty(speed) ? vol : $"{vol} · {speed}";
                     });
 
-                    await ChunkedDownloader.DownloadAndVerifyAsync(
-                        _release.ArchiveUrl,
-                        tempZip,
-                        _release.ArchiveSize,
-                        _release.Sha256,
-                        dlProgress,
-                        ct);
+                    var urlsToTry = new System.Collections.Generic.List<string> { _release.ArchiveUrl };
+                    if (_release.FallbackArchiveUrls != null)
+                    {
+                        foreach (var fb in _release.FallbackArchiveUrls)
+                        {
+                            if (ReleaseResolver.IsHttpsUrl(fb) && !urlsToTry.Contains(fb))
+                                urlsToTry.Add(fb);
+                        }
+                    }
+
+                    Exception? lastDownloadError = null;
+                    bool downloaded = false;
+                    for (int i = 0; i < urlsToTry.Count; i++)
+                    {
+                        var candidateUrl = urlsToTry[i];
+                        if (i > 0)
+                        {
+                            sourceNote = candidateUrl.IndexOf(ReleaseResolver.MirrorHost, StringComparison.OrdinalIgnoreCase) >= 0
+                                ? " с зеркала Codeberg"
+                                : " с запасного адреса";
+                            ShowProgress(
+                                $"Скачивание NetZapret v{_release.Version}{sourceNote}…",
+                                string.Empty,
+                                0,
+                                "Основной адрес не ответил — переход на зеркало");
+                        }
+
+                        try
+                        {
+                            await ChunkedDownloader.DownloadAndVerifyAsync(
+                                candidateUrl,
+                                tempZip,
+                                _release.ArchiveSize,
+                                _release.Sha256,
+                                dlProgress,
+                                ct);
+                            downloaded = true;
+                            break;
+                        }
+                        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+                        {
+                            throw;
+                        }
+                        catch (Exception ex) when (i < urlsToTry.Count - 1)
+                        {
+                            lastDownloadError = ex;
+                        }
+                    }
+
+                    if (!downloaded && lastDownloadError != null)
+                        System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(lastDownloadError).Throw();
 
                     zipToExtract = tempZip;
                 }

@@ -126,7 +126,11 @@ public static class UpdateNotice
         return (fresh.Count > 0 ? fresh : any).Take(count).ToList();
     }
 
-    /// <summary>Страница выпуска на GitHub — примечания целиком.</summary>
+    /// <summary>Страница выпуска в браузере (GitHub или зеркало Codeberg) — примечания целиком.</summary>
     public static string PageOf(ReleaseInfo release) =>
-        $"https://github.com/{UpdateCheck.Repository}/releases/tag/{release.Tag}";
+        !string.IsNullOrWhiteSpace(release.PageUrl)
+        && Uri.TryCreate(release.PageUrl, UriKind.Absolute, out var uri)
+        && string.Equals(uri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase)
+            ? release.PageUrl
+            : $"https://github.com/{UpdateCheck.Repository}/releases/tag/{release.Tag}";
 }

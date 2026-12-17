@@ -350,6 +350,58 @@ public sealed class UpdateDownloaderTests : IDisposable
         }
     }
 
+    /// <summary>Если основной адрес архива отказал и туннеля нет, загрузчик переключается на запасную ссылку.</summary>
+    [Fact]
+    public async Task Falls_back_to_mirror_url_when_primary_fails()
+    {
+        UpdateDownloader.ParallelMinSize = 64 * 1024;
+        UpdateDownloader.ChunkSize = 64 * 1024;
+        UpdateDownloader.ParallelConnections = 2;
+        UpdateDownloader.MaxRetries = 0;
+
+        var payload = CreatePayload(192 * 1024, out var expectedSha);
+        int primaryHits = 0;
+        int mirrorHits = 0;
+
+        await using var primary = new MiniHttpServer(async (ctx, ct) =>
+        {
+            Interlocked.Increment(ref primaryHits);
+            await ctx.SendErrorAsync(502, ct);
+        });
+
+        await using var mirror = new MiniHttpServer(async (ctx, ct) =>
+        {
+            Interlocked.Increment(ref mirrorHits);
+            if (ctx.Range is { } r)
+                await ctx.SendPartialAsync(payload, r.Start, r.End, etag: "\"m1\"", ct);
+            else
+                await ctx.SendOkAsync(payload, ct);
+        });
+
+        var notes = new List<string>();
+        var release = ReleaseFor(primary.Url, payload.Length, expectedSha) with
+        {
+            FallbackArchiveUrls = [mirror.Url],
+        };
+
+        var dest = Path.Combine(_root, "mirror.zip");
+        var actualSha = await UpdateDownloader.DownloadReleaseAsync(
+            release,
+            dest,
+            progress: null,
+            detailedProgress: null,
+            note: new SyncProgress<string>(notes.Add),
+            tunnelProvider: null,
+            CancellationToken.None);
+
+        Assert.True(primaryHits > 0);
+        Assert.True(mirrorHits > 0);
+        Assert.Equal(expectedSha, actualSha, ignoreCase: true);
+        Assert.Equal(payload, await File.ReadAllBytesAsync(dest));
+        Assert.Contains(notes, n => n.Contains("запасного адреса", StringComparison.OrdinalIgnoreCase)
+            || n.Contains("зеркал", StringComparison.OrdinalIgnoreCase));
+    }
+
     private sealed class SyncProgress<T>(Action<T> onReport) : IProgress<T>
     {
         public void Report(T value) => onReport(value);
@@ -468,6 +520,13 @@ public sealed class UpdateDownloaderTests : IDisposable
             var headers = $"HTTP/1.1 200 OK\r\nContent-Length: {payload.Length}\r\nConnection: close\r\n\r\n";
             await stream.WriteAsync(Encoding.ASCII.GetBytes(headers), ct);
             await stream.WriteAsync(payload, ct);
+            await stream.FlushAsync(ct);
+        }
+
+        public async Task SendErrorAsync(int statusCode, CancellationToken ct)
+        {
+            var headers = $"HTTP/1.1 {statusCode} Error\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+            await stream.WriteAsync(Encoding.ASCII.GetBytes(headers), ct);
             await stream.FlushAsync(ct);
         }
 

@@ -249,6 +249,198 @@ public class UpdateCheckTests
         Assert.Equal(42, total);
     }
 
+    [Fact]
+    public async Task LatestFallsBackToCodebergApiWhenGitHubFails()
+    {
+        var expectedSha = new string('d', 64);
+        var codebergJson = $$"""
+        {
+          "tag_name": "v1.12.0",
+          "html_url": "https://codeberg.org/RixyPow/netzapret/releases/tag/v1.12.0",
+          "body": "## Чем это собрано\nNetZapret-1.12.0.zip   {{expectedSha}}",
+          "draft": false,
+          "prerelease": false,
+          "assets": [
+            {
+              "name": "NetZapret-1.12.0.zip",
+              "size": 120000000,
+              "browser_download_url": "https://codeberg.org/RixyPow/netzapret/releases/download/v1.12.0/NetZapret-1.12.0.zip"
+            }
+          ]
+        }
+        """;
+
+        using var handler = new RouteStubHandler(req =>
+        {
+            var url = req.RequestUri!.AbsoluteUri;
+            if (url.Contains("github.com", StringComparison.OrdinalIgnoreCase))
+                throw new HttpRequestException("github blocked");
+
+            if (url.StartsWith("https://codeberg.org/api/v1/repos/RixyPow/netzapret/releases/latest", StringComparison.OrdinalIgnoreCase))
+            {
+                return new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new StringContent(codebergJson, Encoding.UTF8, "application/json"),
+                };
+            }
+
+            return new HttpResponseMessage(HttpStatusCode.NotFound);
+        });
+
+        using var client = new HttpClient(handler);
+        var release = await UpdateCheck.LatestCoreAsync(
+            (_, _) => client,
+            ownsClient: _ => false,
+            tunnelProvider: null,
+            CancellationToken.None);
+
+        Assert.NotNull(release);
+        Assert.Equal("1.12.0", release.Version);
+        Assert.Equal("Codeberg", release.Source);
+        Assert.Equal(expectedSha, release.ArchiveSha256);
+        Assert.Equal("https://codeberg.org/RixyPow/netzapret/releases/download/v1.12.0/NetZapret-1.12.0.zip", release.ArchiveUrl);
+        Assert.Equal("https://codeberg.org/RixyPow/netzapret/releases/tag/v1.12.0", UpdateNotice.PageOf(release));
+        Assert.Contains("https://github.com/RixyPow/netzapret/releases/download/v1.12.0/NetZapret-1.12.0.zip", release.FallbackArchiveUrls);
+    }
+
+    [Fact]
+    public async Task LatestFallsBackToCodebergRedirectWhenCodebergApiFails()
+    {
+        var expectedSha = new string('e', 64);
+
+        using var handler = new RouteStubHandler(req =>
+        {
+            var url = req.RequestUri!.AbsoluteUri;
+            if (url.Contains("github.com", StringComparison.OrdinalIgnoreCase))
+                throw new HttpRequestException("github blocked");
+
+            if (url.Contains("/api/v1/", StringComparison.OrdinalIgnoreCase))
+                return new HttpResponseMessage(HttpStatusCode.TooManyRequests);
+
+            if (url.Equals("https://codeberg.org/RixyPow/netzapret/releases/latest", StringComparison.OrdinalIgnoreCase))
+            {
+                var resp = new HttpResponseMessage(HttpStatusCode.SeeOther);
+                resp.Headers.Location = new Uri("https://codeberg.org/RixyPow/netzapret/releases/tag/v1.12.0");
+                return resp;
+            }
+
+            if (url.Equals("https://codeberg.org/RixyPow/netzapret/releases/tag/v1.12.0", StringComparison.OrdinalIgnoreCase))
+            {
+                return new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new StringContent($"NetZapret-1.12.0.zip   {expectedSha}", Encoding.UTF8),
+                };
+            }
+
+            return new HttpResponseMessage(HttpStatusCode.NotFound);
+        });
+
+        using var client = new HttpClient(handler);
+        var release = await UpdateCheck.LatestCoreAsync(
+            (_, _) => client,
+            ownsClient: _ => false,
+            tunnelProvider: null,
+            CancellationToken.None);
+
+        Assert.NotNull(release);
+        Assert.Equal("1.12.0", release.Version);
+        Assert.Equal("Codeberg", release.Source);
+        Assert.Equal(expectedSha, release.ArchiveSha256);
+        Assert.Equal("https://codeberg.org/RixyPow/netzapret/releases/download/v1.12.0/NetZapret-1.12.0.zip", release.ArchiveUrl);
+    }
+
+    [Fact]
+    public async Task LatestDoesNotTouchCodebergWhenGitHubSucceeds()
+    {
+        bool touchedCodeberg = false;
+        var apiJson = """
+        {
+          "tag_name": "v1.12.0",
+          "body": "Примечания",
+          "assets": [
+            {
+              "name": "NetZapret-1.12.0.zip",
+              "size": 1000,
+              "digest": "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+              "browser_download_url": "https://github.com/RixyPow/netzapret/releases/download/v1.12.0/NetZapret-1.12.0.zip"
+            }
+          ]
+        }
+        """;
+
+        using var handler = new RouteStubHandler(req =>
+        {
+            if (req.RequestUri!.Host.Contains("codeberg", StringComparison.OrdinalIgnoreCase))
+                touchedCodeberg = true;
+
+            return new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent(apiJson, Encoding.UTF8, "application/json"),
+            };
+        });
+
+        using var client = new HttpClient(handler);
+        var release = await UpdateCheck.LatestCoreAsync(
+            (_, _) => client,
+            ownsClient: _ => false,
+            tunnelProvider: null,
+            CancellationToken.None);
+
+        Assert.NotNull(release);
+        Assert.False(touchedCodeberg);
+        Assert.Equal("GitHub", release.Source);
+        Assert.Contains("https://codeberg.org/RixyPow/netzapret/releases/download/v1.12.0/NetZapret-1.12.0.zip", release.FallbackArchiveUrls);
+    }
+
+    [Fact]
+    public async Task ReleasesFallsBackToCodebergWhenGitHubFails()
+    {
+        var codebergJson = """
+        [
+          {
+            "tag_name": "v1.11.2",
+            "draft": false,
+            "prerelease": false,
+            "body": "Примечания",
+            "assets": [
+              {
+                "name": "NetZapret-1.11.2.zip",
+                "size": 1000,
+                "browser_download_url": "https://codeberg.org/RixyPow/netzapret/releases/download/v1.11.2/NetZapret-1.11.2.zip"
+              }
+            ]
+          }
+        ]
+        """;
+
+        using var handler = new RouteStubHandler(req =>
+        {
+            if (req.RequestUri!.Host.Contains("github", StringComparison.OrdinalIgnoreCase))
+                throw new HttpRequestException("github blocked");
+
+            if (req.RequestUri.AbsoluteUri.Contains("codeberg.org/api/v1/repos/RixyPow/netzapret/releases?limit=30", StringComparison.OrdinalIgnoreCase))
+            {
+                return new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new StringContent(codebergJson, Encoding.UTF8, "application/json"),
+                };
+            }
+
+            return new HttpResponseMessage(HttpStatusCode.NotFound);
+        });
+
+        using var client = new HttpClient(handler);
+        var releases = await UpdateCheck.ReleasesCoreAsync(
+            _ => client,
+            ownsClient: _ => false,
+            tunnelProvider: null,
+            CancellationToken.None);
+
+        Assert.Single(releases);
+        Assert.Equal("1.11.2", releases[0].Version);
+        Assert.Equal("Codeberg", releases[0].Source);
+    }
+
     private sealed class RouteStubHandler(Func<HttpRequestMessage, HttpResponseMessage> respond) : HttpMessageHandler
     {
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) =>

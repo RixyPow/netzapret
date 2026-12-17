@@ -134,7 +134,9 @@ internal static class UpdateRun
 
         try
         {
-            string via = string.Empty;
+            string via = string.Equals(release.Source, "Codeberg", StringComparison.OrdinalIgnoreCase)
+                ? " с зеркала"
+                : string.Empty;
 
             var detailed = new Progress<UpdateDownloadProgress>(p =>
             {
@@ -154,12 +156,14 @@ internal static class UpdateRun
                 StateChanged?.Invoke();
             });
 
-            var note = new Progress<string>(_ =>
+            var note = new Progress<string>(message =>
             {
                 if (cancelSource.IsCancellationRequested)
                     return;
 
-                via = " через туннель";
+                via = message.Contains("зеркал", StringComparison.OrdinalIgnoreCase)
+                    ? " с зеркала"
+                    : " через туннель";
                 var share = Fraction ?? 0;
                 var line = share > 0
                     ? $"Скачиваю {release.Version}{via}… {share * 100:0} %"

@@ -40,6 +40,7 @@ FOOTER = "## Чем это собрано"
 # всех вложений.
 CARDS = "docs/release-cards"
 RAW = "https://raw.githubusercontent.com/RixyPow/netzapret/master/"
+CODEBERG_RELEASES = "https://codeberg.org/RixyPow/netzapret/releases/tag/"
 CAPTION = 1024
 
 # Кнопка под постом (владелец 15.10: «добавь кнопку поддержать в чейнджлоги
@@ -111,12 +112,15 @@ def heading(text: str) -> str:
     return re.sub(r"^\d+(\.\d+)*\.?\s+", "", text.strip()).rstrip(":").strip()
 
 
-def compose(body: str, tag: str, url: str) -> str:
+def compose(body: str, tag: str, url: str, mirror_url: str | None = None) -> str:
     version = tag.lstrip("v")
     head = f"<b>NetZapret {html.escape(version)}</b>"
 
     # Хэш архива — на странице выпуска, в канале он только добавлял длины.
-    tail = [f'<a href="{html.escape(url, quote=True)}">Полный список изменений и скачивание — на GitHub</a>']
+    link_line = f'<a href="{html.escape(url, quote=True)}">Полный список изменений и скачивание — на GitHub</a>'
+    if mirror_url:
+        link_line += f' · <a href="{html.escape(mirror_url, quote=True)}">зеркало на Codeberg</a>'
+    tail = [link_line]
 
     blocks = convert(body)
     ending = "\n\n".join(tail)
@@ -203,11 +207,17 @@ def main() -> None:
     body = os.environ.get("RELEASE_BODY", "")
     tag = os.environ.get("RELEASE_TAG", "")
     url = os.environ.get("RELEASE_URL") or f"https://github.com/RixyPow/netzapret/releases/tag/{tag}"
+    raw_mirror = os.environ.get("MIRROR_URL", "").strip()
+    mirror_url: str | None = (
+        None
+        if raw_mirror.lower() == "none"
+        else (raw_mirror or (f"{CODEBERG_RELEASES}{urllib.parse.quote(tag, safe='')}" if tag else None))
+    )
 
     if not body.strip() or not tag:
         sys.exit("Нет текста выпуска или тега — отправлять нечего.")
 
-    text = compose(body, tag, url)
+    text = compose(body, tag, url, mirror_url)
     picture = card(tag)
 
     if "--dry-run" in sys.argv:

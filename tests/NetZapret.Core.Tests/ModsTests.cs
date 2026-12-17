@@ -1760,6 +1760,30 @@ public sealed class ModsTests : IDisposable
         Assert.True(proc.ExitCode == 0, $"sing-box check отклонил {fileName}: {stderr} {stdout}");
     }
 
+    [Fact]
+    public void CodebergMirrorBuiltOnlyForOurRepositoryAndIncludedInCandidates()
+    {
+        var rawCatalog = "https://raw.githubusercontent.com/RixyPow/netzapret/master/mods/catalog.json";
+        Assert.Equal(
+            "https://codeberg.org/RixyPow/netzapret/raw/branch/master/mods/catalog.json",
+            ModsCatalog.TryBuildCodebergMirror(rawCatalog));
+
+        var rawTag = "https://raw.githubusercontent.com/RixyPow/netzapret/refs/tags/v1.12.0/docs/mods/mcp-1.2.3.nzmod";
+        Assert.Equal(
+            "https://codeberg.org/RixyPow/netzapret/raw/tag/v1.12.0/docs/mods/mcp-1.2.3.nzmod",
+            ModsCatalog.TryBuildCodebergMirror(rawTag));
+
+        // Чужие репозитории не переписываются на наш Codeberg.
+        Assert.Null(ModsCatalog.TryBuildCodebergMirror("https://raw.githubusercontent.com/OtherUser/other/main/mod.nzmod"));
+
+        var modUrl = "https://raw.githubusercontent.com/RixyPow/netzapret/master/docs/mods/mcp-1.2.3.nzmod";
+        var candidates = ModInstaller.BuildDownloadCandidates(modUrl, mirrorUrls: null);
+        Assert.Equal(3, candidates.Count);
+        Assert.Equal(modUrl, candidates[0]);
+        Assert.Equal("https://cdn.jsdelivr.net/gh/RixyPow/netzapret@master/docs/mods/mcp-1.2.3.nzmod", candidates[1]);
+        Assert.Equal("https://codeberg.org/RixyPow/netzapret/raw/branch/master/docs/mods/mcp-1.2.3.nzmod", candidates[2]);
+    }
+
     private static string FindRepoTheme(string id)
     {
         for (var dir = new DirectoryInfo(AppContext.BaseDirectory); dir is not null; dir = dir.Parent)

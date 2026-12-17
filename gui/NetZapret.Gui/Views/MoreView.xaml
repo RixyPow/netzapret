@@ -274,6 +274,8 @@
                                     <TextBlock Text="Репозиторий" VerticalAlignment="Center" />
                                 </StackPanel>
                             </Button>
+                            <Button x:Name="MirrorLink" Style="{StaticResource Ghost}" Content="Зеркало (Codeberg)"
+                                    Click="OnLink" Margin="0,0,8,8" />
                             <Button x:Name="IssuesLink" Style="{StaticResource Ghost}" Content="Сообщить о проблеме"
                                     Click="OnLink" Margin="0,0,8,8" />
                             <Button x:Name="DiscussionsLink" Style="{StaticResource Ghost}" Content="Обсуждения"

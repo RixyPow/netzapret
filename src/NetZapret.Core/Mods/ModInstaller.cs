@@ -272,6 +272,12 @@ public static class ModInstaller
             list.Add(jsDelivr);
         }
 
+        if (ModsCatalog.TryBuildCodebergMirror(primaryHttpsUrl) is { } codeberg
+            && !list.Contains(codeberg, StringComparer.OrdinalIgnoreCase))
+        {
+            list.Add(codeberg);
+        }
+
         return list;
     }
 

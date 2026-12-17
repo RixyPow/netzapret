@@ -872,7 +872,9 @@ public partial class UpdateWindow : Window
             ? $"{archive}, {release.ArchiveSize / 1024.0 / 1024.0:0} МБ"
             : archive);
 
-        Line("Источник", $"GitHub, {UpdateCheck.Repository}");
+        Line("Источник", string.Equals(release.Source, "Codeberg", StringComparison.OrdinalIgnoreCase)
+            ? $"Codeberg (зеркало), {UpdateCheck.MirrorRepository}"
+            : $"GitHub, {UpdateCheck.Repository}");
 
         Line("Как пройдёт", "Сперва скачается архив — обход в это время работает, а если поднят туннель, "
             + "архив идёт через него. Потом движки остановятся, программа закроется, файлы заменятся, "

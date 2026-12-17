@@ -2,6 +2,7 @@ using System.Collections.Concurrent;
 using System.Globalization;
 using System.Net;
 using System.Net.Http.Headers;
+using System.Runtime.ExceptionServices;
 using System.Security.Cryptography;
 using Microsoft.Win32.SafeHandles;
 
@@ -314,11 +315,13 @@ internal static class UpdateDownloader
             _speed = new SpeedMeter(startBytes, Environment.TickCount64);
         }
 
-        public void SwitchToTunnel(long currentBytes)
+        public void SwitchToTunnel(long currentBytes) => SwitchSource(viaTunnel: true, currentBytes);
+
+        public void SwitchSource(bool viaTunnel, long currentBytes)
         {
             lock (_sync)
             {
-                _viaTunnel = true;
+                _viaTunnel = viaTunnel;
                 _lastShare = -1;
                 _lastTick = 0;
                 _speed.Reset(currentBytes, Environment.TickCount64);
@@ -378,7 +381,9 @@ internal static class UpdateDownloader
 
     /// <summary>
     /// Скачивает архив в <paramref name="destination"/>, при торможении или обрыве
-    /// напрямую переходит в туннель (с сохранением уже скачанных чанков), и возвращает SHA-256.
+    /// напрямую переходит в туннель (с сохранением уже скачанных чанков), а при отказе
+    /// основного адреса пробует запасные ссылки (<see cref="ReleaseInfo.FallbackArchiveUrls"/>,
+    /// например зеркало Codeberg), и возвращает SHA-256.
     /// </summary>
     public static async Task<string> DownloadReleaseAsync(
         ReleaseInfo release,
@@ -389,46 +394,59 @@ internal static class UpdateDownloader
         Func<IWebProxy?>? tunnelProvider,
         CancellationToken cancellationToken)
     {
+        var candidates = BuildDownloadUrls(release);
         var reporter = new ProgressReporter(progress, detailedProgress, viaTunnel: false, startBytes: 0);
         using var session = new DownloadSession();
+        Exception? lastError = null;
 
         try
         {
-            var (completed, sha256, fallbackTunnel) = await TryPhaseAsync(
-                release,
-                destination,
-                proxy: null,
-                tunnelProvider,
-                reporter,
-                session,
-                cancellationToken).ConfigureAwait(false);
+            for (int i = 0; i < candidates.Count; i++)
+            {
+                var url = candidates[i];
+                var candidateRelease = i == 0 ? release : release with { ArchiveUrl = url };
 
-            if (completed)
-                return sha256;
+                if (i > 0)
+                {
+                    session.ResetFile();
+                    reporter.SwitchSource(viaTunnel: false, currentBytes: 0);
+                    progress?.Report(0);
 
-            var tunnel = fallbackTunnel ?? UpdateCheck.SafeResolveTunnel(tunnelProvider);
-            if (tunnel is null)
-                throw new InvalidOperationException("Не удалось скачать обновление напрямую, а туннель недоступен.");
+                    var hostLabel = Uri.TryCreate(url, UriKind.Absolute, out var uri)
+                        && string.Equals(uri.Host, UpdateCheck.MirrorHost, StringComparison.OrdinalIgnoreCase)
+                        ? "зеркала Codeberg"
+                        : "запасного адреса";
+                    note?.Report($"основной адрес не отдал архив — качаю с {hostLabel}");
+                }
 
-            note?.Report("напрямую GitHub не отдал или отдаёт медленно — качаю через туннель");
+                try
+                {
+                    return await DownloadFromSingleUrlAsync(
+                        candidateRelease,
+                        destination,
+                        progress,
+                        note,
+                        tunnelProvider,
+                        reporter,
+                        session,
+                        cancellationToken).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+                {
+                    throw;
+                }
+                catch (Exception ex) when (i < candidates.Count - 1)
+                {
+                    lastError = ex;
+                    session.ResetFile();
+                    TryDeleteQuietly(destination);
+                }
+            }
 
-            long carried = session.Plan is not null ? Interlocked.Read(ref session.Plan.DownloadedBytes) : 0;
-            reporter.SwitchToTunnel(carried);
-            if (carried > 0 && session.Plan is not null)
-                reporter.Report(carried, session.Plan.TotalSize, force: true);
-            else
-                progress?.Report(0);
+            if (lastError is not null)
+                ExceptionDispatchInfo.Capture(lastError).Throw();
 
-            var (_, tunnelSha, _) = await TryPhaseAsync(
-                release,
-                destination,
-                proxy: tunnel,
-                tunnelProvider: null,
-                reporter,
-                session,
-                cancellationToken).ConfigureAwait(false);
-
-            return tunnelSha;
+            throw new InvalidOperationException("Нет адреса для скачивания архива обновления.");
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
@@ -436,6 +454,85 @@ internal static class UpdateDownloader
             TryDeleteQuietly(destination);
             throw;
         }
+    }
+
+    private static List<string> BuildDownloadUrls(ReleaseInfo release)
+    {
+        var list = new List<string>();
+        if (!string.IsNullOrWhiteSpace(release.ArchiveUrl))
+            list.Add(release.ArchiveUrl.Trim());
+
+        if (release.FallbackArchiveUrls is not null)
+        {
+            foreach (var raw in release.FallbackArchiveUrls)
+            {
+                if (string.IsNullOrWhiteSpace(raw))
+                    continue;
+
+                var trimmed = raw.Trim();
+                if (!Uri.TryCreate(trimmed, UriKind.Absolute, out var uri))
+                    continue;
+
+                // Разрешаем HTTPS (и loopback HTTP только для модульных тестов).
+                if (!string.Equals(uri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase)
+                    && !(string.Equals(uri.Scheme, Uri.UriSchemeHttp, StringComparison.OrdinalIgnoreCase) && uri.IsLoopback))
+                {
+                    continue;
+                }
+
+                if (!list.Contains(trimmed, StringComparer.OrdinalIgnoreCase))
+                    list.Add(trimmed);
+            }
+        }
+
+        return list;
+    }
+
+    private static async Task<string> DownloadFromSingleUrlAsync(
+        ReleaseInfo release,
+        string destination,
+        IProgress<double>? progress,
+        IProgress<string>? note,
+        Func<IWebProxy?>? tunnelProvider,
+        ProgressReporter reporter,
+        DownloadSession session,
+        CancellationToken cancellationToken)
+    {
+        var (completed, sha256, fallbackTunnel) = await TryPhaseAsync(
+            release,
+            destination,
+            proxy: null,
+            tunnelProvider,
+            reporter,
+            session,
+            cancellationToken).ConfigureAwait(false);
+
+        if (completed)
+            return sha256;
+
+        var tunnel = fallbackTunnel ?? UpdateCheck.SafeResolveTunnel(tunnelProvider);
+        if (tunnel is null)
+            throw new InvalidOperationException("Не удалось скачать обновление напрямую, а туннель недоступен.");
+
+        note?.Report("напрямую сервер не отдал или отдаёт медленно — качаю через туннель");
+
+        long carried = session.Plan is not null ? Interlocked.Read(ref session.Plan.DownloadedBytes) : 0;
+        reporter.SwitchToTunnel(carried);
+        if (carried > 0 && session.Plan is not null)
+            reporter.Report(carried, session.Plan.TotalSize, force: true);
+        else
+            progress?.Report(0);
+
+        var (_, tunnelSha, _) = await TryPhaseAsync(
+            release,
+            destination,
+            proxy: tunnel,
+            tunnelProvider: null,
+            reporter,
+            session,
+            cancellationToken).ConfigureAwait(false);
+
+        return tunnelSha;
     }
 
     private static async Task<(bool Completed, string Sha256, IWebProxy? FallbackTunnel)> TryPhaseAsync(

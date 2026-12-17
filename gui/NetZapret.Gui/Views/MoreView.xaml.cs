@@ -896,6 +896,7 @@ public partial class MoreView : UserControl
         // Открытая вики NetZapret на GitHub (с 04.12 вместо README).
         WikiLink.Tag = About.Wiki;
         RepositoryLink.Tag = About.Repository;
+        MirrorLink.Tag = About.MirrorRepository;
         IssuesLink.Tag = About.Issues;
         DiscussionsLink.Tag = About.Discussions;
         TelegramLink.Tag = About.Telegram;

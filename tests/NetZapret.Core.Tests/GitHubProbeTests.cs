@@ -64,6 +64,27 @@ public sealed class GitHubProbeTests
     }
 
     [Fact]
+    public void TargetsIncludeCodebergMirrorAndDiagnosesMultipleMirrors()
+    {
+        Assert.Contains(GitHubProbe.Targets, t => t.Host == "codeberg.org" && t.IsMirror);
+
+        var hosts = new List<GitHubHostProbe>
+        {
+            new("github.com", "сайт", "140.82.121.4", false, false, true, false, null, null, null, 3500, "TLS таймаут"),
+            new("cdn.jsdelivr.net", "CDN", "104.16.88.20", false, false, true, true, "TLS 1.3", 200, null, 90, "ок", IsMirror: true),
+            new("codeberg.org", "Codeberg", "217.197.84.140", false, false, true, true, "TLS 1.3", 303, null, 180, "ок", IsMirror: true),
+        };
+
+        var bothOk = GitHubProbe.Diagnose(hosts, tunnel: null);
+        Assert.Contains("cdn.jsdelivr.net и codeberg.org доступны", bothOk);
+
+        hosts[1] = hosts[1] with { TlsOk = false };
+        var oneOk = GitHubProbe.Diagnose(hosts, tunnel: null);
+        Assert.Contains("codeberg.org доступен", oneOk);
+        Assert.Contains("cdn.jsdelivr.net недоступен", oneOk);
+    }
+
+    [Fact]
     public void DescribeGitHubRoutesReflectsDefaultPassRule()
     {
         var dir = new DirectoryInfo(AppContext.BaseDirectory);

@@ -12,27 +12,41 @@ using System.Threading.Tasks;
 
 namespace NetZapret.Installer.Logic
 {
-    /// <summary>Сведения о последнем стабильном выпуске NetZapret на GitHub.</summary>
+    /// <summary>Сведения о последнем стабильном выпуске NetZapret (с GitHub или зеркала Codeberg).</summary>
     public sealed class LatestRelease
     {
         public string Tag { get; set; } = string.Empty;
         public string Version { get; set; } = string.Empty;
         public string ArchiveName { get; set; } = string.Empty;
         public string ArchiveUrl { get; set; } = string.Empty;
+        public List<string> FallbackArchiveUrls { get; set; } = new List<string>();
         public long ArchiveSize { get; set; }
         public string? Sha256 { get; set; }
         public string HtmlUrl { get; set; } = string.Empty;
+        public string Source { get; set; } = "GitHub";
     }
 
     /// <summary>
-    /// Узнаёт актуальный стабильный выпуск NetZapret с GitHub.
-    /// Основной путь — REST API; при 403 rate-limit (частый случай на общих IP операторов)
-    /// автоматически переключается на разбор 302-редиректа <c>/releases/latest</c>.
+    /// Узнаёт актуальный стабильный выпуск NetZapret: сначала с GitHub (REST API,
+    /// затем 302-редирект <c>/releases/latest</c> без API-лимита), а при отказе GitHub —
+    /// с зеркала Codeberg (Forgejo API, затем 303-редирект).
     /// </summary>
     public static class ReleaseResolver
     {
         public const string Repository = "RixyPow/netzapret";
+        public const string MirrorHost = "codeberg.org";
+        public const string MirrorRepository = "RixyPow/netzapret";
         public const string UserAgent = "NetZapret-Setup/1.0";
+
+        public static string BuildGitHubArchiveUrl(string tag, string archiveName)
+        {
+            return $"https://github.com/{Repository}/releases/download/{Uri.EscapeDataString(tag)}/{Uri.EscapeDataString(archiveName)}";
+        }
+
+        public static string BuildCodebergArchiveUrl(string tag, string archiveName)
+        {
+            return $"https://{MirrorHost}/{MirrorRepository}/releases/download/{Uri.EscapeDataString(tag)}/{Uri.EscapeDataString(archiveName)}";
+        }
 
         private static readonly Regex Sha256Hex = new Regex(
             @"\b([0-9a-fA-F]{64})\b",
@@ -46,16 +60,78 @@ namespace NetZapret.Installer.Logic
         public static async Task<LatestRelease> ResolveAsync(CancellationToken cancellationToken)
         {
             using var apiHttp = CreateHttpClient(allowAutoRedirect: true, timeoutSeconds: 15);
+            using var noRedirect = CreateHttpClient(allowAutoRedirect: false, timeoutSeconds: 15);
+            return await ResolveCoreAsync(apiHttp, noRedirect, cancellationToken).ConfigureAwait(false);
+        }
+
+        internal static async Task<LatestRelease> ResolveCoreAsync(
+            HttpClient apiHttp,
+            HttpClient noRedirect,
+            CancellationToken cancellationToken)
+        {
+            // 1. Основной путь — GitHub REST API.
+            var viaGitHubApi = await TryResolveViaApiAsync(
+                apiHttp,
+                $"https://api.github.com/repos/{Repository}/releases/latest",
+                source: "GitHub",
+                acceptHeader: "application/vnd.github+json",
+                cancellationToken).ConfigureAwait(false);
+            if (viaGitHubApi != null)
+                return viaGitHubApi;
+
+            // 2. Резерв без api.github.com — 302-редирект github.com/.../releases/latest.
+            var viaGitHubRedirect = await TryResolveViaRedirectAsync(
+                apiHttp,
+                noRedirect,
+                host: "github.com",
+                repo: Repository,
+                source: "GitHub",
+                cancellationToken).ConfigureAwait(false);
+            if (viaGitHubRedirect != null)
+                return viaGitHubRedirect;
+
+            // 3. Зеркало Codeberg REST API (обращение только если GitHub не ответил).
+            var viaCodebergApi = await TryResolveViaApiAsync(
+                apiHttp,
+                $"https://{MirrorHost}/api/v1/repos/{MirrorRepository}/releases/latest",
+                source: "Codeberg",
+                acceptHeader: "application/json",
+                cancellationToken).ConfigureAwait(false);
+            if (viaCodebergApi != null)
+                return viaCodebergApi;
+
+            // 4. Резерв на Codeberg без API — 303-редирект /releases/latest.
+            var viaCodebergRedirect = await TryResolveViaRedirectAsync(
+                apiHttp,
+                noRedirect,
+                host: MirrorHost,
+                repo: MirrorRepository,
+                source: "Codeberg",
+                cancellationToken).ConfigureAwait(false);
+            if (viaCodebergRedirect != null)
+                return viaCodebergRedirect;
+
+            throw new InvalidOperationException(
+                "Не удалось получить список релизов ни с GitHub, ни с зеркала Codeberg. Проверьте интернет-соединение или скачайте архив .zip в Telegram (@netzapret23) и выберите его вручную.");
+        }
+
+        private static async Task<LatestRelease?> TryResolveViaApiAsync(
+            HttpClient http,
+            string url,
+            string source,
+            string acceptHeader,
+            CancellationToken cancellationToken)
+        {
             try
             {
-                using var response = await apiHttp.GetAsync(
-                    $"https://api.github.com/repos/{Repository}/releases/latest",
-                    cancellationToken).ConfigureAwait(false);
+                using var req = new HttpRequestMessage(HttpMethod.Get, url);
+                req.Headers.TryAddWithoutValidation("Accept", acceptHeader);
+                using var response = await http.SendAsync(req, cancellationToken).ConfigureAwait(false);
 
                 if (response.IsSuccessStatusCode)
                 {
                     var json = await response.Content.ReadAsStringAsync().ConfigureAwait(false);
-                    var parsed = ParseApiJson(json);
+                    var parsed = ParseApiJson(json, source);
                     if (parsed != null)
                         return parsed;
                 }
@@ -66,23 +142,29 @@ namespace NetZapret.Installer.Logic
             }
             catch
             {
-                // Переходим на резервный путь без API-лимита.
+                // Переходим к следующему источнику.
             }
 
-            return await ResolveViaRedirectAsync(cancellationToken).ConfigureAwait(false);
+            return null;
         }
 
         /// <summary>
-        /// Резервный способ без обращения к api.github.com: узнаёт тег по 302-редиректу
+        /// Резервный способ без обращения к REST API: узнаёт тег по 302/303-редиректу
         /// страницы <c>/releases/latest</c> и пробует вытащить SHA-256 со страницы тега.
         /// </summary>
-        private static async Task<LatestRelease> ResolveViaRedirectAsync(CancellationToken cancellationToken)
+        private static async Task<LatestRelease?> TryResolveViaRedirectAsync(
+            HttpClient pageHttp,
+            HttpClient noRedirect,
+            string host,
+            string repo,
+            string source,
+            CancellationToken cancellationToken)
         {
             string? tag = null;
-            using (var noRedirect = CreateHttpClient(allowAutoRedirect: false, timeoutSeconds: 15))
+            try
             {
                 using var resp = await noRedirect.GetAsync(
-                    $"https://github.com/{Repository}/releases/latest",
+                    $"https://{host}/{repo}/releases/latest",
                     cancellationToken).ConfigureAwait(false);
 
                 var location = resp.Headers.Location?.ToString();
@@ -93,29 +175,43 @@ namespace NetZapret.Installer.Logic
                         tag = Uri.UnescapeDataString(m.Groups[1].Value);
                 }
             }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch
+            {
+                return null;
+            }
 
             if (string.IsNullOrWhiteSpace(tag))
-            {
-                throw new InvalidOperationException(
-                    "Не удалось получить список релизов с GitHub. Проверьте интернет-соединение или выберите уже скачанный .zip вручную.");
-            }
+                return null;
 
             var version = tag!.TrimStart('v', 'V');
             var archiveName = $"NetZapret-{version}.zip";
-            var archiveUrl = $"https://github.com/{Repository}/releases/download/{Uri.EscapeDataString(tag)}/{Uri.EscapeDataString(archiveName)}";
-            var htmlUrl = $"https://github.com/{Repository}/releases/tag/{Uri.EscapeDataString(tag)}";
+            var archiveUrl = $"https://{host}/{repo}/releases/download/{Uri.EscapeDataString(tag)}/{Uri.EscapeDataString(archiveName)}";
+            var htmlUrl = $"https://{host}/{repo}/releases/tag/{Uri.EscapeDataString(tag)}";
 
             string? sha256 = null;
             try
             {
-                using var pageHttp = CreateHttpClient(allowAutoRedirect: true, timeoutSeconds: 15);
                 var html = await pageHttp.GetStringAsync(htmlUrl).ConfigureAwait(false);
                 sha256 = ExtractSha256FromText(html, archiveName);
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                throw;
             }
             catch
             {
                 // Не критично: если страница тега не отдалась, архив всё равно проверим по структуре.
             }
+
+            bool isCodeberg = string.Equals(source, "Codeberg", StringComparison.OrdinalIgnoreCase);
+            var fallbacks = new List<string>
+            {
+                isCodeberg ? BuildGitHubArchiveUrl(tag, archiveName) : BuildCodebergArchiveUrl(tag, archiveName),
+            };
 
             return new LatestRelease
             {
@@ -123,14 +219,22 @@ namespace NetZapret.Installer.Logic
                 Version = version,
                 ArchiveName = archiveName,
                 ArchiveUrl = archiveUrl,
+                FallbackArchiveUrls = fallbacks,
                 ArchiveSize = 0,
                 Sha256 = sha256,
                 HtmlUrl = htmlUrl,
+                Source = isCodeberg ? "Codeberg" : "GitHub",
             };
         }
 
-        /// <summary>Разбирает JSON-ответ GitHub <c>/releases/latest</c>.</summary>
+        /// <summary>Разбирает JSON-ответ GitHub или Codeberg <c>/releases/latest</c>.</summary>
         public static LatestRelease? ParseApiJson(string json)
+        {
+            return ParseApiJson(json, "GitHub");
+        }
+
+        /// <summary>Разбирает JSON-ответ GitHub или Codeberg <c>/releases/latest</c> с указанием площадки.</summary>
+        public static LatestRelease? ParseApiJson(string json, string source)
         {
             if (string.IsNullOrWhiteSpace(json))
                 return null;
@@ -142,7 +246,7 @@ namespace NetZapret.Installer.Logic
                 dto = serializer.ReadObject(ms) as GitHubReleaseDto;
             }
 
-            if (dto == null || string.IsNullOrWhiteSpace(dto.TagName) || dto.Assets == null)
+            if (dto == null || dto.Draft || dto.Prerelease || string.IsNullOrWhiteSpace(dto.TagName) || dto.Assets == null)
                 return null;
 
             GitHubAssetDto? chosen = null;
@@ -166,15 +270,23 @@ namespace NetZapret.Installer.Logic
                 return null;
 
             var tag = dto.TagName!;
-            var expectedPrefix = $"https://github.com/{Repository}/";
+            bool isCodeberg = string.Equals(source, "Codeberg", StringComparison.OrdinalIgnoreCase);
+            var host = isCodeberg ? MirrorHost : "github.com";
+            var repo = isCodeberg ? MirrorRepository : Repository;
+            var expectedPrefix = $"https://{host}/{repo}/";
             var htmlUrl = !string.IsNullOrWhiteSpace(dto.HtmlUrl)
                 && dto.HtmlUrl!.StartsWith(expectedPrefix, StringComparison.OrdinalIgnoreCase)
                 ? dto.HtmlUrl!
-                : $"https://github.com/{Repository}/releases/tag/{Uri.EscapeDataString(tag)}";
+                : $"https://{host}/{repo}/releases/tag/{Uri.EscapeDataString(tag)}";
 
             var archiveName = chosen.Name!;
             var sha256 = NormalizeDigest(chosen.Digest)
                 ?? ExtractSha256FromText(dto.Body, archiveName);
+
+            var fallbacks = new List<string>
+            {
+                isCodeberg ? BuildGitHubArchiveUrl(tag, archiveName) : BuildCodebergArchiveUrl(tag, archiveName),
+            };
 
             return new LatestRelease
             {
@@ -182,9 +294,11 @@ namespace NetZapret.Installer.Logic
                 Version = tag.TrimStart('v', 'V'),
                 ArchiveName = archiveName,
                 ArchiveUrl = chosen.BrowserDownloadUrl!,
+                FallbackArchiveUrls = fallbacks,
                 ArchiveSize = chosen.Size,
                 Sha256 = sha256,
                 HtmlUrl = htmlUrl,
+                Source = isCodeberg ? "Codeberg" : "GitHub",
             };
         }
 
@@ -199,6 +313,12 @@ namespace NetZapret.Installer.Logic
 
             [DataMember(Name = "body")]
             public string? Body { get; set; }
+
+            [DataMember(Name = "draft")]
+            public bool Draft { get; set; }
+
+            [DataMember(Name = "prerelease")]
+            public bool Prerelease { get; set; }
 
             [DataMember(Name = "assets")]
             public List<GitHubAssetDto>? Assets { get; set; }

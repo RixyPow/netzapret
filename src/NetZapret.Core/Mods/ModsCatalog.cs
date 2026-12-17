@@ -143,6 +143,55 @@ public static class ModsCatalog
     }
 
     /// <summary>
+    /// Строит ссылку на зеркало Codeberg для файла из нашего репозитория
+    /// (<see cref="UpdateCheck.Repository"/>) на <c>raw.githubusercontent.com</c>;
+    /// для сторонних репозиториев и прочих адресов возвращает <c>null</c>.
+    /// </summary>
+    public static string? TryBuildCodebergMirror(string? rawUrl)
+    {
+        if (string.IsNullOrWhiteSpace(rawUrl)
+            || !Uri.TryCreate(rawUrl.Trim(), UriKind.Absolute, out var uri)
+            || !string.Equals(uri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase)
+            || !string.Equals(uri.Host, "raw.githubusercontent.com", StringComparison.OrdinalIgnoreCase))
+        {
+            return null;
+        }
+
+        var segments = uri.AbsolutePath.Split('/', StringSplitOptions.RemoveEmptyEntries);
+        if (segments.Length < 4)
+            return null;
+
+        var repoKey = $"{segments[0]}/{segments[1]}";
+        if (!string.Equals(repoKey, UpdateCheck.Repository, StringComparison.OrdinalIgnoreCase))
+            return null;
+
+        string refKind = "branch";
+        string gitRef;
+        int pathStart;
+
+        if (segments.Length >= 6
+            && string.Equals(segments[2], "refs", StringComparison.OrdinalIgnoreCase)
+            && (string.Equals(segments[3], "heads", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(segments[3], "tags", StringComparison.OrdinalIgnoreCase)))
+        {
+            refKind = string.Equals(segments[3], "tags", StringComparison.OrdinalIgnoreCase) ? "tag" : "branch";
+            gitRef = segments[4];
+            pathStart = 5;
+        }
+        else
+        {
+            gitRef = segments[2];
+            pathStart = 3;
+        }
+
+        if (pathStart >= segments.Length)
+            return null;
+
+        var filePath = string.Join('/', segments.Skip(pathStart));
+        return $"https://{UpdateCheck.MirrorHost}/{UpdateCheck.MirrorRepository}/raw/{refKind}/{gitRef}/{filePath}";
+    }
+
+    /// <summary>
     /// Загружает актуальный каталог с GitHub (с автоматическим откатом на jsDelivr и через
     /// работающий туннель <paramref name="tunnelProvider"/>); при сбое сети использует кэш
     /// или локальную копию из папки установки.
@@ -181,6 +230,12 @@ public static class ModsCatalog
             && !candidates.Contains(mirror, StringComparer.OrdinalIgnoreCase))
         {
             candidates.Add(mirror);
+        }
+
+        if (TryBuildCodebergMirror(remoteUrl) is { } codeberg
+            && !candidates.Contains(codeberg, StringComparer.OrdinalIgnoreCase))
+        {
+            candidates.Add(codeberg);
         }
 
         string? networkError = null;
