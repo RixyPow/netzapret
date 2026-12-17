@@ -294,6 +294,10 @@ public static class SupportReport
         if (CustomDnsSummary(At(root, CustomDns.DefaultPath)) is { } customDns)
             parts.Add(("dns-user.txt", customDns));
 
+        // Подробная безопасная сводка Split-DNS, точечных правил dns:, авто-десинка DoH,
+        // rule_set и состояния сторожа — без секретов, ключей и личных DoH-путей.
+        parts.Add(("dns.txt", Section(() => DnsDebugReport.Build(settings, state, root, singBoxJson, machine))));
+
         // Журналы подмены: что robocopy не смог заменить и почему (жалоба 06.10).
         AddFile(parts, "update.log", At(root, Core.Updates.UpdateInstaller.LogFile));
         AddFile(parts, "update-failed.log", At(root, Core.Updates.UpdateInstaller.FailedLogFile));
@@ -677,8 +681,23 @@ public static class SupportReport
                     var config = System.Text.Json.Nodes.JsonNode.Parse(raw);
 
                     var final = (string?)config?["dns"]?["final"] ?? "?";
+                    var described = DnsPath.Describe(config?["dns"], final, string.Empty);
 
-                    return DnsPath.Describe(config?["dns"], final, string.Empty);
+                    try
+                    {
+                        var cfgPath = At(root, EngineKeys.DefaultConfigPath);
+                        var clashPort = EnginePorts.CurrentClashPort(cfgPath);
+                        using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(2));
+                        using var api = new ClashApi($"127.0.0.1:{clashPort}", keys: EngineKeys.Current(cfgPath));
+                        var liveMode = Task.Run(() => api.ModeAsync(limit.Token)).GetAwaiter().GetResult();
+                        if (!string.IsNullOrWhiteSpace(liveMode))
+                            described += $" [clash_mode={liveMode}]";
+                    }
+                    catch (Exception)
+                    {
+                    }
+
+                    return described;
                 });
 
                 text.AppendLine($"DNS движка: {dns.Trim()}");
@@ -783,7 +802,8 @@ public static class SupportReport
         try
         {
             var configTime = File.GetLastWriteTime(configPath);
-            text.Append($"Конфиг sing-box: собран {configTime:dd.MM.yyyy HH:mm:ss}");
+            var sizeKb = new FileInfo(configPath).Length / 1024.0;
+            text.Append($"Конфиг sing-box: собран {configTime:dd.MM.yyyy HH:mm:ss} ({sizeKb:0.1} КБ)");
 
             if (File.Exists(settingsPath))
             {
@@ -933,31 +953,75 @@ public static class SupportReport
                     ? ddr.GetString()
                     : null;
 
-                text.AppendLine($"  Маршруты: правил {rulesCount}, final={final}, auto_detect_interface={autoDetect}"
+                string ruleSetSummary = string.Empty;
+                if (route.TryGetProperty("rule_set", out var rsArr) && rsArr.ValueKind == JsonValueKind.Array && rsArr.GetArrayLength() > 0)
+                {
+                    int inlineCount = 0;
+                    int localCount = 0;
+                    foreach (var rs in rsArr.EnumerateArray())
+                    {
+                        if (rs.ValueKind != JsonValueKind.Object)
+                            continue;
+                        var rsType = rs.TryGetProperty("type", out var t) && t.ValueKind == JsonValueKind.String ? t.GetString() : null;
+                        if (string.Equals(rsType, "inline", StringComparison.OrdinalIgnoreCase))
+                            inlineCount++;
+                        else if (string.Equals(rsType, "local", StringComparison.OrdinalIgnoreCase))
+                            localCount++;
+                    }
+
+                    var rsParts = new List<string>();
+                    if (inlineCount > 0) rsParts.Add($"inline {inlineCount}");
+                    if (localCount > 0) rsParts.Add($"local {localCount}");
+                    ruleSetSummary = $", rule_set {rsArr.GetArrayLength()}"
+                        + (rsParts.Count > 0 ? $" ({string.Join(", ", rsParts)})" : string.Empty);
+                }
+
+                text.AppendLine($"  Маршруты: правил {rulesCount}{ruleSetSummary}, final={final}, auto_detect_interface={autoDetect}"
                     + (defResolver is not null ? $", default_domain_resolver={defResolver}" : string.Empty));
 
                 if (route.TryGetProperty("rules", out var rulesArr) && rulesArr.ValueKind == JsonValueKind.Array)
                 {
                     var directProcs = new List<string>();
+                    var proxyProcs = new List<string>();
                     foreach (var rule in rulesArr.EnumerateArray())
                     {
                         if (rule.ValueKind != JsonValueKind.Object)
                             continue;
-                        if (!rule.TryGetProperty("outbound", out var ob) || ob.ValueKind != JsonValueKind.String
-                            || !string.Equals(ob.GetString(), "direct", StringComparison.OrdinalIgnoreCase))
+                        if (!rule.TryGetProperty("outbound", out var ob) || ob.ValueKind != JsonValueKind.String)
                             continue;
+
+                        var outbound = ob.GetString() ?? string.Empty;
+                        bool isDirect = string.Equals(outbound, "direct", StringComparison.OrdinalIgnoreCase);
+                        var targetList = isDirect ? directProcs : proxyProcs;
+
                         if (rule.TryGetProperty("process_name", out var pn) && pn.ValueKind == JsonValueKind.Array)
                         {
                             foreach (var p in pn.EnumerateArray())
                             {
                                 if (p.ValueKind == JsonValueKind.String && p.GetString() is { Length: > 0 } name)
-                                    directProcs.Add(name);
+                                    targetList.Add(isDirect ? name : $"{name}→{outbound}");
+                            }
+                        }
+
+                        if (rule.TryGetProperty("process_path_regex", out var pr) && pr.ValueKind == JsonValueKind.Array)
+                        {
+                            foreach (var p in pr.EnumerateArray())
+                            {
+                                if (p.ValueKind == JsonValueKind.String && p.GetString() is { Length: > 0 } regex)
+                                {
+                                    var label = DnsDebugReport.ExtractProcessLabel(regex);
+                                    if (label.Length > 0)
+                                        targetList.Add(isDirect ? label : $"{label}→{outbound}");
+                                }
                             }
                         }
                     }
 
                     if (directProcs.Count > 0)
                         text.AppendLine("  Процессы мимо TUN (direct): " + string.Join(", ", directProcs.Distinct(StringComparer.OrdinalIgnoreCase)));
+
+                    if (proxyProcs.Count > 0)
+                        text.AppendLine("  Процессы через VPN: " + string.Join(", ", proxyProcs.Distinct(StringComparer.OrdinalIgnoreCase)));
                 }
             }
         }

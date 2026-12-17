@@ -370,6 +370,7 @@ internal static class TunnelConfig
                     $"служебные порты сдвинуты (резерв Windows/Hyper-V или заняты): Clash API {clashPort}, health-in {healthPort}");
             }
 
+            var compileSw = System.Diagnostics.Stopwatch.StartNew();
             var result = new SingBoxConfigCompiler().Compile(ruleSet, servers, new SingBoxOptions
             {
                 ClashApiListen = $"127.0.0.1:{clashPort}",
@@ -520,7 +521,16 @@ internal static class TunnelConfig
 
             var json = Mods.ModRuntime.Current.ApplySingBoxHooks(result.Json, settings.Engines.Mode, dnsOnly: false);
             SingBoxConfigCompiler.WriteToFile(settings.ProxyConfigPath, json);
+            compileSw.Stop();
             RouterDnsBuildState.Save(settings.ProxyConfigPath, requestedDns, routerDns.Warning);
+
+            LogDnsCompileSummary(settings, ruleSet, json, compileSw.ElapsedMilliseconds, localRouter?.Address, dnsOnly: false);
+            if (hybridProcessDomains.Count > 0 || hybridProcessAddresses.Count > 0)
+            {
+                Journal.Write("маршруты",
+                    $"программы через VPN в «Гибриде»: доменов {hybridProcessDomains.Distinct(StringComparer.OrdinalIgnoreCase).Count()}, "
+                    + $"адресов {hybridProcessAddresses.Distinct(StringComparer.OrdinalIgnoreCase).Count()}");
+            }
 
             var note = settings.WarpEnabled
                 ? "Конфиг собран: туннель через WARP, подписки на паузе"
@@ -607,13 +617,17 @@ internal static class TunnelConfig
             ];
             int clashPort = EnginePorts.Pick(TunnelStatus.DefaultClashPort, settings.ProxyConfigPath,
                 dnsBusyPorts, engineRunning: SingBoxRunning());
+            var compileSw = System.Diagnostics.Stopwatch.StartNew();
             var result = DnsEngine.Compile(settings, resolvers, addresses, EngineKeys.Generate(),
                 routerDns.Interface?.Name, $"127.0.0.1:{clashPort}",
                 modDns.BypassProcessNames, modDns.BypassIps, modDns.BypassDomains);
 
             var json = Mods.ModRuntime.Current.ApplySingBoxHooks(result.Json, settings.Engines.Mode, dnsOnly: true);
             SingBoxConfigCompiler.WriteToFile(settings.ProxyConfigPath, json);
+            compileSw.Stop();
             RouterDnsBuildState.Save(settings.ProxyConfigPath, requestedDns, routerDns.Warning);
+
+            LogDnsCompileSummary(settings, ruleSet: null, json, compileSw.ElapsedMilliseconds, localRouterAddress: null, dnsOnly: true, resolversCount: resolvers.Count);
 
             return new BuildOutcome(true, settings.UseRouterDns
                 ? $"DNS через движок: UDP/53 к роутеру {settings.RouterDnsAddress} через LAN."
@@ -793,6 +807,7 @@ internal static class TunnelConfig
 
             // Авто-десинк SNI для прямого зарубежного DoH/DoT (runtime/desync-doh.txt).
             var dohProfile = DohDesync.WriteProfile(preset, dohTargets, settings.AutoDesyncDirectDoh, providers);
+            LogDohDesyncSummary(settings.AutoDesyncDirectDoh, preset.Name, dohTargets, dohProfile);
 
             if (chosen.Count == 0)
             {
@@ -890,10 +905,11 @@ internal static class TunnelConfig
 
             OwnDesyncLists.Write(profiles);
         }
-        catch (Exception)
+        catch (Exception ex)
         {
             // Своя настройка не должна мешать сборке конфига: без неё
-            // всё работает ровно так, как работало до неё.
+            // всё работает ровно так, как работало до неё, но сбой фиксируем в журнале.
+            Note("свои профили десинка не собрались: " + ex.GetBaseException().Message);
             OwnDesyncLists.Write([]);
         }
     }
@@ -1035,9 +1051,104 @@ internal static class TunnelConfig
                 resolvedGroups,
                 byUdpRecipe: resolvedUdpGroups));
         }
+        catch (Exception ex)
+        {
+            Note("программные списки десинка (--applist) не собрались: " + ex.GetBaseException().Message);
+            ProcessDesyncLists.Write(new ProcessDesyncConfig());
+        }
+    }
+
+    /// <summary>Пишет в журнал одну компактную строку с итогом компиляции DNS и размером <c>singbox.json</c>.</summary>
+    private static void LogDnsCompileSummary(
+        AppSettings settings,
+        RuleSet? ruleSet,
+        string compiledJson,
+        long elapsedMs,
+        string? localRouterAddress,
+        bool dnsOnly,
+        int? resolversCount = null)
+    {
+        try
+        {
+            var sizeKb = System.Text.Encoding.UTF8.GetByteCount(compiledJson) / 1024.0;
+            string modeDesc;
+            if (settings.UseRouterDns)
+                modeDesc = $"роутер {settings.RouterDnsAddress}:53";
+            else if (settings.DnsCryptActive is { } crypt)
+                modeDesc = $"dnscrypt ({DnsCrypt.Describe(crypt).Title})";
+            else if (settings.ModDnsActive is { } mod)
+                modeDesc = $"мод «{mod.Name}» ({mod.ProtocolLabel})";
+            else if (dnsOnly)
+                modeDesc = $"только DNS · {settings.EffectiveDirectDnsServer}";
+            else if (settings.Mode == OperatingMode.ProxyStrict && settings.EffectiveDnsMode == DnsMode.Split)
+                modeDesc = $"ProxyStrict → туннельный ({settings.EffectiveTunnelDnsServer})";
+            else if (settings.EffectiveDnsMode == DnsMode.Split)
+                modeDesc = $"Split-DNS (прямой={settings.EffectiveDirectDnsServer}, туннель={settings.EffectiveTunnelDnsServer}, десинк={DnsModes.DesyncWord(settings.DesyncDnsVia)})";
+            else if (settings.EffectiveDnsMode == DnsMode.Tunnel)
+                modeDesc = $"через туннель ({settings.EffectiveTunnelDnsServer})";
+            else
+                modeDesc = $"напрямую ({settings.EffectiveDirectDnsServer})";
+
+            var extras = new List<string>();
+            if (resolversCount is { } rc)
+                extras.Add($"перехват резолверов Windows={rc}");
+            if (!dnsOnly)
+            {
+                extras.Add(localRouterAddress is not null
+                    ? $"лок. зоны→роутер {localRouterAddress}"
+                    : "лок. зоны→NXDOMAIN");
+            }
+
+            if (ruleSet is not null)
+            {
+                int ruleDnsCount = ruleSet.Rules.Count(r => r.Enabled && !r.Off && !string.IsNullOrWhiteSpace(r.Dns)
+                    && r.Match is MatchKind.Domain or MatchKind.HostList);
+                if (ruleDnsCount > 0)
+                    extras.Add(settings.IgnoreRouteDns ? $"точечных dns: {ruleDnsCount} (игнорируются)" : $"точечных dns: {ruleDnsCount}");
+            }
+
+            if (settings.AllowPlaintextTcpFallback)
+                extras.Add("TCP:53=да");
+            extras.Add($"singbox.json {sizeKb:0.1} КБ за {elapsedMs} мс");
+
+            Journal.Write("DNS", $"{modeDesc}; {string.Join(", ", extras)}");
+        }
         catch (Exception)
         {
-            ProcessDesyncLists.Write(new ProcessDesyncConfig());
+        }
+    }
+
+    private static void LogDohDesyncSummary(
+        bool enabled,
+        string presetName,
+        IReadOnlyList<DohEndpoint> targets,
+        OwnDesyncProfile? profile)
+    {
+        try
+        {
+            if (!enabled)
+            {
+                Journal.Write("DNS", "авто-десинк прямого DoH: выключен в настройках");
+                return;
+            }
+
+            var (domains, ports) = DohDesync.CollectTargets(targets);
+            if (profile is not null)
+            {
+                var sample = string.Join(", ", domains.Take(6)) + (domains.Count > 6 ? "…" : string.Empty);
+                Journal.Write("DNS", $"авто-десинк прямого DoH: {domains.Count} SNI ({sample}), порты {ports}");
+            }
+            else if (domains.Count == 0)
+            {
+                Journal.Write("DNS", "авто-десинк прямого DoH: зарубежных DoH-целей нет (российский, локальный или туннельный резолвер)");
+            }
+            else
+            {
+                Journal.Write("DNS", $"авто-десинк прямого DoH: не удалось подобрать рабочий рецепт в пресете «{presetName}» — профиль не создан");
+            }
+        }
+        catch (Exception)
+        {
         }
     }
 

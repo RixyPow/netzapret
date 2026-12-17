@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Net.Http;
 using NetZapret.Core;
 using NetZapret.Core.Connections;
@@ -34,6 +35,7 @@ public sealed record SiteFixStep(
 /// <param name="Resources">Итог автоматической проверки сторонних ресурсов страницы (когда главная открылась как есть).</param>
 /// <param name="Dns">Подобранное значение поля <c>dns:</c> в правиле (<c>direct</c>, <c>tunnel</c>, <c>router</c>, <c>direct:&lt;ip&gt;</c>).</param>
 /// <param name="DnsLabel">Понятное имя подобранного DNS-резолвера для сообщения человеку.</param>
+/// <param name="DebugLines">Дополнительные отладочные строки (подробности проб DNS и т. п.) для <c>site-fix.log</c>.</param>
 public sealed record SiteFixResult(
     string? Host,
     IReadOnlyList<SiteFixStep> Steps,
@@ -51,7 +53,8 @@ public sealed record SiteFixResult(
     IReadOnlyDictionary<string, string>? PinHosts = null,
     PageResourcesReport? Resources = null,
     string? Dns = null,
-    string? DnsLabel = null)
+    string? DnsLabel = null,
+    IReadOnlyList<string>? DebugLines = null)
 {
     /// <summary>Чем кончилось — хвост строки журнала.</summary>
     public string Outcome() =>
@@ -140,9 +143,10 @@ public static class SiteFixer
         IProgress<SiteFixStep>? stepDone = null,
         bool checkResources = true)
     {
+        var sw = Stopwatch.StartNew();
         var result = await RunAsync(input, write: true, recipes: true, progress, cancellationToken, stepDone, checkResources: checkResources)
             .ConfigureAwait(false);
-        AppendLog("fix", result);
+        AppendLog("fix", result, sw.ElapsedMilliseconds);
         return result;
     }
 
@@ -150,7 +154,7 @@ public static class SiteFixer
     /// Скачивает главную страницу <paramref name="input"/> и проверяет сторонние домены
     /// (скрипты, стили, картинки, фреймы) с учётом текущих правил маршрутизации.
     /// </summary>
-    public static Task<PageResourcesReport> ScanResourcesAsync(
+    public static async Task<PageResourcesReport> ScanResourcesAsync(
         string input,
         IProgress<string>? progress,
         CancellationToken cancellationToken,
@@ -159,9 +163,9 @@ public static class SiteFixer
         var host = HostOf(input);
         if (host is null)
         {
-            return Task.FromResult(new PageResourcesReport(
+            return new PageResourcesReport(
                 input.Trim(), input.Trim(), [], 0, 0,
-                "Не понял адрес. Укажите имя сайта, например example.com."));
+                "Не понял адрес. Укажите имя сайта, например example.com.");
         }
 
         Func<string, bool>? throughTunnel = null;
@@ -180,7 +184,11 @@ public static class SiteFixer
             // просто без отметки ExpectedTunnel.
         }
 
-        return PageResources.ScanAsync(host, throughTunnel, progress, cancellationToken, limit);
+        var sw = Stopwatch.StartNew();
+        var report = await PageResources.ScanAsync(host, throughTunnel, progress, cancellationToken, limit)
+            .ConfigureAwait(false);
+        AppendResourceScanLog(host, report, sw.ElapsedMilliseconds);
+        return report;
     }
 
     /// <summary>
@@ -206,9 +214,10 @@ public static class SiteFixer
         IProgress<SiteFixStep>? stepDone = null,
         string? list = null)
     {
+        var sw = Stopwatch.StartNew();
         var result = await RunAsync(host, write: false, recipes, progress, cancellationToken, stepDone, list)
             .ConfigureAwait(false);
-        AppendLog("pick", result);
+        AppendLog("pick", result, sw.ElapsedMilliseconds);
         return result;
     }
 
@@ -223,15 +232,17 @@ public static class SiteFixer
         CancellationToken cancellationToken,
         IProgress<SiteFixStep>? stepDone = null)
     {
+        var sw = Stopwatch.StartNew();
         var result = await RunDesyncRecipePickAsync(input, progress, cancellationToken, stepDone)
             .ConfigureAwait(false);
-        AppendLog("pick-recipe", result);
+        AppendLog("pick-recipe", result, sw.ElapsedMilliseconds);
         return result;
     }
 
-    private static void AppendLog(string kind, SiteFixResult result)
+    private static void AppendLog(string kind, SiteFixResult result, long? elapsedMs = null, string? fallbackHost = null)
     {
-        if (string.IsNullOrWhiteSpace(result.Host))
+        var target = !string.IsNullOrWhiteSpace(result.Host) ? result.Host : fallbackHost;
+        if (string.IsNullOrWhiteSpace(target))
             return;
 
         try
@@ -240,18 +251,62 @@ public static class SiteFixer
             {
                 using var log = new RollingLog(LogPath, maxBytes: 512 * 1024, generations: 2);
                 var stamp = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss");
-                log.AppendLine($"{stamp} [{kind}] {result.Host}{result.Outcome()}"
+                log.AppendLine($"{stamp} [{kind}] {target}{result.Outcome()}"
                     + (result.Found is { } found && result.Applied is null ? $" (найдено: {found})" : string.Empty)
                     + (result.Recipe is not null ? $", рецепт: {result.Recipe}" : string.Empty)
                     + (result.Dns is not null ? $", dns: {result.Dns}" : string.Empty)
                     + (result.PinSource is not null ? $", пин: {result.PinSource}" : string.Empty)
-                    + (result.NeedsRestart ? ", нужен перезапуск" : string.Empty));
+                    + (result.NeedsRestart ? ", нужен перезапуск" : string.Empty)
+                    + (elapsedMs is { } ms ? $" ({ms} мс)" : string.Empty));
 
                 foreach (var step in result.Steps)
                     log.AppendLine($"  {(step.Works ? "[ок]" : "[нет]")} {step.Path}: {step.Detail}");
 
+                if (result.DebugLines is { Count: > 0 })
+                {
+                    foreach (var line in result.DebugLines)
+                        log.AppendLine("  [отладка] " + line);
+                }
+
+                if (result.Resources is { Items.Count: > 0 } res)
+                {
+                    foreach (var broken in res.Broken)
+                    {
+                        log.AppendLine($"  [ресурс] {broken.Host} ({broken.Report.Kind}): {Said(broken.Report)}"
+                            + (broken.Report.ExpectedTunnel ? " [через VPN]" : string.Empty));
+                    }
+                }
+
                 if (!string.IsNullOrWhiteSpace(result.Summary))
                     log.AppendLine("  итог: " + result.Summary);
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+        }
+    }
+
+    private static void AppendResourceScanLog(string host, PageResourcesReport report, long elapsedMs)
+    {
+        try
+        {
+            lock (LogGate)
+            {
+                using var log = new RollingLog(LogPath, maxBytes: 512 * 1024, generations: 2);
+                var stamp = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss");
+                if (report.PageError is { Length: > 0 } err)
+                {
+                    log.AppendLine($"{stamp} [resources] {host} → ошибка загрузки: {err} ({elapsedMs} мс)");
+                    return;
+                }
+
+                var broken = report.Broken;
+                log.AppendLine($"{stamp} [resources] {host} → проверено {report.Items.Count}, проблемных {broken.Count}, пропущено трекеров {report.SkippedTrackers} ({elapsedMs} мс)");
+                foreach (var item in broken)
+                {
+                    log.AppendLine($"  [нет] {item.Host} ({item.Report.Kind}): {Said(item.Report)}"
+                        + (item.Report.ExpectedTunnel ? " [через VPN]" : string.Empty));
+                }
             }
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
@@ -279,6 +334,17 @@ public static class SiteFixer
         IProgress<string>? progress,
         CancellationToken cancellationToken,
         IProgress<SiteFixStep>? stepDone = null)
+    {
+        var sw = Stopwatch.StartNew();
+        var result = await RunPickTelegramAsync(progress, cancellationToken, stepDone).ConfigureAwait(false);
+        AppendLog("pick-tg", result, sw.ElapsedMilliseconds, fallbackHost: "telegram");
+        return result;
+    }
+
+    private static async Task<SiteFixResult> RunPickTelegramAsync(
+        IProgress<string>? progress,
+        CancellationToken cancellationToken,
+        IProgress<SiteFixStep>? stepDone)
     {
         var steps = new StepLog(stepDone);
 
@@ -483,6 +549,8 @@ public static class SiteFixer
         // Пин — правка hosts для имени, а подбор без записи (окно пути маршрута)
         // выбирает путь всему маршруту: пину там не место.
         // Проба других DNS не действует для списков адресов (ipset: recipes == false).
+        var debug = new List<string>();
+        IReadOnlyList<string>? DebugSnapshot() => debug.Count > 0 ? debug : null;
         foreach (var step in plan.Steps.Where(s => (recipes || s.Kind is not (RouteTry.Recipes or RouteTry.Dns))
             && (write || s.Kind != RouteTry.CloudflareSpare)))
         {
@@ -492,8 +560,8 @@ public static class SiteFixer
             {
                 case RouteTry.Dns:
                 {
-                    if (await TryDnsAsync(host, now, route, decision.Rule?.Recipe, settings, write, steps, progress, cancellationToken) is { } dnsResult)
-                        return dnsResult;
+                    if (await TryDnsAsync(host, now, route, decision.Rule?.Recipe, settings, write, steps, debug, progress, cancellationToken) is { } dnsResult)
+                        return dnsResult with { DebugLines = DebugSnapshot() };
                     break;
                 }
 
@@ -512,7 +580,7 @@ public static class SiteFixer
                     if (!write)
                     {
                         return new(host, steps, null, false, $"{host} открывается напрямую, а десинк ему мешал.",
-                            Found: RoutingMode.Direct);
+                            Found: RoutingMode.Direct, DebugLines: DebugSnapshot());
                     }
 
                     Save(host, RoutingMode.Direct);
@@ -520,7 +588,7 @@ public static class SiteFixer
                     return new(host, steps, RoutingMode.Direct, false,
                         $"{host} открывается напрямую, а десинк ему мешал. Записал маршрут «напрямую» "
                         + $"для {RuleValue(host)} — действует уже сейчас, перезапуск не нужен.",
-                        Found: RoutingMode.Direct);
+                        Found: RoutingMode.Direct, DebugLines: DebugSnapshot());
                 }
 
                 case RouteTry.Preset or RouteTry.Recipes:
@@ -533,7 +601,7 @@ public static class SiteFixer
                     var title = desync.Id is null ? null : desync.Title;
 
                     if (!write)
-                        return new(host, steps, null, true, opens, title, Found: RoutingMode.Desync, RecipeId: desync.Id);
+                        return new(host, steps, null, true, opens, title, Found: RoutingMode.Desync, RecipeId: desync.Id, DebugLines: DebugSnapshot());
 
                     Save(host, RoutingMode.Desync, desync.Id);
 
@@ -541,7 +609,7 @@ public static class SiteFixer
                         opens + " Записал маршрут «десинк»"
                         + (desync.Id is null ? string.Empty : $" с этим рецептом")
                         + $" для {RuleValue(host)} — заработает после перезапуска движков.",
-                        title, Found: RoutingMode.Desync, RecipeId: desync.Id);
+                        title, Found: RoutingMode.Desync, RecipeId: desync.Id, DebugLines: DebugSnapshot());
                 }
 
                 case RouteTry.CloudflareSpare:
@@ -559,7 +627,7 @@ public static class SiteFixer
                         $"{host} на Cloudflare режут по адресу {now.Answered ?? "сайта"}, а на запасном адресе "
                         + $"Cloudflare {spare} он открывается. Прибил {host} к {spare} в hosts — с десинком, "
                         + "действует уже сейчас. Снять — на вкладке «Файл hosts».",
-                        Pinned: spare);
+                        Pinned: spare, DebugLines: DebugSnapshot());
                 }
 
                 case RouteTry.ServicePin when solution is not null:
@@ -569,7 +637,7 @@ public static class SiteFixer
 
                     return new(host, steps, null, true,
                         $"{at.Name} открывается на адресе самого сервиса {at.Address} (пин «{solution.Name}», десинк поверх).",
-                        Found: RoutingMode.Desync, Special: RouteSpecial.ServicePin, PinSource: solution.Id);
+                        Found: RoutingMode.Desync, Special: RouteSpecial.ServicePin, PinSource: solution.Id, DebugLines: DebugSnapshot());
                 }
 
                 case RouteTry.RelayPin:
@@ -583,7 +651,7 @@ public static class SiteFixer
                     if (!write)
                     {
                         return new(host, steps, null, false, opens + $" Прибить имён: {hosts.Count}.",
-                            Found: RoutingMode.Direct, Special: RouteSpecial.RelayPin, PinSource: relay.Name, PinHosts: hosts);
+                            Found: RoutingMode.Direct, Special: RouteSpecial.RelayPin, PinSource: relay.Name, PinHosts: hosts, DebugLines: DebugSnapshot());
                     }
 
                     if (SaveRelay(host, relay.Name, hosts) is { } failed)
@@ -602,7 +670,7 @@ public static class SiteFixer
                     return new(host, steps, RoutingMode.Direct, needsRestart,
                         opens + $" Прибил {string.Join(", ", hosts.Keys)} к {relay.Address} в hosts и записал маршрут "
                         + $"«пин посредника» для {RuleValue(host)} — {timing}",
-                        Found: RoutingMode.Direct, Special: RouteSpecial.RelayPin, PinSource: relay.Name, PinHosts: hosts);
+                        Found: RoutingMode.Direct, Special: RouteSpecial.RelayPin, PinSource: relay.Name, PinHosts: hosts, DebugLines: DebugSnapshot());
                 }
 
                 case RouteTry.Vpn:
@@ -616,11 +684,11 @@ public static class SiteFixer
                         break;
 
                     if (!write)
-                        return new(host, steps, null, true, $"{host} открывается через VPN.", Found: RoutingMode.Proxy);
+                        return new(host, steps, null, true, $"{host} открывается через VPN.", Found: RoutingMode.Proxy, DebugLines: DebugSnapshot());
 
                     Save(host, RoutingMode.Proxy);
 
-                    return new(host, steps, RoutingMode.Proxy, true, ViaVpnSummary(host, steps), Found: RoutingMode.Proxy);
+                    return new(host, steps, RoutingMode.Proxy, true, ViaVpnSummary(host, steps), Found: RoutingMode.Proxy, DebugLines: DebugSnapshot());
                 }
             }
         }
@@ -631,7 +699,8 @@ public static class SiteFixer
 
         return new(host, steps, null, false,
             $"{host} не открылся ни одним путём ({tried}). Маршрут не менял. {advice}",
-            Advice: advice);
+            Advice: advice,
+            DebugLines: debug.Count > 0 ? debug : null);
     }
 
     /// <summary>Опробованные шаги — и каждый новый сразу наружу (<c>stepDone</c>).</summary>
@@ -1408,6 +1477,7 @@ public static class SiteFixer
         AppSettings settings,
         bool write,
         StepLog steps,
+        List<string> debug,
         IProgress<string>? progress,
         CancellationToken cancellationToken)
     {
@@ -1464,6 +1534,9 @@ public static class SiteFixer
 
         var outcome = await DnsRouteProbe.ProbeAsync(host, now.Kind, dead, settings, route, routerIp, cancellationToken)
             .ConfigureAwait(false);
+
+        if (outcome.Details is { Count: > 0 })
+            debug.AddRange(outcome.Details);
 
         if (outcome.Match is not { } match)
         {

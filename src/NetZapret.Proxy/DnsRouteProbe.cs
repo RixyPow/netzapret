@@ -36,10 +36,12 @@ public sealed record DnsProbeMatch(
 /// <param name="Match">Первый резолвер, чей новый адрес прошёл полную проверку; <c>null</c> — ни один не открыл.</param>
 /// <param name="CandidatesQueried">Сколько резолверов опросили.</param>
 /// <param name="NewAddressesTried">Сколько новых уникальных IP проверили полным соединением.</param>
+/// <param name="Details">Диагностические строки по каждому кандидату и проверенному IP (для <c>site-fix.log</c>).</param>
 public sealed record DnsProbeOutcome(
     DnsProbeMatch? Match,
     int CandidatesQueried,
-    int NewAddressesTried);
+    int NewAddressesTried,
+    IReadOnlyList<string>? Details = null);
 
 /// <summary>
 /// Подбор рабочего DNS-резолвера для конкретного домена (для автоподбора <c>SiteFixer</c>).
@@ -259,21 +261,22 @@ public static class DnsRouteProbe
     {
         var (primary, extended) = BuildCandidates(settings, route, kind, routerAddress);
         if (primary.Count == 0 && extended.Count == 0)
-            return new(null, 0, 0);
+            return new(null, 0, 0, ["dns-проба: нет кандидатов (текущий резолвер уже покрывает список)"]);
 
         var dead = new HashSet<string>(deadAddresses.Where(a => !string.IsNullOrWhiteSpace(a)), StringComparer.OrdinalIgnoreCase);
         var checkedIps = new Dictionary<string, TargetReport>(StringComparer.OrdinalIgnoreCase);
+        var details = new List<string>();
         int? nic = DnsSurvey.PhysicalInterface();
 
-        var first = await ProbeWaveAsync(host, primary, dead, checkedIps, nic, cancellationToken).ConfigureAwait(false);
+        var first = await ProbeWaveAsync(host, primary, dead, checkedIps, nic, details, wave: 1, cancellationToken).ConfigureAwait(false);
         if (first is not null)
-            return new(first, primary.Count, checkedIps.Count);
+            return new(first, primary.Count, checkedIps.Count, details);
 
         if (extended.Count == 0)
-            return new(null, primary.Count, checkedIps.Count);
+            return new(null, primary.Count, checkedIps.Count, details);
 
-        var second = await ProbeWaveAsync(host, extended, dead, checkedIps, nic, cancellationToken).ConfigureAwait(false);
-        return new(second, primary.Count + extended.Count, checkedIps.Count);
+        var second = await ProbeWaveAsync(host, extended, dead, checkedIps, nic, details, wave: 2, cancellationToken).ConfigureAwait(false);
+        return new(second, primary.Count + extended.Count, checkedIps.Count, details);
     }
 
     private static async Task<DnsProbeMatch?> ProbeWaveAsync(
@@ -282,6 +285,8 @@ public static class DnsRouteProbe
         HashSet<string> dead,
         Dictionary<string, TargetReport> checkedIps,
         int? nic,
+        List<string> details,
+        int wave,
         CancellationToken cancellationToken)
     {
         if (candidates.Count == 0)
@@ -295,37 +300,77 @@ public static class DnsRouteProbe
         for (int i = 0; i < candidates.Count; i++)
         {
             var candidate = candidates[i];
-            foreach (var addr in answers[i])
+            var ips = answers[i];
+            if (ips.Count == 0)
+            {
+                details.Add($"dns-проба (волна {wave}) {candidate.Label} [{candidate.RuleDns}]: нет ответа / пусто");
+                continue;
+            }
+
+            var notes = new List<string>();
+            DnsProbeMatch? matched = null;
+
+            foreach (var addr in ips)
             {
                 cancellationToken.ThrowIfCancellationRequested();
 
                 if (dead.Contains(addr))
+                {
+                    notes.Add($"{addr} (как прежде)");
                     continue;
+                }
 
                 if (!IPAddress.TryParse(addr, out var ip) || ip.AddressFamily != AddressFamily.InterNetwork)
                     continue;
 
-                if (TunnelHealth.IsFakeIp(ip) || DnsSpoof.IsSinkhole(ip))
+                if (TunnelHealth.IsFakeIp(ip))
+                {
+                    notes.Add($"{addr} (fakeip)");
                     continue;
+                }
+
+                if (DnsSpoof.IsSinkhole(ip))
+                {
+                    notes.Add($"{addr} (заглушка)");
+                    continue;
+                }
 
                 // Частные адреса (192.168.x.x / 10.x.x.x) имеют смысл только от локального роутера.
                 if (!candidate.IsRouter && DnsSpoof.IsPrivate(ip))
+                {
+                    notes.Add($"{addr} (частный IP)");
                     continue;
+                }
 
                 if (!checkedIps.TryGetValue(addr, out var report))
                 {
                     if (checksThisWave >= MaxIpChecksPerWave)
+                    {
+                        notes.Add($"{addr} (лимит волны)");
                         continue;
+                    }
 
                     checksThisWave++;
                     report = await BlockCheck.CheckAtAsync(host, ip, cancellationToken).ConfigureAwait(false);
                     checkedIps[addr] = report;
                 }
 
+                bool ok = report.Kind == BlockKind.None && !report.BehindBotWall;
+                notes.Add(ok
+                    ? $"{addr} (ОТКРЫЛ: {report.Describe()})"
+                    : $"{addr} ({report.Kind}: {report.Describe()})");
+
                 // Засчитываем только чистое открытие: без 403/гео-отказа, без заморозки и без стены робота.
-                if (report.Kind == BlockKind.None && !report.BehindBotWall)
-                    return new DnsProbeMatch(candidate.RuleDns, candidate.Label, addr, report);
+                if (ok)
+                {
+                    matched = new DnsProbeMatch(candidate.RuleDns, candidate.Label, addr, report);
+                    break;
+                }
             }
+
+            details.Add($"dns-проба (волна {wave}) {candidate.Label} [{candidate.RuleDns}] → {string.Join(", ", notes.Take(4))}");
+            if (matched is not null)
+                return matched;
         }
 
         return null;

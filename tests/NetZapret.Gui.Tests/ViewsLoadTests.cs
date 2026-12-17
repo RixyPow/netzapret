@@ -71,8 +71,34 @@ public sealed class ViewsLoadTests
         {
             var window = new LogWindow();
             Assert.NotNull(window.Log);
+            Assert.Equal(13, window.Log.Source.Items.Count);
             window.Close();
         });
+    }
+
+    [Fact]
+    public void LogView_maps_all_sources_and_matches_russian_and_english_error_lines()
+    {
+        Assert.EndsWith("sing-box.log", LogView.SourcePath(0));
+        Assert.EndsWith("winws2.log", LogView.SourcePath(1));
+        Assert.EndsWith("supervisor.log", LogView.SourcePath(2));
+        Assert.EndsWith("gui.log", LogView.SourcePath(3));
+        Assert.EndsWith("site-fix.log", LogView.SourcePath(4));
+        Assert.Null(LogView.SourcePath(5)); // виртуальная живая сводка DNS
+        Assert.EndsWith("winws2-optimizer.txt", LogView.SourcePath(6));
+        Assert.EndsWith("pin-refresh.log", LogView.SourcePath(7));
+        Assert.EndsWith("youtube-tune.log", LogView.SourcePath(8));
+        Assert.EndsWith("discord-tune.log", LogView.SourcePath(9));
+        Assert.EndsWith("tg-ws-proxy.log", LogView.SourcePath(10));
+        Assert.EndsWith("dnscrypt-proxy.log", LogView.SourcePath(11));
+        Assert.EndsWith("update.log", LogView.SourcePath(12));
+
+        Assert.True(LogView.IsErrorLine("ERROR dial tcp failed"));
+        Assert.True(LogView.IsErrorLine("[12:00:00] DNS: ошибка чтения конфига"));
+        Assert.True(LogView.IsErrorLine("  [нет] другой DNS: проверено 2 — ни один не открыл"));
+        Assert.True(LogView.IsErrorLine("Предупреждение: пресет ссылается на 1 отсутствующий файл"));
+        Assert.True(LogView.IsErrorLine("код ошибки: NZ-FW-BLOCKED"));
+        Assert.False(LogView.IsErrorLine("[12:00:00] DNS: Split-DNS; singbox.json 42.1 КБ за 12 мс"));
     }
 
     [Fact]

@@ -256,10 +256,14 @@ internal static class SupervisorHost
 
         public static DnsGuardKeeper? TryStart(Options options, IReadOnlyList<string>? extraAllowedApps = null)
         {
-            if (options.NoProxy)
-                return null;
-
             var settings = AppSettings.Load(AppSettings.DefaultPath);
+            if (options.NoProxy)
+            {
+                if (settings.DnsLeakGuard)
+                    Console.WriteLine("Защита DNS: в режиме «Десинк» без DNS-движка не включается (порт 53 остаётся у Windows).");
+                return null;
+            }
+
             if (!settings.DnsLeakGuard || settings.KillSwitchActive)
                 return null;
 

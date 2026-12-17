@@ -33,12 +33,21 @@
                     <ToggleButton x:Name="LogsSwitch" Style="{StaticResource Switch}" Click="OnLogsSwitch" VerticalAlignment="Center" />
                 </StackPanel>
 
-                <ComboBox x:Name="Source" Width="176" SelectedIndex="0"
+                <ComboBox x:Name="Source" Width="220" SelectedIndex="0"
                           SelectionChanged="OnSource" Margin="0,0,8,0">
                     <ComboBoxItem Content="sing-box" />
                     <ComboBoxItem Content="winws2" />
                     <ComboBoxItem Content="Супервизор" />
                     <ComboBoxItem Content="Окно" />
+                    <ComboBoxItem Content="Автоподбор (site-fix)" />
+                    <ComboBoxItem Content="Сводка DNS (Split-DNS)" />
+                    <ComboBoxItem Content="Оптимизация winws2" />
+                    <ComboBoxItem Content="Автозамена пинов" />
+                    <ComboBoxItem Content="Автонастройка YouTube" />
+                    <ComboBoxItem Content="Автонастройка Discord" />
+                    <ComboBoxItem Content="TG Proxy" />
+                    <ComboBoxItem Content="DNSCrypt" />
+                    <ComboBoxItem Content="Обновления" />
                 </ComboBox>
 
                 <Button x:Name="ErrorsButton" Style="{StaticResource Ghost}"

@@ -740,6 +740,134 @@ public sealed class SupportReportTests : IDisposable
         Assert.Contains("Оптимизация winws2 (последний запуск): включена (44 мс); профили 84 → 61", summary);
     }
 
+    [Fact]
+    public void DnsDebugReport_includes_split_dns_per_rule_dns_rule_set_doh_and_redacts_secrets()
+    {
+        var settings = new Core.AppSettings
+        {
+            Mode = Core.Rules.OperatingMode.Selective,
+            DnsMode = Core.DnsMode.Split,
+            DirectDnsServer = "77.88.8.8",
+            TunnelDnsServer = "1.1.1.1",
+            DesyncDnsVia = Core.DesyncDnsRoute.Direct,
+            AutoDesyncDirectDoh = true,
+            AllowPlaintextTcpFallback = false,
+            SubscriptionUrl = Subscription,
+        };
+        settings.Save(Path.Combine(_root, "config", "netzapret.json"));
+
+        var userRules = Core.Rules.UserRulesFile.Load(Path.Combine(_root, "config", "rules.user.yaml"));
+        userRules.Set(Core.Rules.MatchKind.Domain, "*.tmdb.org", Core.Rules.RoutingMode.Direct, dns: "direct:1.1.1.1");
+        userRules.Save();
+
+        var bigDomains = Enumerable.Range(1, 270).Select(i => $"site-{i}.example.test").ToList();
+        var bigRule = new Core.Rules.RoutingRule
+        {
+            Match = Core.Rules.MatchKind.HostList,
+            Value = "big-list.txt",
+            Mode = Core.Rules.RoutingMode.Direct,
+        };
+        bigRule.LoadHostList(bigDomains);
+
+        var ruleSet = new Core.Rules.RuleSet
+        {
+            Operating = Core.Rules.OperatingMode.ProxyAll,
+            DefaultMode = Core.Rules.RoutingMode.Proxy,
+            Rules =
+            [
+                new Core.Rules.RoutingRule
+                {
+                    Match = Core.Rules.MatchKind.Process,
+                    Value = "qBittorrent.exe",
+                    Mode = Core.Rules.RoutingMode.Direct,
+                },
+                new Core.Rules.RoutingRule
+                {
+                    Match = Core.Rules.MatchKind.Process,
+                    Value = "Discord.exe",
+                    Mode = Core.Rules.RoutingMode.Proxy,
+                },
+                new Core.Rules.RoutingRule
+                {
+                    Match = Core.Rules.MatchKind.Domain,
+                    Value = "*.tmdb.org",
+                    Mode = Core.Rules.RoutingMode.Direct,
+                    Dns = "direct:1.1.1.1",
+                },
+                bigRule,
+            ],
+        };
+
+        var server = new Subscriptions.ProxyServer
+        {
+            Tag = "de-1",
+            Protocol = Subscriptions.ProxyProtocol.Vless,
+            Host = "203.0.113.9",
+            Port = 443,
+            Credential = Uuid,
+        };
+
+        var compiled = new SingBoxConfigCompiler().Compile(ruleSet, [server], new SingBoxOptions
+        {
+            Scope = TunnelScope.Everything,
+            DnsMode = Core.DnsMode.Split,
+            DirectDnsServer = "1.1.1.1",
+            DirectDnsServerName = "cloudflare-dns.com",
+            DirectDnsServerPath = "/secret-nextdns-token-xyz",
+            TunnelDnsServer = "8.8.4.4",
+            TunnelDnsServerName = "dns.google",
+            TunnelDnsServerPath = "/dns-query",
+            DnsSpare = DnsSpare.For("1.1.1.1"),
+            Keys = EngineKeys.Generate(),
+            HandleLocalZones = true,
+        });
+
+        File.WriteAllText(Path.Combine(_root, "runtime", "singbox.json"), compiled.Json);
+        File.WriteAllText(Path.Combine(_root, "runtime", "desync-doh.txt"), "# auto\ncloudflare-dns.com\n");
+        File.WriteAllText(Path.Combine(_root, "runtime", "winws2-args.txt"), "--name=NetZapret: прямой DoH --hostlist=runtime/desync-doh.txt\n");
+
+        var result = SupportReport.Create("1.13.0 (1)", root: _root);
+        using var archive = ZipFile.OpenRead(result.Path);
+
+        var dnsEntry = archive.GetEntry("dns.txt");
+        Assert.NotNull(dnsEntry);
+        using var dnsReader = new StreamReader(dnsEntry.Open(), Encoding.UTF8);
+        var dnsText = dnsReader.ReadToEnd();
+
+        Assert.Contains("раздельный (Split-DNS)", dnsText);
+        Assert.Contains("dns-direct", dnsText);
+        Assert.Contains("dns-tunnel", dnsText);
+        Assert.Contains("dns-profile-", dnsText);
+        Assert.Contains("*.tmdb.org", dnsText);
+        Assert.Contains("direct:1.1.1.1", dnsText);
+        Assert.Contains("Открытый remote-tcp в конфиге: нет", dnsText);
+        Assert.Contains("Профиль «прямой DoH» в winws2-args.txt: да", dnsText);
+        Assert.Contains("cloudflare-dns.com", dnsText);
+        Assert.Contains("Наборы route.rule_set", dnsText);
+        Assert.Contains("path=/<скрыт>", dnsText);
+
+        // Секреты, личный путь DoH и ключи серверов не должны протекать ни в dns.txt, ни в архив целиком.
+        Assert.DoesNotContain("secret-nextdns-token-xyz", dnsText, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain(Uuid, dnsText, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain(Subscription, dnsText, StringComparison.OrdinalIgnoreCase);
+
+        using var summaryReader = new StreamReader(archive.GetEntry("summary.txt")!.Open(), Encoding.UTF8);
+        var summary = summaryReader.ReadToEnd();
+        Assert.Contains("КБ)", summary);
+        Assert.Contains("rule_set", summary);
+        Assert.Contains("Процессы мимо TUN (direct): qBittorrent.exe", summary);
+        Assert.Contains("Процессы через VPN: Discord.exe", summary);
+    }
+
+    [Theory]
+    [InlineData("(?i)(^|[/\\\\])Discord\\.exe$", "Discord.exe")]
+    [InlineData("(?i)(^|[/\\\\])Diablo IV\\.exe$", "Diablo IV.exe")]
+    [InlineData("(?i)^C:[/\\\\]Games[/\\\\]App\\.exe$", @"C:\Games\App.exe")]
+    public void ExtractProcessLabel_decodes_go_re2_process_path_regex(string regex, string expected)
+    {
+        Assert.Equal(expected, DnsDebugReport.ExtractProcessLabel(regex));
+    }
+
     private static string ReadAll(string zip)
     {
         using var archive = ZipFile.OpenRead(zip);

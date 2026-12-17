@@ -61,40 +61,73 @@ public partial class LogView : UserControl
         }
     }
 
-    private static string Path(int source) => source switch
+    private const int DnsDebugSourceIndex = 5;
+
+    internal static string? SourcePath(int source) => source switch
     {
         0 => System.IO.Path.Combine("runtime", "sing-box.log"),
         1 => System.IO.Path.Combine("runtime", "winws2.log"),
         2 => System.IO.Path.Combine("runtime", "supervisor.log"),
-        _ => System.IO.Path.Combine("logs", "gui.log"),
+        3 => System.IO.Path.Combine("logs", "gui.log"),
+        4 => NetZapret.Supervisor.SiteFixer.LogPath,
+        DnsDebugSourceIndex => null,
+        6 => NetZapret.Zapret.WinwsOptimizer.DefaultReportPath,
+        7 => NetZapret.Proxy.PinRefresh.LogPath,
+        8 => NetZapret.Supervisor.YoutubeTuneLog.DefaultPath,
+        9 => NetZapret.Supervisor.DiscordTuneLog.DefaultPath,
+        10 => System.IO.Path.Combine("runtime", "tg-ws-proxy.log"),
+        11 => System.IO.Path.Combine("runtime", "dnscrypt-proxy.log"),
+        _ => Core.Updates.UpdateInstaller.LogFile,
     };
+
+    /// <summary>Выделяет строки ошибок и предупреждений как в англоязычных логах движков, так и в русских журналах NetZapret.</summary>
+    internal static bool IsErrorLine(string line) =>
+        line.Contains("ERROR", StringComparison.OrdinalIgnoreCase)
+        || line.Contains("FATAL", StringComparison.OrdinalIgnoreCase)
+        || line.Contains("WARN", StringComparison.OrdinalIgnoreCase)
+        || line.Contains("ошибк", StringComparison.OrdinalIgnoreCase)
+        || line.Contains("сбой", StringComparison.OrdinalIgnoreCase)
+        || line.Contains("Предупреждение", StringComparison.OrdinalIgnoreCase)
+        || line.Contains("[нет]", StringComparison.OrdinalIgnoreCase)
+        || line.Contains("NZ-", StringComparison.Ordinal);
 
     private async void Reload()
     {
         int gen = ++_reloadGen;
-        var path = Path(Source.SelectedIndex);
+        int sourceIndex = Source.SelectedIndex;
+        var path = SourcePath(sourceIndex);
         bool errorsOnly = _errorsOnly;
 
         try
         {
-            var result = await Task.Run<(bool Exists, string Content, int Lines, double SizeKb)>(() =>
+            var result = await Task.Run<(bool Exists, string Content, int Lines, double SizeKb, bool ScrollEnd, string? CustomStatus)>(() =>
             {
-                if (!File.Exists(path))
-                    return (false, string.Empty, 0, 0);
+                if (sourceIndex == DnsDebugSourceIndex)
+                {
+                    var settings = Core.AppSettings.Load(Core.AppSettings.DefaultPath);
+                    var state = NetZapret.Supervisor.SupervisorState.Load(NetZapret.Supervisor.SupervisorState.DefaultPath);
+                    var report = NetZapret.Supervisor.DnsDebugReport.Build(settings, state, root: null, singBoxJson: null, machine: true);
+                    var rawLines = report.Replace("\r", string.Empty).Split('\n');
+                    IEnumerable<string> filtered = errorsOnly ? rawLines.Where(IsErrorLine) : rawLines;
+                    var shownLines = filtered.ToList();
+                    var kb = System.Text.Encoding.UTF8.GetByteCount(report) / 1024.0;
+                    var statusText = $"Живая сводка DNS (Split-DNS, без секретов) — {shownLines.Count} строк"
+                        + (errorsOnly ? " с предупреждениями." : ".");
+                    return (true, string.Join('\n', shownLines), shownLines.Count, kb, false, statusText);
+                }
+
+                if (string.IsNullOrWhiteSpace(path) || !File.Exists(path))
+                    return (false, string.Empty, 0, 0, true, null);
 
                 var raw = ReadTail(path, Tail);
                 var lines = raw.Select(Strip);
 
                 if (errorsOnly)
-                {
-                    lines = lines.Where(l => l.Contains("ERROR", StringComparison.OrdinalIgnoreCase)
-                        || l.Contains("FATAL", StringComparison.OrdinalIgnoreCase)
-                        || l.Contains("WARN", StringComparison.OrdinalIgnoreCase));
-                }
+                    lines = lines.Where(IsErrorLine);
 
                 var shown = lines.ToList();
                 var size = new FileInfo(path).Length / 1024.0;
-                return (true, string.Join('\n', shown), shown.Count, size);
+                return (true, string.Join('\n', shown), shown.Count, size, true, null);
             });
 
             if (gen != _reloadGen || !IsLoaded)
@@ -103,16 +136,19 @@ public partial class LogView : UserControl
             if (!result.Exists)
             {
                 Text.Text = string.Empty;
-                Status.Text = $"Журнала нет: {path}. Он появится, когда движок запустится.";
+                Status.Text = $"Журнала нет: {path}. Он появится после соответствующего запуска или проверки.";
                 return;
             }
 
             Text.Text = result.Content;
-            Status.Text = $"{path} — {result.SizeKb:N0} КБ, показаны последние {result.Lines} строк"
-                + (errorsOnly ? " с ошибками." : ".");
+            Status.Text = result.CustomStatus
+                ?? $"{path} — {result.SizeKb:N0} КБ, показаны последние {result.Lines} строк"
+                    + (errorsOnly ? " с ошибками." : ".");
 
-            // Вниз, к свежему: журнал читают ради последнего, а не первого.
-            Text.ScrollToEnd();
+            if (result.ScrollEnd)
+                Text.ScrollToEnd();
+            else
+                Text.ScrollToHome();
         }
         catch (Exception ex)
         {

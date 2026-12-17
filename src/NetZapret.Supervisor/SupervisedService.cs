@@ -832,6 +832,7 @@ public sealed class SingBoxService : SupervisedService
 
     private long _resumeGraceUntilTicks;
     private bool _resumeNeedsVerify;
+    private bool _resumeDnsSuppressNoted;
     private int _dnsAllFailStreak;
     private int _dnsDownRecheckTicks;
 
@@ -853,6 +854,7 @@ public sealed class SingBoxService : SupervisedService
             ? TickCount64() + (long)ResumeGrace.TotalMilliseconds
             : 0;
         _resumeNeedsVerify = true;
+        _resumeDnsSuppressNoted = false;
         _dnsAllFailStreak = 0;
         _dnsDownRecheckTicks = 0;
         _directDnsAnswers = 0;
@@ -943,6 +945,15 @@ public sealed class SingBoxService : SupervisedService
 
         // Переключатель пути есть только у «авто» с выходом и селектором dns-path; в Split-DNS его нет.
         var upstream = _directDns ??= DnsUpstream.FromConfig(_configPath);
+        if (upstream is not null)
+        {
+            var kind = upstream.TunnelFallback ? "Split-DNS" : (_dnsViaAuto ? "авто" : "прямой");
+            Note($"DNS-сторож ({kind}): основной {DnsSpare.Describe(upstream.Server)}, "
+                + $"резерв {(upstream.Spare is { } sp ? DnsSpare.Describe(sp.Server) : "нет")}, "
+                + $"TCP/53={(upstream.TcpFallback ? "да" : "нет")}, "
+                + $"откат в туннель={(CanFallbackDnsToTunnel ? "да" : "нет")}.");
+        }
+
         bool hasDnsPath = _dnsViaAuto && (upstream is null || upstream.HasDnsPath);
 
         if (hasDnsPath && await api.SelectedAsync(SingBoxOptions.DnsPathTag, cancellationToken) is { } path
@@ -1098,10 +1109,21 @@ public sealed class SingBoxService : SupervisedService
             // Не объявляем DnsDown с первого промаха и во время окна восстановления после сна:
             // перепроверим на следующем тике (через 5 с) и зафиксируем отказ на втором подряд.
             if (!NetworkUp() || InResumeGrace)
+            {
+                if (InResumeGrace && !_resumeDnsSuppressNoted)
+                {
+                    _resumeDnsSuppressNoted = true;
+                    Note("DNS: все прямые ступени молчат в окне пробуждения после сна — DnsDown пока отложен.");
+                }
+
                 return false;
+            }
 
             if (++_dnsAllFailStreak < 2)
+            {
+                Note("DNS: первый промах всех прямых ступеней — перепроверю через 5 с перед переключением.");
                 return false;
+            }
 
             _dnsBlockedByFirewall = primaryBlocked || spareBlocked;
             _lastPrimaryDnsFailure = primaryFailure;
@@ -1113,6 +1135,7 @@ public sealed class SingBoxService : SupervisedService
         }
 
         _dnsAllFailStreak = 0;
+        _resumeDnsSuppressNoted = false;
         _dnsBlockedByFirewall = false;
         _lastPrimaryDnsFailure = null;
         _lastSpareDnsFailure = null;
@@ -1251,8 +1274,12 @@ public sealed class SingBoxService : SupervisedService
             // Переключателя пути нет без «авто» — но тогда и в туннель не уходим.
             if (pathChanges)
             {
-                if (!await api.SelectAsync(SingBoxOptions.DnsPathTag, viaTunnel ? SelectorGroup : "direct", cancellationToken))
+                var targetPath = viaTunnel ? SelectorGroup : "direct";
+                if (!await api.SelectAsync(SingBoxOptions.DnsPathTag, targetPath, cancellationToken))
+                {
+                    Note($"DNS: не удалось переключить селектор dns-path → {targetPath} через Clash API — повторю на следующем опросе.");
                     return;
+                }
 
                 _dnsViaTunnel = viaTunnel;
             }
@@ -1260,13 +1287,16 @@ public sealed class SingBoxService : SupervisedService
             if (modeChanges)
             {
                 if (!await api.SetModeAsync(mode, cancellationToken))
+                {
+                    Note($"DNS: не удалось переключить clash_mode → {mode} через Clash API — повторю на следующем опросе.");
                     return;
+                }
 
                 _dnsMode = mode;
             }
 
             if (step != DnsLadder.Step.None && (modeKnown || step != DnsLadder.Step.Direct))
-                Note(DnsNote(step));
+                Note(DnsNote(step, mode));
         }
 
         ShowDns(step);
@@ -1277,15 +1307,18 @@ public sealed class SingBoxService : SupervisedService
 
     private string? SpareWords => _directDns?.Spare is { } spare ? DnsSpare.Describe(spare.Server) : null;
 
-    private string DnsNote(DnsLadder.Step step)
+    private string DnsNote(DnsLadder.Step step, string? clashMode = null)
     {
-        var prefix = _dnsViaAuto ? "DNS (авто): " : "DNS: ";
+        var prefix = _directDns?.TunnelFallback == true
+            ? "DNS (Split-DNS): "
+            : _dnsViaAuto ? "DNS (авто): " : "DNS: ";
+        var modeTag = !string.IsNullOrWhiteSpace(clashMode) ? $" [clash_mode={clashMode}]" : string.Empty;
 
         if (step == DnsLadder.Step.Direct)
-            return prefix + $"резолвер {Primary} снова отвечает — имена спрашиваются у него.";
+            return prefix + $"резолвер {Primary} снова отвечает — имена спрашиваются у него{modeTag}.";
 
         var detail = FormatDnsFailureSuffix(step);
-        return prefix + DnsLadder.Notice(step, Primary, SpareWords, _dnsBlockedByFirewall) + detail + ".";
+        return prefix + DnsLadder.Notice(step, Primary, SpareWords, _dnsBlockedByFirewall) + detail + modeTag + ".";
     }
 
     private string FormatDnsFailureSuffix(DnsLadder.Step step)
