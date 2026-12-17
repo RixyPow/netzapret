@@ -400,6 +400,140 @@
     </Style>
 
     <!--
+        Единое поле поиска (SearchBox): лупа слева, автоматически появляющийся
+        крестик очистки справа и сброс ввода по Esc без закрытия диалога.
+        Padding="0" намеренно (как у PaletteField): WPF сам отдаёт Padding поля
+        внутрь PART_ContentHost, и ненулевой Padding сдвигал бы курсор правее
+        первой буквы подсказки. Внутренние отступы заданы через Margin на Grid.
+    -->
+    <Style TargetType="local:SearchBox" BasedOn="{StaticResource {x:Type TextBox}}">
+        <Setter Property="Padding" Value="0" />
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="local:SearchBox">
+                    <Border x:Name="Shape" Background="{TemplateBinding Background}"
+                            BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="1.5"
+                            CornerRadius="10">
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="Auto" />
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+
+                            <TextBlock Grid.Column="0" Text="&#xE721;"
+                                       FontFamily="{DynamicResource IconFont}" FontSize="13"
+                                       Foreground="{DynamicResource Muted}"
+                                       Margin="11,0,0,0" VerticalAlignment="Center"
+                                       IsHitTestVisible="False" />
+
+                            <Grid Grid.Column="1" Margin="6,7,4,7">
+                                <ScrollViewer x:Name="PART_ContentHost" VerticalAlignment="Center" />
+                                <TextBlock x:Name="HintText" IsHitTestVisible="False"
+                                           Padding="2,0" VerticalAlignment="Center"
+                                           Foreground="{DynamicResource Muted}"
+                                           FontSize="{TemplateBinding FontSize}"
+                                           TextTrimming="CharacterEllipsis"
+                                           Text="{TemplateBinding local:Hint.Text}"
+                                           Visibility="Collapsed" />
+                            </Grid>
+
+                            <Button x:Name="PART_ClearButton" Grid.Column="2"
+                                    Focusable="False" Cursor="Hand"
+                                    Width="24" Height="24" Margin="0,0,5,0"
+                                    VerticalAlignment="Center"
+                                    ToolTip="Очистить (Esc)"
+                                    Visibility="Visible">
+                                <Button.Template>
+                                    <ControlTemplate TargetType="Button">
+                                        <Border x:Name="Dot" Background="Transparent" CornerRadius="6">
+                                            <TextBlock x:Name="Cross" Text="&#xE711;"
+                                                       FontFamily="{DynamicResource IconFont}" FontSize="10.5"
+                                                       Foreground="{DynamicResource Muted}"
+                                                       HorizontalAlignment="Center" VerticalAlignment="Center" />
+                                        </Border>
+                                        <ControlTemplate.Triggers>
+                                            <Trigger Property="IsMouseOver" Value="True">
+                                                <Setter TargetName="Dot" Property="Background" Value="{DynamicResource Surface}" />
+                                                <Setter TargetName="Cross" Property="Foreground" Value="{DynamicResource Text}" />
+                                            </Trigger>
+                                        </ControlTemplate.Triggers>
+                                    </ControlTemplate>
+                                </Button.Template>
+                            </Button>
+                        </Grid>
+                    </Border>
+                    <ControlTemplate.Triggers>
+                        <Trigger Property="IsKeyboardFocused" Value="True">
+                            <Setter TargetName="Shape" Property="BorderBrush" Value="{DynamicResource Accent}" />
+                        </Trigger>
+                        <Trigger Property="Text" Value="">
+                            <Setter TargetName="HintText" Property="Visibility" Value="Visible" />
+                            <Setter TargetName="PART_ClearButton" Property="Visibility" Value="Collapsed" />
+                        </Trigger>
+                    </ControlTemplate.Triggers>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+    </Style>
+
+    <!--
+        Сворачиваемая категория списка (например разделы резолверов на вкладке DNS):
+        лёгкий кликабельный заголовок с шевроном без лишних рамок.
+    -->
+    <Style x:Key="GroupExpander" TargetType="Expander">
+        <Setter Property="Foreground" Value="{DynamicResource Text}" />
+        <Setter Property="Background" Value="Transparent" />
+        <Setter Property="BorderThickness" Value="0" />
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="Expander">
+                    <StackPanel>
+                        <ToggleButton x:Name="HeaderToggle" Focusable="False" Cursor="Hand"
+                                      IsChecked="{Binding IsExpanded, Mode=TwoWay, RelativeSource={RelativeSource TemplatedParent}}">
+                            <ToggleButton.Template>
+                                <ControlTemplate TargetType="ToggleButton">
+                                    <Border x:Name="HeaderBox" Background="Transparent" CornerRadius="8" Padding="2,5,6,5">
+                                        <Grid>
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="Auto" />
+                                                <ColumnDefinition Width="*" />
+                                            </Grid.ColumnDefinitions>
+                                            <TextBlock x:Name="Chevron" Grid.Column="0"
+                                                       Text="&#xE76C;"
+                                                       FontFamily="{DynamicResource IconFont}" FontSize="11"
+                                                       Foreground="{DynamicResource Muted}"
+                                                       Margin="2,1,8,0" VerticalAlignment="Center" />
+                                            <ContentPresenter Grid.Column="1" VerticalAlignment="Center"
+                                                              Content="{Binding Header, RelativeSource={RelativeSource AncestorType=Expander}}"
+                                                              ContentTemplate="{Binding HeaderTemplate, RelativeSource={RelativeSource AncestorType=Expander}}" />
+                                        </Grid>
+                                    </Border>
+                                    <ControlTemplate.Triggers>
+                                        <Trigger Property="IsChecked" Value="True">
+                                            <Setter TargetName="Chevron" Property="Text" Value="&#xE70D;" />
+                                        </Trigger>
+                                        <Trigger Property="IsMouseOver" Value="True">
+                                            <Setter TargetName="HeaderBox" Property="Background" Value="{DynamicResource Raised}" />
+                                            <Setter TargetName="Chevron" Property="Foreground" Value="{DynamicResource Text}" />
+                                        </Trigger>
+                                    </ControlTemplate.Triggers>
+                                </ControlTemplate>
+                            </ToggleButton.Template>
+                        </ToggleButton>
+                        <ContentPresenter x:Name="ExpandSite" Visibility="Collapsed" Margin="0,4,0,0" />
+                    </StackPanel>
+                    <ControlTemplate.Triggers>
+                        <Trigger Property="IsExpanded" Value="True">
+                            <Setter TargetName="ExpandSite" Property="Visibility" Value="Visible" />
+                        </Trigger>
+                    </ControlTemplate.Triggers>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+    </Style>
+
+    <!--
         Строка ввода палитры «Что сделать?» (MainWindow, 11.11). Без рамки — её
         даёт карточка палитры, а общий шаблон поля обводил бы строку цветом
         выбора при фокусе. Отступа нет: в первом виде он оставался от общего

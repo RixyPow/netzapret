@@ -1,0 +1,88 @@
+<UserControl x:Class="NetZapret.Gui.ResolverPicker"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:gui="clr-namespace:NetZapret.Gui">
+    <Grid>
+        <ToggleButton x:Name="PickerButton" HorizontalAlignment="Stretch"
+                      HorizontalContentAlignment="Stretch" Cursor="Hand"
+                      Click="OnButtonClick">
+            <ToggleButton.Template>
+                <ControlTemplate TargetType="ToggleButton">
+                    <Border x:Name="Shape" CornerRadius="8"
+                            Background="{DynamicResource Raised}"
+                            BorderBrush="{DynamicResource Border}" BorderThickness="1.5">
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <ContentPresenter Grid.Column="0" Margin="12,8" VerticalAlignment="Center" />
+                            <Path Grid.Column="1" Margin="0,0,12,0" VerticalAlignment="Center"
+                                  Data="M 0 0 L 4 4 L 8 0" Stroke="{DynamicResource Muted}"
+                                  StrokeThickness="1.4" />
+                        </Grid>
+                    </Border>
+                    <ControlTemplate.Triggers>
+                        <Trigger Property="IsMouseOver" Value="True">
+                            <Setter TargetName="Shape" Property="BorderBrush" Value="{DynamicResource Muted}" />
+                        </Trigger>
+                        <Trigger Property="IsChecked" Value="True">
+                            <Setter TargetName="Shape" Property="BorderBrush" Value="{DynamicResource Accent}" />
+                        </Trigger>
+                        <Trigger Property="IsEnabled" Value="False">
+                            <Setter Property="Opacity" Value="0.45" />
+                            <Setter Property="Cursor" Value="Arrow" />
+                        </Trigger>
+                    </ControlTemplate.Triggers>
+                </ControlTemplate>
+            </ToggleButton.Template>
+            <TextBlock x:Name="SelectedLabel" FontSize="13" Foreground="{DynamicResource Text}"
+                       TextTrimming="CharacterEllipsis" />
+        </ToggleButton>
+
+        <Popup x:Name="PickerPopup"
+               PlacementTarget="{Binding ElementName=PickerButton}"
+               Placement="Bottom"
+               StaysOpen="False"
+               AllowsTransparency="True"
+               PopupAnimation="Fade"
+               MaxHeight="300"
+               Opened="OnPopupOpened"
+               Closed="OnPopupClosed">
+            <Border Background="{DynamicResource Surface}"
+                    BorderBrush="{DynamicResource Border}" BorderThickness="1.5"
+                    CornerRadius="10" Margin="0,4,0,0"
+                    MinWidth="{Binding ActualWidth, ElementName=PickerButton}"
+                    MaxHeight="300"
+                    LayoutTransform="{DynamicResource UiScaleTransform}">
+                <Grid>
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="*" />
+                    </Grid.RowDefinitions>
+
+                    <Border Grid.Row="0" BorderBrush="{DynamicResource Border}" BorderThickness="0,0,0,1"
+                            Margin="4,4,4,0" Padding="2,4,2,6">
+                        <gui:SearchBox x:Name="PickerSearch"
+                                       gui:Hint.Text="Поиск по названию или IP…"
+                                       TextChanged="OnSearchChanged"
+                                       PreviewKeyDown="OnSearchKeyDown" />
+                    </Border>
+
+                    <ScrollViewer x:Name="PickerScroll" Grid.Row="1"
+                                  VerticalScrollBarVisibility="Auto" Margin="4,4,4,4">
+                        <StackPanel>
+                            <ItemsControl x:Name="PickerList" />
+                            <TextBlock x:Name="PickerEmpty"
+                                       Text="Ничего не найдено"
+                                       Style="{StaticResource Caption}"
+                                       HorizontalAlignment="Center"
+                                       Margin="10,16"
+                                       Visibility="Collapsed" />
+                        </StackPanel>
+                    </ScrollViewer>
+                </Grid>
+            </Border>
+        </Popup>
+    </Grid>
+</UserControl>

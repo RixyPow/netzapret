@@ -338,6 +338,18 @@ internal static class TunnelConfig
 
             var dnsProvider = DnsSurvey.ByAddress(settings.DnsServer);
             var dnsServer = dnsProvider?.TlsAddress ?? settings.DnsServer;
+            var directTarget = settings.EffectiveDirectDnsServer;
+            var directProvider = DnsSurvey.ByAddress(directTarget);
+            var directServer = directProvider?.TlsAddress ?? directTarget;
+            var tunnelTarget = settings.EffectiveTunnelDnsServer;
+            var tunnelProvider = DnsSurvey.ByAddress(tunnelTarget);
+            var tunnelServer = tunnelProvider?.TlsAddress ?? tunnelTarget;
+            var discoveredResolvers = narrow ? SystemResolvers.Discover() : Array.Empty<string>();
+            var localRouter = !settings.UseRouterDns && settings.DnsCryptActive is null && modDns.Active is not { IsLoopback: true }
+                ? RouterDnsConnection.TryFindLocalZonesRouter(settings, discoveredResolvers.Count > 0 ? discoveredResolvers : SystemResolvers.Discover())
+                : null;
+            var effectiveDnsMode = settings.EffectiveDnsMode;
+            bool customUpstream = settings.UseRouterDns || settings.DnsCryptActive is not null || modDns.Active is { IsLoopback: true };
 
             // При Hyper-V / WSL2 / Docker служба winnat резервирует случайные диапазоны
             // портов: если 9090 или 21090 попал туда, sing-box падает с WSAEACCES (#85).
@@ -364,7 +376,8 @@ internal static class TunnelConfig
                 Scope = narrow ? TunnelScope.ProxyOnly : TunnelScope.Everything,
                 TunStack = settings.TunStack,
                 Ipv6 = NetZapret.Core.Diagnostics.WindowsIpv6.Effective(settings.TunnelIpv6),
-                DnsServerAddresses = narrow ? SystemResolvers.Discover() : Array.Empty<string>(),
+                DnsServerAddresses = discoveredResolvers,
+                DnsMode = customUpstream ? null : effectiveDnsMode,
                 DnsServer = settings.UseRouterDns ? settings.RouterDnsAddress
                     : settings.DnsCryptActive is not null ? DnsCrypt.Address
                     : modDns.Active is not null ? modDns.Active.Host
@@ -384,23 +397,39 @@ internal static class TunnelConfig
                 RouterDns = settings.UseRouterDns,
                 RouterDnsInterface = routerDns.Interface?.Name,
 
+                // Раздельные апстримы для Split-DNS (если пользователь не задал отдельно — оба используют DnsServer).
+                DirectDnsServer = modDns.Active is not null ? modDns.Active.Host : directServer,
+                DirectDnsServerType = modDns.Active is not null ? modDns.Active.Type : "https",
+                DirectDnsServerPort = modDns.Active?.Port,
+                DirectDnsServerName = modDns.Active is not null ? modDns.Active.ServerName : directProvider?.TlsName,
+                DirectDnsServerPath = modDns.Active is not null ? modDns.Active.Path : directProvider?.DohPath,
+                TunnelDnsServer = modDns.Active is not null ? modDns.Active.Host : tunnelServer,
+                TunnelDnsServerType = modDns.Active is not null ? modDns.Active.Type : "https",
+                TunnelDnsServerPort = modDns.Active?.Port,
+                TunnelDnsServerName = modDns.Active is not null ? modDns.Active.ServerName : tunnelProvider?.TlsName,
+                TunnelDnsServerPath = modDns.Active is not null ? modDns.Active.Path : tunnelProvider?.DohPath,
+                DesyncDnsViaTunnel = settings.DesyncDnsVia == DesyncDnsRoute.Tunnel,
+                AllowPlaintextTcpFallback = settings.AllowPlaintextTcpFallback,
+                IgnoreRouteDns = settings.IgnoreRouteDns,
+                HandleLocalZones = !customUpstream,
+                LocalZonesRouterAddress = localRouter?.Address,
+                LocalZonesRouterInterface = localRouter?.InterfaceName,
+                DnsProfiles = settings.DnsProfiles,
+
                 // Имя сертификата и путь — у провайдера из списка выбора либо у DNS-резолвера мода.
                 // Адрес, вписанный руками, идёт как прежде: без имени.
                 DnsServerName = modDns.Active is not null ? modDns.Active.ServerName : dnsProvider?.TlsName,
                 DnsServerPath = modDns.Active is not null ? modDns.Active.Path : dnsProvider?.DohPath,
-                DnsThroughTunnel = !settings.UseRouterDns && settings.DnsCryptActive is null
-                    && modDns.Active is not { IsLoopback: true } && settings.DnsVia == DnsRoute.Tunnel,
-                DnsViaAuto = !settings.UseRouterDns && settings.DnsCryptActive is null
-                    && modDns.Active is not { IsLoopback: true } && settings.DnsVia == DnsRoute.Auto,
-                DnsTcpFallback = !settings.UseRouterDns && settings.DnsCryptActive is null
-                    && modDns.Active is not { IsLoopback: true } && settings.DnsVia == DnsRoute.Direct,
+                DnsThroughTunnel = !customUpstream && effectiveDnsMode == DnsMode.Tunnel,
+                DnsViaAuto = !customUpstream && effectiveDnsMode == DnsMode.Split,
+                DnsTcpFallback = !customUpstream && settings.AllowPlaintextTcpFallback && effectiveDnsMode != DnsMode.Tunnel,
 
                 // Выбранный резолвер замолчит — надзор переведёт имена на запасной
                 // (25.10: умер Comss DNS, и при «напрямую» висело всё).
                 // Локальный DNS-прокси мода сам отвечает за свои апстримы.
                 DnsSpare = modDns.Active is { IsLoopback: true }
                     ? null
-                    : DnsSpare.For(modDns.Active?.Host ?? dnsServer, settings.SpareDnsServer),
+                    : DnsSpare.For(modDns.Active?.Host ?? directServer, settings.SpareDnsServer),
 
                 // Все подписки из книги, а не одна действующая: переключаются
                 // на другую как раз тогда, когда выход текущей лёг.
@@ -726,12 +755,8 @@ internal static class TunnelConfig
             // открывает, разбираться руками не в чем. Каждое имя — только
             // у правила, которое выигрывает его первым (OwnRecipeNames, 27.10).
             var chosen = OwnRecipeNames.Winning(ruleSet);
-
-            if (chosen.Count == 0)
-            {
-                OwnDesyncLists.Write([]);
-                return;
-            }
+            var userRules = UserRulesFile.Load().Entries;
+            var dohTargets = DohDesyncTargets.FromSettings(settings, userRules);
 
             // Пресет может быть не выбран вовсе — тогда десинк не запускается
             // и чинить имя нечем; правило при этом остаётся, просто без рецепта.
@@ -764,6 +789,15 @@ internal static class TunnelConfig
             {
                 // Не прочиталось — проверять нечем, и объявлять нехватку,
                 // которую не проверяли, нельзя. Останется прежнее поведение.
+            }
+
+            // Авто-десинк SNI для прямого зарубежного DoH/DoT (runtime/desync-doh.txt).
+            var dohProfile = DohDesync.WriteProfile(preset, dohTargets, settings.AutoDesyncDirectDoh, providers);
+
+            if (chosen.Count == 0)
+            {
+                OwnDesyncLists.Write(dohProfile is null ? [] : [dohProfile]);
+                return;
             }
 
             var groups = chosen
@@ -850,7 +884,11 @@ internal static class TunnelConfig
                 })
                 .ToList();
 
-            OwnDesyncLists.Write(WinwsCommandLine.WriteOwnLists(groups));
+            var profiles = WinwsCommandLine.WriteOwnLists(groups).ToList();
+            if (dohProfile is not null)
+                profiles.Add(dohProfile);
+
+            OwnDesyncLists.Write(profiles);
         }
         catch (Exception)
         {
