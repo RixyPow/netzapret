@@ -24,6 +24,7 @@ import json
 import os
 import subprocess
 import sys
+import tempfile
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -143,7 +144,43 @@ def upload_asset_streaming(repo: str, release_id: int, file_path: str, token: st
         conn.close()
 
 
-def push_git_mirror(root: str, remote: str, tag: str) -> None:
+def run_git_with_token(root: str, args: list[str], username: str, token: str) -> None:
+    """Запускает git с токеном через временный GIT_ASKPASS без утечки секрета в аргументы и .git/config."""
+    fd, askpass_path = tempfile.mkstemp(prefix="nz-cb-askpass-", suffix=".cmd")
+    try:
+        script = (
+            "@echo off\r\n"
+            f'"{sys.executable}" -c "import os,sys; '
+            "q=' '.join(sys.argv[1:]).lower(); "
+            "print(os.environ['CODEBERG_GIT_USER'] if 'username' in q else os.environ['CODEBERG_GIT_TOKEN'])\" %*\r\n"
+        )
+        with os.fdopen(fd, "w", encoding="ascii") as handle:
+            handle.write(script)
+
+        env = os.environ.copy()
+        env["GIT_ASKPASS"] = askpass_path
+        env["GIT_TERMINAL_PROMPT"] = "0"
+        env["GCM_INTERACTIVE"] = "never"
+        env["CODEBERG_GIT_USER"] = username
+        env["CODEBERG_GIT_TOKEN"] = token
+
+        # Отключаем локальный credential.helper на время этого вызова, чтобы git сразу взял GIT_ASKPASS.
+        cmd = ["git", "-C", root, "-c", "credential.helper=", *args]
+        result = subprocess.run(cmd, env=env, capture_output=True, text=True)
+        if result.returncode != 0:
+            detail = (result.stderr or result.stdout or "").strip()
+            # На всякий случай вычищаем токен, если git повторил бы что-то неожиданное.
+            if token:
+                detail = detail.replace(token, "<hidden>")
+            raise RuntimeError(f"git {' '.join(args)} завершился с кодом {result.returncode}: {detail[:300]}")
+    finally:
+        try:
+            os.remove(askpass_path)
+        except OSError:
+            pass
+
+
+def push_git_mirror(root: str, remote: str, repo: str, token: str, tag: str | None, push_all_tags: bool = False) -> None:
     check = subprocess.run(
         ["git", "-C", root, "remote", "get-url", remote],
         capture_output=True,
@@ -153,16 +190,7 @@ def push_git_mirror(root: str, remote: str, tag: str) -> None:
         print(f"Remote '{remote}' не настроен — пропуск git push.")
         return
 
-    print(f"Отправка ветки и тега {tag} в remote '{remote}'...")
-    # Убеждаемся, что локальный тег существует (gh release create создаёт его на GitHub, локально может не быть).
-    tag_check = subprocess.run(
-        ["git", "-C", root, "rev-parse", "--verify", f"refs/tags/{tag}"],
-        capture_output=True,
-        text=True,
-    )
-    if tag_check.returncode != 0:
-        subprocess.run(["git", "-C", root, "fetch", "--quiet", "origin", "tag", tag], check=False)
-
+    username = repo.split("/", 1)[0]
     branch = subprocess.run(
         ["git", "-C", root, "rev-parse", "--abbrev-ref", "HEAD"],
         capture_output=True,
@@ -170,8 +198,24 @@ def push_git_mirror(root: str, remote: str, tag: str) -> None:
         check=True,
     ).stdout.strip()
 
-    subprocess.run(["git", "-C", root, "push", remote, branch], check=True)
-    subprocess.run(["git", "-C", root, "push", remote, f"refs/tags/{tag}"], check=True)
+    print(f"Отправка ветки {branch} в remote '{remote}'...")
+    run_git_with_token(root, ["push", remote, branch], username, token)
+
+    if push_all_tags:
+        print(f"Отправка тегов в remote '{remote}'...")
+        run_git_with_token(root, ["push", remote, "--tags"], username, token)
+    elif tag:
+        # Убеждаемся, что локальный тег существует (gh release create создаёт его на GitHub, локально может не быть).
+        tag_check = subprocess.run(
+            ["git", "-C", root, "rev-parse", "--verify", f"refs/tags/{tag}"],
+            capture_output=True,
+            text=True,
+        )
+        if tag_check.returncode != 0:
+            subprocess.run(["git", "-C", root, "fetch", "--quiet", "origin", "tag", tag], check=False)
+
+        print(f"Отправка тега {tag} в remote '{remote}'...")
+        run_git_with_token(root, ["push", remote, f"refs/tags/{tag}"], username, token)
 
 
 def prune_old_archives(repo: str, token: str, keep: int, dry_run: bool) -> int:
@@ -231,6 +275,8 @@ def main() -> int:
     parser.add_argument("--keep", type=int, default=DEFAULT_KEEP, help=f"Сколько последних .zip хранить (по умолчанию {DEFAULT_KEEP}).")
     parser.add_argument("--token-file", help="Путь к файлу с токеном Codeberg (по умолчанию config/codeberg.token).")
     parser.add_argument("--push-git", action="store_true", help="Отправить текущую ветку и тег в remote codeberg.")
+    parser.add_argument("--push-all-tags", action="store_true", help="При --push-git отправить все локальные теги.")
+    parser.add_argument("--push-only", action="store_true", help="Только отправить текущую ветку (и теги при --push-all-tags) в remote codeberg.")
     parser.add_argument("--prune-only", action="store_true", help="Только очистить старые .zip сверх --keep.")
     parser.add_argument("--dry-run", action="store_true", help="Показать план без отправки на Codeberg.")
     args = parser.parse_args()
@@ -239,6 +285,15 @@ def main() -> int:
     if not token and not args.dry_run:
         print("Нет токена Codeberg: задайте CODEBERG_TOKEN или создайте config/codeberg.token.", file=sys.stderr)
         return 2
+
+    if args.push_only:
+        if args.dry_run:
+            print(f"[dry-run] push-only в remote '{args.remote}', all_tags={args.push_all_tags}")
+            return 0
+        assert token is not None
+        push_git_mirror(project_root(), args.remote, args.repo, token, tag=args.tag, push_all_tags=args.push_all_tags)
+        print("Git-зеркало Codeberg обновлено.")
+        return 0
 
     if args.prune_only:
         if args.dry_run and not token:
@@ -279,7 +334,7 @@ def main() -> int:
     assert token is not None
 
     if args.push_git:
-        push_git_mirror(project_root(), args.remote, tag)
+        push_git_mirror(project_root(), args.remote, args.repo, token, tag=tag, push_all_tags=args.push_all_tags)
 
     # 1. Ищем существующий релиз по тегу или создаём новый.
     encoded_tag = urllib.parse.quote(tag, safe="")
