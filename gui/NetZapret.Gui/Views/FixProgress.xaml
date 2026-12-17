@@ -50,6 +50,8 @@
                                 Content="По пробе «как есть»: DNS — адрес сайта, TCP — порт 443, TLS — рукопожатие, Данные — передача, HTTP — ответ самого сайта." />
             </StackPanel>
             <views:StageChain x:Name="Chain" />
+            <TextBlock x:Name="ChainDnsNote" Style="{StaticResource Caption}" Margin="0,4,0,0"
+                       TextWrapping="Wrap" Visibility="Collapsed" />
         </StackPanel>
 
         <ItemsControl x:Name="Steps">

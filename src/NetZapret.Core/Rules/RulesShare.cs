@@ -55,6 +55,7 @@ public static class RulesShare
                 Recipe = r.Recipe,
                 UdpRecipe = r.Mode == RoutingMode.Desync && r.Match == MatchKind.Process ? r.UdpRecipe : null,
                 Server = r.Mode == RoutingMode.Proxy ? r.Server : null,
+                Dns = r.Dns,
                 Enabled = r.Enabled,
                 Off = r.Off,
                 Special = r.Special,
@@ -99,7 +100,8 @@ public static class RulesShare
         || one.Special != other.Special
         || !string.Equals(one.Pin ?? string.Empty, other.Pin ?? string.Empty, StringComparison.OrdinalIgnoreCase)
         || !string.Equals(one.Recipe ?? string.Empty, other.Recipe ?? string.Empty, StringComparison.OrdinalIgnoreCase)
-        || !string.Equals(one.UdpRecipe ?? string.Empty, other.UdpRecipe ?? string.Empty, StringComparison.OrdinalIgnoreCase);
+        || !string.Equals(one.UdpRecipe ?? string.Empty, other.UdpRecipe ?? string.Empty, StringComparison.OrdinalIgnoreCase)
+        || !string.Equals(DnsProfiles.NormalizeId(one.Dns) ?? string.Empty, DnsProfiles.NormalizeId(other.Dns) ?? string.Empty, StringComparison.OrdinalIgnoreCase);
 
     /// <summary>
     /// Правила на списки, файлов которых здесь нет.
@@ -138,8 +140,15 @@ public static class RulesShare
         var was = before.DescribeMode() + (before.Enabled ? string.Empty : " (выкл.)");
         var now = after.DescribeMode() + (after.Enabled ? string.Empty : " (выкл.)");
 
-        // Тот же маршрут — значит сменился рецепт или UDP-рецепт.
-        if (was == now)
+        bool recipeChanged = !string.Equals(before.Recipe ?? string.Empty, after.Recipe ?? string.Empty, StringComparison.OrdinalIgnoreCase)
+            || !string.Equals(before.UdpRecipe ?? string.Empty, after.UdpRecipe ?? string.Empty, StringComparison.OrdinalIgnoreCase);
+        bool dnsChanged = !string.Equals(
+            DnsProfiles.NormalizeId(before.Dns) ?? string.Empty,
+            DnsProfiles.NormalizeId(after.Dns) ?? string.Empty,
+            StringComparison.OrdinalIgnoreCase);
+
+        // Тот же маршрут — показываем смену рецепта/UDP-рецепта и/или DNS.
+        if (was == now && (recipeChanged || !dnsChanged))
         {
             static string RecipeText(UserRuleEntry entry) =>
                 (entry.Recipe, entry.UdpRecipe) switch
@@ -152,6 +161,12 @@ public static class RulesShare
 
             was += $" ({RecipeText(before)})";
             now += $" ({RecipeText(after)})";
+        }
+
+        if (dnsChanged)
+        {
+            was += $" [DNS: {DnsProfiles.Describe(before.Dns)}]";
+            now += $" [DNS: {DnsProfiles.Describe(after.Dns)}]";
         }
 
         return $"{NameOf(after)}: {was} → {now}";

@@ -143,18 +143,9 @@
                     <RowDefinition x:Name="TableRow" Height="*" />
                 </Grid.RowDefinitions>
 
-                <!--
-                    Лупа поверх поля. Отступ слева 17: шаблон поля складывает
-                    Padding дважды (см. Hint.cs), и текст с подсказкой встают
-                    на 37,5 — сразу за лупой.
-                -->
-                <Grid Grid.Row="0">
-                    <TextBox x:Name="Search" TextChanged="OnSearch" Padding="17,7,11,7"
-                             gui:Hint.Clearable="True"
-                             gui:Hint.Text="Поиск по имени, адресу, программе, правилу" />
-                    <TextBlock Style="{StaticResource LineGlyph}" Text="&#xE721;" FontSize="14"
-                               HorizontalAlignment="Left" Margin="14,0,0,0" IsHitTestVisible="False" />
-                </Grid>
+                <TextBox Grid.Row="0" x:Name="Search" TextChanged="OnSearch"
+                         gui:Hint.Search="True" gui:Hint.Clearable="True"
+                         gui:Hint.Text="Поиск по имени, адресу, программе, правилу" />
 
                 <!-- Счётчики: имён и адресов рядом — разрыв выдаёт браузер со своим DoH. -->
                 <UniformGrid Grid.Row="1" Rows="1" Margin="0,12,0,0">

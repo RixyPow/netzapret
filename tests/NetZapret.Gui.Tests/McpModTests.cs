@@ -32,6 +32,11 @@ public sealed class McpModTests
         public (string? Host, string? ServiceOrList, bool Telegram)? LastFixExtended { get; private set; }
         public string? LastSavedCustomDns { get; private set; }
         public (string Description, string? Contact, string? ArchivePath)? LastSentReport { get; private set; }
+        public (string ServiceOrList, string? PartName, string Mode, string? Dns)? LastServiceRouteWithDns { get; private set; }
+        public (string Name, string? Mode, string? Dns)? LastOwnListWithDns { get; private set; }
+        public (string Program, string? DomainsMode, string? DomainsDns)? LastProgramWithDns { get; private set; }
+        public (bool Survey, bool Router, IReadOnlyList<string>? TestHosts, bool TestUpstreams, bool TestLeakGuard)? LastDnsCheckExtended { get; private set; }
+        public bool DnsInspected { get; private set; }
         public bool TunnelSettingsRead { get; private set; }
         public bool ServerMemoryCleared { get; private set; }
         public bool AutoRollbackArmed { get; private set; }
@@ -51,8 +56,16 @@ public sealed class McpModTests
             CaptureWidth = "Preset",
             SupervisorAlive = true,
             DnsVia = "Auto",
+            DnsMode = "Split",
             DnsServer = "8.8.4.4",
+            DirectDnsServer = "77.88.8.8",
+            TunnelDnsServer = "1.1.1.1",
+            DesyncDnsVia = "Direct",
             DnsLeakGuard = true,
+            DnsLeakGuardActive = true,
+            AutoDesyncDirectDoh = true,
+            UseRouterForLocalZones = true,
+            DnsSummary = "Split · 77.88.8.8 / 1.1.1.1",
         };
 
         public ModSettingsSnapshot GetSettings() => new()
@@ -63,7 +76,15 @@ public sealed class McpModTests
             PresetName = "Universal V13 Lite",
             CaptureWidth = "Preset",
             DnsVia = "Auto",
+            DnsMode = "Split",
             DnsServer = "8.8.4.4",
+            DirectDnsServer = "77.88.8.8",
+            TunnelDnsServer = "1.1.1.1",
+            DesyncDnsVia = "Direct",
+            DnsLeakGuard = true,
+            DnsLeakGuardActive = true,
+            AutoDesyncDirectDoh = true,
+            UseRouterForLocalZones = true,
             RouterDnsAddress = "192.168.1.1",
             TlsFragment = "Off",
         };
@@ -316,6 +337,99 @@ public sealed class McpModTests
             ServerMemoryCleared = true;
             return new(true, "memory cleared", NeedsRestart: true);
         }
+
+        public ModDnsInspectResult InspectDnsConfig()
+        {
+            DnsInspected = true;
+            return new ModDnsInspectResult
+            {
+                ConfigPath = "runtime\\singbox.json",
+                ConfigExists = true,
+                DnsMode = "Split",
+                DnsSummary = "Split · 77.88.8.8 / 1.1.1.1",
+                CompiledServers =
+                [
+                    new("dns-direct", "https", "77.88.8.8", null, "common.dot.dns.yandex.net"),
+                    new("dns-tunnel", "https", "1.1.1.1", "auto", "cloudflare-dns.com"),
+                    new("dns-profile-custom-direct-77_88_8_8", "https", "77.88.8.8", null, "common.dot.dns.yandex.net"),
+                ],
+                HasPlaintextTcpFallback = false,
+                RuleCount = 12,
+                ProfileTags = ["dns-profile-custom-direct-77_88_8_8"],
+                DohDesyncEnabled = true,
+                DohDesyncConfiguredHosts = ["dns.google"],
+                DohDesyncFileHosts = ["dns.google"],
+                DohDesyncInWinwsArgs = true,
+                DnsLeakGuardActive = true,
+                WatchdogNotice = null,
+            };
+        }
+
+        public Task<ModDnsCheckResult> CheckDnsExtendedAsync(
+            bool surveyProviders = false,
+            bool checkRouter = false,
+            IReadOnlyList<string>? testHosts = null,
+            bool testActiveUpstreams = false,
+            bool testLeakGuard = false,
+            CancellationToken cancellationToken = default)
+        {
+            LastDnsCheckExtended = (surveyProviders, checkRouter, testHosts, testActiveUpstreams, testLeakGuard);
+            var hostResults = (testHosts ?? [])
+                .Select(h => new ModDnsHostCheckInfo(
+                    h,
+                    [h.Contains("discord", StringComparison.OrdinalIgnoreCase) ? "198.18.0.5" : "77.88.55.242"],
+                    h.Contains("discord", StringComparison.OrdinalIgnoreCase),
+                    h.Contains("discord", StringComparison.OrdinalIgnoreCase) ? "FakeIp" : "Direct",
+                    h.Contains("discord", StringComparison.OrdinalIgnoreCase) ? "fakeip · Cloudflare · 1.1.1.1 (VPN)" : "Yandex · 77.88.8.8 (прям.)",
+                    h.Contains("discord", StringComparison.OrdinalIgnoreCase) ? "Cloudflare · 1.1.1.1 (VPN)" : null,
+                    12.5,
+                    null))
+                .ToList();
+
+            var upstreams = testActiveUpstreams
+                ? new List<ModDnsUpstreamCheckInfo>
+                {
+                    new("direct", "77.88.8.8", "Yandex", 14.2, 18.0, null),
+                    new("tunnel", "1.1.1.1", "Cloudflare", 22.1, 25.4, null),
+                }
+                : [];
+
+            var leak = testLeakGuard
+                ? new ModDnsLeakGuardProbeInfo(true, true, ["8.8.8.8:53 — заблокирован (AccessDenied)", "1.1.1.1:53 — заблокирован (AccessDenied)"])
+                : null;
+
+            return Task.FromResult(new ModDnsCheckResult(["8.8.4.4"], false, null, [], [])
+            {
+                HostResults = hostResults,
+                UpstreamChecks = upstreams,
+                LeakGuardProbe = leak,
+            });
+        }
+
+        public ModActionResult SetServicePartRouteWithDns(string serviceOrList, string? partName, string mode, string? recipe = null, string? server = null, string? dns = null)
+        {
+            LastServiceRouteWithDns = (serviceOrList, partName, mode, dns);
+            return new(true, $"service updated (dns={dns})", true);
+        }
+
+        public ModActionResult SaveOwnListWithDns(string name, IReadOnlyList<string> entries, bool replace = false, string? mode = null, string? recipe = null, string? server = null, string? dns = null)
+        {
+            LastOwnListWithDns = (name, mode, dns);
+            return new(true, $"own list saved (dns={dns})", true);
+        }
+
+        public ModActionResult AddProgramRouteWithDns(string programExe, bool autoFill = true, string? domainsMode = null, string? addressesMode = null, string? domainsRecipe = null, string? server = null, IReadOnlyList<string>? initialDomains = null, IReadOnlyList<string>? initialAddresses = null, string? domainsDns = null)
+        {
+            LastProgram = (programExe, autoFill, domainsMode, addressesMode);
+            LastProgramWithDns = (programExe, domainsMode, domainsDns);
+            return new(true, $"added {programExe} (dns={domainsDns})", true);
+        }
+
+        public ModActionResult UpdateProgramRouteWithDns(string programExe, bool? autoFill = null, string? domainsMode = null, string? addressesMode = null, string? domainsRecipe = null, string? server = null, IReadOnlyList<string>? addDomains = null, IReadOnlyList<string>? removeDomains = null, IReadOnlyList<string>? addAddresses = null, IReadOnlyList<string>? removeAddresses = null, string? domainsDns = null)
+        {
+            LastProgramWithDns = (programExe, domainsMode, domainsDns);
+            return new(true, $"updated {programExe} (dns={domainsDns})", true);
+        }
     }
 
     [Fact]
@@ -337,6 +451,7 @@ public sealed class McpModTests
         Assert.Contains("list_mod_actions", instructions);
         Assert.Contains("manage_tunnel_settings", instructions);
         Assert.Contains("send_support_report", instructions);
+        Assert.Contains("inspect_dns", instructions);
         Assert.Contains("manage_snapshots(action=\"confirm\")", instructions);
         Assert.DoesNotContain("confirm_change", instructions);
 
@@ -345,7 +460,7 @@ public sealed class McpModTests
             .Select(t => t!["name"]!.GetValue<string>())
             .ToHashSet();
 
-        Assert.Equal(59, tools.Count);
+        Assert.Equal(60, tools.Count);
         Assert.Contains("get_status", tools);
         Assert.Contains("add_program_route", tools);
         Assert.Contains("update_program_route", tools);
@@ -370,6 +485,7 @@ public sealed class McpModTests
         Assert.Contains("manage_custom_dns", tools);
         Assert.Contains("restore_hosts_backup", tools);
         Assert.Contains("inspect_preset", tools);
+        Assert.Contains("inspect_dns", tools);
         Assert.Contains("get_live_tunnel", tools);
         Assert.Contains("select_live_server", tools);
         Assert.Contains("create_support_report", tools);
@@ -385,12 +501,14 @@ public sealed class McpModTests
             .Select(r => r!["uri"]!.GetValue<string>())
             .ToHashSet();
         Assert.Contains("netzapret://tunnel/settings", resources);
+        Assert.Contains("netzapret://dns/config", resources);
 
         var promptsJson = await handler.HandleJsonAsync("""{"jsonrpc":"2.0","id":4,"method":"prompts/list"}""", CancellationToken.None);
         var prompts = JsonNode.Parse(promptsJson!)!["result"]!["prompts"]!.AsArray()
             .Select(p => p!["name"]!.GetValue<string>())
             .ToHashSet();
         Assert.Contains("send_bug_report", prompts);
+        Assert.Contains("diagnose_dns", prompts);
     }
 
     [Fact]
@@ -435,6 +553,7 @@ public sealed class McpModTests
             """{"jsonrpc":"2.0","id":10,"method":"tools/call","params":{"name":"get_live_tunnel","arguments":{}}}""",
             """{"jsonrpc":"2.0","id":10,"method":"tools/call","params":{"name":"inspect_preset","arguments":{"action":"inspect","matchHost":"youtube.com"}}}""",
             """{"jsonrpc":"2.0","id":10,"method":"tools/call","params":{"name":"inspect_preset","arguments":{"action":"dry_run"}}}""",
+            """{"jsonrpc":"2.0","id":10,"method":"tools/call","params":{"name":"inspect_dns","arguments":{}}}""",
             """{"jsonrpc":"2.0","id":10,"method":"tools/call","params":{"name":"manage_custom_dns","arguments":{"action":"list"}}}""",
             """{"jsonrpc":"2.0","id":10,"method":"tools/call","params":{"name":"restore_hosts_backup","arguments":{"action":"list"}}}""",
             """{"jsonrpc":"2.0","id":10,"method":"tools/call","params":{"name":"create_support_report","arguments":{}}}""",
@@ -466,6 +585,7 @@ public sealed class McpModTests
             """{"jsonrpc":"2.0","id":25,"method":"tools/call","params":{"name":"manage_tunnel_settings","arguments":{"action":"update","verifyTraffic":false}}}""",
             """{"jsonrpc":"2.0","id":26,"method":"tools/call","params":{"name":"manage_tunnel_settings","arguments":{"action":"add_bypass_program","program":"game.exe"}}}""",
             """{"jsonrpc":"2.0","id":27,"method":"tools/call","params":{"name":"manage_tunnel_settings","arguments":{"action":"clear_server_memory"}}}""",
+            """{"jsonrpc":"2.0","id":28,"method":"tools/call","params":{"name":"check_dns","arguments":{"testHosts":["ya.ru"],"testActiveUpstreams":true,"testLeakGuard":true}}}""",
         })
         {
             var r = await handler.HandleJsonAsync(denied, CancellationToken.None);
@@ -621,6 +741,190 @@ public sealed class McpModTests
             CancellationToken.None);
         Assert.Contains("send_support_report", promptResp);
         Assert.Contains("не грузится YouTube", promptResp);
+    }
+
+    [Fact]
+    public async Task Protocol_SplitDns_InspectCheckPerRuleDnsPromptAndServerState()
+    {
+        var api = new FakeAutomation();
+        var settings = new McpSettings
+        {
+            AllowReadAndDiagnostics = true,
+            AllowNetworkTestsAndAba = true,
+            AllowControlAndEdits = true,
+        };
+        var handler = new McpProtocolHandler(api, () => settings, "1.13.0");
+
+        // 1. Scope checks: inspect_dns = Read, check_dns (extended) = NetworkTest.
+        Assert.Equal(McpScope.Read, McpProtocolHandler.GetToolScope("inspect_dns"));
+        Assert.Equal(
+            McpScope.NetworkTest,
+            McpProtocolHandler.GetToolScope("check_dns", new JsonObject { ["testLeakGuard"] = true }));
+
+        // 2. inspect_dns tool + netzapret://dns/config resource.
+        var inspectResp = await handler.HandleJsonAsync(
+            """{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"inspect_dns","arguments":{}}}""",
+            CancellationToken.None);
+        Assert.False(JsonNode.Parse(inspectResp!)!["result"]!["isError"]!.GetValue<bool>());
+        Assert.True(api.DnsInspected);
+        Assert.Contains("dns-direct", inspectResp);
+        Assert.Contains("dns-tunnel", inspectResp);
+        Assert.Contains("dns-profile-custom-direct-77_88_8_8", inspectResp);
+
+        var dnsConfigRes = await handler.HandleJsonAsync(
+            """{"jsonrpc":"2.0","id":2,"method":"resources/read","params":{"uri":"netzapret://dns/config"}}""",
+            CancellationToken.None);
+        Assert.Contains("Split · 77.88.8.8 / 1.1.1.1", dnsConfigRes);
+        Assert.Contains("dns.google", dnsConfigRes);
+
+        // 3. check_dns with testHosts, testActiveUpstreams, testLeakGuard.
+        var checkResp = await handler.HandleJsonAsync(
+            """{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"check_dns","arguments":{"testHosts":["ya.ru","discord.com"],"testActiveUpstreams":true,"testLeakGuard":true}}}""",
+            CancellationToken.None);
+        Assert.False(JsonNode.Parse(checkResp!)!["result"]!["isError"]!.GetValue<bool>());
+        Assert.NotNull(api.LastDnsCheckExtended);
+        Assert.Equal(["ya.ru", "discord.com"], api.LastDnsCheckExtended!.Value.TestHosts);
+        Assert.True(api.LastDnsCheckExtended.Value.TestUpstreams);
+        Assert.True(api.LastDnsCheckExtended.Value.TestLeakGuard);
+        Assert.Contains("198.18.0.5", checkResp);
+        Assert.Contains("allBlocked", checkResp);
+        Assert.Contains("upstreamChecks", checkResp);
+
+        // 4. Per-rule dns across set_user_rule, set_service_route, save_own_list, add/update_program_route, aba_test.
+        var ruleResp = await handler.HandleJsonAsync(
+            """{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"set_user_rule","arguments":{"match":"domain","value":"example.com","mode":"direct","dns":"direct:77.88.8.8"}}}""",
+            CancellationToken.None);
+        Assert.False(JsonNode.Parse(ruleResp!)!["result"]!["isError"]!.GetValue<bool>());
+        Assert.Equal("direct:77.88.8.8", api.LastRule?.Dns);
+
+        var resetRuleResp = await handler.HandleJsonAsync(
+            """{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"set_user_rule","arguments":{"match":"domain","value":"example.com","mode":"direct","dns":""}}}""",
+            CancellationToken.None);
+        Assert.False(JsonNode.Parse(resetRuleResp!)!["result"]!["isError"]!.GetValue<bool>());
+        Assert.Equal(string.Empty, api.LastRule?.Dns);
+
+        var svcResp = await handler.HandleJsonAsync(
+            """{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"set_service_route","arguments":{"serviceOrList":"Discord","partName":"Основное","mode":"desync","dns":"tunnel:1.1.1.1"}}}""",
+            CancellationToken.None);
+        Assert.False(JsonNode.Parse(svcResp!)!["result"]!["isError"]!.GetValue<bool>());
+        Assert.Equal(("Discord", "Основное", "desync", "tunnel:1.1.1.1"), api.LastServiceRouteWithDns);
+
+        var ownResp = await handler.HandleJsonAsync(
+            """{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"save_own_list","arguments":{"name":"work","entries":["corp.lan"],"mode":"direct","dns":"router"}}}""",
+            CancellationToken.None);
+        Assert.False(JsonNode.Parse(ownResp!)!["result"]!["isError"]!.GetValue<bool>());
+        Assert.Equal(("work", "direct", "router"), api.LastOwnListWithDns);
+
+        var addProgResp = await handler.HandleJsonAsync(
+            """{"jsonrpc":"2.0","id":8,"method":"tools/call","params":{"name":"add_program_route","arguments":{"program":"game.exe","domainsMode":"desync","domainsDns":"direct:77.88.8.8"}}}""",
+            CancellationToken.None);
+        Assert.False(JsonNode.Parse(addProgResp!)!["result"]!["isError"]!.GetValue<bool>());
+        Assert.Equal(("game.exe", "desync", "direct:77.88.8.8"), api.LastProgramWithDns);
+
+        var updProgResp = await handler.HandleJsonAsync(
+            """{"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"update_program_route","arguments":{"program":"game.exe","domainsDns":"tunnel"}}}""",
+            CancellationToken.None);
+        Assert.False(JsonNode.Parse(updProgResp!)!["result"]!["isError"]!.GetValue<bool>());
+        Assert.Equal(("game.exe", (string?)null, "tunnel"), api.LastProgramWithDns);
+
+        var abaDnsResp = await handler.HandleJsonAsync(
+            """{"jsonrpc":"2.0","id":10,"method":"tools/call","params":{"name":"aba_test","arguments":{"hypothesis":"Split-DNS per-service","targets":["discord.com"],"serviceChangesB":[{"serviceOrList":"Discord","partName":"Основное","mode":"desync","dns":"tunnel:1.1.1.1"}]}}}""",
+            CancellationToken.None);
+        Assert.False(JsonNode.Parse(abaDnsResp!)!["result"]!["isError"]!.GetValue<bool>());
+        Assert.Equal("tunnel:1.1.1.1", api.LastAba?.ServiceChangesB.Single().Dns);
+
+        // 5. diagnose_dns prompt.
+        var promptResp = await handler.HandleJsonAsync(
+            """{"jsonrpc":"2.0","id":11,"method":"prompts/get","params":{"name":"diagnose_dns","arguments":{"target":"discord.com"}}}""",
+            CancellationToken.None);
+        Assert.Contains("inspect_dns", promptResp);
+        Assert.Contains("testLeakGuard", promptResp);
+        Assert.Contains("discord.com", promptResp);
+
+        // 6. list_servers_and_dns includes dnsState & customDns.
+        var srvDnsResp = await handler.HandleJsonAsync(
+            """{"jsonrpc":"2.0","id":12,"method":"tools/call","params":{"name":"list_servers_and_dns","arguments":{}}}""",
+            CancellationToken.None);
+        Assert.False(JsonNode.Parse(srvDnsResp!)!["result"]!["isError"]!.GetValue<bool>());
+        var srvDnsText = JsonNode.Parse(srvDnsResp!)!["result"]!["content"]![0]!["text"]!.GetValue<string>();
+        var srvDnsPayload = JsonNode.Parse(srvDnsText)!;
+        Assert.Equal("Split", srvDnsPayload["dnsState"]!["dnsMode"]!.GetValue<string>());
+        Assert.Equal("77.88.8.8", srvDnsPayload["dnsState"]!["directDnsServer"]!.GetValue<string>());
+        Assert.Equal("1.1.1.1", srvDnsPayload["dnsState"]!["tunnelDnsServer"]!.GetValue<string>());
+        Assert.True(srvDnsPayload["dnsState"]!["dnsLeakGuardActive"]!.GetValue<bool>());
+        Assert.True(srvDnsPayload["dnsState"]!["autoDesyncDirectDoh"]!.GetValue<bool>());
+        Assert.NotEmpty(srvDnsPayload["customDns"]!.AsArray());
+    }
+
+    [Fact]
+    public void AutomationHost_BuildDnsInspectResult_ParsesDnsSectionOnlyAndReadsDohDesync()
+    {
+        var tempDir = Path.Combine(Path.GetTempPath(), "nz-dns-inspect-test-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tempDir);
+
+        try
+        {
+            var cfgPath = Path.Combine(tempDir, "singbox.json");
+            var dohPath = Path.Combine(tempDir, "desync-doh.txt");
+            var winwsPath = Path.Combine(tempDir, "winws2-args.txt");
+
+            File.WriteAllText(cfgPath, """
+            {
+              "dns": {
+                "servers": [
+                  { "tag": "dns-direct", "type": "https", "server": "8.8.4.4", "tls": { "server_name": "dns.google" } },
+                  { "tag": "dns-tunnel", "type": "https", "server": "1.1.1.1", "detour": "auto", "tls": { "server_name": "cloudflare-dns.com" } },
+                  { "tag": "dns-profile-custom-direct-77_88_8_8", "type": "https", "server": "77.88.8.8", "tls": { "server_name": "common.dot.dns.yandex.net" } }
+                ],
+                "rules": [
+                  { "domain_suffix": ["ru"], "server": "dns-direct" },
+                  { "domain_suffix": ["discord.com"], "server": "dns-tunnel" }
+                ]
+              },
+              "outbounds": [
+                { "tag": "secret-node", "type": "vless", "uuid": "11111111-2222-3333-4444-555555555555" }
+              ]
+            }
+            """, Encoding.UTF8);
+
+            File.WriteAllText(dohPath, "# Авто-десинк\ndns.google\n", Encoding.UTF8);
+            File.WriteAllText(winwsPath, "--name=NetZapret: прямой DoH --hostlist=runtime\\desync-doh.txt\n", Encoding.UTF8);
+
+            var settings = new AppSettings
+            {
+                Mode = OperatingMode.Selective,
+                DesyncEnabled = true,
+                TunnelEnabled = true,
+                WarpEnabled = true,
+                DnsMode = DnsMode.Split,
+                DnsServer = "8.8.4.4",
+                DirectDnsServer = "8.8.4.4",
+                TunnelDnsServer = "1.1.1.1",
+                AutoDesyncDirectDoh = true,
+                DnsLeakGuard = true,
+            };
+
+            var res = ModAutomationHost.BuildDnsInspectResult(settings, cfgPath, dohPath, winwsPath, watchdogNotice: "резерв");
+
+            Assert.True(res.ConfigExists);
+            Assert.Equal("Split", res.DnsMode);
+            Assert.Equal("Split · 8.8.4.4 / 1.1.1.1", res.DnsSummary);
+            Assert.Equal(3, res.CompiledServers.Count);
+            Assert.False(res.HasPlaintextTcpFallback);
+            Assert.Equal(2, res.RuleCount);
+            Assert.Equal(["dns-profile-custom-direct-77_88_8_8"], res.ProfileTags);
+            Assert.True(res.DohDesyncEnabled);
+            Assert.Contains("dns.google", res.DohDesyncConfiguredHosts);
+            Assert.Equal(["dns.google"], res.DohDesyncFileHosts);
+            Assert.True(res.DohDesyncInWinwsArgs);
+            Assert.True(res.DnsLeakGuardActive);
+            Assert.Equal("резерв", res.WatchdogNotice);
+            Assert.DoesNotContain(res.CompiledServers, s => s.Tag == "secret-node");
+        }
+        finally
+        {
+            try { Directory.Delete(tempDir, recursive: true); } catch { }
+        }
     }
 
     [Fact]
@@ -887,7 +1191,7 @@ public sealed class McpModTests
     {
         var root = FindRepoRoot();
         var catalogPath = Path.Combine(root, "mods", "catalog.json");
-        var archivePath = Path.Combine(root, "docs", "mods", "mcp-1.2.5.nzmod");
+        var archivePath = Path.Combine(root, "docs", "mods", "mcp-1.2.6.nzmod");
 
         Assert.True(File.Exists(catalogPath));
         Assert.True(File.Exists(archivePath));
@@ -895,7 +1199,7 @@ public sealed class McpModTests
         var mods = ModsCatalog.Parse(File.ReadAllText(catalogPath, Encoding.UTF8));
         var mcp = Assert.Single(mods, m => m.Id == "mcp");
 
-        Assert.Equal("1.2.5", mcp.Version);
+        Assert.Equal("1.2.6", mcp.Version);
         Assert.Equal(mcp.Version, McpProtocolHandler.ModVersion);
         Assert.Equal(ModTrust.Official, mcp.Trust);
         Assert.Equal(ModManifest.CurrentApiVersion, mcp.ApiVersion);
@@ -1124,6 +1428,82 @@ public sealed class McpModTests
             CancellationToken.None);
         Assert.False(JsonNode.Parse(byHost!)!["result"]!["isError"]!.GetValue<bool>());
         Assert.Contains("googlevideo.com", byHost);
+    }
+
+    [Fact]
+    public void ParseNslookupAnswered_distinguishes_timeout_from_real_dns_answer()
+    {
+        const string blocked = """
+            DNS request timed out.
+                timeout was 2 seconds.
+            Server:  UnKnown
+            Address:  8.8.8.8
+
+            *** Request to UnKnown timed-out
+            """;
+
+        const string leaked = """
+            Server:  dns.google
+            Address:  8.8.8.8
+
+            Non-authoritative answer:
+            Name:    example.com
+            Addresses:  93.184.216.34
+            """;
+
+        Assert.False(ModAutomationHost.ParseNslookupAnswered(blocked));
+        Assert.True(ModAutomationHost.ParseNslookupAnswered(leaked));
+    }
+
+    [Fact]
+    public async Task SmartMcp_InstructionsAndIgnoreRouteDnsWarning_PrioritizePerRuleDnsAndGuardFlag()
+    {
+        var fake = new FakeAutomation();
+        var handler = new McpProtocolHandler(fake, () => new McpSettings
+        {
+            AllowReadAndDiagnostics = true,
+            AllowNetworkTestsAndAba = true,
+            AllowControlAndEdits = true,
+        });
+
+        var initResp = await handler.HandleJsonAsync(
+            """{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}""",
+            CancellationToken.None);
+        var instructions = JsonNode.Parse(initResp!)!["result"]!["instructions"]!.GetValue<string>();
+        Assert.Contains("Приоритет точечного DNS", instructions);
+        Assert.Contains("ignoreRouteDns", instructions);
+        Assert.Contains("без явного согласия пользователя", instructions);
+
+        var toolsResp = await handler.HandleJsonAsync(
+            """{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}""",
+            CancellationToken.None);
+        var updateTool = JsonNode.Parse(toolsResp!)!["result"]!["tools"]!.AsArray()
+            .First(t => t!["name"]!.GetValue<string>() == "update_settings")!;
+        Assert.Contains("точечный dns:", updateTool["description"]!.GetValue<string>());
+        Assert.Contains("ignoreRouteDns", updateTool["description"]!.GetValue<string>());
+
+        var promptResp = await handler.HandleJsonAsync(
+            """{"jsonrpc":"2.0","id":3,"method":"prompts/get","params":{"name":"diagnose_dns","arguments":{"target":"example.com"}}}""",
+            CancellationToken.None);
+        Assert.Contains("ignoreRouteDns", promptResp);
+        Assert.Contains("предпочитай точечный dns:", promptResp);
+
+        // Проверка хелпера предупреждения об ignoreRouteDns.
+        var enabledSettings = new AppSettings { IgnoreRouteDns = true };
+        var disabledSettings = new AppSettings { IgnoreRouteDns = false };
+
+        var warned = ModAutomationHost.AppendIgnoreRouteDnsWarning("Сохранено.", "direct:77.88.8.8", enabledSettings);
+        Assert.Contains("ignoreRouteDns = true", warned);
+        Assert.Contains("Не выключай этот флаг без согласия пользователя", warned);
+
+        // Идемпотентность: повторный вызов не дублирует предупреждение.
+        Assert.Equal(warned, ModAutomationHost.AppendIgnoreRouteDnsWarning(warned, "direct:77.88.8.8", enabledSettings));
+
+        // Сброс dns ("" / "default" / null) и выключенный флаг не добавляют предупреждение.
+        Assert.Equal("Сохранено.", ModAutomationHost.AppendIgnoreRouteDnsWarning("Сохранено.", "", enabledSettings));
+        Assert.Equal("Сохранено.", ModAutomationHost.AppendIgnoreRouteDnsWarning("Сохранено.", "default", enabledSettings));
+        Assert.Equal("Сохранено.", ModAutomationHost.AppendIgnoreRouteDnsWarning("Сохранено.", null, enabledSettings));
+        Assert.Equal("Сохранено.", ModAutomationHost.AppendIgnoreRouteDnsWarning("Сохранено.", "direct:77.88.8.8", disabledSettings));
     }
 
     private static string FindRepoRoot()

@@ -1,7 +1,10 @@
+using System.Buffers.Binary;
 using System.Diagnostics;
 using System.IO;
 using System.Net;
+using System.Net.Sockets;
 using System.Text;
+using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
 using NetZapret.Core;
 using NetZapret.Core.Mods;
@@ -1221,6 +1224,515 @@ internal sealed partial class ModAutomationHost
         {
             return new ModActionResult(false, "Не удалось очистить память замеров: " + ex.GetBaseException().Message);
         }
+    }
+
+    // -------------------------------------------------------------------------
+    // Split-DNS: инспекция конфига DNS и расширенная проверка DNS (1.13+)
+    // -------------------------------------------------------------------------
+
+    public ModDnsInspectResult InspectDnsConfig()
+    {
+        var settings = AppSettings.Load(AppSettings.DefaultPath);
+
+        string? watchdogNotice = null;
+        try
+        {
+            var state = SupervisorState.Load(SupervisorState.DefaultPath);
+            if (state is not null && state.IsSupervisorAlive())
+            {
+                var svc = state.Services.FirstOrDefault(s =>
+                    (s.Name is "sing-box" or DnsEngine.ServiceName) && !string.IsNullOrWhiteSpace(s.DnsNotice));
+                if (svc?.DnsNotice is { Length: > 0 } notice)
+                    watchdogNotice = LogSecrets.Scrub(notice);
+            }
+        }
+        catch (Exception)
+        {
+        }
+
+        IReadOnlyList<UserRuleEntry>? userRules = null;
+        try
+        {
+            userRules = UserRulesFile.Load(UserRulesFile.DefaultPath).Entries;
+        }
+        catch (Exception)
+        {
+        }
+
+        return BuildDnsInspectResult(
+            settings,
+            settings.ProxyConfigPath,
+            DohDesync.DefaultListPath,
+            WinwsCommandLine.DefaultArgsSnapshotPath,
+            watchdogNotice,
+            userRules);
+    }
+
+    internal static ModDnsInspectResult BuildDnsInspectResult(
+        AppSettings settings,
+        string configPath,
+        string dohListPath,
+        string winwsArgsPath,
+        string? watchdogNotice,
+        IReadOnlyList<UserRuleEntry>? userRules = null)
+    {
+        bool configExists = File.Exists(configPath);
+        var compiledServers = new List<ModCompiledDnsServerInfo>();
+        bool hasPlaintextTcpFallback = false;
+        int ruleCount = 0;
+        var profileTags = new List<string>();
+
+        if (configExists)
+        {
+            try
+            {
+                // Читаем строго секцию dns — никаких секретов/ключей из outbounds.
+                var root = JsonNode.Parse(File.ReadAllText(configPath));
+                var dns = root?["dns"];
+
+                if (dns?["servers"] is JsonArray serversArr)
+                {
+                    foreach (var srv in serversArr.OfType<JsonObject>())
+                    {
+                        var tag = (string?)srv["tag"] ?? string.Empty;
+                        var type = (string?)srv["type"] ?? string.Empty;
+                        var server = (string?)srv["server"];
+                        var detour = (string?)srv["detour"];
+                        var serverName = (string?)srv["tls"]?["server_name"];
+
+                        compiledServers.Add(new ModCompiledDnsServerInfo(tag, type, server, detour, serverName));
+
+                        if (string.Equals(tag, SingBoxOptions.DnsTcpTag, StringComparison.OrdinalIgnoreCase))
+                            hasPlaintextTcpFallback = true;
+
+                        if (tag.StartsWith(SingBoxOptions.DnsProfilePrefix, StringComparison.Ordinal))
+                            profileTags.Add(tag);
+                    }
+                }
+
+                if (dns?["rules"] is JsonArray rulesArr)
+                    ruleCount = rulesArr.Count;
+            }
+            catch (Exception)
+            {
+            }
+        }
+
+        var (configuredHosts, _) = DohDesync.CollectTargets(DohDesyncTargets.FromSettings(settings, userRules));
+
+        var fileHosts = new List<string>();
+        try
+        {
+            if (File.Exists(dohListPath))
+            {
+                foreach (var rawLine in File.ReadLines(dohListPath))
+                {
+                    var line = rawLine.Trim();
+                    if (line.Length == 0 || line.StartsWith('#'))
+                        continue;
+
+                    fileHosts.Add(line);
+                }
+            }
+        }
+        catch (Exception)
+        {
+        }
+
+        bool inWinwsArgs = false;
+        try
+        {
+            if (File.Exists(winwsArgsPath))
+            {
+                var argsText = File.ReadAllText(winwsArgsPath);
+                inWinwsArgs = argsText.Contains(DohDesync.ProfileName, StringComparison.OrdinalIgnoreCase)
+                    || argsText.Contains("desync-doh.txt", StringComparison.OrdinalIgnoreCase);
+            }
+        }
+        catch (Exception)
+        {
+        }
+
+        return new ModDnsInspectResult
+        {
+            ConfigPath = configPath,
+            ConfigExists = configExists,
+            DnsMode = settings.EffectiveDnsMode.ToString(),
+            DnsSummary = DnsModes.FormatCompact(settings),
+            CompiledServers = compiledServers,
+            HasPlaintextTcpFallback = hasPlaintextTcpFallback,
+            RuleCount = ruleCount,
+            ProfileTags = profileTags,
+            DohDesyncEnabled = settings.AutoDesyncDirectDoh,
+            DohDesyncConfiguredHosts = configuredHosts,
+            DohDesyncFileHosts = fileHosts,
+            DohDesyncInWinwsArgs = inWinwsArgs,
+            DnsLeakGuardActive = settings.DnsLeakGuardActive,
+            IgnoreRouteDns = settings.IgnoreRouteDns,
+            WatchdogNotice = watchdogNotice,
+        };
+    }
+
+    public async Task<ModDnsCheckResult> CheckDnsExtendedAsync(
+        bool surveyProviders = false,
+        bool checkRouter = false,
+        IReadOnlyList<string>? testHosts = null,
+        bool testActiveUpstreams = false,
+        bool testLeakGuard = false,
+        CancellationToken cancellationToken = default)
+    {
+        var baseResult = await CheckDnsAsync(surveyProviders, checkRouter, cancellationToken).ConfigureAwait(false);
+        var settings = AppSettings.Load(AppSettings.DefaultPath);
+
+        var hostResults = new List<ModDnsHostCheckInfo>();
+        if (testHosts is { Count: > 0 })
+        {
+            var cleanHosts = testHosts
+                .Select(h => SiteFixer.HostOf(h) ?? h?.Trim().TrimEnd('.').ToLowerInvariant() ?? string.Empty)
+                .Where(h => h.Length > 0)
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .Take(20)
+                .ToList();
+
+            if (cleanHosts.Count > 0)
+            {
+                var dnsContext = DnsAnalyzeContext.Capture(settings);
+                var results = new ModDnsHostCheckInfo[cleanHosts.Count];
+                using var sem = new SemaphoreSlim(4, 4);
+
+                var tasks = cleanHosts.Select(async (host, idx) =>
+                {
+                    await sem.WaitAsync(cancellationToken).ConfigureAwait(false);
+                    try
+                    {
+                        results[idx] = await CheckDnsHostAsync(host, dnsContext, cancellationToken).ConfigureAwait(false);
+                    }
+                    finally
+                    {
+                        sem.Release();
+                    }
+                });
+
+                await Task.WhenAll(tasks).ConfigureAwait(false);
+                hostResults.AddRange(results);
+            }
+        }
+
+        var upstreamChecks = new List<ModDnsUpstreamCheckInfo>();
+        if (testActiveUpstreams)
+        {
+            var nic = DnsSurvey.PhysicalInterface();
+            var directAddr = settings.EffectiveDirectDnsServer;
+            var tunnelAddr = settings.EffectiveTunnelDnsServer;
+
+            if (string.Equals(directAddr, tunnelAddr, StringComparison.OrdinalIgnoreCase))
+            {
+                upstreamChecks.Add(await ProbeUpstreamAsync("direct+tunnel", directAddr, nic, cancellationToken).ConfigureAwait(false));
+            }
+            else
+            {
+                var directTask = ProbeUpstreamAsync("direct", directAddr, nic, cancellationToken);
+                var tunnelTask = ProbeUpstreamAsync("tunnel", tunnelAddr, nic, cancellationToken);
+                upstreamChecks.Add(await directTask.ConfigureAwait(false));
+                upstreamChecks.Add(await tunnelTask.ConfigureAwait(false));
+            }
+        }
+
+        ModDnsLeakGuardProbeInfo? leakGuardProbe = null;
+        if (testLeakGuard)
+            leakGuardProbe = await ProbeLeakGuardAsync(cancellationToken).ConfigureAwait(false);
+
+        return baseResult with
+        {
+            HostResults = hostResults,
+            UpstreamChecks = upstreamChecks,
+            LeakGuardProbe = leakGuardProbe,
+        };
+    }
+
+    private static async Task<ModDnsHostCheckInfo> CheckDnsHostAsync(
+        string host,
+        DnsAnalyzeContext? dnsContext,
+        CancellationToken cancellationToken)
+    {
+        var info = dnsContext?.Analyze(host);
+        var sw = Stopwatch.StartNew();
+
+        try
+        {
+            using var cts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            cts.CancelAfter(TimeSpan.FromSeconds(4));
+
+            var resolved = await Dns.GetHostAddressesAsync(host, cts.Token).ConfigureAwait(false);
+            sw.Stop();
+
+            bool isFakeIp = resolved.Any(ip => TunnelHealth.IsFakeIp(ip));
+            var addresses = resolved.Select(ip => ip.ToString()).ToList();
+
+            return new ModDnsHostCheckInfo(
+                host,
+                addresses,
+                isFakeIp,
+                info?.Kind.ToString(),
+                info?.ResolverLabel,
+                info?.RealUpstreamLabel,
+                Math.Round(sw.Elapsed.TotalMilliseconds, 1),
+                Error: null);
+        }
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+        {
+            sw.Stop();
+            return new ModDnsHostCheckInfo(
+                host,
+                [],
+                false,
+                info?.Kind.ToString(),
+                info?.ResolverLabel,
+                info?.RealUpstreamLabel,
+                Math.Round(sw.Elapsed.TotalMilliseconds, 1),
+                Error: "Таймаут разрешения DNS (4 с)");
+        }
+        catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
+        {
+            sw.Stop();
+            return new ModDnsHostCheckInfo(
+                host,
+                [],
+                false,
+                info?.Kind.ToString(),
+                info?.ResolverLabel,
+                info?.RealUpstreamLabel,
+                Math.Round(sw.Elapsed.TotalMilliseconds, 1),
+                Error: LogSecrets.Scrub(ex.GetBaseException().Message));
+        }
+    }
+
+    private static async Task<ModDnsUpstreamCheckInfo> ProbeUpstreamAsync(
+        string role,
+        string address,
+        int? nic,
+        CancellationToken cancellationToken)
+    {
+        var provider = DnsSurvey.ByAddress(address);
+        if (provider is null)
+            return new ModDnsUpstreamCheckInfo(role, address, DnsPath.ProviderName(address), null, null, "Адрес не найден в каталоге DoH/DoT-провайдеров.");
+
+        try
+        {
+            var dohTask = DnsSurvey.DohAsync(provider, nic, cancellationToken);
+            var dotTask = DnsSurvey.DotAsync(provider, nic, cancellationToken);
+            var (dohMs, dohFail) = await dohTask.ConfigureAwait(false);
+            var (dotMs, dotFail) = await dotTask.ConfigureAwait(false);
+
+            var fails = new List<string>();
+            if (!string.IsNullOrWhiteSpace(dohFail))
+                fails.Add("DoH: " + dohFail);
+            if (!string.IsNullOrWhiteSpace(dotFail))
+                fails.Add("DoT: " + dotFail);
+
+            return new ModDnsUpstreamCheckInfo(
+                role,
+                address,
+                provider.Name,
+                dohMs.HasValue ? Math.Round(dohMs.Value, 1) : null,
+                dotMs.HasValue ? Math.Round(dotMs.Value, 1) : null,
+                fails.Count == 0 ? null : string.Join("; ", fails));
+        }
+        catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
+        {
+            return new ModDnsUpstreamCheckInfo(
+                role,
+                address,
+                provider.Name,
+                null,
+                null,
+                LogSecrets.Scrub(ex.GetBaseException().Message));
+        }
+    }
+
+    /// <summary>
+    /// Проверяет реальный блок WFP порта 53 через внешний процесс <c>nslookup.exe</c>.
+    /// Сокет из самого <c>NetZapret.exe</c> входит в исключения <see cref="KillSwitch.PlanDns"/>
+    /// (нужно для замера провайдеров на вкладке DNS) и давал бы ложный пропуск.
+    /// </summary>
+    private static async Task<ModDnsLeakGuardProbeInfo> ProbeLeakGuardAsync(CancellationToken cancellationToken)
+    {
+        var targets = new[] { "8.8.8.8", "1.1.1.1" };
+        const string ipv6Target = "2606:4700:4700::1111";
+        var nslookup = Path.Combine(Environment.SystemDirectory, "nslookup.exe");
+
+        if (!File.Exists(nslookup))
+            return new ModDnsLeakGuardProbeInfo(Tested: false, AllBlocked: false, Details: ["nslookup.exe не найден в System32."]);
+
+        var probeTasks = targets
+            .Select(ip => ProbePort53ViaNslookupAsync(nslookup, ip, queryType: null, cancellationToken))
+            .ToList();
+
+        bool hasIpv6 = HasActiveHostIpv6();
+        if (hasIpv6)
+            probeTasks.Add(ProbePort53ViaNslookupAsync(nslookup, ipv6Target, queryType: "AAAA", cancellationToken));
+
+        var results = await Task.WhenAll(probeTasks).ConfigureAwait(false);
+
+        bool allBlocked = results.All(r => r.Blocked);
+        var details = results.Select(r => r.Detail).ToList();
+        if (!hasIpv6)
+            details.Add($"[{ipv6Target}]:53 — пропущено (IPv6 на хосте не настроен)");
+
+        return new ModDnsLeakGuardProbeInfo(Tested: true, AllBlocked: allBlocked, Details: details);
+    }
+
+    internal static bool HasActiveHostIpv6()
+    {
+        try
+        {
+            foreach (var ni in System.Net.NetworkInformation.NetworkInterface.GetAllNetworkInterfaces())
+            {
+                if (ni.OperationalStatus != System.Net.NetworkInformation.OperationalStatus.Up)
+                    continue;
+
+                if (ni.NetworkInterfaceType is System.Net.NetworkInformation.NetworkInterfaceType.Loopback
+                    or System.Net.NetworkInformation.NetworkInterfaceType.Tunnel)
+                {
+                    continue;
+                }
+
+                if (ni.Name.Contains("netzapret", StringComparison.OrdinalIgnoreCase)
+                    || ni.Description.Contains("wintun", StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+
+                foreach (var unicast in ni.GetIPProperties().UnicastAddresses)
+                {
+                    var ip = unicast.Address;
+                    if (ip.AddressFamily != AddressFamily.InterNetworkV6)
+                        continue;
+
+                    if (IPAddress.IsLoopback(ip) || ip.IsIPv6LinkLocal || ip.IsIPv6SiteLocal || ip.IsIPv4MappedToIPv6)
+                        continue;
+
+                    var bytes = ip.GetAddressBytes();
+                    // Исключаем локальные ULA (fc00::/7) и проверяем глобальный unicast (2000::/3).
+                    if ((bytes[0] & 0xFE) == 0xFC)
+                        continue;
+
+                    if ((bytes[0] & 0xE0) == 0x20)
+                        return true;
+                }
+            }
+        }
+        catch (Exception)
+        {
+        }
+
+        return false;
+    }
+
+    private static async Task<(bool Blocked, string Detail)> ProbePort53ViaNslookupAsync(
+        string nslookupPath,
+        string targetIp,
+        string? queryType,
+        CancellationToken cancellationToken)
+    {
+        var label = targetIp.Contains(':') ? $"[{targetIp}]:53" : $"{targetIp}:53";
+        var typeArg = string.IsNullOrWhiteSpace(queryType) ? string.Empty : $"-type={queryType} ";
+
+        try
+        {
+            using var proc = new Process
+            {
+                StartInfo = new ProcessStartInfo
+                {
+                    FileName = nslookupPath,
+                    Arguments = $"{typeArg}-timeout=2 -retry=1 example.com {targetIp}",
+                    UseShellExecute = false,
+                    CreateNoWindow = true,
+                    RedirectStandardOutput = true,
+                    RedirectStandardError = true,
+                },
+            };
+
+            if (!proc.Start())
+                return (false, $"{label} — не удалось запустить nslookup.exe");
+
+            var stdoutTask = proc.StandardOutput.ReadToEndAsync(cancellationToken);
+            var stderrTask = proc.StandardError.ReadToEndAsync(cancellationToken);
+
+            using var cts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            cts.CancelAfter(TimeSpan.FromSeconds(5));
+
+            try
+            {
+                await proc.WaitForExitAsync(cts.Token).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+            {
+                try { proc.Kill(entireProcessTree: true); } catch (Exception) { }
+                return (true, $"{label} — нет ответа (таймаут nslookup: порт 53 заблокирован WFP или недоступен в сети)");
+            }
+
+            var output = (await stdoutTask.ConfigureAwait(false)) + "\n" + (await stderrTask.ConfigureAwait(false));
+            bool answered = ParseNslookupAnswered(output, targetIp);
+
+            return answered
+                ? (false, $"{label} — прошёл открытый UDP DNS (nslookup получил ответ)")
+                : (true, $"{label} — нет ответа (таймаут nslookup: порт 53 заблокирован WFP или недоступен в сети)");
+        }
+        catch (OperationCanceledException)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            return (false, $"{label} — ошибка пробы: {LogSecrets.Scrub(ex.GetBaseException().Message)}");
+        }
+    }
+
+    internal static bool ParseNslookupAnswered(string output, string? targetIp = null)
+    {
+        if (string.IsNullOrWhiteSpace(output))
+            return false;
+
+        bool sawAnswerHeader = false;
+        foreach (var rawLine in output.Split('\n'))
+        {
+            var line = rawLine.Trim();
+            if (line.Length == 0)
+                continue;
+
+            if (line.StartsWith("Name:", StringComparison.OrdinalIgnoreCase)
+                || line.StartsWith("Имя:", StringComparison.OrdinalIgnoreCase)
+                || line.Contains("example.com", StringComparison.OrdinalIgnoreCase))
+            {
+                sawAnswerHeader = true;
+                continue;
+            }
+
+            if (!sawAnswerHeader)
+                continue;
+
+            if (line.StartsWith("Address:", StringComparison.OrdinalIgnoreCase)
+                || line.StartsWith("Addresses:", StringComparison.OrdinalIgnoreCase)
+                || line.StartsWith("Адрес:", StringComparison.OrdinalIgnoreCase)
+                || line.StartsWith("Адреса:", StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+
+            // Независимо от языка ОС: любая строка после заголовка ответа с IP-адресом,
+            // отличным от адреса самого опрашиваемого DNS-сервера, означает полученный ответ.
+            var colon = line.IndexOf(':');
+            var candidate = (colon >= 0 ? line[(colon + 1)..] : line).Trim();
+            if (IPAddress.TryParse(candidate, out _)
+                && (string.IsNullOrWhiteSpace(targetIp)
+                    || !string.Equals(candidate, targetIp, StringComparison.OrdinalIgnoreCase)))
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     private static IWebProxy? BuildTunnelProxyForReport()

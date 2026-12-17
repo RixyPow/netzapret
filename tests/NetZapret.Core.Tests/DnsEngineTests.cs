@@ -157,21 +157,29 @@ public sealed class DnsEngineTests
     }
 
     /// <summary>
-    /// Отчёты NZ-6EA3DF, NZ-244BE4 (11.12): при блокировке DoH/443 движок без туннеля
-    /// должен иметь запасную ступень TCP/53 к тому же резолверу, а не сразу падать в DnsDown.
+    /// Аудит 17.12.2026: по умолчанию движок без туннеля НЕ должен откатываться на открытый TCP/53;
+    /// ступень remote-tcp включается только при явном AllowPlaintextTcpFallback = true.
     /// </summary>
     [Fact]
-    public void Dns_engine_includes_tcp_fallback_step_for_doh_ip_resolvers()
+    public void Dns_engine_omits_plaintext_tcp_fallback_by_default_and_includes_when_opted_in()
     {
-        var dns = Compile()["dns"]!;
-        var tcp = dns["servers"]!.AsArray().SingleOrDefault(s => (string?)s!["tag"] == SingBoxOptions.DnsTcpTag);
+        var defaultDns = Compile()["dns"]!;
+        Assert.DoesNotContain(defaultDns["servers"]!.AsArray(), s => (string?)s!["tag"] == SingBoxOptions.DnsTcpTag);
+        Assert.DoesNotContain(defaultDns["rules"]!.AsArray(), r => (string?)r!["clash_mode"] == SingBoxOptions.DnsTcpMode);
 
+        var optInSettings = DesyncOnly(throughTunnel: true) with { AllowPlaintextTcpFallback = true };
+        var optInDns = JsonNode.Parse(DnsEngine.Compile(
+            optInSettings,
+            Resolvers,
+            new Dictionary<string, string>(),
+            EngineKeys.Generate()).Json)!["dns"]!;
+
+        var tcp = optInDns["servers"]!.AsArray().SingleOrDefault(s => (string?)s!["tag"] == SingBoxOptions.DnsTcpTag);
         Assert.NotNull(tcp);
         Assert.Equal("tcp", (string?)tcp!["type"]);
         Assert.Equal("8.8.4.4", (string?)tcp["server"]);
 
-        var rules = dns["rules"]!.AsArray();
-        Assert.Contains(rules, r =>
+        Assert.Contains(optInDns["rules"]!.AsArray(), r =>
             (string?)r!["clash_mode"] == SingBoxOptions.DnsTcpMode
             && (string?)r["server"] == SingBoxOptions.DnsTcpTag);
     }

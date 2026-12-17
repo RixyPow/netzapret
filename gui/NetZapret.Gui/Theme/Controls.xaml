@@ -366,10 +366,22 @@
                             CornerRadius="10" Padding="{TemplateBinding Padding}">
                         <Grid>
                             <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="Auto" />
                                 <ColumnDefinition Width="*" />
                                 <ColumnDefinition Width="Auto" />
                             </Grid.ColumnDefinitions>
-                            <Grid Grid.Column="0">
+
+                            <!-- Лупа поиска включается через gui:Hint.Search="True". Отрицательный
+                                 правый отступ компенсирует встроенный Padding у PART_ContentHost,
+                                 чтобы зазор между лупой и первой буквой оставался компактным. -->
+                            <TextBlock x:Name="PART_SearchGlyph" Grid.Column="0"
+                                       Text="&#xE721;"
+                                       FontFamily="{DynamicResource IconFont}" FontSize="13"
+                                       Foreground="{DynamicResource Muted}"
+                                       VerticalAlignment="Center" Margin="0,0,-5,0"
+                                       IsHitTestVisible="False" Visibility="Collapsed" />
+
+                            <Grid Grid.Column="1">
                                 <ScrollViewer x:Name="PART_ContentHost" />
 
                                 <!--
@@ -391,23 +403,28 @@
                                            Visibility="Collapsed" />
                             </Grid>
 
-                            <Button x:Name="PART_ClearButton" Grid.Column="1"
+                            <Button x:Name="PART_ClearButton" Grid.Column="2"
                                     Command="{x:Static local:Hint.ClearCommand}"
                                     Focusable="False" Cursor="Hand" ToolTip="Очистить (Esc)"
-                                    VerticalAlignment="Center" Margin="4,-4,-4,-4"
+                                    Width="22" Height="22" Margin="6,-3,-4,-3"
+                                    VerticalAlignment="Center"
                                     Visibility="Collapsed">
                                 <Button.Template>
                                     <ControlTemplate TargetType="Button">
-                                        <Border x:Name="ClearBox" Background="Transparent" CornerRadius="6" Padding="6,5">
+                                        <Border x:Name="ClearBox" Background="{DynamicResource Border}" CornerRadius="11">
                                             <TextBlock x:Name="ClearGlyph" Text="&#xE711;"
                                                        FontFamily="{DynamicResource IconFont}" FontSize="10"
-                                                       Foreground="{DynamicResource Muted}"
+                                                       FontWeight="SemiBold"
+                                                       Foreground="{DynamicResource Text}"
                                                        HorizontalAlignment="Center" VerticalAlignment="Center" />
                                         </Border>
                                         <ControlTemplate.Triggers>
                                             <Trigger Property="IsMouseOver" Value="True">
-                                                <Setter TargetName="ClearBox" Property="Background" Value="{DynamicResource Surface}" />
-                                                <Setter TargetName="ClearGlyph" Property="Foreground" Value="{DynamicResource Text}" />
+                                                <Setter TargetName="ClearBox" Property="Background" Value="{DynamicResource Muted}" />
+                                                <Setter TargetName="ClearGlyph" Property="Foreground" Value="{DynamicResource Surface}" />
+                                            </Trigger>
+                                            <Trigger Property="IsPressed" Value="True">
+                                                <Setter TargetName="ClearBox" Property="Opacity" Value="0.8" />
                                             </Trigger>
                                         </ControlTemplate.Triggers>
                                     </ControlTemplate>
@@ -422,6 +439,9 @@
                         <Trigger Property="Text" Value="">
                             <Setter TargetName="HintText" Property="Visibility" Value="Visible" />
                         </Trigger>
+                        <Trigger Property="local:Hint.Search" Value="True">
+                            <Setter TargetName="PART_SearchGlyph" Property="Visibility" Value="Visible" />
+                        </Trigger>
                         <MultiTrigger>
                             <MultiTrigger.Conditions>
                                 <Condition Property="local:Hint.Clearable" Value="True" />
@@ -429,6 +449,62 @@
                             </MultiTrigger.Conditions>
                             <Setter TargetName="PART_ClearButton" Property="Visibility" Value="Visible" />
                         </MultiTrigger>
+                    </ControlTemplate.Triggers>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+    </Style>
+
+    <!--
+        Сворачиваемая категория списка (например разделы резолверов на вкладке DNS):
+        лёгкий кликабельный заголовок с шевроном без лишних рамок.
+    -->
+    <Style x:Key="GroupExpander" TargetType="Expander">
+        <Setter Property="Foreground" Value="{DynamicResource Text}" />
+        <Setter Property="Background" Value="Transparent" />
+        <Setter Property="BorderThickness" Value="0" />
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="Expander">
+                    <StackPanel>
+                        <ToggleButton x:Name="HeaderToggle" Focusable="False" Cursor="Hand"
+                                      IsChecked="{Binding IsExpanded, Mode=TwoWay, RelativeSource={RelativeSource TemplatedParent}}">
+                            <ToggleButton.Template>
+                                <ControlTemplate TargetType="ToggleButton">
+                                    <Border x:Name="HeaderBox" Background="Transparent" CornerRadius="8" Padding="2,5,6,5">
+                                        <Grid>
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="Auto" />
+                                                <ColumnDefinition Width="*" />
+                                            </Grid.ColumnDefinitions>
+                                            <TextBlock x:Name="Chevron" Grid.Column="0"
+                                                       Text="&#xE76C;"
+                                                       FontFamily="{DynamicResource IconFont}" FontSize="11"
+                                                       Foreground="{DynamicResource Muted}"
+                                                       Margin="2,1,8,0" VerticalAlignment="Center" />
+                                            <ContentPresenter Grid.Column="1" VerticalAlignment="Center"
+                                                              Content="{Binding Header, RelativeSource={RelativeSource AncestorType=Expander}}"
+                                                              ContentTemplate="{Binding HeaderTemplate, RelativeSource={RelativeSource AncestorType=Expander}}" />
+                                        </Grid>
+                                    </Border>
+                                    <ControlTemplate.Triggers>
+                                        <Trigger Property="IsChecked" Value="True">
+                                            <Setter TargetName="Chevron" Property="Text" Value="&#xE70D;" />
+                                        </Trigger>
+                                        <Trigger Property="IsMouseOver" Value="True">
+                                            <Setter TargetName="HeaderBox" Property="Background" Value="{DynamicResource Raised}" />
+                                            <Setter TargetName="Chevron" Property="Foreground" Value="{DynamicResource Text}" />
+                                        </Trigger>
+                                    </ControlTemplate.Triggers>
+                                </ControlTemplate>
+                            </ToggleButton.Template>
+                        </ToggleButton>
+                        <ContentPresenter x:Name="ExpandSite" Visibility="Collapsed" Margin="0,4,0,0" />
+                    </StackPanel>
+                    <ControlTemplate.Triggers>
+                        <Trigger Property="IsExpanded" Value="True">
+                            <Setter TargetName="ExpandSite" Property="Visibility" Value="Visible" />
+                        </Trigger>
                     </ControlTemplate.Triggers>
                 </ControlTemplate>
             </Setter.Value>

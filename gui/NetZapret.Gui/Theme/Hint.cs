@@ -64,6 +64,16 @@ public static class Hint
 
     public static void SetClearable(DependencyObject element, bool value) => element.SetValue(ClearableProperty, value);
 
+    /// <summary>
+    /// Показывать значок лупы слева внутри поля поиска.
+    /// </summary>
+    public static readonly DependencyProperty SearchProperty = DependencyProperty.RegisterAttached(
+        "Search", typeof(bool), typeof(Hint), new PropertyMetadata(false));
+
+    public static bool GetSearch(DependencyObject element) => (bool)element.GetValue(SearchProperty);
+
+    public static void SetSearch(DependencyObject element, bool value) => element.SetValue(SearchProperty, value);
+
     /// <summary>Есть ли текст в очищаемом поле (для видимости кнопки «×» в шаблоне).</summary>
     public static readonly DependencyProperty HasTextProperty = DependencyProperty.RegisterAttached(
         "HasText", typeof(bool), typeof(Hint), new PropertyMetadata(false));

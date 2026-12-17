@@ -32,6 +32,8 @@ public sealed record SiteFixStep(
 /// <param name="PinSource">Чей пин открыл: решение пина сервиса или имя посредника.</param>
 /// <param name="PinHosts">Пин посредника: какие имена к какому адресу прибить.</param>
 /// <param name="Resources">Итог автоматической проверки сторонних ресурсов страницы (когда главная открылась как есть).</param>
+/// <param name="Dns">Подобранное значение поля <c>dns:</c> в правиле (<c>direct</c>, <c>tunnel</c>, <c>router</c>, <c>direct:&lt;ip&gt;</c>).</param>
+/// <param name="DnsLabel">Понятное имя подобранного DNS-резолвера для сообщения человеку.</param>
 public sealed record SiteFixResult(
     string? Host,
     IReadOnlyList<SiteFixStep> Steps,
@@ -47,11 +49,13 @@ public sealed record SiteFixResult(
     RouteSpecial Special = RouteSpecial.None,
     string? PinSource = null,
     IReadOnlyDictionary<string, string>? PinHosts = null,
-    PageResourcesReport? Resources = null)
+    PageResourcesReport? Resources = null,
+    string? Dns = null,
+    string? DnsLabel = null)
 {
     /// <summary>Чем кончилось — хвост строки журнала.</summary>
     public string Outcome() =>
-        Applied is { } mode ? $" → записан маршрут {mode}"
+        Applied is { } mode ? $" → записан маршрут {mode}" + (Dns is { Length: > 0 } d ? $" (dns: {d})" : string.Empty)
         : Pinned is { } spare ? $" → прибит к запасному адресу Cloudflare {spare}"
         : Ours is { } section ? $" → закрывает наш десинк: {section}, маршрут не менялся"
         : " → маршрут не менялся";
@@ -239,6 +243,7 @@ public static class SiteFixer
                 log.AppendLine($"{stamp} [{kind}] {result.Host}{result.Outcome()}"
                     + (result.Found is { } found && result.Applied is null ? $" (найдено: {found})" : string.Empty)
                     + (result.Recipe is not null ? $", рецепт: {result.Recipe}" : string.Empty)
+                    + (result.Dns is not null ? $", dns: {result.Dns}" : string.Empty)
                     + (result.PinSource is not null ? $", пин: {result.PinSource}" : string.Empty)
                     + (result.NeedsRestart ? ", нужен перезапуск" : string.Empty));
 
@@ -395,7 +400,8 @@ public static class SiteFixer
         var solution = list is null ? null : RouteSpecialPaths.SolutionFor(list, ZapretPaths.Discover()?.Root);
 
         var plan = RoutePlan.For(now, route, settings.NeedsDesync, settings.TunnelCarriesRoutes, cloudflare,
-            servicePin: solution is not null, relay: settings.Mode != OperatingMode.ProxyStrict);
+            servicePin: solution is not null, relay: settings.Mode != OperatingMode.ProxyStrict,
+            dns: settings.Mode != OperatingMode.ProxyStrict);
 
         // Сайт отвечает проверкой на робота, а скриптов своей зоны у неё нет
         // или они малы для заморозки: судить не по чему. Другие пути увидели бы ту же
@@ -474,18 +480,23 @@ public static class SiteFixer
                 Resources: scanned);
         }
 
-        if (now.Kind == BlockKind.Dns && await WrongAddressAsync(host, now, settings, steps, progress, cancellationToken) is { } dns)
-            return dns;
-
         // Пин — правка hosts для имени, а подбор без записи (окно пути маршрута)
         // выбирает путь всему маршруту: пину там не место.
-        foreach (var step in plan.Steps.Where(s => (recipes || s.Kind != RouteTry.Recipes)
+        // Проба других DNS не действует для списков адресов (ipset: recipes == false).
+        foreach (var step in plan.Steps.Where(s => (recipes || s.Kind is not (RouteTry.Recipes or RouteTry.Dns))
             && (write || s.Kind != RouteTry.CloudflareSpare)))
         {
             cancellationToken.ThrowIfCancellationRequested();
 
             switch (step.Kind)
             {
+                case RouteTry.Dns:
+                {
+                    if (await TryDnsAsync(host, now, route, decision.Rule?.Recipe, settings, write, steps, progress, cancellationToken) is { } dnsResult)
+                        return dnsResult;
+                    break;
+                }
+
                 case RouteTry.Direct:
                 {
                     progress?.Report($"Пробую {host} напрямую, без десинка…");
@@ -1374,30 +1385,33 @@ public static class SiteFixer
     }
 
     /// <summary>
-    /// «Резолвер даёт нерабочий адрес»: прибито в hosts — снять пин; иначе — какой резолвер даёт рабочий.
+    /// Можно ли автоматически записать и применить точечный <c>dns:</c> для правила в текущих настройках.
     /// </summary>
-    /// <remarks>
-    /// <para>
-    /// Нашёлся резолвер с рабочим адресом — маршрут не пишется: смена резолвера
-    /// движка чинит и остальные имена той же сети доставки, а VPN — одно имя
-    /// и за трафик подписки. 08.11 так у человека из чата: Google отдавал картинкам
-    /// Steam мёртвый узел Akamai, смена резолвера на Zapret DNS починила всё разом.
-    /// </para>
-    /// <para>
-    /// Пин в hosts сильнее и резолвера, и маршрута: имя «через VPN» с пином
-    /// подставного адреса не получит, а проба через вход проверки движка
-    /// разрешила бы имя сама и «открыла» бы его — подбор записал бы VPN впустую.
-    /// </para>
-    /// </remarks>
-    /// <returns>Итог; <c>null</c> — резолвера не нашлось, дальше шаги плана (VPN).</returns>
-    private static async Task<SiteFixResult?> WrongAddressAsync(
+    public static bool CanApplyRouteDns(AppSettings settings) =>
+        (settings.NeedsProxy || settings.NeedsDnsEngine)
+        && !settings.UseRouterDns
+        && settings.DnsCryptActive is null
+        && settings.ModDnsActive is not { IsLoopback: true }
+        && settings.Mode != OperatingMode.ProxyStrict
+        && !settings.IgnoreRouteDns;
+
+    /// <summary>
+    /// Пробует другие DNS-резолверы (встроенные роли direct/tunnel/router и чистые DoH без посредников):
+    /// если новый IP проходит полную проверку <see cref="BlockCheck.CheckAtAsync"/>, применяет точечный <c>dns:</c>
+    /// (или даёт честный совет, если точечный DNS в текущем режиме не действует).
+    /// </summary>
+    private static async Task<SiteFixResult?> TryDnsAsync(
         string host,
         TargetReport now,
+        RoutingMode route,
+        string? existingRecipe,
         AppSettings settings,
+        bool write,
         StepLog steps,
         IProgress<string>? progress,
         CancellationToken cancellationToken)
     {
+        // Если имя прибито в hosts (в т. ч. пином сервиса), смена DNS на него не подействует.
         HostsEntry? pin = null;
         try
         {
@@ -1406,50 +1420,116 @@ public static class SiteFixer
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
-            // Файл hosts заблокирован антивирусом или недоступен на чтение — идём к подбору резолвера.
         }
 
         if (pin is not null)
         {
-            var unpin = $"{host} прибит в hosts к {pin.Address}, а этот адрес не работает. Маршрут тут не поможет — "
-                + "снимите пин на вкладке «Файл hosts» (или подберите новый). Маршрут не менял.";
+            if (now.Kind is BlockKind.Dns or BlockKind.Sinkhole)
+            {
+                var unpin = $"{host} прибит в hosts к {pin.Address}, а этот адрес не работает. Смена DNS и маршрут тут не помогут — "
+                    + "снимите пин на вкладке «Файл hosts» (или подберите новый). Маршрут не менял.";
+                return new(host, steps, null, false, unpin, Advice: unpin);
+            }
 
-            return new(host, steps, null, false, unpin, Advice: unpin);
-        }
-
-        progress?.Report($"Спрашиваю {host} у других резолверов…");
-
-        var dead = new List<string>();
-
-        try
-        {
-            dead.AddRange((await System.Net.Dns.GetHostAddressesAsync(host, cancellationToken)).Select(a => a.ToString()));
-        }
-        catch (Exception ex) when (ex is not OperationCanceledException)
-        {
-            // Имя не разрешилось вовсе — мёртвых адресов нет, ищем любой рабочий.
-        }
-
-        var current = settings.DnsServer;
-        var mine = DnsSurvey.ByAddress(current)?.Name ?? current;
-        var found = await BlockCheck.WorkingResolverAsync(host, dead, current, cancellationToken);
-
-        if (found is not { } working)
-        {
-            steps.Add(new("другие резолверы", false, "рабочего адреса не дал ни один из списка вкладки DNS"));
+            steps.Add(new("другой DNS", false, $"пропущено: имя прибито в hosts ({pin.Address})", RouteTry.Dns));
             return null;
         }
 
-        steps.Add(new($"резолвер {working.Provider.Name}", true, $"даёт {working.Address} — отвечает"));
+        progress?.Report($"Пробую другие DNS-резолверы для {host}…");
 
-        var said = dead.Count > 0
-            ? $"Резолвер движка ({mine}) даёт {host} адрес {dead[0]}, а он не отвечает"
-            : $"Резолвер движка ({mine}) не разрешает {host}";
-        var fix = $"{said}; {working.Provider.Name} даёт {working.Address}, и он отвечает. Выберите {working.Provider.Name} "
-            + "резолвером движка на вкладке DNS и перезапустите движки — это поправит и другие сайты той же сети. "
-            + "Маршрут не менял.";
+        var dead = new HashSet<string>(now.Addresses, StringComparer.OrdinalIgnoreCase);
+        if (!string.IsNullOrWhiteSpace(now.Answered))
+            dead.Add(now.Answered);
 
-        return new(host, steps, null, false, fix, Advice: fix);
+        try
+        {
+            foreach (var addr in await System.Net.Dns.GetHostAddressesAsync(host, cancellationToken))
+                dead.Add(addr.ToString());
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+        }
+
+        string? routerIp = null;
+        if (now.Kind == BlockKind.Dns && !settings.UseRouterDns)
+        {
+            try
+            {
+                routerIp = RouterDnsConnection.TryFindLocalZonesRouter(settings)?.Address;
+            }
+            catch (Exception)
+            {
+            }
+        }
+
+        var outcome = await DnsRouteProbe.ProbeAsync(host, now.Kind, dead, settings, route, routerIp, cancellationToken)
+            .ConfigureAwait(false);
+
+        if (outcome.Match is not { } match)
+        {
+            var reason = outcome.CandidatesQueried == 0
+                ? "нет других резолверов для проверки"
+                : outcome.NewAddressesTried == 0
+                    ? $"опрошено {outcome.CandidatesQueried} — все дали те же адреса"
+                    : $"проверено новых адресов: {outcome.NewAddressesTried} — ни один не открыл";
+            steps.Add(new("другой DNS", false, reason, RouteTry.Dns));
+            return null;
+        }
+
+        steps.Add(new($"DNS {match.Label}", true, $"даёт {match.Address} — {Said(match.Report)}", RouteTry.Dns));
+
+        if (!CanApplyRouteDns(settings))
+        {
+            var advice = WhyNoRouteDns(settings, match.Label);
+            var msg = $"С текущим DNS {host} не открывается, а через {match.Label} ({match.Address}) открывается. {advice} Маршрут не менял.";
+            return new(host, steps, null, false, msg, Advice: advice, Dns: match.RuleDns, DnsLabel: match.Label);
+        }
+
+        if (!write)
+        {
+            return new(host, steps, null, true,
+                $"{host} открывается с DNS «{match.Label}» ({match.Address}) без смены пути ({Word(route)}).",
+                Found: route, Dns: match.RuleDns, DnsLabel: match.Label);
+        }
+
+        var keepRecipe = route == RoutingMode.Desync
+            && !string.IsNullOrWhiteSpace(existingRecipe)
+            && !existingRecipe.Trim().Equals(RecipeCatalog.Pass, StringComparison.OrdinalIgnoreCase)
+                ? existingRecipe.Trim()
+                : null;
+
+        Save(host, route, keepRecipe, dns: match.RuleDns);
+
+        var recipeTitle = keepRecipe is null ? null : RecipeCatalog.Find(keepRecipe)?.Title ?? keepRecipe;
+        return new(host, steps, route, true,
+            $"{host} не открылся с текущим DNS, а {match.Label} даёт {match.Address}, и сайт на нём открывается. "
+            + $"Записал точечный DNS «{match.Label}» для {RuleValue(host)} (маршрут «{Word(route)}») — "
+            + "заработает после перезапуска движков.",
+            Recipe: recipeTitle,
+            Found: route,
+            RecipeId: keepRecipe,
+            Dns: match.RuleDns,
+            DnsLabel: match.Label);
+    }
+
+    private static string WhyNoRouteDns(AppSettings settings, string resolverLabel)
+    {
+        if (!settings.NeedsProxy && !settings.NeedsDnsEngine)
+            return $"Включите «DNS-движок NetZapret» на вкладке DNS и выберите {resolverLabel} (или назначьте его этому маршруту).";
+
+        if (settings.IgnoreRouteDns)
+            return $"Выключите «Игнорировать DNS в маршрутах» на вкладке DNS (или выберите {resolverLabel} общим резолвером).";
+
+        if (settings.UseRouterDns)
+            return $"При включённом «DNS роутера» точечный DNS маршрута не действует — выберите {resolverLabel} резолвером движка на вкладке DNS.";
+
+        if (settings.DnsCryptActive is not null)
+            return $"При активном dnscrypt-proxy точечный DNS маршрута не действует — выберите {resolverLabel} на вкладке DNS.";
+
+        if (settings.ModDnsActive is { IsLoopback: true })
+            return $"При локальном DNS-прокси мода точечный DNS маршрута не действует — выберите {resolverLabel} на вкладке DNS.";
+
+        return $"Выберите {resolverLabel} резолвером движка на вкладке DNS и перезапустите движки.";
     }
 
     /// <summary>
@@ -1784,10 +1864,10 @@ public static class SiteFixer
         }
     }
 
-    private static void Save(string host, RoutingMode mode, string? recipe = null)
+    private static void Save(string host, RoutingMode mode, string? recipe = null, string? dns = null)
     {
         var file = UserRulesFile.Load();
-        file.Set(MatchKind.Domain, RuleValue(host), mode, recipe);
+        file.Set(MatchKind.Domain, RuleValue(host), mode, recipe, dns: dns);
         file.Save();
     }
 

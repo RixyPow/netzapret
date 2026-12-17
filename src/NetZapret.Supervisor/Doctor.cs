@@ -899,16 +899,98 @@ public static class Doctor
         // выбранный резолвер напрямую по DoH и использует запасной (отчёт NZ-2C3C98, 14.12).
         if (settings.NeedsDnsEngine)
         {
-            return $"DNS движка: {settings.DnsServer}, движком, напрямую"
+            return $"DNS движка: {settings.EffectiveDirectDnsServer}, движком, напрямую"
                 + (settings.SpareDnsServer is { } dnsSpare
                     ? $", запасной — {DnsSpare.Describe(dnsSpare)}."
                     : ".");
         }
 
-        return $"DNS движка: {settings.DnsServer}, путь — {DnsRoutes.Word(settings.DnsVia)}"
-            + (settings.SpareDnsServer is { } spare && settings.DnsVia != DnsRoute.Tunnel
+        if (settings.EffectiveDnsMode == DnsMode.Split)
+        {
+            var servers = string.Equals(settings.EffectiveDirectDnsServer, settings.EffectiveTunnelDnsServer, StringComparison.OrdinalIgnoreCase)
+                ? settings.EffectiveDirectDnsServer
+                : $"прямой {settings.EffectiveDirectDnsServer}, туннель {settings.EffectiveTunnelDnsServer}";
+            return $"DNS движка: {servers}, режим — {DnsModes.Word(DnsMode.Split)}, десинк — {DnsModes.DesyncWord(settings.DesyncDnsVia)}"
+                + (settings.SpareDnsServer is { } splitSpare
+                    ? $", запасной — {DnsSpare.Describe(splitSpare)}."
+                    : ".");
+        }
+
+        var modeServer = settings.EffectiveDnsMode == DnsMode.Tunnel
+            ? settings.EffectiveTunnelDnsServer
+            : settings.EffectiveDirectDnsServer;
+        return $"DNS движка: {modeServer}, путь — {DnsModes.ShortWord(settings.EffectiveDnsMode)}"
+            + (settings.SpareDnsServer is { } spare && settings.EffectiveDnsMode != DnsMode.Tunnel
                 ? $", запасной — {DnsSpare.Describe(spare)}."
                 : ".");
+    }
+
+    /// <summary>
+    /// Проверки конфигурации Split-DNS: активность защиты от утечки, авто-десинк прямого DoH,
+    /// ручной откат на открытый TCP:53 и корректность per-rule <c>dns:</c> в <c>rules.user.yaml</c>.
+    /// </summary>
+    internal static IReadOnlyList<DoctorCheck> CheckSplitDnsConfiguration(
+        AppSettings settings,
+        bool zapretAvailable,
+        IReadOnlyList<UserRuleEntry>? userRules = null)
+    {
+        var lines = new List<DoctorCheck>();
+
+        if (settings.DnsLeakGuard && !settings.DnsLeakGuardActive)
+        {
+            lines.Add(Warn("Защита от утечки DNS включена в настройках, но сейчас неактивна: "
+                + "в режиме «Десинк» выключен DNS-движок NetZapret (TUN + DoH)."));
+        }
+
+        if (settings.AllowPlaintextTcpFallback)
+        {
+            lines.Add(Warn("Включён аварийный откат DNS на открытый TCP:53 — при отказе DoH запросы могут уходить без шифрования."));
+        }
+
+        var (dohHosts, _) = DohDesync.CollectTargets(DohDesyncTargets.FromSettings(settings, userRules));
+        if (dohHosts.Count > 0)
+        {
+            var sample = string.Join(", ", dohHosts.Take(4))
+                + (dohHosts.Count > 4 ? $" и ещё {dohHosts.Count - 4}" : string.Empty);
+
+            if (settings.NeedsDesync && zapretAvailable)
+                lines.Add(Ok($"Авто-десинк прямого DoH: активен для {sample}."));
+            else
+                lines.Add(Warn($"Авто-десинк прямого DoH настроен ({sample}), но десинк winws2 сейчас недоступен — при блокировке SNI прямой DoH может не отвечать."));
+        }
+
+        if (userRules is { Count: > 0 })
+        {
+            int validCustom = 0;
+            var invalid = new List<string>();
+
+            foreach (var entry in userRules)
+            {
+                if (!entry.Enabled || entry.Off || string.IsNullOrWhiteSpace(entry.Dns))
+                    continue;
+
+                if (DnsProfiles.TryValidateRuleDns(entry.Dns, settings.DnsProfiles, out _, out _))
+                    validCustom++;
+                else
+                    invalid.Add($"{entry.Value} (dns: {entry.Dns})");
+            }
+
+            if (invalid.Count > 0)
+            {
+                var sample = string.Join(", ", invalid.Take(4))
+                    + (invalid.Count > 4 ? $" и ещё {invalid.Count - 4}" : string.Empty);
+                lines.Add(Warn($"В rules.user.yaml есть правила с неизвестным значением dns: {sample}. "
+                    + "Они будут разрешаться по общему режиму DNS."));
+            }
+            else if (validCustom > 0)
+            {
+                lines.Add(Ok(settings.IgnoreRouteDns
+                    ? $"Правил с собственным DNS: {validCustom} (временно игнорируются настройкой «Игнорировать DNS в маршрутах»)."
+                    : $"Правил с собственным DNS: {validCustom}."));
+            }
+        }
+
+        return lines;
     }
 
     private static IReadOnlyList<DoctorCheck> Names(AppSettings settings, DoctorContext context)
@@ -920,6 +1002,9 @@ public static class Doctor
 
         if (EngineDns(context.SupervisorAlive ? context.State : null) is { } dns)
             lines.Add(dns);
+
+        foreach (var check in CheckSplitDnsConfiguration(settings, context.ZapretPaths is not null, UserRulesFile.Load().Entries))
+            lines.Add(check);
 
         try
         {

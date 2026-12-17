@@ -40,8 +40,8 @@ public sealed class DnsUpstreamTests
 
             var upstream = DnsUpstream.FromConfig(path);
 
-            // Ступень TCP в конфиге есть: DoH с адресом и «авто» (20.10).
-            Assert.Equal(new DnsUpstream("https", "83.220.169.155", "dns.comss.one", null) { TcpFallback = true }, upstream);
+            // Ступень TCP и селектор dns-path в конфиге есть: DoH с адресом и «авто» (20.10).
+            Assert.Equal(new DnsUpstream("https", "83.220.169.155", "dns.comss.one", null) { TcpFallback = true, HasDnsPath = true }, upstream);
         }
         finally
         {

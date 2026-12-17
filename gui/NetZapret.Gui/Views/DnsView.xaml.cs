@@ -7,6 +7,7 @@ using System.Windows.Media.Imaging;
 using System.Windows.Threading;
 using NetZapret.Core;
 using NetZapret.Core.Diagnostics;
+using NetZapret.Core.Rules;
 using NetZapret.Proxy;
 using NetZapret.Supervisor;
 
@@ -234,9 +235,16 @@ public sealed class ResolverRow : INotifyPropertyChanged
     public Visibility ServiceIconsShown => _serviceIcons.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
 }
 
-/// <summary>Раздел списка резолверов (<see cref="DnsGroup"/>).</summary>
-public sealed class ResolverGroup
+/// <summary>Раздел списка резолверов (<see cref="DnsGroup"/>) со сворачиванием и фильтрацией.</summary>
+public sealed class ResolverGroup : INotifyPropertyChanged
 {
+    public event PropertyChangedEventHandler? PropertyChanged;
+
+    private void Notify(string name) => PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(name));
+
+    private bool _isExpanded;
+    private int? _shownCount;
+
     public required string Title { get; init; }
 
     public string Caption { get; init; } = string.Empty;
@@ -246,7 +254,51 @@ public sealed class ResolverGroup
 
     public ObservableCollection<ResolverRow> Rows { get; } = [];
 
-    public string Count => TotalCount.ToString(System.Globalization.CultureInfo.InvariantCulture);
+    /// <summary>Обратный вызов при ручном сворачивании/разворачивании категории пользователем.</summary>
+    internal Action<string, bool>? OnExpandedToggled { get; init; }
+
+    private bool _suppressExpandCallback;
+
+    public bool IsExpanded
+    {
+        get => _isExpanded;
+        set
+        {
+            if (_isExpanded == value)
+                return;
+
+            _isExpanded = value;
+            Notify(nameof(IsExpanded));
+
+            if (!_suppressExpandCallback)
+                OnExpandedToggled?.Invoke(Title, value);
+        }
+    }
+
+    internal void SetExpandedSilently(bool expanded)
+    {
+        _suppressExpandCallback = true;
+        IsExpanded = expanded;
+        _suppressExpandCallback = false;
+    }
+
+    internal int? ShownCount
+    {
+        get => _shownCount;
+        set
+        {
+            if (_shownCount == value)
+                return;
+
+            _shownCount = value;
+            Notify(nameof(Count));
+            Notify(nameof(GroupVisibility));
+        }
+    }
+
+    public string Count => (_shownCount ?? TotalCount).ToString(System.Globalization.CultureInfo.InvariantCulture);
+
+    public Visibility GroupVisibility => (_shownCount ?? TotalCount) > 0 ? Visibility.Visible : Visibility.Collapsed;
 
     public Visibility CaptionShown => Caption.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
 
@@ -587,6 +639,7 @@ public partial class DnsView : UserControl
 
         Loaded += (_, _) =>
         {
+            DnsAdvancedExpander.IsExpanded = _rememberedAdvancedExpanded;
             Mods.ModRuntime.Current.Changed -= _onModsChanged;
             Mods.ModRuntime.Current.Changed += _onModsChanged;
             Reload();
@@ -619,10 +672,19 @@ public partial class DnsView : UserControl
 
     private bool _dnsNowBusy;
 
-    private sealed record EngineResolverCache(DateTime Written, string? Server);
+    private sealed record EngineResolverCache(DateTime Written, DnsLiveConfig? Live);
 
-    /// <summary>Резолвер из конфига движка по времени записи файла: в «Туннеле» конфиг ~1 МБ, разбирать его раз в 3 с незачем.</summary>
+    /// <summary>Снимок DNS из конфига движка по времени записи файла: в «Туннеле» конфиг ~1 МБ, разбирать его раз в 3 с незачем.</summary>
     private static volatile EngineResolverCache? _engineResolver;
+
+    /// <summary>Запомненное состояние раскрытия блока «Дополнительно» в рамках сеанса.</summary>
+    private static bool _rememberedAdvancedExpanded;
+
+    private void OnAdvancedToggled(object sender, RoutedEventArgs e)
+    {
+        if (IsInitialized)
+            _rememberedAdvancedExpanded = DnsAdvancedExpander.IsExpanded;
+    }
 
     /// <remarks>Чтение — не в потоке окна: настройки, состояние надзора и конфиг движка — три файла.</remarks>
     private async Task ShowDnsNowAsync()
@@ -643,11 +705,11 @@ public partial class DnsView : UserControl
                 var cached = _engineResolver;
                 if (cached is null || written != cached.Written)
                 {
-                    cached = new EngineResolverCache(written, DnsUpstream.FromConfig(config)?.Server);
+                    cached = new EngineResolverCache(written, DnsUpstream.ReadLiveConfig(config));
                     _engineResolver = cached;
                 }
 
-                return DnsNow.Describe(settings, SupervisorState.Load(SupervisorState.DefaultPath), cached.Server);
+                return DnsNow.DescribeLive(settings, SupervisorState.Load(SupervisorState.DefaultPath), cached.Live);
             });
 
             if (IsLoaded)
@@ -665,6 +727,12 @@ public partial class DnsView : UserControl
 
     /// <summary>Показанные группы резолверов — наполняются порциями (<see cref="FillLater"/>).</summary>
     private readonly ObservableCollection<ResolverGroup> _groups = [];
+
+    /// <summary>Полный план групп последнего снимка — для мгновенной фильтрации поиска.</summary>
+    private IReadOnlyList<(ResolverGroup Group, IReadOnlyList<ResolverRow> Rows)> _fullPlan = [];
+
+    /// <summary>Запомненное состояние свёрнутости категорий на время сеанса.</summary>
+    private static readonly Dictionary<string, bool> RememberedExpanded = new(StringComparer.Ordinal);
 
     /// <summary>Номер фоновой загрузки и порционной достройки: новый вход или уход с вкладки отменяют прежнюю.</summary>
     private int _loadGen;
@@ -721,7 +789,10 @@ public partial class DnsView : UserControl
         PinWatch PinWatch,
         IReadOnlyDictionary<string, ResolverVerdict> Verdicts,
         IReadOnlyList<ResolverRow> Rows,
-        IReadOnlyList<(ResolverGroup Group, IReadOnlyList<ResolverRow> Rows)> Plan);
+        IReadOnlyList<(ResolverGroup Group, IReadOnlyList<ResolverRow> Rows)> Plan,
+        int RouteDnsCount);
+
+    private int _routeDnsCount;
 
     private void Reload(bool clearStatus = true)
     {
@@ -730,7 +801,10 @@ public partial class DnsView : UserControl
         _logos?.Cancel();
 
         if (clearStatus)
+        {
+            Status.ClearValue(TextBlock.ForegroundProperty);
             Status.Text = string.Empty;
+        }
 
         _ = ReloadAsync(gen, clearStatus);
     }
@@ -797,6 +871,8 @@ public partial class DnsView : UserControl
         var pinWatch = PinRefresh.Watch();
         var verdicts = ResolverVerdicts.Load();
 
+        var activeAddress = ActiveSimpleResolverAddress(settings);
+
         // Те же провайдеры, что в обзоре, — все, кого sing-box может
         // спрашивать по DoH. Свои — и без DoH тоже, чтобы их можно было убрать.
         var shown = all
@@ -808,7 +884,7 @@ public partial class DnsView : UserControl
                 Note = p.Note ?? string.Empty,
                 Chosen = !settings.UseRouterDns && settings.DnsCryptActive is null && settings.ModDnsActive is null
                     && p.Choosable
-                    && DnsProviderAddresses.Matches(p, settings.DnsServer),
+                    && DnsProviderAddresses.Matches(p, activeAddress),
                 Own = p.Own,
                 Choosable = p.Choosable,
                 Udp = p.Udp.Count > 0 ? p.Udp[0] : string.Empty,
@@ -878,12 +954,16 @@ public partial class DnsView : UserControl
                     Title = title,
                     Caption = caption,
                     TotalCount = groupRows.Count,
+                    OnExpandedToggled = (groupTitle, expanded) => RememberedExpanded[groupTitle] = expanded,
                 };
+                if (RememberedExpanded.TryGetValue(title, out bool saved))
+                    group.SetExpandedSilently(saved);
                 return (Group: group, Rows: (IReadOnlyList<ResolverRow>)groupRows);
             })
             .ToList();
 
-        return new DnsSnapshot(settings, all, systemResolvers, systemError, browserBypasses, pinWatch, verdicts, rows, plan);
+        int routeDnsCount = CountCustomRouteDnsRules();
+        return new DnsSnapshot(settings, all, systemResolvers, systemError, browserBypasses, pinWatch, verdicts, rows, plan, routeDnsCount);
     }
 
     private void ApplySnapshot(DnsSnapshot snapshot, bool clearStatus)
@@ -891,6 +971,7 @@ public partial class DnsView : UserControl
         _allProviders = snapshot.AllProviders;
         _systemResolvers = snapshot.SystemResolvers ?? [];
         _verdicts = snapshot.Verdicts;
+        _routeDnsCount = snapshot.RouteDnsCount;
 
         ShowChosen(snapshot.Settings, snapshot.AllProviders, _systemResolvers);
         ShowSystem(snapshot.SystemResolvers, snapshot.SystemError);
@@ -906,16 +987,98 @@ public partial class DnsView : UserControl
 
         // Первую маленькую порцию кладём сразу, остальные — фоновыми тиками очереди:
         // верхние 6 карточек показываются мгновенно, без секундного фриза на раскладке 44 строк.
+        _fullPlan = snapshot.Plan;
         int fillGen = ++_fillGen;
         _groups.Clear();
 
-        int groupIndex = 0;
-        int rowIndex = 0;
+        var activeQuery = ResolverSearch?.Text;
+        if (!string.IsNullOrWhiteSpace(activeQuery))
+        {
+            ApplyResolverFilter(activeQuery);
+        }
+        else
+        {
+            ResolverSearchEmpty.Visibility = Visibility.Collapsed;
+            int groupIndex = 0;
+            int rowIndex = 0;
 
-        if (StepGroups(snapshot.Plan, ref groupIndex, ref rowIndex, FirstRows))
-            FillLater(snapshot.Plan, groupIndex, rowIndex, fillGen);
+            if (StepGroups(snapshot.Plan, ref groupIndex, ref rowIndex, FirstRows))
+                FillLater(snapshot.Plan, groupIndex, rowIndex, fillGen);
+        }
 
         StartLogos();
+    }
+
+    private void OnResolverSearch(object sender, TextChangedEventArgs e)
+    {
+        if (_fullPlan.Count == 0)
+            return;
+
+        ApplyResolverFilter(ResolverSearch.Text);
+    }
+
+    internal static bool MatchesResolverRow(ResolverRow row, string? query)
+    {
+        if (string.IsNullOrWhiteSpace(query))
+            return true;
+
+        var tokens = query.Split(' ', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        foreach (var token in tokens)
+        {
+            bool hit = row.Name.Contains(token, StringComparison.OrdinalIgnoreCase)
+                || row.Shown.Contains(token, StringComparison.OrdinalIgnoreCase)
+                || row.Address.Contains(token, StringComparison.OrdinalIgnoreCase)
+                || row.Udp.Contains(token, StringComparison.OrdinalIgnoreCase)
+                || row.Note.Contains(token, StringComparison.OrdinalIgnoreCase)
+                || (row.Badge is not null && row.Badge.Contains(token, StringComparison.OrdinalIgnoreCase))
+                || row.Tags.Any(t => t.Contains(token, StringComparison.OrdinalIgnoreCase));
+
+            if (!hit)
+                return false;
+        }
+
+        return true;
+    }
+
+    internal void ApplyResolverFilter(string? query)
+    {
+        // Отменяем отложенную порционную достройку — при фильтрации (и сбросе) строим актуальное состояние сразу.
+        ++_fillGen;
+
+        bool filtering = !string.IsNullOrWhiteSpace(query);
+        int totalShown = 0;
+
+        foreach (var (group, allRows) in _fullPlan)
+        {
+            if (!_groups.Contains(group))
+                _groups.Add(group);
+
+            var target = filtering
+                ? allRows.Where(r => MatchesResolverRow(r, query)).ToList()
+                : allRows;
+
+            group.Rows.Clear();
+            foreach (var row in target)
+                group.Rows.Add(row);
+
+            group.ShownCount = filtering ? target.Count : null;
+            if (filtering)
+            {
+                if (target.Count > 0)
+                    group.SetExpandedSilently(true);
+            }
+            else
+            {
+                bool restored = RememberedExpanded.TryGetValue(group.Title, out bool saved) && saved;
+                group.SetExpandedSilently(restored);
+            }
+
+            totalShown += target.Count;
+        }
+
+        ResolverSearchEmpty.Visibility = filtering && totalShown == 0
+            ? Visibility.Visible
+            : Visibility.Collapsed;
     }
 
     private bool StepGroups(
@@ -963,16 +1126,63 @@ public partial class DnsView : UserControl
         }, DispatcherPriority.Background);
     }
 
+    /// <summary>
+    /// Адрес резолвера, который реально применяется движком в простом режиме
+    /// (в «Напрямую»/«Десинке» — <see cref="AppSettings.EffectiveDirectDnsServer"/>,
+    /// в «Через туннель» — <see cref="AppSettings.EffectiveTunnelDnsServer"/>,
+    /// в «Раздельном» — базовый <see cref="AppSettings.DnsServer"/> каталога).
+    /// </summary>
+    internal static string ActiveSimpleResolverAddress(AppSettings settings)
+    {
+        bool isDesyncOnly = !settings.NeedsProxy && settings.NeedsDesync;
+        if (isDesyncOnly || settings.EffectiveDnsMode == DnsMode.Direct)
+            return settings.EffectiveDirectDnsServer;
+
+        if (settings.EffectiveDnsMode == DnsMode.Tunnel)
+            return settings.EffectiveTunnelDnsServer;
+
+        return settings.DnsServer;
+    }
+
+    /// <summary>
+    /// Применяет клик по обычному резолверу из каталога: в простых режимах
+    /// синхронизирует также явный <see cref="AppSettings.DirectDnsServer"/> /
+    /// <see cref="AppSettings.TunnelDnsServer"/>, если он ранее задавался в Split-DNS,
+    /// иначе компилятор продолжал бы читать старый переопределённый адрес.
+    /// </summary>
+    internal static AppSettings ApplyCatalogResolverChoice(AppSettings settings, string address, bool sameAsSpare)
+    {
+        bool isDesyncOnly = !settings.NeedsProxy && settings.NeedsDesync;
+        var mode = isDesyncOnly ? DnsMode.Direct : settings.EffectiveDnsMode;
+
+        return settings with
+        {
+            DnsServer = address,
+            DirectDnsServer = mode == DnsMode.Direct && !string.IsNullOrWhiteSpace(settings.DirectDnsServer)
+                ? address
+                : settings.DirectDnsServer,
+            TunnelDnsServer = mode == DnsMode.Tunnel && !string.IsNullOrWhiteSpace(settings.TunnelDnsServer)
+                ? address
+                : settings.TunnelDnsServer,
+            DnsCrypt = null,
+            ModDns = null,
+            DnsAuto = false,
+            UseRouterDns = false,
+            SpareDnsServer = sameAsSpare ? null : settings.SpareDnsServer,
+        };
+    }
+
     private void ShowChosen(
         AppSettings settings,
         IReadOnlyList<DnsProvider>? all = null,
         IReadOnlyList<string>? systemResolvers = null)
     {
         var providers = all ?? (_allProviders.Count > 0 ? _allProviders : DnsSurvey.All);
-        var known = FindProviderByAddress(providers, settings.DnsServer);
+        var activeAddress = ActiveSimpleResolverAddress(settings);
+        var known = FindProviderByAddress(providers, activeAddress);
 
         ChosenName.Text = known is null
-            ? settings.DnsServer
+            ? activeAddress
             : $"{known.Name} · {known.TlsAddress}";
 
         if (settings.UseRouterDns)
@@ -1011,9 +1221,22 @@ public partial class DnsView : UserControl
         }
         RouterDnsSwitch.IsChecked = settings.UseRouterDns;
         RouterDnsIp.Text = settings.RouterDnsAddress;
-        TunnelMode.IsEnabled = !settings.UseRouterDns
-            && settings.DnsCryptActive is null
-            && settings.ModDnsActive is not { IsLoopback: true };
+        bool isDesyncOnly = !settings.NeedsProxy && settings.NeedsDesync;
+        bool customUpstream = settings.UseRouterDns
+            || settings.DnsCryptActive is not null
+            || settings.ModDnsActive is { IsLoopback: true };
+
+        bool engineOff = isDesyncOnly && !settings.NeedsDnsEngine;
+        DnsEngineBody.Opacity = engineOff ? 0.45 : 1.0;
+        DnsEngineBody.IsEnabled = !engineOff;
+
+        const string needVpnTip = "Нужен VPN-туннель (режим «Гибрид» или «Туннель»).";
+        DnsModeDirectTile.IsEnabled = !customUpstream && (!isDesyncOnly || settings.NeedsDnsEngine);
+        DnsModeDirectTile.ToolTip = null;
+        DnsModeTunnelTile.IsEnabled = !customUpstream && !isDesyncOnly;
+        DnsModeTunnelTile.ToolTip = isDesyncOnly ? needVpnTip : null;
+        DnsModeSplitTile.IsEnabled = !customUpstream && !isDesyncOnly;
+        DnsModeSplitTile.ToolTip = isDesyncOnly ? needVpnTip : null;
 
         // Автовыбор при DNS роутера хранится, но не действует (RouterDnsSettings.Select).
         AutoDnsSwitch.IsChecked = settings.DnsAuto && !settings.UseRouterDns;
@@ -1023,12 +1246,10 @@ public partial class DnsView : UserControl
         // тут же записал бы его обратно в настройки и позвал уведомление
         // о перезапуске — при каждом заходе на вкладку.
         _filling = true;
-        TunnelMode.SelectedIndex = settings.DnsVia switch
-        {
-            DnsRoute.Direct => 1,
-            DnsRoute.Tunnel => 2,
-            _ => 0,
-        };
+        var displayedMode = isDesyncOnly ? DnsMode.Direct : settings.EffectiveDnsMode;
+        DnsModeDirectTile.IsChecked = displayedMode == DnsMode.Direct;
+        DnsModeTunnelTile.IsChecked = displayedMode == DnsMode.Tunnel;
+        DnsModeSplitTile.IsChecked = displayedMode == DnsMode.Split;
         _filling = false;
 
         // Цена пути — те же слова, что в мастере первого запуска.
@@ -1038,7 +1259,11 @@ public partial class DnsView : UserControl
         // показывается здесь же, где и сам выбор.
         ShowAdapterDns(settings, systemResolvers ?? _systemResolvers);
         ShowSpareDns(settings, providers);
+        ShowSplitDnsControls(settings, providers);
         ShowDnsLeakGuard(settings);
+
+        if (IsLoaded)
+            _ = ShowDnsNowAsync();
     }
 
     private static DnsProvider? FindProviderByAddress(IReadOnlyList<DnsProvider> providers, string? address)
@@ -1055,7 +1280,7 @@ public partial class DnsView : UserControl
     {
         var providers = all ?? (_allProviders.Count > 0 ? _allProviders : DnsSurvey.All);
         var primaryAddress = !settings.UseRouterDns && settings.DnsCryptActive is null && settings.ModDnsActive is null
-            ? FindProviderByAddress(providers, settings.DnsServer)?.TlsAddress ?? settings.DnsServer
+            ? FindProviderByAddress(providers, settings.EffectiveDirectDnsServer)?.TlsAddress ?? settings.EffectiveDirectDnsServer
             : null;
 
         var auto = DnsSpare.AutoFor(primaryAddress, _verdicts);
@@ -1069,44 +1294,359 @@ public partial class DnsView : UserControl
 
         _filling = true;
 
-        if (!string.Equals(_spareKey, listKey, StringComparison.Ordinal) || SpareDnsMode.Items.Count == 0)
+        if (!string.Equals(_spareKey, listKey, StringComparison.Ordinal) || SpareDnsMode.ItemCount == 0)
         {
             _spareKey = listKey;
-            SpareDnsMode.Items.Clear();
-            SpareDnsMode.Items.Add(new ComboBoxItem
+            var items = new List<ResolverPickerItem>
             {
-                Content = $"запасной: авто ({auto.Name} · {auto.TlsAddress})",
-                Tag = string.Empty,
-            });
+                new(string.Empty, $"авто ({auto.Name} · {auto.TlsAddress})", $"авто {auto.Name} {auto.TlsAddress} {auto.TlsName} {auto.Note}"),
+            };
 
             foreach (var provider in providers.Where(p => p.Choosable
                 && !string.Equals(p.TlsAddress, primaryAddress, StringComparison.Ordinal)))
             {
-                SpareDnsMode.Items.Add(new ComboBoxItem
-                {
-                    Content = $"запасной: {provider.Name} · {provider.TlsAddress}",
-                    Tag = provider.TlsAddress!,
-                });
+                items.Add(BuildPickerItem(provider));
             }
+
+            SpareDnsMode.SetItems(items, selected);
+        }
+        else
+        {
+            SpareDnsMode.SelectTagSilently(selected);
         }
 
-        SpareDnsMode.SelectedItem = SpareDnsMode.Items.OfType<ComboBoxItem>()
-            .FirstOrDefault(item => item.Tag is string tag && string.Equals(tag, selected, StringComparison.Ordinal))
-            ?? SpareDnsMode.Items[0];
         SpareDnsMode.IsEnabled = !settings.UseRouterDns
             && settings.DnsCryptActive is null
             && settings.ModDnsActive is not { IsLoopback: true }
-            && settings.DnsVia != DnsRoute.Tunnel;
+            && settings.EffectiveDnsMode != DnsMode.Tunnel;
         _filling = false;
     }
 
-    private void OnSpareDns(object sender, SelectionChangedEventArgs e)
+    private static ResolverPickerItem BuildPickerItem(DnsProvider provider)
+    {
+        var search = string.Join(' ',
+            provider.Name,
+            provider.TlsAddress ?? string.Empty,
+            provider.TlsName ?? string.Empty,
+            string.Join(' ', provider.Udp),
+            provider.Note ?? string.Empty);
+        return new ResolverPickerItem(provider.TlsAddress!, $"{provider.Name} · {provider.TlsAddress}", search);
+    }
+
+    private string? _splitUpstreamsKey;
+
+    private void ShowSplitDnsControls(AppSettings settings, IReadOnlyList<DnsProvider>? all = null)
+    {
+        var providers = all ?? (_allProviders.Count > 0 ? _allProviders : DnsSurvey.All);
+        bool isDesyncOnly = !settings.NeedsProxy && settings.NeedsDesync;
+        bool customUpstream = settings.UseRouterDns
+            || settings.DnsCryptActive is not null
+            || settings.ModDnsActive is { IsLoopback: true };
+
+        _filling = true;
+
+        // Тумблер DNS-движка показывается ТОЛЬКО в «Десинке», где его реально можно переключать.
+        DnsEngineTogglePanel.Visibility = isDesyncOnly ? Visibility.Visible : Visibility.Collapsed;
+        if (isDesyncOnly)
+        {
+            bool forcedByAddon = settings.UseRouterDns || settings.DnsCryptActive is not null
+                || settings.ModDnsActive is not null || CustomDnsResolvers.AnyModRequiresDnsEngine;
+            DnsEngineSwitch.IsChecked = settings.NeedsDnsEngine;
+            DnsEngineSwitch.IsEnabled = !forcedByAddon;
+            DnsEngineWord.Text = settings.NeedsDnsEngine
+                ? (forcedByAddon ? "вкл. (мод)" : "вкл.")
+                : "выкл.";
+        }
+
+        bool showSplitUpstreams = !customUpstream && !isDesyncOnly && settings.EffectiveDnsMode == DnsMode.Split;
+        SplitUpstreamsGrid.Visibility = showSplitUpstreams ? Visibility.Visible : Visibility.Collapsed;
+        SimpleResolverRow.Visibility = showSplitUpstreams ? Visibility.Collapsed : Visibility.Visible;
+
+        var baseKnown = FindProviderByAddress(providers, settings.DnsServer);
+        var baseLabel = baseKnown is null ? settings.DnsServer : $"{baseKnown.Name} · {baseKnown.TlsAddress}";
+        var key = $"{baseLabel}|{providers.Count}";
+
+        var directSelected = FindProviderByAddress(providers, settings.DirectDnsServer)?.TlsAddress ?? settings.DirectDnsServer ?? string.Empty;
+        var tunnelSelected = FindProviderByAddress(providers, settings.TunnelDnsServer)?.TlsAddress ?? settings.TunnelDnsServer ?? string.Empty;
+
+        if (!string.Equals(_splitUpstreamsKey, key, StringComparison.Ordinal)
+            || DirectDnsMode.ItemCount == 0
+            || TunnelDnsMode.ItemCount == 0)
+        {
+            _splitUpstreamsKey = key;
+            var items = BuildSplitUpstreamItems($"из каталога ({baseLabel})", baseKnown, providers);
+            DirectDnsMode.SetItems(items, directSelected);
+            TunnelDnsMode.SetItems(items, tunnelSelected);
+        }
+        else
+        {
+            DirectDnsMode.SelectTagSilently(directSelected);
+            TunnelDnsMode.SelectTagSilently(tunnelSelected);
+        }
+
+        DesyncDnsMode.SelectedIndex = settings.DesyncDnsVia == DesyncDnsRoute.Tunnel ? 1 : 0;
+
+        DirectDnsMode.IsEnabled = showSplitUpstreams;
+        TunnelDnsMode.IsEnabled = showSplitUpstreams;
+        DesyncDnsMode.IsEnabled = showSplitUpstreams;
+
+        AutoDesyncDohSwitch.IsChecked = settings.AutoDesyncDirectDoh;
+        AutoDesyncDohSwitch.IsEnabled = !customUpstream && settings.NeedsDesync;
+
+        LocalZonesRouterSwitch.IsChecked = settings.UseRouterForLocalZones;
+        LocalZonesRouterSwitch.IsEnabled = !customUpstream;
+
+        IgnoreRouteDnsSwitch.IsChecked = settings.IgnoreRouteDns;
+        IgnoreRouteDnsSwitch.IsEnabled = !customUpstream;
+        RouteDnsCountWord.Text = $"(правил: {_routeDnsCount})";
+
+        PlaintextTcpFallbackSwitch.IsChecked = settings.AllowPlaintextTcpFallback;
+        PlaintextTcpFallbackSwitch.IsEnabled = !customUpstream;
+
+        var notes = new List<string>();
+        if (settings.IgnoreRouteDns)
+            notes.Add("DNS маршрутов игнорируются");
+        if (settings.AllowPlaintextTcpFallback)
+            notes.Add("откат TCP:53");
+        if (settings.AdapterDns != AdapterDnsMode.Keep)
+            notes.Add("адаптеры Windows");
+
+        if (notes.Count > 0)
+        {
+            DnsAdvancedSummary.Text = string.Join(" · ", notes);
+            DnsAdvancedSummary.Visibility = Visibility.Visible;
+        }
+        else
+        {
+            DnsAdvancedSummary.Text = string.Empty;
+            DnsAdvancedSummary.Visibility = Visibility.Collapsed;
+        }
+
+        _filling = false;
+    }
+
+    private static int CountCustomRouteDnsRules()
+    {
+        try
+        {
+            return UserRulesFile.Load().Entries.Count(e => e.Enabled && !e.Off && !string.IsNullOrWhiteSpace(e.Dns));
+        }
+        catch (Exception)
+        {
+            return 0;
+        }
+    }
+
+    private static IReadOnlyList<ResolverPickerItem> BuildSplitUpstreamItems(
+        string defaultLabel,
+        DnsProvider? baseKnown,
+        IReadOnlyList<DnsProvider> providers)
+    {
+        var baseSearch = baseKnown is null
+            ? defaultLabel
+            : string.Join(' ', defaultLabel, baseKnown.Name, baseKnown.TlsAddress ?? string.Empty, baseKnown.TlsName ?? string.Empty);
+        var list = new List<ResolverPickerItem> { new(string.Empty, defaultLabel, baseSearch) };
+        foreach (var provider in providers.Where(p => p.Choosable))
+            list.Add(BuildPickerItem(provider));
+        return list;
+    }
+
+    private void OnDnsEngineToggle(object sender, RoutedEventArgs e)
+    {
+        if (!IsInitialized || _filling)
+            return;
+
+        bool on = DnsEngineSwitch.IsChecked == true;
+        try
+        {
+            var settings = AppSettings.Load(AppSettings.DefaultPath);
+            var next = settings with { DnsEngineInDesync = on };
+            next.Save(AppSettings.DefaultPath);
+            ShowChosen(next);
+            Status.Text = (on
+                ? "DNS-движок NetZapret в «Десинке» включён: запросы пойдут через TUN + DoH и WFP-защиту от утечек."
+                : "DNS-движок NetZapret в «Десинке» выключен: имена будет разрешать ОС (WFP-защита неактивна).")
+                + " Применится при следующем запуске движков.";
+            this.Offer(on ? "DNS-движок в «Десинке» включён" : "DNS-движок в «Десинке» выключен");
+        }
+        catch (Exception ex)
+        {
+            ShowChosen(AppSettings.Load(AppSettings.DefaultPath));
+            Status.Text = "Настройка не сохранилась: " + ex.GetBaseException().Message;
+        }
+    }
+
+    private void OnDirectDns(object? sender, string tag)
+    {
+        if (!IsInitialized || _filling)
+            return;
+
+        var chosen = string.IsNullOrEmpty(tag) ? null : tag;
+        try
+        {
+            var settings = AppSettings.Load(AppSettings.DefaultPath);
+            if (string.Equals(settings.DirectDnsServer, chosen, StringComparison.Ordinal))
+                return;
+
+            var next = settings with { DirectDnsServer = chosen };
+            next.Save(AppSettings.DefaultPath);
+            ShowChosen(next);
+            Status.Text = $"Прямой DNS: {(chosen is null ? "из каталога" : DnsSpare.Describe(chosen))}. Применится при следующем запуске движков.";
+            this.Offer("Изменён прямой DNS");
+        }
+        catch (Exception ex)
+        {
+            Status.Text = "Настройка не сохранилась: " + ex.GetBaseException().Message;
+        }
+    }
+
+    private void OnTunnelDns(object? sender, string tag)
+    {
+        if (!IsInitialized || _filling)
+            return;
+
+        var chosen = string.IsNullOrEmpty(tag) ? null : tag;
+        try
+        {
+            var settings = AppSettings.Load(AppSettings.DefaultPath);
+            if (string.Equals(settings.TunnelDnsServer, chosen, StringComparison.Ordinal))
+                return;
+
+            var next = settings with { TunnelDnsServer = chosen };
+            next.Save(AppSettings.DefaultPath);
+            ShowChosen(next);
+            Status.Text = $"Туннельный DNS: {(chosen is null ? "из каталога" : DnsSpare.Describe(chosen))}. Применится при следующем запуске движков.";
+            this.Offer("Изменён туннельный DNS");
+        }
+        catch (Exception ex)
+        {
+            Status.Text = "Настройка не сохранилась: " + ex.GetBaseException().Message;
+        }
+    }
+
+    private void OnDesyncDns(object sender, SelectionChangedEventArgs e)
     {
         if (!IsInitialized || _filling
-            || SpareDnsMode.SelectedItem is not ComboBoxItem { Tag: string tag })
+            || DesyncDnsMode.SelectedItem is not ComboBoxItem { Tag: string tag }
+            || !Enum.TryParse<DesyncDnsRoute>(tag, out var route))
         {
             return;
         }
+
+        try
+        {
+            var settings = AppSettings.Load(AppSettings.DefaultPath);
+            if (settings.DesyncDnsVia == route)
+                return;
+
+            var next = settings with { DesyncDnsVia = route };
+            next.Save(AppSettings.DefaultPath);
+            ShowChosen(next);
+            Status.Text = $"DNS для десинка: {DnsModes.DesyncWord(route)}. Применится при следующем запуске движков.";
+            this.Offer($"DNS для десинка: {DnsModes.DesyncWord(route)}");
+        }
+        catch (Exception ex)
+        {
+            Status.Text = "Настройка не сохранилась: " + ex.GetBaseException().Message;
+        }
+    }
+
+    private void OnAutoDesyncDoh(object sender, RoutedEventArgs e)
+    {
+        if (!IsInitialized || _filling)
+            return;
+
+        bool on = AutoDesyncDohSwitch.IsChecked == true;
+        try
+        {
+            var next = AppSettings.Load(AppSettings.DefaultPath) with { AutoDesyncDirectDoh = on };
+            next.Save(AppSettings.DefaultPath);
+            ShowChosen(next);
+            Status.Text = (on
+                ? "Авто-десинк прямого зарубежного DoH (runtime/desync-doh.txt) включён."
+                : "Авто-десинк прямого DoH выключен.") + " Применится при следующем запуске движков.";
+            this.Offer(on ? "Авто-десинк DoH включён" : "Авто-десинк DoH выключен");
+        }
+        catch (Exception ex)
+        {
+            ShowChosen(AppSettings.Load(AppSettings.DefaultPath));
+            Status.Text = "Настройка не сохранилась: " + ex.GetBaseException().Message;
+        }
+    }
+
+    private void OnLocalZonesRouter(object sender, RoutedEventArgs e)
+    {
+        if (!IsInitialized || _filling)
+            return;
+
+        bool on = LocalZonesRouterSwitch.IsChecked == true;
+        try
+        {
+            var next = AppSettings.Load(AppSettings.DefaultPath) with { UseRouterForLocalZones = on };
+            next.Save(AppSettings.DefaultPath);
+            ShowChosen(next);
+            Status.Text = (on
+                ? "Локальные зоны (.lan/.local) будут отправляться в роутер LAN."
+                : "Локальные зоны (.lan/.local) будут получать NXDOMAIN без обращения к роутеру.") + " Применится при следующем запуске движков.";
+            this.Offer("Настройка локальных зон обновлена");
+        }
+        catch (Exception ex)
+        {
+            ShowChosen(AppSettings.Load(AppSettings.DefaultPath));
+            Status.Text = "Настройка не сохранилась: " + ex.GetBaseException().Message;
+        }
+    }
+
+    private void OnIgnoreRouteDns(object sender, RoutedEventArgs e)
+    {
+        if (!IsInitialized || _filling)
+            return;
+
+        bool on = IgnoreRouteDnsSwitch.IsChecked == true;
+        try
+        {
+            var next = AppSettings.Load(AppSettings.DefaultPath) with { IgnoreRouteDns = on };
+            next.Save(AppSettings.DefaultPath);
+            ShowChosen(next);
+            Status.Text = (on
+                ? "Персональные настройки DNS в «Маршрутах» временно игнорируются — действует только глобальный режим."
+                : "Персональные настройки DNS в «Маршрутах» снова активны.") + " Применится при следующем запуске движков.";
+            this.Offer(on ? "DNS в маршрутах игнорируются" : "DNS в маршрутах включены");
+        }
+        catch (Exception ex)
+        {
+            ShowChosen(AppSettings.Load(AppSettings.DefaultPath));
+            Status.Text = "Настройка не сохранилась: " + ex.GetBaseException().Message;
+        }
+    }
+
+    private void OnPlaintextTcpFallback(object sender, RoutedEventArgs e)
+    {
+        if (!IsInitialized || _filling)
+            return;
+
+        bool on = PlaintextTcpFallbackSwitch.IsChecked == true;
+        try
+        {
+            var next = AppSettings.Load(AppSettings.DefaultPath) with { AllowPlaintextTcpFallback = on };
+            next.Save(AppSettings.DefaultPath);
+            ShowChosen(next);
+            Status.Text = (on
+                ? "Откат на открытый TCP:53 разрешён вручную (запросы видны провайдеру при отказе DoH)."
+                : "Откат на открытый TCP:53 отключён: сторож использует только шифрованный резерв.") + " Применится при следующем запуске движков.";
+            this.Offer(on ? "Откат на TCP:53 разрешён" : "Откат на TCP:53 запрещён");
+        }
+        catch (Exception ex)
+        {
+            ShowChosen(AppSettings.Load(AppSettings.DefaultPath));
+            Status.Text = "Настройка не сохранилась: " + ex.GetBaseException().Message;
+        }
+    }
+
+    private void OnSpareDns(object? sender, string tag)
+    {
+        if (!IsInitialized || _filling)
+            return;
 
         var chosen = string.IsNullOrEmpty(tag) ? null : tag;
 
@@ -1298,18 +1838,30 @@ public partial class DnsView : UserControl
 
         if (!settings.DnsLeakGuard)
         {
+            DnsLeakGuardSwitch.Opacity = 1.0;
             DnsLeakGuardWord.Text = "выкл.";
+            DnsLeakGuardWord.ClearValue(TextBlock.ForegroundProperty);
             DnsLeakGuardHint.Text = string.Empty;
             DnsLeakGuardHint.Visibility = Visibility.Collapsed;
             return;
         }
 
-        bool ready = settings.NeedsProxy || settings.NeedsDnsEngine;
-        DnsLeakGuardWord.Text = ready ? "вкл." : "ждёт";
-        DnsLeakGuardHint.Text = ready
-            ? string.Empty
-            : "Защита от утечки ждёт движка: в «Десинке» выберите путь DNS «через туннель» или включите «Гибрид» / «Туннель».";
-        DnsLeakGuardHint.Visibility = ready ? Visibility.Collapsed : Visibility.Visible;
+        bool active = settings.DnsLeakGuardActive;
+        DnsLeakGuardSwitch.Opacity = active ? 1.0 : 0.50;
+        DnsLeakGuardWord.Text = active ? "вкл." : "неактивно";
+        if (active)
+        {
+            DnsLeakGuardWord.ClearValue(TextBlock.ForegroundProperty);
+            DnsLeakGuardHint.Text = string.Empty;
+            DnsLeakGuardHint.Visibility = Visibility.Collapsed;
+        }
+        else
+        {
+            DnsLeakGuardWord.SetResourceReference(TextBlock.ForegroundProperty, "Warn");
+            DnsLeakGuardHint.Text = "Защита от утечки неактивна: DNS-движок выключен, запросы идут через ОС (возможен перехват провайдером / НСДИ).";
+            DnsLeakGuardHint.SetResourceReference(TextBlock.ForegroundProperty, "Warn");
+            DnsLeakGuardHint.Visibility = Visibility.Visible;
+        }
     }
 
     private void OnDnsLeakGuard(object sender, RoutedEventArgs e)
@@ -1656,26 +2208,32 @@ public partial class DnsView : UserControl
                 ? settings with { DnsCrypt = address[CryptTag.Length..], ModDns = null, DnsAuto = false, UseRouterDns = false }
                 : isModDns
                     ? settings with { ModDns = address[ModDnsTag.Length..], DnsCrypt = null, DnsAuto = false, UseRouterDns = false }
-                : settings with
-                {
-                    DnsServer = address,
-                    DnsCrypt = null,
-                    ModDns = null,
-                    DnsAuto = false,
-                    UseRouterDns = false,
-                    SpareDnsServer = sameAsSpare ? null : settings.SpareDnsServer,
-                };
+                : ApplyCatalogResolverChoice(settings, address, sameAsSpare);
             settings.Save(AppSettings.DefaultPath);
 
             ShowChosen(settings, providers);
 
+            var activeAddress = ActiveSimpleResolverAddress(settings);
             foreach (var row in _rows)
-                row.Chosen = row.Address == address;
+            {
+                row.Chosen = isCrypt || isModDns
+                    ? row.Address == address
+                    : row.Address == activeAddress;
+            }
 
             var name = _rows.FirstOrDefault(r => r.Address == address)?.Name ?? address;
+            bool splitOverridesBoth = IsSplitOverridingBoth(settings, isCrypt, isModDns);
 
-            Status.Text = $"DNS движка: {name}. Применится при следующем запуске движков.";
-            this.Offer($"Резолвер сменён на {name}");
+            Status.Text = FormatChooseStatus(settings, name, isCrypt, isModDns);
+            if (splitOverridesBoth)
+            {
+                Status.SetResourceReference(TextBlock.ForegroundProperty, "Warn");
+            }
+            else
+            {
+                Status.ClearValue(TextBlock.ForegroundProperty);
+                this.Offer($"Резолвер сменён на {name}");
+            }
 
             // В адаптерах вписан выбранный — сменился выбранный, сменить и там.
             if (settings.AdapterDns == AdapterDnsMode.Resolver)
@@ -1683,8 +2241,25 @@ public partial class DnsView : UserControl
         }
         catch (Exception ex)
         {
+            Status.ClearValue(TextBlock.ForegroundProperty);
             Status.Text = "Не удалось записать выбор: " + ex.GetBaseException().Message;
         }
+    }
+
+    internal static bool IsSplitOverridingBoth(AppSettings settings, bool isCrypt, bool isModDns) =>
+        !isCrypt && !isModDns
+        && settings.EffectiveDnsMode == DnsMode.Split
+        && !string.IsNullOrWhiteSpace(settings.DirectDnsServer)
+        && !string.IsNullOrWhiteSpace(settings.TunnelDnsServer);
+
+    internal static string FormatChooseStatus(AppSettings settings, string name, bool isCrypt, bool isModDns)
+    {
+        if (IsSplitOverridingBoth(settings, isCrypt, isModDns))
+        {
+            return $"Базовый резолвер каталога обновлён: {name}. В «Раздельном» режиме сейчас явно заданы оба DNS («Прямой» и «Туннельный») — чтобы применить {name}, выберите «из каталога» в нужном списке выше.";
+        }
+
+        return $"DNS движка: {name}. Применится при следующем запуске движков.";
     }
 
     /// <summary>
@@ -1923,27 +2498,24 @@ public partial class DnsView : UserControl
     /// </remarks>
     private bool _filling;
 
-    private void OnThroughTunnel(object sender, RoutedEventArgs e)
+    private void OnDnsModeTileClick(object sender, RoutedEventArgs e)
     {
-        // IsInitialized — от события, которое список поднимает прямо
-        // при разборе разметки: соседние элементы к тому мгновению ещё
-        // не созданы. На вкладке маршрутов это стоило падения при
-        // создании вкладки, и повторять его здесь незачем.
-        if (!IsInitialized || _filling || AppSettings.Load().UseRouterDns || sender is not ComboBox box || box.SelectedIndex < 0)
+        if (!IsInitialized || _filling || AppSettings.Load().UseRouterDns
+            || sender is not RadioButton { Tag: string tag }
+            || !Enum.TryParse<DnsMode>(tag, out var mode))
+        {
             return;
+        }
 
         try
         {
-            if (box.SelectedItem is not ComboBoxItem { Tag: string tag } || !Enum.TryParse<DnsRoute>(tag, out var route))
-                return;
-
             var settings = AppSettings.Load(AppSettings.DefaultPath);
 
             // Выбор того же самого — не выбор.
-            if (settings.DnsVia == route)
+            if (settings.EffectiveDnsMode == mode && settings.DnsMode == mode)
                 return;
 
-            var next = settings with { DnsVia = route };
+            var next = settings.WithDnsMode(mode);
 
             next.Save(AppSettings.DefaultPath);
 
@@ -1951,14 +2523,14 @@ public partial class DnsView : UserControl
 
             Status.Text = (next.NeedsDnsEngine
                 ? "Имена будет разрешать движок без выхода, по DoH."
-                : route switch
+                : mode switch
                 {
-                    DnsRoute.Tunnel => "Имена будут разрешаться внутри туннеля.",
-                    DnsRoute.Direct => "Имена будут разрешаться напрямую.",
-                    _ => "Имена — напрямую; откажет DoH — по TCP к тому же резолверу, затем через туннель.",
+                    DnsMode.Tunnel => "Все DNS-запросы будут идти внутри VPN-туннеля.",
+                    DnsMode.Direct => "Все DNS-запросы будут идти напрямую по DoH.",
+                    _ => "Раздельный DNS (Split-DNS): прямые домены — напрямую, проксируемые — через туннель.",
                 }) + " Применится при следующем запуске движков.";
 
-            this.Offer($"DNS: {DnsRoutes.Word(route)}");
+            this.Offer($"DNS: {DnsModes.Word(mode)}");
         }
         catch (Exception ex)
         {

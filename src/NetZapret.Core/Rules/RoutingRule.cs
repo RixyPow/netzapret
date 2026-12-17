@@ -50,6 +50,13 @@ public sealed class RoutingRule
     public string? UdpRecipe { get; init; }
 
     /// <summary>
+    /// Переопределение DNS для этого маршрута (Этап 2 Split-DNS): встроенный ключ
+    /// (<c>direct</c>, <c>tunnel</c>, <c>router</c>) либо идентификатор именованного профиля
+    /// из <see cref="AppSettings.DnsProfiles"/>; <c>null</c> — по общему режиму DNS.
+    /// </summary>
+    public string? Dns { get; init; }
+
+    /// <summary>
     /// Индекс в исходном списке — для диагностики. Проставляется при загрузке
     /// конфига и перезаписывается в <see cref="RuleEngine.Build"/>, чтобы номера
     /// в логе всегда соответствовали порядку строк в файле.

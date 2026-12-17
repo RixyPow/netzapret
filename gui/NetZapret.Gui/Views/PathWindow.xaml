@@ -51,6 +51,59 @@
                 <views:ResourceScanPanel x:Name="ResourcesPanel" Margin="0,12,0,0" />
 
                 <StackPanel x:Name="Options" Margin="0,10,0,0" />
+
+                <Border x:Name="DnsRuleRow" BorderBrush="{DynamicResource Border}" BorderThickness="0,1,0,0"
+                        Margin="0,14,0,0" Padding="0,8,0,0" Visibility="Collapsed">
+                    <Expander x:Name="DnsRuleExpander" Style="{StaticResource GroupExpander}" IsExpanded="False"
+                              Expanded="OnDnsExpanderToggled" Collapsed="OnDnsExpanderToggled">
+                        <Expander.Header>
+                            <Grid>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="Auto" />
+                                    <ColumnDefinition Width="*" />
+                                </Grid.ColumnDefinitions>
+                                <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center">
+                                    <TextBlock Text="DNS маршрута" FontWeight="SemiBold" VerticalAlignment="Center" />
+                                    <ContentControl Style="{StaticResource Info}" Margin="2,0,0,0"
+                                                    Content="Необязательно: по умолчанию все маршруты используют общий режим с вкладки DNS. Здесь можно задать отдельный DNS для этого домена или списка (записывается в поле dns в rules.user.yaml)." />
+                                </StackPanel>
+                                <TextBlock x:Name="DnsRuleSummary" Grid.Column="1" Style="{StaticResource Caption}"
+                                           HorizontalAlignment="Right" VerticalAlignment="Center"
+                                           Margin="10,0,0,0" TextTrimming="CharacterEllipsis" />
+                            </Grid>
+                        </Expander.Header>
+
+                        <StackPanel Margin="0,6,0,0">
+                            <ComboBox x:Name="DnsRuleChoice" HorizontalAlignment="Stretch" SelectionChanged="OnDnsChoiceChanged" />
+                            <Grid x:Name="DnsCustomRow" Margin="0,8,0,0" Visibility="Collapsed">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="8" />
+                                    <ColumnDefinition Width="Auto" />
+                                </Grid.ColumnDefinitions>
+                                <gui:ResolverPicker x:Name="DnsResolverPicker" Grid.Column="0"
+                                                    PopupPlacement="Top" PopupMaxHeight="280"
+                                                    SelectionChanged="OnDnsResolverPicked" />
+                                <Border x:Name="DnsCustomRouteRow" Grid.Column="2"
+                                        VerticalAlignment="Center" CornerRadius="10" Padding="3"
+                                        Background="{DynamicResource Raised}" BorderBrush="{DynamicResource Border}" BorderThickness="1.5">
+                                    <StackPanel Orientation="Horizontal">
+                                        <RadioButton x:Name="DnsCustomDirectRadio" Style="{StaticResource Segment}"
+                                                     GroupName="PathDnsRoute" Padding="10,0" Content="напрямую"
+                                                     Click="OnDnsCustomRouteChanged" />
+                                        <RadioButton x:Name="DnsCustomTunnelRadio" Style="{StaticResource Segment}"
+                                                     GroupName="PathDnsRoute" Padding="10,0" Content="через VPN" Margin="3,0,0,0"
+                                                     Click="OnDnsCustomRouteChanged" />
+                                    </StackPanel>
+                                </Border>
+                            </Grid>
+                            <TextBlock x:Name="DnsIgnoreWarning" Style="{StaticResource Caption}"
+                                       Foreground="{DynamicResource Warn}" TextWrapping="Wrap" Margin="0,8,0,0"
+                                       Text="На вкладке DNS включено «Игнорировать DNS в маршрутах» — выбор сохранится, но начнёт действовать после выключения этой опции."
+                                       Visibility="Collapsed" />
+                        </StackPanel>
+                    </Expander>
+                </Border>
             </StackPanel>
         </ScrollViewer>
 

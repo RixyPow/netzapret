@@ -912,7 +912,7 @@
                            Text="На паузе: туннель идёт через WARP. Выключите WARP выше — и он вернётся к подпискам." />
 
                 <TextBox x:Name="ServerSearch" Margin="0,12,0,0" TextChanged="OnServerSearch"
-                         gui:Hint.Clearable="True" Visibility="Collapsed"
+                         gui:Hint.Search="True" gui:Hint.Clearable="True" Visibility="Collapsed"
                          gui:Hint.Text="Фильтр серверов по имени, стране, протоколу или адресу" />
 
                 <TextBlock x:Name="ServerFilterEmpty" Style="{StaticResource Caption}" Margin="4,10,0,0"

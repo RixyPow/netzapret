@@ -238,6 +238,99 @@ public sealed record AppSettings
     public DnsRoute DnsVia { get; init; } = DnsRoute.Auto;
 
     /// <summary>
+    /// Режим маршрутизации DNS движка (<see cref="Core.DnsMode"/>); <c>null</c> — выводится
+    /// из прежнего <see cref="DnsVia"/> ради плавного перехода существующих конфигов.
+    /// </summary>
+    public DnsMode? DnsMode { get; init; }
+
+    /// <summary>Действующий режим маршрутизации DNS с учётом обратной миграции <see cref="DnsVia"/>.</summary>
+    [JsonIgnore]
+    public DnsMode EffectiveDnsMode => DnsMode ?? DnsModes.FromLegacyRoute(DnsVia);
+
+    /// <summary>
+    /// Включать ли DNS-движок (<c>sing-box</c> в режиме TUN + DoH) в режиме «Десинк» без VPN;
+    /// <c>null</c> — выводится из прежнего <c>DnsVia == DnsRoute.Tunnel</c> (обратная совместимость).
+    /// </summary>
+    /// <remarks>
+    /// Отделено от пути DNS после аудита 17.12.2026: прежде один выпадающий список в «Десинке»
+    /// одновременно включал DNS-движок, из-за чего выбор «через туннель» работал напрямую, а при
+    /// «напрямую» тумблер <see cref="DnsLeakGuard"/> оставался зелёным при снятой защите WFP.
+    /// </remarks>
+    public bool? DnsEngineInDesync { get; init; }
+
+    /// <summary>Действующий флаг запуска DNS-движка в режиме «Десинк».</summary>
+    [JsonIgnore]
+    public bool EffectiveDnsEngineInDesync => DnsEngineInDesync ?? (DnsVia == DnsRoute.Tunnel);
+
+    /// <summary>
+    /// Отдельный резолвер для прямого DNS в режиме <see cref="Core.DnsMode.Split"/>;
+    /// <c>null</c> — используется общий <see cref="DnsServer"/> (умолчания NetZapret не навязываются).
+    /// </summary>
+    public string? DirectDnsServer { get; init; }
+
+    /// <summary>
+    /// Отдельный резолвер для туннельного DNS в режиме <see cref="Core.DnsMode.Split"/>;
+    /// <c>null</c> — используется общий <see cref="DnsServer"/>.
+    /// </summary>
+    public string? TunnelDnsServer { get; init; }
+
+    /// <summary>Действующий адрес прямого DNS (<see cref="DirectDnsServer"/> или <see cref="DnsServer"/>).</summary>
+    [JsonIgnore]
+    public string EffectiveDirectDnsServer =>
+        string.IsNullOrWhiteSpace(DirectDnsServer) ? DnsServer : DirectDnsServer.Trim();
+
+    /// <summary>Действующий адрес туннельного DNS (<see cref="TunnelDnsServer"/> или <see cref="DnsServer"/>).</summary>
+    [JsonIgnore]
+    public string EffectiveTunnelDnsServer =>
+        string.IsNullOrWhiteSpace(TunnelDnsServer) ? DnsServer : TunnelDnsServer.Trim();
+
+    /// <summary>
+    /// Куда отправлять DNS-запросы доменов категории <c>desync</c> в режиме <see cref="Core.DnsMode.Split"/>.
+    /// По умолчанию — напрямую (с авто-десинком SNI), чтобы десинк не зависел от здоровья VPN.
+    /// </summary>
+    public DesyncDnsRoute DesyncDnsVia { get; init; } = DesyncDnsRoute.Direct;
+
+    /// <summary>
+    /// Разрешить автоматический откат на нешифрованный <c>TCP:53</c> (<c>remote-tcp</c>) при отказе DoH.
+    /// Выключено по умолчанию (аудит 17.12.2026): при блокировке DoH сторож должен уходить только
+    /// на запасной шифрованный DoH или в туннель, не сливая имена открытым текстом провайдеру/НСДИ.
+    /// </summary>
+    public bool AllowPlaintextTcpFallback { get; init; }
+
+    /// <summary>
+    /// Автоматически добавлять SNI прямых зарубежных DoH/DoT-резолверов в профиль десинка <c>winws2</c>
+    /// (<c>runtime/desync-doh.txt</c>), исключая российские резолверы.
+    /// </summary>
+    public bool AutoDesyncDirectDoh { get; init; } = true;
+
+    /// <summary>
+    /// Направлять локальные зоны домашней сети (<c>.lan</c>, <c>.local</c>, <c>.home.arpa</c>)
+    /// в DNS роутера при включённом <see cref="DnsLeakGuard"/> (если роутер доступен в LAN),
+    /// иначе отвечать <c>NXDOMAIN</c> без утечки наружу.
+    /// </summary>
+    public bool UseRouterForLocalZones { get; init; } = true;
+
+    /// <summary>
+    /// Игнорировать персональные настройки <c>dns:</c> в правилах маршрутов (<c>rules.user.yaml</c>)
+    /// и резолвить все домены строго по глобальному режиму DNS. По умолчанию выключено.
+    /// </summary>
+    public bool IgnoreRouteDns { get; init; }
+
+    /// <summary>Именованные профили DNS для точечного назначения правилам в <c>rules.user.yaml</c> (поле <c>dns:</c>).</summary>
+    public IReadOnlyList<DnsProfile> DnsProfiles { get; init; } = [];
+
+    /// <summary>
+    /// Ставит <see cref="DnsMode"/> и синхронизирует прежнее поле <see cref="DnsVia"/>
+    /// для совместимости со старыми модами и диагностикой, сохраняя выбор <see cref="DnsEngineInDesync"/>.
+    /// </summary>
+    public AppSettings WithDnsMode(DnsMode mode) => this with
+    {
+        DnsMode = mode,
+        DnsVia = DnsModes.ToLegacyRoute(mode),
+        DnsEngineInDesync = DnsEngineInDesync ?? EffectiveDnsEngineInDesync,
+    };
+
+    /// <summary>
     /// Что делать с DNS адаптеров Windows: не трогать, поставить «автоматически»
     /// или вписать выбранный резолвер (<c>AdapterDns</c> в NetZapret.Proxy).
     /// </summary>
@@ -1742,11 +1835,12 @@ public sealed record AppSettings
                 Pools = read.Pools ?? [],
                 FakeSwaps = read.FakeSwaps ?? [],
                 TunnelBypassPrograms = read.TunnelBypassPrograms ?? [],
+                DnsProfiles = read.DnsProfiles ?? [],
                 Mode = read.Engines.Mode,
                 DnsServer = string.IsNullOrWhiteSpace(read.DnsServer) || read.DnsServer is "8.8.8.8" or MullvadDns ? GoogleDns : read.DnsServer,
-                SpareDnsServer = string.IsNullOrWhiteSpace(read.SpareDnsServer) || read.SpareDnsServer == MullvadDns
-                    ? null
-                    : read.SpareDnsServer.Trim() is "8.8.8.8" ? GoogleDns : read.SpareDnsServer.Trim(),
+                DirectDnsServer = NormalizeOptionalDns(read.DirectDnsServer),
+                TunnelDnsServer = NormalizeOptionalDns(read.TunnelDnsServer),
+                SpareDnsServer = NormalizeOptionalDns(read.SpareDnsServer),
             };
 
             return RealityMlkemOnce(WithoutServerDescriptions(SelectiveRoutingOnce(HomeWideOnce(V13ToV14Once(V12ToV13Once(LiteToV12Once(PresetOnce(GameFilterOnce(WarpAsPath(read))))))))));
@@ -1759,6 +1853,11 @@ public sealed record AppSettings
             return Fresh;
         }
     }
+
+    private static string? NormalizeOptionalDns(string? value) =>
+        string.IsNullOrWhiteSpace(value) || value.Trim() == MullvadDns
+            ? null
+            : value.Trim() is "8.8.8.8" ? GoogleDns : value.Trim();
 
     /// <summary>
     /// Записывает настройки целиком и разом.
@@ -1922,7 +2021,7 @@ public sealed record AppSettings
     [JsonIgnore]
     public bool NeedsDnsEngine => !NeedsProxy && NeedsDesync
         && (UseRouterDns || DnsCryptActive is not null || ModDnsActive is not null
-            || DnsVia == DnsRoute.Tunnel || CustomDnsResolvers.AnyModRequiresDnsEngine);
+            || EffectiveDnsEngineInDesync || CustomDnsResolvers.AnyModRequiresDnsEngine);
 
     public string DescribeServer() => PreferredServer ?? "авто (по задержке)";
 

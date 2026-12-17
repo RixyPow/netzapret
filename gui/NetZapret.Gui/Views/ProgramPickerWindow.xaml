@@ -28,7 +28,7 @@
         </StackPanel>
 
         <TextBox Grid.Row="1" x:Name="Search" Margin="0,16,0,0" TextChanged="OnSearch"
-                 gui:Hint.Clearable="True"
+                 gui:Hint.Search="True" gui:Hint.Clearable="True"
                  gui:Hint.Text="Поиск по имени или пути…" />
 
         <TextBlock Grid.Row="2" x:Name="Status" Style="{StaticResource Caption}" Margin="4,8,0,8"

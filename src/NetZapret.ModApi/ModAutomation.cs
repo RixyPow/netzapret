@@ -62,8 +62,23 @@ public sealed record ModStatusSnapshot
     /// <summary>Режим DNS (Auto, Direct, Tunnel).</summary>
     public required string DnsVia { get; init; }
 
+    /// <summary>Режим маршрутизации DNS (Split, Tunnel, Direct).</summary>
+    public string DnsMode { get; init; } = "Split";
+
     /// <summary>Основной резолвер DoH.</summary>
     public required string DnsServer { get; init; }
+
+    /// <summary>Действующий адрес прямого DNS для Split-DNS.</summary>
+    public string? DirectDnsServer { get; init; }
+
+    /// <summary>Действующий адрес туннельного DNS для Split-DNS.</summary>
+    public string? TunnelDnsServer { get; init; }
+
+    /// <summary>Путь DNS для категории desync в Split-DNS (Direct, Tunnel).</summary>
+    public string DesyncDnsVia { get; init; } = "Direct";
+
+    /// <summary>Включён ли DNS-движок NetZapret в режиме «Десинк».</summary>
+    public bool DnsEngineInDesync { get; init; }
 
     /// <summary>Активен ли шифрованный DNS через dnscrypt-proxy.</summary>
     public string? DnsCrypt { get; init; }
@@ -73,6 +88,24 @@ public sealed record ModStatusSnapshot
 
     /// <summary>Включена ли защита от утечки DNS (WFP порт 53).</summary>
     public bool DnsLeakGuard { get; init; }
+
+    /// <summary>Действует ли защита от утечки DNS (WFP порт 53) прямо сейчас.</summary>
+    public bool DnsLeakGuardActive { get; init; }
+
+    /// <summary>Включён ли авто-десинк SNI для прямого зарубежного DoH.</summary>
+    public bool AutoDesyncDirectDoh { get; init; } = true;
+
+    /// <summary>Разрешён ли откат на открытый TCP:53 при отказе DoH.</summary>
+    public bool AllowPlaintextTcpFallback { get; init; }
+
+    /// <summary>Отправлять ли локальные зоны (.lan/.local) через роутер.</summary>
+    public bool UseRouterForLocalZones { get; init; } = true;
+
+    /// <summary>Игнорируются ли персональные настройки <c>dns:</c> в правилах маршрутов.</summary>
+    public bool IgnoreRouteDns { get; init; }
+
+    /// <summary>Компактная сводка активного DNS (как на «Главной»).</summary>
+    public string? DnsSummary { get; init; }
 
     /// <summary>Режим DNS сетевых адаптеров Windows (Keep, Automatic, Resolver).</summary>
     public string AdapterDns { get; init; } = "Keep";
@@ -159,8 +192,38 @@ public sealed record ModSettingsSnapshot
     /// <summary>Путь DNS (Auto, Direct, Tunnel).</summary>
     public required string DnsVia { get; init; }
 
+    /// <summary>Режим маршрутизации DNS (Split, Tunnel, Direct).</summary>
+    public string DnsMode { get; init; } = "Split";
+
+    /// <summary>Включён ли DNS-движок NetZapret в режиме «Десинк».</summary>
+    public bool DnsEngineInDesync { get; init; }
+
+    /// <summary>Действует ли защита от утечки DNS (WFP порт 53) прямо сейчас.</summary>
+    public bool DnsLeakGuardActive { get; init; }
+
     /// <summary>Основной DoH-сервер.</summary>
     public required string DnsServer { get; init; }
+
+    /// <summary>Прямой DNS для Split-DNS (если задан отдельно).</summary>
+    public string? DirectDnsServer { get; init; }
+
+    /// <summary>Туннельный DNS для Split-DNS (если задан отдельно).</summary>
+    public string? TunnelDnsServer { get; init; }
+
+    /// <summary>Путь DNS для категории desync в Split-DNS (Direct, Tunnel).</summary>
+    public string DesyncDnsVia { get; init; } = "Direct";
+
+    /// <summary>Разрешён ли откат на открытый TCP:53 при отказе DoH.</summary>
+    public bool AllowPlaintextTcpFallback { get; init; }
+
+    /// <summary>Включён ли авто-десинк SNI для прямого зарубежного DoH.</summary>
+    public bool AutoDesyncDirectDoh { get; init; } = true;
+
+    /// <summary>Отправлять ли локальные зоны (.lan/.local) через роутер.</summary>
+    public bool UseRouterForLocalZones { get; init; } = true;
+
+    /// <summary>Игнорировать персональные настройки <c>dns:</c> в правилах маршрутов.</summary>
+    public bool IgnoreRouteDns { get; init; }
 
     /// <summary>Запасной DoH-сервер.</summary>
     public string? SpareDnsServer { get; init; }
@@ -384,8 +447,35 @@ public sealed record ModSettingsPatch
     /// <summary>Путь DNS (Auto, Direct, Tunnel).</summary>
     public string? DnsVia { get; init; }
 
+    /// <summary>Режим маршрутизации DNS (Split, Tunnel, Direct).</summary>
+    public string? DnsMode { get; init; }
+
+    /// <summary>Включать ли DNS-движок NetZapret (TUN + DoH) в режиме «Десинк».</summary>
+    public bool? DnsEngineInDesync { get; init; }
+
     /// <summary>Основной DoH-сервер (IP).</summary>
     public string? DnsServer { get; init; }
+
+    /// <summary>Отдельный прямой DNS для Split-DNS (IP или пустая строка «как основной»).</summary>
+    public string? DirectDnsServer { get; init; }
+
+    /// <summary>Отдельный туннельный DNS для Split-DNS (IP или пустая строка «как основной»).</summary>
+    public string? TunnelDnsServer { get; init; }
+
+    /// <summary>Путь DNS для категории desync в Split-DNS (Direct, Tunnel).</summary>
+    public string? DesyncDnsVia { get; init; }
+
+    /// <summary>Разрешить откат на открытый TCP:53 (по умолчанию false).</summary>
+    public bool? AllowPlaintextTcpFallback { get; init; }
+
+    /// <summary>Авто-десинк SNI для прямого зарубежного DoH в winws2.</summary>
+    public bool? AutoDesyncDirectDoh { get; init; }
+
+    /// <summary>Отправлять локальные зоны (.lan/.local) через роутер.</summary>
+    public bool? UseRouterForLocalZones { get; init; }
+
+    /// <summary>Игнорировать персональные настройки <c>dns:</c> в правилах маршрутов.</summary>
+    public bool? IgnoreRouteDns { get; init; }
 
     /// <summary>Запасной DoH-сервер (IP или пустая строка для авто).</summary>
     public string? SpareDnsServer { get; init; }
@@ -621,7 +711,14 @@ public sealed record ModDnsProviderInfo(
     string? DoHAddress,
     string? TlsName,
     bool ForTunnel,
-    string? Note);
+    string? Note)
+{
+    /// <summary>Является ли резолвер российским (исключается из авто-десинка прямого DoH).</summary>
+    public bool IsRussian { get; init; }
+
+    /// <summary>Путь DoH (например <c>/dns-query</c>), если поддерживается.</summary>
+    public string? DohPath { get; init; }
+}
 
 /// <summary>Сведения о части сервиса из каталога маршрутов.</summary>
 public sealed record ModServicePartInfo(
@@ -640,7 +737,11 @@ public sealed record ModServicePartInfo(
     string? Pin,
     int EntryCount,
     string? Example,
-    string? Note);
+    string? Note)
+{
+    /// <summary>Точечный DNS для части сервиса (<c>direct</c>, <c>tunnel</c>, <c>router</c>, <c>direct:&lt;ip&gt;</c>, <c>tunnel:&lt;ip&gt;</c> или ИД профиля).</summary>
+    public string? Dns { get; init; }
+}
 
 /// <summary>Запись из пользовательского файла правил (<c>rules.user.yaml</c>).</summary>
 public sealed record ModUserRuleInfo(
@@ -654,7 +755,8 @@ public sealed record ModUserRuleInfo(
     string? Server,
     string? Special,
     string? Pin,
-    string? UdpRecipe = null);
+    string? UdpRecipe = null,
+    string? Dns = null);
 
 /// <summary>Запрос на добавление или изменение правила в <c>rules.user.yaml</c>.</summary>
 public sealed record ModSetRuleRequest
@@ -676,6 +778,9 @@ public sealed record ModSetRuleRequest
 
     /// <summary>Пул (<c>pool:id</c>) или тег сервера (только при mode=proxy).</summary>
     public string? Server { get; init; }
+
+    /// <summary>Точечный DNS для маршрута (<c>direct</c>, <c>tunnel</c>, <c>router</c>, <c>direct:&lt;ip&gt;</c>, <c>tunnel:&lt;ip&gt;</c>, ИД профиля DNS или пустая строка / <c>default</c> для сброса).</summary>
+    public string? Dns { get; init; }
 
     /// <summary>Значение более широкого правила того же типа, перед которым встать.</summary>
     public string? Before { get; init; }
@@ -706,7 +811,11 @@ public sealed record ModProgramRouteInfo(
     string? Mode = null,
     string? Recipe = null,
     string? UdpRecipe = null,
-    string? Server = null);
+    string? Server = null)
+{
+    /// <summary>Точечный DNS для списка доменов программы.</summary>
+    public string? DomainsDns { get; init; }
+}
 
 /// <summary>Свой список имён/адресов из <c>config/lists/own/</c>.</summary>
 public sealed record ModOwnListInfo(
@@ -716,7 +825,11 @@ public sealed record ModOwnListInfo(
     bool Off,
     string? Recipe,
     string? Server,
-    IReadOnlyList<string> Entries);
+    IReadOnlyList<string> Entries)
+{
+    /// <summary>Точечный DNS для правила этого списка.</summary>
+    public string? Dns { get; init; }
+}
 
 /// <summary>Строка диагностики (<see cref="IModAutomation.RunDoctor"/>).</summary>
 public sealed record ModDoctorLineInfo(string Text, string Level);
@@ -735,7 +848,35 @@ public sealed record ModDoctorReport(
 /// <summary>Объяснение маршрута и пути DNS для цели.</summary>
 public sealed record ModWhereResult(
     string Target,
-    IReadOnlyList<string> Lines);
+    IReadOnlyList<string> Lines)
+{
+    /// <summary>Режим по правилам (<c>proxy</c>, <c>desync</c>, <c>direct</c>).</summary>
+    public string? RouteMode { get; init; }
+
+    /// <summary>Итоговый режим с учётом включённых движков (<c>proxy</c>, <c>desync</c>, <c>direct</c>).</summary>
+    public string? EffectiveMode { get; init; }
+
+    /// <summary>Сработавшее правило (или <c>null</c>, если по умолчанию).</summary>
+    public string? Rule { get; init; }
+
+    /// <summary>Точечный ключ <c>dns:</c> сработавшего правила (если задан).</summary>
+    public string? RuleDns { get; init; }
+
+    /// <summary>Категория разрешения DNS (<c>Hosts</c>, <c>FakeIp</c>, <c>Direct</c>, <c>Tunnel</c>, <c>Router</c>, <c>CustomDirect</c>, <c>CustomTunnel</c>, <c>System</c>, <c>Predefined</c>).</summary>
+    public string? DnsKind { get; init; }
+
+    /// <summary>Читаемое описание резолвера DNS для этой цели.</summary>
+    public string? DnsResolver { get; init; }
+
+    /// <summary>Тег DNS-сервера в конфиге <c>sing-box</c> (например <c>dns-direct</c>, <c>dns-tunnel</c>, <c>fake</c>).</summary>
+    public string? DnsServerTag { get; init; }
+
+    /// <summary>Использует ли цель подставной адрес <c>fakeip</c>.</summary>
+    public bool UsesFakeIp { get; init; }
+
+    /// <summary>Реальный апстрим DNS для <c>fakeip</c> (WireGuard / HTTPS).</summary>
+    public string? RealUpstreamForFakeIp { get; init; }
+}
 
 /// <summary>Сработавший почерк поломки (<c>Signatures</c>).</summary>
 public sealed record ModSignatureInfo(
@@ -803,6 +944,12 @@ public sealed record ModProbeResult
 
     /// <summary>Совпавшие почерки поломок.</summary>
     public IReadOnlyList<ModSignatureInfo> Signatures { get; init; } = [];
+
+    /// <summary>Категория разрешения DNS для этого хоста (<c>Hosts</c>, <c>FakeIp</c>, <c>Direct</c>, <c>Tunnel</c>, <c>Router</c> и т. д.).</summary>
+    public string? DnsKind { get; init; }
+
+    /// <summary>Читаемое описание резолвера DNS для этого хоста.</summary>
+    public string? DnsResolver { get; init; }
 }
 
 /// <summary>Результат пакетной проверки нескольких хостов.</summary>
@@ -816,7 +963,17 @@ public sealed record ModDnsCheckResult(
     bool? SystemSpoofed,
     string? RouterCheckVerdict,
     IReadOnlyList<string> Notes,
-    IReadOnlyList<ModDnsSurveyRowInfo> Survey);
+    IReadOnlyList<ModDnsSurveyRowInfo> Survey)
+{
+    /// <summary>Результаты проверки конкретных хостов (если передан <c>testHosts</c>).</summary>
+    public IReadOnlyList<ModDnsHostCheckInfo> HostResults { get; init; } = [];
+
+    /// <summary>Точечные замеры активных апстримов DNS (если включён <c>testActiveUpstreams</c>).</summary>
+    public IReadOnlyList<ModDnsUpstreamCheckInfo> UpstreamChecks { get; init; } = [];
+
+    /// <summary>Результат пробы защиты от утечки открытого UDP:53 (если включён <c>testLeakGuard</c>).</summary>
+    public ModDnsLeakGuardProbeInfo? LeakGuardProbe { get; init; }
+}
 
 /// <summary>Сетевой адаптер Windows, которому программа может вписывать DNS.</summary>
 public sealed record ModDnsAdapterInfo(
@@ -1112,7 +1269,11 @@ public sealed record ModAbaServiceChange(
     string? PartName,
     string Mode,
     string? Recipe = null,
-    string? Server = null);
+    string? Server = null)
+{
+    /// <summary>Точечный DNS для части сервиса на фазе B.</summary>
+    public string? Dns { get; init; }
+}
 
 /// <summary>Запрос на проведение атомарного A/B/A-теста с гарантированным откатом к A.</summary>
 public sealed record ModAbaTestRequest
@@ -1615,6 +1776,74 @@ public interface IModAutomation
     /// <summary>Очищает всю память замеров серверов (<c>ServerMemory.ClearAll</c>).</summary>
     ModActionResult ClearServerMemory() =>
         new(false, "Не поддерживается этой версией хоста.");
+
+    // --- Split-DNS, инспекция DNS-конфига и точечный DNS для маршрутов (1.13+) ---
+
+    /// <summary>Безопасно разбирает скомпилированную секцию DNS конфига <c>sing-box</c>, список авто-десинка DoH и замечание сторожа (без секретов).</summary>
+    ModDnsInspectResult InspectDnsConfig() =>
+        throw new NotSupportedException("Не поддерживается этой версией хоста.");
+
+    /// <summary>
+    /// Расширенная проверка DNS: системные резолверы, подмена, опциональный обзор провайдеров,
+    /// проверка роутера, точечная проверка хостов, замер активных апстримов и проба WFP Leak Guard (UDP:53).
+    /// </summary>
+    Task<ModDnsCheckResult> CheckDnsExtendedAsync(
+        bool surveyProviders = false,
+        bool checkRouter = false,
+        IReadOnlyList<string>? testHosts = null,
+        bool testActiveUpstreams = false,
+        bool testLeakGuard = false,
+        CancellationToken cancellationToken = default) =>
+        CheckDnsAsync(surveyProviders, checkRouter, cancellationToken);
+
+    /// <summary>Задаёт маршрут для части сервиса из каталога с опциональным точечным DNS (<c>dns:</c>).</summary>
+    ModActionResult SetServicePartRouteWithDns(
+        string serviceOrList,
+        string? partName,
+        string mode,
+        string? recipe = null,
+        string? server = null,
+        string? dns = null) =>
+        SetServicePartRoute(serviceOrList, partName, mode, recipe, server);
+
+    /// <summary>Создаёт или обновляет собственный список и опционально назначает ему маршрут с точечным DNS (<c>dns:</c>).</summary>
+    ModActionResult SaveOwnListWithDns(
+        string name,
+        IReadOnlyList<string> entries,
+        bool replace = false,
+        string? mode = null,
+        string? recipe = null,
+        string? server = null,
+        string? dns = null) =>
+        SaveOwnList(name, entries, replace, mode, recipe, server);
+
+    /// <summary>Создаёт маршрут по программе с опциональными режимами, начальными записями и точечным DNS для доменов.</summary>
+    ModActionResult AddProgramRouteWithDns(
+        string programExe,
+        bool autoFill = true,
+        string? domainsMode = null,
+        string? addressesMode = null,
+        string? domainsRecipe = null,
+        string? server = null,
+        IReadOnlyList<string>? initialDomains = null,
+        IReadOnlyList<string>? initialAddresses = null,
+        string? domainsDns = null) =>
+        AddProgramRoute(programExe, autoFill, domainsMode, addressesMode, domainsRecipe, server, initialDomains, initialAddresses);
+
+    /// <summary>Обновляет настройки, списки и точечный DNS для доменов маршрута по программе.</summary>
+    ModActionResult UpdateProgramRouteWithDns(
+        string programExe,
+        bool? autoFill = null,
+        string? domainsMode = null,
+        string? addressesMode = null,
+        string? domainsRecipe = null,
+        string? server = null,
+        IReadOnlyList<string>? addDomains = null,
+        IReadOnlyList<string>? removeDomains = null,
+        IReadOnlyList<string>? addAddresses = null,
+        IReadOnlyList<string>? removeAddresses = null,
+        string? domainsDns = null) =>
+        UpdateProgramRoute(programExe, autoFill, domainsMode, addressesMode, domainsRecipe, server, addDomains, removeDomains, addAddresses, removeAddresses);
 }
 
 // =============================================================================
@@ -1893,3 +2122,90 @@ public sealed record ModTunnelSettingsSnapshot
     /// <summary>Пояснения о настройках, которые сейчас перекрыты другими флагами (как в окне «Настройки туннеля»).</summary>
     public IReadOnlyList<string> Notes { get; init; } = [];
 }
+
+// =============================================================================
+// Модели Split-DNS и расширенной диагностики DNS (1.13+)
+// =============================================================================
+
+/// <summary>Один DNS-сервер из скомпилированной секции <c>dns.servers</c> файла <c>singbox.json</c>.</summary>
+public sealed record ModCompiledDnsServerInfo(
+    string Tag,
+    string Type,
+    string? Server,
+    string? Detour,
+    string? ServerName);
+
+/// <summary>Безопасный разбор скомпилированной DNS-конфигурации движка, авто-десинка DoH и защиты от утечек.</summary>
+public sealed record ModDnsInspectResult
+{
+    /// <summary>Путь к файлу конфигурации <c>sing-box</c>.</summary>
+    public required string ConfigPath { get; init; }
+
+    /// <summary>Существует ли файл конфигурации на диске.</summary>
+    public bool ConfigExists { get; init; }
+
+    /// <summary>Действующий режим маршрутизации DNS (<c>Split</c>, <c>Tunnel</c>, <c>Direct</c>).</summary>
+    public required string DnsMode { get; init; }
+
+    /// <summary>Компактная сводка активного DNS.</summary>
+    public required string DnsSummary { get; init; }
+
+    /// <summary>Список скомпилированных DNS-серверов из секции <c>dns.servers</c>.</summary>
+    public IReadOnlyList<ModCompiledDnsServerInfo> CompiledServers { get; init; } = [];
+
+    /// <summary>Присутствует ли в конфиге нешифрованный резерв <c>remote-tcp</c> (TCP:53).</summary>
+    public bool HasPlaintextTcpFallback { get; init; }
+
+    /// <summary>Количество правил в секции <c>dns.rules</c>.</summary>
+    public int RuleCount { get; init; }
+
+    /// <summary>Теги пользовательских и точечных профилей DNS (<c>dns-profile-*</c>) в конфиге.</summary>
+    public IReadOnlyList<string> ProfileTags { get; init; } = [];
+
+    /// <summary>Включён ли авто-десинк SNI для прямого зарубежного DoH в настройках.</summary>
+    public bool DohDesyncEnabled { get; init; }
+
+    /// <summary>Домены прямого зарубежного DoH, вычисленные из текущих настроек.</summary>
+    public IReadOnlyList<string> DohDesyncConfiguredHosts { get; init; } = [];
+
+    /// <summary>Домены, фактически записанные в <c>runtime/desync-doh.txt</c>.</summary>
+    public IReadOnlyList<string> DohDesyncFileHosts { get; init; } = [];
+
+    /// <summary>Присутствует ли профиль авто-десинка DoH в последнем снимке аргументов <c>runtime/winws2-args.txt</c>.</summary>
+    public bool DohDesyncInWinwsArgs { get; init; }
+
+    /// <summary>Действует ли защита от утечки DNS (WFP порт 53) при текущих настройках.</summary>
+    public bool DnsLeakGuardActive { get; init; }
+
+    /// <summary>Игнорируются ли персональные настройки <c>dns:</c> в правилах маршрутов.</summary>
+    public bool IgnoreRouteDns { get; init; }
+
+    /// <summary>Замечание сторожа супервизора по DNS (если DNS падал или переключался на резерв).</summary>
+    public string? WatchdogNotice { get; init; }
+}
+
+/// <summary>Результат проверки разрешения одного хоста через системный DNS с сопоставлением правил Split-DNS.</summary>
+public sealed record ModDnsHostCheckInfo(
+    string Host,
+    IReadOnlyList<string> Addresses,
+    bool IsFakeIp,
+    string? DnsKind,
+    string? DnsResolver,
+    string? RealUpstream,
+    double ElapsedMs,
+    string? Error);
+
+/// <summary>Точечный замер активного апстрима DNS (прямого или туннельного) по DoH/DoT.</summary>
+public sealed record ModDnsUpstreamCheckInfo(
+    string Role,
+    string Address,
+    string? Name,
+    double? DohMs,
+    double? DotMs,
+    string? Failure);
+
+/// <summary>Результат безопасной пробы защиты от утечки открытого UDP:53 (WFP Leak Guard).</summary>
+public sealed record ModDnsLeakGuardProbeInfo(
+    bool Tested,
+    bool AllBlocked,
+    IReadOnlyList<string> Details);

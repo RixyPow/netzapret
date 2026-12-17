@@ -218,4 +218,101 @@ public sealed class RoutePlanTests
         Assert.Contains("Рецептов десинка перепробовано 2", text);
         Assert.DoesNotContain("не пробовал", text);
     }
+
+    [Fact]
+    public void Dns_probing_is_placed_where_resolver_change_can_help()
+    {
+        // Ошибки DNS и заглушки (127.0.0.1 / 0.0.0.0): смена DNS первой, до VPN.
+        Assert.Equal([RouteTry.Dns, RouteTry.Vpn],
+            Kinds(RoutePlan.For(Report(BlockKind.Dns), RoutingMode.Direct, desync: true, tunnel: true, dns: true)));
+        Assert.Equal([RouteTry.Dns, RouteTry.Vpn],
+            Kinds(RoutePlan.For(Report(BlockKind.Sinkhole), RoutingMode.Direct, desync: true, tunnel: true, dns: true)));
+
+        // Блок адреса / порта: другой DNS (другой узел CDN) раньше пина и VPN.
+        Assert.Equal([RouteTry.Dns, RouteTry.CloudflareSpare, RouteTry.ServicePin, RouteTry.RelayPin, RouteTry.Vpn],
+            Kinds(RoutePlan.For(Report(BlockKind.TlsByAddress), RoutingMode.Desync, desync: true, tunnel: true,
+                cloudflare: true, servicePin: true, relay: true, dns: true)));
+
+        // Геоблок / 403: быстрая проверка другого DNS до посредника и VPN.
+        Assert.Equal([RouteTry.Dns, RouteTry.RelayPin, RouteTry.Vpn],
+            Kinds(RoutePlan.For(Report(BlockKind.GeoBlock), RoutingMode.Desync, desync: true, tunnel: true, relay: true, dns: true)));
+        Assert.Equal([RouteTry.Dns, RouteTry.RelayPin, RouteTry.Vpn],
+            Kinds(RoutePlan.For(Report(BlockKind.Forbidden), RoutingMode.Desync, desync: true, tunnel: true, relay: true, dns: true)));
+
+        // DPI по TLS / заморозка: сначала прямой/десинк/рецепты, затем другой DNS перед пином и VPN.
+        Assert.Equal([RouteTry.Direct, RouteTry.Recipes, RouteTry.Dns, RouteTry.ServicePin, RouteTry.RelayPin, RouteTry.Vpn],
+            Kinds(RoutePlan.For(Report(BlockKind.TlsDpi), RoutingMode.Desync, desync: true, tunnel: true,
+                servicePin: true, relay: true, dns: true)));
+        Assert.Equal([RouteTry.Preset, RouteTry.Recipes, RouteTry.Dns, RouteTry.Vpn],
+            Kinds(RoutePlan.For(Report(BlockKind.Stall), RoutingMode.Direct, desync: true, tunnel: true, dns: true)));
+
+        // На маршруте, который уже идёт через VPN, локальный подбор DNS не ставится.
+        Assert.DoesNotContain(RouteTry.Dns,
+            Kinds(RoutePlan.For(Report(BlockKind.Dns), RoutingMode.Proxy, desync: true, tunnel: true, dns: true)));
+
+        // Где DNS заведомо ни при чём — шага Dns нет.
+        foreach (var kind in new[] { BlockKind.BrokenCname, BlockKind.NoAddress, BlockKind.Handshake, BlockKind.ForeignFakeIp, BlockKind.RouterFakeIp, BlockKind.TunnelFailed })
+        {
+            Assert.DoesNotContain(RouteTry.Dns,
+                Kinds(RoutePlan.For(Report(kind), RoutingMode.Desync, desync: true, tunnel: true, dns: true)));
+        }
+    }
+
+    [Fact]
+    public void DnsRouteProbe_builds_diverse_clean_candidates_and_excludes_active_and_intermediaries()
+    {
+        var split = new NetZapret.Core.AppSettings
+        {
+            PresetName = "Universal V14 Lite",
+            SubscriptionUrl = "https://panel.example/sub",
+            DirectDnsServer = "77.88.8.8",
+            TunnelDnsServer = "1.1.1.1",
+        }.With(new EngineChoice { Desync = true, Tunnel = true }).WithDnsMode(NetZapret.Core.DnsMode.Split);
+
+        // При BlockKind.Full на прямом маршруте: пробуем туннельный DNS + чистые DoH без активного 77.88.8.8, без роутера и без расширенного списка.
+        var (fullPrimary, fullExtended) = DnsRouteProbe.BuildCandidates(split, RoutingMode.Direct, BlockKind.Full, "192.168.1.1");
+        Assert.Contains(fullPrimary, c => c.RuleDns == NetZapret.Core.DnsProfiles.Tunnel && c.ViaTunnel);
+        Assert.DoesNotContain(fullPrimary, c => !c.ViaTunnel && c.DohAddress == "77.88.8.8");
+        Assert.Contains(fullPrimary, c => c.RuleDns == "direct:1.1.1.1");
+        Assert.Contains(fullPrimary, c => c.RuleDns == "direct:9.9.9.10");
+        Assert.DoesNotContain(fullPrimary, c => c.IsRouter);
+        Assert.Empty(fullExtended);
+
+        // При BlockKind.Dns: добавляется роутер и расширенный запас чистых DoH (без посредников!).
+        var (dnsPrimary, dnsExtended) = DnsRouteProbe.BuildCandidates(split, RoutingMode.Direct, BlockKind.Dns, "192.168.1.1");
+        Assert.Contains(dnsPrimary, c => c.IsRouter && c.RuleDns == NetZapret.Core.DnsProfiles.Router && c.RouterAddress == "192.168.1.1");
+        Assert.NotEmpty(dnsExtended);
+
+        var intermediaryAddresses = DnsSurvey.All
+            .Where(p => p.Group == DnsGroup.Intermediary && !string.IsNullOrWhiteSpace(p.TlsAddress))
+            .Select(p => p.TlsAddress!)
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+        Assert.All(dnsPrimary.Concat(dnsExtended).Where(c => c.DohAddress is not null),
+            c => Assert.DoesNotContain(c.DohAddress!, intermediaryAddresses));
+
+        // В режиме Tunnel DNS (активен туннельный): первым кандидатом идёт настроенный прямой DNS.
+        var tunnelOnly = split.WithDnsMode(NetZapret.Core.DnsMode.Tunnel);
+        var (tunPrimary, _) = DnsRouteProbe.BuildCandidates(tunnelOnly, RoutingMode.Direct, BlockKind.Forbidden);
+        Assert.Equal(NetZapret.Core.DnsProfiles.Direct, tunPrimary[0].RuleDns);
+        Assert.False(tunPrimary[0].ViaTunnel);
+        Assert.DoesNotContain(tunPrimary, c => c.RuleDns == NetZapret.Core.DnsProfiles.Tunnel);
+    }
+
+    [Fact]
+    public void CanApplyRouteDns_respects_engine_mode_and_ignore_flags()
+    {
+        var hybrid = new NetZapret.Core.AppSettings
+        {
+            PresetName = "Universal V14 Lite",
+            WarpEnabled = true,
+        }.With(new EngineChoice { Desync = true, Tunnel = true }).WithDnsMode(NetZapret.Core.DnsMode.Split);
+
+        Assert.True(SiteFixer.CanApplyRouteDns(hybrid));
+        Assert.False(SiteFixer.CanApplyRouteDns(hybrid with { IgnoreRouteDns = true }));
+        Assert.False(SiteFixer.CanApplyRouteDns(hybrid with { UseRouterDns = true }));
+        Assert.False(SiteFixer.CanApplyRouteDns(hybrid.With(new EngineChoice { Desync = false, Tunnel = true, IgnoreExclusions = true })));
+        Assert.False(SiteFixer.CanApplyRouteDns(hybrid.With(new EngineChoice { Desync = true, Tunnel = false }) with { DnsEngineInDesync = false }));
+        Assert.True(SiteFixer.CanApplyRouteDns(hybrid.With(new EngineChoice { Desync = true, Tunnel = false }) with { DnsEngineInDesync = true }));
+    }
 }

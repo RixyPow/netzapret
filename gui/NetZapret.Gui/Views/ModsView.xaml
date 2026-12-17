@@ -106,7 +106,7 @@
                 </Border>
 
                 <TextBox x:Name="SearchBox" Grid.Column="1" Margin="16,0,0,0" VerticalAlignment="Center"
-                         gui:Hint.Clearable="True"
+                         gui:Hint.Search="True" gui:Hint.Clearable="True"
                          gui:Hint.Text="Поиск по названию, автору или описанию"
                          TextChanged="OnSearchChanged" />
             </Grid>

@@ -22,6 +22,10 @@ public partial class FixProgress : UserControl
     /// <summary>Строка-заголовок рецептов: появляется с первым рецептом, итог пишется в неё.</summary>
     private FixStepRow? _recipesRow;
 
+    private int _dnsGen;
+    private string? _dnsHost;
+    private DnsResolutionInfo? _dnsInfo;
+
     /// <summary>Нажата кнопка на плашке итога.</summary>
     public event RoutedEventHandler? Action;
 
@@ -40,7 +44,14 @@ public partial class FixProgress : UserControl
     {
         _rows.Clear();
         _recipesRow = null;
+        _dnsGen++;
+        _dnsHost = null;
+        _dnsInfo = null;
+        Chain.DnsInfo = null;
         Chain.Report = null;
+        ChainDnsNote.Text = string.Empty;
+        ChainDnsNote.ToolTip = null;
+        ChainDnsNote.Visibility = Visibility.Collapsed;
         ChainBox.Visibility = Visibility.Collapsed;
         ResourcesPanel.Clear();
 
@@ -60,10 +71,7 @@ public partial class FixProgress : UserControl
     public void Add(SiteFixStep step)
     {
         if (step.Report is { } report)
-        {
-            Chain.Report = report;
-            ChainBox.Visibility = Visibility.Visible;
-        }
+            ShowChain(report);
 
         bool skipped = step.Detail.StartsWith("не пробовал", StringComparison.Ordinal)
             || step.Detail.StartsWith("не проверял", StringComparison.Ordinal);
@@ -126,10 +134,75 @@ public partial class FixProgress : UserControl
             var report = steps.LastOrDefault(s => s.Report is not null)?.Report;
 
             if (report is not null)
+                ShowChain(report);
+        }
+    }
+
+    private void ShowChain(TargetReport report)
+    {
+        Chain.Report = report;
+        ChainBox.Visibility = Visibility.Visible;
+
+        if (string.IsNullOrWhiteSpace(report.Host))
+        {
+            ApplyDnsInfo(null);
+            return;
+        }
+
+        if (string.Equals(_dnsHost, report.Host, StringComparison.OrdinalIgnoreCase))
+        {
+            ApplyDnsInfo(_dnsInfo);
+            return;
+        }
+
+        _dnsHost = report.Host;
+        _dnsInfo = null;
+        ApplyDnsInfo(null);
+
+        int gen = ++_dnsGen;
+        var host = report.Host;
+        var dispatcher = Dispatcher;
+
+        _ = Task.Run(() =>
+        {
+            DnsResolutionInfo? info = null;
+            try
             {
-                Chain.Report = report;
-                ChainBox.Visibility = Visibility.Visible;
+                info = RouteWhy.Analyze(host).Dns;
             }
+            catch (Exception)
+            {
+            }
+
+            if (dispatcher.HasShutdownStarted || dispatcher.HasShutdownFinished)
+                return;
+
+            _ = dispatcher.BeginInvoke(() =>
+            {
+                if (gen != _dnsGen || !string.Equals(_dnsHost, host, StringComparison.OrdinalIgnoreCase))
+                    return;
+
+                _dnsInfo = info;
+                ApplyDnsInfo(info);
+            });
+        });
+    }
+
+    internal void ApplyDnsInfo(DnsResolutionInfo? dnsInfo)
+    {
+        Chain.DnsInfo = dnsInfo;
+
+        if (dnsInfo is not null)
+        {
+            ChainDnsNote.Text = $"DNS: {dnsInfo.ResolverLabel}";
+            ChainDnsNote.ToolTip = dnsInfo.Detail;
+            ChainDnsNote.Visibility = Visibility.Visible;
+        }
+        else
+        {
+            ChainDnsNote.Text = string.Empty;
+            ChainDnsNote.ToolTip = null;
+            ChainDnsNote.Visibility = Visibility.Collapsed;
         }
     }
 
@@ -169,6 +242,7 @@ public partial class FixProgress : UserControl
         RouteTry.Recipes => "Рецепты десинка",
         RouteTry.Vpn => "Через VPN",
         RouteTry.Around => "Мимо десинка",
+        RouteTry.Dns => step.Path.StartsWith("DNS ", StringComparison.Ordinal) ? step.Path : "Другие DNS-резолверы",
         RouteTry.CloudflareSpare => step.Path.StartsWith("запасной", StringComparison.Ordinal)
             ? "Запасной адрес Cloudflare " + step.Path[(step.Path.LastIndexOf(' ') + 1)..]
             : "Пин в hosts",

@@ -92,6 +92,7 @@ public sealed class UserRulesFile
                     Recipe = r.Recipe,
                     UdpRecipe = r.Mode == RoutingMode.Desync && r.Match == MatchKind.Process ? r.UdpRecipe : null,
                     Server = r.Mode == RoutingMode.Proxy ? r.Server : null,
+                    Dns = r.Dns,
                     Enabled = r.Enabled,
                     Off = r.Off,
                     Special = r.Special,
@@ -167,10 +168,21 @@ public sealed class UserRulesFile
     /// и пометка уходит.
     /// </remarks>
     public void Set(MatchKind match, string value, RoutingMode mode, string? recipe = null, string? before = null,
-        string? server = null, string? udpRecipe = null)
+        string? server = null, string? udpRecipe = null, string? dns = null, bool clearDns = false)
     {
         var was = _entries.FirstOrDefault(e => e.Match == match && e.Matches(value.Trim()));
         bool keep = was is { Off: false } && was.Special != RouteSpecial.None && RouteSpecials.ModeOf(was.Special) == mode;
+
+        // Если caller не передаёт dns (SiteFixer, перекладка, старые вызовы),
+        // прежний выбор DNS для доменного правила сохраняется; явный сброс —
+        // clearDns: true либо dns: "" / "default". Для process/ip/ipset dns не действует.
+        string? nextDns = match is MatchKind.Domain or MatchKind.HostList
+            ? dns is not null
+                ? DnsProfiles.NormalizeId(dns)
+                : clearDns
+                    ? null
+                    : was is { Off: false } ? was.Dns : null
+            : null;
 
         Put(new UserRuleEntry
         {
@@ -187,6 +199,7 @@ public sealed class UserRulesFile
                 ? udpRecipe.Trim()
                 : null,
             Server = mode == RoutingMode.Proxy && !string.IsNullOrWhiteSpace(server) ? server.Trim() : null,
+            Dns = nextDns,
             Enabled = true,
             Special = keep ? was!.Special : RouteSpecial.None,
             Pin = keep ? was!.Pin : null,
@@ -472,6 +485,9 @@ public sealed class UserRulesFile
                     builder.AppendLine($"    udp_recipe: {Quote(entry.UdpRecipe)}");
                 }
 
+                if (!entry.Off && !string.IsNullOrWhiteSpace(entry.Dns))
+                    builder.AppendLine($"    dns: {Quote(entry.Dns)}");
+
                 if (!entry.Off && RouteSpecials.Word(entry.Special) is { } special)
                 {
                     builder.AppendLine($"    special: {special}");
@@ -556,6 +572,12 @@ public sealed record UserRuleEntry
     /// негде, и при первой же записи файла оно пропало бы.
     /// </remarks>
     public string? Server { get; init; }
+
+    /// <summary>
+    /// Переопределение DNS для маршрута (<c>direct</c>, <c>tunnel</c>, <c>router</c> или имя
+    /// профиля из <see cref="AppSettings.DnsProfiles"/>); <c>null</c> — по режиму DNS.
+    /// </summary>
+    public string? Dns { get; init; }
 
     public bool Enabled { get; init; } = true;
 

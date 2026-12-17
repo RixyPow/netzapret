@@ -307,7 +307,7 @@
             в «Маршрутах»: искать и добавлять в одном поле.
         -->
         <TextBox x:Name="Search" Grid.Row="3" Margin="0,10,0,0" TextChanged="OnSearch" KeyDown="OnSearchKey"
-                 gui:Hint.Clearable="True"
+                 gui:Hint.Search="True" gui:Hint.Clearable="True"
                  gui:Hint.Text="Найти имя или сервис — или проверить своё (Enter)" />
 
         <Grid x:Name="Main" Grid.Row="4" Margin="0,16,0,0" SizeChanged="OnMainSize">

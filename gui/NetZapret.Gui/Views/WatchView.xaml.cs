@@ -1,5 +1,6 @@
 using System.Collections.ObjectModel;
 using System.Diagnostics;
+using System.Net;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
@@ -9,6 +10,7 @@ using NetZapret.Core.Connections;
 using NetZapret.Core.Rules;
 using NetZapret.Proxy;
 using NetZapret.Supervisor;
+using NetZapret.Zapret;
 
 namespace NetZapret.Gui.Views;
 
@@ -157,6 +159,7 @@ public partial class WatchView : UserControl
 
     private static CancellationTokenSource? _work;
     private static ConnectionWatch? _watch;
+    private static volatile WatchDnsContext _dnsContext = WatchDnsContext.Empty;
     private static Dictionary<WatchRoute, Brush> _brushes = [];
     private static DateTimeOffset _startedAt;
 
@@ -527,12 +530,16 @@ public partial class WatchView : UserControl
     /// Тот же сеанс, что у nz watch (ConnectionWatch): те же правила, что у сборки
     /// конфига, и тот же журнал наблюдения.
     /// </summary>
-    private static ConnectionWatch Create() =>
-        ConnectionWatch.Start(
-            AppSettings.Load(AppSettings.DefaultPath),
+    private static ConnectionWatch Create()
+    {
+        var settings = AppSettings.Load(AppSettings.DefaultPath);
+        _dnsContext = WatchDnsContext.Build(settings);
+        return ConnectionWatch.Start(
+            settings,
             ConnectionWatch.DefaultJournal,
             new ProgramRouteLearner(AppSettings.DefaultPath,
                 games: () => AutoFillWatch.LearnedGames(AppSettings.Load(AppSettings.DefaultPath))));
+    }
 
     private static void Failed(Exception ex)
     {
@@ -636,10 +643,28 @@ public partial class WatchView : UserControl
         }
     }
 
-    private static WatchRow Row(WatchEntry entry)
+    private static WatchRow Row(WatchEntry entry) => BuildRow(entry, _dnsContext);
+
+    internal static WatchRow BuildRow(WatchEntry entry, WatchDnsContext? dnsContext = null)
     {
         var colour = _brushes.TryGetValue(entry.Mode, out var brush) ? brush : Brushes.Gray;
         bool named = entry.Host is not null;
+        var ctx = dnsContext ?? WatchDnsContext.Empty;
+
+        var ruleName = entry.RuleName;
+        var ruleShown = entry.RuleShown;
+
+        if (ctx.TryDescribeEngineDns(entry.Process, entry.Ip, PortOf(entry.Address), out var upstream))
+        {
+            ruleName = upstream;
+            ruleShown = entry.Dropped ? "система отбросила · " + upstream : upstream;
+        }
+        else if (entry.Mode is not (WatchRoute.Local or WatchRoute.Engine)
+            && ctx.TryDescribeRuleDns(entry.Host, out var dnsCompact, out var dnsFull))
+        {
+            ruleName = $"{entry.RuleName} · DNS: {dnsCompact}";
+            ruleShown = $"{entry.RuleShown} · DNS: {dnsFull}";
+        }
 
         return new WatchRow(
             entry.Time.ToLocalTime().ToString("HH:mm:ss.fff"),
@@ -657,9 +682,15 @@ public partial class WatchView : UserControl
             entry.Endpoint,
             named ? entry.Address : string.Empty,
             named ? Visibility.Visible : Visibility.Collapsed,
-            entry.RuleName,
-            entry.RuleShown,
+            ruleName,
+            ruleShown,
             entry);
+    }
+
+    private static int PortOf(string address)
+    {
+        int colon = address.LastIndexOf(':');
+        return colon >= 0 && int.TryParse(address.AsSpan(colon + 1), out int port) ? port : 0;
     }
 
     private const int MaxTrackedKeys = 20_000;
@@ -791,7 +822,9 @@ public partial class WatchView : UserControl
             || e.Process.Contains(_search, StringComparison.OrdinalIgnoreCase)
             || e.Endpoint.Contains(_search, StringComparison.OrdinalIgnoreCase)
             || e.Address.Contains(_search, StringComparison.OrdinalIgnoreCase)
-            || e.RuleShown.Contains(_search, StringComparison.OrdinalIgnoreCase);
+            || e.RuleShown.Contains(_search, StringComparison.OrdinalIgnoreCase)
+            || row.RuleName.Contains(_search, StringComparison.OrdinalIgnoreCase)
+            || row.Rule.Contains(_search, StringComparison.OrdinalIgnoreCase);
     }
 
     /// <summary>Таблица заново из запомненного — после смены отбора.</summary>

@@ -238,18 +238,15 @@
                     </gui:Card>
                 </UniformGrid>
 
-                <!-- Лупа поверх поля: отступ 17, шаблон складывает Padding дважды (см. Hint.cs). -->
                 <Grid Grid.Row="1" Margin="0,12,0,0">
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="*" />
                         <ColumnDefinition Width="Auto" />
                     </Grid.ColumnDefinitions>
 
-                    <TextBox x:Name="Search" TextChanged="OnSearch" Padding="17,7,11,7"
-                             gui:Hint.Clearable="True"
+                    <TextBox x:Name="Search" TextChanged="OnSearch"
+                             gui:Hint.Search="True" gui:Hint.Clearable="True"
                              gui:Hint.Text="Поиск по имени, адресу, источнику или подписи" />
-                    <TextBlock Style="{StaticResource LineGlyph}" Text="&#xE721;" FontSize="14"
-                               HorizontalAlignment="Left" Margin="14,0,0,0" IsHitTestVisible="False" />
 
                     <Button Grid.Column="1" x:Name="ShowButton" Style="{StaticResource Ghost}" MinWidth="150"
                             Content="Все записи" Click="OnShowMenu" Margin="8,0,0,0" gui:ButtonGlyph.Menu="True" />

@@ -211,11 +211,16 @@ internal static class AdBlockSingBoxHook
             // 1) сигнал Firefox (use-application-dns.net -> predefined NXDOMAIN);
             // 2) подставленные адреса (server == "pinned");
             // 3) служебный bootstrap-резолв (DirectBypassDomains транспортных модов);
-            // 4) прямое точное правило DirectBypassDomains (без bootstrap).
+            // 4) локальные зоны домашней сети (dns-router или predefined NXDOMAIN на .lan/.local);
+            // 5) прямое точное правило DirectBypassDomains (без bootstrap).
             if (IsFirefoxCanaryRule(rule) ||
                 string.Equals((string?)rule["server"], "pinned", StringComparison.Ordinal) ||
                 string.Equals((string?)rule["server"], "bootstrap", StringComparison.Ordinal) ||
-                (rule.ContainsKey("domain") && !rule.ContainsKey("domain_suffix") && string.Equals((string?)rule["server"], "remote", StringComparison.Ordinal)))
+                string.Equals((string?)rule["server"], "dns-router", StringComparison.Ordinal) ||
+                IsLocalZonesNxDomainRule(rule) ||
+                (rule.ContainsKey("domain") && !rule.ContainsKey("domain_suffix")
+                    && (string.Equals((string?)rule["server"], "remote", StringComparison.Ordinal)
+                        || string.Equals((string?)rule["server"], "dns-direct", StringComparison.Ordinal))))
             {
                 insertAt = i + 1;
                 continue;
@@ -225,6 +230,18 @@ internal static class AdBlockSingBoxHook
         }
 
         return insertAt;
+    }
+
+    private static bool IsLocalZonesNxDomainRule(JsonObject rule)
+    {
+        if (!string.Equals((string?)rule["action"], "predefined", StringComparison.Ordinal)
+            || !string.Equals((string?)rule["rcode"], "NXDOMAIN", StringComparison.Ordinal))
+        {
+            return false;
+        }
+
+        return rule["domain_suffix"] is JsonArray suffixes
+            && suffixes.Any(n => string.Equals((string?)n, "lan", StringComparison.OrdinalIgnoreCase));
     }
 
     private static bool IsFirefoxCanaryRule(JsonObject rule)

@@ -493,4 +493,53 @@ public sealed class RouteBundlesTests : IDisposable
         Assert.Equal(["x", "y", "a", "b"], RouteBundles.Block(["a", "b"], ["x", "y"]));
         Assert.Equal(["x", "y"], RouteBundles.Block([], ["x", "y"]));
     }
+
+    [Fact]
+    public void PerRuleDnsRoundTripsThroughBundleExportImportAndReplace()
+    {
+        _from.Edit(r => r.Set(MatchKind.Domain, "*.sberbank.ru", RoutingMode.Direct, dns: "direct:77.88.8.8"));
+        var file = Export(_from, null, (MatchKind.Domain, "*.sberbank.ru"));
+
+        var plan = _to.Plan(file);
+        var step = Assert.Single(plan.Steps);
+        Assert.Equal(RouteImportAction.Add, step.Action);
+        Assert.Equal("direct:77.88.8.8", step.Route.Dns);
+        Assert.Contains("DNS:", step.Route.DescribeMode());
+
+        _to.Load(file);
+        Assert.Equal("direct:77.88.8.8", _to.Rule(MatchKind.Domain, "*.sberbank.ru")?.Dns);
+
+        // Повторная загрузка того же пакета — без изменений.
+        Assert.Equal(RouteImportAction.Same, Assert.Single(_to.Plan(file).Steps).Action);
+
+        // Импорт пакета со сброшенным DNS помечает замену и очищает dns у получателя.
+        _from.Edit(r => r.Set(MatchKind.Domain, "*.sberbank.ru", RoutingMode.Direct, clearDns: true));
+        var clearedFile = Export(_from, null, (MatchKind.Domain, "*.sberbank.ru"));
+        var clearStep = Assert.Single(_to.Plan(clearedFile).Steps);
+        Assert.Equal(RouteImportAction.Replace, clearStep.Action);
+        Assert.Null(clearStep.Route.Dns);
+
+        _to.Load(clearedFile);
+        Assert.Null(_to.Rule(MatchKind.Domain, "*.sberbank.ru")?.Dns);
+    }
+
+    [Fact]
+    public void UnknownDnsProfileInBundleFallsBackToModeWithNote()
+    {
+        var path = Path.Combine(_dir, "unknown-dns.yaml");
+        File.WriteAllText(path, """
+            export: netzapret-route
+            version: 1
+            routes:
+              - match: domain
+                value: "*.example.org"
+                mode: proxy
+                dns: "missing-profile"
+            """);
+
+        var step = Assert.Single(_to.Plan(path).Steps);
+        Assert.Equal(RouteImportAction.Add, step.Action);
+        Assert.Null(step.Route.Dns);
+        Assert.Contains("не найден", step.Note);
+    }
 }
