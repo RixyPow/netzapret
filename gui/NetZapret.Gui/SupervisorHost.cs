@@ -120,7 +120,8 @@ internal static class SupervisorHost
         if (settings.NeedsDesync)
             arguments += $" --preset \"{settings.PresetName}\"";
 
-        if (settings.NeedsProxy && !settings.UseRouterDns && settings.DnsCryptActive is null
+        if (settings.NeedsProxy && settings.Mode != NetZapret.Core.Rules.OperatingMode.ProxyStrict
+            && !settings.UseRouterDns && settings.DnsCryptActive is null
             && settings.ModDnsActive is not { IsLoopback: true } && settings.EffectiveDnsMode == DnsMode.Split)
             arguments += " --dns-via-auto";
 

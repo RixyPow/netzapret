@@ -764,7 +764,7 @@ public static class RouteBundles
         bool listed = OwnLists.IsOwn(target);
 
         // Свой маршрут — это и есть правило: «по умолчанию» у него нет.
-        if (route.Default && (listed || route.Match is MatchKind.Domain or MatchKind.Ip))
+        if (route.Default && (listed || route.Match is MatchKind.Domain or MatchKind.Ip or MatchKind.Process))
             return Skip("свой маршрут без пути");
 
         string? cleanedDns = null;

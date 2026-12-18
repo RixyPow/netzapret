@@ -768,10 +768,14 @@ public static class DnsPath
             return srvTag;
         }
 
-        if (FindServer(dns, SingBoxOptions.DnsTunnelTag) is not null)
+        var finalTag = (string?)dns?["final"];
+        if (!string.Equals(finalTag, "remote", StringComparison.Ordinal)
+            && FindServer(dns, SingBoxOptions.DnsTunnelTag) is not null)
+        {
             return SingBoxOptions.DnsTunnelTag;
+        }
 
-        return (string?)dns?["final"];
+        return finalTag;
     }
 
     private static string? ShortServerLabel(JsonNode? dns, string tag)

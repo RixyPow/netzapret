@@ -86,7 +86,7 @@ public sealed record DnsProfile
 /// <summary>
 /// Параметры прямого шифрованного DNS-апстрима для авто-десинка SNI в <c>winws2</c> (<c>DohDesync</c>).
 /// </summary>
-public sealed record DohEndpoint(string? ServerName, string Type, bool IsRussian = false);
+public sealed record DohEndpoint(string? ServerName, string Type, bool IsRussian = false, int? Port = null);
 
 /// <summary>Валидация, встроенные ключи и локальные зоны для Split-DNS и per-rule DNS.</summary>
 public static class DnsProfiles
@@ -152,7 +152,8 @@ public static class DnsProfiles
             return false;
         }
 
-        if (id is Direct or Tunnel or Router or "auto" or "fake" or "bootstrap" or "pinned")
+        if (id is Direct or Tunnel or Router or "auto" or "fake" or "bootstrap" or "pinned" or "custom"
+            || id.StartsWith("custom-", StringComparison.Ordinal))
         {
             error = $"Идентификатор «{id}» зарезервирован системой.";
             return false;
@@ -187,7 +188,19 @@ public static class DnsProfiles
         }
 
         var serverName = string.IsNullOrWhiteSpace(input.ServerName) ? null : input.ServerName.Trim();
+        if (serverName is not null && (serverName.Length > 253
+            || serverName.Any(c => char.IsControl(c) || char.IsWhiteSpace(c) || c is '/' or '\\' or ':')))
+        {
+            error = $"Некорректное имя сервера TLS «{input.ServerName}».";
+            return false;
+        }
+
         var path = string.IsNullOrWhiteSpace(input.Path) ? null : input.Path.Trim();
+        if (path is not null && path.Any(c => char.IsControl(c) || char.IsWhiteSpace(c)))
+        {
+            error = $"Некорректный путь DoH «{input.Path}».";
+            return false;
+        }
         if (path is not null && !path.StartsWith('/'))
             path = "/" + path;
 

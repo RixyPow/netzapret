@@ -382,6 +382,9 @@ public sealed class SingBoxOptions
     internal bool IsSplitDns(bool haveServers) =>
         !RouterDns && !IsLocalDnsUpstream && DnsMode == Core.DnsMode.Split && haveServers;
 
+    /// <summary>Отправлять ли локальные зоны (<c>.lan</c>, <c>.local</c>) на роутер вместо <c>NXDOMAIN</c>.</summary>
+    public bool RouteLocalZonesToRouter { get; init; } = true;
+
     internal bool HasLocalZonesRouter =>
         !RouterDns
         && !string.IsNullOrWhiteSpace(LocalZonesRouterAddress)
@@ -1294,6 +1297,18 @@ public sealed class SingBoxConfigCompiler
         // Именованные пользовательские профили DNS и inline-выбор из PathWindow (direct:<ip> / tunnel:<ip>):
         // добавляем только те серверы, на которые реально ссылаются активные правила, чтобы не раздувать singbox.json.
         var compiledProfiles = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        var usedDnsTags = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+        {
+            "remote",
+            "fake",
+            BootstrapTag,
+            OverrideTag,
+            SingBoxOptions.DnsDirectTag,
+            SingBoxOptions.DnsTunnelTag,
+            SingBoxOptions.DnsRouterTag,
+            SingBoxOptions.DnsTcpTag,
+            SingBoxOptions.DnsSpareTag,
+        };
         bool anyProfileNeedsBootstrap = false;
         bool anyRuleNeedsRouter = false;
         bool anyRuleHasDns = false;
@@ -1366,6 +1381,7 @@ public sealed class SingBoxConfigCompiler
                     anyProfileNeedsBootstrap = true;
 
                 var tag = SingBoxOptions.DnsProfilePrefix + clean.Id;
+                usedDnsTags.Add(tag);
                 compiledProfiles[clean.Id] = tag;
                 servers.Add(BuildDnsServerNode(
                     tag,
@@ -1392,7 +1408,7 @@ public sealed class SingBoxConfigCompiler
                 if (needsResolve || viaTunnel)
                     anyProfileNeedsBootstrap = true;
 
-                var tag = CustomDnsTag(key);
+                var tag = CustomDnsTag(key, usedDnsTags);
                 compiledProfiles[key] = tag;
                 servers.Add(BuildDnsServerNode(
                     tag,
@@ -1408,7 +1424,10 @@ public sealed class SingBoxConfigCompiler
 
         bootstrap = bootstrap || anyProfileNeedsBootstrap;
 
-        if ((options.HandleLocalZones || anyRuleNeedsRouter) && options.HasLocalZonesRouter)
+        bool localZonesUseRouter = options.HandleLocalZones && options.RouteLocalZonesToRouter && options.HasLocalZonesRouter;
+        bool emitRouterServer = (localZonesUseRouter || anyRuleNeedsRouter) && options.HasLocalZonesRouter;
+
+        if (emitRouterServer)
         {
             servers.Add(new JsonObject
             {
@@ -1435,8 +1454,13 @@ public sealed class SingBoxConfigCompiler
             servers.Add(fake);
         }
 
+        // При throughTunnel (включая ProxyStrict + Split-DNS) прямые failover-ступени запрещены:
+        // иначе сторож переключит clash_mode на dns-spare/dns-tcp и пустит DNS мимо VPN.
+        bool dnsTcpStep = !throughTunnel && options.DnsTcpStep;
+        bool dnsSpareStep = !throughTunnel && options.DnsSpareStep;
+
         // Ступень «по TCP» (только при явном разрешении AllowPlaintextTcpFallback или прежнем DnsViaAuto).
-        if (options.DnsTcpStep)
+        if (dnsTcpStep)
         {
             servers.Add(new JsonObject
             {
@@ -1447,7 +1471,7 @@ public sealed class SingBoxConfigCompiler
         }
 
         // Запасной шифрованный резолвер — прямым путём, без detour; включается режимом Clash API.
-        if (options.DnsSpareStep)
+        if (dnsSpareStep)
         {
             var spare = new JsonObject
             {
@@ -1537,8 +1561,8 @@ public sealed class SingBoxConfigCompiler
             });
         }
 
-        bool remoteTcpStep = !splitDns && !throughTunnel && options.DnsTcpStep;
-        bool remoteSpareStep = !splitDns && !throughTunnel && options.DnsSpareStep;
+        bool remoteTcpStep = !splitDns && dnsTcpStep;
+        bool remoteSpareStep = !splitDns && dnsSpareStep;
 
         // Инфраструктурные домены транспортных модов (реле, брокеры) обязаны
         // получать настоящий адрес, а не FakeIP, во всех режимах — включая
@@ -1561,7 +1585,7 @@ public sealed class SingBoxConfigCompiler
             foreach (var suffix in DnsProfiles.LocalZoneSuffixes)
                 localSuffixes.Add(suffix);
 
-            rules.Add(options.HasLocalZonesRouter
+            rules.Add(localZonesUseRouter
                 ? new JsonObject
                 {
                     ["domain_suffix"] = localSuffixes,
@@ -1593,16 +1617,46 @@ public sealed class SingBoxConfigCompiler
                         ? SingBoxOptions.DnsTunnelTag
                         : SingBoxOptions.DnsDirectTag;
 
-            if (options.Scope == TunnelScope.ProxyOnly && ruleSet.Operating == OperatingMode.Selective)
+            if (ruleSet.Operating == OperatingMode.Selective)
             {
                 foreach (var rule in ExpandFailoverRules(
-                    Merged(OrderedSplitDomainRules(ruleSet, haveServers, useFakeIp, options, finalTag, compiledProfiles, proxyGlobs: false)),
+                    Merged(OrderedSplitDomainRules(
+                        ruleSet,
+                        haveServers,
+                        useFakeIp,
+                        options,
+                        finalTag,
+                        compiledProfiles,
+                        proxyGlobs: options.Scope != TunnelScope.ProxyOnly,
+                        hasRouterServer: emitRouterServer)),
                     SingBoxOptions.DnsDirectTag,
-                    options.DnsTcpStep,
-                    options.DnsSpareStep,
+                    dnsTcpStep,
+                    dnsSpareStep,
                     tunnelFallback: haveServers))
                 {
                     rules.Add(rule);
+                }
+
+                if (options.Scope != TunnelScope.ProxyOnly)
+                {
+                    if (directPanels.Count > 0)
+                        rules.Add(PanelDnsRule(directPanels, BootstrapTag));
+
+                    if (useFakeIp)
+                    {
+                        rules.Add(new JsonObject
+                        {
+                            ["query_type"] = new JsonArray { "A", "AAAA" },
+                            ["server"] = "fake",
+                        });
+
+                        rules.Add(new JsonObject
+                        {
+                            ["query_type"] = new JsonArray { "HTTPS", "SVCB" },
+                            ["action"] = "predefined",
+                            ["rcode"] = "NOERROR",
+                        });
+                    }
                 }
             }
             else if (options.Scope != TunnelScope.ProxyOnly)
@@ -1612,10 +1666,18 @@ public sealed class SingBoxConfigCompiler
                     // В «Всё через VPN» прямые исключения (*.ru, банки) обязаны резолвиться
                     // через dns-direct ДО общего fakeip, чтобы российские сайты не уходили на VPN-ноду.
                     foreach (var rule in ExpandFailoverRules(
-                        Merged(OrderedSplitDomainRules(ruleSet, haveServers, useFakeIp, options, finalTag, compiledProfiles, proxyGlobs: true)),
+                        Merged(OrderedSplitDomainRules(
+                            ruleSet,
+                            haveServers,
+                            useFakeIp,
+                            options,
+                            finalTag,
+                            compiledProfiles,
+                            proxyGlobs: true,
+                            hasRouterServer: emitRouterServer)),
                         SingBoxOptions.DnsDirectTag,
-                        options.DnsTcpStep,
-                        options.DnsSpareStep,
+                        dnsTcpStep,
+                        dnsSpareStep,
                         tunnelFallback: haveServers))
                     {
                         rules.Add(rule);
@@ -1650,7 +1712,7 @@ public sealed class SingBoxConfigCompiler
             // а общее правило dns-spare перед final = dns-tunnel увело бы туннельные домены в прямой запасной.
             if (finalTag == SingBoxOptions.DnsDirectTag)
             {
-                if (options.DnsTcpStep)
+                if (dnsTcpStep)
                 {
                     rules.Add(new JsonObject
                     {
@@ -1659,7 +1721,7 @@ public sealed class SingBoxConfigCompiler
                     });
                 }
 
-                if (options.DnsSpareStep)
+                if (dnsSpareStep)
                 {
                     rules.Add(new JsonObject
                     {
@@ -1698,8 +1760,7 @@ public sealed class SingBoxConfigCompiler
                 if (directPanels.Count > 0)
                     rules.Add(PanelDnsRule(directPanels, bootstrap ? BootstrapTag : "remote"));
 
-                if (useFakeIp && options.Scope != TunnelScope.ProxyOnly && haveServers
-                    && ruleSet.Operating is OperatingMode.ProxyAll or OperatingMode.ProxyStrict)
+                if (useFakeIp && options.Scope != TunnelScope.ProxyOnly && haveServers)
                 {
                     rules.Add(new JsonObject { ["query_type"] = new JsonArray { "A", "AAAA" }, ["server"] = "fake" });
                     rules.Add(new JsonObject
@@ -1710,7 +1771,7 @@ public sealed class SingBoxConfigCompiler
                     });
                 }
             }
-            else if (options.Scope == TunnelScope.ProxyOnly && ruleSet.Operating == OperatingMode.Selective)
+            else if (ruleSet.Operating == OperatingMode.Selective && options.Scope == TunnelScope.ProxyOnly)
             {
                 // Явные правила «server: remote» (прямые/десинк-исключения выше VPN-правил)
                 // стоят выше общих правил clash_mode внизу списка: без локальных ступеней
@@ -1720,9 +1781,10 @@ public sealed class SingBoxConfigCompiler
                     Merged(OrderedDomainRules(
                         ruleSet,
                         haveServers,
+                        useFakeIp: useFakeIp,
                         proxyGlobs: false,
                         compiledProfiles: compiledProfiles,
-                        hasRouter: options.HasLocalZonesRouter,
+                        hasRouter: emitRouterServer,
                         hasDirectTag: extraDirect,
                         hasTunnelTag: extraTunnel,
                         ignoreRouteDns: options.IgnoreRouteDns,
@@ -1735,17 +1797,46 @@ public sealed class SingBoxConfigCompiler
                     rules.Add(rule);
                 }
             }
+            else if (ruleSet.Operating == OperatingMode.DesyncOnly)
+            {
+                // Режим «Десинк» + DNS-движок: VPN нет, FakeIP не используется,
+                // но точечные per-rule dns: обязаны работать и участвовать в failover.
+                if (!options.IgnoreRouteDns && anyRuleHasDns)
+                {
+                    foreach (var rule in ExpandFailoverRules(
+                        Merged(OrderedDomainRules(
+                            ruleSet,
+                            haveServers: false,
+                            useFakeIp: false,
+                            proxyGlobs: true,
+                            compiledProfiles: compiledProfiles,
+                            hasRouter: emitRouterServer,
+                            hasDirectTag: extraDirect,
+                            hasTunnelTag: false,
+                            ignoreRouteDns: false)),
+                        "remote",
+                        remoteTcpStep,
+                        remoteSpareStep,
+                        tunnelFallback: false))
+                    {
+                        rules.Add(rule);
+                    }
+                }
+            }
             else if (options.Scope != TunnelScope.ProxyOnly)
             {
-                if (!options.IgnoreRouteDns && ruleSet.Operating == OperatingMode.ProxyAll && anyRuleHasDns)
+                if (!options.IgnoreRouteDns
+                    && ruleSet.Operating is OperatingMode.ProxyAll or OperatingMode.Selective
+                    && anyRuleHasDns)
                 {
                     foreach (var rule in ExpandFailoverRules(
                         Merged(OrderedDomainRules(
                             ruleSet,
                             haveServers,
+                            useFakeIp: useFakeIp,
                             proxyGlobs: true,
                             compiledProfiles: compiledProfiles,
-                            hasRouter: options.HasLocalZonesRouter,
+                            hasRouter: emitRouterServer,
                             hasDirectTag: extraDirect,
                             hasTunnelTag: extraTunnel,
                             ignoreRouteDns: false)),
@@ -1788,7 +1879,7 @@ public sealed class SingBoxConfigCompiler
             if (bootstrap && options.PanelHosts.Count > 0 && options.Scope == TunnelScope.ProxyOnly)
                 rules.Add(PanelDnsRule(options.PanelHosts, BootstrapTag));
 
-            if (options.DnsTcpStep)
+            if (dnsTcpStep)
             {
                 rules.Add(new JsonObject
                 {
@@ -1797,7 +1888,7 @@ public sealed class SingBoxConfigCompiler
                 });
             }
 
-            if (options.DnsSpareStep)
+            if (dnsSpareStep)
             {
                 rules.Add(new JsonObject
                 {
@@ -2023,7 +2114,8 @@ public sealed class SingBoxConfigCompiler
         SingBoxOptions options,
         string finalTag,
         IReadOnlyDictionary<string, string> compiledProfiles,
-        bool proxyGlobs)
+        bool proxyGlobs,
+        bool hasRouterServer)
     {
         var applicable = (ruleSet.Operating switch
         {
@@ -2034,7 +2126,8 @@ public sealed class SingBoxConfigCompiler
             _ => Enumerable.Empty<RoutingRule>(),
         }).Where(r => r.Enabled && !r.Off).ToArray();
 
-        bool bottomNeedsFake = ruleSet.Operating == OperatingMode.ProxyAll && useFakeIp;
+        bool bottomNeedsFake = useFakeIp && (ruleSet.Operating == OperatingMode.ProxyAll
+            || (ruleSet.Operating == OperatingMode.Selective && options.Scope != TunnelScope.ProxyOnly));
         var laterDifferent = new DomainOverlapIndex();
         var laterDifferentReal = new DomainOverlapIndex();
         var entries = new List<(JsonObject Node, bool NeedsFake, string RealServer, bool NeedsRealResolve)>();
@@ -2089,7 +2182,7 @@ public sealed class SingBoxConfigCompiler
                     ? SingBoxOptions.DnsTunnelTag
                     : SingBoxOptions.DnsDirectTag;
             string realServer = ResolvePerRuleDns(
-                rule.Dns, defaultServer, hasDirectTag: true, hasTunnelTag: haveServers, options.HasLocalZonesRouter, compiledProfiles, options.IgnoreRouteDns);
+                rule.Dns, defaultServer, hasDirectTag: true, hasTunnelTag: haveServers, hasRouterServer, compiledProfiles, options.IgnoreRouteDns);
             bool differsFromBottom = (needsFake != bottomNeedsFake)
                 || !string.Equals(realServer, finalTag, StringComparison.Ordinal);
             bool realDiffersFromFinal = !string.Equals(realServer, finalTag, StringComparison.Ordinal);
@@ -2181,19 +2274,42 @@ public sealed class SingBoxConfigCompiler
             }
 
             // Сразу за fake + HTTPS/SVCB пишем реальный резолвер для тех же проксируемых доменов:
-            // когда WireGuard/AmneziaWG (или не-A/AAAA запрос) резолвит имя, пропуская fakeip,
-            // запрос гарантированно попадёт в dns-tunnel, а не упадёт в direct ниже или в final=dns-direct.
-            foreach (var group in small.Where(p => p.NeedsRealResolve).GroupBy(p => p.RealServer, StringComparer.Ordinal))
+            // сохраняем точный порядок правил, объединяя только смежные мелкие записи с одним RealServer
+            // (иначе GroupBy или перенос large вниз перетасуют приоритеты перекрывающихся доменов).
+            var run = new List<JsonObject>();
+            string? runServer = null;
+
+            void FlushRealRun()
             {
-                if (RealResolveRule(group.Select(g => g.Rule), group.Key) is { } realRule)
+                if (run.Count > 0 && runServer is not null && RealResolveRule(run, runServer) is { } realRule)
                     result.Add(realRule);
+
+                run.Clear();
+                runServer = null;
             }
 
-            foreach (var item in large.Where(p => p.NeedsRealResolve))
+            foreach (var item in pendingFake)
             {
-                if (RealResolveRule([item.Rule], item.RealServer) is { } largeReal)
-                    result.Add(largeReal);
+                if (!item.NeedsRealResolve)
+                    continue;
+
+                if (IsLargeSuffixRule(item.Rule))
+                {
+                    FlushRealRun();
+                    if (RealResolveRule([item.Rule], item.RealServer) is { } largeReal)
+                        result.Add(largeReal);
+                }
+                else
+                {
+                    if (runServer is not null && !string.Equals(runServer, item.RealServer, StringComparison.Ordinal))
+                        FlushRealRun();
+
+                    runServer = item.RealServer;
+                    run.Add(item.Rule);
+                }
             }
+
+            FlushRealRun();
 
             pendingFake.Clear();
         }
@@ -2219,10 +2335,20 @@ public sealed class SingBoxConfigCompiler
         return result;
     }
 
-    private static string CustomDnsTag(string key)
+    private static string CustomDnsTag(string key, HashSet<string> usedTags)
     {
         var chars = key.Select(c => char.IsAsciiLetterOrDigit(c) ? char.ToLowerInvariant(c) : '-').ToArray();
-        return SingBoxOptions.DnsProfilePrefix + "custom-" + new string(chars);
+        var candidate = SingBoxOptions.DnsProfilePrefix + "custom-" + new string(chars);
+        if (usedTags.Add(candidate))
+            return candidate;
+
+        var hash = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(key)))[..8].ToLowerInvariant();
+        var disambiguated = $"{candidate}-{hash}";
+        int suffix = 2;
+        while (!usedTags.Add(disambiguated))
+            disambiguated = $"{candidate}-{hash}-{suffix++}";
+
+        return disambiguated;
     }
 
     private static string ResolvePerRuleDns(
@@ -2411,6 +2537,7 @@ public sealed class SingBoxConfigCompiler
     private static IEnumerable<JsonObject> OrderedDomainRules(
         RuleSet ruleSet,
         bool haveServers,
+        bool useFakeIp = true,
         bool proxyGlobs = true,
         IReadOnlyDictionary<string, string>? compiledProfiles = null,
         bool hasRouter = false,
@@ -2422,19 +2549,23 @@ public sealed class SingBoxConfigCompiler
         var applicable = (ruleSet.Operating switch
         {
             OperatingMode.Selective => ruleSet.Rules.AsEnumerable(),
+            OperatingMode.DesyncOnly => ruleSet.Rules.AsEnumerable(),
             // Как в маршрутах: VPN-имена перед нижестоящим direct, затем
-            // прямые исключения и общий FakeIP. Иначе *.ru перехватит dtf.ru.
-            OperatingMode.ProxyAll => ForProxyAll(ruleSet.Rules),
+            // прямые исключения и общий FakeIP. Удерживаем и правила с явным dns:.
+            OperatingMode.ProxyAll => ForProxyAll(
+                ruleSet.Rules,
+                keepDistinctExit: r => !ignoreRouteDns && !string.IsNullOrWhiteSpace(r.Dns)),
             _ => Enumerable.Empty<RoutingRule>(),
         }).Where(r => r.Enabled && !r.Off).ToArray();
         var laterProxy = new DomainOverlapIndex();
-        var entries = new List<(JsonObject Node, bool Proxy, string RealServer)>();
+        var laterCustomReal = new DomainOverlapIndex();
+        var entries = new List<(JsonObject Node, bool NeedsFake, string RealServer, bool NeedsRealResolve)>();
 
         // Домены программ «Через VPN» в «Гибриде» встают самым нижним уровнем FakeIP-захвата
         // (до обратного разворота списка — в начало entries): все явные direct/desync правила выше
         // увидят пересечение в laterProxy и получат настоящий адрес, а сами домены попадут в TUN
         // без полного перехвата, где в VPN их направит только правило процесса.
-        if (haveServers && ruleSet.Operating == OperatingMode.Selective && hybridProcessCaptureDomains is { Count: > 0 })
+        if (haveServers && useFakeIp && ruleSet.Operating == OperatingMode.Selective && hybridProcessCaptureDomains is { Count: > 0 })
         {
             var captureNames = new JsonArray();
             var captureSeen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -2464,18 +2595,22 @@ public sealed class SingBoxConfigCompiler
                     ["domain_suffix"] = captureNames,
                     ["server"] = "fake",
                     ["query_type"] = new JsonArray { "A", "AAAA" },
-                }, true, "remote"));
+                }, true, "remote", false));
             }
         }
-        // В гибриде remote уже является умолчанием. Запись remote нужна только
+        // В гибриде и DesyncOnly remote уже является умолчанием. Запись remote нужна только
         // раньше пересекающегося fake-правила (или при явном per-rule dns:), а не для всего реестра.
+        bool pruneSameAsRemote = ruleSet.Operating is OperatingMode.Selective or OperatingMode.DesyncOnly
+            || (ruleSet.Operating == OperatingMode.ProxyAll && !useFakeIp);
         foreach (var rule in applicable.Reverse())
         {
             bool proxy = haveServers && rule.Mode == RoutingMode.Proxy;
+            bool needsFake = useFakeIp && proxy;
             string targetServer = ResolvePerRuleDns(
                 rule.Dns, "remote", hasDirectTag, hasTunnelTag, hasRouter, compiledProfiles, ignoreRouteDns);
             bool hasCustomDns = !string.Equals(targetServer, "remote", StringComparison.Ordinal);
-            bool differs = proxy || hasCustomDns;
+            bool differs = needsFake || hasCustomDns;
+            bool needsRealResolve = hasCustomDns;
             var node = new JsonObject();
             if (rule.Match == MatchKind.Domain)
             {
@@ -2483,12 +2618,15 @@ public sealed class SingBoxConfigCompiler
                 bool suffix = value.StartsWith("*.", StringComparison.Ordinal);
                 string name = suffix ? value[2..] : value;
                 bool glob = name.IndexOfAny(['*', '?']) >= 0;
-                if (proxy && glob && !proxyGlobs) continue;
-                if (!differs && ruleSet.Operating == OperatingMode.Selective
+                if (needsFake && glob && !proxyGlobs) continue;
+                if (!differs && pruneSameAsRemote
                     && !laterProxy.Overlaps(name, suffix, glob)) continue;
+                if (!needsRealResolve && needsFake && laterCustomReal.Overlaps(name, suffix, glob))
+                    needsRealResolve = true;
                 node[glob ? "domain_regex" : suffix ? "domain_suffix" : "domain"] =
                     new JsonArray { glob ? GlobToRegex(value) : name };
                 if (differs) laterProxy.Add(name, suffix, glob);
+                if (hasCustomDns) laterCustomReal.Add(name, suffix, glob);
             }
             else if (rule.Match == MatchKind.HostList && rule.HostListDomains.Count > 0)
             {
@@ -2500,18 +2638,21 @@ public sealed class SingBoxConfigCompiler
                     // domain_suffix звёздочку и '?' посередине не понимает: такая строка
                     // молча не совпала бы ни с чем (так же отбрасывал прежний сбор).
                     if (name.IndexOfAny(['*', '?']) >= 0) continue;
-                    if (!differs && ruleSet.Operating == OperatingMode.Selective
+                    if (!differs && pruneSameAsRemote
                         && !laterProxy.Overlaps(name, suffix: true, glob: false)) continue;
+                    if (!needsRealResolve && needsFake && laterCustomReal.Overlaps(name, suffix: true, glob: false))
+                        needsRealResolve = true;
                     names.Add(name);
                     if (differs) laterProxy.Add(name, suffix: true, glob: false);
+                    if (hasCustomDns) laterCustomReal.Add(name, suffix: true, glob: false);
                 }
                 if (names.Count == 0) continue;
                 node["domain_suffix"] = names;
             }
             else continue;
-            node["server"] = proxy ? "fake" : targetServer;
-            if (proxy) node["query_type"] = new JsonArray { "A", "AAAA" };
-            entries.Add((node, proxy, targetServer));
+            node["server"] = needsFake ? "fake" : targetServer;
+            if (needsFake) node["query_type"] = new JsonArray { "A", "AAAA" };
+            entries.Add((node, needsFake, targetServer, needsRealResolve));
         }
         entries.Reverse();
 
@@ -2521,7 +2662,7 @@ public sealed class SingBoxConfigCompiler
         // и отдаст настоящие ipv4hint/ipv6hint. Если remote-правил после fake нет, получается
         // ровно одно правило в конце очереди.
         var withHints = new List<JsonObject>(entries.Count + 2);
-        var pendingFake = new List<(JsonObject Rule, string RealServer)>();
+        var pendingFake = new List<(JsonObject Rule, string RealServer, bool NeedsRealResolve)>();
 
         void FlushPendingFake()
         {
@@ -2531,22 +2672,41 @@ public sealed class SingBoxConfigCompiler
             if (WithoutAddressHints(pendingFake.Select(p => p.Rule)) is { } hints)
                 withHints.Add(hints);
 
-            foreach (var group in pendingFake
-                .Where(p => !string.Equals(p.RealServer, "remote", StringComparison.Ordinal))
-                .GroupBy(p => p.RealServer, StringComparer.Ordinal))
+            // Сохраняем точный порядок: склеиваем только смежные записи с одинаковым RealServer.
+            var run = new List<JsonObject>();
+            string? runServer = null;
+
+            void FlushRealRun()
             {
-                if (RealResolveRule(group.Select(g => g.Rule), group.Key) is { } realRule)
+                if (run.Count > 0 && runServer is not null && RealResolveRule(run, runServer) is { } realRule)
                     withHints.Add(realRule);
+
+                run.Clear();
+                runServer = null;
             }
+
+            foreach (var item in pendingFake)
+            {
+                if (!item.NeedsRealResolve)
+                    continue;
+
+                if (runServer is not null && !string.Equals(runServer, item.RealServer, StringComparison.Ordinal))
+                    FlushRealRun();
+
+                runServer = item.RealServer;
+                run.Add(item.Rule);
+            }
+
+            FlushRealRun();
 
             pendingFake.Clear();
         }
 
-        foreach (var (node, proxy, realServer) in entries)
+        foreach (var (node, needsFake, realServer, needsRealResolve) in entries)
         {
-            if (proxy)
+            if (needsFake)
             {
-                pendingFake.Add((node, realServer));
+                pendingFake.Add((node, realServer, needsRealResolve));
                 withHints.Add(node);
             }
             else
@@ -4184,6 +4344,7 @@ public sealed class SingBoxConfigCompiler
         var earlyBypassRegexes = new JsonArray();
         var earlyBypassRules = new HashSet<RoutingRule>();
         var seenProcessDecision = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var blockedBypassFileNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
         foreach (var rule in applicable)
         {
@@ -4191,20 +4352,30 @@ public sealed class SingBoxConfigCompiler
                 continue;
 
             var key = rule.Value.Trim().Trim('"');
+            var fileName = Path.GetFileName(key);
             if (!seenProcessDecision.Add(key))
                 continue;
 
             bool goesDirectInSingBox = rule.Mode == RoutingMode.Direct
                 || (ruleSet.Operating == OperatingMode.Selective && rule.Mode == RoutingMode.Desync);
 
-            if (goesDirectInSingBox)
+            if (!goesDirectInSingBox)
             {
-                var regex = ProcessPathRegex(key);
-                if (!string.IsNullOrEmpty(regex))
-                {
-                    earlyBypassRules.Add(rule);
-                    earlyBypassRegexes.Add(regex);
-                }
+                if (!string.IsNullOrEmpty(fileName))
+                    blockedBypassFileNames.Add(fileName);
+                continue;
+            }
+
+            // Если выше было правило proxy на тот же исполняемый файл (например, по полному пути),
+            // не поднимаем direct-правило в earlyBypassRegexes: оно останется в общей очереди ниже.
+            if (!string.IsNullOrEmpty(fileName) && blockedBypassFileNames.Contains(fileName))
+                continue;
+
+            var regex = ProcessPathRegex(key);
+            if (!string.IsNullOrEmpty(regex))
+            {
+                earlyBypassRules.Add(rule);
+                earlyBypassRegexes.Add(regex);
             }
         }
 
@@ -4667,9 +4838,39 @@ public sealed class SingBoxConfigCompiler
         {
             var rule = rules[i];
 
-            if (rule.Mode == RoutingMode.Direct || (keepDistinctExit is not null && keepDistinctExit(rule)))
+            if (rule.Mode == RoutingMode.Direct)
             {
                 applicable.Add(rule);
+                continue;
+            }
+
+            if (keepDistinctExit is not null && keepDistinctExit(rule))
+            {
+                if (rule.Mode == RoutingMode.Desync)
+                {
+                    var converted = new RoutingRule
+                    {
+                        Match = rule.Match,
+                        Value = rule.Value,
+                        Mode = RoutingMode.Proxy,
+                        Server = rule.Server,
+                        Dns = rule.Dns,
+                        Source = rule.Source,
+                        Ordinal = rule.Ordinal,
+                    };
+
+                    if (rule.Match == MatchKind.HostList && rule.HostListDomains.Count > 0)
+                        converted.LoadHostList(rule.HostListDomains);
+                    else if (rule.Match == MatchKind.IpSet && rule.IpSetCidrs.Count > 0)
+                        converted.LoadIpSet(rule.IpSetCidrs);
+
+                    applicable.Add(converted);
+                }
+                else
+                {
+                    applicable.Add(rule);
+                }
+
                 continue;
             }
 

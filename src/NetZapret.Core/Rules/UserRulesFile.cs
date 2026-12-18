@@ -176,9 +176,12 @@ public sealed class UserRulesFile
         // Если caller не передаёт dns (SiteFixer, перекладка, старые вызовы),
         // прежний выбор DNS для доменного правила сохраняется; явный сброс —
         // clearDns: true либо dns: "" / "default". Для process/ip/ipset dns не действует.
+        string? normalizedDns = dns is not null && !string.Equals(dns.Trim(), "default", StringComparison.OrdinalIgnoreCase)
+            ? DnsProfiles.NormalizeId(dns)
+            : null;
         string? nextDns = match is MatchKind.Domain or MatchKind.HostList
             ? dns is not null
-                ? DnsProfiles.NormalizeId(dns)
+                ? normalizedDns
                 : clearDns
                     ? null
                     : was is { Off: false } ? was.Dns : null
@@ -214,12 +217,24 @@ public sealed class UserRulesFile
     /// <param name="pin">Чей пин: решение из pin-solutions.yaml или источник адреса.</param>
     /// <param name="hosts">Имена и адреса, прибитые ради маршрута; у пина сервиса не нужны.</param>
     public void SetSpecial(MatchKind match, string value, RouteSpecial special, string? recipe = null, string? pin = null,
-        IReadOnlyDictionary<string, IReadOnlyList<string>>? hosts = null, string? before = null)
+        IReadOnlyDictionary<string, IReadOnlyList<string>>? hosts = null, string? before = null,
+        string? dns = null, bool clearDns = false)
     {
         if (special == RouteSpecial.None)
             throw new ArgumentException("Особый маршрут не задан.", nameof(special));
 
+        var was = _entries.FirstOrDefault(e => e.Match == match && e.Matches(value.Trim()));
         var mode = RouteSpecials.ModeOf(special);
+        string? normalizedDns = dns is not null && !string.Equals(dns.Trim(), "default", StringComparison.OrdinalIgnoreCase)
+            ? DnsProfiles.NormalizeId(dns)
+            : null;
+        string? nextDns = match is MatchKind.Domain or MatchKind.HostList
+            ? dns is not null
+                ? normalizedDns
+                : clearDns
+                    ? null
+                    : was is { Off: false } ? was.Dns : null
+            : null;
 
         Put(new UserRuleEntry
         {
@@ -227,6 +242,7 @@ public sealed class UserRulesFile
             Value = value.Trim(),
             Mode = mode,
             Recipe = mode == RoutingMode.Desync ? recipe : null,
+            Dns = nextDns,
             Enabled = true,
             Special = special,
             Pin = string.IsNullOrWhiteSpace(pin) ? null : pin.Trim(),

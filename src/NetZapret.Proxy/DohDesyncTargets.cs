@@ -35,8 +35,11 @@ public static class DohDesyncTargets
             return [];
 
         var result = new List<DohEndpoint>();
+        bool strictProxy = settings.Mode == OperatingMode.ProxyStrict;
         var mode = settings.EffectiveDnsMode;
-        bool hasDirectPrimary = settings.NeedsDnsEngine || mode is DnsMode.Split or DnsMode.Direct;
+        bool hasDirectPrimary = settings.NeedsDnsEngine
+            || (!strictProxy && mode is DnsMode.Split or DnsMode.Direct)
+            || (strictProxy && mode == DnsMode.Direct);
 
         if (hasDirectPrimary)
         {
@@ -47,7 +50,7 @@ public static class DohDesyncTargets
                     var sni = !string.IsNullOrWhiteSpace(modDns.ServerName)
                         ? modDns.ServerName
                         : modDns.IsIpAddress ? null : modDns.Host;
-                    result.Add(new DohEndpoint(sni, modDns.Type, IsRussian: false));
+                    result.Add(new DohEndpoint(sni, modDns.Type, IsRussian: false, Port: modDns.Port));
                 }
             }
             else
@@ -55,14 +58,18 @@ public static class DohDesyncTargets
                 var directAddress = settings.EffectiveDirectDnsServer;
                 AddByAddress(result, directAddress);
 
-                var spare = DnsSpare.For(directAddress, settings.SpareDnsServer);
-                if (!string.Equals(spare.TlsAddress, DnsSurvey.ByAddress(directAddress)?.TlsAddress ?? directAddress, StringComparison.Ordinal))
-                    result.Add(new DohEndpoint(spare.TlsName, "https", spare.IsRussian));
+                bool spareDisabled = string.Equals(settings.SpareDnsServer?.Trim(), "none", StringComparison.OrdinalIgnoreCase);
+                if (!spareDisabled)
+                {
+                    var spare = DnsSpare.For(directAddress, settings.SpareDnsServer);
+                    if (!string.Equals(spare.TlsAddress, DnsSurvey.ByAddress(directAddress)?.TlsAddress ?? directAddress, StringComparison.Ordinal))
+                        result.Add(new DohEndpoint(spare.TlsName, "https", spare.IsRussian));
+                }
             }
         }
 
         // Пользовательские профили и точечные правила маршрутов (dns: direct / dns: direct:<server>).
-        if (!settings.IgnoreRouteDns)
+        if (!settings.IgnoreRouteDns && !strictProxy)
         {
             foreach (var profile in settings.DnsProfiles)
             {
@@ -73,7 +80,7 @@ public static class DohDesyncTargets
                 var sni = !string.IsNullOrWhiteSpace(profile.ServerName)
                     ? profile.ServerName
                     : known?.TlsName ?? profile.Server;
-                result.Add(new DohEndpoint(sni, profile.Type, known?.IsRussian ?? false));
+                result.Add(new DohEndpoint(sni, profile.Type, known?.IsRussian ?? false, Port: profile.Port));
             }
 
             if (userRules is { Count: > 0 })

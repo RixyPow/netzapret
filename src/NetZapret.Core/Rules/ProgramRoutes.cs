@@ -176,10 +176,13 @@ public static class ProgramRoutes
     /// </summary>
     public static void RemoveProcess(string program, string settingsPath, string rulesPath, string? root = null)
     {
-        var target = Normalize(program) ?? program.Trim();
+        var raw = program.Trim();
+        var target = Normalize(program) ?? raw;
 
         var rules = UserRulesFile.Load(rulesPath);
         rules.Remove(MatchKind.Process, target);
+        if (!string.Equals(raw, target, StringComparison.OrdinalIgnoreCase))
+            rules.Remove(MatchKind.Process, raw);
         rules.Remove(MatchKind.HostList, DomainsPath(target));
         rules.Remove(MatchKind.HostList, AddressesPath(target));
         rules.Save();

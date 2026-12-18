@@ -180,23 +180,33 @@ public static class ProgramRoutesMigration
         if (!dOn && !aOn)
             return false;
 
+        if (dOn && !string.IsNullOrWhiteSpace(domains!.Dns))
+            return false;
+
         if (dOn && aOn)
         {
             if (domains!.Mode != addresses!.Mode)
                 return false;
 
-            // Разные явно выбранные серверы/пулы у доменов и адресов считаем смешанным случаем.
+            // Разные пулы/серверы (включая «явный пул» против «по умолчанию») считаем смешанным случаем.
             if (domains.Mode == RoutingMode.Proxy
-                && !string.IsNullOrWhiteSpace(domains.Server)
-                && !string.IsNullOrWhiteSpace(addresses.Server)
-                && !string.Equals(domains.Server, addresses.Server, StringComparison.OrdinalIgnoreCase))
+                && !string.Equals(domains.Server?.Trim() ?? string.Empty, addresses.Server?.Trim() ?? string.Empty, StringComparison.OrdinalIgnoreCase))
+            {
+                return false;
+            }
+
+            // Разные явно заданные рецепты у доменов и адресов не сливаем молча.
+            if (domains.Mode == RoutingMode.Desync
+                && !string.IsNullOrWhiteSpace(domains.Recipe)
+                && !string.IsNullOrWhiteSpace(addresses.Recipe)
+                && !string.Equals(domains.Recipe.Trim(), addresses.Recipe.Trim(), StringComparison.OrdinalIgnoreCase))
             {
                 return false;
             }
 
             mode = domains.Mode;
             recipe = mode == RoutingMode.Desync ? domains.Recipe ?? addresses.Recipe : null;
-            server = mode == RoutingMode.Proxy ? domains.Server ?? addresses.Server : null;
+            server = mode == RoutingMode.Proxy ? domains.Server : null;
             return true;
         }
 

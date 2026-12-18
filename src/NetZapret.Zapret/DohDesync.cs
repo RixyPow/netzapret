@@ -32,8 +32,7 @@ public static class DohDesync
     {
         var domains = new List<string>();
         var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        bool need443 = false;
-        bool need853 = false;
+        var portSet = new SortedSet<int>();
 
         foreach (var endpoint in endpoints)
         {
@@ -45,27 +44,27 @@ public static class DohDesync
                 continue;
 
             var sni = (endpoint.ServerName ?? string.Empty).Trim().TrimEnd('.').ToLowerInvariant();
-            if (sni.Length == 0 || !sni.Contains('.') || IPAddress.TryParse(sni, out _))
+            if (sni.Length == 0 || !sni.Contains('.') || IPAddress.TryParse(sni, out _)
+                || sni.Any(c => char.IsControl(c) || char.IsWhiteSpace(c) || !(char.IsAsciiLetterOrDigit(c) || c is '.' or '-')))
+            {
                 continue;
+            }
 
             if (RuZones.Covers(sni))
                 continue;
 
-            if (type == "https")
-                need443 = true;
-            else if (type == "tls")
-                need853 = true;
+            int port = endpoint.Port is > 0 and <= 65535
+                ? endpoint.Port.Value
+                : type == "tls" ? 853 : 443;
+            portSet.Add(port);
 
             if (seen.Add(sni))
                 domains.Add(sni);
         }
 
-        string ports = (need443, need853) switch
-        {
-            (true, true) => "443,853",
-            (false, true) => "853",
-            _ => "443",
-        };
+        string ports = portSet.Count > 0
+            ? string.Join(',', portSet)
+            : "443";
 
         return (domains, ports);
     }

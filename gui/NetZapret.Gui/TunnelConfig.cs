@@ -345,11 +345,23 @@ internal static class TunnelConfig
             var tunnelProvider = DnsSurvey.ByAddress(tunnelTarget);
             var tunnelServer = tunnelProvider?.TlsAddress ?? tunnelTarget;
             var discoveredResolvers = narrow ? SystemResolvers.Discover() : Array.Empty<string>();
+            bool anyRuleNeedsRouter = !settings.IgnoreRouteDns
+                && ruleSet.Operating != OperatingMode.ProxyStrict
+                && ruleSet.Rules.Any(r =>
+                    r.Enabled && !r.Off && r.Match is MatchKind.Domain or MatchKind.HostList
+                    && string.Equals(DnsProfiles.NormalizeId(r.Dns), DnsProfiles.Router, StringComparison.OrdinalIgnoreCase));
             var localRouter = !settings.UseRouterDns && settings.DnsCryptActive is null && modDns.Active is not { IsLoopback: true }
-                ? RouterDnsConnection.TryFindLocalZonesRouter(settings, discoveredResolvers.Count > 0 ? discoveredResolvers : SystemResolvers.Discover())
+                ? RouterDnsConnection.TryFindLocalZonesRouter(
+                    settings,
+                    discoveredResolvers.Count > 0 ? discoveredResolvers : SystemResolvers.Discover(),
+                    force: anyRuleNeedsRouter)
                 : null;
             var effectiveDnsMode = settings.EffectiveDnsMode;
+            var compiledDnsMode = ruleSet.Operating == OperatingMode.ProxyStrict && effectiveDnsMode == DnsMode.Split
+                ? DnsMode.Tunnel
+                : effectiveDnsMode;
             bool customUpstream = settings.UseRouterDns || settings.DnsCryptActive is not null || modDns.Active is { IsLoopback: true };
+            bool spareDisabled = string.Equals(settings.SpareDnsServer?.Trim(), "none", StringComparison.OrdinalIgnoreCase);
 
             // При Hyper-V / WSL2 / Docker служба winnat резервирует случайные диапазоны
             // портов: если 9090 или 21090 попал туда, sing-box падает с WSAEACCES (#85).
@@ -378,7 +390,7 @@ internal static class TunnelConfig
                 TunStack = settings.TunStack,
                 Ipv6 = NetZapret.Core.Diagnostics.WindowsIpv6.Effective(settings.TunnelIpv6),
                 DnsServerAddresses = discoveredResolvers,
-                DnsMode = customUpstream ? null : effectiveDnsMode,
+                DnsMode = customUpstream ? null : compiledDnsMode,
                 DnsServer = settings.UseRouterDns ? settings.RouterDnsAddress
                     : settings.DnsCryptActive is not null ? DnsCrypt.Address
                     : modDns.Active is not null ? modDns.Active.Host
@@ -413,6 +425,7 @@ internal static class TunnelConfig
                 AllowPlaintextTcpFallback = settings.AllowPlaintextTcpFallback,
                 IgnoreRouteDns = settings.IgnoreRouteDns,
                 HandleLocalZones = !customUpstream,
+                RouteLocalZonesToRouter = settings.UseRouterForLocalZones,
                 LocalZonesRouterAddress = localRouter?.Address,
                 LocalZonesRouterInterface = localRouter?.InterfaceName,
                 DnsProfiles = settings.DnsProfiles,
@@ -421,14 +434,14 @@ internal static class TunnelConfig
                 // Адрес, вписанный руками, идёт как прежде: без имени.
                 DnsServerName = modDns.Active is not null ? modDns.Active.ServerName : dnsProvider?.TlsName,
                 DnsServerPath = modDns.Active is not null ? modDns.Active.Path : dnsProvider?.DohPath,
-                DnsThroughTunnel = !customUpstream && effectiveDnsMode == DnsMode.Tunnel,
-                DnsViaAuto = !customUpstream && effectiveDnsMode == DnsMode.Split,
-                DnsTcpFallback = !customUpstream && settings.AllowPlaintextTcpFallback && effectiveDnsMode != DnsMode.Tunnel,
+                DnsThroughTunnel = !customUpstream && compiledDnsMode == DnsMode.Tunnel,
+                DnsViaAuto = !customUpstream && compiledDnsMode == DnsMode.Split,
+                DnsTcpFallback = !customUpstream && settings.AllowPlaintextTcpFallback && compiledDnsMode != DnsMode.Tunnel,
 
                 // Выбранный резолвер замолчит — надзор переведёт имена на запасной
                 // (25.10: умер Comss DNS, и при «напрямую» висело всё).
                 // Локальный DNS-прокси мода сам отвечает за свои апстримы.
-                DnsSpare = modDns.Active is { IsLoopback: true }
+                DnsSpare = modDns.Active is { IsLoopback: true } || spareDisabled || compiledDnsMode == DnsMode.Tunnel
                     ? null
                     : DnsSpare.For(modDns.Active?.Host ?? directServer, settings.SpareDnsServer),
 
@@ -617,10 +630,25 @@ internal static class TunnelConfig
             ];
             int clashPort = EnginePorts.Pick(TunnelStatus.DefaultClashPort, settings.ProxyConfigPath,
                 dnsBusyPorts, engineRunning: SingBoxRunning());
+            RuleSet? dnsRules = null;
+            if (!settings.IgnoreRouteDns)
+            {
+                try
+                {
+                    var (loadedEngine, _) = RuleSetExpander.LoadFor(settings);
+                    dnsRules = loadedEngine.RuleSet;
+                }
+                catch (Exception)
+                {
+                    // Ошибку разбора правил не даём уронить DNS-движок: работаем без per-rule dns:.
+                }
+            }
+
             var compileSw = System.Diagnostics.Stopwatch.StartNew();
             var result = DnsEngine.Compile(settings, resolvers, addresses, EngineKeys.Generate(),
                 routerDns.Interface?.Name, $"127.0.0.1:{clashPort}",
-                modDns.BypassProcessNames, modDns.BypassIps, modDns.BypassDomains);
+                modDns.BypassProcessNames, modDns.BypassIps, modDns.BypassDomains,
+                ruleSet: dnsRules);
 
             var json = Mods.ModRuntime.Current.ApplySingBoxHooks(result.Json, settings.Engines.Mode, dnsOnly: true);
             SingBoxConfigCompiler.WriteToFile(settings.ProxyConfigPath, json);

@@ -254,6 +254,8 @@ public static class RuleSetLoader
                         Mode = rule.Mode,
                         Server = rule.Server,
                         Recipe = rule.Recipe,
+                        UdpRecipe = rule.UdpRecipe,
+                        Dns = rule.Dns,
                         Special = rule.Special,
                         Pin = rule.Pin,
                         PinHosts = rule.PinHosts,

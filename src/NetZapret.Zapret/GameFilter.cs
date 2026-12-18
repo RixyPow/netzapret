@@ -170,6 +170,56 @@ public static class GameFilter
             arguments.InsertRange(0, head);
     }
 
+    /// <summary>
+    /// Дописывает недостающие TCP-порты (например, 853 для DoT или нестандартный порт DoH)
+    /// в <c>--wf-tcp-out=</c>, если в пресете не задан сырой фильтр <c>--wf-raw=</c>.
+    /// </summary>
+    internal static void EnsureTcpPorts(List<string> arguments, IEnumerable<int> extraPorts)
+    {
+        if (arguments.Any(a => a.StartsWith("--wf-raw=", StringComparison.OrdinalIgnoreCase)))
+            return;
+
+        var wanted = extraPorts.Where(p => p is > 0 and <= 65535).Distinct().OrderBy(p => p).ToList();
+        if (wanted.Count == 0)
+            return;
+
+        const string key = "--wf-tcp-out=";
+        int index = arguments.FindIndex(a => a.StartsWith(key, StringComparison.OrdinalIgnoreCase));
+        if (index < 0)
+        {
+            arguments.Insert(0, key + string.Join(',', wanted));
+            return;
+        }
+
+        var existing = arguments[index][key.Length..];
+        var missing = wanted.Where(p => !CoversPort(existing, p)).ToList();
+        if (missing.Count > 0)
+            arguments[index] = arguments[index] + "," + string.Join(',', missing);
+    }
+
+    private static bool CoversPort(string ports, int port)
+    {
+        foreach (var part in ports.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+        {
+            if (part == "*")
+                return true;
+
+            var bounds = part.Split('-');
+            if (bounds.Length == 1 && int.TryParse(bounds[0], out int single) && single == port)
+                return true;
+
+            if (bounds.Length == 2
+                && int.TryParse(bounds[0], out int low)
+                && int.TryParse(bounds[1], out int high)
+                && low <= port && port <= high)
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
     /// <summary>Дописывает game filter к готовой строке запуска.</summary>
     public static void Apply(List<string> arguments)
     {

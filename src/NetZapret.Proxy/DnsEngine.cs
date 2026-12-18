@@ -56,7 +56,8 @@ public static class DnsEngine
         string? clashApiListen = null,
         IReadOnlyList<string>? directProcessNames = null,
         IReadOnlyList<string>? directBypassIps = null,
-        IReadOnlyList<string>? directBypassDomains = null)
+        IReadOnlyList<string>? directBypassDomains = null,
+        RuleSet? ruleSet = null)
     {
         var directTarget = settings.EffectiveDirectDnsServer;
         var provider = DnsSurvey.ByAddress(directTarget);
@@ -78,11 +79,28 @@ public static class DnsEngine
                 .Distinct(StringComparer.OrdinalIgnoreCase).ToList();
         }
 
+        // В режиме «Десинк» + DNS-движок маршрутизации VPN нет, но правила доменов с dns: передаём
+        // в компилятор DNS, чтобы точечный DNS маршрутов работал и без туннеля.
+        var compiledRules = ruleSet is { Rules.Count: > 0 }
+            ? new RuleSet
+            {
+                Rules = ruleSet.Rules,
+                DefaultMode = RoutingMode.Desync,
+                Operating = OperatingMode.DesyncOnly,
+            }
+            : NoRoutes;
+
+        bool anyRuleNeedsRouter = !settings.IgnoreRouteDns && compiledRules.Rules.Any(r =>
+            r.Enabled && !r.Off && r.Match is MatchKind.Domain or MatchKind.HostList
+            && string.Equals(DnsProfiles.NormalizeId(r.Dns), DnsProfiles.Router, StringComparison.OrdinalIgnoreCase));
+
         var localRouter = !settings.UseRouterDns && settings.DnsCryptActive is null && modDns is not { IsLoopback: true }
-            ? RouterDnsConnection.TryFindLocalZonesRouter(settings, systemResolvers)
+            ? RouterDnsConnection.TryFindLocalZonesRouter(settings, systemResolvers, force: anyRuleNeedsRouter)
             : null;
 
-        return new SingBoxConfigCompiler().Compile(NoRoutes, [], new SingBoxOptions
+        bool spareDisabled = string.Equals(settings.SpareDnsServer?.Trim(), "none", StringComparison.OrdinalIgnoreCase);
+
+        return new SingBoxConfigCompiler().Compile(compiledRules, [], new SingBoxOptions
         {
             ClashApiListen = clashApiListen ?? $"127.0.0.1:{TunnelStatus.DefaultClashPort}",
             Scope = TunnelScope.ProxyOnly,
@@ -109,6 +127,7 @@ public static class DnsEngine
             RouterDnsInterface = settings.UseRouterDns
                 ? routerInterface ?? RouterDnsConnection.Find(settings.RouterDnsAddress).Name : null,
             HandleLocalZones = !settings.UseRouterDns && settings.DnsCryptActive is null && modDns is not { IsLoopback: true },
+            RouteLocalZonesToRouter = settings.UseRouterForLocalZones,
             LocalZonesRouterAddress = localRouter?.Address,
             LocalZonesRouterInterface = localRouter?.InterfaceName,
             DnsServerName = modDns is not null ? modDns.ServerName : provider?.TlsName,
@@ -116,7 +135,7 @@ public static class DnsEngine
 
             // Без туннеля резолвер и есть вся работа движка: молчит — молчит всё (25.10).
             // Локальный DNS-прокси мода сам отвечает за свои апстримы, поэтому запасной DoH ему не нужен.
-            DnsSpare = modDns is { IsLoopback: true }
+            DnsSpare = modDns is { IsLoopback: true } || spareDisabled
                 ? null
                 : DnsSpare.For(modDns?.Host ?? dnsServer, settings.SpareDnsServer),
 

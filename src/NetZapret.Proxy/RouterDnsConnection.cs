@@ -18,7 +18,7 @@ public static class RouterDnsConnection
         catch (Exception ex) when (ex is ArgumentException or InvalidOperationException
             or NetworkInformationException or SocketException or PlatformNotSupportedException)
         {
-            return new(requested with { UseRouterDns = false, DnsAuto = false, DnsVia = DnsRoute.Direct }, null,
+            return new(requested with { UseRouterDns = false, DnsAuto = false, DnsVia = DnsRoute.Direct, DnsMode = DnsMode.Direct }, null,
                 $"ВНИМАНИЕ: DNS роутера {requested.RouterDnsAddress} недоступен в этой LAN. "
                 + $"Используется запасной DoH {requested.DnsServer}, напрямую. PBR роутера может не получить DNS-запросы. "
                 + "После подключения к нужной сети перезапустите движки для повторной попытки.");
@@ -33,9 +33,10 @@ public static class RouterDnsConnection
     public static (string Address, string InterfaceName)? TryFindLocalZonesRouter(
         AppSettings settings,
         IReadOnlyList<string>? systemResolvers = null,
-        Func<string, Lan>? find = null)
+        Func<string, Lan>? find = null,
+        bool force = false)
     {
-        if (!settings.UseRouterForLocalZones || settings.UseRouterDns)
+        if ((!force && !settings.UseRouterForLocalZones) || settings.UseRouterDns)
             return null;
 
         var candidates = new List<string>();

@@ -122,6 +122,22 @@ public static class WinwsCommandLine
 
         PresetCapture.Apply(arguments, capture);
 
+        // Авто-десинк прямого DoT (порт 853) и нестандартных портов DoH требует, чтобы WinDivert
+        // отдавал эти порты в winws2 даже при узком захвате «Только сайты».
+        if (own is { Count: > 0 })
+        {
+            var extraTcpPorts = own
+                .Where(p => !string.IsNullOrWhiteSpace(p.Ports))
+                .SelectMany(p => p.Ports!.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+                .Select(tok => int.TryParse(tok, out int port) ? port : 0)
+                .Where(port => port > 0 && port != 80 && port != 443)
+                .Distinct()
+                .ToList();
+
+            if (extraTcpPorts.Count > 0)
+                GameFilter.EnsureTcpPorts(arguments, extraTcpPorts);
+        }
+
         // Если у программ включён точечный Game Filter или игровой UDP-рецепт,
         // автоматически расширяем перехват WinDivert на игровые порты 1024-65535
         // (после PresetCapture, чтобы работало даже при узком захвате «Только сайты»).
@@ -222,6 +238,7 @@ public static class WinwsCommandLine
         bool shielded = HasEntries(excludeList);
         bool rewriteHead = shielded || processDirect || processPass.Count > 0 || processActive.Count > 0
             || processUdpPass.Count > 0 || processUdpActive.Count > 0;
+        bool emittedProfile = !rewriteHead;
 
         if (rewriteHead)
         {
@@ -243,8 +260,6 @@ public static class WinwsCommandLine
 
             foreach (var (listName, profile) in processUdpActive)
                 arguments.Add($"--applist={listName}:@{Forward(profile.AppListPath)}");
-
-            bool emittedProfile = false;
 
             if (processDirect)
             {
@@ -292,11 +307,34 @@ public static class WinwsCommandLine
                     arguments.Add("--new");
 
                 arguments.AddRange(firstProfile);
+                emittedProfile = true;
             }
         }
         else
         {
             arguments.AddRange(preset.GlobalArguments);
+        }
+
+        // Если голова пресета переписывалась, но ни щит, ни первый профиль не выпустились
+        // (кастомный пресет начинается с --new), первый идущий ниже профиль обязан встать
+        // без ведущего --new, иначе перед ним появится пустой всеядный профиль #0.
+        void AppendProfile(List<string> profileArgs)
+        {
+            if (!emittedProfile && profileArgs.Count > 0 && profileArgs[0] == "--new")
+                profileArgs.RemoveAt(0);
+
+            arguments.AddRange(profileArgs);
+            emittedProfile = true;
+        }
+
+        void AppendSection(ZapretSection section)
+        {
+            int start = arguments.Count;
+            AddSection(arguments, section, excludeList, shielded);
+            if (!emittedProfile && arguments.Count > start && arguments[start] == "--new")
+                arguments.RemoveAt(start);
+            if (arguments.Count > start)
+                emittedProfile = true;
         }
 
         // Свои профили делятся на два уровня приоритета:
@@ -324,29 +362,28 @@ public static class WinwsCommandLine
         }
 
         foreach (var profile in ownPass)
-            arguments.AddRange(OwnProfile(profile, excludeList, shielded));
+            AppendProfile(OwnProfile(profile, excludeList, shielded));
 
         if (ownActive.Count > 0 || processActive.Count > 0 || processUdpActive.Count > 0)
         {
-            bool useRuIpset = string.IsNullOrWhiteSpace(zapretRoot)
-                || File.Exists(Path.Combine(zapretRoot, "lists", "ipset-ru.txt"));
+            string? ruIpsetRel = ResolveRuIpsetRel(zapretRoot);
             bool useExcludeIpset = string.IsNullOrWhiteSpace(zapretRoot)
                 || File.Exists(Path.Combine(zapretRoot, "lists", "ipset-exclude.txt"));
 
             foreach (var section in preset.Sections)
             {
                 if (AutoTuneOverrides.IsPrioritySection(section))
-                    AddSection(arguments, section, excludeList, shielded);
+                    AppendSection(section);
             }
 
             foreach (var profile in ownActive)
-                arguments.AddRange(OwnProfile(profile, excludeList, shielded));
+                AppendProfile(OwnProfile(profile, excludeList, shielded));
 
             foreach (var (listName, profile) in processActive)
-                arguments.AddRange(ProcessProfile(profile, listName, useRuIpset));
+                AppendProfile(ProcessProfile(profile, listName, ruIpsetRel));
 
             foreach (var (listName, udpProfile) in processUdpActive)
-                arguments.AddRange(ProcessUdpProfile(udpProfile, listName, useRuIpset, useExcludeIpset));
+                AppendProfile(ProcessUdpProfile(udpProfile, listName, ruIpsetRel, useExcludeIpset));
 
             if (processUdpActive.Count > 0)
             {
@@ -358,15 +395,30 @@ public static class WinwsCommandLine
             foreach (var section in preset.Sections)
             {
                 if (!AutoTuneOverrides.IsPrioritySection(section))
-                    AddSection(arguments, section, excludeList, shielded);
+                    AppendSection(section);
             }
         }
         else
         {
-            AddSections(arguments, preset, excludeList, shielded);
+            foreach (var section in preset.Sections)
+                AppendSection(section);
         }
 
         return arguments;
+    }
+
+    private static string? ResolveRuIpsetRel(string? zapretRoot)
+    {
+        if (string.IsNullOrWhiteSpace(zapretRoot))
+            return "lists/ipset-ru.txt";
+
+        if (File.Exists(Path.Combine(zapretRoot, "lists", "nz-ipset-ru.txt")))
+            return "lists/nz-ipset-ru.txt";
+
+        if (File.Exists(Path.Combine(zapretRoot, "lists", "ipset-ru.txt")))
+            return "lists/ipset-ru.txt";
+
+        return null;
     }
 
     /// <summary>
@@ -378,7 +430,7 @@ public static class WinwsCommandLine
     /// От российских сетей защищает <c>--ipset-exclude=lists/ipset-ru.txt</c>, а от исключённых
     /// доменов — стоящий выше щит <c>NetZapret: не трогать</c>.
     /// </remarks>
-    private static List<string> ProcessProfile(ProcessDesyncProfile profile, string listName, bool useRuIpset)
+    private static List<string> ProcessProfile(ProcessDesyncProfile profile, string listName, string? ruIpsetRel)
     {
         var arguments = new List<string>
         {
@@ -388,8 +440,8 @@ public static class WinwsCommandLine
             $"--filter-applist={listName}",
         };
 
-        if (useRuIpset)
-            arguments.Add("--ipset-exclude=lists/ipset-ru.txt");
+        if (!string.IsNullOrWhiteSpace(ruIpsetRel))
+            arguments.Add($"--ipset-exclude={ruIpsetRel}");
 
         arguments.Add(OutRange);
 
@@ -404,13 +456,13 @@ public static class WinwsCommandLine
     /// </summary>
     /// <remarks>
     /// Исключает локальные/RFC1918 сети (<c>lists/ipset-exclude.txt</c>) и российские подсети
-    /// (<c>lists/ipset-ru.txt</c>), чтобы поддельные UDP-пакеты не ломали локальные игры и российские серверы.
+    /// (<c>lists/nz-ipset-ru.txt</c> / <c>lists/ipset-ru.txt</c>), чтобы поддельные UDP-пакеты не ломали локальные игры и российские серверы.
     /// Хостлист-исключения не ставятся (как в <see cref="ProcessProfile"/>: ломают работу по голым IP/UDP).
     /// </remarks>
     private static List<string> ProcessUdpProfile(
         ProcessUdpDesyncProfile profile,
         string listName,
-        bool useRuIpset,
+        string? ruIpsetRel,
         bool useExcludeIpset)
     {
         var arguments = new List<string>
@@ -424,8 +476,8 @@ public static class WinwsCommandLine
         if (useExcludeIpset)
             arguments.Add("--ipset-exclude=lists/ipset-exclude.txt");
 
-        if (useRuIpset)
-            arguments.Add("--ipset-exclude=lists/ipset-ru.txt");
+        if (!string.IsNullOrWhiteSpace(ruIpsetRel))
+            arguments.Add($"--ipset-exclude={ruIpsetRel}");
 
         if (!string.IsNullOrWhiteSpace(profile.OutRange))
             arguments.Add(profile.OutRange);
@@ -1012,7 +1064,7 @@ public static class WinwsCommandLine
     /// </summary>
     public static string? NormalizeAppListEntry(string? raw)
     {
-        if (string.IsNullOrWhiteSpace(raw))
+        if (string.IsNullOrWhiteSpace(raw) || raw.Any(char.IsControl))
             return null;
 
         var trimmed = raw.Trim().Trim('"');
@@ -1023,7 +1075,7 @@ public static class WinwsCommandLine
             ? Path.GetFileName(trimmed)
             : trimmed;
 
-        return string.IsNullOrWhiteSpace(name) || name.StartsWith('#') ? null : name;
+        return string.IsNullOrWhiteSpace(name) || name.StartsWith('#') || name.Any(char.IsControl) ? null : name;
     }
 
     /// <summary>
