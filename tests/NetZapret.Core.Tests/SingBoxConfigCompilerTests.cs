@@ -539,6 +539,150 @@ public class SingBoxConfigCompilerTests
     }
 
     /// <summary>
+    /// В обычном (не-Split) DNS прямые/десинк-исключения выше VPN-правил получают
+    /// явное правило <c>server: remote</c> раньше общих правил <c>clash_mode</c> внизу.
+    /// Без локальных ступеней failover при отказе основного DoH они продолжали биться
+    /// в мёртвый <c>remote</c> даже после переключения на <c>dns-spare</c> (замер 18.12).
+    /// </summary>
+    [Fact]
+    public void DirectDnsExceptionsAboveProxyRulesFailOverToSpareAndTcp()
+    {
+        // *.google.com (direct) стоит выше пересекающегося proxy-правила (как в реальном rules.yaml:
+        // google.txt -> direct выше ai/gemini.google.com -> proxy), поэтому OrderedDomainRules
+        // выпускает для google.com явное правило server: remote выше fakeip и общих clash_mode внизу.
+        const string yaml = """
+            mode: selective
+            rules:
+              - match: domain
+                value: "*.google.com"
+                mode: direct
+              - match: domain
+                value: "*.gemini.google.com"
+                mode: proxy
+              - match: domain
+                value: "*.chatgpt.com"
+                mode: proxy
+            default:
+              mode: desync
+            """;
+
+        var options = new SingBoxOptions
+        {
+            Scope = TunnelScope.ProxyOnly,
+            DnsServerAddresses = ["8.8.8.8/32"],
+            DnsServer = "8.8.4.4",
+            DnsServerName = "dns.google",
+            AllowPlaintextTcpFallback = true,
+            DnsSpare = DnsSpare.For("8.8.4.4"),
+            DirectBypassDomains = ["relay.example.net"],
+        };
+
+        var engine = RuleSetLoader.Load(yaml);
+        var compiled = new SingBoxConfigCompiler().Compile(engine.RuleSet, [Server()], options).Json;
+        var root = JsonDocument.Parse(compiled).RootElement;
+        var dnsRules = root.GetProperty("dns").GetProperty("rules").EnumerateArray().ToList();
+
+        static bool HasSuffix(JsonElement rule, string suffix) =>
+            rule.TryGetProperty("domain_suffix", out var arr)
+            && arr.EnumerateArray().Any(x => x.GetString() == suffix);
+
+        static bool HasDomain(JsonElement rule, string domain) =>
+            rule.TryGetProperty("domain", out var arr)
+            && arr.EnumerateArray().Any(x => x.GetString() == domain);
+
+        static string? Prop(JsonElement rule, string name) =>
+            rule.TryGetProperty(name, out var value) ? value.GetString() : null;
+
+        int googleTcp = dnsRules.FindIndex(r => HasSuffix(r, "google.com")
+            && Prop(r, "clash_mode") == SingBoxOptions.DnsTcpMode
+            && Prop(r, "server") == SingBoxOptions.DnsTcpTag);
+        int googleSpare = dnsRules.FindIndex(r => HasSuffix(r, "google.com")
+            && Prop(r, "clash_mode") == SingBoxOptions.DnsSpareMode
+            && Prop(r, "server") == SingBoxOptions.DnsSpareTag);
+        int googleRemote = dnsRules.FindIndex(r => HasSuffix(r, "google.com")
+            && Prop(r, "clash_mode") is null
+            && Prop(r, "server") == "remote");
+
+        Assert.True(googleTcp >= 0, "Перед remote-исключением google.com должно стоять правило dns-tcp");
+        Assert.True(googleSpare > googleTcp, "Правило dns-spare должно идти после dns-tcp");
+        Assert.True(googleRemote > googleSpare, "Базовое правило remote должно идти после ступеней failover");
+
+        // Инфраструктурный домен мода (DirectBypassDomains) без bootstrap тоже уходит в remote — и обязан иметь резерв.
+        int bypassSpare = dnsRules.FindIndex(r => HasDomain(r, "relay.example.net")
+            && Prop(r, "clash_mode") == SingBoxOptions.DnsSpareMode
+            && Prop(r, "server") == SingBoxOptions.DnsSpareTag);
+        int bypassRemote = dnsRules.FindIndex(r => HasDomain(r, "relay.example.net")
+            && Prop(r, "clash_mode") is null
+            && Prop(r, "server") == "remote");
+        Assert.True(bypassSpare >= 0 && bypassRemote > bypassSpare);
+
+        // VPN-домен не перехватывается ступенями failover и остаётся на fakeip.
+        Assert.DoesNotContain(dnsRules, r => HasSuffix(r, "chatgpt.com") && Prop(r, "clash_mode") is not null);
+
+        // В обычном режиме DnsPath.Match по-прежнему относит www.google.com к remote (пропуская clash_mode).
+        var (matchedTag, _) = DnsPath.Match(System.Text.Json.Nodes.JsonNode.Parse(compiled)!["dns"], "www.google.com");
+        Assert.Equal("remote", matchedTag);
+
+        var check = SingBoxCheck.Run(compiled);
+        Assert.True(check.Ok, check.Said);
+    }
+
+    /// <summary>
+    /// В полном туннеле (ProxyAll) без bootstrap прямая панель подписки идёт через remote —
+    /// при падении основного DoH она также должна переключаться на dns-spare до общего fakeip.
+    /// </summary>
+    [Fact]
+    public void ProxyAllDirectPanelFailsOverToSpareBeforeFakeIp()
+    {
+        const string yaml = """
+            mode: proxy_all
+            rules:
+              - match: domain
+                value: "*.panel.example"
+                mode: direct
+            default:
+              mode: proxy
+            """;
+
+        var options = new SingBoxOptions
+        {
+            Scope = TunnelScope.Everything,
+            DnsServerAddresses = ["8.8.8.8/32"],
+            DnsServer = "8.8.4.4",
+            DnsServerName = "dns.google",
+            DnsSpare = DnsSpare.For("8.8.4.4"),
+            PanelHosts = ["sub.panel.example"],
+        };
+
+        var engine = RuleSetLoader.Load(yaml);
+        var compiled = new SingBoxConfigCompiler().Compile(engine.RuleSet, [Server()], options).Json;
+        var root = JsonDocument.Parse(compiled).RootElement;
+        var dnsRules = root.GetProperty("dns").GetProperty("rules").EnumerateArray().ToList();
+
+        static bool HasDomain(JsonElement rule, string domain) =>
+            rule.TryGetProperty("domain", out var arr)
+            && arr.EnumerateArray().Any(x => x.GetString() == domain);
+
+        static string? Prop(JsonElement rule, string name) =>
+            rule.TryGetProperty(name, out var value) ? value.GetString() : null;
+
+        int panelSpare = dnsRules.FindIndex(r => HasDomain(r, "sub.panel.example")
+            && Prop(r, "clash_mode") == SingBoxOptions.DnsSpareMode
+            && Prop(r, "server") == SingBoxOptions.DnsSpareTag);
+        int panelRemote = dnsRules.FindIndex(r => HasDomain(r, "sub.panel.example")
+            && Prop(r, "clash_mode") is null
+            && Prop(r, "server") == "remote");
+        int fakeAll = dnsRules.FindIndex(r => !r.TryGetProperty("domain", out _)
+            && !r.TryGetProperty("domain_suffix", out _)
+            && Prop(r, "server") == "fake");
+
+        Assert.True(panelSpare >= 0 && panelRemote > panelSpare && fakeAll > panelRemote);
+
+        var check = SingBoxCheck.Run(compiled);
+        Assert.True(check.Ok, check.Said);
+    }
+
+    /// <summary>
     /// Через туннель запасного нет — прямой путь там не меряется; и запасной,
     /// совпавший с выбранным, не нужен.
     /// </summary>

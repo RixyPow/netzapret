@@ -1537,13 +1537,20 @@ public sealed class SingBoxConfigCompiler
             });
         }
 
+        bool remoteTcpStep = !splitDns && !throughTunnel && options.DnsTcpStep;
+        bool remoteSpareStep = !splitDns && !throughTunnel && options.DnsSpareStep;
+
         // Инфраструктурные домены транспортных модов (реле, брокеры) обязаны
         // получать настоящий адрес, а не FakeIP, во всех режимах — включая
         // ProxyStrict, ProxyAll и ProxyOnly, иначе процесс транспорта не
         // поднимет соединение сам с собой.
         var directBypassDomains = NormalizeDirectBypassDomains(options.DirectBypassDomains);
         if (directBypassDomains.Count > 0)
-            rules.Add(PanelDnsRule(directBypassDomains, bootstrap ? BootstrapTag : "remote"));
+        {
+            var bypassRule = PanelDnsRule(directBypassDomains, bootstrap ? BootstrapTag : "remote");
+            foreach (var rule in ExpandFailoverRules([bypassRule], "remote", remoteTcpStep, remoteSpareStep, tunnelFallback: false))
+                rules.Add(rule);
+        }
 
         // Локальные зоны домашней сети (.lan, .local, .home.arpa и др.):
         // при включённом dnsLeakGuard уходят в dns-router (если задан в LAN)
@@ -1588,10 +1595,12 @@ public sealed class SingBoxConfigCompiler
 
             if (options.Scope == TunnelScope.ProxyOnly && ruleSet.Operating == OperatingMode.Selective)
             {
-                foreach (var rule in ExpandDirectFailoverRules(
+                foreach (var rule in ExpandFailoverRules(
                     Merged(OrderedSplitDomainRules(ruleSet, haveServers, useFakeIp, options, finalTag, compiledProfiles, proxyGlobs: false)),
-                    options,
-                    haveServers))
+                    SingBoxOptions.DnsDirectTag,
+                    options.DnsTcpStep,
+                    options.DnsSpareStep,
+                    tunnelFallback: haveServers))
                 {
                     rules.Add(rule);
                 }
@@ -1602,10 +1611,12 @@ public sealed class SingBoxConfigCompiler
                 {
                     // В «Всё через VPN» прямые исключения (*.ru, банки) обязаны резолвиться
                     // через dns-direct ДО общего fakeip, чтобы российские сайты не уходили на VPN-ноду.
-                    foreach (var rule in ExpandDirectFailoverRules(
+                    foreach (var rule in ExpandFailoverRules(
                         Merged(OrderedSplitDomainRules(ruleSet, haveServers, useFakeIp, options, finalTag, compiledProfiles, proxyGlobs: true)),
-                        options,
-                        haveServers))
+                        SingBoxOptions.DnsDirectTag,
+                        options.DnsTcpStep,
+                        options.DnsSpareStep,
+                        tunnelFallback: haveServers))
                     {
                         rules.Add(rule);
                     }
@@ -1701,36 +1712,58 @@ public sealed class SingBoxConfigCompiler
             }
             else if (options.Scope == TunnelScope.ProxyOnly && ruleSet.Operating == OperatingMode.Selective)
             {
-                foreach (var rule in Merged(OrderedDomainRules(
-                    ruleSet,
-                    haveServers,
-                    proxyGlobs: false,
-                    compiledProfiles: compiledProfiles,
-                    hasRouter: options.HasLocalZonesRouter,
-                    hasDirectTag: extraDirect,
-                    hasTunnelTag: extraTunnel,
-                    ignoreRouteDns: options.IgnoreRouteDns,
-                    hybridProcessCaptureDomains: options.HybridProcessCaptureDomains)))
+                // Явные правила «server: remote» (прямые/десинк-исключения выше VPN-правил)
+                // стоят выше общих правил clash_mode внизу списка: без локальных ступеней
+                // failover при падении основного DoH они продолжали биться в мёртвый remote
+                // даже после переключения сторожа на dns-spare / dns-tcp (замер 18.12).
+                foreach (var rule in ExpandFailoverRules(
+                    Merged(OrderedDomainRules(
+                        ruleSet,
+                        haveServers,
+                        proxyGlobs: false,
+                        compiledProfiles: compiledProfiles,
+                        hasRouter: options.HasLocalZonesRouter,
+                        hasDirectTag: extraDirect,
+                        hasTunnelTag: extraTunnel,
+                        ignoreRouteDns: options.IgnoreRouteDns,
+                        hybridProcessCaptureDomains: options.HybridProcessCaptureDomains)),
+                    "remote",
+                    remoteTcpStep,
+                    remoteSpareStep,
+                    tunnelFallback: false))
+                {
                     rules.Add(rule);
+                }
             }
             else if (options.Scope != TunnelScope.ProxyOnly)
             {
                 if (!options.IgnoreRouteDns && ruleSet.Operating == OperatingMode.ProxyAll && anyRuleHasDns)
                 {
-                    foreach (var rule in Merged(OrderedDomainRules(
-                        ruleSet,
-                        haveServers,
-                        proxyGlobs: true,
-                        compiledProfiles: compiledProfiles,
-                        hasRouter: options.HasLocalZonesRouter,
-                        hasDirectTag: extraDirect,
-                        hasTunnelTag: extraTunnel,
-                        ignoreRouteDns: false)))
+                    foreach (var rule in ExpandFailoverRules(
+                        Merged(OrderedDomainRules(
+                            ruleSet,
+                            haveServers,
+                            proxyGlobs: true,
+                            compiledProfiles: compiledProfiles,
+                            hasRouter: options.HasLocalZonesRouter,
+                            hasDirectTag: extraDirect,
+                            hasTunnelTag: extraTunnel,
+                            ignoreRouteDns: false)),
+                        "remote",
+                        remoteTcpStep,
+                        remoteSpareStep,
+                        tunnelFallback: false))
+                    {
                         rules.Add(rule);
+                    }
                 }
 
                 if (directPanels.Count > 0)
-                    rules.Add(PanelDnsRule(directPanels, bootstrap ? BootstrapTag : "remote"));
+                {
+                    var panelRule = PanelDnsRule(directPanels, bootstrap ? BootstrapTag : "remote");
+                    foreach (var rule in ExpandFailoverRules([panelRule], "remote", remoteTcpStep, remoteSpareStep, tunnelFallback: false))
+                        rules.Add(rule);
+                }
 
                 if (useFakeIp)
                 {
@@ -1838,31 +1871,34 @@ public sealed class SingBoxConfigCompiler
     private const int LargeRuleSetThreshold = 256;
 
     /// <summary>
-    /// Для каждого явного правила <c>server: dns-direct</c> добавляет перед ним
-    /// точечные failover-правила по <c>clash_mode</c>, чтобы при отказе прямого DoH
-    /// прямые домены (<c>*.ru</c>, банки и т. п.) уходили на запасной или в туннель
-    /// и в режимах с <c>final = dns-tunnel</c>, не перехватывая домены туннеля.
+    /// Для каждого явного правила с <c>server == <paramref name="targetServer"/></c>
+    /// добавляет перед ним точечные failover-правила по <c>clash_mode</c>, чтобы при
+    /// отказе основного прямого резолвера исключения выше <c>fake</c> и общих правил
+    /// внизу (<c>*.ru</c>, <c>google.com</c>, панели, инфраструктурные домены модов)
+    /// не оставались на мёртвом резолвере и уходили на резерв.
     /// </summary>
-    private static IEnumerable<JsonObject> ExpandDirectFailoverRules(
+    private static IEnumerable<JsonObject> ExpandFailoverRules(
         IEnumerable<JsonObject> rules,
-        SingBoxOptions options,
-        bool haveServers)
+        string targetServer,
+        bool tcpStep,
+        bool spareStep,
+        bool tunnelFallback)
     {
-        bool needAny = options.DnsTcpStep || options.DnsSpareStep || haveServers;
+        bool needAny = tcpStep || spareStep || tunnelFallback;
 
         foreach (var rule in rules)
         {
             if (needAny
-                && string.Equals((string?)rule["server"], SingBoxOptions.DnsDirectTag, StringComparison.Ordinal)
+                && string.Equals((string?)rule["server"], targetServer, StringComparison.Ordinal)
                 && !rule.ContainsKey("clash_mode"))
             {
-                if (options.DnsTcpStep)
+                if (tcpStep)
                     yield return CloneWithClashMode(rule, SingBoxOptions.DnsTcpMode, SingBoxOptions.DnsTcpTag);
 
-                if (options.DnsSpareStep)
+                if (spareStep)
                     yield return CloneWithClashMode(rule, SingBoxOptions.DnsSpareMode, SingBoxOptions.DnsSpareTag);
 
-                if (haveServers)
+                if (tunnelFallback)
                     yield return CloneWithClashMode(rule, SingBoxOptions.DnsTunnelFallbackMode, SingBoxOptions.DnsTunnelTag);
             }
 
