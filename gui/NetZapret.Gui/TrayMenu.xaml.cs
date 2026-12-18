@@ -109,7 +109,7 @@ public partial class TrayMenu : Window
     private readonly Action _showWindow;
     private readonly Action<bool> _quit;
     private string? _dotKey;
-    private (string ModId, string ModName, string Title, bool IsDanger, ModIcon? Icon)[] _renderedModItems = [];
+    private (string ModId, string ModName, string Title, bool IsDanger, ModIcon? Icon, Action OnClick)[] _renderedModItems = [];
 
     internal TrayMenu(Action toggle, Action<WorkMode> chooseMode, Action showWindow, Action<bool> quit)
     {
@@ -179,7 +179,8 @@ public partial class TrayMenu : Window
                     || prev.ModName != reg.ModName
                     || prev.Title != reg.Item.Title
                     || prev.IsDanger != reg.Item.IsDanger
-                    || prev.Icon != effectiveIcon)
+                    || prev.Icon != effectiveIcon
+                    || !ReferenceEquals(prev.OnClick, reg.Item.OnClick))
                 {
                     same = false;
                     break;
@@ -191,7 +192,7 @@ public partial class TrayMenu : Window
         }
 
         _renderedModItems = items
-            .Select(reg => (reg.ModId, reg.ModName, reg.Item.Title, reg.Item.IsDanger, reg.Item.Icon ?? reg.FallbackIcon))
+            .Select(reg => (reg.ModId, reg.ModName, reg.Item.Title, reg.Item.IsDanger, reg.Item.Icon ?? reg.FallbackIcon, reg.Item.OnClick))
             .ToArray();
 
         ModItems.Children.Clear();

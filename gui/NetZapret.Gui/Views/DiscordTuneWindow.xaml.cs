@@ -596,18 +596,21 @@ public partial class DiscordTuneWindow : Window
 
     private void ShowRollback()
     {
-        bool savedActive = false;
+        DiscordTune? saved = null;
         try
         {
-            savedActive = AppSettings.Load(AppSettings.DefaultPath).Discord is { Active: true };
+            saved = AppSettings.Load(AppSettings.DefaultPath).Discord;
         }
         catch (Exception)
         {
         }
 
-        Rollback.Visibility = _applied || _appliedPins.Count > 0 || savedActive
-            ? Visibility.Visible
-            : Visibility.Collapsed;
+        Rollback.Visibility = _applied
+            || _appliedPins.Count > 0
+            || saved is { Active: true }
+            || saved?.AppliedServicePins is { Count: > 0 }
+                ? Visibility.Visible
+                : Visibility.Collapsed;
         UpdateLeftFooterMargins();
     }
 
@@ -676,23 +679,28 @@ public partial class DiscordTuneWindow : Window
         bool primaryWasEnabled = PrimaryAction.IsEnabled;
 
         SetBusy(true);
-        if (wasDone)
-            SetDoneState(false);
 
         try
         {
+            var current = AppSettings.Load(AppSettings.DefaultPath);
             string? pinErr = null;
+            IReadOnlyList<string> removedPinIds = [];
             if (rollbackPins.Count > 0)
             {
                 pinErr = await Task.Run(() => DiscordTuneRun.RollbackServicePins(rollbackPins, rollbackIpV6));
+                removedPinIds = rollbackPins.Select(p => p.SolutionId).ToList();
                 _appliedPins = [];
             }
+            else if (!_applied && current.Discord?.AppliedServicePins is { Count: > 0 } storedPins)
+            {
+                removedPinIds = storedPins;
+                pinErr = await Task.Run(() => DiscordTuneRun.RollbackStoredServicePins(storedPins));
+            }
 
-            var current = AppSettings.Load(AppSettings.DefaultPath);
             var (hasQuic, hasVoiceIp, _, _) = DiscordTuneRun.InspectPreset(current);
             DiscordTuneRun.Save(back, backCapture, who: "окно, кнопка «Откатить»");
-            if (rollbackPins.Count > 0)
-                DiscordTuneLog.RolledBack(back, "окно, кнопка «Откатить»", rollbackPins.Select(p => p.SolutionId).ToList());
+            if (removedPinIds.Count > 0)
+                DiscordTuneLog.RolledBack(back, "окно, кнопка «Откатить»", removedPinIds);
             Changed?.Invoke();
             _applied = false;
             _changedCapture = false;
@@ -700,10 +708,10 @@ public partial class DiscordTuneWindow : Window
             var said = back is { Active: true }
                 ? $"возвращено прежнее: {DiscordAddon.Describe(back)}"
                 : "автонастройка снята — пресет как есть";
-            if (rollbackPins.Count > 0)
+            if (removedPinIds.Count > 0)
                 said += pinErr is null ? "; пины сервиса сняты" : $"; часть пинов не снялась ({pinErr})";
 
-            if (backCapture is null && rollbackPins.Count == 0 && DiscordAddon.SameLine(current.Discord, back, hasQuic, hasVoiceIp))
+            if (backCapture is null && removedPinIds.Count == 0 && DiscordAddon.SameLine(current.Discord, back, hasQuic, hasVoiceIp))
             {
                 Status.Text = $"Откат: {said}. В работе десинка ничего не меняется — движки не перезапускались.";
                 return;
@@ -728,7 +736,12 @@ public partial class DiscordTuneWindow : Window
         {
             SetBusy(false);
             if (IsLoaded)
-                PrimaryAction.IsEnabled = !wasDone && primaryWasEnabled;
+            {
+                if (wasDone)
+                    SetDoneState(true);
+                else
+                    PrimaryAction.IsEnabled = primaryWasEnabled;
+            }
         }
     }
 

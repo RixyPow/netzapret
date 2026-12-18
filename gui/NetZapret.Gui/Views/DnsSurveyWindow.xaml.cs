@@ -333,6 +333,10 @@ public partial class DnsSurveyWindow : Window
 
             var verdicts = await Task.Run(() => ResolverVerdicts.Remember(all, atNow));
 
+            // Снимаем признак активной работы ДО событий Finished/Failed, иначе обработчик
+            // DnsView увидит IsRunning == true и оставит кнопку «Проверить» выключенной.
+            FinishWorkUi(work);
+
             // Всегда обновляем общий снимок последнего обзора и автовыбор,
             // даже если пользователь уже ушёл со вкладки DNS в главном окне.
             DnsView.RecordSurveyOutcome(all, cryptSnapshot, status, atNow, cancelled: false, applyAutoPickWhenDetached: Finished is null);
@@ -340,14 +344,16 @@ public partial class DnsSurveyWindow : Window
         }
         catch (OperationCanceledException)
         {
-            if (ReferenceEquals(_work, work) && !_closed)
+            bool stillCurrent = ReferenceEquals(_work, work);
+
+            if (stillCurrent && !_closed)
             {
                 StatusText.Text = "Обзор остановлен.";
                 ProgressWord.Text = done.Count > 0 ? $"Проверено {done.Count} из {providers.Count}" : string.Empty;
                 RunButton.Content = "Проверить снова";
             }
 
-            if (done.Count > 0 && (_work is null || ReferenceEquals(_work, work)))
+            if (done.Count > 0 && (_work is null || stillCurrent))
             {
                 try
                 {
@@ -364,12 +370,20 @@ public partial class DnsSurveyWindow : Window
                         UpdateSummary(snapshot, atNow);
                     }
 
+                    FinishWorkUi(work);
                     Finished?.Invoke(new DnsSurveyFinished(snapshot, [], status, atNow, verdicts, Cancelled: true));
                 }
                 catch (Exception ex)
                 {
+                    FinishWorkUi(work);
                     Journal.Write("DNS", "не удалось сохранить частичный итог обзора: " + ex.GetBaseException().Message);
+                    Finished?.Invoke(new DnsSurveyFinished([], [], "Обзор остановлен.", DateTime.Now, null, Cancelled: true));
                 }
+            }
+            else if (_work is null || stillCurrent)
+            {
+                FinishWorkUi(work);
+                Finished?.Invoke(new DnsSurveyFinished([], [], "Обзор остановлен.", DateTime.Now, null, Cancelled: true));
             }
         }
         catch (Exception ex)
@@ -384,14 +398,18 @@ public partial class DnsSurveyWindow : Window
             }
 
             Journal.Write("DNS", "обзор резолверов не удался: " + message);
+            FinishWorkUi(work);
             Failed?.Invoke(message);
         }
         finally
         {
-            if (ReferenceEquals(_work, work) && !_closed)
-                SetRunningUi(running: false);
-
-            Interlocked.CompareExchange(ref _work, null, work);
+            FinishWorkUi(work);
         }
+    }
+
+    private void FinishWorkUi(CancellationTokenSource work)
+    {
+        if (ReferenceEquals(Interlocked.CompareExchange(ref _work, null, work), work) && !_closed)
+            SetRunningUi(running: false);
     }
 }

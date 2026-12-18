@@ -78,35 +78,39 @@ public partial class FixProgress : UserControl
 
         if (step.Try == RouteTry.Recipes && step.Recipe is not null)
         {
-            if (_recipesRow is null)
+            var isCombo = step.Path.Contains(" + ", StringComparison.Ordinal);
+            if (!isCombo)
             {
-                _recipesRow = new FixStepRow
+                if (_recipesRow is null)
                 {
-                    Glyph = Glyphs.Recipes,
-                    Tone = Brush("Muted"),
-                    Title = "Рецепты десинка",
-                    Weight = FontWeights.SemiBold,
-                };
+                    _recipesRow = new FixStepRow
+                    {
+                        Glyph = Glyphs.Recipes,
+                        Tone = Brush("Muted"),
+                        Title = "Рецепты десинка",
+                        Weight = FontWeights.SemiBold,
+                    };
 
-                _rows.Add(_recipesRow);
+                    _rows.Add(_recipesRow);
+                }
+
+                _rows.Add(new FixStepRow
+                {
+                    Glyph = step.Works ? Glyphs.Ok : Glyphs.No,
+                    Tone = Brush(step.Works ? "Accent" : "Danger"),
+                    Title = step.Recipe,
+                    Detail = step.Detail,
+                    Indent = new Thickness(24, 0, 0, 0),
+                });
+
+                int tried = _rows.Count(r => r.Indent.Left > 0);
+                int worked = _rows.Count(r => r.Indent.Left > 0 && r.Glyph == Glyphs.Ok);
+
+                _recipesRow.Detail = worked > 0 ? $"открыл {tried}-й по счёту" : $"опробовано {tried}, ни один не открыл";
+                _recipesRow.Glyph = worked > 0 ? Glyphs.Ok : Glyphs.Recipes;
+                _recipesRow.Tone = Brush(worked > 0 ? "Accent" : "Muted");
+                return;
             }
-
-            _rows.Add(new FixStepRow
-            {
-                Glyph = step.Works ? Glyphs.Ok : Glyphs.No,
-                Tone = Brush(step.Works ? "Accent" : "Danger"),
-                Title = step.Recipe,
-                Detail = step.Detail,
-                Indent = new Thickness(24, 0, 0, 0),
-            });
-
-            int tried = _rows.Count(r => r.Indent.Left > 0);
-            int worked = _rows.Count(r => r.Indent.Left > 0 && r.Glyph == Glyphs.Ok);
-
-            _recipesRow.Detail = worked > 0 ? $"открыл {tried}-й по счёту" : $"опробовано {tried}, ни один не открыл";
-            _recipesRow.Glyph = worked > 0 ? Glyphs.Ok : Glyphs.Recipes;
-            _recipesRow.Tone = Brush(worked > 0 ? "Accent" : "Muted");
-            return;
         }
 
         _rows.Add(new FixStepRow
@@ -238,8 +242,8 @@ public partial class FixProgress : UserControl
                 _ => "Как есть",
             },
         RouteTry.Direct => "Напрямую, без десинка",
-        RouteTry.Preset => "Десинк пресета",
-        RouteTry.Recipes => "Рецепты десинка",
+        RouteTry.Preset => step.Path.Contains(" + ", StringComparison.Ordinal) ? step.Path : "Десинк пресета",
+        RouteTry.Recipes => step.Path.Contains(" + ", StringComparison.Ordinal) ? step.Path : "Рецепты десинка",
         RouteTry.Vpn => "Через VPN",
         RouteTry.Around => "Мимо десинка",
         RouteTry.Dns => step.Path.StartsWith("DNS ", StringComparison.Ordinal) ? step.Path : "Другие DNS-резолверы",

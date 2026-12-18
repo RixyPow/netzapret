@@ -141,6 +141,9 @@ public partial class ResolverPicker : UserControl
 
     private void OnSearchChanged(object sender, TextChangedEventArgs e)
     {
+        if (!PickerPopup.IsOpen)
+            return;
+
         PopulateList(PickerSearch.Text);
         PickerScroll.ScrollToTop();
     }

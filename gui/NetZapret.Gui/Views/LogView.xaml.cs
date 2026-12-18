@@ -36,7 +36,14 @@ public partial class LogView : UserControl
 
         Loaded += (_, _) =>
         {
-            LogsSwitch.IsChecked = Core.AppSettings.Load(Core.AppSettings.DefaultPath).LogsEnabled;
+            try
+            {
+                LogsSwitch.IsChecked = Core.AppSettings.Load(Core.AppSettings.DefaultPath).LogsEnabled;
+            }
+            catch (Exception)
+            {
+                LogsSwitch.IsChecked = true;
+            }
             Reload();
         };
 

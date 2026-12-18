@@ -628,8 +628,6 @@ public partial class YoutubeTuneWindow : Window
         bool primaryWasEnabled = PrimaryAction.IsEnabled;
 
         SetBusy(true);
-        if (wasDone)
-            SetDoneState(false);
 
         try
         {
@@ -684,7 +682,12 @@ public partial class YoutubeTuneWindow : Window
         {
             SetBusy(false);
             if (IsLoaded)
-                PrimaryAction.IsEnabled = !wasDone && primaryWasEnabled;
+            {
+                if (wasDone)
+                    SetDoneState(true);
+                else
+                    PrimaryAction.IsEnabled = primaryWasEnabled;
+            }
         }
     }
 

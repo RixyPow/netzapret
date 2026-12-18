@@ -657,12 +657,15 @@ public partial class CheckView : UserControl
 
             work = new CancellationTokenSource();
             Interlocked.Exchange(ref _work, work)?.Cancel();
+            _runGen++;
             _running = true;
 
             View.RunButton.IsEnabled = false;
             View.StopButton.IsEnabled = true;
             View.BypassDesyncCheck.IsEnabled = false;
             View.FlakyButton.IsEnabled = false;
+            View.RecheckButton.IsEnabled = false;
+            View.FixButton.IsEnabled = false;
             View.Recount();
 
             var token = work.Token;
@@ -755,7 +758,8 @@ public partial class CheckView : UserControl
                 running && settings.TunnelCarriesRoutes,
                 token,
                 bypassDesync: _measuredBypassDesync,
-                checkWithoutDesync: canProbeWithoutDesync);
+                checkWithoutDesync: canProbeWithoutDesync,
+                desyncActive: running && settings.NeedsDesync && !_measuredBypassDesync);
 
             if (!_measuredBypassDesync && VideoNodes.Concerns(targets.Select(t => t.Host)))
             {
@@ -811,6 +815,8 @@ public partial class CheckView : UserControl
             View.StopButton.IsEnabled = false;
             View.BypassDesyncCheck.IsEnabled = true;
             View.FlakyButton.IsEnabled = !_rechecking;
+            View.RecheckButton.IsEnabled = !_rechecking;
+            View.FixButton.IsEnabled = !_fixing;
 
             // Счёт и подсказки — по снятому признаку: иначе в итоге оставалось
             // «Проверка идёт…» под «Готово» (снимок владельца 27.10).
@@ -1306,7 +1312,8 @@ public partial class CheckView : UserControl
         bool tunnelInUse,
         CancellationToken cancellationToken,
         bool bypassDesync = false,
-        bool checkWithoutDesync = false)
+        bool checkWithoutDesync = false,
+        bool desyncActive = false)
     {
         using var slots = new SemaphoreSlim(Parallelism);
         var session = new BlockCheck.Session(cancellationToken);
@@ -1315,23 +1322,32 @@ public partial class CheckView : UserControl
         // hosts и проходит реестр блокировок (десятки тысяч зон).
         var (bypassed, holes) = await Task.Run(() =>
         {
-            IReadOnlyList<(string Name, DesyncBypass Why)> b = engine is null
+            IReadOnlyList<(string Name, DesyncBypass Why)> b = !desyncActive || engine is null
                 ? []
                 : HostsFile.DescribeDesyncExclusions(engine.RuleSet, tunnelUp: tunnelInUse);
 
-            var h = HostsFile.ShieldHoleSet(engine is null
+            var h = HostsFile.ShieldHoleSet(!desyncActive || engine is null
                 ? []
                 : HostsFile.CollectShieldHoles(engine.RuleSet, b));
 
             return (b, h);
         }, cancellationToken);
 
-        _lastBypasses = bypassDesync
-            ? null
-            : bypassed
-                .Where(x => !holes.Contains(x.Name))
-                .GroupBy(x => x.Name, StringComparer.OrdinalIgnoreCase)
-                .ToDictionary(g => g.Key, g => g.First().Why, StringComparer.OrdinalIgnoreCase);
+        if (desyncActive)
+        {
+            var map = new Dictionary<string, DesyncBypass>(StringComparer.OrdinalIgnoreCase);
+            foreach (var target in targets)
+            {
+                var why = HostsFile.BypassFor(bypassed, target.Host, holes);
+                if (why is not (DesyncBypass.None or DesyncBypass.Tunnel))
+                    map[target.Host] = why;
+            }
+            _lastBypasses = map;
+        }
+        else
+        {
+            _lastBypasses = null;
+        }
 
         var running = targets.Select(target => Task.Run(async () =>
         {
@@ -2546,7 +2562,12 @@ public partial class CheckView : UserControl
             Rows.ScrollIntoView(_selected);
     }
 
-    private void OnPanelClose(object sender, RoutedEventArgs e) => Rows.SelectedItem = null;
+    private void OnPanelClose(object sender, RoutedEventArgs e)
+    {
+        _selected = null;
+        Rows.SelectedItem = null;
+        ShowPanel(null);
+    }
 
     private void OnWikiBasics(object sender, RoutedEventArgs e) => ShellOpen.Open(About.WikiBasics);
 
@@ -2777,6 +2798,7 @@ public partial class CheckView : UserControl
 
     // ── Одно имя: перепроверка, подбор маршрута, пробы другим путём ───────
 
+    private static int _runGen;
     private static bool _rechecking;
     private static bool _probingPath;
     private static bool _fixing;
@@ -2810,9 +2832,10 @@ public partial class CheckView : UserControl
     /// </remarks>
     private async Task CheckOneAsync(string host, int flakyTries = 1)
     {
-        if (_rechecking)
+        if (_rechecking || _running)
             return;
 
+        int runGen = _runGen;
         _rechecking = true;
         View.RecheckButton.IsEnabled = false;
         View.FlakyButton.IsEnabled = false;
@@ -2886,6 +2909,9 @@ public partial class CheckView : UserControl
                 return (r, viaTunnel, b);
             });
 
+            if (_running || runGen != _runGen)
+                return;
+
             var fresh = Row(report, tunnelled, bypass);
             int at = -1;
 
@@ -2912,8 +2938,12 @@ public partial class CheckView : UserControl
             }
 
             var shown = Collected.First(r => r.Host == host);
+            _selected = shown;
             View.Rows.SelectedItem = shown;
             View.Rows.ScrollIntoView(shown);
+            // Если активный отбор (напр. «Недоступны») скрыл строку, ListBox сбросит SelectedItem —
+            // возвращаем _selected, чтобы кнопки панели оставались рабочими.
+            _selected = shown;
             View.ShowPanel(shown);
 
             Say(report.IsFlaky
@@ -2927,7 +2957,7 @@ public partial class CheckView : UserControl
         finally
         {
             _rechecking = false;
-            View.RecheckButton.IsEnabled = true;
+            View.RecheckButton.IsEnabled = !_running;
             View.FlakyButton.IsEnabled = !_running;
             View.FlakyButton.Content = "Проверить стабильность (3×)";
         }
@@ -2999,7 +3029,7 @@ public partial class CheckView : UserControl
 
     private void OnFix(object sender, RoutedEventArgs e)
     {
-        if (_selected is { } row)
+        if (_selected is { } row && !_running)
             _ = FixAsync(row);
     }
 
@@ -3009,9 +3039,10 @@ public partial class CheckView : UserControl
     /// </summary>
     private async Task FixAsync(CheckRow row)
     {
-        if (_fixing)
+        if (_fixing || _running)
             return;
 
+        int runGen = _runGen;
         _fixing = true;
         View.FixButton.IsEnabled = false;
 
@@ -3056,7 +3087,8 @@ public partial class CheckView : UserControl
 
             done = true;
 
-            View.ApplyFixOutcome(row, result, bypass);
+            if (!_running && runGen == _runGen)
+                View.ApplyFixOutcome(row, result, bypass);
 
             Journal.Write("починка сайта", $"{result.Host}: "
                 + string.Join("; ", result.Steps.Select(s => $"{s.Path} — {(s.Works ? "да" : "нет")}, {s.Detail}"))
@@ -3074,7 +3106,7 @@ public partial class CheckView : UserControl
         finally
         {
             _fixing = false;
-            View.FixButton.IsEnabled = true;
+            View.FixButton.IsEnabled = !_running;
         }
     }
 
@@ -3082,9 +3114,12 @@ public partial class CheckView : UserControl
     {
         bool skipped = step.Detail.StartsWith("не пробовал", StringComparison.Ordinal)
             || step.Detail.StartsWith("не проверял", StringComparison.Ordinal);
+        var label = step.Path.Contains(" + ", StringComparison.Ordinal)
+            ? step.Path
+            : step.Recipe ?? step.Path;
 
         return new DotLine(
-            step.Recipe ?? step.Path,
+            label,
             step.Detail,
             (Brush)FindResource(step.Works ? "Accent" : skipped ? "Warn" : "Danger"));
     }

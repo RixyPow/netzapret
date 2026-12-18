@@ -300,7 +300,8 @@ public partial class RoutesSettingsWindow : Window
         catch (Exception ex)
         {
             Status.Text = "Не удалось записать: " + ex.GetBaseException().Message;
-            Show(AppSettings.Load(AppSettings.DefaultPath));
+            try { Show(AppSettings.Load(AppSettings.DefaultPath)); }
+            catch (Exception) { }
         }
     }
 

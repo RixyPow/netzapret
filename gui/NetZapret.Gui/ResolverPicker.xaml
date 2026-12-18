@@ -6,6 +6,15 @@
         <ToggleButton x:Name="PickerButton" HorizontalAlignment="Stretch"
                       HorizontalContentAlignment="Stretch" Cursor="Hand"
                       Click="OnButtonClick">
+            <ToggleButton.Style>
+                <Style TargetType="ToggleButton">
+                    <Style.Triggers>
+                        <DataTrigger Binding="{Binding IsOpen, ElementName=PickerPopup}" Value="True">
+                            <Setter Property="IsHitTestVisible" Value="False" />
+                        </DataTrigger>
+                    </Style.Triggers>
+                </Style>
+            </ToggleButton.Style>
             <ToggleButton.Template>
                 <ControlTemplate TargetType="ToggleButton">
                     <Border x:Name="Shape" CornerRadius="8"

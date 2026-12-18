@@ -638,7 +638,7 @@ public partial class RoutesView : UserControl
                 // Прерываем и подгрузку значков, и порционную достройку карточек на скрытой вкладке.
                 _searchDebounce.Stop();
                 _fill++;
-                Interlocked.Exchange(ref _icons, null)?.Cancel();
+                CancelSafely(Interlocked.Exchange(ref _icons, null));
             }
         };
     }
@@ -898,10 +898,16 @@ public partial class RoutesView : UserControl
     /// Ждать сети, чтобы показать то, что уже посчитано, значило бы менять
     /// полминуты человеческого времени на картинки.
     /// </remarks>
+    private static void CancelSafely(CancellationTokenSource? cts)
+    {
+        try { cts?.Cancel(); }
+        catch (ObjectDisposedException) { }
+    }
+
     private void StartIcons(IReadOnlyList<ServiceRow> services)
     {
         var icons = new CancellationTokenSource();
-        Interlocked.Exchange(ref _icons, icons)?.Cancel();
+        CancelSafely(Interlocked.Exchange(ref _icons, icons));
 
         var token = icons.Token;
 
@@ -3168,7 +3174,7 @@ public partial class RoutesView : UserControl
                     if (dnsChanged)
                         Write(row.Key, value, match, RoutingMode.Direct, recipe: null, dns: selectedDns);
                     else
-                        Choose(row, 0, selectedDns);
+                        Choose(row, 0, selectedDns, dnsChanged);
                     break;
 
                 case PathPick.Off:
@@ -3181,9 +3187,9 @@ public partial class RoutesView : UserControl
                         dns: selectedDns);
                     break;
 
-                // Рецепт нашёл автоподбор окна — пишется в правило самого маршрута.
-                case PathPick.Desync when window.FoundRecipe is { } found:
-                    Write(row.Key, value, match, RoutingMode.Desync, recipe: found, dns: selectedDns);
+                // Рецепт (или десинк пресета при FoundRecipe == null) нашёл автоподбор окна.
+                case PathPick.Desync when window.HasFoundRecipe:
+                    Write(row.Key, value, match, RoutingMode.Desync, recipe: window.FoundRecipe, dns: selectedDns);
                     break;
 
                 case PathPick.Desync when isProgram:
@@ -3205,7 +3211,7 @@ public partial class RoutesView : UserControl
                     }
                     else
                     {
-                        Choose(row, 1, selectedDns);
+                        Choose(row, 1, selectedDns, dnsChanged);
                     }
                     break;
 
@@ -3328,11 +3334,12 @@ public partial class RoutesView : UserControl
                 ? chosen.Hosts.ToDictionary(p => p.Key, p => (IReadOnlyList<string>)[p.Value], StringComparer.OrdinalIgnoreCase)
                 : null;
 
-            // Рецепт десинка: если автоподбор нашёл рецепт для пина сервиса — пишем его,
-            // иначе сохраняем прежний не-pass рецепт маршрута.
+            // Рецепт десинка: если автоподбор явно подобрал десинк для пина сервиса — пишем его
+            // (включая null для десинка пресета), иначе сохраняем прежний не-pass рецепт маршрута.
             var recipe = RouteSpecials.ModeOf(special) == RoutingMode.Desync
-                ? window.FoundRecipe
-                    ?? (old is { Off: false, Mode: RoutingMode.Desync }
+                ? (window.HasFoundRecipe
+                    ? window.FoundRecipe
+                    : old is { Off: false, Mode: RoutingMode.Desync }
                         && !string.Equals(old.Recipe?.Trim(), RecipeCatalog.Pass, StringComparison.OrdinalIgnoreCase)
                         ? old.Recipe
                         : null)
@@ -3489,10 +3496,10 @@ public partial class RoutesView : UserControl
     /// перезапускаем: движки несут весь трафик машины, и ронять их в ответ
     /// на выбор в списке — не та цена, на которую человек соглашался.
     /// </remarks>
-    private void Choose(PartRow current, int choice, string? dns = null)
+    private void Choose(PartRow current, int choice, string? dns = null, bool dnsChanged = false)
     {
         // Выбор того же самого — не выбор: правило не переписываем.
-        if (choice == current.Applied && dns is null)
+        if (choice == current.Applied && !dnsChanged)
             return;
 
         var key = current.Key;

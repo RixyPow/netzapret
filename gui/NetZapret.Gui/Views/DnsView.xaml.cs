@@ -439,8 +439,21 @@ public partial class DnsView : UserControl
     {
         _last = new LastSurvey(rows, status, at) { Crypt = [.. crypt] };
 
-        if (!cancelled && applyAutoPickWhenDetached)
-            TryApplyAutoPickSettings(rows, out _, out _);
+        if (!cancelled && applyAutoPickWhenDetached
+            && TryApplyAutoPickSettings(rows, out var changed, out var best, out _)
+            && changed is not null && best is not null)
+        {
+            RestartOffer.Show($"Резолвер сменён на {best.Name}");
+
+            if (changed.AdapterDns == AdapterDnsMode.Resolver)
+            {
+                _ = Task.Run(async () =>
+                {
+                    try { await AdapterDns.ApplyAsync(changed).ConfigureAwait(false); }
+                    catch (Exception) { }
+                });
+            }
+        }
     }
 
     /// <summary>Показывает последний обзор: задержки в каталоге и итог в карточке.</summary>
@@ -561,10 +574,22 @@ public partial class DnsView : UserControl
     /// Кэшированные уже прочитаны в фоновом <see cref="ReadSnapshot"/> до показа списка;
     /// пришедшие из сети меняют свойства одной строки на месте без перестройки списка.
     /// </summary>
+    private static void CancelSafely(CancellationTokenSource? cts)
+    {
+        try { cts?.Cancel(); }
+        catch (ObjectDisposedException) { }
+    }
+
+    private static AppSettings? TryLoadSettings()
+    {
+        try { return AppSettings.Load(AppSettings.DefaultPath); }
+        catch (Exception) { return null; }
+    }
+
     private void StartLogos()
     {
         var logos = new CancellationTokenSource();
-        Interlocked.Exchange(ref _logos, logos)?.Cancel();
+        CancelSafely(Interlocked.Exchange(ref _logos, logos));
 
         var token = logos.Token;
         var rows = _rows;
@@ -670,8 +695,8 @@ public partial class DnsView : UserControl
             DetachSurveyWindow();
             _loadGen++;
             _fillGen++;
-            Interlocked.Exchange(ref _life, null)?.Cancel();
-            Interlocked.Exchange(ref _logos, null)?.Cancel();
+            CancelSafely(Interlocked.Exchange(ref _life, null));
+            CancelSafely(Interlocked.Exchange(ref _logos, null));
         };
     }
 
@@ -787,7 +812,7 @@ public partial class DnsView : UserControl
     {
         int gen = ++_loadGen;
         _fillGen++;
-        _logos?.Cancel();
+        CancelSafely(Interlocked.Exchange(ref _logos, null));
 
         if (clearStatus)
         {
@@ -1250,9 +1275,32 @@ public partial class DnsView : UserControl
         ShowSpareDns(settings, providers);
         ShowSplitDnsControls(settings, providers);
         ShowDnsLeakGuard(settings);
+        SyncChosenRows(settings);
 
         if (IsLoaded)
             _ = ShowDnsNowAsync();
+    }
+
+    private void SyncChosenRows(AppSettings settings)
+    {
+        if (_rows.Count == 0)
+            return;
+
+        if (settings.UseRouterDns)
+        {
+            foreach (var row in _rows)
+                row.Chosen = false;
+            return;
+        }
+
+        string selectedKey = settings.DnsCryptActive is { } crypt
+            ? CryptTag + crypt
+            : settings.ModDnsActive is { } modDns
+                ? ModDnsTag + modDns.Id
+                : ActiveSimpleResolverAddress(settings);
+
+        foreach (var row in _rows)
+            row.Chosen = string.Equals(row.Address, selectedKey, StringComparison.OrdinalIgnoreCase);
     }
 
     private static DnsProvider? FindProviderByAddress(IReadOnlyList<DnsProvider> providers, string? address)
@@ -1460,7 +1508,7 @@ public partial class DnsView : UserControl
         }
         catch (Exception ex)
         {
-            ShowChosen(AppSettings.Load(AppSettings.DefaultPath));
+            if (TryLoadSettings() is { } saved) ShowChosen(saved);
             Status.Text = "Настройка не сохранилась: " + ex.GetBaseException().Message;
         }
     }
@@ -1558,7 +1606,7 @@ public partial class DnsView : UserControl
         }
         catch (Exception ex)
         {
-            ShowChosen(AppSettings.Load(AppSettings.DefaultPath));
+            if (TryLoadSettings() is { } saved) ShowChosen(saved);
             Status.Text = "Настройка не сохранилась: " + ex.GetBaseException().Message;
         }
     }
@@ -1581,7 +1629,7 @@ public partial class DnsView : UserControl
         }
         catch (Exception ex)
         {
-            ShowChosen(AppSettings.Load(AppSettings.DefaultPath));
+            if (TryLoadSettings() is { } saved) ShowChosen(saved);
             Status.Text = "Настройка не сохранилась: " + ex.GetBaseException().Message;
         }
     }
@@ -1604,7 +1652,7 @@ public partial class DnsView : UserControl
         }
         catch (Exception ex)
         {
-            ShowChosen(AppSettings.Load(AppSettings.DefaultPath));
+            if (TryLoadSettings() is { } saved) ShowChosen(saved);
             Status.Text = "Настройка не сохранилась: " + ex.GetBaseException().Message;
         }
     }
@@ -1627,7 +1675,7 @@ public partial class DnsView : UserControl
         }
         catch (Exception ex)
         {
-            ShowChosen(AppSettings.Load(AppSettings.DefaultPath));
+            if (TryLoadSettings() is { } saved) ShowChosen(saved);
             Status.Text = "Настройка не сохранилась: " + ex.GetBaseException().Message;
         }
     }
@@ -1870,7 +1918,7 @@ public partial class DnsView : UserControl
         }
         catch (Exception ex)
         {
-            ShowDnsLeakGuard(AppSettings.Load(AppSettings.DefaultPath));
+            if (TryLoadSettings() is { } saved) ShowDnsLeakGuard(saved);
             Status.Text = "Настройка не сохранилась: " + ex.GetBaseException().Message;
         }
     }
@@ -2448,7 +2496,9 @@ public partial class DnsView : UserControl
         best = null;
         message = null;
 
-        var settings = AppSettings.Load(AppSettings.DefaultPath);
+        var settings = TryLoadSettings();
+        if (settings is null)
+            return false;
 
         if (!settings.DnsAuto || settings.UseRouterDns || settings.DnsCryptActive is not null || settings.ModDnsActive is not null)
             return false;
@@ -2461,7 +2511,7 @@ public partial class DnsView : UserControl
 
         best = fastest;
 
-        if (settings.DnsServer == address)
+        if (string.Equals(ActiveSimpleResolverAddress(settings), address, StringComparison.OrdinalIgnoreCase))
         {
             message = $"Автовыбор: быстрейший и так стоит — {fastest.Name}.";
             return false;
@@ -2469,12 +2519,16 @@ public partial class DnsView : UserControl
 
         var sameAsSpare = settings.SpareDnsServer is not null
             && DnsProviderAddresses.Matches(fastest, settings.SpareDnsServer);
-        var next = settings with
+        var next = ApplyCatalogResolverChoice(settings, address, sameAsSpare) with { DnsAuto = true };
+        try
         {
-            DnsServer = address,
-            SpareDnsServer = sameAsSpare ? null : settings.SpareDnsServer,
-        };
-        next.Save(AppSettings.DefaultPath);
+            next.Save(AppSettings.DefaultPath);
+        }
+        catch (Exception ex)
+        {
+            message = "Автовыбор: не удалось записать выбор — " + ex.GetBaseException().Message;
+            return false;
+        }
 
         changed = next;
         message = $"Автовыбор: {fastest.Name} · {address}. Применится при следующем запуске движков.";
@@ -2516,7 +2570,7 @@ public partial class DnsView : UserControl
 
     private void OnDnsModeTileClick(object sender, RoutedEventArgs e)
     {
-        if (!IsInitialized || _filling || AppSettings.Load().UseRouterDns
+        if (!IsInitialized || _filling
             || sender is not RadioButton { Tag: string tag }
             || !Enum.TryParse<DnsMode>(tag, out var mode))
         {
@@ -2526,6 +2580,8 @@ public partial class DnsView : UserControl
         try
         {
             var settings = AppSettings.Load(AppSettings.DefaultPath);
+            if (settings.UseRouterDns)
+                return;
 
             // Выбор того же самого — не выбор.
             if (settings.EffectiveDnsMode == mode && settings.DnsMode == mode)
@@ -2667,12 +2723,14 @@ public partial class DnsView : UserControl
         if (!result.Cancelled)
             PickFastest(result.Rows, _rows);
 
+        ShowLast(updateStatus: false);
         SaySurvey(string.Empty);
 
         if (result.Verdicts is not null)
             ShowVerdicts(result.Verdicts);
 
-        ShowSpareDns(AppSettings.Load(AppSettings.DefaultPath));
+        if (TryLoadSettings() is { } saved)
+            ShowSpareDns(saved);
         ShowSurveyWhen();
     }
 

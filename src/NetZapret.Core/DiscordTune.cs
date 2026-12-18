@@ -94,6 +94,9 @@ public sealed record DiscordTune
     /// <summary>Когда мерили.</summary>
     public DateTime? Measured { get; init; }
 
+    /// <summary>Идентификаторы пинов сервиса из <c>pin-solutions.yaml</c>, записанных автонастройкой Discord.</summary>
+    public IReadOnlyList<string>? AppliedServicePins { get; init; }
+
     /// <summary>Итог замера одной строкой — для карточки «Десинка».</summary>
     public string? Summary { get; init; }
 

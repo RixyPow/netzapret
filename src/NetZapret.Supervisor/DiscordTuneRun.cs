@@ -278,9 +278,12 @@ public static class DiscordTuneRun
     {
         var file = path ?? AppSettings.DefaultPath;
         var before = AppSettings.Load(file);
+        var savedTune = tune is not null && appliedServicePins is { Count: > 0 }
+            ? tune with { AppliedServicePins = appliedServicePins.ToList() }
+            : tune;
         var updated = before with
         {
-            Discord = tune,
+            Discord = savedTune,
             Capture = newCapture ?? before.Capture,
         };
         updated.Save(file);
@@ -517,9 +520,29 @@ public static class DiscordTuneRun
                 else if (item.Previous.Off)
                     file.SetOff(item.Previous.Match, item.Previous.Value);
                 else if (item.Previous.Special != RouteSpecial.None)
-                    file.SetSpecial(item.Previous.Match, item.Previous.Value, item.Previous.Special, item.Previous.Recipe, item.Previous.Pin, item.Previous.PinHosts);
+                {
+                    file.SetSpecial(
+                        item.Previous.Match,
+                        item.Previous.Value,
+                        item.Previous.Special,
+                        item.Previous.Recipe,
+                        item.Previous.Pin,
+                        item.Previous.PinHosts,
+                        dns: item.Previous.Dns,
+                        clearDns: item.Previous.Dns is null);
+                }
                 else
-                    file.Set(item.Previous.Match, item.Previous.Value, item.Previous.Mode, item.Previous.Recipe, server: item.Previous.Server);
+                {
+                    file.Set(
+                        item.Previous.Match,
+                        item.Previous.Value,
+                        item.Previous.Mode,
+                        item.Previous.Recipe,
+                        server: item.Previous.Server,
+                        udpRecipe: item.Previous.UdpRecipe,
+                        dns: item.Previous.Dns,
+                        clearDns: item.Previous.Dns is null);
+                }
             }
         }
 
@@ -539,6 +562,62 @@ public static class DiscordTuneRun
             HostsEditor.FlushDns();
 
         return errors.Count == 0 ? null : string.Join("; ", errors);
+    }
+
+    /// <summary>
+    /// Снимает ранее записанные автонастройкой Discord пины сервиса (по списку идентификаторов
+    /// <see cref="DiscordTune.AppliedServicePins"/>), если в <c>rules.user.yaml</c> всё ещё стоят эти <c>ServicePin</c>.
+    /// </summary>
+    public static string? RollbackStoredServicePins(
+        IReadOnlyList<string>? solutionIds,
+        string? rulesPath = null,
+        string? hostsPath = null,
+        string? solutionsPath = null)
+    {
+        if (solutionIds is not { Count: > 0 })
+            return null;
+
+        var wanted = new HashSet<string>(
+            solutionIds.Where(id => !string.IsNullOrWhiteSpace(id)),
+            StringComparer.OrdinalIgnoreCase);
+        if (wanted.Count == 0)
+            return null;
+
+        try
+        {
+            var solutions = PinSolutions.Load(solutionsPath);
+            var file = UserRulesFile.Load(rulesPath);
+            var matched = file.Entries
+                .Where(e => e.Match == MatchKind.HostList
+                    && e.Special == RouteSpecial.ServicePin
+                    && !string.IsNullOrWhiteSpace(e.Pin)
+                    && wanted.Contains(e.Pin!))
+                .ToList();
+
+            if (matched.Count == 0)
+                return null;
+
+            foreach (var entry in matched)
+            {
+                RoutePins.Remove(entry, hostsPath, solutions);
+                file.Remove(entry.Match, entry.Value);
+            }
+
+            file.Save();
+
+            if (hostsPath is null)
+                HostsEditor.FlushDns();
+
+            return null;
+        }
+        catch (UnauthorizedAccessException)
+        {
+            return "для снятия пинов из hosts нужны права администратора";
+        }
+        catch (Exception ex) when (ex is IOException or RuleConfigurationException)
+        {
+            return ex.Message;
+        }
     }
 
     /// <summary>

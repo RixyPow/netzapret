@@ -178,7 +178,7 @@ public partial class DesyncView : UserControl
         Unloaded += (_, _) =>
         {
             _reloadGen++;
-            Interlocked.Exchange(ref _counting, null)?.Cancel();
+            CancelSafely(Interlocked.Exchange(ref _counting, null));
             DetachYoutubeWindows();
             DetachDiscordWindows();
         };
@@ -466,6 +466,12 @@ public partial class DesyncView : UserControl
     /// <summary>Пауза перед счётом — чтобы раздел успел проявиться ровно.</summary>
     private static readonly TimeSpan CountingDelay = TimeSpan.FromMilliseconds(400);
 
+    private static void CancelSafely(CancellationTokenSource? cts)
+    {
+        try { cts?.Cancel(); }
+        catch (ObjectDisposedException) { }
+    }
+
     private void StartCounting(
         IReadOnlyList<PresetRow> rows,
         string? knownRoot = null,
@@ -478,7 +484,7 @@ public partial class DesyncView : UserControl
             return;
 
         var counting = new CancellationTokenSource();
-        Interlocked.Exchange(ref _counting, counting)?.Cancel();
+        CancelSafely(Interlocked.Exchange(ref _counting, counting));
 
         var token = counting.Token;
         var pending = new List<(PresetRow Row, string Path, DateTime? Written, ZapretPreset? Preset)>();

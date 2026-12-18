@@ -338,17 +338,38 @@ public partial class ResourceScanPanel : UserControl
             row.CanFix = false;
             row.ActionShown = Visibility.Collapsed;
             SetTone(row, "Accent", "Accent");
-            row.Status = result.Dns is { Length: > 0 }
-                ? $"Записан DNS «{result.DnsLabel ?? result.Dns}»" + suffix
-                : applied switch
+            row.Status = result.Special switch
             {
-                RoutingMode.Direct => "Записан маршрут «напрямую»" + suffix,
-                RoutingMode.Desync => result.Recipe is { } r
-                    ? $"Записан «десинк» ({r})" + suffix
-                    : "Записан «десинк»" + suffix,
-                RoutingMode.Proxy => "Записан «через VPN»" + suffix,
-                _ => "Маршрут записан",
+                RouteSpecial.ServicePin => result.Recipe is { } pinRecipe
+                    ? $"Записан пин сервиса + десинк ({pinRecipe})" + suffix
+                    : "Записан пин сервиса" + suffix,
+                RouteSpecial.RelayPin => string.IsNullOrWhiteSpace(result.PinSource)
+                    ? "Записан пин посредника" + suffix
+                    : $"Записан пин посредника ({result.PinSource})" + suffix,
+                _ when result.Dns is { Length: > 0 } && applied == RoutingMode.Desync => result.Recipe is { } dnsRecipe
+                    ? $"Записан DNS «{result.DnsLabel ?? result.Dns}» + десинк ({dnsRecipe})" + suffix
+                    : $"Записан DNS «{result.DnsLabel ?? result.Dns}» + десинк" + suffix,
+                _ when result.Dns is { Length: > 0 } => $"Записан DNS «{result.DnsLabel ?? result.Dns}»" + suffix,
+                _ => applied switch
+                {
+                    RoutingMode.Direct => "Записан маршрут «напрямую»" + suffix,
+                    RoutingMode.Desync => result.Recipe is { } r
+                        ? $"Записан «десинк» ({r})" + suffix
+                        : "Записан «десинк»" + suffix,
+                    RoutingMode.Proxy => "Записан «через VPN»" + suffix,
+                    _ => "Маршрут записан",
+                },
             };
+            return;
+        }
+
+        if (result.Dns is { Length: > 0 })
+        {
+            SetTone(row, "Warn", "Warn");
+            row.Status = result.Advice is { Length: > 0 } advice
+                ? advice
+                : $"Открывается с DNS «{result.DnsLabel ?? result.Dns}» — включите DNS-движок";
+            row.ActionLabel = "Повторить";
             return;
         }
 
@@ -369,12 +390,15 @@ public partial class ResourceScanPanel : UserControl
             return;
         }
 
-        if (result.Steps.Count > 0 && result.Steps[0].Works)
+        var lastReportStep = result.Steps.LastOrDefault(s => s.Report is not null);
+        if (lastReportStep is { Works: true })
         {
             row.CanFix = false;
             row.ActionShown = Visibility.Collapsed;
             SetTone(row, "Accent", "Muted");
-            row.Status = "Уже открывается";
+            row.Status = result.Steps.Count > 1 && !string.IsNullOrWhiteSpace(result.Summary)
+                ? result.Summary
+                : "Уже открывается";
             return;
         }
 
@@ -387,7 +411,11 @@ public partial class ResourceScanPanel : UserControl
         }
 
         SetTone(row, "Danger", "Danger");
-        row.Status = result.Advice is { Length: > 0 } advice ? advice : "Не открылся ни одним путём";
+        row.Status = result.Advice is { Length: > 0 } adviceText
+            ? adviceText
+            : !string.IsNullOrWhiteSpace(result.Summary)
+                ? result.Summary
+                : "Не открылся ни одним путём";
         row.ActionLabel = "Повторить";
     }
 

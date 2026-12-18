@@ -146,6 +146,9 @@ public partial class PathWindow : Window
     /// <summary>Рецепт, найденный автоподбором (идентификатор каталога); пишется при «десинке».</summary>
     public string? FoundRecipe { get; private set; }
 
+    /// <summary>Автоподбор явно подобрал десинк (с рецептом или десинком пресета при <see cref="FoundRecipe"/> == <c>null</c>).</summary>
+    public bool HasFoundRecipe { get; private set; }
+
     /// <summary>Адрес посредника, подобранный в этом окне; <c>null</c> — не подбирали (остаётся прежний пин).</summary>
     public PinPick? RelayChosen { get; private set; }
 
@@ -373,8 +376,13 @@ public partial class PathWindow : Window
                 tip: "Не действует ни этот маршрут, ни заводское правило на тот же список — имена решают другие правила."));
         }
 
-        if (_canRecipe && DnsRuleRow.Visibility == Visibility.Visible)
-            RefreshDnsResolverForCurrentMode();
+        if (_dnsSupported)
+        {
+            bool dnsApplies = Picked is not (PathPick.ServicePin or PathPick.RelayPin or PathPick.TgProxy or PathPick.Off);
+            DnsRuleRow.Visibility = dnsApplies ? Visibility.Visible : Visibility.Collapsed;
+            if (dnsApplies)
+                RefreshDnsResolverForCurrentMode();
+        }
     }
 
     private UIElement? ProgramProxyInside()
@@ -561,6 +569,8 @@ public partial class PathWindow : Window
             }
 
             Picked = pick;
+            HasFoundRecipe = false;
+            FoundRecipe = null;
             Rebuild();
         };
 
@@ -756,13 +766,24 @@ public partial class PathWindow : Window
         PickButton.Content = "Проверяю…";
         Fix.Start();
 
-        var progress = new Progress<string>(Fix.Now);
-        var stepDone = new Progress<SiteFixStep>(Fix.Add);
+        var progress = new Progress<string>(text =>
+        {
+            if (IsLoaded && !token.IsCancellationRequested)
+                Fix.Now(text);
+        });
+        var stepDone = new Progress<SiteFixStep>(step =>
+        {
+            if (IsLoaded && !token.IsCancellationRequested)
+                Fix.Add(step);
+        });
 
         try
         {
             var list = _specials.List;
             var result = await Task.Run(() => SiteFixer.PickAsync(probe, _canRecipe, progress, token, stepDone, list), token);
+
+            if (!IsLoaded || token.IsCancellationRequested)
+                return;
 
             Fix.Finish(result.Steps);
             ShowPick(result);
@@ -781,7 +802,8 @@ public partial class PathWindow : Window
         }
         catch (Exception ex)
         {
-            Fix.Outcome(FixProgress.Glyphs.Warning, "Warn", "Подбор не удался", ex.GetBaseException().Message);
+            if (IsLoaded)
+                Fix.Outcome(FixProgress.Glyphs.Warning, "Warn", "Подбор не удался", ex.GetBaseException().Message);
         }
         finally
         {
@@ -811,7 +833,11 @@ public partial class PathWindow : Window
         ResourcesButton.Content = "Проверяю…";
         ResourcesPanel.Start($"Загружаю страницу {probe}…");
 
-        var progress = new Progress<string>(ResourcesPanel.Now);
+        var progress = new Progress<string>(text =>
+        {
+            if (IsLoaded && !token.IsCancellationRequested)
+                ResourcesPanel.Now(text);
+        });
 
         try
         {
@@ -858,10 +884,21 @@ public partial class PathWindow : Window
 
         try
         {
-            var progress = new Progress<string>(Fix.Now);
-            var stepDone = new Progress<SiteFixStep>(Fix.Add);
+            var progress = new Progress<string>(text =>
+            {
+                if (IsLoaded && !token.IsCancellationRequested)
+                    Fix.Now(text);
+            });
+            var stepDone = new Progress<SiteFixStep>(step =>
+            {
+                if (IsLoaded && !token.IsCancellationRequested)
+                    Fix.Add(step);
+            });
 
             var result = await Task.Run(() => SiteFixer.PickTelegramAsync(progress, token, stepDone), token);
+
+            if (!IsLoaded || token.IsCancellationRequested)
+                return;
 
             Fix.Finish(result.Steps);
 
@@ -872,6 +909,7 @@ public partial class PathWindow : Window
             if (result.Special == RouteSpecial.TgProxy)
             {
                 Picked = PathPick.TgProxy;
+                ClearPickedDns();
                 Fix.Outcome(FixProgress.Glyphs.Ok, "Accent", "Прокси Telegram дотягивается до Telegram",
                     "Отмечено ниже — запишется по «Готово». Сам Telegram Desktop не проверялся: прокси добавляется в нём ссылкой с вкладки «TG Proxy».");
                 Rebuild();
@@ -886,7 +924,8 @@ public partial class PathWindow : Window
         }
         catch (Exception ex)
         {
-            Fix.Outcome(FixProgress.Glyphs.Warning, "Warn", "Подбор не удался", ex.GetBaseException().Message);
+            if (IsLoaded)
+                Fix.Outcome(FixProgress.Glyphs.Warning, "Warn", "Подбор не удался", ex.GetBaseException().Message);
         }
         finally
         {
@@ -917,6 +956,9 @@ public partial class PathWindow : Window
     {
         const string apply = "Отмечено ниже — запишется по «Готово», заработает после перезапуска движков.";
 
+        HasFoundRecipe = false;
+        FoundRecipe = null;
+
         if (result.Steps.Count == 0)
         {
             Fix.Outcome(FixProgress.Glyphs.Warning, "Warn", result.Summary, null);
@@ -924,10 +966,21 @@ public partial class PathWindow : Window
         }
 
         // Особый путь — своей отметкой: пин сервиса и пин посредника.
-        if (result.Special == RouteSpecial.ServicePin && _specials.Solution is not null)
+        if (result.Special == RouteSpecial.ServicePin)
         {
+            if (_specials.Solution is null)
+            {
+                Fix.Outcome(FixProgress.Glyphs.Warning, "Warn",
+                    "Подошёл пин сервиса — в этом маршруте он недоступен",
+                    result.Advice ?? result.Summary);
+                KeepOnScreen();
+                return;
+            }
+
             Picked = PathPick.ServicePin;
+            HasFoundRecipe = true;
             FoundRecipe = result.RecipeId;
+            ClearPickedDns();
             if (result.Recipe is { } pinRecipe)
                 _desyncNote = $"рецепт «{pinRecipe}» — подобран автоподбором";
 
@@ -939,10 +992,20 @@ public partial class PathWindow : Window
             return;
         }
 
-        if (result.Special == RouteSpecial.RelayPin && result.PinHosts is { Count: > 0 } hosts && _specials.RelayPicker is not null)
+        if (result.Special == RouteSpecial.RelayPin)
         {
+            if (result.PinHosts is not { Count: > 0 } hosts || _specials.RelayPicker is null)
+            {
+                Fix.Outcome(FixProgress.Glyphs.Warning, "Warn",
+                    "Подошёл пин посредника — в этом маршруте он недоступен",
+                    result.Advice ?? result.Summary);
+                KeepOnScreen();
+                return;
+            }
+
             Picked = PathPick.RelayPin;
             RelayChosen = new PinPick(hosts, null, result.PinSource ?? "автоподбор");
+            ClearPickedDns();
             Fix.Outcome(FixProgress.Glyphs.Ok, "Accent", $"Открывается через посредника {result.PinSource}",
                 "Отмечено ниже — пин встанет в hosts по «Готово», действует сразу.");
             Rebuild();
@@ -951,7 +1014,7 @@ public partial class PathWindow : Window
 
         if (result.Dns is { Length: > 0 } pickedDns)
         {
-            if (result.Found is { } dnsRoute && DnsRuleRow.Visibility == Visibility.Visible)
+            if (result.Found is { } dnsRoute && _dnsSupported)
             {
                 bool withDesync = dnsRoute == RoutingMode.Desync
                     && result.Steps.Any(s => s.Works && s.Try is RouteTry.Preset or RouteTry.Recipes);
@@ -964,8 +1027,8 @@ public partial class PathWindow : Window
                 };
                 if (dnsRoute == RoutingMode.Desync)
                 {
-                    if (result.RecipeId is not null)
-                        FoundRecipe = result.RecipeId;
+                    HasFoundRecipe = true;
+                    FoundRecipe = result.RecipeId;
 
                     if (withDesync)
                     {
@@ -1006,12 +1069,15 @@ public partial class PathWindow : Window
         {
             case RoutingMode.Direct:
                 Picked = PathPick.Direct;
+                ClearPickedDns();
                 Fix.Outcome(FixProgress.Glyphs.Ok, "Accent", "Открывается напрямую — десинк ему мешал", apply);
                 break;
 
             case RoutingMode.Desync:
                 Picked = PathPick.Desync;
+                HasFoundRecipe = true;
                 FoundRecipe = result.RecipeId;
+                ClearPickedDns();
                 _desyncNote = result.Recipe is { } title ? $"рецепт «{title}» — подобран автоподбором" : "десинк пресета — подобран автоподбором";
 
                 Fix.Outcome(FixProgress.Glyphs.Ok, "Accent",
@@ -1020,6 +1086,7 @@ public partial class PathWindow : Window
 
             case RoutingMode.Proxy:
                 Picked = PathPick.Proxy;
+                ClearPickedDns();
                 Fix.Outcome(FixProgress.Glyphs.Ok, "Accent", "Открывается через VPN", apply);
                 break;
 
@@ -1136,13 +1203,32 @@ public partial class PathWindow : Window
 
         RefreshDnsChoiceLabels();
         SelectDnsModeItem(_selectedDnsMode);
-        DnsRuleRow.Visibility = Visibility.Visible;
+        _dnsSupported = true;
+        DnsRuleRow.Visibility = Picked is PathPick.ServicePin or PathPick.RelayPin or PathPick.TgProxy or PathPick.Off
+            ? Visibility.Collapsed
+            : Visibility.Visible;
         // Сворачиваем блок по умолчанию: у большинства маршрутов DNS общий,
         // а при уже заданном точечном DNS сразу показываем его раскрытым.
         DnsRuleExpander.IsExpanded = SelectedDns is not null;
         DnsIgnoreWarning.Visibility = _dnsSettings?.IgnoreRouteDns == true ? Visibility.Visible : Visibility.Collapsed;
         _fillingDns = false;
 
+        ApplyDnsUi(preserveSelectedDns: true);
+    }
+
+    private bool _dnsSupported;
+
+    private void ClearPickedDns()
+    {
+        SelectedDns = null;
+        if (!_dnsSupported)
+            return;
+
+        _selectedDnsMode = DnsModeDefaultTag;
+        _fillingDns = true;
+        SelectDnsModeItem(DnsModeDefaultTag);
+        DnsRuleExpander.IsExpanded = false;
+        _fillingDns = false;
         ApplyDnsUi(preserveSelectedDns: true);
     }
 

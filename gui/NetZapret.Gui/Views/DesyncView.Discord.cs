@@ -13,11 +13,15 @@ public partial class DesyncView
 {
     private void ShowDiscord(AppSettings settings)
     {
-        DiscordOff.Visibility = settings.Discord is { Active: true } ? Visibility.Visible : Visibility.Collapsed;
+        var pins = settings.Discord?.AppliedServicePins;
+        bool hasPins = pins is { Count: > 0 };
+        DiscordOff.Visibility = settings.Discord is { Active: true } || hasPins ? Visibility.Visible : Visibility.Collapsed;
 
         DiscordState.Text = settings.Discord switch
         {
+            { Active: true } tune when hasPins => $"Настроено{WhenDiscord(tune)}: {DiscordAddon.Describe(tune)} + пин ({string.Join(", ", pins!)}).",
             { Active: true } tune => $"Настроено{WhenDiscord(tune)}: {DiscordAddon.Describe(tune)}.",
+            { } tune when hasPins => $"Настроено{WhenDiscord(tune)}: пин ({string.Join(", ", pins!)}).",
             { } tune => $"Настроено{WhenDiscord(tune)}: десинку для Discord ничего не нужно.",
             _ => "Не настроено: работает как в пресете.",
         };
@@ -94,13 +98,23 @@ public partial class DesyncView
         {
             var before = AppSettings.Load(AppSettings.DefaultPath);
             var (hasQuic, hasVoiceIp, _, _) = DiscordTuneRun.InspectPreset(before);
+            var storedPins = before.Discord?.AppliedServicePins;
+            string? pinErr = null;
+            if (storedPins is { Count: > 0 })
+            {
+                pinErr = await Task.Run(() => DiscordTuneRun.RollbackStoredServicePins(storedPins));
+                DiscordTuneLog.RolledBack(null, "«Десинк», кнопка «Снять»", storedPins);
+            }
+
             var saved = DiscordTuneRun.Save(null, who: "«Десинк», кнопка «Снять»");
             ShowDiscord(saved);
 
-            if (DiscordAddon.SameLine(before.Discord, null, hasQuic, hasVoiceIp))
+            if (storedPins is not { Count: > 0 } && DiscordAddon.SameLine(before.Discord, null, hasQuic, hasVoiceIp))
                 return;
 
-            DiscordState.Text = "Автонастройка снята — пресет как есть. Перезапуск движков…";
+            DiscordState.Text = pinErr is null
+                ? "Автонастройка снята — пресет как есть. Перезапуск движков…"
+                : $"Автонастройка снята (пины сервиса не снялись: {pinErr}). Перезапуск движков…";
 
             var restarted = await EngineControl.RestartAsync("автонастройка Discord снята на «Десинке»", CancellationToken.None);
 

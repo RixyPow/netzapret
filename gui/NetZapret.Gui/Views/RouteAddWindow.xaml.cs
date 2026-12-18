@@ -181,11 +181,10 @@ public partial class RouteAddWindow : Window
 
         Closed += (_, _) =>
         {
-            _sitePicking?.Cancel();
+            CancelSafely(_sitePicking);
+            CancelSafely(Interlocked.Exchange(ref _iconLoad, null));
             _life.Cancel();
             _life.Dispose();
-            _iconLoad?.Cancel();
-            _iconLoad?.Dispose();
         };
 
         Loaded += (_, _) =>
@@ -411,11 +410,18 @@ public partial class RouteAddWindow : Window
         SetSiteFixVisible(true);
         SiteFix.Start();
 
-        var progress = new Progress<string>(SiteFix.Now);
+        var progress = new Progress<string>(text =>
+        {
+            if (IsLoaded && !token.IsCancellationRequested)
+                SiteFix.Now(text);
+        });
         var stepDone = new Progress<SiteFixStep>(step =>
         {
-            SiteFix.Add(step);
-            SiteFixScroll.ScrollToEnd();
+            if (IsLoaded && !token.IsCancellationRequested)
+            {
+                SiteFix.Add(step);
+                SiteFixScroll.ScrollToEnd();
+            }
         });
 
         try
@@ -527,6 +533,18 @@ public partial class RouteAddWindow : Window
             return;
         }
 
+        var lastReport = result.Steps.LastOrDefault(s => s.Report is not null)?.Report;
+        bool vpnNotIndicated = lastReport is { BehindBotWall: true }
+            || lastReport is { Kind: BlockKind.NoAddress or BlockKind.Handshake }
+            || result.Steps.Any(s => s.Path.Contains("пин", StringComparison.OrdinalIgnoreCase) && !s.Works);
+
+        if (vpnNotIndicated)
+        {
+            _siteFixActionMode = null;
+            SiteFix.Outcome(FixProgress.Glyphs.Warning, "Warn", result.Summary, result.Advice);
+            return;
+        }
+
         _siteFixActionMode = RoutingMode.Proxy;
         SiteFix.Outcome(FixProgress.Glyphs.No, "Danger",
             result.Summary,
@@ -625,49 +643,61 @@ public partial class RouteAddWindow : Window
 
         _ = Task.Run(() =>
         {
-            var running = InstalledPrograms.ListRunning();
-            if (token.IsCancellationRequested)
-                return;
-
-            Dispatcher.BeginInvoke(() =>
+            try
             {
-                if (!IsLoaded || token.IsCancellationRequested)
+                var running = InstalledPrograms.ListRunning();
+                if (token.IsCancellationRequested)
                     return;
 
-                _running.Clear();
-                _running.AddRange(running);
-                RefreshProgramList();
-            });
+                Dispatcher.BeginInvoke(() =>
+                {
+                    if (!IsLoaded || token.IsCancellationRequested)
+                        return;
 
-            var games = InstalledPrograms.ListGames();
-            if (token.IsCancellationRequested)
-                return;
+                    _running.Clear();
+                    _running.AddRange(running);
+                    RefreshProgramList();
+                });
 
-            Dispatcher.BeginInvoke(() =>
-            {
-                if (!IsLoaded || token.IsCancellationRequested)
+                var games = InstalledPrograms.ListGames();
+                if (token.IsCancellationRequested)
                     return;
 
-                _games.Clear();
-                _games.AddRange(games);
-                RefreshProgramList();
-            });
+                Dispatcher.BeginInvoke(() =>
+                {
+                    if (!IsLoaded || token.IsCancellationRequested)
+                        return;
 
-            var installed = InstalledPrograms.ListInstalled();
-            if (token.IsCancellationRequested)
-                return;
+                    _games.Clear();
+                    _games.AddRange(games);
+                    RefreshProgramList();
+                });
 
-            Dispatcher.BeginInvoke(() =>
-            {
-                if (!IsLoaded || token.IsCancellationRequested)
+                var installed = InstalledPrograms.ListInstalled();
+                if (token.IsCancellationRequested)
                     return;
 
-                _installed.Clear();
-                _installed.AddRange(installed);
-                _programsLoaded = true;
-                _programsLoading = false;
-                RefreshProgramList();
-            });
+                Dispatcher.BeginInvoke(() =>
+                {
+                    if (!IsLoaded || token.IsCancellationRequested)
+                        return;
+
+                    _installed.Clear();
+                    _installed.AddRange(installed);
+                    _programsLoaded = true;
+                    _programsLoading = false;
+                    RefreshProgramList();
+                });
+            }
+            catch (Exception)
+            {
+                Dispatcher.BeginInvoke(() =>
+                {
+                    _programsLoading = false;
+                    if (IsLoaded && !token.IsCancellationRequested)
+                        ProgramStatus.Text = "Не удалось прочитать список программ — выберите .exe вручную.";
+                });
+            }
         }, token);
     }
 
@@ -912,30 +942,44 @@ public partial class RouteAddWindow : Window
         StartProgramIcons(_visibleProgramRows.ToList());
     }
 
+    private static void CancelSafely(CancellationTokenSource? cts)
+    {
+        try { cts?.Cancel(); }
+        catch (ObjectDisposedException) { }
+    }
+
     private void StartProgramIcons(IReadOnlyList<ProgramPickRow> rows)
     {
         var next = new CancellationTokenSource();
-        Interlocked.Exchange(ref _iconLoad, next)?.Cancel();
+        CancelSafely(Interlocked.Exchange(ref _iconLoad, next));
         var token = next.Token;
 
         _ = Task.Run(() =>
         {
-            foreach (var row in rows)
+            try
             {
-                if (token.IsCancellationRequested || _life.IsCancellationRequested)
-                    return;
-
-                var icon = ProgramIcons.Of(row.Path);
-                if (icon is null)
-                    continue;
-
-                Dispatcher.BeginInvoke(() =>
+                foreach (var row in rows)
                 {
-                    if (!token.IsCancellationRequested && IsLoaded)
-                        row.Icon = icon;
-                });
+                    if (token.IsCancellationRequested || _life.IsCancellationRequested)
+                        return;
+
+                    var icon = ProgramIcons.Of(row.Path);
+                    if (icon is null)
+                        continue;
+
+                    Dispatcher.BeginInvoke(() =>
+                    {
+                        if (!token.IsCancellationRequested && IsLoaded)
+                            row.Icon = icon;
+                    });
+                }
             }
-        }, token);
+            finally
+            {
+                Interlocked.CompareExchange(ref _iconLoad, null, next);
+                next.Dispose();
+            }
+        });
     }
 
     private void ShowProgramSummary()
@@ -1043,6 +1087,15 @@ public partial class RouteAddWindow : Window
         {
             try
             {
+                const long maxTxtBytes = 2 * 1024 * 1024;
+                var info = new FileInfo(path);
+                if (info.Length > maxTxtBytes)
+                {
+                    TabFile.IsChecked = true;
+                    ShowFileError(Path.GetFileName(path), "Текстовый список слишком большой (больше 2 МБ).");
+                    return;
+                }
+
                 var content = File.ReadAllText(path);
                 ListBox.Text = content;
                 TabSite.IsChecked = true;
