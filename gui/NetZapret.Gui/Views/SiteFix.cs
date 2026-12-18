@@ -108,11 +108,28 @@ internal static class SiteFix
     /// <summary>Текст плашки перезапуска после применённого автоподбором правила.</summary>
     internal static string OfferMessage(SiteFixResult result)
     {
-        if (result.Dns is { Length: > 0 })
-            return $"DNS «{result.DnsLabel ?? result.Dns}» для {result.Host}";
+        if (result.Special == RouteSpecial.ServicePin)
+        {
+            return result.Recipe is { } pinRecipe
+                ? $"Пин сервиса + десинк ({pinRecipe}) для {result.Host}"
+                : $"Пин сервиса для {result.Host}";
+        }
 
         if (result.Special == RouteSpecial.RelayPin)
             return $"Пин посредника для {result.Host}";
+
+        if (result.Dns is { Length: > 0 })
+        {
+            bool withDesync = result.Steps.Any(s => s.Works && s.Try is RouteTry.Preset or RouteTry.Recipes);
+            if (withDesync)
+            {
+                return result.Recipe is { } dnsRecipe
+                    ? $"DNS «{result.DnsLabel ?? result.Dns}» + десинк ({dnsRecipe}) для {result.Host}"
+                    : $"DNS «{result.DnsLabel ?? result.Dns}» + десинк для {result.Host}";
+            }
+
+            return $"DNS «{result.DnsLabel ?? result.Dns}» для {result.Host}";
+        }
 
         return $"Маршрут для {result.Host}: " + result.Applied switch
         {
@@ -135,6 +152,18 @@ internal static class SiteFix
 
         var rule = SiteFixer.RuleValue(result.Host);
 
+        if (result.Applied is not null && result.Special == RouteSpecial.ServicePin)
+        {
+            var recipePart = result.Recipe is { } pinRecipe ? $" (рецепт «{pinRecipe}»)" : string.Empty;
+            fix.Outcome(FixProgress.Glyphs.Ok, "Accent",
+                $"Записан пин сервиса для {result.Host}{recipePart}",
+                result.NeedsRestart
+                    ? "Адреса самого сервиса прописаны в hosts с десинком поверх. Заработает после перезапуска движков."
+                    : "Адреса самого сервиса прописаны в hosts с десинком поверх. Действует уже сейчас.",
+                Reveal);
+            return;
+        }
+
         if (result.Applied is not null && result.Special == RouteSpecial.RelayPin)
         {
             var relay = string.IsNullOrWhiteSpace(result.PinSource) ? "посредника" : $"посредника {result.PinSource}";
@@ -149,6 +178,17 @@ internal static class SiteFix
 
         if (result.Applied is not null && result.Dns is { Length: > 0 })
         {
+            bool withDesync = result.Steps.Any(s => s.Works && s.Try is RouteTry.Preset or RouteTry.Recipes);
+            if (withDesync)
+            {
+                var recipePart = result.Recipe is { } r ? $" («{r}»)" : string.Empty;
+                fix.Outcome(FixProgress.Glyphs.Ok, "Accent",
+                    $"Записан DNS «{result.DnsLabel ?? result.Dns}» + десинк{recipePart} для {rule}",
+                    "С этим резолвером и десинком сайт открывается. Заработает после перезапуска движков.",
+                    Reveal);
+                return;
+            }
+
             fix.Outcome(FixProgress.Glyphs.Ok, "Accent",
                 $"Записан DNS «{result.DnsLabel ?? result.Dns}» для {rule}",
                 "С этим резолвером сайт открывается без смены пути. Заработает после перезапуска движков.",

@@ -37,11 +37,16 @@ public sealed record DnsProbeMatch(
 /// <param name="CandidatesQueried">Сколько резолверов опросили.</param>
 /// <param name="NewAddressesTried">Сколько новых уникальных IP проверили полным соединением.</param>
 /// <param name="Details">Диагностические строки по каждому кандидату и проверенному IP (для <c>site-fix.log</c>).</param>
+/// <param name="DesyncCandidates">
+/// Новые TCP-живые адреса, на которых рукопожатие сорвалось или поток замёрз — кандидаты
+/// для комбинированной пробы «другой DNS + десинк / рецепт» (<see cref="DnsRouteProbe.CanTryDesyncOn"/>).
+/// </param>
 public sealed record DnsProbeOutcome(
     DnsProbeMatch? Match,
     int CandidatesQueried,
     int NewAddressesTried,
-    IReadOnlyList<string>? Details = null);
+    IReadOnlyList<string>? Details = null,
+    IReadOnlyList<DnsProbeMatch>? DesyncCandidates = null);
 
 /// <summary>
 /// Подбор рабочего DNS-резолвера для конкретного домена (для автоподбора <c>SiteFixer</c>).
@@ -76,7 +81,7 @@ public static class DnsRouteProbe
 {
     /// <summary>
     /// Короткий разнородный набор быстрых чистых DoH-резолверов для первой волны:
-    /// без ECS (Cloudflare, Quad9 без фильтра), с ECS (Google), российский (Yandex) и независимый (AdGuard без фильтра).
+    /// без ECS (Cloudflare, Quad9 без фильтра), с ECS (Google), российский (Yandex) и независимый (ControlD без фильтра).
     /// </summary>
     public static IReadOnlyList<string> CuratedCleanAddresses { get; } =
     [
@@ -84,7 +89,7 @@ public static class DnsRouteProbe
         "9.9.9.10",
         "8.8.4.4",
         "77.88.8.8",
-        "94.140.14.140",
+        "76.76.2.0",
     ];
 
     private static readonly TimeSpan QueryTimeout = TimeSpan.FromSeconds(3);
@@ -94,21 +99,38 @@ public static class DnsRouteProbe
     private const int MaxIpChecksPerWave = 4;
 
     /// <summary>
+    /// Годится ли новый адрес от другого DNS для пробы «другой DNS + десинк (пресет или рецепт)»:
+    /// TCP встал, но рукопожатие сорвалось или поток замёрз (не отказ сайта, не стена робота и не закрытый порт).
+    /// </summary>
+    public static bool CanTryDesyncOn(TargetReport report) =>
+        report.Tcp.Ok
+        && !report.BehindBotWall
+        && report.Kind is BlockKind.TlsDpi or BlockKind.Stall or BlockKind.TlsWhiteOnly;
+
+    /// <summary>
     /// Собирает списки кандидатов DNS (быстрая первая волна и расширенный запас для <c>Dns</c>/<c>Sinkhole</c>).
     /// </summary>
     public static (IReadOnlyList<DnsProbeCandidate> Primary, IReadOnlyList<DnsProbeCandidate> Extended) BuildCandidates(
         AppSettings settings,
         RoutingMode route,
         BlockKind kind,
-        string? routerAddress = null)
+        string? routerAddress = null,
+        string? currentRuleDns = null)
     {
-        var (activeAddress, activeViaTunnel) = ActiveDnsFor(settings, route);
+        var (activeAddress, activeViaTunnel, activeRuleDns) = ActiveDnsFor(settings, route, currentRuleDns);
         var primary = new List<DnsProbeCandidate>();
         var seenRuleDns = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var seenDirectAddr = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
-        if (!activeViaTunnel && !string.IsNullOrWhiteSpace(activeAddress))
+        if (!string.IsNullOrWhiteSpace(activeRuleDns))
+            seenRuleDns.Add(activeRuleDns);
+
+        if (!activeViaTunnel
+            && !string.Equals(activeRuleDns, DnsProfiles.Router, StringComparison.OrdinalIgnoreCase)
+            && !string.IsNullOrWhiteSpace(activeAddress))
+        {
             seenDirectAddr.Add(activeAddress);
+        }
 
         void AddCandidate(DnsProbeCandidate candidate)
         {
@@ -122,12 +144,14 @@ public static class DnsRouteProbe
         }
 
         // 1. Встроенные роли (не добавляют лишних серверов в singbox.json):
-        // если сейчас имя идёт через туннельный DNS — пробуем настроенный прямой;
-        // если напрямую и туннель живой — пробуем настроенный туннельный через health-in.
+        // если сейчас имя идёт не через настроенный прямой DNS — пробуем прямой;
+        // если сейчас не через настроенный туннельный и туннель живой — пробуем туннельный через health-in.
         var directSrv = CanonicalDoHProvider(settings.EffectiveDirectDnsServer);
         var tunnelSrv = CanonicalDoHProvider(settings.EffectiveTunnelDnsServer);
 
-        if (activeViaTunnel && directSrv is not null)
+        if (directSrv is not null
+            && !seenRuleDns.Contains(DnsProfiles.Direct)
+            && !seenDirectAddr.Contains(directSrv.TlsAddress!))
         {
             AddCandidate(new DnsProbeCandidate(
                 DnsProfiles.Direct,
@@ -138,7 +162,11 @@ public static class DnsRouteProbe
                 ViaTunnel: false));
         }
 
-        if (!activeViaTunnel && settings.NeedsProxy && settings.TunnelCarriesRoutes && tunnelSrv is not null)
+        if (settings.NeedsProxy
+            && settings.TunnelCarriesRoutes
+            && tunnelSrv is not null
+            && !seenRuleDns.Contains(DnsProfiles.Tunnel)
+            && (!activeViaTunnel || !string.Equals(activeAddress, tunnelSrv.TlsAddress, StringComparison.OrdinalIgnoreCase)))
         {
             AddCandidate(new DnsProbeCandidate(
                 DnsProfiles.Tunnel,
@@ -150,9 +178,10 @@ public static class DnsRouteProbe
         }
 
         // 2. Локальный DNS роутера — только при BlockKind.Dns (внутренние/провайдерские домены,
-        // которых нет в публичном DNS) и если роутер ещё не стоит общим DNS.
+        // которых нет в публичном DNS) и если роутер ещё не стоит активным DNS.
         if (kind == BlockKind.Dns
             && !settings.UseRouterDns
+            && !seenRuleDns.Contains(DnsProfiles.Router)
             && RouterDnsSettings.TryNormalize(routerAddress ?? settings.RouterDnsAddress, out var cleanRouter))
         {
             AddCandidate(new DnsProbeCandidate(
@@ -176,15 +205,7 @@ public static class DnsRouteProbe
             if (provider is null)
                 continue;
 
-            // Если адрес совпадает с настроенным прямым DNS, используем короткий ключ "direct"
-            // (удобнее в конфиге и не заводит отдельный dns-profile-*).
-            bool matchesDirect = !activeViaTunnel
-                ? false
-                : string.Equals(provider.TlsAddress, settings.EffectiveDirectDnsServer, StringComparison.OrdinalIgnoreCase);
-
-            var ruleDns = matchesDirect
-                ? DnsProfiles.Direct
-                : DnsProfiles.MakeCustom(provider.TlsAddress!, viaTunnel: false);
+            var ruleDns = DnsProfiles.MakeCustom(provider.TlsAddress!, viaTunnel: false);
             if (ruleDns is null)
                 continue;
 
@@ -227,24 +248,59 @@ public static class DnsRouteProbe
         return (primary, extended);
     }
 
-    /// <summary>Определяет, какой DNS-адрес и путь сейчас обслуживают этот маршрут по настройкам.</summary>
-    internal static (string? Address, bool ViaTunnel) ActiveDnsFor(AppSettings settings, RoutingMode route)
+    /// <summary>
+    /// Определяет, какой DNS-адрес, путь и ключ правила сейчас обслуживают этот маршрут
+    /// (с учётом точечного <c>dns:</c> в действующем правиле, если он активен).
+    /// </summary>
+    internal static (string? Address, bool ViaTunnel, string? RuleDns) ActiveDnsFor(
+        AppSettings settings,
+        RoutingMode route,
+        string? currentRuleDns = null)
     {
         if (settings.UseRouterDns)
-            return (settings.RouterDnsAddress, false);
+            return (settings.RouterDnsAddress, false, DnsProfiles.Router);
+
+        bool routeDnsActive = (settings.NeedsProxy || settings.NeedsDnsEngine)
+            && !settings.IgnoreRouteDns
+            && settings.DnsCryptActive is null
+            && settings.ModDnsActive is not { IsLoopback: true };
+
+        if (routeDnsActive && DnsProfiles.NormalizeId(currentRuleDns) is { } ruleDns)
+        {
+            if (ruleDns == DnsProfiles.Direct)
+                return (CanonicalAddress(settings.EffectiveDirectDnsServer), false, DnsProfiles.Direct);
+
+            if (ruleDns == DnsProfiles.Tunnel && settings.NeedsProxy && settings.TunnelCarriesRoutes)
+                return (CanonicalAddress(settings.EffectiveTunnelDnsServer), true, DnsProfiles.Tunnel);
+
+            if (ruleDns == DnsProfiles.Router)
+                return (settings.RouterDnsAddress, false, DnsProfiles.Router);
+
+            if (DnsProfiles.TryParseCustom(ruleDns, out var customServer, out var customViaTunnel))
+            {
+                bool viaTunnel = customViaTunnel && settings.NeedsProxy && settings.TunnelCarriesRoutes;
+                return (CanonicalAddress(customServer), viaTunnel, ruleDns);
+            }
+
+            if (DnsProfiles.Find(settings.DnsProfiles, ruleDns) is { } profile)
+            {
+                bool viaTunnel = profile.ViaTunnel && settings.NeedsProxy && settings.TunnelCarriesRoutes;
+                return (CanonicalAddress(profile.Server), viaTunnel, ruleDns);
+            }
+        }
 
         bool isDesyncOnly = !settings.NeedsProxy && settings.NeedsDesync;
         if (isDesyncOnly || settings.EffectiveDnsMode == DnsMode.Direct)
-            return (CanonicalAddress(settings.EffectiveDirectDnsServer), false);
+            return (CanonicalAddress(settings.EffectiveDirectDnsServer), false, DnsProfiles.Direct);
 
         if (settings.EffectiveDnsMode == DnsMode.Tunnel)
-            return (CanonicalAddress(settings.EffectiveTunnelDnsServer), true);
+            return (CanonicalAddress(settings.EffectiveTunnelDnsServer), true, DnsProfiles.Tunnel);
 
         bool desyncTunnel = route == RoutingMode.Desync && settings.DesyncDnsVia == DesyncDnsRoute.Tunnel;
         if (route == RoutingMode.Proxy || desyncTunnel)
-            return (CanonicalAddress(settings.EffectiveTunnelDnsServer), true);
+            return (CanonicalAddress(settings.EffectiveTunnelDnsServer), true, DnsProfiles.Tunnel);
 
-        return (CanonicalAddress(settings.EffectiveDirectDnsServer), false);
+        return (CanonicalAddress(settings.EffectiveDirectDnsServer), false, DnsProfiles.Direct);
     }
 
     /// <summary>
@@ -257,33 +313,46 @@ public static class DnsRouteProbe
         AppSettings settings,
         RoutingMode route,
         string? routerAddress,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        string? currentRuleDns = null)
     {
-        var (primary, extended) = BuildCandidates(settings, route, kind, routerAddress);
+        var (primary, extended) = BuildCandidates(settings, route, kind, routerAddress, currentRuleDns);
         if (primary.Count == 0 && extended.Count == 0)
             return new(null, 0, 0, ["dns-проба: нет кандидатов (текущий резолвер уже покрывает список)"]);
 
         var dead = new HashSet<string>(deadAddresses.Where(a => !string.IsNullOrWhiteSpace(a)), StringComparer.OrdinalIgnoreCase);
         var checkedIps = new Dictionary<string, TargetReport>(StringComparer.OrdinalIgnoreCase);
         var details = new List<string>();
+        var desyncCandidates = new List<DnsProbeMatch>();
+        var desyncIps = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         int? nic = DnsSurvey.PhysicalInterface();
 
-        var first = await ProbeWaveAsync(host, primary, dead, checkedIps, nic, details, wave: 1, cancellationToken).ConfigureAwait(false);
+        var first = await ProbeWaveAsync(host, primary, dead, checkedIps, desyncCandidates, desyncIps, nic, details, wave: 1, cancellationToken)
+            .ConfigureAwait(false);
         if (first is not null)
             return new(first, primary.Count, checkedIps.Count, details);
 
         if (extended.Count == 0)
-            return new(null, primary.Count, checkedIps.Count, details);
+            return new(null, primary.Count, checkedIps.Count, details, OrderDesyncCandidates(desyncCandidates));
 
-        var second = await ProbeWaveAsync(host, extended, dead, checkedIps, nic, details, wave: 2, cancellationToken).ConfigureAwait(false);
-        return new(second, primary.Count + extended.Count, checkedIps.Count, details);
+        var second = await ProbeWaveAsync(host, extended, dead, checkedIps, desyncCandidates, desyncIps, nic, details, wave: 2, cancellationToken)
+            .ConfigureAwait(false);
+        return new(second, primary.Count + extended.Count, checkedIps.Count, details,
+            second is null ? OrderDesyncCandidates(desyncCandidates) : null);
     }
+
+    private static IReadOnlyList<DnsProbeMatch>? OrderDesyncCandidates(List<DnsProbeMatch> candidates) =>
+        candidates.Count == 0
+            ? null
+            : candidates.OrderBy(c => c.Report.Kind == BlockKind.Stall ? 0 : 1).ToList();
 
     private static async Task<DnsProbeMatch?> ProbeWaveAsync(
         string host,
         IReadOnlyList<DnsProbeCandidate> candidates,
         HashSet<string> dead,
         Dictionary<string, TargetReport> checkedIps,
+        List<DnsProbeMatch> desyncCandidates,
+        HashSet<string> desyncIps,
         int? nic,
         List<string> details,
         int wave,
@@ -366,6 +435,9 @@ public static class DnsRouteProbe
                     matched = new DnsProbeMatch(candidate.RuleDns, candidate.Label, addr, report);
                     break;
                 }
+
+                if (CanTryDesyncOn(report) && desyncIps.Add(addr))
+                    desyncCandidates.Add(new DnsProbeMatch(candidate.RuleDns, candidate.Label, addr, report));
             }
 
             details.Add($"dns-проба (волна {wave}) {candidate.Label} [{candidate.RuleDns}] → {string.Join(", ", notes.Take(4))}");

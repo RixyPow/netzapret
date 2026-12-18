@@ -1279,6 +1279,80 @@ public static class BlockCheck
     }
 
     /// <summary>
+    /// Проба имени на заданном адресе с портов пробы (<see cref="ProbePorts"/>) и через физический адаптер —
+    /// для связки «другой DNS / пин сервиса + пробный winws2 с рецептом».
+    /// </summary>
+    /// <remarks>
+    /// В отличие от <see cref="TrialAsync"/> не разрешает имя системным DNS (иначе уйдёт на старый адрес),
+    /// а бьёт строго в <paramref name="address"/>. Порты пробы перехватывает только пробный winws2
+    /// (<see cref="ProbePorts"/>), а привязка к физическому адаптеру обходит TUN.
+    /// </remarks>
+    public static async Task<TargetReport> TrialAtAsync(string host, IPAddress address, CancellationToken cancellationToken)
+    {
+        using var adapter = ProbePorts.Through(PhysicalNetwork.Interface());
+        using var ports = ProbePorts.Use();
+
+        var walk = await WalkAsync(host, [address], cancellationToken);
+        var data = walk.Data;
+        if (data.Assets.Count > 0)
+            data = await WeighAssetsAsync(host, walk.Answered, [address], data, cancellationToken);
+
+        var tls = walk.Tls;
+        var kind = Classify(walk.Tcp, tls, Failed(null), data);
+
+        if (kind == BlockKind.None && CloudflareNet.Contains(address)
+            && await LongHelloCutAsync(address, host, cancellationToken) is { } cut)
+        {
+            kind = BlockKind.LongHello;
+            tls = tls with { Detail = cut };
+        }
+
+        return new TargetReport
+        {
+            Host = host,
+            Tcp = walk.Tcp,
+            Tls = tls,
+            Version = walk.Version,
+            Http = Failed(null),
+            Data = data,
+            Kind = kind,
+            Spoof = walk.Spoof,
+            Addresses = [address.ToString()],
+            Answered = address.ToString(),
+        };
+    }
+
+    /// <summary>
+    /// Уточняет причину отказа TLS на заданном адресе пробой с чужими именами
+    /// (<see cref="NameProbeNeutral"/> и <see cref="NameProbeAllowed"/>), как в <see cref="NamesAsync"/>.
+    /// </summary>
+    /// <remarks>
+    /// <see cref="CheckAtAsync"/> не вызывает <see cref="NamesAsync"/>, поэтому любой TCP-живой адрес
+    /// с оборванным рукопожатием получает <see cref="BlockKind.TlsDpi"/>. Перед подбором рецептов
+    /// десинка на адресе от другого DNS или пина сервиса эта проверка отсеивает адреса, которые
+    /// режут по IP (<see cref="BlockKind.TlsByAddress"/>), и экономит десятки секунд пустых проб.
+    /// Идёт мимо туннеля и с портов пробы, чтобы судить именно реакцию сети на чужие имена.
+    /// </remarks>
+    public static async Task<(BlockKind Kind, string Detail)> ClassifyTlsAtAsync(
+        IPAddress address,
+        CancellationToken cancellationToken)
+    {
+        using var adapter = ProbePorts.Through(PhysicalNetwork.Interface());
+        using var ports = ProbePorts.Use();
+
+        var (kind, said) = await AskNamesAsync(name => BrowserHello.AskAsync(address, name, Timeout, cancellationToken));
+
+        if (kind == BlockKind.TlsByAddress && CloudflareNet.Contains(address))
+        {
+            bool shortOk = Reached(await BrowserHello.AskAsync(address, NameProbeNeutral, Timeout, cancellationToken, compact: true));
+            if (shortOk)
+                return (BlockKind.LongHello, $"{said}; {ShortPassed}");
+        }
+
+        return (kind, said);
+    }
+
+    /// <summary>
     /// Первый адрес, если все адреса имени — домашние или петля; <c>null</c> — есть публичный или нет никакого.
     /// </summary>
     internal static string? PrivateOnly(IReadOnlyCollection<string> addresses)

@@ -58,7 +58,9 @@ public sealed record SiteFixResult(
 {
     /// <summary>Чем кончилось — хвост строки журнала.</summary>
     public string Outcome() =>
-        Applied is { } mode ? $" → записан маршрут {mode}" + (Dns is { Length: > 0 } d ? $" (dns: {d})" : string.Empty)
+        Applied is { } mode
+            ? $" → записан маршрут {(Special == RouteSpecial.ServicePin ? "ServicePin" : Special == RouteSpecial.RelayPin ? "RelayPin" : mode.ToString())}"
+                + (Dns is { Length: > 0 } d ? $" (dns: {d})" : string.Empty)
         : Pinned is { } spare ? $" → прибит к запасному адресу Cloudflare {spare}"
         : Ours is { } section ? $" → закрывает наш десинк: {section}, маршрут не менялся"
         : " → маршрут не менялся";
@@ -461,9 +463,18 @@ public static class SiteFixer
 
         bool cloudflare = CloudflareNet.Contains(now.Answered ?? now.Addresses.FirstOrDefault());
 
-        // Пин сервиса — только у части маршрутов (подбор без записи, окно пути):
-        // он пишется в правило её списка, а «Сайт не открывается?» пишет правило имени.
-        var solution = list is null ? null : RouteSpecialPaths.SolutionFor(list, ZapretPaths.Discover()?.Root);
+        // Пин сервиса: у части маршрутов (окно пути) ищем по её списку, а в «Сайт не открывается?»
+        // (write == true, list == null) — по самому домену, чтобы Instagram/X/Discord/YouTube могли
+        // починиться связкой «пин сервиса + десинк», не уезжая сразу в VPN (18.12).
+        var zapretRoot = ZapretPaths.Discover()?.Root;
+        string? solutionList = list;
+        PinSolution? solution = list is null ? null : RouteSpecialPaths.SolutionFor(list, zapretRoot);
+        if (solution is null && list is null && recipes
+            && RouteSpecialPaths.SolutionForHost(host, zapretRoot) is { } hostSolution)
+        {
+            solutionList = hostSolution.List;
+            solution = hostSolution.Solution;
+        }
 
         var plan = RoutePlan.For(now, route, settings.NeedsDesync, settings.TunnelCarriesRoutes, cloudflare,
             servicePin: solution is not null, relay: settings.Mode != OperatingMode.ProxyStrict,
@@ -566,7 +577,8 @@ public static class SiteFixer
             {
                 case RouteTry.Dns:
                 {
-                    if (await TryDnsAsync(host, now, route, decision.Rule?.Recipe, settings, write, steps, debug, progress, cancellationToken) is { } dnsResult)
+                    if (await TryDnsAsync(host, now, route, decision.Rule?.Recipe, decision.Rule?.Dns,
+                        state, settings, write, recipes, steps, debug, progress, cancellationToken) is { } dnsResult)
                     {
                         bool unapplied = dnsResult.Applied is null && dnsResult.Found is null && dnsResult.Dns is { Length: > 0 };
                         bool hasMoreSteps = stepIndex + 1 < plannedSteps.Count;
@@ -651,12 +663,74 @@ public static class SiteFixer
 
                 case RouteTry.ServicePin when solution is not null:
                 {
-                    if (await TryServicePinAsync(host, solution, steps, progress, cancellationToken) is not { } at)
+                    if (await TryServicePinAsync(host, solution, route, decision.Rule?.Recipe, state, settings, recipes, steps, debug, progress, cancellationToken)
+                        is not { } at)
+                    {
                         break;
+                    }
 
-                    return new(host, steps, null, true,
-                        $"{at.Name} открывается на адресе самого сервиса {at.Address} (пин «{solution.Name}», десинк поверх).",
-                        Found: RoutingMode.Desync, Special: RouteSpecial.ServicePin, PinSource: solution.Id, DebugLines: DebugSnapshot());
+                    string? recipeId;
+                    string? recipeTitle;
+                    if (at.RecipeId is not null)
+                    {
+                        recipeId = at.RecipeId;
+                        recipeTitle = at.RecipeTitle;
+                    }
+                    else if (at.UsedPresetTrial)
+                    {
+                        recipeId = null;
+                        recipeTitle = null;
+                    }
+                    else if (route == RoutingMode.Desync
+                        && decision.Rule?.Recipe is { Length: > 0 } currentRecipe
+                        && !currentRecipe.Trim().Equals(RecipeCatalog.Pass, StringComparison.OrdinalIgnoreCase))
+                    {
+                        recipeId = currentRecipe.Trim();
+                        recipeTitle = RecipeCatalog.Find(recipeId)?.Title ?? recipeId;
+                    }
+                    else
+                    {
+                        recipeId = null;
+                        recipeTitle = null;
+                    }
+
+                    var desyncPart = recipeTitle is null ? "десинк поверх" : $"рецепт «{recipeTitle}»";
+
+                    if (!write || solutionList is null)
+                    {
+                        return new(host, steps, null, true,
+                            $"{at.Name} открывается на адресе самого сервиса {at.Address} (пин «{solution.Name}», {desyncPart}).",
+                            Recipe: recipeTitle,
+                            Found: RoutingMode.Desync,
+                            RecipeId: recipeId,
+                            Special: RouteSpecial.ServicePin,
+                            PinSource: solution.Id,
+                            DebugLines: DebugSnapshot());
+                    }
+
+                    var (pinFailed, removedShadow) = await SaveServicePinAsync(solutionList, host, solution, recipeId, cancellationToken);
+                    if (pinFailed is not null)
+                    {
+                        steps.Add(new("пин в hosts", false, pinFailed, RouteTry.ServicePin));
+                        break;
+                    }
+
+                    // Пин сервиса идёт с десинком — если имена лежали в живом щите, убираем их оттуда.
+                    bool unshieldedLive = !settings.NeedsDesync
+                        || await ShieldNamesLiveAsync(solution.Names, addToShield: false, cancellationToken);
+                    bool needsRestart = at.RecipeId is not null || at.UsedPresetTrial
+                        || route != RoutingMode.Desync || removedShadow || !unshieldedLive;
+                    var timing = needsRestart ? "заработает после перезапуска движков." : "действует уже сейчас.";
+
+                    return new(host, steps, RoutingMode.Desync, needsRestart,
+                        $"{at.Name} открывается на адресе самого сервиса {at.Address} (пин «{solution.Name}», {desyncPart}). "
+                        + $"Прибил адреса «{solution.Name}» в hosts и записал маршрут «пин сервиса» — {timing}",
+                        Recipe: recipeTitle,
+                        Found: RoutingMode.Desync,
+                        RecipeId: recipeId,
+                        Special: RouteSpecial.ServicePin,
+                        PinSource: solution.Id,
+                        DebugLines: DebugSnapshot());
                 }
 
                 case RouteTry.RelayPin:
@@ -742,6 +816,12 @@ public static class SiteFixer
     /// так что вероятные идут первыми.
     /// </remarks>
     public const int RecipeBudget = 8;
+
+    /// <summary>Максимум новых адресов от других DNS или пина сервиса, на которых пробуем связку с рецептами десинка.</summary>
+    private const int MaxComboCandidates = 2;
+
+    /// <summary>Сколько рецептов каталога пробовать на одном новом адресе (связка «другой DNS / пин + десинк»).</summary>
+    private const int ComboRecipeBudget = 4;
 
     /// <summary>Вердикт словами — с адресом, на котором он получен.</summary>
     /// <remarks>
@@ -982,9 +1062,15 @@ public static class SiteFixer
         IProgress<string>? progress,
         CancellationToken cancellationToken,
         bool aroundTunnel = false,
-        string? skipRecipe = null)
+        string? skipRecipe = null,
+        System.Net.IPAddress? targetIp = null,
+        string? targetLabel = null,
+        int budget = RecipeBudget)
     {
-        string label = step.Kind == RouteTry.Preset ? "десинк пресета" : "рецепты десинка";
+        string presetLabel = targetLabel is null ? "десинк пресета" : $"{targetLabel} + десинк пресета";
+        string label = step.Kind == RouteTry.Preset
+            ? presetLabel
+            : targetLabel is null ? "рецепты десинка" : $"{targetLabel} + рецепты десинка";
 
         if (WhyNoTrial(state, Environment.IsPrivilegedProcess) is { } why)
         {
@@ -1008,10 +1094,12 @@ public static class SiteFixer
 
         if (step.Kind == RouteTry.Preset)
         {
-            progress?.Report($"Пробую {host} с десинком пресета «{preset.Name}»…");
+            progress?.Report(targetLabel is null
+                ? $"Пробую {host} с десинком пресета «{preset.Name}»…"
+                : $"Пробую {host} через {targetLabel} с десинком пресета «{preset.Name}»…");
 
-            var outcome = await TrialAsync(paths, preset, null, host, cancellationToken, aroundTunnel);
-            steps.Add(new(label, outcome.Works, outcome.Detail, RouteTry.Preset));
+            var outcome = await TrialAsync(paths, preset, null, host, cancellationToken, aroundTunnel, targetIp);
+            steps.Add(new(presetLabel, outcome.Works, outcome.Detail, RouteTry.Preset));
 
             return outcome.Works ? (null, "десинк пресета", outcome.Detail) : null;
         }
@@ -1031,7 +1119,7 @@ public static class SiteFixer
             step.Recipes,
             skipRecipe,
             providers is null ? null : r => RecipeCatalog.Check(r, preset, providers).Runnable,
-            RecipeBudget);
+            budget);
 
         var presetZones = PresetZones.Build(preset, paths.Root);
         var ports = PresetPorts.ForDomains(presetZones, [bare]);
@@ -1041,7 +1129,9 @@ public static class SiteFixer
         foreach (var recipe in runnable)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            progress?.Report($"Пробую {host} с рецептом «{recipe.Title}» ({++tried} из {runnable.Count})…");
+            progress?.Report(targetLabel is null
+                ? $"Пробую {host} с рецептом «{recipe.Title}» ({++tried} из {runnable.Count})…"
+                : $"Пробую {host} через {targetLabel} с рецептом «{recipe.Title}» ({++tried} из {runnable.Count})…");
 
             var profile = new OwnDesyncProfile
             {
@@ -1051,8 +1141,9 @@ public static class SiteFixer
                 Ports = ports,
             };
 
-            var outcome = await TrialAsync(paths, preset, profile, host, cancellationToken, aroundTunnel);
-            steps.Add(new($"рецепт «{recipe.Title}»", outcome.Works, outcome.Detail, RouteTry.Recipes, recipe.Title));
+            var outcome = await TrialAsync(paths, preset, profile, host, cancellationToken, aroundTunnel, targetIp);
+            var stepPath = targetLabel is null ? $"рецепт «{recipe.Title}»" : $"{targetLabel} + рецепт «{recipe.Title}»";
+            steps.Add(new(stepPath, outcome.Works, outcome.Detail, RouteTry.Recipes, recipe.Title));
 
             if (outcome.Works)
                 return (recipe.Id, recipe.Title, outcome.Detail);
@@ -1072,7 +1163,8 @@ public static class SiteFixer
         OwnDesyncProfile? recipe,
         string host,
         CancellationToken cancellationToken,
-        bool aroundTunnel = false)
+        bool aroundTunnel = false,
+        System.Net.IPAddress? targetIp = null)
     {
         var bare = StripWww(host);
 
@@ -1089,9 +1181,11 @@ public static class SiteFixer
 
             await using (trial)
             {
-                var report = aroundTunnel
-                    ? await BlockCheck.ProbeAroundTunnelAsync(host, null, desync: false, cancellationToken)
-                    : await BlockCheck.TrialAsync(host, cancellationToken);
+                var report = targetIp is not null
+                    ? await BlockCheck.TrialAtAsync(host, targetIp, cancellationToken)
+                    : aroundTunnel
+                        ? await BlockCheck.ProbeAroundTunnelAsync(host, null, desync: false, cancellationToken)
+                        : await BlockCheck.TrialAsync(host, cancellationToken);
 
                 return (report.Opens, Said(report), false);
             }
@@ -1114,7 +1208,8 @@ public static class SiteFixer
     public static string ViaVpnSummary(string host, IReadOnlyList<SiteFixStep> steps)
     {
         var failed = steps.Where(s => !s.Works).Select(s => s.Path).ToList();
-        int recipes = steps.Count(s => s.Path.StartsWith("рецепт «", StringComparison.Ordinal));
+        int recipes = steps.Count(s => (s.Try == RouteTry.Recipes && s.Recipe is not null)
+            || s.Path.StartsWith("рецепт «", StringComparison.Ordinal));
 
         return $"{host} не открылся ({string.Join(", ", failed)}), а через VPN открывается. "
             + $"Записал маршрут «через VPN» для {RuleValue(host)} — заработает после перезапуска движков. "
@@ -1597,14 +1692,18 @@ public static class SiteFixer
     /// Пробует другие DNS-резолверы (встроенные роли direct/tunnel/router и чистые DoH без посредников):
     /// если новый IP проходит полную проверку <see cref="BlockCheck.CheckAtAsync"/>, применяет точечный <c>dns:</c>
     /// (или даёт честный совет, если точечный DNS в текущем режиме не действует).
+    /// Если новый IP отвечает по TCP, но рвётся по TLS / заморозке — пробует связку «другой DNS + десинк (пресет/рецепты)».
     /// </summary>
     private static async Task<SiteFixResult?> TryDnsAsync(
         string host,
         TargetReport now,
         RoutingMode route,
         string? existingRecipe,
+        string? currentRuleDns,
+        SupervisorState state,
         AppSettings settings,
         bool write,
+        bool recipes,
         StepLog steps,
         List<string> debug,
         IProgress<string>? progress,
@@ -1661,7 +1760,7 @@ public static class SiteFixer
             }
         }
 
-        var outcome = await DnsRouteProbe.ProbeAsync(host, now.Kind, dead, settings, route, routerIp, cancellationToken)
+        var outcome = await DnsRouteProbe.ProbeAsync(host, now.Kind, dead, settings, route, routerIp, cancellationToken, currentRuleDns)
             .ConfigureAwait(false);
 
         if (outcome.Details is { Count: > 0 })
@@ -1675,6 +1774,19 @@ public static class SiteFixer
                     ? $"опрошено {outcome.CandidatesQueried} — все дали те же адреса"
                     : $"проверено новых адресов: {outcome.NewAddressesTried} — ни один не открыл";
             steps.Add(new("другой DNS", false, reason, RouteTry.Dns));
+
+            // Новый адрес от другого DNS может требовать десинк (если маршрут был «напрямую»
+            // или пресет не пробивает новый узел CDN — пробуем пресет и верхние рецепты на этом IP).
+            if (outcome.DesyncCandidates is { Count: > 0 } candidates
+                && settings.NeedsDesync
+                && recipes
+                && CanApplyRouteDns(settings))
+            {
+                return await TryDnsWithDesyncAsync(
+                    host, candidates, route, existingRecipe, state, settings, write, steps, debug, progress, cancellationToken)
+                    .ConfigureAwait(false);
+            }
+
             return null;
         }
 
@@ -1712,6 +1824,110 @@ public static class SiteFixer
             RecipeId: keepRecipe,
             Dns: match.RuleDns,
             DnsLabel: match.Label);
+    }
+
+    /// <summary>
+    /// Пробует связку «другой DNS + десинк (пресет или верхние рецепты)» на TCP-живых новых адресах.
+    /// Перед запуском рецептов отсеивает адреса с блоком по IP (<see cref="BlockCheck.ClassifyTlsAtAsync"/>).
+    /// </summary>
+    private static async Task<SiteFixResult?> TryDnsWithDesyncAsync(
+        string host,
+        IReadOnlyList<DnsProbeMatch> candidates,
+        RoutingMode route,
+        string? existingRecipe,
+        SupervisorState state,
+        AppSettings settings,
+        bool write,
+        StepLog steps,
+        List<string> debug,
+        IProgress<string>? progress,
+        CancellationToken cancellationToken)
+    {
+        if (WhyNoTrial(state, Environment.IsPrivilegedProcess) is { } why)
+        {
+            debug.Add($"dns+десинк: {why}");
+            return null;
+        }
+
+        bool hasNonPassRecipe = !string.IsNullOrWhiteSpace(existingRecipe)
+            && !existingRecipe.Trim().Equals(RecipeCatalog.Pass, StringComparison.OrdinalIgnoreCase);
+
+        foreach (var cand in candidates.Take(MaxComboCandidates))
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (!System.Net.IPAddress.TryParse(cand.Address, out var ip))
+                continue;
+
+            var effectiveKind = cand.Report.Kind;
+            if (effectiveKind != BlockKind.Stall)
+            {
+                progress?.Report($"Проверяю, режут ли {cand.Address} ({cand.Label}) по адресу или по имени…");
+                var (tlsKind, tlsDetail) = await BlockCheck.ClassifyTlsAtAsync(ip, cancellationToken).ConfigureAwait(false);
+                debug.Add($"dns+десинк {cand.Label} ({cand.Address}): {tlsKind} — {tlsDetail}");
+
+                if (tlsKind is BlockKind.TlsByAddress or BlockKind.LongHello)
+                    continue;
+
+                effectiveKind = tlsKind;
+            }
+            else
+            {
+                debug.Add($"dns+десинк {cand.Label} ({cand.Address}): заморозка после TLS — пробую рецепты");
+            }
+
+            var targetLabel = $"DNS {cand.Label} ({cand.Address})";
+            (string? Id, string Title, string Detail)? found = null;
+
+            // Если маршрут был «напрямую» (или на десинке стоял чужой рецепт), сперва пробуем десинк пресета.
+            if (route != RoutingMode.Desync || hasNonPassRecipe)
+            {
+                var presetStep = new RoutePlanStep(RouteTry.Preset, [], "десинк пресета");
+                found = await TryDesyncAsync(host, presetStep, state, settings, steps, progress, cancellationToken,
+                    targetIp: ip, targetLabel: targetLabel).ConfigureAwait(false);
+            }
+
+            if (found is null)
+            {
+                var order = effectiveKind == BlockKind.TlsDpi
+                    ? RoutePlan.ClientHelloOrder
+                    : RoutePlan.WhiteNameOrder;
+                var recipesStep = new RoutePlanStep(RouteTry.Recipes, order, "рецепты десинка на адресе другого DNS");
+                var skipRecipe = route == RoutingMode.Desync ? existingRecipe : null;
+                found = await TryDesyncAsync(host, recipesStep, state, settings, steps, progress, cancellationToken,
+                    skipRecipe: skipRecipe, targetIp: ip, targetLabel: targetLabel, budget: ComboRecipeBudget).ConfigureAwait(false);
+            }
+
+            if (found is not { } ok)
+                continue;
+
+            var recipeTitle = ok.Id is null ? null : ok.Title;
+            var withWhat = ok.Id is null ? "десинком пресета" : $"рецептом «{ok.Title}»";
+
+            if (!write)
+            {
+                return new(host, steps, null, true,
+                    $"{host} открывается с DNS «{cand.Label}» ({cand.Address}) и {withWhat} ({ok.Detail}).",
+                    Recipe: recipeTitle,
+                    Found: RoutingMode.Desync,
+                    RecipeId: ok.Id,
+                    Dns: cand.RuleDns,
+                    DnsLabel: cand.Label);
+            }
+
+            Save(host, RoutingMode.Desync, ok.Id, dns: cand.RuleDns);
+
+            return new(host, steps, RoutingMode.Desync, true,
+                $"{host} открывается на адресе {cand.Address} от {cand.Label} с {withWhat} ({ok.Detail}). "
+                + $"Записал маршрут «десинк»{(ok.Id is null ? string.Empty : $" с рецептом «{ok.Title}»")} "
+                + $"и DNS «{cand.Label}» для {RuleValue(host)} — заработает после перезапуска движков.",
+                Recipe: recipeTitle,
+                Found: RoutingMode.Desync,
+                RecipeId: ok.Id,
+                Dns: cand.RuleDns,
+                DnsLabel: cand.Label);
+        }
+
+        return null;
     }
 
     private static string WhyNoRouteDns(AppSettings settings, string resolverLabel)
@@ -1841,29 +2057,42 @@ public static class SiteFixer
     }
 
     /// <summary>
-    /// Пробует пин сервиса: имя решения на его адресах, под рецептом своей секции.
+    /// Пробует пин сервиса: имя решения на его адресах — сперва под текущим десинком,
+    /// а если адрес отвечает по TCP, но рвётся по TLS / заморозке, пробует пресет и верхние рецепты на этом IP.
     /// </summary>
     /// <remarks>
     /// Через основной десинк (<see cref="BlockCheck.CheckAtAsync"/>) — так пин сервиса
     /// и пойдёт после записи: строка с пометкой десинка, рецепт секции по имени.
-    /// Имя — само проверяемое, если оно в решении, иначе первое имя решения:
+    /// Имя — само проверяемое (или его пара с/без www), если оно в решении, иначе первое имя решения:
     /// пример маршрута («media.discordapp.net») в решении бывает не всегда.
     /// Только IPv4: адреса IPv6 без IPv6 в сети не годятся, а проверять его
     /// наличие ради трёх проб — лишняя секунда.
     /// </remarks>
-    private static async Task<(string Name, string Address)?> TryServicePinAsync(
+    private static async Task<(string Name, string Address, string? RecipeId, string? RecipeTitle, bool UsedPresetTrial)?> TryServicePinAsync(
         string host,
         PinSolution solution,
+        RoutingMode route,
+        string? existingRecipe,
+        SupervisorState state,
+        AppSettings settings,
+        bool recipes,
         StepLog steps,
+        List<string> debug,
         IProgress<string>? progress,
         CancellationToken cancellationToken)
     {
         var entries = PinSolutions.Entries(solution, haveIpV6: false);
+        var bare = StripWww(host);
 
-        var name = entries.ContainsKey(host) ? host : entries.Keys.FirstOrDefault();
+        var name = entries.ContainsKey(host) ? host
+            : entries.ContainsKey("www." + bare) ? "www." + bare
+            : entries.ContainsKey(bare) ? bare
+            : entries.Keys.FirstOrDefault();
 
         if (name is null)
             return null;
+
+        var desyncCandidates = new List<(string Address, System.Net.IPAddress Ip, TargetReport Report)>();
 
         foreach (var address in entries[name].Take(3))
         {
@@ -1874,15 +2103,169 @@ public static class SiteFixer
             progress?.Report($"Пробую {name} на адресе самого сервиса {address}…");
 
             var report = await BlockCheck.CheckAtAsync(name, ip, cancellationToken);
-            bool works = report.Kind == BlockKind.None;
+            bool works = report.Opens;
 
             steps.Add(new($"пин сервиса {address}", works, Said(report), RouteTry.ServicePin));
 
             if (works)
-                return (name, address);
+                return (name, address, null, null, false);
+
+            if (DnsRouteProbe.CanTryDesyncOn(report))
+                desyncCandidates.Add((address, ip, report));
+        }
+
+        if (desyncCandidates.Count == 0 || !settings.NeedsDesync || !recipes)
+            return null;
+
+        if (WhyNoTrial(state, Environment.IsPrivilegedProcess) is { } why)
+        {
+            debug.Add($"пин сервиса + десинк: {why}");
+            return null;
+        }
+
+        bool hasNonPassRecipe = !string.IsNullOrWhiteSpace(existingRecipe)
+            && !existingRecipe.Trim().Equals(RecipeCatalog.Pass, StringComparison.OrdinalIgnoreCase);
+
+        foreach (var cand in desyncCandidates.OrderBy(c => c.Report.Kind == BlockKind.Stall ? 0 : 1).Take(MaxComboCandidates))
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+
+            var effectiveKind = cand.Report.Kind;
+            if (effectiveKind != BlockKind.Stall)
+            {
+                progress?.Report($"Проверяю, режут ли адрес пина {cand.Address} по IP или по имени…");
+                var (tlsKind, tlsDetail) = await BlockCheck.ClassifyTlsAtAsync(cand.Ip, cancellationToken).ConfigureAwait(false);
+                debug.Add($"пин сервиса {cand.Address}: {tlsKind} — {tlsDetail}");
+
+                if (tlsKind is BlockKind.TlsByAddress or BlockKind.LongHello)
+                    continue;
+
+                effectiveKind = tlsKind;
+            }
+            else
+            {
+                debug.Add($"пин сервиса {cand.Address}: заморозка после TLS — пробую рецепты");
+            }
+
+            var targetLabel = $"пин сервиса {cand.Address}";
+
+            if (route != RoutingMode.Desync || hasNonPassRecipe)
+            {
+                var presetStep = new RoutePlanStep(RouteTry.Preset, [], "десинк пресета");
+                if (await TryDesyncAsync(name, presetStep, state, settings, steps, progress, cancellationToken,
+                    targetIp: cand.Ip, targetLabel: targetLabel).ConfigureAwait(false) is not null)
+                {
+                    return (name, cand.Address, null, null, true);
+                }
+            }
+
+            var order = effectiveKind == BlockKind.TlsDpi
+                ? RoutePlan.ClientHelloOrder
+                : RoutePlan.WhiteNameOrder;
+            var recipesStep = new RoutePlanStep(RouteTry.Recipes, order, "рецепты десинка для пина сервиса");
+            var skipRecipe = route == RoutingMode.Desync ? existingRecipe : null;
+
+            if (await TryDesyncAsync(name, recipesStep, state, settings, steps, progress, cancellationToken,
+                skipRecipe: skipRecipe, targetIp: cand.Ip, targetLabel: targetLabel, budget: ComboRecipeBudget).ConfigureAwait(false)
+                is { } found)
+            {
+                return (name, cand.Address, found.Id, found.Id is null ? null : found.Title, false);
+            }
         }
 
         return null;
+    }
+
+    /// <summary>
+    /// Записывает пин сервиса в <c>rules.user.yaml</c> на список части и убирает перекрывающие
+    /// доменные правила того же сайта, чтобы они не заслонили новое правило списка.
+    /// </summary>
+    /// <returns>Было ли удалено перекрывающее доменное правило.</returns>
+    internal static bool ApplySaveServicePin(
+        UserRulesFile file,
+        string list,
+        string host,
+        string solutionId,
+        string? recipe = null,
+        string? before = null)
+    {
+        file.SetSpecial(MatchKind.HostList, list, RouteSpecial.ServicePin, recipe: recipe, pin: solutionId, before: before);
+
+        var bare = StripWww(host);
+        var shadows = file.Entries
+            .Where(e => e.Match == MatchKind.Domain
+                && (e.Matches(RuleValue(host)) || e.Matches(bare) || e.Matches("www." + bare)))
+            .Select(e => e.Value)
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToList();
+
+        foreach (var shadow in shadows)
+            file.Remove(MatchKind.Domain, shadow);
+
+        return shadows.Count > 0;
+    }
+
+    /// <summary>Ставит пин сервиса в hosts и записывает правило части; не вышло — почему.</summary>
+    private static async Task<(string? Error, bool RemovedShadow)> SaveServicePinAsync(
+        string list,
+        string host,
+        PinSolution solution,
+        string? recipe,
+        CancellationToken cancellationToken)
+    {
+        var entry = new UserRuleEntry
+        {
+            Match = MatchKind.HostList,
+            Value = list,
+            Mode = RoutingMode.Desync,
+            Recipe = recipe,
+            Special = RouteSpecial.ServicePin,
+            Pin = solution.Id,
+        };
+
+        try
+        {
+            bool haveIpV6 = await HostsEditor.HasIpV6Async(cancellationToken).ConfigureAwait(false);
+            var result = RoutePins.Apply(entry, haveIpV6);
+
+            if (result?.Reverted is { } reverted)
+                return ("hosts откатили сразу после записи: " + reverted, false);
+
+            HostsEditor.FlushDns();
+        }
+        catch (UnauthorizedAccessException)
+        {
+            return ("hosts не записался: нужны права администратора", false);
+        }
+        catch (IOException ex)
+        {
+            return ("hosts не записался: " + ex.Message, false);
+        }
+
+        var within = NetZapret.Core.Services.ServiceCatalog.All
+            .SelectMany(s => s.Parts)
+            .FirstOrDefault(p => string.Equals(p.List, list, StringComparison.OrdinalIgnoreCase))?.Within;
+
+        var file = UserRulesFile.Load();
+        var bare = StripWww(host);
+
+        foreach (var oldRelay in file.Entries.Where(e => e.Match == MatchKind.Domain
+            && e.Special == RouteSpecial.RelayPin
+            && (e.Matches(RuleValue(host)) || e.Matches(bare) || e.Matches("www." + bare))).ToList())
+        {
+            try
+            {
+                RoutePins.Remove(oldRelay);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+            }
+        }
+
+        bool removedShadow = ApplySaveServicePin(file, list, host, solution.Id, recipe, within);
+        file.Save();
+
+        return (null, removedShadow);
     }
 
     /// <summary>

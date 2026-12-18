@@ -47,6 +47,50 @@ public static class RouteSpecialPaths
         return homes.TryGetValue(Normalize(list), out var solution) ? solution : null;
     }
 
+    /// <summary>
+    /// Находит часть маршрута и пин сервиса, который прямо покрывает <paramref name="host"/>
+    /// (для автоподбора по одному домену в <see cref="SiteFixer.FixAsync"/>).
+    /// </summary>
+    /// <remarks>
+    /// Берутся только решения с <see cref="PinSolution.Desync"/> == <c>true</c> и без
+    /// <see cref="PinSolution.NeedsIpV6"/> (IPv4-проба): они прибиваются с пометкой десинка
+    /// и ведут часть через <see cref="RouteSpecial.ServicePin"/>.
+    /// </remarks>
+    public static (string List, PinSolution Solution)? SolutionForHost(
+        string host,
+        string? zapretRoot = null,
+        string? solutionsPath = null)
+    {
+        var clean = host.Trim().TrimEnd('.').ToLowerInvariant();
+        if (clean.Length == 0)
+            return null;
+
+        var bare = clean.StartsWith("www.", StringComparison.OrdinalIgnoreCase) && clean[4..].Contains('.')
+            ? clean[4..]
+            : clean;
+        var withWww = "www." + bare;
+
+        (string List, PinSolution Solution)? variantMatch = null;
+
+        foreach (var (partList, solution) in Homes(zapretRoot, solutionsPath))
+        {
+            if (!solution.Desync || solution.NeedsIpV6)
+                continue;
+
+            if (solution.Names.Any(n => string.Equals(n, clean, StringComparison.OrdinalIgnoreCase)))
+                return (partList, solution);
+
+            if (variantMatch is null
+                && solution.Names.Any(n => string.Equals(n, bare, StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(n, withWww, StringComparison.OrdinalIgnoreCase)))
+            {
+                variantMatch = (partList, solution);
+            }
+        }
+
+        return variantMatch;
+    }
+
     /// <summary>Решения без своей части — им место в настройках маршрутов.</summary>
     public static IReadOnlyList<PinSolution> Homeless(string? zapretRoot = null, string? solutionsPath = null)
     {

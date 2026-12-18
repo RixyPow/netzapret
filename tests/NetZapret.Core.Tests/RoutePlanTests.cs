@@ -315,4 +315,82 @@ public sealed class RoutePlanTests
         Assert.False(SiteFixer.CanApplyRouteDns(hybrid.With(new EngineChoice { Desync = true, Tunnel = false }) with { DnsEngineInDesync = false }));
         Assert.True(SiteFixer.CanApplyRouteDns(hybrid.With(new EngineChoice { Desync = true, Tunnel = false }) with { DnsEngineInDesync = true }));
     }
+
+    [Fact]
+    public void DnsRouteProbe_honors_current_rule_dns_and_resolves_every_curated_address()
+    {
+        // Каждый адрес в CuratedCleanAddresses должен соответствовать реальному чистому DoH-провайдеру в каталоге.
+        foreach (var addr in DnsRouteProbe.CuratedCleanAddresses)
+        {
+            Assert.Contains(DnsSurvey.All, p =>
+                p.Choosable
+                && p.Group is not (DnsGroup.Intermediary or DnsGroup.Encrypted or DnsGroup.Mod)
+                && string.Equals(p.TlsAddress, addr, StringComparison.OrdinalIgnoreCase)
+                && !string.IsNullOrWhiteSpace(p.TlsName)
+                && !string.IsNullOrWhiteSpace(p.DohPath));
+        }
+
+        var hybrid = new NetZapret.Core.AppSettings
+        {
+            PresetName = "Universal V14 Lite",
+            SubscriptionUrl = "https://panel.example/sub",
+            DirectDnsServer = "8.8.4.4",
+            TunnelDnsServer = "8.8.4.4",
+        }.With(new EngineChoice { Desync = true, Tunnel = true }).WithDnsMode(NetZapret.Core.DnsMode.Split);
+
+        // Правило с dns: tunnel — не повторяем tunnel, а ставим настроенный direct первым (плюс чистые DoH вроде ControlD).
+        var (fromTunnel, _) = DnsRouteProbe.BuildCandidates(
+            hybrid, RoutingMode.Desync, BlockKind.TlsByAddress, currentRuleDns: NetZapret.Core.DnsProfiles.Tunnel);
+        Assert.DoesNotContain(fromTunnel, c => c.RuleDns == NetZapret.Core.DnsProfiles.Tunnel);
+        Assert.Equal(NetZapret.Core.DnsProfiles.Direct, fromTunnel[0].RuleDns);
+        Assert.False(fromTunnel[0].ViaTunnel);
+        Assert.Equal("8.8.4.4", fromTunnel[0].DohAddress);
+        Assert.Contains(fromTunnel, c => c.RuleDns == "direct:76.76.2.0");
+
+        // Правило с dns: direct:1.1.1.1 — пропускаем 1.1.1.1, но включаем встроенные direct (8.8.4.4) и tunnel.
+        var (fromCustom, _) = DnsRouteProbe.BuildCandidates(
+            hybrid, RoutingMode.Desync, BlockKind.TlsByAddress, currentRuleDns: "direct:1.1.1.1");
+        Assert.DoesNotContain(fromCustom, c => c.RuleDns == "direct:1.1.1.1");
+        Assert.Contains(fromCustom, c => c.RuleDns == NetZapret.Core.DnsProfiles.Direct && c.DohAddress == "8.8.4.4");
+        Assert.Contains(fromCustom, c => c.RuleDns == NetZapret.Core.DnsProfiles.Tunnel && c.ViaTunnel);
+
+        // При IgnoreRouteDns == true точечный dns: tunnel не действует, поэтому активным считается direct и в кандидатах есть tunnel.
+        var (ignored, _) = DnsRouteProbe.BuildCandidates(
+            hybrid with { IgnoreRouteDns = true }, RoutingMode.Desync, BlockKind.TlsByAddress,
+            currentRuleDns: NetZapret.Core.DnsProfiles.Tunnel);
+        Assert.Contains(ignored, c => c.RuleDns == NetZapret.Core.DnsProfiles.Tunnel);
+        Assert.DoesNotContain(ignored, c => c.RuleDns == NetZapret.Core.DnsProfiles.Direct);
+    }
+
+    [Theory]
+    [InlineData(BlockKind.TlsDpi, true, false, true)]
+    [InlineData(BlockKind.Stall, true, false, true)]
+    [InlineData(BlockKind.TlsWhiteOnly, true, false, true)]
+    [InlineData(BlockKind.TlsDpi, false, false, false)]
+    [InlineData(BlockKind.TlsByAddress, true, false, false)]
+    [InlineData(BlockKind.Full, false, false, false)]
+    [InlineData(BlockKind.HttpsPort, false, false, false)]
+    [InlineData(BlockKind.GeoBlock, true, false, false)]
+    [InlineData(BlockKind.Forbidden, true, false, false)]
+    [InlineData(BlockKind.LongHello, true, false, false)]
+    [InlineData(BlockKind.None, true, true, false)]
+    [InlineData(BlockKind.None, true, false, false)]
+    public void DnsRouteProbe_CanTryDesyncOn_selects_only_tcp_alive_tls_or_stall_blocks(
+        BlockKind kind,
+        bool tcpOk,
+        bool botWall,
+        bool expected)
+    {
+        var report = new TargetReport
+        {
+            Host = "instagram.com",
+            Tcp = new() { Ok = tcpOk },
+            Tls = new() { Ok = kind is BlockKind.Stall or BlockKind.None or BlockKind.GeoBlock or BlockKind.Forbidden },
+            Http = new() { Ok = false },
+            Data = new() { Ok = kind is BlockKind.None, BotWall = botWall },
+            Kind = kind,
+        };
+
+        Assert.Equal(expected, DnsRouteProbe.CanTryDesyncOn(report));
+    }
 }

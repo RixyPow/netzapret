@@ -131,4 +131,68 @@ public sealed class SiteFixerTests
         SiteFixer.ApplySave(file, "example.com", RoutingMode.Proxy);
         Assert.Null(Assert.Single(file.Entries).Dns);
     }
+
+    [Fact]
+    public void SolutionForHost_matches_desync_ipv4_service_pins_and_skips_unrelated_or_ipv6_only()
+    {
+        DirectoryInfo? root = null;
+        string? solutionsPath = null;
+
+        for (var d = new DirectoryInfo(AppContext.BaseDirectory); d is not null; d = d.Parent)
+        {
+            var candidate = Path.Combine(d.FullName, "config", "pin-solutions.yaml");
+            if (File.Exists(candidate))
+            {
+                root = d;
+                solutionsPath = candidate;
+                break;
+            }
+        }
+
+        Assert.NotNull(root);
+        Assert.NotNull(solutionsPath);
+
+        var ig = RouteSpecialPaths.SolutionForHost("instagram.com", root!.FullName, solutionsPath);
+        Assert.NotNull(ig);
+        Assert.Equal("config/lists/instagram.txt", ig!.Value.List);
+        Assert.Equal("instagram", ig.Value.Solution.Id);
+
+        var igWww = RouteSpecialPaths.SolutionForHost("www.instagram.com", root.FullName, solutionsPath);
+        Assert.NotNull(igWww);
+        Assert.Equal("instagram", igWww!.Value.Solution.Id);
+
+        // Вариант без www находит решение с www.youtube.com.
+        var yt = RouteSpecialPaths.SolutionForHost("youtube.com", root.FullName, solutionsPath);
+        Assert.NotNull(yt);
+        Assert.Equal("config/lists/youtube.txt", yt!.Value.List);
+        Assert.Equal("youtube", yt.Value.Solution.Id);
+
+        // Имя, которого нет в pin-solutions (или только IPv6 / desync: false), не подставляется ложно.
+        Assert.Null(RouteSpecialPaths.SolutionForHost("facebook.com", root.FullName, solutionsPath));
+        Assert.Null(RouteSpecialPaths.SolutionForHost("whatsapp.com", root.FullName, solutionsPath));
+        Assert.Null(RouteSpecialPaths.SolutionForHost("tr.rbxcdn.com", root.FullName, solutionsPath));
+        Assert.Null(RouteSpecialPaths.SolutionForHost("example.com", root.FullName, solutionsPath));
+    }
+
+    [Fact]
+    public void ApplySaveServicePin_writes_hostlist_special_and_removes_shadowing_domain_rules()
+    {
+        var file = UserRulesFile.Load(Path.Combine(Path.GetTempPath(), $"nz-servicepin-test-{Guid.NewGuid():N}.yaml"));
+        file.Set(MatchKind.Domain, "*.instagram.com", RoutingMode.Desync, recipe: "multidisorder", dns: "tunnel");
+        file.Set(MatchKind.Domain, "*.unrelated.com", RoutingMode.Direct);
+
+        bool removedShadow = SiteFixer.ApplySaveServicePin(
+            file, "config/lists/instagram.txt", "instagram.com", "instagram", recipe: "seqovl-4pda");
+
+        Assert.True(removedShadow);
+        Assert.DoesNotContain(file.Entries, e => e.Match == MatchKind.Domain && e.Value == "*.instagram.com");
+        Assert.Contains(file.Entries, e => e.Match == MatchKind.Domain && e.Value == "*.unrelated.com");
+
+        var pinRule = Assert.Single(file.Entries, e => e.Match == MatchKind.HostList);
+        Assert.Equal("config/lists/instagram.txt", pinRule.Value);
+        Assert.Equal(RoutingMode.Desync, pinRule.Mode);
+        Assert.Equal(RouteSpecial.ServicePin, pinRule.Special);
+        Assert.Equal("instagram", pinRule.Pin);
+        Assert.Equal("seqovl-4pda", pinRule.Recipe);
+    }
 }

@@ -927,8 +927,15 @@ public partial class PathWindow : Window
         if (result.Special == RouteSpecial.ServicePin && _specials.Solution is not null)
         {
             Picked = PathPick.ServicePin;
-            Fix.Outcome(FixProgress.Glyphs.Ok, "Accent", "Открывается с пином сервиса", apply);
+            FoundRecipe = result.RecipeId;
+            if (result.Recipe is { } pinRecipe)
+                _desyncNote = $"рецепт «{pinRecipe}» — подобран автоподбором";
+
+            Fix.Outcome(FixProgress.Glyphs.Ok, "Accent",
+                result.Recipe is { } r ? $"Открывается с пином сервиса и рецептом «{r}»" : "Открывается с пином сервиса",
+                apply);
             Rebuild();
+            KeepOnScreen();
             return;
         }
 
@@ -946,18 +953,34 @@ public partial class PathWindow : Window
         {
             if (result.Found is { } dnsRoute && DnsRuleRow.Visibility == Visibility.Visible)
             {
+                bool withDesync = dnsRoute == RoutingMode.Desync
+                    && result.Steps.Any(s => s.Works && s.Try is RouteTry.Preset or RouteTry.Recipes);
+
                 Picked = dnsRoute switch
                 {
                     RoutingMode.Proxy => PathPick.Proxy,
                     RoutingMode.Desync => PathPick.Desync,
                     _ => PathPick.Direct,
                 };
-                if (dnsRoute == RoutingMode.Desync && result.RecipeId is not null)
-                    FoundRecipe = result.RecipeId;
+                if (dnsRoute == RoutingMode.Desync)
+                {
+                    if (result.RecipeId is not null)
+                        FoundRecipe = result.RecipeId;
+
+                    if (withDesync)
+                    {
+                        _desyncNote = result.Recipe is { } title
+                            ? $"рецепт «{title}» — подобран автоподбором"
+                            : "десинк пресета — подобран автоподбором";
+                    }
+                }
 
                 ApplyPickedDns(pickedDns);
-                Fix.Outcome(FixProgress.Glyphs.Ok, "Accent",
-                    $"Открывается с DNS «{result.DnsLabel ?? pickedDns}»", apply);
+                var head = withDesync
+                    ? $"Открывается с DNS «{result.DnsLabel ?? pickedDns}» + десинк"
+                        + (result.Recipe is { } r ? $" («{r}»)" : string.Empty)
+                    : $"Открывается с DNS «{result.DnsLabel ?? pickedDns}»";
+                Fix.Outcome(FixProgress.Glyphs.Ok, "Accent", head, apply);
                 Rebuild();
                 KeepOnScreen();
                 return;

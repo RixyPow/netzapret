@@ -472,6 +472,110 @@ public sealed class RouteAddWindowTests
     }
 
     [Fact]
+    public void SiteFix_and_PathWindow_render_combo_dns_desync_and_service_pin_with_recipe()
+    {
+        var dnsDesyncSteps = new[]
+        {
+            new SiteFixStep("другой DNS", false, "проверено новых адресов: 1 — ни один не открыл", RouteTry.Dns),
+            new SiteFixStep("DNS прямой DNS (Google · 8.8.4.4) (57.144.34.34) + рецепт «Наложение 4pda»", true, "ответ 301", RouteTry.Recipes, "Наложение 4pda"),
+        };
+
+        var dnsCombo = new SiteFixResult(
+            Host: "instagram.com",
+            Steps: dnsDesyncSteps,
+            Applied: RoutingMode.Desync,
+            NeedsRestart: true,
+            Summary: "Открывается с DNS и рецептом.",
+            Recipe: "Наложение 4pda",
+            Found: RoutingMode.Desync,
+            RecipeId: "seqovl-4pda",
+            Dns: "direct",
+            DnsLabel: "прямой DNS (Google · 8.8.4.4)");
+
+        Assert.Equal("DNS «прямой DNS (Google · 8.8.4.4)» + десинк (Наложение 4pda) для instagram.com", SiteFix.OfferMessage(dnsCombo));
+
+        var servicePinWithRecipe = new SiteFixResult(
+            Host: "instagram.com",
+            Steps: [new SiteFixStep("пин сервиса 163.70.151.174 + рецепт «Наложение 4pda»", true, "ответ 301", RouteTry.Recipes, "Наложение 4pda")],
+            Applied: RoutingMode.Desync,
+            NeedsRestart: true,
+            Summary: "Открывается с пином сервиса.",
+            Recipe: "Наложение 4pda",
+            Found: RoutingMode.Desync,
+            RecipeId: "seqovl-4pda",
+            Special: RouteSpecial.ServicePin,
+            PinSource: "instagram");
+
+        Assert.Equal("Пин сервиса + десинк (Наложение 4pda) для instagram.com", SiteFix.OfferMessage(servicePinWithRecipe));
+
+        var servicePinPreset = servicePinWithRecipe with { Recipe = null, RecipeId = null, NeedsRestart = false };
+        Assert.Equal("Пин сервиса для instagram.com", SiteFix.OfferMessage(servicePinPreset));
+
+        Sta.Run(() =>
+        {
+            var fix = new FixProgress();
+            var head = (TextBlock)fix.FindName("PlateHead");
+            var note = (TextBlock)fix.FindName("PlateNote");
+
+            SiteFix.Show(dnsCombo, fix);
+            Assert.Contains("DNS «прямой DNS (Google · 8.8.4.4)» + десинк («Наложение 4pda»)", head.Text);
+            Assert.DoesNotContain("без смены пути", note.Text);
+
+            SiteFix.Show(servicePinWithRecipe, fix);
+            Assert.Contains("Записан пин сервиса для instagram.com (рецепт «Наложение 4pda»)", head.Text);
+            Assert.Contains("после перезапуска движков", note.Text);
+
+            SiteFix.Show(servicePinPreset, fix);
+            Assert.Contains("Записан пин сервиса для instagram.com", head.Text);
+            Assert.Contains("Действует уже сейчас", note.Text);
+
+            var settings = new AppSettings
+            {
+                PresetName = "Universal V14 Lite",
+                SubscriptionUrl = "https://panel.example/sub",
+                DirectDnsServer = "8.8.4.4",
+                TunnelDnsServer = "8.8.4.4",
+            }.With(new EngineChoice { Desync = true, Tunnel = true }).WithDnsMode(DnsMode.Split);
+
+            var solution = new PinSolution
+            {
+                Id = "instagram",
+                Name = "Instagram",
+                Desync = true,
+                Pins = [new PinSolutionGroup(["163.70.151.174"], ["instagram.com", "www.instagram.com"])],
+            };
+
+            var window = new PathWindow(
+                title: "Instagram",
+                current: PathPick.Proxy,
+                pool: null,
+                defaultLabel: null,
+                canRecipe: true,
+                desyncNote: string.Empty,
+                pools: null,
+                specials: new PathSpecials { Solution = solution },
+                dns: "tunnel",
+                dnsSettings: settings,
+                defaultRouteMode: RoutingMode.Desync);
+
+            window.ShowPick(dnsCombo with { Applied = null });
+            Assert.Equal(PathPick.Desync, window.Picked);
+            Assert.Equal("direct", window.SelectedDns);
+            Assert.Equal("seqovl-4pda", window.FoundRecipe);
+            var winFix = (FixProgress)window.FindName("Fix");
+            var winHead = (TextBlock)winFix.FindName("PlateHead");
+            Assert.Contains("DNS «прямой DNS (Google · 8.8.4.4)» + десинк («Наложение 4pda»)", winHead.Text);
+
+            window.ShowPick(servicePinWithRecipe with { Applied = null });
+            Assert.Equal(PathPick.ServicePin, window.Picked);
+            Assert.Equal("seqovl-4pda", window.FoundRecipe);
+            Assert.Contains("пином сервиса и рецептом «Наложение 4pda»", winHead.Text);
+
+            window.Close();
+        });
+    }
+
+    [Fact]
     public void CheckView_ApplyFixOutcome_updates_stale_row_to_open_and_preserves_fix_details()
     {
         Sta.Run(() =>

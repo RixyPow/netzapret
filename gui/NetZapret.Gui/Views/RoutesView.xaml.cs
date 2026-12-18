@@ -3328,9 +3328,14 @@ public partial class RoutesView : UserControl
                 ? chosen.Hosts.ToDictionary(p => p.Key, p => (IReadOnlyList<string>)[p.Value], StringComparer.OrdinalIgnoreCase)
                 : null;
 
-            // Рецепт десинка остаётся: у пина сервиса им и чинятся имена.
-            var recipe = RouteSpecials.ModeOf(special) == RoutingMode.Desync && old is { Off: false, Mode: RoutingMode.Desync }
-                ? old.Recipe
+            // Рецепт десинка: если автоподбор нашёл рецепт для пина сервиса — пишем его,
+            // иначе сохраняем прежний не-pass рецепт маршрута.
+            var recipe = RouteSpecials.ModeOf(special) == RoutingMode.Desync
+                ? window.FoundRecipe
+                    ?? (old is { Off: false, Mode: RoutingMode.Desync }
+                        && !string.Equals(old.Recipe?.Trim(), RecipeCatalog.Pass, StringComparison.OrdinalIgnoreCase)
+                        ? old.Recipe
+                        : null)
                 : null;
 
             var entry = new UserRuleEntry
