@@ -21,6 +21,7 @@ public sealed class SecurityHardeningTests
     [InlineData("--chdir=C:/Windows")]
     [InlineData("--interpreter")]
     [InlineData("--lua-mods=1")]
+    [InlineData("--lua-desync=orchestra:key=tls:db=C:/tmp/a.db")]
     [InlineData("@evil.txt")]
     [InlineData("$evil.txt")]
     [InlineData("--lua-init=os.execute('calc')")]

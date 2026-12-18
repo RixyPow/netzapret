@@ -312,6 +312,19 @@ public static class ModDiscovery
                         return "--lua-init";
                     }
 
+                    // Встроенный оркестратор winws2 (с v1.0.9-native-1+) открывает произвольные
+                    // файлы db=/events= и выставляет low integrity label на их папку до win_sandbox().
+                    if (string.Equals(key, "--lua-desync", StringComparison.OrdinalIgnoreCase)
+                        && parts.Length >= 2)
+                    {
+                        var fn = parts[1].Trim().Trim('"');
+                        if (string.Equals(fn, "orchestra", StringComparison.OrdinalIgnoreCase)
+                            || fn.StartsWith("orchestra:", StringComparison.OrdinalIgnoreCase))
+                        {
+                            return "--lua-desync=orchestra";
+                        }
+                    }
+
                     foreach (var forbidden in DangerousWinwsFlags)
                     {
                         if (string.Equals(key, forbidden, StringComparison.OrdinalIgnoreCase))

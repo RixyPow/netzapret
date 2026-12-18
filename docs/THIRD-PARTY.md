@@ -111,9 +111,10 @@ GPLv3 прямо оговаривает такой случай: объедин�
 
 `engines/zapret/exe/winws2.exe` — с 07.10 родная сборка под Windows от loop-uh
 (автора Zapret GUI): [zapret2-fork](https://git.zapret.moe/zapretdiscordyoutube/zapret2-fork),
-с 17.12 — выпуск `v1.0.9-136-g6f1382e-native`
-(SHA-256 `8cb19c9d6e53a61a4c3cf7fdd6fcdce0a4025b550c1e38ba0f5698735a69b990`,
-сверен с описанием выпуска), в 1.11.2 (а также ранее в 1.7.0–1.7.2) —
+с 18.12 — выпуск `v1.0.9-136-g6f1382e-native-32-g72db64d-native`
+(SHA-256 `10ea8b2e1defb709f921ede1ab7437fabb77145b6adb87b96315ea287faf6fcf`,
+сверен с описанием выпуска; 17.12 стоял `v1.0.9-136-g6f1382e-native`
+`8cb19c9d…a69b990`), в 1.11.2 (а также ранее в 1.7.0–1.7.2) —
 `v1.0.8-103-g63c6fe1-native` (`0f574974…6c152a3e`, временный откат с
 `v1.0.8-128-g43b95e9-native`, стоявшего в 1.8.0–1.11.1), в 1.6.5–1.6.7 — `v1.0.7-34-gfd8ae05-native-3-g0de505f-native-113-gbb02010-native`
 (`d3f878ee…53a1c1f`), в 1.6.4 — `…-native-101-g928984d-native` (`90cfe5f8…b92a63ba`),
@@ -338,9 +339,9 @@ Flowseal** — обе строки стоят в его
 Раздел «Шифрованные» вкладки DNS (с 04.11) — DNSCrypt, анонимный DNSCrypt и ODoH —
 держит **dnscrypt-proxy**, автор — **Frank Denis**:
 [github.com/DNSCrypt/dnscrypt-proxy](https://github.com/DNSCrypt/dnscrypt-proxy).
-Едет как есть, исполняемым файлом выпуска 2.1.21 (`engines/dnscrypt/dnscrypt-proxy.exe`,
-архив `dnscrypt-proxy-win64-2.1.21.zip` сверен с `digest` выпуска на GitHub:
-`d4eaf32b…132ee033`; в 1.4.0–1.6.4 стоял 2.1.20); запускает его наш надзор, конфиг собирает программа.
+Едет как есть, исполняемым файлом выпуска 2.1.22 (`engines/dnscrypt/dnscrypt-proxy.exe`,
+архив `dnscrypt-proxy-win64-2.1.22.zip` сверен с `digest` выпуска на GitHub:
+`6b2146a4…013878`; в 1.6.5–1.11.2 стоял 2.1.21, в 1.4.0–1.6.4 — 2.1.20); запускает его наш надзор, конфиг собирает программа.
 Рядом — снимок списков серверов и релеев проекта
 [DNSCrypt/dnscrypt-resolvers](https://github.com/DNSCrypt/dnscrypt-resolvers)
 (`v3`, с подписями minisign, обновлён 17.12): прокси стартует с них и обновляет сам. Файла лицензии

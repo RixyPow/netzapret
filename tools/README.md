@@ -36,9 +36,10 @@
 
 dnscrypt-proxy с 04.11 — [DNSCrypt/dnscrypt-proxy](https://github.com/DNSCrypt/dnscrypt-proxy/releases),
 ISC. Из `dnscrypt-proxy-win64-<версия>.zip` в `tools\dnscrypt-proxy-<версия>\` —
-только `dnscrypt-proxy.exe` и `LICENSE`; сейчас — 2.1.21 (25.11, архив сверен
-с `digest` выпуска: `d4eaf32b…132ee033`, сам exe — `ab2f8cef…8123166e`; прежний
-2.1.20 — `9e498cb9…c489abc3`, лежит в своей папке как `dnscrypt-proxy-2.1.20.exe.bak`).
+только `dnscrypt-proxy.exe` и `LICENSE`; сейчас — 2.1.22 (18.12, архив сверен
+с `digest` выпуска: `6b2146a4…013878`, сам exe — `54e137c6…0ca131e`; прежний
+2.1.21 — `d4eaf32b…132ee033`, exe `ab2f8cef…8123166e`, лежит в своей папке как
+`dnscrypt-proxy-2.1.21.exe.bak`; до того 2.1.20 — `9e498cb9…c489abc3`).
 `dnscrypt-proxy.exe` под `tools\` должен быть один. Списки серверов к нему — в
 `config\dnscrypt\`, без перевода концов строк (`.gitattributes`): их подпись
 проверяется побайтно.
@@ -264,6 +265,19 @@ bol-van `v1.0.8` (25.11) уже входит сюда. Правки движка
 `@файл`, пустой файл, пробелы в имени, отказ при `--ctrack-disable=1`),
 `--interpreter` (`posix.glob`, `linenoise`) и `wssize_fixer` в новом
 `zapret-antidpi.lua`. Вживую на пакетах и `WinDivert SOCKET` не проверено.
+
+С 18.12 — `v1.0.9-136-g6f1382e-native-32-g72db64d-native` (SHA-256
+`10ea8b2e1defb709f921ede1ab7437fabb77145b6adb87b96315ea287faf6fcf`, сверен
+с описанием выпуска 18.12 на зеркале `git2.zapret.moe`), в
+`tools\zapret2-native-v1.0.9-136-g6f1382e-native-32-g72db64d\`; прежний
+`-136-g6f1382e` — в своей папке как `winws2-native.exe.bak`. Внутри сверх
+`-136`: `app_cleanup()` при выходе из `nfq_main()` (`0a4e398`), подтяжки
+`upstream/master` bol-van и встроенный в нативную прослойку оркестратор
+(`--lua-desync=orchestra`, SQLite; запрещён в пресетах модов через
+`ModDiscovery.FindDangerousWinwsFlag`). Сверка 18.12 против `-136` на 42
+прогонах (все 21 пресетов с `WinwsOptimizer` и без): код 0 везде,
+`lua_compat_ver 6`, справка, вывод `--dry-run --debug=1` построчно и фильтр
+`--wf-save` (5 228–5 630 Б) совпали. Вживую на пакетах не проверено.
 
 `winws2.exe` под `tools\` должен быть один: сборка берёт последний найденный.
 Прежний, `binaries\windows-x86_64\winws2.exe` из выпуска
