@@ -260,6 +260,15 @@ public static class DnsRouteProbe
         if (settings.UseRouterDns)
             return (settings.RouterDnsAddress, false, DnsProfiles.Router);
 
+        // В «Десинке» без DNS-движка (и под локальным DNSCrypt / loopback-модом)
+        // sing-box не перехватывает DNS, поэтому прямой DoH из настроек не является активным.
+        if ((!settings.NeedsProxy && !settings.NeedsDnsEngine)
+            || settings.DnsCryptActive is not null
+            || settings.ModDnsActive is { IsLoopback: true })
+        {
+            return (null, false, null);
+        }
+
         bool routeDnsActive = (settings.NeedsProxy || settings.NeedsDnsEngine)
             && !settings.IgnoreRouteDns
             && settings.DnsCryptActive is null
@@ -365,27 +374,34 @@ public static class DnsRouteProbe
             .ConfigureAwait(false);
 
         int checksThisWave = 0;
+        const int MaxChecksPerCandidate = 2;
+
+        // Готовим отфильтрованный список новых IPv4 по каждому кандидату и опрашиваем их по кругу
+        // (сначала 1-й новый IP каждого резолвера, затем 2-й), чтобы один резолвер с 4 мёртвыми
+        // адресами не съел весь лимит волны и не оставил остальные резолверы без единой пробы.
+        var notesByCandidate = new List<string>[candidates.Count];
+        var pendingIps = new List<(string Addr, IPAddress Ip)>[candidates.Count];
+        var checksPerCandidate = new int[candidates.Count];
+        int maxDepth = 0;
 
         for (int i = 0; i < candidates.Count; i++)
         {
+            notesByCandidate[i] = [];
+            pendingIps[i] = [];
             var candidate = candidates[i];
             var ips = answers[i];
+
             if (ips.Count == 0)
             {
                 details.Add($"dns-проба (волна {wave}) {candidate.Label} [{candidate.RuleDns}]: нет ответа / пусто");
                 continue;
             }
 
-            var notes = new List<string>();
-            DnsProbeMatch? matched = null;
-
             foreach (var addr in ips)
             {
-                cancellationToken.ThrowIfCancellationRequested();
-
                 if (dead.Contains(addr))
                 {
-                    notes.Add($"{addr} (как прежде)");
+                    notesByCandidate[i].Add($"{addr} (как прежде)");
                     continue;
                 }
 
@@ -394,42 +410,70 @@ public static class DnsRouteProbe
 
                 if (TunnelHealth.IsFakeIp(ip))
                 {
-                    notes.Add($"{addr} (fakeip)");
+                    notesByCandidate[i].Add($"{addr} (fakeip)");
                     continue;
                 }
 
                 if (DnsSpoof.IsSinkhole(ip))
                 {
-                    notes.Add($"{addr} (заглушка)");
+                    notesByCandidate[i].Add($"{addr} (заглушка)");
                     continue;
                 }
 
                 // Частные адреса (192.168.x.x / 10.x.x.x) имеют смысл только от локального роутера.
                 if (!candidate.IsRouter && DnsSpoof.IsPrivate(ip))
                 {
-                    notes.Add($"{addr} (частный IP)");
+                    notesByCandidate[i].Add($"{addr} (частный IP)");
                     continue;
                 }
 
+                pendingIps[i].Add((addr, ip));
+            }
+
+            if (pendingIps[i].Count > maxDepth)
+                maxDepth = pendingIps[i].Count;
+        }
+
+        DnsProbeMatch? matched = null;
+
+        for (int depth = 0; depth < maxDepth && matched is null; depth++)
+        {
+            for (int i = 0; i < candidates.Count; i++)
+            {
+                if (depth >= pendingIps[i].Count)
+                    continue;
+
+                cancellationToken.ThrowIfCancellationRequested();
+
+                var candidate = candidates[i];
+                var (addr, ip) = pendingIps[i][depth];
+
                 if (!checkedIps.TryGetValue(addr, out var report))
                 {
+                    if (checksPerCandidate[i] >= MaxChecksPerCandidate)
+                    {
+                        notesByCandidate[i].Add($"{addr} (лимит резолвера)");
+                        continue;
+                    }
+
                     if (checksThisWave >= MaxIpChecksPerWave)
                     {
-                        notes.Add($"{addr} (лимит волны)");
+                        notesByCandidate[i].Add($"{addr} (лимит волны)");
                         continue;
                     }
 
                     checksThisWave++;
+                    checksPerCandidate[i]++;
                     report = await BlockCheck.CheckAtAsync(host, ip, cancellationToken).ConfigureAwait(false);
                     checkedIps[addr] = report;
                 }
 
-                bool ok = report.Kind == BlockKind.None && !report.BehindBotWall;
-                notes.Add(ok
+                bool ok = report.Kind == BlockKind.None && !report.BehindBotWall && !report.Spoof.Spoofed;
+                notesByCandidate[i].Add(ok
                     ? $"{addr} (ОТКРЫЛ: {report.Describe()})"
                     : $"{addr} ({report.Kind}: {report.Describe()})");
 
-                // Засчитываем только чистое открытие: без 403/гео-отказа, без заморозки и без стены робота.
+                // Засчитываем только чистое открытие: без 403/гео-отказа, подмены сертификата, заморозки и стены робота.
                 if (ok)
                 {
                     matched = new DnsProbeMatch(candidate.RuleDns, candidate.Label, addr, report);
@@ -439,13 +483,18 @@ public static class DnsRouteProbe
                 if (CanTryDesyncOn(report) && desyncIps.Add(addr))
                     desyncCandidates.Add(new DnsProbeMatch(candidate.RuleDns, candidate.Label, addr, report));
             }
-
-            details.Add($"dns-проба (волна {wave}) {candidate.Label} [{candidate.RuleDns}] → {string.Join(", ", notes.Take(4))}");
-            if (matched is not null)
-                return matched;
         }
 
-        return null;
+        for (int i = 0; i < candidates.Count; i++)
+        {
+            if (answers[i].Count == 0)
+                continue;
+
+            var candidate = candidates[i];
+            details.Add($"dns-проба (волна {wave}) {candidate.Label} [{candidate.RuleDns}] → {string.Join(", ", notesByCandidate[i].Take(4))}");
+        }
+
+        return matched;
     }
 
     private static async Task<IReadOnlyList<string>> QueryCandidateAsync(
@@ -520,7 +569,8 @@ public static class DnsRouteProbe
 
     private static bool IsCleanDirectDoH(DnsProvider p) =>
         p.Choosable
-        && p.Group is not (DnsGroup.Intermediary or DnsGroup.Encrypted or DnsGroup.Mod)
+        && !p.Intermediary
+        && p.Group is not (DnsGroup.Intermediary or DnsGroup.Encrypted or DnsGroup.Mod or DnsGroup.Filtering)
         && !string.IsNullOrWhiteSpace(p.TlsAddress)
         && !string.IsNullOrWhiteSpace(p.TlsName)
         && !string.IsNullOrWhiteSpace(p.DohPath);

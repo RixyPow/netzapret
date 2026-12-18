@@ -786,29 +786,46 @@ public static partial class PageResources
                     ? [literal]
                     : await Dns.GetHostAddressesAsync(host, ct).ConfigureAwait(false);
 
-                IPAddress? chosen = null;
+                var allowed = new List<IPAddress>(addresses.Length);
                 foreach (var addr in addresses)
                 {
                     if (IsForbiddenLocalAddress(addr))
                         throw new HttpRequestException("перенаправление на локальный или частный адрес запрещено");
 
-                    chosen ??= addr;
+                    allowed.Add(addr);
                 }
 
-                if (chosen is null)
+                if (allowed.Count == 0)
                     throw new System.Net.Sockets.SocketException((int)System.Net.Sockets.SocketError.HostNotFound);
 
-                var socket = new System.Net.Sockets.Socket(chosen.AddressFamily, System.Net.Sockets.SocketType.Stream, System.Net.Sockets.ProtocolType.Tcp);
-                try
+                // IPv4 пробуем раньше IPv6: на IPv4-сетях первый AAAA иначе срывает загрузку HTML и ресурсов.
+                var ordered = allowed
+                    .OrderBy(a => a.AddressFamily == System.Net.Sockets.AddressFamily.InterNetwork ? 0 : 1)
+                    .ToList();
+
+                Exception? lastError = null;
+                foreach (var target in ordered)
                 {
-                    await socket.ConnectAsync(chosen, context.DnsEndPoint.Port, ct).ConfigureAwait(false);
-                    return new System.Net.Sockets.NetworkStream(socket, ownsSocket: true);
+                    ct.ThrowIfCancellationRequested();
+                    var socket = new System.Net.Sockets.Socket(target.AddressFamily, System.Net.Sockets.SocketType.Stream, System.Net.Sockets.ProtocolType.Tcp);
+                    try
+                    {
+                        await socket.ConnectAsync(target, context.DnsEndPoint.Port, ct).ConfigureAwait(false);
+                        return new System.Net.Sockets.NetworkStream(socket, ownsSocket: true);
+                    }
+                    catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
+                    {
+                        socket.Dispose();
+                        lastError = ex;
+                    }
+                    catch
+                    {
+                        socket.Dispose();
+                        throw;
+                    }
                 }
-                catch
-                {
-                    socket.Dispose();
-                    throw;
-                }
+
+                throw lastError ?? new System.Net.Sockets.SocketException((int)System.Net.Sockets.SocketError.HostUnreachable);
             },
         };
 

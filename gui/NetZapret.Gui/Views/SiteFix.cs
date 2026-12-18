@@ -249,11 +249,38 @@ internal static class SiteFix
                 break;
 
             default:
-                bool open = result.Steps[0].Works;
+                var lastReportStep = result.Steps.LastOrDefault(s => s.Report is not null);
+                bool open = lastReportStep?.Works ?? result.Steps[0].Works;
+                bool unpinnedFixed = open && !result.Steps[0].Works;
+                bool botWallOrPinNotice = !open
+                    && (lastReportStep?.Report?.BehindBotWall == true || result.Steps.Count == 1);
 
-                fix.Outcome(open ? FixProgress.Glyphs.Ok : FixProgress.Glyphs.No, open ? "Accent" : "Danger",
-                    open ? $"{result.Host} открывается как есть — менять нечего" : $"{result.Host} не открылся ни одним путём — маршрут не менял",
-                    result.Advice, Reveal);
+                if (unpinnedFixed)
+                {
+                    fix.Outcome(FixProgress.Glyphs.Ok, "Accent",
+                        $"{result.Host} открывается после снятия мёртвого пина",
+                        result.Advice ?? result.Summary, Reveal);
+                }
+                else if (open)
+                {
+                    fix.Outcome(FixProgress.Glyphs.Ok, "Accent",
+                        $"{result.Host} открывается как есть — менять нечего",
+                        result.Advice ?? result.Summary, Reveal);
+                }
+                else if (botWallOrPinNotice)
+                {
+                    fix.Outcome(FixProgress.Glyphs.Warning, "Warn",
+                        result.Steps[0].Report?.BehindBotWall == true
+                            ? $"{result.Host} отвечает проверкой на робота — маршрут не менял"
+                            : $"{result.Host} — маршрут не менял",
+                        result.Advice ?? result.Summary, Reveal);
+                }
+                else
+                {
+                    fix.Outcome(FixProgress.Glyphs.No, "Danger",
+                        $"{result.Host} не открылся ни одним путём — маршрут не менял",
+                        result.Advice ?? result.Summary, Reveal);
+                }
 
                 if (result.Resources is { } checkedRes)
                     fix.ShowResources(checkedRes);

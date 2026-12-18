@@ -507,11 +507,18 @@ public static class Signatures
         var hit = new List<(TargetReport Report, DesyncBypass Reason)>();
         foreach (var r in reports)
         {
-            if (!r.Actionable || taken.Contains(r.Host))
+            if (taken.Contains(r.Host)
+                || r.Kind is not (BlockKind.Full or BlockKind.HttpsPort or BlockKind.TlsDpi
+                    or BlockKind.Stall or BlockKind.TlsWhiteOnly or BlockKind.TlsByAddress or BlockKind.LongHello))
+            {
                 continue;
+            }
 
-            if (LookupBypass(bypasses, r.Host) is { } reason)
+            if (LookupBypass(bypasses, r.Host) is { } reason
+                && reason is not (DesyncBypass.None or DesyncBypass.Tunnel))
+            {
                 hit.Add((r, reason));
+            }
         }
 
         if (hit.Count == 0)

@@ -185,7 +185,7 @@ public static class BlockCheckDiff
             common++;
             var nowVerdict = item.Describe();
             bool prevOpen = IsOpenVerdict(prevVerdict);
-            bool nowOpen = item.Kind == BlockKind.None;
+            bool nowOpen = item.Opens;
 
             if (!prevOpen && nowOpen)
                 opened.Add($"{item.Host}: было «{prevVerdict}» → доступен");

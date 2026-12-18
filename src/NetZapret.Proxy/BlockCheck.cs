@@ -970,7 +970,7 @@ public static class BlockCheck
 
         if (checkWithoutDesync && !report.Tunnelled
             && report.Kind is BlockKind.Full or BlockKind.HttpsPort or BlockKind.TlsDpi
-                or BlockKind.TlsByAddress or BlockKind.TlsWhiteOnly or BlockKind.LongHello)
+                or BlockKind.TlsByAddress or BlockKind.TlsWhiteOnly)
         {
             report = await CheckWithoutDesyncAsync(report, cancellationToken);
         }
@@ -1052,17 +1052,31 @@ public static class BlockCheck
             }
             else
             {
+                // Проверяем только TCP + TLS без ReadBodyAsync: если страница тормозит после
+                // рукопожатия, 3,5-секундный таймаут не должен сбрасывать уже пройденный Tls.Ok.
+                var sw = Stopwatch.StartNew();
                 using var cts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
                 cts.CancelAfter(TimeSpan.FromMilliseconds(3500));
 
-                var walk = await WalkAsync(report.Host, [via], cts.Token).ConfigureAwait(false);
-                if (walk.Tls.Ok)
+                var (_, client, tcp) = await ConnectAnyAsync(
+                    report.Host, 443, via.AddressFamily, [via], cts.Token).ConfigureAwait(false);
+                using (client)
                 {
-                    return report with
+                    if (tcp.Ok && client is not null)
                     {
-                        WorksWithoutDesync = true,
-                        WithoutDesyncDetail = $"рукопожатие мимо десинка прошло ({walk.Version ?? "TLS"}, {Math.Max(1, (int)walk.Tls.Elapsed.TotalMilliseconds)} мс, {via})",
-                    };
+                        await using var ssl = new SslStream(client.GetStream(), leaveInnerStreamOpen: false, (_, _, _, _) => true);
+                        await ssl.AuthenticateAsClientAsync(new SslClientAuthenticationOptions
+                        {
+                            TargetHost = report.Host,
+                            ApplicationProtocols = [SslApplicationProtocol.Http11],
+                        }, cts.Token).ConfigureAwait(false);
+
+                        return report with
+                        {
+                            WorksWithoutDesync = true,
+                            WithoutDesyncDetail = $"рукопожатие мимо десинка прошло ({Name(ssl.SslProtocol)}, {Math.Max(1, (int)sw.ElapsedMilliseconds)} мс, {via})",
+                        };
+                    }
                 }
             }
         }
@@ -1250,33 +1264,8 @@ public static class BlockCheck
     /// откроется и в браузере. Восьмидесятый порт не спрашивается — закрыт ли
     /// маршрут, здесь неважно, адрес либо годится, либо нет.
     /// </remarks>
-    public static async Task<TargetReport> CheckAtAsync(string host, IPAddress address, CancellationToken cancellationToken)
-    {
-        var walk = await WalkAsync(host, [address], cancellationToken);
-        var tls = walk.Tls;
-        var kind = Classify(walk.Tcp, tls, Failed(null), walk.Data);
-
-        if (kind == BlockKind.None && CloudflareNet.Contains(address)
-            && await LongHelloCutAsync(address, host, cancellationToken) is { } cut)
-        {
-            kind = BlockKind.LongHello;
-            tls = tls with { Detail = cut };
-        }
-
-        return new TargetReport
-        {
-            Host = host,
-            Tcp = walk.Tcp,
-            Tls = tls,
-            Version = walk.Version,
-            Http = Failed(null),
-            Data = walk.Data,
-            Kind = kind,
-            Spoof = walk.Spoof,
-            Addresses = [address.ToString()],
-            Answered = address.ToString(),
-        };
-    }
+    public static Task<TargetReport> CheckAtAsync(string host, IPAddress address, CancellationToken cancellationToken) =>
+        ProbeAtCoreAsync(host, address, followed: false, trial: false, cancellationToken);
 
     /// <summary>
     /// Проба имени на заданном адресе с портов пробы (<see cref="ProbePorts"/>) и через физический адаптер —
@@ -1292,25 +1281,57 @@ public static class BlockCheck
         using var adapter = ProbePorts.Through(PhysicalNetwork.Interface());
         using var ports = ProbePorts.Use();
 
-        var walk = await WalkAsync(host, [address], cancellationToken);
+        return await ProbeAtCoreAsync(host, address, followed: false, trial: true, cancellationToken).ConfigureAwait(false);
+    }
+
+    private static async Task<TargetReport> ProbeAtCoreAsync(
+        string host,
+        IPAddress address,
+        bool followed,
+        bool trial,
+        CancellationToken cancellationToken)
+    {
+        var walk = await WalkAsync(host, [address], cancellationToken).ConfigureAwait(false);
         var data = walk.Data;
         if (data.Assets.Count > 0)
-            data = await WeighAssetsAsync(host, walk.Answered, [address], data, cancellationToken);
+            data = await WeighAssetsAsync(host, walk.Answered, [address], data, cancellationToken).ConfigureAwait(false);
 
+        var tcp = walk.Tcp;
         var tls = walk.Tls;
-        var kind = Classify(walk.Tcp, tls, Failed(null), data);
+        var kind = Classify(tcp, tls, Failed(null), data);
+
+        // Чужой сертификат (заглушка провайдера / фильтрующего DNS) — сайт не открывается.
+        (kind, tcp) = WithSpoof(kind, tcp, walk.Spoof);
+
+        // Перенаправление на тот же сайт (например, apex → www) на том же адресе — один шаг,
+        // иначе 167-байтный 301 засчитается открытием, когда целевая страница замерзает.
+        if (!followed && kind == BlockKind.None && data.Moved is { } next)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var there = await ProbeAtCoreAsync(next, address, followed: true, trial: trial, cancellationToken).ConfigureAwait(false);
+            return there with
+            {
+                Host = host,
+                Data = there.Data with { Detail = $"переадресует на {next}: {there.Data.Detail ?? there.Data.Describe()}" },
+            };
+        }
 
         if (kind == BlockKind.None && CloudflareNet.Contains(address)
-            && await LongHelloCutAsync(address, host, cancellationToken) is { } cut)
+            && await LongHelloCutAsync(address, host, cancellationToken).ConfigureAwait(false) is { } cut)
         {
             kind = BlockKind.LongHello;
             tls = tls with { Detail = cut };
         }
 
+        // Нейросеть, закрытая по стране (Gemini и др.), не считается открывшейся на чистом
+        // прямом адресе даже при 200 OK на GET /.
+        var pinFirst = CountryClosed.Covers(host) && PinnedTo(host, [address]) is null;
+        (kind, data) = ClosedByCountry(kind, data, pinFirst);
+
         return new TargetReport
         {
             Host = host,
-            Tcp = walk.Tcp,
+            Tcp = tcp,
             Tls = tls,
             Version = walk.Version,
             Http = Failed(null),
@@ -1318,7 +1339,8 @@ public static class BlockCheck
             Kind = kind,
             Spoof = walk.Spoof,
             Addresses = [address.ToString()],
-            Answered = address.ToString(),
+            Answered = walk.Answered?.ToString(),
+            PinFirst = pinFirst,
         };
     }
 
@@ -4064,8 +4086,13 @@ public static class BlockCheck
 
     private static readonly ConcurrentDictionary<(string Address, int? Nic), HttpClient> SharedHonestDohClients = new();
 
-    private static HttpClient HonestDohClient(string address, int? nic) =>
-        SharedHonestDohClients.GetOrAdd((address, nic), key => DnsSurvey.DohClient(key.Address, key.Nic, Timeout));
+    private static HttpClient HonestDohClient(string address, int? nic)
+    {
+        if (SharedHonestDohClients.Count > 16 && !SharedHonestDohClients.ContainsKey((address, nic)))
+            SharedHonestDohClients.Clear();
+
+        return SharedHonestDohClients.GetOrAdd((address, nic), key => DnsSurvey.DohClient(key.Address, key.Nic, Timeout));
+    }
 
     private static async Task<IReadOnlyList<string>> QueryHonestDohAsync(
         HonestDoh resolver,
@@ -4249,6 +4276,8 @@ public static class BlockCheck
             .Select(r => QueryHonestDohAsync(r, host, nic, token))
             .ToList();
 
+        IReadOnlyList<string>? sinkholeFallback = null;
+
         try
         {
             while (pending.Count > 0)
@@ -4266,12 +4295,27 @@ public static class BlockCheck
                     continue;
                 }
 
-                if (ips.Count > 0)
+                if (ips.Count == 0)
+                    continue;
+
+                // Если быстрый резолвер (например, Google с ECS или фильтрующий Quad9) вернул только
+                // заглушку/частный IP, дожидаемся остальных эталонов и возвращаем заглушку, лишь если
+                // все ответившие сошлись на ней.
+                var realIps = ips
+                    .Where(raw => IPAddress.TryParse(raw, out var a) && !IsStub(a) && !DnsSpoof.IsPrivate(a) && !TunnelHealth.IsFakeIp(a))
+                    .ToList();
+
+                if (realIps.Count > 0)
                 {
                     linked.Cancel();
-                    return ips.ToHashSet(StringComparer.Ordinal);
+                    return realIps.ToHashSet(StringComparer.Ordinal);
                 }
+
+                sinkholeFallback ??= ips;
             }
+
+            if (sinkholeFallback is { Count: > 0 })
+                return sinkholeFallback.ToHashSet(StringComparer.Ordinal);
         }
         finally
         {

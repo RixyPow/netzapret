@@ -620,12 +620,12 @@ public static class DnsSurvey
 
     /// <summary>DoT: лучшая задержка запроса по одному соединению.</summary>
     public static async Task<(double? Ms, string Failure)> DotAsync(
-        DnsProvider provider, int? nic, CancellationToken cancellationToken)
+        DnsProvider provider, int? nic, CancellationToken cancellationToken, int? port = null)
     {
         if (provider.TlsAddress is null || provider.TlsName is null)
             return (null, string.Empty);
 
-        var (stream, failure) = await TlsAsync(provider.TlsAddress, 853, provider.TlsName, nic, cancellationToken);
+        var (stream, failure) = await TlsAsync(provider.TlsAddress, port ?? 853, provider.TlsName, nic, cancellationToken);
 
         if (stream is null)
             return (null, failure);
@@ -684,6 +684,7 @@ public static class DnsSurvey
         {
             AllowAutoRedirect = false,
             ConnectTimeout = timeout ?? Timeout,
+            PooledConnectionLifetime = TimeSpan.FromMinutes(2),
             ConnectCallback = async (context, cancellationToken) =>
             {
                 var ip = await ResolveEndpointAddressAsync(address, cancellationToken).ConfigureAwait(false)
@@ -712,13 +713,16 @@ public static class DnsSurvey
 
     /// <summary>DoH: POST в проводном формате, лучшее из нескольких по одному клиенту.</summary>
     public static async Task<(double? Ms, string Failure)> DohAsync(
-        DnsProvider provider, int? nic, CancellationToken cancellationToken)
+        DnsProvider provider, int? nic, CancellationToken cancellationToken, int? port = null)
     {
         if (provider.TlsAddress is null || provider.TlsName is null || provider.DohPath is null)
             return (null, string.Empty);
 
         using var http = DohClient(provider.TlsAddress, nic);
-        var url = $"https://{provider.TlsName}{provider.DohPath}";
+        var hostAuthority = port is > 0 and <= 65535 and not 443
+            ? $"{provider.TlsName}:{port.Value}"
+            : provider.TlsName;
+        var url = $"https://{hostAuthority}{provider.DohPath}";
         double? best = null;
 
         for (int i = 0; i < Tries; i++)

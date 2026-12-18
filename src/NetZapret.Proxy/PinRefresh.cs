@@ -435,7 +435,7 @@ public static class PinRefresh
 
         // Снимок списка посредников один раз на весь проход: исключает гонку со сменой каталога и повторное чтение диска.
         var servers = IntermediaryDns.Servers;
-        var serversByKey = servers.ToDictionary(s => s.Key, s => s.Key, StringComparer.OrdinalIgnoreCase);
+        var serversByKey = servers.ToDictionary(s => s.Key, s => s, StringComparer.OrdinalIgnoreCase);
 
         try
         {
@@ -452,7 +452,7 @@ public static class PinRefresh
             // Незнакомый ключ (посредника убрали из списка) — как без профиля.
             profiles = HostsEditor.PinsVia(path)
                 .Where(p => pins.ContainsKey(p.Key) && serversByKey.ContainsKey(p.Value))
-                .ToDictionary(p => p.Key, p => serversByKey[p.Value], StringComparer.OrdinalIgnoreCase);
+                .ToDictionary(p => p.Key, p => serversByKey[p.Value].Key, StringComparer.OrdinalIgnoreCase);
         }
         catch (Exception ex)
         {
@@ -612,8 +612,9 @@ public static class PinRefresh
             }
         }
 
-        var again = await Task.WhenAll(confirm.Select(async c =>
-            (Names: c.Value, Reply: await AskAsync(net, IntermediaryDns.ByKey(c.Key)!, c.Value, cancellationToken))));
+        var again = await Task.WhenAll(confirm
+            .Where(c => serversByKey.ContainsKey(c.Key))
+            .Select(async c => (Names: c.Value, Reply: await AskAsync(net, serversByKey[c.Key], c.Value, cancellationToken))));
 
         foreach (var (list, reply) in again)
         {
@@ -675,7 +676,10 @@ public static class PinRefresh
                 {
                     entries[name] = live;
                     via[name] = profile!;
-                    moved.Add((name, $"{IntermediaryDns.ByKey(profile)!.Name}: {Join(current)} → {Join(live)}"));
+                    var serverName = profile is not null && serversByKey.TryGetValue(profile, out var srv)
+                        ? srv.Name
+                        : profile ?? string.Empty;
+                    moved.Add((name, $"{serverName}: {Join(current)} → {Join(live)}"));
                     continue;
                 }
             }

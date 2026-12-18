@@ -450,7 +450,7 @@ public static class SiteFixer
             now = await BlockCheck.CheckAsync(host, null, cancellationToken, throughTunnel: route == RoutingMode.Proxy);
             steps.Add(new($"как есть без пина ({Word(route)})", now.Opens, Said(now), Report: now));
 
-            if (now.Kind == BlockKind.None)
+            if (now.Opens)
             {
                 return new(host, steps, null, false,
                     $"Снял мёртвый пин {host} → {PinWho(dead)} в hosts — без него {host} открывается "
@@ -469,7 +469,7 @@ public static class SiteFixer
         var zapretRoot = ZapretPaths.Discover()?.Root;
         string? solutionList = list;
         PinSolution? solution = list is null ? null : RouteSpecialPaths.SolutionFor(list, zapretRoot);
-        if (solution is null && list is null && recipes
+        if (solution is null && write && list is null && recipes
             && RouteSpecialPaths.SolutionForHost(host, zapretRoot) is { } hostSolution)
         {
             solutionList = hostSolution.List;
@@ -898,6 +898,22 @@ public static class SiteFixer
         {
             progress?.Report($"Проверяю {host} мимо VPN и без десинка…");
             now = await BlockCheck.ProbeAroundTunnelAsync(host, null, desync: false, cancellationToken).ConfigureAwait(false);
+
+            // ProbeAroundTunnelAsync не запускает NamesAsync, поэтому при TlsDpi дополнительно
+            // отличаем блок по адресу / белый список / длинное приветствие, чтобы не гонять 8 рецептов впустую.
+            if (now.Kind == BlockKind.TlsDpi && System.Net.IPAddress.TryParse(now.Answered, out var probedIp))
+            {
+                var (refinedKind, refinedDetail) = await BlockCheck.ClassifyTlsAtAsync(probedIp, cancellationToken).ConfigureAwait(false);
+                if (refinedKind != BlockKind.TlsDpi)
+                {
+                    now = now with
+                    {
+                        Kind = refinedKind,
+                        Tls = now.Tls with { Detail = refinedDetail },
+                    };
+                }
+            }
+
             steps.Add(new("без десинка (мимо VPN)", now.Opens, Said(now), Report: now));
         }
         else
@@ -1360,10 +1376,18 @@ public static class SiteFixer
                 if (File.Exists(keepPath))
                 {
                     var originalKeep = await File.ReadAllTextAsync(keepPath, cancellationToken);
-                    var patchedKeep = StripMatchingZones(originalKeep, names, out bool keepModified, out _);
+                    var patchedKeep = StripMatchingZones(originalKeep, names, out bool keepModified, out bool strippedBroaderParentZone);
+                    if (strippedBroaderParentZone)
+                    {
+                        // Удалять широкую родительскую зону из живого desync-keep.txt нельзя:
+                        // это сняло бы десинк со всех остальных поддоменов этой зоны до перезапуска.
+                        return false;
+                    }
+
                     if (keepModified)
                     {
-                        AtomicFile.WriteAllText(keepPath, patchedKeep);
+                        var nonEmpty = string.IsNullOrWhiteSpace(patchedKeep) ? "# empty" + Environment.NewLine : patchedKeep;
+                        AtomicFile.WriteAllText(keepPath, nonEmpty);
                         changed = true;
                     }
                 }
@@ -1373,21 +1397,37 @@ public static class SiteFixer
                 var nameSet = new HashSet<string>(names, StringComparer.OrdinalIgnoreCase);
                 var lines = originalExclude.Split('\n');
                 var kept = new List<string>(lines.Length);
+                bool coveredByParentZone = false;
 
                 foreach (var rawLine in lines)
                 {
                     var trimmed = rawLine.Trim();
-                    if (trimmed.Length > 0 && nameSet.Contains(trimmed))
+                    if (trimmed.Length > 0 && !trimmed.StartsWith('#'))
                     {
-                        changed = true;
-                        continue;
+                        if (nameSet.Contains(trimmed))
+                        {
+                            changed = true;
+                            continue;
+                        }
+
+                        var zone = trimmed.TrimStart('*', '.');
+                        if (zone.Length > 0 && names.Any(n => n.EndsWith("." + zone, StringComparison.OrdinalIgnoreCase)))
+                            coveredByParentZone = true;
                     }
 
                     kept.Add(rawLine.TrimEnd('\r'));
                 }
 
                 if (changed)
-                    AtomicFile.WriteAllText(excludePath, string.Join(Environment.NewLine, kept));
+                {
+                    var text = string.Join(Environment.NewLine, kept);
+                    if (string.IsNullOrWhiteSpace(text))
+                        text = "# empty" + Environment.NewLine;
+                    AtomicFile.WriteAllText(excludePath, text);
+                }
+
+                if (coveredByParentZone)
+                    return false;
             }
 
             if (changed)
@@ -1735,7 +1775,16 @@ public static class SiteFixer
 
         progress?.Report($"Пробую другие DNS-резолверы для {host}…");
 
-        var dead = new HashSet<string>(now.Addresses, StringComparer.OrdinalIgnoreCase);
+        // При BlockKind.Dns (без ForeignCertificate) в now.Addresses лежат именно рабочие
+        // честные/альтернативные IP из DoH — их нельзя заносить в dead, иначе DnsRouteProbe
+        // отбросит их как «(как прежде)». В dead идут только реально мёртвые системные адреса.
+        var dead = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        if (now.Kind != BlockKind.Dns || now.Spoof.Verdict == DnsVerdict.ForeignCertificate)
+        {
+            foreach (var addr in now.Addresses)
+                dead.Add(addr);
+        }
+
         if (!string.IsNullOrWhiteSpace(now.Answered))
             dead.Add(now.Answered);
 
@@ -1799,22 +1848,26 @@ public static class SiteFixer
             return new(host, steps, null, false, msg, Advice: advice, Dns: match.RuleDns, DnsLabel: match.Label);
         }
 
-        if (!write)
-        {
-            return new(host, steps, null, true,
-                $"{host} открывается с DNS «{match.Label}» ({match.Address}) без смены пути ({Word(route)}).",
-                Found: route, Dns: match.RuleDns, DnsLabel: match.Label);
-        }
-
         var keepRecipe = route == RoutingMode.Desync
             && !string.IsNullOrWhiteSpace(existingRecipe)
             && !existingRecipe.Trim().Equals(RecipeCatalog.Pass, StringComparison.OrdinalIgnoreCase)
                 ? existingRecipe.Trim()
                 : null;
+        var recipeTitle = keepRecipe is null ? null : RecipeCatalog.Find(keepRecipe)?.Title ?? keepRecipe;
+
+        if (!write)
+        {
+            return new(host, steps, null, true,
+                $"{host} открывается с DNS «{match.Label}» ({match.Address}) без смены пути ({Word(route)}).",
+                Recipe: recipeTitle,
+                Found: route,
+                RecipeId: keepRecipe,
+                Dns: match.RuleDns,
+                DnsLabel: match.Label);
+        }
 
         Save(host, route, keepRecipe, dns: match.RuleDns);
 
-        var recipeTitle = keepRecipe is null ? null : RecipeCatalog.Find(keepRecipe)?.Title ?? keepRecipe;
         return new(host, steps, route, true,
             $"{host} не открылся с текущим DNS, а {match.Label} даёт {match.Address}, и сайт на нём открывается. "
             + $"Записал точечный DNS «{match.Label}» для {RuleValue(host)} (маршрут «{Word(route)}») — "
@@ -2107,8 +2160,28 @@ public static class SiteFixer
 
             steps.Add(new($"пин сервиса {address}", works, Said(report), RouteTry.ServicePin));
 
+            // Если текущий маршрут не на десинке, CheckAtAsync прошёл БЕЗ десинка: прежде чем
+            // записывать Mode = Desync (nz:desync), убеждаемся пробным winws2, что десинк не ломает этот IP.
             if (works)
+            {
+                if (route == RoutingMode.Desync || !settings.NeedsDesync || !recipes)
+                    return (name, address, null, null, false);
+
+                if (WhyNoTrial(state, Environment.IsPrivilegedProcess) is null)
+                {
+                    var presetStep = new RoutePlanStep(RouteTry.Preset, [], "десинк пресета");
+                    if (await TryDesyncAsync(name, presetStep, state, settings, steps, progress, cancellationToken,
+                        targetIp: ip, targetLabel: $"пин сервиса {address}").ConfigureAwait(false) is not null)
+                    {
+                        return (name, address, null, null, true);
+                    }
+
+                    desyncCandidates.Add((address, ip, report));
+                    continue;
+                }
+
                 return (name, address, null, null, false);
+            }
 
             if (DnsRouteProbe.CanTryDesyncOn(report))
                 desyncCandidates.Add((address, ip, report));
@@ -2181,6 +2254,25 @@ public static class SiteFixer
     /// доменные правила того же сайта, чтобы они не заслонили новое правило списка.
     /// </summary>
     /// <returns>Было ли удалено перекрывающее доменное правило.</returns>
+    private static bool DomainRuleCoversHost(UserRuleEntry entry, string host, string bare)
+    {
+        if (entry.Match != MatchKind.Domain)
+            return false;
+
+        if (entry.Matches(RuleValue(host)) || entry.Matches(bare) || entry.Matches("www." + bare))
+            return true;
+
+        try
+        {
+            var glob = GlobMatcher.Compile(entry.Value);
+            return glob.IsMatch(host) || glob.IsMatch(bare) || glob.IsMatch("www." + bare);
+        }
+        catch (RuleConfigurationException)
+        {
+            return false;
+        }
+    }
+
     internal static bool ApplySaveServicePin(
         UserRulesFile file,
         string list,
@@ -2193,8 +2285,7 @@ public static class SiteFixer
 
         var bare = StripWww(host);
         var shadows = file.Entries
-            .Where(e => e.Match == MatchKind.Domain
-                && (e.Matches(RuleValue(host)) || e.Matches(bare) || e.Matches("www." + bare)))
+            .Where(e => DomainRuleCoversHost(e, host, bare))
             .Select(e => e.Value)
             .Distinct(StringComparer.OrdinalIgnoreCase)
             .ToList();
@@ -2223,6 +2314,33 @@ public static class SiteFixer
             Pin = solution.Id,
         };
 
+        UserRulesFile file;
+        try
+        {
+            file = UserRulesFile.Load();
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or RuleConfigurationException)
+        {
+            return ("rules.user.yaml не прочитался: " + ex.GetBaseException().Message, false);
+        }
+
+        var bare = StripWww(host);
+        var oldRelays = file.Entries
+            .Where(e => e.Special == RouteSpecial.RelayPin
+                && ((e.Match == MatchKind.HostList && e.Matches(list)) || DomainRuleCoversHost(e, host, bare)))
+            .ToList();
+
+        foreach (var oldRelay in oldRelays)
+        {
+            try
+            {
+                RoutePins.Remove(oldRelay);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+            }
+        }
+
         try
         {
             bool haveIpV6 = await HostsEditor.HasIpV6Async(cancellationToken).ConfigureAwait(false);
@@ -2230,8 +2348,6 @@ public static class SiteFixer
 
             if (result?.Reverted is { } reverted)
                 return ("hosts откатили сразу после записи: " + reverted, false);
-
-            HostsEditor.FlushDns();
         }
         catch (UnauthorizedAccessException)
         {
@@ -2246,26 +2362,18 @@ public static class SiteFixer
             .SelectMany(s => s.Parts)
             .FirstOrDefault(p => string.Equals(p.List, list, StringComparison.OrdinalIgnoreCase))?.Within;
 
-        var file = UserRulesFile.Load();
-        var bare = StripWww(host);
-
-        foreach (var oldRelay in file.Entries.Where(e => e.Match == MatchKind.Domain
-            && e.Special == RouteSpecial.RelayPin
-            && (e.Matches(RuleValue(host)) || e.Matches(bare) || e.Matches("www." + bare))).ToList())
+        try
         {
-            try
-            {
-                RoutePins.Remove(oldRelay);
-            }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-            {
-            }
+            bool removedShadow = ApplySaveServicePin(file, list, host, solution.Id, recipe, within);
+            file.Save();
+            HostsEditor.FlushDns();
+            return (null, removedShadow);
         }
-
-        bool removedShadow = ApplySaveServicePin(file, list, host, solution.Id, recipe, within);
-        file.Save();
-
-        return (null, removedShadow);
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or RuleConfigurationException)
+        {
+            try { RoutePins.Remove(entry); } catch (Exception) { }
+            return ("rules.user.yaml не записался: " + ex.GetBaseException().Message, false);
+        }
     }
 
     /// <summary>
@@ -2364,14 +2472,22 @@ public static class SiteFixer
             PinHosts = hosts.ToDictionary(p => p.Key, p => (IReadOnlyList<string>)[p.Value], StringComparer.OrdinalIgnoreCase),
         };
 
+        UserRulesFile file;
+        try
+        {
+            file = UserRulesFile.Load();
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or RuleConfigurationException)
+        {
+            return "rules.user.yaml не прочитался: " + ex.GetBaseException().Message;
+        }
+
         try
         {
             var result = RoutePins.Apply(entry, haveIpV6: false);
 
             if (result?.Reverted is { } reverted)
                 return reverted;
-
-            HostsEditor.FlushDns();
         }
         catch (UnauthorizedAccessException)
         {
@@ -2382,11 +2498,18 @@ public static class SiteFixer
             return "hosts не записался: " + ex.Message;
         }
 
-        var file = UserRulesFile.Load();
-        file.SetSpecial(entry.Match, entry.Value, RouteSpecial.RelayPin, pin: relay, hosts: entry.PinHosts);
-        file.Save();
-
-        return null;
+        try
+        {
+            file.SetSpecial(entry.Match, entry.Value, RouteSpecial.RelayPin, pin: relay, hosts: entry.PinHosts);
+            file.Save();
+            HostsEditor.FlushDns();
+            return null;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or RuleConfigurationException)
+        {
+            try { RoutePins.Remove(entry); } catch (Exception) { }
+            return "rules.user.yaml не записался: " + ex.GetBaseException().Message;
+        }
     }
 
     /// <summary>Пробует имя на запасных адресах Cloudflare; первый открывший — ответ.</summary>
