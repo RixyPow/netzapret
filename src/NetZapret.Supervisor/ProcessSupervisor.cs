@@ -176,7 +176,7 @@ public sealed class ProcessSupervisor
             {
                 foreach (var proc in Process.GetProcessesByName(name))
                 {
-                    if (Doctor.IsForeignDnscrypt(name, ProcessSnapshot.TryGetExecutablePath(proc.Id), installRoot))
+                    if (Doctor.IsForeignEngineProcess(name, ProcessSnapshot.TryGetExecutablePath(proc.Id), installRoot))
                     {
                         proc.Dispose();
                         continue;

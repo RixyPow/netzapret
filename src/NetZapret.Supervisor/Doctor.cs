@@ -1436,9 +1436,10 @@ public static class Doctor
                 if (ours.Contains(p.Id))
                     continue;
 
-                // Чужой системный dnscrypt-proxy (например Simple DNSCrypt на 127.0.2.1 — отчёт NZ-CC6434)
-                // не держит ни TUN, ни WinDivert и не является осиротевшим движком NetZapret.
-                if (IsForeignDnscrypt(p.Name, ProcessSnapshot.TryGetExecutablePath(p.Id), installRoot))
+                // Чужой движок из другой папки (например Simple DNSCrypt — отчёт NZ-CC6434, или
+                // служба чужого Zapret 2 winws2.exe — отчёт NZ-31F204) не является нашим осиротевшим
+                // процессом; его уже покажет OtherBypassScan / OtherVpnScan без ложного совета перезапуска.
+                if (IsForeignEngineProcess(p.Name, ProcessSnapshot.TryGetExecutablePath(p.Id), installRoot))
                     continue;
 
                 strays.Add($"{p.Name} (PID {p.Id})");
@@ -1474,6 +1475,27 @@ public static class Doctor
     }
 
     /// <summary>
+    /// Является ли процесс с именем одного из наших движков (<c>winws2</c>, <c>winws</c>,
+    /// <c>sing-box</c>, <c>tg-ws-proxy</c>, <c>dnscrypt-proxy</c>) чужой установкой вне папки
+    /// NetZapret (например, чужая служба <c>winws2</c> — отчёт NZ-31F204, 18.12, или системный
+    /// Simple DNSCrypt — отчёт NZ-CC6434, 11.12).
+    /// </summary>
+    /// <remarks>
+    /// Если путь к <c>exe</c> не прочитался, для <c>dnscrypt-proxy</c> считаем его чужой
+    /// системной службой, а для остальных движков возвращаем <c>false</c> (не пропускаем вслепую).
+    /// </remarks>
+    internal static bool IsForeignEngineProcess(string processName, string? executablePath, string installRoot)
+    {
+        if (processName.Equals("dnscrypt-proxy", StringComparison.OrdinalIgnoreCase))
+            return IsForeignDnscrypt(processName, executablePath, installRoot);
+
+        if (string.IsNullOrWhiteSpace(executablePath))
+            return false;
+
+        return !IsInsideDirectory(executablePath, installRoot);
+    }
+
+    /// <summary>
     /// Является ли процесс <c>dnscrypt-proxy</c> чужой системной установкой вне папки NetZapret
     /// (например Simple DNSCrypt — отчёт NZ-CC6434, 11.12).
     /// </summary>
@@ -1487,17 +1509,22 @@ public static class Doctor
         if (string.IsNullOrWhiteSpace(executablePath))
             return true;
 
+        return !IsInsideDirectory(executablePath, installRoot);
+    }
+
+    private static bool IsInsideDirectory(string executablePath, string directory)
+    {
         try
         {
             var fullExe = Path.GetFullPath(executablePath);
-            var fullRoot = Path.GetFullPath(installRoot)
+            var fullRoot = Path.GetFullPath(directory)
                 .TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)
                 + Path.DirectorySeparatorChar;
-            return !fullExe.StartsWith(fullRoot, StringComparison.OrdinalIgnoreCase);
+            return fullExe.StartsWith(fullRoot, StringComparison.OrdinalIgnoreCase);
         }
         catch (Exception)
         {
-            return true;
+            return false;
         }
     }
 
@@ -1552,7 +1579,7 @@ public static class Doctor
         foreach (var service in state.Services)
         {
             var code = service.LastErrorCode is { Length: > 0 } c ? $"[{c}] " : string.Empty;
-            bool externalConflict = ProblemDetector.IsExternalConflictCode(service.LastErrorCode);
+            bool externalConflict = ProblemDetector.IsExternalConflict(service.LastErrorCode, service.LastError);
 
             lines.Add(service.Health switch
             {

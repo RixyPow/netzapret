@@ -106,7 +106,8 @@ public static class EngineErrors
         bool driverFilePresent = false,
         VanguardState? vanguard = null,
         bool? fromDriver = null,
-        bool afterDriverReset = false)
+        bool afterDriverReset = false,
+        IReadOnlyList<string>? runningForeignDrivers = null)
     {
         if (DiagnoseSystemExit(exitCode) is { } system)
             return system;
@@ -133,7 +134,7 @@ public static class EngineErrors
 
         bool isDriver = fromDriver ?? (fatal is null ? (bool?)null : WinDivertDriver.IsDriverFailureLine(fatal)) ?? true;
 
-        if (WinDivertDriver.Diagnose(exitCode, nearby, driverFilePresent, vanguard, isDriver, afterDriverReset) is { } wd)
+        if (WinDivertDriver.Diagnose(exitCode, nearby, driverFilePresent, vanguard, isDriver, afterDriverReset, runningForeignDrivers) is { } wd)
             return new EngineErrorMatch(wd.Code, wd.Title, wd.Advice, wd.Permanent);
 
         if (fatal is not null && IsWinwsConfigFailure(fatal))

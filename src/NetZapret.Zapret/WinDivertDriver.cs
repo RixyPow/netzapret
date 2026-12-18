@@ -114,7 +114,8 @@ public static class WinDivertDriver
         bool driverFilePresent = false,
         Core.Diagnostics.VanguardState? vanguard = null,
         bool? fromDriver = null,
-        bool afterDriverReset = false)
+        bool afterDriverReset = false,
+        IReadOnlyList<string>? runningForeignDrivers = null)
     {
         // Малые коды Win32 (2, 5, 87) пересекаются с обычными кодами выхода CLI-программ:
         // если winws2 не печатал «windivert: … error», не приписываем отказ драйверу.
@@ -251,6 +252,8 @@ public static class WinDivertDriver
             var competingRunning = nearby?.Where(b => b.Running).ToList() ?? [];
             var competingServices = nearby?.Where(b => !b.Running).ToList() ?? [];
             bool hasCompeting = competingRunning.Count > 0 || competingServices.Count > 0;
+            bool hasForeignDrivers = runningForeignDrivers is { Count: > 0 };
+            var foreignDriversText = hasForeignDrivers ? string.Join(", ", runningForeignDrivers!) : string.Empty;
 
             string DescribeCompeting()
             {
@@ -271,10 +274,14 @@ public static class WinDivertDriver
 
             if (vanguard?.Present == true)
             {
-                var extra = hasCompeting
-                    ? $". Кроме того, в системе найден другой обход — {DescribeCompeting()}: "
-                        + "остановите и отключите его службу перед перезагрузкой"
-                    : string.Empty;
+                var extra = string.Empty;
+                if (hasForeignDrivers)
+                    extra += $". В системе также загружен чужой драйвер перехвата: {foreignDriversText}";
+                if (hasCompeting)
+                {
+                    extra += $". Кроме того, в системе найден другой обход — {DescribeCompeting()}: "
+                        + "остановите и отключите его службу перед перезагрузкой";
+                }
 
                 return new WinDivertDiagnosis(
                     "NZ-WD-WFP-INUSE",
@@ -283,6 +290,42 @@ public static class WinDivertDriver
                         + "занят в драйвере Monkey, рядом обнаружен Riot Vanguard. Античит может не давать "
                         + "выгрузить или заново открыть драйвер: нужна полная перезагрузка компьютера "
                         + "(именно «Перезагрузка», не «Завершение работы»)" + extra,
+                    Permanent: true);
+            }
+
+            // В ядре загружен чужой драйвер перехвата (например WinDivert64.sys от службы «zapret» —
+            // отчёт NZ-41D7F9, 18.12): он занимает те же GUID объектов WFP, что и наш Monkey64.sys,
+            // поэтому повторные запуски winws2 не помогут до остановки чужого обхода и перезагрузки.
+            if (hasForeignDrivers)
+            {
+                string detail;
+                if (competingRunning.Count > 0)
+                {
+                    detail = $"в системе загружен чужой драйвер перехвата {foreignDriversText} и работает другой обход — "
+                        + $"{DescribeCompeting()}. Он занимает те же объекты WFP, что и драйвер NetZapret — "
+                        + "повторные запуски не помогут. Закройте другой обход, отключите его службу автозапуска "
+                        + "и выполните полную перезагрузку компьютера (именно «Перезагрузка», не «Завершение работы»)";
+                }
+                else if (competingServices.Count > 0)
+                {
+                    detail = $"в системе остался загруженным чужой драйвер перехвата {foreignDriversText} "
+                        + $"(найден другой обход — {DescribeCompeting()}). Он занимает те же объекты WFP, "
+                        + "что и драйвер NetZapret — повторные запуски не помогут. Отключите службу другого обхода "
+                        + "(в services.msc или удалите ту сборку) и выполните полную перезагрузку компьютера "
+                        + "(именно «Перезагрузка», не «Завершение работы»)";
+                }
+                else
+                {
+                    detail = $"в системе остался загруженным чужой драйвер перехвата {foreignDriversText} "
+                        + "(обычно от другого Zapret или GoodbyeDPI). Он занимает те же объекты WFP, что и драйвер "
+                        + "NetZapret — повторные запуски не помогут. Закройте другой обход и выполните полную "
+                        + "перезагрузку компьютера (именно «Перезагрузка», не «Завершение работы»)";
+                }
+
+                return new WinDivertDiagnosis(
+                    "NZ-WD-WFP-INUSE",
+                    "WinDivert: фильтр WFP занят чужим драйвером (0x8032000A/09)",
+                    detail,
                     Permanent: true);
             }
 
@@ -407,10 +450,18 @@ public static class WinDivertDriver
     /// <summary>
     /// Результат попытки выгрузить драйвер WinDivert.
     /// <paramref name="AlreadyStopped"/> означает, что процессы winws не держат драйвер,
-    /// ошибок выгрузки не было и наш драйвер уже выгружен (<c>1060</c>/<c>1062</c>), а чужого нет
+    /// ошибок выгрузки не было и в ядре не осталось ни нашего, ни чужого работающего драйвера
     /// (отчёт NZ-5CC0D7, 14.12): можно подождать освобождения WFP и повторить запуск.
+    /// <paramref name="RunningForeignDrivers"/> перечисляет чужие драйверы перехвата, реально
+    /// загруженные в ядре (например <c>WinDivert (WinDivert64.sys)</c>, отчёт NZ-41D7F9, 18.12).
     /// </summary>
-    public readonly record struct UnloadResult(bool Unloaded, string Message, bool AlreadyStopped = false);
+    public readonly record struct UnloadResult(
+        bool Unloaded,
+        string Message,
+        bool AlreadyStopped = false,
+        IReadOnlyList<string>? RunningForeignDrivers = null);
+
+    private static readonly IReadOnlyList<string> ForeignProbeServiceNames = ["Monkey", "WinDivert", "WinDivert14"];
 
     /// <summary>
     /// Выгружает драйвер, если им никто не пользуется.
@@ -444,17 +495,24 @@ public static class WinDivertDriver
         var stopped = new List<string>();
         var alreadyStoppedDetails = new List<string>();
         var foreign = new List<string>();
+        var runningForeign = new List<string>();
         var errors = new List<string>();
 
-        foreach (var name in ServiceNames)
+        foreach (var name in ForeignProbeServiceNames)
         {
             // Службы нет — останавливать нечего; драйвер не из нашей папки — не наш.
             if (ImagePath(name) is not { } image)
                 continue;
 
-            if (!IsOurs(image, engines))
+            bool inManaged = ServiceNames.Contains(name, StringComparer.OrdinalIgnoreCase);
+
+            if (!inManaged || !IsOurs(image, engines))
             {
-                foreign.Add($"{name} ({Path.GetFileName(DriverFile(image))})");
+                var file = Path.GetFileName(DriverFile(image));
+                var label = string.IsNullOrWhiteSpace(file) ? name : $"{name} ({file})";
+                foreign.Add(label);
+                if (IsServiceActive(name))
+                    runningForeign.Add(label);
                 continue;
             }
 
@@ -470,11 +528,15 @@ public static class WinDivertDriver
         }
 
         if (errors.Count > 0)
-            return new UnloadResult(false, string.Join(" ", errors));
+            return new UnloadResult(false, string.Join(" ", errors), RunningForeignDrivers: runningForeign.Count > 0 ? runningForeign : null);
 
         var message = FormatUnloadMessage(stopped, alreadyStoppedDetails, foreign);
-        bool alreadyStopped = stopped.Count == 0 && (alreadyStoppedDetails.Count > 0 || foreign.Count == 0);
-        return new UnloadResult(stopped.Count > 0, message, alreadyStopped);
+        bool alreadyStopped = stopped.Count == 0 && runningForeign.Count == 0;
+        return new UnloadResult(
+            stopped.Count > 0,
+            message,
+            alreadyStopped,
+            runningForeign.Count > 0 ? runningForeign : null);
     }
 
     public static string FormatUnloadMessage(
@@ -547,6 +609,73 @@ public static class WinDivertDriver
         {
             return false;
         }
+    }
+
+    /// <summary>Активна ли служба драйвера ядра в SCM (RUNNING / START_PENDING / STOP_PENDING).</summary>
+    private static bool IsServiceActive(string serviceName)
+    {
+        if (!OperatingSystem.IsWindows())
+            return false;
+
+        var scm = ScmNative.OpenSCManagerW(null, null, ScmNative.ScManagerConnect);
+        if (scm == IntPtr.Zero)
+            return false;
+
+        try
+        {
+            var svc = ScmNative.OpenServiceW(scm, serviceName, ScmNative.ServiceQueryStatus);
+            if (svc == IntPtr.Zero)
+                return false;
+
+            try
+            {
+                return ScmNative.QueryServiceStatus(svc, out var status)
+                    && status.CurrentState is ScmNative.ServiceStartPending
+                        or ScmNative.ServiceStopPending
+                        or ScmNative.ServiceRunning;
+            }
+            finally
+            {
+                ScmNative.CloseServiceHandle(svc);
+            }
+        }
+        finally
+        {
+            ScmNative.CloseServiceHandle(scm);
+        }
+    }
+
+    private static class ScmNative
+    {
+        public const uint ScManagerConnect = 0x0001;
+        public const uint ServiceQueryStatus = 0x0004;
+        public const uint ServiceStartPending = 2;
+        public const uint ServiceStopPending = 3;
+        public const uint ServiceRunning = 4;
+
+        [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential)]
+        public struct ServiceStatus
+        {
+            public uint ServiceType;
+            public uint CurrentState;
+            public uint ControlsAccepted;
+            public uint Win32ExitCode;
+            public uint ServiceSpecificExitCode;
+            public uint CheckPoint;
+            public uint WaitHint;
+        }
+
+        [System.Runtime.InteropServices.DllImport("advapi32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode, SetLastError = true)]
+        public static extern IntPtr OpenSCManagerW(string? machineName, string? databaseName, uint desiredAccess);
+
+        [System.Runtime.InteropServices.DllImport("advapi32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode, SetLastError = true)]
+        public static extern IntPtr OpenServiceW(IntPtr scManager, string serviceName, uint desiredAccess);
+
+        [System.Runtime.InteropServices.DllImport("advapi32.dll", SetLastError = true)]
+        public static extern bool QueryServiceStatus(IntPtr service, out ServiceStatus status);
+
+        [System.Runtime.InteropServices.DllImport("advapi32.dll", SetLastError = true)]
+        public static extern bool CloseServiceHandle(IntPtr handle);
     }
 
     private static List<string> Running()

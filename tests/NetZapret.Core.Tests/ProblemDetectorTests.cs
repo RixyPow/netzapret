@@ -480,6 +480,60 @@ public sealed class ProblemDetectorTests
         Assert.DoesNotContain("запасной", hybridText);
     }
 
+    /// <summary>
+    /// Отчёты NZ-57F360 (17.12) и NZ-31F204 (18.12): когда локальный порт занят названной
+    /// сторонней программой (zapret-telegram, TgWsProxy_windows) или зарезервирован Windows/Hyper-V
+    /// (NZ-PORT-FORBIDDEN), красная строка в «Диагностике» остаётся, но тост «Отправить отчёт?»
+    /// не поднимается; если порт держит наш движок или владелец неизвестен — тост сохраняется.
+    /// </summary>
+    [Fact]
+    public void ExternalPortConflicts_skip_report_offer_while_own_or_unknown_occupier_keeps_it()
+    {
+        var foreignBusy = State(new ServiceState
+        {
+            Name = TgWsProxyService.ServiceName,
+            Health = ServiceHealth.Faulted,
+            LastErrorCode = "NZ-PORT-INUSE",
+            LastError = "процесс завершился с кодом 1: cannot bind 127.0.0.1:1443 — порт службы tg-ws-proxy занят программой zapret-telegram (PID 12060) — закройте её или смените порт в настройках",
+        });
+        Assert.Null(ProblemDetector.DetectFromState(foreignBusy, supervisorAlive: true));
+        var foreignDoc = Assert.Single(Doctor.SupervisorServices(foreignBusy));
+        Assert.Equal(DoctorLevel.Bad, foreignDoc.Level);
+        Assert.False(foreignDoc.OfferReport);
+
+        var forbidden = State(new ServiceState
+        {
+            Name = TgWsProxyService.ServiceName,
+            Health = ServiceHealth.Faulted,
+            LastErrorCode = "NZ-PORT-FORBIDDEN",
+            LastError = "порт службы tg-ws-proxy зарезервирован системой (Hyper-V / WinNAT) — смените порт в настройках",
+        });
+        Assert.Null(ProblemDetector.DetectFromState(forbidden, supervisorAlive: true));
+        var forbiddenDoc = Assert.Single(Doctor.SupervisorServices(forbidden));
+        Assert.Equal(DoctorLevel.Bad, forbiddenDoc.Level);
+        Assert.False(forbiddenDoc.OfferReport);
+
+        var ownBusy = State(new ServiceState
+        {
+            Name = TgWsProxyService.ServiceName,
+            Health = ServiceHealth.Faulted,
+            LastErrorCode = "NZ-PORT-INUSE",
+            LastError = "процесс завершился с кодом 1: cannot bind 127.0.0.1:1443 — порт службы tg-ws-proxy занят программой tg-ws-proxy (PID 4242) — закройте её или смените порт в настройках",
+        });
+        Assert.NotNull(ProblemDetector.DetectFromState(ownBusy, supervisorAlive: true));
+        Assert.True(Assert.Single(Doctor.SupervisorServices(ownBusy)).OfferReport);
+
+        var unknownBusy = State(new ServiceState
+        {
+            Name = TgWsProxyService.ServiceName,
+            Health = ServiceHealth.Faulted,
+            LastErrorCode = "NZ-PORT-INUSE",
+            LastError = "процесс завершился с кодом 1: cannot bind 127.0.0.1:1443 — порт службы tg-ws-proxy занят программой ? (PID 9999) — закройте её или смените порт в настройках",
+        });
+        Assert.NotNull(ProblemDetector.DetectFromState(unknownBusy, supervisorAlive: true));
+        Assert.True(Assert.Single(Doctor.SupervisorServices(unknownBusy)).OfferReport);
+    }
+
     private static SupervisorState State(params ServiceState[] services) => new()
     {
         SupervisorProcessId = Environment.ProcessId,

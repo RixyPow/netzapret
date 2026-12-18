@@ -364,12 +364,7 @@ public abstract class SupervisedService : IDisposable
 
                 int exitCode = Process.ExitCode;
                 LastExitCode = exitCode;
-                var diagnosis = DiagnoseExit(exitCode, _fatal);
-                LastErrorCode = diagnosis?.Code;
-                PermanentStartFailure = diagnosis?.Permanent == true || IsPermanentStartFailure(exitCode, _fatal);
-                var advice = diagnosis?.Advice ?? Advice(exitCode, _fatal);
-                LastError = ExitReason(exitCode, _fatal)
-                    + (advice is not null ? " — " + advice : string.Empty);
+                RefreshExitDiagnosis(exitCode, _fatal);
                 return (false, true);
             }
 
@@ -397,6 +392,17 @@ public abstract class SupervisedService : IDisposable
         LastErrorCode = EngineErrors.StartTimeout;
         NoteReadinessTimeout(readinessTimeout);
         return (false, false);
+    }
+
+    /// <summary>Пересчитывает код, совет и признак неустранимости отказа старта.</summary>
+    protected void RefreshExitDiagnosis(int exitCode, string? fatal)
+    {
+        var diagnosis = DiagnoseExit(exitCode, fatal);
+        LastErrorCode = diagnosis?.Code;
+        PermanentStartFailure = diagnosis?.Permanent == true || IsPermanentStartFailure(exitCode, fatal);
+        var advice = diagnosis?.Advice ?? Advice(exitCode, fatal);
+        LastError = ExitReason(exitCode, fatal)
+            + (advice is not null ? " — " + advice : string.Empty);
     }
 
     /// <summary>Вызывается, когда процесс остался жив, но не прошёл проверку готовности за отведённое время.</summary>
@@ -3354,6 +3360,13 @@ public sealed class WinwsService : SupervisedService
     /// </summary>
     private bool _afterDriverReset;
 
+    /// <summary>
+    /// Чужие драйверы перехвата WinDivert, обнаруженные загруженными в ядре при отказе
+    /// <c>0x8032000A/09</c> (отчёт NZ-41D7F9, 18.12): повторные запуски бессмысленны, пока
+    /// чужой драйвер держит те же объекты WFP.
+    /// </summary>
+    private IReadOnlyList<string>? _runningForeignDrivers;
+
     public WinwsService(string executablePath, IReadOnlyList<string> arguments, string workingDirectory)
     {
         _executablePath = executablePath;
@@ -3458,6 +3471,7 @@ public sealed class WinwsService : SupervisedService
     protected override Task OnReadyAsync(CancellationToken cancellationToken)
     {
         _afterDriverReset = false;
+        _runningForeignDrivers = null;
         return base.OnReadyAsync(cancellationToken);
     }
 
@@ -3469,7 +3483,7 @@ public sealed class WinwsService : SupervisedService
     protected override async Task<bool> RepairAfterFailedStartAsync(
         string? fatal, int repairs, CancellationToken cancellationToken)
     {
-        if (_afterDriverReset || !ShouldAttemptDriverReset(LastExitCode, repairs))
+        if (_afterDriverReset || _runningForeignDrivers is { Count: > 0 } || !ShouldAttemptDriverReset(LastExitCode, repairs))
             return false;
 
         Note("фильтр WFP занят (0x8032000A/09) — пробую выгрузить драйвер WinDivert и повторить запуск");
@@ -3486,6 +3500,14 @@ public sealed class WinwsService : SupervisedService
         }
 
         Note(result.Message);
+
+        if (result.RunningForeignDrivers is { Count: > 0 })
+        {
+            _runningForeignDrivers = result.RunningForeignDrivers;
+            if (LastExitCode is { } code)
+                RefreshExitDiagnosis(code, fatal);
+            return false;
+        }
 
         if (!result.Unloaded && !result.AlreadyStopped)
             return false;
@@ -3541,7 +3563,7 @@ public sealed class WinwsService : SupervisedService
             ? DetectVanguard()
             : null;
 
-        return EngineErrors.DiagnoseWinws(exitCode, fatal, nearby, driverPresent, vanguard, fromDriver, _afterDriverReset);
+        return EngineErrors.DiagnoseWinws(exitCode, fatal, nearby, driverPresent, vanguard, fromDriver, _afterDriverReset, _runningForeignDrivers);
     }
 
     protected override string? Advice(int exitCode, string? fatal) =>

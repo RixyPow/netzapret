@@ -175,6 +175,30 @@ public sealed class ReportDiagnosticsTests
         Assert.Equal(expectedForeign, Doctor.IsForeignDnscrypt(name, exePath, installRoot));
     }
 
+    /// <summary>
+    /// Отчёт NZ-31F204 (18.12): чужой winws2.exe / sing-box.exe из другой папки не должен
+    /// попадать в «Движки без присмотра» и сниматься супервизором как наш осиротевший движок.
+    /// </summary>
+    [Theory]
+    [InlineData("winws2", @"C:\Zapret\bin\winws2.exe", @"D:\NetZapret", true)]
+    [InlineData("winws2", @"D:\NetZapret-old\engines\zapret\exe\winws2.exe", @"D:\NetZapret", true)]
+    [InlineData("winws2", @"D:\NetZapret\engines\zapret\exe\winws2.exe", @"D:\NetZapret", false)]
+    [InlineData("winws2", null, @"D:\NetZapret", false)]
+    [InlineData("sing-box", @"C:\Program Files\v2rayN\bin\sing-box\sing-box.exe", @"D:\NetZapret", true)]
+    [InlineData("sing-box", @"D:\NetZapret\engines\sing-box\sing-box.exe", @"D:\NetZapret", false)]
+    [InlineData("tg-ws-proxy", @"C:\Other\tg-ws-proxy.exe", @"D:\NetZapret", true)]
+    [InlineData("tg-ws-proxy", @"D:\NetZapret\engines\tg-ws-proxy\tg-ws-proxy.exe", @"D:\NetZapret", false)]
+    [InlineData("dnscrypt-proxy", null, @"D:\NetZapret", true)]
+    [InlineData("dnscrypt-proxy", @"D:\NetZapret\engines\dnscrypt-proxy\dnscrypt-proxy.exe", @"D:\NetZapret", false)]
+    public void IsForeignEngineProcess_distinguishes_external_engines_from_own(
+        string name,
+        string? exePath,
+        string installRoot,
+        bool expectedForeign)
+    {
+        Assert.Equal(expectedForeign, Doctor.IsForeignEngineProcess(name, exePath, installRoot));
+    }
+
     [Theory]
     [InlineData("cannot bind 127.0.0.1:1443: os error 10048", 1443)]
     [InlineData("listen tcp 0.0.0.0:1080: bind: address already in use", 1080)]

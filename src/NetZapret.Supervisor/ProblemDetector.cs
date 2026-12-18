@@ -43,17 +43,18 @@ public static class ProblemDetector
             .OrderByDescending(IsPrimaryService)
             .ToList();
 
-        // Служба сдалась (попытки перезапуска исчерпаны). Конфликты со сторонним VPN
-        // с готовой инструкцией не должны дёргать всплывающее предложение отправить отчёт.
+        // Служба сдалась (попытки перезапуска исчерпаны). Конфликты со сторонним VPN,
+        // залипшим WFP или занятым чужой программой портом с готовой инструкцией
+        // не должны дёргать всплывающее предложение отправить отчёт.
         var faulted = ordered.FirstOrDefault(s =>
-            s.Health == ServiceHealth.Faulted && !IsExternalConflictCode(s.LastErrorCode));
+            s.Health == ServiceHealth.Faulted && !IsExternalConflict(s.LastErrorCode, s.LastError));
         if (faulted is not null)
             return FromFaultedService(faulted);
 
         // Основная служба падает повторно (одиночный сбой супервизор часто чинит сам).
         var crashing = ordered.FirstOrDefault(s =>
             IsPrimaryService(s) && s.Health == ServiceHealth.Dead && s.RestartCount >= 2
-            && !IsExternalConflictCode(s.LastErrorCode));
+            && !IsExternalConflict(s.LastErrorCode, s.LastError));
         if (crashing is not null)
             return FromCrashingService(crashing);
 
@@ -249,13 +250,66 @@ public static class ProblemDetector
 
     /// <summary>
     /// Коды внешних и системных конфликтов, где программа уже дала исчерпывающую инструкцию
-    /// (чужой VPN на адресе TUN или залипшая подсистема WFP/BFE в Windows — отчёты NZ-C2BC4E, NZ-539467):
-    /// красная строка в «Диагностике» остаётся, но всплывающий тост «Отправить отчёт?» не показывается.
+    /// (чужой VPN на адресе TUN, залипшая подсистема WFP/BFE, резерв порта Windows/Hyper-V
+    /// или локальный порт, занятый сторонней программой — отчёты NZ-C2BC4E, NZ-539467,
+    /// NZ-57F360, NZ-31F204): красная строка в «Диагностике» остаётся, но всплывающий
+    /// тост «Отправить отчёт?» не показывается.
     /// </summary>
-    internal static bool IsExternalConflictCode(string? code) =>
-        code?.Trim() is { Length: > 0 } trimmed
-        && (string.Equals(trimmed, "NZ-SB-TUN-ADDR-INUSE", StringComparison.OrdinalIgnoreCase)
-            || string.Equals(trimmed, "NZ-WD-WFP-INUSE", StringComparison.OrdinalIgnoreCase));
+    internal static bool IsExternalConflict(string? code, string? lastError = null)
+    {
+        if (code?.Trim() is not { Length: > 0 } trimmed)
+            return false;
+
+        if (string.Equals(trimmed, "NZ-SB-TUN-ADDR-INUSE", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(trimmed, "NZ-WD-WFP-INUSE", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(trimmed, "NZ-PORT-FORBIDDEN", StringComparison.OrdinalIgnoreCase))
+        {
+            return true;
+        }
+
+        if (string.Equals(trimmed, "NZ-PORT-INUSE", StringComparison.OrdinalIgnoreCase))
+            return IsForeignPortOccupierError(lastError);
+
+        return false;
+    }
+
+    internal static bool IsExternalConflictCode(string? code) => IsExternalConflict(code);
+
+    private static readonly HashSet<string> OwnProcessNames = new(
+        ["tg-ws-proxy", "sing-box", "dnscrypt-proxy", "winws2", "winws", "NetZapret", "nz"],
+        StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// Подтверждает, что в сообщении <c>NZ-PORT-INUSE</c> названа именно сторонняя программа
+    /// (вроде <c>zapret-telegram (PID 12060)</c> или <c>TgWsProxy_windows (PID 17276)</c>),
+    /// а не наш зависший движок и не неизвестный владелец.
+    /// </summary>
+    internal static bool IsForeignPortOccupierError(string? lastError)
+    {
+        if (string.IsNullOrWhiteSpace(lastError))
+            return false;
+
+        const string marker = "занят программой ";
+        int start = lastError.IndexOf(marker, StringComparison.OrdinalIgnoreCase);
+        if (start < 0)
+            return false;
+
+        start += marker.Length;
+        int end = lastError.IndexOf(" (PID ", start, StringComparison.OrdinalIgnoreCase);
+        if (end < 0)
+            end = lastError.IndexOf(" —", start, StringComparison.Ordinal);
+        if (end < 0)
+            end = lastError.Length;
+
+        var name = lastError[start..end].Trim();
+        if (name.Length == 0 || name == "?")
+            return false;
+
+        if (name.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
+            name = name[..^4];
+
+        return name.Length > 0 && !OwnProcessNames.Contains(name);
+    }
 
     private static bool IsPrimaryService(ServiceState service) =>
         !string.Equals(service.Name, TgWsProxyService.ServiceName, StringComparison.Ordinal)

@@ -917,4 +917,107 @@ public sealed class EngineExitReasonTests
             try { Directory.Delete(dir, recursive: true); } catch { }
         }
     }
+
+    /// <summary>
+    /// Отчёт NZ-41D7F9 (18.12): при FWP_E_IN_USE / FWP_E_ALREADY_EXISTS и загруженном в ядре
+    /// чужом драйвере перехвата (например WinDivert64.sys от службы «zapret») диагноз сразу
+    /// помечается Permanent=true и называет чужой драйвер, а WinwsService не тратит 5 перезапусков.
+    /// </summary>
+    [Fact]
+    public void FilterInUseWithRunningForeignDriverIsPermanentAndNamesDriver()
+    {
+        string[] foreign = ["WinDivert (WinDivert64.sys)"];
+        Diagnostics.OtherBypass[] svcOnly = [new("Zapret (winws)", "служба «zapret»", Running: false)];
+        Diagnostics.OtherBypass[] running = [new("Zapret (winws)", "процесс winws.exe, №3860", Running: true)];
+
+        var alone = NetZapret.Zapret.WinDivertDriver.Diagnose(
+            NetZapret.Zapret.WinDivertDriver.FilterInUse,
+            runningForeignDrivers: foreign);
+        Assert.NotNull(alone);
+        Assert.Equal("NZ-WD-WFP-INUSE", alone!.Code);
+        Assert.True(alone.Permanent);
+        Assert.Contains("WinDivert (WinDivert64.sys)", alone.Advice);
+        Assert.Contains("Перезагрузка", alone.Advice);
+
+        var withSvc = NetZapret.Zapret.WinDivertDriver.Diagnose(
+            NetZapret.Zapret.WinDivertDriver.FilterInUse,
+            nearby: svcOnly,
+            runningForeignDrivers: foreign);
+        Assert.NotNull(withSvc);
+        Assert.True(withSvc!.Permanent);
+        Assert.Contains("WinDivert (WinDivert64.sys)", withSvc.Advice);
+        Assert.Contains("служба «zapret»", withSvc.Advice);
+
+        var withRunning = NetZapret.Zapret.WinDivertDriver.Diagnose(
+            NetZapret.Zapret.WinDivertDriver.FilterAlreadyExists,
+            nearby: running,
+            runningForeignDrivers: foreign);
+        Assert.NotNull(withRunning);
+        Assert.True(withRunning!.Permanent);
+        Assert.Contains("WinDivert (WinDivert64.sys)", withRunning.Advice);
+        Assert.Contains("процесс winws.exe, №3860", withRunning.Advice);
+
+        var withVanguard = NetZapret.Zapret.WinDivertDriver.Diagnose(
+            NetZapret.Zapret.WinDivertDriver.FilterInUse,
+            nearby: svcOnly,
+            vanguard: new Diagnostics.VanguardState(false, null, false, DriverInstalled: true),
+            runningForeignDrivers: foreign);
+        Assert.NotNull(withVanguard);
+        Assert.True(withVanguard!.Permanent);
+        Assert.Contains("Riot Vanguard", withVanguard.Advice);
+        Assert.Contains("WinDivert (WinDivert64.sys)", withVanguard.Advice);
+    }
+
+    [Fact]
+    public async Task WinwsServiceStopsImmediatelyWhenForeignWinDivertDriverIsRunning()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), $"nz-winws-foreign-drv-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(dir);
+        var script = Path.Combine(dir, "fake-winws.cmd");
+        File.WriteAllText(script,
+            "@echo off\r\n"
+            + "echo windivert: error opening filter: The object is referenced by other objects so cannot be deleted. 1>&2\r\n"
+            + "exit /b -2144206838\r\n");
+
+        int unloadCalls = 0;
+        var cmdExe = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), "cmd.exe");
+        var service = new WinwsService(cmdExe, ["/c", script], dir)
+        {
+            UnloadSettleDelay = TimeSpan.Zero,
+            DetectVanguard = () => new(false, null, false, false),
+            DetectNearby = () => [new("Zapret (winws)", "служба «zapret»", Running: false)],
+            UnloadDriverAsync = _ =>
+            {
+                unloadCalls++;
+                return Task.FromResult(new NetZapret.Zapret.WinDivertDriver.UnloadResult(
+                    Unloaded: false,
+                    Message: "Драйвер перехвата не был загружен. Чужие драйверы не тронуты: WinDivert (WinDivert64.sys).",
+                    AlreadyStopped: false,
+                    RunningForeignDrivers: ["WinDivert (WinDivert64.sys)"]));
+            },
+        };
+
+        try
+        {
+            bool first = await service.StartAsync(TimeSpan.FromSeconds(5), CancellationToken.None);
+            Assert.False(first);
+            Assert.Equal(1, unloadCalls);
+            Assert.Equal("NZ-WD-WFP-INUSE", service.LastErrorCode);
+            Assert.True(service.PermanentStartFailure);
+            Assert.Contains("WinDivert (WinDivert64.sys)", service.LastError);
+            Assert.Contains("служба «zapret»", service.LastError);
+
+            // Повторный старт не должен снова дёргать выгрузку при уже найденном чужом драйвере.
+            bool second = await service.StartAsync(TimeSpan.FromSeconds(5), CancellationToken.None);
+            Assert.False(second);
+            Assert.Equal(1, unloadCalls);
+            Assert.True(service.PermanentStartFailure);
+        }
+        finally
+        {
+            await service.StopAsync(CancellationToken.None);
+            service.Dispose();
+            try { Directory.Delete(dir, recursive: true); } catch { }
+        }
+    }
 }
