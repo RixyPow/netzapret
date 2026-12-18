@@ -195,7 +195,7 @@ public static partial class ReportSender
             MaxContactChars));
         var prepared = submission with
         {
-            Description = string.IsNullOrWhiteSpace(scrubbedDescription) ? description : scrubbedDescription,
+            Description = string.IsNullOrWhiteSpace(scrubbedDescription) ? "(описание очищено)" : scrubbedDescription,
             Contact = scrubbedContact,
             Version = NullIfEmpty(submission.Version) ?? extracted.Version,
             Mode = NullIfEmpty(submission.Mode) ?? extracted.Mode,

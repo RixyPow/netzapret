@@ -158,15 +158,16 @@ public sealed class EtwConnectionSource : IConnectionEventSource
 
                 _session = session;
                 // Process() блокирует до остановки сессии, поэтому живёт на своём потоке.
+                // Стартуем внутри замка: иначе параллельный DisposeAsync успеет позвать Join
+                // на нестартовавшем потоке и упадёт с ThreadStateException.
                 pump = new Thread(PumpEvents)
                 {
                     IsBackground = true,
                     Name = "netzapret-etw",
                 };
                 _pumpThread = pump;
+                pump.Start();
             }
-
-            pump.Start();
         }
         catch
         {
@@ -432,7 +433,8 @@ public sealed class EtwConnectionSource : IConnectionEventSource
                 try { session?.Stop(noThrow: true); }
                 catch (Exception) { }
 
-                pump?.Join(TimeSpan.FromSeconds(3));
+                try { pump?.Join(TimeSpan.FromSeconds(3)); }
+                catch (Exception) { }
 
                 try { session?.Dispose(); }
                 catch (Exception) { }

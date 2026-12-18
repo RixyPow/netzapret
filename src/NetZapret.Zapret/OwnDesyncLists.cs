@@ -29,6 +29,7 @@ public static class OwnDesyncLists
     {
         WriteIndented = true,
         DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
+        Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
     };
 
     public static void Write(IReadOnlyList<OwnDesyncProfile> profiles, string? path = null)

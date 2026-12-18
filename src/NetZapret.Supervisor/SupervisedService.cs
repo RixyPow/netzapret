@@ -842,7 +842,7 @@ public sealed class SingBoxService : SupervisedService
 
     private bool ShouldRunFastDnsCheck(bool inResumeGrace) =>
         !_directDnsMeasured
-        || _dnsAllFailStreak > 0
+        || _dnsAllFailStreak == 1
         || (_resumeNeedsVerify && inResumeGrace)
         || (DnsDown && (++_dnsDownRecheckTicks % 2 == 0));
 
@@ -1119,7 +1119,10 @@ public sealed class SingBoxService : SupervisedService
                 return false;
             }
 
-            if (++_dnsAllFailStreak < 2)
+            if (_dnsAllFailStreak < 2)
+                _dnsAllFailStreak++;
+
+            if (_dnsAllFailStreak < 2)
             {
                 Note("DNS: первый промах всех прямых ступеней — перепроверю через 5 с перед переключением.");
                 return false;

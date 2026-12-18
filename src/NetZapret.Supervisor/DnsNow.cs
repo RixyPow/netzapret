@@ -207,7 +207,24 @@ public static class DnsNow
             return live.IsLocalProxy && live.RemotePort == DnsCrypt.Port;
 
         if (settings.ModDnsActive is { } modDns)
-            return string.Equals(live.RemoteServer ?? live.DirectServer, modDns.Host, StringComparison.OrdinalIgnoreCase);
+        {
+            if (!string.Equals(live.RemoteServer ?? live.DirectServer, modDns.Host, StringComparison.OrdinalIgnoreCase))
+                return false;
+
+            if (modDns.IsLoopback)
+                return true;
+
+            if (wantsDnsOnly)
+                return !live.IsSplit && !live.IsTunnel;
+
+            var modMode = EffectiveCompiledMode(settings);
+            return modMode switch
+            {
+                DnsMode.Split => live.IsSplit,
+                DnsMode.Tunnel => live.IsTunnel,
+                _ => !live.IsSplit && !live.IsTunnel,
+            };
+        }
 
         if (wantsDnsOnly)
             return !live.IsSplit && !live.IsTunnel && !live.IsRouter && !live.IsLocalProxy

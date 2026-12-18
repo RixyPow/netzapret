@@ -1003,7 +1003,16 @@ public static class Doctor
         if (EngineDns(context.SupervisorAlive ? context.State : null) is { } dns)
             lines.Add(dns);
 
-        foreach (var check in CheckSplitDnsConfiguration(settings, context.ZapretPaths is not null, UserRulesFile.Load().Entries))
+        IReadOnlyList<UserRuleEntry> userRules = [];
+        try
+        {
+            userRules = UserRulesFile.Load().Entries;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or RuleConfigurationException)
+        {
+        }
+
+        foreach (var check in CheckSplitDnsConfiguration(settings, context.ZapretPaths is not null, userRules))
             lines.Add(check);
 
         try

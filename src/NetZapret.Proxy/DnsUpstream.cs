@@ -63,7 +63,23 @@ public sealed record DnsUpstream(string Type, string Server, string? Name, strin
     {
         try
         {
-            using var document = JsonDocument.Parse(File.ReadAllText(configPath));
+            return FromJson(File.ReadAllText(configPath));
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>Резолвер <c>remote</c> или <c>dns-direct</c> (Split-DNS) из JSON-текста конфига.</summary>
+    public static DnsUpstream? FromJson(string rawJson)
+    {
+        if (string.IsNullOrWhiteSpace(rawJson))
+            return null;
+
+        try
+        {
+            using var document = JsonDocument.Parse(rawJson);
 
             if (!document.RootElement.TryGetProperty("dns", out var dns)
                 || !dns.TryGetProperty("servers", out var servers))
@@ -72,6 +88,7 @@ public sealed record DnsUpstream(string Type, string Server, string? Name, strin
             }
 
             DnsUpstream? remote = null;
+            bool hasRemoteServer = false;
             DnsUpstream? direct = null;
             DnsUpstream? spare = null;
             bool tcp = false;
@@ -97,8 +114,20 @@ public sealed record DnsUpstream(string Type, string Server, string? Name, strin
                 if (tag == SingBoxOptions.DnsTcpTag)
                     tcp = true;
 
+                if (tag == "remote")
+                    hasRemoteServer = true;
+
                 if (tag is not ("remote" or SingBoxOptions.DnsDirectTag or SingBoxOptions.DnsSpareTag)
                     || Text(server, "server") is not { Length: > 0 } address)
+                {
+                    continue;
+                }
+
+                // Туннельный remote (detour: "auto" и др., кроме "dns-path") не является прямым
+                // апстримом: прямой DNS-сторож не должен мерить его через физический адаптер.
+                if (tag == "remote"
+                    && Text(server, "detour") is { Length: > 0 } detour
+                    && !string.Equals(detour, SingBoxOptions.DnsPathTag, StringComparison.Ordinal))
                 {
                     continue;
                 }
@@ -129,7 +158,9 @@ public sealed record DnsUpstream(string Type, string Server, string? Name, strin
                 }
             }
 
-            var primary = direct ?? remote;
+            // В не-Split режимах существует сервер "remote" (прямой или туннельный);
+            // точечный dns-direct по требованию в DnsMode.Tunnel не должен подменять основной апстрим сторожа.
+            var primary = hasRemoteServer ? remote : direct;
             return primary is null
                 ? null
                 : primary with { TcpFallback = tcp, Spare = spare, TunnelFallback = tunnelFallback, HasDnsPath = hasDnsPath };
@@ -257,7 +288,7 @@ public sealed record DnsUpstream(string Type, string Server, string? Name, strin
         {
             case "https":
             {
-                var (ms, failure) = await DnsSurvey.DohAsync(provider, nic, cancellationToken).ConfigureAwait(false);
+                var (ms, failure) = await DnsSurvey.DohAsync(provider, nic, cancellationToken, Port).ConfigureAwait(false);
                 return new DirectProbeResult(
                     ms is not null,
                     failure == DnsSurvey.FirewallBlocked,
@@ -266,7 +297,7 @@ public sealed record DnsUpstream(string Type, string Server, string? Name, strin
 
             case "tls":
             {
-                var (ms, failure) = await DnsSurvey.DotAsync(provider, nic, cancellationToken).ConfigureAwait(false);
+                var (ms, failure) = await DnsSurvey.DotAsync(provider, nic, cancellationToken, Port).ConfigureAwait(false);
                 return new DirectProbeResult(
                     ms is not null,
                     failure == DnsSurvey.FirewallBlocked,

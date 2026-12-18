@@ -1047,7 +1047,7 @@ int Help()
     Console.WriteLine("  nz watch [--seconds N] [--process имя.exe] [--routed] [--no-log] [--force]");
     Console.WriteLine("               наблюдение: соединения и правило к каждому, как раздел окна;");
     Console.WriteLine("               пишет runtime\\watch.log; нужен терминал администратора");
-    Console.WriteLine("  nz dns-mode [авто|напрямую|туннель]");
+    Console.WriteLine("  nz dns-mode [раздельный|напрямую|туннель]");
     Console.WriteLine("               как движок спрашивает имена; с аргументом — переключить");
     Console.WriteLine("  nz catalog   снимок рабочих записей каталога Zapret");
     Console.WriteLine("               в config\\catalog.zapret.yaml; идёт несколько минут");

@@ -157,15 +157,39 @@ public sealed class SubscriptionClient : IDisposable
 
             if (response.StatusCode is HttpStatusCode.MovedPermanently or HttpStatusCode.Found
                     or HttpStatusCode.SeeOther or HttpStatusCode.TemporaryRedirect or HttpStatusCode.PermanentRedirect
-                && response.Headers.Location is { } location
-                && hop < 5)
+                && response.Headers.Location is { } location)
             {
-                var next = location.IsAbsoluteUri ? location : new Uri(current, location);
+                if (hop == 5)
+                {
+                    response.Dispose();
+                    throw new HttpRequestException(
+                        "Слишком много перенаправлений панели подписки.",
+                        inner: null,
+                        statusCode: response.StatusCode);
+                }
+
+                Uri? next = location.IsAbsoluteUri
+                    ? location
+                    : Uri.TryCreate(current, location, out var resolved) ? resolved : null;
+
+                if (next is null
+                    || (!string.Equals(next.Scheme, Uri.UriSchemeHttp, StringComparison.OrdinalIgnoreCase)
+                        && !string.Equals(next.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase)))
+                {
+                    response.Dispose();
+                    throw new HttpRequestException(
+                        "Панель подписки вернула некорректный адрес перенаправления.",
+                        inner: null,
+                        statusCode: response.StatusCode);
+                }
 
                 if (startedHttps && !string.Equals(next.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase))
                 {
                     response.Dispose();
-                    throw new HttpRequestException("Перенаправление подписки на небезопасный HTTP отклонено.");
+                    throw new HttpRequestException(
+                        "Перенаправление подписки на небезопасный HTTP отклонено.",
+                        inner: null,
+                        statusCode: response.StatusCode);
                 }
 
                 response.Dispose();

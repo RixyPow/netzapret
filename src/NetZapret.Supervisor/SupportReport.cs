@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.IO.Compression;
 using System.Security.Principal;
 using System.Text;
+using System.Text.Encodings.Web;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using NetZapret.Core;
@@ -104,11 +105,15 @@ public static class SupportReport
                 + WinwsOptimizerSummary(At(root, NetZapret.Zapret.WinwsOptimizer.DefaultReportPath))
                 + (machine ? Live(settings, state, tgState, root, singBoxJson) : string.Empty)),
 
-            // Ссылку и секрет прокси из настроек убираем до сериализации, а не надеемся
+            // Ссылку, секрет прокси и личные пути DoH из настроек убираем до сериализации, а не надеемся
             // на вычистку: поля ради того и названы.
             ("settings.json", JsonSerializer.Serialize(
-                settings with { SubscriptionUrl = null, TelegramProxySecret = null },
-                new JsonSerializerOptions { WriteIndented = true })),
+                SanitizeSettingsForReport(settings),
+                new JsonSerializerOptions
+                {
+                    WriteIndented = true,
+                    Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
+                })),
         };
 
         // Что вокруг: чужие обходы, VPN-клиенты, адаптеры, DNS, маршруты, порты и прокси Windows.
@@ -1616,7 +1621,7 @@ public static class SupportReport
                 return null;
 
             const long maxReadBytes = 2 * 1024 * 1024;
-            using var stream = new FileStream(logPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+            using var stream = new FileStream(logPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
             if (stream.Length > maxReadBytes)
                 stream.Seek(-maxReadBytes, SeekOrigin.End);
 
@@ -1764,6 +1769,11 @@ public static class SupportReport
 
         if (!string.IsNullOrEmpty(profile))
         {
+            // System.Text.Json с кодировщиком по умолчанию экранирует кириллицу в \uXXXX
+            // (старые desync-own.json и др. JSON-файлы в отчёте): чистим и такую запись.
+            result = result.Replace(JsonEncodedText.Encode(profile).ToString(), "%USERPROFILE%", StringComparison.OrdinalIgnoreCase);
+            result = result.Replace(JsonEncodedText.Encode(profile.Replace('\\', '/')).ToString(), "%USERPROFILE%", StringComparison.OrdinalIgnoreCase);
+
             // В JSON-файлах (desync-own.json и др.) обратные слэши удвоены: C:\\Users\\имя
             // (отчёт NZ-14CDF2, 12.12). Заменяем до одинарных слэшей.
             result = result.Replace(profile.Replace("\\", "\\\\"), "%USERPROFILE%", StringComparison.OrdinalIgnoreCase);
@@ -1783,5 +1793,22 @@ public static class SupportReport
         }
 
         return result;
+    }
+
+    private static AppSettings SanitizeSettingsForReport(AppSettings settings)
+    {
+        var profiles = settings.DnsProfiles.Count == 0
+            ? settings.DnsProfiles
+            : settings.DnsProfiles.Select(p =>
+                string.IsNullOrWhiteSpace(p.Path) || string.Equals(p.Path.Trim(), "/dns-query", StringComparison.OrdinalIgnoreCase)
+                    ? p
+                    : p with { Path = "/<скрыт>" }).ToList();
+
+        return settings with
+        {
+            SubscriptionUrl = null,
+            TelegramProxySecret = null,
+            DnsProfiles = profiles,
+        };
     }
 }

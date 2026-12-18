@@ -77,7 +77,7 @@ public static class DnsDebugReport
         }
         else
         {
-            AppendCompiledSection(sb, configPath, rawJson);
+            AppendCompiledSection(sb, configPath, rawJson, fromMemory: singBoxJson is not null);
         }
 
         // 3. Точечные правила dns: в rules.user.yaml.
@@ -138,16 +138,18 @@ public static class DnsDebugReport
         // 5. Сторож и живое состояние.
         sb.AppendLine();
         sb.AppendLine("=== Сторож DNS и живое состояние ===");
-        var upstream = File.Exists(configPath) ? DnsUpstream.FromConfig(configPath) : null;
+        var upstream = !string.IsNullOrWhiteSpace(rawJson) ? DnsUpstream.FromJson(rawJson) : null;
         if (upstream is null)
         {
             sb.AppendLine("DnsUpstream.FromConfig: нет данных (конфиг не содержит прямого DoH/DoT или не найден).");
         }
         else
         {
+            bool hasHttpPath = upstream.Type is "https" or "h3";
             sb.AppendLine($"Прямой апстрим сторожа: {upstream.Server} (тип={upstream.Type}"
                 + (string.IsNullOrWhiteSpace(upstream.Name) ? string.Empty : $", SNI={upstream.Name}")
-                + $", путь={SanitizeDohPath(upstream.Path)})");
+                + (hasHttpPath ? $", путь={SanitizeDohPath(upstream.Path)}" : string.Empty)
+                + ")");
             sb.AppendLine($"Запасной апстрим сторожа: {(upstream.Spare is { } sp ? $"{sp.Server} ({sp.Type})" : "нет")}");
             sb.AppendLine($"Ступени отказоустойчивости: TCP/53={YesNo(upstream.TcpFallback)}, откат в туннель={YesNo(upstream.TunnelFallback)}, селектор dns-path={YesNo(upstream.HasDnsPath)}");
         }
@@ -174,11 +176,11 @@ public static class DnsDebugReport
         return sb.ToString();
     }
 
-    private static void AppendCompiledSection(StringBuilder sb, string configPath, string rawJson)
+    private static void AppendCompiledSection(StringBuilder sb, string configPath, string rawJson, bool fromMemory)
     {
         try
         {
-            var sizeBytes = File.Exists(configPath)
+            var sizeBytes = !fromMemory && File.Exists(configPath)
                 ? new FileInfo(configPath).Length
                 : Encoding.UTF8.GetByteCount(rawJson);
             sb.AppendLine($"Размер singbox.json: {sizeBytes / 1024.0:0.1} КБ ({sizeBytes} Б)");

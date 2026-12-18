@@ -93,6 +93,7 @@ public static class ProcessDesyncLists
     {
         WriteIndented = true,
         DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
+        Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
     };
 
     public static void Write(ProcessDesyncConfig config, string? path = null)
