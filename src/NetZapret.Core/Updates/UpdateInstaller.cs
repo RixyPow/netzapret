@@ -514,6 +514,9 @@ public static class UpdateInstaller
             if (string.IsNullOrEmpty(entry.FullName))
                 continue;
 
+            if (!IsSafeArchiveEntryPath(entry.FullName))
+                throw new InvalidOperationException($"Небезопасный путь внутри архива: {entry.FullName}.");
+
             var normalized = entry.FullName.Replace('/', Path.DirectorySeparatorChar);
             var destPath = Path.GetFullPath(Path.Combine(fullRoot, normalized));
 
@@ -547,6 +550,55 @@ public static class UpdateInstaller
                 dst.Write(buffer, 0, read);
             }
         }
+    }
+
+    private static readonly HashSet<string> ReservedDeviceNames = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "CON", "PRN", "AUX", "NUL",
+        "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9",
+        "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
+    };
+
+    /// <summary>
+    /// Проверяет путь записи архива на обходы Win32: <c>..</c>, двоеточия (NTFS ADS и буквы дисков),
+    /// хвостовые пробелы/точки у сегментов, запрещённые символы и имена устройств Windows.
+    /// </summary>
+    internal static bool IsSafeArchiveEntryPath(string fullName)
+    {
+        if (string.IsNullOrEmpty(fullName))
+            return false;
+
+        if (fullName.StartsWith('/') || fullName.StartsWith('\\'))
+            return false;
+
+        var trimmed = fullName.TrimEnd('/', '\\');
+        if (trimmed.Length == 0)
+            return true;
+
+        foreach (var segment in trimmed.Split('/', '\\'))
+        {
+            if (segment.Length == 0 || segment is "." or "..")
+                return false;
+
+            if (segment[^1] is ' ' or '.')
+                return false;
+
+            if (segment.IndexOfAny([':', '<', '>', '"', '|', '?', '*']) >= 0)
+                return false;
+
+            foreach (var ch in segment)
+            {
+                if (ch < 0x20)
+                    return false;
+            }
+
+            var dot = segment.IndexOf('.');
+            var stem = dot >= 0 ? segment[..dot] : segment;
+            if (ReservedDeviceNames.Contains(stem))
+                return false;
+        }
+
+        return true;
     }
 
     private static void TryDeleteArchive(string path)

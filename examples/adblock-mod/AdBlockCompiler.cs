@@ -903,6 +903,85 @@ internal sealed class AdBlockCompiler
         return $"https://cdn.jsdelivr.net/gh/{owner}/{repo}@{gitRef}/{filePath}";
     }
 
+    internal static HttpClient CreateDirectHttpClient() =>
+        new(new SocketsHttpHandler
+        {
+            AllowAutoRedirect = false,
+            PooledConnectionLifetime = TimeSpan.FromMinutes(2),
+            ConnectCallback = SafeConnectAsync,
+        })
+        {
+            Timeout = TimeSpan.FromSeconds(30),
+        };
+
+    private static async ValueTask<Stream> SafeConnectAsync(
+        SocketsHttpConnectionContext context,
+        CancellationToken cancellationToken)
+    {
+        var host = context.DnsEndPoint.Host;
+        var addresses = IPAddress.TryParse(host, out var literal)
+            ? [literal]
+            : await Dns.GetHostAddressesAsync(host, cancellationToken).ConfigureAwait(false);
+
+        if (addresses.Length == 0)
+            throw new HttpRequestException($"Не удалось разрешить адрес {host}.");
+
+        foreach (var addr in addresses)
+        {
+            if (IsLocalOrPrivateAddress(addr) && !IsSingBoxFakeIp(addr))
+                throw new HttpRequestException($"Подключение к локальному или частному адресу {addr} запрещено.");
+        }
+
+        var ordered = addresses
+            .OrderBy(a => a.AddressFamily == System.Net.Sockets.AddressFamily.InterNetwork ? 0 : 1)
+            .ToArray();
+
+        Exception? last = null;
+        foreach (var addr in ordered)
+        {
+            var socket = new System.Net.Sockets.Socket(
+                addr.AddressFamily,
+                System.Net.Sockets.SocketType.Stream,
+                System.Net.Sockets.ProtocolType.Tcp)
+            {
+                NoDelay = true,
+            };
+
+            try
+            {
+                await socket.ConnectAsync(new IPEndPoint(addr, context.DnsEndPoint.Port), cancellationToken).ConfigureAwait(false);
+                return new System.Net.Sockets.NetworkStream(socket, ownsSocket: true);
+            }
+            catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
+            {
+                socket.Dispose();
+                last = ex;
+            }
+            catch
+            {
+                socket.Dispose();
+                throw;
+            }
+        }
+
+        throw last ?? new HttpRequestException($"Не удалось подключиться к {host}.");
+    }
+
+    private static bool IsSingBoxFakeIp(IPAddress ip)
+    {
+        if (ip.IsIPv4MappedToIPv6)
+            ip = ip.MapToIPv4();
+
+        var b = ip.GetAddressBytes();
+        if (ip.AddressFamily == System.Net.Sockets.AddressFamily.InterNetwork)
+            return b[0] == 198 && (b[1] & 0xFE) == 18; // 198.18.0.0/15
+
+        if (ip.AddressFamily == System.Net.Sockets.AddressFamily.InterNetworkV6)
+            return b[0] == 0xFC && (b[1] & 0xC0) == 0; // fc00::/18
+
+        return false;
+    }
+
     private static HttpClient CreateTunnelHttpClient(IWebProxy proxy) =>
         new(new SocketsHttpHandler
         {

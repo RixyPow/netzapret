@@ -192,8 +192,8 @@ public sealed class McpProtocolHandler
         catch (Exception ex) when (ex is MissingMethodException or TypeLoadException)
         {
             sw.Stop();
-            const string upgradeMsg = "Эта возможность требует более новой версии NetZapret (1.8.1 или новее).";
-            _onCall?.Invoke(new McpCallRecord(DateTime.Now, method, null, false, sw.ElapsedMilliseconds, "требуется 1.8.1+"));
+            const string upgradeMsg = "Эта возможность требует более новой версии NetZapret.";
+            _onCall?.Invoke(new McpCallRecord(DateTime.Now, method, null, false, sw.ElapsedMilliseconds, "требуется обновление NetZapret"));
             return id is null ? null : ErrorResponse(id, -32603, upgradeMsg);
         }
         catch (Exception ex)
@@ -553,8 +553,8 @@ public sealed class McpProtocolHandler
         catch (Exception ex) when (ex is MissingMethodException or TypeLoadException or NotSupportedException)
         {
             sw.Stop();
-            const string upgradeMsg = "Этот инструмент или параметр требует более новой версии NetZapret (1.8.1 или новее). Обновите NetZapret (все базовые инструменты продолжают работать).";
-            _onCall?.Invoke(new McpCallRecord(DateTime.Now, "tools/call", name, false, sw.ElapsedMilliseconds, "требуется 1.8.1+"));
+            const string upgradeMsg = "Этот инструмент или параметр требует более новой версии NetZapret. Обновите NetZapret (все базовые инструменты продолжают работать).";
+            _onCall?.Invoke(new McpCallRecord(DateTime.Now, "tools/call", name, false, sw.ElapsedMilliseconds, "требуется обновление NetZapret"));
             return ToolError(upgradeMsg);
         }
         catch (Exception ex)

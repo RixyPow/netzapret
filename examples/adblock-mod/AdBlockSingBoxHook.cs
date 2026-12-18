@@ -220,7 +220,9 @@ internal static class AdBlockSingBoxHook
                 IsLocalZonesNxDomainRule(rule) ||
                 (rule.ContainsKey("domain") && !rule.ContainsKey("domain_suffix")
                     && (string.Equals((string?)rule["server"], "remote", StringComparison.Ordinal)
-                        || string.Equals((string?)rule["server"], "dns-direct", StringComparison.Ordinal))))
+                        || string.Equals((string?)rule["server"], "dns-direct", StringComparison.Ordinal)
+                        || string.Equals((string?)rule["server"], "remote-spare", StringComparison.Ordinal)
+                        || string.Equals((string?)rule["server"], "remote-tcp", StringComparison.Ordinal))))
             {
                 insertAt = i + 1;
                 continue;

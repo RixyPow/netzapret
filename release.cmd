@@ -145,14 +145,16 @@ rem Failure here warns loudly instead of aborting: the GitHub release is already
 set "HAS_CODEBERG="
 if defined CODEBERG_TOKEN set "HAS_CODEBERG=1"
 if exist "%ROOT%config\codeberg.token" set "HAS_CODEBERG=1"
+set "CODEBERG_FAILED="
 if defined HAS_CODEBERG (
     echo Mirroring release v%VERSION% to Codeberg...
     py -3 "%ROOT%tools\mirror\publish_codeberg.py" --tag "v%VERSION%" --zip "%ZIP%" --notes "%NOTES%" --push-git
     if errorlevel 1 (
+        set "CODEBERG_FAILED=1"
         echo.
         echo Warning: Codeberg mirror upload failed. GitHub release is live.
         echo Retry manually once fixed:
-        echo   py -3 tools\mirror\publish_codeberg.py --tag v%VERSION% --zip dist\NetZapret-%VERSION%.zip --notes docs\release-notes.md --push-git
+        echo   py -3 tools\mirror\publish_codeberg.py --tag v%VERSION% --zip dist\NetZapret-%VERSION%.zip --notes dist\notes.md --push-git
     )
 ) else (
     echo Codeberg token not configured ^(config\codeberg.token or CODEBERG_TOKEN^) - skipping mirror upload.
@@ -174,7 +176,7 @@ rem The zip stays: it is not mistakable for a program to run, and the checksum
 rem in the notes is only checkable while the file it describes is here.
 echo Removing the unpacked copy from dist\
 rd /s /q "%ROOT%dist\NetZapret" 2>nul
-del /q "%NOTES%" >nul 2>&1
+if not defined CODEBERG_FAILED del /q "%NOTES%" >nul 2>&1
 
 rem Not a failure of the release - it is published either way. But saying so
 rem matters: a folder left behind is exactly the stale copy this removes, and

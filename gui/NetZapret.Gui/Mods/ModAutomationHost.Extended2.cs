@@ -1722,8 +1722,10 @@ internal sealed partial class ModAutomationHost
 
             // Независимо от языка ОС: любая строка после заголовка ответа с IP-адресом,
             // отличным от адреса самого опрашиваемого DNS-сервера, означает полученный ответ.
-            var colon = line.IndexOf(':');
-            var candidate = (colon >= 0 ? line[(colon + 1)..] : line).Trim();
+            // Сначала проверяем целиком, чтобы двоеточия в голом IPv6-адресе не обрезались как префикс метки.
+            var candidate = IPAddress.TryParse(line, out _)
+                ? line
+                : (line.IndexOf(':') is int colon && colon >= 0 ? line[(colon + 1)..].Trim() : line);
             if (IPAddress.TryParse(candidate, out _)
                 && (string.IsNullOrWhiteSpace(targetIp)
                     || !string.Equals(candidate, targetIp, StringComparison.OrdinalIgnoreCase)))

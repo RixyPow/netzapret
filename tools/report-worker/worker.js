@@ -9,6 +9,7 @@
 //   TELEGRAM_THREAD_ID — (необязательно) ID темы в супергруппе-форуме
 
 const MAX_ARCHIVE_BYTES = 10 * 1024 * 1024; // 10 МБ
+const MAX_REQUEST_BYTES = MAX_ARCHIVE_BYTES + 64 * 1024;
 const MAX_DESCRIPTION_CHARS = 2000;
 const MAX_CONTACT_CHARS = 120;
 const KV_WINDOW_SEC = 600; // 10 минут (если дополнительно подключён RATE_LIMIT_KV)
@@ -26,22 +27,30 @@ export default {
       return json({ ok: false, error: "Метод не поддерживается." }, 405);
     }
 
+    // Отсекаем кросс-доменные браузерные запросы и случайных сканеров ДО обращения к KV.
+    const origin = request.headers.get("origin");
+    if (origin && origin.trim().length > 0) {
+      return json({ ok: false, error: "Запросы из браузера не поддерживаются." }, 403);
+    }
+
+    if (request.headers.get("x-netzapret-client") !== "1") {
+      return json({ ok: false, error: "Требуется клиент NetZapret." }, 403);
+    }
+
     if (!env.TELEGRAM_BOT_TOKEN || !env.TELEGRAM_CHAT_ID) {
       return json({ ok: false, error: "Приёмник не настроен на сервере." }, 500);
     }
 
-    // Ограничение частоты по IP через нативный Cloudflare Rate Limiting API (env.REPORT_LIMITER)
-    // и/или опциональный Workers KV (env.RATE_LIMIT_KV) — оба работают бесплатно на *.workers.dev.
-    const limitResult = await checkRateLimit(request, env);
-    if (limitResult.limited) {
-      const waitText = limitResult.retryAfter >= 120
-        ? "попробуйте через 10 минут."
-        : "попробуйте через минуту.";
-      return json(
-        { ok: false, error: `Слишком много отправок подряд — ${waitText}` },
-        429,
-        { "retry-after": String(limitResult.retryAfter) }
-      );
+    // Быстрый лимит по IP без траты квоты записей KV — до разбора тела.
+    const ipHash = await hashClientIp(request);
+    const fastLimit = await checkBindingRateLimit(ipHash, env);
+    if (fastLimit.limited) {
+      return rateLimitedResponse(fastLimit.retryAfter);
+    }
+
+    const contentType = request.headers.get("content-type") || "";
+    if (!contentType.toLowerCase().includes("multipart/form-data")) {
+      return json({ ok: false, error: "Неверный формат запроса (ожидается multipart/form-data)." }, 400);
     }
 
     const rawContentLength = request.headers.get("content-length");
@@ -50,14 +59,22 @@ export default {
       if (!Number.isFinite(contentLength) || contentLength < 0) {
         return json({ ok: false, error: "Некорректный заголовок Content-Length." }, 400);
       }
-      if (contentLength > MAX_ARCHIVE_BYTES + 64 * 1024) {
+      if (contentLength > MAX_REQUEST_BYTES) {
         return json({ ok: false, error: "Архив слишком большой (лимит 10 МБ)." }, 413);
       }
     }
 
+    // Ограничиваем фактический объём потока и при chunked-передаче без Content-Length.
+    const bodyRead = await readBodyLimited(request, MAX_REQUEST_BYTES);
+    if (bodyRead.tooLarge) {
+      return json({ ok: false, error: "Архив слишком большой (лимит 10 МБ)." }, 413);
+    }
+
     let form;
     try {
-      form = await request.formData();
+      form = await new Response(bodyRead.bytes, {
+        headers: { "content-type": contentType },
+      }).formData();
     } catch {
       return json({ ok: false, error: "Неверный формат запроса (ожидается multipart/form-data)." }, 400);
     }
@@ -84,6 +101,12 @@ export default {
     if (bytes.length < 22 || bytes[0] !== 0x50 || bytes[1] !== 0x4b || bytes[2] !== 0x03 || bytes[3] !== 0x04
         || !hasZipEocd(bytes)) {
       return json({ ok: false, error: "Файл отчёта должен быть целым ZIP-архивом." }, 400);
+    }
+
+    // Квоту KV тратим только после полной валидации клиента, описания и целостности ZIP.
+    const kvLimit = await checkKvRateLimit(ipHash, env);
+    if (kvLimit.limited) {
+      return rateLimitedResponse(kvLimit.retryAfter);
     }
 
     const contact = clamp(form.get("contact"), MAX_CONTACT_CHARS);
@@ -176,42 +199,90 @@ export default {
   },
 };
 
-async function checkRateLimit(request, env) {
+function rateLimitedResponse(retryAfter) {
+  const waitText = retryAfter >= 120
+    ? "попробуйте через 10 минут."
+    : "попробуйте через минуту.";
+  return json(
+    { ok: false, error: `Слишком много отправок подряд — ${waitText}` },
+    429,
+    { "retry-after": String(retryAfter) }
+  );
+}
+
+async function hashClientIp(request) {
+  const ip = request.headers.get("cf-connecting-ip") || "unknown";
+  const hashBuf = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(ip));
+  return Array.from(new Uint8Array(hashBuf).slice(0, 8))
+    .map((b) => b.toString(16).padStart(2, "0"))
+    .join("");
+}
+
+async function checkBindingRateLimit(ipHash, env) {
   try {
-    const hasBinding = Boolean(env.REPORT_LIMITER && typeof env.REPORT_LIMITER.limit === "function");
-    const hasKv = Boolean(env.RATE_LIMIT_KV && typeof env.RATE_LIMIT_KV.get === "function");
-    if (!hasBinding && !hasKv) {
+    if (!env.REPORT_LIMITER || typeof env.REPORT_LIMITER.limit !== "function") {
       return { limited: false, retryAfter: 0 };
     }
-
-    const ip = request.headers.get("cf-connecting-ip") || "unknown";
-    const hashBuf = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(ip));
-    const ipHash = Array.from(new Uint8Array(hashBuf).slice(0, 8))
-      .map((b) => b.toString(16).padStart(2, "0"))
-      .join("");
-
-    if (hasBinding) {
-      const res = await env.REPORT_LIMITER.limit({ key: `report:${ipHash}` });
-      if (!res || !res.success) {
-        return { limited: true, retryAfter: 60 };
-      }
+    const res = await env.REPORT_LIMITER.limit({ key: `report:${ipHash}` });
+    if (!res || !res.success) {
+      return { limited: true, retryAfter: 60 };
     }
-
-    if (hasKv) {
-      const key = `report:${ipHash}`;
-      const existing = await env.RATE_LIMIT_KV.get(key);
-      const count = existing ? Number(existing) || 0 : 0;
-      if (count >= KV_MAX) {
-        return { limited: true, retryAfter: KV_WINDOW_SEC };
-      }
-      await env.RATE_LIMIT_KV.put(key, String(count + 1), { expirationTtl: KV_WINDOW_SEC });
-    }
-
     return { limited: false, retryAfter: 0 };
   } catch (err) {
-    console.error("rate_limit_err:", err instanceof Error ? err.message : String(err));
+    console.error("rate_limit_binding_err:", err instanceof Error ? err.message : String(err));
     return { limited: false, retryAfter: 0 };
   }
+}
+
+async function checkKvRateLimit(ipHash, env) {
+  try {
+    if (!env.RATE_LIMIT_KV || typeof env.RATE_LIMIT_KV.get !== "function") {
+      return { limited: false, retryAfter: 0 };
+    }
+    // Фиксированный временной интервал не сдвигает окно при каждом запросе и снижает гонку TTL.
+    const bucket = Math.floor(Date.now() / (KV_WINDOW_SEC * 1000));
+    const key = `report:${ipHash}:${bucket}`;
+    const existing = await env.RATE_LIMIT_KV.get(key);
+    const count = existing ? Number(existing) || 0 : 0;
+    if (count >= KV_MAX) {
+      return { limited: true, retryAfter: KV_WINDOW_SEC };
+    }
+    await env.RATE_LIMIT_KV.put(key, String(count + 1), { expirationTtl: KV_WINDOW_SEC + 60 });
+    return { limited: false, retryAfter: 0 };
+  } catch (err) {
+    console.error("rate_limit_kv_err:", err instanceof Error ? err.message : String(err));
+    return { limited: false, retryAfter: 0 };
+  }
+}
+
+async function readBodyLimited(request, maxBytes) {
+  if (!request.body) {
+    return { tooLarge: false, bytes: new Uint8Array(0) };
+  }
+  const reader = request.body.getReader();
+  const chunks = [];
+  let total = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      total += value.byteLength;
+      if (total > maxBytes) {
+        try { await reader.cancel(); } catch {}
+        return { tooLarge: true, bytes: null };
+      }
+      chunks.push(value);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  const combined = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    combined.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return { tooLarge: false, bytes: combined };
 }
 
 function makeTicketId() {

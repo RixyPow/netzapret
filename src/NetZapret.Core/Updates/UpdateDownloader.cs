@@ -508,7 +508,41 @@ internal static class UpdateDownloader
             cancellationToken).ConfigureAwait(false);
 
         if (completed)
-            return sha256;
+        {
+            session.ResetFile();
+            var mismatch = ValidateDownloadedFile(destination, sha256, release);
+            if (mismatch is null)
+                return sha256;
+
+            TryDeleteQuietly(destination);
+
+            var retryTunnel = UpdateCheck.SafeResolveTunnel(tunnelProvider);
+            if (retryTunnel is null)
+                throw new InvalidOperationException(mismatch);
+
+            note?.Report("архив напрямую не прошёл проверку — пробую через туннель");
+            reporter.SwitchToTunnel(0);
+            progress?.Report(0);
+
+            var (_, retrySha, _) = await TryPhaseAsync(
+                release,
+                destination,
+                proxy: retryTunnel,
+                tunnelProvider: null,
+                reporter,
+                session,
+                cancellationToken).ConfigureAwait(false);
+
+            session.ResetFile();
+            var retryMismatch = ValidateDownloadedFile(destination, retrySha, release);
+            if (retryMismatch is not null)
+            {
+                TryDeleteQuietly(destination);
+                throw new InvalidOperationException(retryMismatch);
+            }
+
+            return retrySha;
+        }
 
         var tunnel = fallbackTunnel ?? UpdateCheck.SafeResolveTunnel(tunnelProvider);
         if (tunnel is null)
@@ -532,7 +566,33 @@ internal static class UpdateDownloader
             session,
             cancellationToken).ConfigureAwait(false);
 
+        session.ResetFile();
+        var tunnelMismatch = ValidateDownloadedFile(destination, tunnelSha, release);
+        if (tunnelMismatch is not null)
+        {
+            TryDeleteQuietly(destination);
+            throw new InvalidOperationException(tunnelMismatch);
+        }
+
         return tunnelSha;
+    }
+
+    private static string? ValidateDownloadedFile(string destination, string actualSha, ReleaseInfo release)
+    {
+        if (release.ArchiveSize > 0)
+        {
+            long actual = File.Exists(destination) ? new FileInfo(destination).Length : 0;
+            if (actual != release.ArchiveSize)
+                return $"Скачано {actual} Б вместо обещанных {release.ArchiveSize} Б — закачка оборвалась.";
+        }
+
+        if (release.ArchiveSha256 is { } expected
+            && !string.Equals(actualSha, expected, StringComparison.OrdinalIgnoreCase))
+        {
+            return "Скачанный архив не совпал с отпечатком выпуска на GitHub (SHA-256): он испорчен в дороге или подменён. Обновление отменено.";
+        }
+
+        return null;
     }
 
     private static async Task<(bool Completed, string Sha256, IWebProxy? FallbackTunnel)> TryPhaseAsync(
@@ -1044,23 +1104,71 @@ internal static class UpdateDownloader
         return Convert.ToHexString(hasher.GetHashAndReset());
     }
 
+    private const int MaxRedirects = 8;
+
     private static async Task<HttpResponseMessage> SendWithStallTimeoutAsync(
         HttpClient http,
         Func<HttpRequestMessage> buildRequest,
         CancellationToken outerToken)
     {
-        using var request = buildRequest();
-        using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(outerToken);
-        timeoutCts.CancelAfter(ReadStallTimeout);
+        using var initial = buildRequest();
+        var initialUri = initial.RequestUri ?? throw new InvalidOperationException("Запрос обновления без адреса.");
+        var range = initial.Headers.Range;
+        var currentUri = initialUri;
 
-        try
+        for (int hop = 0; hop <= MaxRedirects; hop++)
         {
-            return await http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, timeoutCts.Token).ConfigureAwait(false);
+            using var request = hop == 0 ? initial : CreateGetRequest(currentUri, rangeFrom: null, rangeTo: null);
+            if (hop > 0 && range is not null)
+                request.Headers.Range = range;
+
+            using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(outerToken);
+            timeoutCts.CancelAfter(ReadStallTimeout);
+
+            HttpResponseMessage response;
+            try
+            {
+                response = await http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, timeoutCts.Token).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (!outerToken.IsCancellationRequested)
+            {
+                throw new TimeoutException("Сервер не ответил вовремя.");
+            }
+
+            if (response.StatusCode is HttpStatusCode.MovedPermanently or HttpStatusCode.Found
+                    or HttpStatusCode.SeeOther or HttpStatusCode.TemporaryRedirect or HttpStatusCode.PermanentRedirect
+                && response.Headers.Location is { } location)
+            {
+                if (hop == MaxRedirects)
+                {
+                    response.Dispose();
+                    throw new HttpRequestException("Слишком много перенаправлений при загрузке обновления.");
+                }
+
+                Uri? next = location.IsAbsoluteUri
+                    ? location
+                    : Uri.TryCreate(currentUri, location, out var resolved) ? resolved : null;
+
+                response.Dispose();
+
+                if (next is null
+                    || (!string.Equals(next.Scheme, Uri.UriSchemeHttp, StringComparison.OrdinalIgnoreCase)
+                        && !string.Equals(next.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase)))
+                {
+                    throw new InvalidOperationException("Некорректное перенаправление при загрузке обновления.");
+                }
+
+                EnsureNoHttpsDowngrade(initialUri, next);
+                EnsureNoHttpsDowngrade(currentUri, next);
+                currentUri = next;
+                continue;
+            }
+
+            EnsureNoHttpsDowngrade(initialUri, response.RequestMessage?.RequestUri ?? currentUri);
+            return response;
         }
-        catch (OperationCanceledException) when (!outerToken.IsCancellationRequested)
-        {
-            throw new TimeoutException("Сервер не ответил вовремя.");
-        }
+
+        throw new HttpRequestException("Слишком много перенаправлений при загрузке обновления.");
     }
 
     /// <summary>Верхний предел размера скачиваемого архива обновления (защита от подменённого Content-Range / OOM).</summary>
@@ -1146,6 +1254,7 @@ internal static class UpdateDownloader
         {
             UseProxy = proxy is not null,
             Proxy = proxy,
+            AllowAutoRedirect = false,
             MaxConnectionsPerServer = Math.Max(4, ParallelConnections + 2),
             ConnectTimeout = TimeSpan.FromSeconds(15),
             PooledConnectionLifetime = TimeSpan.FromMinutes(2),

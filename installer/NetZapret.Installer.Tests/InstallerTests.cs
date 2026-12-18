@@ -193,6 +193,29 @@ namespace NetZapret.Installer.Tests
         }
 
         [Fact]
+        public void ArchiveExtractor_rejects_trailing_space_folder_and_ntfs_ads_entries()
+        {
+            var spaceZip = Path.Combine(_tempDir, "trailing-space.zip");
+            using (var zip = ZipFile.Open(spaceZip, ZipArchiveMode.Create))
+            {
+                WriteEntry(zip, "NetZapret.exe", "exe");
+                WriteEntry(zip, "config /netzapret.json", "bad");
+            }
+
+            var target = Path.Combine(_tempDir, "space-install");
+            Assert.Throws<InvalidDataException>(() => ArchiveExtractor.Extract(spaceZip, target, null, CancellationToken.None));
+
+            var adsZip = Path.Combine(_tempDir, "ads.zip");
+            using (var zip = ZipFile.Open(adsZip, ZipArchiveMode.Create))
+            {
+                WriteEntry(zip, "NetZapret.exe", "exe");
+                WriteEntry(zip, "config/file.txt:stream", "bad");
+            }
+
+            Assert.Throws<InvalidDataException>(() => ArchiveExtractor.Extract(adsZip, target, null, CancellationToken.None));
+        }
+
+        [Fact]
         public void ReleaseResolver_rejects_non_https_download_and_sanitizes_html_url()
         {
             var nonHttps = @"{

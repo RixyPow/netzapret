@@ -756,7 +756,49 @@ public sealed record ModUserRuleInfo(
     string? Special,
     string? Pin,
     string? UdpRecipe = null,
-    string? Dns = null);
+    string? Dns = null)
+{
+    /// <summary>Конструктор совместимости с модами <c>apiVersion: 1</c> (до добавления <c>UdpRecipe</c> и <c>Dns</c>).</summary>
+    public ModUserRuleInfo(
+        int Index,
+        string Match,
+        string Value,
+        string Mode,
+        bool Off,
+        bool Enabled,
+        string? Recipe,
+        string? Server,
+        string? Special,
+        string? Pin)
+        : this(Index, Match, Value, Mode, Off, Enabled, Recipe, Server, Special, Pin, UdpRecipe: null, Dns: null)
+    {
+    }
+
+    /// <summary>Деконструктор совместимости с модами <c>apiVersion: 1</c>.</summary>
+    public void Deconstruct(
+        out int Index,
+        out string Match,
+        out string Value,
+        out string Mode,
+        out bool Off,
+        out bool Enabled,
+        out string? Recipe,
+        out string? Server,
+        out string? Special,
+        out string? Pin)
+    {
+        Index = this.Index;
+        Match = this.Match;
+        Value = this.Value;
+        Mode = this.Mode;
+        Off = this.Off;
+        Enabled = this.Enabled;
+        Recipe = this.Recipe;
+        Server = this.Server;
+        Special = this.Special;
+        Pin = this.Pin;
+    }
+}
 
 /// <summary>Запрос на добавление или изменение правила в <c>rules.user.yaml</c>.</summary>
 public sealed record ModSetRuleRequest
@@ -813,6 +855,59 @@ public sealed record ModProgramRouteInfo(
     string? UdpRecipe = null,
     string? Server = null)
 {
+    /// <summary>Конструктор совместимости с модами <c>apiVersion: 1</c> (до единых правил программ).</summary>
+    public ModProgramRouteInfo(
+        string Program,
+        bool AutoFill,
+        string DomainsListPath,
+        string DomainsMode,
+        bool DomainsOff,
+        string? DomainsRecipe,
+        string? DomainsServer,
+        IReadOnlyList<string> Domains,
+        string AddressesListPath,
+        string AddressesMode,
+        bool AddressesOff,
+        string? AddressesServer,
+        IReadOnlyList<string> Addresses)
+        : this(
+            Program, AutoFill, DomainsListPath, DomainsMode, DomainsOff, DomainsRecipe, DomainsServer, Domains,
+            AddressesListPath, AddressesMode, AddressesOff, AddressesServer, Addresses,
+            IsUnified: false, Mode: null, Recipe: null, UdpRecipe: null, Server: null)
+    {
+    }
+
+    /// <summary>Деконструктор совместимости с модами <c>apiVersion: 1</c>.</summary>
+    public void Deconstruct(
+        out string Program,
+        out bool AutoFill,
+        out string DomainsListPath,
+        out string DomainsMode,
+        out bool DomainsOff,
+        out string? DomainsRecipe,
+        out string? DomainsServer,
+        out IReadOnlyList<string> Domains,
+        out string AddressesListPath,
+        out string AddressesMode,
+        out bool AddressesOff,
+        out string? AddressesServer,
+        out IReadOnlyList<string> Addresses)
+    {
+        Program = this.Program;
+        AutoFill = this.AutoFill;
+        DomainsListPath = this.DomainsListPath;
+        DomainsMode = this.DomainsMode;
+        DomainsOff = this.DomainsOff;
+        DomainsRecipe = this.DomainsRecipe;
+        DomainsServer = this.DomainsServer;
+        Domains = this.Domains;
+        AddressesListPath = this.AddressesListPath;
+        AddressesMode = this.AddressesMode;
+        AddressesOff = this.AddressesOff;
+        AddressesServer = this.AddressesServer;
+        Addresses = this.Addresses;
+    }
+
     /// <summary>Точечный DNS для списка доменов программы.</summary>
     public string? DomainsDns { get; init; }
 }

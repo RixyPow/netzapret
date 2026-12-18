@@ -275,6 +275,57 @@ public static class ModDiscovery
         }
     }
 
+    private static readonly System.Text.RegularExpressions.Regex PresetArgSplitter =
+        new(@"\s+(?=--[A-Za-z])", System.Text.RegularExpressions.RegexOptions.Compiled);
+
+    private static readonly System.Text.RegularExpressions.Regex WhitespaceSplitter =
+        new(@"\s+", System.Text.RegularExpressions.RegexOptions.Compiled);
+
+    private static readonly HashSet<string> AllowedModWinwsFlags = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "--blob",
+        "--ctrack-disable",
+        "--ctrack-timeouts",
+        "--filter-icmp",
+        "--filter-l3",
+        "--filter-l7",
+        "--filter-proto",
+        "--filter-ssid",
+        "--filter-tcp",
+        "--filter-udp",
+        "--hostlist",
+        "--hostlist-domains",
+        "--hostlist-exclude",
+        "--hostlist-exclude-domains",
+        "--in-range",
+        "--ip-id",
+        "--ipcache-hostname",
+        "--ipcache-lifetime",
+        "--ipset",
+        "--ipset-exclude",
+        "--ipset-exclude-ip",
+        "--ipset-ip",
+        "--lua-desync",
+        "--lua-init",
+        "--name",
+        "--new",
+        "--orig-mod-cutoff",
+        "--orig-mod-start",
+        "--orig-ttl",
+        "--out-range",
+        "--payload",
+        "--skip",
+        "--wf-l3",
+        "--wf-raw-filter",
+        "--wf-raw-part",
+        "--wf-tcp-empty",
+        "--wf-tcp-in",
+        "--wf-tcp-out",
+        "--wf-udp-in",
+        "--wf-udp-out",
+        "--windivert-filter-l3",
+    };
+
     /// <summary>
     /// Проверяет файл пресета на ключи <c>winws2</c>, позволяющие писать произвольные файлы,
     /// выполнять встроенный Lua-код, подключать внешние файлы аргументов или менять учётную запись.
@@ -297,48 +348,95 @@ public static class ModDiscovery
                 if (line.Length == 0 || line.StartsWith('#'))
                     continue;
 
-                foreach (var token in line.Split([' ', '\t'], StringSplitOptions.RemoveEmptyEntries))
+                foreach (var rawArg in PresetArgSplitter.Split(line))
                 {
-                    if (token.StartsWith('@') || token.StartsWith('$'))
-                        return token[..1] + "<file>";
+                    var arg = rawArg.Trim();
+                    if (arg.Length == 0)
+                        continue;
 
-                    var parts = token.Split('=', 2);
-                    var key = parts[0];
+                    // Названия секций (--name=...) могут содержать пробелы (и не попадают в argv winws2);
+                    // все остальные аргументы дополнительно режем по любому пробельному символу (\s+, включая \u000B/\u00A0).
+                    var tokens = arg.StartsWith("--name=", StringComparison.OrdinalIgnoreCase)
+                        ? [arg]
+                        : WhitespaceSplitter.Split(arg);
 
-                    // Встроенный Lua-код (--lua-init=<code> без @файла) запрещён в пресетах модов.
-                    if (string.Equals(key, "--lua-init", StringComparison.OrdinalIgnoreCase)
-                        && (parts.Length < 2 || !parts[1].TrimStart('"').StartsWith('@')))
+                    foreach (var token in tokens)
                     {
-                        return "--lua-init";
-                    }
+                        if (token.Length == 0)
+                            continue;
 
-                    // Встроенный оркестратор winws2 (с v1.0.9-native-1+) открывает произвольные
-                    // файлы db=/events= и выставляет low integrity label на их папку до win_sandbox().
-                    if (string.Equals(key, "--lua-desync", StringComparison.OrdinalIgnoreCase)
-                        && parts.Length >= 2)
-                    {
-                        var fn = parts[1].Trim().Trim('"');
-                        if (string.Equals(fn, "orchestra", StringComparison.OrdinalIgnoreCase)
-                            || fn.StartsWith("orchestra:", StringComparison.OrdinalIgnoreCase))
+                        if (token.StartsWith('@') || token.StartsWith('$'))
+                            return token[..1] + "<file>";
+
+                        var parts = token.Split('=', 2);
+                        var key = parts[0];
+
+                        foreach (var forbidden in DangerousWinwsFlags)
                         {
-                            return "--lua-desync=orchestra";
+                            if (string.Equals(key, forbidden, StringComparison.OrdinalIgnoreCase))
+                                return forbidden;
                         }
-                    }
 
-                    foreach (var forbidden in DangerousWinwsFlags)
-                    {
-                        if (string.Equals(key, forbidden, StringComparison.OrdinalIgnoreCase))
-                            return forbidden;
+                        // Строгий белый список полных имён ключей перекрывает сокращения getopt_long
+                        // (--interp, --wf-s, --writ, --lua-d), короткие ключи (-d) и голые аргументы без --.
+                        if (!AllowedModWinwsFlags.Contains(key))
+                            return key;
+
+                        // Встроенный Lua-код (--lua-init=<code> без @файла) и пути вне lua/ запрещены.
+                        if (string.Equals(key, "--lua-init", StringComparison.OrdinalIgnoreCase))
+                        {
+                            if (parts.Length < 2 || !IsSafeModLuaInitTarget(parts[1]))
+                                return "--lua-init";
+                        }
+
+                        // Встроенный оркестратор winws2 (с v1.0.9-native-1+) открывает произвольные
+                        // файлы db=/events= и выставляет low integrity label на их папку до win_sandbox().
+                        // Голый --lua-desync без «=» тоже запрещён (иначе аргумент уедет следующим токеном).
+                        if (string.Equals(key, "--lua-desync", StringComparison.OrdinalIgnoreCase))
+                        {
+                            if (parts.Length < 2)
+                                return "--lua-desync";
+
+                            var fn = parts[1].Trim().Trim('"');
+                            if (fn.Length == 0
+                                || string.Equals(fn, "orchestra", StringComparison.OrdinalIgnoreCase)
+                                || fn.StartsWith("orchestra:", StringComparison.OrdinalIgnoreCase))
+                            {
+                                return "--lua-desync=orchestra";
+                            }
+                        }
                     }
                 }
             }
         }
         catch (Exception)
         {
-            // Ошибку чтения обработает разбор пресета.
+            // Ошибка чтения пресета — отказ по умолчанию (fail-closed).
+            return "<read-error>";
         }
 
         return null;
+    }
+
+    private static bool IsSafeModLuaInitTarget(string rawValue)
+    {
+        if (string.IsNullOrEmpty(rawValue) || rawValue[0] != '@')
+            return false;
+
+        var path = rawValue[1..];
+        if (path.Length == 0 || path.IndexOfAny(['\\', ':', '"', '\'']) >= 0)
+            return false;
+
+        if (!path.StartsWith("lua/", StringComparison.OrdinalIgnoreCase))
+            return false;
+
+        foreach (var seg in path.Split('/'))
+        {
+            if (seg.Length == 0 || seg is "." or ".." || seg.Any(c => char.IsControl(c) || char.IsWhiteSpace(c)))
+                return false;
+        }
+
+        return true;
     }
 
     /// <summary>Сканирует подпапки <c>mods\</c> и возвращает найденные моды (включая повреждённые).</summary>

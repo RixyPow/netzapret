@@ -55,14 +55,7 @@ public sealed class AdBlockModEntry : IMod
         _disposed = false;
         _context = context;
         _settings = AdBlockSettings.Load(context.Mod.DataDirectory);
-        _http = new HttpClient(new SocketsHttpHandler
-        {
-            AllowAutoRedirect = false,
-            PooledConnectionLifetime = TimeSpan.FromMinutes(2),
-        })
-        {
-            Timeout = TimeSpan.FromSeconds(30),
-        };
+        _http = AdBlockCompiler.CreateDirectHttpClient();
         _lifetimeCts = new CancellationTokenSource();
 
         // Мгновенно гарантируем валидные файлы rule_set на диске, чтобы хук sing-box

@@ -144,28 +144,51 @@ def upload_asset_streaming(repo: str, release_id: int, file_path: str, token: st
         conn.close()
 
 
+_ACTIVE_TOKEN = ""
+
+
 def run_git_with_token(root: str, args: list[str], username: str, token: str) -> None:
-    """Запускает git с токеном через временный GIT_ASKPASS без утечки секрета в аргументы и .git/config."""
-    fd, askpass_path = tempfile.mkstemp(prefix="nz-cb-askpass-", suffix=".cmd")
+    """Запускает git с токеном через временный Python credential.helper (stdin, без cmd.exe и утечки в argv)."""
+    fd, helper_path = tempfile.mkstemp(prefix="nz-cb-cred-", suffix=".py")
     try:
         script = (
-            "@echo off\r\n"
-            f'"{sys.executable}" -c "import os,sys; '
-            "q=' '.join(sys.argv[1:]).lower(); "
-            "print(os.environ['CODEBERG_GIT_USER'] if 'username' in q else os.environ['CODEBERG_GIT_TOKEN'])\" %*\r\n"
+            "import os, sys\n"
+            "if len(sys.argv) < 2 or sys.argv[1] != 'get':\n"
+            "    sys.exit(0)\n"
+            "fields = {}\n"
+            "for line in sys.stdin:\n"
+            "    line = line.strip()\n"
+            "    if '=' in line:\n"
+            "        k, v = line.split('=', 1)\n"
+            "        fields[k] = v\n"
+            "if fields.get('protocol') == 'https' and fields.get('host', '').lower() == os.environ['CODEBERG_GIT_HOST'].lower():\n"
+            "    sys.stdout.write(f\"username={os.environ['CODEBERG_GIT_USER']}\\n\")\n"
+            "    sys.stdout.write(f\"password={os.environ['CODEBERG_GIT_TOKEN']}\\n\")\n"
         )
-        with os.fdopen(fd, "w", encoding="ascii") as handle:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
             handle.write(script)
 
         env = os.environ.copy()
-        env["GIT_ASKPASS"] = askpass_path
         env["GIT_TERMINAL_PROMPT"] = "0"
         env["GCM_INTERACTIVE"] = "never"
+        env["CODEBERG_GIT_HOST"] = HOST
         env["CODEBERG_GIT_USER"] = username
         env["CODEBERG_GIT_TOKEN"] = token
 
-        # Отключаем локальный credential.helper на время этого вызова, чтобы git сразу взял GIT_ASKPASS.
-        cmd = ["git", "-C", root, "-c", "credential.helper=", *args]
+        py_exec = sys.executable.replace("\\", "/")
+        helper_posix = helper_path.replace("\\", "/")
+
+        # Отключаем локальный credential.helper и задаём одноразовый Python-скрипт только для HOST.
+        cmd = [
+            "git",
+            "-C",
+            root,
+            "-c",
+            "credential.helper=",
+            "-c",
+            f'credential.helper=!"{py_exec}" "{helper_posix}"',
+            *args,
+        ]
         result = subprocess.run(cmd, env=env, capture_output=True, text=True)
         if result.returncode != 0:
             detail = (result.stderr or result.stdout or "").strip()
@@ -175,7 +198,7 @@ def run_git_with_token(root: str, args: list[str], username: str, token: str) ->
             raise RuntimeError(f"git {' '.join(args)} завершился с кодом {result.returncode}: {detail[:300]}")
     finally:
         try:
-            os.remove(askpass_path)
+            os.remove(helper_path)
         except OSError:
             pass
 
@@ -281,7 +304,9 @@ def main() -> int:
     parser.add_argument("--dry-run", action="store_true", help="Показать план без отправки на Codeberg.")
     args = parser.parse_args()
 
+    global _ACTIVE_TOKEN
     token = load_token(args.token_file)
+    _ACTIVE_TOKEN = token or ""
     if not token and not args.dry_run:
         print("Нет токена Codeberg: задайте CODEBERG_TOKEN или создайте config/codeberg.token.", file=sys.stderr)
         return 2
@@ -382,5 +407,9 @@ if __name__ == "__main__":
         sys.exit(main())
     except Exception as exc:
         # Никогда не печатаем аргументы заголовков или токен.
-        print(f"Ошибка публикации на Codeberg ({type(exc).__name__}): {exc}", file=sys.stderr)
+        msg = str(exc)
+        for secret in (_ACTIVE_TOKEN, os.environ.get("CODEBERG_TOKEN", "")):
+            if secret:
+                msg = msg.replace(secret, "<hidden>")
+        print(f"Ошибка публикации на Codeberg ({type(exc).__name__}): {msg}", file=sys.stderr)
         sys.exit(1)

@@ -142,6 +142,7 @@ static bool TryHandleCancelNotification(string line, ConcurrentDictionary<string
             return false;
 
         if (!doc.RootElement.TryGetProperty("method", out var method) ||
+            method.ValueKind != JsonValueKind.String ||
             !string.Equals(method.GetString(), "notifications/cancelled", StringComparison.Ordinal))
         {
             return false;

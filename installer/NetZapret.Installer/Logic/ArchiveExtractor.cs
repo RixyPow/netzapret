@@ -140,6 +140,9 @@ namespace NetZapret.Installer.Logic
 
                 var entry = item.Item1;
                 var relPath = item.Item2;
+                if (!IsSafeArchiveEntryPath(entry.FullName) || !IsSafeArchiveEntryPath(relPath))
+                    throw new InvalidDataException($"Архив содержит небезопасный путь: {entry.FullName}");
+
                 var osRelPath = relPath.Replace('/', Path.DirectorySeparatorChar);
                 var destPath = Path.GetFullPath(Path.Combine(fullTarget, osRelPath));
 
@@ -255,6 +258,57 @@ namespace NetZapret.Installer.Logic
             }
 
             return null;
+        }
+
+        private static readonly HashSet<string> ReservedDeviceNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+        {
+            "CON", "PRN", "AUX", "NUL",
+            "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9",
+            "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
+        };
+
+        internal static bool IsSafeArchiveEntryPath(string fullName)
+        {
+            if (string.IsNullOrEmpty(fullName))
+                return false;
+
+            if (fullName[0] == '/' || fullName[0] == '\\')
+                return false;
+
+            var trimmed = fullName.TrimEnd('/', '\\');
+            if (trimmed.Length == 0)
+                return false;
+
+            foreach (var segment in trimmed.Split('/', '\\'))
+            {
+                if (segment.Length == 0)
+                    return false;
+
+                // Выход за пределы корня через «..» проверяется ниже по каноническому Path.GetFullPath,
+                // а внутрикорневой config/../config/netzapret.json сворачивается для ShouldPreserveExisting.
+                if (segment == "." || segment == "..")
+                    continue;
+
+                var last = segment[segment.Length - 1];
+                if (last == ' ' || last == '.')
+                    return false;
+
+                if (segment.IndexOfAny(new[] { ':', '<', '>', '"', '|', '?', '*' }) >= 0)
+                    return false;
+
+                for (int i = 0; i < segment.Length; i++)
+                {
+                    if (segment[i] < 0x20)
+                        return false;
+                }
+
+                var dot = segment.IndexOf('.');
+                var stem = dot >= 0 ? segment.Substring(0, dot) : segment;
+                if (ReservedDeviceNames.Contains(stem))
+                    return false;
+            }
+
+            return true;
         }
 
         private static string NormalizeEntryPath(string fullName)

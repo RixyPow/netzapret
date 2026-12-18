@@ -234,6 +234,14 @@ namespace NetZapret.Installer.Logic
                     };
                 }
 
+                if (resp.StatusCode == HttpStatusCode.NotFound
+                    || resp.StatusCode == HttpStatusCode.Forbidden
+                    || resp.StatusCode == HttpStatusCode.Gone
+                    || resp.StatusCode == HttpStatusCode.Unauthorized)
+                {
+                    throw new HttpRequestException($"HTTP {(int)resp.StatusCode}");
+                }
+
                 long len = resp.Content.Headers.ContentLength ?? 0;
                 return new ProbeInfo
                 {
@@ -247,6 +255,10 @@ namespace NetZapret.Installer.Logic
                 throw;
             }
             catch (InvalidDataException)
+            {
+                throw;
+            }
+            catch (HttpRequestException)
             {
                 throw;
             }
@@ -334,8 +346,8 @@ namespace NetZapret.Installer.Logic
                                 if (resp.StatusCode != HttpStatusCode.PartialContent)
                                     throw new HttpRequestException($"Сервер вернул HTTP {(int)resp.StatusCode} вместо 206 Partial Content.");
 
-                                if (resp.Content.Headers.ContentRange?.From is long rangeFrom && rangeFrom != chunk.Current)
-                                    throw new IOException($"Сервер вернул неожиданный диапазон начиная с {rangeFrom} вместо {chunk.Current}.");
+                                if (resp.Content.Headers.ContentRange?.From is not long rangeFrom || rangeFrom != chunk.Current)
+                                    throw new IOException($"Сервер вернул неожиданный диапазон начиная с {resp.Content.Headers.ContentRange?.From} вместо {chunk.Current}.");
 
                                 var resolved = resp.RequestMessage?.RequestUri?.AbsoluteUri;
                                 if (!string.IsNullOrEmpty(resolved))

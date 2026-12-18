@@ -118,13 +118,37 @@ internal sealed class ModLoadContext : AssemblyLoadContext
         if (string.IsNullOrEmpty(_modDirectory) || !File.Exists(candidatePath))
             return false;
 
-        var root = Path.GetFullPath(_modDirectory)
-            .TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)
-            + Path.DirectorySeparatorChar;
+        var rootDir = Path.GetFullPath(_modDirectory)
+            .TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+        var root = rootDir + Path.DirectorySeparatorChar;
+        var dataPrefix = Path.Combine(rootDir, "data") + Path.DirectorySeparatorChar;
         var full = Path.GetFullPath(candidatePath);
 
-        return full.StartsWith(root, StringComparison.OrdinalIgnoreCase)
-            && !ModDiscovery.IsReparsePoint(full);
+        // Запрещаем загрузку исполняемых сборок из изменяемой и нехэшируемой папки mods/<id>/data/.
+        if (!full.StartsWith(root, StringComparison.OrdinalIgnoreCase)
+            || full.StartsWith(dataPrefix, StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+
+        // Проверяем сам файл и каждый промежуточный каталог вплоть до _modDirectory на junction/symlink.
+        if (ModDiscovery.IsReparsePoint(full))
+            return false;
+
+        var dir = Path.GetDirectoryName(full);
+        while (!string.IsNullOrEmpty(dir))
+        {
+            var trimmed = dir.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+            if (ModDiscovery.IsReparsePoint(trimmed))
+                return false;
+
+            if (string.Equals(trimmed, rootDir, StringComparison.OrdinalIgnoreCase))
+                break;
+
+            dir = Path.GetDirectoryName(trimmed);
+        }
+
+        return true;
     }
 
     private static bool IsStrictlyHostShared(string name) =>

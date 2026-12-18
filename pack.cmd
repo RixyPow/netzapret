@@ -330,7 +330,7 @@ rem so these files should never be here - but testing happens in the unpacked
 rem folder, and config\netzapret.json holds a subscription link, which is a
 rem password. A leaked release cannot be recalled, so this is checked rather
 rem than assumed.
-for %%F in ("%STAGE%\config\netzapret.json" "%STAGE%\config\subscriptions.json" "%STAGE%\config\rules.user.yaml" "%STAGE%\config\mods.json") do (
+for %%F in ("%STAGE%\config\netzapret.json" "%STAGE%\config\subscriptions.json" "%STAGE%\config\warp.json" "%STAGE%\config\rules.user.yaml" "%STAGE%\config\dns.user.json" "%STAGE%\config\preset-order.json" "%STAGE%\config\codeberg.token" "%STAGE%\config\mods.json") do (
     if exist "%%~F" (
         echo.
         echo Refusing to archive: %%~nxF is personal and must not ship.

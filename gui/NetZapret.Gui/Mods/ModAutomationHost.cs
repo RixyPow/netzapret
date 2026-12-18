@@ -1145,9 +1145,7 @@ internal sealed partial class ModAutomationHost : IModAutomation, IDisposable
         _log($"{(created ? "добавлено" : "обновлено")} единое правило программы «{normalized}» (autoFill={autoFill})");
         return new ModActionResult(
             true,
-            AppendIgnoreRouteDnsWarning(
-                $"{(created ? "Добавлена" : "Обновлена")} программа «{normalized}» (единое правило). {update.Message}",
-                domainsDns),
+            $"{(created ? "Добавлена" : "Обновлена")} программа «{normalized}» (единое правило). {update.Message}",
             NeedsRestart: true);
     }
 
@@ -1217,16 +1215,23 @@ internal sealed partial class ModAutomationHost : IModAutomation, IDisposable
             }
 
             var unifiedMode = !string.IsNullOrWhiteSpace(domainsMode) ? domainsMode : addressesMode;
-            if (!string.IsNullOrWhiteSpace(unifiedMode))
+            if (!string.IsNullOrWhiteSpace(unifiedMode) || domainsRecipe is not null || server is not null)
             {
+                var effectiveMode = !string.IsNullOrWhiteSpace(unifiedMode)
+                    ? unifiedMode
+                    : (processRule.Off ? "off" : processRule.Mode.ToString().ToLowerInvariant());
                 var res = SetUserRule(new ModSetRuleRequest
                 {
                     Match = "process",
                     Value = normalized,
-                    Mode = unifiedMode,
-                    Recipe = domainsRecipe ?? (processRule.Off ? null : processRule.Recipe),
+                    Mode = effectiveMode,
+                    Recipe = domainsRecipe is not null
+                        ? (string.IsNullOrWhiteSpace(domainsRecipe) ? null : domainsRecipe)
+                        : (processRule.Off ? null : processRule.Recipe),
                     UdpRecipe = processRule.Off ? null : processRule.UdpRecipe,
-                    Server = server ?? (processRule.Off ? null : processRule.Server),
+                    Server = server is not null
+                        ? (string.IsNullOrWhiteSpace(server) ? null : server)
+                        : (processRule.Off ? null : processRule.Server),
                 });
                 if (!res.Ok)
                     return res;
@@ -1533,7 +1538,7 @@ internal sealed partial class ModAutomationHost : IModAutomation, IDisposable
 
         if (!string.IsNullOrWhiteSpace(patch.Mode))
         {
-            if (!Enum.TryParse<OperatingMode>(patch.Mode.Trim(), ignoreCase: true, out var parsedMode))
+            if (!Enum.TryParse<OperatingMode>(patch.Mode.Trim(), ignoreCase: true, out var parsedMode) || !Enum.IsDefined(parsedMode))
                 return Fail($"Неизвестный режим «{patch.Mode}». Доступно: Selective, ProxyAll, ProxyStrict, DesyncOnly, Bypass.");
 
             updated = updated.With(EngineChoice.FromMode(parsedMode));
@@ -1570,7 +1575,7 @@ internal sealed partial class ModAutomationHost : IModAutomation, IDisposable
 
         if (!string.IsNullOrWhiteSpace(patch.CaptureWidth))
         {
-            if (!Enum.TryParse<CaptureWidth>(patch.CaptureWidth.Trim(), ignoreCase: true, out var cw))
+            if (!Enum.TryParse<CaptureWidth>(patch.CaptureWidth.Trim(), ignoreCase: true, out var cw) || !Enum.IsDefined(cw))
                 return Fail($"Неизвестная ширина перехвата «{patch.CaptureWidth}». Доступно: Preset, Sites, All.");
 
             updated = updated with { Capture = cw };
@@ -1635,7 +1640,7 @@ internal sealed partial class ModAutomationHost : IModAutomation, IDisposable
 
         if (!string.IsNullOrWhiteSpace(patch.DnsVia))
         {
-            if (!Enum.TryParse<DnsRoute>(patch.DnsVia.Trim(), ignoreCase: true, out var route))
+            if (!Enum.TryParse<DnsRoute>(patch.DnsVia.Trim(), ignoreCase: true, out var route) || !Enum.IsDefined(route))
                 return Fail($"Неизвестный путь DNS «{patch.DnsVia}». Доступно: Auto, Direct, Tunnel.");
 
             updated = updated with { DnsVia = route, DnsMode = DnsModes.FromLegacyRoute(route) };
@@ -1644,7 +1649,7 @@ internal sealed partial class ModAutomationHost : IModAutomation, IDisposable
 
         if (!string.IsNullOrWhiteSpace(patch.DnsMode))
         {
-            if (!Enum.TryParse<DnsMode>(patch.DnsMode.Trim(), ignoreCase: true, out var dnsMode))
+            if (!Enum.TryParse<DnsMode>(patch.DnsMode.Trim(), ignoreCase: true, out var dnsMode) || !Enum.IsDefined(dnsMode))
                 return Fail($"Неизвестный режим DNS «{patch.DnsMode}». Доступно: Split, Tunnel, Direct.");
 
             updated = updated.WithDnsMode(dnsMode);
@@ -1679,7 +1684,7 @@ internal sealed partial class ModAutomationHost : IModAutomation, IDisposable
 
         if (!string.IsNullOrWhiteSpace(patch.DesyncDnsVia))
         {
-            if (!Enum.TryParse<DesyncDnsRoute>(patch.DesyncDnsVia.Trim(), ignoreCase: true, out var desyncRoute))
+            if (!Enum.TryParse<DesyncDnsRoute>(patch.DesyncDnsVia.Trim(), ignoreCase: true, out var desyncRoute) || !Enum.IsDefined(desyncRoute))
                 return Fail($"Неизвестный путь DNS для десинка «{patch.DesyncDnsVia}». Доступно: Direct, Tunnel.");
 
             updated = updated with { DesyncDnsVia = desyncRoute };
@@ -1918,7 +1923,7 @@ internal sealed partial class ModAutomationHost : IModAutomation, IDisposable
 
         if (!string.IsNullOrWhiteSpace(patch.TlsFragment))
         {
-            if (!Enum.TryParse<TlsFragment>(patch.TlsFragment.Trim(), ignoreCase: true, out var frag))
+            if (!Enum.TryParse<TlsFragment>(patch.TlsFragment.Trim(), ignoreCase: true, out var frag) || !Enum.IsDefined(frag))
                 return Fail($"Неизвестный режим TlsFragment «{patch.TlsFragment}». Доступно: Off, Records, Packets.");
 
             updated = updated with { TlsFragment = frag };
