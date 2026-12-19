@@ -152,7 +152,8 @@ public static class DnsProfiles
             return false;
         }
 
-        if (id is Direct or Tunnel or Router or "auto" or "fake" or "bootstrap" or "pinned" or "custom"
+        if (id is Direct or Tunnel or Router or "auto" or "default" or "none" or "reset"
+            or "fake" or "bootstrap" or "pinned" or "custom"
             || id.StartsWith("custom-", StringComparison.Ordinal))
         {
             error = $"Идентификатор «{id}» зарезервирован системой.";
@@ -339,8 +340,18 @@ public static class DnsProfiles
     }
 
     /// <summary>
+    /// Означает ли значение <c>dns:</c> сброс к режиму по умолчанию.
+    /// Единый список для валидатора, <c>UserRulesFile</c> и согласованности с <c>SpareDnsServer = "none"</c>.
+    /// </summary>
+    public static bool IsResetToken(string? raw)
+    {
+        var key = NormalizeId(raw);
+        return key is null or "default" or "none" or "auto" or "reset" or "по умолчанию" or "по режиму" or "сброс";
+    }
+
+    /// <summary>
     /// Проверяет и нормализует значение поля <c>dns:</c> для правила маршрутизации.
-    /// Пустая строка или <c>default</c> сбрасывают привязку к режиму по умолчанию (<c>normalized = null</c>).
+    /// Пустая строка, <c>default</c> или <c>none</c> сбрасывают привязку к режиму по умолчанию (<c>normalized = null</c>).
     /// </summary>
     public static bool TryValidateRuleDns(
         string? raw,
@@ -351,9 +362,10 @@ public static class DnsProfiles
         normalized = null;
         error = null;
 
-        var key = NormalizeId(raw);
-        if (key is null or "default" or "auto" or "по умолчанию" or "по режиму" or "сброс" or "reset")
+        if (IsResetToken(raw))
             return true;
+
+        var key = NormalizeId(raw)!;
 
         if (IsBuiltIn(key))
         {

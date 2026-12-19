@@ -384,7 +384,9 @@ public static class RuleSetLoader
                 Match = match,
                 Value = match is MatchKind.HostList or MatchKind.IpSet
                     ? Relocate(raw.Value.Trim())
-                    : raw.Value.Trim(),
+                    : match == MatchKind.Domain
+                        ? DomainInput.ToAsciiPattern(raw.Value.Trim()) ?? raw.Value.Trim()
+                        : raw.Value.Trim(),
 
                 // У выключенной части режима нет: в движок она не идёт.
                 Mode = off ? RoutingMode.Direct : ParseMode(raw.Mode, $"правило #{i}"),
@@ -392,7 +394,7 @@ public static class RuleSetLoader
                 Server = string.IsNullOrWhiteSpace(raw.Server) ? null : raw.Server.Trim(),
                 Recipe = string.IsNullOrWhiteSpace(raw.Recipe) ? null : raw.Recipe.Trim(),
                 UdpRecipe = string.IsNullOrWhiteSpace(raw.UdpRecipe) ? null : raw.UdpRecipe.Trim(),
-                Dns = DnsProfiles.NormalizeId(raw.Dns),
+                Dns = DnsProfiles.IsResetToken(raw.Dns) ? null : DnsProfiles.NormalizeId(raw.Dns),
                 Enabled = raw.Enabled ?? true,
                 Ordinal = i,
                 Special = off ? RouteSpecial.None : RouteSpecials.Parse(raw.Special),

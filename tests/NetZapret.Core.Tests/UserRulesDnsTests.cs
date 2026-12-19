@@ -418,4 +418,59 @@ public sealed class UserRulesDnsTests : IDisposable
         file.Set(MatchKind.Process, "chrome.exe", RoutingMode.Proxy, dns: "tunnel:1.1.1.1");
         Assert.Null(file.Entries.Single(e => e.Match == MatchKind.Process).Dns);
     }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("   ")]
+    [InlineData("default")]
+    [InlineData(" Default ")]
+    [InlineData("none")]
+    [InlineData("NONE")]
+    [InlineData("auto")]
+    [InlineData("reset")]
+    [InlineData("по умолчанию")]
+    [InlineData("по режиму")]
+    [InlineData("сброс")]
+    public void Dns_reset_tokens_including_none_clear_dns_consistently(string token)
+    {
+        Assert.True(DnsProfiles.IsResetToken(token));
+        Assert.True(DnsProfiles.TryValidateRuleDns(token, null, out var normalized, out var err), err);
+        Assert.Null(normalized);
+
+        var path = Path.Combine(_dir, $"rules.reset.{Math.Abs(token.GetHashCode())}.yaml");
+        var file = UserRulesFile.Load(path);
+
+        file.Set(MatchKind.Domain, "*.example.com", RoutingMode.Direct, dns: "direct:77.88.8.8");
+        file.Set(MatchKind.Domain, "*.example.com", RoutingMode.Direct, dns: token);
+        Assert.Null(file.Entries[0].Dns);
+
+        file.SetSpecial(MatchKind.Domain, "*.special.example", RouteSpecial.ServicePin, dns: "tunnel:1.1.1.1");
+        file.SetSpecial(MatchKind.Domain, "*.special.example", RouteSpecial.ServicePin, dns: token);
+        Assert.Null(file.Entries.Single(e => e.Value == "*.special.example").Dns);
+    }
+
+    [Fact]
+    public void Reserved_reset_ids_cannot_be_registered_as_custom_dns_profiles_and_unknown_does_not_reset()
+    {
+        Assert.False(DnsProfiles.IsResetToken("unknown"));
+        Assert.False(DnsProfiles.TryValidateRuleDns("unknown", null, out _, out _));
+
+        foreach (var reserved in new[] { "none", "default", "reset", "auto" })
+        {
+            var profile = new DnsProfile { Id = reserved, Name = "Test", Server = "1.1.1.1" };
+            Assert.False(DnsProfiles.TryNormalize(profile, out _, out var error));
+            Assert.NotNull(error);
+        }
+
+        // Ручное dns: none в YAML должно загружаться как сброс (null), а не как имя несуществующего профиля.
+        var loaded = RuleSetLoader.Load("""
+            mode: selective
+            rules:
+              - match: domain
+                value: "*.example.com"
+                mode: direct
+                dns: none
+            """);
+        Assert.Null(loaded.RuleSet.Rules[0].Dns);
+    }
 }
