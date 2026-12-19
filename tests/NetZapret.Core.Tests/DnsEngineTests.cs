@@ -17,9 +17,13 @@ public sealed class DnsEngineTests
 {
     private static readonly IReadOnlyList<string> Resolvers = ["8.8.8.8/32", "192.168.1.1/32"];
 
-    private static AppSettings DesyncOnly(bool throughTunnel) =>
-        new AppSettings { PresetName = "Universal V10", DnsVia = throughTunnel ? DnsRoute.Tunnel : DnsRoute.Direct }
-            .With(new EngineChoice { Desync = true, Tunnel = false });
+    private static AppSettings DesyncOnly(bool throughTunnel, TunnelIpv6Mode ipv6 = TunnelIpv6Mode.Auto) =>
+        new AppSettings
+        {
+            PresetName = "Universal V10",
+            DnsVia = throughTunnel ? DnsRoute.Tunnel : DnsRoute.Direct,
+            TunnelIpv6 = ipv6,
+        }.With(new EngineChoice { Desync = true, Tunnel = false });
 
     [Fact]
     public void Desync_alone_with_DNS_through_the_tunnel_raises_the_DNS_engine()
@@ -72,9 +76,9 @@ public sealed class DnsEngineTests
         Assert.True(settings.NeedsDnsEngine);
     }
 
-    private static JsonNode Compile() =>
+    private static JsonNode Compile(TunnelIpv6Mode ipv6 = TunnelIpv6Mode.Auto) =>
         JsonNode.Parse(DnsEngine.Compile(
-            DesyncOnly(throughTunnel: true),
+            DesyncOnly(throughTunnel: true, ipv6: ipv6),
             Resolvers,
             new Dictionary<string, string>(),
             EngineKeys.Generate()).Json)!;
@@ -82,12 +86,25 @@ public sealed class DnsEngineTests
     [Fact]
     public void Only_the_resolvers_and_fake_range_enter_the_tun()
     {
-        var tun = Compile()["inbounds"]!.AsArray().Single(i => (string?)i!["type"] == "tun")!;
+        // Задаём IPv6 явно: в режиме Auto компилятор смотрит на адаптеры текущей ОС,
+        // и на машине без IPv6 тест падал с Actual: 3 вместо 4 (проверка 19.12.2026).
+        var tun = Compile(TunnelIpv6Mode.On)["inbounds"]!.AsArray().Single(i => (string?)i!["type"] == "tun")!;
         var captured = tun["route_address"]!.AsArray().Select(n => (string?)n).ToList();
 
         Assert.Contains("8.8.8.8/32", captured);
         Assert.Contains("192.168.1.1/32", captured);
         Assert.Equal(Resolvers.Count + 2, captured.Count);
+    }
+
+    [Fact]
+    public void Only_ipv4_fake_range_enters_the_tun_when_ipv6_is_off()
+    {
+        var tun = Compile(TunnelIpv6Mode.Off)["inbounds"]!.AsArray().Single(i => (string?)i!["type"] == "tun")!;
+        var captured = tun["route_address"]!.AsArray().Select(n => (string?)n).ToList();
+
+        Assert.Contains("8.8.8.8/32", captured);
+        Assert.Contains("192.168.1.1/32", captured);
+        Assert.Equal(Resolvers.Count + 1, captured.Count);
     }
 
     [Fact]
