@@ -130,6 +130,12 @@
                 </Button>
 
                 <!--
+                    Виджет «Неприменённые изменения» закреплён снизу меню;
+                    список разделов выше плавно затухает внизу через OpacityMask у RailScroll.
+                -->
+                <views:PendingChangesBar x:Name="PendingBar" DockPanel.Dock="Bottom" />
+
+                <!--
                     Полоса прокручивается: разделов девять, и на невысоком
                     окне последний иначе уезжает за нижний край — а уехавшего
                     пункта не существует, его не найти.
@@ -139,39 +145,41 @@
                     влево — в свёрнутом меню пункт был 54 вместо 66 (замер при 100 %,
                     окно 725 в высоту).
                 -->
-                <ScrollViewer VerticalScrollBarVisibility="Hidden" Margin="0,4,0,0">
-                    <!--
-                        Две группы (владелец, 23.09). Пунктов одиннадцать,
-                        и подряд они читались стеной. Каждый день открывают
-                        первые четыре; остальное — инструменты разбора,
-                        к которым идут, когда что-то не так. «Ещё» отдельно:
-                        это настройки программы, а не часть работы с сетью.
-                    -->
-                    <StackPanel x:Name="Rail">
-                        <RadioButton x:Name="RailStatus" Style="{StaticResource RailItem}" Content="Главная" Tag="status" local:MenuIcon.Glyph="&#xE80F;" IsChecked="True" Checked="OnSection" />
-                        <RadioButton Style="{StaticResource RailItem}" Content="VPN" Tag="vpn" local:MenuIcon.Glyph="&#xE774;" Checked="OnSection" />
-                        <RadioButton Style="{StaticResource RailItem}" Content="Десинк" Tag="desync" local:MenuIcon.Glyph="&#xE9E9;" Checked="OnSection" />
-                        <RadioButton Style="{StaticResource RailItem}" Content="Маршруты" Tag="routes" local:MenuIcon.Glyph="&#xE816;" Checked="OnSection" />
-                        <RadioButton Style="{StaticResource RailItem}" Content="TG Proxy" Tag="tgproxy" local:MenuIcon.Shape="{StaticResource TelegramPlane}" Checked="OnSection" />
+                <Grid>
+                    <ScrollViewer x:Name="RailScroll" VerticalScrollBarVisibility="Hidden" Margin="0,4,0,0">
+                        <!--
+                            Две группы (владелец, 23.09). Пунктов одиннадцать,
+                            и подряд они читались стеной. Каждый день открывают
+                            первые четыре; остальное — инструменты разбора,
+                            к которым идут, когда что-то не так. «Ещё» отдельно:
+                            это настройки программы, а не часть работы с сетью.
+                        -->
+                        <StackPanel x:Name="Rail">
+                            <RadioButton x:Name="RailStatus" Style="{StaticResource RailItem}" Content="Главная" Tag="status" local:MenuIcon.Glyph="&#xE80F;" IsChecked="True" Checked="OnSection" />
+                            <RadioButton Style="{StaticResource RailItem}" Content="VPN" Tag="vpn" local:MenuIcon.Glyph="&#xE774;" Checked="OnSection" />
+                            <RadioButton Style="{StaticResource RailItem}" Content="Десинк" Tag="desync" local:MenuIcon.Glyph="&#xE9E9;" Checked="OnSection" />
+                            <RadioButton Style="{StaticResource RailItem}" Content="Маршруты" Tag="routes" local:MenuIcon.Glyph="&#xE816;" Checked="OnSection" />
+                            <RadioButton Style="{StaticResource RailItem}" Content="TG Proxy" Tag="tgproxy" local:MenuIcon.Shape="{StaticResource TelegramPlane}" Checked="OnSection" />
 
-                        <!-- Подпись группы, а не пункт: мельче и приглушённым (RailGroup). -->
-                        <Border Style="{StaticResource RailGroupLine}" />
-                        <TextBlock Style="{StaticResource RailGroup}" Text="Разбор" />
-                        <RadioButton Style="{StaticResource RailItem}" Content="Проверка блокировок" Tag="check" local:MenuIcon.Glyph="&#xE721;" Checked="OnSection" />
-                        <RadioButton Style="{StaticResource RailItem}" Content="Замер скорости" Tag="speed" local:MenuIcon.Glyph="&#xEC4A;" Checked="OnSection" />
-                        <RadioButton Style="{StaticResource RailItem}" Content="DNS" Tag="dns" local:MenuIcon.Glyph="&#xE968;" Checked="OnSection" />
-                        <RadioButton Style="{StaticResource RailItem}" Content="Файл hosts" Tag="hosts" local:MenuIcon.Glyph="&#xE8A5;" Checked="OnSection" />
-                        <RadioButton Style="{StaticResource RailItem}" Content="Наблюдение" Tag="watch" local:MenuIcon.Glyph="&#xE9D2;" Checked="OnSection" />
-                        <!-- «Журнал» — с 07.10 окном из «Диагностики» (LogWindow): место в меню отдано «TG Proxy». -->
-                        <RadioButton Style="{StaticResource RailItem}" Content="Диагностика" Tag="doctor" local:MenuIcon.Glyph="&#xE9D9;" Checked="OnSection" />
+                            <!-- Подпись группы, а не пункт: мельче и приглушённым (RailGroup). -->
+                            <Border Style="{StaticResource RailGroupLine}" />
+                            <TextBlock Style="{StaticResource RailGroup}" Text="Разбор" />
+                            <RadioButton Style="{StaticResource RailItem}" Content="Проверка блокировок" Tag="check" local:MenuIcon.Glyph="&#xE721;" Checked="OnSection" />
+                            <RadioButton Style="{StaticResource RailItem}" Content="Замер скорости" Tag="speed" local:MenuIcon.Glyph="&#xEC4A;" Checked="OnSection" />
+                            <RadioButton Style="{StaticResource RailItem}" Content="DNS" Tag="dns" local:MenuIcon.Glyph="&#xE968;" Checked="OnSection" />
+                            <RadioButton Style="{StaticResource RailItem}" Content="Файл hosts" Tag="hosts" local:MenuIcon.Glyph="&#xE8A5;" Checked="OnSection" />
+                            <RadioButton Style="{StaticResource RailItem}" Content="Наблюдение" Tag="watch" local:MenuIcon.Glyph="&#xE9D2;" Checked="OnSection" />
+                            <!-- «Журнал» — с 07.10 окном из «Диагностики» (LogWindow): место в меню отдано «TG Proxy». -->
+                            <RadioButton Style="{StaticResource RailItem}" Content="Диагностика" Tag="doctor" local:MenuIcon.Glyph="&#xE9D9;" Checked="OnSection" />
 
-                        <Border Style="{StaticResource RailGroupLine}" />
-                        <TextBlock Style="{StaticResource RailGroup}" Text="Прочее" />
-                        <RadioButton Style="{StaticResource RailItem}" Content="Оформление" Tag="look" local:MenuIcon.Glyph="&#xE790;" Checked="OnSection" />
-                        <RadioButton Style="{StaticResource RailItem}" Content="Моды" Tag="mods" local:MenuIcon.Glyph="&#xEA86;" Checked="OnSection" />
-                        <RadioButton x:Name="RailMore" Style="{StaticResource RailItem}" Content="Ещё" Tag="more" local:MenuIcon.Glyph="&#xE713;" Checked="OnSection" />
-                    </StackPanel>
-                </ScrollViewer>
+                            <Border Style="{StaticResource RailGroupLine}" />
+                            <TextBlock Style="{StaticResource RailGroup}" Text="Прочее" />
+                            <RadioButton Style="{StaticResource RailItem}" Content="Оформление" Tag="look" local:MenuIcon.Glyph="&#xE790;" Checked="OnSection" />
+                            <RadioButton Style="{StaticResource RailItem}" Content="Моды" Tag="mods" local:MenuIcon.Glyph="&#xEA86;" Checked="OnSection" />
+                            <RadioButton x:Name="RailMore" Style="{StaticResource RailItem}" Content="Ещё" Tag="more" local:MenuIcon.Glyph="&#xE713;" Checked="OnSection" />
+                        </StackPanel>
+                    </ScrollViewer>
+                </Grid>
             </DockPanel>
         </Border>
 

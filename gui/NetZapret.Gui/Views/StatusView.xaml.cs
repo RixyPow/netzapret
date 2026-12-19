@@ -42,8 +42,29 @@ public sealed record WarningRow(string Title, string Body);
 /// <c>start</c>, — и раз путь один, у окна и меню не разойдётся поведение.
 /// </para>
 /// </remarks>
-public partial class StatusView : UserControl
+public partial class StatusView : UserControl, IConfigRefreshable
 {
+    void IConfigRefreshable.RefreshFromConfig()
+    {
+        _ = Task.Run(() =>
+        {
+            try
+            {
+                var settings = AppSettings.Load(AppSettings.DefaultPath);
+                _ = Dispatcher.BeginInvoke(() =>
+                {
+                    if (!IsLoaded)
+                        return;
+
+                    ShowModes(settings);
+                    Update();
+                });
+            }
+            catch (Exception)
+            {
+            }
+        });
+    }
     /// <summary>Обычный период опроса.</summary>
     private static readonly TimeSpan CalmInterval = TimeSpan.FromSeconds(2);
 

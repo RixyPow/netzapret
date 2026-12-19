@@ -406,8 +406,9 @@ public sealed class SurveyRow
 /// резолверам — обзор меряет то же и больше, и две кнопки только путали.
 /// </para>
 /// </remarks>
-public partial class DnsView : UserControl
+public partial class DnsView : UserControl, IConfigRefreshable
 {
+    void IConfigRefreshable.RefreshFromConfig() => Reload(clearStatus: false);
     private DnsSurveyWindow? _surveyWindow;
 
     /// <summary>Последний обзор за сеанс: строки, итог словами и время.</summary>
@@ -443,9 +444,9 @@ public partial class DnsView : UserControl
             && TryApplyAutoPickSettings(rows, out var changed, out var best, out _)
             && changed is not null && best is not null)
         {
-            RestartOffer.Show($"Резолвер сменён на {best.Name}");
+            RestartOffer.NotifyBackgroundSetting($"Резолвер сменён на {best.Name}");
 
-            if (changed.AdapterDns == AdapterDnsMode.Resolver)
+            if (changed.AdapterDns == AdapterDnsMode.Resolver && !EngineControl.Coming)
             {
                 _ = Task.Run(async () =>
                 {
@@ -1770,6 +1771,12 @@ public partial class DnsView : UserControl
         }
 
         ShowAdapterDns(next);
+        if (EngineControl.Coming)
+        {
+            this.Offer("DNS адаптеров Windows");
+            return;
+        }
+
         await ApplyAdapterDnsAsync(next);
     }
 
@@ -1789,6 +1796,12 @@ public partial class DnsView : UserControl
     private async Task ApplyAdapterDnsAsync(AppSettings settings)
     {
         if (settings.AdapterDns == AdapterDnsMode.Keep)
+            return;
+
+        // Пока движки работают, адаптеры Windows не трогаем сразу — netsh
+        // выполнится синхронно внутри EngineControl.StartCoreAsync перед сборкой TUN,
+        // чтобы не оставлять Windows с адресами мимо туннеля и сохранить честный откат.
+        if (EngineControl.Coming)
             return;
 
         int gen = Interlocked.Increment(ref _adapterDnsGen);
@@ -1842,9 +1855,7 @@ public partial class DnsView : UserControl
 
             if (result.Changed.Count > 0)
             {
-                // Почему перезапуск — в справке карточки: здесь места две строки.
-                SayAdapterDns(said + " Нужен перезапуск движков.");
-                this.Offer("DNS адаптеров изменён");
+                SayAdapterDns(said);
             }
             else if (result.Refused is not null || result.Failed.Count > 0)
             {

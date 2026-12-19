@@ -153,8 +153,9 @@ public sealed record PresetRow(string Name, string Version, string Fake) : INoti
 /// пресет.
 /// </para>
 /// </remarks>
-public partial class DesyncView : UserControl
+public partial class DesyncView : UserControl, IConfigRefreshable
 {
+    void IConfigRefreshable.RefreshFromConfig() => Reload();
     private CancellationTokenSource? _counting;
     private int _reloadGen;
 
@@ -1033,7 +1034,7 @@ public partial class DesyncView : UserControl
                 // Сбрасываем кэш пресета: файл на диске уже изменился, и каталог
                 // ниже должен перечитать новые --lua-init.
                 _loadedPresets.Remove(name);
-                this.Offer($"Модуль {module} подключён к пресету");
+                this.OfferToast($"Модуль {module} подключён к пресету");
             }
 
             Status.Text = result switch

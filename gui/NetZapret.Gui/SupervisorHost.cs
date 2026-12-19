@@ -77,7 +77,13 @@ internal static class SupervisorHost
         public bool NoMods { get; init; }
 
         public string? LogPath { get; init; }
+
+        /// <summary>Замороженный снимок настроек на момент запуска/перезапуска (<c>--settings</c>).</summary>
+        public string? SettingsPath { get; init; }
     }
+
+    /// <summary>Ключ: путь к снимку настроек, с которым должен стартовать супервизор.</summary>
+    public const string SettingsSwitch = "--settings";
 
     /// <summary>Ключ: поднять dnscrypt-proxy (режим — следующим словом, <see cref="NetZapret.Core.DnsCrypt.Key"/>).</summary>
     public const string DnsCryptSwitch = "--dnscrypt";
@@ -103,9 +109,12 @@ internal static class SupervisorHost
     /// <c>null</c> — по настройке. Окно передаёт, собрался ли его конфиг:
     /// не собрался — движок не поднимается.
     /// </param>
-    public static string BuildArguments(AppSettings settings, bool? dnsEngine = null)
+    public static string BuildArguments(AppSettings settings, bool? dnsEngine = null, string? settingsPath = null)
     {
         var arguments = Switch;
+
+        if (!string.IsNullOrWhiteSpace(settingsPath))
+            arguments += $" {SettingsSwitch} \"{Path.GetFullPath(settingsPath)}\"";
 
         if (settings.LogsEnabled)
             arguments += $" --log \"{Path.GetFullPath(Path.Combine("runtime", "supervisor.log"))}\"";
@@ -208,10 +217,8 @@ internal static class SupervisorHost
         return (v4, v6);
     }
 
-    private static KillSwitch? EngageKillSwitch(Options options, IReadOnlyList<string>? extraAllowedApps = null)
+    private static KillSwitch? EngageKillSwitch(Options options, AppSettings settings, IReadOnlyList<string>? extraAllowedApps = null)
     {
-        var settings = AppSettings.Load(AppSettings.DefaultPath);
-
         if (!settings.KillSwitchActive)
             return null;
 
@@ -255,9 +262,8 @@ internal static class SupervisorHost
 
         private DnsGuardKeeper(IReadOnlyList<KillSwitchRule> rules) => _rules = rules;
 
-        public static DnsGuardKeeper? TryStart(Options options, IReadOnlyList<string>? extraAllowedApps = null)
+        public static DnsGuardKeeper? TryStart(Options options, AppSettings settings, IReadOnlyList<string>? extraAllowedApps = null)
         {
-            var settings = AppSettings.Load(AppSettings.DefaultPath);
             if (options.NoProxy)
             {
                 if (settings.DnsLeakGuard)
@@ -416,6 +422,13 @@ internal static class SupervisorHost
             var modHost = new Mods.SupervisorModHost();
             modHost.Load(options.NoMods);
 
+            // Читаем настройки один раз из замороженного снимка (или штатного файла),
+            // чтобы правки пользователя во время перезапуска не создали «половинный» конфиг.
+            var startupSettings = AppSettings.Load(
+                !string.IsNullOrWhiteSpace(options.SettingsPath) && File.Exists(options.SettingsPath)
+                    ? options.SettingsPath
+                    : AppSettings.DefaultPath);
+
             var services = new List<SupervisedService>();
 
             // Десинк — первым: надзор поднимает службы по порядку и ждёт
@@ -423,7 +436,7 @@ internal static class SupervisorHost
             // (WinwsService.Ready). Всё, что туннель откроет следом, — уже
             // под десинком. Прежде sing-box шёл первым, и первое соединение
             // WARP уходило мимо десинка и замерзало (01.10).
-            AddWinws(options, services, modHost);
+            AddWinws(options, services, modHost, startupSettings);
 
             // Внешние службы от включённых модов (ISupervisorMod + mods-services.json):
             // транспортные прокси (StartBeforeEngines) поднимаются ДО sing-box.
@@ -447,14 +460,14 @@ internal static class SupervisorHost
                     services.Add(svc);
             }
 
-            if (!options.NoProxy && !TryAddSingBox(options, services))
+            if (!options.NoProxy && !TryAddSingBox(options, services, startupSettings))
                 return 2;
 
             // Прокси Telegram — последним: его соединения к Telegram и доменам
             // за Cloudflare идут по правилам, и десинку с туннелем лучше
             // уже стоять. Не поднялся — это не повод не поднимать остальное.
             if (options.TelegramProxy)
-                AddTelegramProxy(services);
+                AddTelegramProxy(services, startupSettings);
 
             foreach (var svc in modServices)
             {
@@ -533,8 +546,8 @@ internal static class SupervisorHost
                     + string.Join(", ", modWfpApps.Select(Path.GetFileName).Distinct(StringComparer.OrdinalIgnoreCase)) + ".");
             }
 
-            using var killSwitch = EngageKillSwitch(options, modWfpApps);
-            using var dnsGuard = killSwitch is null ? DnsGuardKeeper.TryStart(options, modWfpApps) : null;
+            using var killSwitch = EngageKillSwitch(options, startupSettings, modWfpApps);
+            using var dnsGuard = killSwitch is null ? DnsGuardKeeper.TryStart(options, startupSettings, modWfpApps) : null;
 
             // Журнал supervisor.log уже ведёт SharedLogWriter через Console.SetOut:
             // свой RollingLog в ProcessSupervisor открывал бы тот же файл вторым
@@ -750,7 +763,7 @@ internal static class SupervisorHost
         }
     }
 
-    private static bool TryAddSingBox(Options options, List<SupervisedService> services)
+    private static bool TryAddSingBox(Options options, List<SupervisedService> services, AppSettings settings)
     {
         var singBox = SingBoxExecutable.Find();
 
@@ -791,12 +804,7 @@ internal static class SupervisorHost
         // порт по умолчанию может попасть в резерв и быть сдвинут (#85).
         int? trafficPort = options.VerifyTraffic ? ports.HealthPort : null;
 
-        // Обход при мёртвых выходах читается из настроек, а не из ключей
-        // запуска: решение это не про один запуск, а про то, чем человек
-        // готов платить за работающую сеть, — и меняется оно там же, где
-        // остальные такие решения.
-        var settings = AppSettings.Load(AppSettings.DefaultPath);
-
+        // Обход при мёртвых выходах берётся из замороженного снимка запуска.
         // Если сервер не закреплён вручную, но транспортный мод задал выход по умолчанию
         // (PreferByDefault), уважаем default селектора auto из конфига, чтобы OnReadyAsync
         // не перетёр его обратно на auto-latency и тёплый подбор подписок.
@@ -896,7 +904,7 @@ internal static class SupervisorHost
         return null;
     }
 
-    private static void AddWinws(Options options, List<SupervisedService> services, Mods.SupervisorModHost modHost)
+    private static void AddWinws(Options options, List<SupervisedService> services, Mods.SupervisorModHost modHost, AppSettings settings)
     {
         if (options.Preset is null)
             return;
@@ -937,9 +945,8 @@ internal static class SupervisorHost
         DiscordTuneRun.SyncVoiceListToZapret(zapretRoot: paths.Root);
 
         // Автонастройка YouTube и Discord «Десинка» — поверх пресета (YoutubeAddon, DiscordAddon).
-        var tuneSettings = AppSettings.Load(AppSettings.DefaultPath);
-        var youtube = tuneSettings.Youtube;
-        var discord = tuneSettings.Discord;
+        var youtube = settings.Youtube;
+        var discord = settings.Discord;
 
         IReadOnlyDictionary<string, string>? luaProviders = null;
         if (youtube is { Active: true } || discord is { Active: true })
@@ -984,7 +991,6 @@ internal static class SupervisorHost
         // Профили по процессам (--applist): программы «напрямую» и программы со своим рецептом.
         var processDesync = ProcessDesyncLists.Read();
 
-        var settings = AppSettings.Load(AppSettings.DefaultPath);
         bool gameFilter = settings.GameFilter;
 
         // Соединения туннеля с его серверами десинку не нужны, а стоят дорого
@@ -1170,9 +1176,8 @@ internal static class SupervisorHost
         });
     }
 
-    private static void AddTelegramProxy(List<SupervisedService> services)
+    private static void AddTelegramProxy(List<SupervisedService> services, AppSettings settings)
     {
-        var settings = AppSettings.Load(AppSettings.DefaultPath);
         var executable = TgWsProxy.Executable();
 
         Console.WriteLine($"Прокси Telegram: 127.0.0.1:{settings.TelegramProxyPort}, {executable}");
@@ -1243,6 +1248,11 @@ internal static class SupervisorHost
 
                 case "--log" when next is not null:
                     options = options with { LogPath = next };
+                    i++;
+                    break;
+
+                case SettingsSwitch when next is not null:
+                    options = options with { SettingsPath = next };
                     i++;
                     break;
             }

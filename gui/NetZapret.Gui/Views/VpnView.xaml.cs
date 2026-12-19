@@ -325,8 +325,9 @@ public sealed class SubRow : System.ComponentModel.INotifyPropertyChanged
 /// Ссылки не показываются и не пишутся в журнал: они равнозначны паролю.
 /// </para>
 /// </remarks>
-public partial class VpnView : UserControl
+public partial class VpnView : UserControl, IConfigRefreshable
 {
+    void IConfigRefreshable.RefreshFromConfig() => _ = LoadAsync();
     // Читается в фоне при открытии вкладки (LoadAsync), а не синхронно в конструкторе.
     private ServerHealthCache _health = ServerHealthCache.Empty();
     private bool _healthLoaded;
@@ -849,6 +850,10 @@ public partial class VpnView : UserControl
 
     private async Task LoadAsync(bool force = false)
     {
+        // Поколение фиксируем ДО первого await, чтобы два параллельных LoadAsync
+        // (например при откате в виджете изменений) не перетёрли свежие настройки устаревшим чтением.
+        int gen = ++_loadGen;
+
         // Читаем кэш замеров, книгу подписок (включая возможный перенос WARP),
         // актуальные настройки и LAN-адрес в одном фоновом заходе — без 4
         // синхронных чтений диска/интерфейсов на UI-потоке при открытии вкладки.
@@ -862,7 +867,7 @@ public partial class VpnView : UserControl
             return (health, book, loaded, lan);
         });
 
-        if (!IsLoaded)
+        if (gen != _loadGen || !IsLoaded)
             return;
 
         if (initial.health is { } health)
@@ -938,7 +943,6 @@ public partial class VpnView : UserControl
         Interlocked.Exchange(ref _reading, reading)?.Cancel();
 
         var token = reading.Token;
-        int gen = ++_loadGen;
 
         RefreshButton.IsEnabled = false;
 
@@ -2231,7 +2235,7 @@ public partial class VpnView : UserControl
             if (inPool)
             {
                 SubscriptionBook.SetWorking(url, true);
-                this.Offer($"Подписка «{name}» в работе");
+                this.OfferToast($"Подписка «{name}» в работе");
             }
             else
             {
@@ -2296,7 +2300,7 @@ public partial class VpnView : UserControl
                     : $"«{name}» выведена из работы. В работе подписок: {inPool}. "
                       + "Применится при следующем запуске движков.";
 
-            this.Offer(working ? $"Подписка «{name}» в работе" : $"Подписка «{name}» выведена из работы");
+            this.OfferToast(working ? $"Подписка «{name}» в работе" : $"Подписка «{name}» выведена из работы");
         }
         catch (Exception ex)
         {
@@ -2337,7 +2341,7 @@ public partial class VpnView : UserControl
             Status.Text = $"Ключ «{tag}» убран.";
 
             if (keysRow.Active)
-                this.Offer($"Ключ «{tag}» убран");
+                this.OfferToast($"Ключ «{tag}» убран");
         }
         catch (Exception ex)
         {
@@ -2388,7 +2392,7 @@ public partial class VpnView : UserControl
                   + (errors.Count > 0 ? $" Не разобрались: {errors.Count}." : string.Empty);
 
             if (added.Count > 0)
-                this.Offer($"Добавлено: {Count(added.Count, "ключ", "ключа", "ключей")}");
+                this.OfferToast($"Добавлено: {Count(added.Count, "ключ", "ключа", "ключей")}");
         }
         catch (Exception ex)
         {
@@ -2671,7 +2675,7 @@ public partial class VpnView : UserControl
                     : $"«{name}»: ссылка заменена. Применится при следующем запуске движков.";
 
             if ((window.ChosenUrl is not null || window.ChosenBody is not null) && entry.Working)
-                this.Offer(window.ChosenBody is not null ? $"У подписки «{name}» обновлён файл" : $"У подписки «{name}» новая ссылка");
+                this.OfferToast(window.ChosenBody is not null ? $"У подписки «{name}» обновлён файл" : $"У подписки «{name}» новая ссылка");
         }
         catch (Exception ex)
         {
@@ -2693,7 +2697,7 @@ public partial class VpnView : UserControl
         SubscriptionBook.SaveKeys([], true);
         _ = LoadAsync();
         Status.Text = "Отдельные ключи удалены.";
-        this.Offer("Отдельные ключи удалены");
+        this.OfferToast("Отдельные ключи удалены");
     }
 
     private void ConfirmRemove(string name)
@@ -3087,7 +3091,7 @@ public partial class VpnView : UserControl
                 {
                     Status.Text = $"Отвечают {alive} из {servers.Count}. Для {mlkemChanged} серверов REALITY подобран "
                         + "режим постквантового ключа — перезапустите движки, чтобы применить.";
-                    this.Offer("Для серверов REALITY подобран постквантовый ключ");
+                    this.OfferToast("Для серверов REALITY подобран постквантовый ключ");
                 }
                 else
                 {

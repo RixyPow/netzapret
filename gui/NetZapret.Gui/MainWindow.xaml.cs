@@ -138,11 +138,33 @@ public partial class MainWindow : Window
         });
         UpdateNotice.Changed += _onUpdate;
 
+        PendingBar.BarVisibilityChanged += visible =>
+        {
+            _pendingBarVisible = visible;
+            UpdateRailBottomFade();
+        };
+        RailScroll.ScrollChanged += (_, _) => UpdateRailBottomFade();
+        RailScroll.SizeChanged += (_, _) => UpdateRailBottomFade();
+
+        _onConfigReverted = () => Dispatcher.BeginInvoke(RefreshActiveViewFromConfig);
+        PendingChangesService.Current.ConfigReverted += _onConfigReverted;
+
+        // Лёгкий опрос штампов файлов раз в 2 с, пока окно видно,
+        // чтобы подхватывать правки из MCP / nz CLI / внешних окон без FileSystemWatcher.
+        _pendingPoll.Tick += (_, _) =>
+        {
+            if (IsVisible && WindowState != WindowState.Minimized)
+                PendingChangesService.Current.ScheduleRefresh();
+        };
+        _pendingPoll.Start();
+
         Closed += (_, _) =>
         {
             _toastTimer.Stop();
+            _pendingPoll.Stop();
             _release.Stop();
             UpdateNotice.Changed -= _onUpdate;
+            PendingChangesService.Current.ConfigReverted -= _onConfigReverted;
             ModRuntime.Current.TabsChanged -= _onModTabs;
 
             if (ReferenceEquals(Glass.Root, Root))
@@ -166,6 +188,54 @@ public partial class MainWindow : Window
     }
 
     private readonly Action _onUpdate;
+    private readonly Action _onConfigReverted;
+    private readonly DispatcherTimer _pendingPoll = new() { Interval = TimeSpan.FromSeconds(2) };
+    private bool _pendingBarVisible;
+
+    /// <summary>
+    /// Плавно затухает нижний край списка разделов через OpacityMask, когда виджет виден
+    /// и ниже есть скрытые пункты. Маска работает одинаково на сплошном фоне, стекле и картинке темы.
+    /// </summary>
+    private void UpdateRailBottomFade()
+    {
+        bool hasMoreBelow = RailScroll.ScrollableHeight > 1
+            && RailScroll.VerticalOffset < RailScroll.ScrollableHeight - 1;
+
+        if (!_pendingBarVisible || !hasMoreBelow)
+        {
+            if (RailScroll.OpacityMask is not null)
+                RailScroll.OpacityMask = null;
+            return;
+        }
+
+        double h = RailScroll.ActualHeight;
+        double fadeStart = h > 36 ? Math.Max(0.0, 1.0 - (28.0 / h)) : 0.82;
+        double fadeMid = fadeStart + ((1.0 - fadeStart) * 0.55);
+
+        var mask = new System.Windows.Media.LinearGradientBrush
+        {
+            StartPoint = new Point(0, 0),
+            EndPoint = new Point(0, 1),
+        };
+        mask.GradientStops.Add(new System.Windows.Media.GradientStop(System.Windows.Media.Colors.Black, 0.0));
+        mask.GradientStops.Add(new System.Windows.Media.GradientStop(System.Windows.Media.Colors.Black, fadeStart));
+        mask.GradientStops.Add(new System.Windows.Media.GradientStop(System.Windows.Media.Color.FromArgb(115, 0, 0, 0), fadeMid));
+        mask.GradientStops.Add(new System.Windows.Media.GradientStop(System.Windows.Media.Colors.Transparent, 1.0));
+        mask.Freeze();
+        RailScroll.OpacityMask = mask;
+    }
+
+    private void RefreshActiveViewFromConfig()
+    {
+        if (!IsLoaded)
+            return;
+
+        if (Section.Visibility == Visibility.Visible && Section.Content is IConfigRefreshable active)
+            active.RefreshFromConfig();
+
+        if (RoutesHost.Content is IConfigRefreshable routes)
+            routes.RefreshFromConfig();
+    }
 
     /// <summary>Скрывает фоновые слои, когда у темы нет полноэкранной картинки или видео (убирает двойную перерисовку окна).</summary>
     private void SyncBackdrop()

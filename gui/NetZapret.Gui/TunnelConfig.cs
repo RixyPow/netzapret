@@ -38,7 +38,8 @@ internal static class TunnelConfig
     public static async Task<BuildOutcome> BuildAsync(
         AppSettings settings,
         CancellationToken cancellationToken,
-        (RuleSet RuleSet, string? ZapretRoot)? preloaded = null)
+        (RuleSet RuleSet, string? ZapretRoot)? preloaded = null,
+        string? userRulesPath = null)
     {
         var modExits = Mods.ModRuntime.Current.GetTunnelExits();
 
@@ -60,7 +61,7 @@ internal static class TunnelConfig
             var routerDns = RouterDnsConnection.Resolve(settings);
             settings = routerDns.Settings;
             if (routerDns.Warning is not null) Journal.Write("DNS", routerDns.Warning);
-            var (ruleSet, zapretRoot) = preloaded ?? LoadRules(settings);
+            var (ruleSet, zapretRoot) = preloaded ?? LoadRules(settings, userRulesPath);
 
             // «VPN только через прокси» (06.11): маршруты «через VPN» в конфиг
             // не идут — им ни подставных адресов, ни места в TUN, — и движок
@@ -699,9 +700,9 @@ internal static class TunnelConfig
     }
 
     /// <summary>Правила так, как их увидят движки, — общим кодом с nz.</summary>
-    internal static (RuleSet RuleSet, string? ZapretRoot) LoadRules(AppSettings settings)
+    internal static (RuleSet RuleSet, string? ZapretRoot) LoadRules(AppSettings settings, string? userRulesPath = null)
     {
-        var (engine, zapretRoot) = RuleSetExpander.LoadFor(settings);
+        var (engine, zapretRoot) = RuleSetExpander.LoadFor(settings, userRulesPath);
 
         return (engine.RuleSet, zapretRoot);
     }
@@ -734,11 +735,13 @@ internal static class TunnelConfig
     /// </remarks>
     public static BuildOutcome WriteDesyncLists(
         AppSettings settings,
-        (RuleSet RuleSet, string? ZapretRoot)? preloaded = null)
+        (RuleSet RuleSet, string? ZapretRoot)? preloaded = null,
+        string? userRulesPath = null)
     {
         try
         {
-            var (ruleSet, zapretRoot) = preloaded ?? LoadRules(settings);
+            var (ruleSet, zapretRoot) = preloaded ?? LoadRules(settings, userRulesPath);
+            var userRulesFile = userRulesPath is not null ? UserRulesFile.Load(userRulesPath) : UserRulesFile.Load();
 
             // Туннель считается поднятым, только если он вправду поднимется:
             // выключатель без выхода TUN не даёт, и «через VPN» тогда тоже
@@ -761,7 +764,7 @@ internal static class TunnelConfig
             // winws2. Без этого «десинк» в маршрутах означал только «мимо
             // туннеля»: что сделать с именем, решал пресет, а не попавшему
             // ни в один его список не делалось ничего.
-            WriteOwnDesync(settings, ruleSet, zapretRoot);
+            WriteOwnDesync(settings, ruleSet, zapretRoot, userRulesFile.Entries);
 
             // Правила по процессам (--applist): программы «напрямую» (щит) и
             // программы с выбранным руками рецептом десинка.
@@ -771,7 +774,7 @@ internal static class TunnelConfig
             UdpOffDesync.Write(UdpOffDesync.Choose(new RuleEngine(ruleSet), zapretRoot));
 
             // Секции пресета по адресам, чья часть в «Маршрутах» выключена (№52, 03.11).
-            AddressSectionsOff.Write(AddressSectionsOff.Choose(UserRulesFile.Load()));
+            AddressSectionsOff.Write(AddressSectionsOff.Choose(userRulesFile));
 
             return new BuildOutcome(true, $"Десинк не тронет имён: {excluded.Count}.");
         }
@@ -788,7 +791,7 @@ internal static class TunnelConfig
     /// Пишется всегда, в том числе пустым: снятый рецепт иначе продолжал бы
     /// применяться из вчерашнего файла, и снять его было бы нечем.
     /// </remarks>
-    private static void WriteOwnDesync(AppSettings settings, RuleSet ruleSet, string? zapretRoot)
+    private static void WriteOwnDesync(AppSettings settings, RuleSet ruleSet, string? zapretRoot, IReadOnlyList<UserRuleEntry> userRules)
     {
         try
         {
@@ -797,7 +800,6 @@ internal static class TunnelConfig
             // открывает, разбираться руками не в чем. Каждое имя — только
             // у правила, которое выигрывает его первым (OwnRecipeNames, 27.10).
             var chosen = OwnRecipeNames.Winning(ruleSet);
-            var userRules = UserRulesFile.Load().Entries;
             var dohTargets = DohDesyncTargets.FromSettings(settings, userRules);
 
             // Пресет может быть не выбран вовсе — тогда десинк не запускается

@@ -20,8 +20,31 @@ namespace NetZapret.Gui.Views;
 /// то, что было сейчас.
 /// </para>
 /// </remarks>
-public partial class LogView : UserControl
+public partial class LogView : UserControl, IConfigRefreshable
 {
+    void IConfigRefreshable.RefreshFromConfig()
+    {
+        _ = Task.Run(() =>
+        {
+            bool enabled = true;
+            try
+            {
+                enabled = Core.AppSettings.Load(Core.AppSettings.DefaultPath).LogsEnabled;
+            }
+            catch (Exception)
+            {
+            }
+
+            _ = Dispatcher.BeginInvoke(() =>
+            {
+                if (!IsLoaded)
+                    return;
+
+                LogsSwitch.IsChecked = enabled;
+                Reload();
+            });
+        });
+    }
     /// <summary>Сколько последних строк показывать.</summary>
     private const int Tail = 600;
 

@@ -1,0 +1,465 @@
+<UserControl x:Class="NetZapret.Gui.Views.PendingChangesBar"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:local="clr-namespace:NetZapret.Gui"
+             Visibility="Collapsed">
+
+    <UserControl.Resources>
+        <!-- Стиль компактной кнопки отката в Popover и карточки статуса в сайдбаре. -->
+        <Style x:Key="PendingStatusButton" TargetType="Button">
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="Focusable" Value="False" />
+            <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="Box"
+                                Background="{DynamicResource Surface}"
+                                BorderBrush="{DynamicResource Border}"
+                                BorderThickness="1.5"
+                                CornerRadius="8"
+                                Padding="10,0">
+                            <ContentPresenter VerticalAlignment="Center" />
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Box" Property="Background" Value="{DynamicResource Raised}" />
+                                <Setter TargetName="Box" Property="BorderBrush" Value="{DynamicResource Muted}" />
+                            </Trigger>
+                            <Trigger Property="IsPressed" Value="True">
+                                <Setter TargetName="Box" Property="Background" Value="{DynamicResource Surface}" />
+                            </Trigger>
+                            <Trigger Property="IsEnabled" Value="False">
+                                <Setter Property="Opacity" Value="0.55" />
+                                <Setter Property="Cursor" Value="Arrow" />
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <Style x:Key="PendingIconSquare" TargetType="Button">
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="Focusable" Value="False" />
+            <Setter Property="Height" Value="36" />
+            <Setter Property="Foreground" Value="{DynamicResource Muted}" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="Box"
+                                Background="{DynamicResource Surface}"
+                                BorderBrush="{DynamicResource Border}"
+                                BorderThickness="1.5"
+                                CornerRadius="8">
+                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" />
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Box" Property="Background" Value="{DynamicResource Raised}" />
+                                <Setter TargetName="Box" Property="BorderBrush" Value="{DynamicResource Muted}" />
+                                <Setter Property="Foreground" Value="{DynamicResource Text}" />
+                            </Trigger>
+                            <Trigger Property="IsPressed" Value="True">
+                                <Setter TargetName="Box" Property="Background" Value="{DynamicResource Surface}" />
+                            </Trigger>
+                            <Trigger Property="IsEnabled" Value="False">
+                                <Setter Property="Opacity" Value="0.55" />
+                                <Setter Property="Cursor" Value="Arrow" />
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <Style x:Key="PendingRevertButton" TargetType="Button">
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="Focusable" Value="False" />
+            <Setter Property="Width" Value="30" />
+            <Setter Property="Height" Value="30" />
+            <Setter Property="ToolTip" Value="Отменить изменение" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="Box"
+                                Background="{DynamicResource Raised}"
+                                BorderBrush="{DynamicResource Border}"
+                                BorderThickness="1.5"
+                                CornerRadius="8">
+                            <TextBlock x:Name="Glyph"
+                                       Text="&#xE7A7;"
+                                       FontFamily="{DynamicResource IconFont}"
+                                       FontSize="12"
+                                       Foreground="{DynamicResource Muted}"
+                                       HorizontalAlignment="Center"
+                                       VerticalAlignment="Center" />
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Box" Property="BorderBrush" Value="{DynamicResource Muted}" />
+                                <Setter TargetName="Glyph" Property="Foreground" Value="{DynamicResource Text}" />
+                            </Trigger>
+                            <Trigger Property="IsPressed" Value="True">
+                                <Setter TargetName="Box" Property="Background" Value="{DynamicResource Surface}" />
+                            </Trigger>
+                            <Trigger Property="IsEnabled" Value="False">
+                                <Setter Property="Opacity" Value="0.4" />
+                                <Setter Property="Cursor" Value="Arrow" />
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <Style x:Key="PendingLinkButton" TargetType="Button">
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="Focusable" Value="False" />
+            <Setter Property="Foreground" Value="{DynamicResource Muted}" />
+            <Setter Property="FontSize" Value="12" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border Background="Transparent" Padding="4,2">
+                            <TextBlock x:Name="Label"
+                                       Text="{TemplateBinding Content}"
+                                       FontSize="{TemplateBinding FontSize}"
+                                       Foreground="{TemplateBinding Foreground}"
+                                       TextDecorations="Underline" />
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Label" Property="Foreground" Value="{DynamicResource Text}" />
+                            </Trigger>
+                            <Trigger Property="IsEnabled" Value="False">
+                                <Setter Property="Opacity" Value="0.4" />
+                                <Setter Property="Cursor" Value="Arrow" />
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+    </UserControl.Resources>
+
+    <!--
+        Якорь Popup держится в корне контрола отдельно от схлопываемого блока BarVisualRoot,
+        чтобы в сценарии Hover-Hold полоса могла исчезнуть мгновенно, не срывая позицию Popover.
+    -->
+    <Grid x:Name="BarAnchor">
+        <Border x:Name="BarVisualRoot"
+                ClipToBounds="True"
+                Background="Transparent"
+                BorderThickness="0">
+            <Border.RenderTransform>
+                <TranslateTransform x:Name="BarSlide" X="0" />
+            </Border.RenderTransform>
+
+            <Grid>
+                <!-- Развёрнутая боковая панель (236 px, внутренняя ширина 234.5 px из-за правой рамки 1.5 px). -->
+                <StackPanel x:Name="ExpandedPanel" Width="216" HorizontalAlignment="Left" Margin="8,8,10,10">
+                    <Grid>
+                        <Button x:Name="ExpandedStatusButton"
+                                Style="{StaticResource PendingStatusButton}"
+                                Height="36"
+                                Click="OnTogglePopover"
+                                ToolTip="Изменения, ожидающие перезапуск движка (0)">
+                            <Grid>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="Auto" />
+                                </Grid.ColumnDefinitions>
+                                <TextBlock Text="Ожидают перезапуск"
+                                           FontSize="13"
+                                           TextTrimming="CharacterEllipsis"
+                                           VerticalAlignment="Center" />
+                                <TextBlock Grid.Column="1"
+                                           Text="&#xE76C;"
+                                           FontFamily="{DynamicResource IconFont}"
+                                           FontSize="11"
+                                           Foreground="{DynamicResource Muted}"
+                                           Margin="6,0,0,0"
+                                           VerticalAlignment="Center" />
+                            </Grid>
+                        </Button>
+                        <Border x:Name="ExpandedBadge"
+                                HorizontalAlignment="Right"
+                                VerticalAlignment="Top"
+                                Margin="0,-5,-4,0"
+                                MinWidth="16"
+                                Height="16"
+                                CornerRadius="8"
+                                Padding="4,0"
+                                Background="{DynamicResource AccentFill}"
+                                IsHitTestVisible="False">
+                            <TextBlock x:Name="ExpandedCountText"
+                                       Text="0"
+                                       FontSize="10"
+                                       FontWeight="Bold"
+                                       Foreground="{DynamicResource OnAccent}"
+                                       HorizontalAlignment="Center"
+                                       VerticalAlignment="Center" />
+                        </Border>
+                    </Grid>
+
+                    <Button x:Name="ExpandedRestartButton"
+                            Style="{StaticResource Primary}"
+                            Height="36"
+                            Margin="0,6,0,0"
+                            Padding="12,0"
+                            HorizontalAlignment="Stretch"
+                            ToolTip="Перезапуск оборвёт активные соединения на пару секунд."
+                            Click="OnRestartClick">
+                        <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" VerticalAlignment="Center">
+                            <TextBlock x:Name="ExpandedRestartIcon"
+                                       Text="&#xE72C;"
+                                       FontFamily="{DynamicResource IconFont}"
+                                       FontSize="14"
+                                       Margin="0,0,8,0"
+                                       VerticalAlignment="Center"
+                                       Foreground="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"
+                                       RenderTransformOrigin="0.5,0.5">
+                                <TextBlock.RenderTransform>
+                                    <RotateTransform x:Name="ExpandedSpin" Angle="0" />
+                                </TextBlock.RenderTransform>
+                            </TextBlock>
+                            <TextBlock x:Name="ExpandedRestartLabel"
+                                       Text="Перезапустить"
+                                       FontSize="13"
+                                       FontWeight="SemiBold"
+                                       VerticalAlignment="Center"
+                                       Foreground="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" />
+                        </StackPanel>
+                    </Button>
+                </StackPanel>
+
+                <!-- Свёрнутая боковая панель (66 px, внутренняя ширина 64.5 px, кнопки 48×36 по оси пунктов меню). -->
+                <StackPanel x:Name="CollapsedPanel" Width="48" HorizontalAlignment="Left" Margin="8,8,8,10" Visibility="Collapsed">
+                    <Grid>
+                        <Button x:Name="CollapsedListButton"
+                                Style="{StaticResource PendingIconSquare}"
+                                Click="OnTogglePopover"
+                                ToolTip="Изменения, ожидающие перезапуск движка (0)">
+                            <TextBlock Text="&#xE8FD;"
+                                       FontFamily="{DynamicResource IconFont}"
+                                       FontSize="16"
+                                       Foreground="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"
+                                       Opacity="0.8"
+                                       VerticalAlignment="Center"
+                                       HorizontalAlignment="Center" />
+                        </Button>
+                        <Border x:Name="CollapsedBadge"
+                                HorizontalAlignment="Right"
+                                VerticalAlignment="Top"
+                                Margin="0,-5,-4,0"
+                                MinWidth="16"
+                                Height="16"
+                                CornerRadius="8"
+                                Padding="4,0"
+                                Background="{DynamicResource AccentFill}"
+                                IsHitTestVisible="False">
+                            <TextBlock x:Name="CollapsedCountText"
+                                       Text="0"
+                                       FontSize="10"
+                                       FontWeight="Bold"
+                                       Foreground="{DynamicResource OnAccent}"
+                                       HorizontalAlignment="Center"
+                                       VerticalAlignment="Center" />
+                        </Border>
+                    </Grid>
+
+                    <Button x:Name="CollapsedRestartButton"
+                            Style="{StaticResource Primary}"
+                            Height="36"
+                            Margin="0,6,0,0"
+                            Padding="0"
+                            HorizontalAlignment="Stretch"
+                            ToolTip="Перезапуск оборвёт активные соединения на пару секунд."
+                            Click="OnRestartClick">
+                        <TextBlock x:Name="CollapsedRestartIcon"
+                                   Text="&#xE72C;"
+                                   FontFamily="{DynamicResource IconFont}"
+                                   FontSize="15"
+                                   VerticalAlignment="Center"
+                                   HorizontalAlignment="Center"
+                                   Foreground="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"
+                                   RenderTransformOrigin="0.5,0.5">
+                            <TextBlock.RenderTransform>
+                                <RotateTransform x:Name="CollapsedSpin" Angle="0" />
+                            </TextBlock.RenderTransform>
+                        </TextBlock>
+                    </Button>
+                </StackPanel>
+            </Grid>
+        </Border>
+
+        <!--
+            Popover открывается справа от боковой панели, не перекрывая её.
+            StaysOpen="True" позволяет проигрывать анимацию закрытия при клике мимо
+            и не переоткрывать Popover при повторном клике по кнопке списка.
+        -->
+        <Popup x:Name="ChangesPopup"
+               PlacementTarget="{Binding ElementName=BarAnchor}"
+               Placement="Right"
+               HorizontalOffset="10"
+               VerticalOffset="-8"
+               StaysOpen="True"
+               AllowsTransparency="True"
+               PopupAnimation="None"
+               Closed="OnPopupClosed">
+            <Grid x:Name="PopupSurface"
+                  Width="340"
+                  Margin="8"
+                  LayoutTransform="{DynamicResource UiScaleTransform}"
+                  MouseEnter="OnPopupMouseEnter"
+                  MouseLeave="OnPopupMouseLeave">
+                <Grid.RenderTransform>
+                    <TranslateTransform x:Name="PopupSlide" X="0" />
+                </Grid.RenderTransform>
+                <Border CornerRadius="12" Background="{DynamicResource Surface}" Margin="2">
+                    <Border.Effect>
+                        <DropShadowEffect BlurRadius="24" ShadowDepth="6" Direction="270" Opacity="0.42" Color="Black" />
+                    </Border.Effect>
+                </Border>
+                <Border CornerRadius="12" Background="{DynamicResource Backdrop}" />
+                <Border x:Name="PopupCard"
+                        Background="{DynamicResource Surface}"
+                        BorderBrush="{DynamicResource Border}"
+                        BorderThickness="1.5"
+                        CornerRadius="12">
+                    <Grid>
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="*" />
+                            <RowDefinition Height="Auto" />
+                        </Grid.RowDefinitions>
+
+                        <!-- Шапка: заголовок со счётчиком и «Отменить всё». -->
+                        <Grid Margin="16,12,12,10">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <TextBlock x:Name="PopupHeaderText"
+                                       FontSize="13.5"
+                                       FontWeight="SemiBold"
+                                       VerticalAlignment="Center"
+                                       Text="Изменения (0)" />
+                            <Button x:Name="CancelAllButton"
+                                    Grid.Column="1"
+                                    Style="{StaticResource PendingLinkButton}"
+                                    Content="Отменить всё"
+                                    VerticalAlignment="Center"
+                                    Click="OnRevertAllClick" />
+                        </Grid>
+
+                        <Border Grid.Row="1"
+                                BorderBrush="{DynamicResource Border}"
+                                BorderThickness="0,1,0,0" />
+
+                        <!-- Тело Popover: список изменений и спокойное пустое состояние. -->
+                        <!-- Сгруппированный список «Было → Стало» с поштучным откатом. -->
+                        <ScrollViewer x:Name="GroupsScroll"
+                                      Grid.Row="2"
+                                      MaxHeight="340"
+                                      VerticalScrollBarVisibility="Auto"
+                                      HorizontalScrollBarVisibility="Disabled"
+                                      Padding="16,10,12,10">
+                            <ItemsControl x:Name="GroupsList">
+                                <ItemsControl.ItemTemplate>
+                                    <DataTemplate>
+                                        <StackPanel Margin="0,0,0,10">
+                                            <TextBlock Text="{Binding Category}"
+                                                       FontSize="11.5"
+                                                       FontWeight="SemiBold"
+                                                       Foreground="{DynamicResource AccentFill}"
+                                                       Margin="0,0,0,6" />
+                                            <ItemsControl ItemsSource="{Binding Items}">
+                                                <ItemsControl.ItemTemplate>
+                                                    <DataTemplate>
+                                                        <Grid Margin="0,0,0,8">
+                                                            <Grid.ColumnDefinitions>
+                                                                <ColumnDefinition Width="*" />
+                                                                <ColumnDefinition Width="Auto" />
+                                                            </Grid.ColumnDefinitions>
+                                                            <StackPanel VerticalAlignment="Center" Margin="0,0,10,0">
+                                                                <TextBlock Text="{Binding Label}"
+                                                                           FontWeight="SemiBold"
+                                                                           TextWrapping="Wrap" />
+                                                                <TextBlock Text="{Binding Transition}"
+                                                                           Style="{StaticResource Caption}"
+                                                                           Margin="0,2,0,0"
+                                                                           TextWrapping="Wrap" />
+                                                            </StackPanel>
+                                                            <Button Grid.Column="1"
+                                                                    Style="{StaticResource PendingRevertButton}"
+                                                                    Tag="{Binding Key}"
+                                                                    IsEnabled="{Binding CanRevert}"
+                                                                    VerticalAlignment="Center"
+                                                                    Click="OnRevertOneClick" />
+                                                        </Grid>
+                                                    </DataTemplate>
+                                                </ItemsControl.ItemTemplate>
+                                            </ItemsControl>
+                                        </StackPanel>
+                                    </DataTemplate>
+                                </ItemsControl.ItemTemplate>
+                            </ItemsControl>
+                        </ScrollViewer>
+
+                        <!-- Спокойное пустое состояние для сценария Hover-Hold после отмены изменений. -->
+                        <StackPanel x:Name="EmptyNoticePanel"
+                                    Grid.Row="2"
+                                    HorizontalAlignment="Center"
+                                    VerticalAlignment="Center"
+                                    Margin="16,20"
+                                    Visibility="Collapsed">
+                            <TextBlock Text="Список пуст"
+                                       Style="{StaticResource Caption}"
+                                       HorizontalAlignment="Center"
+                                       TextAlignment="Center" />
+                        </StackPanel>
+
+                        <!-- Подвал: подсказка о сохранении настроек или отметка об отмене всех изменений. -->
+                        <Border x:Name="FooterWarning"
+                                Grid.Row="3"
+                                BorderBrush="{DynamicResource Border}"
+                                BorderThickness="0,1,0,0"
+                                Padding="16,12">
+                            <Grid>
+                                <TextBlock x:Name="FooterNoticeText"
+                                           Style="{StaticResource Caption}"
+                                           FontSize="11.5"
+                                           TextWrapping="Wrap"
+                                           Text="Настройки уже сохранены. Перезапустите движки, чтобы они заработали." />
+                                <Grid x:Name="FooterDonePanel"
+                                      HorizontalAlignment="Left"
+                                      Visibility="Collapsed">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="Auto" />
+                                        <ColumnDefinition Width="Auto" />
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock x:Name="FooterDoneText"
+                                               Text="Все изменения отменены"
+                                               Style="{StaticResource Caption}"
+                                               FontSize="11.5"
+                                               TextWrapping="Wrap"
+                                               VerticalAlignment="Center" />
+                                    <TextBlock Grid.Column="1"
+                                               Text="&#xE73E;"
+                                               FontFamily="{DynamicResource IconFont}"
+                                               FontSize="12"
+                                               Foreground="{DynamicResource AccentFill}"
+                                               Margin="8,0,0,0"
+                                               VerticalAlignment="Center" />
+                                </Grid>
+                            </Grid>
+                        </Border>
+                    </Grid>
+                </Border>
+            </Grid>
+        </Popup>
+    </Grid>
+</UserControl>
