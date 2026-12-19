@@ -392,7 +392,7 @@ public static class RuleSetLoader
                 Server = string.IsNullOrWhiteSpace(raw.Server) ? null : raw.Server.Trim(),
                 Recipe = string.IsNullOrWhiteSpace(raw.Recipe) ? null : raw.Recipe.Trim(),
                 UdpRecipe = string.IsNullOrWhiteSpace(raw.UdpRecipe) ? null : raw.UdpRecipe.Trim(),
-                Dns = DnsProfiles.NormalizeId(raw.Dns),
+                Dns = DnsProfiles.IsResetToken(raw.Dns) ? null : DnsProfiles.NormalizeId(raw.Dns),
                 Enabled = raw.Enabled ?? true,
                 Ordinal = i,
                 Special = off ? RouteSpecial.None : RouteSpecials.Parse(raw.Special),
