@@ -8,6 +8,15 @@ namespace NetZapret.Gui;
 /// <summary>Чем закончилось управление движками.</summary>
 internal sealed record EngineOutcome(bool Ok, string Message);
 
+/// <summary>Текущая стадия операции запуска, остановки или перезапуска движков.</summary>
+internal enum EnginePhase
+{
+    Idle,
+    Stopping,
+    Building,
+    Starting,
+}
+
 /// <summary>
 /// Запуск, остановка и перезапуск движков — одним путём для всего окна.
 /// </summary>
@@ -42,6 +51,30 @@ internal static class EngineControl
     private static int _starting;
     private static int _stopping;
     private static long _manualGeneration;
+    private static int _phase = (int)EnginePhase.Idle;
+
+    /// <summary>Текущая стадия операции с движками — общая для «Главной» и виджета изменений.</summary>
+    public static EnginePhase CurrentPhase => (EnginePhase)Volatile.Read(ref _phase);
+
+    /// <summary>Человекочитаемая подпись текущей стадии для UI.</summary>
+    public static string PhaseLabel(EnginePhase phase) => phase switch
+    {
+        EnginePhase.Stopping => "Останавливаю…",
+        EnginePhase.Building => "Собираю конфиг…",
+        EnginePhase.Starting => "Запускается…",
+        _ => string.Empty,
+    };
+
+    /// <summary>Событие смены стадии операции с движками (вызывается из любого потока).</summary>
+    public static event Action<EnginePhase, string>? PhaseChanged;
+
+    private static void SetPhase(EnginePhase phase)
+    {
+        if (Interlocked.Exchange(ref _phase, (int)phase) == (int)phase)
+            return;
+
+        PhaseChanged?.Invoke(phase, PhaseLabel(phase));
+    }
 
     /// <summary>
     /// Счётчик ручных операций с движками (всё, кроме автозапуска).
@@ -148,12 +181,13 @@ internal static class EngineControl
         }
         finally
         {
-            Interlocked.Decrement(ref _starting);
+            if (Interlocked.Decrement(ref _starting) == 0 && Volatile.Read(ref _stopping) == 0)
+                SetPhase(EnginePhase.Idle);
         }
     }
 
     /// <summary>Сам запуск — внутри своей очереди.</summary>
-    private static async Task<EngineOutcome> StartTurnAsync(string who, CancellationToken turn, CancellationToken caller)
+    private static async Task<EngineOutcome> StartTurnAsync(string who, CancellationToken turn, CancellationToken caller, NetZapret.Core.PendingChanges.ConfigSnapshot? frozenLaunch = null)
     {
         try
         {
@@ -163,7 +197,7 @@ internal static class EngineControl
             // вместе со сборкой конфига (замер 01.10). Сторож подвисаний
             // писал в миг «Запустить» «поток окна был занят 400 мс» при
             // стольких же мс процессора.
-            var outcome = await Task.Run(() => StartCoreAsync(turn), turn);
+            var outcome = await Task.Run(() => StartCoreAsync(turn, frozenLaunch), turn);
             SyncTelegramProxy();
             return outcome;
         }
@@ -174,9 +208,52 @@ internal static class EngineControl
         }
     }
 
-    private static async Task<EngineOutcome> StartCoreAsync(CancellationToken cancellationToken)
+    private static async Task<EngineOutcome> StartCoreAsync(CancellationToken cancellationToken, NetZapret.Core.PendingChanges.ConfigSnapshot? frozenLaunch = null)
     {
-        var settings = AppSettings.Load(AppSettings.DefaultPath);
+        SetPhase(EnginePhase.Building);
+        var settings = frozenLaunch?.Settings ?? AppSettings.Load(AppSettings.DefaultPath);
+        IReadOnlyList<NetZapret.Core.Rules.UserRuleEntry> capturedRules;
+        if (frozenLaunch is not null)
+            capturedRules = frozenLaunch.UserRules;
+        else
+        {
+            try
+            {
+                capturedRules = NetZapret.Core.Rules.UserRulesFile.Load(NetZapret.Core.Rules.UserRulesFile.DefaultPath).Entries.ToList();
+            }
+            catch (Exception)
+            {
+                capturedRules = [];
+            }
+        }
+
+        // Замороженные копии конфига на время перезапуска: правки, внесённые
+        // в фазе Building/Starting, не должны подмешаться в запуск на диске —
+        // движки поднимаются ровно тем снимком, что зафиксирован до остановки.
+        string? launchSettingsPath = null;
+        string? launchRulesPath = null;
+        if (frozenLaunch is not null)
+        {
+            launchSettingsPath = StageFrozenSettings(settings);
+            launchRulesPath = StageFrozenRules(capturedRules);
+        }
+
+        // DNS адаптеров Windows применяем перед сборкой конфига, чтобы SystemResolvers.Discover()
+        // сразу увидел обновлённые адреса и завёл их в TUN синхронно с перезапуском.
+        if (settings.AdapterDns != AdapterDnsMode.Keep)
+        {
+            try
+            {
+                var dnsResult = await NetZapret.Proxy.AdapterDns.ApplyAsync(settings, cancellationToken);
+                if (dnsResult.Changed.Count > 0 || dnsResult.Failed.Count > 0)
+                    Journal.Write("DNS", "адаптеры перед запуском: " + dnsResult.Describe(settings.AdapterDns));
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                Journal.Write("DNS", "адаптеры перед запуском не записались: " + ex.GetBaseException().Message);
+            }
+        }
+
         var note = string.Empty;
 
         // Правила и пресет разбираются один раз, если поднимаются оба движка:
@@ -184,7 +261,7 @@ internal static class EngineControl
         (NetZapret.Core.Rules.RuleSet RuleSet, string? ZapretRoot)? preloaded = null;
         if (settings.NeedsProxy && settings.NeedsDesync && settings.HasTunnelExit)
         {
-            try { preloaded = TunnelConfig.LoadRules(settings); }
+            try { preloaded = TunnelConfig.LoadRules(settings, launchRulesPath); }
             catch (Exception) { }
         }
 
@@ -193,7 +270,7 @@ internal static class EngineControl
         // не доходят.
         if (settings.NeedsProxy)
         {
-            var built = await TunnelConfig.BuildAsync(settings, cancellationToken, preloaded);
+            var built = await TunnelConfig.BuildAsync(settings, cancellationToken, preloaded, launchRulesPath);
 
             if (built.Warning is not null) note += built.Warning + " ";
             if (!built.Ok)
@@ -238,7 +315,7 @@ internal static class EngineControl
         // туннелем winws2 брал вчерашние (issue #1).
         if (settings.NeedsDesync)
         {
-            var lists = TunnelConfig.WriteDesyncLists(settings, preloaded);
+            var lists = TunnelConfig.WriteDesyncLists(settings, preloaded, launchRulesPath);
 
             if (!lists.Ok)
                 note += lists.Message + " ";
@@ -252,6 +329,7 @@ internal static class EngineControl
         // Последняя точка, где запуск ещё можно отменить: дальше супервизор
         // поднят, и снимать его будет уже остановка.
         cancellationToken.ThrowIfCancellationRequested();
+        SetPhase(EnginePhase.Starting);
 
         int spawned;
 
@@ -264,7 +342,7 @@ internal static class EngineControl
             var psi = new ProcessStartInfo
             {
                 FileName = exe,
-                Arguments = SupervisorHost.BuildArguments(settings, dnsEngine),
+                Arguments = SupervisorHost.BuildArguments(settings, dnsEngine, launchSettingsPath),
                 WorkingDirectory = Directory.GetCurrentDirectory(),
                 UseShellExecute = false,
                 CreateNoWindow = true,
@@ -301,7 +379,59 @@ internal static class EngineControl
         {
         }
 
+        // Фиксируем точный снимок конфига, с которым реально поднялись движки,
+        // чтобы правки, сделанные пользователем во время запуска, не потерялись из diff.
+        PendingChangesService.Current.OnEnginesStarted(new NetZapret.Core.PendingChanges.ConfigSnapshot
+        {
+            Settings = settings,
+            UserRules = capturedRules,
+            SupervisorProcessId = spawned,
+        });
+
         return new EngineOutcome(true, note + "Движки поднимаются.");
+    }
+
+    /// <summary>Каталог для замороженных копий конфига на время перезапуска движков.</summary>
+    private const string RuntimeDir = "runtime";
+
+    /// <summary>
+    /// Кладёт замороженный снимок настроек в runtime/launch-settings.json.
+    /// При сбое ввода-вывода возвращает null — запуск тогда берёт конфиг с DefaultPath.
+    /// </summary>
+    private static string? StageFrozenSettings(AppSettings settings)
+    {
+        try
+        {
+            Directory.CreateDirectory(RuntimeDir);
+            var path = Path.Combine(RuntimeDir, "launch-settings.json");
+            settings.Save(path);
+            return path;
+        }
+        catch (Exception)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// Кладёт замороженные правила в runtime/launch-rules.yaml.
+    /// При сбое ввода-вывода возвращает null — запуск тогда берёт правила с DefaultPath.
+    /// </summary>
+    private static string? StageFrozenRules(IReadOnlyList<NetZapret.Core.Rules.UserRuleEntry> rules)
+    {
+        try
+        {
+            Directory.CreateDirectory(RuntimeDir);
+            var path = Path.Combine(RuntimeDir, "launch-rules.yaml");
+            var file = NetZapret.Core.Rules.UserRulesFile.Empty(path);
+            file.ReplaceAll(rules);
+            file.Save();
+            return path;
+        }
+        catch (Exception)
+        {
+            return null;
+        }
     }
 
     /// <remarks>
@@ -319,10 +449,12 @@ internal static class EngineControl
         try
         {
             using var turn = await Gate.StopAsync(cancellationToken);
+            SetPhase(EnginePhase.Stopping);
 
             var result = await Task.Run(
                 () => SupervisorHost.StopAsync(cancellationToken, Spawned, unloadDriver), cancellationToken);
             Volatile.Write(ref _spawned, 0);
+            PendingChangesService.Current.OnEnginesStopped();
 
             // Остановленный надзор мог держать прокси — теперь его место свободно.
             SyncTelegramProxy();
@@ -330,11 +462,12 @@ internal static class EngineControl
         }
         finally
         {
-            Interlocked.Decrement(ref _stopping);
+            if (Interlocked.Decrement(ref _stopping) == 0 && Volatile.Read(ref _starting) == 0)
+                SetPhase(EnginePhase.Idle);
         }
     }
 
-    public static async Task<EngineOutcome> RestartAsync(string who, CancellationToken cancellationToken)
+    public static async Task<EngineOutcome> RestartAsync(string who, CancellationToken cancellationToken, NetZapret.Core.PendingChanges.ConfigSnapshot? frozenLaunch = null)
     {
         MarkIfManual(who);
         Journal.Write("движки", $"перезапуск — {who}");
@@ -342,7 +475,7 @@ internal static class EngineControl
 
         try
         {
-            var outcome = await RestartTurnAsync(who, cancellationToken);
+            var outcome = await RestartTurnAsync(who, cancellationToken, frozenLaunch);
 
             if (!outcome.Ok && !IsAutostartCaller(who))
             {
@@ -355,16 +488,25 @@ internal static class EngineControl
         }
         finally
         {
-            Interlocked.Decrement(ref _starting);
+            if (Interlocked.Decrement(ref _starting) == 0 && Volatile.Read(ref _stopping) == 0)
+                SetPhase(EnginePhase.Idle);
         }
     }
 
-    private static async Task<EngineOutcome> RestartTurnAsync(string who, CancellationToken cancellationToken)
+    private static async Task<EngineOutcome> RestartTurnAsync(string who, CancellationToken cancellationToken, NetZapret.Core.PendingChanges.ConfigSnapshot? frozenLaunch = null)
     {
         using var turn = await Gate.RestartAsync(cancellationToken);
 
+        // Снимок конфига фиксируем до остановки и трёхсекундной паузы: правки,
+        // внесённые за время охлаждения или в фазах Building/Starting, не должны
+        // подмешиваться в текущий запуск — они останутся в diff до следующего.
+        var launch = frozenLaunch
+            ?? NetZapret.Core.PendingChanges.ConfigSnapshot.TryCaptureFromDisk(
+                AppSettings.DefaultPath, NetZapret.Core.Rules.UserRulesFile.DefaultPath, supervisorProcessId: null);
+
         try
         {
+            SetPhase(EnginePhase.Stopping);
             // На перезапуске драйвер Monkey не выгружаем: через секунды его снова
             // откроет новый winws2, а лишний цикл sc stop → StartService под Riot
             // Vanguard способен запереть Monkey64.sys до перезагрузки ПК (отчёт 04.12).
@@ -385,6 +527,6 @@ internal static class EngineControl
         }
 
         Journal.Write("движки", $"запуск — {who}");
-        return await StartTurnAsync(who, turn.Token, cancellationToken);
+        return await StartTurnAsync(who, turn.Token, cancellationToken, launch);
     }
 }

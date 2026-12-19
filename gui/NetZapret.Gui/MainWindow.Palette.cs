@@ -42,6 +42,8 @@ public partial class MainWindow
         if (RailBorder.Visibility != Visibility.Visible)
             return;
 
+        PendingBar.ClosePopover();
+
         var at = SearchButton.TranslatePoint(new Point(0, 0), Root);
 
         PaletteBox.Width = Math.Max(320, Math.Min(560, Root.ActualWidth - at.X - 24));
@@ -252,6 +254,11 @@ public partial class MainWindow
             e.Handled = true;
             ClosePalette();
         }
+        else if (e.Key == Key.Escape && PendingBar.IsPopoverOpen)
+        {
+            e.Handled = true;
+            PendingBar.ClosePopover();
+        }
     }
 
     /// <summary>
@@ -338,6 +345,7 @@ public partial class MainWindow
     internal void ShowRailParts(bool compact)
     {
         RailCompact.SetIsOn(RailBorder, compact);
+        PendingBar.SetCompact(compact);
 
         LogoText.Visibility = compact ? Visibility.Collapsed : Visibility.Visible;
         RailCollapse.Visibility = compact ? Visibility.Collapsed : Visibility.Visible;

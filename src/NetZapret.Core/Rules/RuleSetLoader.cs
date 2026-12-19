@@ -164,7 +164,10 @@ public static class RuleSetLoader
     /// Правила выключателей встают после своих и перед базовыми.
     /// </remarks>
     public static RuleEngine LoadFor(AppSettings settings, OperatingMode? mode = null, string? userPath = null) =>
-        LoadForWithMods(settings, mode, userPath, userPath is null ? ModContent.RuleFiles() : []);
+        LoadFor(settings, mode, userPath, includeMods: userPath is null);
+
+    public static RuleEngine LoadFor(AppSettings settings, OperatingMode? mode, string? userPath, bool includeMods) =>
+        LoadForWithMods(settings, mode, userPath, includeMods ? ModContent.RuleFiles() : []);
 
     internal static RuleEngine LoadForWithMods(
         AppSettings settings,

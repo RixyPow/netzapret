@@ -56,6 +56,9 @@ public partial class DesyncView
             return;
         }
 
+        if (!ConfirmPendingChangesBeforeAutoTune("Автонастройка Discord"))
+            return;
+
         var window = new DiscordTuneWindow { Owner = Window.GetWindow(this) };
 
         void OnChanged() => Dispatcher.BeginInvoke(() =>
@@ -92,6 +95,9 @@ public partial class DesyncView
 
     private async void OnDiscordOff(object sender, RoutedEventArgs e)
     {
+        if (!ConfirmPendingChangesBeforeAutoTune("Снятие автонастройки Discord"))
+            return;
+
         DiscordOff.IsEnabled = false;
 
         try

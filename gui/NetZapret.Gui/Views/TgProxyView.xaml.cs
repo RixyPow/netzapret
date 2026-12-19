@@ -15,8 +15,9 @@ namespace NetZapret.Gui.Views;
 /// надзора, и поднимается вместе с ними. Секрет заводится при первом включении
 /// и дальше не меняется — иначе Telegram пришлось бы подключать заново.
 /// </remarks>
-public partial class TgProxyView : UserControl
+public partial class TgProxyView : UserControl, IConfigRefreshable
 {
+    void IConfigRefreshable.RefreshFromConfig() => ShowState();
     private bool _seen;
     private bool _wantPulse;
     private string? _lastToneBrush;
@@ -393,7 +394,7 @@ public partial class TgProxyView : UserControl
                 : "Прокси снова поднимается вместе с движками — перезапустите их.";
 
             if (EngineControl.IsRunning)
-                (Window.GetWindow(this) as MainWindow)?.OfferRestart(on ? "Прокси Telegram — без движков" : "Прокси Telegram — с движками");
+                this.Offer(on ? "Прокси Telegram — без движков" : "Прокси Telegram — с движками");
         }
         catch (Exception ex)
         {
@@ -639,7 +640,7 @@ public partial class TgProxyView : UserControl
                 : byEngines ? " Применится после перезапуска движков." : string.Empty);
 
             if (byEngines)
-                (Window.GetWindow(this) as MainWindow)?.OfferRestart("Прокси Telegram — пути");
+                this.Offer("Прокси Telegram — пути");
         }
         catch (Exception ex)
         {
@@ -664,7 +665,7 @@ public partial class TgProxyView : UserControl
                 ? "Прокси включён: поднимется после перезапуска движков. Потом — «Подключить Telegram»."
                 : "Прокси выключен. Выключите его и в Telegram («Тип подключения» → «Без прокси»), иначе он не подключится.";
 
-            (Window.GetWindow(this) as MainWindow)?.OfferRestart(on ? "Прокси Telegram включён" : "Прокси Telegram выключен");
+            this.Offer(on ? "Прокси Telegram включён" : "Прокси Telegram выключен");
         }
         catch (Exception ex)
         {
