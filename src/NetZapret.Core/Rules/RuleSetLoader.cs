@@ -384,7 +384,9 @@ public static class RuleSetLoader
                 Match = match,
                 Value = match is MatchKind.HostList or MatchKind.IpSet
                     ? Relocate(raw.Value.Trim())
-                    : raw.Value.Trim(),
+                    : match == MatchKind.Domain
+                        ? DomainInput.ToAsciiPattern(raw.Value.Trim()) ?? raw.Value.Trim()
+                        : raw.Value.Trim(),
 
                 // У выключенной части режима нет: в движок она не идёт.
                 Mode = off ? RoutingMode.Direct : ParseMode(raw.Mode, $"правило #{i}"),

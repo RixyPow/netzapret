@@ -1,3 +1,5 @@
+using System.Globalization;
+
 namespace NetZapret.Core.Rules;
 
 /// <summary>
@@ -45,7 +47,63 @@ public static class DomainInput
         if (raw.Length == 0 || !raw.Contains('.') || raw.EndsWith('.') || raw.Any(char.IsWhiteSpace))
             return null;
 
-        return raw;
+        return ToAsciiHost(raw);
+    }
+
+    /// <summary>
+    /// Переводит IDN-имя (например, кириллический домен <c>.рф</c>) в канонический ASCII punycode (<c>xn--…</c>).
+    /// Для чистого ASCII идёт быстрым путём без аллокации <see cref="IdnMapping"/>; при битых метках возвращает <c>null</c>.
+    /// </summary>
+    public static string? ToAsciiHost(string? host)
+    {
+        if (string.IsNullOrWhiteSpace(host))
+            return null;
+
+        var trimmed = host.Trim().TrimEnd('.');
+        if (trimmed.Length == 0)
+            return null;
+
+        bool hasNonAscii = false;
+        foreach (var ch in trimmed)
+        {
+            if (ch > 127)
+            {
+                hasNonAscii = true;
+                break;
+            }
+        }
+
+        if (!hasNonAscii)
+            return trimmed.ToLowerInvariant();
+
+        try
+        {
+            // Новый экземпляр на редкий не-ASCII вызов потокобезопасен и избегает
+            // культура-зависимого ToLower до конвертации.
+            return new IdnMapping().GetAscii(trimmed).ToLowerInvariant();
+        }
+        catch (ArgumentException)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// Переводит доменный шаблон (включая маску вида <c>*.президент.рф</c>) в ASCII punycode.
+    /// </summary>
+    public static string? ToAsciiPattern(string? pattern)
+    {
+        if (string.IsNullOrWhiteSpace(pattern))
+            return null;
+
+        var trimmed = pattern.Trim();
+        if (trimmed.StartsWith("*.", StringComparison.Ordinal))
+        {
+            var inner = ToAsciiHost(trimmed[2..]);
+            return inner is null ? null : "*." + inner;
+        }
+
+        return ToAsciiHost(trimmed);
     }
 
     /// <summary>
