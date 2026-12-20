@@ -105,6 +105,19 @@ public sealed record DiscordTunerContext
 
     /// <summary>Включён ли Game filter (его UDP-секция 1024–65535 по ipset-all может мешать голосу).</summary>
     public bool GameFilterEnabled { get; init; }
+
+    /// <summary>
+    /// Идентификатор рецепта, вручную назначенного части «Голос» (<c>config/lists/discord-media.txt</c>)
+    /// в <c>rules.user.yaml</c> (отчёт NZ-7CC682, 20.12.2026): встаёт выше голосовой секции пресета
+    /// и может рвать звонки и демонстрации экрана (1006).
+    /// </summary>
+    public string? VoiceControlManualRecipe { get; init; }
+
+    /// <summary>
+    /// Домены Discord, которым в «Маршрутах» назначено «через VPN» при работающем туннеле —
+    /// для выявления конфликта с чужими строками в <c>hosts</c> (отчёт NZ-7CC682, 20.12.2026).
+    /// </summary>
+    public IReadOnlyList<string> VpnRoutedDomains { get; init; } = [];
 }
 
 /// <summary>Полное решение автонастройки Discord.</summary>
@@ -267,6 +280,23 @@ public static class DiscordTuner
                 hostsWhy,
                 On: false,
                 Tone: DiscordChoiceTone.Warn);
+
+            // Если часть Discord переведена «через VPN», а её домен прописан в чужом hosts,
+            // Windows берёт прямой IP из hosts вместо FakeIP туннеля — трафик идёт мимо VPN,
+            // а щит NetZapret (desync-exclude.txt) при этом выключает для него и десинк (NZ-7CC682, 20.12.2026).
+            if (ctx.VpnRoutedDomains.Count > 0)
+            {
+                var brokenVpn = FindVpnDomainsBrokenByForeignHosts(ctx.VpnRoutedDomains, report.ForeignHosts);
+                if (brokenVpn.Count > 0)
+                {
+                    var vpnSample = string.Join(", ", brokenVpn.Take(4))
+                        + (brokenVpn.Count > 4 ? $" и ещё {brokenVpn.Count - 4}" : string.Empty);
+                    Say("VPN для Discord и hosts", "hosts ломает VPN",
+                        $"для {vpnSample} в «Маршрутах» стоит «через VPN», но чужая запись в файле hosts отдаёт прямой IP вместо подставного адреса туннеля — трафик не попадает в VPN, а щит NetZapret при этом отключает для него и десинк; удалите чужие строки Discord на вкладке «Файл hosts» и перезапустите движки",
+                        On: false,
+                        Tone: DiscordChoiceTone.Warn);
+                }
+            }
         }
 
         // 0б. Щит от правил «напрямую» / старого пина посредника / VPN без туннеля (отчёт NZ-3929CF, 13.12:
@@ -445,6 +475,18 @@ public static class DiscordTuner
                     On: false,
                     Tone: DiscordChoiceTone.Warn);
             }
+        }
+
+        // 5б. Ручной рецепт на части «Голос» (discord-media.txt) в rules.user.yaml встаёт выше
+        // голосовой секции пресета (discord.media) и перебивает её (отчёт NZ-7CC682, 20.12.2026).
+        if (!string.IsNullOrWhiteSpace(ctx.VoiceControlManualRecipe)
+            && !ctx.VoiceRoutedToVpn
+            && (hasVoiceControlWarningBasis || report.Log.NoRouteCount > 0))
+        {
+            Say("Рецепт «Голоса» в «Маршрутах»", $"выбран вручную ({ctx.VoiceControlManualRecipe})",
+                $"на списке discord-media.txt вручную стоит рецепт «{ctx.VoiceControlManualRecipe}» — он встаёт выше голосовой секции пресета (discord.media) и может рвать звонки и демонстрации экрана (1006); сбросьте рецепт части «Голос» на «Как в пресете» на вкладке «Маршруты» → Discord и перезапустите движки",
+                On: false,
+                Tone: DiscordChoiceTone.Warn);
         }
 
         // 6. QUIC (UDP 443) к картинкам/CDN Discord.
@@ -744,6 +786,42 @@ public static class DiscordTuner
 
         return report.ForeignHosts.Any(CoversQuicHost)
             || ctx.ShieldBypassedDomains.Any(CoversQuicHost);
+    }
+
+    /// <summary>Возвращает домены Discord с маршрутом «через VPN», перебитые чужими записями в <c>hosts</c>.</summary>
+    internal static IReadOnlyList<string> FindVpnDomainsBrokenByForeignHosts(
+        IReadOnlyList<string> vpnRoutedDomains,
+        IReadOnlyList<string> foreignHosts)
+    {
+        var result = new List<string>();
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        foreach (var vpn in vpnRoutedDomains)
+        {
+            if (string.IsNullOrWhiteSpace(vpn))
+                continue;
+
+            var normalized = vpn.Trim().TrimEnd('.');
+            if (normalized.Equals("probe.discord.media", StringComparison.OrdinalIgnoreCase))
+            {
+                foreach (var foreign in foreignHosts)
+                {
+                    if ((foreign.Equals("discord.media", StringComparison.OrdinalIgnoreCase)
+                            || foreign.EndsWith(".discord.media", StringComparison.OrdinalIgnoreCase))
+                        && seen.Add(foreign))
+                    {
+                        result.Add(foreign);
+                    }
+                }
+            }
+            else if (foreignHosts.Any(f => f.Equals(normalized, StringComparison.OrdinalIgnoreCase))
+                && seen.Add(normalized))
+            {
+                result.Add(normalized);
+            }
+        }
+
+        return result;
     }
 
     /// <summary>Какое готовое решение «пина сервиса» из <c>pin-solutions.yaml</c> покрывает эту цель замера.</summary>

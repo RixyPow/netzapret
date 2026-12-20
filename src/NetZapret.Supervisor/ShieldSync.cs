@@ -257,6 +257,66 @@ public static class ShieldSync
     }
 
     /// <summary>
+    /// Находит домены из <paramref name="checkHosts"/>, которым по правилам назначен VPN (<see cref="RoutingMode.Proxy"/>)
+    /// при работающем туннеле — чтобы в <see cref="DiscordTuner"/> распознать конфликт с чужими строками в <c>hosts</c>
+    /// (отчёт NZ-7CC682, 20.12.2026: чужая запись в hosts отдаёт реальный IP вместо FakeIP и оставляет домен без VPN и без десинка).
+    /// </summary>
+    internal static IReadOnlyList<string> FindVpnDomains(
+        AppSettings settings,
+        IReadOnlyList<(string Host, string Label)> checkHosts,
+        string? rulesPath = null,
+        string? baseRulesPath = null)
+    {
+        if (!settings.TunnelCarriesRoutes)
+            return [];
+
+        try
+        {
+            var effectiveBase = baseRulesPath ?? settings.RulesPath;
+            if (string.IsNullOrWhiteSpace(effectiveBase) || !File.Exists(effectiveBase))
+                return [];
+
+            var effectiveSettings = string.Equals(effectiveBase, settings.RulesPath, StringComparison.OrdinalIgnoreCase)
+                ? settings
+                : settings with { RulesPath = effectiveBase };
+
+            var mode = effectiveSettings.Engines.Mode;
+            var uPath = rulesPath ?? UserRulesFile.DefaultPath;
+            var loaded = RuleSetLoader.LoadFor(effectiveSettings, mode, userPath: uPath);
+            var ruleSet = loaded.RuleSet with { Operating = mode };
+            RuleSetExpander.Expand(ruleSet, ZapretPaths.Discover()?.Root);
+            if (Path.GetDirectoryName(Path.GetDirectoryName(Path.GetFullPath(effectiveBase))) is { Length: > 0 } appRoot
+                && ruleSet.Rules.Any(r => r.Match == MatchKind.HostList && r.HostListDomains.Count == 0))
+            {
+                RuleSetExpander.Expand(ruleSet, appRoot);
+            }
+            var engine = new RuleEngine(ruleSet);
+            var now = DateTimeOffset.Now;
+
+            var result = new List<string>();
+            foreach (var (host, _) in checkHosts)
+            {
+                var decision = engine.Evaluate(new Core.Connections.ConnectionEvent
+                {
+                    Timestamp = now,
+                    Protocol = Core.Connections.ProtocolKind.Tcp,
+                    Hostname = host,
+                    RemotePort = 443,
+                });
+
+                if (decision.Mode == RoutingMode.Proxy)
+                    result.Add(host);
+            }
+
+            return result;
+        }
+        catch (Exception ex) when (ex is RuleConfigurationException or IOException or UnauthorizedAccessException)
+        {
+            return [];
+        }
+    }
+
+    /// <summary>
     /// Находит домены из <paramref name="checkHosts"/>, выведенные из-под десинка щитом
     /// («напрямую», «через VPN» при выключенном туннеле или устаревшим файлом <c>desync-exclude.txt</c>),
     /// с указанием конкретного правила-виновника.
@@ -285,6 +345,11 @@ public static class ShieldSync
             var loaded = RuleSetLoader.LoadFor(effectiveSettings, mode, userPath: uPath);
             var ruleSet = loaded.RuleSet with { Operating = mode };
             RuleSetExpander.Expand(ruleSet, ZapretPaths.Discover()?.Root);
+            if (Path.GetDirectoryName(Path.GetDirectoryName(Path.GetFullPath(effectiveBase))) is { Length: > 0 } appRoot
+                && ruleSet.Rules.Any(r => r.Match == MatchKind.HostList && r.HostListDomains.Count == 0))
+            {
+                RuleSetExpander.Expand(ruleSet, appRoot);
+            }
             var engine = new RuleEngine(ruleSet);
             var exclusions = HostsFile.DescribeDesyncExclusions(ruleSet, hostsPath, tunnelUp: effectiveSettings.TunnelCarriesRoutes);
             var holes = HostsFile.ShieldHoleSet(HostsFile.CollectShieldHoles(ruleSet, exclusions));

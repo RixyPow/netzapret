@@ -153,6 +153,14 @@ public static class DiscordTuneRun
             e.Enabled && e.Match == MatchKind.IpSet && e.Matches("config/lists/ipset-discord.txt"));
         bool ipFallbackUserOff = ipFallbackEntry is { Off: true } or { Mode: RoutingMode.Direct };
 
+        var voiceMediaEntry = rules.FirstOrDefault(e =>
+            e.Enabled && !e.Off
+            && e.Match == MatchKind.HostList
+            && e.Mode == RoutingMode.Desync
+            && e.Matches("config/lists/discord-media.txt")
+            && !string.IsNullOrWhiteSpace(e.Recipe));
+        string? voiceControlManualRecipe = voiceMediaEntry?.Recipe?.Trim();
+
         // Учитываем ручную подмену в «Подделках секций» (FakeSwaps) для голосовой секции.
         string? swappedVoiceBlob = null;
         if (!string.IsNullOrWhiteSpace(settings.PresetName))
@@ -177,6 +185,12 @@ public static class DiscordTuneRun
             excludePath: string.IsNullOrEmpty(root) ? null : Path.Combine(root, WinwsCommandLine.DefaultExcludeListPath),
             keepPath: string.IsNullOrEmpty(root) ? null : Path.Combine(root, WinwsCommandLine.DefaultKeepListPath));
 
+        var vpnRoutedDomains = ShieldSync.FindVpnDomains(
+            settings,
+            ShieldCheckHosts,
+            rulesPath: rulesPath,
+            baseRulesPath: baseRulesPath);
+
         return new DiscordTunerContext
         {
             CurrentTune = settings.Discord,
@@ -189,6 +203,8 @@ public static class DiscordTuneRun
             IpFallbackUserOff = ipFallbackUserOff,
             ShieldBypassedDomains = shieldBypassed,
             GameFilterEnabled = settings.GameFilter,
+            VoiceControlManualRecipe = voiceControlManualRecipe,
+            VpnRoutedDomains = vpnRoutedDomains,
         };
     }
 

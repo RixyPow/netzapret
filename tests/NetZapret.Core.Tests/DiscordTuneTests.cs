@@ -1301,6 +1301,98 @@ public sealed class DiscordTuneTests
         }
     }
 
+    [Fact]
+    public void WarnsWhenVoiceMediaHasManualRecipeAndVoiceHasCloseErrors()
+    {
+        // Отчёт NZ-7CC682 (20.12.2026): ручной рецепт «medium» на discord-media.txt встаёт выше
+        // голосовой секции пресета и может рвать звонки/демки с кодом 1006.
+        var report = HealthyReport(
+            log: new DiscordLogInsights
+            {
+                LogFound = true,
+                RecentAttempts =
+                [
+                    new DiscordVoiceLearn.VoiceAttempt("2026-12-20 21:10:00", IPAddress.Parse("104.29.146.91"), 19305, "104.29.128.0/19", "закрыто (1006)"),
+                ],
+            });
+        var ctx = V14Context() with { VoiceControlManualRecipe = "medium" };
+
+        var decision = DiscordTuner.Decide(report, DiscordSymptoms.None, context: ctx);
+
+        var warn = Assert.Single(decision.Choices, c => c.What.Contains("Рецепт «Голоса»", StringComparison.Ordinal));
+        Assert.Equal(DiscordChoiceTone.Warn, warn.Tone);
+        Assert.Contains("medium", warn.Verdict);
+        Assert.Contains("Как в пресете", warn.Why);
+    }
+
+    [Fact]
+    public void DoesNotWarnAboutManualVoiceRecipeWhenVoiceIsHealthyAndNoComplaints()
+    {
+        var report = HealthyReport(udp: new VoiceUdpResult("35.214.231.37:50000", true, true, 40, "ok"));
+        var ctx = V14Context() with { VoiceControlManualRecipe = "medium" };
+
+        var decision = DiscordTuner.Decide(report, DiscordSymptoms.None, context: ctx);
+
+        Assert.DoesNotContain(decision.Choices, c => c.What.Contains("Рецепт «Голоса»", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void WarnsWhenForeignHostsBreaksVpnRoutedDiscordDomain()
+    {
+        // Отчёт NZ-7CC682 (20.12.2026): discord.com стоит «через VPN», но чужая строка в hosts
+        // отдаёт прямой IP вместо FakeIP, а щит NetZapret одновременно выключает для него десинк.
+        var report = HealthyReport(foreignHosts: ["discord.com", "gateway.discord.gg"]);
+        var ctx = V14Context() with { VpnRoutedDomains = ["discord.com"] };
+
+        var decision = DiscordTuner.Decide(report, DiscordSymptoms.None, context: ctx);
+
+        var warn = Assert.Single(decision.Choices, c => c.What.Contains("VPN для Discord и hosts", StringComparison.Ordinal));
+        Assert.Equal(DiscordChoiceTone.Warn, warn.Tone);
+        Assert.Equal("hosts ломает VPN", warn.Verdict);
+        Assert.Contains("discord.com", warn.Why);
+        Assert.Contains("десинк", warn.Why);
+    }
+
+    [Fact]
+    public void BuildContextDetectsManualVoiceRecipeAndVpnRoutedDiscordDomains()
+    {
+        var repo = Repository()!;
+        var dir = Path.Combine(Path.GetTempPath(), "nz-dt-ctx-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(Path.Combine(dir, "config"));
+        try
+        {
+            var userRules = Path.Combine(dir, "config", "rules.user.yaml");
+            var rules = UserRulesFile.Load(userRules);
+            rules.Set(MatchKind.HostList, "config/lists/discord-media.txt", RoutingMode.Desync, recipe: "medium");
+            rules.Set(MatchKind.HostList, "config/lists/discord-api.txt", RoutingMode.Proxy);
+            rules.Save();
+
+            var settings = new AppSettings
+            {
+                Mode = OperatingMode.Selective,
+                DesyncEnabled = true,
+                TunnelEnabled = true,
+                WarpEnabled = true,
+                RulesPath = Path.Combine(repo, "config", "rules.yaml"),
+                PresetName = null,
+            };
+
+            var ctx = DiscordTuneRun.BuildContext(settings, root: dir);
+
+            Assert.Equal("medium", ctx.VoiceControlManualRecipe);
+            Assert.Contains("discord.com", ctx.VpnRoutedDomains, StringComparer.OrdinalIgnoreCase);
+
+            // Без выхода туннеля VpnRoutedDomains пуст (случай закрывает ShieldBypassedDomains).
+            var noTunnelCtx = DiscordTuneRun.BuildContext(settings with { WarpEnabled = false }, root: dir);
+            Assert.Empty(noTunnelCtx.VpnRoutedDomains);
+        }
+        finally
+        {
+            if (Directory.Exists(dir))
+                Directory.Delete(dir, recursive: true);
+        }
+    }
+
     private static int IndexOf(ZapretPreset preset, string name) =>
         preset.Sections.ToList().FindIndex(s => string.Equals(s.Name, name, StringComparison.Ordinal));
 
