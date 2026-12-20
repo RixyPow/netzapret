@@ -329,6 +329,20 @@ public partial class App : Application
 
         _tray = new TrayIcon();
 
+        // Снимок запущенного конфига для виджета «Неприменённые изменения»:
+        // восстанавливается или фиксируется в фоне, чтобы не задерживать первый кадр окна.
+        _ = Task.Run(() =>
+        {
+            try
+            {
+                PendingChangesService.Current.InitializeOnStartup();
+            }
+            catch (Exception ex)
+            {
+                Journal.Write("изменения", "не удалось инициализировать снимок конфига: " + ex.GetBaseException().Message);
+            }
+        });
+
         // Фаза 2 модов — ПОСЛЕ темы и ДО создания окна: IsDarkTheme уже актуален,
         // а зарегистрированные вкладки и кнопки сразу попадают в боковое меню.
         Themes.Changed += Mods.ModRuntime.Current.NotifyThemeChanged;

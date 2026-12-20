@@ -592,8 +592,9 @@ public sealed record ServiceRow(string Name, IReadOnlyList<PartRow> Parts) : INo
 /// увидит тот же выбор.
 /// </para>
 /// </remarks>
-public partial class RoutesView : UserControl
+public partial class RoutesView : UserControl, IConfigRefreshable
 {
+    void IConfigRefreshable.RefreshFromConfig() => Reload();
     private CancellationTokenSource? _icons;
     private readonly DispatcherTimer _searchDebounce = new() { Interval = TimeSpan.FromMilliseconds(120) };
 

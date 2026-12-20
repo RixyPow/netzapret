@@ -42,6 +42,29 @@ public partial class DesyncView
         _youtubeWindows.Clear();
     }
 
+    /// <summary>
+    /// Предупреждает перед запуском мастера или снятием автонастройки YouTube/Discord,
+    /// если в виджете уже висят другие неприменённые изменения: оба действия сами
+    /// перезапускают движки и применят их заодно. Спрашивает строго ДО любых правок.
+    /// </summary>
+    private bool ConfirmPendingChangesBeforeAutoTune(string actionLabel)
+    {
+        int pending = PendingChangesService.Current.Count;
+        if (pending <= 0 || !EngineControl.IsRunning)
+            return true;
+
+        var owner = Window.GetWindow(this);
+        var text = $"Есть неприменённые изменения ({pending}).\n\n"
+            + $"{actionLabel} автоматически перезапустит движки и применит все ожидающие изменения заодно.\n\n"
+            + "Продолжить?";
+
+        var answer = owner is not null
+            ? MessageBox.Show(owner, text, "NetZapret", MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No)
+            : MessageBox.Show(text, "NetZapret", MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No);
+
+        return answer == MessageBoxResult.Yes;
+    }
+
     private void OnYoutubeTune(object sender, RoutedEventArgs e)
     {
         // Если окно автонастройки уже открыто (в том числе из прежнего экземпляра вкладки) —
@@ -54,6 +77,9 @@ public partial class DesyncView
             existing.Activate();
             return;
         }
+
+        if (!ConfirmPendingChangesBeforeAutoTune("Автонастройка YouTube"))
+            return;
 
         var window = new YoutubeTuneWindow { Owner = Window.GetWindow(this) };
 
@@ -90,6 +116,9 @@ public partial class DesyncView
 
     private async void OnYoutubeOff(object sender, RoutedEventArgs e)
     {
+        if (!ConfirmPendingChangesBeforeAutoTune("Снятие автонастройки YouTube"))
+            return;
+
         YoutubeOff.IsEnabled = false;
 
         try

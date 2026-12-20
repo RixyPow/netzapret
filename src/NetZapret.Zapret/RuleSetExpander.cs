@@ -73,10 +73,10 @@ public static class RuleSetExpander
     /// руками, и переписывать его ради режима нельзя.
     /// </para>
     /// </remarks>
-    public static (RuleEngine Engine, string? ZapretRoot) LoadFor(Core.AppSettings settings)
+    public static (RuleEngine Engine, string? ZapretRoot) LoadFor(Core.AppSettings settings, string? userRulesPath = null)
     {
         var mode = settings.Engines.Mode;
-        var loaded = RuleSetLoader.LoadFor(settings, mode);
+        var loaded = RuleSetLoader.LoadFor(settings, mode, userRulesPath, includeMods: true);
         var ruleSet = loaded.RuleSet with { Operating = mode };
         var zapretRoot = ZapretPaths.Discover()?.Root;
 
