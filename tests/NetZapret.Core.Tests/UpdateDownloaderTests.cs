@@ -25,6 +25,7 @@ public sealed class UpdateDownloaderTests : IDisposable
     private readonly int _origRetries = UpdateDownloader.MaxRetries;
     private readonly TimeSpan _origSlowWindow = UpdateDownloader.SlowWindow;
     private readonly long _origSlowBps = UpdateDownloader.SlowBytesPerSecond;
+    private readonly bool _origForceSingle = UpdateDownloader.ForceSingleStreamForTest;
 
     public UpdateDownloaderTests()
     {
@@ -40,6 +41,7 @@ public sealed class UpdateDownloaderTests : IDisposable
         UpdateDownloader.MaxRetries = _origRetries;
         UpdateDownloader.SlowWindow = _origSlowWindow;
         UpdateDownloader.SlowBytesPerSecond = _origSlowBps;
+        UpdateDownloader.ForceSingleStreamForTest = _origForceSingle;
 
         try
         {
@@ -402,6 +404,100 @@ public sealed class UpdateDownloaderTests : IDisposable
             || n.Contains("зеркал", StringComparison.OrdinalIgnoreCase));
     }
 
+    [Theory]
+    [InlineData("https://codeberg.org/RixyPow/netzapret/releases/download/v1.13.0/NetZapret-1.13.0.zip", true)]
+    [InlineData("https://files.codeberg.org/attachments/abc", true)]
+    [InlineData("https://github.com/RixyPow/netzapret/releases/download/v1.13.0/NetZapret-1.13.0.zip", false)]
+    [InlineData("https://release-assets.githubusercontent.com/github-production-release-asset/1", false)]
+    [InlineData("https://evilcodeberg.org/file.zip", false)]
+    public void ShouldUseSingleStream_matches_only_codeberg_hosts(string url, bool expected)
+    {
+        UpdateDownloader.ForceSingleStreamForTest = false;
+        Assert.Equal(expected, UpdateDownloader.ShouldUseSingleStream(new Uri(url)));
+    }
+
+    /// <summary>
+    /// Однопоточный режим (Codeberg) скачивает файл ровно одним GET без пробы Range 0-0,
+    /// а при обрыве посреди потока докачивает остаток по Range.
+    /// </summary>
+    [Fact]
+    public async Task Single_stream_mode_downloads_in_one_get_without_range_probe_and_resumes_on_drop()
+    {
+        UpdateDownloader.ParallelMinSize = 64 * 1024;
+        UpdateDownloader.ChunkSize = 64 * 1024;
+        UpdateDownloader.ParallelConnections = 4;
+        UpdateDownloader.ForceSingleStreamForTest = true;
+
+        var payload = CreatePayload(512 * 1024, out var expectedSha);
+
+        // 1. Нормальная загрузка: ровно 1 HTTP GET, ни одного Range-запроса.
+        int totalRequests = 0;
+        int rangeRequests = 0;
+        await using (var server = new MiniHttpServer(async (ctx, ct) =>
+        {
+            Interlocked.Increment(ref totalRequests);
+            if (ctx.Range is not null)
+                Interlocked.Increment(ref rangeRequests);
+            await ctx.SendOkAsync(payload, ct);
+        }))
+        {
+            var dest = Path.Combine(_root, "codeberg-single.zip");
+            var actualSha = await UpdateDownloader.DownloadReleaseAsync(
+                ReleaseFor(server.Url, payload.Length, expectedSha),
+                dest,
+                progress: null,
+                detailedProgress: null,
+                note: null,
+                tunnelProvider: null,
+                CancellationToken.None);
+
+            Assert.Equal(1, totalRequests);
+            Assert.Equal(0, rangeRequests);
+            Assert.Equal(expectedSha, actualSha, ignoreCase: true);
+            Assert.Equal(payload, await File.ReadAllBytesAsync(dest));
+        }
+
+        // 2. Обрыв на половине: второй запрос приходит с Range с точного смещения и докачивает остаток.
+        int attempt = 0;
+        long? resumedFrom = null;
+        int split = payload.Length / 2;
+        await using (var flaky = new MiniHttpServer(async (ctx, ct) =>
+        {
+            int n = Interlocked.Increment(ref attempt);
+            if (n == 1)
+            {
+                await ctx.SendTruncatedOkAsync(payload, split, ct);
+                return;
+            }
+
+            if (ctx.Range is { } r)
+            {
+                resumedFrom = r.Start;
+                await ctx.SendPartialAsync(payload, r.Start, r.End, etag: "\"cb1\"", ct);
+            }
+            else
+            {
+                await ctx.SendOkAsync(payload, ct);
+            }
+        }))
+        {
+            var dest = Path.Combine(_root, "codeberg-resumed.zip");
+            var actualSha = await UpdateDownloader.DownloadReleaseAsync(
+                ReleaseFor(flaky.Url, payload.Length, expectedSha),
+                dest,
+                progress: null,
+                detailedProgress: null,
+                note: null,
+                tunnelProvider: null,
+                CancellationToken.None);
+
+            Assert.Equal(2, attempt);
+            Assert.Equal(split, resumedFrom);
+            Assert.Equal(expectedSha, actualSha, ignoreCase: true);
+            Assert.Equal(payload, await File.ReadAllBytesAsync(dest));
+        }
+    }
+
     private sealed class SyncProgress<T>(Action<T> onReport) : IProgress<T>
     {
         public void Report(T value) => onReport(value);
@@ -520,6 +616,14 @@ public sealed class UpdateDownloaderTests : IDisposable
             var headers = $"HTTP/1.1 200 OK\r\nContent-Length: {payload.Length}\r\nConnection: close\r\n\r\n";
             await stream.WriteAsync(Encoding.ASCII.GetBytes(headers), ct);
             await stream.WriteAsync(payload, ct);
+            await stream.FlushAsync(ct);
+        }
+
+        public async Task SendTruncatedOkAsync(byte[] payload, int bytesToSend, CancellationToken ct)
+        {
+            var headers = $"HTTP/1.1 200 OK\r\nContent-Length: {payload.Length}\r\nConnection: close\r\n\r\n";
+            await stream.WriteAsync(Encoding.ASCII.GetBytes(headers), ct);
+            await stream.WriteAsync(payload.AsMemory(0, Math.Min(bytesToSend, payload.Length)), ct);
             await stream.FlushAsync(ct);
         }
 

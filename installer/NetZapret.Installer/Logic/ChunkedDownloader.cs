@@ -66,7 +66,24 @@ namespace NetZapret.Installer.Logic
         public static TimeSpan ReadStallTimeout { get; set; } = TimeSpan.FromSeconds(25);
         public static int MaxRetries { get; set; } = 4;
         public const long MaxArchiveBytes = 512L * 1024 * 1024;
+        internal static bool ForceSingleStreamForTest { get; set; }
         private const int MaxRedirects = 5;
+
+        /// <summary>
+        /// Для Codeberg (Forgejo) качаем в один поток без пробы <c>Range: bytes=0-0</c> и без 4 потоков:
+        /// Forgejo считает каждый Range-запрос отдельным скачиванием, а в 1 поток отдаёт ~30 МБ/с (замерено 20.12.2026).
+        /// </summary>
+        internal static bool ShouldUseSingleStream(string url)
+        {
+            if (ForceSingleStreamForTest)
+                return true;
+
+            if (string.IsNullOrWhiteSpace(url) || !Uri.TryCreate(url.Trim(), UriKind.Absolute, out var uri))
+                return false;
+
+            return string.Equals(uri.Host, ReleaseResolver.MirrorHost, StringComparison.OrdinalIgnoreCase)
+                || uri.Host.EndsWith("." + ReleaseResolver.MirrorHost, StringComparison.OrdinalIgnoreCase);
+        }
 
         private const int ReadBufferSize = 64 * 1024;
 
@@ -139,33 +156,49 @@ namespace NetZapret.Installer.Logic
             {
                 using var http = CreateDownloadClient();
 
-                var probe = await ProbeRangeAsync(http, url, cancellationToken).ConfigureAwait(false);
-                long totalSize = probe.TotalSize > 0 ? probe.TotalSize : expectedSize;
-                if (totalSize > MaxArchiveBytes)
-                    throw new InvalidDataException($"Размер архива ({totalSize} Б) превышает допустимый предел.");
-
-                var effectiveUrl = probe.FinalUrl ?? url;
-
-                if (probe.SupportsRange && totalSize >= ParallelMinSize && ParallelConnections > 1)
+                if (ShouldUseSingleStream(url))
                 {
-                    await DownloadParallelAsync(
+                    if (expectedSize > MaxArchiveBytes)
+                        throw new InvalidDataException($"Размер архива ({expectedSize} Б) превышает допустимый предел.");
+
+                    await DownloadSingleAsync(
                         http,
-                        originalUrl: url,
-                        initialFinalUrl: effectiveUrl,
+                        url: url,
                         partFile: partFile,
-                        totalSize: totalSize,
+                        expectedSize: expectedSize,
                         progress: progress,
                         cancellationToken: cancellationToken).ConfigureAwait(false);
                 }
                 else
                 {
-                    await DownloadSingleAsync(
-                        http,
-                        url: url,
-                        partFile: partFile,
-                        expectedSize: totalSize,
-                        progress: progress,
-                        cancellationToken: cancellationToken).ConfigureAwait(false);
+                    var probe = await ProbeRangeAsync(http, url, cancellationToken).ConfigureAwait(false);
+                    long totalSize = probe.TotalSize > 0 ? probe.TotalSize : expectedSize;
+                    if (totalSize > MaxArchiveBytes)
+                        throw new InvalidDataException($"Размер архива ({totalSize} Б) превышает допустимый предел.");
+
+                    var effectiveUrl = probe.FinalUrl ?? url;
+
+                    if (probe.SupportsRange && totalSize >= ParallelMinSize && ParallelConnections > 1)
+                    {
+                        await DownloadParallelAsync(
+                            http,
+                            originalUrl: url,
+                            initialFinalUrl: effectiveUrl,
+                            partFile: partFile,
+                            totalSize: totalSize,
+                            progress: progress,
+                            cancellationToken: cancellationToken).ConfigureAwait(false);
+                    }
+                    else
+                    {
+                        await DownloadSingleAsync(
+                            http,
+                            url: url,
+                            partFile: partFile,
+                            expectedSize: totalSize,
+                            progress: progress,
+                            cancellationToken: cancellationToken).ConfigureAwait(false);
+                    }
                 }
 
                 progress?.Report(new DownloadProgress

@@ -76,6 +76,20 @@ internal static class UpdateDownloader
     /// <summary>Нижняя граница скорости для прямой закачки (переопределяется в тестах).</summary>
     internal static long SlowBytesPerSecond { get; set; } = UpdateInstaller.SlowBytesPerSecond;
 
+    /// <summary>Принудительный однопоточный режим для модульных тестов (на loopback).</summary>
+    internal static bool ForceSingleStreamForTest { get; set; }
+
+    /// <summary>
+    /// Для зеркала Codeberg (Forgejo) качаем в один поток без пробного <c>Range: bytes=0-0</c>
+    /// и без 4-поточного разбиения: Codeberg отдаёт архив без редиректа и засчитывает каждый
+    /// <c>Range</c>-запрос отдельным скачиванием (+31 на один архив ~124 МБ), при этом в 1 поток
+    /// отдаёт ~30 МБ/с без шейпинга (замерено 20.12.2026). Докачка по <c>Range</c> при обрыве сохраняется.
+    /// </summary>
+    internal static bool ShouldUseSingleStream(Uri uri) =>
+        ForceSingleStreamForTest
+        || string.Equals(uri.Host, UpdateCheck.MirrorHost, StringComparison.OrdinalIgnoreCase)
+        || uri.Host.EndsWith("." + UpdateCheck.MirrorHost, StringComparison.OrdinalIgnoreCase);
+
     /// <summary>Размер буфера чтения из сети.</summary>
     private const int ReadBufferSize = 64 * 1024;
 
@@ -622,6 +636,25 @@ internal static class UpdateDownloader
         try
         {
             var originalUri = new Uri(release.ArchiveUrl);
+
+            if (ShouldUseSingleStream(originalUri))
+            {
+                session.ResetFile();
+
+                var singleSha = await DownloadSingleWithResumeAsync(
+                    http,
+                    originalUri,
+                    originalUri,
+                    destination,
+                    release.ArchiveSize,
+                    supportsRange: true,
+                    reporter,
+                    bytes => Interlocked.Exchange(ref singlePhaseBytes, bytes),
+                    () => canFallback && UpdateCheck.SafeResolveTunnel(tunnelProvider) is not null,
+                    phaseCts.Token).ConfigureAwait(false);
+
+                return (true, singleSha, null);
+            }
 
             // Пробный запрос Range: bytes=0-0 сразу проверяет реальную поддержку 206,
             // отдаёт точный общий размер и конечный адрес после редиректа (например release-assets).

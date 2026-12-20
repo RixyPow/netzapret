@@ -235,7 +235,10 @@ namespace NetZapret.Installer
                     var sourceNote = string.Equals(_release.Source, "Codeberg", StringComparison.OrdinalIgnoreCase)
                         ? " с зеркала Codeberg"
                         : string.Empty;
-                    ShowProgress($"Скачивание NetZapret v{_release.Version}{sourceNote}…", string.Empty, 0, "Запуск многопоточной загрузки (4 потока)");
+                    var startDetail = ChunkedDownloader.ShouldUseSingleStream(_release.ArchiveUrl)
+                        ? "Загрузка в один поток"
+                        : "Запуск многопоточной загрузки (4 потока)";
+                    ShowProgress($"Скачивание NetZapret v{_release.Version}{sourceNote}…", string.Empty, 0, startDetail);
 
                     var dlProgress = new Progress<DownloadProgress>(p =>
                     {

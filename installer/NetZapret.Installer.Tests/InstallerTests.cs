@@ -431,6 +431,75 @@ namespace NetZapret.Installer.Tests
         }
 
         [Fact]
+        public async Task ChunkedDownloader_single_stream_for_codeberg_uses_one_get_without_range_probe()
+        {
+            Assert.True(ChunkedDownloader.ShouldUseSingleStream("https://codeberg.org/RixyPow/netzapret/releases/download/v1.13.0/NetZapret-1.13.0.zip"));
+            Assert.False(ChunkedDownloader.ShouldUseSingleStream("https://github.com/RixyPow/netzapret/releases/download/v1.13.0/NetZapret-1.13.0.zip"));
+            Assert.False(ChunkedDownloader.ShouldUseSingleStream("https://evilcodeberg.org/file.zip"));
+
+            var payload = new byte[300_000];
+            new Random(7).NextBytes(payload);
+            var expectedHash = Sha256Hex(payload);
+
+            int totalRequests = 0;
+            int rangeRequests = 0;
+            int port = GetFreePort();
+            using var listener = new HttpListener();
+            listener.Prefixes.Add($"http://127.0.0.1:{port}/");
+            listener.Start();
+
+            using var serverCts = new CancellationTokenSource();
+            var serverTask = Task.Run(async () =>
+            {
+                while (!serverCts.IsCancellationRequested)
+                {
+                    HttpListenerContext ctx;
+                    try { ctx = await listener.GetContextAsync(); }
+                    catch { break; }
+
+                    Interlocked.Increment(ref totalRequests);
+                    if (!string.IsNullOrEmpty(ctx.Request.Headers["Range"]))
+                        Interlocked.Increment(ref rangeRequests);
+
+                    ctx.Response.StatusCode = 200;
+                    ctx.Response.ContentLength64 = payload.Length;
+                    ctx.Response.OutputStream.Write(payload, 0, payload.Length);
+                    ctx.Response.Close();
+                }
+            });
+
+            var prevMin = ChunkedDownloader.ParallelMinSize;
+            var prevForce = ChunkedDownloader.ForceSingleStreamForTest;
+            try
+            {
+                ChunkedDownloader.ParallelMinSize = 100_000;
+                ChunkedDownloader.ForceSingleStreamForTest = true;
+
+                var dest = Path.Combine(_tempDir, "codeberg-single.zip");
+                var actualHash = await ChunkedDownloader.DownloadAndVerifyAsync(
+                    $"http://127.0.0.1:{port}/NetZapret.zip",
+                    dest,
+                    payload.Length,
+                    expectedHash,
+                    progress: null,
+                    CancellationToken.None);
+
+                Assert.Equal(expectedHash, actualHash);
+                Assert.Equal(1, totalRequests);
+                Assert.Equal(0, rangeRequests);
+                Assert.Equal(payload, File.ReadAllBytes(dest));
+            }
+            finally
+            {
+                ChunkedDownloader.ParallelMinSize = prevMin;
+                ChunkedDownloader.ForceSingleStreamForTest = prevForce;
+                serverCts.Cancel();
+                listener.Stop();
+                await serverTask;
+            }
+        }
+
+        [Fact]
         public async Task ChunkedDownloader_rejects_mismatched_sha256_and_cleans_part_file()
         {
             var payload = Encoding.UTF8.GetBytes("tampered payload");
