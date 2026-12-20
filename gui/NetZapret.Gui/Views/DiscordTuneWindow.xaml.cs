@@ -143,19 +143,50 @@ public partial class DiscordTuneWindow : Window
         {
             bool done = i < current, now = i == current;
 
+            var row = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+            string fgKey = now ? "Accent" : done ? "Text" : "Faint";
+
+            if (done)
+            {
+                var check = new TextBlock
+                {
+                    Text = "\uE73E",
+                    FontSize = 12,
+                    Margin = new Thickness(0, 0, 7, 0),
+                    VerticalAlignment = VerticalAlignment.Center,
+                };
+                check.SetResourceReference(TextBlock.FontFamilyProperty, "IconFont");
+                check.SetResourceReference(TextBlock.ForegroundProperty, "Accent");
+                row.Children.Add(check);
+            }
+            else
+            {
+                var num = new TextBlock
+                {
+                    Text = $"{i + 1}",
+                    FontWeight = FontWeights.SemiBold,
+                    Margin = new Thickness(0, 0, 7, 0),
+                    VerticalAlignment = VerticalAlignment.Center,
+                };
+                num.SetResourceReference(TextBlock.ForegroundProperty, fgKey);
+                row.Children.Add(num);
+            }
+
             var label = new TextBlock
             {
-                Text = (done ? "✓  " : $"{i + 1}  ") + Steps[i],
+                Text = Steps[i],
                 FontWeight = FontWeights.SemiBold,
+                VerticalAlignment = VerticalAlignment.Center,
             };
-            label.SetResourceReference(TextBlock.ForegroundProperty, now ? "Accent" : done ? "Text" : "Faint");
+            label.SetResourceReference(TextBlock.ForegroundProperty, fgKey);
+            row.Children.Add(label);
 
             var pill = new Border
             {
                 CornerRadius = new CornerRadius(14),
                 BorderThickness = new Thickness(1.5),
-                Padding = new Thickness(14, 6, 16, 6),
-                Child = label,
+                Padding = new Thickness(12, 6, 14, 6),
+                Child = row,
             };
             pill.SetResourceReference(Border.BorderBrushProperty, now ? "Accent" : "Border");
             if (now)

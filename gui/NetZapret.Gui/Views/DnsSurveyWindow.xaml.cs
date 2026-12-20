@@ -83,7 +83,7 @@ public partial class DnsSurveyWindow : Window
 
     private void OnThemeChanged()
     {
-        if (_closed || _rows is null)
+        if (_closed || !Dispatcher.CheckAccess() || _rows is null)
             return;
 
         foreach (var row in _rows)

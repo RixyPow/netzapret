@@ -3895,8 +3895,6 @@ public partial class VpnView : UserControl, IConfigRefreshable
                 warp ? logo : null,
                 warp ? Visibility.Visible : Visibility.Collapsed);
         }).ToList();
-
-        RecentEmpty.Visibility = Visibility.Collapsed;
     }
 
     /// <summary>Сводка у заголовка подписок: сколько в работе и серверов.</summary>
@@ -3905,8 +3903,11 @@ public partial class VpnView : UserControl, IConfigRefreshable
         int working = _rows.Count(r => r.Active);
         int servers = _rows.Sum(r => r.Servers.Count);
 
-        SubsSummary.Text = _rows.Count == 0
-            ? "нет подписок"
+        bool hasSubs = _rows.Count > 0;
+        SubsBadge.Visibility = hasSubs ? Visibility.Visible : Visibility.Collapsed;
+        SortButton.Visibility = hasSubs ? Visibility.Visible : Visibility.Collapsed;
+        SubsSummary.Text = !hasSubs
+            ? string.Empty
             : $"{working} в работе · {servers} {Plural(servers, "сервер", "сервера", "серверов")}";
     }
 

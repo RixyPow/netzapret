@@ -720,7 +720,7 @@ public partial class PathWindow : Window
         caption.SetResourceReference(StyleProperty, "Caption");
         text.Children.Add(caption);
 
-        var button = new Button { Content = text, Padding = new Thickness(14, 9, 14, 9), Margin = new Thickness(0, 0, 0, 6) };
+        var button = new Button { Content = text, Padding = new Thickness(14, 8, 14, 8), Margin = new Thickness(0, 0, 0, 6) };
         button.SetResourceReference(StyleProperty, "Choice");
         button.SetResourceReference(BorderBrushProperty, chosen ? "Accent" : "Border");
 

@@ -79,7 +79,9 @@ public partial class AppearanceView : UserControl
         ShowFonts(settings);
         ShowTray(settings);
         ShowAnimations(settings);
-        HomeWidthSwitch.IsChecked = settings.HomeWide(Themes.Current, Themes.WideHome);
+        bool homeWide = settings.HomeWide(Themes.Current, Themes.WideHome);
+        HomeWidthSwitch.IsChecked = homeWide;
+        HomeWidthWord.Text = homeWide ? "вкл." : "выкл.";
     }
 
     /// <summary>Какой показ плиток последний — опоздавшие картинки старого не кладут.</summary>
@@ -129,6 +131,7 @@ public partial class AppearanceView : UserControl
     private void ShowAnimations(AppSettings settings)
     {
         AnimationsSwitch.IsChecked = settings.Animations;
+        AnimationsWord.Text = settings.Animations ? "вкл." : "выкл.";
 
         // Выключены в Windows — наш выключатель ничего не решает, и сказать
         // это надо здесь же, а не оставлять человека щёлкать без толку.
@@ -202,6 +205,7 @@ public partial class AppearanceView : UserControl
 
             next.Save(AppSettings.DefaultPath);
             HomeWidthSwitch.IsChecked = wide;
+            HomeWidthWord.Text = wide ? "вкл." : "выкл.";
 
             // «Главная» читает это при каждом показе: перезапускать ничего не надо.
             Status.Text = wide
@@ -244,9 +248,10 @@ public partial class AppearanceView : UserControl
         try
         {
             TrayBlurSwitch.IsChecked = settings.TrayBlur;
+            TrayBlurWord.Text = settings.TrayBlur ? "вкл." : "выкл.";
 
             TrayDensityChoice.ItemsSource = TrayDensities
-                .Select(d => d == 100 ? "сплошная" : $"{d} %")
+                .Select(d => d == 100 ? "Сплошная" : $"{d} %")
                 .ToList();
 
             TrayDensityChoice.SelectedIndex = TrayDensities
@@ -298,20 +303,22 @@ public partial class AppearanceView : UserControl
         LookNone.Visibility = hasBackground ? Visibility.Collapsed : Visibility.Visible;
 
         BackgroundSwitch.IsChecked = settings.ThemeBackgroundShown;
+        BackgroundWord.Text = settings.ThemeBackgroundShown ? "вкл." : "выкл.";
         BlurSwitch.IsChecked = settings.ThemeBlur;
+        BlurWord.Text = settings.ThemeBlur ? "вкл." : "выкл.";
 
         // Размытию и затемнению без картинки делать нечего — видны,
-        // но приглушены, чтобы было понятно, от чего они зависят.
+        // но приглушены (без двойного Opacity на ComboBox).
         BlurRow.IsEnabled = settings.ThemeBackgroundShown;
         DimRow.IsEnabled = settings.ThemeBackgroundShown;
-        DimRow.Opacity = settings.ThemeBackgroundShown ? 1 : 0.5;
+        DimRow.Opacity = 1.0;
 
         _showingLook = true;
         DimChoice.SelectedIndex = Math.Clamp(settings.ThemeDimSteps, 0, 2);
         _showingLook = false;
     }
 
-    private const string ThemeFont = "как в теме";
+    private const string ThemeFont = "Как в теме";
 
     /// <summary>Шрифт в списке: имя и само начертание — выбирают глазами.</summary>
     public sealed record FontItem(string Name, FontFamily Family)
@@ -336,6 +343,8 @@ public partial class AppearanceView : UserControl
             .Select(g => new FontItem(g.Key, g.First()))
             .OrderBy(f => f.Name, StringComparer.CurrentCultureIgnoreCase)
             .ToList());
+
+    internal static Lazy<IReadOnlyList<FontItem>> AllFonts => SystemFonts;
 
     private static readonly Lazy<IReadOnlyList<FontItem>> SystemFonts = new(() =>
         RawSystemFonts.Value

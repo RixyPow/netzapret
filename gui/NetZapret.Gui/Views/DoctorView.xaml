@@ -123,6 +123,32 @@
             </Grid>
         </DataTemplate>
 
+        <!-- Плитка сводки на родной gui:Card, чтобы в светлой теме тени совпадали с карточкой ниже. -->
+        <Style x:Key="SummaryTile" TargetType="Button">
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+            <Setter Property="Focusable" Value="False" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <gui:Card x:Name="Shape" Background="{DynamicResource Surface}"
+                                  BorderBrush="{DynamicResource CardEdge}" BorderThickness="2"
+                                  CornerRadius="14" Padding="16,12" gui:Glass.IsOn="True">
+                            <ContentPresenter />
+                        </gui:Card>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Shape" Property="BorderBrush" Value="{DynamicResource Muted}" />
+                            </Trigger>
+                            <Trigger Property="IsPressed" Value="True">
+                                <Setter TargetName="Shape" Property="Background" Value="{DynamicResource Raised}" />
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
     </UserControl.Resources>
 
     <ScrollViewer Style="{StaticResource PageScroll}" Padding="32,28,32,28">
@@ -169,7 +195,7 @@
                 и только счёт: галочка на ней обещала бы порядок и при поломке.
             -->
             <UniformGrid x:Name="Summary" Rows="1" Margin="0,22,0,0">
-                <Button Style="{StaticResource Choice}" Margin="0,0,6,0" Click="OnShowAll">
+                <Button Style="{StaticResource SummaryTile}" Margin="0,0,6,0" Click="OnShowAll">
                     <StackPanel Orientation="Horizontal">
                         <Border Style="{StaticResource IconTile}" Width="40" Height="40" CornerRadius="20"
                                 VerticalAlignment="Center" Margin="0,0,14,0">
@@ -183,7 +209,7 @@
                     </StackPanel>
                 </Button>
 
-                <Button Style="{StaticResource Choice}" Margin="6,0,6,0" Click="OnShowProblems">
+                <Button Style="{StaticResource SummaryTile}" Margin="6,0,6,0" Click="OnShowProblems">
                     <StackPanel Orientation="Horizontal">
                         <Border x:Name="WarnBadge" Style="{StaticResource IconTile}" Width="40" Height="40"
                                 CornerRadius="20" VerticalAlignment="Center" Margin="0,0,14,0">
@@ -197,7 +223,7 @@
                     </StackPanel>
                 </Button>
 
-                <Button Style="{StaticResource Choice}" Margin="6,0,0,0" Click="OnShowProblems">
+                <Button Style="{StaticResource SummaryTile}" Margin="6,0,0,0" Click="OnShowProblems">
                     <StackPanel Orientation="Horizontal">
                         <Border x:Name="BadBadge" Style="{StaticResource IconTile}" Width="40" Height="40"
                                 CornerRadius="20" VerticalAlignment="Center" Margin="0,0,14,0">
@@ -222,9 +248,14 @@
             -->
             <gui:Card Style="{StaticResource Card}" Margin="0,14,0,0">
                 <StackPanel>
-                    <TextBlock Text="Куда пойдёт соединение" FontWeight="SemiBold" FontSize="15" />
+                    <StackPanel Orientation="Horizontal">
+                        <TextBlock Text="Куда пойдёт соединение" FontWeight="SemiBold" FontSize="15" VerticalAlignment="Center" />
+                        <ContentControl Style="{StaticResource Info}" Margin="4,0,0,0"
+                                        Content="Спрашивает правила маршрутизации без выхода в сеть: по домену, программе (*.exe), IP-адресу и порту показывает правило, путь, DNS и итоговое назначение." />
+                    </StackPanel>
 
                     <TextBox x:Name="Host" Margin="0,12,0,0" KeyDown="OnHostKey"
+                             gui:Hint.Clearable="True"
                              gui:Hint.Text="Сайт или домен, например web.whatsapp.com" />
 
                     <!--
@@ -250,8 +281,8 @@
                         <TextBox Grid.Column="2" Margin="0,0,8,0" x:Name="Port" KeyDown="OnHostKey"
                                  gui:Hint.Text="Порт 443" />
 
-                        <Button Grid.Column="3" Style="{StaticResource Primary}" Content="Проверить"
-                                Click="OnAsk" Padding="22,9" />
+                        <Button Grid.Column="3" Style="{StaticResource Ghost}" Content="Проверить"
+                                Click="OnAsk" Padding="18,8" />
                     </Grid>
 
                     <Border x:Name="AnswerCard" Background="{DynamicResource Raised}" CornerRadius="10"
@@ -348,10 +379,15 @@
                             <TextBox x:Name="Search" Width="220" Margin="0,0,8,4" TextChanged="OnSearch"
                                      gui:Hint.Search="True" gui:Hint.Clearable="True"
                                      gui:Hint.Text="Найти проверку…" />
-                            <Button x:Name="AllFilter" Style="{StaticResource Ghost}" Padding="14,7"
-                                    Margin="0,0,6,4" Click="OnShowAll" />
-                            <Button x:Name="ProblemFilter" Style="{StaticResource Ghost}" Padding="14,7"
-                                    Margin="0,0,0,4" Click="OnShowProblems" />
+                            <Border CornerRadius="11" Padding="3" Margin="0,0,0,4" VerticalAlignment="Center"
+                                    Background="{DynamicResource Raised}" BorderBrush="{DynamicResource Border}" BorderThickness="1.5">
+                                <StackPanel Orientation="Horizontal">
+                                    <RadioButton x:Name="AllFilter" Style="{StaticResource Segment}" GroupName="DoctorFilter"
+                                                 Click="OnShowAll" />
+                                    <RadioButton x:Name="ProblemFilter" Style="{StaticResource Segment}" GroupName="DoctorFilter"
+                                                 Margin="3,0,0,0" Click="OnShowProblems" />
+                                </StackPanel>
+                            </Border>
                         </WrapPanel>
                     </Grid>
 

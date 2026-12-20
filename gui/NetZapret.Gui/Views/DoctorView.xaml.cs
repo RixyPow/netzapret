@@ -469,8 +469,8 @@ public partial class DoctorView : UserControl
         DetailsTools.Visibility = DetailsBody.Visibility;
         Chevrons.Turn(DetailsChevron, _detailsOpen);
 
-        AllFilter.SetResourceReference(StyleProperty, _problemsOnly ? "Ghost" : "Primary");
-        ProblemFilter.SetResourceReference(StyleProperty, _problemsOnly ? "Primary" : "Ghost");
+        AllFilter.IsChecked = !_problemsOnly;
+        ProblemFilter.IsChecked = _problemsOnly;
 
         // Пока подробный список свёрнут, не строим сотни скрытых строк ItemsControl.
         if (!_detailsOpen)

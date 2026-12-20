@@ -83,14 +83,14 @@
                                                     PopupPlacement="Top" PopupMaxHeight="280"
                                                     SelectionChanged="OnDnsResolverPicked" />
                                 <Border x:Name="DnsCustomRouteRow" Grid.Column="2"
-                                        VerticalAlignment="Center" CornerRadius="10" Padding="3"
+                                        VerticalAlignment="Center" CornerRadius="10" Padding="4"
                                         Background="{DynamicResource Raised}" BorderBrush="{DynamicResource Border}" BorderThickness="1.5">
                                     <StackPanel Orientation="Horizontal">
                                         <RadioButton x:Name="DnsCustomDirectRadio" Style="{StaticResource Segment}"
-                                                     GroupName="PathDnsRoute" Padding="10,0" Content="напрямую"
+                                                     GroupName="PathDnsRoute" Padding="10,0" Content="Напрямую"
                                                      Click="OnDnsCustomRouteChanged" />
                                         <RadioButton x:Name="DnsCustomTunnelRadio" Style="{StaticResource Segment}"
-                                                     GroupName="PathDnsRoute" Padding="10,0" Content="через VPN" Margin="3,0,0,0"
+                                                     GroupName="PathDnsRoute" Padding="10,0" Content="Через VPN" Margin="3,0,0,0"
                                                      Click="OnDnsCustomRouteChanged" />
                                     </StackPanel>
                                 </Border>

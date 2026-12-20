@@ -318,6 +318,7 @@ public partial class RoutesSettingsWindow : Window
         {
             RouteOrderBy.Name => "Список отсортирован по алфавиту.",
             RouteOrderBy.Method => "Список отсортирован по методу.",
+            RouteOrderBy.Evaluation => "Список в порядке вычисления правил движками.",
             _ => "Список в порядке по умолчанию.",
         };
     }

@@ -123,7 +123,7 @@ public partial class StageChain : UserControl
                 Brush("Danger"),
                 Tint(Brush("Danger")),
                 Brush("Danger"),
-                Brush("Danger"),
+                Brush("Text"),
                 Brush("Danger")),
 
             _ => (

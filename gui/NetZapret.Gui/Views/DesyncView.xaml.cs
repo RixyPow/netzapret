@@ -56,7 +56,7 @@ public sealed record CatalogRow
 
     /// <summary>Рамка: недоступный рецепт отмечен и ею, не только словами.</summary>
     public Brush Edge => (Brush)Application.Current.FindResource(
-        Complaint.Length > 0 ? "Warn" : "Border");
+        Complaint.Length > 0 ? "Warn" : "CardEdge");
 }
 
 /// <summary>Пресет в списке выбора.</summary>
@@ -126,7 +126,7 @@ public sealed record PresetRow(string Name, string Version, string Fake) : INoti
         Name.StartsWith("Universal", StringComparison.OrdinalIgnoreCase) && Version.Length > 0;
 
     public Brush Edge =>
-        (Brush)Application.Current.FindResource(Chosen ? "Accent" : "Border");
+        (Brush)Application.Current.FindResource(Chosen ? "Accent" : "CardEdge");
 
     public Visibility MarkShown => Chosen ? Visibility.Visible : Visibility.Collapsed;
 
@@ -363,7 +363,9 @@ public partial class DesyncView : UserControl, IConfigRefreshable
             _rows = rows;
             Redraw();
 
-            Status.Text = $"Пресетов: {rows.Count}, из них наших {rows.Count(r => r.Official)}.";
+            PresetsCountText.Text = $"{rows.Count} · наших {rows.Count(r => r.Official)}";
+            PresetsCountBadge.Visibility = Visibility.Visible;
+            Status.Text = string.Empty;
 
             StartCounting(rows, snap.paths?.Root, snap.writtenTimes, snap.byPath);
         }
@@ -1371,7 +1373,7 @@ public partial class DesyncView : UserControl, IConfigRefreshable
             // при старте, и правка в открытом файле сама по себе не меняет
             // ничего. Без этой строки исправленная секция выглядит нерабочей.
             Status.Text = $"Открыт {Path.GetFileName(path)}. "
-                + "Правка подействует после перезапуска движков в разделе «Состояние».";
+                + "Правка подействует после перезапуска движков на «Главной».";
         }
         catch (Exception ex)
         {

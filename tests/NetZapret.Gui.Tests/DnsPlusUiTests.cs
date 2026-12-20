@@ -826,7 +826,10 @@ public sealed class DnsPlusUiTests
             showChosen.Invoke(view, [desyncOff, null, null]);
 
             Assert.Equal(Visibility.Visible, engineTogglePanel.Visibility);
-            Assert.True(engineBody.Opacity < 0.6);
+            // Тело не получает вторичную Opacity поверх IsEnabled=False плиток (иначе 0.45×0.45=0.20);
+            // приглушается сама строка выбранного резолвера, а плитки — собственным триггером стиля.
+            Assert.Equal(1.0, engineBody.Opacity);
+            Assert.True(simpleRow.Opacity < 0.7);
             Assert.False(engineBody.IsEnabled);
             Assert.False(tunnelTile.IsEnabled);
             Assert.False(splitTile.IsEnabled);

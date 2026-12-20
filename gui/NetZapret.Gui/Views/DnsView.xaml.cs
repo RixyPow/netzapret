@@ -1246,6 +1246,7 @@ public partial class DnsView : UserControl, IConfigRefreshable
             }
         }
         RouterDnsSwitch.IsChecked = settings.UseRouterDns;
+        RouterDnsWord.Text = settings.UseRouterDns ? "вкл." : "выкл.";
         RouterDnsIp.Text = settings.RouterDnsAddress;
         bool isDesyncOnly = !settings.NeedsProxy && settings.NeedsDesync;
         bool customUpstream = settings.UseRouterDns
@@ -1253,8 +1254,11 @@ public partial class DnsView : UserControl, IConfigRefreshable
             || settings.ModDnsActive is { IsLoopback: true };
 
         bool engineOff = isDesyncOnly && !settings.NeedsDnsEngine;
-        DnsEngineBody.Opacity = engineOff ? 0.45 : 1.0;
+        // Без двойного приглушения Opacity поверх IsEnabled=False плиток режимов (0.45 * 0.45 = 0.20):
+        // плитки приглушают себя триггером IsEnabled=False (0.58), а строку резолвера приглушаем отдельно.
+        DnsEngineBody.Opacity = 1.0;
         DnsEngineBody.IsEnabled = !engineOff;
+        SimpleResolverRow.Opacity = engineOff ? 0.58 : 1.0;
 
         const string needVpnTip = "Нужен VPN-туннель (режим «Гибрид» или «Туннель»).";
         DnsModeDirectTile.IsEnabled = !customUpstream && (!isDesyncOnly || settings.NeedsDnsEngine);
@@ -1438,16 +1442,20 @@ public partial class DnsView : UserControl, IConfigRefreshable
 
         AutoDesyncDohSwitch.IsChecked = settings.AutoDesyncDirectDoh;
         AutoDesyncDohSwitch.IsEnabled = !customUpstream && settings.NeedsDesync;
+        AutoDesyncDohWord.Text = settings.AutoDesyncDirectDoh ? "вкл." : "выкл.";
 
         LocalZonesRouterSwitch.IsChecked = settings.UseRouterForLocalZones;
         LocalZonesRouterSwitch.IsEnabled = !customUpstream;
+        LocalZonesRouterWord.Text = settings.UseRouterForLocalZones ? "вкл." : "выкл.";
 
         IgnoreRouteDnsSwitch.IsChecked = settings.IgnoreRouteDns;
         IgnoreRouteDnsSwitch.IsEnabled = !customUpstream;
+        IgnoreRouteDnsWord.Text = settings.IgnoreRouteDns ? "вкл." : "выкл.";
         RouteDnsCountWord.Text = $"(правил: {_routeDnsCount})";
 
         PlaintextTcpFallbackSwitch.IsChecked = settings.AllowPlaintextTcpFallback;
         PlaintextTcpFallbackSwitch.IsEnabled = !customUpstream;
+        PlaintextTcpFallbackWord.Text = settings.AllowPlaintextTcpFallback ? "вкл." : "выкл.";
 
         var notes = new List<string>();
         if (settings.IgnoreRouteDns)
@@ -2075,7 +2083,10 @@ public partial class DnsView : UserControl, IConfigRefreshable
     private async void OnRouterDnsUse(object sender, RoutedEventArgs e)
     {
         if (await SaveRouterDnsAsync() && IsLoaded)
+        {
             RouterDnsSwitch.IsChecked = true;
+            RouterDnsWord.Text = "вкл.";
+        }
     }
 
     private async void OnRouterDnsToggle(object sender, RoutedEventArgs e)
@@ -2084,15 +2095,20 @@ public partial class DnsView : UserControl, IConfigRefreshable
         {
             // Выключатель встаёт сам, только когда проверка пропустила.
             RouterDnsSwitch.IsChecked = false;
+            RouterDnsWord.Text = "выкл.";
             bool ok = await SaveRouterDnsAsync();
             if (IsLoaded)
+            {
                 RouterDnsSwitch.IsChecked = ok;
+                RouterDnsWord.Text = ok ? "вкл." : "выкл.";
+            }
             return;
         }
         try
         {
             var settings = AppSettings.Load() with { UseRouterDns = false };
             settings.Save(AppSettings.DefaultPath);
+            RouterDnsWord.Text = "выкл.";
             ShowChosen(settings);
             if (settings.AdapterDns == AdapterDnsMode.Resolver)
                 _ = ApplyAdapterDnsAsync(settings);
@@ -2100,7 +2116,11 @@ public partial class DnsView : UserControl, IConfigRefreshable
             this.Offer("DNS роутера выключен");
         }
         catch (Exception ex)
-        { RouterDnsSwitch.IsChecked = true; ShowRouterStatus("Не удалось сохранить: " + ex.GetBaseException().Message, RouterDnsFit.Silent); }
+        {
+            RouterDnsSwitch.IsChecked = true;
+            RouterDnsWord.Text = "вкл.";
+            ShowRouterStatus("Не удалось сохранить: " + ex.GetBaseException().Message, RouterDnsFit.Silent);
+        }
     }
 
     private async void OnRouterDnsTest(object sender, RoutedEventArgs e)

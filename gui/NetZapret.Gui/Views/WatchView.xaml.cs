@@ -114,7 +114,10 @@ public partial class WatchView : UserControl
     /// Цвет движка: своего в палитре нет, а серый уже у «напрямую»
     /// и «локально». Голубовато-серый, как на макете.
     /// </summary>
-    private static readonly Brush EngineBrush = Frozen(Color.FromRgb(0x7D, 0x8F, 0xB0));
+    private static readonly Brush EngineDarkBrush = Frozen(Color.FromRgb(0x7D, 0x8F, 0xB0));
+    private static readonly Brush EngineLightBrush = Frozen(Color.FromRgb(0x3B, 0x59, 0x98));
+
+    private static Brush CurrentEngineBrush => Themes.IsDark ? EngineDarkBrush : EngineLightBrush;
 
     // Сеанс и накопленное — статические, как у «Замера скорости»: раздел
     // создаётся заново при каждом заходе, и прежде уход с вкладки (Unloaded)
@@ -198,8 +201,11 @@ public partial class WatchView : UserControl
             lock (Gate)
                 _open = this;
 
+            Themes.Changed -= OnThemeChanged;
+            Themes.Changed += OnThemeChanged;
+
             // Обновляем палитру при каждом заходе, чтобы смена темы не оставляла старые кисти.
-            _brushes = Palette();
+            RecolorForCurrentTheme();
 
             Search.Text = _search;
             ShowFilters();
@@ -240,6 +246,7 @@ public partial class WatchView : UserControl
         // Уход с вкладки сеанс не трогает: раздел только перестаёт рисовать.
         Unloaded += (_, _) =>
         {
+            Themes.Changed -= OnThemeChanged;
             _flush.Stop();
             _detailsGen++;
             Interlocked.Exchange(ref _probe, null)?.Cancel();
@@ -262,13 +269,55 @@ public partial class WatchView : UserControl
             _flush.Stop();
     }
 
+    private void OnThemeChanged()
+    {
+        if (!Dispatcher.CheckAccess() || !IsLoaded)
+            return;
+
+        RecolorForCurrentTheme();
+        _lastLegend = null;
+        Refill();
+        ShowSide();
+    }
+
+    private void RecolorForCurrentTheme()
+    {
+        var palette = Palette();
+        _brushes = palette;
+
+        lock (Gate)
+        {
+            for (int i = 0; i < _store.Count; i++)
+            {
+                var row = _store[i];
+                var colour = palette.GetValueOrDefault(row.Entry.Mode, palette[WatchRoute.Direct]);
+                _store[i] = row with
+                {
+                    Colour = colour,
+                    Dot = row.Entry.Certain ? colour : Brushes.Transparent,
+                };
+            }
+
+            for (int i = 0; i < _pending.Count; i++)
+            {
+                var row = _pending[i];
+                var colour = palette.GetValueOrDefault(row.Entry.Mode, palette[WatchRoute.Direct]);
+                _pending[i] = row with
+                {
+                    Colour = colour,
+                    Dot = row.Entry.Certain ? colour : Brushes.Transparent,
+                };
+            }
+        }
+    }
+
     private Dictionary<WatchRoute, Brush> Palette() => new()
     {
         [WatchRoute.Proxy] = (Brush)FindResource("Accent"),
         [WatchRoute.Desync] = (Brush)FindResource("Warn"),
         [WatchRoute.Direct] = (Brush)FindResource("Muted"),
         [WatchRoute.Local] = Brush("Faint", Brushes.DimGray),
-        [WatchRoute.Engine] = EngineBrush,
+        [WatchRoute.Engine] = CurrentEngineBrush,
     };
 
     /// <summary>Та же палитра без раздела — для наблюдения, начатого при запуске окна.</summary>
@@ -282,7 +331,7 @@ public partial class WatchView : UserControl
             [WatchRoute.Desync] = Of("Warn", Brushes.Goldenrod),
             [WatchRoute.Direct] = Of("Muted", Brushes.Gray),
             [WatchRoute.Local] = Of("Faint", Brushes.DimGray),
-            [WatchRoute.Engine] = EngineBrush,
+            [WatchRoute.Engine] = CurrentEngineBrush,
         };
     }
 
@@ -928,7 +977,10 @@ public partial class WatchView : UserControl
 
         int total = shown.Sum(r => routes.GetValueOrDefault(r));
 
-        Ring.Show([.. shown.Select(r => ((double)routes.GetValueOrDefault(r), _brushes[r]))], Brush("Raised", Brushes.DimGray));
+        var emptyRing = Brush("Muted", Brushes.DimGray) is SolidColorBrush scb
+            ? Frozen(Color.FromArgb(72, scb.Color.R, scb.Color.G, scb.Color.B))
+            : Brush("Raised", Brushes.DimGray);
+        Ring.Show([.. shown.Select(r => ((double)routes.GetValueOrDefault(r), _brushes[r]))], emptyRing);
         RingTotal.Text = total.ToString("N0");
 
         var legend = shown

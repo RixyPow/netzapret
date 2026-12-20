@@ -192,6 +192,7 @@
                           ToolTip="Прогнать с портов пробы (39100–39199) в обход winws2 без остановки движков — видно чистую сеть провайдера" />
 
                 <Button x:Name="StopButton" Style="{StaticResource Ghost}" Content="Прервать"
+                        gui:ButtonGlyph.Lead="&#xE71A;"
                         Click="OnStop" Margin="0,0,8,4" IsEnabled="False" Visibility="Collapsed" />
                 <!--
                     Ширина постоянная на широком окне: подпись меняется с глубиной («Проверить всё»,
@@ -199,6 +200,7 @@
                     подписи двигала весь ряд слева от себя (владелец 27.10).
                 -->
                 <Button x:Name="RunButton" Style="{StaticResource Primary}" Content="Проверить всё"
+                        gui:ButtonGlyph.Lead="&#xE768;"
                         Width="210" Click="OnRun" Margin="0,0,0,4" />
             </WrapPanel>
         </Grid>
@@ -208,8 +210,7 @@
             работающем обходе видно сеть уже вылеченной, а не такой, какая она есть.
             Подробно — в итоге, в панели справа.
         -->
-        <Border Grid.Row="1" Margin="0,16,0,0" CornerRadius="10" Padding="14,8"
-                Background="{DynamicResource Surface}" BorderBrush="{DynamicResource Border}" BorderThickness="1.5">
+        <gui:Card Grid.Row="1" Style="{StaticResource Card}" Margin="0,16,0,0" CornerRadius="10" Padding="14,8">
             <Grid>
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="Auto" />
@@ -224,7 +225,7 @@
                            HorizontalAlignment="Right" TextTrimming="CharacterEllipsis"
                            ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}" />
             </Grid>
-        </Border>
+        </gui:Card>
 
         <!-- Счёт по ступеням; плитка — отбор таблицы. -->
         <UniformGrid x:Name="Tiles" Grid.Row="2" Columns="4" Margin="-6,10,-6,0">
@@ -241,7 +242,7 @@
                         <TextBlock Text="Всего" Style="{StaticResource Caption}" />
                         <StackPanel Orientation="Horizontal" Margin="0,2,0,0">
                             <TextBlock x:Name="CountAll" Style="{StaticResource TileNumber}" Text="0" />
-                            <TextBlock Text=" имён" Style="{StaticResource Caption}" VerticalAlignment="Bottom" Margin="0,0,0,4" />
+                            <TextBlock x:Name="CountAllUnit" Text=" имён" Style="{StaticResource Caption}" VerticalAlignment="Bottom" Margin="0,0,0,4" />
                         </StackPanel>
                     </StackPanel>
                 </Grid>
@@ -338,26 +339,28 @@
                         <RowDefinition Height="*" />
                     </Grid.RowDefinitions>
 
-                    <Grid Margin="16,4,22,8">
-                        <Grid.ColumnDefinitions>
-                            <ColumnDefinition Width="*" MinWidth="150" />
-                            <ColumnDefinition Width="{DynamicResource StatusColumn}" />
-                            <ColumnDefinition Width="{DynamicResource LatencyColumn}" />
-                            <ColumnDefinition Width="{DynamicResource RouteColumn}" />
-                            <ColumnDefinition Width="{DynamicResource NetColumn}" />
-                            <ColumnDefinition Width="{DynamicResource WhyColumn}" />
-                            <ColumnDefinition Width="40" />
-                        </Grid.ColumnDefinitions>
-                        <TextBlock Grid.Column="0" Text="Сайт" Style="{StaticResource Caption}" />
-                        <TextBlock Grid.Column="1" Text="Статус" Style="{StaticResource Caption}" />
-                        <TextBlock Grid.Column="2" Text="Ответ" Style="{StaticResource Caption}"
-                                   ToolTip="Сколько шло рукопожатие TLS" />
-                        <TextBlock Grid.Column="3" Text="Маршрут" Style="{StaticResource Caption}"
-                                   ToolTip="Каким путём шёл замер" />
-                        <TextBlock Grid.Column="4" Text="Сеть" Style="{StaticResource Caption}"
-                                   ToolTip="Чья сеть у адреса — по спискам адресов, без запросов на сторону" />
-                        <TextBlock Grid.Column="5" Text="Почему" Style="{StaticResource Caption}" />
-                    </Grid>
+                    <Border Grid.Row="0" BorderBrush="{DynamicResource Border}" BorderThickness="0,0,0,1" Padding="16,4,22,8">
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" MinWidth="150" />
+                                <ColumnDefinition Width="{DynamicResource StatusColumn}" />
+                                <ColumnDefinition Width="{DynamicResource LatencyColumn}" />
+                                <ColumnDefinition Width="{DynamicResource RouteColumn}" />
+                                <ColumnDefinition Width="{DynamicResource NetColumn}" />
+                                <ColumnDefinition Width="{DynamicResource WhyColumn}" />
+                                <ColumnDefinition Width="40" />
+                            </Grid.ColumnDefinitions>
+                            <TextBlock Grid.Column="0" Text="Сайт" Style="{StaticResource Caption}" />
+                            <TextBlock Grid.Column="1" Text="Статус" Style="{StaticResource Caption}" />
+                            <TextBlock Grid.Column="2" Text="Ответ" Style="{StaticResource Caption}"
+                                       ToolTip="Сколько шло рукопожатие TLS" />
+                            <TextBlock Grid.Column="3" Text="Маршрут" Style="{StaticResource Caption}"
+                                       ToolTip="Каким путём шёл замер" />
+                            <TextBlock Grid.Column="4" Text="Сеть" Style="{StaticResource Caption}"
+                                       ToolTip="Чья сеть у адреса — по спискам адресов, без запросов на сторону" />
+                            <TextBlock Grid.Column="5" Text="Почему" Style="{StaticResource Caption}" />
+                        </Grid>
+                    </Border>
 
                     <ListBox x:Name="Rows" Grid.Row="1" Background="Transparent" BorderThickness="0"
                              ItemContainerStyle="{StaticResource CheckItem}"
@@ -577,7 +580,8 @@
                                 и уходила на свою строку (владелец 27.10).
                             -->
                             <UniformGrid Columns="{Binding ActionColumns}" Margin="-4,8,-4,0">
-                                <Button x:Name="FixButton" Style="{StaticResource Primary}" Content="Подобрать маршрут"
+                                <Button x:Name="FixButton" Style="{StaticResource Ghost}" Content="Подобрать маршрут"
+                                        gui:ButtonGlyph.Lead="&#xE945;"
                                         Click="OnFix" Margin="4" Padding="8,8" Visibility="{Binding ActionShown}"
                                         ToolTip="Проверить имя всеми путями и записать первый открывший — как «Сайт не открывается?»" />
                                 <Button x:Name="RecheckButton" Style="{StaticResource Ghost}" Content="Перепроверить"

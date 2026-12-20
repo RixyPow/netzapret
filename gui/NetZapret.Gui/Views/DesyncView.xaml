@@ -53,9 +53,10 @@
                         Выбор — кнопкой, а не нажатием на всю строку (макет
                         03.10): в строке есть и меню «…», и промахнуться мимо
                         него в выбор пресета значило бы сменить обход случайно.
+                        Стиль Ghost: на экране одна главная кнопка («Открыть в редакторе»).
                     -->
-                    <Button Grid.Column="2" Style="{StaticResource Primary}" Content="Применить"
-                            Padding="18,9" MinWidth="122" VerticalAlignment="Center"
+                    <Button Grid.Column="2" Style="{StaticResource Ghost}" Content="Применить"
+                            Padding="16,8" MinWidth="122" VerticalAlignment="Center"
                             Tag="{Binding Name}" Click="OnChoose"
                             Visibility="{Binding ApplyShown}" />
 
@@ -130,9 +131,9 @@
             </gui:Card>
         </DataTemplate>
 
-        <!-- Плитка в «Параметрах работы»: та же рамка и поля, что у строки выбора (Choice), без нажатия. -->
+        <!-- Плитка в «Параметрах работы»: подложка Raised без двойного Surface поверх карточки. -->
         <Style x:Key="ParamTile" TargetType="Border">
-            <Setter Property="Background" Value="{DynamicResource Surface}" />
+            <Setter Property="Background" Value="{DynamicResource Raised}" />
             <Setter Property="BorderBrush" Value="{DynamicResource Border}" />
             <Setter Property="BorderThickness" Value="1.5" />
             <Setter Property="CornerRadius" Value="14" />
@@ -142,13 +143,7 @@
 
     <Grid>
         <ScrollViewer Style="{StaticResource PageScroll}" Padding="32,28,32,28">
-        <Grid>
-            <Grid.ColumnDefinitions>
-                <ColumnDefinition Width="*" MinWidth="470" />
-                <ColumnDefinition Width="Auto" />
-            </Grid.ColumnDefinitions>
-
-            <StackPanel Grid.Column="0">
+            <StackPanel>
 
                 <Grid>
                     <Grid.ColumnDefinitions>
@@ -195,18 +190,19 @@
 
                         <!--
                             Картинка темы, если она есть (та же, что колонкой
-                            на «Главной»), иначе — значок десинка: у встроенных
-                            тем картинки нет, и SideArt там прозрачен.
+                            на «Главной»), иначе — значок десинка. Рамка 2 отдельным
+                            слоем поверх картинки — скругления остаются ровными.
                         -->
-                        <Border Grid.Column="0" Width="92" Height="92" CornerRadius="14"
-                                Background="{DynamicResource Raised}" BorderBrush="{DynamicResource Border}"
-                                BorderThickness="1.5" Margin="0,0,20,0" VerticalAlignment="Center">
-                            <Grid>
-                                <TextBlock Style="{StaticResource TileGlyph}" Text="&#xE9E9;" FontSize="34"
-                                           Foreground="{DynamicResource Accent}" />
-                                <Border CornerRadius="12.5" Background="{DynamicResource SideArt}" />
-                            </Grid>
-                        </Border>
+                        <Grid Grid.Column="0" Width="92" Height="92" Margin="0,0,20,0" VerticalAlignment="Center">
+                            <Border Margin="1" CornerRadius="13" Background="{DynamicResource Raised}">
+                                <Grid>
+                                    <TextBlock Style="{StaticResource TileGlyph}" Text="&#xE9E9;" FontSize="34"
+                                               Foreground="{DynamicResource Accent}" />
+                                    <Border CornerRadius="13" Background="{DynamicResource SideArt}" />
+                                </Grid>
+                            </Border>
+                            <Border CornerRadius="14" BorderBrush="{DynamicResource Border}" BorderThickness="2" />
+                        </Grid>
 
                         <StackPanel Grid.Column="1" VerticalAlignment="Center" Margin="0,0,16,0">
                             <TextBlock Text="Текущий пресет" Style="{StaticResource Caption}" />
@@ -233,11 +229,25 @@
 
                         <Button Grid.Column="2" x:Name="EditButton" Style="{StaticResource Primary}"
                                 Content="Открыть в редакторе" gui:ButtonGlyph.Lead="&#xE70F;"
-                                Padding="20,11" VerticalAlignment="Center" Click="OnOpenPreset" />
+                                Padding="20,8" VerticalAlignment="Center" Click="OnOpenPreset" />
                     </Grid>
                 </gui:Card>
 
-                <TextBlock x:Name="Status" Style="{StaticResource Caption}" Margin="4,12,0,0" TextWrapping="Wrap" />
+                <!-- Пустая строка статуса схлопывается, чтобы не держать пустой зазор. -->
+                <TextBlock x:Name="Status" Margin="4,12,0,0" TextWrapping="Wrap">
+                    <TextBlock.Style>
+                        <Style TargetType="TextBlock" BasedOn="{StaticResource Caption}">
+                            <Style.Triggers>
+                                <Trigger Property="Text" Value="">
+                                    <Setter Property="Visibility" Value="Collapsed" />
+                                </Trigger>
+                                <Trigger Property="Text" Value="{x:Null}">
+                                    <Setter Property="Visibility" Value="Collapsed" />
+                                </Trigger>
+                            </Style.Triggers>
+                        </Style>
+                    </TextBlock.Style>
+                </TextBlock>
 
                 <!--
                     Параметры поверх пресета — две плитки рядом, на узком
@@ -423,9 +433,9 @@
                             </StackPanel>
 
                             <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center">
-                                <Button x:Name="YoutubeOff" Style="{StaticResource Ghost}" Padding="14,9"
+                                <Button x:Name="YoutubeOff" Style="{StaticResource Ghost}" Padding="14,8"
                                         Margin="0,0,8,0" Content="Снять" Click="OnYoutubeOff" Visibility="Collapsed" />
-                                <Button x:Name="YoutubeStart" Style="{StaticResource Primary}" Padding="18,9"
+                                <Button x:Name="YoutubeStart" Style="{StaticResource Ghost}" Padding="16,8"
                                         Content="Настроить" Click="OnYoutubeTune" />
                             </StackPanel>
                         </Grid>
@@ -456,9 +466,9 @@
                             </StackPanel>
 
                             <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center">
-                                <Button x:Name="DiscordOff" Style="{StaticResource Ghost}" Padding="14,9"
+                                <Button x:Name="DiscordOff" Style="{StaticResource Ghost}" Padding="14,8"
                                         Margin="0,0,8,0" Content="Снять" Click="OnDiscordOff" Visibility="Collapsed" />
-                                <Button x:Name="DiscordStart" Style="{StaticResource Primary}" Padding="18,9"
+                                <Button x:Name="DiscordStart" Style="{StaticResource Ghost}" Padding="16,8"
                                         Content="Настроить" Click="OnDiscordTune" />
                             </StackPanel>
                         </Grid>
@@ -472,39 +482,54 @@
                     Строки собирает код (ShowFakes) — у каждой свой список
                     подходящих образцов.
                 -->
-                <Button Style="{StaticResource Choice}" Margin="0,12,0,0" Padding="16,14" Click="OnFakesToggle">
-                    <Grid>
-                        <Grid.ColumnDefinitions>
-                            <ColumnDefinition Width="Auto" />
-                            <ColumnDefinition Width="*" />
-                            <ColumnDefinition Width="Auto" />
-                        </Grid.ColumnDefinitions>
+                <gui:Card Style="{StaticResource Card}" Margin="0,12,0,0" Padding="0">
+                    <Button Click="OnFakesToggle" Cursor="Hand" Focusable="False" HorizontalContentAlignment="Stretch">
+                        <Button.Template>
+                            <ControlTemplate TargetType="Button">
+                                <Border x:Name="Head" Background="Transparent" CornerRadius="12" Padding="16,12">
+                                    <ContentPresenter />
+                                </Border>
+                                <ControlTemplate.Triggers>
+                                    <Trigger Property="IsMouseOver" Value="True">
+                                        <Setter TargetName="Head" Property="Background" Value="{DynamicResource Raised}" />
+                                    </Trigger>
+                                </ControlTemplate.Triggers>
+                            </ControlTemplate>
+                        </Button.Template>
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="Auto" />
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
 
-                        <Border Grid.Column="0" Style="{StaticResource IconTile}" Margin="0,0,14,0"
-                                VerticalAlignment="Center">
-                            <TextBlock Style="{StaticResource TileGlyph}" Text="&#xE8AB;"
-                                       Foreground="{DynamicResource Accent}" />
-                        </Border>
+                            <Border Grid.Column="0" Style="{StaticResource IconTile}" Margin="0,0,14,0"
+                                    VerticalAlignment="Center">
+                                <TextBlock Style="{StaticResource TileGlyph}" Text="&#xE8AB;"
+                                           Foreground="{DynamicResource Accent}" />
+                            </Border>
 
-                        <StackPanel Grid.Column="1" VerticalAlignment="Center" Margin="0,0,14,0">
-                            <StackPanel Orientation="Horizontal">
-                                <TextBlock Text="Подделки секций" FontWeight="SemiBold" VerticalAlignment="Center" />
-                                <ContentControl Style="{StaticResource Info}" Margin="2,0,0,0"
-                                                Content="Пакет, который десинк шлёт перед настоящим, чтобы фильтр провайдера принял соединение за другое. Сервис работает плохо — попробуйте другую: например, для голоса Discord stun2 или ACTIVE_DISCORD_UDP вместо quic_google.&#x0a;&#x0a;Файл пресета не меняется; выбор действует со следующего запуска движков." />
+                            <StackPanel Grid.Column="1" VerticalAlignment="Center" Margin="0,0,14,0">
+                                <StackPanel Orientation="Horizontal">
+                                    <TextBlock Text="Подделки секций" FontWeight="SemiBold" VerticalAlignment="Center" />
+                                    <ContentControl Style="{StaticResource Info}" Margin="2,0,0,0"
+                                                    Content="Пакет, который десинк шлёт перед настоящим, чтобы фильтр провайдера принял соединение за другое. Сервис работает плохо — попробуйте другую: например, для голоса Discord stun2 или ACTIVE_DISCORD_UDP вместо quic_google.&#x0a;&#x0a;Файл пресета не меняется; выбор действует со следующего запуска движков." />
+                                </StackPanel>
+                                <TextBlock x:Name="FakesNote" Style="{StaticResource Caption}"
+                                           Margin="0,4,0,0" TextWrapping="Wrap" />
                             </StackPanel>
-                            <TextBlock x:Name="FakesNote" Style="{StaticResource Caption}"
-                                       Margin="0,4,0,0" TextWrapping="Wrap" />
-                        </StackPanel>
 
-                        <Path x:Name="FakesChevron" Grid.Column="2"
-                              Style="{StaticResource Chevron}" Margin="0,0,8,0" />
-                    </Grid>
-                </Button>
+                            <Path x:Name="FakesChevron" Grid.Column="2"
+                                  Style="{StaticResource Chevron}" Margin="0,0,8,0" />
+                        </Grid>
+                    </Button>
+                </gui:Card>
 
                 <gui:Card x:Name="FakesCard" Style="{StaticResource Card}" Margin="0,10,0,0"
                           Padding="16,14,16,16" Visibility="Collapsed">
                     <StackPanel>
                         <TextBox x:Name="FakesSearch" TextChanged="OnFakesSearch"
+                                 gui:Hint.Search="True" gui:Hint.Clearable="True"
                                  gui:Hint.Text="Поиск секции или подделки…" />
                         <TextBlock x:Name="FakesNothing" Style="{StaticResource Caption}" Margin="2,10,0,0"
                                    Text="Ничего не нашлось." Visibility="Collapsed" />
@@ -517,55 +542,51 @@
                 <!--
                     Каталог стоит здесь, а не в конце вкладки, потому что
                     отвечает на вопрос о выбранном пресете: что он умеет.
-                    Уехав под списки пресетов, он читался бы как перечень
-                    сам по себе, ни к чему не относящийся.
-
-                    Свёрнут по умолчанию, и это решение владельца от 20.09.
-                    Рецептов одиннадцать, каждый с объяснением и набором
-                    шагов; развёрнутый каталог отодвигает списки пресетов
-                    за нижний край, а читают его редко — когда впервые
-                    разбираются, чем вообще чинят имена.
+                    Свёрнут по умолчанию (решение владельца 20.09).
                 -->
-                <Button Style="{StaticResource Choice}" Margin="0,12,0,0" Padding="16,14" Click="OnCatalogToggle">
-                    <Grid>
-                        <Grid.ColumnDefinitions>
-                            <ColumnDefinition Width="Auto" />
-                            <ColumnDefinition Width="*" />
-                            <ColumnDefinition Width="Auto" />
-                        </Grid.ColumnDefinitions>
+                <gui:Card Style="{StaticResource Card}" Margin="0,12,0,0" Padding="0">
+                    <Button Click="OnCatalogToggle" Cursor="Hand" Focusable="False" HorizontalContentAlignment="Stretch">
+                        <Button.Template>
+                            <ControlTemplate TargetType="Button">
+                                <Border x:Name="Head" Background="Transparent" CornerRadius="12" Padding="16,12">
+                                    <ContentPresenter />
+                                </Border>
+                                <ControlTemplate.Triggers>
+                                    <Trigger Property="IsMouseOver" Value="True">
+                                        <Setter TargetName="Head" Property="Background" Value="{DynamicResource Raised}" />
+                                    </Trigger>
+                                </ControlTemplate.Triggers>
+                            </ControlTemplate>
+                        </Button.Template>
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="Auto" />
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
 
-                        <Border Grid.Column="0" Style="{StaticResource IconTile}" Margin="0,0,14,0"
-                                VerticalAlignment="Center">
-                            <TextBlock Style="{StaticResource TileGlyph}" Text="&#xE81E;"
-                                       Foreground="{DynamicResource Accent}" />
-                        </Border>
+                            <Border Grid.Column="0" Style="{StaticResource IconTile}" Margin="0,0,14,0"
+                                    VerticalAlignment="Center">
+                                <TextBlock Style="{StaticResource TileGlyph}" Text="&#xE81E;"
+                                           Foreground="{DynamicResource Accent}" />
+                            </Border>
 
-                        <StackPanel Grid.Column="1" VerticalAlignment="Center" Margin="0,0,14,0">
-                            <StackPanel Orientation="Horizontal">
-                                <TextBlock Text="Каталог рецептов" FontWeight="SemiBold" VerticalAlignment="Center" />
-                                <ContentControl Style="{StaticResource Info}" Margin="2,0,0,0"
-                                                Content="Что бывает и что из этого потянет выбранный пресет. Рецепт выбирается для отдельного имени — в «Маршрутах»." />
+                            <StackPanel Grid.Column="1" VerticalAlignment="Center" Margin="0,0,14,0">
+                                <StackPanel Orientation="Horizontal">
+                                    <TextBlock Text="Каталог рецептов" FontWeight="SemiBold" VerticalAlignment="Center" />
+                                    <ContentControl Style="{StaticResource Info}" Margin="2,0,0,0"
+                                                    Content="Что бывает и что из этого потянет выбранный пресет. Рецепт выбирается для отдельного имени — в «Маршрутах»." />
+                                </StackPanel>
+
+                                <TextBlock x:Name="CatalogNote" Style="{StaticResource Caption}"
+                                           Margin="0,4,0,0" TextWrapping="Wrap" />
                             </StackPanel>
 
-                            <!--
-                                Счёт годных виден и в свёрнутом виде: иначе
-                                сворачивание прятало бы ровно тот ответ,
-                                ради которого сюда заходят второй раз, —
-                                сколько из каталога потянет этот пресет.
-                            -->
-                            <TextBlock x:Name="CatalogNote" Style="{StaticResource Caption}"
-                                       Margin="0,4,0,0" TextWrapping="Wrap" />
-                        </StackPanel>
-
-                        <!--
-                            Та же фигура, что у папок в маршрутах и хостах:
-                            один жест «свернуть/развернуть» — один рисунок
-                            на весь экран. Справа, как в макете: слева плитка.
-                        -->
-                        <Path x:Name="CatalogChevron" Grid.Column="2"
-                              Style="{StaticResource Chevron}" Margin="0,0,8,0" />
-                    </Grid>
-                </Button>
+                            <Path x:Name="CatalogChevron" Grid.Column="2"
+                                  Style="{StaticResource Chevron}" Margin="0,0,8,0" />
+                        </Grid>
+                    </Button>
+                </gui:Card>
 
                 <ItemsControl x:Name="Catalog" ItemTemplate="{StaticResource RecipeItem}"
                               Visibility="Collapsed" Margin="0,10,0,0" />
@@ -591,20 +612,17 @@
                         <TextBlock Text="Пресеты NetZapret" FontWeight="SemiBold" FontSize="18" VerticalAlignment="Center" />
                         <ContentControl Style="{StaticResource Info}" Margin="2,0,0,0"
                                         Content="Ведём мы: собраны по замерам и правятся вместе с программой. Новые — сверху." />
+                        <Border x:Name="PresetsCountBadge" CornerRadius="10" Padding="10,2" Margin="10,0,0,0"
+                                VerticalAlignment="Center" Background="{DynamicResource Raised}"
+                                BorderBrush="{DynamicResource Border}" BorderThickness="1.5" Visibility="Collapsed">
+                            <TextBlock x:Name="PresetsCountText" FontSize="12" Foreground="{DynamicResource Muted}" />
+                        </Border>
                     </StackPanel>
 
-                    <!--
-                        Значок поверх поля, а не в шаблоне: шаблон общий.
-                        Отступ поля слева 16 — WPF отдаёт его и рамке,
-                        и прокрутке внутри (см. шаблон TextBox), так что
-                        текст и подсказка встают с ~35, за значком.
-                    -->
-                    <Grid Grid.Column="1" Width="320" VerticalAlignment="Center">
-                        <TextBox x:Name="Search" Padding="16,4,11,4" TextChanged="OnSearch"
-                                 gui:Hint.Text="Поиск пресета…" />
-                        <TextBlock Style="{StaticResource LineGlyph}" Text="&#xE721;" FontSize="13"
-                                   HorizontalAlignment="Left" Margin="13,0,0,0" IsHitTestVisible="False" />
-                    </Grid>
+                    <TextBox x:Name="Search" Grid.Column="1" Width="320" VerticalAlignment="Center"
+                             TextChanged="OnSearch"
+                             gui:Hint.Search="True" gui:Hint.Clearable="True"
+                             gui:Hint.Text="Поиск пресета…" />
                 </Grid>
 
                 <ItemsControl x:Name="Own" ItemTemplate="{StaticResource PresetItem}" />
@@ -621,7 +639,6 @@
                            TextWrapping="Wrap" Visibility="Collapsed" />
 
             </StackPanel>
-        </Grid>
         </ScrollViewer>
 
         <!--

@@ -56,9 +56,16 @@
                     <ComboBoxItem Content="Обновления" />
                 </ComboBox>
 
-                <Button x:Name="ErrorsButton" Style="{StaticResource Ghost}"
-                        Content="Только ошибки" Click="OnErrors" Margin="0,0,8,4" />
-                <Button Style="{StaticResource Ghost}" Content="Обновить" Click="OnReload" Margin="0,0,0,4" />
+                <Border CornerRadius="11" Padding="3" Margin="0,0,8,4" VerticalAlignment="Center"
+                        Background="{DynamicResource Surface}" BorderBrush="{DynamicResource Border}" BorderThickness="1.5">
+                    <StackPanel Orientation="Horizontal">
+                        <RadioButton x:Name="AllLinesTab" Style="{StaticResource Segment}" GroupName="LogFilter"
+                                     Content="Все" IsChecked="True" Click="OnFilter" />
+                        <RadioButton x:Name="ErrorsOnlyTab" Style="{StaticResource Segment}" GroupName="LogFilter"
+                                     Content="Ошибки" Margin="3,0,0,0" Click="OnFilter" />
+                    </StackPanel>
+                </Border>
+                <Button Style="{StaticResource Ghost}" Content="Обновить" gui:ButtonGlyph.Lead="&#xE72C;" Click="OnReload" Margin="0,0,0,4" />
             </WrapPanel>
         </Grid>
 
@@ -69,6 +76,8 @@
             <TextBox x:Name="Text" Style="{x:Null}"
                      Background="Transparent" BorderThickness="0" Padding="16,12"
                      Foreground="{DynamicResource Text}"
+                     CaretBrush="{DynamicResource Text}"
+                     SelectionBrush="{DynamicResource Accent}"
                      FontFamily="{DynamicResource MonoFont}" FontSize="12"
                      IsReadOnly="True" TextWrapping="NoWrap"
                      VerticalScrollBarVisibility="Auto"

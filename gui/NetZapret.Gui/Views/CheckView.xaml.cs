@@ -99,26 +99,53 @@ public sealed class CheckRow : INotifyPropertyChanged
 
     public required string Status { get; init; }
 
+    /// <summary>Ключи кистей для живого обновления при смене темы.</summary>
+    public string StatusKey { get; init; } = "Faint";
+    public string LatencyKey { get; init; } = "Text";
+    public string RouteKey { get; init; } = "Muted";
+
+    private Brush _statusInk = Brushes.Gray;
+    private Brush _statusWordInk = Brushes.Gray;
+    private Brush _statusTint = Brushes.Transparent;
+    private Brush _latencyInk = Brushes.Gray;
+    private Brush _routeInk = Brushes.Gray;
+
     /// <summary>Цвет точки ступени.</summary>
-    public required Brush StatusInk { get; init; }
+    public required Brush StatusInk { get => _statusInk; init => _statusInk = value; }
 
     /// <summary>Цвет слова: у «доступен» — обычный текст, иначе 98 зелёных строк из 124 — шум.</summary>
-    public required Brush StatusWordInk { get; init; }
+    public required Brush StatusWordInk { get => _statusWordInk; init => _statusWordInk = value; }
 
     /// <summary>Подложка полосы статуса в панели — цвет ступени, прозрачный.</summary>
-    public required Brush StatusTint { get; init; }
+    public required Brush StatusTint { get => _statusTint; init => _statusTint = value; }
 
     public string Headline => Brief is { Length: > 0 } brief && brief != "—" ? $"{Status} · {brief}" : Status;
 
     public required string Latency { get; init; }
 
-    public required Brush LatencyInk { get; init; }
+    public required Brush LatencyInk { get => _latencyInk; init => _latencyInk = value; }
 
     public required string Route { get; init; }
 
     public required string RouteGlyph { get; init; }
 
-    public required Brush RouteInk { get; init; }
+    public required Brush RouteInk { get => _routeInk; init => _routeInk = value; }
+
+    public void RefreshTheme(Func<string, Brush> find, Func<Brush, Brush> tint)
+    {
+        var dot = find(StatusKey);
+        _statusInk = dot;
+        _statusWordInk = Report.Reach == Reach.Open ? find("Text") : dot;
+        _statusTint = tint(dot);
+        _latencyInk = find(LatencyKey);
+        _routeInk = find(RouteKey);
+
+        Changed(nameof(StatusInk));
+        Changed(nameof(StatusWordInk));
+        Changed(nameof(StatusTint));
+        Changed(nameof(LatencyInk));
+        Changed(nameof(RouteInk));
+    }
 
     public required string RouteTip { get; init; }
 
@@ -451,6 +478,7 @@ public partial class CheckView : UserControl
 
         Unloaded += (_, _) =>
         {
+            Themes.Changed -= OnThemeChanged;
             Collected.CollectionChanged -= OnCollected;
 
             // Отвязываем ListCollectionView от статической Collected, чтобы
@@ -470,6 +498,8 @@ public partial class CheckView : UserControl
         Loaded += (_, _) =>
         {
             _shown = this;
+            Themes.Changed -= OnThemeChanged;
+            Themes.Changed += OnThemeChanged;
             Collected.CollectionChanged -= OnCollected;
             Collected.CollectionChanged += OnCollected;
 
@@ -514,6 +544,19 @@ public partial class CheckView : UserControl
                 CheckHost(host);
             }
         };
+    }
+
+    private void OnThemeChanged()
+    {
+        if (!Dispatcher.CheckAccess() || !IsLoaded)
+            return;
+
+        Brush Find(string key) => (Brush)FindResource(key);
+        foreach (var row in Collected)
+            row.RefreshTheme(Find, Tint);
+
+        if (_selected is not null)
+            ShowPanel(_selected);
     }
 
     private void OnCollected(object? sender, System.Collections.Specialized.NotifyCollectionChangedEventArgs e)
@@ -1540,13 +1583,16 @@ public partial class CheckView : UserControl
             Remedy = report.Actionable ? report.Remedy().TrimEnd('.') + "." : string.Empty,
             Actionable = report.Actionable,
             Status = status,
+            StatusKey = ink,
             StatusInk = dot,
             StatusWordInk = report.Reach == Reach.Open ? (Brush)FindResource("Text") : dot,
             StatusTint = Tint(dot),
             Latency = latency is { } t ? Ms(t) : "—",
+            LatencyKey = latency is { TotalSeconds: >= 1 } ? "Warn" : "Text",
             LatencyInk = (Brush)FindResource(latency is { TotalSeconds: >= 1 } ? "Warn" : "Text"),
             Route = route,
             RouteGlyph = glyph,
+            RouteKey = routeInk,
             RouteInk = (Brush)FindResource(routeInk),
             RouteTip = routeTip,
             Network = report.Tunnelled ? "—" : _owners.Of(report.Answered ?? report.Addresses.FirstOrDefault()) ?? "—",
@@ -2463,6 +2509,7 @@ public partial class CheckView : UserControl
         }
 
         CountAll.Text = all.ToString();
+        CountAllUnit.Text = " " + Ru.Plural(all, "имя", "имени", "имён");
         CountOpen.Text = open.ToString();
         CountLimited.Text = limited.ToString();
         CountClosed.Text = closed.ToString();
@@ -2490,18 +2537,18 @@ public partial class CheckView : UserControl
         SummaryHint.Visibility = SummaryHint.Text.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
     }
 
-    /// <summary>Выбранная плитка — обводкой цветом текста.</summary>
+    /// <summary>Выбранная плитка — обводкой Accent (для ограничений/недоступных — своим тоном).</summary>
     private void ShowTiles()
     {
         var current = _filter?.ToString() ?? string.Empty;
 
-        void MarkTile(Button tile) =>
-            tile.SetResourceReference(BorderBrushProperty, (tile.Tag as string) == current ? "Text" : "CardEdge");
+        void MarkTile(Button tile, string activeKey) =>
+            tile.SetResourceReference(BorderBrushProperty, (tile.Tag as string) == current ? activeKey : "CardEdge");
 
-        MarkTile(TileAll);
-        MarkTile(TileOpen);
-        MarkTile(TileLimited);
-        MarkTile(TileClosed);
+        MarkTile(TileAll, "Accent");
+        MarkTile(TileOpen, "Accent");
+        MarkTile(TileLimited, "Warn");
+        MarkTile(TileClosed, "Danger");
     }
 
     private void OnTile(object sender, RoutedEventArgs e)

@@ -150,10 +150,10 @@
                                 <ContentControl Style="{StaticResource Info}" Margin="2,0,0,0" VerticalAlignment="Center"
                                                 Content="Слушает только этот компьютер — 127.0.0.1. Секрет постоянный: Telegram подключается один раз. Применяется при следующем запуске движков. Выключили прокси здесь — выключите и в Telegram («Тип подключения» → «Без прокси»), иначе он не подключится." />
 
-                                <!-- Плашка состояния: цвет и слово — из ShowState. -->
+                                <!-- Плашка состояния: цвет и слово — из ShowState; симметричный отступ. -->
                                 <Grid x:Name="Pill" Margin="12,0,0,0" VerticalAlignment="Center">
-                                    <Border x:Name="PillBack" CornerRadius="13" Opacity="0.14" />
-                                    <Border x:Name="PillFrame" CornerRadius="13" BorderThickness="1.5" Padding="10,4,12,4">
+                                    <Border x:Name="PillBack" CornerRadius="13" Opacity="0.16" />
+                                    <Border x:Name="PillFrame" CornerRadius="13" BorderThickness="1.5" Padding="10,4">
                                         <StackPanel Orientation="Horizontal">
                                             <TextBlock x:Name="PillGlyph" FontFamily="{StaticResource IconFont}" FontSize="13"
                                                        Margin="0,0,7,0" VerticalAlignment="Center" />
@@ -286,10 +286,24 @@
                 </StackPanel>
             </gui:Card>
 
-            <!-- Три плитки: в одну колонку на узком окне (OnPageSize). -->
-            <UniformGrid x:Name="Tiles" Rows="1" Margin="0,14,0,0">
+            <!-- Три плитки равной ширины (5-колоночный Grid вместо UniformGrid); на узком окне в одну колонку (OnPageSize). -->
+            <Grid x:Name="Tiles" Margin="0,14,0,0">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition x:Name="TileGapCol1" Width="14" />
+                    <ColumnDefinition x:Name="TileCol2" Width="*" />
+                    <ColumnDefinition x:Name="TileGapCol2" Width="14" />
+                    <ColumnDefinition x:Name="TileCol3" Width="*" />
+                </Grid.ColumnDefinitions>
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto" />
+                    <RowDefinition x:Name="TileGapRow1" Height="0" />
+                    <RowDefinition Height="Auto" />
+                    <RowDefinition x:Name="TileGapRow2" Height="0" />
+                    <RowDefinition Height="Auto" />
+                </Grid.RowDefinitions>
 
-                <gui:Card x:Name="HealthTile" Style="{StaticResource Card}" Margin="0,0,7,0">
+                <gui:Card x:Name="HealthTile" Grid.Row="0" Grid.Column="0" Style="{StaticResource Card}">
                     <Grid>
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="Auto" />
@@ -315,7 +329,7 @@
                     </Grid>
                 </gui:Card>
 
-                <gui:Card x:Name="AddressTile" Style="{StaticResource Card}" Margin="7,0,7,0">
+                <gui:Card x:Name="AddressTile" Grid.Row="0" Grid.Column="2" Style="{StaticResource Card}">
                     <Grid>
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="Auto" />
@@ -333,7 +347,7 @@
                     </Grid>
                 </gui:Card>
 
-                <gui:Card x:Name="TypeTile" Style="{StaticResource Card}" Margin="7,0,0,0">
+                <gui:Card x:Name="TypeTile" Grid.Row="0" Grid.Column="4" Style="{StaticResource Card}">
                     <Grid>
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="Auto" />
@@ -350,7 +364,7 @@
                         </StackPanel>
                     </Grid>
                 </gui:Card>
-            </UniformGrid>
+            </Grid>
 
             <!-- Подключение в один клик (ручная настройка и реквизиты — сворачиваемой карточкой ниже). -->
             <gui:Card x:Name="ConnectCard" Style="{StaticResource Card}" Margin="0,14,0,0" Padding="20,16">
@@ -361,10 +375,10 @@
                                         Content="Telegram спросит, подключиться ли. Не открылось — скопируйте ссылку, отправьте её себе в «Избранное» и нажмите там." />
                     </StackPanel>
 
-                    <WrapPanel Margin="0,14,0,0">
+                    <WrapPanel Margin="0,14,0,-6">
                         <!-- Самолётик Telegram, а не знак шрифта «отправить»: кнопка ведёт в Telegram. -->
                         <Button x:Name="ConnectButton" Style="{StaticResource Primary}" Click="OnConnect"
-                                Padding="20,10" Margin="0,0,10,0">
+                                Padding="20,8" Margin="0,0,10,6">
                             <StackPanel Orientation="Horizontal">
                                 <Path Data="{StaticResource TelegramPlane}" Stretch="Uniform" Width="16" Height="14"
                                       Margin="0,1,9,0" VerticalAlignment="Center"
@@ -376,7 +390,7 @@
                             </StackPanel>
                         </Button>
                         <Button x:Name="CopyButton" Style="{StaticResource Ghost}" Click="OnCopy"
-                                Content="Скопировать ссылку" gui:ButtonGlyph.Lead="&#xE8C8;" Padding="18,10" />
+                                Content="Скопировать ссылку" gui:ButtonGlyph.Lead="&#xE8C8;" Padding="18,8" Margin="0,0,0,6" />
                     </WrapPanel>
                 </StackPanel>
             </gui:Card>
@@ -420,8 +434,21 @@
                                 <ContentControl Style="{StaticResource Info}" Margin="2,0,0,0"
                                                 Content="Перед каждым запуском прокси проверяет прямой путь к DC2 и DC4 и домены Cloudflare и ставит живые первыми: живые меняются за минуты." />
                             </StackPanel>
-                            <TextBlock x:Name="TuneState" Style="{StaticResource Caption}" Margin="0,6,0,0" TextWrapping="Wrap" />
-                            <Button x:Name="TuneButton" Style="{StaticResource Ghost}" Padding="14,7" Margin="0,8,0,0"
+                            <TextBlock x:Name="TuneState" Margin="0,6,0,0" TextWrapping="Wrap">
+                                <TextBlock.Style>
+                                    <Style TargetType="TextBlock" BasedOn="{StaticResource Caption}">
+                                        <Style.Triggers>
+                                            <Trigger Property="Text" Value="">
+                                                <Setter Property="Visibility" Value="Collapsed" />
+                                            </Trigger>
+                                            <Trigger Property="Text" Value="{x:Null}">
+                                                <Setter Property="Visibility" Value="Collapsed" />
+                                            </Trigger>
+                                        </Style.Triggers>
+                                    </Style>
+                                </TextBlock.Style>
+                            </TextBlock>
+                            <Button x:Name="TuneButton" Style="{StaticResource Ghost}" Padding="14,8" Margin="0,8,0,0"
                                     HorizontalAlignment="Left" Content="Проверить сейчас" Click="OnTuneNow" />
                         </StackPanel>
 
@@ -544,6 +571,7 @@
                                                 Content="Общие домены Cloudflare упираются в лимит — отсюда 503 и медиа через раз. Свой воркер бесплатный: создайте по инструкции «Как создать» и впишите домен вида имя.workers.dev. Несколько — через запятую." />
                             </StackPanel>
                             <TextBox x:Name="WorkerDomains" Margin="0,8,0,0" VerticalContentAlignment="Center"
+                                     gui:Hint.Clearable="True"
                                      gui:Hint.Text="random-1234.user.workers.dev"
                                      LostFocus="OnWorkerDomains" KeyDown="OnWorkerDomainsKey" />
                         </StackPanel>
@@ -665,7 +693,20 @@
                 </StackPanel>
             </gui:Card>
 
-            <TextBlock x:Name="Status" Style="{StaticResource Caption}" Margin="4,14,0,0" TextWrapping="Wrap" />
+            <TextBlock x:Name="Status" Margin="4,14,0,0" TextWrapping="Wrap">
+                <TextBlock.Style>
+                    <Style TargetType="TextBlock" BasedOn="{StaticResource Caption}">
+                        <Style.Triggers>
+                            <Trigger Property="Text" Value="">
+                                <Setter Property="Visibility" Value="Collapsed" />
+                            </Trigger>
+                            <Trigger Property="Text" Value="{x:Null}">
+                                <Setter Property="Visibility" Value="Collapsed" />
+                            </Trigger>
+                        </Style.Triggers>
+                    </Style>
+                </TextBlock.Style>
+            </TextBlock>
         </StackPanel>
     </ScrollViewer>
 </UserControl>

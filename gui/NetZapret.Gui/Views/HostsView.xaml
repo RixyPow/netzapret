@@ -29,36 +29,6 @@
             <Setter Property="TextTrimming" Value="CharacterEllipsis" />
         </Style>
 
-        <!-- Флажок выбора строки: своего стиля у программы не было, флажков нигде нет. -->
-        <Style x:Key="Tick" TargetType="CheckBox">
-            <Setter Property="Cursor" Value="Hand" />
-            <Setter Property="Focusable" Value="False" />
-            <Setter Property="VerticalAlignment" Value="Center" />
-            <Setter Property="Template">
-                <Setter.Value>
-                    <ControlTemplate TargetType="CheckBox">
-                        <Border x:Name="Box" Width="18" Height="18" CornerRadius="4"
-                                Background="Transparent" BorderThickness="1.5"
-                                BorderBrush="{DynamicResource Border}">
-                            <TextBlock x:Name="Mark" Text="&#xE73E;" FontFamily="{DynamicResource IconFont}"
-                                       FontSize="11" Foreground="White" Visibility="Collapsed"
-                                       HorizontalAlignment="Center" VerticalAlignment="Center" />
-                        </Border>
-                        <ControlTemplate.Triggers>
-                            <Trigger Property="IsChecked" Value="True">
-                                <Setter TargetName="Box" Property="Background" Value="{DynamicResource Accent}" />
-                                <Setter TargetName="Box" Property="BorderBrush" Value="{DynamicResource Accent}" />
-                                <Setter TargetName="Mark" Property="Visibility" Value="Visible" />
-                            </Trigger>
-                            <Trigger Property="IsMouseOver" Value="True">
-                                <Setter TargetName="Box" Property="BorderBrush" Value="{DynamicResource Muted}" />
-                            </Trigger>
-                        </ControlTemplate.Triggers>
-                    </ControlTemplate>
-                </Setter.Value>
-            </Setter>
-        </Style>
-
         <!-- Кружок живости: полый — не проверен или выключен, залитый — ответ проверки. -->
         <Style x:Key="HealthDot" TargetType="Ellipse">
             <Setter Property="Width" Value="9" />
@@ -271,30 +241,32 @@
                             <RowDefinition Height="*" />
                         </Grid.RowDefinitions>
 
-                        <Grid Margin="16,10,22,8">
-                            <Grid.ColumnDefinitions>
-                                <ColumnDefinition Width="30" />
-                                <ColumnDefinition Width="20" />
-                                <ColumnDefinition Width="3*" />
-                                <ColumnDefinition Width="1.4*" />
-                                <ColumnDefinition Width="1.2*" />
-                                <ColumnDefinition Width="1.2*" />
-                                <ColumnDefinition Width="58" />
-                                <ColumnDefinition Width="32" />
-                            </Grid.ColumnDefinitions>
+                        <Border Grid.Row="0" BorderThickness="0,0,0,1" BorderBrush="{DynamicResource Border}" Padding="16,10,22,8">
+                            <Grid>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="30" />
+                                    <ColumnDefinition Width="20" />
+                                    <ColumnDefinition Width="3*" />
+                                    <ColumnDefinition Width="1.4*" />
+                                    <ColumnDefinition Width="1.2*" />
+                                    <ColumnDefinition Width="1.2*" />
+                                    <ColumnDefinition Width="58" />
+                                    <ColumnDefinition Width="32" />
+                                </Grid.ColumnDefinitions>
 
-                            <CheckBox x:Name="AllBox" Style="{StaticResource Tick}" Click="OnSelectAll"
-                                      ToolTip="Выбрать всё, что показано сейчас" />
-                            <TextBlock Grid.Column="2" Text="ИМЯ" Style="{StaticResource Caption}" />
-                            <TextBlock Grid.Column="3" Text="АДРЕС" Style="{StaticResource Caption}" />
-                            <TextBlock Grid.Column="4" Text="ИСТОЧНИК" Style="{StaticResource Caption}" />
-                            <StackPanel Grid.Column="5" Orientation="Horizontal">
-                                <TextBlock Text="ВИД" Style="{StaticResource Caption}" VerticalAlignment="Center" />
-                                <ContentControl Style="{StaticResource Info}" Margin="2,0,0,0"
-                                                Content="Посредник — чужой узел, через который ходит имя (XBOX DNS, Comss, GeoHide): щит десинка пропускает его без обработки.&#x0a;&#x0a;Адрес сервиса — сам сервис, пин только выбирает незакрытый адрес: щит такое имя не берёт, и его обрабатывает рецепт.&#x0a;&#x0a;Заглушка — петля или нули, имя закрыто намеренно." />
-                            </StackPanel>
-                            <TextBlock Grid.Column="6" Text="ВКЛ." Style="{StaticResource Caption}" />
-                        </Grid>
+                                <CheckBox x:Name="AllBox" Focusable="False" VerticalAlignment="Center" Click="OnSelectAll"
+                                          ToolTip="Выбрать всё, что показано сейчас" />
+                                <TextBlock Grid.Column="2" Text="ИМЯ" Style="{StaticResource Caption}" VerticalAlignment="Center" />
+                                <TextBlock Grid.Column="3" Text="АДРЕС" Style="{StaticResource Caption}" VerticalAlignment="Center" />
+                                <TextBlock Grid.Column="4" Text="ИСТОЧНИК" Style="{StaticResource Caption}" VerticalAlignment="Center" />
+                                <StackPanel Grid.Column="5" Orientation="Horizontal" VerticalAlignment="Center">
+                                    <TextBlock Text="ВИД" Style="{StaticResource Caption}" VerticalAlignment="Center" />
+                                    <ContentControl Style="{StaticResource Info}" Margin="2,0,0,0" VerticalAlignment="Center"
+                                                    Content="Посредник — чужой узел, через который ходит имя (XBOX DNS, Comss, GeoHide): щит десинка пропускает его без обработки.&#x0a;&#x0a;Адрес сервиса — сам сервис, пин только выбирает незакрытый адрес: щит такое имя не берёт, и его обрабатывает рецепт.&#x0a;&#x0a;Заглушка — петля или нули, имя закрыто намеренно." />
+                                </StackPanel>
+                                <TextBlock Grid.Column="6" Text="ВКЛ." Style="{StaticResource Caption}" VerticalAlignment="Center" />
+                            </Grid>
+                        </Border>
 
                         <ItemsControl x:Name="Rows" Grid.Row="1"
                                       VirtualizingPanel.IsVirtualizing="True"
@@ -329,7 +301,8 @@
                                                 <ColumnDefinition Width="32" />
                                             </Grid.ColumnDefinitions>
 
-                                            <CheckBox Style="{StaticResource Tick}" IsChecked="{Binding Selected, Mode=TwoWay}"
+                                            <CheckBox Focusable="False" VerticalAlignment="Center"
+                                                      IsChecked="{Binding Selected, Mode=TwoWay}"
                                                       Click="OnRowTick" />
 
                                             <Ellipse Grid.Column="1" Style="{StaticResource HealthDot}" ToolTip="{Binding StateHint}" />
@@ -390,8 +363,8 @@
                                                           Click="OnToggle" HorizontalAlignment="Left"
                                                           ToolTip="Выключенная запись остаётся в файле под решёткой и возвращается этим же выключателем" />
 
-                                            <Button Grid.Column="7" Style="{StaticResource Ghost}" Content="⋮"
-                                                    Padding="0,2" MinWidth="28" HorizontalAlignment="Right"
+                                            <Button Grid.Column="7" Style="{StaticResource IconGhost}" Content="&#xE712;"
+                                                    HorizontalAlignment="Right"
                                                     VerticalAlignment="Center" Click="OnRowMenu"
                                                     ToolTip="Что сделать с этой записью" />
                                         </Grid>
@@ -435,16 +408,21 @@
                         <StackPanel>
                             <TextBlock Text="Добавить запись" FontWeight="SemiBold" FontSize="15" />
 
-                            <UniformGrid Rows="1" Margin="0,12,0,0">
-                                <Button x:Name="OneTab" Content="Одна запись" Click="OnOneTab" Margin="0,0,4,0" Padding="12,11" />
-                                <Button x:Name="ListTab" Content="Список" Click="OnListTab" Margin="4,0,0,0" Padding="12,11" />
-                            </UniformGrid>
+                            <Border Margin="0,12,0,0" CornerRadius="11" Padding="3"
+                                    Background="{DynamicResource Raised}" BorderBrush="{DynamicResource Border}" BorderThickness="1.5">
+                                <UniformGrid Rows="1">
+                                    <RadioButton x:Name="OneTab" Style="{StaticResource Segment}" GroupName="HostsAddMode"
+                                                 Content="Одна запись" IsChecked="True" Click="OnOneTab" />
+                                    <RadioButton x:Name="ListTab" Style="{StaticResource Segment}" GroupName="HostsAddMode"
+                                                 Content="Список" Click="OnListTab" Margin="3,0,0,0" />
+                                </UniformGrid>
+                            </Border>
 
                             <StackPanel x:Name="OnePanel" Margin="0,12,0,0">
                                 <TextBlock Text="Имя" Style="{StaticResource Caption}" Margin="2,0,0,4" />
-                                <TextBox x:Name="NewName" KeyDown="OnNewKey" gui:Hint.Text="example.com" />
+                                <TextBox x:Name="NewName" KeyDown="OnNewKey" gui:Hint.Clearable="True" gui:Hint.Text="example.com" />
                                 <TextBlock Text="Адрес" Style="{StaticResource Caption}" Margin="2,10,0,4" />
-                                <TextBox x:Name="NewAddress" KeyDown="OnNewKey" gui:Hint.Text="93.184.216.34" />
+                                <TextBox x:Name="NewAddress" KeyDown="OnNewKey" gui:Hint.Clearable="True" gui:Hint.Text="93.184.216.34" />
                             </StackPanel>
 
                             <StackPanel x:Name="ListPanel" Margin="0,12,0,0" Visibility="Collapsed">
@@ -471,7 +449,7 @@
                                 <ToggleButton x:Name="NewService" Grid.Column="1" Style="{StaticResource Switch}" Margin="10,0,0,0" VerticalAlignment="Center" />
                             </Grid>
 
-                            <Button x:Name="AddButton" Style="{StaticResource Primary}" Content="Добавить запись"
+                            <Button x:Name="AddButton" Style="{StaticResource Ghost}" Content="Добавить запись"
                                     Click="OnAddPin" Margin="0,14,0,0" HorizontalAlignment="Stretch"
                                     gui:ButtonGlyph.Lead="&#xE710;" />
                         </StackPanel>

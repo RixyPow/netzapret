@@ -88,7 +88,7 @@
             </Setter>
         </Style>
 
-        <!-- «+ Добавить маршрут в эту папку»: пунктирная рамка, как в макете. -->
+        <!-- «+ Добавить маршрут в эту папку»: пунктирная рамка 1,5, цвет текста наследуется при наведении. -->
         <Style x:Key="DashedAdd" TargetType="Button">
             <Setter Property="Cursor" Value="Hand" />
             <Setter Property="Foreground" Value="{DynamicResource Muted}" />
@@ -98,9 +98,10 @@
                 <Setter.Value>
                     <ControlTemplate TargetType="Button">
                         <Grid MinHeight="38">
-                            <Rectangle x:Name="Frame" RadiusX="10" RadiusY="10" StrokeThickness="1.2"
+                            <Rectangle x:Name="Frame" RadiusX="10" RadiusY="10" StrokeThickness="1.5"
                                        StrokeDashArray="4 3" Stroke="{DynamicResource Border}" Fill="Transparent" />
-                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" />
+                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"
+                                              TextElement.Foreground="{TemplateBinding Foreground}" />
                         </Grid>
                         <ControlTemplate.Triggers>
                             <Trigger Property="IsMouseOver" Value="True">
@@ -258,7 +259,7 @@
 
                         <TextBlock x:Name="AddOfferText" VerticalAlignment="Center" TextWrapping="Wrap" />
 
-                        <Button Grid.Column="1" Style="{StaticResource Primary}" Margin="12,0,0,0"
+                        <Button Grid.Column="1" Style="{StaticResource Ghost}" Margin="12,0,0,0"
                                 Content="Добавить" Click="OnAddOwn" />
                     </Grid>
                 </gui:Card>
@@ -362,7 +363,7 @@
                                         Выбор пути — кнопкой с меню, а не списком
                                         выбора: карточки не виртуализированы (OnRouteMenu).
                                     -->
-                                    <Button Style="{StaticResource RowGhost}" Padding="12,6" MinWidth="122"
+                                    <Button Style="{StaticResource RowGhost}" Padding="12,7" MinWidth="122" Height="34"
                                             Click="OnRouteMenu" IsEnabled="{Binding CanRoute, Mode=OneTime}"
                                             HorizontalContentAlignment="Stretch">
                                         <Grid>
@@ -371,19 +372,21 @@
                                                 <ColumnDefinition Width="Auto" />
                                             </Grid.ColumnDefinitions>
                                             <TextBlock Text="{Binding RouteLabel}" VerticalAlignment="Center" />
-                                            <TextBlock Grid.Column="1" FontFamily="{StaticResource IconFont}" Text="&#xE70D;"
-                                                       FontSize="10" Margin="10,1,0,0" VerticalAlignment="Center" />
+                                            <Path Grid.Column="1" Style="{StaticResource Chevron}" Margin="10,0,0,0">
+                                                <Path.RenderTransform>
+                                                    <RotateTransform Angle="90" />
+                                                </Path.RenderTransform>
+                                            </Path>
                                         </Grid>
                                     </Button>
 
                                     <!--
                                         Список — квадратной кнопкой, как пин (владелец 13.10):
-                                        открывает файл в Блокноте (с 26.09 — ссылкой «список»
-                                        во второй строке). Скрытая, а не убранная: иначе
+                                        открывает файл в Блокноте. Скрытая, а не убранная: иначе
                                         у строк без списка кнопка «⋯» уезжала бы влево.
                                     -->
                                     <Button Style="{StaticResource RowGhost}"
-                                            Padding="8,7" Margin="6,0,0,0"
+                                            Padding="8,0" Width="34" Height="34" Margin="6,0,0,0"
                                             Click="OnOpenList"
                                             Visibility="{Binding ListShown, Mode=OneTime}"
                                             ToolTip="{Binding ListHint, Mode=OneTime}">
@@ -394,7 +397,7 @@
                                     </Button>
 
                                     <!-- Папки и «убрать» у своего — в «⋯» (OnRouteMore). -->
-                                    <Button Style="{StaticResource RowGhost}" Padding="9,8" MinWidth="36" Margin="6,0,0,0"
+                                    <Button Style="{StaticResource RowGhost}" Padding="0" Width="34" Height="34" Margin="6,0,0,0"
                                             Tag="{Binding Key, Mode=OneTime}" Click="OnRouteMore"
                                             Visibility="{Binding MoreShown, Mode=OneTime}"
                                             ToolTip="В новую папку, вынуть из папки, вернуть на место; у своего — убрать">
@@ -478,8 +481,10 @@
                                         Click="OnAddIntoFolder" Visibility="{Binding AddShown}">
                                     <StackPanel Orientation="Horizontal">
                                         <TextBlock FontFamily="{StaticResource IconFont}" Text="&#xE710;" FontSize="12"
+                                                   Foreground="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"
                                                    VerticalAlignment="Center" Margin="0,0,8,0" />
-                                        <TextBlock Text="Добавить маршрут в эту папку" VerticalAlignment="Center" />
+                                        <TextBlock Text="Добавить маршрут в эту папку" VerticalAlignment="Center"
+                                                   Foreground="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" />
                                     </StackPanel>
                                 </Button>
                             </StackPanel>
@@ -591,9 +596,8 @@
             -->
             <StackPanel Grid.Row="2">
                 <!-- Перекрытия порядка правил (RouteShadowing) — показывается только при наличии конфликтов. -->
-                <Border x:Name="ShadowBar" Visibility="Collapsed" Margin="0,10,0,0"
-                        Background="{DynamicResource Raised}" BorderBrush="{DynamicResource Warn}"
-                        BorderThickness="1.5" CornerRadius="10" Padding="12,9">
+                <gui:Card x:Name="ShadowBar" Style="{StaticResource Card}" Visibility="Collapsed" Margin="0,10,0,0"
+                          BorderBrush="{DynamicResource Warn}" CornerRadius="10" Padding="14,10">
                     <Grid>
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="Auto" />
@@ -610,29 +614,29 @@
                                    VerticalAlignment="Center" Margin="0,0,12,0" />
 
                         <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center">
-                            <Button Style="{StaticResource Ghost}" Content="Порядок…" Padding="10,6" Margin="0,0,8,0"
+                            <Button Style="{StaticResource Ghost}" Content="Порядок…" Padding="12,8" Margin="0,0,8,0"
                                     Click="OnOpenOrderFromBanner" />
-                            <Button x:Name="AutoFixShadowButton" Style="{StaticResource Primary}"
-                                    Content="Автопочинка" Padding="12,6"
+                            <Button x:Name="AutoFixShadowButton" Style="{StaticResource Ghost}"
+                                    Content="Автопочинка" Padding="12,8"
                                     Click="OnAutoFixShadowOrder" />
                         </StackPanel>
                     </Grid>
-                </Border>
+                </gui:Card>
 
-                <ScrollViewer x:Name="ClashesBox" MaxHeight="160" Margin="0,10,0,0"
-                              VerticalScrollBarVisibility="Auto" Visibility="Collapsed">
+                <ScrollViewer x:Name="ClashesBox" Style="{StaticResource PageScroll}" MaxHeight="160" Margin="0,10,0,0"
+                              Visibility="Collapsed">
                     <ItemsControl x:Name="Clashes">
                         <ItemsControl.ItemTemplate>
                             <DataTemplate>
-                                <Border Background="{DynamicResource Raised}" CornerRadius="6"
-                                        Padding="10,8" Margin="0,0,0,6">
+                                <gui:Card Style="{StaticResource Card}" BorderBrush="{DynamicResource Warn}"
+                                          CornerRadius="10" Padding="12,8" Margin="0,0,0,6">
                                     <StackPanel>
                                         <TextBlock Text="{Binding Name, Mode=OneTime}" FontWeight="SemiBold"
                                                    Foreground="{DynamicResource Warn}" />
                                         <TextBlock Text="{Binding Outcome, Mode=OneTime}" Style="{StaticResource Caption}"
                                                    Margin="0,4,0,0" TextWrapping="Wrap" />
                                     </StackPanel>
-                                </Border>
+                                </gui:Card>
                             </DataTemplate>
                         </ItemsControl.ItemTemplate>
                     </ItemsControl>

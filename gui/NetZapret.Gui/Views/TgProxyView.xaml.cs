@@ -195,7 +195,7 @@ public partial class TgProxyView : UserControl, IConfigRefreshable
 
         if (!File.Exists(TgWsProxy.Executable()))
         {
-            return new Look(Tone.Bad, "Нет файла", $"Прокси нет в поставке: {TgWsProxy.Executable()}.",
+            return new Look(Tone.Bad, "Нет файла", string.Empty,
                 "Нет файла прокси", "Его нет в папке программы — переустановите её.");
         }
 
@@ -259,11 +259,11 @@ public partial class TgProxyView : UserControl, IConfigRefreshable
         {
             _lastToneBrush = brush;
             PillBack.SetResourceReference(Border.BackgroundProperty, brush);
-            PillFrame.SetResourceReference(Border.BorderBrushProperty, brush);
+            PillFrame.SetResourceReference(Border.BorderBrushProperty, brush == "Muted" ? "Border" : brush);
             PillGlyph.SetResourceReference(TextBlock.ForegroundProperty, brush);
-            PillWord.SetResourceReference(TextBlock.ForegroundProperty, brush);
+            PillWord.SetResourceReference(TextBlock.ForegroundProperty, brush == "Muted" ? "Text" : brush);
             HealthDot.SetResourceReference(System.Windows.Shapes.Shape.FillProperty, brush);
-            HealthText.SetResourceReference(TextBlock.ForegroundProperty, brush);
+            HealthText.SetResourceReference(TextBlock.ForegroundProperty, brush == "Muted" ? "Text" : brush);
         }
 
         PillGlyph.Text = look.Tone switch
@@ -358,11 +358,19 @@ public partial class TgProxyView : UserControl, IConfigRefreshable
 
         _narrow = narrow;
 
-        Tiles.Rows = narrow ? 0 : 1;
-        Tiles.Columns = narrow ? 1 : 0;
-        HealthTile.Margin = narrow ? new Thickness(0) : new Thickness(0, 0, 7, 0);
-        AddressTile.Margin = narrow ? new Thickness(0, 12, 0, 0) : new Thickness(7, 0, 7, 0);
-        TypeTile.Margin = narrow ? new Thickness(0, 12, 0, 0) : new Thickness(7, 0, 0, 0);
+        TileGapCol1.Width = narrow ? new GridLength(0) : new GridLength(14);
+        TileCol2.Width = narrow ? new GridLength(0) : new GridLength(1, GridUnitType.Star);
+        TileGapCol2.Width = narrow ? new GridLength(0) : new GridLength(14);
+        TileCol3.Width = narrow ? new GridLength(0) : new GridLength(1, GridUnitType.Star);
+        TileGapRow1.Height = narrow ? new GridLength(12) : new GridLength(0);
+        TileGapRow2.Height = narrow ? new GridLength(12) : new GridLength(0);
+        Grid.SetRow(AddressTile, narrow ? 2 : 0);
+        Grid.SetColumn(AddressTile, narrow ? 0 : 2);
+        Grid.SetColumnSpan(AddressTile, narrow ? 5 : 1);
+        Grid.SetRow(TypeTile, narrow ? 4 : 0);
+        Grid.SetColumn(TypeTile, narrow ? 0 : 4);
+        Grid.SetColumnSpan(TypeTile, narrow ? 5 : 1);
+        Grid.SetColumnSpan(HealthTile, narrow ? 5 : 1);
 
         // Ссылка с секретом — около 80 знаков: в колонке узкого окна от неё
         // оставалось «tg:/…» (снимок 21.10).

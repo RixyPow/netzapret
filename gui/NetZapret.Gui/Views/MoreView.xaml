@@ -6,13 +6,7 @@
              Background="{DynamicResource Chrome}">
 
     <ScrollViewer Style="{StaticResource PageScroll}" Padding="32,28,32,28">
-        <Grid>
-            <Grid.ColumnDefinitions>
-                <ColumnDefinition Width="*" MinWidth="470" />
-                <ColumnDefinition Width="Auto" />
-            </Grid.ColumnDefinitions>
-
-            <StackPanel Grid.Column="0">
+        <StackPanel>
 
                 <TextBlock Text="Ещё" Style="{StaticResource Title}" />
 
@@ -22,6 +16,9 @@
                         <Style TargetType="TextBlock" BasedOn="{StaticResource Caption}">
                             <Style.Triggers>
                                 <Trigger Property="Text" Value="">
+                                    <Setter Property="Visibility" Value="Collapsed" />
+                                </Trigger>
+                                <Trigger Property="Text" Value="{x:Null}">
                                     <Setter Property="Visibility" Value="Collapsed" />
                                 </Trigger>
                             </Style.Triggers>
@@ -34,7 +31,7 @@
                     выше») и отдельно от «Обслуживания»: там необратимое. Отчёт
                     для разбора отсюда переехал в «Диагностику» (владелец 03.10).
                 -->
-                <TextBlock Text="Разбор неисправностей" FontWeight="SemiBold" FontSize="15" Margin="4,22,0,10" />
+                <TextBlock Text="Разбор неисправностей" Style="{StaticResource SectionHeading}" />
 
                 <!--
                     «Сайт не открывается» — в «Ещё», пока в тестовом режиме
@@ -60,10 +57,10 @@
 
                             <TextBox Grid.Column="0" x:Name="FixSite" Margin="0,0,8,0" KeyDown="OnFixKey"
                                      gui:Hint.Clearable="True"
-                                     gui:Hint.Text="https://aternos.org/go/ или просто aternos.org" />
+                                     gui:Hint.Text="Например, discord.com или https://…" />
 
                             <Button Grid.Column="1" x:Name="FixButton" Style="{StaticResource Ghost}"
-                                    Content="Починить" Click="OnFix" MinWidth="110" />
+                                    Content="Починить" Click="OnFix" MinWidth="128" />
                         </Grid>
 
                         <views:FixProgress x:Name="Fix" Margin="0,12,0,0" Action="OnFixReveal" />
@@ -102,13 +99,14 @@
                     Системные настройки — одной карточкой с разделителями (как «Обслуживание»):
                     автозапуск, мастер первого запуска, исключение Defender и UI Automation.
                 -->
-                <TextBlock Text="Система" FontWeight="SemiBold" FontSize="15" Margin="4,22,0,10" />
+                <TextBlock Text="Система" Style="{StaticResource SectionHeading}" />
 
                 <gui:Card Style="{StaticResource Card}">
                     <StackPanel>
                         <Grid>
                             <Grid.ColumnDefinitions>
                                 <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
                                 <ColumnDefinition Width="Auto" />
                             </Grid.ColumnDefinitions>
 
@@ -140,15 +138,18 @@
                                 </TextBlock>
                             </StackPanel>
 
+                            <TextBlock Grid.Column="1" x:Name="AutostartWord" Style="{StaticResource Caption}"
+                                       VerticalAlignment="Center" Margin="0,0,10,0" />
+
                             <!--
                                 Положение ставится по ответу планировщика, не по щелчку:
                                 отказал планировщик — выключатель вернётся.
                             -->
-                            <ToggleButton Grid.Column="1" x:Name="AutostartSwitch" Style="{StaticResource Switch}"
+                            <ToggleButton Grid.Column="2" x:Name="AutostartSwitch" Style="{StaticResource Switch}"
                                           Click="OnAutostart" VerticalAlignment="Center" />
                         </Grid>
 
-                        <Border Height="1" Background="{DynamicResource Border}" Margin="0,16,0,16" />
+                        <Border Style="{StaticResource RowLine}" Margin="0,16" />
 
                         <Grid>
                             <Grid.ColumnDefinitions>
@@ -164,11 +165,11 @@
                                 </StackPanel>
                             </StackPanel>
 
-                            <Button Grid.Column="1" Style="{StaticResource Ghost}"
+                            <Button Grid.Column="1" Style="{StaticResource Ghost}" MinWidth="128"
                                     Content="Повторить" Click="OnRestartOnboarding" VerticalAlignment="Center" />
                         </Grid>
 
-                        <Border Height="1" Background="{DynamicResource Border}" Margin="0,16,0,16" />
+                        <Border Style="{StaticResource RowLine}" Margin="0,16" />
 
                         <Grid>
                             <Grid.ColumnDefinitions>
@@ -188,11 +189,11 @@
                             <TextBlock Grid.Column="1" x:Name="DefenderValue" Style="{StaticResource Caption}"
                                        VerticalAlignment="Center" Margin="0,0,12,0" />
 
-                            <Button Grid.Column="2" x:Name="DefenderButton" Style="{StaticResource Ghost}"
+                            <Button Grid.Column="2" x:Name="DefenderButton" Style="{StaticResource Ghost}" MinWidth="128"
                                     Content="Добавить" Click="OnExclude" VerticalAlignment="Center" />
                         </Grid>
 
-                        <Border Height="1" Background="{DynamicResource Border}" Margin="0,16,0,16" />
+                        <Border Style="{StaticResource RowLine}" Margin="0,16" />
 
                         <!--
                             Отдача дерева UI Automation: по умолчанию выключена для ускорения окна,
@@ -225,20 +226,20 @@
                 </gui:Card>
 
 
-                <TextBlock Text="Папки" FontWeight="SemiBold" FontSize="15" Margin="4,22,0,10" />
+                <TextBlock Text="Папки" Style="{StaticResource SectionHeading}" />
 
                 <gui:Card Style="{StaticResource Card}">
                     <StackPanel>
                         <WrapPanel>
-                            <Button Style="{StaticResource Ghost}" Content="Программа" Tag="."
+                            <Button Style="{StaticResource Ghost}" Content="Программа" gui:ButtonGlyph.Lead="&#xE8B7;" Tag="."
                                     Click="OnOpen" Margin="0,0,8,8" />
-                            <Button Style="{StaticResource Ghost}" Content="Настройки" Tag="config"
+                            <Button Style="{StaticResource Ghost}" Content="Настройки" gui:ButtonGlyph.Lead="&#xE8B7;" Tag="config"
                                     Click="OnOpen" Margin="0,0,8,8" />
-                            <Button Style="{StaticResource Ghost}" Content="Отчёты" Tag="reports"
+                            <Button Style="{StaticResource Ghost}" Content="Отчёты" gui:ButtonGlyph.Lead="&#xE8B7;" Tag="reports"
                                     Click="OnOpen" Margin="0,0,8,8" />
-                            <Button Style="{StaticResource Ghost}" Content="Журналы" Tag="runtime"
+                            <Button Style="{StaticResource Ghost}" Content="Журналы" gui:ButtonGlyph.Lead="&#xE8B7;" Tag="runtime"
                                     Click="OnOpen" Margin="0,0,8,8" />
-                            <Button Style="{StaticResource Ghost}" Content="Пресеты" Tag="presets"
+                            <Button Style="{StaticResource Ghost}" Content="Пресеты" gui:ButtonGlyph.Lead="&#xE8B7;" Tag="presets"
                                     Click="OnOpen" Margin="0,0,8,8" />
                         </WrapPanel>
 
@@ -253,7 +254,7 @@
                     из About в библиотеке, а не пишется здесь: его сверяет
                     с THIRD-PARTY.md тест, и окно не должно знать больше.
                 -->
-                <TextBlock Text="О программе" FontWeight="SemiBold" FontSize="15" Margin="4,22,0,10" />
+                <TextBlock Text="О программе" Style="{StaticResource SectionHeading}" />
 
                 <gui:Card Style="{StaticResource Card}">
                     <StackPanel>
@@ -297,7 +298,7 @@
                                 </StackPanel>
                             </Button>
                             <Button x:Name="SupportLink" Style="{StaticResource Ghost}" Content="Поддержать"
-                                    Click="OnLink" Margin="0,0,8,8" />
+                                    gui:ButtonGlyph.Lead="&#xEB51;" Click="OnLink" Margin="0,0,8,8" />
                         </WrapPanel>
 
                         <Border Height="1" Background="{DynamicResource Border}" Margin="0,8,0,14" />
@@ -358,7 +359,7 @@
                     и три из четырёх необратимы. Соседство с переключателями,
                     которые нажимают мимоходом, им противопоказано.
                 -->
-                <TextBlock Text="Обслуживание" FontWeight="SemiBold" FontSize="15" Margin="4,22,0,10" />
+                <TextBlock Text="Обслуживание" Style="{StaticResource SectionHeading}" />
 
                 <gui:Card Style="{StaticResource Card}">
                     <StackPanel>
@@ -384,11 +385,11 @@
                                            TextWrapping="Wrap" Visibility="Collapsed" />
                             </StackPanel>
 
-                            <Button Grid.Column="1" x:Name="CheckNowButton" Style="{StaticResource Ghost}"
+                            <Button Grid.Column="1" x:Name="CheckNowButton" Style="{StaticResource Ghost}" MinWidth="128"
                                     Content="Проверить сейчас" Click="OnCheckNow" VerticalAlignment="Center" />
                         </Grid>
 
-                        <Border Height="1" Background="{DynamicResource Border}" Margin="0,16,0,16" />
+                        <Border Style="{StaticResource RowLine}" Margin="0,16" />
 
                         <!--
                             «Искать обновления при запуске» — здесь (владелец, 05.10).
@@ -436,11 +437,11 @@
                                            TextWrapping="Wrap" Visibility="Collapsed" />
                             </StackPanel>
 
-                            <Button Grid.Column="1" x:Name="RollbackButton" Style="{StaticResource Ghost}"
+                            <Button Grid.Column="1" x:Name="RollbackButton" Style="{StaticResource Ghost}" MinWidth="128"
                                     Content="Выбрать версию" Click="OnRollback" VerticalAlignment="Center" />
                         </Grid>
 
-                        <Border Height="1" Background="{DynamicResource Border}" Margin="0,16,0,16" />
+                        <Border Style="{StaticResource RowLine}" Margin="0,16" />
 
                         <Grid>
                             <Grid.ColumnDefinitions>
@@ -458,11 +459,11 @@
                                            TextWrapping="Wrap" Visibility="Collapsed" />
                             </StackPanel>
 
-                            <Button Grid.Column="1" x:Name="LocalUpdateButton" Style="{StaticResource Ghost}"
+                            <Button Grid.Column="1" x:Name="LocalUpdateButton" Style="{StaticResource Ghost}" MinWidth="128"
                                     Content="Выбрать файл" Click="OnInstallLocalArchive" VerticalAlignment="Center" />
                         </Grid>
 
-                        <Border Height="1" Background="{DynamicResource Border}" Margin="0,16,0,16" />
+                        <Border Style="{StaticResource RowLine}" Margin="0,16" />
 
                         <Grid>
                             <Grid.ColumnDefinitions>
@@ -478,11 +479,11 @@
                                 </StackPanel>
                             </StackPanel>
 
-                            <Button Grid.Column="1" x:Name="ResetSettingsButton" Style="{StaticResource Destructive}"
-                                    Content="Сбросить" Padding="18,9" Click="OnResetSettings" VerticalAlignment="Center" />
+                            <Button Grid.Column="1" x:Name="ResetSettingsButton" Style="{StaticResource Destructive}" MinWidth="128"
+                                    Content="Сбросить" Padding="18,8" Click="OnResetSettings" VerticalAlignment="Center" />
                         </Grid>
 
-                        <Border Height="1" Background="{DynamicResource Border}" Margin="0,16,0,16" />
+                        <Border Style="{StaticResource RowLine}" Margin="0,16" />
 
                         <Grid>
                             <Grid.ColumnDefinitions>
@@ -500,11 +501,11 @@
                                            TextWrapping="Wrap" />
                             </StackPanel>
 
-                            <Button Grid.Column="1" x:Name="ForgetRoutesButton" Style="{StaticResource Destructive}"
-                                    Content="Забыть" Padding="18,9" Click="OnForgetRoutes" VerticalAlignment="Center" />
+                            <Button Grid.Column="1" x:Name="ForgetRoutesButton" Style="{StaticResource Destructive}" MinWidth="128"
+                                    Content="Забыть" Padding="18,8" Click="OnForgetRoutes" VerticalAlignment="Center" />
                         </Grid>
 
-                        <Border Height="1" Background="{DynamicResource Border}" Margin="0,16,0,16" />
+                        <Border Style="{StaticResource RowLine}" Margin="0,16" />
 
                         <Grid>
                             <Grid.ColumnDefinitions>
@@ -520,11 +521,11 @@
                                 </StackPanel>
                             </StackPanel>
 
-                            <Button Grid.Column="1" x:Name="CleanButton" Style="{StaticResource Ghost}"
+                            <Button Grid.Column="1" x:Name="CleanButton" Style="{StaticResource Ghost}" MinWidth="128"
                                     Content="Очистить" Click="OnClean" VerticalAlignment="Center" />
                         </Grid>
 
-                        <Border Height="1" Background="{DynamicResource Border}" Margin="0,16,0,16" />
+                        <Border Style="{StaticResource RowLine}" Margin="0,16" />
 
                         <Grid>
                             <Grid.ColumnDefinitions>
@@ -540,14 +541,13 @@
                                 </StackPanel>
                             </StackPanel>
 
-                            <Button Grid.Column="1" x:Name="ResetNetworkButton" Style="{StaticResource Destructive}"
-                                    Content="Сбросить" Padding="18,9" Click="OnResetNetwork" VerticalAlignment="Center" />
+                            <Button Grid.Column="1" x:Name="ResetNetworkButton" Style="{StaticResource Destructive}" MinWidth="128"
+                                    Content="Сбросить" Padding="18,8" Click="OnResetNetwork" VerticalAlignment="Center" />
                         </Grid>
 
                     </StackPanel>
                 </gui:Card>
 
-            </StackPanel>
-        </Grid>
+        </StackPanel>
     </ScrollViewer>
 </UserControl>

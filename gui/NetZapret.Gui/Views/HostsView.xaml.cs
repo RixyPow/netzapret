@@ -516,8 +516,8 @@ public partial class HostsView : UserControl
         _listTab = list;
         OnePanel.Visibility = list ? Visibility.Collapsed : Visibility.Visible;
         ListPanel.Visibility = list ? Visibility.Visible : Visibility.Collapsed;
-        OneTab.Style = (Style)FindResource(list ? "Ghost" : "Primary");
-        ListTab.Style = (Style)FindResource(list ? "Primary" : "Ghost");
+        OneTab.IsChecked = !list;
+        ListTab.IsChecked = list;
         AddButton.Content = list ? "Добавить списком" : "Добавить запись";
     }
 

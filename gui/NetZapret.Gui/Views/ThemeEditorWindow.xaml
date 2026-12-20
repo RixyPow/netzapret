@@ -37,7 +37,7 @@
                 </gui:Card>
 
                 <StackPanel Orientation="Horizontal" Margin="4,18,0,10">
-                    <TextBlock Text="Цвета" FontWeight="SemiBold" FontSize="15" VerticalAlignment="Center" />
+                    <TextBlock Text="Цвета" Style="{StaticResource SectionHeading}" Margin="0" VerticalAlignment="Center" />
                     <ContentControl Style="{StaticResource Info}" Margin="2,0,0,0"
                                     Content="Каждая правка сразу видна на окне. Смысл зелёного, красного и жёлтого общий для всех тем — оттенки ваши. Нечитаемый цвет отмечен в своей строке; «Поправить нечитаемое» подстроит его светлоту, не трогая выбранное." />
                 </StackPanel>
@@ -69,7 +69,7 @@
                     </ItemsControl.ItemTemplate>
                 </ItemsControl>
 
-                <TextBlock Text="Фон" FontWeight="SemiBold" FontSize="15" Margin="4,18,0,10" />
+                <TextBlock Text="Фон" Style="{StaticResource SectionHeading}" Margin="4,18,0,10" />
 
                 <gui:Card Style="{StaticResource Card}">
                     <StackPanel>
@@ -211,7 +211,7 @@
                     </StackPanel>
                 </gui:Card>
 
-                <TextBlock Text="Шрифт" FontWeight="SemiBold" FontSize="15" Margin="4,18,0,10" />
+                <TextBlock Text="Шрифт" Style="{StaticResource SectionHeading}" Margin="4,18,0,10" />
 
                 <!-- Один на всю тему; каждый в списке написан собой. -->
                 <gui:Card Style="{StaticResource Card}">

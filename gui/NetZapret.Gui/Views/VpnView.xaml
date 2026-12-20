@@ -57,7 +57,7 @@
                       ScrollViewer.CanContentScroll="True">
             <ItemsControl.Template>
                 <ControlTemplate TargetType="ItemsControl">
-                    <ScrollViewer Style="{StaticResource PageScroll}" Padding="32,24,32,28"
+                    <ScrollViewer Style="{StaticResource PageScroll}" Padding="32,28,32,28"
                                   CanContentScroll="True" Focusable="False">
                         <ItemsPresenter />
                     </ScrollViewer>
@@ -327,7 +327,7 @@
 
                                         <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
                                             <Border CornerRadius="8" Padding="8,2" Margin="10,0,0,0" VerticalAlignment="Center"
-                                                    BorderBrush="{DynamicResource AccentFill}" BorderThickness="1.5"
+                                                    BorderBrush="{DynamicResource Accent}" BorderThickness="1.5"
                                                     Visibility="{Binding NowShown, Mode=OneTime}"
                                                     ToolTip="Через этот сервер трафик идёт сейчас">
                                                 <TextBlock Text="Сейчас" FontSize="11.5" Foreground="{DynamicResource Text}" />
@@ -481,7 +481,8 @@
 
                             <Border Grid.Column="0" x:Name="CurrentFlag" Width="64" Height="46" CornerRadius="9"
                                     Margin="0,0,18,0" VerticalAlignment="Center"
-                                    Background="{DynamicResource Raised}">
+                                    Background="{DynamicResource Raised}"
+                                    BorderBrush="{DynamicResource Border}" BorderThickness="1.5">
                                 <Grid>
                                     <TextBlock x:Name="CurrentCountry" HorizontalAlignment="Center" VerticalAlignment="Center"
                                                FontWeight="SemiBold" FontSize="15" Foreground="{DynamicResource Muted}" />
@@ -586,10 +587,6 @@
                                     </ItemsControl.ItemTemplate>
                                 </ItemsControl>
                             </ScrollViewer>
-
-                            <TextBlock x:Name="RecentEmpty" Style="{StaticResource Caption}" TextWrapping="Wrap"
-                                       Margin="0,8,0,0" Visibility="Collapsed"
-                                       Text="Пока пусто." />
                         </StackPanel>
                     </gui:Card>
                 </Grid>

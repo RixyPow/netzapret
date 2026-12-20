@@ -256,11 +256,13 @@ public partial class LogView : UserControl, IConfigRefreshable
             Reload();
     }
 
-    private void OnErrors(object sender, RoutedEventArgs e)
+    private void OnFilter(object sender, RoutedEventArgs e)
     {
-        _errorsOnly = !_errorsOnly;
-        ErrorsButton.Content = _errorsOnly ? "Все строки" : "Только ошибки";
+        bool next = ErrorsOnlyTab.IsChecked == true;
+        if (_errorsOnly == next)
+            return;
 
+        _errorsOnly = next;
         Reload();
     }
 

@@ -672,7 +672,7 @@ public partial class SpeedView : UserControl
 
         var glyph = new TextBlock
         {
-            Text = entry.Tunnel ? "" : "",
+            Text = entry.Tunnel ? "\uE774" : "\uE80F",
             FontFamily = (FontFamily)FindResource("IconFont"),
             FontSize = 12,
             VerticalAlignment = VerticalAlignment.Center,
@@ -744,6 +744,8 @@ public partial class SpeedView : UserControl
         }
     }
 
+    private DispatcherTimer? _copyReset;
+
     private void OnCopy(object sender, RoutedEventArgs e)
     {
         var history = SpeedHistory.Load();
@@ -761,6 +763,15 @@ public partial class SpeedView : UserControl
             // Буфер обмена занят другой программой — бывает, и не наша беда.
             CopyButton.Content = "Буфер занят — ещё раз";
         }
+
+        _copyReset?.Stop();
+        _copyReset = new DispatcherTimer { Interval = TimeSpan.FromSeconds(2) };
+        _copyReset.Tick += (_, _) =>
+        {
+            _copyReset?.Stop();
+            CopyButton.Content = "Скопировать результат";
+        };
+        _copyReset.Start();
     }
 
     private bool? _lastNarrow;

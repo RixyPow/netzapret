@@ -712,13 +712,16 @@ public partial class UpdateWindow : Window
             lit.Dot.SetResourceReference(System.Windows.Shapes.Shape.FillProperty, "Accent");
             Size(lit.Dot, lit.Size + 4);
 
-            lit.Dot.Effect = new System.Windows.Media.Effects.DropShadowEffect
-            {
-                Color = TryFindResource("AccentColor") is Color accent ? accent : Colors.White,
-                BlurRadius = 22,
-                ShadowDepth = 0,
-                Opacity = 1,
-            };
+            // Свечение красиво на тёмном фоне; в светлых темах оно даёт грязный ореол вокруг точки.
+            lit.Dot.Effect = Themes.IsDark
+                ? new System.Windows.Media.Effects.DropShadowEffect
+                {
+                    Color = TryFindResource("AccentColor") is Color accent ? accent : Colors.White,
+                    BlurRadius = 22,
+                    ShadowDepth = 0,
+                    Opacity = 1,
+                }
+                : null;
         }
     }
 

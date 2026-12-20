@@ -73,10 +73,10 @@
             <WrapPanel Margin="0,16,0,-8">
                 <WrapPanel.Resources>
                     <Style TargetType="Button" BasedOn="{StaticResource Ghost}">
-                        <Setter Property="Padding" Value="14,9" />
+                        <Setter Property="Padding" Value="14,8" />
                     </Style>
                 </WrapPanel.Resources>
-                <Button x:Name="PowerButton" Style="{StaticResource Primary}" Padding="18,9"
+                <Button x:Name="PowerButton" Style="{StaticResource Primary}" Padding="18,8"
                         Content="Начать" Click="OnPower" MinWidth="110" Margin="0,0,8,8"
                         gui:ButtonGlyph.Lead="&#xE768;" />
                 <Button x:Name="ProcessButton" MinWidth="150"
@@ -306,8 +306,8 @@
                                                    Style="{StaticResource Caption}" VerticalAlignment="Center"
                                                    TextTrimming="CharacterEllipsis" />
 
-                                        <Button Grid.Column="5" Style="{StaticResource Ghost}" Content="⋮"
-                                                Padding="0,2" MinWidth="28" HorizontalAlignment="Right"
+                                        <Button Grid.Column="5" Style="{StaticResource IconGhost}" Content="&#xE712;"
+                                                HorizontalAlignment="Right"
                                                 VerticalAlignment="Center" Click="OnRowMenu"
                                                 ToolTip="Что сделать с этим соединением" />
                                     </Grid>

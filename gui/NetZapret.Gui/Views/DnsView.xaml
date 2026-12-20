@@ -47,7 +47,7 @@
                                 <Setter TargetName="Shape" Property="BorderBrush" Value="{DynamicResource Accent}" />
                             </Trigger>
                             <Trigger Property="IsEnabled" Value="False">
-                                <Setter TargetName="Shape" Property="Opacity" Value="0.45" />
+                                <Setter TargetName="Shape" Property="Opacity" Value="0.58" />
                                 <Setter Property="Cursor" Value="Arrow" />
                             </Trigger>
                         </ControlTemplate.Triggers>
@@ -232,7 +232,7 @@
                                           ToolTip="Сама проверять пины раз в 6 часов и менять мёртвые на живые" />
                         </Grid>
 
-                        <Button Grid.Column="2" x:Name="PinsButton" Style="{StaticResource Ghost}" Padding="18,9"
+                        <Button Grid.Column="2" x:Name="PinsButton" Style="{StaticResource Ghost}" Padding="18,8"
                                 Content="Проверить" Click="OnPins" VerticalAlignment="Top"
                                 ToolTip="Проверить актуальные адреса посредников и заменить умершие пины" />
                     </Grid>
@@ -397,26 +397,26 @@
                             </Grid.RowDefinitions>
 
                             <StackPanel x:Name="SplitDirectBox" Grid.Row="0" Grid.Column="0">
-                                <TextBlock Text="Прямой DNS (direct)" Style="{StaticResource Caption}" Margin="0,0,0,4" />
+                                <TextBlock Text="Прямой DNS" Style="{StaticResource Caption}" Margin="0,0,0,4" />
                                 <gui:ResolverPicker x:Name="DirectDnsMode"
                                                     SelectionChanged="OnDirectDns"
                                                     ToolTip="Резолвер от вашего IP для прямых маршрутов, банков, Госуслуг и российских сайтов" />
                             </StackPanel>
 
                             <StackPanel x:Name="SplitTunnelBox" Grid.Row="0" Grid.Column="2">
-                                <TextBlock Text="Туннельный DNS (proxy)" Style="{StaticResource Caption}" Margin="0,0,0,4" />
+                                <TextBlock Text="Туннельный DNS" Style="{StaticResource Caption}" Margin="0,0,0,4" />
                                 <gui:ResolverPicker x:Name="TunnelDnsMode"
                                                     SelectionChanged="OnTunnelDns"
                                                     ToolTip="Резолвер от лица VPN-сервера для сайтов через VPN" />
                             </StackPanel>
 
                             <StackPanel x:Name="SplitDesyncBox" Grid.Row="0" Grid.Column="4">
-                                <TextBlock Text="DNS для десинка (desync)" Style="{StaticResource Caption}" Margin="0,0,0,4" />
+                                <TextBlock Text="DNS для десинка" Style="{StaticResource Caption}" Margin="0,0,0,4" />
                                 <ComboBox x:Name="DesyncDnsMode" HorizontalAlignment="Stretch"
                                           SelectionChanged="OnDesyncDns"
                                           ToolTip="Куда отправлять DNS-запросы сайтов, которые открываются через десинк">
-                                    <ComboBoxItem Content="от вашего IP (с авто-десинком)" Tag="Direct" />
-                                    <ComboBoxItem Content="через туннель (VPN)" Tag="Tunnel" />
+                                    <ComboBoxItem Content="От вашего IP (с авто-десинком)" Tag="Direct" />
+                                    <ComboBoxItem Content="Через туннель (VPN)" Tag="Tunnel" />
                                 </ComboBox>
                             </StackPanel>
                         </Grid>
@@ -453,41 +453,87 @@
                             </Expander.Header>
 
                             <StackPanel Margin="0,10,0,0">
-                                <WrapPanel Orientation="Horizontal">
-                                    <StackPanel Orientation="Horizontal" Margin="0,4,20,4" VerticalAlignment="Center">
-                                        <ToggleButton x:Name="AutoDesyncDohSwitch" Style="{StaticResource Switch}"
-                                                      VerticalAlignment="Center" Click="OnAutoDesyncDoh" Margin="0,0,8,0" />
-                                        <TextBlock Text="Авто-десинк прямого DoH (winws2)" VerticalAlignment="Center" />
-                                        <ContentControl Style="{StaticResource Info}" Margin="2,0,0,0"
-                                                        Content="Автоматически обходит блокировку самого DNS-сервера провайдером (если выбран зарубежный DoH). Российские резолверы вроде Яндекса и BI.ZONE не трогает." />
-                                    </StackPanel>
+                                <Grid Margin="0,4">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="Auto" />
+                                        <ColumnDefinition Width="Auto" />
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock Grid.Column="0" VerticalAlignment="Center" TextWrapping="Wrap" Margin="0,0,12,0">
+                                        <Run Text="Авто-десинк прямого DoH (winws2)" />
+                                        <InlineUIContainer BaselineAlignment="Center">
+                                            <ContentControl Style="{StaticResource Info}" Margin="4,0,0,0"
+                                                            Content="Автоматически обходит блокировку самого DNS-сервера провайдером (если выбран зарубежный DoH). Российские резолверы вроде Яндекса и BI.ZONE не трогает." />
+                                        </InlineUIContainer>
+                                    </TextBlock>
+                                    <TextBlock Grid.Column="1" x:Name="AutoDesyncDohWord" Style="{StaticResource Caption}"
+                                               VerticalAlignment="Center" Margin="0,0,10,0" />
+                                    <ToggleButton Grid.Column="2" x:Name="AutoDesyncDohSwitch" Style="{StaticResource Switch}"
+                                                  VerticalAlignment="Center" Click="OnAutoDesyncDoh" />
+                                </Grid>
 
-                                    <StackPanel Orientation="Horizontal" Margin="0,4,20,4" VerticalAlignment="Center">
-                                        <ToggleButton x:Name="LocalZonesRouterSwitch" Style="{StaticResource Switch}"
-                                                      VerticalAlignment="Center" Click="OnLocalZonesRouter" Margin="0,0,8,0" />
-                                        <TextBlock Text="Локальные зоны (.lan/.local) через роутер" VerticalAlignment="Center" />
-                                        <ContentControl Style="{StaticResource Info}" Margin="2,0,0,0"
-                                                        Content="Направляет локальные имена домашней сети (.lan, .local, .home.arpa) в ваш домашний роутер, а не в интернет." />
-                                    </StackPanel>
+                                <Border Style="{StaticResource RowLine}" Margin="0,6" />
 
-                                    <StackPanel Orientation="Horizontal" Margin="0,4,20,4" VerticalAlignment="Center">
-                                        <ToggleButton x:Name="IgnoreRouteDnsSwitch" Style="{StaticResource Switch}"
-                                                      VerticalAlignment="Center" Click="OnIgnoreRouteDns" Margin="0,0,8,0" />
+                                <Grid Margin="0,4">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="Auto" />
+                                        <ColumnDefinition Width="Auto" />
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock Grid.Column="0" VerticalAlignment="Center" TextWrapping="Wrap" Margin="0,0,12,0">
+                                        <Run Text="Локальные зоны (.lan/.local) через роутер" />
+                                        <InlineUIContainer BaselineAlignment="Center">
+                                            <ContentControl Style="{StaticResource Info}" Margin="4,0,0,0"
+                                                            Content="Направляет локальные имена домашней сети (.lan, .local, .home.arpa) в ваш домашний роутер, а не в интернет." />
+                                        </InlineUIContainer>
+                                    </TextBlock>
+                                    <TextBlock Grid.Column="1" x:Name="LocalZonesRouterWord" Style="{StaticResource Caption}"
+                                               VerticalAlignment="Center" Margin="0,0,10,0" />
+                                    <ToggleButton Grid.Column="2" x:Name="LocalZonesRouterSwitch" Style="{StaticResource Switch}"
+                                                  VerticalAlignment="Center" Click="OnLocalZonesRouter" />
+                                </Grid>
+
+                                <Border Style="{StaticResource RowLine}" Margin="0,6" />
+
+                                <Grid Margin="0,4">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="Auto" />
+                                        <ColumnDefinition Width="Auto" />
+                                    </Grid.ColumnDefinitions>
+                                    <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,12,0">
                                         <TextBlock Text="Игнорировать DNS в маршрутах" VerticalAlignment="Center" />
                                         <TextBlock x:Name="RouteDnsCountWord" Style="{StaticResource Caption}"
                                                    Margin="6,0,0,0" VerticalAlignment="Center" />
                                         <ContentControl Style="{StaticResource Info}" Margin="2,0,0,0"
                                                         Content="Временно отключает персональные настройки DNS в маршрутах, не удаляя их. Все сайты будут резолвиться строго по выбранному выше общему режиму DNS." />
                                     </StackPanel>
+                                    <TextBlock Grid.Column="1" x:Name="IgnoreRouteDnsWord" Style="{StaticResource Caption}"
+                                               VerticalAlignment="Center" Margin="0,0,10,0" />
+                                    <ToggleButton Grid.Column="2" x:Name="IgnoreRouteDnsSwitch" Style="{StaticResource Switch}"
+                                                  VerticalAlignment="Center" Click="OnIgnoreRouteDns" />
+                                </Grid>
 
-                                    <StackPanel Orientation="Horizontal" Margin="0,4,0,4" VerticalAlignment="Center">
-                                        <ToggleButton x:Name="PlaintextTcpFallbackSwitch" Style="{StaticResource Switch}"
-                                                      VerticalAlignment="Center" Click="OnPlaintextTcpFallback" Margin="0,0,8,0" />
-                                        <TextBlock Text="Разрешить откат на открытый TCP:53" VerticalAlignment="Center" />
-                                        <ContentControl Style="{StaticResource Info}" Margin="2,0,0,0"
-                                                        Content="По умолчанию выключено, чтобы не было утечек: при сбое прямого DoH движок использует только запасной шифрованный DoH или VPN, иначе DNS просто остановится.&#x0a;&#x0a;Если включить, при отказе прямого DoH запросы смогут уходить по открытому TCP:53 без шифрования (провайдер увидит имена сайтов). Применяется для прямых DoH-запросов; в режиме «Через туннель» основной DNS идёт внутри VPN." />
-                                    </StackPanel>
-                                </WrapPanel>
+                                <Border Style="{StaticResource RowLine}" Margin="0,6" />
+
+                                <Grid Margin="0,4">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="Auto" />
+                                        <ColumnDefinition Width="Auto" />
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock Grid.Column="0" VerticalAlignment="Center" TextWrapping="Wrap" Margin="0,0,12,0">
+                                        <Run Text="Разрешить откат на открытый TCP:53" />
+                                        <InlineUIContainer BaselineAlignment="Center">
+                                            <ContentControl Style="{StaticResource Info}" Margin="4,0,0,0"
+                                                            Content="По умолчанию выключено, чтобы не было утечек: при сбое прямого DoH движок использует только запасной шифрованный DoH или VPN, иначе DNS просто остановится.&#x0a;&#x0a;Если включить, при отказе прямого DoH запросы смогут уходить по открытому TCP:53 без шифрования (провайдер увидит имена сайтов). Применяется для прямых DoH-запросов; в режиме «Через туннель» основной DNS идёт внутри VPN." />
+                                        </InlineUIContainer>
+                                    </TextBlock>
+                                    <TextBlock Grid.Column="1" x:Name="PlaintextTcpFallbackWord" Style="{StaticResource Caption}"
+                                               VerticalAlignment="Center" Margin="0,0,10,0" />
+                                    <ToggleButton Grid.Column="2" x:Name="PlaintextTcpFallbackSwitch" Style="{StaticResource Switch}"
+                                                  VerticalAlignment="Center" Click="OnPlaintextTcpFallback" />
+                                </Grid>
 
                                 <Grid x:Name="AdvancedPickersGrid" Margin="0,12,0,0">
                                     <Grid.ColumnDefinitions>
@@ -522,9 +568,9 @@
 
                                         <ComboBox x:Name="AdapterDnsChoice" HorizontalAlignment="Stretch"
                                                   SelectionChanged="OnAdapterDns">
-                                            <ComboBoxItem Content="не трогать DNS адаптеров" Tag="Keep" />
-                                            <ComboBoxItem Content="автоматически — от сети (роутер)" Tag="Automatic" />
-                                            <ComboBoxItem x:Name="AdapterDnsResolverItem" Content="выбранный резолвер" Tag="Resolver" />
+                                            <ComboBoxItem Content="Не трогать DNS адаптеров" Tag="Keep" />
+                                            <ComboBoxItem Content="Автоматически — от сети (роутер)" Tag="Automatic" />
+                                            <ComboBoxItem x:Name="AdapterDnsResolverItem" Content="Выбранный резолвер" Tag="Resolver" />
                                         </ComboBox>
 
                                         <Border Margin="0,6,0,0" CornerRadius="8" Padding="10,6"
@@ -542,7 +588,7 @@
 
             <WrapPanel Orientation="Horizontal" Margin="2,20,0,0" VerticalAlignment="Center">
                 <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,14,8">
-                    <TextBlock Text="Каталог резолверов" FontWeight="SemiBold" FontSize="16" VerticalAlignment="Center" />
+                    <TextBlock Text="Каталог резолверов" FontWeight="SemiBold" FontSize="15" VerticalAlignment="Center" />
                     <ContentControl Style="{StaticResource Info}" Margin="2,0,0,0"
                                     Content="Нажмите на строку, чтобы туннель спрашивал этого резолвера. Задержка — по DoH из обзора выше." />
                 </StackPanel>
@@ -694,7 +740,7 @@
 
                                                 <!-- Только у своих: встроенные убирать нечем и незачем. -->
                                                 <Button Grid.Column="5" Style="{StaticResource Ghost}"
-                                                        Content="убрать" Padding="12,5" Margin="12,0,0,0"
+                                                        Content="Убрать" Padding="12,5" Margin="12,0,0,0"
                                                         Foreground="{DynamicResource Danger}"
                                                         Visibility="{Binding RemoveShown, Mode=OneTime}"
                                                         Tag="{Binding Udp, Mode=OneTime}" Click="OnRemoveOwn" />
@@ -758,7 +804,7 @@
                                      gui:Hint.Text="Второй адрес — необязательно" />
                             <TextBox Grid.Row="0" Grid.Column="1" x:Name="OwnDoh" Margin="0,0,8,0"
                                      gui:Hint.Text="Имя DoH, dns.example.com — необязательно" />
-                            <Button Grid.Row="0" Grid.Column="2" x:Name="OwnAddButton" Style="{StaticResource Primary}"
+                            <Button Grid.Row="0" Grid.Column="2" x:Name="OwnAddButton" Style="{StaticResource Ghost}"
                                     Content="Проверить и добавить" Click="OnAddOwn" />
                         </Grid>
 
@@ -776,19 +822,26 @@
             <gui:Card Style="{StaticResource Card}" Margin="0,14,0,0">
                 <StackPanel>
                     <Grid>
-                        <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
-                        <StackPanel Margin="0,0,16,0">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <StackPanel Margin="0,0,16,0" VerticalAlignment="Center">
                             <StackPanel Orientation="Horizontal">
-                                <TextBlock Text="DNS роутера / OpenWRT" FontWeight="SemiBold" FontSize="16" VerticalAlignment="Center" />
+                                <TextBlock Text="DNS роутера / OpenWRT" FontWeight="SemiBold" FontSize="15" VerticalAlignment="Center" />
                                 <ContentControl Style="{StaticResource Info}" Margin="2,0,0,0"
                                                 Content="Движок спрашивает роутер обычным DNS в домашней сети, без DoH и без VPN. Пока включено, автовыбор резолвера и путь DNS не действуют.&#x0a;&#x0a;Только для роутера со своим DoH/DoT (https-dns-proxy, stubby). Если он пересылает обычный DNS провайдеру, YouTube и домены под десинком могут получить NXDOMAIN или заглушку. Перед включением программа проверит роутер." />
                             </StackPanel>
                         </StackPanel>
-                        <ToggleButton Grid.Column="1" x:Name="RouterDnsSwitch" Style="{StaticResource Switch}"
+                        <TextBlock Grid.Column="1" x:Name="RouterDnsWord" Style="{StaticResource Caption}"
+                                   VerticalAlignment="Center" Margin="0,0,10,0" />
+                        <ToggleButton Grid.Column="2" x:Name="RouterDnsSwitch" Style="{StaticResource Switch}"
                                       VerticalAlignment="Center" Click="OnRouterDnsToggle" />
                     </Grid>
                     <WrapPanel Margin="0,14,0,0">
-                        <TextBox x:Name="RouterDnsIp" Width="170" Margin="0,0,8,6" VerticalContentAlignment="Center"
+                        <TextBox x:Name="RouterDnsIp" Width="180" Margin="0,0,8,6" VerticalContentAlignment="Center"
+                                 gui:Hint.Clearable="True" gui:Hint.Text="192.168.1.1"
                                  ToolTip="LAN IPv4 роутера, например 192.168.1.1" />
                         <Button x:Name="RouterDnsUse" Style="{StaticResource Ghost}" Content="Использовать" Click="OnRouterDnsUse" Margin="0,0,8,6" />
                         <Button x:Name="RouterDnsTest" Style="{StaticResource Ghost}" Content="Проверить роутер" Click="OnRouterDnsTest" Margin="0,0,0,6" />

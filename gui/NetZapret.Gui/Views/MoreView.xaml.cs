@@ -989,6 +989,7 @@ public partial class MoreView : UserControl
     private void ApplyAutostart((bool Installed, bool Stale) state)
     {
         AutostartSwitch.IsChecked = state.Installed;
+        AutostartWord.Text = state.Installed ? "вкл." : "выкл.";
         AutostartSwitch.IsEnabled = true;
 
         AutostartValue.Text = _autostartFailure
