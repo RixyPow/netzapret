@@ -990,8 +990,13 @@
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="*" />
                         <ColumnDefinition x:Name="SettingsGap" Width="14" />
-                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition x:Name="SettingsRightCol" Width="*" />
                     </Grid.ColumnDefinitions>
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition x:Name="SettingsGapRow" Height="0" />
+                        <RowDefinition Height="Auto" />
+                    </Grid.RowDefinitions>
 
                     <local:Card Grid.Column="0" x:Name="AutostartCard" Style="{StaticResource HomeCard}" Visibility="Collapsed">
                         <Grid>
@@ -1056,11 +1061,16 @@
                         <ColumnDefinition Width="*" />
                         <ColumnDefinition Width="8" />
                         <ColumnDefinition Width="*" />
-                        <ColumnDefinition Width="14" />
-                        <ColumnDefinition Width="*" />
-                        <ColumnDefinition Width="8" />
-                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition x:Name="ActionsMidGap" Width="14" />
+                        <ColumnDefinition x:Name="ActionsCol3" Width="*" />
+                        <ColumnDefinition x:Name="ActionsGap3" Width="8" />
+                        <ColumnDefinition x:Name="ActionsCol4" Width="*" />
                     </Grid.ColumnDefinitions>
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition x:Name="ActionsGapRow" Height="0" />
+                        <RowDefinition Height="Auto" />
+                    </Grid.RowDefinitions>
 
                     <Button x:Name="ActionCheck" Grid.Column="0" Style="{StaticResource QuickAction}" Click="OnQuickCheck">
                         <views:HomeAction Glyph="&#xE721;" Title="Проверить блокировки" Note="Что закрыто и чем лечится" />

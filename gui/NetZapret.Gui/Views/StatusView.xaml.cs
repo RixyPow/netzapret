@@ -270,6 +270,36 @@ public partial class StatusView : UserControl, IConfigRefreshable
     /// <summary>Сетка быстрых действий уже <see cref="NarrowActions"/>.</summary>
     private bool _narrow;
 
+    /// <summary>На совсем узкой «Главной» (&lt; 700 пкс) ряд настроек складывается вертикально, а быстрые действия — 2×2.</summary>
+    private bool _narrowHomeRows;
+
+    private void ApplyNarrowHomeRows()
+    {
+        bool stackSettings = _advanced && _narrowHomeRows;
+        SettingsGap.Width = new GridLength(_advanced && !stackSettings ? 14 : 0);
+        SettingsRightCol.Width = stackSettings ? new GridLength(0) : new GridLength(1, GridUnitType.Star);
+        SettingsGapRow.Height = new GridLength(stackSettings ? 8 : 0);
+
+        Grid.SetRow(AutostartCard, 0);
+        Grid.SetColumn(AutostartCard, 0);
+        Grid.SetColumnSpan(AutostartCard, stackSettings ? 3 : 1);
+
+        Grid.SetRow(Updates, stackSettings ? 2 : 0);
+        Grid.SetColumn(Updates, _advanced && !stackSettings ? 2 : 0);
+        Grid.SetColumnSpan(Updates, _advanced && !stackSettings ? 1 : 3);
+
+        ActionsMidGap.Width = new GridLength(_narrowHomeRows ? 0 : 14);
+        ActionsCol3.Width = _narrowHomeRows ? new GridLength(0) : new GridLength(1, GridUnitType.Star);
+        ActionsGap3.Width = new GridLength(_narrowHomeRows ? 0 : 8);
+        ActionsCol4.Width = _narrowHomeRows ? new GridLength(0) : new GridLength(1, GridUnitType.Star);
+        ActionsGapRow.Height = new GridLength(_narrowHomeRows ? 8 : 0);
+
+        Grid.SetRow(ActionDoctor, _narrowHomeRows ? 2 : 0);
+        Grid.SetColumn(ActionDoctor, _narrowHomeRows ? 0 : 4);
+        Grid.SetRow(ActionConfig, _narrowHomeRows ? 2 : 0);
+        Grid.SetColumn(ActionConfig, _narrowHomeRows ? 2 : 6);
+    }
+
     private void OnQuickCheck(object sender, RoutedEventArgs e) => Open("check");
 
     private void OnQuickLog(object sender, RoutedEventArgs e) => LogWindow.Open();
@@ -371,6 +401,13 @@ public partial class StatusView : UserControl, IConfigRefreshable
                     Grid.SetColumn(HeaderLinks, narrow ? 0 : 1);
                     Grid.SetColumnSpan(HeaderLinks, narrow ? 3 : 1);
                     HeaderLinks.Margin = narrow ? new Thickness(0, 10, 0, 0) : new Thickness(0);
+                }
+
+                bool stackCards = e.NewSize.Width > 0 && e.NewSize.Width < 700;
+                if (_narrowHomeRows != stackCards)
+                {
+                    _narrowHomeRows = stackCards;
+                    ApplyNarrowHomeRows();
                 }
             }
         };
@@ -2080,11 +2117,9 @@ public partial class StatusView : UserControl, IConfigRefreshable
         ShowModHomeActions();
         AutostartCard.Visibility = shown;
 
-        // Обновление: в подробном — рядом с автозапуском, в простом — во всю
-        // ширину и только на время установки (UpdatePanel.ShowView).
-        SettingsGap.Width = new GridLength(advanced ? 14 : 0);
-        Grid.SetColumn(Updates, advanced ? 2 : 0);
-        Grid.SetColumnSpan(Updates, advanced ? 1 : 3);
+        // Обновление: в подробном — рядом с автозапуском (или друг под другом на узком окне < 700),
+        // в простом — во всю ширину и только на время установки (UpdatePanel.ShowView).
+        ApplyNarrowHomeRows();
         Updates.ShowView(advanced, settings);
 
         if (advanced)
