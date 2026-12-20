@@ -227,15 +227,25 @@ internal static class EngineControl
             }
         }
 
+        // Проверяем наличие выхода VPN ДО мутации адаптеров Windows и записи временных файлов,
+        // чтобы неудачный старт (например, режим «Туннель» без подписки/WARP) не трогал системный DNS.
+        if (TunnelConfig.MissingTunnelExit(settings) is { } missingExit)
+            return new EngineOutcome(false, missingExit);
+
         // Замороженные копии конфига на время перезапуска: правки, внесённые
         // в фазе Building/Starting, не должны подмешаться в запуск на диске —
         // движки поднимаются ровно тем снимком, что зафиксирован до остановки.
         string? launchSettingsPath = null;
         string? launchRulesPath = null;
+        bool supervisorSpawned = false;
+
+        try
+        {
         if (frozenLaunch is not null)
         {
-            launchSettingsPath = StageFrozenSettings(settings);
-            launchRulesPath = StageFrozenRules(capturedRules);
+            var stamp = Guid.NewGuid().ToString("N")[..8];
+            launchSettingsPath = StageFrozenSettings(settings, stamp);
+            launchRulesPath = StageFrozenRules(capturedRules, stamp);
         }
 
         // DNS адаптеров Windows применяем перед сборкой конфига, чтобы SystemResolvers.Discover()
@@ -301,7 +311,7 @@ internal static class EngineControl
 
         if (settings.NeedsDnsEngine)
         {
-            var built = TunnelConfig.BuildDnsOnly(settings);
+            var built = TunnelConfig.BuildDnsOnly(settings, launchRulesPath);
             dnsEngine = built.Ok;
             if (built.Warning is not null) note += built.Warning + " ";
 
@@ -363,6 +373,7 @@ internal static class EngineControl
                 return new EngineOutcome(false, "Не удалось запустить: процесс не создан.");
 
             spawned = started.Id;
+            supervisorSpawned = true;
         }
         catch (Exception ex)
         {
@@ -393,21 +404,29 @@ internal static class EngineControl
         });
 
         return new EngineOutcome(true, note + "Движки поднимаются.");
+        }
+        finally
+        {
+            TryDeleteFile(launchRulesPath);
+            if (!supervisorSpawned)
+                TryDeleteFile(launchSettingsPath);
+        }
     }
 
     /// <summary>Каталог для замороженных копий конфига на время перезапуска движков.</summary>
     private const string RuntimeDir = "runtime";
 
     /// <summary>
-    /// Кладёт замороженный снимок настроек в runtime/launch-settings.json.
+    /// Кладёт замороженный снимок настроек во временный файл <c>runtime/launch-settings-*.json</c>.
     /// При сбое ввода-вывода возвращает null — запуск тогда берёт конфиг с DefaultPath.
+    /// Супервизор удаляет файл сразу после чтения; при отмене запуска файл удаляется в finally.
     /// </summary>
-    private static string? StageFrozenSettings(AppSettings settings)
+    private static string? StageFrozenSettings(AppSettings settings, string stamp)
     {
         try
         {
             Directory.CreateDirectory(RuntimeDir);
-            var path = Path.Combine(RuntimeDir, "launch-settings.json");
+            var path = Path.Combine(RuntimeDir, $"launch-settings-{stamp}.json");
             settings.Save(path);
             return path;
         }
@@ -418,15 +437,15 @@ internal static class EngineControl
     }
 
     /// <summary>
-    /// Кладёт замороженные правила в runtime/launch-rules.yaml.
-    /// При сбое ввода-вывода возвращает null — запуск тогда берёт правила с DefaultPath.
+    /// Кладёт замороженные правила во временный файл <c>runtime/launch-rules-*.yaml</c>.
+    /// Удаляется в finally сразу после сборки конфига и списков десинка.
     /// </summary>
-    private static string? StageFrozenRules(IReadOnlyList<NetZapret.Core.Rules.UserRuleEntry> rules)
+    private static string? StageFrozenRules(IReadOnlyList<NetZapret.Core.Rules.UserRuleEntry> rules, string stamp)
     {
         try
         {
             Directory.CreateDirectory(RuntimeDir);
-            var path = Path.Combine(RuntimeDir, "launch-rules.yaml");
+            var path = Path.Combine(RuntimeDir, $"launch-rules-{stamp}.yaml");
             var file = NetZapret.Core.Rules.UserRulesFile.Empty(path);
             file.ReplaceAll(rules);
             file.Save();
@@ -435,6 +454,40 @@ internal static class EngineControl
         catch (Exception)
         {
             return null;
+        }
+    }
+
+    private static void TryDeleteFile(string? path)
+    {
+        if (string.IsNullOrWhiteSpace(path))
+            return;
+
+        try
+        {
+            if (File.Exists(path))
+                File.Delete(path);
+        }
+        catch (Exception)
+        {
+        }
+    }
+
+    /// <summary>Подчищает осиротевшие временные файлы <c>runtime/launch-*</c> после аварийного завершения.</summary>
+    private static void CleanupStaleLaunchFiles()
+    {
+        try
+        {
+            if (!Directory.Exists(RuntimeDir))
+                return;
+
+            foreach (var pattern in new[] { "launch-settings*.json", "launch-rules*.yaml" })
+            {
+                foreach (var file in Directory.GetFiles(RuntimeDir, pattern))
+                    TryDeleteFile(file);
+            }
+        }
+        catch (Exception)
+        {
         }
     }
 
@@ -458,7 +511,8 @@ internal static class EngineControl
             var result = await Task.Run(
                 () => SupervisorHost.StopAsync(cancellationToken, Spawned, unloadDriver), cancellationToken);
             Volatile.Write(ref _spawned, 0);
-            PendingChangesService.Current.OnEnginesStopped();
+            CleanupStaleLaunchFiles();
+            PendingChangesService.Current.OnEnginesStopped(explicitStop: true);
 
             // Остановленный надзор мог держать прокси — теперь его место свободно.
             SyncTelegramProxy();
@@ -517,29 +571,41 @@ internal static class EngineControl
             return new EngineOutcome(false, missingExit);
         }
 
+        PendingChangesService.Current.OnExternalRestartStarted();
+        bool restartedOk = false;
+
         try
         {
-            SetPhase(EnginePhase.Stopping);
-            // На перезапуске драйвер Monkey не выгружаем: через секунды его снова
-            // откроет новый winws2, а лишний цикл sc stop → StartService под Riot
-            // Vanguard способен запереть Monkey64.sys до перезагрузки ПК (отчёт 04.12).
-            await Task.Run(
-                () => SupervisorHost.StopAsync(cancellationToken, Spawned, unloadDriver: false), cancellationToken);
-            Volatile.Write(ref _spawned, 0);
+            try
+            {
+                SetPhase(EnginePhase.Stopping);
+                // На перезапуске драйвер Monkey не выгружаем: через секунды его снова
+                // откроет новый winws2, а лишний цикл sc stop → StartService под Riot
+                // Vanguard способен запереть Monkey64.sys до перезагрузки ПК (отчёт 04.12).
+                await Task.Run(
+                    () => SupervisorHost.StopAsync(cancellationToken, Spawned, unloadDriver: false), cancellationToken);
+                Volatile.Write(ref _spawned, 0);
 
-            // Пауза, а не гонка: супервизор освобождает TUN и снимает фильтр
-            // не мгновенно, и запуск, начатый сразу, наткнулся бы на ещё живой
-            // адаптер — sing-box падает с «Cannot create a file when that file
-            // already exists» и не поднимается ни разу из трёх попыток.
-            await Task.Delay(TimeSpan.FromSeconds(3), turn.Token);
+                // Пауза, а не гонка: супервизор освобождает TUN и снимает фильтр
+                // не мгновенно, и запуск, начатый сразу, наткнулся бы на ещё живой
+                // адаптер — sing-box падает с «Cannot create a file when that file
+                // already exists» и не поднимается ни разу из трёх попыток.
+                await Task.Delay(TimeSpan.FromSeconds(3), turn.Token);
+            }
+            catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+            {
+                Journal.Write("движки", $"перезапуск — {who}: отменён остановкой");
+                return new EngineOutcome(false, "Перезапуск отменён: движки остановили.");
+            }
+
+            Journal.Write("движки", $"запуск — {who}");
+            var outcome = await StartTurnAsync(who, turn.Token, cancellationToken, launch);
+            restartedOk = outcome.Ok;
+            return outcome;
         }
-        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+        finally
         {
-            Journal.Write("движки", $"перезапуск — {who}: отменён остановкой");
-            return new EngineOutcome(false, "Перезапуск отменён: движки остановили.");
+            PendingChangesService.Current.OnExternalRestartFinished(restartedOk);
         }
-
-        Journal.Write("движки", $"запуск — {who}");
-        return await StartTurnAsync(who, turn.Token, cancellationToken, launch);
     }
 }

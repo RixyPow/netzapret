@@ -428,6 +428,7 @@ internal static class SupervisorHost
                 !string.IsNullOrWhiteSpace(options.SettingsPath) && File.Exists(options.SettingsPath)
                     ? options.SettingsPath
                     : AppSettings.DefaultPath);
+            TryCleanupStagedLaunchSettings(options.SettingsPath);
 
             var services = new List<SupervisedService>();
 
@@ -830,10 +831,11 @@ internal static class SupervisorHost
             Path.Combine("runtime", "no-live-subscription-refresh.state.json"));
         service.NoLiveExitsAsync = async ct =>
         {
-            var current = AppSettings.Load(AppSettings.DefaultPath);
-            if (!current.RefreshSubscriptionWhenNoLiveExits || current.WarpEnabled) return;
+            // Уважаем замороженные настройки запуска, чтобы неприменённые правки на диске
+            // (WarpEnabled, RefreshSubscriptionWhenNoLiveExits, SubscriptionUrl) не срабатывали до перезапуска.
+            if (!settings.RefreshSubscriptionWhenNoLiveExits || settings.WarpEnabled) return;
             var urls = SubscriptionBook.Load().Pool.Select(entry => entry.Url).ToList();
-            if (urls.Count == 0 && !string.IsNullOrWhiteSpace(current.SubscriptionUrl)) urls.Add(current.SubscriptionUrl);
+            if (urls.Count == 0 && !string.IsNullOrWhiteSpace(settings.SubscriptionUrl)) urls.Add(settings.SubscriptionUrl);
             var result = await refresher.TryAsync(urls, ct);
             if (!result.Attempted) return;
             Console.WriteLine(result.Downloaded
@@ -1190,10 +1192,40 @@ internal static class SupervisorHost
             TgWsProxyRoutes.From(settings))
         {
             OutputLogPath = Path.Combine("runtime", "tg-ws-proxy.log"),
-            // Пути — замером перед каждым запуском (автонастройка, 03.11): настройки
-            // читаются заново, живые домены меняются за минуты (TgProxyTune).
-            Routes = ct => NetZapret.Proxy.TgProxyTune.RoutesAsync(AppSettings.Load(AppSettings.DefaultPath), ct),
+            // Пути — замером перед каждым запуском (автонастройка, 03.11), но параметры
+            // берутся из замороженного снимка запуска (settings), чтобы не подмешать черновик с диска.
+            Routes = ct => NetZapret.Proxy.TgProxyTune.RoutesAsync(settings, ct),
         });
+    }
+
+    /// <summary>
+    /// Удаляет временный замороженный файл <c>runtime\launch-settings-*.json</c> сразу после чтения,
+    /// чтобы не оставлять на диске лишнюю копию настроек и секретов после запуска супервизора.
+    /// </summary>
+    internal static void TryCleanupStagedLaunchSettings(string? settingsPath)
+    {
+        if (string.IsNullOrWhiteSpace(settingsPath))
+            return;
+
+        try
+        {
+            var full = Path.GetFullPath(settingsPath);
+            var runtimeFull = Path.GetFullPath("runtime").TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)
+                + Path.DirectorySeparatorChar;
+            var fileName = Path.GetFileName(full);
+
+            bool isStaged = full.StartsWith(runtimeFull, StringComparison.OrdinalIgnoreCase)
+                && (string.Equals(fileName, "launch-settings.json", StringComparison.OrdinalIgnoreCase)
+                    || (fileName.StartsWith("launch-settings-", StringComparison.OrdinalIgnoreCase)
+                        && fileName.EndsWith(".json", StringComparison.OrdinalIgnoreCase)));
+
+            if (isStaged && File.Exists(full))
+                File.Delete(full);
+        }
+        catch (Exception)
+        {
+            // Файл вспомогательный: сбой удаления не мешает запуску супервизора.
+        }
     }
 
     /// <summary>Читает то, что собрал <see cref="BuildArguments"/>.</summary>

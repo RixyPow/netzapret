@@ -412,6 +412,8 @@ public sealed class PendingChangesGuiTests
             Assert.False(bar.ExpandedStatusButton.IsEnabled);
             Assert.False(bar.CollapsedListButton.IsEnabled);
             Assert.False(bar.ExpandedRestartButton.IsEnabled);
+            Assert.Equal(Visibility.Collapsed, bar.ExpandedBadge.Visibility);
+            Assert.Equal(Visibility.Collapsed, bar.CollapsedBadge.Visibility);
 
             // Дожидаемся завершения RestartAsync, чтобы фоновый Task не остался висеть.
             restartTask.GetAwaiter().GetResult();
@@ -584,5 +586,162 @@ public sealed class PendingChangesGuiTests
 
             Assert.Equal("Не удалось записать выбор: доступ запрещён", status.Text);
         });
+    }
+
+    [Fact]
+    public async Task ExternalRestartMovesDirtyWidgetToRestartingAndIgnoresPollGap()
+    {
+        using var ws = new TempWorkspace();
+        var initial = AppSettings.Fresh with { DirectDnsServer = "1.1.1.1" };
+        initial.Save(ws.SettingsPath);
+
+        int? pid = 1001;
+        var service = new PendingChangesService(
+            ws.SettingsPath,
+            ws.RulesPath,
+            ws.SnapshotPath,
+            liveSupervisorPid: () => pid,
+            restartAsync: _ => Task.FromResult(new EngineOutcome(true, "ok")),
+            successHold: TimeSpan.FromMilliseconds(50));
+
+        service.InitializeOnStartup();
+        var edited = initial with { DirectDnsServer = "9.9.9.9" };
+        edited.Save(ws.SettingsPath);
+        service.Refresh(force: true);
+        Assert.Equal(PendingWidgetPhase.Dirty, service.Phase);
+
+        // Внешний перезапуск (например с «Главной» или из трея) переводит видимый виджет в Restarting.
+        service.OnExternalRestartStarted();
+        Assert.Equal(PendingWidgetPhase.Restarting, service.Phase);
+
+        // Повторный запуск из виджета в этот момент отклоняется.
+        var duplicate = await service.RestartAsync();
+        Assert.False(duplicate.Ok);
+
+        // В паузе стоп → старт супервизор отсутствует: опрос не должен сбрасывать состояние.
+        pid = null;
+        service.Refresh(force: true);
+        Assert.Equal(PendingWidgetPhase.Restarting, service.Phase);
+
+        // Новый супервизор поднялся, внешний перезапуск завершился успешно.
+        pid = 1002;
+        service.OnEnginesStarted(new ConfigSnapshot { Settings = edited, UserRules = [], SupervisorProcessId = 1002 });
+        service.OnExternalRestartFinished(ok: true);
+
+        Assert.Equal(PendingWidgetPhase.Success, service.Phase);
+        await Task.Delay(150);
+        Assert.Equal(PendingWidgetPhase.Hidden, service.Phase);
+        Assert.Empty(service.Changes);
+    }
+
+    [Fact]
+    public void RevertSyncsRoutePinsAndAbortsRulesSaveWhenHostsUpdateFails()
+    {
+        using var ws = new TempWorkspace();
+        AppSettings.Fresh.Save(ws.SettingsPath);
+
+        var pinRule = new UserRuleEntry
+        {
+            Match = MatchKind.Domain,
+            Value = "*.example.com",
+            Mode = RoutingMode.Direct,
+            Special = RouteSpecial.RelayPin,
+            Pin = "zapret",
+            PinHosts = new Dictionary<string, IReadOnlyList<string>>(StringComparer.OrdinalIgnoreCase)
+            {
+                ["example.com"] = ["1.2.3.4"],
+            },
+        };
+
+        var rulesFile = UserRulesFile.Empty(ws.RulesPath);
+        rulesFile.Save();
+
+        bool allowHostsSync = false;
+        int pinSyncCalls = 0;
+        int shieldSyncCalls = 0;
+
+        var service = new PendingChangesService(
+            ws.SettingsPath,
+            ws.RulesPath,
+            ws.SnapshotPath,
+            liveSupervisorPid: () => 2222,
+            restartAsync: _ => Task.FromResult(new EngineOutcome(true, "ok")),
+            syncRoutePins: (_, _) =>
+            {
+                pinSyncCalls++;
+                return allowHostsSync;
+            },
+            syncLiveShield: _ => shieldSyncCalls++);
+
+        service.InitializeOnStartup();
+
+        rulesFile.ReplaceAll([pinRule]);
+        rulesFile.Save();
+        service.Refresh(force: true);
+        Assert.Single(service.Changes);
+
+        // Если hosts не удалось обновить — откат прерывается, rules.user.yaml не расходится с hosts.
+        Assert.False(service.RevertChange("route:domain:*.example.com"));
+        Assert.Equal(1, pinSyncCalls);
+        Assert.Equal(0, shieldSyncCalls);
+        Assert.Single(UserRulesFile.Load(ws.RulesPath).Entries);
+
+        // После успешной синхронизации hosts откатываются и правила, и живой щит.
+        allowHostsSync = true;
+        Assert.True(service.RevertChange("route:domain:*.example.com"));
+        Assert.Equal(2, pinSyncCalls);
+        Assert.Equal(1, shieldSyncCalls);
+        Assert.Empty(UserRulesFile.Load(ws.RulesPath).Entries);
+    }
+
+    [Fact]
+    public void EffectiveAdapterDnsSettingsDefersPendingAdapterChangeWhileEnginesRun()
+    {
+        using var ws = new TempWorkspace();
+        var running = AppSettings.Fresh with { AdapterDns = AdapterDnsMode.Keep, DnsServer = "1.1.1.1" };
+        running.Save(ws.SettingsPath);
+
+        var service = new PendingChangesService(
+            ws.SettingsPath,
+            ws.RulesPath,
+            ws.SnapshotPath,
+            liveSupervisorPid: () => 3333,
+            restartAsync: _ => Task.FromResult(new EngineOutcome(true, "ok")));
+
+        service.InitializeOnStartup();
+
+        var draft = running with { AdapterDns = AdapterDnsMode.Resolver, DnsServer = "9.9.9.9" };
+        draft.Save(ws.SettingsPath);
+        service.Refresh(force: true);
+
+        var effective = service.EffectiveAdapterDnsSettings(draft);
+        Assert.NotNull(effective);
+        Assert.Equal(AdapterDnsMode.Keep, effective!.AdapterDns);
+    }
+
+    [Fact]
+    public void TryCleanupStagedLaunchSettingsDeletesOnlyStagedRuntimeFiles()
+    {
+        var runtimeDir = Path.GetFullPath("runtime");
+        Directory.CreateDirectory(runtimeDir);
+        var staged = Path.Combine(runtimeDir, $"launch-settings-test-{Guid.NewGuid():N}.json");
+        var external = Path.Combine(Path.GetTempPath(), $"launch-settings-keep-{Guid.NewGuid():N}.json");
+
+        try
+        {
+            File.WriteAllText(staged, "{}");
+            File.WriteAllText(external, "{}");
+
+            SupervisorHost.TryCleanupStagedLaunchSettings(staged);
+            SupervisorHost.TryCleanupStagedLaunchSettings(external);
+
+            Assert.False(File.Exists(staged));
+            Assert.True(File.Exists(external));
+        }
+        finally
+        {
+            if (File.Exists(staged)) File.Delete(staged);
+            if (File.Exists(external)) File.Delete(external);
+        }
     }
 }

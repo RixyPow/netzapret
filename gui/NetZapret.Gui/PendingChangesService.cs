@@ -26,6 +26,8 @@ internal sealed class PendingChangesService
     private readonly Func<ConfigSnapshot?, CancellationToken, Task<EngineOutcome>> _restartAsync;
     private readonly Func<bool> _confirmRestart;
     private readonly Action _syncTgProxy;
+    private readonly Func<IReadOnlyList<UserRuleEntry>, IReadOnlyList<UserRuleEntry>, bool> _syncRoutePins;
+    private readonly Action<ConfigSnapshot> _syncLiveShield;
     private readonly TimeSpan _successHold;
 
     private readonly object _gate = new();
@@ -40,6 +42,7 @@ internal sealed class PendingChangesService
     private (DateTime WriteUtc, long Length) _lastRulesStamp;
     private int _successHoldGen;
     private bool _baselineUpdatedDuringRestart;
+    private bool _engineRestartInFlight;
     private int _refreshScheduled;
     private int _refreshForce;
     private int _restartClaimed;
@@ -60,7 +63,9 @@ internal sealed class PendingChangesService
             VanguardGuard.ConfirmRestart,
             EngineControl.SyncTelegramProxy,
             TimeSpan.FromMilliseconds(1500),
-            subscribeEnginePhases: true)
+            subscribeEnginePhases: true,
+            syncRoutePins: DefaultSyncRoutePins,
+            syncLiveShield: DefaultSyncLiveShield)
     {
     }
 
@@ -74,19 +79,22 @@ internal sealed class PendingChangesService
         Func<bool>? confirmRestart = null,
         Action? syncTgProxy = null,
         TimeSpan? successHold = null,
-        bool subscribeEnginePhases = false)
+        bool subscribeEnginePhases = false,
+        Func<IReadOnlyList<UserRuleEntry>, IReadOnlyList<UserRuleEntry>, bool>? syncRoutePins = null,
+        Action<ConfigSnapshot>? syncLiveShield = null)
+        : this(
+            settingsPath,
+            userRulesPath,
+            snapshotPath,
+            liveSupervisorPid,
+            (_, ct) => restartAsync(ct),
+            confirmRestart,
+            syncTgProxy,
+            successHold,
+            subscribeEnginePhases,
+            syncRoutePins,
+            syncLiveShield)
     {
-        _settingsPath = settingsPath;
-        _userRulesPath = userRulesPath;
-        _snapshotPath = snapshotPath;
-        _liveSupervisorPid = liveSupervisorPid;
-        _restartAsync = (_, ct) => restartAsync(ct);
-        _confirmRestart = confirmRestart ?? (() => true);
-        _syncTgProxy = syncTgProxy ?? (() => { });
-        _successHold = successHold ?? TimeSpan.FromMilliseconds(1500);
-
-        if (subscribeEnginePhases)
-            EngineControl.PhaseChanged += OnEnginePhaseChanged;
     }
 
     /// <summary>Конструктор для тестов, явно получающих замороженный снимок запуска.</summary>
@@ -99,7 +107,9 @@ internal sealed class PendingChangesService
         Func<bool>? confirmRestart = null,
         Action? syncTgProxy = null,
         TimeSpan? successHold = null,
-        bool subscribeEnginePhases = false)
+        bool subscribeEnginePhases = false,
+        Func<IReadOnlyList<UserRuleEntry>, IReadOnlyList<UserRuleEntry>, bool>? syncRoutePins = null,
+        Action<ConfigSnapshot>? syncLiveShield = null)
     {
         _settingsPath = settingsPath;
         _userRulesPath = userRulesPath;
@@ -108,6 +118,8 @@ internal sealed class PendingChangesService
         _restartAsync = restartWithSnapshotAsync;
         _confirmRestart = confirmRestart ?? (() => true);
         _syncTgProxy = syncTgProxy ?? (() => { });
+        _syncRoutePins = syncRoutePins ?? ((_, _) => true);
+        _syncLiveShield = syncLiveShield ?? (_ => { });
         _successHold = successHold ?? TimeSpan.FromMilliseconds(1500);
 
         if (subscribeEnginePhases)
@@ -220,15 +232,149 @@ internal sealed class PendingChangesService
         }
     }
 
+    /// <summary>
+    /// Возвращает настройки, из которых можно безопасно применять <see cref="AppSettings.AdapterDns"/>
+    /// при запуске окна: если движки уже работают и смена DNS адаптеров (или основного резолвера при
+    /// режиме <see cref="AdapterDnsMode.Resolver"/>) ещё ждёт перезапуска в виджете, берётся база
+    /// запущенных движков, а не черновик с диска.
+    /// </summary>
+    public AppSettings? EffectiveAdapterDnsSettings(AppSettings? startupSettings)
+    {
+        if (startupSettings is null)
+            return null;
+
+        lock (_gate)
+        {
+            if (_baseline is null)
+                return startupSettings;
+
+            bool adapterPending = _changes.Any(c =>
+                string.Equals(c.Key, "dns.adapter", StringComparison.Ordinal)
+                || (startupSettings.AdapterDns == AdapterDnsMode.Resolver
+                    && string.Equals(c.Key, "dns.server", StringComparison.Ordinal)));
+
+            return adapterPending ? _baseline.Settings : startupSettings;
+        }
+    }
+
+    /// <summary>
+    /// Уведомление от <see cref="EngineControl.RestartAsync"/> о начале перезапуска из любого места
+    /// («Главная», трей, тост, MCP, автонастройка): переводит видимый виджет в <c>Restarting</c>
+    /// и защищает от ложного сброса по 2-секундному опросу в паузе стоп → старт.
+    /// </summary>
+    public void OnExternalRestartStarted()
+    {
+        bool changed = false;
+        lock (_gate)
+        {
+            _engineRestartInFlight = true;
+
+            if (Volatile.Read(ref _restartClaimed) == 0
+                && (_phase == PendingWidgetPhase.Dirty || _changes.Count > 0))
+            {
+                _phase = PendingWidgetPhase.Restarting;
+                _restartStageText = "Останавливаю…";
+                _baselineUpdatedDuringRestart = false;
+                changed = true;
+            }
+        }
+
+        if (changed)
+            RaiseStateChanged();
+    }
+
+    /// <summary>Уведомление о завершении перезапуска движков в <see cref="EngineControl.RestartAsync"/>.</summary>
+    public void OnExternalRestartFinished(bool ok)
+    {
+        bool ownedByWidget = Volatile.Read(ref _restartClaimed) != 0;
+        bool wasRestarting = false;
+        int holdGen = 0;
+
+        lock (_gate)
+        {
+            _engineRestartInFlight = false;
+
+            if (ownedByWidget)
+                return;
+
+            wasRestarting = _phase == PendingWidgetPhase.Restarting;
+            if (wasRestarting)
+            {
+                if (ok)
+                {
+                    _phase = PendingWidgetPhase.Success;
+                    holdGen = ++_successHoldGen;
+                    _restartStageText = "Применено";
+                    _changes = [];
+                    _groups = [];
+                }
+                else
+                {
+                    _phase = _changes.Count > 0 ? PendingWidgetPhase.Dirty : PendingWidgetPhase.Hidden;
+                    _restartStageText = string.Empty;
+                }
+            }
+        }
+
+        if (!wasRestarting)
+        {
+            ScheduleRefresh(force: true);
+            return;
+        }
+
+        if (!ok)
+        {
+            RaiseStateChanged();
+            ScheduleRefresh(force: true);
+            return;
+        }
+
+        SettingHintsStale?.Invoke();
+        RaiseStateChanged();
+        _ = CompleteExternalSuccessHoldAsync(holdGen);
+    }
+
+    private async Task CompleteExternalSuccessHoldAsync(int holdGen)
+    {
+        try
+        {
+            await Task.Delay(_successHold).ConfigureAwait(false);
+        }
+        catch (Exception)
+        {
+        }
+
+        bool enterExit = false;
+        bool hiddenNoUi = false;
+        lock (_gate)
+        {
+            if (_phase == PendingWidgetPhase.Success && _successHoldGen == holdGen)
+            {
+                hiddenNoUi = StateChanged is null;
+                _phase = hiddenNoUi ? PendingWidgetPhase.Hidden : PendingWidgetPhase.Exiting;
+                enterExit = !hiddenNoUi;
+            }
+        }
+
+        if (enterExit)
+            RaiseStateChanged();
+
+        if (hiddenNoUi)
+            Refresh(force: true);
+    }
+
     /// <summary>Сбрасывает базу при остановке движков: перезапускать больше нечего.</summary>
-    public void OnEnginesStopped()
+    public void OnEnginesStopped(bool explicitStop = false)
     {
         lock (_gate)
         {
-            // Во время перезапуска из виджета состояние чистит RestartAsync: иначе полл не найдёт
-            // PID в паузе между остановкой и стартом и ложно сбросит diff и счётчик удержания.
-            if (_phase == PendingWidgetPhase.Restarting)
+            // Во время перезапуска (из виджета или снаружи) опрос не должен сбрасывать базу
+            // в трёхсекундной паузе между остановкой и стартом; явный StopAsync сбрасывает всегда.
+            if (!explicitStop && (_phase == PendingWidgetPhase.Restarting || _engineRestartInFlight))
                 return;
+
+            if (explicitStop)
+                _engineRestartInFlight = false;
         }
 
         ConfigSnapshot.Clear(_snapshotPath);
@@ -242,7 +388,7 @@ internal sealed class PendingChangesService
             _groups = [];
             _successHoldGen++;
 
-            if (_phase is PendingWidgetPhase.Dirty or PendingWidgetPhase.Success)
+            if (_phase is PendingWidgetPhase.Dirty or PendingWidgetPhase.Success or PendingWidgetPhase.Restarting)
             {
                 _phase = PendingWidgetPhase.Exiting;
                 changed = true;
@@ -304,7 +450,7 @@ internal sealed class PendingChangesService
     {
         lock (_gate)
         {
-            if (_phase is PendingWidgetPhase.Restarting or PendingWidgetPhase.Success)
+            if (_phase is PendingWidgetPhase.Restarting or PendingWidgetPhase.Success || _engineRestartInFlight)
                 return;
         }
 
@@ -313,7 +459,11 @@ internal sealed class PendingChangesService
         {
             bool hadState;
             lock (_gate)
+            {
+                if (_phase is PendingWidgetPhase.Restarting or PendingWidgetPhase.Success || _engineRestartInFlight)
+                    return;
                 hadState = _baseline is not null || _changes.Count > 0 || _phase == PendingWidgetPhase.Dirty;
+            }
 
             if (hadState)
                 OnEnginesStopped();
@@ -323,7 +473,7 @@ internal sealed class PendingChangesService
         ConfigSnapshot? baseline;
         lock (_gate)
         {
-            if (_phase is PendingWidgetPhase.Restarting or PendingWidgetPhase.Success)
+            if (_phase is PendingWidgetPhase.Restarting or PendingWidgetPhase.Success || _engineRestartInFlight)
                 return;
 
             baseline = _baseline;
@@ -448,6 +598,7 @@ internal sealed class PendingChangesService
         }
 
         bool touchTgProxy = key.StartsWith("tgproxy.", StringComparison.Ordinal);
+        bool syncShield = false;
 
         lock (_ioLock)
         {
@@ -456,8 +607,19 @@ internal sealed class PendingChangesService
                 return false;
 
             var reverted = PendingChangesDiff.RevertOne(baseline, current, key);
+            if (!RulesSequenceEqual(current.UserRules, reverted.UserRules))
+            {
+                if (!_syncRoutePins(current.UserRules, reverted.UserRules))
+                    return false;
+
+                syncShield = TouchesShieldOrPins(current.UserRules, reverted.UserRules);
+            }
+
             PersistChangedFiles(current, reverted);
         }
+
+        if (syncShield)
+            _syncLiveShield(baseline);
 
         if (touchTgProxy)
             _syncTgProxy();
@@ -481,6 +643,7 @@ internal sealed class PendingChangesService
             touchTgProxy = _changes.Any(c => c.Key.StartsWith("tgproxy.", StringComparison.Ordinal));
         }
 
+        bool syncShield = false;
         lock (_ioLock)
         {
             var current = ConfigSnapshot.TryCaptureFromDisk(_settingsPath, _userRulesPath, baseline.SupervisorProcessId);
@@ -488,8 +651,19 @@ internal sealed class PendingChangesService
                 return false;
 
             var reverted = PendingChangesDiff.RevertAll(baseline, current);
+            if (!RulesSequenceEqual(current.UserRules, reverted.UserRules))
+            {
+                if (!_syncRoutePins(current.UserRules, reverted.UserRules))
+                    return false;
+
+                syncShield = TouchesShieldOrPins(current.UserRules, reverted.UserRules);
+            }
+
             PersistChangedFiles(current, reverted);
         }
+
+        if (syncShield)
+            _syncLiveShield(baseline);
 
         if (touchTgProxy)
             _syncTgProxy();
@@ -511,7 +685,7 @@ internal sealed class PendingChangesService
         {
             lock (_gate)
             {
-                if (_phase == PendingWidgetPhase.Restarting)
+                if (_phase == PendingWidgetPhase.Restarting || _engineRestartInFlight)
                     return new EngineOutcome(false, "Перезапуск уже выполняется.");
             }
 
@@ -698,10 +872,164 @@ internal sealed class PendingChangesService
 
         for (int i = 0; i < a.Count; i++)
         {
-            if (a[i] != b[i])
+            if (!RuleEntryEqual(a[i], b[i]))
                 return false;
         }
         return true;
+    }
+
+    private static bool RuleEntryEqual(UserRuleEntry a, UserRuleEntry b) =>
+        a.Match == b.Match
+        && string.Equals(a.Value, b.Value, StringComparison.Ordinal)
+        && a.Mode == b.Mode
+        && a.Off == b.Off
+        && a.Enabled == b.Enabled
+        && string.Equals(a.Recipe, b.Recipe, StringComparison.Ordinal)
+        && string.Equals(a.UdpRecipe, b.UdpRecipe, StringComparison.Ordinal)
+        && string.Equals(a.Server, b.Server, StringComparison.Ordinal)
+        && string.Equals(a.Dns, b.Dns, StringComparison.Ordinal)
+        && a.Special == b.Special
+        && string.Equals(a.Pin, b.Pin, StringComparison.Ordinal)
+        && PendingChangesDiff.PinHostsEqual(a.PinHosts, b.PinHosts);
+
+    private static string RuleLookupKey(UserRuleEntry entry) =>
+        $"{entry.Match}|{entry.Value.Trim().Replace('\\', '/').ToLowerInvariant()}";
+
+    private static bool HasHostsPin(UserRuleEntry? entry) =>
+        entry is { Enabled: true, Off: false, Special: RouteSpecial.ServicePin or RouteSpecial.RelayPin };
+
+    private static bool PinSpecEqual(UserRuleEntry? a, UserRuleEntry? b)
+    {
+        bool pinA = HasHostsPin(a);
+        bool pinB = HasHostsPin(b);
+        if (!pinA && !pinB)
+            return true;
+        if (pinA != pinB || a is null || b is null)
+            return false;
+
+        return a.Special == b.Special
+            && string.Equals(a.Pin?.Trim() ?? string.Empty, b.Pin?.Trim() ?? string.Empty, StringComparison.OrdinalIgnoreCase)
+            && PendingChangesDiff.PinHostsEqual(a.PinHosts, b.PinHosts);
+    }
+
+    private static bool TouchesShieldOrPins(IReadOnlyList<UserRuleEntry> before, IReadOnlyList<UserRuleEntry> after)
+    {
+        var mapA = new Dictionary<string, UserRuleEntry>(StringComparer.Ordinal);
+        foreach (var e in before)
+            mapA[RuleLookupKey(e)] = e;
+
+        var mapB = new Dictionary<string, UserRuleEntry>(StringComparer.Ordinal);
+        foreach (var e in after)
+            mapB[RuleLookupKey(e)] = e;
+
+        foreach (var key in mapA.Keys.Union(mapB.Keys, StringComparer.Ordinal))
+        {
+            mapA.TryGetValue(key, out var a);
+            mapB.TryGetValue(key, out var b);
+
+            if (a is not null && b is not null && RuleEntryEqual(a, b))
+                continue;
+
+            if (HasHostsPin(a) || HasHostsPin(b)
+                || a is { Enabled: true, Off: false, Mode: RoutingMode.Direct }
+                || b is { Enabled: true, Off: false, Mode: RoutingMode.Direct })
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /// <summary>
+    /// Синхронизирует пины особых маршрутов в <c>hosts</c> при откате правила из виджета:
+    /// снимает пины откатываемых правил и возвращает прежние пины базы. При ошибке прав
+    /// или откате <c>hosts</c> защитником возвращает <c>false</c>, чтобы не рассогласовать
+    /// <c>rules.user.yaml</c> с системным <c>hosts</c>.
+    /// </summary>
+    private static bool DefaultSyncRoutePins(IReadOnlyList<UserRuleEntry> before, IReadOnlyList<UserRuleEntry> after)
+    {
+        var mapA = new Dictionary<string, UserRuleEntry>(StringComparer.Ordinal);
+        foreach (var e in before)
+            mapA[RuleLookupKey(e)] = e;
+
+        var mapB = new Dictionary<string, UserRuleEntry>(StringComparer.Ordinal);
+        foreach (var e in after)
+            mapB[RuleLookupKey(e)] = e;
+
+        var changed = new List<(UserRuleEntry? Old, UserRuleEntry? Next)>();
+        foreach (var key in mapA.Keys.Union(mapB.Keys, StringComparer.Ordinal))
+        {
+            mapA.TryGetValue(key, out var oldEntry);
+            mapB.TryGetValue(key, out var nextEntry);
+
+            if (!PinSpecEqual(oldEntry, nextEntry))
+                changed.Add((oldEntry, nextEntry));
+        }
+
+        if (changed.Count == 0)
+            return true;
+
+        try
+        {
+            bool needsApply = changed.Any(p => HasHostsPin(p.Next));
+            bool hasIpV6 = needsApply && HostsEditor.HasIpV6Async(CancellationToken.None).GetAwaiter().GetResult();
+            bool flushed = false;
+
+            foreach (var (oldEntry, nextEntry) in changed)
+            {
+                if (HasHostsPin(oldEntry))
+                {
+                    if (RoutePins.Remove(oldEntry!).Count > 0)
+                        flushed = true;
+                }
+
+                if (HasHostsPin(nextEntry))
+                {
+                    var applied = RoutePins.Apply(nextEntry!, hasIpV6);
+                    if (applied?.Reverted is { } reverted)
+                    {
+                        Journal.Write("маршруты", $"откат пина в hosts сорвался — {reverted}");
+                        if (HasHostsPin(oldEntry))
+                        {
+                            try { RoutePins.Apply(oldEntry!, hasIpV6); }
+                            catch (Exception) { }
+                        }
+                        return false;
+                    }
+
+                    if (applied is not null)
+                        flushed = true;
+                }
+            }
+
+            if (flushed)
+                _ = HostsEditor.FlushDnsAsync();
+
+            return true;
+        }
+        catch (Exception ex) when (ex is UnauthorizedAccessException or IOException)
+        {
+            Journal.Write("маршруты", "откат пина в hosts не удался: " + ex.GetBaseException().Message);
+            return false;
+        }
+    }
+
+    private static void DefaultSyncLiveShield(ConfigSnapshot baseline)
+    {
+        try
+        {
+            var result = ShieldSync.RebuildForSnapshot(baseline.Settings, baseline.UserRules);
+            if (result.Updated)
+            {
+                Journal.Write("маршруты",
+                    $"живой щит синхронизирован после отката (убрано {result.RemovedNames.Count}, добавлено {result.AddedNames.Count})");
+            }
+        }
+        catch (Exception ex)
+        {
+            Journal.Write("маршруты", "живой щит после отката не обновился: " + ex.GetBaseException().Message);
+        }
     }
 
     private void SaveSnapshotBestEffort(ConfigSnapshot snapshot)

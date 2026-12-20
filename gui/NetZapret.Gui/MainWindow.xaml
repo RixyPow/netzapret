@@ -131,7 +131,7 @@
 
                 <!--
                     Виджет «Неприменённые изменения» закреплён снизу меню;
-                    список разделов выше плавно затухает внизу через OpacityMask у RailScroll.
+                    список разделов выше плавно отделяется слоем RailBottomFade / RailBottomLine без OpacityMask.
                 -->
                 <views:PendingChangesBar x:Name="PendingBar" DockPanel.Dock="Bottom" />
 
@@ -179,6 +179,9 @@
                             <RadioButton x:Name="RailMore" Style="{StaticResource RailItem}" Content="Ещё" Tag="more" local:MenuIcon.Glyph="&#xE713;" Checked="OnSection" />
                         </StackPanel>
                     </ScrollViewer>
+                    <Rectangle x:Name="RailBottomFade" Height="28" VerticalAlignment="Bottom" IsHitTestVisible="False" Visibility="Collapsed" />
+                    <Border x:Name="RailBottomLine" VerticalAlignment="Bottom" Margin="8,0,10,0" BorderThickness="0,1,0,0"
+                            BorderBrush="{DynamicResource Border}" IsHitTestVisible="False" Visibility="Collapsed" />
                 </Grid>
             </DockPanel>
         </Border>

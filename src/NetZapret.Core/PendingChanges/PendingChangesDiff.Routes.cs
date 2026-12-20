@@ -17,7 +17,7 @@ public static partial class PendingChangesDiff
     };
 
     private static string RuleKey(UserRuleEntry entry) =>
-        $"route:{MatchKey(entry.Match)}:{entry.Value.Trim().ToLowerInvariant()}";
+        $"route:{MatchKey(entry.Match)}:{entry.Value.Trim().Replace('\\', '/').ToLowerInvariant()}";
 
     private static string ProgramKey(string program) =>
         $"route:program:{program.Trim().ToLowerInvariant()}";
@@ -58,12 +58,42 @@ public static partial class PendingChangesDiff
                 continue;
 
             var subject = newEntry ?? oldEntry!;
+            var oldText = oldEntry is null ? "по умолчанию" : DescribeRule(oldEntry, baseline.Settings.DnsProfiles, formatDns);
+            var newText = newEntry is null ? "удалено" : DescribeRule(newEntry, pending.Settings.DnsProfiles, formatDns);
+
+            if (oldEntry is not null && newEntry is not null && string.Equals(oldText, newText, StringComparison.Ordinal))
+            {
+                if (!PinHostsEqual(oldEntry.PinHosts, newEntry.PinHosts))
+                {
+                    if (oldEntry.PinHosts.Count != newEntry.PinHosts.Count)
+                    {
+                        oldText = $"{oldText} ({oldEntry.PinHosts.Count} имён)";
+                        newText = $"{newText} ({newEntry.PinHosts.Count} имён)";
+                    }
+                    else
+                    {
+                        oldText = $"{oldText} (прежние адреса)";
+                        newText = $"{newText} (новые адреса)";
+                    }
+                }
+                else if (!Eq(oldEntry.Pin, newEntry.Pin))
+                {
+                    oldText = $"{oldText} ({oldEntry.Pin ?? "нет"})";
+                    newText = $"{newText} ({newEntry.Pin ?? "нет"})";
+                }
+                else
+                {
+                    oldText = "прежнее";
+                    newText = "изменено";
+                }
+            }
+
             items.Add(new PendingChange(
                 key,
                 CategoryRoutes,
                 FormatRuleLabel(subject),
-                oldEntry is null ? "по умолчанию" : DescribeRule(oldEntry, baseline.Settings.DnsProfiles, formatDns),
-                newEntry is null ? "удалено" : DescribeRule(newEntry, pending.Settings.DnsProfiles, formatDns)));
+                oldText,
+                newText));
         }
 
         // Проверяем перестановку только среди правил, присутствующих в обоих снимках,
@@ -84,12 +114,15 @@ public static partial class PendingChangesDiff
 
         if (!StringSetEqual(baseline.Settings.TunnelBypassPrograms, pending.Settings.TunnelBypassPrograms))
         {
+            var (oldCount, newCount) = FormatCollectionCount(
+                baseline.Settings.TunnelBypassPrograms.Count,
+                pending.Settings.TunnelBypassPrograms.Count);
             items.Add(new PendingChange(
                 RouteBypassProgramsKey,
                 CategoryRoutes,
                 "Программы мимо VPN",
-                $"{baseline.Settings.TunnelBypassPrograms.Count} шт.",
-                $"{pending.Settings.TunnelBypassPrograms.Count} шт."));
+                oldCount,
+                newCount));
         }
     }
 
@@ -247,7 +280,7 @@ public static partial class PendingChangesDiff
 
     private static bool RuleEquals(UserRuleEntry a, UserRuleEntry b) =>
         a.Match == b.Match
-        && Eq(a.Value, b.Value)
+        && Eq(a.Value.Replace('\\', '/'), b.Value.Replace('\\', '/'))
         && a.Mode == b.Mode
         && a.Off == b.Off
         && a.Enabled == b.Enabled
@@ -256,7 +289,51 @@ public static partial class PendingChangesDiff
         && Eq(a.Server, b.Server)
         && Eq(a.Dns, b.Dns)
         && a.Special == b.Special
-        && Eq(a.Pin, b.Pin);
+        && Eq(a.Pin, b.Pin)
+        && PinHostsEqual(a.PinHosts, b.PinHosts);
+
+    public static bool PinHostsEqual(
+        IReadOnlyDictionary<string, IReadOnlyList<string>>? a,
+        IReadOnlyDictionary<string, IReadOnlyList<string>>? b)
+    {
+        int countA = a?.Count ?? 0;
+        int countB = b?.Count ?? 0;
+        if (countA == 0 && countB == 0)
+            return true;
+        if (countA != countB || a is null || b is null)
+            return false;
+
+        foreach (var (host, addrsA) in a)
+        {
+            if (!TryGetPinAddresses(b, host, out var addrsB))
+                return false;
+            if (!StringSetEqual(addrsA, addrsB))
+                return false;
+        }
+
+        return true;
+    }
+
+    private static bool TryGetPinAddresses(
+        IReadOnlyDictionary<string, IReadOnlyList<string>> map,
+        string host,
+        out IReadOnlyList<string> addresses)
+    {
+        if (map.TryGetValue(host, out addresses!))
+            return true;
+
+        foreach (var kv in map)
+        {
+            if (string.Equals(kv.Key, host, StringComparison.OrdinalIgnoreCase))
+            {
+                addresses = kv.Value;
+                return true;
+            }
+        }
+
+        addresses = [];
+        return false;
+    }
 
     private static string FormatRuleLabel(UserRuleEntry entry)
     {
@@ -285,6 +362,9 @@ public static partial class PendingChangesDiff
 
         if (!entry.Off && entry.Mode == RoutingMode.Desync && !string.IsNullOrWhiteSpace(entry.Recipe))
             parts.Add(entry.Recipe);
+
+        if (!entry.Off && entry.Mode == RoutingMode.Desync && !string.IsNullOrWhiteSpace(entry.UdpRecipe))
+            parts.Add("UDP: " + entry.UdpRecipe.Trim());
 
         if (!entry.Off && !string.IsNullOrWhiteSpace(entry.Dns))
         {

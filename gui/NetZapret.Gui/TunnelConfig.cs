@@ -607,7 +607,7 @@ internal static class TunnelConfig
     /// Пишется в тот же файл, что конфиг туннеля: при одном десинке тот
     /// не нужен, а следующий запуск с туннелем соберёт его заново.
     /// </remarks>
-    public static BuildOutcome BuildDnsOnly(AppSettings settings)
+    public static BuildOutcome BuildDnsOnly(AppSettings settings, string? userRulesPath = null)
     {
         // При работе «только DNS» клиентские процессы модов-протоколов не нужны.
         Mods.ModRuntime.Current.PrepareActiveProtocolKeys(EmptyActiveProtocolKeys);
@@ -653,7 +653,7 @@ internal static class TunnelConfig
             {
                 try
                 {
-                    var (loadedEngine, _) = RuleSetExpander.LoadFor(settings);
+                    var (loadedEngine, _) = RuleSetExpander.LoadFor(settings, userRulesPath);
                     dnsRules = loadedEngine.RuleSet;
                 }
                 catch (Exception)

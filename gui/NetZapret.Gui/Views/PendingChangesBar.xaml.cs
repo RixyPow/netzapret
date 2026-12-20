@@ -189,6 +189,15 @@ public partial class PendingChangesBar : UserControl
         bool restarting = phase == PendingWidgetPhase.Restarting;
         bool success = phase == PendingWidgetPhase.Success;
 
+        // Бейдж лежит вне Button ради выноса за край угла: прячем его при нуле/«Применено»,
+        // чтобы на выключенной кнопке не висел яркий «0», и приглушаем вместе с кнопкой на перезапуске.
+        var badgeVisibility = count > 0 && !success ? Visibility.Visible : Visibility.Collapsed;
+        double badgeOpacity = restarting ? 0.55 : 1.0;
+        ExpandedBadge.Visibility = badgeVisibility;
+        CollapsedBadge.Visibility = badgeVisibility;
+        ExpandedBadge.Opacity = badgeOpacity;
+        CollapsedBadge.Opacity = badgeOpacity;
+
         CancelAllButton.Visibility = !_hoverHoldActive && count > 0 ? Visibility.Visible : Visibility.Collapsed;
         CancelAllButton.IsEnabled = !restarting;
         GroupsList.IsEnabled = !restarting;

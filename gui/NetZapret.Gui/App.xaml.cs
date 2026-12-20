@@ -398,7 +398,10 @@ public partial class App : Application
         // DNS адаптеров по выбору человека (AdapterDns, 08.11): новый адаптер
         // или правка руками снова получают выбранное. В фоне: без расхождения
         // команд нет вовсе, а с ним netsh и сброс кэша идут до секунд.
-        if (startupSettings is { AdapterDns: not AdapterDnsMode.Keep } dns)
+        // Если движки уже работают, а смена AdapterDns отложена до перезапуска
+        // в виджете — не применяем черновик раньше перезапуска движков.
+        var adapterDnsSettings = PendingChangesService.Current.EffectiveAdapterDnsSettings(startupSettings);
+        if (adapterDnsSettings is { AdapterDns: not AdapterDnsMode.Keep } dns)
         {
             _ = Task.Run(async () =>
             {

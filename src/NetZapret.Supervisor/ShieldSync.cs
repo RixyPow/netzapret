@@ -147,6 +147,84 @@ public static class ShieldSync
     }
 
     /// <summary>
+    /// Пересобирает живой щит <c>desync-exclude.txt</c> / <c>desync-keep.txt</c> строго по снимку
+    /// работающего конфига (<paramref name="settings"/> + <paramref name="userRules"/>) и текущему
+    /// <c>hosts</c>. Вызывается при откате правила маршрута из виджета, если правило затрагивало
+    /// пины <c>hosts</c> или живой щит, чтобы не оставить в работающем <c>winws2</c> осиротевшие имена
+    /// и не применить раньше времени другие неприменённые правила.
+    /// </summary>
+    public static ShieldSyncResult RebuildForSnapshot(
+        AppSettings settings,
+        IReadOnlyList<UserRuleEntry> userRules,
+        string? root = null,
+        string? hostsPath = null,
+        string? excludePath = null,
+        string? keepPath = null)
+    {
+        if (!settings.NeedsDesync)
+            return new(false, [], []);
+
+        var exPath = excludePath ?? ResolvePath(root, WinwsCommandLine.DefaultExcludeListPath);
+        var kpPath = keepPath ?? ResolvePath(root, WinwsCommandLine.DefaultKeepListPath);
+
+        string? tempRules = null;
+        SiteFixer.ShieldGate.Wait();
+        try
+        {
+            if (!File.Exists(exPath))
+                return new(false, [], []);
+
+            tempRules = Path.Combine(Path.GetTempPath(), $"nz-shield-{Guid.NewGuid():N}.yaml");
+            var rulesFile = UserRulesFile.Empty(tempRules);
+            rulesFile.ReplaceAll(userRules);
+            rulesFile.Save();
+
+            var engine = LoadEngine(settings, root, tempRules);
+            if (engine is null)
+                return new(false, [], []);
+
+            var described = HostsFile.DescribeDesyncExclusions(engine.RuleSet, hostsPath, tunnelUp: settings.TunnelCarriesRoutes);
+            var freshList = described.Select(e => e.Name).ToList();
+            var freshSet = freshList.ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+            var liveList = ReadListFile(exPath);
+            var liveSet = liveList.ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+            var removed = liveList.Where(n => !freshSet.Contains(n)).ToList();
+            var added = freshList.Where(n => !liveSet.Contains(n)).ToList();
+
+            var holes = HostsFile.CollectShieldHoles(engine.RuleSet, described);
+            var liveHoles = File.Exists(kpPath) ? ReadListFile(kpPath) : [];
+            bool holesChanged = !holes.ToHashSet(StringComparer.OrdinalIgnoreCase).SetEquals(liveHoles);
+
+            if (removed.Count == 0 && added.Count == 0 && !holesChanged)
+                return new(false, [], []);
+
+            AtomicFile.WriteAllLines(exPath, freshList.Count > 0 ? freshList : ["# empty"]);
+
+            if (holes.Count > 0)
+                AtomicFile.WriteAllLines(kpPath, holes);
+            else if (File.Exists(kpPath))
+                AtomicFile.WriteAllLines(kpPath, ["# empty"]);
+
+            return new(true, removed, added);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or RuleConfigurationException)
+        {
+            return new(false, [], []);
+        }
+        finally
+        {
+            SiteFixer.ShieldGate.Release();
+            if (tempRules is not null)
+            {
+                try { File.Delete(tempRules); }
+                catch (Exception) { }
+            }
+        }
+    }
+
+    /// <summary>
     /// Покрыт ли конкретный домен (или его родительская зона) списком живого файла <c>desync-exclude.txt</c>
     /// без дыры в <c>desync-keep.txt</c>.
     /// </summary>

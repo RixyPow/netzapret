@@ -120,6 +120,78 @@ public sealed class BorderThicknessTests
         Assert.Empty(found);
     }
 
+    [Fact]
+    public void PendingChangesBarBordersAreNotCutByLayout()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), "nz-border-pending-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        var found = new List<string>();
+
+        try
+        {
+            var settingsPath = Path.Combine(dir, "netzapret.json");
+            var rulesPath = Path.Combine(dir, "rules.user.yaml");
+            var snapshotPath = Path.Combine(dir, "running-snapshot.json");
+
+            var initial = NetZapret.Core.AppSettings.Fresh with { DirectDnsServer = "1.1.1.1" };
+            initial.Save(settingsPath);
+
+            var service = new PendingChangesService(
+                settingsPath,
+                rulesPath,
+                snapshotPath,
+                liveSupervisorPid: () => 5555,
+                restartAsync: _ => Task.FromResult(new EngineOutcome(true, "ok")));
+            service.InitializeOnStartup();
+
+            (initial with { DirectDnsServer = "9.9.9.9", GameFilter = true }).Save(settingsPath);
+            service.Refresh(force: true);
+
+            Sta.Run(() =>
+            {
+                foreach (bool compact in new[] { false, true })
+                {
+                    var bar = new NetZapret.Gui.Views.PendingChangesBar();
+                    bar.SetCompact(compact);
+                    bar.BindService(service);
+
+                    var host = new Border
+                    {
+                        Width = compact ? 66 : 236,
+                        Child = bar,
+                    };
+
+                    var window = new Window
+                    {
+                        SizeToContent = SizeToContent.WidthAndHeight,
+                        UseLayoutRounding = true,
+                        Left = -6000,
+                        Top = 0,
+                        ShowInTaskbar = false,
+                        WindowStyle = WindowStyle.None,
+                        ResizeMode = ResizeMode.NoResize,
+                        Content = host,
+                    };
+
+                    window.Show();
+                    Dispatcher.CurrentDispatcher.Invoke(() => { }, DispatcherPriority.Background);
+
+                    if (VisualTreeHelper.GetDpi(window).PixelsPerDip != 1)
+                        Cuts(bar, bar, compact ? "PendingChangesBar(compact)" : "PendingChangesBar(expanded)", found);
+
+                    window.Hide();
+                }
+            });
+        }
+        finally
+        {
+            try { Directory.Delete(dir, recursive: true); }
+            catch (Exception) { }
+        }
+
+        Assert.Empty(found);
+    }
+
     private static void Cuts(DependencyObject node, FrameworkElement root, string view, List<string> found)
     {
         for (int i = 0; i < VisualTreeHelper.GetChildrenCount(node); i++)

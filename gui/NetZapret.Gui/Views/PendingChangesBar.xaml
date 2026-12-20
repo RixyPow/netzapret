@@ -371,12 +371,12 @@
                                 <ItemsControl.ItemTemplate>
                                     <DataTemplate>
                                         <StackPanel Margin="0,0,0,10">
-                                            <TextBlock Text="{Binding Category}"
+                                            <TextBlock Text="{Binding Category, Mode=OneTime}"
                                                        FontSize="11.5"
                                                        FontWeight="SemiBold"
                                                        Foreground="{DynamicResource AccentFill}"
                                                        Margin="0,0,0,6" />
-                                            <ItemsControl ItemsSource="{Binding Items}">
+                                            <ItemsControl ItemsSource="{Binding Items, Mode=OneTime}">
                                                 <ItemsControl.ItemTemplate>
                                                     <DataTemplate>
                                                         <Grid Margin="0,0,0,8">
@@ -385,18 +385,18 @@
                                                                 <ColumnDefinition Width="Auto" />
                                                             </Grid.ColumnDefinitions>
                                                             <StackPanel VerticalAlignment="Center" Margin="0,0,10,0">
-                                                                <TextBlock Text="{Binding Label}"
+                                                                <TextBlock Text="{Binding Label, Mode=OneTime}"
                                                                            FontWeight="SemiBold"
                                                                            TextWrapping="Wrap" />
-                                                                <TextBlock Text="{Binding Transition}"
+                                                                <TextBlock Text="{Binding Transition, Mode=OneTime}"
                                                                            Style="{StaticResource Caption}"
                                                                            Margin="0,2,0,0"
                                                                            TextWrapping="Wrap" />
                                                             </StackPanel>
                                                             <Button Grid.Column="1"
                                                                     Style="{StaticResource PendingRevertButton}"
-                                                                    Tag="{Binding Key}"
-                                                                    IsEnabled="{Binding CanRevert}"
+                                                                    Tag="{Binding Key, Mode=OneTime}"
+                                                                    IsEnabled="{Binding CanRevert, Mode=OneTime}"
                                                                     VerticalAlignment="Center"
                                                                     Click="OnRevertOneClick" />
                                                         </Grid>

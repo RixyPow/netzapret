@@ -1,3 +1,5 @@
+using System.Security.Cryptography;
+using System.Text;
 using System.Text.Encodings.Web;
 using System.Text.Json;
 using System.Text.Json.Serialization;
@@ -21,8 +23,29 @@ public sealed record ConfigSnapshot
         DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
     };
 
+    /// <summary>Префикс отпечатка секрета, сохранённого в <c>running-snapshot.json</c> вместо сырого значения.</summary>
+    internal const string RedactedSecretPrefix = "__sha256__:";
+
     /// <summary>Где хранится снимок последнего запущенного конфига, чтобы пережить пересоздание или перезапуск окна.</summary>
     public static string DefaultPath => Path.Combine("runtime", "running-snapshot.json");
+
+    /// <summary>Проверяет, заменено ли значение секрета его отпечатком при сохранении снимка на диск.</summary>
+    public static bool IsRedactedSecret(string? value) =>
+        value is not null && value.StartsWith(RedactedSecretPrefix, StringComparison.Ordinal);
+
+    /// <summary>Возвращает стабильный отпечаток секрета (для сравнения без хранения сырого ключа на диске).</summary>
+    public static string? FingerprintSecret(string? value)
+    {
+        if (string.IsNullOrWhiteSpace(value))
+            return null;
+
+        var trimmed = value.Trim();
+        if (IsRedactedSecret(trimmed))
+            return trimmed;
+
+        var hash = SHA256.HashData(Encoding.UTF8.GetBytes(trimmed));
+        return RedactedSecretPrefix + Convert.ToHexString(hash).ToLowerInvariant();
+    }
 
     public required AppSettings Settings { get; init; }
 
@@ -64,7 +87,11 @@ public sealed record ConfigSnapshot
         };
     }
 
-    /// <summary>Атомарно сохраняет снимок на диск.</summary>
+    /// <summary>
+    /// Атомарно сохраняет снимок на диск без дублирования чувствительных секретов
+    /// (<see cref="AppSettings.SubscriptionUrl"/> заменяется отпечатком SHA-256,
+    /// <see cref="AppSettings.TelegramProxySecret"/> очищается).
+    /// </summary>
     public void Save(string? path = null)
     {
         var target = path ?? DefaultPath;
@@ -72,7 +99,16 @@ public sealed record ConfigSnapshot
         if (!string.IsNullOrEmpty(directory))
             Directory.CreateDirectory(directory);
 
-        AtomicFile.WriteAllText(target, JsonSerializer.Serialize(this, JsonOptions));
+        var sanitized = this with
+        {
+            Settings = Settings with
+            {
+                SubscriptionUrl = FingerprintSecret(Settings.SubscriptionUrl),
+                TelegramProxySecret = null,
+            },
+        };
+
+        AtomicFile.WriteAllText(target, JsonSerializer.Serialize(sanitized, JsonOptions));
     }
 
     /// <summary>Читает сохранённый снимок запущенного конфига; при отсутствии или ошибке возвращает <c>null</c>.</summary>

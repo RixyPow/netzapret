@@ -108,8 +108,8 @@ public static partial class PendingChangesDiff
                 "dns.router",
                 CategoryDns,
                 "DNS роутера",
-                a.UseRouterDns ? a.RouterDnsAddress : "Выкл",
-                b.UseRouterDns ? b.RouterDnsAddress : "Выкл"));
+                a.UseRouterDns ? (string.IsNullOrWhiteSpace(a.RouterDnsAddress) ? "авто" : a.RouterDnsAddress.Trim()) : "Выкл",
+                b.UseRouterDns ? (string.IsNullOrWhiteSpace(b.RouterDnsAddress) ? "авто" : b.RouterDnsAddress.Trim()) : "Выкл"));
         }
 
         if (!Eq(a.DnsCrypt, b.DnsCrypt))
@@ -150,12 +150,13 @@ public static partial class PendingChangesDiff
 
         if (!DnsProfilesEqual(a.DnsProfiles, b.DnsProfiles))
         {
+            var (oldCount, newCount) = FormatCollectionCount(a.DnsProfiles.Count, b.DnsProfiles.Count);
             items.Add(new PendingChange(
                 "dns.profiles",
                 CategoryDns,
                 "Профили DNS",
-                $"{a.DnsProfiles.Count} шт.",
-                $"{b.DnsProfiles.Count} шт."));
+                oldCount,
+                newCount));
         }
 
         // --- Split-DNS ---
@@ -238,7 +239,7 @@ public static partial class PendingChangesDiff
 
         AddBool(items, "vpn.warp", CategoryVpn, "Cloudflare WARP", a.WarpEnabled, b.WarpEnabled);
         AddBool(items, "vpn.kill_switch", CategoryVpn, "Kill switch", a.KillSwitch, b.KillSwitch);
-        AddBool(items, "vpn.local_proxy", CategoryVpn, "Локальный прокси", a.LocalProxyOn, b.LocalProxyOn);
+        AddBool(items, "vpn.local_proxy", CategoryVpn, "Локальный прокси", a.LocalProxyActive, b.LocalProxyActive);
 
         if (a.LocalProxyPort != b.LocalProxyPort)
         {
@@ -366,79 +367,91 @@ public static partial class PendingChangesDiff
 
         if (!StringSetEqual(a.AutoPickExcluded, b.AutoPickExcluded))
         {
+            var (oldCount, newCount) = FormatCollectionCount(a.AutoPickExcluded.Count, b.AutoPickExcluded.Count);
             items.Add(new PendingChange(
                 "vpn.autopick_excluded",
                 CategoryVpn,
                 "Исключения автоподбора",
-                $"{a.AutoPickExcluded.Count} шт.",
-                $"{b.AutoPickExcluded.Count} шт."));
+                oldCount,
+                newCount));
         }
 
         AddBool(items, "vpn.selective_routing", CategoryVpn, "Selective Routing (пулы)", a.SelectiveRouting == true, b.SelectiveRouting == true);
         AddBool(items, "vpn.dead_pool_default", CategoryVpn, "Резерв пустого пула", a.DeadPoolToDefault, b.DeadPoolToDefault);
         ComputePoolDiffs(items, a.Pools, b.Pools);
 
-        if (!Eq(a.SubscriptionUrl, b.SubscriptionUrl))
+        if (!string.Equals(
+                ConfigSnapshot.FingerprintSecret(a.SubscriptionUrl),
+                ConfigSnapshot.FingerprintSecret(b.SubscriptionUrl),
+                StringComparison.Ordinal))
         {
+            bool hasA = !string.IsNullOrWhiteSpace(a.SubscriptionUrl);
+            bool hasB = !string.IsNullOrWhiteSpace(b.SubscriptionUrl);
             items.Add(new PendingChange(
                 "vpn.subscription",
                 CategoryVpn,
                 "Подписка VPN",
-                string.IsNullOrWhiteSpace(a.SubscriptionUrl) ? "не задана" : "задана",
-                string.IsNullOrWhiteSpace(b.SubscriptionUrl) ? "не задана" : "задана"));
+                !hasA ? "не задана" : hasB ? "прежняя ссылка" : "задана",
+                !hasB ? "убрана" : hasA ? "новая ссылка" : "задана",
+                CanRevert: !ConfigSnapshot.IsRedactedSecret(a.SubscriptionUrl)));
         }
 
         AddBool(items, "vpn.keys_enabled", CategoryVpn, "Отдельные ключи VPN", a.KeysEnabled, b.KeysEnabled);
 
         // --- TG Proxy ---
-        AddBool(items, "tgproxy.enabled", CategoryTgProxy, "Прокси Telegram", a.TelegramProxy, b.TelegramProxy);
-
-        if (a.TelegramProxyPort != b.TelegramProxyPort)
+        // Когда прокси выключен в обоих снимках либо в обоих работает через окно (TelegramProxyAlways),
+        // его правки применяются горячо через TgWsProxyKeeper без перезапуска движков.
+        if (a.TelegramProxyWithEngines || b.TelegramProxyWithEngines)
         {
-            items.Add(new PendingChange(
-                "tgproxy.port",
-                CategoryTgProxy,
-                "Порт TG Proxy",
-                Num(a.TelegramProxyPort),
-                Num(b.TelegramProxyPort)));
-        }
+            AddBool(items, "tgproxy.enabled", CategoryTgProxy, "Прокси Telegram", a.TelegramProxy, b.TelegramProxy);
 
-        AddBool(items, "tgproxy.always", CategoryTgProxy, "TG Proxy без движков", a.TelegramProxyAlways, b.TelegramProxyAlways);
-        AddBool(items, "tgproxy.lan", CategoryTgProxy, "TG Proxy в локальной сети", a.TelegramProxyLan, b.TelegramProxyLan);
-        AddBool(items, "tgproxy.socks", CategoryTgProxy, "SOCKS5 в TG Proxy", a.TelegramProxySocks, b.TelegramProxySocks);
+            if (a.TelegramProxyPort != b.TelegramProxyPort)
+            {
+                items.Add(new PendingChange(
+                    "tgproxy.port",
+                    CategoryTgProxy,
+                    "Порт TG Proxy",
+                    Num(a.TelegramProxyPort),
+                    Num(b.TelegramProxyPort)));
+            }
 
-        if (a.TelegramProxySocksPort != b.TelegramProxySocksPort)
-        {
-            items.Add(new PendingChange(
-                "tgproxy.socks_port",
-                CategoryTgProxy,
-                "Порт SOCKS5 TG Proxy",
-                Num(a.TelegramProxySocksPort),
-                Num(b.TelegramProxySocksPort)));
-        }
+            AddBool(items, "tgproxy.always", CategoryTgProxy, "TG Proxy без движков", a.TelegramProxyAlways, b.TelegramProxyAlways);
+            AddBool(items, "tgproxy.lan", CategoryTgProxy, "TG Proxy в локальной сети", a.TelegramProxyLan, b.TelegramProxyLan);
+            AddBool(items, "tgproxy.socks", CategoryTgProxy, "SOCKS5 в TG Proxy", a.TelegramProxySocks, b.TelegramProxySocks);
 
-        AddBool(items, "tgproxy.auto", CategoryTgProxy, "Автонастройка TG Proxy", a.TelegramProxyAuto, b.TelegramProxyAuto);
-        AddBool(items, "tgproxy.direct", CategoryTgProxy, "Прямой путь DC2/DC4", a.TelegramProxyDirect, b.TelegramProxyDirect);
-        AddBool(items, "tgproxy.direct_other", CategoryTgProxy, "Прямой путь DC1/DC3/DC5", a.TelegramProxyDirectOther, b.TelegramProxyDirectOther);
+            if (a.TelegramProxySocksPort != b.TelegramProxySocksPort)
+            {
+                items.Add(new PendingChange(
+                    "tgproxy.socks_port",
+                    CategoryTgProxy,
+                    "Порт SOCKS5 TG Proxy",
+                    Num(a.TelegramProxySocksPort),
+                    Num(b.TelegramProxySocksPort)));
+            }
 
-        if (a.TelegramProxyCfTimeout != b.TelegramProxyCfTimeout)
-        {
-            items.Add(new PendingChange(
-                "tgproxy.cf_timeout",
-                CategoryTgProxy,
-                "Таймаут Cloudflare",
-                $"{a.TelegramProxyCfTimeout} с",
-                $"{b.TelegramProxyCfTimeout} с"));
-        }
+            AddBool(items, "tgproxy.auto", CategoryTgProxy, "Автонастройка TG Proxy", a.TelegramProxyAuto, b.TelegramProxyAuto);
+            AddBool(items, "tgproxy.direct", CategoryTgProxy, "Прямой путь DC2/DC4", a.TelegramProxyDirect, b.TelegramProxyDirect);
+            AddBool(items, "tgproxy.direct_other", CategoryTgProxy, "Прямой путь DC1/DC3/DC5", a.TelegramProxyDirectOther, b.TelegramProxyDirectOther);
 
-        if (!Eq(a.TelegramProxyWorkerDomains, b.TelegramProxyWorkerDomains))
-        {
-            items.Add(new PendingChange(
-                "tgproxy.workers",
-                CategoryTgProxy,
-                "Свои воркеры Cloudflare",
-                string.IsNullOrWhiteSpace(a.TelegramProxyWorkerDomains) ? "общие" : a.TelegramProxyWorkerDomains.Trim(),
-                string.IsNullOrWhiteSpace(b.TelegramProxyWorkerDomains) ? "общие" : b.TelegramProxyWorkerDomains.Trim()));
+            if (a.TelegramProxyCfTimeout != b.TelegramProxyCfTimeout)
+            {
+                items.Add(new PendingChange(
+                    "tgproxy.cf_timeout",
+                    CategoryTgProxy,
+                    "Таймаут Cloudflare",
+                    $"{a.TelegramProxyCfTimeout} с",
+                    $"{b.TelegramProxyCfTimeout} с"));
+            }
+
+            if (!Eq(a.TelegramProxyWorkerDomains, b.TelegramProxyWorkerDomains))
+            {
+                items.Add(new PendingChange(
+                    "tgproxy.workers",
+                    CategoryTgProxy,
+                    "Свои воркеры Cloudflare",
+                    string.IsNullOrWhiteSpace(a.TelegramProxyWorkerDomains) ? "общие" : a.TelegramProxyWorkerDomains.Trim(),
+                    string.IsNullOrWhiteSpace(b.TelegramProxyWorkerDomains) ? "общие" : b.TelegramProxyWorkerDomains.Trim()));
+            }
         }
 
         // --- Журнал ---
@@ -510,7 +523,7 @@ public static partial class PendingChangesDiff
             "dns.dnscrypt" => b with { DnsCrypt = a.DnsCrypt },
             "dns.mod" => b with { ModDns = a.ModDns },
             "dns.leak_guard" => b with { DnsLeakGuard = a.DnsLeakGuard },
-            "dns.engine_in_desync" => b with { DnsEngineInDesync = a.DnsEngineInDesync },
+            "dns.engine_in_desync" => b with { DnsEngineInDesync = a.EffectiveDnsEngineInDesync },
             "dns.tcp_fallback" => b with { AllowPlaintextTcpFallback = a.AllowPlaintextTcpFallback },
             "dns.local_zones" => b with { UseRouterForLocalZones = a.UseRouterForLocalZones },
             "dns.adapter" => b with { AdapterDns = a.AdapterDns },
@@ -527,7 +540,11 @@ public static partial class PendingChangesDiff
             "vpn.server" => b with { PreferredServer = a.PreferredServer },
             "vpn.warp" => b with { WarpEnabled = a.WarpEnabled },
             "vpn.kill_switch" => b with { KillSwitch = a.KillSwitch },
-            "vpn.local_proxy" => b with { LocalProxyOn = a.LocalProxyOn },
+            "vpn.local_proxy" => b with
+            {
+                LocalProxyOn = a.LocalProxyActive,
+                LocalProxyCard = a.LocalProxyActive && b.LocalProxyCard == false ? true : b.LocalProxyCard,
+            },
             "vpn.local_proxy_port" => b with { LocalProxyPort = a.LocalProxyPort },
             "vpn.local_proxy_lan" => b with { LocalProxyLan = a.LocalProxyLan },
             "vpn.local_proxy_pool" => b with { LocalProxyPool = a.LocalProxyPool },
@@ -553,7 +570,9 @@ public static partial class PendingChangesDiff
             "vpn.autopick_excluded" => b with { AutoPickExcluded = a.AutoPickExcluded.ToList() },
             "vpn.selective_routing" => b with { SelectiveRouting = a.SelectiveRouting },
             "vpn.dead_pool_default" => b with { DeadPoolToDefault = a.DeadPoolToDefault },
-            "vpn.subscription" => b with { SubscriptionUrl = a.SubscriptionUrl },
+            "vpn.subscription" => ConfigSnapshot.IsRedactedSecret(a.SubscriptionUrl)
+                ? b
+                : b with { SubscriptionUrl = a.SubscriptionUrl },
             "vpn.keys_enabled" => b with { KeysEnabled = a.KeysEnabled },
             "tgproxy.enabled" => b with { TelegramProxy = a.TelegramProxy },
             "tgproxy.port" => b with { TelegramProxyPort = a.TelegramProxyPort },
@@ -584,6 +603,8 @@ public static partial class PendingChangesDiff
 
         var a = baseline.Settings;
         var b = current.Settings;
+
+        bool tgAffectsEngines = a.TelegramProxyWithEngines || b.TelegramProxyWithEngines;
 
         var revertedSettings = b.With(a.Engines) with
         {
@@ -616,7 +637,8 @@ public static partial class PendingChangesDiff
             PreferredServer = a.PreferredServer,
             WarpEnabled = a.WarpEnabled,
             KillSwitch = a.KillSwitch,
-            LocalProxyOn = a.LocalProxyOn,
+            LocalProxyOn = a.LocalProxyActive,
+            LocalProxyCard = a.LocalProxyActive && b.LocalProxyCard == false ? true : b.LocalProxyCard,
             LocalProxyPort = a.LocalProxyPort,
             LocalProxyLan = a.LocalProxyLan,
             LocalProxyPool = a.LocalProxyPool,
@@ -644,19 +666,19 @@ public static partial class PendingChangesDiff
             SelectiveRouting = a.SelectiveRouting,
             DeadPoolToDefault = a.DeadPoolToDefault,
             Pools = a.Pools.ToList(),
-            SubscriptionUrl = a.SubscriptionUrl,
+            SubscriptionUrl = ConfigSnapshot.IsRedactedSecret(a.SubscriptionUrl) ? b.SubscriptionUrl : a.SubscriptionUrl,
             KeysEnabled = a.KeysEnabled,
-            TelegramProxy = a.TelegramProxy,
-            TelegramProxyPort = a.TelegramProxyPort,
-            TelegramProxyAlways = a.TelegramProxyAlways,
-            TelegramProxyLan = a.TelegramProxyLan,
-            TelegramProxySocks = a.TelegramProxySocks,
-            TelegramProxySocksPort = a.TelegramProxySocksPort,
-            TelegramProxyAuto = a.TelegramProxyAuto,
-            TelegramProxyDirect = a.TelegramProxyDirect,
-            TelegramProxyDirectOther = a.TelegramProxyDirectOther,
-            TelegramProxyCfTimeout = a.TelegramProxyCfTimeout,
-            TelegramProxyWorkerDomains = a.TelegramProxyWorkerDomains,
+            TelegramProxy = tgAffectsEngines ? a.TelegramProxy : b.TelegramProxy,
+            TelegramProxyPort = tgAffectsEngines ? a.TelegramProxyPort : b.TelegramProxyPort,
+            TelegramProxyAlways = tgAffectsEngines ? a.TelegramProxyAlways : b.TelegramProxyAlways,
+            TelegramProxyLan = tgAffectsEngines ? a.TelegramProxyLan : b.TelegramProxyLan,
+            TelegramProxySocks = tgAffectsEngines ? a.TelegramProxySocks : b.TelegramProxySocks,
+            TelegramProxySocksPort = tgAffectsEngines ? a.TelegramProxySocksPort : b.TelegramProxySocksPort,
+            TelegramProxyAuto = tgAffectsEngines ? a.TelegramProxyAuto : b.TelegramProxyAuto,
+            TelegramProxyDirect = tgAffectsEngines ? a.TelegramProxyDirect : b.TelegramProxyDirect,
+            TelegramProxyDirectOther = tgAffectsEngines ? a.TelegramProxyDirectOther : b.TelegramProxyDirectOther,
+            TelegramProxyCfTimeout = tgAffectsEngines ? a.TelegramProxyCfTimeout : b.TelegramProxyCfTimeout,
+            TelegramProxyWorkerDomains = tgAffectsEngines ? a.TelegramProxyWorkerDomains : b.TelegramProxyWorkerDomains,
             LogsEnabled = a.LogsEnabled,
         };
 
@@ -682,6 +704,11 @@ public static partial class PendingChangesDiff
         AdapterDnsMode.Resolver => "Выбранный резолвер",
         _ => "Не трогать",
     };
+
+    private static (string OldText, string NewText) FormatCollectionCount(int oldCount, int newCount) =>
+        oldCount == newCount
+            ? ($"{oldCount} шт. (прежние)", $"{newCount} шт. (изменены)")
+            : ($"{oldCount} шт.", $"{newCount} шт.");
 
     private static string Num(int value) => value.ToString(CultureInfo.InvariantCulture);
 
@@ -814,12 +841,41 @@ public static partial class PendingChangesDiff
                 continue;
 
             var name = (newPool ?? oldPool)!.Name;
+            string oldText;
+            string newText;
+
+            if (oldPool is null)
+            {
+                oldText = "не было";
+                newText = FormatPool(newPool);
+            }
+            else if (newPool is null)
+            {
+                oldText = FormatPool(oldPool);
+                newText = "удалён";
+            }
+            else if (!Eq(oldPool.Name, newPool.Name))
+            {
+                oldText = $"«{oldPool.Name}», {FormatPool(oldPool)}";
+                newText = $"«{newPool.Name}», {FormatPool(newPool)}";
+            }
+            else
+            {
+                oldText = FormatPool(oldPool);
+                newText = FormatPool(newPool);
+                if (string.Equals(oldText, newText, StringComparison.Ordinal))
+                {
+                    oldText += " (прежний состав)";
+                    newText += " (состав изменён)";
+                }
+            }
+
             items.Add(new PendingChange(
                 $"vpn.pool:{id.ToLowerInvariant()}",
                 CategoryVpn,
                 $"Пул «{name}»",
-                FormatPool(oldPool),
-                FormatPool(newPool)));
+                oldText,
+                newText));
         }
     }
 

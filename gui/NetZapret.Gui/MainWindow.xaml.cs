@@ -193,8 +193,8 @@ public partial class MainWindow : Window
     private bool _pendingBarVisible;
 
     /// <summary>
-    /// Плавно затухает нижний край списка разделов через OpacityMask, когда виджет виден
-    /// и ниже есть скрытые пункты. Маска работает одинаково на сплошном фоне, стекле и картинке темы.
+    /// Плавно отделяет нижний край прокручиваемого списка разделов от виджета, когда ниже есть скрытые пункты.
+    /// Не использует <see cref="UIElement.OpacityMask"/> на <c>RailScroll</c>, чтобы не отключать ClearType у пунктов меню.
     /// </summary>
     private void UpdateRailBottomFade()
     {
@@ -203,26 +203,36 @@ public partial class MainWindow : Window
 
         if (!_pendingBarVisible || !hasMoreBelow)
         {
-            if (RailScroll.OpacityMask is not null)
-                RailScroll.OpacityMask = null;
+            RailBottomFade.Visibility = Visibility.Collapsed;
+            RailBottomLine.Visibility = Visibility.Collapsed;
             return;
         }
 
-        double h = RailScroll.ActualHeight;
-        double fadeStart = h > 36 ? Math.Max(0.0, 1.0 - (28.0 / h)) : 0.82;
-        double fadeMid = fadeStart + ((1.0 - fadeStart) * 0.55);
-
-        var mask = new System.Windows.Media.LinearGradientBrush
+        // На сплошном фоне боковой панели рисуем мягкий градиент в цвет RailFill;
+        // на полупрозрачном стекле/картинке темы — тонкий разделитель, чтобы не затемнять фон.
+        if (BackdropLayer.Visibility != Visibility.Visible
+            && TryFindResource("RailFill") is System.Windows.Media.SolidColorBrush { Color.A: 255 } railBrush)
         {
-            StartPoint = new Point(0, 0),
-            EndPoint = new Point(0, 1),
-        };
-        mask.GradientStops.Add(new System.Windows.Media.GradientStop(System.Windows.Media.Colors.Black, 0.0));
-        mask.GradientStops.Add(new System.Windows.Media.GradientStop(System.Windows.Media.Colors.Black, fadeStart));
-        mask.GradientStops.Add(new System.Windows.Media.GradientStop(System.Windows.Media.Color.FromArgb(115, 0, 0, 0), fadeMid));
-        mask.GradientStops.Add(new System.Windows.Media.GradientStop(System.Windows.Media.Colors.Transparent, 1.0));
-        mask.Freeze();
-        RailScroll.OpacityMask = mask;
+            var c = railBrush.Color;
+            var fade = new System.Windows.Media.LinearGradientBrush
+            {
+                StartPoint = new Point(0, 0),
+                EndPoint = new Point(0, 1),
+            };
+            fade.GradientStops.Add(new System.Windows.Media.GradientStop(System.Windows.Media.Color.FromArgb(0, c.R, c.G, c.B), 0.0));
+            fade.GradientStops.Add(new System.Windows.Media.GradientStop(System.Windows.Media.Color.FromArgb(145, c.R, c.G, c.B), 0.55));
+            fade.GradientStops.Add(new System.Windows.Media.GradientStop(c, 1.0));
+            fade.Freeze();
+
+            RailBottomFade.Fill = fade;
+            RailBottomFade.Visibility = Visibility.Visible;
+            RailBottomLine.Visibility = Visibility.Collapsed;
+        }
+        else
+        {
+            RailBottomFade.Visibility = Visibility.Collapsed;
+            RailBottomLine.Visibility = Visibility.Visible;
+        }
     }
 
     private void RefreshActiveViewFromConfig()
@@ -254,6 +264,7 @@ public partial class MainWindow : Window
         var vis = hasBackdrop ? Visibility.Visible : Visibility.Collapsed;
         BackdropLayer.Visibility = vis;
         BackdropDimLayer.Visibility = vis;
+        UpdateRailBottomFade();
     }
     private readonly Action _onModTabs;
     private readonly List<UIElement> _modRailItems = [];

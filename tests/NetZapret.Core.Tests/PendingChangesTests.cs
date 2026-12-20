@@ -302,4 +302,226 @@ public sealed class PendingChangesTests
         Assert.Equal("1.1.1.1", revertedAll.Settings.DnsServer);
         Assert.True(revertedAll.Settings.DnsAuto);
     }
+
+    [Fact]
+    public void LocalProxyCardHideIsTrackedAsLocalProxyActiveAndRestoresCardOnRevert()
+    {
+        var baseSnap = Snapshot(AppSettings.Fresh with { LocalProxyOn = true, LocalProxyCard = true });
+        var hiddenCard = Snapshot(baseSnap.Settings with { LocalProxyCard = false, LocalProxyOn = false });
+
+        var diff = PendingChangesDiff.Compute(baseSnap, hiddenCard);
+        var item = Assert.Single(diff);
+        Assert.Equal("vpn.local_proxy", item.Key);
+        Assert.Equal("Вкл → Выкл", item.Transition);
+
+        var revertedOne = PendingChangesDiff.RevertOne(baseSnap, hiddenCard, "vpn.local_proxy");
+        Assert.True(revertedOne.Settings.LocalProxyOn);
+        Assert.True(revertedOne.Settings.LocalProxyCardShown);
+        Assert.True(revertedOne.Settings.LocalProxyActive);
+        Assert.Empty(PendingChangesDiff.Compute(baseSnap, revertedOne));
+
+        var revertedAll = PendingChangesDiff.RevertAll(baseSnap, hiddenCard);
+        Assert.True(revertedAll.Settings.LocalProxyActive);
+        Assert.Empty(PendingChangesDiff.Compute(baseSnap, revertedAll));
+    }
+
+    [Fact]
+    public void TelegramProxyWithAlwaysModeHotAppliesWithoutPendingChanges()
+    {
+        var baseSnap = Snapshot(AppSettings.Fresh with
+        {
+            TelegramProxy = true,
+            TelegramProxyAlways = true,
+            TelegramProxyDirect = false,
+            TelegramProxyCfTimeout = 10,
+        });
+        var hotEdited = Snapshot(baseSnap.Settings with
+        {
+            TelegramProxyDirect = true,
+            TelegramProxyDirectOther = true,
+            TelegramProxyLan = true,
+            TelegramProxySocks = true,
+            TelegramProxyCfTimeout = 5,
+            TelegramProxyWorkerDomains = "my.workers.dev",
+        });
+
+        Assert.Empty(PendingChangesDiff.Compute(baseSnap, hotEdited));
+
+        // При RevertAll чужих правок горячие настройки TG Proxy в режиме Always не затираются.
+        var mixed = hotEdited with { Settings = hotEdited.Settings with { GameFilter = true } };
+        var reverted = PendingChangesDiff.RevertAll(baseSnap, mixed);
+        Assert.False(reverted.Settings.GameFilter);
+        Assert.True(reverted.Settings.TelegramProxyDirect);
+        Assert.True(reverted.Settings.TelegramProxyLan);
+        Assert.Equal("my.workers.dev", reverted.Settings.TelegramProxyWorkerDomains);
+
+        // Но переход с TelegramProxyWithEngines=true на Always=true обязан попасть в diff (супервизор держит порт).
+        var byEngines = Snapshot(AppSettings.Fresh with { TelegramProxy = true, TelegramProxyAlways = false });
+        var switchedToAlways = Snapshot(byEngines.Settings with { TelegramProxyAlways = true });
+        var switchDiff = PendingChangesDiff.Compute(byEngines, switchedToAlways);
+        Assert.Contains(switchDiff, d => d.Key == "tgproxy.always");
+    }
+
+    [Fact]
+    public void LegacyDnsEngineInDesyncRevertRestoresEffectiveFlag()
+    {
+        var legacyBase = Snapshot(AppSettings.Fresh with
+        {
+            DnsMode = null,
+            DnsVia = DnsRoute.Tunnel,
+            DnsEngineInDesync = null,
+        });
+        Assert.True(legacyBase.Settings.EffectiveDnsEngineInDesync);
+
+        var edited = Snapshot(legacyBase.Settings with
+        {
+            DnsMode = DnsMode.Direct,
+            DnsVia = DnsRoute.Direct,
+            DnsEngineInDesync = false,
+        });
+
+        var diff = PendingChangesDiff.Compute(legacyBase, edited);
+        Assert.Contains(diff, d => d.Key == "dns.engine_in_desync" && d.Transition == "Вкл → Выкл");
+
+        var reverted = PendingChangesDiff.RevertOne(legacyBase, edited, "dns.engine_in_desync");
+        Assert.True(reverted.Settings.EffectiveDnsEngineInDesync);
+        Assert.DoesNotContain(PendingChangesDiff.Compute(legacyBase, reverted), d => d.Key == "dns.engine_in_desync");
+    }
+
+    [Fact]
+    public void DescribeRuleCoversUdpRecipeAndPinHostsAndNeverEmitsIdenticalLabels()
+    {
+        var procBase = new UserRuleEntry
+        {
+            Match = MatchKind.Process,
+            Value = "game.exe",
+            Mode = RoutingMode.Desync,
+            UdpRecipe = "game-filter",
+        };
+        var procChanged = procBase with { UdpRecipe = "game-udp-fake" };
+
+        var procDiff = PendingChangesDiff.Compute(Snapshot(AppSettings.Fresh, procBase), Snapshot(AppSettings.Fresh, procChanged));
+        var procItem = Assert.Single(procDiff);
+        Assert.NotEqual(procItem.OldValue, procItem.NewValue);
+        Assert.Contains("game-filter", procItem.OldValue);
+        Assert.Contains("game-udp-fake", procItem.NewValue);
+
+        var pinBase = new UserRuleEntry
+        {
+            Match = MatchKind.HostList,
+            Value = "config/lists/discord.txt",
+            Mode = RoutingMode.Direct,
+            Special = RouteSpecial.RelayPin,
+            Pin = "zapret",
+            PinHosts = new Dictionary<string, IReadOnlyList<string>>(StringComparer.OrdinalIgnoreCase)
+            {
+                ["discord.com"] = ["1.2.3.4"],
+            },
+        };
+        var pinChanged = pinBase with
+        {
+            PinHosts = new Dictionary<string, IReadOnlyList<string>>(StringComparer.OrdinalIgnoreCase)
+            {
+                ["discord.com"] = ["5.6.7.8"],
+            },
+        };
+
+        var pinDiff = PendingChangesDiff.Compute(Snapshot(AppSettings.Fresh, pinBase), Snapshot(AppSettings.Fresh, pinChanged));
+        var pinItem = Assert.Single(pinDiff);
+        Assert.NotEqual(pinItem.OldValue, pinItem.NewValue);
+    }
+
+    [Fact]
+    public void DistinctLabelsForSubscriptionSwapSameCountCollectionsAndPools()
+    {
+        var p1 = new ServerPool("p1", "Стримы", ["DE-1", "NL-1"]);
+        var p1Renamed = p1 with { Name = "Игры" };
+        var p1Swapped = p1 with { Servers = ["DE-1", "FI-1"] };
+        var pNew = new ServerPool("p2", "Работа", ["US-1"]);
+
+        var baseSnap = Snapshot(AppSettings.Fresh with
+        {
+            SubscriptionUrl = "https://panel.example/sub/old-secret-token",
+            DnsProfiles = [new DnsProfile { Id = "work", Name = "Work", Server = "https://dns.example/a" }],
+            AutoPickExcluded = ["DE-1"],
+            TunnelBypassPrograms = ["a.exe"],
+            Pools = [p1],
+        });
+
+        var pendingSnap = Snapshot(baseSnap.Settings with
+        {
+            SubscriptionUrl = "https://panel.example/sub/new-secret-token",
+            DnsProfiles = [new DnsProfile { Id = "work", Name = "Work", Server = "https://dns.example/b" }],
+            AutoPickExcluded = ["NL-1"],
+            TunnelBypassPrograms = ["b.exe"],
+            Pools = [p1Renamed, pNew],
+        });
+
+        var diff = PendingChangesDiff.Compute(baseSnap, pendingSnap);
+        Assert.All(diff, d => Assert.NotEqual(d.OldValue, d.NewValue));
+
+        var sub = Assert.Single(diff, d => d.Key == "vpn.subscription");
+        Assert.Equal("прежняя ссылка → новая ссылка", sub.Transition);
+        Assert.DoesNotContain("secret-token", sub.Transition);
+
+        var addedPool = Assert.Single(diff, d => d.Key == "vpn.pool:p2");
+        Assert.Equal("не было", addedPool.OldValue);
+
+        var swappedPoolDiff = PendingChangesDiff.Compute(
+            Snapshot(AppSettings.Fresh with { Pools = [p1] }),
+            Snapshot(AppSettings.Fresh with { Pools = [p1Swapped] }));
+        var swappedPool = Assert.Single(swappedPoolDiff);
+        Assert.NotEqual(swappedPool.OldValue, swappedPool.NewValue);
+    }
+
+    [Fact]
+    public void ConfigSnapshotSaveRedactsSecretsAndKeepsDiffWorkingAfterReload()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), "nz-pending-secret-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        try
+        {
+            var path = Path.Combine(dir, "running-snapshot.json");
+            const string rawSub = "https://secret.example/sub/super-secret-url-123";
+            const string rawTgSecret = "0123456789abcdef0123456789abcdef";
+
+            var live = new ConfigSnapshot
+            {
+                Settings = AppSettings.Fresh with
+                {
+                    SubscriptionUrl = rawSub,
+                    TelegramProxySecret = rawTgSecret,
+                },
+                SupervisorProcessId = 4242,
+            };
+
+            live.Save(path);
+            var diskJson = File.ReadAllText(path);
+            Assert.DoesNotContain(rawSub, diskJson);
+            Assert.DoesNotContain(rawTgSecret, diskJson);
+
+            var loaded = ConfigSnapshot.TryLoad(path);
+            Assert.NotNull(loaded);
+            Assert.Null(loaded!.Settings.TelegramProxySecret);
+            Assert.True(ConfigSnapshot.IsRedactedSecret(loaded.Settings.SubscriptionUrl));
+
+            // С тем же URL на диске diff пуст.
+            Assert.Empty(PendingChangesDiff.Compute(loaded, live));
+
+            // При смене URL diff виден, но CanRevert=false и откат не записывает хэш в настройки.
+            var changed = live with { Settings = live.Settings with { SubscriptionUrl = "https://other.example/sub/new", GameFilter = true } };
+            var diff = PendingChangesDiff.Compute(loaded, changed);
+            var subChange = Assert.Single(diff, d => d.Key == "vpn.subscription");
+            Assert.False(subChange.CanRevert);
+
+            var revertedAll = PendingChangesDiff.RevertAll(loaded, changed);
+            Assert.False(revertedAll.Settings.GameFilter);
+            Assert.Equal("https://other.example/sub/new", revertedAll.Settings.SubscriptionUrl);
+            Assert.False(ConfigSnapshot.IsRedactedSecret(revertedAll.Settings.SubscriptionUrl));
+        }
+        finally
+        {
+            Directory.Delete(dir, recursive: true);
+        }
+    }
 }
