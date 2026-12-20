@@ -69,4 +69,21 @@ public sealed class OtherVpnTests
     {
         Assert.Contains(OtherVpnScan.Known, k => k.Process == process);
     }
+
+    /// <summary>
+    /// Наш собственный sing-box внутри папки установки не должен попадать в «Другие VPN-клиенты»
+    /// даже во время перезапуска с новым PID (отчёт NZ-6AB1F0, 20.12), а чужой sing-box рядом — должен.
+    /// </summary>
+    [Fact]
+    public void Own_sing_box_inside_install_root_is_distinguished_from_foreign()
+    {
+        const string root = @"C:\NetZapret";
+
+        Assert.True(OtherVpnScan.IsOwnSingBox("sing-box", @"C:\NetZapret\engines\sing-box\sing-box.exe", root));
+        Assert.True(OtherVpnScan.IsOwnSingBox("SING-BOX", @"c:\netzapret\engines\sing-box\sing-box.exe", root + @"\"));
+        Assert.False(OtherVpnScan.IsOwnSingBox("sing-box", @"C:\NetZapret2\engines\sing-box\sing-box.exe", root));
+        Assert.False(OtherVpnScan.IsOwnSingBox("sing-box", @"C:\Program Files\Throne\sing-box.exe", root));
+        Assert.False(OtherVpnScan.IsOwnSingBox("happ", @"C:\NetZapret\happ.exe", root));
+        Assert.False(OtherVpnScan.IsOwnSingBox("sing-box", null, root));
+    }
 }

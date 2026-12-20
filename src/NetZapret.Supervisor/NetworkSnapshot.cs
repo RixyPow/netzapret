@@ -81,7 +81,7 @@ public static class NetworkSnapshot
 
         Section(text, "Подсистема фильтрации (WFP / брандмауэр)", WfpStatus);
 
-        Section(text, "VPN-клиенты рядом", () => Clients(ours));
+        Section(text, "VPN-клиенты рядом", () => Clients(ours, installRoot));
 
         Section(text, "Системный прокси Windows", SystemProxy);
 
@@ -116,9 +116,9 @@ public static class NetworkSnapshot
     }
 
     /// <remarks>Список клиентов общий с «Диагностикой» — <see cref="OtherVpnScan"/>.</remarks>
-    private static IEnumerable<string> Clients(IReadOnlySet<int> ours)
+    private static IEnumerable<string> Clients(IReadOnlySet<int> ours, string? installRoot)
     {
-        var found = OtherVpnScan.Clients(ours)
+        var found = OtherVpnScan.Clients(ours, installRoot)
             .Select(c => $"{c.Name}: процесс №{string.Join(", №", c.Processes)}")
             .ToList();
 

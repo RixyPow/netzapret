@@ -59,4 +59,18 @@ public sealed class CloudFolderTests
 
         Assert.Equal(DoctorLevel.Ok, Assert.Single(Doctor.Place(@"C:\NetZapret", Env())).Level);
     }
+
+    [Fact]
+    public void DoctorWarnsWhenRunningInsideUpdateTempFolder()
+    {
+        const string updatePath = @"C:\Users\u\Downloads\NetZapret-1.4.0\NetZapret\runtime\update\files-341bdacf\NetZapret";
+
+        Assert.True(Doctor.IsInsideUpdateTempFolder(updatePath));
+        Assert.False(Doctor.IsInsideUpdateTempFolder(@"C:\NetZapret"));
+
+        var line = Assert.Single(Doctor.Place(updatePath, Env()));
+        Assert.Equal(DoctorLevel.Warn, line.Level);
+        Assert.Contains("временной папки обновления", line.Text);
+        Assert.Contains("основной папки установки", line.Text);
+    }
 }

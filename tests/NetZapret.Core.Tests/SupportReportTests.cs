@@ -868,6 +868,57 @@ public sealed class SupportReportTests : IDisposable
         Assert.Equal(expected, DnsDebugReport.ExtractProcessLabel(regex));
     }
 
+    /// <summary>
+    /// Отчёт NZ-6AB1F0 (20.12): строка формата <c>:0.1</c> в C# трактует единицу как литерал,
+    /// превращая 437.8 КБ в «4381 КБ». Проверяем верное округление до десятых в <c>dns.txt</c>
+    /// и <c>summary.txt</c>.
+    /// </summary>
+    [Fact]
+    public void SingBoxConfigSizeInReportUsesTenthsNotLiteralOne()
+    {
+        // Делаем валидный JSON ровно 448 287 байт (437.78 КБ), как в отчёте NZ-6AB1F0.
+        const int targetBytes = 448_287;
+        const string prefix = "{\"outbounds\":[],\"route\":{\"rules\":[]},\"_pad\":\"";
+        const string suffix = "\"}";
+        var json = prefix + new string('a', targetBytes - prefix.Length - suffix.Length) + suffix;
+        Assert.Equal(targetBytes, Encoding.UTF8.GetByteCount(json));
+
+        File.WriteAllText(Path.Combine(_root, "runtime", "singbox.json"), json, new UTF8Encoding(false));
+
+        var dnsText = DnsDebugReport.Build(new AppSettings(), state: null, root: _root, singBoxJson: json);
+        Assert.Matches(@"Размер singbox\.json: 437[.,]8 КБ \(448287 Б\)", dnsText);
+        Assert.DoesNotContain("4381 КБ", dnsText);
+
+        var result = SupportReport.Create("1.12.0 (1)", root: _root);
+        using var archive = ZipFile.OpenRead(result.Path);
+        using var summaryReader = new StreamReader(archive.GetEntry("summary.txt")!.Open(), Encoding.UTF8);
+        var summary = summaryReader.ReadToEnd();
+        Assert.Matches(@"437[.,]8 КБ", summary);
+        Assert.DoesNotContain("4381 КБ", summary);
+    }
+
+    /// <summary>
+    /// Отчёт NZ-6AB1F0 (20.12): в хвосте <c>setupapi.dev.log</c> иногда лежат нулевые и управляющие
+    /// байты от незавершённой записи Windows, из-за чего <c>setupapi-wintun.txt</c> выглядит как бинарник.
+    /// </summary>
+    [Fact]
+    public void ExtractWintunSetupApiSections_strips_null_and_control_bytes()
+    {
+        var raw = ">>>  [Delete Device - SWD\\WINTUN\\{1234}]\r\n"
+            + "     !    dvi: Device removal failed: 0x05\0\0\x01\x1B\uFFFD\r\n"
+            + "<<<  [Exit status: FAILURE(0x00000005)]\r\n";
+
+        var extracted = SupportReport.ExtractWintunSetupApiSections(raw);
+
+        Assert.NotNull(extracted);
+        Assert.Contains("SWD\\WINTUN", extracted);
+        Assert.Contains("FAILURE(0x00000005)", extracted);
+        Assert.DoesNotContain('\0', extracted);
+        Assert.DoesNotContain('\x01', extracted);
+        Assert.DoesNotContain('\x1B', extracted);
+        Assert.DoesNotContain('\uFFFD', extracted);
+    }
+
     private static string ReadAll(string zip)
     {
         using var archive = ZipFile.OpenRead(zip);

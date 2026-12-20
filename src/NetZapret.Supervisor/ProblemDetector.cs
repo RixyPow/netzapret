@@ -265,10 +265,10 @@ public static class ProblemDetector
 
     /// <summary>
     /// Коды внешних и системных конфликтов, где программа уже дала исчерпывающую инструкцию
-    /// (чужой VPN на адресе TUN, залипшая подсистема WFP/BFE, резерв порта Windows/Hyper-V
-    /// или локальный порт, занятый сторонней программой — отчёты NZ-C2BC4E, NZ-539467,
-    /// NZ-57F360, NZ-31F204): красная строка в «Диагностике» остаётся, но всплывающий
-    /// тост «Отправить отчёт?» не показывается.
+    /// (чужой VPN на адресе TUN, залипшая подсистема WFP/BFE, резерв порта Windows/Hyper-V,
+    /// локальный порт, занятый сторонней программой, или таймаут старта sing-box при поднятом
+    /// чужом VPN-туннеле — отчёты NZ-C2BC4E, NZ-539467, NZ-57F360, NZ-31F204, NZ-6AB1F0):
+    /// красная строка в «Диагностике» остаётся, но всплывающий тост «Отправить отчёт?» не показывается.
     /// </summary>
     internal static bool IsExternalConflict(string? code, string? lastError = null)
     {
@@ -285,10 +285,22 @@ public static class ProblemDetector
         if (string.Equals(trimmed, "NZ-PORT-INUSE", StringComparison.OrdinalIgnoreCase))
             return IsForeignPortOccupierError(lastError);
 
+        if (string.Equals(trimmed, EngineErrors.StartTimeout, StringComparison.OrdinalIgnoreCase))
+            return IsForeignTunnelTimeoutError(lastError);
+
         return false;
     }
 
     internal static bool IsExternalConflictCode(string? code) => IsExternalConflict(code);
+
+    /// <summary>
+    /// Подтверждает, что <c>NZ-START-TIMEOUT</c> у <c>sing-box</c> сопровождался активным
+    /// сторонним VPN-туннелем (<see cref="SingBoxService.ForeignTunnelConflictMarker"/> —
+    /// отчёт NZ-6AB1F0, 20.12).
+    /// </summary>
+    internal static bool IsForeignTunnelTimeoutError(string? lastError) =>
+        !string.IsNullOrWhiteSpace(lastError)
+        && lastError.Contains(SingBoxService.ForeignTunnelConflictMarker, StringComparison.OrdinalIgnoreCase);
 
     private static readonly HashSet<string> OwnProcessNames = new(
         ["tg-ws-proxy", "sing-box", "dnscrypt-proxy", "winws2", "winws", "NetZapret", "nz"],

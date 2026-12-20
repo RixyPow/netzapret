@@ -1853,6 +1853,7 @@ public sealed class SingBoxService : SupervisedService
         _lastSpareDnsFailure = null;
         DnsNotice = null;
         DnsDown = false;
+        _slowNetworkInit = false;
         Volatile.Write(ref _realityRefusedTicks, 0);
 
         foreach (var pool in _pools)
@@ -1868,6 +1869,22 @@ public sealed class SingBoxService : SupervisedService
     /// </remarks>
     private long _realityRefusedTicks;
 
+    /// <summary>
+    /// Движок пожаловался на зависание инициализации сетевой подсистемы Windows
+    /// (<c>initialize interface monitor take too much time</c> /
+    /// <c>initialize network take too much time</c> — отчёт NZ-6AB1F0, 20.12).
+    /// </summary>
+    private volatile bool _slowNetworkInit;
+
+    /// <summary>
+    /// Маркер в <see cref="SupervisedService.LastError"/> при <c>NZ-START-TIMEOUT</c>,
+    /// когда рядом поднят чужой VPN-туннель (отчёт NZ-6AB1F0, 20.12).
+    /// </summary>
+    internal const string ForeignTunnelConflictMarker = "поднят чужой туннель";
+
+    /// <summary>Проверка поднятых чужих VPN-туннелей при таймауте старта (переопределяется в тестах).</summary>
+    internal Func<string, IReadOnlyList<Core.Diagnostics.OtherTunnel>>? ProbeForeignTunnels { get; set; }
+
     /// <remarks>
     /// Строка на соединение — горячий путь: одно сравнение подстроки, без разбора.
     /// </remarks>
@@ -1875,7 +1892,18 @@ public sealed class SingBoxService : SupervisedService
     {
         if (RealityRefusal.In(line))
             Volatile.Write(ref _realityRefusedTicks, DateTimeOffset.UtcNow.UtcTicks);
+
+        if (!_slowNetworkInit && IsSlowNetworkInitLine(line))
+            _slowNetworkInit = true;
     }
+
+    internal void ObserveOutput(string line) => Observe(line);
+
+    internal static bool IsSlowNetworkInitLine(string? line) =>
+        line is not null
+        && line.Contains("take too much time", StringComparison.OrdinalIgnoreCase)
+        && (line.Contains("initialize interface monitor", StringComparison.OrdinalIgnoreCase)
+            || line.Contains("initialize network", StringComparison.OrdinalIgnoreCase));
 
     /// <summary>
     /// Сервер, на котором движок отказался подняться, убирается из конфига, и старт
@@ -1988,9 +2016,93 @@ public sealed class SingBoxService : SupervisedService
     /// </summary>
     internal TimeSpan ClashAliveTimeout { get; init; } = TimeSpan.FromSeconds(5);
 
-    protected internal override void NoteReadinessTimeout(TimeSpan timeout) =>
-        Note($"Clash API (127.0.0.1:{_healthPort}) не ответил за {timeout.TotalSeconds:0} с — "
-            + "процесс жив, но движок не успел поднять TUN или открыть порт управления.");
+    protected internal override void NoteReadinessTimeout(TimeSpan timeout)
+    {
+        IReadOnlyList<Core.Diagnostics.OtherTunnel> foreignTunnels = [];
+        if (!_dnsOnly || _slowNetworkInit)
+        {
+            try
+            {
+                var probe = ProbeForeignTunnels ?? Core.Diagnostics.OtherVpnScan.Tunnels;
+                foreignTunnels = probe(CurrentOurTunnelName()) ?? [];
+            }
+            catch (Exception)
+            {
+                foreignTunnels = [];
+            }
+        }
+
+        var (lastError, logNote) = DescribeReadinessTimeout(_healthPort, timeout, _slowNetworkInit, foreignTunnels);
+        LastError = lastError;
+        Note(logNote);
+    }
+
+    private string CurrentOurTunnelName()
+    {
+        if (File.Exists(_configPath))
+        {
+            try
+            {
+                if (TunInterfaceFallback.CurrentInterfaceName(File.ReadAllText(_configPath)) is { Length: > 0 } name)
+                    return name;
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+            }
+        }
+
+        return new SingBoxOptions().TunInterfaceName;
+    }
+
+    internal static (string LastError, string LogNote) DescribeReadinessTimeout(
+        int healthPort,
+        TimeSpan timeout,
+        bool slowNetworkInit,
+        IReadOnlyList<Core.Diagnostics.OtherTunnel> foreignTunnels)
+    {
+        const string baseError = "функциональная проверка не прошла за отведённое время";
+        var prefix = $"Clash API (127.0.0.1:{healthPort}) не ответил за {timeout.TotalSeconds:0} с";
+
+        if (foreignTunnels.Count > 0)
+        {
+            var tunnels = FormatForeignTunnels(foreignTunnels);
+            if (slowNetworkInit)
+            {
+                return (
+                    $"{baseError} — sing-box завис на инициализации сетевых интерфейсов Windows, рядом {ForeignTunnelConflictMarker}: {tunnels}. "
+                        + "Отключите сторонний VPN-туннель и перезапустите движки; если не поможет, сделайте полную перезагрузку компьютера (именно «Перезагрузка», не «Завершение работы»)",
+                    $"{prefix} — движок завис на инициализации сети/интерфейсов (initialize interface monitor), рядом {ForeignTunnelConflictMarker}: {tunnels}.");
+            }
+
+            return (
+                $"{baseError} — рядом {ForeignTunnelConflictMarker}: {tunnels}. "
+                    + "Отключите сторонний VPN-туннель и перезапустите движки",
+                $"{prefix} — процесс жив, но движок не успел поднять TUN или открыть порт управления; рядом {ForeignTunnelConflictMarker}: {tunnels}.");
+        }
+
+        if (slowNetworkInit)
+        {
+            return (
+                $"{baseError} — sing-box завис на инициализации сетевых интерфейсов Windows или драйвера Wintun (initialize interface monitor). "
+                    + "Закройте другие VPN и неиспользуемые виртуальные адаптеры или сделайте полную перезагрузку компьютера (именно «Перезагрузка», не «Завершение работы»)",
+                $"{prefix} — движок завис на инициализации сети/интерфейсов (initialize interface monitor) и не успел поднять TUN или открыть порт управления.");
+        }
+
+        return (
+            baseError,
+            $"{prefix} — процесс жив, но движок не успел поднять TUN или открыть порт управления.");
+    }
+
+    private static string FormatForeignTunnels(IReadOnlyList<Core.Diagnostics.OtherTunnel> foreignTunnels)
+    {
+        const int maxShown = 3;
+        var shown = foreignTunnels.Take(maxShown).Select(t =>
+            string.IsNullOrWhiteSpace(t.Description) ? t.Name : $"{t.Name} ({t.Description})");
+        var text = string.Join(", ", shown);
+        if (foreignTunnels.Count > maxShown)
+            text += $" и ещё {foreignTunnels.Count - maxShown}";
+        return text;
+    }
 
     private async Task<bool> IsClashAliveAsync(CancellationToken cancellationToken)
     {

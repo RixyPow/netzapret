@@ -808,7 +808,7 @@ public static class SupportReport
         {
             var configTime = File.GetLastWriteTime(configPath);
             var sizeKb = new FileInfo(configPath).Length / 1024.0;
-            text.Append($"Конфиг sing-box: собран {configTime:dd.MM.yyyy HH:mm:ss} ({sizeKb:0.1} КБ)");
+            text.Append($"Конфиг sing-box: собран {configTime:dd.MM.yyyy HH:mm:ss} ({sizeKb:0.0} КБ)");
 
             if (File.Exists(settingsPath))
             {
@@ -1644,7 +1644,7 @@ public static class SupportReport
         if (string.IsNullOrWhiteSpace(content) || maxSections <= 0 || maxChars <= 0)
             return null;
 
-        var normalized = content.Replace("\r\n", "\n");
+        var normalized = SanitizeControlChars(content).Replace("\r\n", "\n");
         var lines = normalized.Split('\n');
         var sections = new List<string>();
         StringBuilder? current = null;
@@ -1706,6 +1706,40 @@ public static class SupportReport
             }
         }
     }
+
+    /// <summary>
+    /// Убирает нулевые и непечатаемые управляющие символы, а также битые суррогаты/U+FFFD
+    /// из хвоста <c>setupapi.dev.log</c> (например, при чтении незавершённой записи Windows
+    /// в конец файла — отчёт NZ-6AB1F0, 20.12), оставляя переводы строк и табуляцию.
+    /// </summary>
+    private static string SanitizeControlChars(string text)
+    {
+        bool needsClean = false;
+        foreach (var ch in text)
+        {
+            if (IsJunkLogChar(ch))
+            {
+                needsClean = true;
+                break;
+            }
+        }
+
+        if (!needsClean)
+            return text;
+
+        var sb = new StringBuilder(text.Length);
+        foreach (var ch in text)
+        {
+            if (!IsJunkLogChar(ch))
+                sb.Append(ch);
+        }
+
+        return sb.ToString();
+    }
+
+    private static bool IsJunkLogChar(char ch) =>
+        ch == '\uFFFD'
+        || (char.IsControl(ch) && ch is not ('\r' or '\n' or '\t'));
 
     private static readonly Regex Ansi = new(@"\x1B\[[0-9;]*[A-Za-z]", RegexOptions.Compiled);
 

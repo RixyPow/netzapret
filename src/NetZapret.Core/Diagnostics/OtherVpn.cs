@@ -101,8 +101,12 @@ public static class OtherVpnScan
     }
 
     /// <param name="ours">Номера процессов нашего надзора — их не считаем.</param>
+    /// <param name="installRoot">
+    /// Папка установки NetZapret; если задана, свой <c>sing-box</c> внутри неё не считается
+    /// чужим VPN-клиентом даже во время перезапуска с новым PID (отчёт NZ-6AB1F0, 20.12).
+    /// </param>
     /// <remarks>По одной записи на клиента: у Hiddify и Happ процессов по несколько.</remarks>
-    public static IReadOnlyList<OtherVpnClient> Clients(IReadOnlySet<int> ours)
+    public static IReadOnlyList<OtherVpnClient> Clients(IReadOnlySet<int> ours, string? installRoot = null)
     {
         if (!ProcessSnapshot.TryList(out var all))
             return [];
@@ -117,6 +121,13 @@ public static class OtherVpnScan
             if (!KnownByProcess.TryGetValue(p.Name, out var info))
                 continue;
 
+            if (p.Name.Equals("sing-box", StringComparison.OrdinalIgnoreCase)
+                && !string.IsNullOrWhiteSpace(installRoot)
+                && IsOwnSingBox(p.Name, ProcessSnapshot.TryGetExecutablePath(p.Id), installRoot))
+            {
+                continue;
+            }
+
             if (!found.TryGetValue(info.Name, out var entryFound))
                 found[info.Name] = entryFound = ([], info.Service, info.Order);
 
@@ -127,6 +138,33 @@ public static class OtherVpnScan
             .OrderBy(f => f.Value.Order)
             .Select(f => new OtherVpnClient(f.Key, f.Value.Ids, f.Value.Service))
             .ToList();
+    }
+
+    /// <summary>
+    /// Является ли процесс <c>sing-box</c> собственным экземпляром внутри папки установки
+    /// <paramref name="installRoot"/> (а не чужим клиентом вроде Zapret KVN / Throne / v2rayN).
+    /// </summary>
+    internal static bool IsOwnSingBox(string processName, string? executablePath, string? installRoot)
+    {
+        if (!processName.Equals("sing-box", StringComparison.OrdinalIgnoreCase)
+            || string.IsNullOrWhiteSpace(executablePath)
+            || string.IsNullOrWhiteSpace(installRoot))
+        {
+            return false;
+        }
+
+        try
+        {
+            var fullExe = Path.GetFullPath(executablePath);
+            var fullRoot = Path.GetFullPath(installRoot)
+                .TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)
+                + Path.DirectorySeparatorChar;
+            return fullExe.StartsWith(fullRoot, StringComparison.OrdinalIgnoreCase);
+        }
+        catch (Exception)
+        {
+            return false;
+        }
     }
 
     /// <summary>Поднятые туннели, кроме нашего.</summary>

@@ -1154,7 +1154,7 @@ internal static class TunnelConfig
 
             if (settings.AllowPlaintextTcpFallback)
                 extras.Add("TCP:53=да");
-            extras.Add($"singbox.json {sizeKb:0.1} КБ за {elapsedMs} мс");
+            extras.Add($"singbox.json {sizeKb:0.0} КБ за {elapsedMs} мс");
 
             Journal.Write("DNS", $"{modeDesc}; {string.Join(", ", extras)}");
         }

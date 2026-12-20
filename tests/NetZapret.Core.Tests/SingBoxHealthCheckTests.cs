@@ -154,6 +154,47 @@ public sealed class SingBoxHealthCheckTests : IDisposable
         Assert.Contains("Clash API (127.0.0.1:9090) не ответил за 40 с", log);
     }
 
+    /// <summary>
+    /// Отчёт NZ-6AB1F0 (20.12): при <c>NZ-START-TIMEOUT</c> диагностика уточняет зависание
+    /// <c>initialize interface monitor</c> и поднятый чужой VPN-туннель, а без них оставляет базовый текст.
+    /// </summary>
+    [Fact]
+    public void ReadinessTimeoutDiagnosesSlowNetworkInitAndForeignTunnel()
+    {
+        var logPath = Path.Combine(Path.GetTempPath(), $"nz-sb-timeout-diag-{Guid.NewGuid():N}.log");
+        _tempFiles.Add(logPath);
+
+        using (var service = new SingBoxService("sing-box.exe", "singbox.json", healthPort: 9090))
+        {
+            service.OutputLogPath = logPath;
+            service.ProbeForeignTunnels = _ => [new NetZapret.Core.Diagnostics.OtherTunnel("Tailscale", "Tailscale Tunnel")];
+            service.ObserveOutput("WARN[0010] network: initialize interface monitor take too much time to finish!");
+            service.NoteReadinessTimeout(TimeSpan.FromSeconds(40));
+
+            Assert.NotNull(service.LastError);
+            Assert.StartsWith("функциональная проверка не прошла за отведённое время", service.LastError);
+            Assert.Contains(SingBoxService.ForeignTunnelConflictMarker, service.LastError);
+            Assert.Contains("Tailscale (Tailscale Tunnel)", service.LastError);
+            Assert.Contains("Перезагрузка", service.LastError);
+        }
+
+        var log = File.ReadAllText(logPath);
+        Assert.Contains("initialize interface monitor", log);
+        Assert.Contains("Tailscale (Tailscale Tunnel)", log);
+
+        // Зависание сети без чужого туннеля: совет про адаптеры/перезагрузку есть, маркера чужого туннеля нет.
+        var (slowOnlyError, slowOnlyLog) = SingBoxService.DescribeReadinessTimeout(
+            9090, TimeSpan.FromSeconds(40), slowNetworkInit: true, foreignTunnels: []);
+        Assert.Contains("initialize interface monitor", slowOnlyError);
+        Assert.DoesNotContain(SingBoxService.ForeignTunnelConflictMarker, slowOnlyError);
+        Assert.Contains("initialize interface monitor", slowOnlyLog);
+
+        // Обычный таймаут без признаков зависания сети и чужих туннелей.
+        var (plainError, _) = SingBoxService.DescribeReadinessTimeout(
+            9090, TimeSpan.FromSeconds(40), slowNetworkInit: false, foreignTunnels: []);
+        Assert.Equal("функциональная проверка не прошла за отведённое время", plainError);
+    }
+
     [Fact]
     public async Task ClashApiMeasureDetailedDistinguishesServerFailureFromApiUnavailable()
     {

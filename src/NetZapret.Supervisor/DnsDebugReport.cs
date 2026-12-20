@@ -183,7 +183,7 @@ public static class DnsDebugReport
             var sizeBytes = !fromMemory && File.Exists(configPath)
                 ? new FileInfo(configPath).Length
                 : Encoding.UTF8.GetByteCount(rawJson);
-            sb.AppendLine($"Размер singbox.json: {sizeBytes / 1024.0:0.1} КБ ({sizeBytes} Б)");
+            sb.AppendLine($"Размер singbox.json: {sizeBytes / 1024.0:0.0} КБ ({sizeBytes} Б)");
 
             using var doc = JsonDocument.Parse(rawJson);
             var root = doc.RootElement;

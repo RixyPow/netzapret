@@ -545,6 +545,52 @@ public sealed class ProblemDetectorTests
         Assert.True(Assert.Single(Doctor.SupervisorServices(unknownBusy)).OfferReport);
     }
 
+    /// <summary>
+    /// Отчёт NZ-6AB1F0 (20.12): <c>NZ-START-TIMEOUT</c> при поднятом чужом VPN-туннеле
+    /// оставляет красную строку с инструкцией в «Диагностике», но не дёргает всплывающий тост
+    /// «Отправить отчёт?»; таймаут без чужого туннеля сохраняет предложение отчёта.
+    /// </summary>
+    [Fact]
+    public void StartTimeoutWithForeignTunnel_skips_report_offer_while_plain_timeout_keeps_it()
+    {
+        var (foreignTimeoutError, _) = SingBoxService.DescribeReadinessTimeout(
+            9090,
+            TimeSpan.FromSeconds(40),
+            slowNetworkInit: true,
+            [new NetZapret.Core.Diagnostics.OtherTunnel("Tailscale", "Tailscale Tunnel")]);
+
+        var withForeign = State(new ServiceState
+        {
+            Name = "sing-box",
+            Health = ServiceHealth.Faulted,
+            RestartCount = 5,
+            LastErrorCode = EngineErrors.StartTimeout,
+            LastError = foreignTimeoutError,
+        });
+        Assert.Null(ProblemDetector.DetectFromState(withForeign, supervisorAlive: true));
+        var foreignDoc = Assert.Single(Doctor.SupervisorServices(withForeign));
+        Assert.Equal(DoctorLevel.Bad, foreignDoc.Level);
+        Assert.False(foreignDoc.OfferReport);
+        Assert.Null(ProblemDetector.FromDoctor([new("Супервизор", [foreignDoc])]));
+
+        var (slowOnlyError, _) = SingBoxService.DescribeReadinessTimeout(
+            9090,
+            TimeSpan.FromSeconds(40),
+            slowNetworkInit: true,
+            []);
+
+        var withoutForeign = State(new ServiceState
+        {
+            Name = "sing-box",
+            Health = ServiceHealth.Faulted,
+            RestartCount = 5,
+            LastErrorCode = EngineErrors.StartTimeout,
+            LastError = slowOnlyError,
+        });
+        Assert.NotNull(ProblemDetector.DetectFromState(withoutForeign, supervisorAlive: true));
+        Assert.True(Assert.Single(Doctor.SupervisorServices(withoutForeign)).OfferReport);
+    }
+
     private static SupervisorState State(params ServiceState[] services) => new()
     {
         SupervisorProcessId = Environment.ProcessId,

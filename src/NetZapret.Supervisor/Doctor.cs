@@ -203,19 +203,40 @@ public static class Doctor
     /// </remarks>
     public static IReadOnlyList<DoctorCheck> Place(string root, Func<string, string?>? variable = null)
     {
-        if (CloudFolder.Of(root, variable) is not { } cloud)
-            return [Ok($"Не в облачной папке: {root}.")];
+        var lines = new List<DoctorCheck>();
 
-        return
-        [
-            Warn($"Программа лежит в папке {cloud}: {root}. {cloud} синхронизирует и занимает её файлы — "
+        // Запуск из временной папки распаковки обновления (runtime\update\files-...\NetZapret):
+        // там нет config\ и подписок, а при следующем обновлении папку может вычистить установщик
+        // (отчёт NZ-6AB1F0, 20.12).
+        if (IsInsideUpdateTempFolder(root))
+        {
+            lines.Add(Warn($"Программа запущена из временной папки обновления: {root}. "
+                + "В ней нет ваших настроек и подписок, а следующее обновление может её удалить. "
+                + "Закройте NetZapret через трей и запускайте его из основной папки установки."));
+        }
+
+        if (CloudFolder.Of(root, variable) is { } cloud)
+        {
+            lines.Add(Warn($"Программа лежит в папке {cloud}: {root}. {cloud} синхронизирует и занимает её файлы — "
                 + "обновление может не заменить занятый файл, а журналы и списки, которые движки "
                 + "переписывают постоянно, уходят в облако. Перенесите папку NetZapret в обычное место, "
                 + @"например C:\NetZapret: закройте программу через трей, перенесите папку целиком "
                 + "и запускайте оттуда; автозапуск помнит прежний путь — выключите и включите его "
                 + "снова на «Главной». «Рабочий стол» тоже бывает внутри OneDrive — если включено "
-                + "его резервное копирование."),
-        ];
+                + "его резервное копирование."));
+        }
+
+        return lines.Count > 0 ? lines : [Ok($"Не в облачной папке: {root}.")];
+    }
+
+    internal static bool IsInsideUpdateTempFolder(string root)
+    {
+        if (string.IsNullOrWhiteSpace(root))
+            return false;
+
+        var normalized = root.Replace('/', '\\');
+        return normalized.Contains(@"\runtime\update\", StringComparison.OrdinalIgnoreCase)
+            || normalized.EndsWith(@"\runtime\update", StringComparison.OrdinalIgnoreCase);
     }
 
     /// <summary>Прокси для Telegram Desktop — есть ли он, есть ли секрет, поднят ли.</summary>
@@ -657,7 +678,11 @@ public static class Doctor
 
         try
         {
-            var clients = OtherVpnScan.Clients(context.Ours);
+            // Объединяем свежие PID надзора и проверку папки установки, чтобы наш собственный
+            // sing-box при перезапуске с новым PID не попадал в «Другие VPN-клиенты» (NZ-6AB1F0, 20.12).
+            var ours = new HashSet<int>(context.Ours);
+            ours.UnionWith(ReadKnownEnginePids());
+            var clients = OtherVpnScan.Clients(ours, Directory.GetCurrentDirectory());
             var tunnels = OtherVpnScan.Tunnels(new SingBoxOptions().TunInterfaceName);
             var names = string.Join(", ", clients.Select(c => c.Name));
 
