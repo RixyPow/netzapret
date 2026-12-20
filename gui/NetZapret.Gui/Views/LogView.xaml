@@ -4,7 +4,7 @@
              xmlns:gui="clr-namespace:NetZapret.Gui"
              Background="{DynamicResource Chrome}">
 
-    <Grid Margin="32,28,32,28">
+    <Grid Margin="32,28,32,28" SizeChanged="OnPageSize">
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto" />
             <RowDefinition Height="Auto" />
@@ -14,27 +14,33 @@
         <Grid Grid.Row="0">
             <Grid.ColumnDefinitions>
                 <ColumnDefinition Width="*" />
-                <ColumnDefinition Width="Auto" />
+                <ColumnDefinition x:Name="HeaderControlsCol" Width="Auto" />
             </Grid.ColumnDefinitions>
+            <Grid.RowDefinitions>
+                <RowDefinition Height="Auto" />
+                <RowDefinition Height="Auto" />
+            </Grid.RowDefinitions>
 
-            <StackPanel Grid.Column="0" VerticalAlignment="Center" Margin="0,0,16,0">
+            <StackPanel Grid.Row="0" Grid.Column="0" VerticalAlignment="Center" Margin="0,0,16,0">
                 <TextBlock Text="Журнал" Style="{StaticResource Title}" />
             </StackPanel>
 
-            <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+            <WrapPanel x:Name="HeaderControls" Grid.Row="0" Grid.Column="1" Orientation="Horizontal"
+                       VerticalAlignment="Center" HorizontalAlignment="Right">
                 <!--
                     Переехало из «Ещё → Прочее» (владелец, 05.10): выключают
                     журнал, глядя на сам журнал. Движки читают настройку при
                     запуске — отсюда и предложение перезапустить.
                 -->
-                <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,16,0"
-                            ToolTip="Без журнала разбор сбоя сводится к догадкам. Выключают те, кого смущает рост файла: winws2 пишет строку на соединение. Применится при следующем запуске движков.">
-                    <TextBlock Text="Вести журнал" Style="{StaticResource Caption}" VerticalAlignment="Center" Margin="0,0,8,0" />
+                <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,16,4">
+                    <TextBlock Text="Вести журнал" Style="{StaticResource Caption}" VerticalAlignment="Center" Margin="0,0,2,0" />
+                    <ContentControl Style="{StaticResource Info}" Margin="0,0,8,0"
+                                    Content="Без журнала разбор сбоя сводится к догадкам. Выключают те, кого смущает рост файла: winws2 пишет строку на соединение. Применится при следующем запуске движков." />
                     <ToggleButton x:Name="LogsSwitch" Style="{StaticResource Switch}" Click="OnLogsSwitch" VerticalAlignment="Center" />
                 </StackPanel>
 
                 <ComboBox x:Name="Source" Width="220" SelectedIndex="0"
-                          SelectionChanged="OnSource" Margin="0,0,8,0">
+                          SelectionChanged="OnSource" Margin="0,0,8,4">
                     <ComboBoxItem Content="sing-box" />
                     <ComboBoxItem Content="winws2" />
                     <ComboBoxItem Content="Супервизор" />
@@ -51,9 +57,9 @@
                 </ComboBox>
 
                 <Button x:Name="ErrorsButton" Style="{StaticResource Ghost}"
-                        Content="Только ошибки" Click="OnErrors" Margin="0,0,8,0" />
-                <Button Style="{StaticResource Ghost}" Content="Обновить" Click="OnReload" />
-            </StackPanel>
+                        Content="Только ошибки" Click="OnErrors" Margin="0,0,8,4" />
+                <Button Style="{StaticResource Ghost}" Content="Обновить" Click="OnReload" Margin="0,0,0,4" />
+            </WrapPanel>
         </Grid>
 
         <TextBlock Grid.Row="1" x:Name="Status" Style="{StaticResource Caption}"

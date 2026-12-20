@@ -18,6 +18,7 @@
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto" />
             <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
             <RowDefinition Height="*" />
             <RowDefinition Height="Auto" />
         </Grid.RowDefinitions>
@@ -54,14 +55,18 @@
             </StackPanel>
         </Border>
 
-        <gui:Card Grid.Row="2" Style="{StaticResource Card}" Margin="0,14,0,0" Padding="0">
+        <TextBox x:Name="SearchBox" Grid.Row="2" Margin="0,12,0,0" TextChanged="OnSearch"
+                 gui:Hint.Search="True" gui:Hint.Clearable="True"
+                 gui:Hint.Text="Поиск по провайдеру или сети…" />
+
+        <gui:Card Grid.Row="3" Style="{StaticResource Card}" Margin="0,12,0,0" Padding="0">
             <Grid>
                 <Grid.RowDefinitions>
                     <RowDefinition Height="Auto" />
                     <RowDefinition Height="*" />
                 </Grid.RowDefinitions>
 
-                <!-- Шапка таблицы закреплена над прокруткой; правый отступ учитывает полосу прокрутки. -->
+                <!-- Шапка таблицы закреплена над прокруткой; правый отступ 24 совпадает с PageScroll. -->
                 <Border Grid.Row="0" BorderThickness="0,0,0,1" BorderBrush="{DynamicResource Border}" Padding="16,10,24,10">
                     <Grid>
                         <Grid.ColumnDefinitions>
@@ -82,7 +87,7 @@
                     </Grid>
                 </Border>
 
-                <ScrollViewer Grid.Row="1" Style="{StaticResource PageScroll}" Padding="16,8,16,12">
+                <ScrollViewer Grid.Row="1" Style="{StaticResource PageScroll}" Padding="16,8,24,12">
                     <ItemsControl x:Name="Survey">
                         <ItemsControl.ItemTemplate>
                             <DataTemplate>
@@ -99,16 +104,16 @@
                                     <TextBlock Grid.Column="0" Text="{Binding Name, Mode=OneTime}" FontWeight="SemiBold"
                                                TextTrimming="CharacterEllipsis" ToolTip="{Binding Name, Mode=OneTime}" Margin="0,0,8,0" />
                                     <TextBlock Grid.Column="1" Text="{Binding Doh, Mode=OneTime}" Style="{StaticResource Mono}"
-                                               Foreground="{Binding DohColor, Mode=OneTime}" />
+                                               Foreground="{Binding DohColor}" />
                                     <TextBlock Grid.Column="2" Text="{Binding Dot, Mode=OneTime}" Style="{StaticResource Mono}"
-                                               Foreground="{Binding DotColor, Mode=OneTime}" />
+                                               Foreground="{Binding DotColor}" />
                                     <TextBlock Grid.Column="3" Text="{Binding Udp, Mode=OneTime}" Style="{StaticResource Mono}"
-                                               Foreground="{Binding UdpColor, Mode=OneTime}" />
+                                               Foreground="{Binding UdpColor}" />
                                     <TextBlock Grid.Column="4" Text="{Binding Real, Mode=OneTime}" Style="{StaticResource Mono}"
-                                               Foreground="{Binding RealColor, Mode=OneTime}"
+                                               Foreground="{Binding RealColor}"
                                                TextTrimming="CharacterEllipsis" ToolTip="{Binding Real, Mode=OneTime}" Margin="0,0,8,0" />
                                     <TextBlock Grid.Column="5" Text="{Binding Spoof, Mode=OneTime}" Style="{StaticResource Mono}"
-                                               Foreground="{Binding SpoofColor, Mode=OneTime}" />
+                                               Foreground="{Binding SpoofColor}" />
                                 </Grid>
                             </DataTemplate>
                         </ItemsControl.ItemTemplate>
@@ -117,7 +122,7 @@
             </Grid>
         </gui:Card>
 
-        <Grid Grid.Row="3" Margin="0,16,0,0">
+        <Grid Grid.Row="4" Margin="0,16,0,0">
             <Grid.ColumnDefinitions>
                 <ColumnDefinition Width="Auto" />
                 <ColumnDefinition Width="*" />
@@ -125,13 +130,13 @@
             </Grid.ColumnDefinitions>
 
             <StackPanel Grid.Column="0" Orientation="Horizontal">
-                <Button x:Name="RunButton" Style="{StaticResource Primary}" Padding="18,10"
+                <Button x:Name="RunButton" Style="{StaticResource Primary}" Padding="18,8"
                         Content="Проверить" Click="OnRun" />
-                <Button x:Name="StopButton" Style="{StaticResource Ghost}" Padding="14,10" Margin="8,0,0,0"
+                <Button x:Name="StopButton" Style="{StaticResource Ghost}" Padding="14,8" Margin="8,0,0,0"
                         Content="Остановить" Click="OnStop" Visibility="Collapsed" />
             </StackPanel>
 
-            <Button Grid.Column="2" x:Name="CloseButton" Style="{StaticResource Ghost}" Padding="16,10"
+            <Button Grid.Column="2" x:Name="CloseButton" Style="{StaticResource Ghost}" Padding="16,8"
                     Content="Закрыть" IsCancel="True" Click="OnClose" />
         </Grid>
     </Grid>

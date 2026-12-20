@@ -21,6 +21,7 @@
         <GridLength x:Key="NetColumn">100</GridLength>
         <GridLength x:Key="WhyColumn">132</GridLength>
         <Visibility x:Key="TileIconShown">Visible</Visibility>
+        <Thickness x:Key="TilePadding">16,12</Thickness>
 
         <!--
             Плитка счёта — она же отбор. Выбранная обводится цветом текста, а не
@@ -36,7 +37,7 @@
                     <ControlTemplate TargetType="Button">
                         <gui:Card x:Name="Shape" Background="{DynamicResource Surface}"
                                   BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="2"
-                                  CornerRadius="14" Padding="16,12" gui:Glass.IsOn="True">
+                                  CornerRadius="14" Padding="{DynamicResource TilePadding}" gui:Glass.IsOn="True">
                             <ContentPresenter />
                         </gui:Card>
                         <ControlTemplate.Triggers>
@@ -151,19 +152,23 @@
         <Grid Grid.Row="0">
             <Grid.ColumnDefinitions>
                 <ColumnDefinition Width="*" />
-                <ColumnDefinition Width="Auto" />
+                <ColumnDefinition x:Name="HeaderControlsCol" Width="Auto" />
             </Grid.ColumnDefinitions>
+            <Grid.RowDefinitions>
+                <RowDefinition Height="Auto" />
+                <RowDefinition Height="Auto" />
+            </Grid.RowDefinitions>
 
             <!--
                 Заголовок переносится, а не обрезается. Обрезанный превращался
                 в «Проверка блс»: строка, которая выглядит не тесной вёрсткой,
                 а опечаткой.
             -->
-            <StackPanel Grid.Column="0" VerticalAlignment="Center" Margin="0,0,16,0">
+            <StackPanel Grid.Row="0" Grid.Column="0" VerticalAlignment="Center" Margin="0,0,16,0">
                 <TextBlock Text="Проверка блокировок" Style="{StaticResource Title}" TextWrapping="Wrap" />
             </StackPanel>
 
-            <WrapPanel Grid.Column="1" VerticalAlignment="Center" HorizontalAlignment="Right">
+            <WrapPanel x:Name="HeaderControls" Grid.Row="0" Grid.Column="1" VerticalAlignment="Center" HorizontalAlignment="Right">
                 <!--
                     Глубина: быстрая — по имени с каждой части справочника, полная —
                     по два, точечная — один сервис или своё имя вчетверо глубже.
@@ -187,12 +192,11 @@
                           ToolTip="Прогнать с портов пробы (39100–39199) в обход winws2 без остановки движков — видно чистую сеть провайдера" />
 
                 <Button x:Name="StopButton" Style="{StaticResource Ghost}" Content="Прервать"
-                        Click="OnStop" Margin="0,0,8,4" IsEnabled="False" />
+                        Click="OnStop" Margin="0,0,8,4" IsEnabled="False" Visibility="Collapsed" />
                 <!--
-                    Ширина постоянная: подпись меняется с глубиной («Проверить всё»,
+                    Ширина постоянная на широком окне: подпись меняется с глубиной («Проверить всё»,
                     «Проверить полностью», «Проверить «Discord»»), и кнопка по
-                    подписи двигала весь ряд слева от себя (владелец 27.10:
-                    «плашка сверху скачет»).
+                    подписи двигала весь ряд слева от себя (владелец 27.10).
                 -->
                 <Button x:Name="RunButton" Style="{StaticResource Primary}" Content="Проверить всё"
                         Width="210" Click="OnRun" Margin="0,0,0,4" />
@@ -442,7 +446,7 @@
                 итог прогона, почерки поломок и советы.
             -->
             <gui:Card x:Name="PanelCard" Grid.Column="2" Style="{StaticResource Card}" Padding="0">
-                <ScrollViewer x:Name="PanelScroll" VerticalScrollBarVisibility="Auto" Padding="18,16">
+                <ScrollViewer x:Name="PanelScroll" Style="{StaticResource PageScroll}" Padding="18,16,22,16">
                     <Grid>
                         <StackPanel x:Name="SummaryPane">
                             <TextBlock Text="Итог" FontWeight="SemiBold" FontSize="15" />
@@ -531,13 +535,17 @@
                                         ToolTip="Закрыть — к итогу проверки" />
                             </Grid>
 
-                            <Border Margin="0,14,0,0" CornerRadius="10" Padding="12,9" BorderThickness="1.5"
+                            <Border Margin="0,14,0,0" CornerRadius="10" Padding="12,8" BorderThickness="1.5"
                                     Background="{Binding StatusTint}" BorderBrush="{Binding StatusInk}">
-                                <StackPanel Orientation="Horizontal">
-                                    <Ellipse Width="10" Height="10" Fill="{Binding StatusInk}" Margin="0,0,10,0" VerticalAlignment="Center" />
-                                    <TextBlock Text="{Binding Headline}" FontWeight="SemiBold" Foreground="{Binding StatusWordInk}"
+                                <Grid>
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="Auto" />
+                                        <ColumnDefinition Width="*" />
+                                    </Grid.ColumnDefinitions>
+                                    <Ellipse Width="10" Height="10" Fill="{Binding StatusInk}" Margin="0,4,10,0" VerticalAlignment="Top" />
+                                    <TextBlock Grid.Column="1" Text="{Binding Headline}" FontWeight="SemiBold" Foreground="{Binding StatusWordInk}"
                                                TextWrapping="Wrap" />
-                                </StackPanel>
+                                </Grid>
                             </Border>
 
                             <!--
@@ -570,10 +578,10 @@
                             -->
                             <UniformGrid Columns="{Binding ActionColumns}" Margin="-4,8,-4,0">
                                 <Button x:Name="FixButton" Style="{StaticResource Primary}" Content="Подобрать маршрут"
-                                        Click="OnFix" Margin="4" Padding="10,9" Visibility="{Binding ActionShown}"
+                                        Click="OnFix" Margin="4" Padding="8,8" Visibility="{Binding ActionShown}"
                                         ToolTip="Проверить имя всеми путями и записать первый открывший — как «Сайт не открывается?»" />
                                 <Button x:Name="RecheckButton" Style="{StaticResource Ghost}" Content="Перепроверить"
-                                        gui:ButtonGlyph.Lead="&#xE72C;" Click="OnRecheck" Margin="4" Padding="10,9"
+                                        gui:ButtonGlyph.Lead="&#xE72C;" Click="OnRecheck" Margin="4" Padding="8,8"
                                         ToolTip="Проверить это имя ещё раз" />
                             </UniformGrid>
 

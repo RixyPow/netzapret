@@ -1738,14 +1738,27 @@ public partial class VpnView : UserControl, IConfigRefreshable
     /// </remarks>
     private const double WideFrom = 1100;
     private const double CompactRowBelow = 1040;
-    private const double StackFeaturesBelow = 960;
+    private const double StackRecentBelow = 720;
+    private const double StackSubsHeaderBelow = 760;
+    private const double StackTwoFeaturesBelow = 960;
+    private const double StackThreeFeaturesBelow = 1180;
 
+    private double _lastWidth;
+    private bool _hasRecent;
     private bool? _lastWide;
     private bool? _lastCompactHeader;
-    private bool _featuresStacked;
+    private bool? _lastStackedRecent;
+    private bool? _lastNarrowTop;
+    private bool? _lastStackedSubs;
+    private int _lastFeatureBucket = -1;
 
     private void ShowWidth(double width)
     {
+        if (width <= 0)
+            return;
+
+        _lastWidth = width;
+
         bool wide = width >= WideFrom;
         if (_lastWide != wide)
         {
@@ -1754,31 +1767,52 @@ public partial class VpnView : UserControl, IConfigRefreshable
             NarrowShown = wide ? Visibility.Collapsed : Visibility.Visible;
         }
 
+        bool narrowTop = width < 660;
+        if (_lastNarrowTop != narrowTop)
+        {
+            _lastNarrowTop = narrowTop;
+            TopActionsCol.Width = narrowTop ? new GridLength(0) : GridLength.Auto;
+            Grid.SetRow(TopActions, narrowTop ? 1 : 0);
+            Grid.SetColumn(TopActions, narrowTop ? 0 : 1);
+            Grid.SetColumnSpan(TopActions, narrowTop ? 2 : 1);
+            TopActions.HorizontalAlignment = narrowTop ? HorizontalAlignment.Left : HorizontalAlignment.Right;
+            TopActions.Margin = narrowTop ? new Thickness(0, 10, 0, 0) : new Thickness(0);
+        }
+
+        bool stackRecent = width < StackRecentBelow;
+        if (_lastStackedRecent != stackRecent)
+        {
+            _lastStackedRecent = stackRecent;
+            LayoutRecentCard();
+        }
+
         bool compactHeader = width < CompactRowBelow;
-        if (_lastCompactHeader != compactHeader)
+        bool stackSubs = width < StackSubsHeaderBelow;
+        if (_lastCompactHeader != compactHeader || _lastStackedSubs != stackSubs)
         {
             _lastCompactHeader = compactHeader;
+            _lastStackedSubs = stackSubs;
 
             if (compactHeader)
             {
                 Grid.SetRow(QuickControls, 1);
                 Grid.SetColumn(QuickControls, 0);
                 Grid.SetColumnSpan(QuickControls, 2);
-                QuickControls.Margin = new Thickness(0, 10, 0, 0);
+                QuickControls.Margin = new Thickness(0, 10, 0, -6);
 
-                Grid.SetRow(ServerSearch, 1);
+                Grid.SetRow(ServerSearch, stackSubs ? 2 : 1);
                 Grid.SetColumn(ServerSearch, 0);
                 Grid.SetColumnSpan(ServerSearch, 4);
                 ServerSearch.HorizontalAlignment = HorizontalAlignment.Stretch;
                 ServerSearch.MaxWidth = double.PositiveInfinity;
-                ServerSearch.Margin = new Thickness(0, 10, 0, 0);
+                ServerSearch.Margin = new Thickness(0, 8, 0, 0);
             }
             else
             {
                 Grid.SetRow(QuickControls, 0);
                 Grid.SetColumn(QuickControls, 1);
                 Grid.SetColumnSpan(QuickControls, 1);
-                QuickControls.Margin = new Thickness(0);
+                QuickControls.Margin = new Thickness(0, 0, 0, -6);
 
                 Grid.SetRow(ServerSearch, 0);
                 Grid.SetColumn(ServerSearch, 2);
@@ -1787,19 +1821,48 @@ public partial class VpnView : UserControl, IConfigRefreshable
                 ServerSearch.MaxWidth = 360;
                 ServerSearch.Margin = new Thickness(14, 0, 10, 0);
             }
+
+            SubsActionsCol.Width = stackSubs ? new GridLength(0) : GridLength.Auto;
+            Grid.SetRow(SubsActions, stackSubs ? 1 : 0);
+            Grid.SetColumn(SubsActions, stackSubs ? 0 : 3);
+            Grid.SetColumnSpan(SubsActions, stackSubs ? 4 : 1);
+            SubsActions.HorizontalAlignment = stackSubs ? HorizontalAlignment.Left : HorizontalAlignment.Right;
+            SubsActions.Margin = stackSubs ? new Thickness(0, 8, 0, 0) : new Thickness(0);
         }
 
-        bool stackFeatures = width < StackFeaturesBelow;
-        if (_featuresStacked != stackFeatures)
+        int featureBucket = width < StackTwoFeaturesBelow ? 0 : width < StackThreeFeaturesBelow ? 1 : 2;
+        if (_lastFeatureBucket != featureBucket)
         {
-            _featuresStacked = stackFeatures;
+            _lastFeatureBucket = featureBucket;
             LayoutFeatureCards();
         }
+    }
+
+    private void LayoutRecentCard()
+    {
+        if (!_hasRecent)
+        {
+            RecentCard.Visibility = Visibility.Collapsed;
+            RecentGap.Width = new GridLength(0);
+            RecentColumn.Width = new GridLength(0);
+            RecentGapRow.Height = new GridLength(0);
+            return;
+        }
+
+        bool stacked = _lastWidth > 0 && _lastWidth < StackRecentBelow;
+        RecentCard.Visibility = Visibility.Visible;
+        RecentGap.Width = stacked ? new GridLength(0) : new GridLength(12);
+        RecentColumn.Width = stacked ? new GridLength(0) : new GridLength(290);
+        RecentGapRow.Height = stacked ? new GridLength(10) : new GridLength(0);
+        Grid.SetRow(RecentCard, stacked ? 2 : 0);
+        Grid.SetColumn(RecentCard, stacked ? 0 : 2);
+        Grid.SetColumnSpan(RecentCard, stacked ? 3 : 1);
     }
 
     /// <summary>
     /// Укладывает видимые карточки WARP / Локального прокси / Kill switch
     /// в одну горизонтальную строку равной высоты (или стопкой на узком окне).
+    /// Порог зависит от числа видимых карточек: для 3 нужен шире (1180), для 2 — 960.
     /// </summary>
     private void LayoutFeatureCards()
     {
@@ -1822,7 +1885,10 @@ public partial class VpnView : UserControl, IConfigRefreshable
 
         FeatureGrid.Visibility = Visibility.Visible;
 
-        if (_featuresStacked || cards.Count == 1)
+        double stackBelow = cards.Count >= 3 ? StackThreeFeaturesBelow : StackTwoFeaturesBelow;
+        bool stacked = _lastWidth > 0 && _lastWidth < stackBelow;
+
+        if (stacked || cards.Count == 1)
         {
             FeatureGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
             for (int i = 0; i < cards.Count; i++)
@@ -3799,10 +3865,8 @@ public partial class VpnView : UserControl, IConfigRefreshable
 
         _recentShown = shown;
 
-        bool hasRecent = recent.Count > 0;
-        RecentCard.Visibility = hasRecent ? Visibility.Visible : Visibility.Collapsed;
-        RecentGap.Width = hasRecent ? new GridLength(12) : new GridLength(0);
-        RecentColumn.Width = hasRecent ? new GridLength(290) : new GridLength(0);
+        _hasRecent = recent.Count > 0;
+        LayoutRecentCard();
 
         var text = (FontFamily)FindResource("UiFont");
         var muted = (Brush)FindResource("Muted");

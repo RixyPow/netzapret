@@ -283,14 +283,18 @@
                 <Grid Grid.Row="0">
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="*" />
-                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition x:Name="HeaderLinksCol" Width="Auto" />
                         <ColumnDefinition Width="Auto" />
                     </Grid.ColumnDefinitions>
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="Auto" />
+                    </Grid.RowDefinitions>
 
-                    <TextBlock Grid.Column="0" Text="Главная" Style="{StaticResource Title}" FontSize="28"
+                    <TextBlock Grid.Row="0" Grid.Column="0" Text="Главная" Style="{StaticResource Title}" FontSize="28"
                                VerticalAlignment="Center" Margin="0,0,16,0" />
 
-                    <StackPanel Grid.Column="1" x:Name="HeaderLinks" Orientation="Horizontal" VerticalAlignment="Center">
+                    <WrapPanel Grid.Row="0" Grid.Column="1" x:Name="HeaderLinks" Orientation="Horizontal" VerticalAlignment="Center">
                         <Button Style="{StaticResource Ghost}" Content="Вики" local:ButtonGlyph.Lead="&#xE82D;"
                                 Click="OnWiki" Margin="0,0,8,0"
                                 ToolTip="Вики NetZapret: устройство, разбор проблем и руководство по модам" />
@@ -308,10 +312,10 @@
                                 <TextBlock Text="Telegram" VerticalAlignment="Center" />
                             </StackPanel>
                         </Button>
-                    </StackPanel>
+                    </WrapPanel>
 
                     <!-- Вид «Главной»: пишется в настройки и перестраивает раздел сразу (OnHomeView). -->
-                    <Border Grid.Column="2" CornerRadius="11" Padding="3" VerticalAlignment="Center"
+                    <Border Grid.Row="0" Grid.Column="2" CornerRadius="11" Padding="3" VerticalAlignment="Center"
                             Background="{DynamicResource Surface}" BorderBrush="{DynamicResource Border}" BorderThickness="1.5">
                         <StackPanel Orientation="Horizontal">
                             <RadioButton x:Name="ViewSimple" Style="{StaticResource Segment}" GroupName="HomeView"

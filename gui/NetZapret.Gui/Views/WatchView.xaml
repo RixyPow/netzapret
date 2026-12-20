@@ -24,13 +24,16 @@
             </Grid>
         </DataTemplate>
 
-        <!-- Значок счётчика — акцентом, как на макете владельца 10.10. -->
+        <!-- Значок счётчика — акцентом, на узком окне (< 760) скрывается, чтобы подписи не резались. -->
+        <Visibility x:Key="StatGlyphShown">Visible</Visibility>
+        <GridLength x:Key="ProcessColumn">150</GridLength>
         <Style x:Key="StatGlyph" TargetType="TextBlock">
             <Setter Property="FontFamily" Value="{DynamicResource IconFont}" />
             <Setter Property="FontSize" Value="22" />
             <Setter Property="Foreground" Value="{DynamicResource Accent}" />
             <Setter Property="VerticalAlignment" Value="Center" />
             <Setter Property="Margin" Value="2,0,12,0" />
+            <Setter Property="Visibility" Value="{DynamicResource StatGlyphShown}" />
         </Style>
 
         <!-- Число счётчика: на узком окне плитка в полторы сотни точек. -->
@@ -217,37 +220,36 @@
                 </UniformGrid>
 
                 <!--
-                    Заголовок таблицы отдельной строкой, а не первым элементом
-                    списка: список переписывается целиком, и заголовок уезжал бы.
+                    Таблица виртуальная: рисуются только видимые строки. Шапка колонок
+                    внутри TableCard над списком с тонким разделителем, как в CheckView и HostsView.
                 -->
-                <Grid Grid.Row="2" Margin="18,14,24,6">
-                    <Grid.ColumnDefinitions>
-                        <ColumnDefinition Width="90" />
-                        <ColumnDefinition Width="98" />
-                        <ColumnDefinition Width="150" />
-                        <ColumnDefinition Width="3*" />
-                        <ColumnDefinition Width="2*" />
-                        <ColumnDefinition Width="36" />
-                    </Grid.ColumnDefinitions>
-
-                    <TextBlock Grid.Column="0" Text="ВРЕМЯ" Style="{StaticResource Caption}" />
-                    <TextBlock Grid.Column="1" Text="КУДА" Style="{StaticResource Caption}" />
-                    <TextBlock Grid.Column="2" Text="ПРОГРАММА" Style="{StaticResource Caption}" />
-                    <TextBlock Grid.Column="3" Text="НАЗНАЧЕНИЕ" Style="{StaticResource Caption}" />
-                    <TextBlock Grid.Column="4" Text="ПРАВИЛО" Style="{StaticResource Caption}" />
-                </Grid>
-
-                <!--
-                    Таблица виртуальная: рисуются только видимые строки. До 10.10
-                    все 400 строк собирались целиком, и после двух часов наблюдения
-                    заход в раздел и смена отбора занимали поток окна на 2–3,5 с
-                    (сторож подвисаний у владельца: 1,1–2,0 с, «окно считало»).
-                    Прокрутка внутри шаблона списка, а не снаружи: иначе
-                    VirtualizingStackPanel получает бесконечную высоту и строит всё.
-                -->
-                <gui:Card x:Name="TableCard" Grid.Row="3" Style="{StaticResource Card}" Padding="0">
+                <gui:Card x:Name="TableCard" Grid.Row="2" Grid.RowSpan="2" Style="{StaticResource Card}" Padding="0" Margin="0,12,0,0">
                     <Grid>
-                        <ItemsControl x:Name="Rows"
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="*" />
+                        </Grid.RowDefinitions>
+
+                        <Border Grid.Row="0" BorderBrush="{DynamicResource Border}" BorderThickness="0,0,0,1" Padding="16,10,22,8">
+                            <Grid>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="90" />
+                                    <ColumnDefinition Width="98" />
+                                    <ColumnDefinition Width="{DynamicResource ProcessColumn}" />
+                                    <ColumnDefinition Width="3*" />
+                                    <ColumnDefinition Width="2*" />
+                                    <ColumnDefinition Width="36" />
+                                </Grid.ColumnDefinitions>
+
+                                <TextBlock Grid.Column="0" Text="ВРЕМЯ" Style="{StaticResource Caption}" />
+                                <TextBlock Grid.Column="1" Text="КУДА" Style="{StaticResource Caption}" />
+                                <TextBlock Grid.Column="2" Text="ПРОГРАММА" Style="{StaticResource Caption}" />
+                                <TextBlock Grid.Column="3" Text="НАЗНАЧЕНИЕ" Style="{StaticResource Caption}" />
+                                <TextBlock Grid.Column="4" Text="ПРАВИЛО" Style="{StaticResource Caption}" />
+                            </Grid>
+                        </Border>
+
+                        <ItemsControl x:Name="Rows" Grid.Row="1"
                                       VirtualizingPanel.IsVirtualizing="True"
                                       VirtualizingPanel.VirtualizationMode="Recycling"
                                       VirtualizingPanel.ScrollUnit="Pixel"
@@ -271,7 +273,7 @@
                                         <Grid.ColumnDefinitions>
                                             <ColumnDefinition Width="90" />
                                             <ColumnDefinition Width="98" />
-                                            <ColumnDefinition Width="150" />
+                                            <ColumnDefinition Width="{DynamicResource ProcessColumn}" />
                                             <ColumnDefinition Width="3*" />
                                             <ColumnDefinition Width="2*" />
                                             <ColumnDefinition Width="36" />
@@ -313,7 +315,7 @@
                             </ItemsControl.ItemTemplate>
                         </ItemsControl>
 
-                        <StackPanel x:Name="EmptyState" VerticalAlignment="Center" HorizontalAlignment="Center"
+                        <StackPanel x:Name="EmptyState" Grid.Row="1" VerticalAlignment="Center" HorizontalAlignment="Center"
                                     Margin="24" IsHitTestVisible="False">
                             <TextBlock FontFamily="{StaticResource IconFont}" Text="&#xE9D2;" FontSize="32"
                                        Foreground="{DynamicResource Faint}" HorizontalAlignment="Center" />
@@ -387,7 +389,7 @@
                                             <ColumnDefinition Width="32" />
                                         </Grid.ColumnDefinitions>
                                         <Ellipse Width="9" Height="9" Fill="{Binding Brush, Mode=OneTime}" Margin="0,0,8,0" VerticalAlignment="Center" />
-                                        <TextBlock Grid.Column="1" Text="{Binding Word, Mode=OneTime}" />
+                                        <TextBlock Grid.Column="1" Text="{Binding Word, Mode=OneTime}" TextTrimming="CharacterEllipsis" />
                                         <TextBlock Grid.Column="2" Text="{Binding Count, Mode=OneTime}" FontWeight="SemiBold" Margin="8,0,0,0" />
                                         <TextBlock Grid.Column="3" Text="{Binding Share, Mode=OneTime}" Style="{StaticResource Caption}"
                                                    HorizontalAlignment="Right" VerticalAlignment="Center" />
@@ -416,6 +418,8 @@
                                 </ItemsPanelTemplate>
                             </ItemsControl.ItemsPanel>
                         </ItemsControl>
+                        <TextBlock x:Name="EmptyPrograms" Grid.Row="1" Text="Пока пусто" Style="{StaticResource Caption}"
+                                   Margin="0,2,0,0" Visibility="Visible" />
                     </Grid>
                 </gui:Card>
 
@@ -437,6 +441,8 @@
                                 </ItemsPanelTemplate>
                             </ItemsControl.ItemsPanel>
                         </ItemsControl>
+                        <TextBlock x:Name="EmptySites" Grid.Row="1" Text="Пока пусто" Style="{StaticResource Caption}"
+                                   Margin="0,2,0,0" Visibility="Visible" />
                     </Grid>
                 </gui:Card>
             </Grid>

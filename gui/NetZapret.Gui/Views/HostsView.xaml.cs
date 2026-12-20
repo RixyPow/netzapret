@@ -42,7 +42,7 @@ public partial class HostsView : UserControl
     /// <remarks>
     /// Таблице нужно ~560 точек на семь колонок, колонке — 320.
     /// </remarks>
-    private const double NarrowBelow = 900;
+    private const double NarrowBelow = 1040;
 
     private CancellationTokenSource? _work;
 
@@ -779,10 +779,28 @@ public partial class HostsView : UserControl
     /// всё, кроме нескольких строк.
     /// </remarks>
     private bool _bodySized;
+    private bool? _compactHeader;
 
     private void OnBodySize(object sender, SizeChangedEventArgs e)
     {
-        bool narrow = Body.ActualWidth < NarrowBelow;
+        double width = Body.ActualWidth;
+        if (width <= 0)
+            return;
+
+        bool compactHeader = width < 760;
+        if (_compactHeader != compactHeader)
+        {
+            _compactHeader = compactHeader;
+            HeaderActionsCol.Width = compactHeader ? new GridLength(0) : GridLength.Auto;
+            Grid.SetRow(HeaderActions, compactHeader ? 1 : 0);
+            Grid.SetColumn(HeaderActions, compactHeader ? 0 : 1);
+            Grid.SetColumnSpan(HeaderActions, compactHeader ? 2 : 1);
+            HeaderActions.HorizontalAlignment = compactHeader ? HorizontalAlignment.Left : HorizontalAlignment.Right;
+            HeaderActions.Margin = compactHeader ? new Thickness(0, 10, 0, 0) : new Thickness(0);
+            Resources["StatGlyphShown"] = compactHeader ? Visibility.Collapsed : Visibility.Visible;
+        }
+
+        bool narrow = width < NarrowBelow;
         if (_bodySized && narrow == _narrow)
             return;
 
@@ -794,7 +812,7 @@ public partial class HostsView : UserControl
 
         Grid.SetColumn(SideHost, _narrow ? 0 : 1);
         Grid.SetRow(SideHost, _narrow ? 1 : 0);
-        SideHost.Margin = _narrow ? new Thickness(0, 12, 0, 0) : new Thickness(16, 0, 0, 0);
+        SideHost.Margin = _narrow ? new Thickness(0, 12, -18, 0) : new Thickness(16, 0, -18, 0);
 
         SideButton.Visibility = _narrow ? Visibility.Visible : Visibility.Collapsed;
         ShowSide();

@@ -139,18 +139,12 @@
         вычисления» сворачивался и раньше, «Свой домен» — теперь тоже, тем же
         приёмом и с тем же значком.
     -->
-    <Grid>
-        <Grid.ColumnDefinitions>
-            <ColumnDefinition Width="*" MinWidth="470" />
-            <ColumnDefinition Width="Auto" />
-        </Grid.ColumnDefinitions>
-
-        <Grid Grid.Column="0" Margin="32,28,32,28">
-            <Grid.RowDefinitions>
-                <RowDefinition Height="Auto" />
-                <RowDefinition Height="*" />
-                <RowDefinition Height="Auto" />
-            </Grid.RowDefinitions>
+    <Grid Margin="32,28,32,28">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="*" />
+            <RowDefinition Height="Auto" />
+        </Grid.RowDefinitions>
 
             <StackPanel Grid.Row="0">
 
@@ -210,48 +204,48 @@
                              gui:Hint.Search="True" gui:Hint.Clearable="True"
                              gui:Hint.Text="Найти сайт, программу или маршрут — или добавить свой" />
 
-                    <StackPanel x:Name="SearchTools" Grid.Column="1" Orientation="Horizontal" Margin="10,0,0,0">
-                        <Border x:Name="RouteFilters" CornerRadius="11" Padding="3" VerticalAlignment="Center"
+                    <Grid x:Name="SearchTools" Grid.Column="1" Margin="10,0,0,0">
+                        <Border x:Name="RouteFilters" CornerRadius="11" Padding="3" VerticalAlignment="Center" HorizontalAlignment="Left"
                                 Background="{DynamicResource Surface}" BorderBrush="{DynamicResource Border}" BorderThickness="1.5">
-                            <StackPanel Orientation="Horizontal">
-                                <RadioButton x:Name="FilterAll" Style="{StaticResource Segment}" GroupName="RouteFilter" Tag="" IsChecked="True" Click="OnRouteFilter">
+                            <WrapPanel Orientation="Horizontal">
+                                <RadioButton x:Name="FilterAll" Style="{StaticResource Segment}" GroupName="RouteFilter" Tag="" IsChecked="True" Click="OnRouteFilter" Margin="0,0,3,0">
                                     <StackPanel Orientation="Horizontal">
                                         <TextBlock Text="Все" Foreground="{Binding Foreground, RelativeSource={RelativeSource AncestorType=RadioButton}}" />
                                         <TextBlock x:Name="CountAll" Margin="6,0,0,0" FontWeight="SemiBold"
                                                    Foreground="{Binding Foreground, RelativeSource={RelativeSource AncestorType=RadioButton}}" />
                                     </StackPanel>
                                 </RadioButton>
-                                <RadioButton Style="{StaticResource Segment}" GroupName="RouteFilter" Tag="2" Click="OnRouteFilter" Margin="3,0,0,0">
+                                <RadioButton Style="{StaticResource Segment}" GroupName="RouteFilter" Tag="2" Click="OnRouteFilter" Margin="0,0,3,0">
                                     <StackPanel Orientation="Horizontal">
                                         <TextBlock Text="Через VPN" Foreground="{Binding Foreground, RelativeSource={RelativeSource AncestorType=RadioButton}}" />
                                         <TextBlock x:Name="CountVpn" Margin="6,0,0,0" FontWeight="SemiBold"
                                                    Foreground="{Binding Foreground, RelativeSource={RelativeSource AncestorType=RadioButton}}" />
                                     </StackPanel>
                                 </RadioButton>
-                                <RadioButton Style="{StaticResource Segment}" GroupName="RouteFilter" Tag="1" Click="OnRouteFilter" Margin="3,0,0,0">
+                                <RadioButton Style="{StaticResource Segment}" GroupName="RouteFilter" Tag="1" Click="OnRouteFilter" Margin="0,0,3,0">
                                     <StackPanel Orientation="Horizontal">
                                         <TextBlock Text="Десинк" Foreground="{Binding Foreground, RelativeSource={RelativeSource AncestorType=RadioButton}}" />
                                         <TextBlock x:Name="CountDesync" Margin="6,0,0,0" FontWeight="SemiBold"
                                                    Foreground="{Binding Foreground, RelativeSource={RelativeSource AncestorType=RadioButton}}" />
                                     </StackPanel>
                                 </RadioButton>
-                                <RadioButton Style="{StaticResource Segment}" GroupName="RouteFilter" Tag="0" Click="OnRouteFilter" Margin="3,0,0,0">
+                                <RadioButton Style="{StaticResource Segment}" GroupName="RouteFilter" Tag="0" Click="OnRouteFilter" Margin="0,0,3,0">
                                     <StackPanel Orientation="Horizontal">
                                         <TextBlock Text="Напрямую" Foreground="{Binding Foreground, RelativeSource={RelativeSource AncestorType=RadioButton}}" />
                                         <TextBlock x:Name="CountDirect" Margin="6,0,0,0" FontWeight="SemiBold"
                                                    Foreground="{Binding Foreground, RelativeSource={RelativeSource AncestorType=RadioButton}}" />
                                     </StackPanel>
                                 </RadioButton>
-                                <RadioButton x:Name="FilterPrograms" Style="{StaticResource Segment}" GroupName="RouteFilter" Tag="programs" Click="OnRouteFilter" Margin="3,0,0,0">
+                                <RadioButton x:Name="FilterPrograms" Style="{StaticResource Segment}" GroupName="RouteFilter" Tag="programs" Click="OnRouteFilter">
                                     <StackPanel Orientation="Horizontal">
                                         <TextBlock Text="Программы" Foreground="{Binding Foreground, RelativeSource={RelativeSource AncestorType=RadioButton}}" />
                                         <TextBlock x:Name="CountPrograms" Margin="6,0,0,0" FontWeight="SemiBold"
                                                    Foreground="{Binding Foreground, RelativeSource={RelativeSource AncestorType=RadioButton}}" />
                                     </StackPanel>
                                 </RadioButton>
-                            </StackPanel>
+                            </WrapPanel>
                         </Border>
-                    </StackPanel>
+                    </Grid>
                 </Grid>
 
                 <gui:Card x:Name="AddOffer" Style="{StaticResource Card}" Margin="0,10,0,0"
@@ -295,7 +289,7 @@
                 свёрнутых папок не строятся вовсе: их ItemsControl скрыт и не
                 меряется.
             -->
-            <ItemsControl Grid.Row="1" x:Name="Services" Margin="0,14,0,0"
+            <ItemsControl Grid.Row="1" x:Name="Services" Margin="-6,10,-18,0"
                           AllowDrop="True" PreviewDragOver="OnListDragOver">
                 <ItemsControl.Resources>
                     <!--
@@ -337,17 +331,17 @@
                                     <TextBlock Text="{Binding Title, Mode=OneTime}" TextTrimming="CharacterEllipsis"
                                                ToolTip="{Binding Title, Mode=OneTime}" />
 
-                                    <Grid Margin="0,3,0,0">
+                                    <Grid Margin="0,3,0,0" HorizontalAlignment="Left">
                                         <Grid.ColumnDefinitions>
-                                            <ColumnDefinition Width="Auto" />
                                             <ColumnDefinition Width="*" />
+                                            <ColumnDefinition Width="Auto" />
                                             <ColumnDefinition Width="Auto" />
                                         </Grid.ColumnDefinitions>
 
                                         <TextBlock Grid.Column="0" Text="{Binding Detail, Mode=OneTime}" Style="{StaticResource Caption}"
-                                                   MaxWidth="240" TextTrimming="CharacterEllipsis" ToolTip="{Binding Detail, Mode=OneTime}" />
+                                                   TextTrimming="CharacterEllipsis" ToolTip="{Binding Detail, Mode=OneTime}" />
                                         <TextBlock Grid.Column="1" Style="{StaticResource Caption}"
-                                                   Foreground="{Binding Color, Mode=OneTime}" TextTrimming="CharacterEllipsis"
+                                                   Foreground="{Binding Color, Mode=OneTime}"
                                                    ToolTip="{Binding ModeHint}">
                                             <Run Text=" · " Foreground="{DynamicResource Muted}" /><Run Text="{Binding Mode, Mode=OneWay}" />
                                         </TextBlock>
@@ -570,7 +564,8 @@
 
                 <ItemsControl.Template>
                     <ControlTemplate TargetType="ItemsControl">
-                        <ScrollViewer CanContentScroll="False" Focusable="False"
+                        <ScrollViewer Style="{StaticResource PageScroll}" Padding="6,4,18,12"
+                                      CanContentScroll="False" Focusable="False"
                                       VerticalScrollBarVisibility="Auto"
                                       HorizontalScrollBarVisibility="Disabled">
                             <ItemsPresenter />
@@ -644,5 +639,4 @@
                 </ScrollViewer>
             </StackPanel>
         </Grid>
-    </Grid>
 </UserControl>

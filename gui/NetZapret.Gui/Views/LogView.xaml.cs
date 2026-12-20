@@ -263,4 +263,24 @@ public partial class LogView : UserControl, IConfigRefreshable
 
         Reload();
     }
+
+    private bool? _narrowHeader;
+
+    private void OnPageSize(object sender, SizeChangedEventArgs e)
+    {
+        if (e.NewSize.Width <= 0)
+            return;
+
+        bool narrow = e.NewSize.Width < 780;
+        if (_narrowHeader == narrow)
+            return;
+
+        _narrowHeader = narrow;
+        HeaderControlsCol.Width = narrow ? new GridLength(0) : GridLength.Auto;
+        Grid.SetRow(HeaderControls, narrow ? 1 : 0);
+        Grid.SetColumn(HeaderControls, narrow ? 0 : 1);
+        Grid.SetColumnSpan(HeaderControls, narrow ? 2 : 1);
+        HeaderControls.HorizontalAlignment = narrow ? HorizontalAlignment.Left : HorizontalAlignment.Right;
+        HeaderControls.Margin = narrow ? new Thickness(0, 10, 0, 0) : new Thickness(0);
+    }
 }

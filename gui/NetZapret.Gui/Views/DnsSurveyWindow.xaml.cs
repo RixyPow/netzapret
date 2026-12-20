@@ -1,5 +1,9 @@
 using System.Collections.ObjectModel;
+using System.ComponentModel;
 using System.Windows;
+using System.Windows.Automation.Peers;
+using System.Windows.Controls;
+using System.Windows.Data;
 using System.Windows.Threading;
 using NetZapret.Core;
 using NetZapret.Proxy;
@@ -31,6 +35,9 @@ public partial class DnsSurveyWindow : Window
     private CancellationTokenSource? _work;
     private int _fillGen;
     private bool _closed;
+    private ObservableCollection<SurveyRow>? _rows;
+    private ICollectionView? _rowsView;
+    private string _query = string.Empty;
 
     /// <summary>Текущее открытое окно обзора, если есть.</summary>
     public static DnsSurveyWindow? Current => _open;
@@ -58,16 +65,55 @@ public partial class DnsSurveyWindow : Window
         InitializeComponent();
 
         StatusText.Text = "Нажмите «Проверить», чтобы замерить резолверы мимо туннеля.";
+        Themes.Changed += OnThemeChanged;
 
         Closed += (_, _) =>
         {
             _closed = true;
             _fillGen++;
+            Themes.Changed -= OnThemeChanged;
             Interlocked.Exchange(ref _work, null)?.Cancel();
 
             if (ReferenceEquals(_open, this))
                 _open = null;
         };
+    }
+
+    protected override AutomationPeer OnCreateAutomationPeer() => WindowAutomation.PeerFor(this);
+
+    private void OnThemeChanged()
+    {
+        if (_closed || _rows is null)
+            return;
+
+        foreach (var row in _rows)
+            row.RefreshTheme();
+    }
+
+    private void AttachRows(ObservableCollection<SurveyRow> collection)
+    {
+        _rows = collection;
+        Survey.ItemsSource = collection;
+        _rowsView = CollectionViewSource.GetDefaultView(collection);
+        _rowsView.Filter = MatchesSearch;
+    }
+
+    private bool MatchesSearch(object item)
+    {
+        if (string.IsNullOrEmpty(_query) || item is not SurveyRow row)
+            return true;
+
+        return row.Name.Contains(_query, StringComparison.OrdinalIgnoreCase)
+            || row.Real.Contains(_query, StringComparison.OrdinalIgnoreCase)
+            || row.Doh.Contains(_query, StringComparison.OrdinalIgnoreCase)
+            || row.Dot.Contains(_query, StringComparison.OrdinalIgnoreCase)
+            || row.Udp.Contains(_query, StringComparison.OrdinalIgnoreCase);
+    }
+
+    private void OnSearch(object sender, TextChangedEventArgs e)
+    {
+        _query = SearchBox.Text.Trim();
+        _rowsView?.Refresh();
     }
 
     /// <summary>
@@ -124,7 +170,7 @@ public partial class DnsSurveyWindow : Window
     public void DisplaySnapshot(IReadOnlyList<DnsSurveyRow> rows, string status, DateTime? at)
     {
         var collection = new ObservableCollection<SurveyRow>();
-        Survey.ItemsSource = collection;
+        AttachRows(collection);
         StartTableFill(collection, rows.Select(SurveyRow.From).ToArray());
 
         StatusText.Text = at is { } when && status.Length > 0
@@ -237,7 +283,7 @@ public partial class DnsSurveyWindow : Window
                 .GroupBy(x => x.p.Name, StringComparer.Ordinal)
                 .ToDictionary(g => g.Key, g => g.First().i, StringComparer.Ordinal);
 
-            Survey.ItemsSource = rows;
+            AttachRows(rows);
             StartTableFill(rows, planned);
 
             BusyBar.IsIndeterminate = false;
@@ -306,7 +352,7 @@ public partial class DnsSurveyWindow : Window
             else
             {
                 var fresh = new ObservableCollection<SurveyRow>();
-                Survey.ItemsSource = fresh;
+                AttachRows(fresh);
                 StartTableFill(fresh, all.Select(SurveyRow.From).ToArray());
             }
 

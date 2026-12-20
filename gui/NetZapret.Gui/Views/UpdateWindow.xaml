@@ -69,11 +69,11 @@
 
             <gui:Card Grid.Column="0" Style="{StaticResource Card}" Padding="0">
                 <Grid>
-                    <ScrollViewer x:Name="NotesScroll" Style="{StaticResource PageScroll}" Padding="20,16,20,18">
+                    <ScrollViewer x:Name="NotesScroll" Style="{StaticResource PageScroll}" Padding="20,16,24,18">
                         <StackPanel x:Name="Notes" />
                     </ScrollViewer>
 
-                    <ScrollViewer x:Name="DetailsScroll" Style="{StaticResource PageScroll}" Padding="20,16,20,18"
+                    <ScrollViewer x:Name="DetailsScroll" Style="{StaticResource PageScroll}" Padding="20,16,24,18"
                                   Visibility="Collapsed">
                         <StackPanel x:Name="Details" />
                     </ScrollViewer>
@@ -101,59 +101,52 @@
             </gui:Card>
         </Grid>
 
-        <Grid Grid.Row="3" Margin="24,14,24,20">
-            <Grid.ColumnDefinitions>
-                <ColumnDefinition Width="*" />
-                <ColumnDefinition Width="Auto" />
-            </Grid.ColumnDefinitions>
-
+        <StackPanel Grid.Row="3" Margin="24,14,24,20">
             <!--
-                Ссылки — переносом, а не в строку: с «Поддержать» (15.10) на
-                наименьшей ширине окна (760) ряд не влезал, и «Обновить» уходила
-                за край. Кнопки решения справа важнее — ссылки уступают им место.
+                Верхний ряд футера — ссылки и автообновление, нижний — кнопки решения:
+                при 760 пкс и масштабе 125 % ряд никогда не переполняется и не срезает «Обновить».
             -->
-            <WrapPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,8,0">
-                <Button Style="{StaticResource Ghost}" Click="OnBrowser" Padding="12,8" Margin="0,3,8,3">
-                    <StackPanel Orientation="Horizontal">
-                        <TextBlock FontFamily="{StaticResource IconFont}" FontSize="13" Text="&#xE774;" Margin="0,0,8,0" VerticalAlignment="Center" />
-                        <TextBlock Text="Открыть в браузере" VerticalAlignment="Center" />
-                    </StackPanel>
-                </Button>
+            <Grid>
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
 
-                <Button Style="{StaticResource Ghost}" Click="OnTelegram" Padding="12,8" Margin="0,3,8,3">
-                    <StackPanel Orientation="Horizontal">
-                        <Path Style="{StaticResource LineShape}" Data="{StaticResource TelegramPlane}" Width="13" Height="13" />
-                        <TextBlock Text="Telegram" VerticalAlignment="Center" />
-                    </StackPanel>
-                </Button>
+                <WrapPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,12,0">
+                    <Button Style="{StaticResource Ghost}" Click="OnBrowser" Padding="12,8" Margin="0,0,8,6"
+                            Content="Открыть в браузере" gui:ButtonGlyph.Lead="&#xE774;" />
 
-                <!-- Владелец 15.10: «добавь кнопку поддержать … рядом с открыть в браузере и телеграм». -->
-                <Button Style="{StaticResource Ghost}" Click="OnDonate" Padding="12,8" Margin="0,3,8,3"
-                        ToolTip="Донат через Tribute в Telegram">
-                    <StackPanel Orientation="Horizontal">
-                        <TextBlock FontFamily="{StaticResource IconFont}" FontSize="13" Text="&#xEB51;" Margin="0,0,8,0" VerticalAlignment="Center" />
-                        <TextBlock Text="Поддержать" VerticalAlignment="Center" />
-                    </StackPanel>
-                </Button>
-            </WrapPanel>
+                    <Button Style="{StaticResource Ghost}" Click="OnTelegram" Padding="12,8" Margin="0,0,8,6">
+                        <StackPanel Orientation="Horizontal">
+                            <Path Style="{StaticResource LineShape}" Data="{StaticResource TelegramPlane}" Width="13" Height="13" />
+                            <TextBlock Text="Telegram" VerticalAlignment="Center" />
+                        </StackPanel>
+                    </Button>
 
-            <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+                    <!-- Владелец 15.10: кнопка поддержки рядом со ссылками. -->
+                    <Button Style="{StaticResource Ghost}" Click="OnDonate" Padding="12,8" Margin="0,0,8,6"
+                            Content="Поддержать" gui:ButtonGlyph.Lead="&#xEB51;"
+                            ToolTip="Донат через Tribute в Telegram" />
+                </WrapPanel>
+
                 <!--
-                    Автообновление (12.11, владелец): то же, что выключатель в мастере.
+                    Автообновление (12.11): то же, что выключатель в мастере.
                     Ставит само только найденное при запуске программы (StartupUpdate).
                 -->
-                <StackPanel x:Name="AutoUpdatePanel" Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,20,0">
+                <StackPanel Grid.Column="1" x:Name="AutoUpdatePanel" Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,0,6">
                     <TextBlock Text="Автообновление" FontWeight="SemiBold" VerticalAlignment="Center" />
                     <ContentControl Style="{StaticResource Info}" Margin="2,0,6,0"
                                     Content="Новую версию, найденную при запуске программы, NetZapret ставит сам.&#x0a;&#x0a;Найденную кнопкой «Проверить» или позже — предлагает этим окном, как раньше." />
                     <ToggleButton x:Name="AutoUpdateSwitch" Style="{StaticResource Switch}" VerticalAlignment="Center"
                                   Click="OnAutoUpdate" />
                 </StackPanel>
+            </Grid>
 
+            <WrapPanel Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,6,0,0">
                 <Button x:Name="SkipButton" Style="{StaticResource Ghost}" Content="Пропустить версию" Click="OnSkip" Padding="14,8" Margin="0,0,8,0" />
                 <Button x:Name="LaterButton" Style="{StaticResource Ghost}" Content="Позже" IsCancel="True" Click="OnLater" Padding="14,8" />
                 <Button x:Name="InstallButton" Style="{StaticResource Primary}" Click="OnInstall"
-                        Padding="18,9" Margin="8,0,0,0" IsDefault="True" ToolTipService.ShowOnDisabled="True">
+                        Padding="18,8" Margin="8,0,0,0" IsDefault="True" ToolTipService.ShowOnDisabled="True">
                     <StackPanel Orientation="Horizontal">
                         <TextBlock FontFamily="{StaticResource IconFont}" FontSize="13" Text="&#xE896;" Margin="0,0,8,0" VerticalAlignment="Center"
                                    Foreground="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" />
@@ -161,7 +154,7 @@
                                    Foreground="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" />
                     </StackPanel>
                 </Button>
-            </StackPanel>
-        </Grid>
+            </WrapPanel>
+        </StackPanel>
     </Grid>
 </Window>

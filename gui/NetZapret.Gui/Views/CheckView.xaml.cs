@@ -491,6 +491,7 @@ public partial class CheckView : UserControl
 
             RunButton.IsEnabled = !_running;
             StopButton.IsEnabled = _running;
+            StopButton.Visibility = _running ? Visibility.Visible : Visibility.Collapsed;
             BypassDesyncCheck.IsChecked = _bypassDesync;
             BypassDesyncCheck.IsEnabled = !_running;
             ResourcesButton.IsEnabled = !_scanningResources;
@@ -671,6 +672,7 @@ public partial class CheckView : UserControl
 
             View.RunButton.IsEnabled = false;
             View.StopButton.IsEnabled = true;
+            View.StopButton.Visibility = Visibility.Visible;
             View.BypassDesyncCheck.IsEnabled = false;
             View.FlakyButton.IsEnabled = false;
             View.RecheckButton.IsEnabled = false;
@@ -822,6 +824,7 @@ public partial class CheckView : UserControl
 
             View.RunButton.IsEnabled = true;
             View.StopButton.IsEnabled = false;
+            View.StopButton.Visibility = Visibility.Collapsed;
             View.BypassDesyncCheck.IsEnabled = true;
             View.FlakyButton.IsEnabled = !_rechecking;
             View.RecheckButton.IsEnabled = !_rechecking;
@@ -3378,15 +3381,23 @@ public partial class CheckView : UserControl
     /// Уже — сначала уходит «Сеть», потом «Ответ» и «Почему», а у самого узкого
     /// окна (880) панель встаёт под таблицу.
     /// </remarks>
-    private (bool Stacked, bool Narrow, bool Medium)? _pageSizeBucket;
+    private (bool Stacked, bool HeaderWrapped, bool CompactTiles, bool HideNet, bool HideWhy, bool HideLatency, bool MediumPanel)? _pageSizeBucket;
 
     private void OnPageSize(object sender, SizeChangedEventArgs e)
     {
         double width = e.NewSize.Width;
+        if (width <= 0)
+            return;
+
         bool stacked = width < 900;
-        bool narrow = width < 1000;
-        bool medium = width < 1180;
-        var bucket = (stacked, narrow, medium);
+        bool headerWrapped = width < 960;
+        bool compactTiles = width < 720;
+        bool mediumPanel = width < 1180;
+        double tableWidth = stacked ? width : width - (mediumPanel ? 300 : 360) - 16;
+        bool hideNet = tableWidth < 760;
+        bool hideWhy = tableWidth < 660;
+        bool hideLatency = tableWidth < 530;
+        var bucket = (stacked, headerWrapped, compactTiles, hideNet, hideWhy, hideLatency, mediumPanel);
 
         if (_pageSizeBucket == bucket)
         {
@@ -3397,15 +3408,27 @@ public partial class CheckView : UserControl
 
         _pageSizeBucket = bucket;
 
-        Resources["NetColumn"] = new GridLength(medium ? 0 : 100);
-        Resources["LatencyColumn"] = new GridLength(narrow ? 0 : 68);
-        Resources["WhyColumn"] = new GridLength(narrow ? 0 : 132);
+        // Шапка на узком окне (< 960): переносим панель управления на вторую строку,
+        // чтобы WrapPanel получил полную ширину и не давил заголовок.
+        HeaderControlsCol.Width = headerWrapped ? new GridLength(0) : GridLength.Auto;
+        Grid.SetRow(HeaderControls, headerWrapped ? 1 : 0);
+        Grid.SetColumn(HeaderControls, headerWrapped ? 0 : 1);
+        Grid.SetColumnSpan(HeaderControls, headerWrapped ? 2 : 1);
+        HeaderControls.HorizontalAlignment = headerWrapped ? HorizontalAlignment.Left : HorizontalAlignment.Right;
+        HeaderControls.Margin = headerWrapped ? new Thickness(0, 10, 0, 0) : new Thickness(0);
+        RunButton.Width = compactTiles ? double.NaN : 210;
+        RunButton.MinWidth = compactTiles ? 156 : 0;
+
+        Resources["NetColumn"] = new GridLength(hideNet ? 0 : 100);
+        Resources["LatencyColumn"] = new GridLength(hideLatency ? 0 : 68);
+        Resources["WhyColumn"] = new GridLength(hideWhy ? 0 : 132);
 
         // Плитки всегда в один ряд: в два они съедали высоту, и на окне 1080×720
-        // таблице оставалось две строки. На узком — без значков.
-        Resources["TileIconShown"] = narrow ? Visibility.Collapsed : Visibility.Visible;
+        // таблице оставалось две строки. На узком — без значков и с плотнее полями.
+        Resources["TileIconShown"] = width < 960 ? Visibility.Collapsed : Visibility.Visible;
+        Resources["TilePadding"] = compactTiles ? new Thickness(10, 8, 10, 8) : new Thickness(16, 12, 16, 12);
 
-        PanelColumn.Width = stacked ? new GridLength(0) : new GridLength(medium ? 300 : 360);
+        PanelColumn.Width = stacked ? new GridLength(0) : new GridLength(mediumPanel ? 300 : 360);
         GapColumn.Width = stacked ? new GridLength(0) : new GridLength(16);
         GapRow.Height = stacked ? new GridLength(12) : new GridLength(0);
 

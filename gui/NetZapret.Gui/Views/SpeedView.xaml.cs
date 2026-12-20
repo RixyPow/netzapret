@@ -765,10 +765,42 @@ public partial class SpeedView : UserControl
 
     private bool? _lastNarrow;
 
-    /// <summary>На узком окне вывод уходит под таблицу замеров.</summary>
+    private bool? _lastStackDial;
+    private bool? _lastStackHeader;
+
+    /// <summary>На узком окне вывод уходит под таблицу замеров, а дуга — над фактами.</summary>
     private void OnPageSize(object sender, SizeChangedEventArgs e)
     {
-        bool narrow = Page.ActualWidth < NarrowBelow;
+        double width = Page.ActualWidth;
+        if (width <= 0)
+            return;
+
+        bool stackHeader = width < 640;
+        if (_lastStackHeader != stackHeader)
+        {
+            _lastStackHeader = stackHeader;
+            SpeedHeaderCol.Width = stackHeader ? new GridLength(0) : GridLength.Auto;
+            Grid.SetRow(SpeedPathBox, stackHeader ? 1 : 0);
+            Grid.SetColumn(SpeedPathBox, stackHeader ? 0 : 1);
+            Grid.SetColumnSpan(SpeedPathBox, stackHeader ? 2 : 1);
+            SpeedPathBox.HorizontalAlignment = stackHeader ? HorizontalAlignment.Left : HorizontalAlignment.Right;
+            SpeedPathBox.Margin = stackHeader ? new Thickness(0, 10, 0, 0) : new Thickness(0);
+        }
+
+        bool stackDial = width < 740;
+        if (_lastStackDial != stackDial)
+        {
+            _lastStackDial = stackDial;
+            DialCol.Width = stackDial ? new GridLength(1, GridUnitType.Star) : GridLength.Auto;
+            DialGapCol.Width = new GridLength(stackDial ? 0 : 28);
+            FactsCol.Width = stackDial ? new GridLength(0) : new GridLength(1, GridUnitType.Star);
+            DialGapRow.Height = new GridLength(stackDial ? 14 : 0);
+            Grid.SetRow(FactsPanel, stackDial ? 2 : 0);
+            Grid.SetColumn(FactsPanel, stackDial ? 0 : 2);
+            Grid.SetColumnSpan(FactsPanel, stackDial ? 3 : 1);
+        }
+
+        bool narrow = width < NarrowBelow;
         if (_lastNarrow == narrow)
             return;
         _lastNarrow = narrow;

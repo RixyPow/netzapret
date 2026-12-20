@@ -33,13 +33,19 @@
                         </Grid>
                     </Border>
 
-                    <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
-                        <TextBlock Text="{Binding Title, Mode=OneTime}" FontWeight="SemiBold" VerticalAlignment="Center" />
-                        <Ellipse Width="7" Height="7" Margin="10,1,6,0" VerticalAlignment="Center"
+                    <Grid Grid.Column="1" VerticalAlignment="Center">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <TextBlock Grid.Column="0" Text="{Binding Title, Mode=OneTime}" FontWeight="SemiBold"
+                                   VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
+                        <Ellipse Grid.Column="1" Width="7" Height="7" Margin="10,1,6,0" VerticalAlignment="Center"
                                  Fill="{Binding Color, Mode=OneTime}" />
-                        <TextBlock Text="{Binding State, Mode=OneTime}" FontSize="12" VerticalAlignment="Center"
+                        <TextBlock Grid.Column="2" Text="{Binding State, Mode=OneTime}" FontSize="12" VerticalAlignment="Center"
                                    Foreground="{Binding Color, Mode=OneTime}" />
-                    </StackPanel>
+                    </Grid>
 
                     <Path Grid.Column="2" Style="{StaticResource Chevron}" Margin="12,0,2,0">
                         <Path.RenderTransform>
@@ -131,22 +137,26 @@
             <Grid>
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="*" />
-                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition x:Name="HeaderActionsCol" Width="Auto" />
                 </Grid.ColumnDefinitions>
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto" />
+                    <RowDefinition Height="Auto" />
+                </Grid.RowDefinitions>
 
-                <StackPanel Grid.Column="0" VerticalAlignment="Center" Margin="0,0,16,0">
+                <StackPanel Grid.Row="0" Grid.Column="0" VerticalAlignment="Center" Margin="0,0,16,0">
                     <TextBlock Text="Диагностика" Style="{StaticResource Title}" TextWrapping="Wrap" />
                 </StackPanel>
 
-                <WrapPanel Grid.Column="1" VerticalAlignment="Center">
-                    <Button x:Name="ReportButton" Style="{StaticResource Primary}" Click="OnReport"
-                            Content="Собрать отчёт" gui:ButtonGlyph.Lead="&#xE896;" Margin="0,0,8,0"
-                            ToolTip="Журналы, настройки, свои маршруты и последняя проверка блокировок одним архивом — для сообщения о неполадке. Ссылки подписок, ключи серверов и имя учётной записи Windows вычищаются." />
+                <WrapPanel x:Name="HeaderActions" Grid.Row="0" Grid.Column="1" VerticalAlignment="Center" HorizontalAlignment="Right">
                     <Button Style="{StaticResource Ghost}" Click="OnLog" Content="Журнал"
-                            gui:ButtonGlyph.Lead="&#xE8FD;" Margin="0,0,8,0"
+                            gui:ButtonGlyph.Lead="&#xE8FD;" Margin="0,0,8,4"
                             ToolTip="Журналы sing-box, winws2, надзора и окна — отдельным окном." />
                     <Button x:Name="RunButton" Style="{StaticResource Ghost}" Click="OnRun"
-                            Content="Проверить снова" gui:ButtonGlyph.Lead="&#xE72C;" />
+                            Content="Проверить снова" gui:ButtonGlyph.Lead="&#xE72C;" Margin="0,0,8,4" />
+                    <Button x:Name="ReportButton" Style="{StaticResource Primary}" Click="OnReport"
+                            Content="Собрать отчёт" gui:ButtonGlyph.Lead="&#xE896;" Margin="0,0,0,4"
+                            ToolTip="Журналы, настройки, свои маршруты и последняя проверка блокировок одним архивом — для сообщения о неполадке. Ссылки подписок, ключи серверов и имя учётной записи Windows вычищаются." />
                 </WrapPanel>
             </Grid>
 
@@ -312,13 +322,17 @@
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="Auto" />
                             <ColumnDefinition Width="*" />
-                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition x:Name="DetailsToolsCol" Width="Auto" />
                         </Grid.ColumnDefinitions>
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="Auto" />
+                        </Grid.RowDefinitions>
 
-                        <Border Grid.Column="1" Background="Transparent" Cursor="Hand"
+                        <Border Grid.Row="0" Grid.Column="1" Background="Transparent" Cursor="Hand"
                                 MouseLeftButtonUp="OnToggleDetails" />
 
-                        <Border Grid.Column="0" Background="Transparent" Cursor="Hand" Padding="0,8"
+                        <Border Grid.Row="0" Grid.Column="0" Background="Transparent" Cursor="Hand" Padding="0,8"
                                 MouseLeftButtonUp="OnToggleDetails" VerticalAlignment="Center">
                             <StackPanel Orientation="Horizontal">
                                 <Path x:Name="DetailsChevron" Style="{StaticResource Chevron}" Margin="2,0,12,0" />
@@ -329,15 +343,16 @@
                             </StackPanel>
                         </Border>
 
-                        <StackPanel Grid.Column="2" Orientation="Horizontal" x:Name="DetailsTools"
-                                    Visibility="Collapsed">
-                            <TextBox x:Name="Search" Width="220" Margin="0,0,8,0" TextChanged="OnSearch"
+                        <WrapPanel Grid.Row="0" Grid.Column="2" Orientation="Horizontal" x:Name="DetailsTools"
+                                   VerticalAlignment="Center" Visibility="Collapsed">
+                            <TextBox x:Name="Search" Width="220" Margin="0,0,8,4" TextChanged="OnSearch"
+                                     gui:Hint.Search="True" gui:Hint.Clearable="True"
                                      gui:Hint.Text="Найти проверку…" />
                             <Button x:Name="AllFilter" Style="{StaticResource Ghost}" Padding="14,7"
-                                    Margin="0,0,6,0" Click="OnShowAll" />
+                                    Margin="0,0,6,4" Click="OnShowAll" />
                             <Button x:Name="ProblemFilter" Style="{StaticResource Ghost}" Padding="14,7"
-                                    Click="OnShowProblems" />
-                        </StackPanel>
+                                    Margin="0,0,0,4" Click="OnShowProblems" />
+                        </WrapPanel>
                     </Grid>
 
                     <StackPanel x:Name="DetailsBody" Visibility="Collapsed" Margin="0,14,0,0">

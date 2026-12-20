@@ -954,12 +954,14 @@ public partial class WatchView : UserControl
         {
             _lastTopPrograms = topPrograms;
             TopPrograms.ItemsSource = topPrograms;
+            EmptyPrograms.Visibility = topPrograms.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
         }
 
         if (_lastTopSites is null || !_lastTopSites.SequenceEqual(topSites))
         {
             _lastTopSites = topSites;
             TopSites.ItemsSource = topSites;
+            EmptySites.Visibility = topSites.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
         }
     }
 
@@ -1022,7 +1024,17 @@ public partial class WatchView : UserControl
     /// </remarks>
     private void OnBodySize(object sender, SizeChangedEventArgs e)
     {
-        bool narrow = Body.ActualWidth < NarrowBelow;
+        double width = Body.ActualWidth;
+        if (width <= 0)
+            return;
+
+        bool narrow = width < NarrowBelow;
+        bool tight = width < 760;
+
+        // На узком окне (< 760) прячем значки пяти счётчиков и сужаем «Программу»,
+        // чтобы подписи счётчиков и таблица не обрезались до трёх букв.
+        Resources["StatGlyphShown"] = tight ? Visibility.Collapsed : Visibility.Visible;
+        Resources["ProcessColumn"] = new GridLength(tight ? 104 : 150);
 
         // Узкое окно — сводка под таблицей, но скрыта, пока не попросят
         // кнопкой «Сводка»: открытая отнимала у таблицы всё, кроме трёх
@@ -1040,25 +1052,62 @@ public partial class WatchView : UserControl
         Grid.SetRow(SideHost, narrow ? 1 : 0);
         SideHost.Margin = narrow ? new Thickness(0, 12, 0, 0) : new Thickness(16, 0, 0, 0);
 
-        if (changed || _track != (narrow ? 36 : 70))
+        int wantedTrack = tight ? 48 : narrow ? 36 : 70;
+        if (changed || _track != wantedTrack)
         {
-            _track = narrow ? 36 : 70;
+            _track = wantedTrack;
             ShowSide();
         }
 
-        // Карточка кольца шире двух других: в ней кольцо и легенда рядом.
-        SideC0.Width = new GridLength(narrow ? 1.6 : 1, GridUnitType.Star);
-        SideC1.Width = narrow ? new GridLength(1, GridUnitType.Star) : new GridLength(0);
-        SideC2.Width = narrow ? new GridLength(1, GridUnitType.Star) : new GridLength(0);
-
-        // Кольцо под таблицей меньше: строка сводки должна быть низкой,
-        // иначе таблице на окне владельца оставалось четыре строки.
+        // Кольцо под таблицей меньше: строка сводки должна быть низкой.
         RingBox.Width = RingBox.Height = narrow ? 88 : 116;
         RingCaption.Visibility = narrow ? Visibility.Collapsed : Visibility.Visible;
 
-        Place(RingCard, narrow ? 0 : 0, narrow ? 0 : 0, narrow ? new Thickness(0, 0, 8, 0) : new Thickness(0, 0, 0, 12));
-        Place(ProgramsCard, narrow ? 0 : 1, narrow ? 1 : 0, narrow ? new Thickness(4, 0, 4, 0) : new Thickness(0, 0, 0, 12));
-        Place(SitesCard, narrow ? 0 : 2, narrow ? 2 : 0, narrow ? new Thickness(8, 0, 0, 0) : new Thickness(0));
+        if (tight)
+        {
+            // Очень узкое окно (< 760): кольцо на всю ширину сверху, программы и сайты 2 колонками ниже.
+            SideC0.Width = new GridLength(1, GridUnitType.Star);
+            SideC1.Width = new GridLength(1, GridUnitType.Star);
+            SideC2.Width = new GridLength(0);
+            SideR2.Height = GridLength.Auto;
+
+            Place(RingCard, 0, 0, new Thickness(0, 0, 0, 8));
+            Grid.SetColumnSpan(RingCard, 2);
+            Place(ProgramsCard, 1, 0, new Thickness(0, 0, 4, 0));
+            Grid.SetColumnSpan(ProgramsCard, 1);
+            Place(SitesCard, 1, 1, new Thickness(4, 0, 0, 0));
+            Grid.SetColumnSpan(SitesCard, 1);
+        }
+        else if (narrow)
+        {
+            // Средне-узкое окно (760..NarrowBelow): 3 карточки в ряд под таблицей.
+            SideC0.Width = new GridLength(1.6, GridUnitType.Star);
+            SideC1.Width = new GridLength(1, GridUnitType.Star);
+            SideC2.Width = new GridLength(1, GridUnitType.Star);
+            SideR2.Height = GridLength.Auto;
+
+            Place(RingCard, 0, 0, new Thickness(0, 0, 8, 0));
+            Grid.SetColumnSpan(RingCard, 1);
+            Place(ProgramsCard, 0, 1, new Thickness(4, 0, 4, 0));
+            Grid.SetColumnSpan(ProgramsCard, 1);
+            Place(SitesCard, 0, 2, new Thickness(8, 0, 0, 0));
+            Grid.SetColumnSpan(SitesCard, 1);
+        }
+        else
+        {
+            // Широкое окно: одна правая колонка.
+            SideC0.Width = new GridLength(1, GridUnitType.Star);
+            SideC1.Width = new GridLength(0);
+            SideC2.Width = new GridLength(0);
+            SideR2.Height = new GridLength(1, GridUnitType.Star);
+
+            Place(RingCard, 0, 0, new Thickness(0, 0, 0, 12));
+            Grid.SetColumnSpan(RingCard, 1);
+            Place(ProgramsCard, 1, 0, new Thickness(0, 0, 0, 12));
+            Grid.SetColumnSpan(ProgramsCard, 1);
+            Place(SitesCard, 2, 0, new Thickness(0));
+            Grid.SetColumnSpan(SitesCard, 1);
+        }
     }
 
     /// <summary>Открыта ли сводка на узком окне — помнится между заходами.</summary>

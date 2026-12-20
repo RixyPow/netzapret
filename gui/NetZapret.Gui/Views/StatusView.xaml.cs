@@ -352,11 +352,27 @@ public partial class StatusView : UserControl, IConfigRefreshable
     {
         InitializeComponent();
 
-        // Высота карточки состояния простого вида — по высоте окна (StateHeight).
+        // Высота карточки состояния простого вида — по высоте окна (StateHeight);
+        // на узком окне (< 760) ссылки шапки переносятся на вторую строку, чтобы не сминать «Главная».
+        bool? narrowHeader = null;
         SizeChanged += (_, e) =>
         {
             if (e.HeightChanged && !_advanced)
                 StateGrid.Height = StateHeight(e.NewSize.Height);
+
+            if (e.WidthChanged || narrowHeader is null)
+            {
+                bool narrow = e.NewSize.Width > 0 && e.NewSize.Width < 760;
+                if (narrowHeader != narrow)
+                {
+                    narrowHeader = narrow;
+                    HeaderLinksCol.Width = narrow ? new GridLength(0) : GridLength.Auto;
+                    Grid.SetRow(HeaderLinks, narrow ? 1 : 0);
+                    Grid.SetColumn(HeaderLinks, narrow ? 0 : 1);
+                    Grid.SetColumnSpan(HeaderLinks, narrow ? 3 : 1);
+                    HeaderLinks.Margin = narrow ? new Thickness(0, 10, 0, 0) : new Thickness(0);
+                }
+            }
         };
 
         // Опрос по времени, а не подписка на события: супервизор — отдельный

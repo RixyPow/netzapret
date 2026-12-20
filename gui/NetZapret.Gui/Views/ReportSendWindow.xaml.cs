@@ -1,8 +1,7 @@
-using System.Diagnostics;
 using System.IO;
 using System.Net;
 using System.Windows;
-using System.Windows.Media;
+using System.Windows.Controls;
 using NetZapret.Core;
 using NetZapret.Supervisor;
 
@@ -78,17 +77,9 @@ public partial class ReportSendWindow : Window
         SendButton.IsEnabled = !string.IsNullOrWhiteSpace(DescriptionBox.Text);
     }
 
-    private void OnOpenArchive(object sender, RoutedEventArgs e)
-    {
-        try
-        {
-            Process.Start("explorer.exe", $"/select,\"{_report.Path}\"")?.Dispose();
-        }
-        catch (Exception ex)
-        {
-            SayStatus("Не удалось открыть проводник: " + ex.GetBaseException().Message, "Danger");
-        }
-    }
+    private void OnOpenArchive(object sender, RoutedEventArgs e) =>
+        ShellOpen.RevealInExplorer(_report.Path, this,
+            ex => SayStatus("Не удалось открыть проводник: " + ex.GetBaseException().Message, "Danger"));
 
     private async void OnSend(object sender, RoutedEventArgs e)
     {
@@ -205,7 +196,7 @@ public partial class ReportSendWindow : Window
     private void SayStatus(string text, string brushKey)
     {
         StatusText.Text = text;
-        StatusText.Foreground = (Brush)Application.Current.FindResource(brushKey);
+        StatusText.SetResourceReference(TextBlock.ForegroundProperty, brushKey);
         StatusText.Visibility = Visibility.Visible;
     }
 

@@ -19,7 +19,7 @@
             <RowDefinition Height="Auto" />
         </Grid.RowDefinitions>
 
-        <ScrollViewer Grid.Row="0" Style="{StaticResource PageScroll}" Padding="22,20,22,12">
+        <ScrollViewer Grid.Row="0" Style="{StaticResource PageScroll}" Padding="22,20,24,12">
             <StackPanel>
                 <TextBlock Text="Настройки маршрутов" Style="{StaticResource Title}" />
 
@@ -43,7 +43,7 @@
                                     </StackPanel>
                                 </StackPanel>
 
-                                <ComboBox Grid.Column="1" x:Name="SortBox" Width="196" SelectedIndex="0"
+                                <ComboBox Grid.Column="1" x:Name="SortBox" Width="204" SelectedIndex="0"
                                           SelectionChanged="OnSortChanged" VerticalAlignment="Center">
                                     <ComboBoxItem Content="По умолчанию" />
                                     <ComboBoxItem Content="По алфавиту" />
@@ -159,13 +159,13 @@
                             </Grid.ColumnDefinitions>
 
                             <StackPanel Grid.Column="0" VerticalAlignment="Center" Margin="0,0,12,0">
-                                <StackPanel Orientation="Horizontal">
-                                    <TextBlock Text="Предлагать перезапуск Discord" VerticalAlignment="Center" />
-
-                                    <ContentControl Style="{StaticResource Info}" Margin="2,0,0,0"
-                                                    Content="Discord запоминает голосовые серверы на сеанс и до перезапуска ходит по-старому. Программа только предлагает перезапуск — сама Discord не перезапускает: посреди звонка это хуже задержки." />
-                                </StackPanel>
-
+                                <TextBlock TextWrapping="Wrap">
+                                    <Run Text="Предлагать перезапуск Discord" />
+                                    <InlineUIContainer BaselineAlignment="Center">
+                                        <ContentControl Style="{StaticResource Info}" Margin="4,0,0,0"
+                                                        Content="Discord запоминает голосовые серверы на сеанс и до перезапуска ходит по-старому. Программа только предлагает перезапуск — сама Discord не перезапускает: посреди звонка это хуже задержки." />
+                                    </InlineUIContainer>
+                                </TextBlock>
                             </StackPanel>
 
                             <TextBlock Grid.Column="1" x:Name="RestartWord" Style="{StaticResource Caption}"
@@ -185,13 +185,13 @@
                             </Grid.ColumnDefinitions>
 
                             <StackPanel Grid.Column="0" VerticalAlignment="Center" Margin="0,0,12,0">
-                                <StackPanel Orientation="Horizontal">
-                                    <TextBlock Text="Дописывать адреса голоса Discord" VerticalAlignment="Center" />
-
-                                    <ContentControl Style="{StaticResource Info}" Margin="2,0,0,0"
-                                                    Content="Звук Discord идёт на голые адреса и в туннель попадает только по списку части «Звук голоса (адреса)». Пока эта часть «через VPN», новые адреса его серверов берутся из журнала Discord и дописываются в список. Заработают после перезапуска движков." />
-                                </StackPanel>
-
+                                <TextBlock TextWrapping="Wrap">
+                                    <Run Text="Дописывать адреса голоса Discord" />
+                                    <InlineUIContainer BaselineAlignment="Center">
+                                        <ContentControl Style="{StaticResource Info}" Margin="4,0,0,0"
+                                                        Content="Звук Discord идёт на голые адреса и в туннель попадает только по списку части «Звук голоса (адреса)». Пока эта часть «через VPN», новые адреса его серверов берутся из журнала Discord и дописываются в список. Заработают после перезапуска движков." />
+                                    </InlineUIContainer>
+                                </TextBlock>
                             </StackPanel>
 
                             <TextBlock Grid.Column="1" x:Name="LearnWord" Style="{StaticResource Caption}"
@@ -216,13 +216,13 @@
                             </Grid.ColumnDefinitions>
 
                             <StackPanel Grid.Column="0" VerticalAlignment="Center" Margin="0,0,12,0">
-                                <StackPanel Orientation="Horizontal">
-                                    <TextBlock Text="Дописывать адреса серверов Roblox" VerticalAlignment="Center" />
-
-                                    <ContentControl Style="{StaticResource Info}" Margin="2,0,0,0"
-                                                    Content="Матч Roblox идёт на голый адрес сервера и в туннель попадает только по списку части «Игровые серверы (адреса)»; плейсы на Amazon мимо туннеля выкидывает с ошибкой 277 или 279. Пока часть «через VPN», адреса серверов берутся из журнала Roblox и дописываются в список. Заработают после перезапуска движков." />
-                                </StackPanel>
-
+                                <TextBlock TextWrapping="Wrap">
+                                    <Run Text="Дописывать адреса серверов Roblox" />
+                                    <InlineUIContainer BaselineAlignment="Center">
+                                        <ContentControl Style="{StaticResource Info}" Margin="4,0,0,0"
+                                                        Content="Матч Roblox идёт на голый адрес сервера и в туннель попадает только по списку части «Игровые серверы (адреса)»; плейсы на Amazon мимо туннеля выкидывает с ошибкой 277 или 279. Пока часть «через VPN», адреса серверов берутся из журнала Roblox и дописываются в список. Заработают после перезапуска движков." />
+                                    </InlineUIContainer>
+                                </TextBlock>
                             </StackPanel>
 
                             <TextBlock Grid.Column="1" x:Name="LearnRobloxWord" Style="{StaticResource Caption}"
@@ -247,13 +247,13 @@
                             </Grid.ColumnDefinitions>
 
                             <StackPanel Grid.Column="0" VerticalAlignment="Center" Margin="0,0,12,0">
-                                <StackPanel Orientation="Horizontal">
-                                    <TextBlock Text="Дописывать адреса серверов ARC Raiders" VerticalAlignment="Center" />
-
-                                    <ContentControl Style="{StaticResource Info}" Margin="2,0,0,0"
-                                                    Content="Матч ARC Raiders идёт на голые адреса серверов в Google Cloud и в туннель попадает только по списку части «Игровые серверы (адреса)». Пока часть «через VPN» и игра запущена, «Наблюдение» дописывает адреса её соединений в список. Заработают после перезапуска движков — первый матч ещё пойдёт напрямую." />
-                                </StackPanel>
-
+                                <TextBlock TextWrapping="Wrap">
+                                    <Run Text="Дописывать адреса серверов ARC Raiders" />
+                                    <InlineUIContainer BaselineAlignment="Center">
+                                        <ContentControl Style="{StaticResource Info}" Margin="4,0,0,0"
+                                                        Content="Матч ARC Raiders идёт на голые адреса серверов в Google Cloud и в туннель попадает только по списку части «Игровые серверы (адреса)». Пока часть «через VPN» и игра запущена, «Наблюдение» дописывает адреса её соединений в список. Заработают после перезапуска движков — первый матч ещё пойдёт напрямую." />
+                                    </InlineUIContainer>
+                                </TextBlock>
                             </StackPanel>
 
                             <TextBlock Grid.Column="1" x:Name="LearnArcWord" Style="{StaticResource Caption}"
@@ -324,12 +324,24 @@
             </StackPanel>
         </ScrollViewer>
 
-        <StackPanel Grid.Row="1" Margin="22,12,22,20">
-            <TextBlock x:Name="Status" Style="{StaticResource Caption}" Margin="4,0,0,0"
-                       TextWrapping="Wrap" />
+        <StackPanel Grid.Row="1" Margin="22,12,24,20">
+            <TextBlock x:Name="Status" Margin="4,0,0,12" TextWrapping="Wrap">
+                <TextBlock.Style>
+                    <Style TargetType="TextBlock" BasedOn="{StaticResource Caption}">
+                        <Style.Triggers>
+                            <Trigger Property="Text" Value="">
+                                <Setter Property="Visibility" Value="Collapsed" />
+                            </Trigger>
+                            <Trigger Property="Text" Value="{x:Null}">
+                                <Setter Property="Visibility" Value="Collapsed" />
+                            </Trigger>
+                        </Style.Triggers>
+                    </Style>
+                </TextBlock.Style>
+            </TextBlock>
 
             <Button Style="{StaticResource Ghost}" Content="Закрыть" IsCancel="True" Click="OnClose"
-                    HorizontalAlignment="Right" Margin="0,12,0,0" MinWidth="110" />
+                    HorizontalAlignment="Right" MinWidth="110" />
         </StackPanel>
     </Grid>
 </Window>

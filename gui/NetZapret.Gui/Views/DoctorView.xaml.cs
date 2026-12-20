@@ -294,12 +294,44 @@ public partial class DoctorView : UserControl
     private static Geometry? ShapeOf(string title) =>
         title == "Прокси Telegram" ? (Geometry)Application.Current.FindResource("TelegramPlane") : null;
 
+    private bool? _narrowHeader;
+    private bool? _narrowDetailsTools;
+
     private void OnPageSize(object sender, SizeChangedEventArgs e)
     {
+        double width = e.NewSize.Width;
+        if (width <= 0)
+            return;
+
+        // Шапка: на узком окне (< 760) переносим кнопки под заголовок, чтобы «Диагностика» не рвалась.
+        bool narrowHeader = width < 760;
+        if (_narrowHeader != narrowHeader)
+        {
+            _narrowHeader = narrowHeader;
+            HeaderActionsCol.Width = narrowHeader ? new GridLength(0) : GridLength.Auto;
+            Grid.SetRow(HeaderActions, narrowHeader ? 1 : 0);
+            Grid.SetColumn(HeaderActions, narrowHeader ? 0 : 1);
+            Grid.SetColumnSpan(HeaderActions, narrowHeader ? 2 : 1);
+            HeaderActions.HorizontalAlignment = narrowHeader ? HorizontalAlignment.Left : HorizontalAlignment.Right;
+            HeaderActions.Margin = narrowHeader ? new Thickness(0, 10, 0, 0) : new Thickness(0);
+        }
+
+        // Инструменты «Подробностей проверок» (~884 пкс вместе с заголовком): на < 920 переносим на 2-ю строку.
+        bool narrowTools = width < 920;
+        if (_narrowDetailsTools != narrowTools)
+        {
+            _narrowDetailsTools = narrowTools;
+            DetailsToolsCol.Width = narrowTools ? new GridLength(0) : GridLength.Auto;
+            Grid.SetRow(DetailsTools, narrowTools ? 1 : 0);
+            Grid.SetColumn(DetailsTools, narrowTools ? 0 : 2);
+            Grid.SetColumnSpan(DetailsTools, narrowTools ? 3 : 1);
+            DetailsTools.Margin = narrowTools ? new Thickness(0, 8, 0, 0) : new Thickness(0);
+        }
+
         // Узкое окно (~1000 точек вместе с меню, страница ~680) — плитки
         // в одну колонку, цепочка в два ряда: в две колонки и в один ряд
         // подписи обрезались на втором слове (снимок 19.10).
-        int columns = e.NewSize.Width < 760 ? 1 : 2;
+        int columns = width < 760 ? 1 : 2;
 
         if (columns == _columns)
             return;

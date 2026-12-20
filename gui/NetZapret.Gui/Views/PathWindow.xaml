@@ -21,7 +21,7 @@
             <RowDefinition Height="Auto" />
         </Grid.RowDefinitions>
 
-        <ScrollViewer Grid.Row="0" Style="{StaticResource PageScroll}" Padding="28,24,28,0">
+        <ScrollViewer Grid.Row="0" Style="{StaticResource PageScroll}" Padding="28,24,28,12">
             <StackPanel>
                 <TextBlock Style="{StaticResource Title}" FontSize="20" TextWrapping="Wrap"><Run x:Name="Head" /><InlineUIContainer BaselineAlignment="Center"><ContentControl Style="{StaticResource Info}" Margin="4,0,0,0" Content="Выбор применится при следующем запуске движков." /></InlineUIContainer></TextBlock>
 

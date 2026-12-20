@@ -33,7 +33,7 @@
                        Text="Сторонний мод — на свой страх и риск" />
         </Grid>
 
-        <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto" Margin="0,16,0,0">
+        <ScrollViewer Grid.Row="1" Style="{StaticResource PageScroll}" Margin="0,16,-22,0" Padding="0,0,22,8">
             <StackPanel>
                 <Border Background="{DynamicResource Raised}" BorderBrush="{DynamicResource Warn}"
                         BorderThickness="1.5" CornerRadius="10" Padding="14,12">

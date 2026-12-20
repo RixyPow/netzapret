@@ -85,17 +85,12 @@
         <TextBlock Grid.Row="2" x:Name="StatusText" Style="{StaticResource Caption}"
                    Margin="4,12,4,0" TextWrapping="Wrap" Visibility="Collapsed" />
 
-        <Grid Grid.Row="3" Margin="0,16,0,0">
-            <Grid.ColumnDefinitions>
-                <ColumnDefinition Width="*" />
-                <ColumnDefinition Width="Auto" />
-            </Grid.ColumnDefinitions>
-
-            <CheckBox Grid.Column="0" x:Name="DontShowAgain" VerticalAlignment="Center" Margin="0,0,12,0"
+        <StackPanel Grid.Row="3" Margin="0,14,0,0">
+            <CheckBox x:Name="DontShowAgain" Margin="0,0,0,12"
                       Content="Не показывать больше"
                       ToolTip="Включить обратно можно в разделе «Ещё» → «Разбор неисправностей»." />
 
-            <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+            <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
                 <Button x:Name="CloseButton" Style="{StaticResource Ghost}" Content="Не отправлять"
                         IsCancel="True" Margin="0,0,8,0" Click="OnClose" />
                 <Button x:Name="SendButton" Style="{StaticResource Primary}" Content="Отправить"
@@ -103,6 +98,6 @@
                         ToolTipService.ShowOnDisabled="True"
                         ToolTip="Введите краткое описание проблемы, чтобы отправить отчёт разработчику." />
             </StackPanel>
-        </Grid>
+        </StackPanel>
     </Grid>
 </Window>

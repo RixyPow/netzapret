@@ -347,6 +347,20 @@ public partial class ThemeEditorWindow : Window
 
     private double MiniScale => HomeMini.Width / Page.Width;
 
+    private void OnImageSettingsSize(object sender, SizeChangedEventArgs e)
+    {
+        if (e.NewSize.Width <= 0)
+            return;
+
+        double target = Math.Clamp(Math.Floor(e.NewSize.Width), 260, 480);
+        if (Math.Abs(HomeMini.Width - target) > 0.5)
+        {
+            HomeMini.Width = target;
+            SizeMini();
+            ShowMini();
+        }
+    }
+
     /// <summary>Миниатюра — тех же пропорций, что страница: ширина своя, высота по ней.</summary>
     private void SizeMini()
     {

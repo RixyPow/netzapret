@@ -32,7 +32,7 @@
             <RowDefinition Height="Auto" />
         </Grid.RowDefinitions>
 
-    <ScrollViewer Grid.Row="0" Style="{StaticResource PageScroll}" Padding="22,20,22,0">
+    <ScrollViewer Grid.Row="0" Style="{StaticResource PageScroll}" Padding="22,20,24,12">
         <StackPanel>
             <TextBlock Text="Настройки туннеля" Style="{StaticResource Title}" />
 
@@ -88,13 +88,13 @@
                         </Grid.ColumnDefinitions>
 
                         <StackPanel Grid.Column="0" VerticalAlignment="Center" Margin="0,0,12,0">
-                            <StackPanel Orientation="Horizontal">
-                                <TextBlock Text="Прятать VPN от российских приложений" VerticalAlignment="Center"
-                                           TextWrapping="Wrap" />
-
-                                <ContentControl Style="{StaticResource Info}" Margin="2,0,0,0"
-                                                Content="Приложения Яндекса, VK, MAX и 2ГИС узнают свой адрес у ifconfig.me, api.ipify.org, проверок Яндекса и своих счётчиков. Эти двенадцать имён идут напрямую, и приложения видят домашний адрес, а не зарубежный.&#x0a;&#x0a;Поэтому и ifconfig.me покажет домашний адрес, хотя туннель работает. Не действует при «Игнорировать исключения»." />
-                            </StackPanel>
+                            <TextBlock TextWrapping="Wrap">
+                                <Run Text="Прятать VPN от российских приложений" />
+                                <InlineUIContainer BaselineAlignment="Center">
+                                    <ContentControl Style="{StaticResource Info}" Margin="4,0,0,0"
+                                                    Content="Приложения Яндекса, VK, MAX и 2ГИС узнают свой адрес у ifconfig.me, api.ipify.org, проверок Яндекса и своих счётчиков. Эти двенадцать имён идут напрямую, и приложения видят домашний адрес, а не зарубежный.&#x0a;&#x0a;Поэтому и ifconfig.me покажет домашний адрес, хотя туннель работает. Не действует при «Игнорировать исключения»." />
+                                </InlineUIContainer>
+                            </TextBlock>
 
                             <TextBlock x:Name="HideVpnLine" Style="{StaticResource Caption}"
                                        Margin="0,4,0,0" TextWrapping="Wrap" />
@@ -350,12 +350,13 @@
                         </Grid.ColumnDefinitions>
 
                         <StackPanel Grid.Column="0" VerticalAlignment="Center" Margin="0,0,12,0">
-                            <StackPanel Orientation="Horizontal">
-                                <TextBlock Text="Доступ к прокси из локальной сети" VerticalAlignment="Center" TextWrapping="Wrap" />
-
-                                <ContentControl Style="{StaticResource Info}" Margin="2,0,0,0"
-                                                Content="Другие устройства в том же Wi-Fi смогут ходить через ваш VPN по адресу компьютера и порту выше (0.0.0.0).&#x0a;&#x0a;Прокси без пароля — браузеры SOCKS с паролем не умеют, — поэтому в чужой или открытой сети включать не стоит. Windows может один раз спросить разрешение брандмауэра — разрешите. Применяется при следующем запуске движков." />
-                            </StackPanel>
+                            <TextBlock TextWrapping="Wrap">
+                                <Run Text="Доступ к прокси из локальной сети" />
+                                <InlineUIContainer BaselineAlignment="Center">
+                                    <ContentControl Style="{StaticResource Info}" Margin="4,0,0,0"
+                                                    Content="Другие устройства в том же Wi-Fi смогут ходить через ваш VPN по адресу компьютера и порту выше (0.0.0.0).&#x0a;&#x0a;Прокси без пароля — браузеры SOCKS с паролем не умеют, — поэтому в чужой или открытой сети включать не стоит. Windows может один раз спросить разрешение брандмауэра — разрешите. Применяется при следующем запуске движков." />
+                                </InlineUIContainer>
+                            </TextBlock>
 
                             <TextBlock x:Name="LocalProxyLanLine" Style="{StaticResource Caption}"
                                        Margin="0,4,0,0" TextWrapping="Wrap" />
@@ -388,7 +389,7 @@
 
                             </StackPanel>
 
-                            <ComboBox Grid.Column="1" x:Name="LocalProxyPool" Width="200" SelectionChanged="OnLocalProxyPool" />
+                            <ComboBox Grid.Column="1" x:Name="LocalProxyPool" Width="204" SelectionChanged="OnLocalProxyPool" />
                         </Grid>
                     </StackPanel>
 
@@ -469,12 +470,13 @@
                         </Grid.ColumnDefinitions>
 
                         <StackPanel Grid.Column="0" VerticalAlignment="Center" Margin="0,0,12,0">
-                            <StackPanel Orientation="Horizontal">
-                                <TextBlock Text="Молчащий пул — в пул по умолчанию" VerticalAlignment="Center" />
-
-                                <ContentControl Style="{StaticResource Info}" Margin="2,0,0,0"
-                                                Content="Ни один сервер пула не ответил — его маршруты уходят на любые серверы и возвращаются, как только пул ответит.&#x0a;&#x0a;Выключено — маршруты пула не открываются, пока он молчит: так стоит, когда пул заведён ради страны и другой выход хуже, чем никакого." />
-                            </StackPanel>
+                            <TextBlock TextWrapping="Wrap">
+                                <Run Text="Молчащий пул — в пул по умолчанию" />
+                                <InlineUIContainer BaselineAlignment="Center">
+                                    <ContentControl Style="{StaticResource Info}" Margin="4,0,0,0"
+                                                    Content="Ни один сервер пула не ответил — его маршруты уходят на любые серверы и возвращаются, как только пул ответит.&#x0a;&#x0a;Выключено — маршруты пула не открываются, пока он молчит: так стоит, когда пул заведён ради страны и другой выход хуже, чем никакого." />
+                                </InlineUIContainer>
+                            </TextBlock>
 
                             <TextBlock x:Name="DeadPoolLine" Style="{StaticResource Caption}"
                                        Margin="0,4,0,0" TextWrapping="Wrap" />
@@ -556,7 +558,7 @@
 
                     </StackPanel>
 
-                    <ComboBox Grid.Column="1" x:Name="FragmentChoice" Width="180" SelectionChanged="OnFragment">
+                    <ComboBox Grid.Column="1" x:Name="FragmentChoice" Width="204" SelectionChanged="OnFragment">
                         <ComboBoxItem Content="выключена" Tag="Off" />
                         <ComboBoxItem Content="записями TLS" Tag="Records" />
                         <ComboBoxItem Content="пакетами TCP" Tag="Packets" />
@@ -845,7 +847,7 @@
                                             Content="Одно соединение через сервер, через который идёт трафик. Не ответил дважды подряд — серверы автоподбора проверяются строго по одному, начиная с быстрейших по прошлым замерам, и ставится первый ответивший." />
                         </StackPanel>
 
-                        <ComboBox Grid.Column="1" x:Name="ExitCheckChoice" Width="180" SelectionChanged="OnCheckSetting">
+                        <ComboBox Grid.Column="1" x:Name="ExitCheckChoice" Width="204" SelectionChanged="OnCheckSetting">
                             <ComboBoxItem Content="не проверять" Tag="0" />
                             <ComboBoxItem Content="каждые 15 с" Tag="15" />
                             <ComboBoxItem Content="каждые 30 с" Tag="30" />
@@ -869,7 +871,7 @@
                                             Content="Движок перемеряет всех участников автоподбора разом, чтобы знать, кто быстрее. Чем реже — тем меньше нагрузки на продавцов, но тем дольше автоподбор не заметит, что появился сервер быстрее." />
                         </StackPanel>
 
-                        <ComboBox Grid.Column="1" x:Name="FullCheckChoice" Width="180" SelectionChanged="OnCheckSetting">
+                        <ComboBox Grid.Column="1" x:Name="FullCheckChoice" Width="204" SelectionChanged="OnCheckSetting">
                             <ComboBoxItem Content="каждую минуту" Tag="1" />
                             <ComboBoxItem Content="каждые 5 минут" Tag="5" />
                             <ComboBoxItem Content="каждые 15 минут" Tag="15" />
@@ -893,7 +895,7 @@
                                             Content="У части продавцов много стран сидят на одном адресе — у Trust все. Автоподбор берёт с такого входа только быстрейших, чтобы не бить по нему пачкой проверок. Остальные страны по-прежнему выбираются руками в списке." />
                         </StackPanel>
 
-                        <ComboBox Grid.Column="1" x:Name="PerEntryChoice" Width="180" SelectionChanged="OnCheckSetting">
+                        <ComboBox Grid.Column="1" x:Name="PerEntryChoice" Width="204" SelectionChanged="OnCheckSetting">
                             <ComboBoxItem Content="один" Tag="1" />
                             <ComboBoxItem Content="два" Tag="2" />
                             <ComboBoxItem Content="три" Tag="3" />
@@ -923,7 +925,7 @@
                                                 Content="Куда идёт запрос через сервер при каждом замере. Нужен адрес, быстро отдающий пустой ответ: меряется сервер, а не сайт. Свой — если Cloudflare и Google через ваши серверы не отвечают.&#x0a;&#x0a;Автоподбор и сторож возьмут его при следующем запуске движков, «Замерить все» — сразу." />
                             </StackPanel>
 
-                            <ComboBox Grid.Column="1" x:Name="PingChoice" Width="180" SelectionChanged="OnPingChoice">
+                            <ComboBox Grid.Column="1" x:Name="PingChoice" Width="204" SelectionChanged="OnPingChoice">
                                 <ComboBoxItem Content="Cloudflare" Tag="cloudflare" />
                                 <ComboBoxItem Content="Google" Tag="google" />
                                 <ComboBoxItem Content="Microsoft" Tag="microsoft" />
@@ -962,7 +964,7 @@
                                             Content="Не ответил за это время — «не отвечает». Касается «Замерить все», теста пинга и замера при запуске: меньше — быстрее, но далёкий медленный сервер может попасть в неработающие.&#x0a;&#x0a;Сторожа подключённого сервера не касается: он ждёт 3 с." />
                         </StackPanel>
 
-                        <ComboBox Grid.Column="1" x:Name="PingTimeoutChoice" Width="180" SelectionChanged="OnCheckSetting">
+                        <ComboBox Grid.Column="1" x:Name="PingTimeoutChoice" Width="204" SelectionChanged="OnCheckSetting">
                             <ComboBoxItem Content="2 с" Tag="2" />
                             <ComboBoxItem Content="3 с" Tag="3" />
                             <ComboBoxItem Content="5 с" Tag="5" />
@@ -1015,13 +1017,13 @@
                         </Grid.ColumnDefinitions>
 
                         <StackPanel Grid.Column="0" VerticalAlignment="Center" Margin="0,0,12,0">
-                            <StackPanel Orientation="Horizontal">
-                                <TextBlock Text="Перечитывать подписку, когда живых серверов нет" VerticalAlignment="Center" />
-
-                                <ContentControl Style="{StaticResource Info}" Margin="2,0,0,0"
-                                                Content="Проверка выхода не нашла ни одного живого сервера — подписка перечитывается: поставщик мог сменить адреса или ключи. Не чаще раза в 30 минут. Сменился список — программа предложит перезапустить движки." />
-                            </StackPanel>
-
+                            <TextBlock TextWrapping="Wrap">
+                                <Run Text="Перечитывать подписку, когда живых серверов нет" />
+                                <InlineUIContainer BaselineAlignment="Center">
+                                    <ContentControl Style="{StaticResource Info}" Margin="4,0,0,0"
+                                                    Content="Проверка выхода не нашла ни одного живого сервера — подписка перечитывается: поставщик мог сменить адреса или ключи. Не чаще раза в 30 минут. Сменился список — программа предложит перезапустить движки." />
+                                </InlineUIContainer>
+                            </TextBlock>
                         </StackPanel>
 
                         <TextBlock Grid.Column="1" x:Name="RefreshNoLiveWord" Style="{StaticResource Caption}"
@@ -1075,7 +1077,7 @@
                                             Content="Проверки старше срока забываются по одной, свежие остаются: давние промахи перестают держать сервер «нестабильным» или «мёртвым». Срок проверяется при запуске программы и раз в час." />
                         </StackPanel>
 
-                        <ComboBox Grid.Column="1" x:Name="MemoryChoice" Width="180" SelectionChanged="OnCheckSetting">
+                        <ComboBox Grid.Column="1" x:Name="MemoryChoice" Width="204" SelectionChanged="OnCheckSetting">
                             <ComboBoxItem Content="суток" Tag="1" />
                             <ComboBoxItem Content="недели" Tag="7" />
                             <ComboBoxItem Content="месяца" Tag="30" />
@@ -1088,12 +1090,24 @@
         </StackPanel>
     </ScrollViewer>
 
-        <StackPanel Grid.Row="1" Margin="22,12,22,20">
-            <TextBlock x:Name="Status" Style="{StaticResource Caption}" Margin="4,0,0,0"
-                       TextWrapping="Wrap" />
+        <StackPanel Grid.Row="1" Margin="22,12,24,20">
+            <TextBlock x:Name="Status" Margin="4,0,0,12" TextWrapping="Wrap">
+                <TextBlock.Style>
+                    <Style TargetType="TextBlock" BasedOn="{StaticResource Caption}">
+                        <Style.Triggers>
+                            <Trigger Property="Text" Value="">
+                                <Setter Property="Visibility" Value="Collapsed" />
+                            </Trigger>
+                            <Trigger Property="Text" Value="{x:Null}">
+                                <Setter Property="Visibility" Value="Collapsed" />
+                            </Trigger>
+                        </Style.Triggers>
+                    </Style>
+                </TextBlock.Style>
+            </TextBlock>
 
             <Button Style="{StaticResource Ghost}" Content="Закрыть" IsCancel="True" Click="OnClose"
-                    HorizontalAlignment="Right" Margin="0,12,0,0" MinWidth="110" />
+                    HorizontalAlignment="Right" MinWidth="110" />
         </StackPanel>
     </Grid>
 </Window>

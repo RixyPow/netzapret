@@ -1,4 +1,5 @@
 using System.Windows;
+using System.Windows.Automation.Peers;
 
 namespace NetZapret.Gui.Views;
 
@@ -24,6 +25,8 @@ public partial class LogWindow : Window
                 _open = null;
         };
     }
+
+    protected override AutomationPeer OnCreateAutomationPeer() => WindowAutomation.PeerFor(this);
 
     /// <summary>Показывает журнал: открытый — поднимает, иначе открывает новый.</summary>
     public static void Open()

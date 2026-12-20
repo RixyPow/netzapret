@@ -13,12 +13,14 @@
         вместо него колонка «Вид»: от неё зависит, тронет ли имя десинк.
     -->
     <UserControl.Resources>
+        <Visibility x:Key="StatGlyphShown">Visible</Visibility>
         <Style x:Key="StatGlyph" TargetType="TextBlock">
             <Setter Property="FontFamily" Value="{DynamicResource IconFont}" />
             <Setter Property="FontSize" Value="22" />
             <Setter Property="Foreground" Value="{DynamicResource Accent}" />
             <Setter Property="VerticalAlignment" Value="Center" />
             <Setter Property="Margin" Value="2,0,12,0" />
+            <Setter Property="Visibility" Value="{DynamicResource StatGlyphShown}" />
         </Style>
 
         <Style x:Key="StatNumber" TargetType="TextBlock" BasedOn="{StaticResource {x:Type TextBlock}}">
@@ -98,25 +100,29 @@
         <Grid Grid.Row="0">
             <Grid.ColumnDefinitions>
                 <ColumnDefinition Width="*" />
-                <ColumnDefinition Width="Auto" />
+                <ColumnDefinition x:Name="HeaderActionsCol" Width="Auto" />
             </Grid.ColumnDefinitions>
+            <Grid.RowDefinitions>
+                <RowDefinition Height="Auto" />
+                <RowDefinition Height="Auto" />
+            </Grid.RowDefinitions>
 
             <!-- Подсказка обязана говорить правду (владелец 19.10): «отменяет любой маршрут» — неверно. -->
-            <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,16,0">
+            <StackPanel Grid.Row="0" Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,16,0">
                 <TextBlock Text="Файл hosts" Style="{StaticResource Title}" VerticalAlignment="Center" />
                 <ContentControl Style="{StaticResource Info}" Margin="4,2,0,0"
                                 Content="Имена из hosts Windows разрешает сама, раньше всякого DNS — и нашего тоже.&#x0a;&#x0a;В «Гибриде» правило «через VPN» на прибитое имя не сработает: туннель забирает имена подставными адресами. Где трафик и так идёт через движок, правило по домену действует.&#x0a;&#x0a;Перед каждой правкой рядом с файлом ложится его копия." />
             </StackPanel>
 
-            <WrapPanel Grid.Column="1" VerticalAlignment="Center">
+            <WrapPanel x:Name="HeaderActions" Grid.Row="0" Grid.Column="1" VerticalAlignment="Center" HorizontalAlignment="Right">
                 <Button x:Name="SideButton" Style="{StaticResource Ghost}" Content="Добавить запись"
-                        Click="OnSide" Margin="0,0,8,0" Visibility="Collapsed"
+                        Click="OnSide" Margin="0,0,8,4" Visibility="Collapsed"
                         gui:ButtonGlyph.Lead="&#xE710;" />
                 <Button x:Name="OpenButton" Style="{StaticResource Ghost}" Content="Открыть файл"
-                        Click="OnOpen" Margin="0,0,8,0" gui:ButtonGlyph.Lead="&#xE8E5;"
+                        Click="OnOpen" Margin="0,0,8,4" gui:ButtonGlyph.Lead="&#xE8E5;"
                         ToolTip="Блокнотом, целиком — вместе с комментариями, которых таблица не показывает" />
                 <Button x:Name="CheckButton" Style="{StaticResource Primary}" Content="Проверить адреса"
-                        Click="OnCheck" gui:ButtonGlyph.Lead="&#xE72C;"
+                        Click="OnCheck" Margin="0,0,0,4" gui:ButtonGlyph.Lead="&#xE72C;"
                         ToolTip="Стучится по 443 в каждый адрес действующих записей, по восемь разом" />
             </WrapPanel>
         </Grid>
@@ -401,29 +407,29 @@
 
                 <gui:Card Grid.Row="3" x:Name="BulkBar" Style="{StaticResource Card}" Padding="14,8" Margin="0,12,0,0"
                           BorderBrush="{DynamicResource Accent}" Visibility="Collapsed">
-                    <WrapPanel>
+                    <WrapPanel Margin="0,0,0,-4">
                         <TextBlock x:Name="SelectedText" Text="Выбрано: 0" VerticalAlignment="Center"
-                                   Margin="0,0,14,0" MinWidth="90" />
+                                   Margin="0,0,14,4" MinWidth="90" />
                         <Button x:Name="DeleteButton" Style="{StaticResource Ghost}" Content="Удалить"
-                                Foreground="{DynamicResource Danger}" Click="OnDeleteSelected" Margin="0,0,8,0"
+                                Foreground="{DynamicResource Danger}" Click="OnDeleteSelected" Margin="0,0,8,4"
                                 IsEnabled="False" gui:ButtonGlyph.Lead="&#xE74D;" />
                         <Button x:Name="EnableButton" Style="{StaticResource Ghost}" Content="Включить"
-                                Click="OnEnableSelected" Margin="0,0,8,0" IsEnabled="False" />
+                                Click="OnEnableSelected" Margin="0,0,8,4" IsEnabled="False" />
                         <Button x:Name="DisableButton" Style="{StaticResource Ghost}" Content="Отключить"
-                                Click="OnDisableSelected" Margin="0,0,8,0" IsEnabled="False" />
+                                Click="OnDisableSelected" Margin="0,0,8,4" IsEnabled="False" />
                         <Button x:Name="ClearSelectionButton" Style="{StaticResource Ghost}" Content="Снять выбор"
-                                Click="OnClearSelection" IsEnabled="False" />
+                                Click="OnClearSelection" Margin="0,0,0,4" IsEnabled="False" />
                     </WrapPanel>
                 </gui:Card>
             </Grid>
 
             <!--
                 Правая колонка; на узком окне — под таблицей, по кнопке «Добавить запись» (OnBodySize).
-                Полоса PageScroll лежит поверх содержимого у правого края — справа место под неё,
-                иначе она ложилась на рамку карточек (снимок владельца 03.11).
+                Полоса PageScroll уходит в правый внешний отступ (Margin="-18" + Padding="18"),
+                поэтому карточки ровны с правой кнопкой шапки и полоса не ложится на рамку.
             -->
             <ScrollViewer x:Name="SideHost" Grid.Column="1" Style="{StaticResource PageScroll}"
-                          Margin="16,0,0,0" Padding="0,0,18,0" VerticalScrollBarVisibility="Auto">
+                          Margin="16,0,-18,0" Padding="0,0,18,0" VerticalScrollBarVisibility="Auto">
                 <StackPanel>
                     <gui:Card Style="{StaticResource Card}">
                         <StackPanel>
@@ -455,12 +461,14 @@
                                     <ColumnDefinition Width="*" />
                                     <ColumnDefinition Width="Auto" />
                                 </Grid.ColumnDefinitions>
-                                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                                    <TextBlock Text="Адрес самого сервиса" VerticalAlignment="Center" TextWrapping="Wrap" />
-                                    <ContentControl Style="{StaticResource Info}" Margin="2,0,0,0"
-                                                    Content="Включите, если адрес — сам сервис (Meta, Twitter), а не посредник: тогда имя обработает десинк. Для XBOX DNS, Comss и им подобных — выключено." />
-                                </StackPanel>
-                                <ToggleButton x:Name="NewService" Grid.Column="1" Style="{StaticResource Switch}" Margin="10,0,0,0" />
+                                <TextBlock VerticalAlignment="Center" TextWrapping="Wrap">
+                                    <Run Text="Адрес самого сервиса" />
+                                    <InlineUIContainer BaselineAlignment="Center">
+                                        <ContentControl Style="{StaticResource Info}" Margin="4,0,0,0"
+                                                        Content="Включите, если адрес — сам сервис (Meta, Twitter), а не посредник: тогда имя обработает десинк. Для XBOX DNS, Comss и им подобных — выключено." />
+                                    </InlineUIContainer>
+                                </TextBlock>
+                                <ToggleButton x:Name="NewService" Grid.Column="1" Style="{StaticResource Switch}" Margin="10,0,0,0" VerticalAlignment="Center" />
                             </Grid>
 
                             <Button x:Name="AddButton" Style="{StaticResource Primary}" Content="Добавить запись"

@@ -2151,6 +2151,7 @@ public partial class RoutesView : UserControl, IConfigRefreshable
 
         Grid.SetRow(SearchTools, below ? 1 : 0);
         Grid.SetColumn(SearchTools, below ? 0 : 1);
+        Grid.SetColumnSpan(SearchTools, below ? 2 : 1);
         SearchTools.Margin = below ? new Thickness(0, 8, 0, 0) : new Thickness(10, 0, 0, 0);
     }
 

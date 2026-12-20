@@ -319,12 +319,23 @@ public sealed class ResolverGroup : INotifyPropertyChanged
 /// Цвета — по смыслу, как на снимке владельца: зелёное прошло, красное
 /// перехвачено или подменено, серое не мерилось.
 /// </remarks>
-public sealed class SurveyRow
+public sealed class SurveyRow : INotifyPropertyChanged
 {
+    public event PropertyChangedEventHandler? PropertyChanged;
+
     private SurveyRow(DnsSurveyRow row, bool pending = false)
     {
         Source = row;
         Pending = pending;
+    }
+
+    public void RefreshTheme()
+    {
+        PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(DohColor)));
+        PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(DotColor)));
+        PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(UdpColor)));
+        PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(RealColor)));
+        PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(SpoofColor)));
     }
 
     public DnsSurveyRow Source { get; }
@@ -2978,5 +2989,80 @@ public partial class DnsView : UserControl, IConfigRefreshable
         }
 
         return string.Join(" ", parts);
+    }
+
+    private bool? _narrowLayout;
+
+    /// <summary>
+    /// Адаптивная перестройка на узком окне (&lt; 780): складываем верхние карточки,
+    /// переносим тумблеры шапки DNS-движка на вторую строку и укладываем 3 плитки
+    /// режимов / 3 апстрима в один столбец, чтобы ни один тумблер или заголовок не обрезался.
+    /// </summary>
+    private void OnPageSize(object sender, SizeChangedEventArgs e)
+    {
+        if (e.NewSize.Width <= 0)
+            return;
+
+        bool narrow = e.NewSize.Width < 780;
+        if (_narrowLayout == narrow)
+            return;
+
+        _narrowLayout = narrow;
+
+        // Верхние две карточки: Обзор резолверов + Адреса в hosts.
+        TopGapCol.Width = narrow ? new GridLength(0) : new GridLength(14);
+        TopRightCol.Width = narrow ? new GridLength(0) : new GridLength(1, GridUnitType.Star);
+        TopGapRow.Height = narrow ? new GridLength(12) : new GridLength(0);
+        Grid.SetRow(PinsCard, narrow ? 2 : 0);
+        Grid.SetColumn(PinsCard, narrow ? 0 : 2);
+        Grid.SetColumnSpan(PinsCard, narrow ? 3 : 1);
+
+        // Шапка DNS движка: переносим тумблеры под заголовок.
+        EngineTogglesCol.Width = narrow ? new GridLength(0) : GridLength.Auto;
+        Grid.SetRow(DnsEngineToggles, narrow ? 1 : 0);
+        Grid.SetColumn(DnsEngineToggles, narrow ? 0 : 2);
+        Grid.SetColumnSpan(DnsEngineToggles, narrow ? 3 : 1);
+        DnsEngineToggles.Margin = narrow ? new Thickness(0, 12, 0, 0) : new Thickness(0);
+
+        // Три плитки режимов DNS.
+        ModeGapCol1.Width = narrow ? new GridLength(0) : new GridLength(10);
+        ModeCol2.Width = narrow ? new GridLength(0) : new GridLength(1, GridUnitType.Star);
+        ModeGapCol2.Width = narrow ? new GridLength(0) : new GridLength(10);
+        ModeCol3.Width = narrow ? new GridLength(0) : new GridLength(1, GridUnitType.Star);
+        ModeGapRow1.Height = narrow ? new GridLength(8) : new GridLength(0);
+        ModeGapRow2.Height = narrow ? new GridLength(8) : new GridLength(0);
+        Grid.SetRow(DnsModeTunnelTile, narrow ? 2 : 0);
+        Grid.SetColumn(DnsModeTunnelTile, narrow ? 0 : 2);
+        Grid.SetRow(DnsModeSplitTile, narrow ? 4 : 0);
+        Grid.SetColumn(DnsModeSplitTile, narrow ? 0 : 4);
+
+        // Три выбора раздельных апстримов.
+        SplitGapCol1.Width = narrow ? new GridLength(0) : new GridLength(12);
+        SplitCol2.Width = narrow ? new GridLength(0) : new GridLength(1, GridUnitType.Star);
+        SplitGapCol2.Width = narrow ? new GridLength(0) : new GridLength(12);
+        SplitCol3.Width = narrow ? new GridLength(0) : new GridLength(1, GridUnitType.Star);
+        SplitGapRow1.Height = narrow ? new GridLength(10) : new GridLength(0);
+        SplitGapRow2.Height = narrow ? new GridLength(10) : new GridLength(0);
+        Grid.SetRow(SplitTunnelBox, narrow ? 2 : 0);
+        Grid.SetColumn(SplitTunnelBox, narrow ? 0 : 2);
+        Grid.SetRow(SplitDesyncBox, narrow ? 4 : 0);
+        Grid.SetColumn(SplitDesyncBox, narrow ? 0 : 4);
+
+        // Запасной DNS и адаптеры Windows в «Дополнительно».
+        AdvGapCol.Width = narrow ? new GridLength(0) : new GridLength(16);
+        AdvRightCol.Width = narrow ? new GridLength(0) : new GridLength(1.2, GridUnitType.Star);
+        AdvGapRow.Height = narrow ? new GridLength(12) : new GridLength(0);
+        Grid.SetRow(AdapterDnsBox, narrow ? 2 : 0);
+        Grid.SetColumn(AdapterDnsBox, narrow ? 0 : 2);
+        Grid.SetColumnSpan(AdapterDnsBox, narrow ? 3 : 1);
+
+        // Форма «Свой резолвер»: убираем кнопку на вторую строку, чтобы поля не схлопывались.
+        OwnBtnCol.Width = narrow ? new GridLength(0) : GridLength.Auto;
+        Grid.SetRow(OwnAddButton, narrow ? 1 : 0);
+        Grid.SetColumn(OwnAddButton, narrow ? 0 : 2);
+        Grid.SetColumnSpan(OwnAddButton, narrow ? 2 : 1);
+        OwnAddButton.HorizontalAlignment = narrow ? HorizontalAlignment.Left : HorizontalAlignment.Stretch;
+        OwnAddButton.Margin = narrow ? new Thickness(0, 8, 0, 0) : new Thickness(0);
+        OwnDoh.Margin = narrow ? new Thickness(0) : new Thickness(0, 0, 8, 0);
     }
 }

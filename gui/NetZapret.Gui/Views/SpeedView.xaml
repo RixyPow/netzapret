@@ -37,7 +37,7 @@
         </Style>
     </UserControl.Resources>
 
-    <ScrollViewer Style="{StaticResource PageScroll}" Padding="32,24,32,24">
+    <ScrollViewer Style="{StaticResource PageScroll}" Padding="32,28,32,28">
         <!--
             Во всю ширину страницы (владелец, 30.09: «растяни на всю страницу»).
             Прежде раздел был не шире тысячи точек, и на развёрнутом окне
@@ -48,15 +48,19 @@
                 <Grid>
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="*" />
-                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition x:Name="SpeedHeaderCol" Width="Auto" />
                     </Grid.ColumnDefinitions>
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="Auto" />
+                    </Grid.RowDefinitions>
 
-                    <StackPanel Grid.Column="0" VerticalAlignment="Center" Margin="0,0,16,0">
-                        <TextBlock Text="Замер скорости" Style="{StaticResource Title}" />
+                    <StackPanel Grid.Row="0" Grid.Column="0" VerticalAlignment="Center" Margin="0,0,16,0">
+                        <TextBlock Text="Замер скорости" Style="{StaticResource Title}" TextWrapping="Wrap" />
                     </StackPanel>
 
                     <!-- Путь: что мерить. Туннель — только при поднятом движке. -->
-                    <Border Grid.Column="1" VerticalAlignment="Center" CornerRadius="11" Padding="3"
+                    <Border x:Name="SpeedPathBox" Grid.Row="0" Grid.Column="1" VerticalAlignment="Center" CornerRadius="11" Padding="3"
                             Background="{DynamicResource Surface}" BorderBrush="{DynamicResource Border}" BorderThickness="1.5">
                         <StackPanel Orientation="Horizontal">
                             <RadioButton x:Name="ViaTunnel" Style="{StaticResource Segment}" Padding="14,0"
@@ -142,16 +146,21 @@
                     </Grid>
                 </gui:Card>
 
-                <!-- Дуга с кнопкой и, рядом, что именно меряется. -->
+                <!-- Дуга с кнопкой и, рядом, что именно меряется (на узком окне дуга сверху). -->
                 <gui:Card Style="{StaticResource Card}" Margin="0,12,0,0" Padding="22,14,22,18">
                     <Grid>
                         <Grid.ColumnDefinitions>
-                            <ColumnDefinition Width="Auto" />
-                            <ColumnDefinition Width="28" />
-                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition x:Name="DialCol" Width="Auto" />
+                            <ColumnDefinition x:Name="DialGapCol" Width="28" />
+                            <ColumnDefinition x:Name="FactsCol" Width="*" />
                         </Grid.ColumnDefinitions>
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition x:Name="DialGapRow" Height="0" />
+                            <RowDefinition Height="Auto" />
+                        </Grid.RowDefinitions>
 
-                        <StackPanel Grid.Column="0">
+                        <StackPanel x:Name="DialPanel" Grid.Row="0" Grid.Column="0" HorizontalAlignment="Center">
                             <!--
                                 Дуга рисуется кодом (DrawDial): отметки стоят
                                 по неравномерной шкале SpeedGauge, и держать
@@ -176,7 +185,7 @@
                                     HorizontalAlignment="Center" MinWidth="190" Margin="0,10,0,0" />
                         </StackPanel>
 
-                        <StackPanel Grid.Column="2" VerticalAlignment="Center">
+                        <StackPanel x:Name="FactsPanel" Grid.Row="0" Grid.Column="2" VerticalAlignment="Center">
                             <TextBlock Text="Что проверяет" FontWeight="SemiBold" />
                             <TextBlock x:Name="WhatText" Style="{StaticResource Caption}" Margin="0,5,0,8"
                                        TextWrapping="Wrap" />

@@ -97,12 +97,12 @@
 
                             <StackPanel Grid.Column="1" VerticalAlignment="Center" Margin="0,0,14,0">
                                 <!-- Первая строка: статус-точка, имя, значок объявления (если свёрнуто), компактный прогресс при квоте. -->
-                                <Grid>
+                                <Grid HorizontalAlignment="Left">
                                     <Grid.ColumnDefinitions>
                                         <ColumnDefinition Width="Auto" />
-                                        <ColumnDefinition Width="Auto" />
-                                        <ColumnDefinition Width="Auto" />
                                         <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="Auto" />
+                                        <ColumnDefinition Width="Auto" />
                                     </Grid.ColumnDefinitions>
 
                                     <Ellipse Grid.Column="0" Width="7" Height="7" Margin="0,1,8,0"
@@ -215,10 +215,10 @@
                             </Path>
 
                             <StackPanel Grid.Column="1" VerticalAlignment="Center" Margin="0,0,12,0">
-                                <Grid>
+                                <Grid HorizontalAlignment="Left">
                                     <Grid.ColumnDefinitions>
-                                        <ColumnDefinition Width="Auto" />
                                         <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="Auto" />
                                     </Grid.ColumnDefinitions>
 
                                     <TextBlock Grid.Column="0" Text="{Binding Name}" FontWeight="SemiBold" FontSize="14.5"
@@ -428,41 +428,51 @@
                 <Grid>
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="*" />
-                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition x:Name="TopActionsCol" Width="Auto" />
                     </Grid.ColumnDefinitions>
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="Auto" />
+                    </Grid.RowDefinitions>
 
-                    <TextBlock Grid.Column="0" Text="VPN" Style="{StaticResource Title}"
+                    <TextBlock Grid.Row="0" Grid.Column="0" Text="VPN" Style="{StaticResource Title}"
                                VerticalAlignment="Center" Margin="0,0,16,0" />
 
-                    <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+                    <WrapPanel x:Name="TopActions" Grid.Row="0" Grid.Column="1" Orientation="Horizontal"
+                               VerticalAlignment="Center" HorizontalAlignment="Right">
                         <Button x:Name="RefreshButton" Style="{StaticResource Ghost}"
                                 gui:ButtonGlyph.Lead="&#xE72C;" Padding="14,8"
-                                Content="Обновить" Click="OnRefresh" Margin="0,0,8,0" />
+                                Content="Обновить" Click="OnRefresh" Margin="0,0,8,4" />
 
                         <Button x:Name="MeasureButton" Style="{StaticResource Ghost}"
                                 gui:ButtonGlyph.Lead="&#xEC4A;" Padding="14,8"
-                                Content="Замерить все" Click="OnMeasure" Margin="0,0,8,0" />
+                                Content="Замерить все" Click="OnMeasure" Margin="0,0,8,4" />
 
                         <Button x:Name="SettingsButton" Style="{StaticResource Ghost}"
                                 gui:ButtonGlyph.Lead="&#xE713;" Padding="14,8"
-                                Content="Настройки" Click="OnSettings"
+                                Content="Настройки" Click="OnSettings" Margin="0,0,0,4"
                                 ToolTip="Режим, показ карточек WARP / прокси / kill switch, проверка серверов." />
-                    </StackPanel>
+                    </WrapPanel>
                 </Grid>
 
                 <!--
                     Верхний ряд: слева компактная карточка текущего выхода без повторов
                     (задержка, протокол и источник — в одной живой строке), справа —
-                    3 недавних сервера вровень по высоте.
+                    недавние серверы (на узком окне складываются под текущим выходом).
                 -->
                 <Grid Margin="0,16,0,0">
                     <Grid.ColumnDefinitions>
-                        <ColumnDefinition Width="*" MinWidth="340" />
+                        <ColumnDefinition Width="*" />
                         <ColumnDefinition x:Name="RecentGap" Width="0" />
                         <ColumnDefinition x:Name="RecentColumn" Width="0" />
                     </Grid.ColumnDefinitions>
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition x:Name="RecentGapRow" Height="0" />
+                        <RowDefinition Height="Auto" />
+                    </Grid.RowDefinitions>
 
-                    <gui:Card Grid.Column="0" Style="{StaticResource Card}" Padding="20,16">
+                    <gui:Card Grid.Row="0" Grid.Column="0" Style="{StaticResource Card}" Padding="20,16">
                         <Grid VerticalAlignment="Center">
                             <Grid.ColumnDefinitions>
                                 <ColumnDefinition Width="Auto" />
@@ -486,11 +496,10 @@
                             <StackPanel Grid.Column="1" VerticalAlignment="Center">
                                 <TextBlock x:Name="CurrentCaption" Style="{StaticResource Caption}" />
 
-                                <Grid Margin="0,2,0,0">
+                                <Grid Margin="0,2,0,0" HorizontalAlignment="Left">
                                     <Grid.ColumnDefinitions>
-                                        <ColumnDefinition Width="Auto" />
-                                        <ColumnDefinition Width="Auto" />
                                         <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="Auto" />
                                     </Grid.ColumnDefinitions>
 
                                     <TextBlock Grid.Column="0" x:Name="CurrentName" FontSize="20" FontWeight="SemiBold"
@@ -611,7 +620,7 @@
                             </StackPanel>
 
                             <WrapPanel x:Name="QuickControls" Grid.Row="0" Grid.Column="1" VerticalAlignment="Center">
-                                <StackPanel Orientation="Horizontal" Margin="0,0,18,0" VerticalAlignment="Center">
+                                <StackPanel Orientation="Horizontal" Margin="0,0,18,6" VerticalAlignment="Center">
                                     <ToggleButton x:Name="ForeignSwitch" Style="{StaticResource Switch}"
                                                   VerticalAlignment="Center" Click="OnForeign" />
                                     <TextBlock Text="Только зарубежные" FontSize="12.5" Margin="8,0,0,0" VerticalAlignment="Center" />
@@ -619,7 +628,7 @@
                                                     Content="Автоподбор не берёт отечественные выходы: через них адрес остаётся отечественным, и отказ по стране тот же, что без туннеля. Выбрать такой руками можно. Применяется при следующем запуске движков." />
                                 </StackPanel>
 
-                                <StackPanel Orientation="Horizontal" Margin="0,0,16,0" VerticalAlignment="Center">
+                                <StackPanel Orientation="Horizontal" Margin="0,0,16,6" VerticalAlignment="Center">
                                     <ToggleButton x:Name="StableSwitch" Style="{StaticResource Switch}"
                                                   VerticalAlignment="Center" Click="OnStable" />
                                     <TextBlock Text="Сначала стабильные" FontSize="12.5" Margin="8,0,0,0" VerticalAlignment="Center" />
@@ -627,7 +636,7 @@
                                                     Content="Нестабильные (жёлтые) — удачных меньше четырёх из пяти последних замеров. Включено — автоподбор и лента берут их после стабильных; выключено — только по задержке. Применяется при следующем запуске движков." />
                                 </StackPanel>
 
-                                <Button x:Name="ShowAllButton" Style="{StaticResource Ghost}" Padding="14,6"
+                                <Button x:Name="ShowAllButton" Style="{StaticResource Ghost}" Padding="14,6" Margin="0,0,0,6"
                                         Content="Показать все" Click="OnShowAll" VerticalAlignment="Center" />
                             </WrapPanel>
                         </Grid>
@@ -829,12 +838,13 @@
                     <Grid.RowDefinitions>
                         <RowDefinition Height="Auto" />
                         <RowDefinition Height="Auto" />
+                        <RowDefinition Height="Auto" />
                     </Grid.RowDefinitions>
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="Auto" />
                         <ColumnDefinition Width="Auto" />
                         <ColumnDefinition Width="*" />
-                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition x:Name="SubsActionsCol" Width="Auto" />
                     </Grid.ColumnDefinitions>
 
                     <StackPanel Grid.Row="0" Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center">
@@ -843,7 +853,7 @@
                                         Content="Движок берёт серверы всех подписок «в работе» и отдельных ключей. «Замерить все» ходит через каждый сервер по очереди отдельным движком — работающий обход не прерывается." />
                     </StackPanel>
 
-                    <Border Grid.Row="0" Grid.Column="1" CornerRadius="10" Padding="10,2" Margin="10,0,0,0" VerticalAlignment="Center"
+                    <Border x:Name="SubsBadge" Grid.Row="0" Grid.Column="1" CornerRadius="10" Padding="10,2" Margin="10,0,0,0" VerticalAlignment="Center"
                             Background="{DynamicResource Raised}" BorderBrush="{DynamicResource Border}" BorderThickness="1.5">
                         <TextBlock x:Name="SubsSummary" FontSize="12" Foreground="{DynamicResource Muted}" Text="…" />
                     </Border>
@@ -855,12 +865,13 @@
                              gui:Hint.Search="True" gui:Hint.Clearable="True" Visibility="Collapsed"
                              gui:Hint.Text="Поиск по серверам…" />
 
-                    <StackPanel Grid.Row="0" Grid.Column="3" Orientation="Horizontal" VerticalAlignment="Center">
+                    <WrapPanel x:Name="SubsActions" Grid.Row="0" Grid.Column="3" Orientation="Horizontal"
+                               VerticalAlignment="Center" HorizontalAlignment="Right">
                         <Button x:Name="SortButton" Style="{StaticResource Ghost}" gui:ButtonGlyph.Menu="True"
-                                Padding="14,8" Content="По порядку подписки" Click="OnSort" Margin="0,0,8,0" />
+                                Padding="14,8" Content="По порядку подписки" Click="OnSort" Margin="0,0,8,4" />
                         <Button x:Name="AddToggle" Style="{StaticResource Primary}"
-                                Padding="18,8" Content="Добавить подписку" Click="OnAddToggle" />
-                    </StackPanel>
+                                Padding="18,8" Content="Добавить подписку" Click="OnAddToggle" Margin="0,0,0,4" />
+                    </WrapPanel>
                 </Grid>
 
                 <TextBlock x:Name="PausedLine" Style="{StaticResource Caption}" Margin="4,6,0,0" TextWrapping="Wrap"

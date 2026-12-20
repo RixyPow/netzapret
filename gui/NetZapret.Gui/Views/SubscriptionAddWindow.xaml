@@ -2,7 +2,7 @@
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:gui="clr-namespace:NetZapret.Gui"
-        Title="Добавить подписку" Width="560" SizeToContent="Height"
+        Title="Добавить подписку" Width="560" SizeToContent="Height" MaxHeight="760"
         WindowStartupLocation="CenterOwner"
         Background="{DynamicResource Backdrop}"
         ResizeMode="NoResize">
@@ -13,7 +13,8 @@
         в Happ»). Сверху — откуда взять, ниже — что это и как назвать, внизу —
         добавить. Ссылка и ключи — паролем: они равносильны паролю.
     -->
-    <StackPanel LayoutTransform="{DynamicResource UiScaleTransform}" Margin="28,24,28,24">
+    <ScrollViewer LayoutTransform="{DynamicResource UiScaleTransform}" Style="{StaticResource PageScroll}" Padding="28,24,28,24">
+    <StackPanel>
         <TextBlock Text="Добавить подписку" Style="{StaticResource Title}" FontSize="20" />
 
         <Grid Margin="0,18,0,0">
@@ -24,22 +25,12 @@
             </Grid.ColumnDefinitions>
 
             <Button Grid.Column="0" Style="{StaticResource Ghost}" Click="OnFromClipboard"
-                    ToolTip="Ключи, ссылка или текст подписки (mihomo, Xray) либо картинка с QR-кодом — например, снимок Win+Shift+S.">
-                <StackPanel Orientation="Horizontal" HorizontalAlignment="Center">
-                    <TextBlock FontFamily="{StaticResource IconFont}" Text="&#xE77F;" FontSize="15"
-                               VerticalAlignment="Center" Margin="0,0,8,0" />
-                    <TextBlock Text="Из буфера" VerticalAlignment="Center" />
-                </StackPanel>
-            </Button>
+                    Content="Из буфера" gui:ButtonGlyph.Lead="&#xE77F;"
+                    ToolTip="Ключи, ссылка или текст подписки (mihomo, Xray) либо картинка с QR-кодом — например, снимок Win+Shift+S." />
 
             <Button Grid.Column="2" Style="{StaticResource Ghost}" Click="OnFromFile"
-                    ToolTip="Файл подписки (.yaml, .yml, .json, .txt), файл .conf WireGuard / AmneziaWG либо картинка с QR-кодом.">
-                <StackPanel Orientation="Horizontal" HorizontalAlignment="Center">
-                    <TextBlock FontFamily="{StaticResource IconFont}" Text="&#xE8E5;" FontSize="15"
-                               VerticalAlignment="Center" Margin="0,0,8,0" />
-                    <TextBlock Text="Из файла" VerticalAlignment="Center" />
-                </StackPanel>
-            </Button>
+                    Content="Из файла" gui:ButtonGlyph.Lead="&#xE8E5;"
+                    ToolTip="Файл подписки (.yaml, .yml, .json, .txt), файл .conf WireGuard / AmneziaWG либо картинка с QR-кодом." />
         </Grid>
 
 
@@ -117,4 +108,5 @@
                     Click="OnAdd" />
         </StackPanel>
     </StackPanel>
+    </ScrollViewer>
 </Window>

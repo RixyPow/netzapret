@@ -40,36 +40,35 @@
         </Border>
 
         <gui:Card Grid.Row="3" Style="{StaticResource Card}" Margin="0,14,0,0" Padding="0">
-            <ScrollViewer x:Name="BodyScroll" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Padding="16,12">
+            <ScrollViewer x:Name="BodyScroll" Style="{StaticResource PageScroll}" HorizontalScrollBarVisibility="Disabled" Padding="16,12,24,12">
                 <StackPanel x:Name="Body" />
             </ScrollViewer>
         </gui:Card>
 
-        <Grid Grid.Row="4" Margin="0,16,0,0">
+        <Grid Grid.Row="4" Margin="0,16,0,-4">
             <Grid.ColumnDefinitions>
-                <ColumnDefinition Width="Auto" />
                 <ColumnDefinition Width="*" />
                 <ColumnDefinition Width="Auto" />
             </Grid.ColumnDefinitions>
 
-            <StackPanel Grid.Column="0" Orientation="Horizontal">
-                <Button x:Name="BackSymptoms" Style="{StaticResource Ghost}" Padding="14,10"
+            <WrapPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,12,0">
+                <Button x:Name="BackSymptoms" Style="{StaticResource Ghost}" Padding="14,8" Margin="0,0,8,4"
                         Content="Симптомы" Click="OnBackSymptoms" Visibility="Collapsed" />
-                <Button x:Name="Remeasure" Style="{StaticResource Ghost}" Padding="14,10" Margin="8,0,0,0"
+                <Button x:Name="Remeasure" Style="{StaticResource Ghost}" Padding="14,8" Margin="0,0,8,4"
                         Content="Перемерить" Click="OnMeasure" Visibility="Collapsed" />
                 <!--
                     Откат — всегда под рукой, пока настройка стоит: после «Применить» вернуть
                     то, что было до него, иначе — пресет как есть.
                 -->
-                <Button x:Name="Rollback" Style="{StaticResource Ghost}" Padding="14,10" Margin="8,0,0,0"
+                <Button x:Name="Rollback" Style="{StaticResource Ghost}" Padding="14,8" Margin="0,0,8,4"
                         Content="Откатить" Click="OnRollback" Visibility="Collapsed" />
-            </StackPanel>
+            </WrapPanel>
 
-            <StackPanel Grid.Column="2" Orientation="Horizontal">
-                <Button x:Name="CloseButton" Style="{StaticResource Ghost}" Padding="14,10" Margin="0,0,8,0"
+            <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+                <Button x:Name="CloseButton" Style="{StaticResource Ghost}" Padding="14,8" Margin="0,0,8,4"
                         Content="Закрыть" IsCancel="True" Click="OnClose" />
-                <Button x:Name="PrimaryAction" Style="{StaticResource Primary}" Padding="18,10"
-                        Content="Проверить" Click="OnPrimary" />
+                <Button x:Name="PrimaryAction" Style="{StaticResource Primary}" Padding="18,8" Margin="0,0,0,4"
+                        Content="Проверить" IsDefault="True" Click="OnPrimary" />
             </StackPanel>
         </Grid>
     </Grid>
