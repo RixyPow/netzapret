@@ -3461,6 +3461,10 @@ public sealed class WinwsService : SupervisedService
     internal Func<IReadOnlyList<Core.Diagnostics.OtherBypass>> DetectNearby { get; init; } =
         Nearby;
 
+    /// <summary>Переопределение проверки драйверов WinDivert в состоянии STOP_PENDING для тестов.</summary>
+    internal Func<IReadOnlyList<string>> DetectStoppingDrivers { get; init; } =
+        Zapret.WinDivertDriver.FindStoppingDrivers;
+
     /// <summary>Пауза после выгрузки драйвера, чтобы BFE/WFP освободил callout.</summary>
     internal TimeSpan UnloadSettleDelay { get; init; } = TimeSpan.FromMilliseconds(800);
 
@@ -3675,7 +3679,23 @@ public sealed class WinwsService : SupervisedService
             ? DetectVanguard()
             : null;
 
-        return EngineErrors.DiagnoseWinws(exitCode, fatal, nearby, driverPresent, vanguard, fromDriver, _afterDriverReset, _runningForeignDrivers);
+        var stoppingDrivers = exitCode == NetZapret.Zapret.WinDivertDriver.NoSuchDevice
+            ? SafeDetectStoppingDrivers()
+            : null;
+
+        return EngineErrors.DiagnoseWinws(exitCode, fatal, nearby, driverPresent, vanguard, fromDriver, _afterDriverReset, _runningForeignDrivers, stoppingDrivers);
+    }
+
+    private IReadOnlyList<string> SafeDetectStoppingDrivers()
+    {
+        try
+        {
+            return DetectStoppingDrivers() ?? [];
+        }
+        catch (Exception)
+        {
+            return [];
+        }
     }
 
     protected override string? Advice(int exitCode, string? fatal) =>

@@ -85,7 +85,7 @@ internal static class EngineRequestWatch
                     return Reply(request, await EngineControl.StartAsync(who, CancellationToken.None).ConfigureAwait(false));
 
                 case EngineVerb.Stop:
-                    var said = await EngineControl.StopAsync(who, CancellationToken.None).ConfigureAwait(false);
+                    var said = await EngineControl.StopAsync(who, CancellationToken.None, unloadDriver: false).ConfigureAwait(false);
                     return new EngineReply { Id = request.Id, Ok = true, Message = said };
 
                 default:

@@ -115,7 +115,8 @@ public static class WinDivertDriver
         Core.Diagnostics.VanguardState? vanguard = null,
         bool? fromDriver = null,
         bool afterDriverReset = false,
-        IReadOnlyList<string>? runningForeignDrivers = null)
+        IReadOnlyList<string>? runningForeignDrivers = null,
+        IReadOnlyList<string>? stoppingDrivers = null)
     {
         // Малые коды Win32 (2, 5, 87) пересекаются с обычными кодами выхода CLI-программ:
         // если winws2 не печатал «windivert: … error», не приписываем отказ драйверу.
@@ -399,6 +400,34 @@ public static class WinDivertDriver
         var running = nearby?.Where(b => b.Running).ToList() ?? [];
         var services = nearby?.Where(b => !b.Running).ToList() ?? [];
 
+        // Драйвер WinDivert застрял в SCM в состоянии SERVICE_STOP_PENDING («останавливается») —
+        // Windows отклоняет открытие устройства с кодом 433 до полной перезагрузки ПК (отчёт NZ-221A3F, 20.12).
+        if (stoppingDrivers is { Count: > 0 })
+        {
+            var stuckNames = string.Join(", ", stoppingDrivers);
+            var extra = string.Empty;
+
+            if (running.Count > 0)
+            {
+                var runNames = string.Join(", ", running.Select(b => b.Name).Distinct());
+                var runWhere = string.Join(", ", running.Select(b => b.Where));
+                extra = $" Также рядом работает другой обход — {runNames} ({runWhere}): закройте его перед перезагрузкой.";
+            }
+            else if (services.Count > 0)
+            {
+                extra = $" Также в системе найдена служба другого обхода ({string.Join(", ", services.Select(b => b.Where))}) — её стоит отключить.";
+            }
+
+            return new WinDivertDiagnosis(
+                "NZ-WD-433",
+                "WinDivert: драйвер застрял при выгрузке (STOP_PENDING, код 433)",
+                $"драйвер перехвата WinDivert ({stuckNames}) застрял в состоянии «останавливается» (STOP_PENDING) "
+                    + "после предыдущей остановки — Windows не завершила его выгрузку, повторные запуски не помогут. "
+                    + "Нужна полная перезагрузка компьютера (именно «Перезагрузка», не «Завершение работы»)"
+                    + extra,
+                Permanent: true);
+        }
+
         if (running.Count == 0)
         {
             return new WinDivertDiagnosis(
@@ -493,6 +522,7 @@ public static class WinDivertDriver
 
         var engines = Path.Combine(AppContext.BaseDirectory, ZapretPaths.BundleDirectory);
         var stopped = new List<string>();
+        var stoppingPending = new List<string>();
         var alreadyStoppedDetails = new List<string>();
         var foreign = new List<string>();
         var runningForeign = new List<string>();
@@ -519,19 +549,33 @@ public static class WinDivertDriver
             var (code, output) = await ScAsync(["stop", name], cancellationToken);
 
             // 1060 — службы нет, 1062 — уже остановлена: для нас это успех.
+            // При коде 0 sc.exe возвращает управление, как только SCM принял команду STOP:
+            // проверяем, не застрял ли драйвер в SERVICE_STOP_PENDING (отчёт NZ-221A3F, 20.12).
             if (code == 0)
-                stopped.Add(name);
+            {
+                if (QueryServiceState(name) == ScmNative.ServiceStopPending)
+                    await Task.Delay(250, cancellationToken).ConfigureAwait(false);
+
+                if (QueryServiceState(name) == ScmNative.ServiceStopPending)
+                    stoppingPending.Add(name);
+                else
+                    stopped.Add(name);
+            }
             else if (code is 1060 or 1062)
+            {
                 alreadyStoppedDetails.Add($"{name}: {code}");
+            }
             else
+            {
                 errors.Add($"Драйвер {name} не выгружен: sc stop вернул {code}. {output.Trim()}");
+            }
         }
 
         if (errors.Count > 0)
             return new UnloadResult(false, string.Join(" ", errors), RunningForeignDrivers: runningForeign.Count > 0 ? runningForeign : null);
 
-        var message = FormatUnloadMessage(stopped, alreadyStoppedDetails, foreign);
-        bool alreadyStopped = stopped.Count == 0 && runningForeign.Count == 0;
+        var message = FormatUnloadMessage(stopped, alreadyStoppedDetails, foreign, stoppingPending);
+        bool alreadyStopped = stopped.Count == 0 && stoppingPending.Count == 0 && runningForeign.Count == 0;
         return new UnloadResult(
             stopped.Count > 0,
             message,
@@ -542,13 +586,19 @@ public static class WinDivertDriver
     public static string FormatUnloadMessage(
         IReadOnlyList<string> stopped,
         IReadOnlyList<string> alreadyStoppedDetails,
-        IReadOnlyList<string> foreign)
+        IReadOnlyList<string> foreign,
+        IReadOnlyList<string>? stoppingPending = null)
     {
         var others = foreign.Count > 0 ? $" Чужие драйверы не тронуты: {string.Join(", ", foreign)}." : string.Empty;
+        var pending = stoppingPending is { Count: > 0 }
+            ? $" Драйвер остался в состоянии STOP_PENDING (останавливается): {string.Join(", ", stoppingPending)} — Windows не завершила выгрузку."
+            : string.Empty;
 
         string main;
         if (stopped.Count > 0)
             main = $"Драйвер перехвата выгружен ({string.Join(", ", stopped)}): файлы движка свободны.";
+        else if (stoppingPending is { Count: > 0 })
+            return pending.TrimStart() + others;
         else if (alreadyStoppedDetails.Count > 0)
             main = $"Драйвер перехвата не был загружен ({string.Join(", ", alreadyStoppedDetails)}).";
         else if (foreign.Count == 0)
@@ -556,7 +606,7 @@ public static class WinDivertDriver
         else
             main = "Драйвер перехвата не был загружен.";
 
-        return main + others;
+        return main + pending + others;
     }
 
     /// <summary>Путь драйвера службы из реестра (только чтение); <c>null</c> — службы нет.</summary>
@@ -611,28 +661,49 @@ public static class WinDivertDriver
         }
     }
 
-    /// <summary>Активна ли служба драйвера ядра в SCM (RUNNING / START_PENDING / STOP_PENDING).</summary>
-    private static bool IsServiceActive(string serviceName)
+    /// <summary>
+    /// Драйверы WinDivert, застрявшие в SCM в состоянии <c>SERVICE_STOP_PENDING</c> («останавливается»).
+    /// Только чтение; используется для точной диагностики кода 433 (отчёт NZ-221A3F, 20.12).
+    /// </summary>
+    public static IReadOnlyList<string> FindStoppingDrivers()
     {
         if (!OperatingSystem.IsWindows())
-            return false;
+            return [];
+
+        var stuck = new List<string>();
+        foreach (var name in ForeignProbeServiceNames)
+        {
+            if (QueryServiceState(name) == ScmNative.ServiceStopPending)
+                stuck.Add(name);
+        }
+
+        return stuck;
+    }
+
+    /// <summary>Активна ли служба драйвера ядра в SCM (RUNNING / START_PENDING / STOP_PENDING).</summary>
+    private static bool IsServiceActive(string serviceName) =>
+        QueryServiceState(serviceName) is ScmNative.ServiceStartPending
+            or ScmNative.ServiceStopPending
+            or ScmNative.ServiceRunning;
+
+    private static uint? QueryServiceState(string serviceName)
+    {
+        if (!OperatingSystem.IsWindows())
+            return null;
 
         var scm = ScmNative.OpenSCManagerW(null, null, ScmNative.ScManagerConnect);
         if (scm == IntPtr.Zero)
-            return false;
+            return null;
 
         try
         {
             var svc = ScmNative.OpenServiceW(scm, serviceName, ScmNative.ServiceQueryStatus);
             if (svc == IntPtr.Zero)
-                return false;
+                return null;
 
             try
             {
-                return ScmNative.QueryServiceStatus(svc, out var status)
-                    && status.CurrentState is ScmNative.ServiceStartPending
-                        or ScmNative.ServiceStopPending
-                        or ScmNative.ServiceRunning;
+                return ScmNative.QueryServiceStatus(svc, out var status) ? status.CurrentState : null;
             }
             finally
             {

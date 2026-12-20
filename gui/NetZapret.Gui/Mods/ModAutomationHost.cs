@@ -2817,7 +2817,7 @@ internal sealed partial class ModAutomationHost : IModAutomation, IDisposable
 
     public async Task<ModActionResult> StopEnginesAsync(string reason, CancellationToken cancellationToken = default)
     {
-        var msg = await EngineControl.StopAsync("мод: " + reason, cancellationToken).ConfigureAwait(false);
+        var msg = await EngineControl.StopAsync("мод: " + reason, cancellationToken, unloadDriver: false).ConfigureAwait(false);
         return new ModActionResult(true, msg);
     }
 

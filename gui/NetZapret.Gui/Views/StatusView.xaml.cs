@@ -2494,7 +2494,11 @@ public partial class StatusView : UserControl, IConfigRefreshable
 
         try
         {
-            await EngineControl.StopAsync("кнопка «Остановить» на «Главной»", CancellationToken.None);
+            // Драйвер Monkey не выгружаем на обычной остановке, пока окно открыто:
+            // на Windows 11 26300 и под Riot Vanguard sc stop Monkey может застрять в STOP_PENDING
+            // и сломать следующий запуск winws2 с кодом 433 до перезагрузки ПК (отчёт NZ-221A3F, 20.12).
+            // Выгрузка остаётся на выходе из программы, --stop/--quit и обновлении Monkey64.sys.
+            await EngineControl.StopAsync("кнопка «Остановить» на «Главной»", CancellationToken.None, unloadDriver: false);
 
             if (IsLoaded)
                 Update();

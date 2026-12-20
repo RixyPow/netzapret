@@ -1020,4 +1020,82 @@ public sealed class EngineExitReasonTests
             try { Directory.Delete(dir, recursive: true); } catch { }
         }
     }
+
+    /// <summary>
+    /// Отчёт NZ-221A3F (20.12): когда драйвер Monkey застрял в SCM в состоянии
+    /// <c>SERVICE_STOP_PENDING</c> («останавливается»), код 433 должен сразу получать
+    /// <c>Permanent: true</c> и совет про полную перезагрузку без догадок о GoodbyeDPI.
+    /// </summary>
+    [Fact]
+    public void WinDivert433WithStopPendingDriverIsPermanentAndExplainsReboot()
+    {
+        var stuck = NetZapret.Zapret.WinDivertDriver.Diagnose(
+            NetZapret.Zapret.WinDivertDriver.NoSuchDevice,
+            nearby: [],
+            fromDriver: true,
+            stoppingDrivers: ["Monkey"]);
+
+        Assert.NotNull(stuck);
+        Assert.Equal("NZ-WD-433", stuck!.Code);
+        Assert.True(stuck.Permanent);
+        Assert.Contains("STOP_PENDING", stuck.Title);
+        Assert.Contains("Monkey", stuck.Advice);
+        Assert.Contains("Перезагрузка", stuck.Advice);
+        Assert.DoesNotContain("GoodbyeDPI", stuck.Advice);
+
+        var withBypass = NetZapret.Zapret.WinDivertDriver.Diagnose(
+            NetZapret.Zapret.WinDivertDriver.NoSuchDevice,
+            nearby: [new Diagnostics.OtherBypass("GoodbyeDPI", "процесс goodbyedpi.exe", Running: true)],
+            fromDriver: true,
+            stoppingDrivers: ["Monkey"]);
+
+        Assert.NotNull(withBypass);
+        Assert.True(withBypass!.Permanent);
+        Assert.Contains("STOP_PENDING", withBypass.Advice);
+        Assert.Contains("GoodbyeDPI", withBypass.Advice);
+
+        var pendingMsg = NetZapret.Zapret.WinDivertDriver.FormatUnloadMessage(
+            stopped: [],
+            alreadyStoppedDetails: [],
+            foreign: [],
+            stoppingPending: ["Monkey"]);
+        Assert.Contains("STOP_PENDING", pendingMsg);
+        Assert.Contains("Monkey", pendingMsg);
+        Assert.DoesNotContain("файлы движка свободны", pendingMsg);
+    }
+
+    [Fact]
+    public async Task WinwsServiceMarks433PermanentWhenMonkeyIsStopPending()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), $"nz-winws-stop-pending-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(dir);
+        var script = Path.Combine(dir, "fake-winws-433.cmd");
+        File.WriteAllText(script,
+            "@echo off\r\n"
+            + "echo windivert: error opening filter: A device which does not exist was specified. 1>&2\r\n"
+            + "exit /b 433\r\n");
+
+        var cmdExe = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), "cmd.exe");
+        var service = new WinwsService(cmdExe, ["/c", script], dir)
+        {
+            DetectNearby = () => [],
+            DetectStoppingDrivers = () => ["Monkey"],
+        };
+
+        try
+        {
+            bool started = await service.StartAsync(TimeSpan.FromSeconds(5), CancellationToken.None);
+            Assert.False(started);
+            Assert.Equal("NZ-WD-433", service.LastErrorCode);
+            Assert.True(service.PermanentStartFailure);
+            Assert.Contains("STOP_PENDING", service.LastError);
+            Assert.Contains("Перезагрузка", service.LastError);
+        }
+        finally
+        {
+            await service.StopAsync(CancellationToken.None);
+            service.Dispose();
+            try { Directory.Delete(dir, recursive: true); } catch { }
+        }
+    }
 }

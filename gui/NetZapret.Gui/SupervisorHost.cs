@@ -687,10 +687,12 @@ internal static class SupervisorHost
     /// </remarks>
     /// <param name="unloadDriver">
     /// Выгружать ли драйвер перехвата WinDivert (<c>sc stop Monkey</c>).
-    /// При явной остановке и выходе — <c>true</c>, чтобы освободить файл драйвера
-    /// (жалоба 23.09). При перезапуске — <c>false</c>: новый winws2 откроет уже
-    /// загруженный <c>\Device\WinDivert</c> без повторного <c>StartService</c>,
-    /// который под Riot Vanguard нередко падает с кодом 2 до перезагрузки ПК (04.12).
+    /// При выходе из программы, <c>--stop</c>/<c>--quit</c> и обновлении <c>Monkey64.sys</c> —
+    /// <c>true</c>, чтобы освободить файл драйвера (жалоба 23.09). При перезапуске и обычной
+    /// кнопке «Остановить» при открытом окне — <c>false</c>: новый winws2 откроет уже
+    /// загруженный <c>\Device\WinDivert</c> без повторного <c>sc stop</c>/<c>StartService</c>,
+    /// что защищает от залипания <c>Monkey</c> в <c>STOP_PENDING</c> (код 433 на Win 11 26300,
+    /// отчёт NZ-221A3F, 20.12) и кода 2 под Riot Vanguard (04.12).
     /// </param>
     public static async Task<string> StopAsync(
         CancellationToken cancellationToken, int? spawned = null, bool unloadDriver = true)
@@ -713,6 +715,7 @@ internal static class SupervisorHost
         // опущены, служба Monkey — RUNNING. Без этого папку программы нельзя
         // было удалить до перезагрузки (жалоба 23.09).
         var driver = await WinDivertDriver.TryUnloadAsync(cancellationToken);
+        Journal.Write("драйвер", driver);
 
         return head + " " + driver;
     }

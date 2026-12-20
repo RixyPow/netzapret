@@ -587,7 +587,7 @@ internal sealed class TrayIcon : IDisposable
         try
         {
             if (_stopping)
-                await EngineControl.StopAsync("меню трея", CancellationToken.None);
+                await EngineControl.StopAsync("меню трея", CancellationToken.None, unloadDriver: false);
             else
                 await EngineControl.StartAsync("меню трея", CancellationToken.None);
         }
@@ -838,12 +838,18 @@ internal sealed class TrayIcon : IDisposable
         {
             try
             {
-                await EngineControl.StopAsync("меню у «Остановить»: выход с остановкой", CancellationToken.None);
+                await EngineControl.StopAsync("меню у «Остановить»: выход с остановкой", CancellationToken.None, unloadDriver: true);
             }
             catch (Exception)
             {
                 // Как и в трее: выходим всё равно.
             }
+        }
+        else
+        {
+            // Если движки уже остановлены ранее кнопкой «Остановить» (без выгрузки Monkey),
+            // выгружаем драйвер сейчас на выходе, чтобы папку программы можно было удалить.
+            await UnloadDriverIfEnginesStoppedAsync();
         }
 
         Application.Current.Shutdown();
@@ -866,7 +872,7 @@ internal sealed class TrayIcon : IDisposable
 
             try
             {
-                await EngineControl.StopAsync("меню трея: выход с остановкой", CancellationToken.None);
+                await EngineControl.StopAsync("меню трея: выход с остановкой", CancellationToken.None, unloadDriver: true);
             }
             catch (Exception)
             {
@@ -875,8 +881,27 @@ internal sealed class TrayIcon : IDisposable
                 // в диспетчере задач.
             }
         }
+        else
+        {
+            await UnloadDriverIfEnginesStoppedAsync();
+        }
 
         Application.Current.Shutdown();
+    }
+
+    private static async Task UnloadDriverIfEnginesStoppedAsync()
+    {
+        if (EngineControl.IsRunning)
+            return;
+
+        try
+        {
+            var result = await Task.Run(() => NetZapret.Zapret.WinDivertDriver.TryUnloadAsync(CancellationToken.None));
+            Journal.Write("драйвер", result);
+        }
+        catch (Exception)
+        {
+        }
     }
 
     public void Dispose()
