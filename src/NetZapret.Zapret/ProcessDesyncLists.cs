@@ -89,6 +89,76 @@ public static class ProcessDesyncLists
 {
     public static string DefaultPath => Path.Combine("runtime", "desync-apps.json");
 
+    /// <summary>Итоговый список программ «напрямую» с учётом служебных исключений (например транспортных модов).</summary>
+    public static string DefaultEffectiveDirectPath => Path.Combine("runtime", "desync-apps", "direct-effective.txt");
+
+    /// <summary>
+    /// Возвращает конфиг, дополненный обязательными исключениями <paramref name="extraApps"/> в <c>nz_app_direct</c>
+    /// (например исполняемые файлы транспортных служб модов с <c>AllowThroughKillSwitch</c>, чтобы <c>winws2</c>
+    /// не применял десинк к внешнему трафику туннеля мода — отчёт 20.12.2026).
+    /// </summary>
+    public static ProcessDesyncConfig WithExtraDirect(
+        ProcessDesyncConfig config,
+        IEnumerable<string> extraApps,
+        string? effectiveDirectPath = null)
+    {
+        var extras = new List<string>();
+        var extraSeen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        foreach (var raw in extraApps)
+        {
+            var entry = WinwsCommandLine.NormalizeAppListEntry(raw);
+            if (entry is not null && extraSeen.Add(entry))
+                extras.Add(entry);
+        }
+
+        if (extras.Count == 0)
+            return config;
+
+        var merged = new List<string>();
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        if (!string.IsNullOrWhiteSpace(config.DirectAppListPath) && File.Exists(config.DirectAppListPath))
+        {
+            try
+            {
+                foreach (var line in File.ReadLines(config.DirectAppListPath))
+                {
+                    var text = line.Trim();
+                    if (text.Length == 0 || text.StartsWith('#'))
+                        continue;
+
+                    if (seen.Add(text))
+                        merged.Add(text);
+                }
+            }
+            catch (IOException)
+            {
+            }
+        }
+
+        int before = merged.Count;
+        foreach (var app in extras)
+        {
+            if (seen.Add(app))
+                merged.Add(app);
+        }
+
+        if (merged.Count == before && !string.IsNullOrWhiteSpace(config.DirectAppListPath))
+            return config;
+
+        try
+        {
+            var target = Path.GetFullPath(effectiveDirectPath ?? DefaultEffectiveDirectPath);
+            NetZapret.Core.AtomicFile.WriteAllLines(target, merged);
+            return config with { DirectAppListPath = target };
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return config;
+        }
+    }
+
     private static readonly JsonSerializerOptions Options = new()
     {
         WriteIndented = true,

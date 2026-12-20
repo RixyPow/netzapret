@@ -185,4 +185,111 @@ public sealed class ProgramRoutesTests : IDisposable
         Assert.Null(learner.Observe(Connection("game.exe", "1.1.1.1", "login.game.example")));
         Assert.Null(learner.Observe(Connection("game.exe", "45.82.160.17")));
     }
+
+    [Theory]
+    [InlineData("9.9.9.10", null)]
+    [InlineData("149.112.112.10", null)]
+    [InlineData("8.8.8.8", null)]
+    [InlineData("1.1.1.1", null)]
+    [InlineData("9.9.9.10", "dns10.quad9.net")]
+    [InlineData("8.8.4.4", "dns.google")]
+    [InlineData("1.1.1.1", "cloudflare-dns.com")]
+    [InlineData("45.90.28.0", "profile123.dns.nextdns.io")]
+    public void PublicDnsAndDohResolversAreNeverLearned(string address, string? host)
+    {
+        // Отчёт 20.12.2026: ChatGPT.exe выучил Quad9 (9.9.9.0/24, 149.112.112.0/24, dns10.quad9.net)
+        // и завёл прямой DoH-апстрим движка в TUN/FakeIP.
+        Add("chatgpt.exe");
+        var learner = Learner();
+
+        Assert.Null(learner.Observe(Connection("chatgpt.exe", address, host) with { Protocol = ProtocolKind.Tcp, RemotePort = 443 }));
+        Assert.Empty(ProgramRoutes.Entries(ProgramRoutes.AddressesPath("chatgpt.exe"), _root));
+        Assert.Empty(ProgramRoutes.Entries(ProgramRoutes.DomainsPath("chatgpt.exe"), _root));
+    }
+
+    [Theory]
+    [InlineData(53)]
+    [InlineData(853)]
+    public void StandardDnsAndDotPortsAreNeverLearned(ushort port)
+    {
+        Add("chatgpt.exe");
+        var learner = Learner();
+
+        Assert.Null(learner.Observe(Connection("chatgpt.exe", "45.82.160.17") with { RemotePort = port }));
+        Assert.Null(learner.Observe(Connection("chatgpt.exe", "45.82.160.17", "resolver.corp.example") with { RemotePort = port }));
+        Assert.Empty(ProgramRoutes.Entries(ProgramRoutes.AddressesPath("chatgpt.exe"), _root));
+        Assert.Empty(ProgramRoutes.Entries(ProgramRoutes.DomainsPath("chatgpt.exe"), _root));
+    }
+
+    [Fact]
+    public void ConfiguredAndCustomDnsResolversAndTheirSubnetsAreNeverLearned()
+    {
+        Add("chatgpt.exe");
+        var settings = AppSettings.Load(Settings) with
+        {
+            DnsServer = "198.51.100.53",
+            DnsProfiles =
+            [
+                new DnsProfile
+                {
+                    Id = "corp",
+                    Name = "Corp",
+                    Server = "203.0.113.53",
+                    ServerName = "doh.corp.example",
+                },
+            ],
+        };
+        settings.Save(Settings);
+
+        File.WriteAllText(
+            Path.Combine(_root, "config", "dns.user.json"),
+            """[{"Name":"MyDns","Address":"192.0.2.53","DohName":"https://custom-dns.example/dns-query"}]""");
+
+        var learner = Learner();
+
+        // /24-сеть каждого настроенного DNS-резолвера защищена, даже если обращение к соседнему IP в той же /24.
+        Assert.Null(learner.Observe(Connection("chatgpt.exe", "198.51.100.99") with { RemotePort = 443 }));
+        Assert.Null(learner.Observe(Connection("chatgpt.exe", "203.0.113.10") with { RemotePort = 443 }));
+        Assert.Null(learner.Observe(Connection("chatgpt.exe", "192.0.2.10") with { RemotePort = 443 }));
+        Assert.Null(learner.Observe(Connection("chatgpt.exe", "45.82.160.17", "doh.corp.example") with { RemotePort = 443 }));
+        Assert.Null(learner.Observe(Connection("chatgpt.exe", "45.82.160.17", "custom-dns.example") with { RemotePort = 443 }));
+
+        // Обычный внешний сервер самой программы при этом учится нормально.
+        Assert.Equal("45.82.160.0/24", learner.Observe(Connection("chatgpt.exe", "45.82.160.17") with { RemotePort = 443 })?.Value);
+    }
+
+    [Fact]
+    public void ProcessDesyncWithExtraDirectMergesTransportModAppsWithoutClobberingUserList()
+    {
+        var userDirect = Path.Combine(_root, "direct-user.txt");
+        var effectiveDirect = Path.Combine(_root, "direct-effective.txt");
+        File.WriteAllLines(userDirect, ["game.exe"]);
+
+        // 1. При пустом пользовательском списке создаётся direct-effective.txt с molt.exe.
+        var fromEmpty = NetZapret.Zapret.ProcessDesyncLists.WithExtraDirect(
+            new NetZapret.Zapret.ProcessDesyncConfig(),
+            ["molt.exe", "MOLT.EXE"],
+            effectiveDirect);
+
+        Assert.True(fromEmpty.HasDirect);
+        Assert.Equal(Path.GetFullPath(effectiveDirect), fromEmpty.DirectAppListPath);
+        Assert.Equal(["molt.exe"], File.ReadAllLines(effectiveDirect));
+
+        // 2. При существующем пользовательском списке объединяет оба, не меняя исходный файл.
+        var fromExisting = NetZapret.Zapret.ProcessDesyncLists.WithExtraDirect(
+            new NetZapret.Zapret.ProcessDesyncConfig { DirectAppListPath = userDirect },
+            ["molt.exe"],
+            effectiveDirect);
+
+        Assert.Equal(["game.exe", "molt.exe"], File.ReadAllLines(fromExisting.DirectAppListPath!));
+        Assert.Equal(["game.exe"], File.ReadAllLines(userDirect));
+
+        // 3. WinwsCommandLine.Build ставит --applist=nz_app_direct и профиль щита «программы напрямую».
+        var presetPath = Path.Combine(_root, "test-preset.txt");
+        File.WriteAllLines(presetPath, ["--wf-tcp-out=80,443", "--new", "--name=sec", "--filter-tcp=443", "--lua-desync=multisplit"]);
+        var preset = new NetZapret.Zapret.PresetReader().Load(presetPath);
+        var args = NetZapret.Zapret.WinwsCommandLine.Build(preset, processDesync: fromEmpty);
+        Assert.Contains(args, a => a.StartsWith("--applist=nz_app_direct:@", StringComparison.Ordinal));
+        Assert.Contains("--filter-applist=nz_app_direct", args);
+    }
 }

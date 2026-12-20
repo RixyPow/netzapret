@@ -434,21 +434,35 @@ internal static class SupervisorHost
 
             var services = new List<SupervisedService>();
 
-            // Десинк — первым: надзор поднимает службы по порядку и ждёт
-            // готовности каждой, а готов winws2, когда начал перехват
-            // (WinwsService.Ready). Всё, что туннель откроет следом, — уже
-            // под десинком. Прежде sing-box шёл первым, и первое соединение
-            // WARP уходило мимо десинка и замерзало (01.10).
-            AddWinws(options, services, modHost, startupSettings);
-
-            // Внешние службы от включённых модов (ISupervisorMod + mods-services.json):
-            // до sing-box поднимаются только службы с явным StartBeforeEngines = true либо
-            // локальные DNS-апстримы из dns.servers конфига singbox.json.
+            // Внешние службы от включённых модов (ISupervisorMod + mods-services.json) собираем до AddWinws:
+            // 1) транспортные службы с AllowThroughKillSwitch (например molt.exe) нужно исключить из десинка
+            //    winws2 через --applist=nz_app_direct, иначе их внешний трафик попадает под секции пресета
+            //    (singbox.json знает только их локальный 127.0.0.1-порт, а не внешние адреса серверов — 20.12.2026);
+            // 2) до sing-box поднимаются только службы с явным StartBeforeEngines = true либо
+            //    локальные DNS-апстримы из dns.servers конфига singbox.json.
             // Транспортные прокси из outbounds с StartBeforeEngines = false (например mod:molt:client)
             // НЕ выносятся до sing-box: DnsGuard/KillSwitch блокируют системный Dnscache до подъёма
             // netzapret0, и клиент с доменным адресом сервера уходит в 20-секундный [NZ-START-TIMEOUT]
             // (подтверждено вживую 03.12 и повторно 20.12 на build\NetZapret.exe).
             var modServices = modHost.CreateServices(options.NoMods);
+            var modWfpApps = modServices
+                .OfType<Mods.ModProcessService>()
+                .Where(s => s.AllowThroughKillSwitch && s.ValidatePrerequisites() is null)
+                .Select(s => s.ExecutableFullPath)
+                .ToList();
+            var modDirectApps = modWfpApps
+                .Select(Path.GetFileName)
+                .OfType<string>()
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .ToList();
+
+            // Десинк — первым: надзор поднимает службы по порядку и ждёт
+            // готовности каждой, а готов winws2, когда начал перехват
+            // (WinwsService.Ready). Всё, что туннель откроет следом, — уже
+            // под десинком. Прежде sing-box шёл первым, и первое соединение
+            // WARP уходило мимо десинка и замерзало (01.10).
+            AddWinws(options, services, modHost, startupSettings, modDirectApps);
+
             var singBoxDnsLoopbackPorts = !options.NoProxy && modServices.Count > 0
                 ? ReadSingBoxLoopbackPorts(options.ProxyConfig)
                 : [];
@@ -547,16 +561,10 @@ internal static class SupervisorHost
             // закрывал Dnscache дорогу, и 0 из 9 доменных серверов не попадали
             // в исключения winws2 (02.12). Живут, пока жив надзор (динамические
             // сессии WFP), — см. KillSwitch.
-            var modWfpApps = modServices
-                .OfType<Mods.ModProcessService>()
-                .Where(s => s.AllowThroughKillSwitch && s.ValidatePrerequisites() is null)
-                .Select(s => s.ExecutableFullPath)
-                .ToList();
-
             if (modWfpApps.Count > 0)
             {
                 Console.WriteLine("Исключения WFP для транспортных служб модов: "
-                    + string.Join(", ", modWfpApps.Select(Path.GetFileName).Distinct(StringComparer.OrdinalIgnoreCase)) + ".");
+                    + string.Join(", ", modDirectApps) + ".");
             }
 
             using var killSwitch = EngageKillSwitch(options, startupSettings, modWfpApps);
@@ -1012,7 +1020,12 @@ internal static class SupervisorHost
         return null;
     }
 
-    private static void AddWinws(Options options, List<SupervisedService> services, Mods.SupervisorModHost modHost, AppSettings settings)
+    private static void AddWinws(
+        Options options,
+        List<SupervisedService> services,
+        Mods.SupervisorModHost modHost,
+        AppSettings settings,
+        IReadOnlyList<string> modDirectApps)
     {
         if (options.Preset is null)
         {
@@ -1102,6 +1115,16 @@ internal static class SupervisorHost
 
         // Профили по процессам (--applist): программы «напрямую» и программы со своим рецептом.
         var processDesync = ProcessDesyncLists.Read();
+        if (modDirectApps.Count > 0)
+        {
+            var merged = ProcessDesyncLists.WithExtraDirect(processDesync, modDirectApps);
+            if (!ReferenceEquals(merged, processDesync))
+            {
+                processDesync = merged;
+                Console.WriteLine("Исключения десинка (--applist) для транспортных служб модов: "
+                    + string.Join(", ", modDirectApps) + ".");
+            }
+        }
 
         bool gameFilter = settings.GameFilter;
 

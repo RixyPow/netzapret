@@ -67,6 +67,8 @@ public sealed class ProgramRouteLearner
     private readonly object _gate = new();
 
     private Dictionary<string, Known> _known = new(StringComparer.OrdinalIgnoreCase);
+    private HashSet<string> _dnsNetworks = new(StringComparer.OrdinalIgnoreCase);
+    private HashSet<string> _dnsDomains = new(StringComparer.OrdinalIgnoreCase);
     private DateTime _readAt = DateTime.MinValue;
 
     /// <param name="games">
@@ -135,8 +137,18 @@ public sealed class ProgramRouteLearner
             if (LocalNetworks.IsLocal(remote) || WatchContext.IsMulticast(remote))
                 return null;
 
+            // Обычный DNS (53) и DoT (853) в маршруты программы не учим никогда:
+            // иначе программа завернёт системный/приложенческий DNS в VPN и накроет апстрим движка (20.12.2026).
+            if (connection.RemotePort is 53 or 853)
+                return null;
+
             if (Host(connection.Hostname) is { } host)
             {
+                // DoH/DoT-резолверы в список доменов программы не добавляем: иначе в «Гибриде»
+                // их домен получит FakeIP (dns.rules → fake), ломая прямой DoH-апстрим движка.
+                if (IsCovered(_dnsDomains, host))
+                    return null;
+
                 if (known.DomainsList is not { } domains || IsCovered(known.Domains, host))
                     return null;
 
@@ -150,6 +162,12 @@ public sealed class ProgramRouteLearner
                 return null;
 
             var network = Network(remote);
+
+            // Не добавляем /24 (или /64), накрывающую известный или настроенный DNS-резолвер:
+            // иначе эта подсеть попадёт в tun-in.route_address и route.rules → proxy, перехватив прямой DNS.
+            if (_dnsNetworks.Contains(network))
+                return null;
+
             ProgramRoutes.Append(known.AddressesList, network, _root);
             known.Networks.Add(IpCidrRange.Parse(network));
 
@@ -226,6 +244,10 @@ public sealed class ProgramRouteLearner
 
         var known = new Dictionary<string, Known>(StringComparer.OrdinalIgnoreCase);
         var settings = AppSettings.Load(_settingsPath);
+        var customDnsPath = Path.GetDirectoryName(_settingsPath) is { Length: > 0 } settingsDir
+            ? Path.Combine(settingsDir, "dns.user.json")
+            : Path.Combine("config", "dns.user.json");
+        var (dnsNetworks, dnsDomains) = KnownDnsResolvers.Collect(settings, customDnsPath);
 
         // 1. Новые единые правила «программа → VPN» в «Гибриде»: списки доменов/адресов
         //    пополняются для выборочного захвата в TUN, пока включено автопополнение.
@@ -286,6 +308,8 @@ public sealed class ProgramRouteLearner
             known[game.Program] = entry;
         }
 
+        _dnsNetworks = dnsNetworks;
+        _dnsDomains = dnsDomains;
         _known = known;
     }
 
