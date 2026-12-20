@@ -45,7 +45,7 @@ public sealed class McpProtocolHandler
     private static string ResolveModVersion()
     {
         var v = typeof(McpProtocolHandler).Assembly.GetName().Version;
-        return v is not null ? $"{v.Major}.{v.Minor}.{Math.Max(0, v.Build)}" : "1.3.0";
+        return v is not null ? $"{v.Major}.{v.Minor}.{Math.Max(0, v.Build)}" : "1.3.1";
     }
 
     private static readonly string AgentInstructions = $"""
@@ -73,6 +73,7 @@ public sealed class McpProtocolHandler
         10. Split-DNS и точечный DNS по правилам: используй inspect_dns для разбора скомпилированной секции dns в singbox.json, авто-десинка прямого DoH (desync-doh.txt / winws2-args.txt) и статуса WFP Leak Guard; используй check_dns с testHosts, testActiveUpstreams и testLeakGuard для проверки реального разрешения доменов, FakeIP, живых DoH/DoT-апстримов и блокировки открытого UDP:53.
             - Приоритет точечного DNS: если проблема касается отдельного сайта, сервиса, своего списка или программы — всегда сначала назначай точечный dns: (direct, tunnel, router, direct:<ip>, tunnel:<ip>, ИД профиля или "" / "default" / "none" для сброса) через set_user_rule, set_service_route, save_own_list, add_program_route или update_program_route. Глобальный DNS (update_settings: dnsMode, dnsServer, directDnsServer, tunnelDnsServer и др.) меняй только по прямому запросу пользователя или когда сломан сам глобальный DoH-резолвер.
             - Если включён глобальный флаг ignoreRouteDns = true («DNS» → «Дополнительно» → «Игнорировать DNS в маршрутах»), НИКОГДА не выключай его самовольно через update_settings(ignoreRouteDns=false) без явного согласия пользователя — сообщи о флаге и спроси разрешение.
+        11. Порядок вычисления маршрутов и перекрытия приоритета: новые правила (set_user_rule, save_own_list, add_program_route) по умолчанию встают в начало списка (position="top"; при необходимости можно передать position="bottom"). После настройки поддоменов и собственных списков вызывай check_route_conflicts, чтобы убедиться, что более общее правило не перекрывает поддомен с другим режимом или DNS; для автоматического поднятия узких правил выше общих используй fix_route_order.
         """;
 
     private readonly IModAutomation _api;
@@ -249,6 +250,7 @@ public sealed class McpProtocolHandler
             ToolDef("list_services", "Список сервисов и их частей из каталога маршрутов с текущим режимом, рецептом, пулом и заводским значением.", Schema(
                 ("filter", "string", "Необязательный фильтр по имени сервиса, части или списку", false))),
             ToolDef("list_user_rules", "Список пользовательских правил из rules.user.yaml в порядке вычисления (с индексами).", EmptySchema()),
+            ToolDef("check_route_conflicts", "Проверяет порядок вычисления маршрутов: перекрытия поддоменов более общими правилами (с другим режимом или DNS), взаимные циклы между hostlist-списками и противоречия правил с пинами в hosts.", EmptySchema()),
             ToolDef("list_program_routes", "Список маршрутов по программам: единые правила MatchKind.Process (включая recipe и udpRecipe) и оставшиеся смешанные папки.", EmptySchema()),
             ToolDef("list_own_lists", "Список собственных пользовательских списков из config/lists/own/.", EmptySchema()),
             ToolDef("list_presets_and_recipes", "Список всех пресетов winws2, каталога рецептов десинка и слотов/образцов фейков.", Schema(
@@ -321,6 +323,7 @@ public sealed class McpProtocolHandler
                 ("server", "string", "Тег сервера или пул pool:<id> (только для proxy)", false),
                 ("dns", "string", "Точечный DNS для маршрута: direct, tunnel, router, direct:<ip>, tunnel:<ip> (например direct:77.88.8.8), ИД профиля, или пустая строка / 'default' / 'none' для сброса", false),
                 ("before", "string", "Значение более широкого правила того же типа, перед которым встать", false),
+                ("position", "string", "Позиция нового правила: top (в начало, по умолчанию) или bottom (в конец); не действует при заданном before и обновлении существующего правила", false),
                 ("special", "string", "Особый маршрут: service-pin, relay-pin или tg-proxy", false),
                 ("pin", "string", "Подпись источника пина или решения для особого маршрута", false))),
             ToolDef("remove_user_rule", "Удаляет пользовательское правило по индексу из list_user_rules или по паре match + value.", Schema(
@@ -330,6 +333,7 @@ public sealed class McpProtocolHandler
             ToolDef("move_user_rule", "Меняет порядок пользовательского правила в rules.user.yaml.", Schema(
                 ("fromIndex", "integer", "Текущий индекс", true),
                 ("toIndex", "integer", "Новый индекс", true))),
+            ToolDef("fix_route_order", "Автоматически перестраивает порядок пользовательских правил (топологическая сортировка), поднимая более специфичные правила выше общих и сохраняя относительный порядок неконфликтующих правил. Защищён от взаимных циклов между списками.", EmptySchema()),
             ToolDef("toggle_user_rule", "Временно включает или выключает пользовательское правило (enabled: true/false).", Schema(
                 ("index", "integer", "Индекс правила", true),
                 ("enabled", "boolean", "Целевое состояние (если не задано — инвертирует)", false))),
@@ -437,6 +441,7 @@ public sealed class McpProtocolHandler
                 "where" => _api.ExplainRoute(Str(args, "target") ?? Str(args, "host") ?? string.Empty),
                 "list_services" => _api.ListServices(Str(args, "filter")),
                 "list_user_rules" => _api.ListUserRules(),
+                "check_route_conflicts" => InvokeCheckRouteConflicts(),
                 "list_program_routes" => _api.ListProgramRoutes(),
                 "list_own_lists" => _api.ListOwnLists(),
                 "list_presets_and_recipes" => new
@@ -509,6 +514,7 @@ public sealed class McpProtocolHandler
                 "set_user_rule" => WrapWithSnapshot("set_user_rule", settings, armRollback: false, () => _api.SetUserRule(ParseRuleRequest(args))),
                 "remove_user_rule" => WrapWithSnapshot("remove_user_rule", settings, armRollback: false, () => _api.RemoveUserRule(Str(args, "match"), Str(args, "value"), Int(args, "index"))),
                 "move_user_rule" => WrapWithSnapshot("move_user_rule", settings, armRollback: false, () => _api.MoveUserRule(Int(args, "fromIndex") ?? -1, Int(args, "toIndex") ?? -1)),
+                "fix_route_order" => InvokeFixRouteOrder(),
                 "toggle_user_rule" => WrapWithSnapshot("toggle_user_rule", settings, armRollback: false, () => _api.ToggleUserRule(Int(args, "index") ?? -1, Bool(args, "enabled"))),
                 "set_service_route" => HandleSetServiceRoute(args, settings),
                 "add_program_route" => HandleAddProgramRoute(args, settings),
@@ -586,12 +592,37 @@ public sealed class McpProtocolHandler
         }
     }
 
-    private static (bool Ok, string Summary) EvaluatePayloadOutcome(object payload) => payload switch
+    private static (bool Ok, string Summary) EvaluatePayloadOutcome(object payload)
     {
-        ModActionResult r => (r.Ok, r.Ok ? "ок" : ScrubSecretText(r.Message)),
-        ModAutomationActionResult r => (r.Ok, r.Ok ? "ок" : ScrubSecretText(r.Message)),
-        _ => (true, "ок"),
-    };
+        if (payload is ModActionResult r)
+            return (r.Ok, r.Ok ? "ок" : ScrubSecretText(r.Message));
+        if (payload is ModAutomationActionResult a)
+            return (a.Ok, a.Ok ? "ок" : ScrubSecretText(a.Message));
+
+        try
+        {
+            if (TryEvaluateExtendedOutcome(payload, out var ext))
+                return ext;
+        }
+        catch (Exception ex) when (ex is MissingMethodException or TypeLoadException)
+        {
+        }
+
+        return (true, "ок");
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static bool TryEvaluateExtendedOutcome(object payload, out (bool Ok, string Summary) outcome)
+    {
+        if (payload is ModFixRouteOrderResult fix)
+        {
+            outcome = (fix.Ok, fix.Ok ? "ок" : ScrubSecretText(fix.Message));
+            return true;
+        }
+
+        outcome = default;
+        return false;
+    }
 
     internal static string ScrubSecretText(string? text)
     {
@@ -868,6 +899,14 @@ public sealed class McpProtocolHandler
         var server = Str(args, "server");
         var initialDomains = StrList(args, "initialDomains");
         var initialAddresses = StrList(args, "initialAddresses");
+        var position = Str(args, "position");
+
+        if (!string.IsNullOrWhiteSpace(position))
+        {
+            var domainsDns = args.ContainsKey("domainsDns") ? (Str(args, "domainsDns") ?? string.Empty) : null;
+            return WrapWithSnapshot("add_program_route", settings, armRollback: false, () =>
+                InvokeAddProgramRouteWithPosition(program, autoFill, domainsMode, addressesMode, domainsRecipe, server, initialDomains, initialAddresses, domainsDns, position));
+        }
 
         if (args.ContainsKey("domainsDns"))
         {
@@ -928,6 +967,14 @@ public sealed class McpProtocolHandler
         var mode = Str(args, "mode");
         var recipe = Str(args, "recipe");
         var server = Str(args, "server");
+        var position = Str(args, "position");
+
+        if (!string.IsNullOrWhiteSpace(position))
+        {
+            var dns = args.ContainsKey("dns") ? (Str(args, "dns") ?? string.Empty) : null;
+            return WrapWithSnapshot("save_own_list", settings, armRollback: false, () =>
+                InvokeSaveOwnListWithPosition(name, entries, replace, mode, recipe, server, dns, position));
+        }
 
         if (args.ContainsKey("dns"))
         {
@@ -1035,6 +1082,52 @@ public sealed class McpProtocolHandler
         string? server,
         string? dns) =>
         _api.SaveOwnListWithDns(name, entries, replace, mode, recipe, server, dns);
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private ModActionResult InvokeSaveOwnListWithPosition(
+        string name,
+        IReadOnlyList<string> entries,
+        bool replace,
+        string? mode,
+        string? recipe,
+        string? server,
+        string? dns,
+        string? position) =>
+        _api.SaveOwnListWithPosition(name, entries, replace, mode, recipe, server, dns, position);
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private ModActionResult InvokeAddProgramRouteWithPosition(
+        string programExe,
+        bool autoFill,
+        string? domainsMode,
+        string? addressesMode,
+        string? domainsRecipe,
+        string? server,
+        IReadOnlyList<string>? initialDomains,
+        IReadOnlyList<string>? initialAddresses,
+        string? domainsDns,
+        string? position) =>
+        _api.AddProgramRouteWithPosition(programExe, autoFill, domainsMode, addressesMode, domainsRecipe, server, initialDomains, initialAddresses, domainsDns, position);
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private object InvokeCheckRouteConflicts() => _api.CheckRouteConflicts();
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private object InvokeFixRouteOrder()
+    {
+        var snap = _api.CreateSnapshot("MCP: fix_route_order");
+        var result = _api.FixRouteOrder();
+        return new
+        {
+            result.Ok,
+            result.MovedCount,
+            result.RemainingConflicts,
+            result.MutualCycles,
+            result.Message,
+            result.NeedsRestart,
+            snapshotId = snap.Id,
+        };
+    }
 
     private static object TryBuildDnsState(ModSettingsSnapshot s)
     {
@@ -1485,7 +1578,7 @@ public sealed class McpProtocolHandler
         return toolName switch
         {
             "get_status" or "get_settings" or "run_doctor" or "where"
-                or "list_services" or "list_user_rules" or "list_program_routes" or "list_own_lists"
+                or "list_services" or "list_user_rules" or "check_route_conflicts" or "list_program_routes" or "list_own_lists"
                 or "list_presets_and_recipes" or "list_servers_and_dns"
                 or "get_logs" or "get_watch" or "get_network_snapshot" or "get_adapter_dns"
                 or "get_hosts_and_pins" or "get_tg_proxy_status" or "list_mods"
@@ -1602,8 +1695,16 @@ public sealed class McpProtocolHandler
         if (!string.IsNullOrWhiteSpace(udpRecipe))
             req = ApplyUdpRecipeField(req, udpRecipe);
 
+        var position = Str(o, "position");
+        if (!string.IsNullOrWhiteSpace(position))
+            req = ApplyRulePositionField(req, position);
+
         return req;
     }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static ModSetRuleRequest ApplyRulePositionField(ModSetRuleRequest req, string position) =>
+        req with { Position = position };
 
     [MethodImpl(MethodImplOptions.NoInlining)]
     private static ModSetRuleRequest ApplyRuleDnsField(ModSetRuleRequest req, string dns) =>
@@ -1943,6 +2044,7 @@ public sealed class McpProtocolHandler
         {
             props["initialDomains"] = new JsonObject { ["type"] = "array", ["items"] = new JsonObject { ["type"] = "string" }, ["description"] = "Начальные домены программы" };
             props["initialAddresses"] = new JsonObject { ["type"] = "array", ["items"] = new JsonObject { ["type"] = "string" }, ["description"] = "Начальные IP/подсети программы" };
+            props["position"] = new JsonObject { ["type"] = "string", ["description"] = "Позиция нового правила: top (в начало, по умолчанию) или bottom (в конец)" };
         }
         else
         {
@@ -1972,6 +2074,7 @@ public sealed class McpProtocolHandler
             ["recipe"] = new JsonObject { ["type"] = "string", ["description"] = "Рецепт десинка (при mode=desync)" },
             ["server"] = new JsonObject { ["type"] = "string", ["description"] = "Пул или тег сервера (при mode=proxy)" },
             ["dns"] = new JsonObject { ["type"] = "string", ["description"] = "Точечный DNS для правила списка: direct, tunnel, router, direct:<ip>, tunnel:<ip>, ИД профиля, или пустая строка / 'default' для сброса" },
+            ["position"] = new JsonObject { ["type"] = "string", ["description"] = "Позиция нового правила списка: top (в начало, по умолчанию) или bottom (в конец)" },
         },
         ["required"] = new JsonArray("name", "entries"),
     };

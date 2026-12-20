@@ -3,6 +3,13 @@ using NetZapret.Core.Connections;
 
 namespace NetZapret.Core.Rules;
 
+/// <summary>Итог записи списка доменов/адресов в единый файл <c>hostlist</c>.</summary>
+public sealed record RouteHostListWriteResult(
+    string Path,
+    string Name,
+    int AddedEntries,
+    bool AppendedToExisting);
+
 /// <summary>Что вышло из вставленного списка и что с ним будет.</summary>
 public sealed record RouteListPlan
 {
@@ -183,36 +190,211 @@ public static class RouteListInput
     }
 
     /// <summary>
+    /// Подбирает свободное имя файла для нового своего списка (<see cref="OwnLists"/>):
+    /// из имени импортированного файла, названия папки или общего суффикса доменов.
+    /// </summary>
+    public static string SuggestListName(
+        RouteListPlan plan,
+        string? folder = null,
+        string? sourceFileName = null,
+        string? root = null)
+    {
+        string? raw = null;
+
+        if (!string.IsNullOrWhiteSpace(sourceFileName))
+            raw = OwnLists.Normalize(System.IO.Path.GetFileNameWithoutExtension(sourceFileName.Trim()));
+
+        if (raw is null && !string.IsNullOrWhiteSpace(folder))
+            raw = OwnLists.Normalize(folder);
+
+        if (raw is null && plan.Sites.Count > 0)
+        {
+            var basis = CommonSuffix(plan.Sites) ?? WatchEntry.SiteOf(plan.Sites[0]);
+            if (basis.StartsWith("www.", StringComparison.OrdinalIgnoreCase) && basis.IndexOf('.', 4) > 0)
+                basis = basis[4..];
+            raw = OwnLists.Normalize(basis);
+        }
+
+        if (raw is null && plan.Subnets.Count > 0)
+            raw = OwnLists.Normalize(plan.Subnets[0].Replace('/', '-'));
+
+        var stem = raw ?? "my-list";
+        if (!OwnLists.Exists(stem, root))
+            return stem;
+
+        var baseStem = stem.Length > 58 ? stem[..58].TrimEnd('-', '.', '_') : stem;
+        if (baseStem.Length == 0)
+            baseStem = "list";
+
+        for (int n = 2; n < 10_000; n++)
+        {
+            var candidate = $"{baseStem}-{n}";
+            if (!OwnLists.Exists(candidate, root))
+                return candidate;
+        }
+
+        return $"{baseStem}-{Guid.NewGuid():N}"[..Math.Min(64, baseStem.Length + 9)];
+    }
+
+    /// <summary>
+    /// Записывает план в единый свой <c>hostlist</c> (<c>config/lists/own/&lt;name&gt;.txt</c>)
+    /// и одно правило <see cref="MatchKind.HostList"/>. Сохраняет <paramref name="file"/> вызывающий.
+    /// </summary>
+    /// <remarks>
+    /// Свой список (<see cref="OwnLists"/>) поддерживает и домены, и адреса/подсети в одном файле
+    /// (разбирается через <see cref="AddressInput.Split"/> в <c>RuleSetExpander</c>). Если файл
+    /// с указанным именем уже есть — новые строки дописываются без дублей и потери комментариев.
+    /// </remarks>
+    public static RouteHostListWriteResult? WriteAsHostList(
+        RouteListPlan plan,
+        string listName,
+        RoutingMode mode,
+        UserRulesFile file,
+        string? recipe = null,
+        string? dns = null,
+        bool prepend = true,
+        string? root = null)
+    {
+        var cleanName = OwnLists.Normalize(listName)
+            ?? throw new ArgumentException($"Недопустимое название списка «{listName}».", nameof(listName));
+
+        if (plan.Count == 0)
+            return null;
+
+        var orderedSites = OrderBatchSpecificFirst(plan.Sites);
+        var entries = new List<string>(orderedSites.Count + plan.Subnets.Count);
+        entries.AddRange(orderedSites);
+        entries.AddRange(plan.Subnets);
+
+        var (path, added, existed) = OwnLists.AppendOrCreate(cleanName, entries, root);
+
+        var appliedRecipe = mode == RoutingMode.Desync && plan.Sites.Count > 0 && !string.IsNullOrWhiteSpace(recipe)
+            ? recipe.Trim()
+            : null;
+
+        // Точечный DNS имеет смысл только если в списке есть доменные имена.
+        var appliedDns = plan.Sites.Count > 0 && !string.IsNullOrWhiteSpace(dns)
+            ? dns.Trim()
+            : null;
+
+        file.Set(
+            MatchKind.HostList,
+            path,
+            mode,
+            recipe: appliedRecipe,
+            dns: appliedDns,
+            prepend: prepend);
+
+        return new RouteHostListWriteResult(path, cleanName, added, existed);
+    }
+
+    /// <summary>
     /// Записывает план в файл своих правил — тем же видом, что поле «Маршрутов»:
     /// сайт — <c>*.имя</c>, адрес — правилом <c>ip</c>. Рецепт десинка (<paramref name="recipe"/>)
-    /// применяется только к доменам в режиме <see cref="RoutingMode.Desync"/> — у адресных
-    /// правил своего рецепта нет. Сохраняет вызывающий.
+    /// и точечный DNS (<paramref name="dns"/>) применяются только к доменам — у адресных
+    /// правил их нет. Сохраняет вызывающий.
     /// </summary>
+    /// <param name="prepend">
+    /// Вставлять новые правила в начало файла (сохраняя порядок вставки и ставя более специфичные
+    /// поддомены внутри пачки выше их родительских доменов, чтобы пачка не перекрывала сама себя).
+    /// </param>
     /// <returns>Записанные значения правил по порядку.</returns>
     public static IReadOnlyList<(MatchKind Match, string Value)> Write(
         RouteListPlan plan,
         RoutingMode mode,
         UserRulesFile file,
-        string? recipe = null)
+        string? recipe = null,
+        bool prepend = false,
+        string? dns = null)
     {
-        var written = new List<(MatchKind, string)>();
         var appliedRecipe = mode == RoutingMode.Desync && !string.IsNullOrWhiteSpace(recipe)
             ? recipe.Trim()
             : null;
+        var appliedDns = !string.IsNullOrWhiteSpace(dns) ? dns.Trim() : null;
 
-        foreach (var site in plan.Sites)
-        {
-            file.Set(MatchKind.Domain, "*." + site, mode, recipe: appliedRecipe);
-            written.Add((MatchKind.Domain, "*." + site));
-        }
+        // Более длинные/глубокие поддомены внутри одной пачки ставим раньше родительских,
+        // сохраняя порядок несвязанных строк (устойчивая сортировка по глубине не нужна —
+        // только поддомены, чей родитель тоже есть в этой пачке, поднимаются перед ним).
+        var orderedSites = OrderBatchSpecificFirst(plan.Sites);
+
+        var items = new List<(MatchKind Match, string Value, string? Recipe, string? Dns)>(orderedSites.Count + plan.Subnets.Count);
+        foreach (var site in orderedSites)
+            items.Add((MatchKind.Domain, "*." + site, appliedRecipe, appliedDns));
 
         foreach (var subnet in plan.Subnets)
+            items.Add((MatchKind.Ip, subnet, null, null));
+
+        if (prepend)
         {
-            file.Set(MatchKind.Ip, subnet, mode, recipe: null);
-            written.Add((MatchKind.Ip, subnet));
+            // При вставке в начало идём с хвоста, чтобы итоговый порядок в начале файла совпал с items.
+            for (int i = items.Count - 1; i >= 0; i--)
+                file.Set(items[i].Match, items[i].Value, mode, recipe: items[i].Recipe, dns: items[i].Dns, prepend: true);
+        }
+        else
+        {
+            foreach (var item in items)
+                file.Set(item.Match, item.Value, mode, recipe: item.Recipe, dns: item.Dns, prepend: false);
         }
 
-        return written;
+        return items.Select(i => (i.Match, i.Value)).ToList();
+    }
+
+    /// <summary>Общий доменный суффикс (минимум 2 метки) для всех сайтов в списке, если он есть.</summary>
+    private static string? CommonSuffix(IReadOnlyList<string> sites)
+    {
+        if (sites.Count == 0)
+            return null;
+
+        var firstLabels = sites[0].Split('.', StringSplitOptions.RemoveEmptyEntries);
+        int common = firstLabels.Length;
+
+        for (int i = 1; i < sites.Count && common >= 2; i++)
+        {
+            var labels = sites[i].Split('.', StringSplitOptions.RemoveEmptyEntries);
+            int matched = 0;
+            int max = Math.Min(common, labels.Length);
+
+            while (matched < max
+                && string.Equals(
+                    firstLabels[firstLabels.Length - 1 - matched],
+                    labels[labels.Length - 1 - matched],
+                    StringComparison.OrdinalIgnoreCase))
+            {
+                matched++;
+            }
+
+            common = matched;
+        }
+
+        if (common < 2)
+            return null;
+
+        return string.Join('.', firstLabels[^common..]);
+    }
+
+    private static IReadOnlyList<string> OrderBatchSpecificFirst(IReadOnlyList<string> sites)
+    {
+        if (sites.Count < 2)
+            return sites;
+
+        var result = sites.ToList();
+        // Простая устойчивая перестановка: если в пачке есть пара (parent, sub.parent),
+        // поднимаем sub.parent непосредственно перед parent.
+        for (int i = 0; i < result.Count; i++)
+        {
+            for (int j = i + 1; j < result.Count; j++)
+            {
+                if (result[j].EndsWith("." + result[i], StringComparison.OrdinalIgnoreCase))
+                {
+                    var specific = result[j];
+                    result.RemoveAt(j);
+                    result.Insert(i, specific);
+                    j = i;
+                }
+            }
+        }
+
+        return result;
     }
 
     private enum Verdict { New, Override, Own, Same }

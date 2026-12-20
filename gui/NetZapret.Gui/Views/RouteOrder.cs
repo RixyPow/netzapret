@@ -11,6 +11,9 @@ internal enum RouteOrderBy
 
     /// <summary>По тому, куда сервис идёт.</summary>
     Method,
+
+    /// <summary>По порядку вычисления в движке правил (сверху вниз).</summary>
+    Evaluation,
 }
 
 /// <summary>
@@ -67,7 +70,8 @@ internal static class RouteOrder
 
     public static IReadOnlyList<ServiceRow> Apply(
         IEnumerable<ServiceRow> rows,
-        RouteOrderBy by) => by switch
+        RouteOrderBy by,
+        IReadOnlyDictionary<string, int>? evaluationRanks = null) => by switch
     {
         RouteOrderBy.Name =>
             rows.OrderBy(s => s.Name, StringComparer.CurrentCultureIgnoreCase).ToList(),
@@ -79,8 +83,25 @@ internal static class RouteOrder
                 .ThenBy(s => s.Name, StringComparer.CurrentCultureIgnoreCase)
                 .ToList(),
 
+        RouteOrderBy.Evaluation when evaluationRanks is { Count: > 0 } =>
+            rows.OrderBy(s => EvaluationRankOf(s, evaluationRanks))
+                .ThenBy(s => s.Name, StringComparer.CurrentCultureIgnoreCase)
+                .ToList(),
+
         _ => rows.ToList(),
     };
+
+    private static int EvaluationRankOf(ServiceRow row, IReadOnlyDictionary<string, int> ranks)
+    {
+        int best = int.MaxValue;
+        foreach (var part in row.Parts)
+        {
+            if (part.Key is { Length: > 0 } key && ranks.TryGetValue(key, out int rank) && rank < best)
+                best = rank;
+        }
+
+        return best;
+    }
 
     /// <summary>Как зовётся метод — теми же словами, что в списке выбора.</summary>
     public static string Name(int method) => method switch

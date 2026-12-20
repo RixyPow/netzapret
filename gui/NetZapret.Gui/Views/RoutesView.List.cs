@@ -45,7 +45,15 @@ public partial class RoutesView
         OpenAddWindow(RouteAddTab.Site, initialText: text);
     }
 
-    private void ApplySiteList(RouteListPlan plan, RoutingMode mode, string? targetFolder, string? recipe = null)
+    private void ApplySiteList(
+        RouteListPlan plan,
+        RoutingMode mode,
+        string? targetFolder,
+        string? recipe = null,
+        bool prepend = true,
+        bool asHostList = false,
+        string? listName = null,
+        string? dns = null)
     {
         _addInto = null;
 
@@ -53,7 +61,31 @@ public partial class RoutesView
         {
             var file = UserRulesFile.Load();
             var appliedRecipe = mode == RoutingMode.Desync && !string.IsNullOrWhiteSpace(recipe) ? recipe.Trim() : null;
-            var written = RouteListInput.Write(plan, mode, file, appliedRecipe);
+            var appliedDns = plan.Sites.Count > 0 && !string.IsNullOrWhiteSpace(dns) ? dns.Trim() : null;
+
+            IReadOnlyList<(MatchKind Match, string Value)> written;
+            RouteHostListWriteResult? hostListResult = null;
+
+            if (asHostList && !string.IsNullOrWhiteSpace(listName))
+            {
+                hostListResult = RouteListInput.WriteAsHostList(
+                    plan,
+                    listName,
+                    mode,
+                    file,
+                    appliedRecipe,
+                    appliedDns,
+                    prepend: prepend);
+
+                written = hostListResult is not null
+                    ? [(MatchKind.HostList, hostListResult.Path)]
+                    : [];
+            }
+            else
+            {
+                written = RouteListInput.Write(plan, mode, file, appliedRecipe, prepend: prepend, dns: appliedDns);
+            }
+
             file.Save();
 
             if (targetFolder is { } folder)
@@ -88,11 +120,26 @@ public partial class RoutesView
                 _ => "напрямую",
             };
 
-            Status.Text = $"Записано {plan.Count} → {path}"
-                + (targetFolder is { } shown ? $", в папке «{shown}»" : string.Empty)
-                + ". Путь отдельного сайта меняется в его строке. Применится при следующем запуске движков.";
+            if (hostListResult is not null)
+            {
+                Status.Text = (hostListResult.AppendedToExisting
+                        ? $"Дописано в список «{hostListResult.Name}» (+{hostListResult.AddedEntries}) → {path}"
+                        : $"Создан список «{hostListResult.Name}» ({hostListResult.AddedEntries} записей) → {path}")
+                    + (targetFolder is { } shown ? $", в папке «{shown}»" : string.Empty)
+                    + ". Применится при следующем запуске движков.";
 
-            this.Offer($"Добавлено маршрутов: {plan.Count}");
+                this.Offer(hostListResult.AppendedToExisting
+                    ? $"Обновлён список «{hostListResult.Name}»"
+                    : $"Создан список «{hostListResult.Name}»");
+            }
+            else
+            {
+                Status.Text = $"Записано {plan.Count} → {path}"
+                    + (targetFolder is { } shown ? $", в папке «{shown}»" : string.Empty)
+                    + ". Путь отдельного сайта меняется в его строке. Применится при следующем запуске движков.";
+
+                this.Offer($"Добавлено маршрутов: {plan.Count}");
+            }
         }
         catch (Exception ex)
         {

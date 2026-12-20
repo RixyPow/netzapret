@@ -143,7 +143,8 @@ public static class ProgramRoutes
         string? recipe = null,
         string? server = null,
         string? root = null,
-        string? udpRecipe = null)
+        string? udpRecipe = null,
+        bool prepend = true)
     {
         if (Normalize(program) is not { } normalized)
             return false;
@@ -154,13 +155,9 @@ public static class ProgramRoutes
             return false;
 
         if (off)
-            rules.SetOff(MatchKind.Process, normalized);
+            rules.SetOff(MatchKind.Process, normalized, prepend: prepend);
         else
-            rules.Set(MatchKind.Process, normalized, mode, recipe: recipe, server: server, udpRecipe: udpRecipe);
-
-        int idx = IndexOfProcess(rules, normalized);
-        if (idx > 0)
-            rules.Move(idx, 0);
+            rules.Set(MatchKind.Process, normalized, mode, recipe: recipe, server: server, udpRecipe: udpRecipe, prepend: prepend);
 
         rules.Save();
 

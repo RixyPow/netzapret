@@ -46,7 +46,7 @@ return command switch
     "where" or "куда" => Where(string.Join(' ', args.Skip(1))),
     "dns" => await Dns(),
     "dns-mode" or "днс" => DnsMode(args.ElementAtOrDefault(1)),
-    "routes" or "маршруты" => Routes(),
+    "routes" or "маршруты" => Routes(args.Skip(1).ToArray()),
     "catalog" or "каталог" => await Catalog(),
     "zapret-gui" => ZapretGui(args.ElementAtOrDefault(1)),
     "report" or "отчёт" => Report(),
@@ -473,28 +473,103 @@ int DoctorCommand()
 // выведено из-под десинка. Тем же RouteClashes.FromRules, что и карточка
 // на вкладке «Маршруты». До 30.09 читала файл книги маршрутов, которого
 // программа сама не заводила, и отвечала «книги нет».
-int Routes()
+int Routes(IReadOnlyList<string> extraArgs)
 {
-    var rules = UserRulesFile.Load().Entries;
+    var action = extraArgs.FirstOrDefault()?.Trim().ToLowerInvariant();
+    var settings = AppSettings.Load(AppSettings.DefaultPath);
+    var file = UserRulesFile.Load();
+
+    if (action is "fix" or "починить" or "--fix")
+    {
+        var (engineForFix, _) = NetZapret.Zapret.RuleSetExpander.LoadFor(settings);
+        var result = RouteShadowing.FixOrder(file, engineForFix.RuleSet);
+
+        if (result.MovedCount > 0)
+        {
+            file.Save();
+            Console.WriteLine($"переставлено правил: {result.MovedCount} (перезапустите движки: nz restart)");
+        }
+        else
+        {
+            Console.WriteLine("переставлять нечего");
+        }
+
+        if (result.Cycles.Count > 0)
+        {
+            Console.WriteLine();
+            Console.WriteLine($"ВЗАИМНЫХ ЦИКЛОВ СПИСКОВ: {result.Cycles.Count}");
+            foreach (var cycle in result.Cycles)
+                Console.WriteLine($"  #{cycle.ShadowedPosition} {cycle.ShadowedValue} <-> #{cycle.BlockerPosition} {cycle.BlockerValue}: {cycle.Reason}");
+        }
+
+        if (result.RemainingConflicts.Count > 0)
+        {
+            Console.WriteLine();
+            Console.WriteLine($"ОСТАЛОСЬ НЕРАЗРЕШИМЫХ ПЕРЕКРЫТИЙ: {result.RemainingConflicts.Count}");
+            foreach (var c in result.RemainingConflicts)
+                Console.WriteLine($"  #{c.ShadowedPosition} {c.ShadowedValue}: {c.Reason}");
+        }
+
+        return result.Cycles.Count == 0 && result.RemainingConflicts.Count == 0 ? 0 : 1;
+    }
+
+    var rules = file.Entries;
     var pins = NetZapret.Proxy.HostsEditor.Pins().Keys.ToList();
     var clashes = RouteClashes.FromRules(rules, pins, openToDesync: NetZapret.Proxy.HostsEditor.DesyncPins());
+    var (engine, _) = NetZapret.Zapret.RuleSetExpander.LoadFor(settings);
+    var shadow = RouteShadowing.Analyze(engine.RuleSet, rules);
 
     Console.WriteLine($"своих маршрутов: {rules.Count(r => r.Enabled)}, пинов: {pins.Count}");
 
-    if (clashes.Count == 0)
+    if (clashes.Count == 0 && !shadow.HasConflicts && shadow.Cycles.Count == 0)
     {
-        Console.WriteLine("противоречий нет");
+        Console.WriteLine("противоречий и перекрытий нет");
         return 0;
     }
 
-    Console.WriteLine();
-    Console.WriteLine($"ПРОТИВОРЕЧИЙ: {clashes.Count}");
-
-    foreach (var clash in clashes)
+    if (clashes.Count > 0)
     {
         Console.WriteLine();
-        Console.WriteLine($"  {clash.Name}");
-        Console.WriteLine($"    {clash.Outcome}");
+        Console.WriteLine($"ПРОТИВОРЕЧИЙ С ПИНАМИ: {clashes.Count}");
+
+        foreach (var clash in clashes)
+        {
+            Console.WriteLine();
+            Console.WriteLine($"  {clash.Name}");
+            Console.WriteLine($"    {clash.Outcome}");
+        }
+    }
+
+    if (shadow.Conflicts.Count > 0)
+    {
+        Console.WriteLine();
+        Console.WriteLine($"ПЕРЕКРЫТИЙ ПРИОРИТЕТА: {shadow.Conflicts.Count}");
+
+        foreach (var conflict in shadow.Conflicts)
+        {
+            Console.WriteLine();
+            Console.WriteLine($"  #{conflict.ShadowedPosition} {conflict.ShadowedValue}");
+            Console.WriteLine($"    {conflict.Reason}");
+        }
+    }
+
+    if (shadow.Cycles.Count > 0)
+    {
+        Console.WriteLine();
+        Console.WriteLine($"ВЗАИМНЫХ ЦИКЛОВ СПИСКОВ: {shadow.Cycles.Count}");
+
+        foreach (var cycle in shadow.Cycles)
+        {
+            Console.WriteLine();
+            Console.WriteLine($"  #{cycle.ShadowedPosition} {cycle.ShadowedValue} <-> #{cycle.BlockerPosition} {cycle.BlockerValue}");
+            Console.WriteLine($"    {cycle.Reason}");
+        }
+    }
+
+    if (shadow.CanAutoFix)
+    {
+        Console.WriteLine();
+        Console.WriteLine("для автопочинки порядка выполните: nz routes fix");
     }
 
     return 1;
@@ -1026,7 +1101,9 @@ int Help()
     Console.WriteLine("  nz where <имя|программа.exe|адрес>");
     Console.WriteLine("               куда пойдёт и через что разрешится имя: по правилам,");
     Console.WriteLine("               выключателям, hosts и конфигу работающего движка");
-    Console.WriteLine("  nz routes    противоречия в своих маршрутах и пинах");
+    Console.WriteLine("  nz routes [fix]");
+    Console.WriteLine("               противоречия с пинами и перекрытия приоритета в своих маршрутах;");
+    Console.WriteLine("               fix — автоматически поднять более специфичные правила выше общих");
     Console.WriteLine("  nz check <сайт> [--flaky] [--direct]");
     Console.WriteLine("               быстрая проверка одного сайта тем же BlockCheck, что окно;");
     Console.WriteLine("               --flaky (3× стабильность), --direct (мимо десинка, порты пробы)");

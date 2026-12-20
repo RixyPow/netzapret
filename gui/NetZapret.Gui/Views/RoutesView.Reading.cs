@@ -39,6 +39,7 @@ internal sealed record RoutesData(
     IReadOnlyList<string> Pins,
     IReadOnlyDictionary<string, IReadOnlyList<string>> PinZones,
     IReadOnlyList<RouteClash> Clashes,
+    RouteShadowReport ShadowReport,
     IReadOnlyDictionary<string, (IReadOnlyList<string> Zones, int AddressCount)> OwnListsInfo,
     IReadOnlyDictionary<string, IReadOnlyList<string>> ProgramListLines,
     IReadOnlyDictionary<string, BitmapSource?> ProgramIconsByKey,
@@ -430,9 +431,20 @@ public partial class RoutesView
             clashes = [];
         }
 
+        RouteShadowReport shadowReport;
+
+        try
+        {
+            shadowReport = RouteShadowing.Analyze(engine.RuleSet, userRules.Entries);
+        }
+        catch (Exception)
+        {
+            shadowReport = RouteShadowReport.Empty;
+        }
+
         var data = new RoutesData(
             settings, zapretRoot, userRules, preset, zones, providers, engine, problems,
-            services, pins, pinZones, clashes, ownListsInfo, programListLines, programIcons,
+            services, pins, pinZones, clashes, shadowReport, ownListsInfo, programListLines, programIcons,
             presetPath, CurrentStamp(presetPath), DateTime.UtcNow);
 
         WarmIcons(data);

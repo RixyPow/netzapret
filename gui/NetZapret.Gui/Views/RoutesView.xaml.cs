@@ -297,9 +297,51 @@ public sealed record RuleRow(
     /// <summary>Группа движка: переставлять имеет смысл только внутри неё.</summary>
     public int Tier { get; init; }
 
+    public MatchKind MatchKind { get; init; }
+
+    public RuleSource Source { get; init; } = RuleSource.Base;
+
+    public RoutingMode RawMode { get; init; } = RoutingMode.Direct;
+
+    public string? RawServer { get; init; }
+
+    public string? RawRecipe { get; init; }
+
+    public string? RawDns { get; init; }
+
+    /// <summary>Краткая подпись DNS для колонки «DNS» («—» по умолчанию).</summary>
+    public string Dns { get; init; } = "—";
+
+    /// <summary>Цвет подписи DNS (приглушённый для «—», акцентный для заданного).</summary>
+    public Brush? DnsColor { get; init; }
+
+    public bool IsDefaultRow { get; init; }
+
     public bool Movable => UserIndex >= 0;
 
     public Visibility GripShown => Movable ? Visibility.Visible : Visibility.Hidden;
+
+    /// <summary>Можно ли менять режим прямо в таблице (свои и базовые правила, кроме системных и default).</summary>
+    public bool CanEditMode => !IsDefaultRow && Source is RuleSource.User or RuleSource.Base;
+
+    /// <summary>Можно ли выбрать пул/сервер прямо в таблице.</summary>
+    public bool CanEditServer => CanEditMode && RawMode == RoutingMode.Proxy;
+
+    /// <summary>Можно ли выбрать точечный DNS прямо в таблице (домены и списки доменов).</summary>
+    public bool CanEditDns => CanEditMode && MatchKind is MatchKind.Domain or MatchKind.HostList;
+
+    /// <summary>Текст предупреждения о перекрытии приоритета или взаимном цикле; <c>null</c> — конфликта нет.</summary>
+    public string? ConflictReason { get; init; }
+
+    public bool HasConflict => !string.IsNullOrEmpty(ConflictReason);
+
+    public bool IsCycleConflict { get; init; }
+
+    public Visibility ConflictShown => HasConflict ? Visibility.Visible : Visibility.Collapsed;
+
+    public Brush? ConflictBrush { get; init; }
+
+    public string ValueTip => HasConflict ? $"{Value}\n\n{ConflictReason}" : Value;
 }
 
 /// <summary>Выбирает лёгкий шаблон карточки для одиночного маршрута и отдельные шаблоны для папок.</summary>
@@ -783,7 +825,7 @@ public partial class RoutesView : UserControl, IConfigRefreshable
                     : $"Часть списков не нашлась, и эти правила не действуют: {string.Join("; ", problems.Take(3))}";
             }
 
-            ShowOrder(engine);
+            ShowOrder(engine, data.ShadowReport);
 
             ShowShare(data);
             StartIcons(services);
@@ -977,15 +1019,88 @@ public partial class RoutesView : UserControl, IConfigRefreshable
     }
 
     /// <summary>Краткая подпись порядка вычисления — для окна «Настройки маршрутов».</summary>
-    private string _orderSummary = "process → domain → ip → default.";
+    private string _orderSummary = string.Empty;
 
     /// <summary>
     /// Обновляет сводку порядка вычисления правил; сама таблица открывается отдельным окном из «Настроек маршрутов».
     /// </summary>
-    private void ShowOrder(RuleEngine engine)
+    private RouteShadowReport _shadowReport = RouteShadowReport.Empty;
+
+    private IReadOnlyDictionary<string, int> _evaluationRanks = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+
+    private void ShowOrder(RuleEngine engine, RouteShadowReport? shadow = null)
     {
         var ruleSet = engine.RuleSet;
-        _orderSummary = $"{ruleSet.Rules.Count} правил · process → domain → ip → default.";
+        var report = shadow ?? RouteShadowReport.Empty;
+        _orderSummary = report.HasConflicts
+            ? $"Правил: {ruleSet.Rules.Count} · перекрытий: {report.Conflicts.Count}"
+            : $"Правил: {ruleSet.Rules.Count}";
+
+        var ranks = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        for (int i = 0; i < ruleSet.Rules.Count; i++)
+        {
+            var r = ruleSet.Rules[i];
+            var key = r.Match switch
+            {
+                MatchKind.Process => RouteKeys.Make(RouteKeys.Program, r.Value),
+                MatchKind.Domain => RouteKeys.Make(RouteKeys.Own, r.Value),
+                MatchKind.Ip => RouteKeys.Make(RouteKeys.Subnet, r.Value),
+                MatchKind.IpSet => RouteKeys.Make(RouteKeys.IpSet, r.Value),
+                MatchKind.HostList when OwnLists.IsOwn(r.Value) => RouteKeys.Make(RouteKeys.Own, r.Value),
+                MatchKind.HostList => RouteKeys.Make(RouteKeys.HostList, r.Value),
+                _ => null,
+            };
+
+            if (key is not null)
+                ranks.TryAdd(key, i);
+        }
+
+        _evaluationRanks = ranks;
+    }
+
+    private void OnOpenOrderFromBanner(object sender, RoutedEventArgs e)
+    {
+        new RouteOrderWindow(_engine, () =>
+        {
+            Reload();
+            this.Offer("Порядок правил изменён");
+        })
+        {
+            Owner = Window.GetWindow(this),
+        }.ShowDialog();
+    }
+
+    private void OnAutoFixShadowOrder(object sender, RoutedEventArgs e)
+    {
+        if (_engine is null)
+            return;
+
+        try
+        {
+            var file = UserRulesFile.Load();
+            var fix = RouteShadowing.FixOrder(file, _engine.RuleSet);
+
+            if (fix.MovedCount == 0)
+            {
+                Status.Text = fix.Cycles.Count > 0
+                    ? "Взаимный конфликт списков нельзя развести автоматически — откройте «Порядок…» и разделите пересекающиеся домены."
+                    : "Переставлять нечего: оставшиеся перекрытия — межслойные или дубли доменов.";
+                return;
+            }
+
+            file.Save();
+            Reload();
+
+            var tail = fix.RemainingConflicts.Count > 0
+                ? $" Осталось нерешаемых перестановкой: {fix.RemainingConflicts.Count}."
+                : string.Empty;
+            Status.Text = $"Автопочинка: переставлено правил {fix.MovedCount}.{tail} Применится при следующем запуске движков.";
+            this.Offer("Порядок правил исправлен");
+        }
+        catch (Exception ex)
+        {
+            Status.Text = "Автопочинка не удалась: " + ex.GetBaseException().Message;
+        }
     }
 
     /// <summary>
@@ -1817,7 +1932,7 @@ public partial class RoutesView : UserControl, IConfigRefreshable
 
     /// <summary>Раскладывает так, как выбрано в настройках маршрутов.</summary>
     private IReadOnlyList<ServiceRow> InChosenOrder(IEnumerable<ServiceRow> rows) =>
-        RouteOrder.Apply(rows, _order);
+        RouteOrder.Apply(rows, _order, _evaluationRanks);
 
     private bool AreAllFoldersExpanded()
     {
@@ -2516,7 +2631,15 @@ public partial class RoutesView : UserControl, IConfigRefreshable
         switch (window.ResultKind)
         {
             case RouteAddKind.Sites when window.SitePlan is { Count: > 0 } plan:
-                ApplySiteList(plan, window.SiteMode, window.SiteFolder, window.SiteRecipe);
+                ApplySiteList(
+                    plan,
+                    window.SiteMode,
+                    window.SiteFolder,
+                    window.SiteRecipe,
+                    window.SitePrepend,
+                    window.SiteAsHostList,
+                    window.SiteListName,
+                    window.SiteDns);
                 break;
 
             case RouteAddKind.Programs when window.SelectedPrograms.Count > 0:
@@ -2829,7 +2952,7 @@ public partial class RoutesView : UserControl, IConfigRefreshable
     {
         try
         {
-            if (UserRulesFile.AddOwnDomain(text) is not { } value)
+            if (UserRulesFile.AddOwnDomain(text, prepend: true) is not { } value)
             {
                 Status.Text = "Это не похоже на имя сайта. Нужно что-то вроде example.com.";
                 return false;
@@ -2867,7 +2990,7 @@ public partial class RoutesView : UserControl, IConfigRefreshable
         try
         {
             var file = UserRulesFile.Load();
-            file.Set(MatchKind.Ip, subnet, RoutingMode.Direct, recipe: null);
+            file.Set(MatchKind.Ip, subnet, RoutingMode.Direct, recipe: null, prepend: true);
             file.Save();
             PlaceAdded(RouteKeys.Make(RouteKeys.Subnet, subnet));
             EnsureDirectVisible();

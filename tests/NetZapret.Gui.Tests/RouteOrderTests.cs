@@ -108,6 +108,26 @@ public sealed class RouteOrderTests
     }
 
     [Fact]
+    public void By_evaluation_orders_by_engine_rank_with_alphabetical_tiebreak()
+    {
+        var a = new ServiceRow("Альфа", [Part(0) with { Key = "own|*.alpha.example" }]);
+        var b = new ServiceRow("Бета", [Part(2) with { Key = "own|*.beta.example" }]);
+        var c = new ServiceRow("Гамма", [Part(1) with { Key = "own|*.gamma.example" }]);
+        var d = new ServiceRow("Дельта", [Part(0) with { Key = "own|*.delta.example" }]);
+
+        var ranks = new Dictionary<string, int>(StringComparer.Ordinal)
+        {
+            ["own|*.gamma.example"] = 0,
+            ["own|*.alpha.example"] = 5,
+            ["own|*.beta.example"] = 2,
+        };
+
+        var ordered = RouteOrder.Apply([a, b, c, d], RouteOrderBy.Evaluation, ranks);
+
+        Assert.Equal(["Гамма", "Бета", "Альфа", "Дельта"], ordered.Select(r => r.Name));
+    }
+
+    [Fact]
     public void The_dropdown_and_the_enum_agree()
     {
         // Выбор берётся по номеру пункта списка, и разойдись они —
@@ -115,5 +135,6 @@ public sealed class RouteOrderTests
         Assert.Equal(0, (int)RouteOrderBy.Catalog);
         Assert.Equal(1, (int)RouteOrderBy.Name);
         Assert.Equal(2, (int)RouteOrderBy.Method);
+        Assert.Equal(3, (int)RouteOrderBy.Evaluation);
     }
 }

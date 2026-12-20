@@ -26,7 +26,7 @@ public partial class RoutesView
     private const int ListedInQuestion = 6;
 
     /// <summary>Краткая подпись про сохранение файла маршрутов — для окна «Настройки маршрутов».</summary>
-    private string _saveSummary = "rules.user.yaml — без ссылок подписок и ключей.";
+    private string _saveSummary = string.Empty;
 
     /// <remarks>Правила, пины и противоречия прочитаны в фоне (<see cref="RoutesData"/>).</remarks>
     private void ShowShare(RoutesData data)
@@ -36,27 +36,45 @@ public partial class RoutesView
             var rules = data.Rules.Entries;
             var pins = data.Pins;
 
-            var summary = $"Своих маршрутов: {rules.Count}";
+            var parts = new List<string> { $"Своих маршрутов: {rules.Count}" };
 
             if (RulesShare.OnOwnLists(rules) is > 0 and var own)
-                summary += $" (своих списков: {own} — их домены в файл не входят)";
+                parts.Add($"своих списков: {own}");
 
             if (pins.Count > 0)
-                summary += $". Пины ({pins.Count}) остаются на этой машине.";
-            else
-                summary += ".";
+                parts.Add($"пинов: {pins.Count}");
 
-            _saveSummary = summary;
+            _saveSummary = string.Join(" · ", parts);
 
             var clashes = data.Clashes;
 
             Clashes.ItemsSource = clashes;
             ClashesBox.Visibility = clashes.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+
+            _shadowReport = data.ShadowReport;
+            if (_shadowReport.HasConflicts)
+            {
+                var summaryParts = new List<string> { $"Перекрытий порядка правил: {_shadowReport.Conflicts.Count}" };
+                if (_shadowReport.AutoFixableCount > 0)
+                    summaryParts.Add($"автопочинка исправит {_shadowReport.AutoFixableCount}");
+                if (_shadowReport.Cycles.Count > 0)
+                    summaryParts.Add($"взаимных циклов списков: {_shadowReport.Cycles.Count}");
+
+                var first = _shadowReport.Conflicts[0];
+                ShadowSummaryText.Text = string.Join(" · ", summaryParts) + $". Например: {first.Reason}";
+                AutoFixShadowButton.Visibility = _shadowReport.CanAutoFix ? Visibility.Visible : Visibility.Collapsed;
+                ShadowBar.Visibility = Visibility.Visible;
+            }
+            else
+            {
+                ShadowBar.Visibility = Visibility.Collapsed;
+            }
         }
         catch (Exception ex)
         {
             _saveSummary = "Маршруты не прочитались: " + ex.GetBaseException().Message;
             ClashesBox.Visibility = Visibility.Collapsed;
+            ShadowBar.Visibility = Visibility.Collapsed;
         }
     }
 

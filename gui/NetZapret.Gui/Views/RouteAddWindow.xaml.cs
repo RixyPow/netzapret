@@ -128,6 +128,8 @@ public partial class RouteAddWindow : Window
 
     private readonly List<ProgramPickRow> _visibleProgramRows = [];
     private string? _siteRecipe;
+    private string? _siteDns;
+    private string? _sourceFileName;
     private CancellationTokenSource? _sitePicking;
     private RoutingMode? _siteFixActionMode;
     private string? _progUdpRecipe;
@@ -140,6 +142,10 @@ public partial class RouteAddWindow : Window
     public RoutingMode SiteMode { get; private set; } = RoutingMode.Direct;
     public string? SiteFolder { get; private set; }
     public string? SiteRecipe { get; private set; }
+    public string? SiteDns { get; private set; }
+    public bool SitePrepend { get; private set; } = true;
+    public bool SiteAsHostList { get; private set; }
+    public string? SiteListName { get; private set; }
 
     public IReadOnlyList<DiscoveredProgram> SelectedPrograms { get; private set; } = [];
     public RoutingMode ProgramMode { get; private set; } = RoutingMode.Desync;
@@ -303,6 +309,48 @@ public partial class RouteAddWindow : Window
             ? null
             : RecipeCatalog.Find(_siteRecipe)?.Title ?? _siteRecipe;
         SiteRecipeButton.Content = title is not null ? title : "По пресету";
+    }
+
+    private void UpdateSiteDnsLabel()
+    {
+        var norm = DnsProfiles.NormalizeId(_siteDns);
+        if (norm is null)
+        {
+            SiteDnsButton.Content = "DNS: по умолчанию";
+            return;
+        }
+
+        var shortLabel = norm switch
+        {
+            DnsProfiles.Direct => "прямой",
+            DnsProfiles.Tunnel => "туннель",
+            DnsProfiles.Router => "роутер",
+            _ => DnsProfiles.TryParseCustom(norm, out var addr, out var viaTunnel)
+                ? (DnsSurvey.All.FirstOrDefault(p => string.Equals(p.TlsAddress, addr, StringComparison.OrdinalIgnoreCase))?.Name ?? addr)
+                    + (viaTunnel ? " (VPN)" : string.Empty)
+                : norm,
+        };
+        SiteDnsButton.Content = "DNS: " + shortLabel;
+    }
+
+    private void OnPickSiteDns(object sender, RoutedEventArgs e)
+    {
+        var subject = ListNameBox.Text.Trim();
+        if (subject.Length == 0)
+            subject = "нового маршрута";
+
+        var menu = RouteOrderWindow.BuildDnsContextMenu(
+            this,
+            SiteDnsButton,
+            subject,
+            _siteDns,
+            nextDns =>
+            {
+                _siteDns = nextDns;
+                UpdateSiteDnsLabel();
+                ShowSitePlan();
+            });
+        menu.IsOpen = true;
     }
 
     private void OnPickSiteRecipe(object sender, RoutedEventArgs e)
@@ -566,10 +614,48 @@ public partial class RouteAddWindow : Window
         var mode = ChosenSiteMode;
         bool desync = mode == RoutingMode.Desync;
         var probe = FirstSiteProbeHost(plan);
+        bool multi = plan.Count >= 2;
+        bool asHostList = multi && SeparateRulesCheck.IsChecked != true;
 
         SiteDesyncRow.Visibility = desync ? Visibility.Visible : Visibility.Collapsed;
         if (!desync)
             SetSiteFixVisible(false);
+
+        HostListPanel.Visibility = multi ? Visibility.Visible : Visibility.Collapsed;
+        ListNameBox.IsEnabled = asHostList;
+
+        // DNS применяется только когда есть хотя бы один домен (голым IP-правилам DNS не нужен).
+        bool canDns = plan.Sites.Count > 0 || plan.Count == 0;
+        SiteDnsButton.IsEnabled = canDns;
+        if (!canDns && _siteDns is not null)
+        {
+            _siteDns = null;
+            UpdateSiteDnsLabel();
+        }
+
+        string? resolvedListName = null;
+        bool listNameInvalid = false;
+        bool listAlreadyExists = false;
+
+        if (asHostList)
+        {
+            var suggested = RouteListInput.SuggestListName(plan, FolderBox.Text.Trim(), _sourceFileName);
+            Hint.SetText(ListNameBox, $"авто: {suggested} ({OwnLists.PathFor(suggested)})");
+
+            var manual = ListNameBox.Text.Trim();
+            if (manual.Length == 0)
+            {
+                resolvedListName = suggested;
+            }
+            else
+            {
+                resolvedListName = OwnLists.Normalize(manual);
+                listNameInvalid = resolvedListName is null;
+            }
+
+            if (resolvedListName is not null)
+                listAlreadyExists = OwnLists.Exists(resolvedListName);
+        }
 
         SiteAutoPickButton.IsEnabled = _sitePicking is not null || probe is not null;
         SiteAutoPickButton.ToolTip = probe is null
@@ -580,13 +666,31 @@ public partial class RouteAddWindow : Window
 
         var lines = new List<string>();
 
-        lines.Add(plan.Count == 0
-            ? "Впишите сайт (example.com), адрес, подсеть или список по строкам."
-            : $"Добавится: {plan.Count}"
-                + (plan.Overrides.Count > 0
-                    ? $" — из них {plan.Overrides.Count} сейчас идут другим путём по маршруту сервиса, своё правило его перекроет ({Some(plan.Overrides)})"
-                    : string.Empty)
-                + ".");
+        if (listNameInvalid)
+        {
+            lines.Add("Название списка — буквы, цифры, точка, дефис или подчёркивание (до 64 знаков).");
+        }
+        else if (plan.Count > 0)
+        {
+            if (asHostList && resolvedListName is not null)
+            {
+                var path = OwnLists.PathFor(resolvedListName);
+                lines.Add(listAlreadyExists
+                    ? $"Список «{resolvedListName}» ({path}) уже есть — допишутся новые записи ({plan.Count}), маршрут обновится."
+                    : $"Создастся единый список «{resolvedListName}» ({path}, записей: {plan.Count}).");
+
+                if (plan.Overrides.Count > 0)
+                    lines.Add($"Из них {plan.Overrides.Count} сейчас идут другим путём по маршруту сервиса — список их перекроет ({Some(plan.Overrides)}).");
+            }
+            else
+            {
+                lines.Add($"Добавится: {plan.Count}"
+                    + (plan.Overrides.Count > 0
+                        ? $" — из них {plan.Overrides.Count} сейчас идут другим путём по маршруту сервиса, своё правило его перекроет ({Some(plan.Overrides)})"
+                        : string.Empty)
+                    + ".");
+            }
+        }
 
         if (plan.AlreadyOwn.Count > 0)
             lines.Add($"Уже есть своим правилом, путь меняется в его строке: {Some(plan.AlreadyOwn)}.");
@@ -600,23 +704,21 @@ public partial class RouteAddWindow : Window
         if (plan.NotNames.Count > 0)
             lines.Add($"Не похоже на сайт или адрес: {Some(plan.NotNames)}.");
 
-        if (desync && plan.Count > 0)
+        if (desync && plan.Count > 0 && !string.IsNullOrWhiteSpace(_siteRecipe))
         {
-            if (!string.IsNullOrWhiteSpace(_siteRecipe))
-            {
-                var title = RecipeCatalog.Find(_siteRecipe)?.Title ?? _siteRecipe;
-                lines.Add($"Рецепт десинка: «{title}»"
-                    + (plan.Subnets.Count > 0 ? " (для сайтов; адреса и подсети идут без рецепта)." : "."));
-            }
-            else
-            {
-                lines.Add("Десинк без рецепта действует по спискам пресета. Рецепт можно выбрать выше или подобрать автоподбором.");
-            }
+            var title = RecipeCatalog.Find(_siteRecipe)?.Title ?? _siteRecipe;
+            lines.Add($"Рецепт десинка: «{title}»"
+                + (plan.Subnets.Count > 0 ? " (для сайтов; адреса и подсети идут без рецепта)." : "."));
         }
 
         SiteSummary.Text = string.Join("\n", lines);
-        Confirm.Content = plan.Count > 0 ? $"Добавить {plan.Count}" : "Добавить";
-        Confirm.IsEnabled = plan.Count > 0 && _sitePicking is null;
+        SiteSummary.Visibility = lines.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+        Confirm.Content = plan.Count == 0
+            ? "Добавить"
+            : asHostList
+                ? (listAlreadyExists ? "Дописать в список" : "Создать список")
+                : $"Добавить {plan.Count}";
+        Confirm.IsEnabled = plan.Count > 0 && !listNameInvalid && _sitePicking is null;
     }
 
     // ==================== Вкладка 2: Программы ====================
@@ -936,7 +1038,7 @@ public partial class RouteAddWindow : Window
         }
         else
         {
-            ProgramStatus.Text = $"Показано: {_visibleProgramRows.Count}. Отметьте одну или несколько программ — правило запишется по имени файла (.exe).";
+            ProgramStatus.Text = $"Показано: {_visibleProgramRows.Count}";
         }
 
         StartProgramIcons(_visibleProgramRows.ToList());
@@ -993,7 +1095,8 @@ public partial class RouteAddWindow : Window
 
         if (count == 0)
         {
-            ProgramSummary.Text = "Отметьте галочками нужные программы, выберите .exe или перетащите файл в окно.";
+            ProgramSummary.Text = string.Empty;
+            ProgramSummary.Visibility = Visibility.Collapsed;
             Confirm.Content = "Добавить";
             Confirm.IsEnabled = false;
             return;
@@ -1006,6 +1109,7 @@ public partial class RouteAddWindow : Window
             : string.Empty;
 
         ProgramSummary.Text = $"Выбрано {Ru.Count(count, "программа", "программы", "программ")} → {pathWord}{udpNote}: {Some(names)}.";
+        ProgramSummary.Visibility = Visibility.Visible;
         Confirm.Content = $"Добавить {count}";
         Confirm.IsEnabled = true;
     }
@@ -1097,6 +1201,7 @@ public partial class RouteAddWindow : Window
                 }
 
                 var content = File.ReadAllText(path);
+                _sourceFileName = Path.GetFileNameWithoutExtension(path);
                 ListBox.Text = content;
                 TabSite.IsChecked = true;
                 ShowSitePlan();
@@ -1296,11 +1401,32 @@ public partial class RouteAddWindow : Window
                 if (plan.Count == 0)
                     return;
 
+                bool asHostList = plan.Count >= 2 && SeparateRulesCheck.IsChecked != true;
+                string? listName = null;
+
+                if (asHostList)
+                {
+                    var manual = ListNameBox.Text.Trim();
+                    listName = manual.Length > 0
+                        ? OwnLists.Normalize(manual)
+                        : RouteListInput.SuggestListName(plan, folder.Length == 0 ? null : folder, _sourceFileName);
+
+                    if (listName is null)
+                    {
+                        SiteSummary.Text = "Название списка — буквы, цифры, точка, дефис или подчёркивание (до 64 знаков).";
+                        return;
+                    }
+                }
+
                 ResultKind = RouteAddKind.Sites;
                 SitePlan = plan;
                 SiteMode = ChosenSiteMode;
                 SiteFolder = folder.Length == 0 ? null : folder;
                 SiteRecipe = SiteMode == RoutingMode.Desync ? _siteRecipe : null;
+                SiteDns = plan.Sites.Count > 0 ? _siteDns : null;
+                SitePrepend = SitePosTop.IsChecked == true;
+                SiteAsHostList = asHostList;
+                SiteListName = listName;
                 DialogResult = true;
                 return;
             }

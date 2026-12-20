@@ -47,7 +47,7 @@
                 </StackPanel>
             </StackPanel>
 
-            <ToggleButton Grid.Column="1" x:Name="ToSite" Style="{StaticResource Switch}" IsChecked="True"
+            <ToggleButton Grid.Column="1" x:Name="ToSite" Style="{StaticResource Switch}" IsChecked="False"
                           VerticalAlignment="Center" Click="OnChanged" />
         </Grid>
 

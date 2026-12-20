@@ -18,24 +18,28 @@ public sealed class RouteListWindowTests
         {
             var window = new RouteListWindow("7tv.app\ncdn.7tv.app\n7tv.io\nkws2.pclead.co.uk", engine: null, [], folder: "Twitch", reserved: []);
 
-            Assert.Equal("Добавить 2", ((Button)window.FindName("Confirm")).Content);
+            // «Сводить к сайту» выключено по умолчанию — поддомен cdn.7tv.app остаётся отдельным именем.
+            Assert.False(((ToggleButton)window.FindName("ToSite")).IsChecked);
+            Assert.Equal("Добавить 3", ((Button)window.FindName("Confirm")).Content);
             Assert.Equal("Twitch", ((TextBox)window.FindName("FolderBox")).Text);
             Assert.Contains("прокси Telegram", ((TextBlock)window.FindName("Summary")).Text);
         });
     }
 
     [Fact]
-    public void Turning_off_the_reduction_counts_exact_names()
+    public void Turning_on_the_reduction_collapses_subdomains_to_site()
     {
         Sta.Run(() =>
         {
             var window = new RouteListWindow("7tv.app\ncdn.7tv.app", engine: null, [], folder: null, reserved: []);
             var toSite = (ToggleButton)window.FindName("ToSite");
 
-            toSite.IsChecked = false;
+            Assert.Equal("Добавить 2", ((Button)window.FindName("Confirm")).Content);
+
+            toSite.IsChecked = true;
             toSite.RaiseEvent(new System.Windows.RoutedEventArgs(ButtonBase.ClickEvent));
 
-            Assert.Equal("Добавить 2", ((Button)window.FindName("Confirm")).Content);
+            Assert.Equal("Добавить 1", ((Button)window.FindName("Confirm")).Content);
         });
     }
 

@@ -121,6 +121,51 @@ public static class OwnLists
         return value;
     }
 
+    /// <summary>
+    /// Дописывает новые записи в существующий свой список (без дублей, сохраняя
+    /// прежние строки и комментарии), либо заводит новый, если файла ещё нет.
+    /// </summary>
+    /// <returns>Путь правила, сколько новых записей добавлено и существовал ли файл раньше.</returns>
+    public static (string Path, int Added, bool Existed) AppendOrCreate(
+        string name,
+        IEnumerable<string> entries,
+        string? root = null)
+    {
+        var value = PathFor(name);
+        if (!TryFull(value, root, out var full))
+            throw new ArgumentException($"Недопустимое название списка «{name}».", nameof(name));
+
+        var incoming = entries
+            .Select(e => e.Trim().TrimStart('*', '.'))
+            .Where(e => e.Length > 0)
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToList();
+
+        if (!File.Exists(full))
+        {
+            Create(name, incoming, root);
+            return (value, incoming.Count, false);
+        }
+
+        var existing = new HashSet<string>(Names(value, root), StringComparer.OrdinalIgnoreCase);
+        var toAdd = incoming.Where(e => !existing.Contains(e)).ToList();
+
+        if (toAdd.Count == 0)
+            return (value, 0, true);
+
+        var current = File.ReadAllText(full);
+        var body = new StringBuilder(current);
+
+        if (body.Length > 0 && body[^1] != '\n')
+            body.Append("\r\n");
+
+        foreach (var entry in toAdd)
+            body.Append(entry).Append("\r\n");
+
+        AtomicFile.WriteAllText(full, body.ToString());
+        return (value, toAdd.Count, true);
+    }
+
     /// <summary>Шапка своего списка — одна и у заведённого здесь, и у привезённого пакетом (<see cref="RouteBundles"/>).</summary>
     internal static string Header(string name) =>
         $"# Свой список: {name}.\r\n"

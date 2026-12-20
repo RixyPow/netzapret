@@ -827,6 +827,9 @@ public sealed record ModSetRuleRequest
     /// <summary>Значение более широкого правила того же типа, перед которым встать.</summary>
     public string? Before { get; init; }
 
+    /// <summary>Позиция нового правила в <c>rules.user.yaml</c>: <c>top</c> (по умолчанию) или <c>bottom</c> (не действует при заданном <see cref="Before"/> и при обновлении уже существующего правила).</summary>
+    public string? Position { get; init; }
+
     /// <summary>Особый маршрут: <c>service-pin</c>, <c>relay-pin</c>, <c>tg-proxy</c> (необязательно).</summary>
     public string? Special { get; init; }
 
@@ -1939,6 +1942,42 @@ public interface IModAutomation
         IReadOnlyList<string>? removeAddresses = null,
         string? domainsDns = null) =>
         UpdateProgramRoute(programExe, autoFill, domainsMode, addressesMode, domainsRecipe, server, addDomains, removeDomains, addAddresses, removeAddresses);
+
+    // --- Порядок вычисления, перекрытия приоритета и позиция вставки (1.13+) ---
+
+    /// <summary>Проверяет противоречия маршрутов с пинами и перекрытия приоритета (shadowing) в порядке вычисления правил.</summary>
+    ModRouteConflictsResult CheckRouteConflicts() =>
+        throw new NotSupportedException("Не поддерживается этой версией хоста.");
+
+    /// <summary>Автоматически перестраивает порядок пользовательских правил (топологическая сортировка) для снятия перекрытий, защищаясь от взаимных циклов между списками.</summary>
+    ModFixRouteOrderResult FixRouteOrder() =>
+        new(false, 0, [], [], "Не поддерживается этой версией хоста.");
+
+    /// <summary>Создаёт или обновляет собственный список и опционально назначает ему маршрут с точечным DNS и позицией (<c>top</c> / <c>bottom</c>).</summary>
+    ModActionResult SaveOwnListWithPosition(
+        string name,
+        IReadOnlyList<string> entries,
+        bool replace = false,
+        string? mode = null,
+        string? recipe = null,
+        string? server = null,
+        string? dns = null,
+        string? position = null) =>
+        SaveOwnListWithDns(name, entries, replace, mode, recipe, server, dns);
+
+    /// <summary>Создаёт маршрут по программе с опциональными режимами, начальными записями, точечным DNS и позицией (<c>top</c> / <c>bottom</c>).</summary>
+    ModActionResult AddProgramRouteWithPosition(
+        string programExe,
+        bool autoFill = true,
+        string? domainsMode = null,
+        string? addressesMode = null,
+        string? domainsRecipe = null,
+        string? server = null,
+        IReadOnlyList<string>? initialDomains = null,
+        IReadOnlyList<string>? initialAddresses = null,
+        string? domainsDns = null,
+        string? position = null) =>
+        AddProgramRouteWithDns(programExe, autoFill, domainsMode, addressesMode, domainsRecipe, server, initialDomains, initialAddresses, domainsDns);
 }
 
 // =============================================================================
@@ -2304,3 +2343,41 @@ public sealed record ModDnsLeakGuardProbeInfo(
     bool Tested,
     bool AllBlocked,
     IReadOnlyList<string> Details);
+
+/// <summary>Противоречие между правилом маршрута и пином в системном hosts.</summary>
+public sealed record ModRoutePinClashInfo(
+    string Name,
+    string Outcome);
+
+/// <summary>Перекрытие приоритета (shadowing) или взаимный цикл между двумя правилами в порядке вычисления.</summary>
+public sealed record ModRouteShadowConflictInfo(
+    string Kind,
+    int BlockedOrdinal,
+    string BlockedMatch,
+    string BlockedValue,
+    string BlockedPattern,
+    int ShadowingOrdinal,
+    string ShadowingMatch,
+    string ShadowingValue,
+    string ShadowingPattern,
+    bool SameTier,
+    bool CanAutoFix,
+    string Reason);
+
+/// <summary>Результат проверки конфликтов порядка вычисления маршрутов и противоречий с пинами.</summary>
+public sealed record ModRouteConflictsResult(
+    int UserRuleCount,
+    int PinCount,
+    IReadOnlyList<ModRoutePinClashInfo> PinClashes,
+    IReadOnlyList<ModRouteShadowConflictInfo> ShadowConflicts,
+    IReadOnlyList<ModRouteShadowConflictInfo> MutualCycles,
+    bool HasAutoFixable);
+
+/// <summary>Результат автоматической перестановки правил для снятия перекрытий приоритета.</summary>
+public sealed record ModFixRouteOrderResult(
+    bool Ok,
+    int MovedCount,
+    IReadOnlyList<ModRouteShadowConflictInfo> RemainingConflicts,
+    IReadOnlyList<ModRouteShadowConflictInfo> MutualCycles,
+    string Message,
+    bool NeedsRestart = false);

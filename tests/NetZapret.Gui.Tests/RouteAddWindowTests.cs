@@ -51,9 +51,24 @@ public sealed class RouteAddWindowTests
                 folder: "Работа");
 
             var confirm = (Button)window.FindName("Confirm");
+            var hostListPanel = (UIElement)window.FindName("HostListPanel");
+            var separate = (ToggleButton)window.FindName("SeparateRulesCheck");
+            var toSite = (ToggleButton)window.FindName("ToSite");
+            var posTop = (RadioButton)window.FindName("SitePosTop");
+
+            // По умолчанию: «Сводить к сайту» выкл., позиция «В начало», 2+ записи → единый hostlist.
+            Assert.False(toSite.IsChecked);
+            Assert.True(posTop.IsChecked);
+            Assert.Equal(Visibility.Visible, hostListPanel.Visibility);
+            Assert.False(separate.IsChecked);
             Assert.True(confirm.IsEnabled);
-            Assert.Equal("Добавить 2", confirm.Content);
+            Assert.Equal("Создать список", confirm.Content);
             Assert.Equal("Работа", ((TextBox)window.FindName("FolderBox")).Text);
+
+            // Переключение «Отдельными правилами» возвращает прежний счётчик правил.
+            separate.IsChecked = true;
+            separate.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+            Assert.Equal("Добавить 2", confirm.Content);
 
             window.Close();
         });
@@ -156,7 +171,8 @@ public sealed class RouteAddWindowTests
 
                 Assert.Equal(Visibility.Visible, ((UIElement)window.FindName("SitePanel")).Visibility);
                 Assert.Contains("one.example.org", ((TextBox)window.FindName("ListBox")).Text);
-                Assert.Equal("Добавить 2", ((Button)window.FindName("Confirm")).Content);
+                Assert.Equal(Visibility.Visible, ((UIElement)window.FindName("HostListPanel")).Visibility);
+                Assert.Equal("Создать список", ((Button)window.FindName("Confirm")).Content);
 
                 window.Close();
             });
@@ -686,5 +702,118 @@ public sealed class RouteAddWindowTests
             Assert.Equal(Visibility.Visible, updatedDns.RevealShown);
             Assert.Equal(2, updatedDns.FixLines.Count);
         });
+    }
+
+    [Fact]
+    public void RouteAddWindow_hides_hostlist_options_for_single_domain_and_validates_manual_list_name()
+    {
+        Sta.Run(() =>
+        {
+            var window = new RouteAddWindow(RouteAddTab.Site, initialText: "bm1.osu.ppy.sh");
+            var hostListPanel = (UIElement)window.FindName("HostListPanel");
+            var confirm = (Button)window.FindName("Confirm");
+            var listBox = (TextBox)window.FindName("ListBox");
+            var listNameBox = (TextBox)window.FindName("ListNameBox");
+
+            // Один домен — быстрое одиночное правило без панели списка.
+            Assert.Equal(Visibility.Collapsed, hostListPanel.Visibility);
+            Assert.Equal("Добавить 1", confirm.Content);
+
+            // Добавляем второй домен — включается режим hostlist.
+            listBox.Text = "bm1.osu.ppy.sh\nosu.ppy.sh";
+            Assert.Equal(Visibility.Visible, hostListPanel.Visibility);
+            Assert.Equal("Создать список", confirm.Content);
+
+            // Невалидное имя файла списка (слэш / путь) блокирует кнопку подтверждения.
+            listNameBox.Text = "../evil";
+            Assert.False(confirm.IsEnabled);
+
+            listNameBox.Text = "osu-maps";
+            Assert.True(confirm.IsEnabled);
+
+            window.Close();
+        });
+    }
+
+    [Fact]
+    public void RouteOrderWindow_edits_mode_and_dns_and_autofixes_shadowing_conflicts()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), $"nz-order-ui-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(dir);
+        try
+        {
+            var rulesPath = Path.Combine(dir, "rules.user.yaml");
+            var settingsPath = Path.Combine(dir, "netzapret.json");
+
+            var userFile = UserRulesFile.Load(rulesPath);
+            userFile.Set(MatchKind.Domain, "*.osu.ppy.sh", RoutingMode.Proxy);
+            userFile.Set(MatchKind.Domain, "*.bm1.osu.ppy.sh", RoutingMode.Direct);
+            userFile.Save();
+
+            static RuleEngine BuildEngine(AppSettings _, UserRulesFile f) =>
+                new(new RuleSet
+                {
+                    DefaultMode = RoutingMode.Direct,
+                    Rules = f.Entries.Select((e, i) => new RoutingRule
+                    {
+                        Match = e.Match,
+                        Value = e.Value,
+                        Mode = e.Mode,
+                        Dns = e.Dns,
+                        Server = e.Server,
+                        Recipe = e.Recipe,
+                        Ordinal = i,
+                        Source = RuleSource.User,
+                    }).ToList(),
+                });
+
+            Sta.Run(() =>
+            {
+                int callbacks = 0;
+                var window = new RouteOrderWindow(
+                    initialEngine: null,
+                    onReordered: () => callbacks++,
+                    rulesPath: rulesPath,
+                    settingsPath: settingsPath,
+                    reloadEngine: BuildEngine);
+
+                var banner = (UIElement)window.FindName("ConflictBanner");
+                var autoFixBtn = (Button)window.FindName("AutoFixButton");
+                var orderList = (ItemsControl)window.FindName("Order");
+
+                Assert.True(window.ShadowReport.HasConflicts);
+                Assert.Equal(Visibility.Visible, banner.Visibility);
+                Assert.Equal(Visibility.Visible, autoFixBtn.Visibility);
+
+                // Нажимаем «Автопочинка» — поддомен поднимается выше родителя, баннер исчезает.
+                autoFixBtn.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+                Assert.False(window.ShadowReport.HasConflicts);
+                Assert.Equal(Visibility.Collapsed, banner.Visibility);
+                Assert.True(callbacks >= 1);
+
+                var afterFix = UserRulesFile.Load(rulesPath);
+                Assert.Equal("*.bm1.osu.ppy.sh", afterFix.Entries[0].Value);
+                Assert.Equal("*.osu.ppy.sh", afterFix.Entries[1].Value);
+
+                // Интерактивная смена DNS и режима в строке сохраняется на диск.
+                var firstRow = Assert.IsType<RuleRow>(orderList.Items[0]);
+                window.ApplyDnsChange(firstRow, DnsProfiles.Direct);
+                var afterDns = UserRulesFile.Load(rulesPath);
+                Assert.Equal(DnsProfiles.Direct, afterDns.Entries[0].Dns);
+
+                var updatedFirstRow = Assert.IsType<RuleRow>(orderList.Items[0]);
+                window.ApplyModeChange(updatedFirstRow, RoutingMode.Desync);
+                var afterMode = UserRulesFile.Load(rulesPath);
+                Assert.Equal(RoutingMode.Desync, afterMode.Entries[0].Mode);
+                // Смена режима сохраняет точечный DNS правила.
+                Assert.Equal(DnsProfiles.Direct, afterMode.Entries[0].Dns);
+
+                window.Close();
+            });
+        }
+        finally
+        {
+            Directory.Delete(dir, recursive: true);
+        }
     }
 }

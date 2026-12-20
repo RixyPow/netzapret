@@ -34,7 +34,11 @@ public sealed class McpModTests
         public (string Description, string? Contact, string? ArchivePath)? LastSentReport { get; private set; }
         public (string ServiceOrList, string? PartName, string Mode, string? Dns)? LastServiceRouteWithDns { get; private set; }
         public (string Name, string? Mode, string? Dns)? LastOwnListWithDns { get; private set; }
+        public (string Name, string? Mode, string? Dns, string? Position)? LastOwnListWithPosition { get; private set; }
         public (string Program, string? DomainsMode, string? DomainsDns)? LastProgramWithDns { get; private set; }
+        public (string Program, string? DomainsMode, string? DomainsDns, string? Position)? LastProgramWithPosition { get; private set; }
+        public bool RouteConflictsChecked { get; private set; }
+        public bool RouteOrderFixed { get; private set; }
         public (bool Survey, bool Router, IReadOnlyList<string>? TestHosts, bool TestUpstreams, bool TestLeakGuard)? LastDnsCheckExtended { get; private set; }
         public bool DnsInspected { get; private set; }
         public bool TunnelSettingsRead { get; private set; }
@@ -430,6 +434,31 @@ public sealed class McpModTests
             LastProgramWithDns = (programExe, domainsMode, domainsDns);
             return new(true, $"updated {programExe} (dns={domainsDns})", true);
         }
+
+        public ModActionResult SaveOwnListWithPosition(string name, IReadOnlyList<string> entries, bool replace = false, string? mode = null, string? recipe = null, string? server = null, string? dns = null, string? position = null)
+        {
+            LastOwnListWithPosition = (name, mode, dns, position);
+            return new(true, $"own list saved (dns={dns}, position={position})", true);
+        }
+
+        public ModActionResult AddProgramRouteWithPosition(string programExe, bool autoFill = true, string? domainsMode = null, string? addressesMode = null, string? domainsRecipe = null, string? server = null, IReadOnlyList<string>? initialDomains = null, IReadOnlyList<string>? initialAddresses = null, string? domainsDns = null, string? position = null)
+        {
+            LastProgramWithPosition = (programExe, domainsMode, domainsDns, position);
+            return new(true, $"added {programExe} (position={position})", true);
+        }
+
+        public ModRouteConflictsResult CheckRouteConflicts()
+        {
+            RouteConflictsChecked = true;
+            var sample = new ModRouteShadowConflictInfo("Subdomain", 2, "domain", "*.bm1.osu.ppy.sh", "bm1.osu.ppy.sh", 1, "domain", "*.osu.ppy.sh", "osu.ppy.sh", true, true, "Перекрывается правилом #1");
+            return new(2, 0, [], [sample], [], true);
+        }
+
+        public ModFixRouteOrderResult FixRouteOrder()
+        {
+            RouteOrderFixed = true;
+            return new(true, 1, [], [], "Переставлено правил: 1.", NeedsRestart: true);
+        }
     }
 
     [Fact]
@@ -460,8 +489,10 @@ public sealed class McpModTests
             .Select(t => t!["name"]!.GetValue<string>())
             .ToHashSet();
 
-        Assert.Equal(60, tools.Count);
+        Assert.Equal(62, tools.Count);
         Assert.Contains("get_status", tools);
+        Assert.Contains("check_route_conflicts", tools);
+        Assert.Contains("fix_route_order", tools);
         Assert.Contains("add_program_route", tools);
         Assert.Contains("update_program_route", tools);
         Assert.Contains("set_user_rule", tools);
@@ -1191,7 +1222,7 @@ public sealed class McpModTests
     {
         var root = FindRepoRoot();
         var catalogPath = Path.Combine(root, "mods", "catalog.json");
-        var archivePath = Path.Combine(root, "docs", "mods", "mcp-1.3.0.nzmod");
+        var archivePath = Path.Combine(root, "docs", "mods", "mcp-1.3.1.nzmod");
 
         Assert.True(File.Exists(catalogPath));
         Assert.True(File.Exists(archivePath));
@@ -1199,7 +1230,7 @@ public sealed class McpModTests
         var mods = ModsCatalog.Parse(File.ReadAllText(catalogPath, Encoding.UTF8));
         var mcp = Assert.Single(mods, m => m.Id == "mcp");
 
-        Assert.Equal("1.3.0", mcp.Version);
+        Assert.Equal("1.3.1", mcp.Version);
         Assert.Equal(mcp.Version, McpProtocolHandler.ModVersion);
         Assert.Equal(ModTrust.Official, mcp.Trust);
         Assert.Equal(ModManifest.CurrentApiVersion, mcp.ApiVersion);
@@ -1223,6 +1254,8 @@ public sealed class McpModTests
         Assert.Equal(McpScope.Read, McpProtocolHandler.GetToolScope("manage_route_bundles", new JsonObject { ["action"] = " export " }));
         Assert.Equal(McpScope.Read, McpProtocolHandler.GetToolScope("manage_route_bundles", new JsonObject { ["action"] = " import_preview " }));
         Assert.Equal(McpScope.Control, McpProtocolHandler.GetToolScope("manage_route_bundles", new JsonObject { ["action"] = " import_apply " }));
+        Assert.Equal(McpScope.Read, McpProtocolHandler.GetToolScope("check_route_conflicts"));
+        Assert.Equal(McpScope.Control, McpProtocolHandler.GetToolScope("fix_route_order"));
 
         // IPv6 loopback с портом должен приниматься Host/Origin проверками, а битый хвост/порт — отклоняться.
         Assert.True(McpHttpServer.IsAllowedHost("[::1]:21095"));
@@ -1626,6 +1659,48 @@ public sealed class McpModTests
         {
             try { Directory.Delete(tempDir, recursive: true); } catch { }
         }
+    }
+
+    [Fact]
+    public async Task Protocol_CheckRouteConflicts_FixRouteOrder_And_Position_WorkEndToEnd()
+    {
+        var api = new FakeAutomation();
+        var settings = new McpSettings { AllowReadAndDiagnostics = true, AllowNetworkTestsAndAba = true, AllowControlAndEdits = true };
+        var handler = new McpProtocolHandler(api, () => settings, "1.13.0");
+
+        // 1. check_route_conflicts (Read).
+        var checkJson = await handler.HandleJsonAsync(
+            """{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"check_route_conflicts","arguments":{}}}""",
+            CancellationToken.None);
+        Assert.True(api.RouteConflictsChecked);
+        var checkPayload = JsonNode.Parse(checkJson!)!["result"]!["content"]![0]!["text"]!.GetValue<string>();
+        Assert.Contains("bm1.osu.ppy.sh", checkPayload);
+        Assert.Contains("\"hasAutoFixable\":true", checkPayload);
+
+        // 2. fix_route_order (Control).
+        var fixJson = await handler.HandleJsonAsync(
+            """{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"fix_route_order","arguments":{}}}""",
+            CancellationToken.None);
+        Assert.True(api.RouteOrderFixed);
+        var fixPayload = JsonNode.Parse(fixJson!)!["result"]!["content"]![0]!["text"]!.GetValue<string>();
+        Assert.Contains("\"movedCount\":1", fixPayload);
+        Assert.Contains("\"snapshotId\":", fixPayload);
+
+        // 3. position в set_user_rule, save_own_list и add_program_route.
+        await handler.HandleJsonAsync(
+            """{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"set_user_rule","arguments":{"match":"domain","value":"example.com","mode":"direct","position":"bottom"}}}""",
+            CancellationToken.None);
+        Assert.Equal("bottom", api.LastRule?.Position);
+
+        await handler.HandleJsonAsync(
+            """{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"save_own_list","arguments":{"name":"osu","entries":["osu.ppy.sh"],"mode":"proxy","dns":"tunnel","position":"top"}}}""",
+            CancellationToken.None);
+        Assert.Equal(("osu", "proxy", "tunnel", "top"), api.LastOwnListWithPosition);
+
+        await handler.HandleJsonAsync(
+            """{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"add_program_route","arguments":{"program":"game.exe","domainsMode":"desync","position":"bottom"}}}""",
+            CancellationToken.None);
+        Assert.Equal(("game.exe", "desync", null, "bottom"), api.LastProgramWithPosition);
     }
 
     private static string FindRepoRoot()

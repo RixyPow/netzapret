@@ -52,7 +52,7 @@ public sealed class UserRulesFile
     /// режим, рецепт и пин правятся в строке части — там же, где у всех.
     /// </para>
     /// </remarks>
-    public static string? AddOwnDomain(string? text, string? path = null)
+    public static string? AddOwnDomain(string? text, string? path = null, bool prepend = false)
     {
         if (DomainInput.Normalize(text) is not { } name)
             return null;
@@ -63,7 +63,7 @@ public sealed class UserRulesFile
         var value = "*." + name;
         var file = Load(path);
 
-        file.Set(MatchKind.Domain, value, RoutingMode.Direct, recipe: null);
+        file.Set(MatchKind.Domain, value, RoutingMode.Direct, recipe: null, prepend: prepend);
         file.Save();
 
         return value;
@@ -168,7 +168,7 @@ public sealed class UserRulesFile
     /// и пометка уходит.
     /// </remarks>
     public void Set(MatchKind match, string value, RoutingMode mode, string? recipe = null, string? before = null,
-        string? server = null, string? udpRecipe = null, string? dns = null, bool clearDns = false)
+        string? server = null, string? udpRecipe = null, string? dns = null, bool clearDns = false, bool prepend = false)
     {
         var was = _entries.FirstOrDefault(e => e.Match == match && e.Matches(value.Trim()));
         bool keep = was is { Off: false } && was.Special != RouteSpecial.None && RouteSpecials.ModeOf(was.Special) == mode;
@@ -199,7 +199,7 @@ public sealed class UserRulesFile
             Special = keep ? was!.Special : RouteSpecial.None,
             Pin = keep ? was!.Pin : null,
             PinHosts = keep ? was!.PinHosts : UserRuleEntry.NoHosts,
-        }, before);
+        }, before, prepend);
     }
 
     /// <summary>
@@ -210,7 +210,7 @@ public sealed class UserRulesFile
     /// <param name="hosts">Имена и адреса, прибитые ради маршрута; у пина сервиса не нужны.</param>
     public void SetSpecial(MatchKind match, string value, RouteSpecial special, string? recipe = null, string? pin = null,
         IReadOnlyDictionary<string, IReadOnlyList<string>>? hosts = null, string? before = null,
-        string? dns = null, bool clearDns = false)
+        string? dns = null, bool clearDns = false, bool prepend = false)
     {
         if (special == RouteSpecial.None)
             throw new ArgumentException("Особый маршрут не задан.", nameof(special));
@@ -232,7 +232,7 @@ public sealed class UserRulesFile
             PinHosts = hosts is null
                 ? UserRuleEntry.NoHosts
                 : hosts.ToDictionary(p => p.Key, p => p.Value, StringComparer.OrdinalIgnoreCase),
-        }, before);
+        }, before, prepend);
     }
 
     private static string? ResolveNextDns(MatchKind match, string? dns, bool clearDns, UserRuleEntry? was)
@@ -339,7 +339,7 @@ public sealed class UserRulesFile
     /// Выключает часть: не действует ни своё правило, ни базовое на тот же список.
     /// </summary>
     /// <remarks>См. <see cref="RoutingRule.Off"/>. Место в файле — как у <see cref="Set"/>.</remarks>
-    public void SetOff(MatchKind match, string value, string? before = null) =>
+    public void SetOff(MatchKind match, string value, string? before = null, bool prepend = false) =>
         Put(new UserRuleEntry
         {
             Match = match,
@@ -347,15 +347,22 @@ public sealed class UserRulesFile
             Mode = RoutingMode.Direct,
             Enabled = true,
             Off = true,
-        }, before);
+        }, before, prepend);
 
-    private void Put(UserRuleEntry entry, string? before)
+    private void Put(UserRuleEntry entry, string? before, bool prepend = false)
     {
         int index = _entries.FindIndex(e => e.Match == entry.Match && e.Matches(entry.Value));
 
         if (index >= 0)
         {
+            // Правка уже существующего правила сохраняет его место в порядке вычисления.
             _entries[index] = entry;
+            return;
+        }
+
+        if (prepend)
+        {
+            _entries.Insert(0, entry);
             return;
         }
 

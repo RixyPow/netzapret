@@ -710,12 +710,15 @@ internal sealed partial class ModAutomationHost : IModAutomation, IDisposable
             }
         }
 
+        if (!TryParsePosition(request.Position, defaultPrepend: true, out var prepend, out var positionError))
+            return new ModActionResult(false, positionError!);
+
         var modeKey = (request.Mode ?? string.Empty).Trim().ToLowerInvariant();
         var file = UserRulesFile.Load(UserRulesFile.DefaultPath);
 
         if (modeKey is "off" or "выкл" or "выключено")
         {
-            file.SetOff(match, value, request.Before);
+            file.SetOff(match, value, request.Before, prepend: prepend);
             file.Save();
             _log($"правило {FormatMatchKind(match)}:{value} → off");
             return new ModActionResult(true, $"Правило {FormatMatchKind(match)}:{value} выключено (mode: off).", NeedsRestart: true);
@@ -736,10 +739,15 @@ internal sealed partial class ModAutomationHost : IModAutomation, IDisposable
                 specialRecipe = found.Id;
             }
 
-            file.SetSpecial(match, value, special, recipe: specialRecipe, pin: request.Pin, hosts: null, before: request.Before);
+            file.SetSpecial(match, value, special, recipe: specialRecipe, pin: request.Pin, hosts: null, before: request.Before, prepend: prepend);
             file.Save();
             _log($"особое правило {FormatMatchKind(match)}:{value} → {RouteSpecials.Describe(special, request.Pin)}");
-            return new ModActionResult(true, $"Записано особое правило {FormatMatchKind(match)}:{value} → {RouteSpecials.Describe(special, request.Pin)}.", NeedsRestart: true);
+            var specialMsg = AppendShadowingWarning(
+                $"Записано особое правило {FormatMatchKind(match)}:{value} → {RouteSpecials.Describe(special, request.Pin)}.",
+                match,
+                value,
+                AppSettings.Load(AppSettings.DefaultPath));
+            return new ModActionResult(true, specialMsg, NeedsRestart: true);
         }
 
         if (!TryParseRoutingMode(modeKey, out var mode))
@@ -792,7 +800,7 @@ internal sealed partial class ModAutomationHost : IModAutomation, IDisposable
         }
 
         file.Set(match, value, mode, recipe: recipe, before: request.Before, server: request.Server, udpRecipe: udpRecipe, dns: effectiveDns,
-            clearDns: request.Dns is not null && effectiveDns is null);
+            clearDns: request.Dns is not null && effectiveDns is null, prepend: prepend);
         file.Save();
 
         if (match == MatchKind.Process && mode == RoutingMode.Proxy)
@@ -815,6 +823,7 @@ internal sealed partial class ModAutomationHost : IModAutomation, IDisposable
             $"Записано правило {FormatMatchKind(match)}:{value} → {FormatRoutingMode(mode)}{suffix}.",
             request.Dns,
             settings);
+        message = AppendShadowingWarning(message, match, value, settings);
 
         return new ModActionResult(true, message, NeedsRestart: true);
     }
@@ -1072,8 +1081,34 @@ internal sealed partial class ModAutomationHost : IModAutomation, IDisposable
         string? server = null,
         IReadOnlyList<string>? initialDomains = null,
         IReadOnlyList<string>? initialAddresses = null,
-        string? domainsDns = null)
+        string? domainsDns = null) =>
+        AddProgramRouteWithPosition(
+            programExe,
+            autoFill,
+            domainsMode,
+            addressesMode,
+            domainsRecipe,
+            server,
+            initialDomains,
+            initialAddresses,
+            domainsDns,
+            position: null);
+
+    public ModActionResult AddProgramRouteWithPosition(
+        string programExe,
+        bool autoFill = true,
+        string? domainsMode = null,
+        string? addressesMode = null,
+        string? domainsRecipe = null,
+        string? server = null,
+        IReadOnlyList<string>? initialDomains = null,
+        IReadOnlyList<string>? initialAddresses = null,
+        string? domainsDns = null,
+        string? position = null)
     {
+        if (!TryParsePosition(position, defaultPrepend: true, out var prepend, out var posErr))
+            return new ModActionResult(false, posErr!);
+
         var normalized = ProgramRoutes.Normalize(programExe);
         if (normalized is null)
             return new ModActionResult(false, $"«{programExe}» не похоже на имя программы (*.exe).");
@@ -1100,6 +1135,18 @@ internal sealed partial class ModAutomationHost : IModAutomation, IDisposable
                     domainsDns: domainsDns);
             }
 
+            if (!prepend)
+            {
+                var rulesFile = UserRulesFile.Load(UserRulesFile.DefaultPath);
+                var domIdx = rulesFile.Entries.ToList().FindIndex(e => e.Match == MatchKind.HostList && e.Matches(ProgramRoutes.DomainsPath(normalized)));
+                if (domIdx >= 0)
+                    rulesFile.Move(domIdx, rulesFile.Entries.Count - 1);
+                var addrIdx = rulesFile.Entries.ToList().FindIndex(e => e.Match == MatchKind.HostList && e.Matches(ProgramRoutes.AddressesPath(normalized)));
+                if (addrIdx >= 0)
+                    rulesFile.Move(addrIdx, rulesFile.Entries.Count - 1);
+                rulesFile.Save();
+            }
+
             if (!autoFill)
                 ProgramRoutes.SetAutoFill(normalized, false, AppSettings.DefaultPath);
 
@@ -1124,7 +1171,7 @@ internal sealed partial class ModAutomationHost : IModAutomation, IDisposable
                 NeedsRestart: true);
         }
 
-        bool created = ProgramRoutes.AddProcess(normalized, AppSettings.DefaultPath, UserRulesFile.DefaultPath);
+        bool created = ProgramRoutes.AddProcess(normalized, AppSettings.DefaultPath, UserRulesFile.DefaultPath, prepend: prepend);
         if (!autoFill)
             ProgramRoutes.SetAutoFill(normalized, false, AppSettings.DefaultPath);
 
@@ -1373,8 +1420,22 @@ internal sealed partial class ModAutomationHost : IModAutomation, IDisposable
         string? mode = null,
         string? recipe = null,
         string? server = null,
-        string? dns = null)
+        string? dns = null) =>
+        SaveOwnListWithPosition(name, entries, replace, mode, recipe, server, dns, position: null);
+
+    public ModActionResult SaveOwnListWithPosition(
+        string name,
+        IReadOnlyList<string> entries,
+        bool replace = false,
+        string? mode = null,
+        string? recipe = null,
+        string? server = null,
+        string? dns = null,
+        string? position = null)
     {
+        if (!TryParsePosition(position, defaultPrepend: true, out _, out var posErr))
+            return new ModActionResult(false, posErr!);
+
         var cleanName = OwnLists.Normalize(name);
         if (cleanName is null)
             return new ModActionResult(false, $"Недопустимое название списка «{name}».");
@@ -1400,6 +1461,7 @@ internal sealed partial class ModAutomationHost : IModAutomation, IDisposable
             EditOwnListFile(listPath, cleaned, null, isAddressList: false);
         }
 
+        string? ruleNote = null;
         if (!string.IsNullOrWhiteSpace(mode))
         {
             var r = SetUserRule(new ModSetRuleRequest
@@ -1410,9 +1472,11 @@ internal sealed partial class ModAutomationHost : IModAutomation, IDisposable
                 Recipe = recipe,
                 Server = server,
                 Dns = dns,
+                Position = position,
             });
             if (!r.Ok)
                 return r;
+            ruleNote = ExtractShadowWarning(r.Message);
         }
         else if (dns is not null)
         {
@@ -1429,16 +1493,148 @@ internal sealed partial class ModAutomationHost : IModAutomation, IDisposable
                 Recipe = recipe ?? existing.Recipe,
                 Server = server ?? existing.Server,
                 Dns = dns,
+                Position = position,
             });
             if (!r.Ok)
                 return r;
+            ruleNote = ExtractShadowWarning(r.Message);
         }
 
         _log($"сохранён свой список «{cleanName}» ({cleaned.Count} записей)");
-        return new ModActionResult(
-            true,
-            AppendIgnoreRouteDnsWarning($"Список «{cleanName}» ({listPath}) сохранён.", dns),
-            NeedsRestart: true);
+        var msg = AppendIgnoreRouteDnsWarning($"Список «{cleanName}» ({listPath}) сохранён.", dns);
+        if (ruleNote is not null)
+            msg = $"{msg} {ruleNote}";
+
+        return new ModActionResult(true, msg, NeedsRestart: true);
+    }
+
+    public ModRouteConflictsResult CheckRouteConflicts()
+    {
+        var settings = AppSettings.Load(AppSettings.DefaultPath);
+        var userRules = UserRulesFile.Load(UserRulesFile.DefaultPath);
+        var pins = HostsEditor.Pins().Keys.ToList();
+        var clashes = RouteClashes.FromRules(userRules.Entries, pins, openToDesync: HostsEditor.DesyncPins());
+        var (engine, _) = RuleSetExpander.LoadFor(settings);
+        var shadow = RouteShadowing.Analyze(engine.RuleSet, userRules.Entries);
+
+        return new ModRouteConflictsResult(
+            UserRuleCount: userRules.Entries.Count(e => e.Enabled),
+            PinCount: pins.Count,
+            PinClashes: clashes.Select(c => new ModRoutePinClashInfo(c.Name, c.Outcome)).ToList(),
+            ShadowConflicts: shadow.Conflicts.Select(MapShadowConflict).ToList(),
+            MutualCycles: shadow.Cycles.Select(MapShadowConflict).ToList(),
+            HasAutoFixable: shadow.CanAutoFix);
+    }
+
+    public ModFixRouteOrderResult FixRouteOrder()
+    {
+        var settings = AppSettings.Load(AppSettings.DefaultPath);
+        var file = UserRulesFile.Load(UserRulesFile.DefaultPath);
+        var (engine, _) = RuleSetExpander.LoadFor(settings);
+        var result = RouteShadowing.FixOrder(file, engine.RuleSet);
+
+        if (result.MovedCount > 0)
+        {
+            file.Save();
+            _log($"автопочинка порядка правил: переставлено {result.MovedCount}");
+        }
+
+        var parts = new List<string>();
+        if (result.MovedCount > 0)
+            parts.Add($"Переставлено правил: {result.MovedCount}. Применится после перезапуска движков.");
+        else
+            parts.Add("Автоматически переставлять нечего.");
+
+        if (result.Cycles.Count > 0)
+            parts.Add($"Взаимных циклов между списками: {result.Cycles.Count} (разделите пересекающиеся домены).");
+
+        if (result.RemainingConflicts.Count > 0)
+            parts.Add($"Осталось неразрешимых перекрытий (разные слои или точные дубли): {result.RemainingConflicts.Count}.");
+
+        return new ModFixRouteOrderResult(
+            Ok: true,
+            MovedCount: result.MovedCount,
+            RemainingConflicts: result.RemainingConflicts.Select(MapShadowConflict).ToList(),
+            MutualCycles: result.Cycles.Select(MapShadowConflict).ToList(),
+            Message: string.Join(" ", parts),
+            NeedsRestart: result.MovedCount > 0);
+    }
+
+    private static ModRouteShadowConflictInfo MapShadowConflict(RouteShadowConflict c) => new(
+        Kind: c.Kind.ToString(),
+        BlockedOrdinal: c.ShadowedPosition,
+        BlockedMatch: FormatMatchKind(c.ShadowedMatch),
+        BlockedValue: c.ShadowedValue,
+        BlockedPattern: c.SampleDomain,
+        ShadowingOrdinal: c.BlockerPosition,
+        ShadowingMatch: FormatMatchKind(c.BlockerMatch),
+        ShadowingValue: c.BlockerValue,
+        ShadowingPattern: c.BlockerDomain,
+        SameTier: c.SameTier,
+        CanAutoFix: c.CanAutoFix,
+        Reason: c.Reason);
+
+    private static bool TryParsePosition(string? position, bool defaultPrepend, out bool prepend, out string? error)
+    {
+        if (string.IsNullOrWhiteSpace(position))
+        {
+            prepend = defaultPrepend;
+            error = null;
+            return true;
+        }
+
+        switch (position.Trim().ToLowerInvariant())
+        {
+            case "top" or "start" or "first" or "в начало" or "начало":
+                prepend = true;
+                error = null;
+                return true;
+            case "bottom" or "end" or "last" or "в конец" or "конец":
+                prepend = false;
+                error = null;
+                return true;
+            default:
+                prepend = defaultPrepend;
+                error = $"Неизвестная позиция «{position}». Доступно: top, bottom.";
+                return false;
+        }
+    }
+
+    private static string AppendShadowingWarning(string message, MatchKind match, string value, AppSettings settings)
+    {
+        if (match is not (MatchKind.Domain or MatchKind.HostList))
+            return message;
+
+        try
+        {
+            var userRules = UserRulesFile.Load(UserRulesFile.DefaultPath);
+            var (engine, _) = RuleSetExpander.LoadFor(settings);
+            var report = RouteShadowing.Analyze(engine.RuleSet, userRules.Entries);
+
+            if (!report.HasConflicts && report.Cycles.Count == 0)
+                return message;
+
+            var hit = report.Conflicts.Concat(report.Cycles)
+                .FirstOrDefault(c =>
+                    (c.ShadowedMatch == match && string.Equals(c.ShadowedValue, value, StringComparison.OrdinalIgnoreCase))
+                    || (c.BlockerMatch == match && string.Equals(c.BlockerValue, value, StringComparison.OrdinalIgnoreCase)));
+
+            if (hit is null)
+                return message;
+
+            return $"{message} Внимание: обнаружено перекрытие приоритета — {hit.Reason} (проверь check_route_conflicts или исправь через fix_route_order).";
+        }
+        catch
+        {
+            return message;
+        }
+    }
+
+    private static string? ExtractShadowWarning(string message)
+    {
+        const string marker = "Внимание: обнаружено перекрытие приоритета";
+        int idx = message.IndexOf(marker, StringComparison.Ordinal);
+        return idx >= 0 ? message[idx..] : null;
     }
 
     public ModActionResult RemoveOwnList(string name)
