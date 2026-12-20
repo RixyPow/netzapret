@@ -129,9 +129,10 @@ public sealed class SampleModEntry : IMod, ISupervisorMod
     {
         var panel = new StackPanel();
 
-        var input = ModUi.TextBox(
+        var input = ModUi.TextBoxWithHint(
             initialText: _settings.Greeting,
-            tooltip: "Отображается на главной карточке вкладки мода");
+            placeholder: "Текст приветствия на вкладке мода",
+            clearable: true);
         input.Margin = new Thickness(0, 8, 0, 12);
 
         panel.Children.Add(new TextBlock
@@ -141,29 +142,40 @@ public sealed class SampleModEntry : IMod, ISupervisorMod
         });
         panel.Children.Add(input);
 
+        panel.Children.Add(ModUi.RowLine());
+
         var status = ModUi.Caption(string.Empty);
         status.Margin = new Thickness(0, 10, 0, 0);
+        status.Visibility = Visibility.Collapsed;
 
-        var badgeSwitch = ModUi.Switch(_settings.ShowBadge, value =>
+        void ShowStatus(string text)
+        {
+            status.Text = text;
+            status.Visibility = string.IsNullOrWhiteSpace(text) ? Visibility.Collapsed : Visibility.Visible;
+        }
+
+        var badgeCtrl = ModUi.SwitchWithLabel(_settings.ShowBadge, value =>
         {
             _settings = _settings with { ShowBadge = value };
             SaveSettings(_settings);
             _context?.SetTabBadge("overview", value);
-            status.Text = value ? "Индикатор на вкладке включён." : "Индикатор на вкладке скрыт.";
-        }, "Показать цветную точку рядом с вкладкой в боковом меню");
+            ShowStatus(value ? "Индикатор на вкладке включён." : "Индикатор на вкладке скрыт.");
+        }, out _, out _);
 
-        var switchRow = ModUi.Row("Индикатор-точка на вкладке", badgeSwitch, "Привлекает внимание к вкладке мода");
-        switchRow.Margin = new Thickness(0, 4, 0, 14);
-        panel.Children.Add(switchRow);
+        panel.Children.Add(ModUi.Row(
+            "Индикатор-точка на вкладке",
+            badgeCtrl,
+            subtitle: null,
+            info: "Показывает цветную точку рядом с вкладкой мода в боковом меню."));
 
-        var buttons = new StackPanel { Orientation = Orientation.Horizontal };
+        var buttons = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 14, 0, 0) };
 
         var save = ModUi.PrimaryButton("Сохранить", () =>
         {
             var text = input.Text.Trim();
             _settings = _settings with { Greeting = string.IsNullOrEmpty(text) ? "Привет из мода!" : text };
             SaveSettings(_settings);
-            status.Text = "Настройки сохранены в папку data мода.";
+            ShowStatus("Настройки сохранены в папку data мода.");
         }, ModIcon.FromGlyph("\uE74E"));
         save.Margin = new Thickness(0, 0, 8, 0);
         buttons.Children.Add(save);
@@ -171,7 +183,7 @@ public sealed class SampleModEntry : IMod, ISupervisorMod
         var reset = ModUi.DangerButton("Сбросить счётчик", () =>
         {
             ResetClicks();
-            status.Text = "Счётчик обнулён.";
+            ShowStatus("Счётчик обнулён.");
         }, ModIcon.FromGlyph("\uE72C"));
         buttons.Children.Add(reset);
 
@@ -182,43 +194,34 @@ public sealed class SampleModEntry : IMod, ISupervisorMod
 
     private FrameworkElement CreateMainView()
     {
-        var sparkle = ModIcon.FromGeometry(SparkleSvg);
         var root = new StackPanel();
 
-        // Шапка с векторной иконкой и плашками-бейджами.
-        var header = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
-        var icon = ModUi.Icon(sparkle, 22, "Accent");
-        icon.Margin = new Thickness(0, 0, 12, 0);
-        header.Children.Add(icon);
+        var header = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 0, 16) };
         header.Children.Add(ModUi.Title(_context?.Mod.Name ?? "Пример мода"));
+        header.Children.Add(ModUi.Info(
+            $"Версия {_context?.Mod.Version} · NetZapret {_context?.HostVersion} · API v{_context?.ApiVersion ?? 1}.\n" +
+            "Демонстрирует вкладку, кнопку меню, плитку «Главной», пункт трея, поиск Ctrl+K, проверку в «Диагностике» и хуки движков."));
 
-        var badge = ModUi.Badge("API v" + (_context?.ApiVersion ?? 1), ModBadgeTone.Accent);
-        badge.Margin = new Thickness(12, 2, 0, 0);
+        var badge = ModUi.Badge("API v" + (_context?.ApiVersion ?? 1), ModBadgeTone.Neutral);
+        badge.Margin = new Thickness(12, 0, 0, 0);
         header.Children.Add(badge);
         root.Children.Add(header);
 
-        var subtitle = ModUi.Caption(
-            $"Версия {_context?.Mod.Version} · NetZapret {_context?.HostVersion} · вкладка вставлена после «Маршрутов»");
-        subtitle.Margin = new Thickness(0, 6, 0, 18);
-        root.Children.Add(subtitle);
-
-        // Первая карточка: счётчик и кнопки ModUi.
         var body = new StackPanel();
         body.Children.Add(new TextBlock
         {
             Text = _settings.Greeting,
-            FontSize = 15,
             FontWeight = FontWeights.SemiBold,
             TextWrapping = TextWrapping.Wrap,
         });
 
-        _counterLabel = ModUi.Caption(CounterText());
-        _counterLabel.Margin = new Thickness(0, 8, 0, 0);
-        body.Children.Add(_counterLabel);
+        var counterLabel = ModUi.Caption(CounterText());
+        counterLabel.Margin = new Thickness(0, 8, 0, 0);
+        body.Children.Add(counterLabel);
 
-        _themeLabel = ModUi.Caption(ThemeStatusText());
-        _themeLabel.Margin = new Thickness(0, 4, 0, 14);
-        body.Children.Add(_themeLabel);
+        var themeLabel = ModUi.Caption(ThemeStatusText());
+        themeLabel.Margin = new Thickness(0, 4, 0, 14);
+        body.Children.Add(themeLabel);
 
         var actions = new WrapPanel { Orientation = Orientation.Horizontal };
 
@@ -245,25 +248,20 @@ public sealed class SampleModEntry : IMod, ISupervisorMod
 
         body.Children.Add(actions);
 
-        var mainCard = ModUi.Card(body);
-        mainCard.Margin = new Thickness(0, 0, 0, 14);
-        root.Children.Add(mainCard);
-
-        // Вторая карточка: список активных расширений этого мода.
-        var features = new StackPanel();
-        features.Children.Add(new TextBlock
+        root.Loaded += (_, _) =>
         {
-            Text = "Что подключено этим примером",
-            FontWeight = FontWeights.SemiBold,
-            Margin = new Thickness(0, 0, 0, 8),
-        });
-        features.Children.Add(ModUi.Caption(
-            "• Вкладка с собственной SVG-иконкой, вставленная между «Маршрутами» и «TG Proxy»\n"
-            + "• Кнопка «Счётчик +1» в боковом меню и плитка быстрого действия на «Главной»\n"
-            + "• Пункт в меню значка трея и задача в быстром поиске Ctrl+K\n"
-            + "• Собственная секция в «Диагностике» и безопасные хуки sing-box / winws2"));
+            _counterLabel = counterLabel;
+            _themeLabel = themeLabel;
+        };
+        root.Unloaded += (_, _) =>
+        {
+            if (ReferenceEquals(_counterLabel, counterLabel))
+                _counterLabel = null;
+            if (ReferenceEquals(_themeLabel, themeLabel))
+                _themeLabel = null;
+        };
 
-        root.Children.Add(ModUi.Card(features));
+        root.Children.Add(ModUi.Card(body));
         return ModUi.PageScroll(root);
     }
 
@@ -291,7 +289,7 @@ public sealed class SampleModEntry : IMod, ISupervisorMod
 
     private void OnThemeChanged()
     {
-        if (_themeLabel is { } label)
+        if (_themeLabel is { } label && label.Dispatcher.CheckAccess() && label.IsLoaded)
             label.Text = ThemeStatusText();
     }
 

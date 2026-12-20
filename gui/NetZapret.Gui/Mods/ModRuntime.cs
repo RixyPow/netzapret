@@ -44,7 +44,7 @@ internal sealed record RegisteredHomeAction(string ModId, string ModName, ModHom
 internal sealed record RegisteredTrayItem(string ModId, string ModName, ModTrayItem Item, ModIcon? FallbackIcon = null);
 
 /// <summary>Задача мода в поиске Ctrl+K.</summary>
-internal sealed record RegisteredSearchTask(string ModId, string ModName, ModSearchTask Task);
+internal sealed record RegisteredSearchTask(string ModId, string ModName, ModSearchTask Task, ModIcon? FallbackIcon = null);
 
 /// <summary>Регистрация проверки мода в «Диагностике».</summary>
 internal sealed record RegisteredDoctorCheck(string ModId, string ModName, string SectionTitle, Func<IReadOnlyList<ModDoctorItem>> Run);
@@ -155,6 +155,7 @@ internal sealed class ModRuntime
 
     static ModRuntime()
     {
+        ModUiBridge.Install();
         ModContent.HasTunnelExitCallback = () => Current.HasActiveTunnelExits();
     }
 
@@ -367,7 +368,28 @@ internal sealed class ModRuntime
         get
         {
             lock (_loadedSync)
-                return _loaded.Values.Where(l => l.Active).SelectMany(l => l.SearchTasks).ToList();
+            {
+                var result = new List<RegisteredSearchTask>();
+                foreach (var loaded in _loaded.Values)
+                {
+                    if (!loaded.Active || loaded.SearchTasks.Count == 0)
+                        continue;
+
+                    var fallback = loaded.Tabs.FirstOrDefault()?.Icon
+                        ?? loaded.RailButtons.FirstOrDefault()?.Button.Icon
+                        ?? loaded.HomeActions.FirstOrDefault()?.Action.Icon
+                        ?? loaded.Context?.ManifestIcon;
+
+                    foreach (var reg in loaded.SearchTasks)
+                    {
+                        result.Add(reg.Task.Icon is null && fallback is not null
+                            ? reg with { FallbackIcon = fallback }
+                            : reg);
+                    }
+                }
+
+                return result;
+            }
         }
     }
 
@@ -1784,7 +1806,7 @@ internal sealed class ModRuntime
 
     private FrameworkElement ErrorFallback(string modName, string message)
     {
-        var panel = new StackPanel { Margin = new Thickness(32, 28, 32, 28) };
+        var panel = new StackPanel();
 
         var title = new TextBlock { Text = modName };
         title.SetResourceReference(FrameworkElement.StyleProperty, "Title");
@@ -1814,7 +1836,15 @@ internal sealed class ModRuntime
 
         card.Child = body;
         panel.Children.Add(card);
-        return panel;
+
+        var scroll = new ScrollViewer
+        {
+            Padding = new Thickness(32, 28, 32, 28),
+            Content = panel,
+        };
+        scroll.SetResourceReference(FrameworkElement.StyleProperty, "PageScroll");
+        scroll.SetResourceReference(Control.BackgroundProperty, "Chrome");
+        return scroll;
     }
 
     private sealed class LoadedMod(ModLoadContext? loadContext, Type? modType)
@@ -1907,9 +1937,7 @@ internal sealed class ModRuntime
             _loaded = loaded;
 
             var m = installed.Manifest!;
-            ManifestIcon = string.IsNullOrWhiteSpace(m.Icon)
-                ? null
-                : ModIcon.FromGlyph(m.Icon.Trim());
+            ManifestIcon = ResolveManifestIcon(m.Icon, installed.Directory);
             Mod = new ModMetadata(
                 m.Id,
                 m.Name,
@@ -1918,6 +1946,31 @@ internal sealed class ModRuntime
                 m.Description,
                 installed.Directory,
                 installed.DataDirectory);
+        }
+
+        private static ModIcon? ResolveManifestIcon(string? rawIcon, string modDir)
+        {
+            if (string.IsNullOrWhiteSpace(rawIcon))
+                return null;
+
+            var trimmed = rawIcon.Trim();
+            if (trimmed.Length <= 2 && !trimmed.Contains('.') && !trimmed.Contains('\\') && !trimmed.Contains('/'))
+                return ModIcon.FromGlyph(trimmed);
+
+            try
+            {
+                var full = Path.GetFullPath(Path.Combine(modDir, trimmed));
+                var root = Path.GetFullPath(modDir).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)
+                    + Path.DirectorySeparatorChar;
+                if (full.StartsWith(root, StringComparison.OrdinalIgnoreCase) && File.Exists(full))
+                    return ModIcon.FromImageFile(full);
+            }
+            catch (Exception)
+            {
+                // Негодный путь к иконке в манифесте — откатываемся к запасному значку.
+            }
+
+            return null;
         }
 
         public int ApiVersion => ModApiVersion.Current;

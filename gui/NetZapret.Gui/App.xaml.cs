@@ -52,6 +52,7 @@ public partial class App : Application
     protected override void OnStartup(StartupEventArgs e)
     {
         base.OnStartup(e);
+        Mods.ModUiBridge.Install();
 
         // Ставится первым делом, до всего остального. Окно без консоли,
         // упавшее до появления, просто исчезает: спросили права — и тишина.

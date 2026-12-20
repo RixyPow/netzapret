@@ -17,16 +17,21 @@
             <RowDefinition Height="Auto" />
         </Grid.RowDefinitions>
 
-        <StackPanel Grid.Row="0" Margin="0,0,0,16">
-            <TextBlock x:Name="Heading" Style="{StaticResource Title}" FontSize="20" TextWrapping="Wrap" />
+        <StackPanel x:Name="HeaderPanel" Grid.Row="0" Margin="0,0,0,16">
+            <TextBlock x:Name="Heading" Style="{StaticResource Title}" FontSize="22" TextWrapping="Wrap" />
             <TextBlock x:Name="Subtitle" Style="{StaticResource Caption}" Margin="0,4,0,0" TextWrapping="Wrap" />
         </StackPanel>
 
-        <gui:Card Grid.Row="1" Style="{StaticResource Card}" Padding="0">
-            <ScrollViewer Style="{StaticResource PageScroll}" Padding="18,16">
+        <!-- Если мод вернул компактную панель — оборачиваем её в карточку с PageScroll. -->
+        <gui:Card x:Name="OuterCard" Grid.Row="1" Style="{StaticResource Card}" Padding="0">
+            <ScrollViewer Style="{StaticResource PageScroll}" Padding="18,16,24,16">
                 <ContentPresenter x:Name="Body" />
             </ScrollViewer>
         </gui:Card>
+
+        <!-- Если мод вернул полноценную прокручиваемую страницу (ModUi.PageScroll),
+             показываем её напрямую без вложенного ScrollViewer и двойной карточки. -->
+        <ContentPresenter x:Name="FullPageHost" Grid.Row="1" Visibility="Collapsed" />
 
         <StackPanel Grid.Row="2" Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,16,0,0">
             <Button Style="{StaticResource Ghost}" Content="Закрыть" Padding="18,8" IsCancel="True" Click="OnClose" />

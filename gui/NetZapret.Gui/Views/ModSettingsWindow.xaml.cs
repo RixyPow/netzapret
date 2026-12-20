@@ -1,4 +1,7 @@
 using System.Windows;
+using System.Windows.Automation.Peers;
+using System.Windows.Controls;
+using System.Windows.Media;
 
 namespace NetZapret.Gui.Views;
 
@@ -12,8 +15,27 @@ public partial class ModSettingsWindow : Window
         Title = $"Настройки — {modName}";
         Heading.Text = modName;
         Subtitle.Text = $"Версия {version}";
-        Body.Content = content;
+
+        if (content is ScrollViewer scroll)
+        {
+            // Полноценная страница (ModUi.PageScroll): убираем вложенный ScrollViewer,
+            // внешнюю карточку и лишний фон Chrome, чтобы не было двойных полей и заголовка.
+            Width = 780;
+            Height = 640;
+            HeaderPanel.Visibility = Visibility.Collapsed;
+            OuterCard.Visibility = Visibility.Collapsed;
+            scroll.Background = Brushes.Transparent;
+            scroll.Padding = new Thickness(4, 0, 20, 4);
+            FullPageHost.Content = scroll;
+            FullPageHost.Visibility = Visibility.Visible;
+        }
+        else
+        {
+            Body.Content = content;
+        }
     }
+
+    protected override AutomationPeer OnCreateAutomationPeer() => WindowAutomation.PeerFor(this);
 
     private void OnClose(object sender, RoutedEventArgs e) => Close();
 }

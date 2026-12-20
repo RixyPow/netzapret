@@ -1225,6 +1225,54 @@ public sealed class ModsRuntimeTests
     }
 
     [Fact]
+    public void ModUiBridge_ProvidesNativeCardHintsAndLeadGlyph()
+    {
+        Sta.Run(() =>
+        {
+            ModUiBridge.Install();
+
+            var card = ModUi.Card(new System.Windows.Controls.TextBlock { Text = "Внутри" });
+            Assert.IsType<Card>(card);
+            Assert.True(Glass.GetIsOn(card));
+
+            var box = ModUi.TextBoxWithHint("", "Поиск...", search: true, clearable: true);
+            Assert.Equal("Поиск...", Hint.GetText(box));
+            Assert.True(Hint.GetSearch(box));
+            Assert.True(Hint.GetClearable(box));
+
+            var btn = ModUi.Button("Обновить", () => { }, ModButtonKind.Primary, ModIcon.FromGlyph("\uE72C"));
+            Assert.Equal("\uE72C", ButtonGlyph.GetLead(btn));
+            Assert.Equal("Обновить", btn.Content);
+
+            var info = ModUi.Info("Подсказка");
+            Assert.Equal("Подсказка", info.Content);
+        });
+    }
+
+    [Fact]
+    public void ModSettingsWindow_UnwrapsPageScrollWithoutDoubleCard()
+    {
+        Sta.Run(() =>
+        {
+            ModUiBridge.Install();
+
+            var page = ModUi.PageScroll(new System.Windows.Controls.StackPanel());
+            var pageWindow = new NetZapret.Gui.Views.ModSettingsWindow("Тест", "1.0.0", page);
+            Assert.Equal(System.Windows.Visibility.Collapsed, pageWindow.HeaderPanel.Visibility);
+            Assert.Equal(System.Windows.Visibility.Collapsed, pageWindow.OuterCard.Visibility);
+            Assert.Equal(System.Windows.Visibility.Visible, pageWindow.FullPageHost.Visibility);
+            Assert.Same(page, pageWindow.FullPageHost.Content);
+
+            var smallContent = new System.Windows.Controls.StackPanel();
+            var smallWindow = new NetZapret.Gui.Views.ModSettingsWindow("Мини", "1.0.0", smallContent);
+            Assert.Equal(System.Windows.Visibility.Visible, smallWindow.HeaderPanel.Visibility);
+            Assert.Equal(System.Windows.Visibility.Visible, smallWindow.OuterCard.Visibility);
+            Assert.Equal(System.Windows.Visibility.Collapsed, smallWindow.FullPageHost.Visibility);
+            Assert.Same(smallContent, smallWindow.Body.Content);
+        });
+    }
+
+    [Fact]
     public void McpModBuiltAgainstOlderModApiVersionLoadsCleanlyInCurrentRuntime()
     {
         var temp = Path.Combine(Path.GetTempPath(), "nz-mod-compat-" + Guid.NewGuid().ToString("N"));
@@ -1233,7 +1281,7 @@ public sealed class ModsRuntimeTests
         try
         {
             var root = FindRepoRoot();
-            var archivePath = Path.Combine(root, "docs", "mods", "mcp-1.3.1.nzmod");
+            var archivePath = Path.Combine(root, "docs", "mods", "mcp-1.3.2.nzmod");
             Assert.True(File.Exists(archivePath), $"Не найден архив мода: {archivePath}");
 
             var modsDir = Path.Combine(temp, "mods");

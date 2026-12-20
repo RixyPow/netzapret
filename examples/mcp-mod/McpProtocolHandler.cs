@@ -45,7 +45,7 @@ public sealed class McpProtocolHandler
     private static string ResolveModVersion()
     {
         var v = typeof(McpProtocolHandler).Assembly.GetName().Version;
-        return v is not null ? $"{v.Major}.{v.Minor}.{Math.Max(0, v.Build)}" : "1.3.1";
+        return v is not null ? $"{v.Major}.{v.Minor}.{Math.Max(0, v.Build)}" : "1.3.2";
     }
 
     private static readonly string AgentInstructions = $"""

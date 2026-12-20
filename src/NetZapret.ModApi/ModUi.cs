@@ -1,6 +1,7 @@
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
+using System.Windows.Documents;
 using System.Windows.Media;
 using System.Windows.Shapes;
 
@@ -45,11 +46,41 @@ public enum ModBadgeTone
 /// </remarks>
 public static class ModUi
 {
+    private static Func<Border>? _createCard;
+    private static Action<TextBox, string?, bool, bool>? _configureTextBox;
+    private static Action<PasswordBox, string?>? _configurePasswordBox;
+    private static Action<Button, string>? _setLeadGlyph;
+
+    /// <summary>
+    /// Регистрирует фабрики хоста NetZapret (настоящая карточка <c>Card</c> со стеклом и тенью,
+    /// встроенные подсказки <c>Hint</c> и значки <c>ButtonGlyph.Lead</c>).
+    /// Вызывается самим приложением при запуске; сторонним модам вызывать не нужно.
+    /// </summary>
+    public static void ConfigureHost(
+        Func<Border>? createCard = null,
+        Action<TextBox, string?, bool, bool>? configureTextBox = null,
+        Action<PasswordBox, string?>? configurePasswordBox = null,
+        Action<Button, string>? setLeadGlyph = null)
+    {
+        _createCard = createCard;
+        _configureTextBox = configureTextBox;
+        _configurePasswordBox = configurePasswordBox;
+        _setLeadGlyph = setLeadGlyph;
+    }
+
     /// <summary>Крупный заголовок раздела (<c>Title</c>).</summary>
     public static TextBlock Title(string text)
     {
         var block = new TextBlock { Text = text, TextWrapping = TextWrapping.Wrap };
         block.SetResourceReference(FrameworkElement.StyleProperty, "Title");
+        return block;
+    }
+
+    /// <summary>Заголовок группы/секции над карточкой (<c>SectionHeading</c>).</summary>
+    public static TextBlock SectionHeading(string text)
+    {
+        var block = new TextBlock { Text = text, TextWrapping = TextWrapping.Wrap };
+        block.SetResourceReference(FrameworkElement.StyleProperty, "SectionHeading");
         return block;
     }
 
@@ -67,6 +98,31 @@ public static class ModUi
         var block = new TextBlock { Text = text, TextWrapping = TextWrapping.Wrap };
         block.SetResourceReference(FrameworkElement.StyleProperty, "Mono");
         return block;
+    }
+
+    /// <summary>Значок всплывающей подсказки «i» (<c>Info</c>) — вместо длинных пояснений под заголовками.</summary>
+    public static ContentControl Info(string tooltip)
+    {
+        var info = new ContentControl
+        {
+            Content = tooltip,
+            Margin = new Thickness(4, 0, 0, 0),
+            VerticalAlignment = VerticalAlignment.Center,
+        };
+        info.SetResourceReference(FrameworkElement.StyleProperty, "Info");
+        return info;
+    }
+
+    /// <summary>Тонкий разделитель строк внутри карточки (<c>RowLine</c>).</summary>
+    public static Border RowLine(double horizontalMargin = 0)
+    {
+        var line = new Border
+        {
+            Height = 1,
+            Margin = new Thickness(horizontalMargin, 12, horizontalMargin, 12),
+        };
+        line.SetResourceReference(Border.BackgroundProperty, "Border");
+        return line;
     }
 
     /// <summary>Элемент иконки: знак шрифта, векторный путь или картинка.</summary>
@@ -118,16 +174,17 @@ public static class ModUi
         }
     }
 
-    /// <summary>Карточка в стиле NetZapret (скругление 14, рамка 2, фон <c>Surface</c>).</summary>
+    /// <summary>
+    /// Карточка в стиле NetZapret (скругление 14, рамка 2, фон <c>Surface</c>,
+    /// с тенью в светлых темах и матовым стеклом в темах с обоями).
+    /// </summary>
     public static Border Card(UIElement content, string? borderBrushKey = null, Thickness? padding = null)
     {
-        var card = new Border
-        {
-            CornerRadius = new CornerRadius(14),
-            BorderThickness = new Thickness(2),
-            Padding = padding ?? new Thickness(18, 16, 18, 16),
-            Child = content,
-        };
+        var card = _createCard?.Invoke() ?? new Border();
+        card.CornerRadius = new CornerRadius(14);
+        card.BorderThickness = new Thickness(2);
+        card.Padding = padding ?? new Thickness(18, 16, 18, 16);
+        card.Child = content;
         card.SetResourceReference(Border.BackgroundProperty, "Surface");
         card.SetResourceReference(Border.BorderBrushProperty, borderBrushKey ?? "CardEdge");
         return card;
@@ -161,17 +218,27 @@ public static class ModUi
             _ => "Ghost",
         };
 
-        var fgKey = kind switch
+        var button = new Button
         {
-            ModButtonKind.Primary => "OnAccent",
-            ModButtonKind.Destructive => "Danger",
-            _ => "Text",
+            Padding = new Thickness(16, 8, 16, 8),
+            ToolTip = tooltip,
         };
+        button.SetResourceReference(FrameworkElement.StyleProperty, styleKey);
 
-        object content;
-
-        if (icon is not null)
+        if (icon is { Kind: ModIconKind.Glyph, Glyph: { Length: > 0 } glyph } && _setLeadGlyph is not null)
         {
+            button.Content = text;
+            _setLeadGlyph(button, glyph);
+        }
+        else if (icon is not null)
+        {
+            var fgKey = kind switch
+            {
+                ModButtonKind.Primary => "OnAccent",
+                ModButtonKind.Destructive => "Danger",
+                _ => "Text",
+            };
+
             var row = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
             var mark = Icon(icon, size: 14, brushKey: fgKey);
             mark.Margin = new Thickness(0, 0, 8, 0);
@@ -180,20 +247,13 @@ public static class ModUi
             var label = new TextBlock { Text = text, VerticalAlignment = VerticalAlignment.Center };
             label.SetResourceReference(TextBlock.ForegroundProperty, fgKey);
             row.Children.Add(label);
-            content = row;
+            button.Content = row;
         }
         else
         {
-            content = text;
+            button.Content = text;
         }
 
-        var button = new Button
-        {
-            Content = content,
-            Padding = new Thickness(16, 8, 16, 8),
-            ToolTip = tooltip,
-        };
-        button.SetResourceReference(FrameworkElement.StyleProperty, styleKey);
         button.Click += (_, _) => onClick();
         return button;
     }
@@ -238,19 +298,43 @@ public static class ModUi
         return toggle;
     }
 
+    /// <summary>Переключатель со словом состояния («вкл.» / «выкл.») слева — в стандарте NetZapret.</summary>
+    public static StackPanel SwitchWithLabel(
+        bool isChecked,
+        Action<bool> onChanged,
+        out ToggleButton toggle,
+        out TextBlock stateWord,
+        string? tooltip = null)
+    {
+        var word = Caption(isChecked ? "вкл." : "выкл.");
+        word.Margin = new Thickness(0, 0, 10, 0);
+        word.VerticalAlignment = VerticalAlignment.Center;
+        stateWord = word;
+
+        var sw = Switch(isChecked, on =>
+        {
+            word.Text = on ? "вкл." : "выкл.";
+            onChanged(on);
+        }, tooltip);
+        toggle = sw;
+
+        var panel = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            VerticalAlignment = VerticalAlignment.Center,
+        };
+        panel.Children.Add(word);
+        panel.Children.Add(sw);
+        return panel;
+    }
+
     /// <summary>Цветная плашка-бейдж с рамкой 1,5.</summary>
     public static Border Badge(string text, ModBadgeTone tone = ModBadgeTone.Neutral)
     {
-        var brushKey = tone switch
-        {
-            ModBadgeTone.Accent => "Accent",
-            ModBadgeTone.Warn => "Warn",
-            ModBadgeTone.Danger => "Danger",
-            _ => "Muted",
-        };
+        var (textKey, borderKey) = BadgeBrushes(tone);
 
         var label = new TextBlock { Text = text, FontSize = 11 };
-        label.SetResourceReference(TextBlock.ForegroundProperty, brushKey);
+        label.SetResourceReference(TextBlock.ForegroundProperty, textKey);
 
         var badge = new Border
         {
@@ -261,9 +345,29 @@ public static class ModUi
             Child = label,
         };
         badge.SetResourceReference(Border.BackgroundProperty, "Raised");
-        badge.SetResourceReference(Border.BorderBrushProperty, brushKey);
+        badge.SetResourceReference(Border.BorderBrushProperty, borderKey);
         return badge;
     }
+
+    /// <summary>Обновляет текст и оттенок существующего бейджа без пересоздания элемента.</summary>
+    public static void SetBadge(Border badge, string text, ModBadgeTone tone = ModBadgeTone.Neutral)
+    {
+        var (textKey, borderKey) = BadgeBrushes(tone);
+        badge.SetResourceReference(Border.BorderBrushProperty, borderKey);
+        if (badge.Child is TextBlock label)
+        {
+            label.Text = text;
+            label.SetResourceReference(TextBlock.ForegroundProperty, textKey);
+        }
+    }
+
+    private static (string TextKey, string BorderKey) BadgeBrushes(ModBadgeTone tone) => tone switch
+    {
+        ModBadgeTone.Accent => ("Accent", "Accent"),
+        ModBadgeTone.Warn => ("Warn", "Warn"),
+        ModBadgeTone.Danger => ("Danger", "Danger"),
+        _ => ("Muted", "Border"),
+    };
 
     /// <summary>Поле ввода текста в стиле темы.</summary>
     public static TextBox TextBox(string? initialText = null, string? tooltip = null, Action<string>? onChanged = null)
@@ -273,6 +377,31 @@ public static class ModUi
             Text = initialText ?? string.Empty,
             ToolTip = tooltip,
         };
+        // Короткую подсказку показываем и встроенным placeholder (Hint.Text),
+        // чтобы уже собранные моды не оставались с пустыми «немыми» полями.
+        if (!string.IsNullOrWhiteSpace(tooltip) && tooltip.Length <= 80)
+            _configureTextBox?.Invoke(box, tooltip, false, false);
+
+        if (onChanged is not null)
+            box.TextChanged += (_, _) => onChanged(box.Text);
+        return box;
+    }
+
+    /// <summary>Поле ввода с встроенным placeholder, опциональной лупой поиска и кнопкой очистки.</summary>
+    public static TextBox TextBoxWithHint(
+        string? initialText,
+        string placeholder,
+        bool search = false,
+        bool clearable = true,
+        string? tooltip = null,
+        Action<string>? onChanged = null)
+    {
+        var box = new TextBox
+        {
+            Text = initialText ?? string.Empty,
+            ToolTip = tooltip,
+        };
+        _configureTextBox?.Invoke(box, placeholder, search, clearable);
         if (onChanged is not null)
             box.TextChanged += (_, _) => onChanged(box.Text);
         return box;
@@ -286,6 +415,9 @@ public static class ModUi
             Password = initialValue ?? string.Empty,
             ToolTip = tooltip,
         };
+        if (!string.IsNullOrWhiteSpace(tooltip) && tooltip.Length <= 80)
+            _configurePasswordBox?.Invoke(box, tooltip);
+
         if (onChanged is not null)
             box.PasswordChanged += (_, _) => onChanged(box.Password);
         return box;
@@ -303,26 +435,120 @@ public static class ModUi
         foreach (var item in items)
             box.Items.Add(item);
 
+        bool ready = false;
         if (box.Items.Count > 0)
             box.SelectedIndex = Math.Clamp(selectedIndex, 0, box.Items.Count - 1);
+        ready = true;
 
         box.SelectionChanged += (_, _) =>
         {
-            if (box.SelectedIndex >= 0)
+            if (ready && box.SelectedIndex >= 0)
                 onChanged(box.SelectedIndex);
         };
         return box;
     }
 
+    /// <summary>Тематическая полоса прогресса.</summary>
+    public static ProgressBar ProgressBar(bool isIndeterminate = true) => new()
+    {
+        IsIndeterminate = isIndeterminate,
+        Height = 4,
+    };
+
+    /// <summary>Сворачиваемая секция (<c>GroupExpander</c>) для редких настроек и подробностей.</summary>
+    public static Expander Expander(string header, UIElement content, bool isExpanded = false, string? info = null)
+    {
+        object headerObj;
+        if (!string.IsNullOrWhiteSpace(info))
+        {
+            var tb = new TextBlock { FontWeight = FontWeights.SemiBold, TextWrapping = TextWrapping.Wrap, VerticalAlignment = VerticalAlignment.Center };
+            tb.Inlines.Add(new Run(header));
+            tb.Inlines.Add(new InlineUIContainer(Info(info)) { BaselineAlignment = BaselineAlignment.Center });
+            headerObj = tb;
+        }
+        else
+        {
+            headerObj = new TextBlock { Text = header, FontWeight = FontWeights.SemiBold, VerticalAlignment = VerticalAlignment.Center };
+        }
+
+        var exp = new Expander
+        {
+            Header = headerObj,
+            Content = content,
+            IsExpanded = isExpanded,
+        };
+        exp.SetResourceReference(FrameworkElement.StyleProperty, "GroupExpander");
+        return exp;
+    }
+
+    /// <summary>Сегментный переключатель в капсуле (<c>Segment</c>).</summary>
+    public static (Border Container, IReadOnlyList<RadioButton> Buttons) SegmentGroup(
+        IReadOnlyList<string> labels,
+        int selectedIndex,
+        Action<int> onChanged,
+        string? groupName = null)
+    {
+        var group = groupName ?? ("ModSeg_" + Guid.NewGuid().ToString("N"));
+        var panel = new StackPanel { Orientation = Orientation.Horizontal };
+        var buttons = new List<RadioButton>(labels.Count);
+
+        for (int i = 0; i < labels.Count; i++)
+        {
+            int idx = i;
+            var rb = new RadioButton
+            {
+                Content = labels[i],
+                GroupName = group,
+                IsChecked = i == selectedIndex,
+                Padding = new Thickness(14, 0, 14, 0),
+                Margin = i == 0 ? new Thickness(0) : new Thickness(4, 0, 0, 0),
+            };
+            rb.SetResourceReference(FrameworkElement.StyleProperty, "Segment");
+            rb.Checked += (_, _) => onChanged(idx);
+            buttons.Add(rb);
+            panel.Children.Add(rb);
+        }
+
+        var box = new Border
+        {
+            CornerRadius = new CornerRadius(11),
+            Padding = new Thickness(4),
+            BorderThickness = new Thickness(1.5),
+            HorizontalAlignment = HorizontalAlignment.Left,
+            Child = panel,
+        };
+        box.SetResourceReference(Border.BackgroundProperty, "Surface");
+        box.SetResourceReference(Border.BorderBrushProperty, "Border");
+        return (box, buttons);
+    }
+
     /// <summary>Строка настройки внутри карточки: заголовок и подпись слева, элемент управления справа.</summary>
-    public static Grid Row(string title, UIElement rightControl, string? subtitle = null)
+    public static Grid Row(string title, UIElement rightControl, string? subtitle = null) =>
+        Row(title, rightControl, subtitle, info: null);
+
+    /// <summary>
+    /// Строка настройки с необязательной подсказкой «i» у заголовка и необязательной подписью состояния.
+    /// Пояснения следует передавать в <paramref name="info"/>, оставляя <paramref name="subtitle"/> пустым в покое.
+    /// </summary>
+    public static Grid Row(string title, UIElement rightControl, string? subtitle, string? info)
     {
         var grid = new Grid();
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
 
         var left = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 16, 0) };
-        left.Children.Add(new TextBlock { Text = title, FontWeight = FontWeights.SemiBold, TextWrapping = TextWrapping.Wrap });
+
+        if (!string.IsNullOrWhiteSpace(info))
+        {
+            var heading = new TextBlock { FontWeight = FontWeights.SemiBold, TextWrapping = TextWrapping.Wrap };
+            heading.Inlines.Add(new Run(title));
+            heading.Inlines.Add(new InlineUIContainer(Info(info)) { BaselineAlignment = BaselineAlignment.Center });
+            left.Children.Add(heading);
+        }
+        else
+        {
+            left.Children.Add(new TextBlock { Text = title, FontWeight = FontWeights.SemiBold, TextWrapping = TextWrapping.Wrap });
+        }
 
         if (!string.IsNullOrWhiteSpace(subtitle))
         {

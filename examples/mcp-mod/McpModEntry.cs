@@ -5,6 +5,9 @@ using System.Text.Json;
 using System.Text.Json.Serialization.Metadata;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Documents;
+using System.Windows.Input;
+using System.Windows.Threading;
 using NetZapret.ModApi;
 
 namespace NetZapret.McpMod;
@@ -61,7 +64,8 @@ public sealed class McpModEntry : IMod
             Title: "MCP-сервер для ИИ-агентов",
             Keywords: "mcp ai агент ии claude cursor codex aba",
             OnSelect: () => context.OpenSection($"mod:{context.Mod.Id}:{TabId}"),
-            SectionLabel: "MCP (ИИ)"));
+            SectionLabel: "MCP (ИИ)",
+            Icon: ModIcon.FromGlyph("\uE99A")));
 
         context.RegisterTrayItem(new ModTrayItem(
             Id: "toggle-mcp",
@@ -154,14 +158,14 @@ public sealed class McpModEntry : IMod
     private FrameworkElement BuildView()
     {
         var root = new StackPanel();
-        root.Children.Add(ModUi.Title("MCP-сервер для ИИ-агентов"));
 
-        var subtitle = ModUi.Caption(
-            "Позволяет подключать Claude Desktop, Cursor, Codex, Antigravity и других ИИ-агентов для диагностики, " +
-            "сетевых тестов, A/B/A-сравнений и автоматической починки сервисов в NetZapret. " +
-            "Ссылки подписок и ключи VPN агенту никогда не передаются.");
-        subtitle.Margin = new Thickness(0, 4, 0, 16);
-        root.Children.Add(subtitle);
+        // Шапка страницы: единый вид со встроенными вкладками, вводный текст убран в «i».
+        var titleRow = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 0, 16) };
+        titleRow.Children.Add(ModUi.Title("MCP (ИИ)"));
+        titleRow.Children.Add(ModUi.Info(
+            "Локальный MCP-сервер для подключения Claude Desktop, Cursor, Codex, Antigravity и других ИИ-агентов: диагностика, сетевые тесты, A/B/A-сравнения и автопочинка.\n\n" +
+            "Ссылки подписок и ключи VPN агенту никогда не передаются."));
+        root.Children.Add(titleRow);
 
         if (_api is null)
         {
@@ -170,105 +174,248 @@ public sealed class McpModEntry : IMod
             return ModUi.PageScroll(root);
         }
 
-        // --- Статус и запуск ---
+        // --- Карточка 1: Сервер ---
         var statusCardBody = new StackPanel();
-        var statusHeader = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 0, 0, 12) };
-        var statusBadgeHost = new ContentControl();
+        var statusHeader = new WrapPanel { Margin = new Thickness(0, 0, 0, 10) };
+        var statusBadge = ModUi.Badge("Выключен", ModBadgeTone.Neutral);
+        statusBadge.Margin = new Thickness(0, 0, 10, 4);
         var endpointText = ModUi.Mono(_server?.EndpointUrl ?? $"http://127.0.0.1:{_settings.Port}/mcp");
-        endpointText.Margin = new Thickness(12, 0, 0, 0);
         endpointText.VerticalAlignment = VerticalAlignment.Center;
-        statusHeader.Children.Add(statusBadgeHost);
+        endpointText.Margin = new Thickness(0, 0, 0, 4);
+        statusHeader.Children.Add(statusBadge);
         statusHeader.Children.Add(endpointText);
         statusCardBody.Children.Add(statusHeader);
 
         var errorCaption = ModUi.Caption(string.Empty);
+        errorCaption.SetResourceReference(TextBlock.ForegroundProperty, "Danger");
         errorCaption.Margin = new Thickness(0, 0, 0, 8);
         errorCaption.Visibility = Visibility.Collapsed;
         statusCardBody.Children.Add(errorCaption);
 
-        var enabledSwitch = ModUi.Switch(_settings.Enabled, on => SaveSettings(_settings with { Enabled = on }, restartServerIfNeeded: true));
+        statusCardBody.Children.Add(ModUi.RowLine());
+
+        var enabledCtrl = ModUi.SwitchWithLabel(
+            _settings.Enabled,
+            on => SaveSettings(_settings with { Enabled = on }, restartServerIfNeeded: true),
+            out var enabledSwitch,
+            out var enabledWord);
         statusCardBody.Children.Add(ModUi.Row(
             "Включить локальный MCP-сервер",
-            enabledSwitch,
-            "Слушает только 127.0.0.1 с проверкой Bearer-токена и заголовков Host/Origin."));
+            enabledCtrl,
+            subtitle: null,
+            info: "Слушает только 127.0.0.1 с проверкой Bearer-токена и заголовков Host/Origin."));
 
-        var portBox = ModUi.TextBox(_settings.Port.ToString(), "Порт 1024..65535");
+        statusCardBody.Children.Add(ModUi.RowLine());
+
+        var copyNote = ModUi.Caption(string.Empty);
+        copyNote.Margin = new Thickness(0, 8, 0, 0);
+        copyNote.Visibility = Visibility.Collapsed;
+
+        void SetServerNote(string text, string brushKey = "Muted")
+        {
+            copyNote.Text = text;
+            copyNote.SetResourceReference(TextBlock.ForegroundProperty, brushKey);
+            copyNote.Visibility = string.IsNullOrWhiteSpace(text) ? Visibility.Collapsed : Visibility.Visible;
+        }
+
+        var portBox = ModUi.TextBoxWithHint(_settings.Port.ToString(), "21095", clearable: false, tooltip: "Порт 1024..65535 (по умолчанию 21095)");
         portBox.Width = 96;
-        var portPanel = new StackPanel { Orientation = Orientation.Horizontal };
-        portPanel.Children.Add(portBox);
-        var applyPortBtn = ModUi.GhostButton("Применить", () =>
+
+        void ApplyPort()
         {
             if (int.TryParse(portBox.Text.Trim(), out int p) && p is >= 1024 and <= 65535)
+            {
+                SetServerNote(string.Empty);
                 SaveSettings(_settings with { Port = p }, restartServerIfNeeded: true);
-        });
+            }
+            else
+            {
+                SetServerNote("Порт должен быть числом от 1024 до 65535.", "Danger");
+            }
+        }
+
+        portBox.KeyDown += (_, e) =>
+        {
+            if (e.Key == Key.Enter)
+            {
+                e.Handled = true;
+                ApplyPort();
+            }
+        };
+
+        var portPanel = new StackPanel { Orientation = Orientation.Horizontal };
+        portPanel.Children.Add(portBox);
+        var applyPortBtn = ModUi.GhostButton("Применить", ApplyPort);
         applyPortBtn.Margin = new Thickness(8, 0, 0, 0);
         portPanel.Children.Add(applyPortBtn);
 
-        var portRow = ModUi.Row("Порт на 127.0.0.1", portPanel, "По умолчанию 21095.");
-        portRow.Margin = new Thickness(0, 12, 0, 0);
-        statusCardBody.Children.Add(portRow);
+        statusCardBody.Children.Add(ModUi.Row("Порт на 127.0.0.1", portPanel, subtitle: null, info: "По умолчанию 21095."));
 
-        var tokenButtons = new StackPanel { Orientation = Orientation.Horizontal };
-        var copyNote = ModUi.Caption(string.Empty);
-        copyNote.Margin = new Thickness(0, 8, 0, 0);
+        statusCardBody.Children.Add(ModUi.RowLine());
 
-        tokenButtons.Children.Add(ModUi.GhostButton("Скопировать токен", () =>
+        var tokenButtons = new WrapPanel { Orientation = Orientation.Horizontal };
+        var copyTokenBtn = ModUi.GhostButton("Скопировать", () =>
         {
-            CopyText(_settings.AuthToken);
-            copyNote.Text = "Токен скопирован в буфер обмена (храните его в тайне от посторонних).";
-        }));
-        var regenBtn = ModUi.GhostButton("Новый токен", () =>
+            if (CopyText(_settings.AuthToken))
+                SetServerNote("Bearer-токен скопирован в буфер обмена.");
+            else
+                SetServerNote("Не удалось записать токен в буфер обмена.", "Danger");
+        }, ModIcon.FromGlyph("\uE8C8"), "Скопировать Bearer-токен");
+        copyTokenBtn.Margin = new Thickness(0, 0, 8, 0);
+        tokenButtons.Children.Add(copyTokenBtn);
+
+        var regenBtn = ModUi.GhostButton("Обновить", () =>
         {
             SaveSettings(_settings with { AuthToken = McpSettings.GenerateToken() });
-            copyNote.Text = "Сгенерирован новый Bearer-токен. Обновите конфиг ИИ-клиента.";
-        });
-        regenBtn.Margin = new Thickness(8, 0, 0, 0);
+            SetServerNote("Сгенерирован новый Bearer-токен — обновите конфиг ИИ-клиента.", "Warn");
+        }, ModIcon.FromGlyph("\uE72C"), "Сгенерировать новый Bearer-токен");
         tokenButtons.Children.Add(regenBtn);
 
-        var tokenRow = ModUi.Row("Токен доступа (Bearer)", tokenButtons, "Обязателен для всех запросов к /mcp.");
-        tokenRow.Margin = new Thickness(0, 12, 0, 0);
-        statusCardBody.Children.Add(tokenRow);
+        statusCardBody.Children.Add(ModUi.Row("Токен доступа (Bearer)", tokenButtons, subtitle: null, info: "Обязателен для всех HTTP-запросов к /mcp."));
         statusCardBody.Children.Add(copyNote);
 
         var statusCard = ModUi.Card(statusCardBody);
         statusCard.Margin = new Thickness(0, 0, 0, 14);
         root.Children.Add(statusCard);
 
-        // --- Права доступа и предохранители ---
+        // --- Карточка 2: Права и безопасность ---
         var permsBody = new StackPanel();
-        var readSwitch = ModUi.Switch(_settings.AllowReadAndDiagnostics, on => SaveSettings(_settings with { AllowReadAndDiagnostics = on }));
+        var permsHead = new WrapPanel { Margin = new Thickness(0, 0, 0, 10) };
+        var permsTitle = new TextBlock { Text = "Права и безопасность", FontWeight = FontWeights.SemiBold, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 10, 0) };
+        var toolsBadge = ModUi.Badge("Инструментов: 62", ModBadgeTone.Neutral);
+        var dangerBadge = ModUi.Badge("Правки открыты", ModBadgeTone.Warn);
+        dangerBadge.Margin = new Thickness(8, 0, 0, 0);
+        dangerBadge.Visibility = Visibility.Collapsed;
+        permsHead.Children.Add(permsTitle);
+        permsHead.Children.Add(toolsBadge);
+        permsHead.Children.Add(dangerBadge);
+        permsBody.Children.Add(permsHead);
+
+        var readCtrl = ModUi.SwitchWithLabel(
+            _settings.AllowReadAndDiagnostics,
+            on => SaveSettings(_settings with { AllowReadAndDiagnostics = on }),
+            out var readSwitch,
+            out var readWord);
         permsBody.Children.Add(ModUi.Row(
             "1. Чтение и диагностика",
-            readSwitch,
-            "Статус, настройки (без ключей), Doctor, where, маршруты, очищенные логи и «Наблюдение»."));
+            readCtrl,
+            subtitle: null,
+            info: "Статус, настройки (без ключей), Doctor, where, маршруты, очищенные логи и «Наблюдение»."));
 
-        var netSwitch = ModUi.Switch(_settings.AllowNetworkTestsAndAba, on => SaveSettings(_settings with { AllowNetworkTestsAndAba = on }));
-        var netRow = ModUi.Row(
+        permsBody.Children.Add(ModUi.RowLine());
+
+        var netCtrl = ModUi.SwitchWithLabel(
+            _settings.AllowNetworkTestsAndAba,
+            on => SaveSettings(_settings with { AllowNetworkTestsAndAba = on }),
+            out var netSwitch,
+            out var netWord);
+        permsBody.Children.Add(ModUi.Row(
             "2. Тестирование сети и A/B/A-тесты",
-            netSwitch,
-            "Пробы сайтов, DNS, YouTube, SpeedTest и атомарные A/B/A-тесты с автооткатом (кратко перезапускают движки).");
-        netRow.Margin = new Thickness(0, 12, 0, 0);
-        permsBody.Children.Add(netRow);
+            netCtrl,
+            subtitle: null,
+            info: "Пробы сайтов, DNS, YouTube, SpeedTest и атомарные A/B/A-тесты с автооткатом (кратко перезапускают движки)."));
 
-        var ctrlSwitch = ModUi.Switch(_settings.AllowControlAndEdits, on => SaveSettings(_settings with { AllowControlAndEdits = on }));
-        var ctrlRow = ModUi.Row(
+        permsBody.Children.Add(ModUi.RowLine());
+
+        var ctrlCtrl = ModUi.SwitchWithLabel(
+            _settings.AllowControlAndEdits,
+            on => SaveSettings(_settings with { AllowControlAndEdits = on }),
+            out var ctrlSwitch,
+            out var ctrlWord);
+        permsBody.Children.Add(ModUi.Row(
             "3. Управление и правки (автопочинка)",
-            ctrlSwitch,
-            "Добавление правил (в т. ч. по программам), настройки туннеля и обхода по программам, Game Filter, пресеты, фейки, DNS, серверы, отправка отчётов разработчику, перезапуск движков.");
-        ctrlRow.Margin = new Thickness(0, 12, 0, 0);
-        permsBody.Children.Add(ctrlRow);
+            ctrlCtrl,
+            subtitle: null,
+            info: "Добавление правил (в т. ч. по программам), настройки туннеля, Game Filter, пресеты, фейки, DNS, серверы, отправка отчётов разработчику, перезапуск движков."));
 
-        var guardSwitch = ModUi.Switch(_settings.AutoRollbackGuard, on => SaveSettings(_settings with { AutoRollbackGuard = on }));
-        var guardRow = ModUi.Row(
+        permsBody.Children.Add(ModUi.RowLine());
+
+        int[] rollbackChoices = [30, 60, 90, 180, 300];
+        int initialTimeoutIdx = Array.IndexOf(rollbackChoices, _settings.AutoRollbackSeconds);
+        if (initialTimeoutIdx < 0) initialTimeoutIdx = 2;
+
+        var guardRight = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+        var timeoutCombo = ModUi.ComboBox(
+            rollbackChoices.Select(s => $"{s} с"),
+            initialTimeoutIdx,
+            idx => SaveSettings(_settings with { AutoRollbackSeconds = rollbackChoices[idx] }),
+            "Время ожидания подтверждения перед автооткатом");
+        timeoutCombo.Width = 84;
+        timeoutCombo.Margin = new Thickness(0, 0, 12, 0);
+        guardRight.Children.Add(timeoutCombo);
+        guardRight.Children.Add(ModUi.SwitchWithLabel(
+            _settings.AutoRollbackGuard,
+            on => SaveSettings(_settings with { AutoRollbackGuard = on }),
+            out var guardSwitch,
+            out var guardWord));
+
+        permsBody.Children.Add(ModUi.Row(
             "Автооткат при потере связи с ИИ",
-            guardSwitch,
-            $"Если после рискованной правки агент не подтвердит связь за {_settings.AutoRollbackSeconds} с, NetZapret сам вернёт прежние настройки.");
-        guardRow.Margin = new Thickness(0, 12, 0, 0);
-        permsBody.Children.Add(guardRow);
+            guardRight,
+            subtitle: null,
+            info: "Если после рискованной правки агент не подтвердит связь за выбранное время, NetZapret сам вернёт прежние настройки."));
 
-        var pendingPanel = new StackPanel { Margin = new Thickness(0, 12, 0, 0), Visibility = Visibility.Collapsed };
+        permsBody.Children.Add(ModUi.RowLine());
+
+        var rollbackStatus = ModUi.Caption(string.Empty);
+        rollbackStatus.Margin = new Thickness(0, 8, 0, 0);
+        rollbackStatus.Visibility = Visibility.Collapsed;
+
+        var rollbackLastBtn = ModUi.DangerButton("Откатить последний снимок", () =>
+        {
+            if (MessageBox.Show(
+                    "Откатить настройки к последнему снимку перед правками ИИ и перезапустить движки?",
+                    "Откат снимка",
+                    MessageBoxButton.YesNo,
+                    MessageBoxImage.Warning) != MessageBoxResult.Yes)
+                return;
+
+            rollbackStatus.Text = "Выполняется откат к последнему снимку…";
+            rollbackStatus.SetResourceReference(TextBlock.ForegroundProperty, "Muted");
+            rollbackStatus.Visibility = Visibility.Visible;
+            _ = Task.Run(async () =>
+            {
+                try
+                {
+                    var r = await _api.RollbackSnapshotAsync(null, restartEngines: true);
+                    if (r.Ok)
+                        _traces?.RecordOutcome("rollback", "ui", r.Message);
+                    _ = root.Dispatcher.BeginInvoke(() =>
+                    {
+                        rollbackStatus.Text = r.Message;
+                        rollbackStatus.SetResourceReference(TextBlock.ForegroundProperty, r.Ok ? "Accent" : "Danger");
+                        rollbackStatus.Visibility = Visibility.Visible;
+                    });
+                }
+                catch (Exception ex)
+                {
+                    var msg = "Ошибка отката: " + ex.GetBaseException().Message;
+                    _ = root.Dispatcher.BeginInvoke(() =>
+                    {
+                        rollbackStatus.Text = msg;
+                        rollbackStatus.SetResourceReference(TextBlock.ForegroundProperty, "Danger");
+                        rollbackStatus.Visibility = Visibility.Visible;
+                    });
+                }
+                finally
+                {
+                    NotifyUi();
+                }
+            });
+        }, ModIcon.FromGlyph("\uE7A7"));
+
+        permsBody.Children.Add(ModUi.Row(
+            "Аварийный откат снимка",
+            rollbackLastBtn,
+            subtitle: null,
+            info: "Возвращает настройки из последнего снимка, сделанного перед правками ИИ-агента, и перезапускает движки."));
+        permsBody.Children.Add(rollbackStatus);
+
+        // Выделенный баннер активного ожидания подтверждения с живым таймером.
+        var pendingInner = new StackPanel();
         var pendingText = ModUi.Caption(string.Empty);
-        pendingPanel.Children.Add(pendingText);
+        pendingText.SetResourceReference(TextBlock.ForegroundProperty, "Warn");
+        pendingInner.Children.Add(pendingText);
         var pendingBtns = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 8, 0, 0) };
         pendingBtns.Children.Add(ModUi.PrimaryButton("Подтвердить изменения", () =>
         {
@@ -276,7 +423,7 @@ public sealed class McpModEntry : IMod
             if (r.Ok)
                 _traces?.RecordOutcome("confirm", "ui", r.Message);
             NotifyUi();
-        }));
+        }, ModIcon.FromGlyph("\uE73E")));
         var rollbackNowBtn = ModUi.DangerButton("Откатить сейчас", () =>
         {
             _ = Task.Run(async () =>
@@ -296,122 +443,145 @@ public sealed class McpModEntry : IMod
                     NotifyUi();
                 }
             });
-        });
+        }, ModIcon.FromGlyph("\uE7A7"));
         rollbackNowBtn.Margin = new Thickness(8, 0, 0, 0);
         pendingBtns.Children.Add(rollbackNowBtn);
-        pendingPanel.Children.Add(pendingBtns);
+        pendingInner.Children.Add(pendingBtns);
+
+        var pendingPanel = new Border
+        {
+            CornerRadius = new CornerRadius(10),
+            BorderThickness = new Thickness(1.5),
+            Padding = new Thickness(14, 12, 14, 12),
+            Margin = new Thickness(0, 12, 0, 0),
+            Child = pendingInner,
+            Visibility = Visibility.Collapsed,
+        };
+        pendingPanel.SetResourceReference(Border.BackgroundProperty, "Raised");
+        pendingPanel.SetResourceReference(Border.BorderBrushProperty, "Warn");
         permsBody.Children.Add(pendingPanel);
 
         var permsCard = ModUi.Card(permsBody);
         permsCard.Margin = new Thickness(0, 0, 0, 14);
         root.Children.Add(permsCard);
 
-        // --- Быстрое подключение ИИ-клиентов ---
+        // --- Карточка 3: Подключение ИИ-клиентов (Segment + предпросмотр + 1 Primary) ---
+        int connectIdx = 0;
         var connectBody = new StackPanel();
-        connectBody.Children.Add(new TextBlock { Text = "Подключение ИИ-клиентов", FontWeight = FontWeights.SemiBold, Margin = new Thickness(0, 0, 0, 6) });
-        connectBody.Children.Add(ModUi.Caption(
-            "Скопируйте готовый блок JSON в настройки MCP вашего клиента (Cursor, Claude Desktop, Codex, Antigravity и др.). " +
-            "Для клиентов без HTTP MCP используйте stdio-мостик (не требует прав администратора)."));
+        var connectHead = new TextBlock { FontWeight = FontWeights.SemiBold, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 0, 0, 10) };
+        connectHead.Inlines.Add(new Run("Подключение ИИ-клиентов"));
+        connectHead.Inlines.Add(new InlineUIContainer(ModUi.Info(
+            "Выберите формат вашего ИИ-клиента и скопируйте готовый блок конфигурации или команду CLI. " +
+            "Для клиентов без HTTP MCP используйте stdio-мостик (не требует прав администратора).")) { BaselineAlignment = BaselineAlignment.Center });
+        connectBody.Children.Add(connectHead);
 
-        var copyRow = new WrapPanel { Margin = new Thickness(0, 12, 0, 0) };
+        var snippetBox = new TextBox
+        {
+            IsReadOnly = true,
+            TextWrapping = TextWrapping.Wrap,
+            VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+            MaxHeight = 112,
+            Margin = new Thickness(0, 10, 0, 0),
+        };
+        snippetBox.SetResourceReference(TextBox.FontFamilyProperty, "MonoFont");
+        snippetBox.FontSize = 11.5;
+
+        string CurrentSnippet() => connectIdx switch
+        {
+            1 => BuildStdioClientConfigJson(),
+            2 => BuildClaudeCodeCliCommand(),
+            3 => BuildCodexCliCommand(),
+            _ => BuildHttpClientConfigJson(),
+        };
+
         var copyStatus = ModUi.Caption(string.Empty);
         copyStatus.Margin = new Thickness(0, 8, 0, 0);
+        copyStatus.Visibility = Visibility.Collapsed;
 
-        var httpBtn = ModUi.PrimaryButton("Скопировать HTTP конфиг", () =>
+        var connectBar = new WrapPanel { Orientation = Orientation.Horizontal };
+        var (clientSegBox, _) = ModUi.SegmentGroup(["HTTP JSON", "stdio-мостик", "Claude Code", "Codex CLI"], 0, idx =>
         {
-            CopyText(BuildHttpClientConfigJson());
-            copyStatus.Text = "Конфиг Streamable HTTP скопирован в буфер обмена.";
+            connectIdx = idx;
+            snippetBox.Text = CurrentSnippet();
         });
-        httpBtn.Margin = new Thickness(0, 0, 8, 8);
-        copyRow.Children.Add(httpBtn);
+        clientSegBox.Margin = new Thickness(0, 0, 10, 4);
+        connectBar.Children.Add(clientSegBox);
 
-        var stdioBtn = ModUi.GhostButton("Скопировать stdio-мостик конфиг", () =>
+        var copyConfigBtn = ModUi.PrimaryButton("Скопировать", () =>
         {
-            CopyText(BuildStdioClientConfigJson());
-            copyStatus.Text = "Конфиг stdio-мостика скопирован в буфер обмена.";
-        });
-        stdioBtn.Margin = new Thickness(0, 0, 8, 8);
-        copyRow.Children.Add(stdioBtn);
+            var ok = CopyText(CurrentSnippet());
+            copyStatus.Text = ok
+                ? "Конфигурация скопирована в буфер обмена."
+                : "Не удалось записать в буфер обмена.";
+            copyStatus.SetResourceReference(TextBlock.ForegroundProperty, ok ? "Accent" : "Danger");
+            copyStatus.Visibility = Visibility.Visible;
+        }, ModIcon.FromGlyph("\uE8C8"));
+        copyConfigBtn.Margin = new Thickness(0, 0, 0, 4);
+        connectBar.Children.Add(copyConfigBtn);
 
-        var claudeCliBtn = ModUi.GhostButton("Команда Claude Code", () =>
-        {
-            CopyText(BuildClaudeCodeCliCommand());
-            copyStatus.Text = "Команда подключения для Claude Code CLI скопирована в буфер обмена.";
-        });
-        claudeCliBtn.Margin = new Thickness(0, 0, 8, 8);
-        copyRow.Children.Add(claudeCliBtn);
-
-        var codexCliBtn = ModUi.GhostButton("Команда Codex CLI", () =>
-        {
-            CopyText(BuildCodexCliCommand());
-            copyStatus.Text = "Команда подключения для Codex CLI скопирована в буфер обмена.";
-        });
-        codexCliBtn.Margin = new Thickness(0, 0, 8, 8);
-        copyRow.Children.Add(codexCliBtn);
-
-        var rollbackLastBtn = ModUi.DangerButton("Откатить последний снимок", () =>
-        {
-            copyStatus.Text = "Выполняется откат к последнему снимку…";
-            _ = Task.Run(async () =>
-            {
-                try
-                {
-                    var r = await _api.RollbackSnapshotAsync(null, restartEngines: true);
-                    if (r.Ok)
-                        _traces?.RecordOutcome("rollback", "ui", r.Message);
-                    _ = root.Dispatcher.BeginInvoke(() => copyStatus.Text = r.Message);
-                }
-                catch (Exception ex)
-                {
-                    var msg = "Ошибка отката: " + ex.GetBaseException().Message;
-                    _ = root.Dispatcher.BeginInvoke(() => copyStatus.Text = msg);
-                }
-                finally
-                {
-                    NotifyUi();
-                }
-            });
-        });
-        rollbackLastBtn.Margin = new Thickness(0, 0, 0, 8);
-        copyRow.Children.Add(rollbackLastBtn);
-
-        connectBody.Children.Add(copyRow);
+        connectBody.Children.Add(connectBar);
+        connectBody.Children.Add(snippetBox);
         connectBody.Children.Add(copyStatus);
 
         var connectCard = ModUi.Card(connectBody);
         connectCard.Margin = new Thickness(0, 0, 0, 14);
         root.Children.Add(connectCard);
 
-        // --- Журнал вызовов ИИ-агента и опциональные отладочные трассы ---
+        // --- Карточка 4: Трассировка и журнал вызовов ---
         var logBody = new StackPanel();
-        var traceSwitch = ModUi.Switch(_settings.RecordTraces, on => SaveSettings(_settings with { RecordTraces = on }));
-        var traceRow = ModUi.Row(
+        var traceCtrl = ModUi.SwitchWithLabel(
+            _settings.RecordTraces,
+            on => SaveSettings(_settings with { RecordTraces = on }),
+            out var traceSwitch,
+            out var traceWord);
+        logBody.Children.Add(ModUi.Row(
             "Записывать отладочные трассы (JSONL)",
-            traceSwitch,
-            "Выключено по умолчанию. Пишет сессии, вызовы инструментов и очищенные ответы (без ключей и подписок) в mods\\mcp\\data\\traces\\raw\\*.jsonl с ротацией до 25 файлов по 2 МБ.");
-        traceRow.Margin = new Thickness(0, 0, 0, 10);
-        logBody.Children.Add(traceRow);
+            traceCtrl,
+            subtitle: null,
+            info: "Пишет сессии, вызовы инструментов и очищенные ответы (без ключей и подписок) в mods\\mcp\\data\\traces\\raw\\*.jsonl с ротацией до 25 файлов по 2 МБ."));
 
-        var traceActions = new DockPanel { Margin = new Thickness(0, 0, 0, 14) };
+        var traceActions = new Grid { Margin = new Thickness(0, 10, 0, 0) };
+        traceActions.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        traceActions.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+        var traceStatsText = ModUi.Caption(string.Empty);
+        traceStatsText.VerticalAlignment = VerticalAlignment.Center;
+        traceStatsText.Margin = new Thickness(0, 0, 12, 0);
+        Grid.SetColumn(traceStatsText, 0);
+        traceActions.Children.Add(traceStatsText);
+
         var traceButtons = new StackPanel { Orientation = Orientation.Horizontal };
-        var openTracesBtn = ModUi.GhostButton("Папка трасс", () => OpenTracesFolder());
+        var openTracesBtn = ModUi.GhostButton("Папка трасс", () => OpenTracesFolder(), ModIcon.FromGlyph("\uE8B7"));
         var clearTracesBtn = ModUi.GhostButton("Очистить трассы", () =>
         {
             _traces?.ClearAll();
             NotifyUi();
-        });
+        }, ModIcon.FromGlyph("\uE74D"));
         clearTracesBtn.Margin = new Thickness(8, 0, 0, 0);
         traceButtons.Children.Add(openTracesBtn);
         traceButtons.Children.Add(clearTracesBtn);
-        DockPanel.SetDock(traceButtons, Dock.Right);
+        Grid.SetColumn(traceButtons, 1);
         traceActions.Children.Add(traceButtons);
-        var traceStatsText = ModUi.Caption(string.Empty);
-        traceStatsText.VerticalAlignment = VerticalAlignment.Center;
-        traceActions.Children.Add(traceStatsText);
         logBody.Children.Add(traceActions);
 
-        var logHeader = new DockPanel { Margin = new Thickness(0, 0, 0, 8) };
-        var clearLogBtn = ModUi.GhostButton("Очистить журнал", () =>
+        logBody.Children.Add(ModUi.RowLine());
+
+        var logHeader = new Grid { Margin = new Thickness(0, 0, 0, 8) };
+        logHeader.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        logHeader.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+        var logHeaderTitle = new TextBlock
+        {
+            Text = "Последние вызовы ИИ-агента",
+            FontWeight = FontWeights.SemiBold,
+            VerticalAlignment = VerticalAlignment.Center,
+            TextTrimming = TextTrimming.CharacterEllipsis,
+            Margin = new Thickness(0, 0, 12, 0),
+        };
+        Grid.SetColumn(logHeaderTitle, 0);
+        logHeader.Children.Add(logHeaderTitle);
+
+        var clearLogBtn = ModUi.GhostButton("Очистить", () =>
         {
             lock (_logSync)
             {
@@ -420,40 +590,64 @@ public sealed class McpModEntry : IMod
                 _errorCalls = 0;
             }
             NotifyUi();
-        });
-        DockPanel.SetDock(clearLogBtn, Dock.Right);
+        }, ModIcon.FromGlyph("\uE74D"));
+        Grid.SetColumn(clearLogBtn, 1);
         logHeader.Children.Add(clearLogBtn);
-        var logHeaderTitle = new TextBlock { Text = "Последние вызовы ИИ-агента", FontWeight = FontWeights.SemiBold, VerticalAlignment = VerticalAlignment.Center };
-        logHeader.Children.Add(logHeaderTitle);
         logBody.Children.Add(logHeader);
 
         var logText = ModUi.Mono("Вызовов пока не было.");
-        logBody.Children.Add(logText);
+        logText.TextWrapping = TextWrapping.NoWrap;
+        var logScroll = new ScrollViewer
+        {
+            MaxHeight = 220,
+            HorizontalScrollBarVisibility = ScrollBarVisibility.Auto,
+            Padding = new Thickness(0, 0, 16, 4),
+            Content = logText,
+        };
+        logScroll.SetResourceReference(FrameworkElement.StyleProperty, "PageScroll");
+        logBody.Children.Add(logScroll);
 
         var logCard = ModUi.Card(logBody);
         root.Children.Add(logCard);
 
+        // Живой 1-секундный таймер тикает только пока открыта плашка ожидания подтверждения.
+        var pendingTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
+
         void Refresh()
         {
             enabledSwitch.IsChecked = _settings.Enabled;
+            enabledWord.Text = _settings.Enabled ? "вкл." : "выкл.";
             readSwitch.IsChecked = _settings.AllowReadAndDiagnostics;
+            readWord.Text = _settings.AllowReadAndDiagnostics ? "вкл." : "выкл.";
             netSwitch.IsChecked = _settings.AllowNetworkTestsAndAba;
+            netWord.Text = _settings.AllowNetworkTestsAndAba ? "вкл." : "выкл.";
             ctrlSwitch.IsChecked = _settings.AllowControlAndEdits;
+            ctrlWord.Text = _settings.AllowControlAndEdits ? "вкл." : "выкл.";
+            dangerBadge.Visibility = _settings.AllowControlAndEdits ? Visibility.Visible : Visibility.Collapsed;
             guardSwitch.IsChecked = _settings.AutoRollbackGuard;
+            guardWord.Text = _settings.AutoRollbackGuard ? "вкл." : "выкл.";
+            timeoutCombo.IsEnabled = _settings.AutoRollbackGuard;
             traceSwitch.IsChecked = _settings.RecordTraces;
+            traceWord.Text = _settings.RecordTraces ? "вкл." : "выкл.";
+
             if (!portBox.IsKeyboardFocusWithin)
                 portBox.Text = _settings.Port.ToString();
 
+            snippetBox.Text = CurrentSnippet();
+
             var (traceFiles, traceBytes) = _traces?.GetStats() ?? (0, 0);
             traceStatsText.Text = traceFiles == 0
-                ? (_settings.RecordTraces ? "Файлов трасс пока нет — запись начнётся с первого вызова." : "Запись трасс выключена.")
+                ? (_settings.RecordTraces ? "Файлов трасс пока нет." : "Запись трасс выключена.")
                 : $"Файлов трасс: {traceFiles} ({FormatSize(traceBytes)}).";
             clearTracesBtn.IsEnabled = traceFiles > 0;
 
             bool running = _server?.IsRunning == true;
-            statusBadgeHost.Content = running
-                ? ModUi.Badge("Работает", ModBadgeTone.Accent)
-                : (_settings.Enabled ? ModUi.Badge("Ошибка запуска", ModBadgeTone.Danger) : ModUi.Badge("Выключен", ModBadgeTone.Neutral));
+            if (running)
+                ModUi.SetBadge(statusBadge, "Работает", ModBadgeTone.Accent);
+            else if (_settings.Enabled)
+                ModUi.SetBadge(statusBadge, "Ошибка запуска", ModBadgeTone.Danger);
+            else
+                ModUi.SetBadge(statusBadge, "Выключен", ModBadgeTone.Neutral);
 
             endpointText.Text = _server?.EndpointUrl ?? $"http://127.0.0.1:{_settings.Port}/mcp";
 
@@ -472,10 +666,14 @@ public sealed class McpModEntry : IMod
             {
                 pendingText.Text = $"Ожидается подтверждение: «{pending.Reason}» (автооткат через ~{pending.SecondsRemaining} с).";
                 pendingPanel.Visibility = Visibility.Visible;
+                if (root.IsLoaded && !pendingTimer.IsEnabled)
+                    pendingTimer.Start();
             }
             else
             {
                 pendingPanel.Visibility = Visibility.Collapsed;
+                if (pendingTimer.IsEnabled)
+                    pendingTimer.Stop();
             }
 
             List<McpCallRecord> snap;
@@ -490,7 +688,8 @@ public sealed class McpModEntry : IMod
 
             logHeaderTitle.Text = totalCalls == 0
                 ? "Последние вызовы ИИ-агента"
-                : $"Последние вызовы ИИ-агента · всего {totalCalls}, ошибок {errorCalls}";
+                : $"Последние вызовы · всего {totalCalls}, ошибок {errorCalls}";
+            clearLogBtn.IsEnabled = totalCalls > 0;
 
             logText.Text = snap.Count == 0
                 ? "Вызовов пока не было."
@@ -498,14 +697,31 @@ public sealed class McpModEntry : IMod
                     $"{c.Timestamp:HH:mm:ss}  {(c.Ok ? "OK " : "ERR")}  {c.ToolName ?? c.Method,-26}  {c.DurationMs,4} мс  {c.Summary}"));
         }
 
-        void OnRefresh() => root.Dispatcher.BeginInvoke(Refresh);
+        pendingTimer.Tick += (_, _) =>
+        {
+            if (root.IsLoaded)
+                Refresh();
+            else
+                pendingTimer.Stop();
+        };
+
+        void OnRefresh() => root.Dispatcher.BeginInvoke(() =>
+        {
+            if (root.IsLoaded)
+                Refresh();
+        });
+
         root.Loaded += (_, _) =>
         {
             UiRefreshRequested -= OnRefresh;
             UiRefreshRequested += OnRefresh;
             Refresh();
         };
-        root.Unloaded += (_, _) => UiRefreshRequested -= OnRefresh;
+        root.Unloaded += (_, _) =>
+        {
+            UiRefreshRequested -= OnRefresh;
+            pendingTimer.Stop();
+        };
 
         Refresh();
         return ModUi.PageScroll(root);
@@ -601,14 +817,21 @@ public sealed class McpModEntry : IMod
         _ => $"{bytes / (1024.0 * 1024.0):0.##} МБ",
     };
 
-    private static void CopyText(string text)
+    private static bool CopyText(string text)
     {
-        try
+        for (int attempt = 0; attempt < 4; attempt++)
         {
-            Clipboard.SetText(text);
+            try
+            {
+                Clipboard.SetText(text);
+                return true;
+            }
+            catch (Exception)
+            {
+                Thread.Sleep(25);
+            }
         }
-        catch (Exception)
-        {
-        }
+
+        return false;
     }
 }

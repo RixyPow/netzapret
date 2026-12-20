@@ -296,12 +296,12 @@ context.RegisterTab(new ModTab(
 `SetResourceReference`, поэтому автоматически перекрашиваются при смене темы
 (светлая, тёмная и любые пользовательские темы):
 
-- Текст: `ModUi.Title`, `ModUi.Caption`, `ModUi.Mono`.
-- Контейнеры: `ModUi.PageScroll`, `ModUi.Card`, `ModUi.Row(title, rightControl, subtitle)`.
+- Текст: `ModUi.Title`, `ModUi.SectionHeading`, `ModUi.Caption`, `ModUi.Mono`, `ModUi.Info`.
+- Контейнеры: `ModUi.PageScroll`, `ModUi.Card`, `ModUi.RowLine`, `ModUi.Expander`, `ModUi.SegmentGroup`, `ModUi.Row(title, rightControl, subtitle, info)`.
 - Кнопки: `ModUi.PrimaryButton`, `ModUi.GhostButton`, `ModUi.DangerButton`,
   `ModUi.IconButton`, `ModUi.Button(text, onClick, kind, icon, tooltip)`.
-- Ввод и статусы: `ModUi.Switch`, `ModUi.TextBox`, `ModUi.PasswordBox`
-  (для ссылок, ключей и паролей), `ModUi.ComboBox`, `ModUi.Badge`, `ModUi.Icon`.
+- Ввод и статусы: `ModUi.Switch`, `ModUi.SwitchWithLabel`, `ModUi.TextBox`, `ModUi.TextBoxWithHint`,
+  `ModUi.PasswordBox` (для ссылок, ключей и паролей), `ModUi.ComboBox`, `ModUi.Badge`, `ModUi.SetBadge`, `ModUi.ProgressBar`, `ModUi.Icon`.
 
 **Правила оформления, чтобы страница мода выглядела как родная:**
 
@@ -309,7 +309,7 @@ context.RegisterTab(new ModTab(
    `SetResourceReference` с ключами темы NetZapret:
    - фоны: `Chrome` (фон страницы), `Surface` (карточка), `Raised` (вложенная плашка);
    - текст и статусы: `Text`, `Muted`, `Accent`, `OnAccent`, `Warn`, `Danger`;
-   - рамки: `CardEdge`, `Edge`.
+   - рамки: `CardEdge`, `Border`.
 2. **Толщина рамок:** в NetZapret карточки используют `BorderThickness = 2`,
    бейджи и кнопки `1.5`, без промежуточных полупикселей (`1` может мылиться
    на дробном масштабе DPI). `ModUi.Card` и `ModUi.Badge` соблюдают это сами.

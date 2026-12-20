@@ -33,9 +33,15 @@ public sealed record CatalogModRow : System.ComponentModel.INotifyPropertyChange
 
     public required Brush TrustBrush { get; init; }
 
+    public Brush TrustBorderBrush { get; init; } = Brushes.Gray;
+
     public string? SourceUrl { get; init; }
 
     public Visibility SourceShown => string.IsNullOrWhiteSpace(SourceUrl) ? Visibility.Collapsed : Visibility.Visible;
+
+    public Visibility ActionsRowShown => PrimaryActionShown == Visibility.Visible || SourceShown == Visibility.Visible
+        ? Visibility.Visible
+        : Visibility.Collapsed;
 
     public string ApiWarning { get; init; } = string.Empty;
 
@@ -94,6 +100,8 @@ public sealed record InstalledModRow : System.ComponentModel.INotifyPropertyChan
 
     public required string AuthorLine { get; init; }
 
+    public string AuthorToolTip { get; init; } = string.Empty;
+
     public required string Description { get; init; }
 
     public Visibility DescriptionShown => string.IsNullOrWhiteSpace(Description) ? Visibility.Collapsed : Visibility.Visible;
@@ -101,6 +109,12 @@ public sealed record InstalledModRow : System.ComponentModel.INotifyPropertyChan
     public required string TrustLabel { get; init; }
 
     public required Brush TrustBrush { get; init; }
+
+    public Brush TrustBorderBrush { get; init; } = Brushes.Gray;
+
+    public string CapabilityLabel { get; init; } = string.Empty;
+
+    public Visibility CapabilityShown => string.IsNullOrWhiteSpace(CapabilityLabel) ? Visibility.Collapsed : Visibility.Visible;
 
     public required string StateLabel { get; init; }
 
@@ -213,6 +227,8 @@ public partial class ModsView : UserControl
 
         _runtime.Changed -= OnRuntimeChanged;
         _runtime.Changed += OnRuntimeChanged;
+        Themes.Changed -= OnThemeChanged;
+        Themes.Changed += OnThemeChanged;
 
         _ = LoadInitialAsync(token);
     }
@@ -220,7 +236,32 @@ public partial class ModsView : UserControl
     private void OnUnloaded(object sender, RoutedEventArgs e)
     {
         _runtime.Changed -= OnRuntimeChanged;
+        Themes.Changed -= OnThemeChanged;
         Interlocked.Exchange(ref _life, null)?.Cancel();
+    }
+
+    private void OnThemeChanged()
+    {
+        if (!Dispatcher.CheckAccess() || !IsLoaded)
+            return;
+
+        RenderAll();
+    }
+
+    private void OnPageSize(object sender, SizeChangedEventArgs e)
+    {
+        bool narrow = e.NewSize.Width < 700;
+        HeaderActionsCol.Width = narrow ? new GridLength(0) : GridLength.Auto;
+        Grid.SetRow(HeaderActions, narrow ? 1 : 0);
+        Grid.SetColumn(HeaderActions, narrow ? 0 : 1);
+        Grid.SetColumnSpan(HeaderActions, narrow ? 2 : 1);
+        HeaderActions.Margin = narrow ? new Thickness(0, 12, 0, 0) : new Thickness(16, 0, 0, 0);
+
+        bool stackSearch = e.NewSize.Width < 580;
+        Grid.SetRow(SearchBox, stackSearch ? 1 : 0);
+        Grid.SetColumn(SearchBox, stackSearch ? 0 : 1);
+        Grid.SetColumnSpan(SearchBox, stackSearch ? 2 : 1);
+        SearchBox.Margin = stackSearch ? new Thickness(0, 10, 0, 0) : new Thickness(16, 0, 0, 0);
     }
 
     private void OnRuntimeChanged() => Dispatcher.BeginInvoke(() =>
@@ -384,12 +425,14 @@ public partial class ModsView : UserControl
             {
                 CatalogEmptyTitle.Text = "По запросу ничего не нашлось";
                 CatalogEmptyHint.Text = "Попробуйте другое название или очистите поле поиска.";
+                CatalogResetSearchBtn.Visibility = Visibility.Visible;
             }
             else
             {
                 CatalogEmptyTitle.Text = "В официальном каталоге пока нет модов";
                 CatalogEmptyHint.Text = "Авторские и одобренные моды появятся здесь по мере добавления в каталог. "
                     + "Сторонний архив (.nzmod или .zip) можно поставить кнопкой «Установить из файла…» или перетащить в это окно.";
+                CatalogResetSearchBtn.Visibility = Visibility.Collapsed;
             }
         }
         else
@@ -420,11 +463,15 @@ public partial class ModsView : UserControl
             {
                 InstalledEmptyTitle.Text = "По запросу ничего не нашлось";
                 InstalledEmptyHint.Text = "Очистите поле поиска, чтобы увидеть все установленные моды.";
+                OpenCatalogCta.Visibility = Visibility.Collapsed;
+                InstalledResetSearchBtn.Visibility = Visibility.Visible;
             }
             else
             {
                 InstalledEmptyTitle.Text = "Установленных модов нет";
                 InstalledEmptyHint.Text = "Скачайте одобренный мод на вкладке «Каталог» или установите архив (.nzmod / .zip) кнопкой «Установить из файла…».";
+                OpenCatalogCta.Visibility = Visibility.Visible;
+                InstalledResetSearchBtn.Visibility = Visibility.Collapsed;
             }
         }
         else
@@ -488,7 +535,8 @@ public partial class ModsView : UserControl
             MetaLine = meta,
             Description = mod.Description,
             TrustLabel = TrustLabelOf(mod.Trust),
-            TrustBrush = BrushOf(mod.Trust == ModTrust.Unverified ? "Warn" : "Accent"),
+            TrustBrush = BrushOf(mod.Trust == ModTrust.Unverified ? "Warn" : "Muted"),
+            TrustBorderBrush = BrushOf(mod.Trust == ModTrust.Unverified ? "Warn" : "Border"),
             SourceUrl = mod.SourceUrl,
             ApiWarning = mod.IsCompatibleApi
                 ? string.Empty
@@ -581,7 +629,7 @@ public partial class ModsView : UserControl
         {
             updateLabel = _busyDownloads.TryGetValue(entry.Installed.Id, out var progress)
                 ? progress
-                : $"Обновить ({catalog.Version})";
+                : $"Обновить до {catalog.Version}";
         }
 
         var contentParts = new List<string>();
@@ -597,8 +645,16 @@ public partial class ModsView : UserControl
             ? TrustLabelOf(entry.Trust)
             : entry.Trust == ModTrust.Unverified ? "Контент" : TrustLabelOf(entry.Trust);
         string trustBrushKey = entry.Trust != ModTrust.Unverified
-            ? "Accent"
+            ? "Muted"
             : entry.Installed.RequiresTrustConfirmation ? "Warn" : "Muted";
+        string trustBorderKey = entry.Trust == ModTrust.Unverified && entry.Installed.RequiresTrustConfirmation
+            ? "Warn"
+            : "Border";
+        string capability = m?.RunInSupervisor == true
+            ? "Код (.dll) · супервизор"
+            : entry.Installed.RequiresTrustConfirmation
+                ? "Код (.dll)"
+                : "Контент";
 
         var icon = ResolveModIcon(entry);
         bool hasError = entry.Installed.Problem is not null || entry.RuntimeError is not null;
@@ -610,10 +666,13 @@ public partial class ModsView : UserControl
             Id = entry.Installed.Id,
             Name = entry.Installed.DisplayName,
             VersionText = m is not null ? "v" + m.Version : string.Empty,
-            AuthorLine = m is not null ? $"Автор: {m.Author} · папка mods\\{entry.Installed.FolderName}" : $"Папка: mods\\{entry.Installed.FolderName}",
+            AuthorLine = m is not null ? $"Автор: {m.Author}" : $"Папка: mods\\{entry.Installed.FolderName}",
+            AuthorToolTip = $"Папка мода: mods\\{entry.Installed.FolderName}",
             Description = m?.Description ?? string.Empty,
             TrustLabel = trustLabel,
             TrustBrush = BrushOf(trustBrushKey),
+            TrustBorderBrush = BrushOf(trustBorderKey),
+            CapabilityLabel = capability,
             StateLabel = stateLabel,
             StateBrush = BrushOf(stateColor),
             ContentLine = string.Join(" · ", contentParts),
@@ -705,17 +764,22 @@ public partial class ModsView : UserControl
             && files.Any(IsArchiveFile))
         {
             e.Effects = DragDropEffects.Copy;
+            DropOverlay.Visibility = Visibility.Visible;
         }
         else
         {
             e.Effects = DragDropEffects.None;
+            DropOverlay.Visibility = Visibility.Collapsed;
         }
 
         e.Handled = true;
     }
 
+    private void OnDragLeave(object sender, DragEventArgs e) => DropOverlay.Visibility = Visibility.Collapsed;
+
     private void OnDropFile(object sender, DragEventArgs e)
     {
+        DropOverlay.Visibility = Visibility.Collapsed;
         if (e.Data.GetDataPresent(DataFormats.FileDrop)
             && e.Data.GetData(DataFormats.FileDrop) is string[] files
             && files.FirstOrDefault(IsArchiveFile) is { } archive)
@@ -723,6 +787,10 @@ public partial class ModsView : UserControl
             InstallLocalArchive(archive);
         }
     }
+
+    private void OnOpenCatalogCta(object sender, RoutedEventArgs e) => CatalogTab.IsChecked = true;
+
+    private void OnResetSearch(object sender, RoutedEventArgs e) => SearchBox.Text = string.Empty;
 
     private async void InstallLocalArchive(string path)
     {
@@ -914,6 +982,16 @@ public partial class ModsView : UserControl
     private void OnDeleteMod(object sender, RoutedEventArgs e)
     {
         if (sender is not Button { Tag: string id })
+            return;
+
+        var entry = _runtime.Entries.FirstOrDefault(x => string.Equals(x.Installed.Id, id, StringComparison.OrdinalIgnoreCase));
+        var displayName = entry?.Installed.DisplayName ?? id;
+
+        if (MessageBox.Show(
+                $"Удалить мод «{displayName}»?\nФайлы мода в папке mods\\ будут удалены.",
+                "Удаление мода",
+                MessageBoxButton.YesNo,
+                MessageBoxImage.Warning) != MessageBoxResult.Yes)
             return;
 
         var result = _runtime.Uninstall(id);

@@ -96,7 +96,7 @@ public partial class MainWindow
             foreach (var reg in TaskSearch.Find(Mods.ModRuntime.Current.ActiveSearchTasks, t => t.Task.Title, t => $"{t.ModName} {t.Task.SectionLabel} {t.Task.Keywords}", query))
             {
                 var captured = reg;
-                var icon = captured.Task.Icon ?? ModApi.ModIcon.FromGlyph(Mods.ModRuntime.DefaultModGlyph);
+                var icon = captured.Task.Icon ?? captured.FallbackIcon ?? ModApi.ModIcon.FromGlyph(Mods.ModRuntime.DefaultModGlyph);
                 rows.Add(RowFromModIcon(
                     captured.Task.Title,
                     captured.Task.SectionLabel ?? captured.ModName,
