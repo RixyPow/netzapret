@@ -196,7 +196,13 @@ public sealed class ModsRuntimeTests
                     Assert.Equal(Visibility.Visible, tray.ModSection.Visibility);
                     Assert.Single(tray.ModItems.Children);
 
-                    var statusView = new StatusView(advanced: false);
+                    // В «Простом» виде быстрые действия (встроенные и от модов) скрыты;
+                    // в «Продвинутом» плитка мода показывается.
+                    var simpleStatus = new StatusView(advanced: false);
+                    simpleStatus.ShowModHomeActions();
+                    Assert.Equal(Visibility.Collapsed, simpleStatus.ModHomeActions.Visibility);
+
+                    var statusView = new StatusView(advanced: true);
                     statusView.ShowModHomeActions();
                     Assert.Equal(Visibility.Visible, statusView.ModHomeActions.Visibility);
                     Assert.Single(statusView.ModHomeActions.Children);

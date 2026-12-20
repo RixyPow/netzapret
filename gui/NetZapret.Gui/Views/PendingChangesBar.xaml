@@ -17,7 +17,7 @@
                                 Background="{DynamicResource Surface}"
                                 BorderBrush="{DynamicResource Border}"
                                 BorderThickness="1.5"
-                                CornerRadius="8"
+                                CornerRadius="10"
                                 Padding="10,0">
                             <ContentPresenter VerticalAlignment="Center" />
                         </Border>
@@ -51,7 +51,7 @@
                                 Background="{DynamicResource Surface}"
                                 BorderBrush="{DynamicResource Border}"
                                 BorderThickness="1.5"
-                                CornerRadius="8">
+                                CornerRadius="10">
                             <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" />
                         </Border>
                         <ControlTemplate.Triggers>
@@ -317,7 +317,7 @@
                 <Grid.RenderTransform>
                     <TranslateTransform x:Name="PopupSlide" X="0" />
                 </Grid.RenderTransform>
-                <Border CornerRadius="12" Background="{DynamicResource Surface}" Margin="2">
+                <Border CornerRadius="12" Background="{DynamicResource Backdrop}" Margin="2">
                     <Border.Effect>
                         <DropShadowEffect BlurRadius="24" ShadowDepth="6" Direction="270" Opacity="0.42" Color="Black" />
                     </Border.Effect>
@@ -363,10 +363,10 @@
                         <!-- Сгруппированный список «Было → Стало» с поштучным откатом. -->
                         <ScrollViewer x:Name="GroupsScroll"
                                       Grid.Row="2"
+                                      Style="{StaticResource PageScroll}"
                                       MaxHeight="340"
-                                      VerticalScrollBarVisibility="Auto"
                                       HorizontalScrollBarVisibility="Disabled"
-                                      Padding="16,10,12,10">
+                                      Padding="16,10,20,10">
                             <ItemsControl x:Name="GroupsList">
                                 <ItemsControl.ItemTemplate>
                                     <DataTemplate>
@@ -374,7 +374,7 @@
                                             <TextBlock Text="{Binding Category, Mode=OneTime}"
                                                        FontSize="11.5"
                                                        FontWeight="SemiBold"
-                                                       Foreground="{DynamicResource AccentFill}"
+                                                       Foreground="{DynamicResource Accent}"
                                                        Margin="0,0,0,6" />
                                             <ItemsControl ItemsSource="{Binding Items, Mode=OneTime}">
                                                 <ItemsControl.ItemTemplate>
@@ -451,7 +451,7 @@
                                                Text="&#xE73E;"
                                                FontFamily="{DynamicResource IconFont}"
                                                FontSize="12"
-                                               Foreground="{DynamicResource AccentFill}"
+                                               Foreground="{DynamicResource Accent}"
                                                Margin="8,0,0,0"
                                                VerticalAlignment="Center" />
                                 </Grid>

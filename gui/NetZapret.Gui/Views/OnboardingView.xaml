@@ -22,14 +22,14 @@
                 <Setter.Value>
                     <ControlTemplate TargetType="RadioButton">
                         <Grid>
-                            <Border x:Name="Shape" Background="{DynamicResource Surface}"
-                                    BorderBrush="{DynamicResource Border}" BorderThickness="2"
-                                    CornerRadius="14" Padding="18,14">
+                            <gui:Card x:Name="Shape" Background="{DynamicResource Surface}"
+                                      BorderBrush="{DynamicResource CardEdge}" BorderThickness="2"
+                                      CornerRadius="14" Padding="18,14" gui:Glass.IsOn="True">
                                 <ContentPresenter />
-                            </Border>
+                            </gui:Card>
                             <Grid x:Name="Check" Width="24" Height="24" Margin="0,10,10,0" Visibility="Collapsed"
                                   HorizontalAlignment="Right" VerticalAlignment="Top">
-                                <Ellipse Fill="{DynamicResource Accent}" />
+                                <Ellipse Fill="{DynamicResource AccentFill}" />
                                 <TextBlock FontFamily="{StaticResource IconFont}" Text="&#xE73E;" FontSize="12"
                                            Foreground="{DynamicResource OnAccent}"
                                            HorizontalAlignment="Center" VerticalAlignment="Center" />
@@ -158,7 +158,7 @@
                                Text="Мультитул для обхода блокировок интернета&#x0a;Настройка займёт минуту" />
 
                     <Button Style="{StaticResource BigPrimary}" Content="Начать" Click="OnIntroNext"
-                            FontSize="19" Width="300" Padding="0,15" Margin="0,36,0,0" HorizontalAlignment="Center" />
+                            FontSize="19" Width="300" Padding="0,16" Margin="0,36,0,0" HorizontalAlignment="Center" />
                 </StackPanel>
 
                 <!--
@@ -188,7 +188,14 @@
                                         ToolTip="{Binding Tip, Mode=OneTime}" Opacity="{Binding Fade, Mode=OneTime}">
                                     <Button.Template>
                                         <ControlTemplate TargetType="Button">
-                                            <ContentPresenter />
+                                            <Border x:Name="HoverFrame" CornerRadius="14" Padding="2" Background="Transparent">
+                                                <ContentPresenter />
+                                            </Border>
+                                            <ControlTemplate.Triggers>
+                                                <Trigger Property="IsMouseOver" Value="True">
+                                                    <Setter TargetName="HoverFrame" Property="Background" Value="{DynamicResource Raised}" />
+                                                </Trigger>
+                                            </ControlTemplate.Triggers>
                                         </ControlTemplate>
                                     </Button.Template>
 
@@ -295,7 +302,7 @@
                                 <TextBlock FontFamily="{StaticResource IconFont}" Text="&#xE9E9;" FontSize="28"
                                            Foreground="{DynamicResource Accent}" VerticalAlignment="Top" Margin="0,2,16,0" />
                                 <StackPanel Grid.Column="1" Margin="0,0,18,0">
-                                    <TextBlock x:Name="PickDesyncName" FontSize="21" FontWeight="SemiBold" />
+                                    <TextBlock x:Name="PickDesyncName" FontSize="21" FontWeight="SemiBold" TextWrapping="Wrap" />
                                     <TextBlock Style="{StaticResource PageNote}" FontSize="15" Margin="0,6,0,0"
                                                Text="Как Zapret: открывает заблокированное без VPN" />
                                 </StackPanel>
@@ -311,7 +318,7 @@
                                 <TextBlock FontFamily="{StaticResource IconFont}" Text="&#xE774;" FontSize="28"
                                            Foreground="{DynamicResource Accent}" VerticalAlignment="Top" Margin="0,2,16,0" />
                                 <StackPanel Grid.Column="1" Margin="0,0,18,0">
-                                    <TextBlock x:Name="PickTunnelName" FontSize="21" FontWeight="SemiBold" />
+                                    <TextBlock x:Name="PickTunnelName" FontSize="21" FontWeight="SemiBold" TextWrapping="Wrap" />
                                     <TextBlock Style="{StaticResource PageNote}" FontSize="15" Margin="0,6,0,0"
                                                Text="Как обычный VPN: весь интернет через сервер" />
                                 </StackPanel>
@@ -327,7 +334,7 @@
                                 <TextBlock FontFamily="{StaticResource IconFont}" Text="&#xE8AB;" FontSize="28"
                                            Foreground="{DynamicResource Accent}" VerticalAlignment="Top" Margin="0,2,16,0" />
                                 <StackPanel Grid.Column="1" Margin="0,0,18,0">
-                                    <TextBlock x:Name="PickRouteName" FontSize="21" FontWeight="SemiBold" />
+                                    <TextBlock x:Name="PickRouteName" FontSize="21" FontWeight="SemiBold" TextWrapping="Wrap" />
                                     <TextBlock Style="{StaticResource PageNote}" FontSize="15" Margin="0,6,0,0"
                                                Text="Zapret и VPN вместе: каждому сайту своё" />
                                 </StackPanel>
@@ -340,43 +347,44 @@
                         рамкой и подложкой, значком самого Telegram. Стоит то, что
                         в настройках; пишется при «Готово» (TgWsProxy.Switch).
                     -->
-                    <Border Margin="0,26,0,8" CornerRadius="14" BorderThickness="2" Padding="20,14"
-                            BorderBrush="#FF2AABEE" Background="#1A2AABEE">
-                        <Grid>
-                            <Grid.ColumnDefinitions>
-                                <ColumnDefinition Width="Auto" />
-                                <ColumnDefinition Width="*" />
-                                <ColumnDefinition Width="Auto" />
-                            </Grid.ColumnDefinitions>
+                    <gui:Card Style="{StaticResource Card}" Margin="0,26,0,8" Padding="0" BorderBrush="#FF2AABEE">
+                        <Border CornerRadius="12" Padding="20,14" Background="#1A2AABEE">
+                            <Grid>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="Auto" />
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="Auto" />
+                                </Grid.ColumnDefinitions>
 
-                            <Viewbox Width="56" Height="56" Margin="0,0,18,0" VerticalAlignment="Center">
-                                <Canvas Width="1000" Height="1000">
-                                    <Ellipse Width="1000" Height="1000">
-                                        <Ellipse.Fill>
-                                            <LinearGradientBrush StartPoint="0.5,0" EndPoint="0.5,1">
-                                                <GradientStop Color="#FF2AABEE" Offset="0" />
-                                                <GradientStop Color="#FF229ED9" Offset="1" />
-                                            </LinearGradientBrush>
-                                        </Ellipse.Fill>
-                                    </Ellipse>
-                                    <Path Data="{StaticResource TelegramPlane}" Fill="White" />
-                                </Canvas>
-                            </Viewbox>
+                                <Viewbox Width="56" Height="56" Margin="0,0,18,0" VerticalAlignment="Center">
+                                    <Canvas Width="1000" Height="1000">
+                                        <Ellipse Width="1000" Height="1000">
+                                            <Ellipse.Fill>
+                                                <LinearGradientBrush StartPoint="0.5,0" EndPoint="0.5,1">
+                                                    <GradientStop Color="#FF2AABEE" Offset="0" />
+                                                    <GradientStop Color="#FF229ED9" Offset="1" />
+                                                </LinearGradientBrush>
+                                            </Ellipse.Fill>
+                                        </Ellipse>
+                                        <Path Data="{StaticResource TelegramPlane}" Fill="White" />
+                                    </Canvas>
+                                </Viewbox>
 
-                            <StackPanel Grid.Column="1" VerticalAlignment="Center" Margin="0,0,16,0">
-                                <TextBlock Text="Прокси для Telegram" FontSize="21" FontWeight="SemiBold" />
-                                <TextBlock x:Name="TgPickState" Style="{StaticResource PageNote}" FontSize="15" Margin="0,4,0,0"
-                                           Text="Telegram заработает без VPN" />
-                            </StackPanel>
+                                <StackPanel Grid.Column="1" VerticalAlignment="Center" Margin="0,0,16,0">
+                                    <TextBlock Text="Прокси для Telegram" FontSize="21" FontWeight="SemiBold" TextWrapping="Wrap" />
+                                    <TextBlock x:Name="TgPickState" Style="{StaticResource PageNote}" FontSize="15" Margin="0,4,0,0"
+                                               Text="Telegram заработает без VPN" />
+                                </StackPanel>
 
-                            <ToggleButton Grid.Column="2" x:Name="TgPick" Style="{StaticResource Switch}" VerticalAlignment="Center"
-                                          ToolTipService.ShowOnDisabled="True">
-                                <ToggleButton.LayoutTransform>
-                                    <ScaleTransform ScaleX="1.25" ScaleY="1.25" />
-                                </ToggleButton.LayoutTransform>
-                            </ToggleButton>
-                        </Grid>
-                    </Border>
+                                <ToggleButton Grid.Column="2" x:Name="TgPick" Style="{StaticResource Switch}" VerticalAlignment="Center"
+                                              ToolTipService.ShowOnDisabled="True">
+                                    <ToggleButton.LayoutTransform>
+                                        <ScaleTransform ScaleX="1.25" ScaleY="1.25" />
+                                    </ToggleButton.LayoutTransform>
+                                </ToggleButton>
+                            </Grid>
+                        </Border>
+                    </gui:Card>
 
                     <!--
                         Автозапуск и автообновление — рядом, пополам (12.11, набросок
@@ -386,8 +394,7 @@
                         (8 его нижнего поля и 18 своего).
                     -->
                     <UniformGrid Columns="2" Margin="-7,18,-7,8">
-                        <Border Margin="7,0" CornerRadius="14" BorderThickness="2" Padding="20,14"
-                                BorderBrush="{DynamicResource Border}" Background="{DynamicResource Surface}">
+                        <gui:Card Style="{StaticResource Card}" Margin="7,0" Padding="20,14">
                             <Grid>
                                 <Grid.ColumnDefinitions>
                                     <ColumnDefinition Width="Auto" />
@@ -400,7 +407,7 @@
                                 </Border>
 
                                 <StackPanel Grid.Column="1" VerticalAlignment="Center" Margin="0,0,16,0">
-                                    <TextBlock Text="Автозапуск" FontSize="19" FontWeight="SemiBold" />
+                                    <TextBlock Text="Автозапуск" FontSize="19" FontWeight="SemiBold" TextWrapping="Wrap" />
                                     <TextBlock Style="{StaticResource PageNote}" FontSize="14" Margin="0,4,0,0" TextWrapping="Wrap"
                                                Text="Обход поднимется при входе в Windows" />
                                 </StackPanel>
@@ -411,10 +418,9 @@
                                     </ToggleButton.LayoutTransform>
                                 </ToggleButton>
                             </Grid>
-                        </Border>
+                        </gui:Card>
 
-                        <Border Margin="7,0" CornerRadius="14" BorderThickness="2" Padding="20,14"
-                                BorderBrush="{DynamicResource Border}" Background="{DynamicResource Surface}">
+                        <gui:Card Style="{StaticResource Card}" Margin="7,0" Padding="20,14">
                             <Grid>
                                 <Grid.ColumnDefinitions>
                                     <ColumnDefinition Width="Auto" />
@@ -427,7 +433,7 @@
                                 </Border>
 
                                 <StackPanel Grid.Column="1" VerticalAlignment="Center" Margin="0,0,16,0">
-                                    <TextBlock Text="Автообновление" FontSize="19" FontWeight="SemiBold" />
+                                    <TextBlock Text="Автообновление" FontSize="19" FontWeight="SemiBold" TextWrapping="Wrap" />
                                     <TextBlock Style="{StaticResource PageNote}" FontSize="14" Margin="0,4,0,0" TextWrapping="Wrap"
                                                Text="Новая версия ставится сама при запуске" />
                                 </StackPanel>
@@ -438,7 +444,7 @@
                                     </ToggleButton.LayoutTransform>
                                 </ToggleButton>
                             </Grid>
-                        </Border>
+                        </gui:Card>
                     </UniformGrid>
                 </StackPanel>
 

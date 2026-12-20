@@ -130,7 +130,8 @@
         <Setter Property="Foreground" Value="{DynamicResource Text}" />
         <Setter Property="Background" Value="{DynamicResource Raised}" />
         <Setter Property="BorderBrush" Value="{DynamicResource Border}" />
-        <Setter Property="Padding" Value="18,9" />
+        <Setter Property="Padding" Value="18,8" />
+        <Setter Property="HorizontalContentAlignment" Value="Center" />
         <Setter Property="Cursor" Value="Hand" />
         <Setter Property="Template">
             <Setter.Value>
@@ -169,7 +170,7 @@
                             в средней колонке меряется по ширине кнопки и умеет
                             переноситься, в StackPanel ширина была бы бесконечной.
                         -->
-                        <Grid HorizontalAlignment="Center" VerticalAlignment="Center">
+                        <Grid HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}" VerticalAlignment="Center">
                             <Grid.ColumnDefinitions>
                                 <ColumnDefinition Width="Auto" />
                                 <ColumnDefinition Width="*" />
@@ -218,18 +219,123 @@
     </Style>
 
     <!-- Главное действие раздела: одно на экран, иначе перестаёт быть главным. -->
+    <!-- Свой шаблон, а не от Ghost: IsPressed у Ghost ставит Background=Surface, из-за чего
+         OnAccent-подпись пропадала при клике в светлой и тёмной темах. -->
     <Style x:Key="Primary" TargetType="Button" BasedOn="{StaticResource Ghost}">
         <Setter Property="Background" Value="{DynamicResource AccentFill}" />
         <Setter Property="BorderBrush" Value="{DynamicResource AccentFill}" />
         <Setter Property="Foreground" Value="{DynamicResource OnAccent}" />
         <Setter Property="FontWeight" Value="SemiBold" />
-        <Setter Property="Padding" Value="26,11" />
+        <Setter Property="Padding" Value="20,8" />
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="Button">
+                    <Border x:Name="Shape"
+                            Background="{TemplateBinding Background}"
+                            BorderBrush="{TemplateBinding BorderBrush}"
+                            BorderThickness="1.5"
+                            CornerRadius="10"
+                            Padding="{TemplateBinding Padding}">
+                        <Grid HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}" VerticalAlignment="Center">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="Auto" />
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+
+                            <TextBlock x:Name="LeadGlyph" Grid.Column="0" Margin="0,0,8,0" VerticalAlignment="Center"
+                                       FontFamily="{DynamicResource IconFont}" FontSize="14"
+                                       Text="{TemplateBinding local:ButtonGlyph.Lead}"
+                                       Foreground="{TemplateBinding Foreground}" />
+
+                            <Path x:Name="MenuArrow" Grid.Column="2" Data="M 0,0 L 8,0 L 4,5 Z"
+                                  Width="8" Height="5" Stretch="Fill" VerticalAlignment="Center"
+                                  Fill="{TemplateBinding Foreground}" Opacity="0.75" Margin="10,1,2,0"
+                                  Visibility="Collapsed" />
+
+                            <ContentPresenter Grid.Column="1" HorizontalAlignment="Center" VerticalAlignment="Center"
+                                              ContentTemplateSelector="{StaticResource ButtonCaptionSelector}" />
+                        </Grid>
+                    </Border>
+                    <ControlTemplate.Triggers>
+                        <Trigger Property="local:ButtonGlyph.Lead" Value="">
+                            <Setter TargetName="LeadGlyph" Property="Visibility" Value="Collapsed" />
+                        </Trigger>
+                        <Trigger Property="local:ButtonGlyph.Menu" Value="True">
+                            <Setter TargetName="MenuArrow" Property="Visibility" Value="Visible" />
+                        </Trigger>
+                        <Trigger Property="IsMouseOver" Value="True">
+                            <Setter TargetName="Shape" Property="BorderBrush" Value="{DynamicResource Accent}" />
+                        </Trigger>
+                        <Trigger Property="IsPressed" Value="True">
+                            <Setter TargetName="Shape" Property="Opacity" Value="0.84" />
+                        </Trigger>
+                        <Trigger Property="IsEnabled" Value="False">
+                            <Setter Property="Opacity" Value="0.45" />
+                            <Setter Property="Cursor" Value="Arrow" />
+                        </Trigger>
+                    </ControlTemplate.Triggers>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
     </Style>
 
     <Style x:Key="Destructive" TargetType="Button" BasedOn="{StaticResource Ghost}">
         <Setter Property="BorderBrush" Value="{DynamicResource Danger}" />
         <Setter Property="Foreground" Value="{DynamicResource Danger}" />
-        <Setter Property="Padding" Value="26,11" />
+        <Setter Property="Padding" Value="20,8" />
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="Button">
+                    <Border x:Name="Shape"
+                            Background="{TemplateBinding Background}"
+                            BorderBrush="{TemplateBinding BorderBrush}"
+                            BorderThickness="1.5"
+                            CornerRadius="10"
+                            Padding="{TemplateBinding Padding}">
+                        <Grid HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}" VerticalAlignment="Center">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="Auto" />
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+
+                            <TextBlock x:Name="LeadGlyph" Grid.Column="0" Margin="0,0,8,0" VerticalAlignment="Center"
+                                       FontFamily="{DynamicResource IconFont}" FontSize="14"
+                                       Text="{TemplateBinding local:ButtonGlyph.Lead}"
+                                       Foreground="{TemplateBinding Foreground}" />
+
+                            <Path x:Name="MenuArrow" Grid.Column="2" Data="M 0,0 L 8,0 L 4,5 Z"
+                                  Width="8" Height="5" Stretch="Fill" VerticalAlignment="Center"
+                                  Fill="{TemplateBinding Foreground}" Opacity="0.75" Margin="10,1,2,0"
+                                  Visibility="Collapsed" />
+
+                            <ContentPresenter Grid.Column="1" HorizontalAlignment="Center" VerticalAlignment="Center"
+                                              ContentTemplateSelector="{StaticResource ButtonCaptionSelector}" />
+                        </Grid>
+                    </Border>
+                    <ControlTemplate.Triggers>
+                        <Trigger Property="local:ButtonGlyph.Lead" Value="">
+                            <Setter TargetName="LeadGlyph" Property="Visibility" Value="Collapsed" />
+                        </Trigger>
+                        <Trigger Property="local:ButtonGlyph.Menu" Value="True">
+                            <Setter TargetName="MenuArrow" Property="Visibility" Value="Visible" />
+                        </Trigger>
+                        <Trigger Property="IsMouseOver" Value="True">
+                            <Setter TargetName="Shape" Property="Background" Value="{DynamicResource Surface}" />
+                            <Setter TargetName="Shape" Property="BorderBrush" Value="{DynamicResource Danger}" />
+                        </Trigger>
+                        <Trigger Property="IsPressed" Value="True">
+                            <Setter TargetName="Shape" Property="Opacity" Value="0.82" />
+                        </Trigger>
+                        <Trigger Property="IsEnabled" Value="False">
+                            <Setter Property="Opacity" Value="0.45" />
+                            <Setter Property="Cursor" Value="Arrow" />
+                        </Trigger>
+                    </ControlTemplate.Triggers>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
     </Style>
 
     <!--
@@ -300,17 +406,22 @@
                         -->
                         <Popup IsOpen="{TemplateBinding IsDropDownOpen}" Placement="Bottom"
                                AllowsTransparency="True" PopupAnimation="Fade" Focusable="False">
-                            <Border Background="{DynamicResource Surface}"
-                                    BorderBrush="{DynamicResource Border}" BorderThickness="1.5"
-                                    CornerRadius="10" Margin="0,4,0,0"
-                                    MinWidth="{TemplateBinding ActualWidth}"
-                                    LayoutTransform="{DynamicResource UiScaleTransform}">
-                                <ScrollViewer MaxHeight="{TemplateBinding MaxDropDownHeight}"
-                                              VerticalScrollBarVisibility="Auto" Margin="4"
-                                              CanContentScroll="True">
-                                    <ItemsPresenter />
-                                </ScrollViewer>
-                            </Border>
+                            <Grid Margin="0,4,0,0"
+                                  MinWidth="{TemplateBinding ActualWidth}"
+                                  LayoutTransform="{DynamicResource UiScaleTransform}">
+                                <!-- Непрозрачная подложка под Surface: в стеклянных темах (sloyka1/2/3)
+                                     выпадающий список иначе просвечивает текстом страниц под собой. -->
+                                <Border CornerRadius="10" Background="{DynamicResource Backdrop}" />
+                                <Border Background="{DynamicResource Surface}"
+                                        BorderBrush="{DynamicResource Border}" BorderThickness="1.5"
+                                        CornerRadius="10">
+                                    <ScrollViewer MaxHeight="{TemplateBinding MaxDropDownHeight}"
+                                                  VerticalScrollBarVisibility="Auto" Margin="4"
+                                                  CanContentScroll="True">
+                                        <ItemsPresenter />
+                                    </ScrollViewer>
+                                </Border>
+                            </Grid>
                         </Popup>
                     </Grid>
                     <ControlTemplate.Triggers>
@@ -397,6 +508,7 @@
                                            Margin="{TemplateBinding Padding}" Padding="2,0"
                                            VerticalAlignment="Top"
                                            Foreground="{DynamicResource Muted}"
+                                           FontFamily="{TemplateBinding FontFamily}"
                                            FontSize="{TemplateBinding FontSize}"
                                            TextTrimming="CharacterEllipsis"
                                            Text="{TemplateBinding local:Hint.Text}"
@@ -421,7 +533,7 @@
                                         <ControlTemplate.Triggers>
                                             <Trigger Property="IsMouseOver" Value="True">
                                                 <Setter TargetName="ClearBox" Property="Background" Value="{DynamicResource Muted}" />
-                                                <Setter TargetName="ClearGlyph" Property="Foreground" Value="{DynamicResource Surface}" />
+                                                <Setter TargetName="ClearGlyph" Property="Foreground" Value="{DynamicResource Backdrop}" />
                                             </Trigger>
                                             <Trigger Property="IsPressed" Value="True">
                                                 <Setter TargetName="ClearBox" Property="Opacity" Value="0.8" />
@@ -449,6 +561,10 @@
                             </MultiTrigger.Conditions>
                             <Setter TargetName="PART_ClearButton" Property="Visibility" Value="Visible" />
                         </MultiTrigger>
+                        <Trigger Property="IsEnabled" Value="False">
+                            <Setter Property="Opacity" Value="0.45" />
+                            <Setter Property="Cursor" Value="Arrow" />
+                        </Trigger>
                     </ControlTemplate.Triggers>
                 </ControlTemplate>
             </Setter.Value>
@@ -504,6 +620,10 @@
                     <ControlTemplate.Triggers>
                         <Trigger Property="IsExpanded" Value="True">
                             <Setter TargetName="ExpandSite" Property="Visibility" Value="Visible" />
+                        </Trigger>
+                        <Trigger Property="IsEnabled" Value="False">
+                            <Setter Property="Opacity" Value="0.45" />
+                            <Setter Property="Cursor" Value="Arrow" />
                         </Trigger>
                     </ControlTemplate.Triggers>
                 </ControlTemplate>
@@ -583,6 +703,10 @@
                         <Trigger Property="local:Hint.Empty" Value="True">
                             <Setter TargetName="HintText" Property="Visibility" Value="Visible" />
                         </Trigger>
+                        <Trigger Property="IsEnabled" Value="False">
+                            <Setter Property="Opacity" Value="0.45" />
+                            <Setter Property="Cursor" Value="Arrow" />
+                        </Trigger>
                     </ControlTemplate.Triggers>
                 </ControlTemplate>
             </Setter.Value>
@@ -658,6 +782,10 @@
                             <Setter TargetName="Shape" Property="BorderBrush" Value="{DynamicResource Muted}" />
                             <Setter TargetName="Shape" Property="Background" Value="{DynamicResource Raised}" />
                         </Trigger>
+                        <Trigger Property="IsEnabled" Value="False">
+                            <Setter Property="Opacity" Value="0.45" />
+                            <Setter Property="Cursor" Value="Arrow" />
+                        </Trigger>
                     </ControlTemplate.Triggers>
                 </ControlTemplate>
             </Setter.Value>
@@ -709,6 +837,10 @@
                             <Setter TargetName="Shape" Property="Background" Value="{DynamicResource AccentFill}" />
                             <Setter Property="Foreground" Value="{DynamicResource OnAccent}" />
                         </Trigger>
+                        <Trigger Property="IsEnabled" Value="False">
+                            <Setter Property="Opacity" Value="0.45" />
+                            <Setter Property="Cursor" Value="Arrow" />
+                        </Trigger>
                     </ControlTemplate.Triggers>
                 </ControlTemplate>
             </Setter.Value>
@@ -723,14 +855,19 @@
                 <ControlTemplate TargetType="RadioButton">
                     <Grid>
                         <Border x:Name="Shape" Background="Transparent" CornerRadius="8" Margin="8,0,10,0" Height="36">
-                            <StackPanel x:Name="Line" Orientation="Horizontal" Margin="16,0" VerticalAlignment="Center">
+                            <Grid x:Name="Line" Margin="16,0" VerticalAlignment="Center">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="Auto" />
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="Auto" />
+                                </Grid.ColumnDefinitions>
                                 <!--
                                     Значок (MenuIcon.cs). Колонка постоянной ширины:
                                     знаки разной ширины иначе сдвигали бы подписи,
                                     и столбец текста шёл бы лесенкой.
                                 -->
                                 <!-- Знак шрифта или фигура (MenuIcon.Shape) — цветом знака. -->
-                                <Grid x:Name="Icon" Width="18" Margin="0,0,12,0" VerticalAlignment="Center" Opacity="0.75">
+                                <Grid x:Name="Icon" Grid.Column="0" Width="18" Margin="0,0,12,0" VerticalAlignment="Center" Opacity="0.75">
                                     <TextBlock x:Name="Glyph"
                                                Text="{Binding (local:MenuIcon.Glyph), RelativeSource={RelativeSource TemplatedParent}}"
                                                FontFamily="{DynamicResource IconFont}" FontSize="16"
@@ -746,16 +883,17 @@
                                            RenderOptions.BitmapScalingMode="HighQuality" />
                                 </Grid>
 
-                                <TextBlock x:Name="Label"
+                                <TextBlock x:Name="Label" Grid.Column="1"
                                            Text="{TemplateBinding Content}"
                                            Foreground="{DynamicResource Text}"
-                                           FontSize="13" VerticalAlignment="Center" />
+                                           FontSize="13" VerticalAlignment="Center"
+                                           TextTrimming="CharacterEllipsis" />
 
                                 <!-- Точка «есть новое» (RailBadge.cs). -->
-                                <Ellipse x:Name="Badge" Width="7" Height="7" Margin="8,1,0,0"
+                                <Ellipse x:Name="Badge" Grid.Column="2" Width="7" Height="7" Margin="8,1,0,0"
                                          VerticalAlignment="Center" Fill="{DynamicResource Accent}"
                                          Visibility="Collapsed" />
-                            </StackPanel>
+                            </Grid>
                         </Border>
 
                         <!-- Полоса выбранного — внутри подложки, у её левого края. -->
@@ -788,7 +926,9 @@
                             <Setter TargetName="Shape" Property="Margin" Value="8,0,8,0" />
                             <Setter TargetName="Icon" Property="Margin" Value="0" />
                             <Setter TargetName="Line" Property="Margin" Value="16,0,0,0" />
-                            <Setter TargetName="Badge" Property="Margin" Value="-3,0,-4,0" />
+                            <Setter TargetName="Badge" Property="Grid.Column" Value="0" />
+                            <Setter TargetName="Badge" Property="HorizontalAlignment" Value="Right" />
+                            <Setter TargetName="Badge" Property="Margin" Value="0,0,-4,0" />
                             <Setter TargetName="Badge" Property="RenderTransform">
                                 <Setter.Value>
                                     <TranslateTransform Y="-8" />
@@ -821,8 +961,12 @@
             <Setter.Value>
                 <ControlTemplate TargetType="Button">
                     <Border x:Name="Shape" Background="Transparent" CornerRadius="8" Margin="8,0,10,0" Height="36">
-                        <StackPanel x:Name="Line" Orientation="Horizontal" Margin="16,0" VerticalAlignment="Center">
-                            <Grid x:Name="Icon" Width="18" Margin="0,0,12,0" VerticalAlignment="Center" Opacity="0.75">
+                        <Grid x:Name="Line" Margin="16,0" VerticalAlignment="Center">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="Auto" />
+                                <ColumnDefinition Width="*" />
+                            </Grid.ColumnDefinitions>
+                            <Grid x:Name="Icon" Grid.Column="0" Width="18" Margin="0,0,12,0" VerticalAlignment="Center" Opacity="0.75">
                                 <TextBlock x:Name="Glyph"
                                            Text="{Binding (local:MenuIcon.Glyph), RelativeSource={RelativeSource TemplatedParent}}"
                                            FontFamily="{DynamicResource IconFont}" FontSize="16"
@@ -837,11 +981,12 @@
                                        HorizontalAlignment="Center" VerticalAlignment="Center"
                                        RenderOptions.BitmapScalingMode="HighQuality" />
                             </Grid>
-                            <TextBlock x:Name="Label"
+                            <TextBlock x:Name="Label" Grid.Column="1"
                                        Text="{TemplateBinding Content}"
                                        Foreground="{DynamicResource Text}"
-                                       FontSize="13" VerticalAlignment="Center" />
-                        </StackPanel>
+                                       FontSize="13" VerticalAlignment="Center"
+                                       TextTrimming="CharacterEllipsis" />
+                        </Grid>
                     </Border>
                     <ControlTemplate.Triggers>
                         <Trigger Property="local:RailCompact.IsOn" Value="True">
@@ -1321,16 +1466,19 @@
                     </Border>
 
                     <ControlTemplate.Triggers>
+                        <Trigger Property="IsMouseOver" Value="True">
+                            <Setter TargetName="Track" Property="BorderBrush" Value="{DynamicResource Muted}" />
+                        </Trigger>
+
+                        <!-- Стоит ниже IsMouseOver, чтобы при наведении на включённый тумблер
+                             рамка не серела. Backdrop на кружке даёт высокий контраст и на светлом
+                             акценте тёмных тем (sloyka1), и на тёмном акценте светлых тем. -->
                         <Trigger Property="IsChecked" Value="True">
                             <Setter TargetName="Track" Property="Background" Value="{DynamicResource Accent}" />
                             <Setter TargetName="Track" Property="BorderBrush" Value="{DynamicResource Accent}" />
                             <Setter TargetName="Knob" Property="HorizontalAlignment" Value="Right" />
                             <Setter TargetName="Knob" Property="Margin" Value="0,0,2,0" />
-                            <Setter TargetName="Knob" Property="Fill" Value="White" />
-                        </Trigger>
-
-                        <Trigger Property="IsMouseOver" Value="True">
-                            <Setter TargetName="Track" Property="BorderBrush" Value="{DynamicResource Muted}" />
+                            <Setter TargetName="Knob" Property="Fill" Value="{DynamicResource Backdrop}" />
                         </Trigger>
 
                         <Trigger Property="IsEnabled" Value="False">
@@ -1351,6 +1499,15 @@
         <Setter Property="FontSize" Value="12" />
         <Setter Property="Foreground" Value="{DynamicResource Muted}" />
         <Setter Property="Margin" Value="4,0,0,7" />
+    </Style>
+
+    <!-- Единый заголовок секции в разделах настроек («Оформление», «Ещё», диалоги, моды). -->
+    <Style x:Key="SectionHeading" TargetType="TextBlock">
+        <Setter Property="FontFamily" Value="{DynamicResource UiFont}" />
+        <Setter Property="FontSize" Value="15" />
+        <Setter Property="FontWeight" Value="SemiBold" />
+        <Setter Property="Foreground" Value="{DynamicResource Text}" />
+        <Setter Property="Margin" Value="4,22,0,10" />
     </Style>
 
 
@@ -1568,10 +1725,14 @@
         <Setter Property="Template">
             <Setter.Value>
                 <ControlTemplate TargetType="ContextMenu">
-                    <Border Background="{DynamicResource Surface}" BorderBrush="{DynamicResource Border}"
-                            BorderThickness="1.5" CornerRadius="12" Padding="6" MinWidth="220">
-                        <StackPanel IsItemsHost="True" KeyboardNavigation.DirectionalNavigation="Cycle" />
-                    </Border>
+                    <Grid LayoutTransform="{DynamicResource UiScaleTransform}">
+                        <!-- Непрозрачная подложка под Surface: на стеклянных темах меню не просвечивает. -->
+                        <Border CornerRadius="12" Background="{DynamicResource Backdrop}" />
+                        <Border Background="{DynamicResource Surface}" BorderBrush="{DynamicResource Border}"
+                                BorderThickness="1.5" CornerRadius="12" Padding="6" MinWidth="220">
+                            <StackPanel IsItemsHost="True" KeyboardNavigation.DirectionalNavigation="Cycle" />
+                        </Border>
+                    </Grid>
                 </ControlTemplate>
             </Setter.Value>
         </Setter>
@@ -1592,7 +1753,12 @@
                                 <ColumnDefinition Width="28" />
                                 <ColumnDefinition Width="*" />
                             </Grid.ColumnDefinitions>
-                            <ContentPresenter Grid.Column="0" ContentSource="Icon" VerticalAlignment="Center" />
+                            <ContentPresenter x:Name="IconHost" Grid.Column="0" ContentSource="Icon" VerticalAlignment="Center" />
+                            <TextBlock x:Name="CheckMark" Grid.Column="0" Text="&#xE73E;"
+                                       FontFamily="{DynamicResource IconFont}" FontSize="12"
+                                       Foreground="{DynamicResource Accent}"
+                                       VerticalAlignment="Center" HorizontalAlignment="Left"
+                                       Visibility="Collapsed" />
                             <ContentPresenter Grid.Column="1" ContentSource="Header" VerticalAlignment="Center"
                                               RecognizesAccessKey="True">
                                 <ContentPresenter.Resources>
@@ -1604,6 +1770,10 @@
                         </Grid>
                     </Border>
                     <ControlTemplate.Triggers>
+                        <Trigger Property="IsChecked" Value="True">
+                            <Setter TargetName="CheckMark" Property="Visibility" Value="Visible" />
+                            <Setter TargetName="IconHost" Property="Visibility" Value="Collapsed" />
+                        </Trigger>
                         <Trigger Property="IsHighlighted" Value="True">
                             <Setter TargetName="Row" Property="Background" Value="{DynamicResource Raised}" />
                         </Trigger>

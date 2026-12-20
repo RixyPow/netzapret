@@ -462,6 +462,7 @@ public partial class OnboardingView : UserControl
         PickTunnel.IsEnabled = _hasExit;
         PickRoute.IsEnabled = _hasExit;
         ModesLocked.Visibility = _hasExit ? Visibility.Collapsed : Visibility.Visible;
+        VpnHint.Visibility = _hasExit ? Visibility.Collapsed : Visibility.Visible;
 
         if (!_hasExit && (PickTunnel.IsChecked == true || PickRoute.IsChecked == true))
             PickDesync.IsChecked = true;

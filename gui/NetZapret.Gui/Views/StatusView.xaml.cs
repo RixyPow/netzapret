@@ -19,7 +19,7 @@ namespace NetZapret.Gui.Views;
 /// <summary>Строка про один движок.</summary>
 /// <param name="Word">Отметка в карточке одним-двумя словами (EngineHealth.Word).</param>
 /// <param name="Detail">Строка под ней: причина надзора, когда движок не в порядке.</param>
-public sealed record EngineRow(string Name, string Word, string Detail, Brush Color, int? ProcessId = null);
+public sealed record EngineRow(string Name, string Word, string Detail, Brush Color, int? ProcessId = null, string ColorKey = "Faint");
 
 /// <summary>Предупреждение, которое стоит прочитать до запуска.</summary>
 public sealed record WarningRow(string Title, string Body);
@@ -345,6 +345,7 @@ public partial class StatusView : UserControl, IConfigRefreshable
         : this()
     {
         _forcedView = advanced;
+        _advanced = advanced;
     }
 
     public StatusView()
@@ -436,6 +437,9 @@ public partial class StatusView : UserControl, IConfigRefreshable
         _artApplied = null;
         ShowWidth(AppSettings.Load(AppSettings.DefaultPath));
         PlaceArt();
+
+        if (_waveState is { } w)
+            ShowWave(w.Key, w.Idle, w.Starting);
     }
 
     private void OnModsChanged() => Dispatcher.InvokeAsync(() =>
@@ -450,7 +454,8 @@ public partial class StatusView : UserControl, IConfigRefreshable
         var actions = ModRuntime.Current.ActiveHomeActions;
         ModHomeActions.Children.Clear();
 
-        if (actions.Count == 0)
+        // В «Простом» виде быстрые действия (встроенные и от модов) скрыты.
+        if (!_advanced || actions.Count == 0)
         {
             ModHomeActions.Visibility = Visibility.Collapsed;
             return;
@@ -1049,8 +1054,12 @@ public partial class StatusView : UserControl, IConfigRefreshable
     /// заметная часть волны проходит, с оговорками — меньше, упал — ничего;
     /// стоит — волн нет вовсе, ровная линия у барьера.
     /// </remarks>
+    private (string Key, bool Idle, bool Starting)? _waveState;
+
     private void ShowWave(string colourKey, bool idle = false, bool starting = false)
     {
+        _waveState = (colourKey, idle, starting);
+
         double pass = colourKey switch
         {
             "Accent" => 0.42,
@@ -1397,7 +1406,7 @@ public partial class StatusView : UserControl, IConfigRefreshable
             return;
 
         _dotKey = colourKey;
-        FooterDot.Fill = (Brush)FindResource(colourKey);
+        FooterDot.SetResourceReference(System.Windows.Shapes.Shape.FillProperty, colourKey);
     }
 
     /// <summary>
@@ -1601,10 +1610,10 @@ public partial class StatusView : UserControl, IConfigRefreshable
         var colour = (Brush)FindResource(colourKey);
 
         if (settings.NeedsProxy)
-            rows.Add(new EngineRow("sing-box", detail, string.Empty, colour));
+            rows.Add(new EngineRow("sing-box", detail, string.Empty, colour, ColorKey: colourKey));
 
         if (settings.NeedsDesync)
-            rows.Add(new EngineRow("winws2", detail, string.Empty, colour));
+            rows.Add(new EngineRow("winws2", detail, string.Empty, colour, ColorKey: colourKey));
 
         return rows;
     }
@@ -1631,7 +1640,7 @@ public partial class StatusView : UserControl, IConfigRefreshable
             ? service.Remark ?? string.Empty
             : EngineHealth.Status(service);
 
-        return new EngineRow(service.Name, EngineHealth.Word(service.Health), detail, (Brush)FindResource(key), service.ProcessId);
+        return new EngineRow(service.Name, EngineHealth.Word(service.Health), detail, (Brush)FindResource(key), service.ProcessId, key);
     }
 
     /// <summary>
@@ -1736,7 +1745,7 @@ public partial class StatusView : UserControl, IConfigRefreshable
             return;
         }
 
-        dot.Fill = row.Color;
+        dot.SetResourceReference(System.Windows.Shapes.Shape.FillProperty, row.ColorKey);
         state.Text = row.Word;
 
         // Причина надзора у движка не в порядке; в строке места мало — целиком
@@ -2052,6 +2061,7 @@ public partial class StatusView : UserControl, IConfigRefreshable
         var shown = advanced ? Visibility.Visible : Visibility.Collapsed;
 
         Actions.Visibility = shown;
+        ShowModHomeActions();
         AutostartCard.Visibility = shown;
 
         // Обновление: в подробном — рядом с автозапуском, в простом — во всю

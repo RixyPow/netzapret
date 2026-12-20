@@ -17,7 +17,7 @@
             </ToggleButton.Style>
             <ToggleButton.Template>
                 <ControlTemplate TargetType="ToggleButton">
-                    <Border x:Name="Shape" CornerRadius="8"
+                    <Border x:Name="Shape" CornerRadius="10"
                             Background="{DynamicResource Raised}"
                             BorderBrush="{DynamicResource Border}" BorderThickness="1.5">
                         <Grid>
@@ -25,7 +25,7 @@
                                 <ColumnDefinition Width="*" />
                                 <ColumnDefinition Width="Auto" />
                             </Grid.ColumnDefinitions>
-                            <ContentPresenter Grid.Column="0" Margin="12,8" VerticalAlignment="Center" />
+                            <ContentPresenter Grid.Column="0" Margin="12,7" VerticalAlignment="Center" />
                             <Path Grid.Column="1" Margin="0,0,12,0" VerticalAlignment="Center"
                                   Data="M 0 0 L 4 4 L 8 0" Stroke="{DynamicResource Muted}"
                                   StrokeThickness="1.4" />
@@ -58,14 +58,17 @@
                MaxHeight="300"
                Opened="OnPopupOpened"
                Closed="OnPopupClosed">
-            <Border x:Name="PickerPopupFrame"
-                    Background="{DynamicResource Surface}"
-                    BorderBrush="{DynamicResource Border}" BorderThickness="1.5"
-                    CornerRadius="10" Margin="0,4,0,0"
-                    MinWidth="{Binding ActualWidth, ElementName=PickerButton}"
-                    MaxHeight="300"
-                    LayoutTransform="{DynamicResource UiScaleTransform}">
-                <Grid x:Name="PickerPopupGrid">
+            <Grid x:Name="PickerPopupShell" Margin="0,4,0,0"
+                  MinWidth="{Binding ActualWidth, ElementName=PickerButton}"
+                  MaxHeight="300"
+                  LayoutTransform="{DynamicResource UiScaleTransform}">
+                <!-- Непрозрачная подложка под Surface: список резолверов не просвечивает на стекле. -->
+                <Border CornerRadius="10" Background="{DynamicResource Backdrop}" />
+                <Border x:Name="PickerPopupFrame"
+                        Background="{DynamicResource Surface}"
+                        BorderBrush="{DynamicResource Border}" BorderThickness="1.5"
+                        CornerRadius="10">
+                    <Grid x:Name="PickerPopupGrid">
                     <Grid.RowDefinitions>
                         <RowDefinition x:Name="TopRow" Height="Auto" />
                         <RowDefinition x:Name="BottomRow" Height="*" />
@@ -93,7 +96,8 @@
                         </StackPanel>
                     </ScrollViewer>
                 </Grid>
-            </Border>
+                </Border>
+            </Grid>
         </Popup>
     </Grid>
 </UserControl>

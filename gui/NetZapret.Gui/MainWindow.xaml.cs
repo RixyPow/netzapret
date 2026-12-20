@@ -138,11 +138,7 @@ public partial class MainWindow : Window
         });
         UpdateNotice.Changed += _onUpdate;
 
-        PendingBar.BarVisibilityChanged += visible =>
-        {
-            _pendingBarVisible = visible;
-            UpdateRailBottomFade();
-        };
+        PendingBar.BarVisibilityChanged += _ => UpdateRailBottomFade();
         RailScroll.ScrollChanged += (_, _) => UpdateRailBottomFade();
         RailScroll.SizeChanged += (_, _) => UpdateRailBottomFade();
 
@@ -190,7 +186,6 @@ public partial class MainWindow : Window
     private readonly Action _onUpdate;
     private readonly Action _onConfigReverted;
     private readonly DispatcherTimer _pendingPoll = new() { Interval = TimeSpan.FromSeconds(2) };
-    private bool _pendingBarVisible;
 
     /// <summary>
     /// Плавно отделяет нижний край прокручиваемого списка разделов от виджета, когда ниже есть скрытые пункты.
@@ -201,7 +196,10 @@ public partial class MainWindow : Window
         bool hasMoreBelow = RailScroll.ScrollableHeight > 1
             && RailScroll.VerticalOffset < RailScroll.ScrollableHeight - 1;
 
-        if (!_pendingBarVisible || !hasMoreBelow)
+        // Показываем нижний индикатор прокрутки всегда, когда ниже есть скрытые пункты
+        // (например, при невысоком окне или нескольких установленных модах), а не только
+        // когда виден PendingBar.
+        if (!hasMoreBelow)
         {
             RailBottomFade.Visibility = Visibility.Collapsed;
             RailBottomLine.Visibility = Visibility.Collapsed;

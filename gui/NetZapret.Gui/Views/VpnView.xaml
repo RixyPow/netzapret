@@ -7,6 +7,44 @@
              Focusable="True" FocusVisualStyle="{x:Null}"
              PreviewKeyDown="OnPreviewKeyDown">
 
+    <UserControl.Resources>
+        <!-- Плитка быстрой смены: выбранная залита AccentFill с текстом OnAccent,
+             поэтому при наведении фон не сбрасывается в Raised (иначе текст пропадает). -->
+        <Style x:Key="QuickTileButton" TargetType="Button">
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+            <Setter Property="Background" Value="{DynamicResource Surface}" />
+            <Setter Property="BorderBrush" Value="{DynamicResource Border}" />
+            <Setter Property="Padding" Value="10,8" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="Shape"
+                                Background="{TemplateBinding Background}"
+                                BorderBrush="{TemplateBinding BorderBrush}"
+                                BorderThickness="1.5"
+                                CornerRadius="14"
+                                Padding="{TemplateBinding Padding}">
+                            <ContentPresenter HorizontalAlignment="Stretch" VerticalAlignment="Center" />
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Shape" Property="BorderBrush" Value="{DynamicResource Accent}" />
+                            </Trigger>
+                            <Trigger Property="IsPressed" Value="True">
+                                <Setter TargetName="Shape" Property="Opacity" Value="0.86" />
+                            </Trigger>
+                            <Trigger Property="IsEnabled" Value="False">
+                                <Setter Property="Opacity" Value="0.45" />
+                                <Setter Property="Cursor" Value="Arrow" />
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+    </UserControl.Resources>
+
     <!--
         Вся вкладка — один виртуальный список (подписки на сотни серверов не
         вешают окно). Верх вкладки и подпись внизу живут первым и последним
@@ -615,7 +653,7 @@
                                     </ItemsControl.ItemsPanel>
                                     <ItemsControl.ItemTemplate>
                                         <DataTemplate>
-                                            <Button Style="{StaticResource Choice}" MinWidth="132" MaxWidth="184"
+                                            <Button Style="{StaticResource QuickTileButton}" MinWidth="132" MaxWidth="184"
                                                     Margin="0,0,8,0" Padding="10,8"
                                                     BorderBrush="{Binding Edge, Mode=OneTime}" Background="{Binding Fill, Mode=OneTime}"
                                                     ToolTip="{Binding Tip, Mode=OneTime}" Tag="{Binding Tag, Mode=OneTime}" Click="OnQuick">

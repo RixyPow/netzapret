@@ -146,11 +146,21 @@ public partial class TrayMenu : Window
         Tunnel.Text = status.Running ? TrayStatus.Describe(status.Tunnel, tunnel: true) : status.Starting ? "запускается" : "—";
         Desync.Text = status.Running ? TrayStatus.Describe(status.Desync) : status.Starting ? "запускается" : "—";
 
+        static string HealthKey(bool running, ServiceHealth? health) => !running || health is null ? "Muted"
+            : health == ServiceHealth.Degraded ? "Warn"
+            : health is ServiceHealth.Dead or ServiceHealth.Faulted ? "Danger"
+            : "Muted";
+
+        Tunnel.SetResourceReference(TextBlock.ForegroundProperty, HealthKey(status.Running, status.Tunnel));
+        Desync.SetResourceReference(TextBlock.ForegroundProperty, HealthKey(status.Running, status.Desync));
+
         // Пока идёт запуск, кнопка — «Остановить», как на «Главной»: второй
         // «Запустить» тут не нужен, а остановить запуск можно.
+        bool stopMode = status.Running || status.Starting;
         Toggle.Content = status.Busy
             ? (status.Stopping ? "Останавливаю…" : status.Running ? "Перезапускаю…" : "Запускаю…")
-            : status.Running || status.Starting ? "Остановить" : "Запустить";
+            : stopMode ? "Остановить" : "Запустить";
+        Toggle.SetResourceReference(FrameworkElement.StyleProperty, stopMode ? "Ghost" : "Primary");
         Toggle.IsEnabled = !status.Busy;
 
         ShowModes(status, settings);

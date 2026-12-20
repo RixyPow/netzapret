@@ -42,7 +42,7 @@ public partial class ResolverPicker : UserControl
             BottomRow.Height = top ? GridLength.Auto : new GridLength(1, GridUnitType.Star);
             Grid.SetRow(PickerScroll, top ? 0 : 1);
             Grid.SetRow(PickerSearchHost, top ? 1 : 0);
-            PickerPopupFrame.Margin = top ? new Thickness(0, 0, 0, 4) : new Thickness(0, 4, 0, 0);
+            PickerPopupShell.Margin = top ? new Thickness(0, 0, 0, 4) : new Thickness(0, 4, 0, 0);
             PickerSearchHost.BorderThickness = top ? new Thickness(0, 1, 0, 0) : new Thickness(0, 0, 0, 1);
             PickerSearchHost.Padding = top ? new Thickness(2, 6, 2, 6) : new Thickness(2, 4, 2, 6);
             PickerScroll.Margin = top ? new Thickness(4, 4, 4, 0) : new Thickness(4, 4, 4, 4);
@@ -56,7 +56,7 @@ public partial class ResolverPicker : UserControl
         set
         {
             PickerPopup.MaxHeight = value;
-            PickerPopupFrame.MaxHeight = value;
+            PickerPopupShell.MaxHeight = value;
         }
     }
 

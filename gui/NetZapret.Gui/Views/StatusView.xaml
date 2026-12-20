@@ -98,7 +98,7 @@
                                 <Setter TargetName="Shape" Property="BorderBrush" Value="{DynamicResource Muted}" />
                             </Trigger>
                             <Trigger Property="IsPressed" Value="True">
-                                <Setter TargetName="Shape" Property="Background" Value="{DynamicResource Surface}" />
+                                <Setter TargetName="Shape" Property="Background" Value="{DynamicResource Raised}" />
                             </Trigger>
                         </ControlTemplate.Triggers>
                     </ControlTemplate>
@@ -125,10 +125,10 @@
             </Border>
             <ControlTemplate.Triggers>
                 <Trigger Property="IsMouseOver" Value="True">
-                    <Setter TargetName="Shape" Property="Background" Value="#22FFFFFF" />
+                    <Setter TargetName="Shape" Property="Background" Value="#24808080" />
                 </Trigger>
                 <Trigger Property="IsPressed" Value="True">
-                    <Setter TargetName="Shape" Property="Background" Value="#22000000" />
+                    <Setter TargetName="Shape" Property="Background" Value="#36808080" />
                 </Trigger>
                 <Trigger Property="IsEnabled" Value="False">
                     <Setter Property="Opacity" Value="0.45" />
@@ -235,9 +235,9 @@
             до нижнего поля страницы; от карточек — 14, как между ними. Раньше
             прокрутки: появись полоса прокрутки, она ляжет поверх края рамки.
         -->
-        <Border x:Name="ArtTile" Grid.Column="1" Margin="-18,12,32,10" IsHitTestVisible="False"
-                CornerRadius="14" BorderThickness="2" BorderBrush="{DynamicResource Border}"
-                SizeChanged="OnArtSize" />
+        <local:Card x:Name="ArtTile" Grid.Column="1" Margin="-18,12,32,10" IsHitTestVisible="False"
+                    CornerRadius="14" BorderThickness="2" BorderBrush="{DynamicResource CardEdge}"
+                    Background="Transparent" SizeChanged="OnArtSize" />
 
         <ScrollViewer Grid.Column="0" Style="{StaticResource PageScroll}" Padding="32,12,32,10">
             <!--
@@ -552,6 +552,7 @@
                             <Grid Grid.Column="0" Margin="0,0,10,0">
                                 <TextBox x:Name="SiteBox" Padding="18,7,11,7" VerticalContentAlignment="Center"
                                          local:Hint.Text="Впишите сайт, например aternos.org"
+                                         local:Hint.Clearable="True"
                                          KeyDown="OnSiteKey" TextChanged="OnSiteText" />
                                 <TextBlock Style="{StaticResource LineGlyph}" Text="&#xE774;" IsHitTestVisible="False"
                                            HorizontalAlignment="Left" Margin="14,0,0,0" />
@@ -559,7 +560,7 @@
 
                             <!-- Поля свои: у залитой кнопки они шире, и кнопка росла бы при вводе. -->
                             <Button Grid.Column="1" x:Name="SiteFixButton" Style="{StaticResource Ghost}" Content="Починить"
-                                    Click="OnSiteFix" MinWidth="120" Padding="18,9"
+                                    Click="OnSiteFix" MinWidth="120" Padding="18,8"
                                     ToolTip="Подобрать сайту путь — как «Сайт не открывается?» в «Ещё»: первый открывший записывается в «Маршруты»" />
                         </Grid>
 
@@ -623,16 +624,8 @@
                                     в том же порядке, что там.
                                 -->
                                 <Button Grid.Column="2" x:Name="PresetMenu" Style="{StaticResource Ghost}"
-                                        Padding="12,7" Margin="10,0,0,0" VerticalAlignment="Center" Click="OnPresetMenu">
-                                    <StackPanel Orientation="Horizontal">
-                                        <TextBlock Text="Изменить" VerticalAlignment="Center" />
-                                        <Path Style="{StaticResource Chevron}" Margin="10,1,0,0">
-                                            <Path.RenderTransform>
-                                                <RotateTransform Angle="90" />
-                                            </Path.RenderTransform>
-                                        </Path>
-                                    </StackPanel>
-                                </Button>
+                                        Content="Изменить" local:ButtonGlyph.Menu="True"
+                                        Padding="12,8" Margin="10,0,0,0" VerticalAlignment="Center" Click="OnPresetMenu" />
                             </Grid>
                         </StackPanel>
                     </local:Card>

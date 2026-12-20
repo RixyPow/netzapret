@@ -102,12 +102,15 @@
                     <Button.Template>
                         <ControlTemplate TargetType="Button">
                             <Border x:Name="Box" Height="38" CornerRadius="10" BorderThickness="1.5" Padding="16,0"
-                                    BorderBrush="{DynamicResource Border}" Background="{DynamicResource Surface}">
+                                    BorderBrush="{DynamicResource Border}" Background="{DynamicResource Raised}">
                                 <ContentPresenter VerticalAlignment="Center" />
                             </Border>
                             <ControlTemplate.Triggers>
                                 <Trigger Property="IsMouseOver" Value="True">
                                     <Setter TargetName="Box" Property="BorderBrush" Value="{DynamicResource Muted}" />
+                                </Trigger>
+                                <Trigger Property="IsPressed" Value="True">
+                                    <Setter TargetName="Box" Property="Background" Value="{DynamicResource Surface}" />
                                 </Trigger>
                             </ControlTemplate.Triggers>
                         </ControlTemplate>
@@ -213,7 +216,7 @@
                 чтобы карточка не сливалась со стеклом и не теряла ClearType.
             -->
             <Grid x:Name="GreetingToast" Visibility="Collapsed" MaxWidth="500" Margin="0,0,0,12">
-                <Border CornerRadius="14" Background="{DynamicResource Surface}" Margin="2">
+                <Border CornerRadius="14" Background="{DynamicResource Backdrop}" Margin="2">
                     <Border.Effect>
                         <DropShadowEffect BlurRadius="24" ShadowDepth="6" Direction="270" Opacity="0.38" Color="Black" />
                     </Border.Effect>
@@ -221,7 +224,7 @@
                 <Border CornerRadius="14" Background="{DynamicResource Backdrop}" />
                 <Border Background="{DynamicResource Surface}"
                         BorderBrush="{DynamicResource Warn}" BorderThickness="1.5"
-                        CornerRadius="14" Padding="18,15">
+                        CornerRadius="14" Padding="18,16">
                     <StackPanel>
                         <!--
                             «Закрыть» — крестиком в углу (05.10): с кнопкой «Поддержать»
@@ -244,7 +247,7 @@
                                    Text="Если программа помогает — поставьте звезду на GitHub и подпишитесь на канал. Поддержать можно и донатом." />
 
                         <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,14,0,0">
-                            <Button Style="{StaticResource Ghost}" Padding="14,7" Margin="0,0,8,0" Click="OnGreetingTelegram"
+                            <Button Style="{StaticResource Ghost}" Padding="14,8" Margin="0,0,8,0" Click="OnGreetingTelegram"
                                     ToolTip="Новости в телеграм-канале">
                                 <StackPanel Orientation="Horizontal">
                                     <Path Style="{StaticResource LineShape}" Data="{StaticResource TelegramPlane}" />
@@ -252,7 +255,7 @@
                                 </StackPanel>
                             </Button>
                             <Button Style="{StaticResource Ghost}" Content="Поддержать" local:ButtonGlyph.Lead="&#xEB51;"
-                                    Padding="14,7" Margin="0,0,8,0" Click="OnGreetingDonate"
+                                    Padding="14,8" Margin="0,0,8,0" Click="OnGreetingDonate"
                                     ToolTip="Донат через Tribute в Telegram" />
                             <Button Style="{StaticResource Primary}" Content="Звезда на GitHub" local:ButtonGlyph.Lead="&#xE734;"
                                     Padding="16,8" Click="OnGreetingStar"
@@ -268,7 +271,7 @@
                 Сама не уходит, чтобы не потеряться; если движки ожили — прячется сама.
             -->
             <Grid x:Name="ProblemToast" Visibility="Collapsed" MaxWidth="480" Margin="0,0,0,12">
-                <Border CornerRadius="14" Background="{DynamicResource Surface}" Margin="2">
+                <Border CornerRadius="14" Background="{DynamicResource Backdrop}" Margin="2">
                     <Border.Effect>
                         <DropShadowEffect BlurRadius="24" ShadowDepth="6" Direction="270" Opacity="0.38" Color="Black" />
                     </Border.Effect>
@@ -276,7 +279,7 @@
                 <Border CornerRadius="14" Background="{DynamicResource Backdrop}" />
                 <Border Background="{DynamicResource Surface}"
                         BorderBrush="{DynamicResource Danger}" BorderThickness="1.5"
-                        CornerRadius="14" Padding="18,15">
+                        CornerRadius="14" Padding="18,16">
                     <StackPanel>
                         <Grid>
                             <Grid.ColumnDefinitions>
@@ -314,7 +317,7 @@
                 заход бывает десяток.
             -->
             <Grid x:Name="Toast" Visibility="Collapsed" MaxWidth="460">
-                <Border CornerRadius="14" Background="{DynamicResource Surface}" Margin="2">
+                <Border CornerRadius="14" Background="{DynamicResource Backdrop}" Margin="2">
                     <Border.Effect>
                         <DropShadowEffect BlurRadius="24" ShadowDepth="6" Direction="270" Opacity="0.38" Color="Black" />
                     </Border.Effect>
@@ -322,7 +325,7 @@
                 <Border CornerRadius="14" Background="{DynamicResource Backdrop}" />
                 <Border Background="{DynamicResource Surface}"
                         BorderBrush="{DynamicResource Accent}" BorderThickness="1.5"
-                        CornerRadius="14" Padding="18,15">
+                        CornerRadius="14" Padding="18,16">
                     <StackPanel>
                         <TextBlock x:Name="ToastTitle" FontWeight="SemiBold" TextWrapping="Wrap" />
                         <TextBlock x:Name="ToastBody" Style="{StaticResource Caption}"
@@ -330,7 +333,7 @@
 
                         <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,14,0,0">
                             <Button x:Name="ToastLater" Style="{StaticResource Ghost}" Content="Позже"
-                                    Padding="16,7" Margin="0,0,8,0" Click="OnToastLater" />
+                                    Padding="16,8" Margin="0,0,8,0" Click="OnToastLater" />
                             <Button x:Name="ToastAct" Style="{StaticResource Primary}"
                                     Content="Перезапустить" Padding="18,8" Click="OnToastRestart" />
                         </StackPanel>
@@ -355,7 +358,7 @@
                     Тень — отдельным пустым слоем: DropShadowEffect на карточке
                     с текстом снял бы с текста ClearType (как у Card, 27.10).
                 -->
-                <Border CornerRadius="12" Background="{DynamicResource Surface}" Margin="2">
+                <Border CornerRadius="12" Background="{DynamicResource Backdrop}" Margin="2">
                     <Border.Effect>
                         <DropShadowEffect BlurRadius="30" ShadowDepth="8" Direction="270" Opacity="0.45" Color="Black" />
                     </Border.Effect>
