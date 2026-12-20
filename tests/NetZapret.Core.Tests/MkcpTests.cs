@@ -117,6 +117,42 @@ public sealed class MkcpTests
     }
 
     [Theory]
+    [InlineData("type=tcp&headerType=http&flow=xtls-rprx-vision&security=reality&pbk=jNXHt1yRo0vDuchQlIP6Z0ZvjT3KtzVI-T4E7RoLJS0")]
+    [InlineData("type=tcp&headerType=http&flow=xtls-rprx-vision-udp443&security=reality&pbk=jNXHt1yRo0vDuchQlIP6Z0ZvjT3KtzVI-T4E7RoLJS0")]
+    public void Vless_vision_ignores_mutually_exclusive_tcp_http_header(string query)
+    {
+        // Отчёт NZ-1D9723 (20.12.2026): Xray физически запрещает TCP HTTP header с XTLS Vision,
+        // поэтому headerType=http рядом с vision — мусорный параметр панели.
+        var server = Link(query);
+
+        Assert.True(server.IsSupportedBySingBox);
+        Assert.Null(server.Unusable);
+        Assert.Equal("tcp", server.Transport);
+    }
+
+    [Fact]
+    public void Trojan_still_refuses_tcp_http_header_even_if_flow_query_is_present()
+    {
+        var raw = "trojan://pass123@example.com:443?type=tcp&headerType=http&flow=xtls-rprx-vision&security=tls#tr";
+        Assert.True(ProxyUriParser.TryParse(raw, out var server, out var error), error);
+
+        Assert.False(server!.IsSupportedBySingBox);
+        Assert.Equal("маскировку TCP «http» движок не знает", server.Unusable);
+    }
+
+    [Theory]
+    [InlineData("vless://11111111-1111-1111-1111-111111111111@example.com:443?type=tcp&security=tls&insecure=1#n")]
+    [InlineData("vless://11111111-1111-1111-1111-111111111111@example.com:443?type=tcp&security=tls&allow_insecure=true#n")]
+    [InlineData("vless://11111111-1111-1111-1111-111111111111@example.com:443?type=tcp&security=tls&allowInsecure=1#n")]
+    [InlineData("trojan://secret@example.com:443?type=tcp&security=tls&insecure=1#n")]
+    [InlineData("trojan://secret@example.com:443?type=tcp&security=tls&allow_insecure=1#n")]
+    public void Vless_and_trojan_parse_insecure_aliases(string raw)
+    {
+        Assert.True(ProxyUriParser.TryParse(raw, out var server, out var error), error);
+        Assert.True(server!.AllowInsecure);
+    }
+
+    [Theory]
     [InlineData("type=raw", "tcp")]
     [InlineData("type=tcp&headerType=none", "tcp")]
     [InlineData("type=splithttp&path=%2Fx", "xhttp")]

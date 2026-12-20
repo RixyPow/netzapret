@@ -87,6 +87,7 @@ public static class ProxyUriParser
         var q = parts.Query;
         var transport = StreamTransports.Normalize(Get(q, "type"));
         var kcp = transport == "mkcp" ? MkcpSettings.FromLink(q) : null;
+        var flow = Get(q, "flow");
 
         return new ProxyServer
         {
@@ -97,12 +98,15 @@ public static class ProxyUriParser
             Credential = Uri.UnescapeDataString(parts.UserInfo),
             Transport = transport,
             KcpOptions = kcp?.Options,
-            TransportRefusal = kcp?.Refusal ?? StreamTransports.Problem(transport, Get(q, "headerType")),
+            TransportRefusal = kcp?.Refusal ?? StreamTransports.Problem(
+                transport,
+                Get(q, "headerType"),
+                protocol == ProxyProtocol.Vless ? flow : null),
             Security = Get(q, "security") ?? "none",
             Sni = Get(q, "sni") ?? Get(q, "peer"),
             Fingerprint = Get(q, "fp"),
             Alpn = SplitAlpn(Get(q, "alpn")),
-            Flow = Get(q, "flow"),
+            Flow = flow,
             Encryption = Get(q, "encryption"),
             PacketEncoding = protocol == ProxyProtocol.Vless
                 ? VlessPacketEncoding.Normalize(Get(q, "packetEncoding") ?? Get(q, "packet_encoding") ?? Get(q, "packet-encoding"))
@@ -114,7 +118,11 @@ public static class ProxyUriParser
             ServiceName = Get(q, "serviceName") ?? Get(q, "servicename"),
             XhttpMode = XhttpSettings.Mode(Get(q, "mode")),
             XhttpOptions = XhttpSettings.FromXrayText(Get(q, "extra")),
-            AllowInsecure = IsTruthy(Get(q, "allowInsecure")),
+            // Часть панелей и сборок (например 3x-ui / Remnawave) пишет insecure=1 или allow_insecure=1
+            // в vless:// и trojan:// наравне с Hysteria2/TUIC (отчёт NZ-1D9723, 20.12.2026).
+            AllowInsecure = IsTruthy(Get(q, "allowInsecure"))
+                || IsTruthy(Get(q, "insecure"))
+                || IsTruthy(Get(q, "allow_insecure")),
             Extra = q,
         };
     }

@@ -286,6 +286,55 @@ public class XrayConfigParserTests
         Assert.Single(servers);
     }
 
+    [Fact]
+    public void VlessVisionInXrayJsonIgnoresTcpHttpHeaderWhileNonVisionRefuses()
+    {
+        var withVision = """
+            {
+              "outbounds": [ {
+                "tag": "proxy-vision", "protocol": "vless",
+                "settings": { "vnext": [ { "address": "ex.com", "port": 443,
+                  "users": [ { "id": "b7f3c1d2-4a5e-4c11-9f2b-8e7d6a1c0f33", "flow": "xtls-rprx-vision", "encryption": "none" } ] } ] },
+                "streamSettings": {
+                  "network": "tcp", "security": "reality",
+                  "tcpSettings": { "header": { "type": "http" } },
+                  "realitySettings": { "serverName": "ex.com", "publicKey": "jNXHt1yRo0vDuchQlIP6Z0ZvjT3KtzVI-T4E7RoLJS0" }
+                }
+              } ]
+            }
+            """;
+
+        var withoutVision = withVision.Replace("\"flow\": \"xtls-rprx-vision\"", "\"flow\": \"\"");
+
+        var s1 = Assert.Single(SubscriptionParser.ParseBody(withVision).Servers);
+        Assert.True(s1.IsSupportedBySingBox);
+        Assert.Null(s1.Unusable);
+
+        var s2 = Assert.Single(SubscriptionParser.ParseBody(withoutVision).Servers);
+        Assert.False(s2.IsSupportedBySingBox);
+        Assert.Equal("маскировку TCP «http» движок не знает", s2.Unusable);
+    }
+
+    [Fact]
+    public void PlainHttpProxyReadsTlsInsecureAlias()
+    {
+        var body = """
+            {
+              "outbounds": [ {
+                "tag": "https-proxy", "protocol": "http",
+                "settings": { "address": "proxy.example.com", "port": 8443 },
+                "streamSettings": {
+                  "security": "tls",
+                  "tlsSettings": { "serverName": "proxy.example.com", "insecure": true }
+                }
+              } ]
+            }
+            """;
+
+        var server = Assert.Single(SubscriptionParser.ParseBody(body).Servers);
+        Assert.True(server.AllowInsecure);
+    }
+
     private const string RealityWithPassword = """
         {
           "remarks": "srv | VLESS RAW REALITY VISION",

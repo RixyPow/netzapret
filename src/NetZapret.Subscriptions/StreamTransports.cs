@@ -47,7 +47,13 @@ public static class StreamTransports
     /// <c>http</c> — подделка под HTTP/1.1, у sing-box её нет: без неё сервер
     /// не поймёт первый же пакет.
     /// </param>
-    public static string? Problem(string transport, string? tcpHeader = null)
+    /// <param name="flow">
+    /// Поток VLESS (<c>flow</c>), если это VLESS. При <c>xtls-rprx-vision</c> Xray-core
+    /// физически не поддерживает TCP HTTP-маскировку («XTLS only supports TLS and REALITY
+    /// directly for now», проверено на xray 26.7.28 20.12.2026), поэтому <c>headerType=http</c>
+    /// рядом с Vision — пустой параметр панели, который клиенты игнорируют (отчёт NZ-1D9723).
+    /// </param>
+    public static string? Problem(string transport, string? tcpHeader = null, string? flow = null)
     {
         if (!Known.Contains(transport))
             return $"транспорт «{transport}» движок не знает";
@@ -56,6 +62,9 @@ public static class StreamTransports
             && !string.IsNullOrWhiteSpace(tcpHeader)
             && !tcpHeader.Trim().Equals("none", StringComparison.OrdinalIgnoreCase))
         {
+            if (VlessFlows.ForSingBox(flow) == VlessFlows.Vision)
+                return null;
+
             return $"маскировку TCP «{tcpHeader.Trim()}» движок не знает";
         }
 

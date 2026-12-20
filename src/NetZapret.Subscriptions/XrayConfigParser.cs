@@ -254,7 +254,10 @@ public static class XrayConfigParser
             AlterId = alterId,
             Transport = transport,
             KcpOptions = kcp?.Options,
-            TransportRefusal = kcp?.Refusal ?? StreamTransports.Problem(transport, tcpHeader),
+            TransportRefusal = kcp?.Refusal ?? StreamTransports.Problem(
+                transport,
+                tcpHeader,
+                kind == ProxyProtocol.Vless ? flow : null),
             Security = security,
             Sni = sni,
             Fingerprint = fingerprint,
@@ -340,7 +343,7 @@ public static class XrayConfigParser
             Transport = "tcp",
             Security = tls ? "tls" : "none",
             Sni = tls ? Empty(Text(tlsSettings, "serverName")) ?? host : null,
-            AllowInsecure = tls && Flag(tlsSettings, "allowInsecure"),
+            AllowInsecure = tls && (Flag(tlsSettings, "allowInsecure") || Flag(tlsSettings, "insecure")),
         };
 
         return true;
