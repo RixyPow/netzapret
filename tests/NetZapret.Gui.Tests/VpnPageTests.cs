@@ -1,9 +1,11 @@
 using System.Reflection;
 using System.Windows;
+using System.Windows.Controls;
 using System.Windows.Media;
 using System.Windows.Threading;
 using NetZapret.Core;
 using NetZapret.Gui.Views;
+using NetZapret.Subscriptions;
 using Xunit;
 
 namespace NetZapret.Gui.Tests;
@@ -105,6 +107,88 @@ public sealed class VpnPageTests
 
             // Закрыть нельзя: закрытие последнего окна гасит общее приложение тестов.
             window.Hide();
+        });
+    }
+
+    [Fact]
+    public void Vpn_sub_row_hides_unlimited_bar_and_collapses_announce_when_folded()
+    {
+        Sta.Run(() =>
+        {
+            var unlimited = new SubRow
+            {
+                Entry = new SubscriptionEntry { Name = "A", Url = "https://example.invalid/a" },
+                Active = true,
+                Open = false,
+                Usage = new UsageForecast { Label = "152,1 ГБ / ∞", Fraction = null, Expires = "Истекает: 15.01.2027" },
+                Announce = "Новости",
+            };
+
+            Assert.Equal(Visibility.Collapsed, unlimited.UsageBarShown);
+            Assert.Equal(Visibility.Visible, unlimited.UsageInlineShown);
+            Assert.Equal("· 152,1 ГБ · Истекает: 15.01.2027", unlimited.UsageInlineText);
+            Assert.Equal(Visibility.Visible, unlimited.AnnounceBadgeShown);
+            Assert.Equal(Visibility.Collapsed, unlimited.AnnounceExpandedShown);
+            Assert.Equal(Application.Current.FindResource("Border"), unlimited.Edge);
+
+            unlimited.Open = true;
+            unlimited.IsCurrentOwner = true;
+            Assert.Equal(Visibility.Collapsed, unlimited.AnnounceBadgeShown);
+            Assert.Equal(Visibility.Visible, unlimited.AnnounceExpandedShown);
+            Assert.Equal(Application.Current.FindResource("Accent"), unlimited.Edge);
+
+            var limited = new SubRow
+            {
+                Entry = new SubscriptionEntry { Name = "B", Url = "https://example.invalid/b" },
+                Usage = new UsageForecast { Label = "42 / 100 ГБ", Fraction = 0.42, Expires = "до 28.01" },
+            };
+
+            Assert.Equal(Visibility.Visible, limited.UsageBarShown);
+            Assert.Equal(Visibility.Collapsed, limited.UsageInlineShown);
+        });
+    }
+
+    [Fact]
+    public void Vpn_feature_cards_arrange_side_by_side_and_recent_scrolls()
+    {
+        Sta.Run(() =>
+        {
+            var view = new VpnView();
+
+            var showWarp = typeof(VpnView).GetMethod("ShowWarp", BindingFlags.NonPublic | BindingFlags.Instance)!;
+            var showKill = typeof(VpnView).GetMethod("ShowKillSwitch", BindingFlags.NonPublic | BindingFlags.Instance)!;
+            var showWidth = typeof(VpnView).GetMethod("ShowWidth", BindingFlags.NonPublic | BindingFlags.Instance)!;
+
+            // Все три необязательные карточки скрыты -> блок свёрнут полностью.
+            var allHidden = new AppSettings { WarpCard = false, LocalProxyCard = false, KillSwitchCard = false };
+            showWarp.Invoke(view, [allHidden]);
+            showKill.Invoke(view, [allHidden]);
+            Assert.Equal(Visibility.Collapsed, view.FeatureGrid.Visibility);
+
+            // Две видимые карточки на широком экране -> встают рядом в одну строку (2 колонки + 1 разделитель).
+            showWidth.Invoke(view, [1400.0]);
+            var twoShown = new AppSettings { WarpCard = false, LocalProxyCard = true, LocalProxyOn = true, KillSwitchCard = true };
+            showWarp.Invoke(view, [twoShown]);
+            showKill.Invoke(view, [twoShown]);
+            Assert.Equal(Visibility.Visible, view.FeatureGrid.Visibility);
+            Assert.Equal(3, view.FeatureGrid.ColumnDefinitions.Count);
+            Assert.Equal(0, Grid.GetRow(view.LocalProxyCard));
+            Assert.Equal(0, Grid.GetColumn(view.LocalProxyCard));
+            Assert.Equal(0, Grid.GetRow(view.KillSwitchCard));
+            Assert.Equal(2, Grid.GetColumn(view.KillSwitchCard));
+            Assert.Equal("127.0.0.1:2080", view.LocalProxyLine.Text);
+            Assert.Equal(Visibility.Collapsed, view.KillSwitchLine.Visibility);
+
+            // На узком экране -> складываются стопкой (1 колонка, 2 строки).
+            showWidth.Invoke(view, [900.0]);
+            Assert.Single(view.FeatureGrid.ColumnDefinitions);
+            Assert.Equal(2, view.FeatureGrid.RowDefinitions.Count);
+            Assert.Equal(0, Grid.GetRow(view.LocalProxyCard));
+            Assert.Equal(1, Grid.GetRow(view.KillSwitchCard));
+
+            // Блок «Недавние серверы» ограничен по высоте и допускает вертикальную прокрутку.
+            Assert.True(view.RecentScroll.MaxHeight > 0);
+            Assert.Equal(ScrollBarVisibility.Auto, view.RecentScroll.VerticalScrollBarVisibility);
         });
     }
 }

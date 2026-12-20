@@ -148,7 +148,7 @@
                             <StackPanel Orientation="Horizontal">
                                 <TextBlock Text="Прокси Telegram" FontWeight="SemiBold" FontSize="18" VerticalAlignment="Center" />
                                 <ContentControl Style="{StaticResource Info}" Margin="2,0,0,0" VerticalAlignment="Center"
-                                                Content="Слушает только этот компьютер — 127.0.0.1. Секрет постоянный: Telegram подключается один раз. Выключили прокси здесь — выключите и в Telegram («Тип подключения» → «Без прокси»), иначе он не подключится." />
+                                                Content="Слушает только этот компьютер — 127.0.0.1. Секрет постоянный: Telegram подключается один раз. Применяется при следующем запуске движков. Выключили прокси здесь — выключите и в Telegram («Тип подключения» → «Без прокси»), иначе он не подключится." />
 
                                 <!-- Плашка состояния: цвет и слово — из ShowState. -->
                                 <Grid x:Name="Pill" Margin="12,0,0,0" VerticalAlignment="Center">
@@ -163,7 +163,7 @@
                                 </Grid>
                             </StackPanel>
 
-                            <TextBlock x:Name="StateText" Style="{StaticResource Caption}" FontSize="13.5" Margin="0,7,0,0" TextWrapping="Wrap" />
+                            <TextBlock x:Name="StateText" Style="{StaticResource Caption}" FontSize="13.5" Margin="0,7,0,0" TextWrapping="Wrap" Visibility="Collapsed" />
                             <TextBlock x:Name="DesyncWarning" Margin="0,6,0,0" TextWrapping="Wrap" FontSize="12.5"
                                        Foreground="{DynamicResource Warn}" Visibility="Collapsed"
                                        Text="Без десинка прокси не работает — включите десинк." />
@@ -581,11 +581,8 @@
 
                             <Path x:Name="ManualChevron" Style="{StaticResource Chevron}" Margin="0,0,12,0" />
 
-                            <StackPanel Grid.Column="1" VerticalAlignment="Center">
-                                <TextBlock Text="Настройка вручную и текущие параметры" FontWeight="SemiBold" FontSize="15" />
-                                <TextBlock Style="{StaticResource Caption}" Margin="0,3,0,0" TextWrapping="Wrap"
-                                           Text="Сервер, порт, ссылка с секретом и путь в настройках Telegram" />
-                            </StackPanel>
+                            <TextBlock Grid.Column="1" VerticalAlignment="Center"
+                                       Text="Настройка вручную и текущие параметры" FontWeight="SemiBold" FontSize="15" />
 
                             <TextBlock x:Name="ManualToggleWord" Grid.Column="2" Text="Показать"
                                        Style="{StaticResource Caption}" VerticalAlignment="Center" Margin="12,0,0,0" />

@@ -299,15 +299,16 @@ public partial class RecipeWindow : Window
 
             Recipes.ItemsSource = _rows;
 
-            Say(_rows.Count == 0
-                ? "Ни одного рецепта не нашлось — ни в пресете, ни в каталоге."
-                : $"Рецептов: {_rows.Count} — из пресета «{preset.Name}» и из каталога.");
+            if (_rows.Count == 0)
+                Say("Ни одного рецепта не нашлось — ни в пресете, ни в каталоге.");
+            else
+                StatusCard.Visibility = Visibility.Collapsed;
 
             TestButton.IsEnabled = _rows.Count > 0 && !string.IsNullOrWhiteSpace(_domain);
 
             if (string.IsNullOrWhiteSpace(_domain))
             {
-                PresetNote.Text = "Выбранный рецепт применится к TCP-трафику программы (кроме российских сетей) через --applist. "
+                HeadInfo.Content = "Выбранный рецепт применится к TCP-трафику программы (кроме российских сетей) через --applist.\n\n"
                     + "«Решает пресет» — без отдельного рецепта, сработают секции пресета.";
             }
             else if (_presetOnlyIfKnown)

@@ -246,4 +246,33 @@ public sealed class TunnelSettingsTests
             }
         });
     }
+
+    [Fact]
+    public void Kill_switch_card_visibility_follows_setting_and_existing_toggle()
+    {
+        Assert.False(new AppSettings().KillSwitchCardShown);
+        Assert.True(new AppSettings { KillSwitch = true }.KillSwitchCardShown);
+        Assert.True(new AppSettings { KillSwitchCard = true }.KillSwitchCardShown);
+        Assert.False(new AppSettings { KillSwitchCard = false, KillSwitch = false }.KillSwitchCardShown);
+
+        Sta.Run(() =>
+        {
+            var window = new TunnelSettingsWindow();
+            try
+            {
+                window.ShowLocalProxy(new AppSettings());
+                Assert.False(window.KillSwitchCardSwitch.IsChecked);
+                Assert.Equal(System.Windows.Visibility.Collapsed, window.KillSwitchCardLine.Visibility);
+
+                window.ShowLocalProxy(new AppSettings { KillSwitchCard = true, KillSwitch = true, Mode = OperatingMode.ProxyAll });
+                Assert.True(window.KillSwitchCardSwitch.IsChecked);
+                Assert.Equal(System.Windows.Visibility.Visible, window.KillSwitchCardLine.Visibility);
+                Assert.Equal("Kill switch включён.", window.KillSwitchCardLine.Text);
+            }
+            finally
+            {
+                window.Close();
+            }
+        });
+    }
 }

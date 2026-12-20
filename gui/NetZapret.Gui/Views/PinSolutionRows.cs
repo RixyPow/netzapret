@@ -12,6 +12,8 @@ public sealed record PinSolutionRow
 
     public required string Caption { get; init; }
 
+    public Visibility CaptionShown => string.IsNullOrWhiteSpace(Caption) ? Visibility.Collapsed : Visibility.Visible;
+
     public required string Info { get; init; }
 
     public required string Word { get; init; }
@@ -59,11 +61,11 @@ internal static class PinSolutionRows
             var caption = unavailable is not null && !state.On
                 ? unavailable
                 : state.Partly
-                    ? $"{solution.Note} Прибито {state.Pinned} из {state.Total} имён."
-                    : solution.Note ?? string.Empty;
+                    ? $"Прибито {state.Pinned} из {state.Total} имён."
+                    : string.Empty;
 
             if (state.Elsewhere > 0)
-                caption += $" Своих пинов на его имена: {state.Elsewhere} — их выключатель не тронет.";
+                caption += (caption.Length > 0 ? " " : string.Empty) + $"Своих пинов на его имена: {state.Elsewhere} — их выключатель не тронет.";
 
             rows.Add(new PinSolutionRow
             {
@@ -87,7 +89,8 @@ internal static class PinSolutionRows
         var names = solution.Names;
         var addresses = solution.Pins.SelectMany(p => p.Addresses).Distinct().ToList();
 
-        var text = $"Имён: {names.Count} — {string.Join(", ", names.Take(3))}"
+        var text = (string.IsNullOrWhiteSpace(solution.Note) ? string.Empty : solution.Note + "\n\n")
+            + $"Имён: {names.Count} — {string.Join(", ", names.Take(3))}"
             + (names.Count > 3 ? " и другие" : string.Empty)
             + $". Адресов: {addresses.Count} — {string.Join(", ", addresses.Take(3))}"
             + (addresses.Count > 3 ? " и другие" : string.Empty) + ".";

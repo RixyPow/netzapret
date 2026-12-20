@@ -188,7 +188,7 @@
                 </Grid>
 
                 <TextBlock x:Name="ModeNote" FontSize="10.5" Margin="1,6,0,0" TextWrapping="Wrap"
-                           Foreground="{DynamicResource Muted}" />
+                           Foreground="{DynamicResource Muted}" Visibility="Collapsed" />
 
                 <Grid Margin="0,10,0,0">
                     <Grid.ColumnDefinitions>

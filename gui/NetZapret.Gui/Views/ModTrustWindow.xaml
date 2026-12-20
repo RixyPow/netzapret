@@ -28,11 +28,9 @@
                 <TextBlock Style="{StaticResource TileGlyph}" Text="&#xE7BA;" Foreground="{DynamicResource Warn}" />
             </Border>
 
-            <StackPanel Grid.Column="1" VerticalAlignment="Center">
-                <TextBlock x:Name="Heading" Style="{StaticResource Title}" FontSize="20" TextWrapping="Wrap"
-                           Text="Сторонний мод — на свой страх и риск" />
-                <TextBlock x:Name="Subtitle" Style="{StaticResource Caption}" Margin="0,4,0,0" TextWrapping="Wrap" />
-            </StackPanel>
+            <TextBlock x:Name="Heading" Grid.Column="1" VerticalAlignment="Center"
+                       Style="{StaticResource Title}" FontSize="20" TextWrapping="Wrap"
+                       Text="Сторонний мод — на свой страх и риск" />
         </Grid>
 
         <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto" Margin="0,16,0,0">

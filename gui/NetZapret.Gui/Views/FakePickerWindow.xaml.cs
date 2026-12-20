@@ -33,7 +33,7 @@ public partial class FakePickerWindow : Window
 
         var items = new List<FakePickItem>
         {
-            new(null, $"Как в пресете — {slot.Blob}", "Вернуть то, что стоит в файле пресета.", chosen is null ? "сейчас" : string.Empty),
+            new(null, $"Как в пресете — {slot.Blob}", string.Empty, chosen is null ? "сейчас" : string.Empty),
         };
 
         foreach (var blob in offer)
@@ -41,9 +41,15 @@ public partial class FakePickerWindow : Window
 
         _all = items;
 
+        if (slot.Udp)
+        {
+            HeadInfo.Content = "Файл пресета не меняется. Выбор действует со следующего запуска движков.\n\n"
+                + "Для голоса Discord обычно пробуют stun2 и ACTIVE_DISCORD_UDP.";
+        }
+
         Status.Text = slot.Udp
-            ? $"Образцов для UDP: {offer.Count}. Для голоса Discord пробуют stun2 и ACTIVE_DISCORD_UDP."
-            : $"Образцов для TCP: {offer.Count}.";
+            ? $"Образцов для UDP: {offer.Count}"
+            : $"Образцов для TCP: {offer.Count}";
 
         ShowList();
 

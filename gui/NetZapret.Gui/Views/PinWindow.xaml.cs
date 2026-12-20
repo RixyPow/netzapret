@@ -390,10 +390,8 @@ public partial class PinWindow : Window
 
             _target.Zones = prepared.zones;
 
-            ServiceState.Text = $"Сейчас: {prepared.current}. {_target.Source} — "
-                + $"имён {_target.Zones.Count}"
-                + (_target.Zones.Count > 0 ? $", например {_target.Zones[0]}." : ".")
-                + " Выбранное запишется в hosts по «Готово» в окне пути.";
+            ServiceState.Text = $"Сейчас: {prepared.current} · имён: {_target.Zones.Count}"
+                + (_target.Zones.Count > 0 ? $" ({_target.Zones[0]})" : string.Empty);
 
             if (_target.ByAddress)
             {

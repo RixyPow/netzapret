@@ -14,10 +14,7 @@
         домен уже будет спорить.
     -->
     <StackPanel LayoutTransform="{DynamicResource UiScaleTransform}" Margin="28,24,28,24">
-        <TextBlock x:Name="Head" Style="{StaticResource Title}" FontSize="20" TextWrapping="Wrap" />
-
-        <TextBlock x:Name="Lead" Style="{StaticResource Caption}" Margin="0,8,0,0" TextWrapping="Wrap"
-                   Text="Можно завести файл: в нём будет этот домен, и к нему можно дописать другие имена сайта. Маршрут и рецепт не меняются." />
+        <TextBlock Style="{StaticResource Title}" FontSize="20" TextWrapping="Wrap"><Run x:Name="Head" /><InlineUIContainer BaselineAlignment="Center"><ContentControl x:Name="NoteTip" Content="Можно завести файл: в нём будет этот домен, и к нему можно дописать другие имена сайта. Маршрут и рецепт не меняются." Style="{StaticResource Info}" Margin="4,0,0,0" /></InlineUIContainer></TextBlock>
 
         <TextBlock Text="Название списка" FontWeight="SemiBold" Margin="0,18,0,6" />
 

@@ -22,7 +22,7 @@
         </Grid.RowDefinitions>
 
         <StackPanel Grid.Row="0">
-            <TextBlock Style="{StaticResource Title}" FontSize="20" TextWrapping="Wrap"><Run x:Name="Head" /><InlineUIContainer BaselineAlignment="Center"><ContentControl Style="{StaticResource Info}" Margin="4,0,0,0" Content="Файл пресета не меняется. Выбор действует со следующего запуска движков." /></InlineUIContainer></TextBlock>
+            <TextBlock Style="{StaticResource Title}" FontSize="20" TextWrapping="Wrap"><Run x:Name="Head" /><InlineUIContainer BaselineAlignment="Center"><ContentControl x:Name="HeadInfo" Style="{StaticResource Info}" Margin="4,0,0,0" Content="Файл пресета не меняется. Выбор действует со следующего запуска движков." /></InlineUIContainer></TextBlock>
             <TextBlock x:Name="Step" Style="{StaticResource Caption}" Margin="0,6,0,0" TextWrapping="Wrap" />
         </StackPanel>
 
@@ -46,8 +46,17 @@
                                 <StackPanel VerticalAlignment="Center">
                                     <TextBlock Text="{Binding Title, Mode=OneTime}" FontWeight="SemiBold"
                                                TextTrimming="CharacterEllipsis" />
-                                    <TextBlock Text="{Binding Note, Mode=OneTime}" Style="{StaticResource Caption}"
-                                               Margin="0,2,0,0" TextTrimming="CharacterEllipsis" />
+                                    <TextBlock Text="{Binding Note, Mode=OneTime}" Margin="0,2,0,0" TextTrimming="CharacterEllipsis">
+                                        <TextBlock.Style>
+                                            <Style TargetType="TextBlock" BasedOn="{StaticResource Caption}">
+                                                <Style.Triggers>
+                                                    <Trigger Property="Text" Value="">
+                                                        <Setter Property="Visibility" Value="Collapsed" />
+                                                    </Trigger>
+                                                </Style.Triggers>
+                                            </Style>
+                                        </TextBlock.Style>
+                                    </TextBlock>
                                 </StackPanel>
 
                                 <TextBlock Grid.Column="1" Text="{Binding Mark, Mode=OneTime}" FontWeight="SemiBold"

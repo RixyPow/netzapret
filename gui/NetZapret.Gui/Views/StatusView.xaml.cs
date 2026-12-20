@@ -870,7 +870,7 @@ public partial class StatusView : UserControl, IConfigRefreshable
             StateLine.Text = "Остановлено";
 
             StateHint.Text = settings.NeedsProxy || settings.NeedsDesync
-                ? "Обход не работает: трафик идёт напрямую."
+                ? string.Empty
                 : "В этом режиме запускать нечего: VPN выключен, пресет не выбран.";
 
             StartButton.IsEnabled = settings.NeedsProxy || settings.NeedsDesync;
@@ -1977,26 +1977,15 @@ public partial class StatusView : UserControl, IConfigRefreshable
         ModeTunnelName.Text = TileTunnelName.Text = WorkModes.Name(WorkMode.Tunnel);
         ModeRouteName.Text = TileRouteName.Text = WorkModes.Name(WorkMode.Route);
 
-        // Пояснение — выбранного режима. «Без исключений» — настройка внутри
-        // «Туннеля»: включённая, она меняет смысл режима, и молчать о ней нельзя.
-        // У «Гибрида» она отменяет само пояснение: маршруты не решают ничего,
-        // всё уходит в VPN, а десинк не поднимается (EngineChoice.DesyncRuns).
-        // Пояснение выбранного режима — в подробном виде, как до 11.11. В простом
-        // обычное пояснение (WorkModes.Explain) — только в «i» у кнопки режима,
-        // а здесь лишь то, что меняет его смысл сейчас. «Без исключений» —
-        // настройка внутри «Туннеля»: у «Гибрида» она отменяет само пояснение.
+        // Обычное пояснение режима — в «i» у каждой кнопки режима; здесь только
+        // оговорки, меняющие его смысл прямо сейчас (нет режима или «без исключений»).
         ModeText.Text = mode is not { } chosen
             ? "Режим не выбран — движки не поднимутся."
             : engines.IgnoreExclusions && chosen == WorkMode.Route
                 ? "Сейчас без исключений: всё идёт через VPN, маршруты и десинк не действуют."
-                : _advanced
-                    ? WorkModes.Explain(chosen)
-                        + (chosen == WorkMode.Tunnel && engines.IgnoreExclusions
-                            ? " Сейчас без исключений: в VPN идёт и «напрямую»."
-                            : string.Empty)
-                    : engines.IgnoreExclusions && chosen == WorkMode.Tunnel
-                        ? "Сейчас без исключений: в VPN идёт всё, и «напрямую» тоже."
-                        : string.Empty;
+                : engines.IgnoreExclusions && chosen == WorkMode.Tunnel
+                    ? "Сейчас без исключений: в VPN идёт всё, и «напрямую» тоже."
+                    : string.Empty;
         ModeText.ToolTip = ModeText.Text.Length > 0 ? ModeText.Text : null;
 
         _desyncIdle = engines.Desync && !engines.DesyncRuns
@@ -2027,8 +2016,11 @@ public partial class StatusView : UserControl, IConfigRefreshable
         EnginesLine.Text = complaint ?? string.Empty;
         EnginesLine.Visibility = complaint is null ? Visibility.Collapsed : Visibility.Visible;
 
-        if (_advanced && Autostart.Known is { Stale: false })
-            AutostartValue.Text = Autostart.Raises(settings, atLogon: true);
+        if (_advanced && Autostart.Known is { Stale: false } known)
+        {
+            AutostartValue.Text = known.Installed ? Autostart.Raises(settings, atLogon: true) : string.Empty;
+            AutostartValue.Visibility = AutostartValue.Text.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+        }
     }
 
     // --- Вид «Главной»: простой или подробный (11.11) ---------------------------
@@ -2384,7 +2376,10 @@ public partial class StatusView : UserControl, IConfigRefreshable
         AutostartSwitch.IsEnabled = true;
         AutostartValue.Text = state.Stale
             ? Autostart.StaleText
-            : Autostart.Raises(AppSettings.Load(AppSettings.DefaultPath), atLogon: true);
+            : state.Installed
+                ? Autostart.Raises(AppSettings.Load(AppSettings.DefaultPath), atLogon: true)
+                : string.Empty;
+        AutostartValue.Visibility = AutostartValue.Text.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
     }
 
     private async void OnAutostart(object sender, RoutedEventArgs e)

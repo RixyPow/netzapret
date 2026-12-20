@@ -112,6 +112,39 @@ public sealed record ServerRow(
     /// В пуле «Выбрать» закрепляет сервер в этом пуле, а не в пуле по умолчанию.
     /// </remarks>
     public string? PoolId { get; init; }
+
+    /// <summary>Первая строка внутри раскрытой подписки или пула (скругление сверху, без разделителя).</summary>
+    public bool IsFirstInGroup { get; init; } = true;
+
+    /// <summary>Последняя строка внутри раскрытой подписки или пула (скругление снизу и нижний отступ).</summary>
+    public bool IsLastInGroup { get; init; } = true;
+
+    /// <summary>Выбранный или текущий выход — лёгкая подсветка фона и акцентная полоска слева.</summary>
+    public bool IsActiveRow => NowShown == Visibility.Visible || !CanChoose;
+
+    public CornerRadius RowCornerRadius => (IsFirstInGroup, IsLastInGroup) switch
+    {
+        (true, true) => new CornerRadius(12),
+        (true, false) => new CornerRadius(12, 12, 0, 0),
+        (false, true) => new CornerRadius(0, 0, 12, 12),
+        _ => new CornerRadius(0),
+    };
+
+    public Thickness RowBorderThickness => (IsFirstInGroup, IsLastInGroup) switch
+    {
+        (true, true) => new Thickness(1.5),
+        (true, false) => new Thickness(1.5, 1.5, 1.5, 0),
+        (false, true) => new Thickness(1.5, 0, 1.5, 1.5),
+        _ => new Thickness(1.5, 0, 1.5, 0),
+    };
+
+    public Thickness RowMargin => new(16, IsFirstInGroup ? 2 : 0, 0, IsLastInGroup ? 8 : 0);
+
+    public Visibility TopSeparatorShown => IsFirstInGroup ? Visibility.Collapsed : Visibility.Visible;
+
+    public Visibility ActiveAccentShown => IsActiveRow ? Visibility.Visible : Visibility.Collapsed;
+
+    public Brush RowFill => (Brush)Application.Current.FindResource(IsActiveRow ? "Raised" : "Surface");
 }
 
 /// <summary>Плитка быстрой смены сервера (макет владельца 01.10); тег <c>null</c> — «Авто».</summary>
@@ -211,6 +244,12 @@ public sealed class SubRow : System.ComponentModel.INotifyPropertyChanged
 
     public Visibility AnnounceShown => Announce is null ? Visibility.Collapsed : Visibility.Visible;
 
+    /// <summary>Значок объявления поставщика у свёрнутой папки (текст в подсказке).</summary>
+    public Visibility AnnounceBadgeShown => !Open && Announce is not null ? Visibility.Visible : Visibility.Collapsed;
+
+    /// <summary>Полный текст объявления поставщика — только внутри раскрытой папки.</summary>
+    public Visibility AnnounceExpandedShown => Open && Announce is not null ? Visibility.Visible : Visibility.Collapsed;
+
     public Visibility WarningShown => Warning is null ? Visibility.Collapsed : Visibility.Visible;
 
     /// <summary>
@@ -221,6 +260,29 @@ public sealed class SubRow : System.ComponentModel.INotifyPropertyChanged
     public UsageForecast? Usage { get; set; }
 
     public Visibility UsageShown => Usage is null ? Visibility.Collapsed : Visibility.Visible;
+
+    /// <summary>Полоску прогресса показываем только при конечном лимите трафика (без «/ ∞» на весь экран).</summary>
+    public Visibility UsageBarShown => Usage?.Fraction is not null ? Visibility.Visible : Visibility.Collapsed;
+
+    /// <summary>Безлимитный расход и срок подписки — компактной текстовой припиской к строке сводки.</summary>
+    public Visibility UsageInlineShown => Usage is not null && Usage.Fraction is null ? Visibility.Visible : Visibility.Collapsed;
+
+    public string UsageInlineText
+    {
+        get
+        {
+            if (Usage is not { Fraction: null } u)
+                return string.Empty;
+
+            var spent = u.Label.Replace(" / ∞", string.Empty, StringComparison.Ordinal).Trim();
+            var parts = new List<string>(2);
+            if (!string.IsNullOrEmpty(spent))
+                parts.Add(spent);
+            if (!string.IsNullOrEmpty(u.Expires))
+                parts.Add(u.Expires);
+            return parts.Count == 0 ? string.Empty : "· " + string.Join(" · ", parts);
+        }
+    }
 
     public string UsageLabel => Usage?.Label ?? string.Empty;
 
@@ -298,7 +360,14 @@ public sealed class SubRow : System.ComponentModel.INotifyPropertyChanged
     /// </remarks>
     public double ChevronAngle => Chevrons.Angle(Open);
 
-    public Brush Edge => (Brush)Application.Current.FindResource(Active ? "Accent" : "Border");
+    /// <summary>Через сервер именно этой подписки сейчас идёт живой трафик.</summary>
+    public bool IsCurrentOwner { get; set; }
+
+    public Thickness FolderMargin => Open && Servers.Count > 0
+        ? new Thickness(0, 8, 0, 2)
+        : new Thickness(0, 8, 0, 4);
+
+    public Brush Edge => (Brush)Application.Current.FindResource(IsCurrentOwner ? "Accent" : "Border");
 
     public Visibility ActiveShown => Active ? Visibility.Visible : Visibility.Collapsed;
 
@@ -476,6 +545,7 @@ public partial class VpnView : UserControl, IConfigRefreshable
     private string? _currentDotKey;
     private string? _warpDotKey;
     private string? _localProxyDotKey;
+    private string? _killSwitchDotKey;
     private string? _shownFlagKey;
     private readonly Dictionary<string, ImageBrush> _flagBrushes = new(StringComparer.OrdinalIgnoreCase);
 
@@ -513,7 +583,7 @@ public partial class VpnView : UserControl, IConfigRefreshable
                 bool warpFailing = running && settings.WarpEnabled
                     && Warp.RegistrationFailing(EngineLog.DefaultPath);
 
-                var recent = ExitHistory.Recent(5);
+                var recent = ExitHistory.Recent(10);
                 var modExits = TunnelConfig.MapModExits(Mods.ModRuntime.Current.GetTunnelExits()).Servers;
                 return (running, server, automatic, desyncOnly, remark, warpFailing, recent, settings, modExits);
             });
@@ -748,21 +818,48 @@ public partial class VpnView : UserControl, IConfigRefreshable
     }
 
     /// <summary>
-    /// Цифры выхода под его именем: задержка, протокол, реализация, источник (макет 01.10).
+    /// Метаданные текущего выхода без повторения задержки и источника:
+    /// протокол и реализация — одной строкой рядом со статусом, источник — плашкой у имени.
     /// </summary>
     private void ShowStats(string? tag, string? owner, ProxyServer? server)
     {
-        StatLatency.Text = tag is not null && Seen(tag) is { Success: true, LatencyMs: { } ms } ? $"{ms:0} мс" : "—";
-        StatProtocol.Text = server is null ? "—" : Transport(server);
-        StatKind.Text = server?.ProtocolName ?? "—";
+        var meta = new List<string>(2);
+        if (server is not null)
+        {
+            var transport = Transport(server);
+            if (!string.IsNullOrWhiteSpace(transport) && transport != "—")
+                meta.Add(transport);
+            if (!string.IsNullOrWhiteSpace(server.ProtocolName))
+                meta.Add(server.ProtocolName);
+        }
+
+        // Если живой пробы ещё нет, но замер в кэше есть — покажем его рядом с протоколом.
+        if (tag is not null && !CurrentState.Text.Contains("мс", StringComparison.Ordinal)
+            && Seen(tag) is { Success: true, LatencyMs: { } ms })
+        {
+            meta.Insert(0, $"{ms:0} мс");
+        }
+
+        CurrentMeta.Text = meta.Count > 0 ? "· " + string.Join(" · ", meta) : string.Empty;
+        CurrentMeta.Visibility = meta.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
 
         bool warp = owner == "WARP";
         var source = owner is null ? null : warp ? "WARP" : owner;
-        StatSource.Text = source ?? "—";
 
         // У WARP значок повторил бы имя.
         CurrentSource.Text = source ?? string.Empty;
         CurrentSourcePill.Visibility = source is null || warp ? Visibility.Collapsed : Visibility.Visible;
+
+        // Подсвечиваем акцентной рамкой только подписку, через которую сейчас реально идёт трафик.
+        foreach (var row in _rows)
+        {
+            bool owns = !warp && source is not null && string.Equals(row.Entry.Name, source, StringComparison.Ordinal);
+            if (row.IsCurrentOwner != owns)
+            {
+                row.IsCurrentOwner = owns;
+                row.Refresh();
+            }
+        }
     }
 
     /// <summary>Защита и транспорт словами, как их пишут продавцы: «TLS XHTTP», «Reality TCP».</summary>
@@ -1479,7 +1576,7 @@ public partial class VpnView : UserControl, IConfigRefreshable
             items.Add(pool);
 
             if (pool.Open)
-                items.AddRange(pool.Servers);
+                AddServerGroup(items, pool.Servers);
         }
 
         items.Add(SubsBlock);
@@ -1500,14 +1597,14 @@ public partial class VpnView : UserControl, IConfigRefreshable
 
                 matchedTotal += matched.Count;
                 items.Add(row);
-                items.AddRange(matched);
+                AddServerGroup(items, matched);
                 continue;
             }
 
             items.Add(row);
 
             if (row.Open)
-                items.AddRange(row.Servers);
+                AddServerGroup(items, row.Servers);
         }
 
         ServerFilterEmpty.Visibility = _serverQuery.Length > 0 && matchedTotal == 0
@@ -1567,6 +1664,19 @@ public partial class VpnView : UserControl, IConfigRefreshable
     /// объекты из ресурсов и кеша. В списке остаётся прежняя запись — содержимое
     /// у неё то же.
     /// </remarks>
+    private static void AddServerGroup(List<object> target, IReadOnlyList<ServerRow> group)
+    {
+        for (int i = 0; i < group.Count; i++)
+        {
+            bool first = i == 0;
+            bool last = i == group.Count - 1;
+            var s = group[i];
+            target.Add(s.IsFirstInGroup == first && s.IsLastInGroup == last
+                ? s
+                : s with { IsFirstInGroup = first, IsLastInGroup = last });
+        }
+    }
+
     private static bool Same(object shown, object next) =>
         shown is ServerRow was && next is ServerRow now && was == now;
 
@@ -1627,18 +1737,115 @@ public partial class VpnView : UserControl, IConfigRefreshable
     /// сервера вместе с отступами — ~800 точек, и имени нужно ещё ~250.
     /// </remarks>
     private const double WideFrom = 1100;
+    private const double CompactRowBelow = 1040;
+    private const double StackFeaturesBelow = 960;
 
     private bool? _lastWide;
+    private bool? _lastCompactHeader;
+    private bool _featuresStacked;
 
     private void ShowWidth(double width)
     {
         bool wide = width >= WideFrom;
-        if (_lastWide == wide)
-            return;
-        _lastWide = wide;
+        if (_lastWide != wide)
+        {
+            _lastWide = wide;
+            WideShown = wide ? Visibility.Visible : Visibility.Collapsed;
+            NarrowShown = wide ? Visibility.Collapsed : Visibility.Visible;
+        }
 
-        WideShown = wide ? Visibility.Visible : Visibility.Collapsed;
-        NarrowShown = wide ? Visibility.Collapsed : Visibility.Visible;
+        bool compactHeader = width < CompactRowBelow;
+        if (_lastCompactHeader != compactHeader)
+        {
+            _lastCompactHeader = compactHeader;
+
+            if (compactHeader)
+            {
+                Grid.SetRow(QuickControls, 1);
+                Grid.SetColumn(QuickControls, 0);
+                Grid.SetColumnSpan(QuickControls, 2);
+                QuickControls.Margin = new Thickness(0, 10, 0, 0);
+
+                Grid.SetRow(ServerSearch, 1);
+                Grid.SetColumn(ServerSearch, 0);
+                Grid.SetColumnSpan(ServerSearch, 4);
+                ServerSearch.HorizontalAlignment = HorizontalAlignment.Stretch;
+                ServerSearch.MaxWidth = double.PositiveInfinity;
+                ServerSearch.Margin = new Thickness(0, 10, 0, 0);
+            }
+            else
+            {
+                Grid.SetRow(QuickControls, 0);
+                Grid.SetColumn(QuickControls, 1);
+                Grid.SetColumnSpan(QuickControls, 1);
+                QuickControls.Margin = new Thickness(0);
+
+                Grid.SetRow(ServerSearch, 0);
+                Grid.SetColumn(ServerSearch, 2);
+                Grid.SetColumnSpan(ServerSearch, 1);
+                ServerSearch.HorizontalAlignment = HorizontalAlignment.Right;
+                ServerSearch.MaxWidth = 360;
+                ServerSearch.Margin = new Thickness(14, 0, 10, 0);
+            }
+        }
+
+        bool stackFeatures = width < StackFeaturesBelow;
+        if (_featuresStacked != stackFeatures)
+        {
+            _featuresStacked = stackFeatures;
+            LayoutFeatureCards();
+        }
+    }
+
+    /// <summary>
+    /// Укладывает видимые карточки WARP / Локального прокси / Kill switch
+    /// в одну горизонтальную строку равной высоты (или стопкой на узком окне).
+    /// </summary>
+    private void LayoutFeatureCards()
+    {
+        var cards = new List<FrameworkElement>(3);
+        if (WarpCard.Visibility == Visibility.Visible)
+            cards.Add(WarpCard);
+        if (LocalProxyCard.Visibility == Visibility.Visible)
+            cards.Add(LocalProxyCard);
+        if (KillSwitchCard.Visibility == Visibility.Visible)
+            cards.Add(KillSwitchCard);
+
+        FeatureGrid.ColumnDefinitions.Clear();
+        FeatureGrid.RowDefinitions.Clear();
+
+        if (cards.Count == 0)
+        {
+            FeatureGrid.Visibility = Visibility.Collapsed;
+            return;
+        }
+
+        FeatureGrid.Visibility = Visibility.Visible;
+
+        if (_featuresStacked || cards.Count == 1)
+        {
+            FeatureGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            for (int i = 0; i < cards.Count; i++)
+            {
+                FeatureGrid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+                Grid.SetRow(cards[i], i);
+                Grid.SetColumn(cards[i], 0);
+                cards[i].Margin = new Thickness(0, i == 0 ? 0 : 10, 0, 0);
+            }
+            return;
+        }
+
+        FeatureGrid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        for (int i = 0; i < cards.Count; i++)
+        {
+            if (i > 0)
+                FeatureGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(10) });
+
+            FeatureGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            Grid.SetRow(cards[i], 0);
+            Grid.SetColumn(cards[i], i * 2);
+            cards[i].Margin = new Thickness(0);
+        }
     }
 
     private void Redraw(AppSettings? loadedSettings = null)
@@ -1925,19 +2132,16 @@ public partial class VpnView : UserControl, IConfigRefreshable
 
         bool auto = string.IsNullOrWhiteSpace(pinned);
 
-        // Коротко, одной строкой (владелец, 01.10: длинная подпись меняла
-        // высоту карточки). Имя закреплённого — без флага-букв из тега.
+        // Коротко, только текущий факт — пояснения про «Авто» и закрепление в подсказке «i».
         _pickBase = settings.WarpEnabled
-            ? "На паузе: туннель идёт через WARP."
+            ? "На паузе: WARP"
             : auto
-                ? "Автоподбор: быстрейший из живых."
-                : $"Закреплён: {CountryTag.Split(pinned!).Name}. «Авто» вернёт автоподбор.";
+                ? "Автоподбор"
+                : $"Закреплён: {CountryTag.Split(pinned!).Name}";
 
         // Сторож выключен настройкой — сказать здесь, а не только в окне настроек.
-        // 30.09 у владельца стояло «не проверять», заминки сервера никто
-        // не замечал, а вкладка обещала «быстрейший из живых».
         if (settings.ExitCheckSeconds <= 0 && !settings.WarpEnabled)
-            _pickBase += " Проверка сервера выключена.";
+            _pickBase += " · проверка сервера выключена";
 
         ShowPickLine(_pickBase);
         ForeignSwitch.IsChecked = settings.ForeignExitsOnly;
@@ -1985,13 +2189,13 @@ public partial class VpnView : UserControl, IConfigRefreshable
         // в кэше движка). Сам совет у нас не проверялся.
         bool stuck = on && running && _live.WarpRegFailing;
 
-        // Выключенный — строки нет: что такое WARP, говорит подсказка «i».
+        // Выключенный — строки нет; при включённом только факт выхода или предупреждение (описание в «i»).
         WarpLine.Text = stuck
             ? "WARP не может завести учётную запись — из России её часто не пускают. Включите на минуту "
               + "другой VPN-клиент и перезапустите движки: запись заведётся через него и сохранится, "
               + "потом другой VPN можно выключить."
             : on
-                ? $"Туннель идёт только через WARP, подписки на паузе. Выход в Москве{measured}."
+                ? $"Выход в Москве{measured}"
                 : string.Empty;
         WarpLine.Visibility = WarpLine.Text.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
 
@@ -2009,6 +2213,7 @@ public partial class VpnView : UserControl, IConfigRefreshable
         _paused = on;
         QuickCard.Opacity = on ? 0.55 : 1;
         QuickServers.IsEnabled = !on;
+        LayoutFeatureCards();
     }
 
     /// <summary>
@@ -2419,28 +2624,10 @@ public partial class VpnView : UserControl, IConfigRefreshable
         OpenAdd(pasteOnOpen: true);
     }
 
-    /// <summary>⟳ у подписки: перечитать только её.</summary>
-    /// <summary>Кнопка «Поддержка» у подписки — ссылка из её же заголовка (проверена: только http/https).</summary>
-    private void OnSupport(object sender, RoutedEventArgs e) =>
-        OpenProviderLink(sender, e, row => row.SupportUrl);
-
-    /// <summary>Кнопка «Сайт подписки»: продлить, сменить тариф.</summary>
-    private void OnWebPage(object sender, RoutedEventArgs e) =>
-        OpenProviderLink(sender, e, row => row.WebPageUrl);
-
-    private void OpenProviderLink(object sender, RoutedEventArgs e, Func<SubRow, string?> pick)
-    {
-        // Кнопка внутри кнопки папки — без этого щелчок раскрыл бы и папку.
-        e.Handled = true;
-
-        if (sender is not FrameworkElement { Tag: string name }
-            || _rows.FirstOrDefault(r => r.Entry.Name == name) is not { } row
-            || pick(row) is not { } url)
-            return;
-
+    /// <summary>Открывает внешнюю ссылку поставщика подписки (поддержка или кабинет).</summary>
+    private void OpenProviderUrl(string url) =>
         ShellOpen.Open(url, this,
             ex => Status.Text = "Ссылку открыть не вышло: " + ex.GetBaseException().Message);
-    }
 
     private async void OnRefreshOne(object sender, RoutedEventArgs e)
     {
@@ -2536,6 +2723,14 @@ public partial class VpnView : UserControl, IConfigRefreshable
         menu.Items.Add(Item("", "Обновить", async () => await RefreshOneAsync(name)));
         menu.Items.Add(Item("", "Тест пинга", async () => await MeasureAsync([row]), row.CanCheck));
         menu.Items.Add(Item("", "Очистить память замеров", () => ForgetMeasures(row)));
+        if (row.WebPageUrl is not null || row.SupportUrl is not null)
+        {
+            menu.Items.Add(new Separator { Style = (Style)FindResource("MenuLine") });
+            if (row.WebPageUrl is { } webUrl)
+                menu.Items.Add(Item("\uE8A7", "Страница подписки", () => OpenProviderUrl(webUrl)));
+            if (row.SupportUrl is { } supportUrl)
+                menu.Items.Add(Item("\uE8F2", row.SupportTip, () => OpenProviderUrl(supportUrl)));
+        }
         menu.Items.Add(new Separator { Style = (Style)FindResource("MenuLine") });
         menu.Items.Add(Item("", first ? "Уже первая" : "Закрепить наверху", () => MoveToTop(name), !first));
         if (!LocalSubscriptions.IsLocal(row.Entry.Url))
@@ -3502,10 +3697,10 @@ public partial class VpnView : UserControl, IConfigRefreshable
 
     /// <summary>Сдвиг ленты на три плитки.</summary>
     private void OnQuickLeft(object sender, RoutedEventArgs e) =>
-        QuickScroll.ScrollToHorizontalOffset(Math.Max(0, QuickScroll.HorizontalOffset - 3 * 124));
+        QuickScroll.ScrollToHorizontalOffset(Math.Max(0, QuickScroll.HorizontalOffset - 3 * 150));
 
     private void OnQuickRight(object sender, RoutedEventArgs e) =>
-        QuickScroll.ScrollToHorizontalOffset(QuickScroll.HorizontalOffset + 3 * 124);
+        QuickScroll.ScrollToHorizontalOffset(QuickScroll.HorizontalOffset + 3 * 150);
 
     /// <summary>
     /// Колесо над лентой листает страницу, а не ленту; с Shift — ленту.
@@ -3560,12 +3755,40 @@ public partial class VpnView : UserControl, IConfigRefreshable
             SubsHeader.BringIntoView();
     }
 
+    /// <summary>Колесо над «Недавними» крутит список, пока есть куда; иначе пробрасывает странице.</summary>
+    private void OnRecentWheel(object sender, MouseWheelEventArgs e)
+    {
+        if (RecentScroll.ScrollableHeight > 0)
+        {
+            bool goingDown = e.Delta < 0;
+            bool canScroll = goingDown
+                ? RecentScroll.VerticalOffset < RecentScroll.ScrollableHeight - 0.5
+                : RecentScroll.VerticalOffset > 0.5;
+            if (canScroll)
+            {
+                RecentScroll.ScrollToVerticalOffset(RecentScroll.VerticalOffset - e.Delta * 0.4);
+                e.Handled = true;
+                return;
+            }
+        }
+
+        e.Handled = true;
+        if (RecentScroll.Parent is UIElement parent)
+        {
+            parent.RaiseEvent(new MouseWheelEventArgs(e.MouseDevice, e.Timestamp, e.Delta)
+            {
+                RoutedEvent = MouseWheelEvent,
+                Source = sender,
+            });
+        }
+    }
+
     private string? _recentShown;
 
-    /// <summary>«Недавние серверы»: последние разные выходы из журнала, свежие первыми.</summary>
+    /// <summary>«Недавние серверы»: последние выходы из журнала с прокруткой, свежие первыми.</summary>
     private void ShowRecent(string? current)
     {
-        var recent = _recentEntries ?? ExitHistory.Recent(5);
+        var recent = (_recentEntries ?? ExitHistory.Recent(10)).Take(10).ToList();
 
         // Перерисовка — только когда что-то поменялось: карточка выхода
         // обновляется раз в три секунды, а список — редко.
@@ -3626,16 +3849,29 @@ public partial class VpnView : UserControl, IConfigRefreshable
     private static string Plural(int n, string one, string few, string many) =>
         Ru.Plural(n, one, few, many);
 
-    /// <summary>Выключатель kill switch и строка под ним: действует ли он при нынешнем режиме.</summary>
+    /// <summary>Карточка kill switch: видна по настройке, выключатель — сам kill switch.</summary>
     private void ShowKillSwitch(AppSettings settings)
     {
-        KillSwitchToggle.IsChecked = settings.KillSwitch;
+        KillSwitchCard.Visibility = settings.KillSwitchCardShown ? Visibility.Visible : Visibility.Collapsed;
 
-        KillSwitchLine.Text = !settings.KillSwitch
-            ? "Выключен: если VPN упадёт, трафик пойдёт с вашего настоящего адреса."
-            : settings.KillSwitchActive
-                ? "Включён: если VPN упадёт, сети не будет, пока туннель не поднимется."
-                : "Включён, но действует только в режиме «Туннель».";
+        bool on = settings.KillSwitch;
+        KillSwitchToggle.IsChecked = on;
+        KillSwitchWord.Text = on ? "Включён" : "Выключен";
+
+        var dotKey = on ? (settings.KillSwitchActive ? "Accent" : "Warn") : "Faint";
+        if (_killSwitchDotKey != dotKey)
+        {
+            _killSwitchDotKey = dotKey;
+            KillSwitchDot.SetResourceReference(System.Windows.Shapes.Shape.FillProperty, dotKey);
+        }
+
+        // В покое и при штатной работе строки нет (описание в «i»); пишем только предупреждение, если режим не «Туннель».
+        KillSwitchLine.Text = on && !settings.KillSwitchActive
+            ? "Действует только в режиме «Туннель»."
+            : string.Empty;
+        KillSwitchLine.Visibility = KillSwitchLine.Text.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+
+        LayoutFeatureCards();
     }
 
     /// <summary>
@@ -3671,15 +3907,16 @@ public partial class VpnView : UserControl, IConfigRefreshable
             LocalProxyDot.SetResourceReference(System.Windows.Shapes.Shape.FillProperty, dotKey);
         }
 
-        // Выключенный — строки нет: что он делает, говорит подсказка «i».
+        // Выключенный — строки нет; при включённом только адрес и особый режим (описание прокси в «i»).
         LocalProxyLine.Text = !on
             ? string.Empty
             : !settings.Engines.Tunnel
-                ? $"{address}{lanNote} — поднимется, когда туннель включён."
+                ? $"{address}{lanNote} · поднимется с туннелем"
                 : settings.HybridProxyOnlyActive
-                    ? $"SOCKS5 и HTTP на {address}{lanNote}. VPN только через прокси: маршруты «через VPN» — мимо туннеля."
-                    : $"SOCKS5 и HTTP на {address}{lanNote}: программы, где он прописан, идут через VPN.";
+                    ? $"{address}{lanNote} · только через прокси"
+                    : $"{address}{lanNote}";
         LocalProxyLine.Visibility = LocalProxyLine.Text.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+        LayoutFeatureCards();
     }
 
     private async Task RefreshLanAddressAsync()

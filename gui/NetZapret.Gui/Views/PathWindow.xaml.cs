@@ -259,13 +259,13 @@ public partial class PathWindow : Window
         {
             PickRow.Visibility = Visibility.Visible;
             ResourcesButton.Visibility = Visibility.Visible;
-            PickNote.Text = $"Проверит {probe} — до минуты; движки должны быть запущены.";
+            PickButton.ToolTip = $"Проверит {probe} — до минуты; движки должны быть запущены.";
         }
         else if (_specials.TgProxy)
         {
             // У приложения Telegram имени нет — подбор проверяет пути самого прокси.
             PickRow.Visibility = Visibility.Visible;
-            PickNote.Text = "Проверит пути прокси Telegram — прямой и через Cloudflare, несколько секунд.";
+            PickButton.ToolTip = "Проверит пути прокси Telegram — прямой и через Cloudflare, несколько секунд.";
         }
 
         ResourcesPanel.Fixed += result =>
@@ -293,9 +293,8 @@ public partial class PathWindow : Window
 
         if (_program is not null)
         {
-            Options.Children.Add(Card(PathPick.Direct, "Напрямую",
-                "Мимо VPN и мимо десинка, без списков.",
-                tip: "Программа выводится из туннеля (sing-box) и из перехвата десинка (winws2 --applist, весь TCP и UDP) нативно по имени процесса — списки доменов и адресов не нужны."));
+            Options.Children.Add(Card(PathPick.Direct, "Напрямую", null,
+                tip: "Мимо VPN и мимо десинка, без списков: программа выводится из туннеля (sing-box) и из перехвата десинка (winws2 --applist, весь TCP и UDP) нативно по имени процесса."));
 
             var udpInfo = UdpRecipeCatalog.Find(UdpRecipe);
             var progDesyncNote = _desyncNote;
@@ -325,7 +324,7 @@ public partial class PathWindow : Window
         if (_specials.Solution is { } solution)
         {
             var card = Card(PathPick.ServicePin, "Пин сервиса",
-                _specials.SolutionBlocked ?? $"{solution.Name}: адреса самого сервиса, {Names(solution.Names.Count)}; десинк поверх.",
+                _specials.SolutionBlocked ?? $"{solution.Name} · {Names(solution.Names.Count)}",
                 tip: (solution.Note is { } note ? note + " " : string.Empty)
                     + "Имена прибиваются в hosts к адресам самого сервиса (раздел «Напрямую» каталога Zapret GUI), "
                     + "а рецепт десинка чинит их по имени. Строки остаются в hosts и после выхода из программы.");
@@ -338,29 +337,24 @@ public partial class PathWindow : Window
         {
             Options.Children.Add(Card(PathPick.RelayPin, "Пин посредника", RelayNote(),
                 Picked == PathPick.RelayPin ? RelayButton() : null,
-                tip: "Имена прибиваются в hosts к прокси посредника — Zapret DNS, Comss и других: сайт видит "
+                tip: "Имена прибиваются в hosts к прокси посредника по DoH — Zapret DNS, Comss и других: сайт видит "
                     + "чужую страну без VPN. Идёт напрямую, мимо рецептов; адрес раз в 6 часов сверяет автозамена."));
         }
 
         if (_specials.TgProxy)
         {
-            Options.Children.Add(Card(PathPick.TgProxy, "TG Proxy",
-                "Telegram Desktop — через свой прокси на этой машине.",
-                tip: "Включает прокси Telegram (tg-ws-proxy) третьим движком. Telegram Desktop ходит через него, "
+            Options.Children.Add(Card(PathPick.TgProxy, "TG Proxy", null,
+                tip: "Включает прокси Telegram (tg-ws-proxy) третьим движком на этой машине. Telegram Desktop ходит через него, "
                     + "когда прокси добавлен в нём один раз — ссылкой с вкладки «TG Proxy»."));
         }
 
         if (_program is not null)
         {
-            var proxyNote = _program.HybridMode
-                ? ProxyNote() + "\nВыборочный захват в «Гибриде» по спискам программы (ETW)."
-                : ProxyNote() + "\nНативно по процессу в «Туннеле», без списков.";
-
             var proxyTip = _program.HybridMode
-                ? "В «Гибриде» без полного перехвата TUN: домены и адреса программы дописываются при её запуске (ETW), а в VPN уходит только трафик этой программы.\n\nДля полного захвата всех соединений без списков переключите режим на «Туннель» или используйте локальный прокси."
-                : "В режиме «Туннель» работает нативно по процессу в sing-box (весь трафик программы поверх *.ru, без списков).";
+                ? "Через серверы подписок (автоподбор или выбранный на вкладке VPN). В «Гибриде» без полного перехвата TUN: домены и адреса программы дописываются при её запуске (ETW), а в VPN уходит только трафик этой программы.\n\nДля полного захвата всех соединений без списков переключите режим на «Туннель» или используйте локальный прокси."
+                : "Через серверы подписок (автоподбор или выбранный на вкладке VPN). В режиме «Туннель» работает нативно по процессу в sing-box (весь трафик программы поверх *.ru, без списков).";
 
-            Options.Children.Add(Card(PathPick.Proxy, "Через VPN", proxyNote,
+            Options.Children.Add(Card(PathPick.Proxy, "Через VPN", ProxyNote(),
                 Picked == PathPick.Proxy ? ProgramProxyInside() : null,
                 tip: proxyTip));
 
@@ -370,7 +364,8 @@ public partial class PathWindow : Window
         else
         {
             Options.Children.Add(Card(PathPick.Proxy, "Через VPN", ProxyNote(),
-                Picked == PathPick.Proxy && _poolsOn ? PoolList() : null));
+                Picked == PathPick.Proxy && _poolsOn ? PoolList() : null,
+                tip: "Через серверы подписок: автоподбор или выбранный на вкладке VPN. При включённом Selective Routing можно выбрать отдельный пул серверов."));
 
             Options.Children.Add(Card(PathPick.Off, "Выключено", null,
                 tip: "Не действует ни этот маршрут, ни заводское правило на тот же список — имена решают другие правила."));
@@ -451,12 +446,12 @@ public partial class PathWindow : Window
         return panel;
     }
 
-    private string RelayNote() =>
+    private string? RelayNote() =>
         RelayChosen is { } chosen
             ? $"Выбрано: {chosen.Source} — {Names(chosen.Hosts.Count)}, {string.Join(", ", chosen.Hosts.Values.Distinct().Take(2))}. Запишется по «Готово»."
             : _specials.Current == RouteSpecial.RelayPin
                 ? $"Сейчас: {_specials.CurrentPin ?? "посредник"} — {Names(_specials.CurrentNames)}."
-                : "Прокси посредника по DoH — обходит отказ по стране.";
+                : null;
 
     private static string Names(int count) => Ru.Count(count, "имя", "имени", "имён");
 
@@ -499,11 +494,11 @@ public partial class PathWindow : Window
         return true;
     }
 
-    private string ProxyNote() => ServerPools.Find(_pools, Pool) is { } pool
+    private string? ProxyNote() => ServerPools.Find(_pools, Pool) is { } pool
         ? $"Пул «{pool.Name}»."
         : _pools.Count == 0
-            ? "Через серверы подписок: автоподбор или выбранный на вкладке VPN."
-            : "Пул по умолчанию — все серверы.";
+            ? null
+            : "Пул по умолчанию.";
 
     private Button Card(PathPick pick, string head, string? note, UIElement? inside = null, string? tip = null)
     {

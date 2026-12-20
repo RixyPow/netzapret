@@ -20,7 +20,11 @@
         </Grid.RowDefinitions>
 
         <StackPanel Grid.Row="0">
-            <TextBlock x:Name="ServiceName" Style="{StaticResource Title}" TextWrapping="Wrap" />
+            <StackPanel Orientation="Horizontal">
+                <TextBlock x:Name="ServiceName" Style="{StaticResource Title}" TextWrapping="Wrap" VerticalAlignment="Center" />
+                <ContentControl Style="{StaticResource Info}" Margin="4,0,0,0" VerticalAlignment="Center"
+                                Content="Выбранное запишется в hosts по «Готово» в окне пути. «Подобрать автоматически» проверяет настоящий адрес, свой каталог и посредников живым запросом и берёт того, кто отвечает без отказа по стране." />
+            </StackPanel>
             <TextBlock x:Name="ServiceState" Style="{StaticResource Caption}"
                        Margin="0,6,0,0" TextWrapping="Wrap" />
         </StackPanel>

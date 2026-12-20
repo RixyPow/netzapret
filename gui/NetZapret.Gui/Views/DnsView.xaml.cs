@@ -1267,9 +1267,6 @@ public partial class DnsView : UserControl, IConfigRefreshable
         DnsModeSplitTile.IsChecked = displayedMode == DnsMode.Split;
         _filling = false;
 
-        // Цена пути — те же слова, что в мастере первого запуска.
-        TunnelHint.Text = DnsRoutes.Explain(settings);
-
         // Подпись «выбранного резолвера» зависит от выбора в списке ниже —
         // показывается здесь же, где и сам выбор.
         ShowAdapterDns(settings, systemResolvers ?? _systemResolvers);

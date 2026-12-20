@@ -153,9 +153,7 @@ public partial class UpdatePanel : UserControl
         else
         {
             InstallButton.Visibility = Visibility.Collapsed;
-            UpdateValue.Text = settings.CheckForUpdates
-                ? "Проверяется при запуске программы."
-                : "Проверка при запуске выключена.";
+            UpdateValue.Text = string.Empty;
         }
     }
 

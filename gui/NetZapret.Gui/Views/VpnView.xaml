@@ -8,12 +8,9 @@
              PreviewKeyDown="OnPreviewKeyDown">
 
     <!--
-        Вся вкладка — один список, который рисует только видимые строки
-        (владелец 12.10: подписка на 403 сервера вешала вкладку). Верх
-        вкладки и подпись внизу — первым и последним его элементом
-        (VpnView.PageItems), папки и серверы — плоско между ними, каждый
-        своим шаблоном. Прежде страница была прокруткой со вложенными
-        списками, и все карточки рисовались разом.
+        Вся вкладка — один виртуальный список (подписки на сотни серверов не
+        вешают окно). Верх вкладки и подпись внизу живут первым и последним
+        его элементом, папки и серверы — плоско между ними.
     -->
     <Grid>
         <ItemsControl x:Name="Page" Focusable="False"
@@ -22,7 +19,7 @@
                       ScrollViewer.CanContentScroll="True">
             <ItemsControl.Template>
                 <ControlTemplate TargetType="ItemsControl">
-                    <ScrollViewer Style="{StaticResource PageScroll}" Padding="32,28,32,28"
+                    <ScrollViewer Style="{StaticResource PageScroll}" Padding="32,24,32,28"
                                   CanContentScroll="True" Focusable="False">
                         <ItemsPresenter />
                     </ScrollViewer>
@@ -36,10 +33,15 @@
             </ItemsControl.ItemsPanel>
 
             <ItemsControl.Resources>
-                <!-- Папка подписки. Свёрнутая, но со всеми цифрами в заголовке. -->
+                <!--
+                    Папка подписки: спокойная рамка (подсветка Accent только у подписки
+                    текущего выхода), безлимит текстом вместо широкой пустой полосы,
+                    объявление поставщика — в подсказке при свёрнутой папке и строкой при раскрытой,
+                    редкие ссылки («Поддержка», «Страница») — в меню «⋯».
+                -->
                 <DataTemplate DataType="{x:Type views:SubRow}">
                     <Button Style="{StaticResource Choice}" BorderBrush="{Binding Edge}"
-                            Margin="0,10,0,6" Opacity="{Binding Fade}" Click="OnFolder">
+                            Padding="14,10" Margin="{Binding FolderMargin}" Opacity="{Binding Fade}" Click="OnFolder">
                         <Grid>
                             <Grid.ColumnDefinitions>
                                 <ColumnDefinition Width="Auto" />
@@ -49,117 +51,94 @@
                             </Grid.ColumnDefinitions>
 
                             <Path Grid.Column="0" Style="{StaticResource Chevron}"
-                                  Margin="5,0,6,0">
+                                  Margin="4,0,10,0">
                                 <Path.RenderTransform>
                                     <RotateTransform Angle="{Binding ChevronAngle}" />
                                 </Path.RenderTransform>
                             </Path>
 
-                            <StackPanel Grid.Column="1" VerticalAlignment="Center" Margin="0,0,12,0">
-                                <!--
-                                    Сетка, а не стопка: в горизонтальной стопке
-                                    ширина считается бесконечной, и обрезание
-                                    длинного имени не срабатывает.
-                                -->
+                            <StackPanel Grid.Column="1" VerticalAlignment="Center" Margin="0,0,14,0">
+                                <!-- Первая строка: статус-точка, имя, значок объявления (если свёрнуто), компактный прогресс при квоте. -->
                                 <Grid>
                                     <Grid.ColumnDefinitions>
                                         <ColumnDefinition Width="Auto" />
+                                        <ColumnDefinition Width="Auto" />
+                                        <ColumnDefinition Width="Auto" />
                                         <ColumnDefinition Width="*" />
                                     </Grid.ColumnDefinitions>
 
-                                    <TextBlock Grid.Column="0" Text="{Binding Name}"
-                                               FontWeight="SemiBold" FontSize="15"
+                                    <Ellipse Grid.Column="0" Width="7" Height="7" Margin="0,1,8,0"
+                                             VerticalAlignment="Center" Fill="{DynamicResource Accent}"
+                                             Visibility="{Binding ActiveShown}"
+                                             ToolTip="В работе: серверы этой подписки идут в пул движка" />
+
+                                    <TextBlock Grid.Column="1" Text="{Binding Name}"
+                                               FontWeight="SemiBold" FontSize="14.5"
                                                TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
 
-                                    <Border Grid.Column="1" CornerRadius="8" Padding="9,1" Margin="10,0,0,0"
-                                            HorizontalAlignment="Left" VerticalAlignment="Center"
-                                            BorderBrush="{DynamicResource Accent}" BorderThickness="1.5"
-                                            Visibility="{Binding ActiveShown}">
-                                        <TextBlock Text="В работе" FontSize="12" Foreground="{DynamicResource Accent}" />
-                                    </Border>
-                                </Grid>
+                                    <TextBlock Grid.Column="2" Text="&#xE789;" FontFamily="{DynamicResource IconFont}"
+                                               FontSize="12.5" Foreground="{DynamicResource Muted}"
+                                               Margin="8,1,0,0" VerticalAlignment="Center"
+                                               Visibility="{Binding AnnounceBadgeShown}"
+                                               ToolTip="{Binding Announce}" />
 
-                                <!--
-                                    Расход полоской, как в Happ (владелец 19.10): израсходовано
-                                    из лимита, срок, «!» при слишком быстром темпе. Без лимита
-                                    полоска пустая и пишет «/ ∞».
-                                -->
-                                <Grid Margin="0,7,0,0" Visibility="{Binding UsageShown}" ToolTip="{Binding UsageTip}">
-                                    <Grid.ColumnDefinitions>
-                                        <ColumnDefinition Width="*" />
-                                        <ColumnDefinition Width="Auto" />
-                                        <ColumnDefinition Width="Auto" />
-                                    </Grid.ColumnDefinitions>
-
-                                    <Grid Height="20">
-                                        <Border CornerRadius="10" BorderThickness="1.5"
-                                                BorderBrush="{DynamicResource Border}" Background="{DynamicResource Surface}" />
-
-                                        <Grid Margin="1.5">
-                                            <Grid.ColumnDefinitions>
-                                                <ColumnDefinition Width="{Binding UsedStar}" />
-                                                <ColumnDefinition Width="{Binding LeftStar}" />
-                                            </Grid.ColumnDefinitions>
-                                            <Border CornerRadius="9" Background="{Binding UsageFill}" Opacity="0.45" />
+                                    <!-- Полоска расхода — только если у подписки реально есть лимит трафика. -->
+                                    <StackPanel Grid.Column="3" Orientation="Horizontal" Margin="14,0,0,0"
+                                                VerticalAlignment="Center" Visibility="{Binding UsageBarShown}"
+                                                ToolTip="{Binding UsageTip}">
+                                        <Grid Width="156" Height="16" VerticalAlignment="Center">
+                                            <Border CornerRadius="8" BorderThickness="1.5"
+                                                    BorderBrush="{DynamicResource Border}" Background="{DynamicResource Surface}" />
+                                            <Grid Margin="1.5">
+                                                <Grid.ColumnDefinitions>
+                                                    <ColumnDefinition Width="{Binding UsedStar}" />
+                                                    <ColumnDefinition Width="{Binding LeftStar}" />
+                                                </Grid.ColumnDefinitions>
+                                                <Border CornerRadius="7" Background="{Binding UsageFill}" Opacity="0.55" />
+                                            </Grid>
+                                            <TextBlock Text="{Binding UsageLabel}" FontSize="11"
+                                                       HorizontalAlignment="Center" VerticalAlignment="Center" />
                                         </Grid>
 
-                                        <TextBlock Text="{Binding UsageLabel}" FontSize="12"
-                                                   HorizontalAlignment="Center" VerticalAlignment="Center" />
-                                    </Grid>
+                                        <TextBlock Text="{Binding UsageExpires}" FontSize="11.5"
+                                                   Foreground="{DynamicResource Muted}" VerticalAlignment="Center"
+                                                   Margin="10,0,0,0" />
 
-                                    <TextBlock Grid.Column="1" Text="{Binding UsageExpires}" FontSize="12"
-                                               Foreground="{DynamicResource Muted}" VerticalAlignment="Center" Margin="14,0,0,0" />
-
-                                    <TextBlock Grid.Column="2" Text="&#xE7BA;" FontFamily="{DynamicResource IconFont}" FontSize="15"
-                                               Foreground="{DynamicResource Warn}" VerticalAlignment="Center" Margin="10,0,0,0"
-                                               Visibility="{Binding PaceShown}" />
+                                        <TextBlock Text="&#xE7BA;" FontFamily="{DynamicResource IconFont}" FontSize="13.5"
+                                                   Foreground="{DynamicResource Warn}" VerticalAlignment="Center"
+                                                   Margin="8,0,0,0" Visibility="{Binding PaceShown}" />
+                                    </StackPanel>
                                 </Grid>
 
-                                <TextBlock Text="{Binding Detail}" Style="{StaticResource Caption}"
-                                           Margin="0,5,0,0" TextWrapping="Wrap" />
+                                <!-- Вторая строка: сводка серверов + безлимитный расход и срок текстом. -->
+                                <WrapPanel Margin="0,3,0,0">
+                                    <TextBlock Text="{Binding Detail}" Style="{StaticResource Caption}"
+                                               VerticalAlignment="Center" />
 
-                                <!-- Срок кончается — заметно, а не тем же серым (15.10, как в Happ). -->
+                                    <TextBlock Text="{Binding UsageInlineText}" Style="{StaticResource Caption}"
+                                               Margin="6,0,0,0" VerticalAlignment="Center"
+                                               Visibility="{Binding UsageInlineShown}"
+                                               ToolTip="{Binding UsageTip}" />
+                                </WrapPanel>
+
+                                <!-- Срок кончается или кончился — заметно. -->
                                 <TextBlock Text="{Binding Warning}" Style="{StaticResource Caption}"
-                                           Foreground="{DynamicResource Warn}" Margin="0,4,0,0" TextWrapping="Wrap"
+                                           Foreground="{DynamicResource Warn}" Margin="0,3,0,0" TextWrapping="Wrap"
                                            Visibility="{Binding WarningShown}" />
 
-                                <!-- Объявление поставщика из заголовка announce: его слова, не наши. -->
-                                <TextBlock Text="{Binding Announce}" Margin="0,5,0,0" TextWrapping="Wrap"
-                                           FontSize="13" Foreground="{DynamicResource Text}"
-                                           Visibility="{Binding AnnounceShown}"
+                                <!-- Объявление поставщика — только внутри раскрытой подписки. -->
+                                <TextBlock Text="{Binding Announce}" Style="{StaticResource Caption}"
+                                           Margin="0,5,0,0" TextWrapping="Wrap"
+                                           Visibility="{Binding AnnounceExpandedShown}"
                                            ToolTip="Объявление поставщика подписки" />
                             </StackPanel>
 
                             <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center">
-                                <!--
-                                    Выключатель «в работе» вместо «сделать действующей»
-                                    (0.9.0, пул): подписок в работе может быть сколько
-                                    угодно, их серверы идут в один автоподбор.
-                                -->
-                                <ToggleButton Style="{StaticResource Switch}" Margin="0,0,14,0"
+                                <ToggleButton Style="{StaticResource Switch}" Margin="0,0,12,0"
                                               VerticalAlignment="Center"
                                               IsChecked="{Binding Active, Mode=OneWay}"
                                               ToolTip="В работе: серверы этой подписки идут в пул движка"
                                               Tag="{Binding Name}" Click="OnActivate" />
-
-                                <!--
-                                    Значками, как в Happ (владелец, 28.09): обновить,
-                                    тест пинга и меню со всем остальным. Подписи —
-                                    во всплывающих подсказках.
-                                -->
-                                <!--
-                                    Поддержка и страница подписки — если поставщик
-                                    их назвал (support-url, profile-web-page-url).
-                                -->
-                                <Button Style="{StaticResource IconGhost}" Content="&#xE8F2;"
-                                        Margin="0,0,6,0" ToolTip="{Binding SupportTip}"
-                                        Visibility="{Binding SupportShown}"
-                                        Tag="{Binding Name}" Click="OnSupport" />
-
-                                <Button Style="{StaticResource IconGhost}" Content="&#xE8A7;"
-                                        Margin="0,0,6,0" ToolTip="Страница подписки у поставщика: продлить, сменить тариф"
-                                        Visibility="{Binding WebPageShown}"
-                                        Tag="{Binding Name}" Click="OnWebPage" />
 
                                 <Button Style="{StaticResource IconGhost}" Content="&#xE72C;"
                                         Margin="0,0,6,0" ToolTip="Обновить: перечитать подписку"
@@ -172,20 +151,16 @@
                             </StackPanel>
 
                             <Button Grid.Column="3" Style="{StaticResource IconGhost}" Content="&#xE712;" VerticalAlignment="Center"
-                                    ToolTip="Ещё: закрепить, скопировать ссылку, изменить, удалить"
+                                    ToolTip="Ещё: поддержка, страница подписки, закрепить, ссылка, изменить, удалить"
                                     Tag="{Binding Name}" Click="OnMore" />
                         </Grid>
                     </Button>
                 </DataTemplate>
 
-                <!--
-                    Папка пула (идеи №6): имя, сколько серверов, кто закреплён,
-                    сколько маршрутов ведёт сюда. Сервер кладут сюда, бросив
-                    его строку на папку.
-                -->
+                <!-- Папка пула (Selective Routing). -->
                 <DataTemplate DataType="{x:Type views:PoolRow}">
                     <Button Style="{StaticResource Choice}" BorderBrush="{Binding Edge}"
-                            Margin="0,10,0,6" Opacity="{Binding Fade}" Click="OnPoolFolder"
+                            Padding="14,10" Margin="0,8,0,4" Opacity="{Binding Fade}" Click="OnPoolFolder"
                             AllowDrop="True" DragEnter="OnPoolDragOver" DragOver="OnPoolDragOver"
                             DragLeave="OnPoolDragLeave" Drop="OnPoolDrop">
                         <Grid>
@@ -195,7 +170,7 @@
                                 <ColumnDefinition Width="Auto" />
                             </Grid.ColumnDefinitions>
 
-                            <Path Grid.Column="0" Style="{StaticResource Chevron}" Margin="5,0,6,0">
+                            <Path Grid.Column="0" Style="{StaticResource Chevron}" Margin="4,0,10,0">
                                 <Path.RenderTransform>
                                     <RotateTransform Angle="{Binding ChevronAngle}" />
                                 </Path.RenderTransform>
@@ -208,28 +183,24 @@
                                         <ColumnDefinition Width="*" />
                                     </Grid.ColumnDefinitions>
 
-                                    <TextBlock Grid.Column="0" Text="{Binding Name}" FontWeight="SemiBold" FontSize="15"
+                                    <TextBlock Grid.Column="0" Text="{Binding Name}" FontWeight="SemiBold" FontSize="14.5"
                                                TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
 
-                                    <Border Grid.Column="1" CornerRadius="8" Padding="9,1" Margin="10,0,0,0"
+                                    <Border Grid.Column="1" CornerRadius="8" Padding="8,2" Margin="10,0,0,0"
                                             HorizontalAlignment="Left" VerticalAlignment="Center"
                                             BorderBrush="{DynamicResource Border}" BorderThickness="1.5">
-                                        <TextBlock Text="{Binding Count}" FontSize="12" Foreground="{DynamicResource Muted}" />
+                                        <TextBlock Text="{Binding Count}" FontSize="11.5" Foreground="{DynamicResource Muted}" />
                                     </Border>
                                 </Grid>
 
                                 <TextBlock Text="{Binding Detail}" Style="{StaticResource Caption}"
-                                           Margin="0,5,0,0" TextWrapping="Wrap" />
+                                           Margin="0,3,0,0" TextWrapping="Wrap" />
                             </StackPanel>
 
-                            <!--
-                                Автоподбор тумблером (владелец 20.10: «сделай автовыбор
-                                тумблером для каждого пула»), как «в работе» у подписки.
-                            -->
                             <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center">
                                 <TextBlock Text="автоподбор" Style="{StaticResource Caption}" VerticalAlignment="Center"
                                            Margin="0,0,8,0" />
-                                <ToggleButton Style="{StaticResource Switch}" Margin="0,0,14,0" VerticalAlignment="Center"
+                                <ToggleButton Style="{StaticResource Switch}" Margin="0,0,12,0" VerticalAlignment="Center"
                                               IsChecked="{Binding Auto, Mode=OneWay}" IsEnabled="{Binding CanSwitch}"
                                               ToolTip="Автоподбор внутри пула: берёт быстрейший живой сервер. Выключите — пул держится одного сервера: выбранного прежде или быстрейшего сейчас"
                                               ToolTipService.ShowOnDisabled="True"
@@ -243,424 +214,387 @@
                 </DataTemplate>
 
                 <!--
-                    Сервер (макет владельца 12.10): флаг, имя, «Сейчас» у выхода
-                    движка, задержка крупно, полоски надёжности, плашка протокола
-                    из самого сервера, адрес колонкой, «Выбрать» и «⋮». На узком
-                    окне плашки и адреса нет — подпись уходит под имя.
+                    Строка сервера внутри раскрытой подписки или пула:
+                    общий скруглённый контейнер с тонкими разделителями между строками
+                    вместо отдельных «кирпичных» карточек, при сохранении полной виртуализации.
                 -->
                 <DataTemplate DataType="{x:Type views:ServerRow}">
-                    <gui:Card Style="{StaticResource Card}" Margin="20,0,0,6" Padding="14,9"
-                            BorderBrush="{Binding Edge, Mode=OneTime}" Opacity="{Binding Fade, Mode=OneTime}"
+                    <Border Margin="{Binding RowMargin, Mode=OneTime}"
+                            CornerRadius="{Binding RowCornerRadius, Mode=OneTime}"
+                            BorderThickness="{Binding RowBorderThickness, Mode=OneTime}"
+                            BorderBrush="{DynamicResource Border}"
+                            Background="{Binding RowFill, Mode=OneTime}"
+                            Opacity="{Binding Fade, Mode=OneTime}"
                             PreviewMouseLeftButtonDown="OnServerPress" MouseMove="OnServerDrag">
                         <Grid>
-                            <Grid.ColumnDefinitions>
-                                <ColumnDefinition Width="Auto" />
-                                <ColumnDefinition Width="Auto" />
-                                <ColumnDefinition Width="*" />
-                                <ColumnDefinition Width="Auto" />
-                                <ColumnDefinition Width="Auto" />
-                                <ColumnDefinition Width="Auto" />
-                                <ColumnDefinition Width="Auto" />
-                                <ColumnDefinition Width="Auto" />
-                                <ColumnDefinition Width="Auto" />
-                            </Grid.ColumnDefinitions>
+                            <Grid.RowDefinitions>
+                                <RowDefinition Height="Auto" />
+                                <RowDefinition Height="Auto" />
+                            </Grid.RowDefinitions>
 
-                            <Ellipse Grid.Column="0" Width="9" Height="9" Margin="2,0,14,0"
-                                     VerticalAlignment="Center" Fill="{Binding Color, Mode=OneTime}" />
+                            <!-- Тонкий разделитель между соседними строками внутри одной папки. -->
+                            <Border Grid.Row="0" Height="1" Margin="14,0"
+                                    Background="{DynamicResource Border}" Opacity="0.6"
+                                    Visibility="{Binding TopSeparatorShown, Mode=OneTime}" />
 
-                            <!--
-                                Флаг картинкой, а если такой нет — буквы кода.
-                                Windows флаги стран не рисует вовсе: в Segoe UI
-                                Emoji их нет, и пара региональных букв выходит
-                                как «de», влипшее в название.
-                            -->
-                            <Grid Grid.Column="1" Width="38" Margin="0,0,14,0" VerticalAlignment="Center">
-                                <!--
-                                    Флаг — фоном слоя на точку внутри ячейки, рамка — слоем поверх.
-                                    До 08.11 картинка стояла своим размером внутри рамки 1,5 и не
-                                    влезала в неё: низ и правый край флага срезались (Польша с узкой
-                                    красной полосой, Чехия с треугольником не по центру).
-                                -->
-                                <Grid Width="38" Height="27" Visibility="{Binding FlagShown, Mode=OneTime}">
-                                    <Border Margin="1" CornerRadius="3" RenderOptions.BitmapScalingMode="HighQuality">
-                                        <Border.Background>
-                                            <ImageBrush ImageSource="{Binding Flag, Mode=OneTime}" Stretch="UniformToFill" />
-                                        </Border.Background>
+                            <!-- Акцентная полоска слева у выбранного или текущего выхода. -->
+                            <Border Grid.Row="1" Width="3" Margin="2,6,0,6" CornerRadius="1.5"
+                                    HorizontalAlignment="Left" Background="{DynamicResource Accent}"
+                                    Visibility="{Binding ActiveAccentShown, Mode=OneTime}" />
+
+                            <Grid Grid.Row="1" Margin="14,8">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="Auto" />
+                                    <ColumnDefinition Width="Auto" />
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="Auto" />
+                                    <ColumnDefinition Width="Auto" />
+                                    <ColumnDefinition Width="Auto" />
+                                    <ColumnDefinition Width="Auto" />
+                                    <ColumnDefinition Width="Auto" />
+                                    <ColumnDefinition Width="Auto" />
+                                </Grid.ColumnDefinitions>
+
+                                <Ellipse Grid.Column="0" Width="8" Height="8" Margin="2,0,12,0"
+                                         VerticalAlignment="Center" Fill="{Binding Color, Mode=OneTime}" />
+
+                                <Grid Grid.Column="1" Width="34" Margin="0,0,12,0" VerticalAlignment="Center">
+                                    <Grid Width="34" Height="24" Visibility="{Binding FlagShown, Mode=OneTime}">
+                                        <Border Margin="1" CornerRadius="2.5" RenderOptions.BitmapScalingMode="HighQuality">
+                                            <Border.Background>
+                                                <ImageBrush ImageSource="{Binding Flag, Mode=OneTime}" Stretch="UniformToFill" />
+                                            </Border.Background>
+                                        </Border>
+                                        <Border CornerRadius="3.5" BorderBrush="{DynamicResource Border}" BorderThickness="1.5" />
+                                    </Grid>
+
+                                    <Border Background="{DynamicResource Raised}"
+                                            BorderBrush="{DynamicResource Border}" BorderThickness="1.5"
+                                            CornerRadius="5" Padding="4,2" HorizontalAlignment="Center"
+                                            Visibility="{Binding CountryShown, Mode=OneTime}">
+                                        <TextBlock Text="{Binding Country, Mode=OneTime}" FontSize="11" FontWeight="SemiBold"
+                                                   Foreground="{DynamicResource Muted}" />
                                     </Border>
-                                    <Border CornerRadius="4" BorderBrush="{DynamicResource Border}" BorderThickness="1.5" />
                                 </Grid>
 
-                                <Border Background="{DynamicResource Raised}"
-                                        BorderBrush="{DynamicResource Border}" BorderThickness="1.5"
-                                        CornerRadius="5" Padding="5,3" HorizontalAlignment="Center"
-                                        Visibility="{Binding CountryShown, Mode=OneTime}">
-                                    <TextBlock Text="{Binding Country, Mode=OneTime}" FontSize="11" FontWeight="SemiBold"
+                                <StackPanel Grid.Column="2" VerticalAlignment="Center" Margin="0,0,12,0">
+                                    <Grid>
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="Auto" />
+                                            <ColumnDefinition Width="*" />
+                                        </Grid.ColumnDefinitions>
+
+                                        <TextBlock Grid.Column="0" Text="{Binding Name, Mode=OneTime}" FontSize="14" FontWeight="SemiBold"
+                                                   TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
+
+                                        <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+                                            <Border CornerRadius="8" Padding="8,2" Margin="10,0,0,0" VerticalAlignment="Center"
+                                                    BorderBrush="{DynamicResource AccentFill}" BorderThickness="1.5"
+                                                    Visibility="{Binding NowShown, Mode=OneTime}"
+                                                    ToolTip="Через этот сервер трафик идёт сейчас">
+                                                <TextBlock Text="Сейчас" FontSize="11.5" Foreground="{DynamicResource Text}" />
+                                            </Border>
+
+                                            <Border CornerRadius="8" Padding="8,2" Margin="8,0,0,0" VerticalAlignment="Center"
+                                                    BorderBrush="{DynamicResource Border}" BorderThickness="1.5"
+                                                    Visibility="{Binding ExcludedShown, Mode=OneTime}"
+                                                    ToolTip="Автоподбор его не берёт; выбрать руками можно. Вернуть — в «⋯»">
+                                                <TextBlock Text="вне подбора" FontSize="11.5" Foreground="{DynamicResource Muted}" />
+                                            </Border>
+
+                                            <Border CornerRadius="8" Padding="8,2" Margin="8,0,0,0" VerticalAlignment="Center"
+                                                    BorderBrush="{DynamicResource Danger}" BorderThickness="1.5"
+                                                    Visibility="{Binding CopyShown, Mode=OneTime}"
+                                                    ToolTip="{Binding CopyTip, Mode=OneTime}">
+                                                <TextBlock Text="fake server" FontSize="11.5" Foreground="{DynamicResource Danger}" />
+                                            </Border>
+                                        </StackPanel>
+                                    </Grid>
+
+                                    <TextBlock Text="{Binding Description, Mode=OneTime}" Style="{StaticResource Caption}"
+                                               Margin="0,2,0,0" TextTrimming="CharacterEllipsis"
+                                               Visibility="{Binding DescriptionShown, Mode=OneTime}" />
+
+                                    <TextBlock Text="{Binding Detail, Mode=OneTime}" Style="{StaticResource Caption}"
+                                               Margin="0,2,0,0" TextTrimming="CharacterEllipsis"
+                                               Visibility="{Binding NarrowShown, RelativeSource={RelativeSource AncestorType=views:VpnView}}" />
+                                </StackPanel>
+
+                                <TextBlock Grid.Column="3" Text="{Binding Latency, Mode=OneTime}" Width="96"
+                                           FontSize="14" FontWeight="SemiBold" TextAlignment="Right"
+                                           TextTrimming="CharacterEllipsis"
+                                           VerticalAlignment="Center" Margin="0,0,14,0"
+                                           Foreground="{Binding Color, Mode=OneTime}" ToolTip="{Binding Latency, Mode=OneTime}" />
+
+                                <StackPanel Grid.Column="4" Orientation="Horizontal" VerticalAlignment="Center"
+                                            Width="68" Margin="0,0,12,0" Background="Transparent"
+                                            ToolTip="{Binding ReliabilityTip, Mode=OneTime}">
+                                    <Rectangle Width="4" Height="6" RadiusX="1.5" RadiusY="1.5" Margin="0,0,3,0" VerticalAlignment="Bottom" Fill="{Binding Bar1, Mode=OneTime}" />
+                                    <Rectangle Width="4" Height="9" RadiusX="1.5" RadiusY="1.5" Margin="0,0,3,0" VerticalAlignment="Bottom" Fill="{Binding Bar2, Mode=OneTime}" />
+                                    <Rectangle Width="4" Height="12" RadiusX="1.5" RadiusY="1.5" Margin="0,0,3,0" VerticalAlignment="Bottom" Fill="{Binding Bar3, Mode=OneTime}" />
+                                    <Rectangle Width="4" Height="15" RadiusX="1.5" RadiusY="1.5" Margin="0,0,3,0" VerticalAlignment="Bottom" Fill="{Binding Bar4, Mode=OneTime}" />
+                                    <Rectangle Width="4" Height="18" RadiusX="1.5" RadiusY="1.5" Margin="0,0,6,0" VerticalAlignment="Bottom" Fill="{Binding Bar5, Mode=OneTime}" />
+                                    <TextBlock Text="{Binding Reliability, Mode=OneTime}" FontSize="11" VerticalAlignment="Bottom"
                                                Foreground="{DynamicResource Muted}" />
-                                </Border>
-                            </Grid>
+                                </StackPanel>
 
-                            <StackPanel Grid.Column="2" VerticalAlignment="Center" Margin="0,0,12,0">
-                                <Grid>
-                                    <Grid.ColumnDefinitions>
-                                        <ColumnDefinition Width="Auto" />
-                                        <ColumnDefinition Width="*" />
-                                    </Grid.ColumnDefinitions>
-
-                                    <TextBlock Grid.Column="0" Text="{Binding Name, Mode=OneTime}" FontSize="14.5" FontWeight="SemiBold"
-                                               TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
-
-                                    <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
-                                        <!-- Через этот сервер трафик идёт прямо сейчас — по движку, не по настройке. -->
-                                        <Border CornerRadius="8" Padding="8,1" Margin="10,0,0,0" VerticalAlignment="Center"
-                                                BorderBrush="{DynamicResource AccentFill}" BorderThickness="1.5"
-                                                Visibility="{Binding NowShown, Mode=OneTime}"
-                                                ToolTip="Через этот сервер трафик идёт сейчас">
-                                            <TextBlock Text="Сейчас" FontSize="12" Foreground="{DynamicResource Text}" />
-                                        </Border>
-
-                                        <Border CornerRadius="8" Padding="8,1" Margin="8,0,0,0" VerticalAlignment="Center"
-                                                BorderBrush="{DynamicResource Border}" BorderThickness="1.5"
-                                                Visibility="{Binding ExcludedShown, Mode=OneTime}"
-                                                ToolTip="Автоподбор его не берёт; выбрать руками можно. Вернуть — в «⋯»">
-                                            <TextBlock Text="вне подбора" FontSize="12" Foreground="{DynamicResource Muted}" />
-                                        </Border>
-
-                                        <!-- Копия другой записи под чужим именем (TRUST, 03.11: восемь «стран» — один узел). -->
-                                        <Border CornerRadius="8" Padding="8,1" Margin="8,0,0,0" VerticalAlignment="Center"
-                                                BorderBrush="{DynamicResource Danger}" BorderThickness="1.5"
-                                                Visibility="{Binding CopyShown, Mode=OneTime}"
-                                                ToolTip="{Binding CopyTip, Mode=OneTime}">
-                                            <TextBlock Text="fake server" FontSize="12" Foreground="{DynamicResource Danger}" />
-                                        </Border>
-                                    </StackPanel>
+                                <Grid Grid.Column="5" Width="122" Margin="0,0,12,0"
+                                      Visibility="{Binding WideShown, RelativeSource={RelativeSource AncestorType=views:VpnView}}">
+                                    <Border CornerRadius="10" Padding="10,2" HorizontalAlignment="Left" VerticalAlignment="Center"
+                                            BorderBrush="{DynamicResource Border}" BorderThickness="1.5"
+                                            Background="{DynamicResource Raised}" Visibility="{Binding ChipShown, Mode=OneTime}">
+                                        <TextBlock Text="{Binding Chip, Mode=OneTime}" FontSize="11.5" TextTrimming="CharacterEllipsis" />
+                                    </Border>
                                 </Grid>
 
-                                <!-- Описание от панели (27.10, отчёт DxHell): «Для WiFi (не тратит ГБ)» — по нему и выбирают сервер. -->
-                                <TextBlock Text="{Binding Description, Mode=OneTime}" Style="{StaticResource Caption}"
-                                           Margin="0,3,0,0" TextTrimming="CharacterEllipsis"
-                                           Visibility="{Binding DescriptionShown, Mode=OneTime}" />
+                                <StackPanel Grid.Column="6" Width="188" Margin="0,0,12,0" VerticalAlignment="Center"
+                                            Visibility="{Binding WideShown, RelativeSource={RelativeSource AncestorType=views:VpnView}}">
+                                    <TextBlock Text="{Binding Address, Mode=OneTime}" Style="{StaticResource Mono}" FontSize="11.5" TextTrimming="CharacterEllipsis" />
+                                    <TextBlock Text="{Binding Sub, Mode=OneTime}" Style="{StaticResource Caption}" FontSize="11.5" Margin="0,2,0,0"
+                                               TextTrimming="CharacterEllipsis" />
+                                </StackPanel>
 
-                                <TextBlock Text="{Binding Detail, Mode=OneTime}" Style="{StaticResource Caption}"
-                                           Margin="0,3,0,0" TextTrimming="CharacterEllipsis"
-                                           Visibility="{Binding NarrowShown, RelativeSource={RelativeSource AncestorType=views:VpnView}}" />
-                            </StackPanel>
+                                <Button Grid.Column="7" Width="98" Margin="0,0,6,0" Padding="12,6"
+                                        Tag="{Binding Tag, Mode=OneTime}" Click="OnChoose">
+                                    <Button.Style>
+                                        <Style TargetType="Button" BasedOn="{StaticResource Ghost}">
+                                            <Setter Property="Content" Value="Выбрать" />
+                                            <Style.Triggers>
+                                                <DataTrigger Binding="{Binding CanChoose, Mode=OneTime}" Value="False">
+                                                    <Setter Property="Content" Value="Выбран" />
+                                                    <Setter Property="Background" Value="{DynamicResource AccentFill}" />
+                                                    <Setter Property="BorderBrush" Value="{DynamicResource AccentFill}" />
+                                                    <Setter Property="Foreground" Value="{DynamicResource OnAccent}" />
+                                                    <Setter Property="FontWeight" Value="SemiBold" />
+                                                    <Setter Property="IsHitTestVisible" Value="False" />
+                                                    <Setter Property="Focusable" Value="False" />
+                                                </DataTrigger>
+                                            </Style.Triggers>
+                                        </Style>
+                                    </Button.Style>
+                                </Button>
 
-                            <TextBlock Grid.Column="3" Text="{Binding Latency, Mode=OneTime}" Width="104"
-                                       FontSize="15" FontWeight="SemiBold" TextAlignment="Right"
-                                       TextTrimming="CharacterEllipsis"
-                                       VerticalAlignment="Center" Margin="0,0,16,0"
-                                       Foreground="{Binding Color, Mode=OneTime}" ToolTip="{Binding Latency, Mode=OneTime}" />
-
-                            <!--
-                                Полоски — надёжность (доля ответов из последних
-                                проверок), а не задержка: задержка уже цифрой рядом.
-                            -->
-                            <StackPanel Grid.Column="4" Orientation="Horizontal" VerticalAlignment="Center"
-                                        Width="74" Margin="0,0,14,0" Background="Transparent"
-                                        ToolTip="{Binding ReliabilityTip, Mode=OneTime}">
-                                <Rectangle Width="5" Height="7" RadiusX="1.5" RadiusY="1.5" Margin="0,0,3,0" VerticalAlignment="Bottom" Fill="{Binding Bar1, Mode=OneTime}" />
-                                <Rectangle Width="5" Height="10" RadiusX="1.5" RadiusY="1.5" Margin="0,0,3,0" VerticalAlignment="Bottom" Fill="{Binding Bar2, Mode=OneTime}" />
-                                <Rectangle Width="5" Height="13" RadiusX="1.5" RadiusY="1.5" Margin="0,0,3,0" VerticalAlignment="Bottom" Fill="{Binding Bar3, Mode=OneTime}" />
-                                <Rectangle Width="5" Height="16" RadiusX="1.5" RadiusY="1.5" Margin="0,0,3,0" VerticalAlignment="Bottom" Fill="{Binding Bar4, Mode=OneTime}" />
-                                <Rectangle Width="5" Height="19" RadiusX="1.5" RadiusY="1.5" Margin="0,0,7,0" VerticalAlignment="Bottom" Fill="{Binding Bar5, Mode=OneTime}" />
-                                <TextBlock Text="{Binding Reliability, Mode=OneTime}" FontSize="11" VerticalAlignment="Bottom"
-                                           Foreground="{DynamicResource Muted}" />
-                            </StackPanel>
-
-                            <!-- Протокол — из самого сервера: защита и транспорт. -->
-                            <Grid Grid.Column="5" Width="132" Margin="0,0,14,0"
-                                  Visibility="{Binding WideShown, RelativeSource={RelativeSource AncestorType=views:VpnView}}">
-                                <Border CornerRadius="13" Padding="11,4" HorizontalAlignment="Left" VerticalAlignment="Center"
-                                        BorderBrush="{DynamicResource Border}" BorderThickness="1.5"
-                                        Background="{DynamicResource Raised}" Visibility="{Binding ChipShown, Mode=OneTime}">
-                                    <TextBlock Text="{Binding Chip, Mode=OneTime}" FontSize="12" TextTrimming="CharacterEllipsis" />
-                                </Border>
+                                <Button Grid.Column="8" Style="{StaticResource IconGhost}" Content="&#xE712;"
+                                        ToolTip="Ещё: автоподбор, замер, адрес" VerticalAlignment="Center"
+                                        Tag="{Binding Tag, Mode=OneTime}" Click="OnServerMenu" />
                             </Grid>
-
-                            <StackPanel Grid.Column="6" Width="200" Margin="0,0,14,0" VerticalAlignment="Center"
-                                        Visibility="{Binding WideShown, RelativeSource={RelativeSource AncestorType=views:VpnView}}">
-                                <TextBlock Text="{Binding Address, Mode=OneTime}" Style="{StaticResource Mono}" TextTrimming="CharacterEllipsis" />
-                                <TextBlock Text="{Binding Sub, Mode=OneTime}" Style="{StaticResource Caption}" Margin="0,3,0,0"
-                                           TextTrimming="CharacterEllipsis" />
-                            </StackPanel>
-
-                            <!-- Одна кнопка вместо пары Primary+Ghost в каждой строке сервера. -->
-                            <Button Grid.Column="7" Width="108" Margin="0,0,8,0" Padding="14,7"
-                                    Tag="{Binding Tag, Mode=OneTime}" Click="OnChoose">
-                                <Button.Style>
-                                    <Style TargetType="Button" BasedOn="{StaticResource Ghost}">
-                                        <Setter Property="Content" Value="Выбрать" />
-                                        <Style.Triggers>
-                                            <DataTrigger Binding="{Binding CanChoose, Mode=OneTime}" Value="False">
-                                                <Setter Property="Content" Value="Выбран" />
-                                                <Setter Property="Background" Value="{DynamicResource AccentFill}" />
-                                                <Setter Property="BorderBrush" Value="{DynamicResource AccentFill}" />
-                                                <Setter Property="Foreground" Value="{DynamicResource OnAccent}" />
-                                                <Setter Property="FontWeight" Value="SemiBold" />
-                                                <Setter Property="IsHitTestVisible" Value="False" />
-                                                <Setter Property="Focusable" Value="False" />
-                                            </DataTrigger>
-                                        </Style.Triggers>
-                                    </Style>
-                                </Button.Style>
-                            </Button>
-
-                            <!--
-                                Действия со строкой — кнопкой, а не правым щелчком,
-                                о котором никто не знал (владелец 12.10).
-                            -->
-                            <Button Grid.Column="8" Style="{StaticResource IconGhost}" Content="&#xE712;"
-                                    ToolTip="Ещё: автоподбор, замер, адрес" VerticalAlignment="Center"
-                                    Tag="{Binding Tag, Mode=OneTime}" Click="OnServerMenu" />
                         </Grid>
-                    </gui:Card>
+                    </Border>
                 </DataTemplate>
             </ItemsControl.Resources>
         </ItemsControl>
 
-        <!--
-            Верх вкладки и подпись внизу размечены здесь, а показываются
-            первым и последним элементом списка выше — VpnView их туда
-            переносит. Здесь же они только затем, чтобы им достались имена.
-        -->
         <Grid x:Name="Holder" Visibility="Collapsed">
             <StackPanel x:Name="TopBlock">
-
-
+                <!-- Заголовок и спокойные действия без конфликта двух главных кнопок. -->
                 <Grid>
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="*" />
                         <ColumnDefinition Width="Auto" />
                     </Grid.ColumnDefinitions>
 
-                    <StackPanel Grid.Column="0" VerticalAlignment="Center" Margin="0,0,16,0">
-                        <TextBlock Text="VPN" Style="{StaticResource Title}" TextWrapping="Wrap" />
-                    </StackPanel>
+                    <TextBlock Grid.Column="0" Text="VPN" Style="{StaticResource Title}"
+                               VerticalAlignment="Center" Margin="0,0,16,0" />
 
                     <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
                         <Button x:Name="RefreshButton" Style="{StaticResource Ghost}"
+                                gui:ButtonGlyph.Lead="&#xE72C;" Padding="14,8"
                                 Content="Обновить" Click="OnRefresh" Margin="0,0,8,0" />
-                        <!--
-                            Настройки — отдельным окном. То, что задают
-                            однажды, не должно занимать полосу над списком,
-                            который смотрят каждый раз.
-                        -->
-                        <Button x:Name="SettingsButton" Style="{StaticResource Ghost}"
-                                Content="Настройки" Click="OnSettings" Margin="0,0,8,0"
-                                ToolTip="Режим, автоподбор по зарубежным, обход туннеля при мёртвых выходах, проверка серверов." />
 
-                        <Button x:Name="MeasureButton" Style="{StaticResource Primary}"
-                                Content="Замерить все" Click="OnMeasure" />
+                        <Button x:Name="MeasureButton" Style="{StaticResource Ghost}"
+                                gui:ButtonGlyph.Lead="&#xEC4A;" Padding="14,8"
+                                Content="Замерить все" Click="OnMeasure" Margin="0,0,8,0" />
+
+                        <Button x:Name="SettingsButton" Style="{StaticResource Ghost}"
+                                gui:ButtonGlyph.Lead="&#xE713;" Padding="14,8"
+                                Content="Настройки" Click="OnSettings"
+                                ToolTip="Режим, показ карточек WARP / прокси / kill switch, проверка серверов." />
                     </StackPanel>
                 </Grid>
 
                 <!--
-                    Первый ряд — по макету владельца 01.10: слева выход, через
-                    который идёт трафик, с главными цифрами, справа — недавние
-                    серверы. Прежде выход был одной строкой подписи, а цифры
-                    приходилось собирать по списку.
+                    Верхний ряд: слева компактная карточка текущего выхода без повторов
+                    (задержка, протокол и источник — в одной живой строке), справа —
+                    3 недавних сервера вровень по высоте.
                 -->
-                <Grid Margin="0,22,0,0">
+                <Grid Margin="0,16,0,0">
                     <Grid.ColumnDefinitions>
-                        <ColumnDefinition Width="*" MinWidth="360" />
+                        <ColumnDefinition Width="*" MinWidth="340" />
                         <ColumnDefinition x:Name="RecentGap" Width="0" />
                         <ColumnDefinition x:Name="RecentColumn" Width="0" />
                     </Grid.ColumnDefinitions>
 
-                    <gui:Card Grid.Column="0" Style="{StaticResource Card}" Padding="22,20">
-                        <StackPanel>
-                            <Grid>
-                                <Grid.ColumnDefinitions>
-                                    <ColumnDefinition Width="Auto" />
-                                    <ColumnDefinition Width="*" />
-                                </Grid.ColumnDefinitions>
+                    <gui:Card Grid.Column="0" Style="{StaticResource Card}" Padding="20,16">
+                        <Grid VerticalAlignment="Center">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="Auto" />
+                                <ColumnDefinition Width="*" />
+                            </Grid.ColumnDefinitions>
 
-                                <Border Grid.Column="0" x:Name="CurrentFlag" Width="76" Height="54" CornerRadius="10"
-                                        Margin="0,0,20,0" VerticalAlignment="Center"
-                                        Background="{DynamicResource Raised}">
-                                    <Grid>
-                                        <TextBlock x:Name="CurrentCountry" HorizontalAlignment="Center" VerticalAlignment="Center"
-                                                   FontWeight="SemiBold" FontSize="17" Foreground="{DynamicResource Muted}" />
-                                        <TextBlock x:Name="CurrentGlobe" FontFamily="{StaticResource IconFont}" Text="&#xE774;"
-                                                   FontSize="22" Foreground="{DynamicResource Muted}"
-                                                   HorizontalAlignment="Center" VerticalAlignment="Center" Visibility="Collapsed" />
-                                        <!-- У WARP флага нет — логотип Cloudflare (до 03.11 — облачко шрифта). -->
-                                        <Image x:Name="CurrentCloud" Source="{StaticResource CloudflareLogo}" Width="46"
+                            <Border Grid.Column="0" x:Name="CurrentFlag" Width="64" Height="46" CornerRadius="9"
+                                    Margin="0,0,18,0" VerticalAlignment="Center"
+                                    Background="{DynamicResource Raised}">
+                                <Grid>
+                                    <TextBlock x:Name="CurrentCountry" HorizontalAlignment="Center" VerticalAlignment="Center"
+                                               FontWeight="SemiBold" FontSize="15" Foreground="{DynamicResource Muted}" />
+                                    <TextBlock x:Name="CurrentGlobe" FontFamily="{StaticResource IconFont}" Text="&#xE774;"
+                                               FontSize="20" Foreground="{DynamicResource Muted}"
                                                HorizontalAlignment="Center" VerticalAlignment="Center" Visibility="Collapsed" />
-                                    </Grid>
-                                </Border>
+                                    <Image x:Name="CurrentCloud" Source="{StaticResource CloudflareLogo}" Width="38"
+                                           HorizontalAlignment="Center" VerticalAlignment="Center" Visibility="Collapsed" />
+                                </Grid>
+                            </Border>
 
-                                <StackPanel Grid.Column="1" VerticalAlignment="Center">
-                                    <TextBlock x:Name="CurrentCaption" Style="{StaticResource Caption}" />
+                            <StackPanel Grid.Column="1" VerticalAlignment="Center">
+                                <TextBlock x:Name="CurrentCaption" Style="{StaticResource Caption}" />
 
-                                    <!-- Сетка, а не стопка: в стопке обрезание длинного имени не срабатывает. -->
-                                    <Grid Margin="0,3,0,0">
-                                        <Grid.ColumnDefinitions>
-                                            <ColumnDefinition Width="Auto" />
-                                            <ColumnDefinition Width="Auto" />
-                                            <ColumnDefinition Width="*" />
-                                        </Grid.ColumnDefinitions>
+                                <Grid Margin="0,2,0,0">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="Auto" />
+                                        <ColumnDefinition Width="Auto" />
+                                        <ColumnDefinition Width="*" />
+                                    </Grid.ColumnDefinitions>
 
-                                        <TextBlock Grid.Column="0" x:Name="CurrentName" FontSize="22" FontWeight="SemiBold"
-                                                   MaxWidth="440" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
+                                    <TextBlock Grid.Column="0" x:Name="CurrentName" FontSize="20" FontWeight="SemiBold"
+                                               MaxWidth="440" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
 
-                                        <Border Grid.Column="1" x:Name="CurrentSourcePill" CornerRadius="7" Padding="8,2"
-                                                Margin="12,0,0,0" BorderThickness="1.5" VerticalAlignment="Center"
-                                                BorderBrush="{DynamicResource Accent}" Visibility="Collapsed">
-                                            <TextBlock x:Name="CurrentSource" FontSize="12" Foreground="{DynamicResource Accent}" />
-                                        </Border>
-                                    </Grid>
+                                    <Border Grid.Column="1" x:Name="CurrentSourcePill" CornerRadius="8" Padding="8,2"
+                                            Margin="10,0,0,0" BorderThickness="1.5" VerticalAlignment="Center"
+                                            Background="{DynamicResource Raised}" BorderBrush="{DynamicResource Border}"
+                                            Visibility="Collapsed">
+                                        <TextBlock x:Name="CurrentSource" FontSize="11.5" Foreground="{DynamicResource Muted}" />
+                                    </Border>
+                                </Grid>
 
-                                    <StackPanel Orientation="Horizontal" Margin="0,7,0,0">
+                                <!-- Живое состояние + протокол и реализация в одной строке, без повторения задержки и источника. -->
+                                <WrapPanel Margin="0,6,0,0">
+                                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
                                         <Ellipse x:Name="CurrentDot" Width="8" Height="8" VerticalAlignment="Center" />
                                         <TextBlock x:Name="CurrentState" Margin="7,0,0,0" VerticalAlignment="Center"
                                                    FontWeight="SemiBold" FontSize="13" />
                                     </StackPanel>
 
-                                    <TextBlock x:Name="CurrentDetail" Style="{StaticResource Caption}" Margin="0,4,0,0"
-                                               TextWrapping="Wrap" />
-                                </StackPanel>
-                            </Grid>
+                                    <TextBlock x:Name="CurrentMeta" Style="{StaticResource Caption}"
+                                               Margin="10,0,0,0" VerticalAlignment="Center"
+                                               Visibility="Collapsed" />
+                                </WrapPanel>
 
-                            <Border Height="1" Background="{DynamicResource Border}" Margin="0,16,0,14" />
-
-                            <!-- Цифры выхода: задержка, протокол, реализация, откуда он. -->
-                            <Grid>
-                                <Grid.ColumnDefinitions>
-                                    <ColumnDefinition Width="*" />
-                                    <ColumnDefinition Width="*" />
-                                    <ColumnDefinition Width="*" />
-                                    <ColumnDefinition Width="*" />
-                                </Grid.ColumnDefinitions>
-
-                                <StackPanel Grid.Column="0" Orientation="Horizontal">
-                                    <TextBlock Style="{StaticResource LineGlyph}" Text="&#xE916;" Margin="0,0,10,0" />
-                                    <StackPanel>
-                                        <TextBlock Style="{StaticResource Caption}" Text="Задержка" />
-                                        <TextBlock x:Name="StatLatency" Style="{StaticResource Mono}" Margin="0,3,0,0"
-                                                   Foreground="{DynamicResource Accent}" Text="—" />
-                                    </StackPanel>
-                                </StackPanel>
-
-                                <StackPanel Grid.Column="1" Orientation="Horizontal">
-                                    <TextBlock Style="{StaticResource LineGlyph}" Text="&#xE71B;" Margin="0,0,10,0" />
-                                    <StackPanel>
-                                        <TextBlock Style="{StaticResource Caption}" Text="Протокол" />
-                                        <TextBlock x:Name="StatProtocol" Margin="0,3,0,0" Text="—"
-                                                   TextTrimming="CharacterEllipsis" />
-                                    </StackPanel>
-                                </StackPanel>
-
-                                <StackPanel Grid.Column="2" Orientation="Horizontal">
-                                    <TextBlock Style="{StaticResource LineGlyph}" Text="&#xE943;" Margin="0,0,10,0" />
-                                    <StackPanel>
-                                        <TextBlock Style="{StaticResource Caption}" Text="Реализация" />
-                                        <TextBlock x:Name="StatKind" Margin="0,3,0,0" Text="—" />
-                                    </StackPanel>
-                                </StackPanel>
-
-                                <StackPanel Grid.Column="3" Orientation="Horizontal">
-                                    <TextBlock Style="{StaticResource LineGlyph}" Text="&#xE8B7;" Margin="0,0,10,0" />
-                                    <StackPanel>
-                                        <TextBlock Style="{StaticResource Caption}" Text="Источник" />
-                                        <TextBlock x:Name="StatSource" Margin="0,3,0,0" Text="—"
-                                                   TextTrimming="CharacterEllipsis" />
-                                    </StackPanel>
-                                </StackPanel>
-                            </Grid>
-                        </StackPanel>
+                                <TextBlock x:Name="CurrentDetail" Style="{StaticResource Caption}" Margin="0,4,0,0"
+                                           TextWrapping="Wrap" />
+                            </StackPanel>
+                        </Grid>
                     </gui:Card>
 
-                    <!--
-                        Недавние серверы — через которые шёл трафик, свежие первыми
-                        (ExitHistory: пишется, когда программа спрашивает движок о выходе).
-                    -->
-                    <gui:Card x:Name="RecentCard" Grid.Column="2" Style="{StaticResource Card}" Padding="18,16"
+                    <gui:Card x:Name="RecentCard" Grid.Column="2" Style="{StaticResource Card}" Padding="16,14"
                               Visibility="Collapsed">
                         <StackPanel>
                             <StackPanel Orientation="Horizontal">
                                 <TextBlock Text="Недавние серверы" FontWeight="SemiBold" VerticalAlignment="Center" />
                                 <ContentControl Style="{StaticResource Info}" Margin="2,0,0,0"
-                                                Content="Выходы, через которые недавно шёл трафик, — свежие первыми. Замечаются, пока работают движки и открыто окно. Задержка и цвет — по последнему замеру." />
+                                                Content="Последние выходы, через которые шёл трафик, — свежие первыми. Задержка и цвет — по последнему замеру." />
                             </StackPanel>
 
-                            <ItemsControl x:Name="RecentList" Margin="0,10,0,0">
-                                <ItemsControl.ItemTemplate>
-                                    <DataTemplate>
-                                        <Grid Margin="0,0,0,9">
-                                            <Grid.ColumnDefinitions>
-                                                <ColumnDefinition Width="Auto" />
-                                                <ColumnDefinition Width="*" />
-                                                <ColumnDefinition Width="Auto" />
-                                                <ColumnDefinition Width="Auto" />
-                                            </Grid.ColumnDefinitions>
+                            <ScrollViewer x:Name="RecentScroll" Margin="0,8,0,0" MaxHeight="74"
+                                          VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"
+                                          PreviewMouseWheel="OnRecentWheel">
+                                <ItemsControl x:Name="RecentList" Padding="0,0,4,0">
+                                    <ItemsControl.ItemTemplate>
+                                        <DataTemplate>
+                                            <Grid Margin="0,0,0,6">
+                                                <Grid.ColumnDefinitions>
+                                                    <ColumnDefinition Width="Auto" />
+                                                    <ColumnDefinition Width="*" />
+                                                    <ColumnDefinition Width="Auto" />
+                                                    <ColumnDefinition Width="Auto" />
+                                                </Grid.ColumnDefinitions>
 
-                                            <Grid Grid.Column="0" Margin="0,0,10,0" VerticalAlignment="Center">
-                                                <!-- Флаг фоном, рамка поверх — как в строке списка выше. -->
-                                                <Grid Width="26" Height="18" Visibility="{Binding FlagShown, Mode=OneTime}">
-                                                    <Border Margin="1" CornerRadius="2" RenderOptions.BitmapScalingMode="HighQuality">
-                                                        <Border.Background>
-                                                            <ImageBrush ImageSource="{Binding Flag, Mode=OneTime}" Stretch="UniformToFill" />
-                                                        </Border.Background>
-                                                    </Border>
-                                                    <Border CornerRadius="3" BorderBrush="{DynamicResource Border}" BorderThickness="1.5" />
+                                                <Grid Grid.Column="0" Margin="0,0,9,0" VerticalAlignment="Center">
+                                                    <Grid Width="24" Height="16" Visibility="{Binding FlagShown, Mode=OneTime}">
+                                                        <Border Margin="1" CornerRadius="2" RenderOptions.BitmapScalingMode="HighQuality">
+                                                            <Border.Background>
+                                                                <ImageBrush ImageSource="{Binding Flag, Mode=OneTime}" Stretch="UniformToFill" />
+                                                            </Border.Background>
+                                                        </Border>
+                                                        <Border CornerRadius="3" BorderBrush="{DynamicResource Border}" BorderThickness="1.5" />
+                                                    </Grid>
+                                                    <TextBlock Text="{Binding Mark, Mode=OneTime}" FontFamily="{Binding MarkFont, Mode=OneTime}" FontSize="{Binding MarkSize, Mode=OneTime}"
+                                                               FontWeight="SemiBold" Foreground="{Binding MarkBrush, Mode=OneTime}" Width="24"
+                                                               TextAlignment="Center" VerticalAlignment="Center"
+                                                               Visibility="{Binding MarkShown, Mode=OneTime}" />
+                                                    <Image Source="{Binding Logo, Mode=OneTime}" Width="22" VerticalAlignment="Center"
+                                                           Visibility="{Binding LogoShown, Mode=OneTime}" />
                                                 </Grid>
-                                                <TextBlock Text="{Binding Mark, Mode=OneTime}" FontFamily="{Binding MarkFont, Mode=OneTime}" FontSize="{Binding MarkSize, Mode=OneTime}"
-                                                           FontWeight="SemiBold" Foreground="{Binding MarkBrush, Mode=OneTime}" Width="24"
-                                                           TextAlignment="Center" VerticalAlignment="Center"
-                                                           Visibility="{Binding MarkShown, Mode=OneTime}" />
-                                                <Image Source="{Binding Logo, Mode=OneTime}" Width="24" VerticalAlignment="Center"
-                                                       Visibility="{Binding LogoShown, Mode=OneTime}" />
+
+                                                <TextBlock Grid.Column="1" Text="{Binding Name, Mode=OneTime}" FontSize="12.5"
+                                                           TextTrimming="CharacterEllipsis" VerticalAlignment="Center"
+                                                           FontWeight="{Binding Weight, Mode=OneTime}" />
+
+                                                <TextBlock Grid.Column="2" Text="{Binding Latency, Mode=OneTime}" Style="{StaticResource Mono}"
+                                                           FontSize="11.5" Margin="8,0,8,0" VerticalAlignment="Center" />
+
+                                                <Ellipse Grid.Column="3" Width="6" Height="6" Fill="{Binding Color, Mode=OneTime}"
+                                                         VerticalAlignment="Center" />
                                             </Grid>
-
-                                            <TextBlock Grid.Column="1" Text="{Binding Name, Mode=OneTime}" TextTrimming="CharacterEllipsis"
-                                                       VerticalAlignment="Center" FontWeight="{Binding Weight, Mode=OneTime}" />
-
-                                            <TextBlock Grid.Column="2" Text="{Binding Latency, Mode=OneTime}" Style="{StaticResource Mono}"
-                                                       Margin="8,0,10,0" VerticalAlignment="Center" />
-
-                                            <Ellipse Grid.Column="3" Width="7" Height="7" Fill="{Binding Color, Mode=OneTime}"
-                                                     VerticalAlignment="Center" />
-                                        </Grid>
-                                    </DataTemplate>
-                                </ItemsControl.ItemTemplate>
-                            </ItemsControl>
+                                        </DataTemplate>
+                                    </ItemsControl.ItemTemplate>
+                                </ItemsControl>
+                            </ScrollViewer>
 
                             <TextBlock x:Name="RecentEmpty" Style="{StaticResource Caption}" TextWrapping="Wrap"
-                                       Margin="0,10,0,0" Visibility="Collapsed"
+                                       Margin="0,8,0,0" Visibility="Collapsed"
                                        Text="Пока пусто." />
                         </StackPanel>
                     </gui:Card>
                 </Grid>
 
                 <!--
-                    Быстрая смена сервера (макет владельца 01.10) — заменила карточку
-                    «Автоподбор»: автоподбор теперь первая плитка ленты, а его
-                    пояснение — строкой под заголовком. Выбрать плитку — то же,
-                    что «выбрать» у сервера в списке.
+                    Быстрая смена сервера: компактные горизонтальные плитки и оба
+                    переключателя отбора прямо в верхней строке без лишнего разделителя.
                 -->
-                <gui:Card x:Name="QuickCard" Style="{StaticResource Card}" Margin="0,12,0,0" Padding="18,16">
+                <gui:Card x:Name="QuickCard" Style="{StaticResource Card}" Margin="0,10,0,0" Padding="18,14">
                     <StackPanel>
-                        <Grid>
+                        <Grid x:Name="QuickHeaderGrid">
+                            <Grid.RowDefinitions>
+                                <RowDefinition Height="Auto" />
+                                <RowDefinition Height="Auto" />
+                            </Grid.RowDefinitions>
                             <Grid.ColumnDefinitions>
                                 <ColumnDefinition Width="*" />
                                 <ColumnDefinition Width="Auto" />
                             </Grid.ColumnDefinitions>
 
-                            <StackPanel Grid.Column="0" Margin="0,0,16,0">
+                            <StackPanel Grid.Row="0" Grid.Column="0" Margin="0,0,16,0" VerticalAlignment="Center">
                                 <StackPanel Orientation="Horizontal">
                                     <TextBlock Text="Быстрая смена сервера" FontWeight="SemiBold" VerticalAlignment="Center" />
                                     <ContentControl Style="{StaticResource Info}" Margin="2,0,0,0"
                                                     Content="«Авто» — автоподбор: движок сам берёт быстрейший из живых серверов.&#x0a;&#x0a;Плитка сервера закрепляет его и выключает автоподбор. Закреплённый держится, даже если перестанет отвечать, — пока в «Настройках» не включена «Замена выбранному серверу»." />
                                 </StackPanel>
-                                <TextBlock x:Name="PickLine" Style="{StaticResource Caption}" Margin="0,5,0,0" TextTrimming="CharacterEllipsis" />
+                                <TextBlock x:Name="PickLine" Style="{StaticResource Caption}" Margin="0,3,0,0" TextTrimming="CharacterEllipsis" />
                             </StackPanel>
 
-                            <Button Grid.Column="1" x:Name="ShowAllButton" Style="{StaticResource Ghost}"
-                                    Content="Показать все" Click="OnShowAll" VerticalAlignment="Top" />
+                            <WrapPanel x:Name="QuickControls" Grid.Row="0" Grid.Column="1" VerticalAlignment="Center">
+                                <StackPanel Orientation="Horizontal" Margin="0,0,18,0" VerticalAlignment="Center">
+                                    <ToggleButton x:Name="ForeignSwitch" Style="{StaticResource Switch}"
+                                                  VerticalAlignment="Center" Click="OnForeign" />
+                                    <TextBlock Text="Только зарубежные" FontSize="12.5" Margin="8,0,0,0" VerticalAlignment="Center" />
+                                    <ContentControl Style="{StaticResource Info}" Margin="2,0,0,0"
+                                                    Content="Автоподбор не берёт отечественные выходы: через них адрес остаётся отечественным, и отказ по стране тот же, что без туннеля. Выбрать такой руками можно. Применяется при следующем запуске движков." />
+                                </StackPanel>
+
+                                <StackPanel Orientation="Horizontal" Margin="0,0,16,0" VerticalAlignment="Center">
+                                    <ToggleButton x:Name="StableSwitch" Style="{StaticResource Switch}"
+                                                  VerticalAlignment="Center" Click="OnStable" />
+                                    <TextBlock Text="Сначала стабильные" FontSize="12.5" Margin="8,0,0,0" VerticalAlignment="Center" />
+                                    <ContentControl Style="{StaticResource Info}" Margin="2,0,0,0"
+                                                    Content="Нестабильные (жёлтые) — удачных меньше четырёх из пяти последних замеров. Включено — автоподбор и лента берут их после стабильных; выключено — только по задержке. Применяется при следующем запуске движков." />
+                                </StackPanel>
+
+                                <Button x:Name="ShowAllButton" Style="{StaticResource Ghost}" Padding="14,6"
+                                        Content="Показать все" Click="OnShowAll" VerticalAlignment="Center" />
+                            </WrapPanel>
                         </Grid>
 
-                        <Grid x:Name="QuickStrip" Margin="0,14,0,0" Visibility="Collapsed">
+                        <Grid x:Name="QuickStrip" Margin="0,12,0,0" Visibility="Collapsed">
                             <Grid.ColumnDefinitions>
                                 <ColumnDefinition Width="Auto" />
                                 <ColumnDefinition Width="*" />
@@ -681,13 +615,18 @@
                                     </ItemsControl.ItemsPanel>
                                     <ItemsControl.ItemTemplate>
                                         <DataTemplate>
-                                            <Button Style="{StaticResource Choice}" Width="116" Margin="0,0,8,0" Padding="8,12"
+                                            <Button Style="{StaticResource Choice}" MinWidth="132" MaxWidth="184"
+                                                    Margin="0,0,8,0" Padding="10,8"
                                                     BorderBrush="{Binding Edge, Mode=OneTime}" Background="{Binding Fill, Mode=OneTime}"
                                                     ToolTip="{Binding Tip, Mode=OneTime}" Tag="{Binding Tag, Mode=OneTime}" Click="OnQuick">
-                                                <StackPanel HorizontalAlignment="Center">
-                                                    <Grid Height="24" HorizontalAlignment="Center">
-                                                        <!-- Флаг фоном, рамка поверх — как в строке списка. -->
-                                                        <Grid Width="34" Height="24" Visibility="{Binding FlagShown, Mode=OneTime}">
+                                                <Grid>
+                                                    <Grid.ColumnDefinitions>
+                                                        <ColumnDefinition Width="Auto" />
+                                                        <ColumnDefinition Width="*" />
+                                                    </Grid.ColumnDefinitions>
+
+                                                    <Grid Grid.Column="0" Width="28" Height="20" VerticalAlignment="Center">
+                                                        <Grid Width="28" Height="20" Visibility="{Binding FlagShown, Mode=OneTime}">
                                                             <Border Margin="1" CornerRadius="2" RenderOptions.BitmapScalingMode="HighQuality">
                                                                 <Border.Background>
                                                                     <ImageBrush ImageSource="{Binding Flag, Mode=OneTime}" Stretch="UniformToFill" />
@@ -695,17 +634,21 @@
                                                             </Border>
                                                             <Border CornerRadius="3" BorderBrush="{DynamicResource Border}" BorderThickness="1.5" />
                                                         </Grid>
-                                                        <TextBlock Text="{Binding Mark, Mode=OneTime}" FontFamily="{Binding MarkFont, Mode=OneTime}" FontSize="16"
+                                                        <TextBlock Text="{Binding Mark, Mode=OneTime}" FontFamily="{Binding MarkFont, Mode=OneTime}" FontSize="15"
                                                                    FontWeight="SemiBold" Foreground="{Binding Soft, Mode=OneTime}"
                                                                    VerticalAlignment="Center" HorizontalAlignment="Center"
                                                                    Visibility="{Binding MarkShown, Mode=OneTime}" />
                                                     </Grid>
 
-                                                    <TextBlock Text="{Binding Title, Mode=OneTime}" Margin="0,8,0,0" FontWeight="SemiBold" Foreground="{Binding Ink, Mode=OneTime}"
-                                                               TextAlignment="Center" TextTrimming="CharacterEllipsis" />
-                                                    <TextBlock Text="{Binding Latency, Mode=OneTime}" Style="{StaticResource Mono}" Margin="0,3,0,0"
-                                                               TextAlignment="Center" Foreground="{Binding Color, Mode=OneTime}" />
-                                                </StackPanel>
+                                                    <StackPanel Grid.Column="1" Margin="9,0,0,0" VerticalAlignment="Center">
+                                                        <TextBlock Text="{Binding Title, Mode=OneTime}" FontSize="12.5" FontWeight="SemiBold"
+                                                                   Foreground="{Binding Ink, Mode=OneTime}"
+                                                                   TextTrimming="CharacterEllipsis" />
+                                                        <TextBlock Text="{Binding Latency, Mode=OneTime}" Style="{StaticResource Mono}"
+                                                                   FontSize="11.5" Margin="0,1,0,0"
+                                                                   Foreground="{Binding Color, Mode=OneTime}" />
+                                                    </StackPanel>
+                                                </Grid>
                                             </Button>
                                         </DataTemplate>
                                     </ItemsControl.ItemTemplate>
@@ -715,153 +658,118 @@
                             <Button Grid.Column="2" Style="{StaticResource IconGhost}" Content="&#xE76C;"
                                     VerticalAlignment="Center" ToolTip="Дальше" Click="OnQuickRight" />
                         </Grid>
-
-                        <Border Height="1" Background="{DynamicResource Border}" Margin="0,14,0,12" />
-
-                        <!--
-                            Отбор для автоподбора — здесь, а не в окне настроек
-                            (владелец, 01.10): он про те же серверы, что в ленте.
-                        -->
-                        <WrapPanel>
-                            <StackPanel Orientation="Horizontal" Margin="0,0,32,4">
-                                <ToggleButton x:Name="ForeignSwitch" Style="{StaticResource Switch}"
-                                              VerticalAlignment="Center" Click="OnForeign" />
-                                <TextBlock Text="Только зарубежные" Margin="10,0,0,0" VerticalAlignment="Center" />
-                                <ContentControl Style="{StaticResource Info}" Margin="2,0,0,0"
-                                                Content="Автоподбор не берёт отечественные выходы: через них адрес остаётся отечественным, и отказ по стране тот же, что без туннеля. Выбрать такой руками можно. Применяется при следующем запуске движков." />
-                            </StackPanel>
-
-                            <StackPanel Orientation="Horizontal" Margin="0,0,0,4">
-                                <ToggleButton x:Name="StableSwitch" Style="{StaticResource Switch}"
-                                              VerticalAlignment="Center" Click="OnStable" />
-                                <TextBlock Text="Сначала стабильные" Margin="10,0,0,0" VerticalAlignment="Center" />
-                                <ContentControl Style="{StaticResource Info}" Margin="2,0,0,0"
-                                                Content="Нестабильные (жёлтые) — удачных меньше четырёх из пяти последних замеров. Включено — автоподбор и лента берут их после стабильных; выключено — только по задержке. Применяется при следующем запуске движков." />
-                            </StackPanel>
-                        </WrapPanel>
                     </StackPanel>
                 </gui:Card>
 
                 <!--
-                    WARP — выбор пути, а не запасной (владелец, 01.10: «разводка
-                    впн и варп… лучше сделать взаимоисключающими»). Включён — туннель
-                    идёт только через WARP, подписки на паузе; выключен — только
-                    подписки. Выключатель вернулся сюда из окна настроек.
+                    Необязательные карточки (WARP, Локальный прокси, Kill switch):
+                    видимые встают в один горизонтальный ряд равной высоты, на узком
+                    окне складываются; если все выключены в «Настройках» — блок скрыт.
                 -->
-                <gui:Card x:Name="WarpCard" Style="{StaticResource Card}" Margin="0,12,0,0" Padding="18,16">
-                    <Grid>
-                        <Grid.ColumnDefinitions>
-                            <ColumnDefinition Width="Auto" />
-                            <ColumnDefinition Width="*" />
-                            <ColumnDefinition Width="Auto" />
-                        </Grid.ColumnDefinitions>
+                <Grid x:Name="FeatureGrid" Margin="0,10,0,0" Visibility="Collapsed">
+                    <gui:Card x:Name="WarpCard" Style="{StaticResource Card}" Padding="16,12" Visibility="Collapsed">
+                        <Grid VerticalAlignment="Center">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="Auto" />
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
 
-                        <Border Grid.Column="0" Style="{StaticResource IconTile}" VerticalAlignment="Center" Margin="0,0,14,0">
-                            <Image Source="{StaticResource CloudflareLogo}" Width="28"
-                                   HorizontalAlignment="Center" VerticalAlignment="Center" />
-                        </Border>
+                            <Border Grid.Column="0" Style="{StaticResource IconTile}" Width="34" Height="34" CornerRadius="9"
+                                    VerticalAlignment="Center" Margin="0,0,12,0">
+                                <Image Source="{StaticResource CloudflareLogo}" Width="22"
+                                       HorizontalAlignment="Center" VerticalAlignment="Center" />
+                            </Border>
 
-                        <StackPanel Grid.Column="1" VerticalAlignment="Center" Margin="0,0,16,0">
-                            <StackPanel Orientation="Horizontal">
-                                <TextBlock Text="Cloudflare WARP" FontWeight="SemiBold" VerticalAlignment="Center" />
-                                <ContentControl Style="{StaticResource Info}" Margin="2,0,0,0"
-                                                Content="Бесплатный выход Cloudflare, без счёта и ключей. Включённый WARP ставит подписки на паузу — весь туннель идёт через него. Применяется при следующем запуске движков.&#x0a;&#x0a;Выход в ближайшем городе Cloudflare, из России — в Москве: от блокировок оператора спасает, от отказов по стране — нет. После запуска ему нужно около полуминуты.&#x0a;&#x0a;Учётную запись WARP заводит один раз, при первом запуске, и из России её часто не пускают — тогда WARP подключается без конца. Помогает другой VPN-клиент, включённый на минуту: перезапустите движки, запись заведётся через него и сохранится, потом его можно выключить." />
+                            <StackPanel Grid.Column="1" VerticalAlignment="Center" Margin="0,0,12,0">
+                                <StackPanel Orientation="Horizontal">
+                                    <TextBlock Text="Cloudflare WARP" FontWeight="SemiBold" VerticalAlignment="Center" />
+                                    <ContentControl Style="{StaticResource Info}" Margin="2,0,0,0"
+                                                    Content="Бесплатный выход Cloudflare, без счёта и ключей. Включённый WARP ставит подписки на паузу — весь туннель идёт через него. Применяется при следующем запуске движков.&#x0a;&#x0a;Выход в ближайшем городе Cloudflare, из России — в Москве: от блокировок оператора спасает, от отказов по стране — нет. После запуска ему нужно около полуминуты.&#x0a;&#x0a;Учётную запись WARP заводит один раз, при первом запуске, и из России её часто не пускают — тогда WARP подключается без конца. Помогает другой VPN-клиент, включённый на минуту: перезапустите движки, запись заведётся через него и сохранится, потом его можно выключить." />
+                                </StackPanel>
+                                <TextBlock x:Name="WarpLine" Style="{StaticResource Caption}" Margin="0,3,0,0" TextWrapping="Wrap" />
                             </StackPanel>
-                            <TextBlock x:Name="WarpLine" Style="{StaticResource Caption}" Margin="0,4,0,0" TextWrapping="Wrap" />
-                        </StackPanel>
 
-                        <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center">
-                            <!--
-                                Замер пинга — значком, как у подписок (владелец, 01.10).
-                                Меряет движок, а он знает WARP, только когда тот в конфиге.
-                            -->
-                            <Button x:Name="WarpCheckButton" Style="{StaticResource IconGhost}" Content="&#xEC4A;"
-                                    Margin="0,0,14,0" Click="OnCheckWarp" ToolTipService.ShowOnDisabled="True" />
+                            <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center">
+                                <Button x:Name="WarpCheckButton" Style="{StaticResource IconGhost}" Content="&#xEC4A;"
+                                        Margin="0,0,10,0" Click="OnCheckWarp" ToolTipService.ShowOnDisabled="True" />
 
-                            <Ellipse x:Name="WarpDot" Width="8" Height="8" Margin="0,0,7,0" VerticalAlignment="Center" />
-                            <TextBlock x:Name="WarpWord" Style="{StaticResource Caption}" Margin="0,0,12,0" VerticalAlignment="Center" />
-                            <ToggleButton x:Name="WarpSwitch" Style="{StaticResource Switch}" VerticalAlignment="Center" Click="OnWarp" />
-                        </StackPanel>
-                    </Grid>
-                </gui:Card>
-
-                <!--
-                    Локальный прокси (обсуждение №42): показывается по выключателю
-                    в «Настройках туннеля», как и WARP (владелец 06.11).
-                -->
-                <gui:Card x:Name="LocalProxyCard" Style="{StaticResource Card}" Margin="0,12,0,0" Padding="18,16">
-                    <Grid>
-                        <Grid.ColumnDefinitions>
-                            <ColumnDefinition Width="Auto" />
-                            <ColumnDefinition Width="*" />
-                            <ColumnDefinition Width="Auto" />
-                        </Grid.ColumnDefinitions>
-
-                        <Border Grid.Column="0" Style="{StaticResource IconTile}" VerticalAlignment="Center" Margin="0,0,14,0">
-                            <TextBlock Style="{StaticResource TileGlyph}" Text="&#xE71B;" />
-                        </Border>
-
-                        <StackPanel Grid.Column="1" VerticalAlignment="Center" Margin="0,0,16,0">
-                            <StackPanel Orientation="Horizontal">
-                                <TextBlock Text="Локальный прокси" FontWeight="SemiBold" VerticalAlignment="Center" />
-                                <ContentControl Style="{StaticResource Info}" Margin="2,0,0,0"
-                                                Content="SOCKS5 и HTTP на одном порту, по умолчанию только для этого компьютера. Системный прокси Windows не меняется: прокси видят программы, где он прописан.&#x0a;&#x0a;Всё, что пришло в прокси, идёт через VPN выбранным выше сервером, мимо «Маршрутов»; домашняя сеть открывается как есть. Работает, пока поднят туннель. Порт и доступ из локальной сети — в «Настройках». Применяется при следующем запуске движков." />
+                                <Ellipse x:Name="WarpDot" Width="7" Height="7" Margin="0,0,6,0" VerticalAlignment="Center" />
+                                <TextBlock x:Name="WarpWord" Style="{StaticResource Caption}" Margin="0,0,10,0" VerticalAlignment="Center" />
+                                <ToggleButton x:Name="WarpSwitch" Style="{StaticResource Switch}" VerticalAlignment="Center" Click="OnWarp" />
                             </StackPanel>
-                            <TextBlock x:Name="LocalProxyLine" Style="{StaticResource Caption}" Margin="0,4,0,0" TextWrapping="Wrap" />
-                        </StackPanel>
+                        </Grid>
+                    </gui:Card>
 
-                        <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center">
-                            <Button x:Name="LocalProxyCopy" Style="{StaticResource IconGhost}" Content="&#xE8C8;"
-                                    Margin="0,0,14,0" Click="OnLocalProxyCopy" ToolTip="Скопировать адрес" />
+                    <gui:Card x:Name="LocalProxyCard" Style="{StaticResource Card}" Padding="16,12" Visibility="Collapsed">
+                        <Grid VerticalAlignment="Center">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="Auto" />
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
 
-                            <Ellipse x:Name="LocalProxyDot" Width="8" Height="8" Margin="0,0,7,0" VerticalAlignment="Center" />
-                            <TextBlock x:Name="LocalProxyWord" Style="{StaticResource Caption}" Margin="0,0,12,0" VerticalAlignment="Center" />
-                            <ToggleButton x:Name="LocalProxySwitch" Style="{StaticResource Switch}" VerticalAlignment="Center" Click="OnLocalProxy" />
-                        </StackPanel>
-                    </Grid>
-                </gui:Card>
+                            <Border Grid.Column="0" Style="{StaticResource IconTile}" Width="34" Height="34" CornerRadius="9"
+                                    VerticalAlignment="Center" Margin="0,0,12,0">
+                                <TextBlock Style="{StaticResource TileGlyph}" FontSize="15" Text="&#xE71B;" />
+                            </Border>
 
-                <!--
-                    Kill switch (владелец 27.10: «давай сделаем килсвитч как
-                    настройку на вкладке впн»; жёсткий, только в «Туннеле»).
-                    Фильтры ставит надзор — KillSwitch, SupervisorHost.EngageKillSwitch.
-                -->
-                <gui:Card x:Name="KillSwitchCard" Style="{StaticResource Card}" Margin="0,12,0,0" Padding="18,16">
-                    <Grid>
-                        <Grid.ColumnDefinitions>
-                            <ColumnDefinition Width="Auto" />
-                            <ColumnDefinition Width="*" />
-                            <ColumnDefinition Width="Auto" />
-                        </Grid.ColumnDefinitions>
-
-                        <Border Grid.Column="0" Style="{StaticResource IconTile}" VerticalAlignment="Center" Margin="0,0,14,0">
-                            <TextBlock Style="{StaticResource TileGlyph}" Text="&#xE72E;" />
-                        </Border>
-
-                        <StackPanel Grid.Column="1" VerticalAlignment="Center" Margin="0,0,16,0">
-                            <StackPanel Orientation="Horizontal">
-                                <TextBlock Text="Kill switch" FontWeight="SemiBold" VerticalAlignment="Center" />
-                                <ContentControl Style="{StaticResource Info}" Margin="2,0,0,0"
-                                                Content="Пока движки работают, Windows выпускает в сеть только туннель: упал VPN — сети нет, и трафик не уйдёт с вашего настоящего адреса. Локальная сеть работает.&#x0a;&#x0a;Только в режиме «Туннель». Снимается при остановке движков и выходе из программы; «Обход туннеля» при нём не срабатывает. Применяется при следующем запуске движков." />
+                            <StackPanel Grid.Column="1" VerticalAlignment="Center" Margin="0,0,12,0">
+                                <StackPanel Orientation="Horizontal">
+                                    <TextBlock Text="Локальный прокси" FontWeight="SemiBold" VerticalAlignment="Center" />
+                                    <ContentControl Style="{StaticResource Info}" Margin="2,0,0,0"
+                                                    Content="SOCKS5 и HTTP на одном порту, по умолчанию только для этого компьютера. Системный прокси Windows не меняется: прокси видят программы, где он прописан.&#x0a;&#x0a;Всё, что пришло в прокси, идёт через VPN выбранным выше сервером, мимо «Маршрутов»; домашняя сеть открывается как есть. Работает, пока поднят туннель. Порт и доступ из локальной сети — в «Настройках». Применяется при следующем запуске движков." />
+                                </StackPanel>
+                                <TextBlock x:Name="LocalProxyLine" Style="{StaticResource Caption}" Margin="0,3,0,0" TextWrapping="Wrap" />
                             </StackPanel>
-                            <TextBlock x:Name="KillSwitchLine" Style="{StaticResource Caption}" Margin="0,4,0,0" TextWrapping="Wrap" />
-                        </StackPanel>
 
-                        <ToggleButton Grid.Column="2" x:Name="KillSwitchToggle" Style="{StaticResource Switch}" VerticalAlignment="Center" Click="OnKillSwitch" />
-                    </Grid>
-                </gui:Card>
+                            <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center">
+                                <Button x:Name="LocalProxyCopy" Style="{StaticResource IconGhost}" Content="&#xE8C8;"
+                                        Margin="0,0,10,0" Click="OnLocalProxyCopy" ToolTip="Скопировать адрес" />
+
+                                <Ellipse x:Name="LocalProxyDot" Width="7" Height="7" Margin="0,0,6,0" VerticalAlignment="Center" />
+                                <TextBlock x:Name="LocalProxyWord" Style="{StaticResource Caption}" Margin="0,0,10,0" VerticalAlignment="Center" />
+                                <ToggleButton x:Name="LocalProxySwitch" Style="{StaticResource Switch}" VerticalAlignment="Center" Click="OnLocalProxy" />
+                            </StackPanel>
+                        </Grid>
+                    </gui:Card>
+
+                    <gui:Card x:Name="KillSwitchCard" Style="{StaticResource Card}" Padding="16,12" Visibility="Collapsed">
+                        <Grid VerticalAlignment="Center">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="Auto" />
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+
+                            <Border Grid.Column="0" Style="{StaticResource IconTile}" Width="34" Height="34" CornerRadius="9"
+                                    VerticalAlignment="Center" Margin="0,0,12,0">
+                                <TextBlock Style="{StaticResource TileGlyph}" FontSize="15" Text="&#xE72E;" />
+                            </Border>
+
+                            <StackPanel Grid.Column="1" VerticalAlignment="Center" Margin="0,0,12,0">
+                                <StackPanel Orientation="Horizontal">
+                                    <TextBlock Text="Kill switch" FontWeight="SemiBold" VerticalAlignment="Center" />
+                                    <ContentControl Style="{StaticResource Info}" Margin="2,0,0,0"
+                                                    Content="Пока движки работают, Windows выпускает в сеть только туннель: упал VPN — сети нет, и трафик не уйдёт с вашего настоящего адреса. Локальная сеть работает.&#x0a;&#x0a;Только в режиме «Туннель». Снимается при остановке движков и выходе из программы; «Обход туннеля» при нём не срабатывает. Применяется при следующем запуске движков." />
+                                </StackPanel>
+                                <TextBlock x:Name="KillSwitchLine" Style="{StaticResource Caption}" Margin="0,3,0,0" TextWrapping="Wrap" />
+                            </StackPanel>
+
+                            <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center">
+                                <Ellipse x:Name="KillSwitchDot" Width="7" Height="7" Margin="0,0,6,0" VerticalAlignment="Center" />
+                                <TextBlock x:Name="KillSwitchWord" Style="{StaticResource Caption}" Margin="0,0,10,0" VerticalAlignment="Center" />
+                                <ToggleButton x:Name="KillSwitchToggle" Style="{StaticResource Switch}" VerticalAlignment="Center" Click="OnKillSwitch" />
+                            </StackPanel>
+                        </Grid>
+                    </gui:Card>
+                </Grid>
 
             </StackPanel>
 
-            <!--
-                Пулы серверов (владелец 19.10, идеи №6): папки серверов через
-                все подписки, в которые ведут маршруты «через VPN». Сервер
-                кладут в пул перетаскиванием на папку или из «⋯» строки.
-                Стоят над подписками: их мало, а подписки раскрываются
-                на сотни строк.
-            -->
+            <!-- Пулы серверов (Selective Routing). -->
             <StackPanel x:Name="PoolsBlock">
-                <Grid Margin="4,24,0,0">
+                <Grid Margin="4,18,0,4">
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="Auto" />
                         <ColumnDefinition Width="*" />
@@ -873,13 +781,17 @@
                         <ContentControl x:Name="PoolsInfo" Style="{StaticResource Info}" Margin="2,0,0,0" />
                     </StackPanel>
 
-                    <Button Grid.Column="2" Style="{StaticResource Ghost}" Content="Новый пул" Click="OnNewPool" />
+                    <Button Grid.Column="2" Style="{StaticResource Ghost}" Padding="14,6" Content="Новый пул" Click="OnNewPool" />
                 </Grid>
             </StackPanel>
 
+            <!-- Подписки: заголовок, сводка, поиск и единственная главная кнопка «Добавить подписку» в одной строке. -->
             <StackPanel x:Name="SubsBlock">
-                <!-- Подписки: заголовок со сводкой, добавление — по кнопке (макет 01.10). -->
-                <Grid x:Name="SubsHeader" Margin="4,24,0,0">
+                <Grid x:Name="SubsHeader" Margin="4,18,0,4">
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="Auto" />
+                    </Grid.RowDefinitions>
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="Auto" />
                         <ColumnDefinition Width="Auto" />
@@ -887,44 +799,40 @@
                         <ColumnDefinition Width="Auto" />
                     </Grid.ColumnDefinitions>
 
-                    <StackPanel Grid.Column="0" Orientation="Horizontal">
+                    <StackPanel Grid.Row="0" Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center">
                         <TextBlock Text="Подписки" FontSize="16" FontWeight="SemiBold" VerticalAlignment="Center" />
                         <ContentControl Style="{StaticResource Info}" Margin="2,0,0,0"
                                         Content="Движок берёт серверы всех подписок «в работе» и отдельных ключей. «Замерить все» ходит через каждый сервер по очереди отдельным движком — работающий обход не прерывается." />
                     </StackPanel>
 
-                    <Border Grid.Column="1" CornerRadius="10" Padding="10,3" Margin="12,0,0,0" VerticalAlignment="Center"
+                    <Border Grid.Row="0" Grid.Column="1" CornerRadius="10" Padding="10,2" Margin="10,0,0,0" VerticalAlignment="Center"
                             Background="{DynamicResource Raised}" BorderBrush="{DynamicResource Border}" BorderThickness="1.5">
                         <TextBlock x:Name="SubsSummary" FontSize="12" Foreground="{DynamicResource Muted}" Text="…" />
                     </Border>
 
-                    <StackPanel Grid.Column="3" Orientation="Horizontal">
+                    <TextBox x:Name="ServerSearch" Grid.Row="0" Grid.Column="2"
+                             Margin="14,0,10,0" MinWidth="220" MaxWidth="360"
+                             HorizontalAlignment="Right" VerticalAlignment="Center"
+                             TextChanged="OnServerSearch"
+                             gui:Hint.Search="True" gui:Hint.Clearable="True" Visibility="Collapsed"
+                             gui:Hint.Text="Поиск по серверам…" />
+
+                    <StackPanel Grid.Row="0" Grid.Column="3" Orientation="Horizontal" VerticalAlignment="Center">
                         <Button x:Name="SortButton" Style="{StaticResource Ghost}" gui:ButtonGlyph.Menu="True"
-                                Content="По порядку подписки" Click="OnSort" Margin="0,0,8,0" />
-                        <!-- Заливкой, как главная кнопка (решение владельца 08.11); до того — рамкой. -->
+                                Padding="14,8" Content="По порядку подписки" Click="OnSort" Margin="0,0,8,0" />
                         <Button x:Name="AddToggle" Style="{StaticResource Primary}"
-                                Content="Добавить подписку" Click="OnAddToggle" />
+                                Padding="18,8" Content="Добавить подписку" Click="OnAddToggle" />
                     </StackPanel>
                 </Grid>
 
-                <TextBlock x:Name="PausedLine" Style="{StaticResource Caption}" Margin="4,8,0,0" TextWrapping="Wrap"
+                <TextBlock x:Name="PausedLine" Style="{StaticResource Caption}" Margin="4,6,0,0" TextWrapping="Wrap"
                            Foreground="{DynamicResource Warn}" Visibility="Collapsed"
                            Text="На паузе: туннель идёт через WARP. Выключите WARP выше — и он вернётся к подпискам." />
 
-                <TextBox x:Name="ServerSearch" Margin="0,12,0,0" TextChanged="OnServerSearch"
-                         gui:Hint.Search="True" gui:Hint.Clearable="True" Visibility="Collapsed"
-                         gui:Hint.Text="Фильтр серверов по имени, стране, протоколу или адресу" />
-
-                <TextBlock x:Name="ServerFilterEmpty" Style="{StaticResource Caption}" Margin="4,10,0,0"
+                <TextBlock x:Name="ServerFilterEmpty" Style="{StaticResource Caption}" Margin="4,8,0,0"
                            Visibility="Collapsed" Text="Ни один сервер не подошёл под фильтр." />
 
-                <!--
-                    Новая подписка — отдельным окном (SubscriptionAddWindow,
-                    владелец 01.10: «как в Happ»). До того здесь стояла
-                    карточка с одним полем на всё.
-                -->
-
-                <TextBlock x:Name="Status" Margin="4,10,0,0" TextWrapping="Wrap" Text="Читаю подписки…">
+                <TextBlock x:Name="Status" Margin="4,6,0,0" TextWrapping="Wrap" Text="Читаю подписки…">
                     <TextBlock.Style>
                         <Style TargetType="TextBlock" BasedOn="{StaticResource Caption}">
                             <Style.Triggers>
@@ -936,17 +844,12 @@
                     </TextBlock.Style>
                 </TextBlock>
 
-                <!--
-                    Полоса замера. Замер идёт десятками секунд и до неё
-                    выглядел зависанием: строки оживали по одной, а понять,
-                    идёт ли ещё что-то, было не по чему.
-                -->
-                <ProgressBar x:Name="Progress" Margin="4,10,0,0"
+                <ProgressBar x:Name="Progress" Margin="4,8,0,0"
                              Visibility="Collapsed" Minimum="0" />
             </StackPanel>
 
             <TextBlock x:Name="Footer" Style="{StaticResource Caption}" Margin="4,10,0,0" TextWrapping="Wrap"
-                           Visibility="Collapsed" />
+                       Visibility="Collapsed" />
         </Grid>
     </Grid>
 </UserControl>

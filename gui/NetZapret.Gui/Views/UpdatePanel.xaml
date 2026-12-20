@@ -38,8 +38,20 @@
                 </StackPanel>
 
                 <TextBlock x:Name="VersionValue" Style="{StaticResource Caption}" Margin="0,5,0,0" />
-                <TextBlock x:Name="UpdateValue" Style="{StaticResource Caption}"
-                           Margin="0,6,0,0" TextWrapping="Wrap" />
+                <TextBlock x:Name="UpdateValue" Margin="0,6,0,0" TextWrapping="Wrap">
+                    <TextBlock.Style>
+                        <Style TargetType="TextBlock" BasedOn="{StaticResource Caption}">
+                            <Style.Triggers>
+                                <Trigger Property="Text" Value="">
+                                    <Setter Property="Visibility" Value="Collapsed" />
+                                </Trigger>
+                                <Trigger Property="Text" Value="{x:Null}">
+                                    <Setter Property="Visibility" Value="Collapsed" />
+                                </Trigger>
+                            </Style.Triggers>
+                        </Style>
+                    </TextBlock.Style>
+                </TextBlock>
             </StackPanel>
 
             <!--

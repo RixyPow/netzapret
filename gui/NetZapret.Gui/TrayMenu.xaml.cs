@@ -288,6 +288,7 @@ public partial class TrayMenu : Window
             {
                 Modes.IsEnabled = false;
                 ModeNote.Text = "Настройки не прочитались — режим выбирается в окне";
+                ModeNote.Visibility = Visibility.Visible;
                 return;
             }
         }
@@ -305,12 +306,14 @@ public partial class TrayMenu : Window
         ApplyMode(ModeRoute, WorkMode.Route);
 
         Modes.IsEnabled = !status.Busy;
+        Modes.ToolTip = status.Running
+            ? "Выбор сразу перезапускает движки"
+            : "Выбор сразу запускает движки";
 
         ModeNote.Text = !settings.HasTunnelExit
             ? "«Туннелю» нужна подписка или WARP на вкладке VPN"
-            : status.Running
-                ? "Выбор сразу перезапускает движки"
-                : "Выбор сразу запускает движки";
+            : string.Empty;
+        ModeNote.Visibility = ModeNote.Text.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
     }
 
     private void OnMode(object sender, RoutedEventArgs e)

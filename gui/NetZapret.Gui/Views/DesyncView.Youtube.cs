@@ -22,7 +22,7 @@ public partial class DesyncView
             { Active: true } tune => $"Настроено{When(tune)}: {YoutubeAddon.Describe(tune)}.",
             { } tune when hasPin => $"Настроено{When(tune)}: пин «{tune.AppliedServicePin}».",
             { } tune => $"Настроено{When(tune)}: десинку для YouTube ничего не нужно.",
-            _ => "Не настроено: работает как в пресете.",
+            _ => "Не настроено",
         };
     }
 
@@ -148,7 +148,7 @@ public partial class DesyncView
             if (!IsLoaded)
                 return;
 
-            YoutubeState.Text = restarted.Ok ? "Не настроено: работает как в пресете." : "Снята, но движки не перезапустились: " + restarted.Message;
+            YoutubeState.Text = restarted.Ok ? "Не настроено" : "Снята, но движки не перезапустились: " + restarted.Message;
         }
         catch (Exception ex)
         {

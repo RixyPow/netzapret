@@ -992,7 +992,12 @@ public partial class MoreView : UserControl
         AutostartSwitch.IsEnabled = true;
 
         AutostartValue.Text = _autostartFailure
-            ?? (state.Stale ? Autostart.StaleText : Autostart.Raises(AppSettings.Load(AppSettings.DefaultPath), atLogon: false));
+            ?? (state.Stale
+                ? Autostart.StaleText
+                : state.Installed
+                    ? Autostart.Raises(AppSettings.Load(AppSettings.DefaultPath), atLogon: false)
+                    : string.Empty);
+        AutostartValue.Visibility = AutostartValue.Text.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
         _autostartFailure = null;
     }
 

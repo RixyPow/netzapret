@@ -23,7 +23,7 @@ public partial class DesyncView
             { Active: true } tune => $"Настроено{WhenDiscord(tune)}: {DiscordAddon.Describe(tune)}.",
             { } tune when hasPins => $"Настроено{WhenDiscord(tune)}: пин ({string.Join(", ", pins!)}).",
             { } tune => $"Настроено{WhenDiscord(tune)}: десинку для Discord ничего не нужно.",
-            _ => "Не настроено: работает как в пресете.",
+            _ => "Не настроено",
         };
     }
 
@@ -128,7 +128,7 @@ public partial class DesyncView
                 return;
 
             DiscordState.Text = restarted.Ok
-                ? "Не настроено: работает как в пресете."
+                ? "Не настроено"
                 : "Снята, но движки не перезапустились: " + restarted.Message;
         }
         catch (Exception ex)

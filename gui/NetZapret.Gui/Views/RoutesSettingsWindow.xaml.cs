@@ -69,7 +69,9 @@ public partial class RoutesSettingsWindow : Window
             _syncingSort = false;
             ExpandFoldersButton.Content = actions.IsAllExpanded() ? "Свернуть всё" : "Раскрыть всё";
             OrderSummaryText.Text = actions.OrderSummary;
+            OrderSummaryText.Visibility = string.IsNullOrWhiteSpace(actions.OrderSummary) ? Visibility.Collapsed : Visibility.Visible;
             SaveSummaryText.Text = actions.SaveSummary;
+            SaveSummaryText.Visibility = string.IsNullOrWhiteSpace(actions.SaveSummary) ? Visibility.Collapsed : Visibility.Visible;
         }
 
         try

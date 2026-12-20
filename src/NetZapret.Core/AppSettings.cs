@@ -662,6 +662,20 @@ public sealed record AppSettings
     public bool WarpCardShown => (WarpCard ?? true) || WarpEnabled;
 
     /// <summary>
+    /// Карточка «Kill switch» на вкладке VPN — по выключателю в «Настройках туннеля».
+    /// </summary>
+    /// <remarks>
+    /// <c>null</c> — не задано: карточка скрыта, пока сам <see cref="KillSwitch"/> выключен,
+    /// как у локального прокси (<see cref="LocalProxyCard"/>). Если <see cref="KillSwitch"/>
+    /// уже включён в прежних настройках, карточка остаётся на месте.
+    /// </remarks>
+    public bool? KillSwitchCard { get; init; }
+
+    /// <summary>Видна ли карточка «Kill switch» (<see cref="KillSwitchCard"/>).</summary>
+    [JsonIgnore]
+    public bool KillSwitchCardShown => KillSwitchCard ?? KillSwitch;
+
+    /// <summary>
     /// Секрет прокси Telegram — один на всё время, иначе после каждого
     /// перезапуска Telegram пришлось бы подключать заново.
     /// </summary>

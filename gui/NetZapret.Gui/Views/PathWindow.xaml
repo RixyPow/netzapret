@@ -42,8 +42,6 @@
                                 Visibility="Collapsed"
                                 ToolTip="Скачать главную страницу и проверить, открываются ли её сторонние домены (скрипты, стили, картинки, фреймы)" />
                     </WrapPanel>
-                    <TextBlock x:Name="PickNote" Style="{StaticResource Caption}" Margin="0,2,0,0"
-                               TextWrapping="Wrap" />
                 </StackPanel>
 
                 <views:FixProgress x:Name="Fix" Margin="0,12,0,0" />

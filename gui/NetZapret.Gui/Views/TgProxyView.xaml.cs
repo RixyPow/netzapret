@@ -201,7 +201,7 @@ public partial class TgProxyView : UserControl, IConfigRefreshable
 
         if (!settings.TelegramProxy)
         {
-            return new Look(Tone.Off, "Выключен", "Включите — и он поднимется со следующим запуском движков.",
+            return new Look(Tone.Off, "Выключен", string.Empty,
                 "Выключен", string.Empty);
         }
 
@@ -209,18 +209,18 @@ public partial class TgProxyView : UserControl, IConfigRefreshable
         if (settings.TelegramProxyAlways)
         {
             return TgWsProxyKeeper.Running
-                ? new Look(Tone.Good, "Работает", $"{address} — работает без движков, пока открыта программа.",
+                ? new Look(Tone.Good, "Работает", $"{address} · без движков",
                     "Принимает соединения", string.Empty)
                 : new Look(Tone.Wait, "Не запущен",
-                    "Включён без движков, но сейчас не запущен: ждёт, пока движки, запущенные до этой настройки, отпустят порт, — перезапустите их.",
-                    "Ждёт порт", "Порт держат движки, запущенные до этой настройки.");
+                    "Включён без движков, но порт занят старыми движками — перезапустите их.",
+                    "Ждёт порт", string.Empty);
         }
 
         var state = SupervisorState.Load(SupervisorState.DefaultPath);
 
         if (state is null || !state.IsSupervisorAlive())
         {
-            return new Look(Tone.Off, "Ждёт движков", "Включён; поднимется вместе с движками — сейчас они остановлены.",
+            return new Look(Tone.Off, "Ждёт движков", string.Empty,
                 "Ждёт движков", string.Empty);
         }
 
@@ -228,8 +228,8 @@ public partial class TgProxyView : UserControl, IConfigRefreshable
 
         if (service is null)
         {
-            return new Look(Tone.Wait, "Нужен перезапуск", "Включён, но движки запущены ещё без него — перезапустите их.",
-                "Ждёт перезапуска движков", "Они запущены ещё без прокси.");
+            return new Look(Tone.Wait, "Нужен перезапуск", "Движки запущены ещё без прокси — перезапустите их.",
+                "Ждёт перезапуска движков", string.Empty);
         }
 
         string status = EngineHealth.Status(service);
@@ -240,7 +240,7 @@ public partial class TgProxyView : UserControl, IConfigRefreshable
             ServiceHealth.Healthy => new Look(Tone.Good, "Работает", line, "Принимает соединения", string.Empty),
             ServiceHealth.Degraded => new Look(Tone.Wait, "Не отвечает", line, "Не отвечает", "Процесс жив, порт не слушает."),
             ServiceHealth.Stopped => new Look(Tone.Off, "Остановлен", line, "Остановлен", "Надзор его не держит."),
-            _ => new Look(Tone.Bad, "Не работает", line, "Не работает", "Надзор не смог его поднять — причина в строке выше."),
+            _ => new Look(Tone.Bad, "Не работает", line, "Не работает", string.Empty),
         };
     }
 
@@ -277,6 +277,7 @@ public partial class TgProxyView : UserControl, IConfigRefreshable
         PillWord.Text = look.Word;
 
         StateText.Text = look.Line;
+        StateText.Visibility = look.Line.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
         HealthText.Text = look.Health;
         HealthNote.Text = look.Note;
         HealthNote.Visibility = look.Note.Length > 0 ? Visibility.Visible : Visibility.Collapsed;

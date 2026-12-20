@@ -17,7 +17,7 @@
 
         <StackPanel Grid.Row="0" Orientation="Horizontal">
             <TextBlock x:Name="Head" Style="{StaticResource Title}" FontSize="20" VerticalAlignment="Center" />
-            <ContentControl Style="{StaticResource Info}" Margin="4,0,0,0"
+            <ContentControl x:Name="HeadInfo" Style="{StaticResource Info}" Margin="4,0,0,0"
                             Content="Рецепт — что winws2 сделает с рукопожатием: подделает пакет, порежет его, переставит куски. Наборы — из вашего пресета и из каталога; проверка идёт без остановки движков.&#x0a;&#x0a;«Решает пресет» — без своего рецепта: имя берут списки пресета, а не попало в них — с ним не делается ничего." />
         </StackPanel>
 

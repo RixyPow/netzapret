@@ -125,17 +125,11 @@ public partial class TunnelSettingsWindow : Window
         Word(ReplaceWord, settings.ReplaceSilentServer);
         Replace.IsChecked = settings.ReplaceSilentServer;
 
-        // Без выбранного сервера настройке подменять нечего — но выключатель
-        // живой: её ставят заранее, до выбора сервера.
-        //
-        // Замену ищет сторож, а он молчит при выключенной проверке: сказать
-        // об этом надо здесь же, иначе включённая настройка не делает ничего
-        // и не объясняет почему (у владельца 30.09 стояло «не проверять»).
-        Line(ReplaceLine, settings.ExitCheckSeconds <= 0
+        // Замену ищет сторож, а он молчит при выключенной проверке: предупреждаем,
+        // когда настройка включена, а проверка выключена (описание автоподбора — в «i»).
+        Line(ReplaceLine, settings.ReplaceSilentServer && settings.ExitCheckSeconds <= 0
             ? "Проверка подключённого сервера выключена — замену искать некому. Включите её ниже."
-            : string.IsNullOrWhiteSpace(settings.PreferredServer)
-                ? "Сервер не выбран — автоподбор ищет замену сам."
-                : string.Empty);
+            : string.Empty);
 
         bool selective = settings.SelectiveRouting == true;
         Word(SelectiveWord, selective);
@@ -769,7 +763,7 @@ public partial class TunnelSettingsWindow : Window
                 : "Подписка перечитывается как прежде: при запуске движков, во вкладке VPN и кнопкой «Обновить».");
     }
 
-    private void ShowLocalProxy(AppSettings settings)
+    internal void ShowLocalProxy(AppSettings settings)
     {
         _lastSettings = settings;
         bool card = settings.LocalProxyCardShown;
@@ -804,6 +798,15 @@ public partial class TunnelSettingsWindow : Window
         bool warp = settings.WarpCardShown;
         Word(WarpCardWord, warp);
         WarpCardSwitch.IsChecked = warp;
+
+        bool ksCard = settings.KillSwitchCardShown;
+        Word(KillSwitchCardWord, ksCard);
+        KillSwitchCardSwitch.IsChecked = ksCard;
+        Line(KillSwitchCardLine, ksCard && settings.KillSwitch
+            ? settings.KillSwitchActive
+                ? "Kill switch включён."
+                : "Kill switch включён, но действует только в режиме «Туннель»."
+            : string.Empty);
     }
 
     private void ShowLocalProxyLanLine(AppSettings settings)
@@ -902,6 +905,22 @@ public partial class TunnelSettingsWindow : Window
                 : wasOn
                     ? "Карточка WARP спрятана, WARP выключен: туннель вернётся к подпискам."
                     : "Карточка WARP спрятана.");
+    }
+
+    /// <summary>
+    /// Показать или спрятать карточку «Kill switch»; спрятанный kill switch выключается.
+    /// </summary>
+    private void OnKillSwitchCard(object sender, RoutedEventArgs e)
+    {
+        bool on = KillSwitchCardSwitch.IsChecked == true;
+        bool wasOn = AppSettings.Load(AppSettings.DefaultPath).KillSwitch;
+
+        Save(s => on ? s with { KillSwitchCard = true } : s with { KillSwitchCard = false, KillSwitch = false },
+            on
+                ? "Карточка «Kill switch» — на вкладке VPN, защита включается там."
+                : wasOn
+                    ? "Карточка «Kill switch» спрятана, защита выключена."
+                    : "Карточка «Kill switch» спрятана.");
     }
 
     /// <summary>Выбор пула прокси — только при Selective Routing.</summary>
