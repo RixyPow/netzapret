@@ -442,17 +442,21 @@ internal static class SupervisorHost
             AddWinws(options, services, modHost, startupSettings);
 
             // Внешние службы от включённых модов (ISupervisorMod + mods-services.json):
-            // транспортные прокси (StartBeforeEngines или локальный порт, на который ссылается
-            // singbox.json в outbounds / dns.servers) поднимаются ДО sing-box и гасятся ПОСЛЕ него.
+            // до sing-box поднимаются только службы с явным StartBeforeEngines = true либо
+            // локальные DNS-апстримы из dns.servers конфига singbox.json.
+            // Транспортные прокси из outbounds с StartBeforeEngines = false (например mod:molt:client)
+            // НЕ выносятся до sing-box: DnsGuard/KillSwitch блокируют системный Dnscache до подъёма
+            // netzapret0, и клиент с доменным адресом сервера уходит в 20-секундный [NZ-START-TIMEOUT]
+            // (подтверждено вживую 03.12 и повторно 20.12 на build\NetZapret.exe).
             var modServices = modHost.CreateServices(options.NoMods);
-            var singBoxLoopbackPorts = !options.NoProxy && modServices.Count > 0
+            var singBoxDnsLoopbackPorts = !options.NoProxy && modServices.Count > 0
                 ? ReadSingBoxLoopbackPorts(options.ProxyConfig)
                 : [];
 
             if (modServices.Count > 0)
             {
                 var summary = string.Join(", ", modServices.Select(s =>
-                    s is Mods.ModProcessService modSvc && ShouldStartBeforeSingBox(modSvc, singBoxLoopbackPorts)
+                    s is Mods.ModProcessService modSvc && ShouldStartBeforeSingBox(modSvc, singBoxDnsLoopbackPorts)
                         ? $"{s.Name} (до sing-box)"
                         : s.Name));
                 Console.WriteLine($"Службы модов: {summary}.");
@@ -465,7 +469,7 @@ internal static class SupervisorHost
 
             foreach (var svc in modServices)
             {
-                if (svc is Mods.ModProcessService modSvc && ShouldStartBeforeSingBox(modSvc, singBoxLoopbackPorts))
+                if (svc is Mods.ModProcessService modSvc && ShouldStartBeforeSingBox(modSvc, singBoxDnsLoopbackPorts))
                     services.Add(svc);
             }
 
@@ -480,7 +484,7 @@ internal static class SupervisorHost
 
             foreach (var svc in modServices)
             {
-                if (svc is not Mods.ModProcessService modSvc || !ShouldStartBeforeSingBox(modSvc, singBoxLoopbackPorts))
+                if (svc is not Mods.ModProcessService modSvc || !ShouldStartBeforeSingBox(modSvc, singBoxDnsLoopbackPorts))
                     services.Add(svc);
             }
 
@@ -651,11 +655,14 @@ internal static class SupervisorHost
     /// Нужно ли запускать службу мода до <c>sing-box</c> (и останавливать после него):
     /// либо мод сам запросил <see cref="Mods.ModProcessService.StartBeforeEngines"/>,
     /// либо <c>singbox.json</c> ходит на её локальный <see cref="Mods.ModProcessService.ReadyTcpPort"/>
-    /// (например, SOCKS5-выход мода Molt на <c>127.0.0.1:10818</c> — разбор личного отчёта 20.12).
+    /// в <c>dns.servers</c> (локальный DNS-апстрим).
+    /// Транспортные <c>outbounds</c> с <c>StartBeforeEngines = false</c> сюда не попадают:
+    /// под <c>DnsGuard</c>/<c>KillSwitch</c> системный <c>Dnscache</c> закрыт до подъёма
+    /// <c>netzapret0</c>, и старт клиента до <c>sing-box</c> вешает его на 20 с (<c>NZ-START-TIMEOUT</c>).
     /// </summary>
-    internal static bool ShouldStartBeforeSingBox(Mods.ModProcessService svc, IReadOnlySet<int> singBoxLoopbackPorts) =>
+    internal static bool ShouldStartBeforeSingBox(Mods.ModProcessService svc, IReadOnlySet<int> singBoxDnsLoopbackPorts) =>
         svc.StartBeforeEngines
-        || (svc.ReadyTcpPort is { } port and > 0 and <= 65535 && singBoxLoopbackPorts.Contains(port));
+        || (svc.ReadyTcpPort is { } port and > 0 and <= 65535 && singBoxDnsLoopbackPorts.Contains(port));
 
     private static HashSet<int> ReadSingBoxLoopbackPorts(string? configPath)
     {
@@ -674,7 +681,7 @@ internal static class SupervisorHost
 
     /// <summary>
     /// Извлекает локальные порты петли (<c>127.0.0.1</c> / <c>localhost</c> / <c>::1</c>),
-    /// на которые ссылаются <c>outbounds</c> и <c>dns.servers</c> в конфиге <c>sing-box</c>.
+    /// на которые ссылается раздел <c>dns.servers</c> в конфиге <c>sing-box</c>.
     /// </summary>
     internal static HashSet<int> ReadSingBoxLoopbackPortsFromJson(string json)
     {
@@ -686,12 +693,6 @@ internal static class SupervisorHost
         {
             using var doc = JsonDocument.Parse(json);
             var root = doc.RootElement;
-
-            if (root.TryGetProperty("outbounds", out var outbounds) && outbounds.ValueKind == JsonValueKind.Array)
-            {
-                foreach (var entry in outbounds.EnumerateArray())
-                    CollectLoopbackPort(entry, ports);
-            }
 
             if (root.TryGetProperty("dns", out var dns)
                 && dns.ValueKind == JsonValueKind.Object

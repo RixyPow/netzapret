@@ -881,8 +881,10 @@ public sealed class ModsRuntimeTests
             Assert.Equal(Path.GetFullPath(fakeExe), svc.ExecutableFullPath);
             Assert.Null(svc.ValidatePrerequisites());
 
-            // Даже если мод забыл выставить StartBeforeEngines = true, ссылка на его локальный
-            // порт в outbounds / dns.servers конфига sing-box всё равно поднимает службу до sing-box (20.12).
+            // Локальные DNS-апстримы из dns.servers конфига sing-box поднимаются до sing-box,
+            // а транспортные outbounds с StartBeforeEngines = false (например mod:molt:client) —
+            // строго после sing-box, иначе DnsGuard/KillSwitch блокируют Dnscache до подъёма
+            // netzapret0 и клиент уходит в 20-секундный [NZ-START-TIMEOUT] (живая проверка 20.12).
             const string singBoxJson = """
                 {
                   "outbounds": [
@@ -896,17 +898,24 @@ public sealed class ModsRuntimeTests
                   }
                 }
                 """;
-            var loopbackPorts = SupervisorHost.ReadSingBoxLoopbackPortsFromJson(singBoxJson);
-            Assert.Contains(10818, loopbackPorts);
-            Assert.Contains(53531, loopbackPorts);
-            Assert.DoesNotContain(443, loopbackPorts);
+            var dnsLoopbackPorts = SupervisorHost.ReadSingBoxLoopbackPortsFromJson(singBoxJson);
+            Assert.DoesNotContain(10818, dnsLoopbackPorts);
+            Assert.Contains(53531, dnsLoopbackPorts);
+            Assert.DoesNotContain(443, dnsLoopbackPorts);
 
-            var implicitTransport = new ModProcessService("molt", temp, new ModProcessServiceSpec
+            var transportAfterSingBox = new ModProcessService("molt", temp, new ModProcessServiceSpec
             {
                 Name = "client",
                 ExecutablePath = "client.exe",
                 StartBeforeEngines = false,
                 ReadyTcpPort = 10818,
+            });
+            var localDnsUpstream = new ModProcessService("dnsmod", temp, new ModProcessServiceSpec
+            {
+                Name = "dns",
+                ExecutablePath = "client.exe",
+                StartBeforeEngines = false,
+                ReadyTcpPort = 53531,
             });
             var unrelatedAux = new ModProcessService("aux", temp, new ModProcessServiceSpec
             {
@@ -916,8 +925,10 @@ public sealed class ModsRuntimeTests
                 ReadyTcpPort = 21099,
             });
 
-            Assert.True(SupervisorHost.ShouldStartBeforeSingBox(implicitTransport, loopbackPorts));
-            Assert.False(SupervisorHost.ShouldStartBeforeSingBox(unrelatedAux, loopbackPorts));
+            Assert.True(SupervisorHost.ShouldStartBeforeSingBox(svc, dnsLoopbackPorts));
+            Assert.True(SupervisorHost.ShouldStartBeforeSingBox(localDnsUpstream, dnsLoopbackPorts));
+            Assert.False(SupervisorHost.ShouldStartBeforeSingBox(transportAfterSingBox, dnsLoopbackPorts));
+            Assert.False(SupervisorHost.ShouldStartBeforeSingBox(unrelatedAux, dnsLoopbackPorts));
 
             Sta.Run(() =>
             {
