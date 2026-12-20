@@ -384,4 +384,32 @@ public sealed class TunnelConfigTests : IDisposable
 
         Assert.False(offReality.TryGetProperty("support_x25519mlkem768", out _));
     }
+
+    [Fact]
+    public void MissingTunnelExit_blocks_full_tunnel_without_exit_and_allows_desync_or_warp()
+    {
+        var fullTunnelNoExit = new AppSettings
+        {
+            Mode = NetZapret.Core.Rules.OperatingMode.ProxyAll,
+            DesyncEnabled = false,
+            TunnelEnabled = true,
+            SubscriptionUrl = null,
+            WarpEnabled = false,
+            KeysEnabled = false,
+        };
+        var msg = TunnelConfig.MissingTunnelExit(fullTunnelNoExit);
+        Assert.Equal(TunnelConfig.NoTunnelExitMessage, msg);
+        Assert.True(NetZapret.Supervisor.ProblemDetector.IsMissingTunnelExitMessage(msg));
+
+        var desyncOnly = fullTunnelNoExit with
+        {
+            Mode = NetZapret.Core.Rules.OperatingMode.DesyncOnly,
+            DesyncEnabled = true,
+            TunnelEnabled = false,
+        };
+        Assert.Null(TunnelConfig.MissingTunnelExit(desyncOnly));
+
+        var fullTunnelWithWarp = fullTunnelNoExit with { WarpEnabled = true };
+        Assert.Null(TunnelConfig.MissingTunnelExit(fullTunnelWithWarp));
+    }
 }

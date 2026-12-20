@@ -81,4 +81,26 @@ public sealed class SupervisorStateBusyTests : IDisposable
 
         Assert.Equal(Environment.ProcessId, SupervisorState.Load(_path)?.SupervisorProcessId);
     }
+
+    [Fact]
+    public void Load_outwaits_brief_exclusive_lock()
+    {
+        // Имитируем краткое столкновение с подменой файла супервизором (NZ-777856):
+        // Load обязан переждать короткую блокировку, а не вернуть диагностике null.
+        State().Save(_path);
+
+        var writer = new FileStream(_path, FileMode.Open, FileAccess.ReadWrite, FileShare.None);
+        var release = new Thread(() =>
+        {
+            Thread.Sleep(30);
+            writer.Dispose();
+        });
+
+        release.Start();
+        var loaded = SupervisorState.Load(_path);
+        release.Join();
+
+        Assert.NotNull(loaded);
+        Assert.Equal(Environment.ProcessId, loaded!.SupervisorProcessId);
+    }
 }

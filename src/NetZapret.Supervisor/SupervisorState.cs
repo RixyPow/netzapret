@@ -55,11 +55,11 @@ public sealed record SupervisorState
 
         try
         {
-            // Читающий держит файл, и замена в этот миг получает «Access denied».
-            // Разрешение FileShare.Delete тут не спасает — замерено 23.09:
-            // File.Move с перезаписью открытого файла отказывает и с ним.
-            // Поэтому столкновение переживает пишущий, см. Save.
-            return JsonSerializer.Deserialize<SupervisorState>(File.ReadAllText(path), Options);
+            // Читающий и пишущий могут столкнуться на подмене файла в Windows (IOException /
+            // UnauthorizedAccessException). Короткий повтор через AtomicFile переживает
+            // одновременную запись супервизора, не возвращая ложный null диагностике (NZ-777856).
+            var json = Core.AtomicFile.ReadAllTextWithRetry(path, attempts: 4, delayMs: 25);
+            return JsonSerializer.Deserialize<SupervisorState>(json, Options);
         }
         catch (Exception)
         {

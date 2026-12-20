@@ -108,6 +108,80 @@ public static class DohResolver
         "https://8.8.4.4/resolve",
     ];
 
+    private static readonly string[] IpFirstEndpoints =
+    [
+        "https://1.1.1.1/dns-query",
+        "https://8.8.4.4/resolve",
+        "https://cloudflare-dns.com/dns-query",
+        "https://dns.quad9.net:5053/dns-query",
+    ];
+
+    /// <summary>
+    /// Адреса IPv4 для диагностических проб: сначала опрашивает DoH по IP (<c>1.1.1.1</c>,
+    /// <c>8.8.4.4</c>) и останавливается на первом не-заглушечном ответе, затем доменные DoH
+    /// и обычный DNS по TCP/53.
+    /// </summary>
+    /// <remarks>
+    /// При отказавшем системном DNS (отчёт NZ-5B1816, 20.12) обычный <see cref="CandidatesAsync"/>
+    /// тратил 4 с на два доменных эндпоинта (<c>cloudflare-dns.com</c>, <c>dns.quad9.net</c>),
+    /// упирающихся в мёртвый системный DNS, прежде чем дойти до <c>1.1.1.1</c>/<c>8.8.4.4</c>.
+    /// </remarks>
+    public static Task<IReadOnlyList<string>> CandidatesIpFirstAsync(
+        string host,
+        HttpClient http,
+        CancellationToken cancellationToken) =>
+        CandidatesIpFirstAsync(host, http, includeTcpFallback: true, cancellationToken);
+
+    internal static async Task<IReadOnlyList<string>> CandidatesIpFirstAsync(
+        string host,
+        HttpClient http,
+        bool includeTcpFallback,
+        CancellationToken cancellationToken)
+    {
+        if (IPAddress.TryParse(host, out var literal))
+            return [literal.ToString()];
+
+        foreach (var endpoint in IpFirstEndpoints)
+        {
+            try
+            {
+                using var step = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+                step.CancelAfter(PerEndpointTimeout);
+
+                using var request = new HttpRequestMessage(
+                    HttpMethod.Get,
+                    $"{endpoint}?name={Uri.EscapeDataString(host)}&type=A");
+
+                request.Headers.Accept.Add(new("application/dns-json"));
+
+                using var response = await http.SendAsync(request, step.Token).ConfigureAwait(false);
+
+                if (!response.IsSuccessStatusCode)
+                    continue;
+
+                var json = await response.Content.ReadAsStringAsync(step.Token).ConfigureAwait(false);
+
+                var clean = new List<string>();
+                foreach (var address in AllAddresses(json))
+                {
+                    if (!IsStub(address) && !clean.Contains(address, StringComparer.Ordinal))
+                        clean.Add(address);
+                }
+
+                if (clean.Count > 0)
+                    return clean;
+            }
+            catch (Exception) when (!cancellationToken.IsCancellationRequested)
+            {
+            }
+        }
+
+        if (!includeTcpFallback)
+            return [];
+
+        return await TcpAddressesAsync(host, cancellationToken).ConfigureAwait(false);
+    }
+
     /// <summary>
     /// Первый адрес IPv4 без обращения к системному DNS — только DoH по IP и TCP/53.
     /// </summary>

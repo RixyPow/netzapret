@@ -35,6 +35,25 @@ internal static class TunnelConfig
     private static readonly IReadOnlyDictionary<string, IReadOnlyList<ModActiveKey>> EmptyActiveProtocolKeys =
         new Dictionary<string, IReadOnlyList<ModActiveKey>>(StringComparer.OrdinalIgnoreCase);
 
+    /// <summary>
+    /// Текст отказа, когда режим требует туннеля, а ни подписки, ни ключей, ни WARP,
+    /// ни активных транспортных модов не задано.
+    /// </summary>
+    public const string NoTunnelExitMessage =
+        ProblemDetector.NoTunnelExitErrorPrefix + " — заворачивать трафик некуда. "
+        + "Добавьте ссылку в разделе «VPN» либо включите там же бесплатный WARP.";
+
+    /// <summary>
+    /// Возвращает текст отказа, если выбранный режим требует туннеля, но выхода VPN нет вовсе;
+    /// иначе <c>null</c>. Используется до остановки работающих движков при перезапуске (NZ-DA0A32).
+    /// </summary>
+    public static string? MissingTunnelExit(AppSettings settings) =>
+        settings.NeedsProxy
+        && !settings.HasTunnelExit
+        && Mods.ModRuntime.Current.GetTunnelExits().Count == 0
+            ? NoTunnelExitMessage
+            : null;
+
     public static async Task<BuildOutcome> BuildAsync(
         AppSettings settings,
         CancellationToken cancellationToken,
@@ -49,9 +68,7 @@ internal static class TunnelConfig
         {
             Mods.ModRuntime.Current.PrepareActiveProtocolKeys(EmptyActiveProtocolKeys);
             Mods.ModRuntime.Current.PrepareActiveDnsResolver(null);
-            return new BuildOutcome(false,
-                "Ни подписки, ни WARP — заворачивать трафик некуда. "
-                + "Добавьте ссылку в разделе «VPN» либо включите там же бесплатный WARP.");
+            return new BuildOutcome(false, NoTunnelExitMessage);
         }
 
         try

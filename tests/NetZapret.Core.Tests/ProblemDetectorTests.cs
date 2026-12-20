@@ -377,6 +377,17 @@ public sealed class ProblemDetectorTests
         Assert.Null(ProblemDetector.FromEngineStartFailure("Не удалось запустить движки", msg));
     }
 
+    [Fact]
+    public void FromEngineStartFailure_skips_missing_tunnel_exit_message()
+    {
+        const string msg = "Ни подписки, ни WARP — заворачивать трафик некуда. Добавьте ссылку в разделе «VPN» либо включите там же бесплатный WARP.";
+
+        Assert.True(ProblemDetector.IsMissingTunnelExitMessage(msg));
+        Assert.Null(ProblemDetector.FromEngineStartFailure("Перезапустить движки не вышло", msg));
+        Assert.Null(ProblemDetector.FromEngineStartFailure("Не удалось запустить движки", msg));
+        Assert.False(ProblemDetector.IsMissingTunnelExitMessage("Не удалось запустить: отказано в доступе"));
+    }
+
     /// <summary>
     /// В «Диагностике» одиночный Dead (RestartCount &lt; 2) во время короткого автоперезапуска
     /// и внешний конфликт NZ-SB-TUN-ADDR-INUSE остаются красными строками, но не дёргают

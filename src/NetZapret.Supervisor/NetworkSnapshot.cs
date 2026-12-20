@@ -231,10 +231,11 @@ public static class NetworkSnapshot
 
     private static async Task<IReadOnlyList<string>?> ResolveHonestAsync(string name, HttpClient http)
     {
-        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(8));
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
         try
         {
-            return await DohResolver.CandidatesAsync(name, http, cts.Token).ConfigureAwait(false);
+            var found = await DohResolver.CandidatesIpFirstAsync(name, http, cts.Token).ConfigureAwait(false);
+            return found.Count > 0 ? found : null;
         }
         catch (Exception)
         {

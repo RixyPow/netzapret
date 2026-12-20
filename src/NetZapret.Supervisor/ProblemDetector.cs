@@ -87,16 +87,31 @@ public static class ProblemDetector
     }
 
     /// <summary>
+    /// Префикс ошибки запуска/перезапуска, когда выбран режим с туннелем без подписки,
+    /// ключей, WARP и транспортных модов (отчёт NZ-DA0A32, 18.12).
+    /// </summary>
+    public const string NoTunnelExitErrorPrefix = "Ни подписки, ни WARP";
+
+    /// <summary>
+    /// Сообщает ли ошибка запуска о том, что у пользователя не задан выход VPN.
+    /// </summary>
+    public static bool IsMissingTunnelExitMessage(string? message) =>
+        !string.IsNullOrWhiteSpace(message)
+        && message.Contains(NoTunnelExitErrorPrefix, StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>
     /// Сбой при явном запуске, перезапуске или автозапуске движков.
-    /// Отмена пользователем (остановкой) и неверно вставленная HTML-страница вместо подписки
-    /// не должны поднимать всплывающее предложение отправить отчёт.
+    /// Отмена пользователем (остановкой), неверно вставленная HTML-страница вместо подписки
+    /// и режим туннеля без настроенного выхода VPN не должны поднимать всплывающее предложение
+    /// отправить отчёт (отчёты NZ-B990A9, 12.12 и NZ-DA0A32, 18.12).
     /// </summary>
     public static ProblemNotice? FromEngineStartFailure(string title, string? message)
     {
         var fullDetail = Trim(message, DescriptionDetailLimit);
         if (fullDetail is not null
             && (IsCancelledMessage(fullDetail)
-                || fullDetail.Contains(Subscriptions.SubscriptionParser.HtmlBodyError, StringComparison.OrdinalIgnoreCase)))
+                || fullDetail.Contains(Subscriptions.SubscriptionParser.HtmlBodyError, StringComparison.OrdinalIgnoreCase)
+                || IsMissingTunnelExitMessage(fullDetail)))
         {
             return null;
         }

@@ -198,10 +198,14 @@ internal static class EngineControl
             if (built.Warning is not null) note += built.Warning + " ";
             if (!built.Ok)
             {
-                // Прежний конфиг — не повод не запуститься: он мог просто
-                // устареть, а обход по старому лучше, чем никакого.
-                if (!File.Exists(settings.ProxyConfigPath))
+                // Прежний конфиг — не повод не запуститься, если подвела панель подписки;
+                // но когда выхода VPN нет в настройках вовсе (ни подписки, ни WARP), старый
+                // singbox.json (в т. ч. DNS-only) поднимать нельзя.
+                if (!File.Exists(settings.ProxyConfigPath)
+                    || ProblemDetector.IsMissingTunnelExitMessage(built.Message))
+                {
                     return new EngineOutcome(false, built.Message);
+                }
 
                 note = built.Message + " Запускаю с ранее собранным конфигом. ";
             }
@@ -362,6 +366,15 @@ internal static class EngineControl
     private static async Task<EngineOutcome> RestartTurnAsync(string who, CancellationToken cancellationToken)
     {
         using var turn = await Gate.RestartAsync(cancellationToken);
+
+        // Не гасим работающий обход, если для нового режима вообще не задан выход VPN
+        // (отчёт NZ-DA0A32, 18.12: переключение на «Туннель» без подписки и WARP зря
+        // останавливало рабочий десинк и оставляло пользователя без обхода).
+        if (TunnelConfig.MissingTunnelExit(AppSettings.Load(AppSettings.DefaultPath)) is { } missingExit)
+        {
+            Journal.Write("движки", $"перезапуск — {who}: отменён до остановки — нет выхода VPN");
+            return new EngineOutcome(false, missingExit);
+        }
 
         try
         {

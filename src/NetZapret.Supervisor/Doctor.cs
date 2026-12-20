@@ -105,7 +105,7 @@ public static class Doctor
         sections.Add(new("Другие VPN-клиенты", OtherVpns(context)));
         sections.Add(new("Имена и hosts", Names(settings, context)));
         sections.Add(new("Браузеры и сертификаты", Browsers()));
-        sections.Add(new("Супервизор", Supervisor(context)));
+        sections.Add(new("Супервизор", Supervisor()));
 
         if (settings.TelegramProxy)
             sections.Add(new("Прокси Telegram", TelegramProxy(settings, state: context.State)));
@@ -1399,51 +1399,19 @@ public static class Doctor
     /// а окно показывает «запущен, но не отвечает», не называя причины.
     /// Видно её было только в журнале супервизора.
     /// </remarks>
-    private static IReadOnlyList<DoctorCheck> Orphans(SupervisorState? state)
+    private static IReadOnlyList<DoctorCheck> Orphans()
     {
         try
         {
-            var tgState = SupervisorState.Load(TgWsProxyKeeper.StatePath);
-            var tgAlive = tgState is not null && tgState.IsSupervisorAlive();
-
-            var ours = (state?.Services ?? [])
-                .Concat(tgAlive ? tgState!.Services : [])
-                .Select(s => s.ProcessId)
-                .Where(id => id is not null)
-                .Select(id => id!.Value)
-                .ToHashSet();
-
-            var strays = new List<string>();
-            bool anySingBox = false;
             var installRoot = Directory.GetCurrentDirectory();
-            var watched = new HashSet<string>(
-                ["sing-box", "winws2", "winws", "dnscrypt-proxy", "tg-ws-proxy"],
-                StringComparer.OrdinalIgnoreCase);
-
-            foreach (var p in ProcessSnapshot.List())
-            {
-                if (!watched.Contains(p.Name))
-                    continue;
-
-                // Временные пробные sing-box (ProxyProbe / TunnelReach) работают без TUN-адаптера
-                // и сами завершаются по окончании пробы — не считаем их осиротевшими движками (NZ-FB8EB5, 12.12).
-                if (EphemeralProcesses.IsRegistered(p.Id))
-                    continue;
-
-                if (p.Name.Equals("sing-box", StringComparison.OrdinalIgnoreCase))
-                    anySingBox = true;
-
-                if (ours.Contains(p.Id))
-                    continue;
-
-                // Чужой движок из другой папки (например Simple DNSCrypt — отчёт NZ-CC6434, или
-                // служба чужого Zapret 2 winws2.exe — отчёт NZ-31F204) не является нашим осиротевшим
-                // процессом; его уже покажет OtherBypassScan / OtherVpnScan без ложного совета перезапуска.
-                if (IsForeignEngineProcess(p.Name, ProcessSnapshot.TryGetExecutablePath(p.Id), installRoot))
-                    continue;
-
-                strays.Add($"{p.Name} (PID {p.Id})");
-            }
+            var strays = FindOrphanProcesses(
+                ProcessSnapshot.List,
+                ReadKnownEnginePids,
+                ProcessSnapshot.TryGetExecutablePath,
+                EphemeralProcesses.IsRegistered,
+                installRoot,
+                static () => Thread.Sleep(250),
+                out bool anySingBox);
 
             if (strays.Count == 0)
             {
@@ -1472,6 +1440,132 @@ public static class Doctor
         {
             return [Warn("Процессы не перечисляются: " + ex.GetBaseException().Message)];
         }
+    }
+
+    private static (SupervisorState? State, bool Alive) ReadLiveSupervisorState()
+    {
+        var state = SupervisorState.Load(SupervisorState.DefaultPath);
+        return (state, state is not null && state.IsSupervisorAlive());
+    }
+
+    private static HashSet<int> ReadKnownEnginePids()
+    {
+        var (state, alive) = ReadLiveSupervisorState();
+        var tgState = SupervisorState.Load(TgWsProxyKeeper.StatePath);
+        var tgAlive = tgState is not null && tgState.IsSupervisorAlive();
+
+        var ours = new HashSet<int>();
+
+        if (alive && state is not null)
+        {
+            foreach (var service in state.Services)
+            {
+                if (service.ProcessId is { } pid)
+                    ours.Add(pid);
+            }
+        }
+
+        if (tgAlive && tgState is not null)
+        {
+            foreach (var service in tgState.Services)
+            {
+                if (service.ProcessId is { } pid)
+                    ours.Add(pid);
+            }
+        }
+
+        return ours;
+    }
+
+    /// <summary>
+    /// Ищет осиротевшие процессы наших движков без гонки со стартом/остановкой супервизора
+    /// (отчёт NZ-777856, 18.12): список процессов снимается ДО свежего чтения файлов состояния,
+    /// а при появлении кандидатов выполняется одна перепроверка после короткой паузы,
+    /// чтобы не принять только что запущенный или завершающийся движок за «сироту».
+    /// </summary>
+    internal static IReadOnlyList<string> FindOrphanProcesses(
+        Func<IReadOnlyList<ProcessSnapshot.ProcessEntry>> listProcesses,
+        Func<IReadOnlySet<int>> readKnownPids,
+        Func<int, string?> getExecutablePath,
+        Func<int, bool> isEphemeral,
+        string installRoot,
+        Action? settleDelay,
+        out bool anySingBox)
+    {
+        var watched = new HashSet<string>(
+            ["sing-box", "winws2", "winws", "dnscrypt-proxy", "tg-ws-proxy"],
+            StringComparer.OrdinalIgnoreCase);
+
+        // Сначала перечисляем процессы, затем читаем свежее состояние надзора:
+        // движок, поднявшийся после снимка процессов, сюда не попадёт, а уже поднявшийся
+        // успеет оказаться в supervisor.state.json.
+        var processes = listProcesses();
+        var ours = readKnownPids();
+
+        var candidates = new List<ProcessSnapshot.ProcessEntry>();
+        anySingBox = false;
+
+        foreach (var p in processes)
+        {
+            if (!watched.Contains(p.Name))
+                continue;
+
+            // Временные пробные sing-box (ProxyProbe / TunnelReach) работают без TUN-адаптера
+            // и сами завершаются по окончании пробы — не считаем их осиротевшими движками (NZ-FB8EB5, 12.12).
+            if (isEphemeral(p.Id))
+                continue;
+
+            if (p.Name.Equals("sing-box", StringComparison.OrdinalIgnoreCase))
+                anySingBox = true;
+
+            if (ours.Contains(p.Id))
+                continue;
+
+            // Чужой движок из другой папки (например Simple DNSCrypt — отчёт NZ-CC6434, или
+            // служба чужого Zapret 2 winws2.exe — отчёт NZ-31F204) не является нашим осиротевшим
+            // процессом; его уже покажет OtherBypassScan / OtherVpnScan без ложного совета перезапуска.
+            if (IsForeignEngineProcess(p.Name, getExecutablePath(p.Id), installRoot))
+                continue;
+
+            candidates.Add(p);
+        }
+
+        if (candidates.Count == 0)
+            return [];
+
+        // Редкий путь: закрываем миллисекундный зазор между Process.Start и OnProcessStarted
+        // (записью supervisor.state.json), а также штатное завершение процесса при остановке.
+        settleDelay?.Invoke();
+
+        var freshProcesses = listProcesses();
+        var freshAlivePids = new HashSet<int>();
+        anySingBox = false;
+
+        foreach (var p in freshProcesses)
+        {
+            if (!watched.Contains(p.Name) || isEphemeral(p.Id))
+                continue;
+
+            freshAlivePids.Add(p.Id);
+            if (p.Name.Equals("sing-box", StringComparison.OrdinalIgnoreCase))
+                anySingBox = true;
+        }
+
+        var freshOurs = readKnownPids();
+        var strays = new List<string>();
+
+        foreach (var candidate in candidates)
+        {
+            if (!freshAlivePids.Contains(candidate.Id))
+                continue;
+
+            if (isEphemeral(candidate.Id) || freshOurs.Contains(candidate.Id))
+                continue;
+
+            strays.Add($"{candidate.Name} (PID {candidate.Id})");
+        }
+
+        return strays;
     }
 
     /// <summary>
@@ -1554,12 +1648,13 @@ public static class Doctor
         }
     }
 
-    private static IReadOnlyList<DoctorCheck> Supervisor(DoctorContext context)
+    private static IReadOnlyList<DoctorCheck> Supervisor()
     {
-        var state = context.State;
-        bool alive = context.SupervisorAlive;
+        var lines = new List<DoctorCheck>(Orphans());
 
-        var lines = new List<DoctorCheck>(Orphans(alive ? state : null));
+        // Свежее чтение после Orphans: пока шли разделы «Имена и hosts» и «Браузеры»
+        // (1–3 с), надзор мог успеть подняться, и снимок начала Doctor.Run устарел (NZ-777856).
+        var (state, alive) = ReadLiveSupervisorState();
 
         if (!alive)
         {

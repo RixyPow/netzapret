@@ -806,4 +806,116 @@ public sealed class ReportDiagnosticsTests
                 File.Delete(tmp);
         }
     }
+
+    [Fact]
+    public void FindOrphanProcesses_eliminates_startup_and_shutdown_races_while_keeping_real_orphans()
+    {
+        var root = @"C:\!Soft\NetZapret";
+        var ownWinws = @"C:\!Soft\NetZapret\engines\zapret\exe\winws2.exe";
+
+        // 1. Порядок: listProcesses вызывается ДО readKnownPids; если кандидатов нет, паузы нет.
+        var order = new List<string>();
+        bool delayed = false;
+        var healthy = Doctor.FindOrphanProcesses(
+            () => { order.Add("list"); return [new ProcessSnapshot.ProcessEntry(380, "winws2")]; },
+            () => { order.Add("state"); return new HashSet<int> { 380 }; },
+            _ => ownWinws,
+            _ => false,
+            root,
+            () => delayed = true,
+            out _);
+        Assert.Empty(healthy);
+        Assert.False(delayed);
+        Assert.Equal(["list", "state"], order);
+
+        // 2. Гонка старта (NZ-777856): на 1-м проходе PID 380 ещё не записался в state,
+        // после короткой паузы на 2-м проходе он уже в state — ложной «сироты» нет.
+        int statePass = 0;
+        delayed = false;
+        var startupRace = Doctor.FindOrphanProcesses(
+            () => [new ProcessSnapshot.ProcessEntry(380, "winws2")],
+            () => ++statePass == 1 ? new HashSet<int>() : new HashSet<int> { 380 },
+            _ => ownWinws,
+            _ => false,
+            root,
+            () => delayed = true,
+            out _);
+        Assert.Empty(startupRace);
+        Assert.True(delayed);
+
+        // 3. Гонка остановки: на 1-м проходе winws2 ещё дозавершается, к 2-му вышел сам.
+        int listPass = 0;
+        var shutdownRace = Doctor.FindOrphanProcesses(
+            () => ++listPass == 1 ? [new ProcessSnapshot.ProcessEntry(380, "winws2")] : [],
+            () => new HashSet<int>(),
+            _ => ownWinws,
+            _ => false,
+            root,
+            () => { },
+            out _);
+        Assert.Empty(shutdownRace);
+
+        // 4. Настоящая сирота переживает перепроверку и попадает в список.
+        var realOrphan = Doctor.FindOrphanProcesses(
+            () => [new ProcessSnapshot.ProcessEntry(777, "winws2")],
+            () => new HashSet<int>(),
+            _ => ownWinws,
+            _ => false,
+            root,
+            () => { },
+            out _);
+        Assert.Equal(["winws2 (PID 777)"], realOrphan);
+    }
+
+    [Fact]
+    public async Task DohResolver_CandidatesIpFirstAsync_queries_ip_endpoints_first_and_skips_stubs()
+    {
+        var visited = new List<string>();
+        using var handler1 = new StubHttpHandler(req =>
+        {
+            var host = req.RequestUri!.Host;
+            visited.Add(host);
+            if (host == "1.1.1.1")
+                return JsonResponse("""{"Status":0,"Answer":[{"type":1,"data":"127.0.0.1"}]}""");
+            if (host == "8.8.4.4")
+                return JsonResponse("""{"Status":0,"Answer":[{"type":1,"data":"142.250.185.46"}]}""");
+            throw new InvalidOperationException("Доменный DoH не должен опрашиваться после чистого ответа по IP");
+        });
+        using var http1 = new HttpClient(handler1);
+
+        var first = await NetZapret.Proxy.DohResolver.CandidatesIpFirstAsync(
+            "youtube.com", http1, includeTcpFallback: false, CancellationToken.None);
+
+        Assert.Equal(["142.250.185.46"], first);
+        Assert.Equal(["1.1.1.1", "8.8.4.4"], visited);
+
+        // Если оба IP-эндпоинта недоступны, срабатывает запасной переход на доменный DoH.
+        var visitedFallback = new List<string>();
+        using var handler2 = new StubHttpHandler(req =>
+        {
+            var host = req.RequestUri!.Host;
+            visitedFallback.Add(host);
+            if (host is "1.1.1.1" or "8.8.4.4")
+                throw new HttpRequestException("simulated timeout");
+            return JsonResponse("""{"Status":0,"Answer":[{"type":1,"data":"93.184.216.34"}]}""");
+        });
+        using var http2 = new HttpClient(handler2);
+
+        var second = await NetZapret.Proxy.DohResolver.CandidatesIpFirstAsync(
+            "example.com", http2, includeTcpFallback: false, CancellationToken.None);
+
+        Assert.Equal(["93.184.216.34"], second);
+        Assert.Equal(["1.1.1.1", "8.8.4.4", "cloudflare-dns.com"], visitedFallback);
+    }
+
+    private static HttpResponseMessage JsonResponse(string json) => new(System.Net.HttpStatusCode.OK)
+    {
+        Content = new StringContent(json, System.Text.Encoding.UTF8, "application/dns-json"),
+    };
+
+    private sealed class StubHttpHandler(Func<HttpRequestMessage, HttpResponseMessage> respond) : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) =>
+            Task.FromResult(respond(request));
+    }
 }
