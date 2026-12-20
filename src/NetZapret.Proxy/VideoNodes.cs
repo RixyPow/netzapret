@@ -964,7 +964,12 @@ public static class VideoNodes
 
         try
         {
-            using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(5) };
+            // Мимо системного прокси Windows: мёртвый прокси в настройках ОС не должен
+            // ломать запрос узла кэша Google (отчёт NZ-1A360B, 20.12).
+            using var http = new HttpClient(new SocketsHttpHandler { UseProxy = false }, disposeHandler: true)
+            {
+                Timeout = TimeSpan.FromSeconds(5),
+            };
             var text = await http.GetStringAsync(MappingUrl, cancellationToken);
             var match = System.Text.RegularExpressions.Regex.Match(text, @"=>\s*([a-z0-9-]+)");
 

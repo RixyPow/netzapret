@@ -139,7 +139,10 @@ public static class PinPicker
         if (main is null)
             return [];
 
-        using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(4) };
+        using var http = new HttpClient(new SocketsHttpHandler { UseProxy = false }, disposeHandler: true)
+        {
+            Timeout = TimeSpan.FromSeconds(4),
+        };
         int done = 0;
 
         // Главное имя — на всех кандидатах, по шестнадцать разом: молчащих

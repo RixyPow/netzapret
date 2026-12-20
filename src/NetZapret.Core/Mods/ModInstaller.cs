@@ -93,14 +93,10 @@ public static class ModInstaller
     {
         var handler = new SocketsHttpHandler
         {
+            UseProxy = proxy is not null,
+            Proxy = proxy,
             PooledConnectionLifetime = TimeSpan.FromMinutes(5),
         };
-
-        if (proxy is not null)
-        {
-            handler.Proxy = proxy;
-            handler.UseProxy = true;
-        }
 
         return new HttpClient(handler)
         {

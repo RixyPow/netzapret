@@ -1,3 +1,4 @@
+using System.Net;
 using System.Security.Principal;
 using System.Text;
 using NetZapret.Core;
@@ -102,7 +103,7 @@ public static class Doctor
         sections.Add(new("Десинк", Zapret(settings, context)));
         sections.Add(new("Правила", Rules(settings, context)));
         sections.Add(new("Конфиг туннеля", Proxy(settings)));
-        sections.Add(new("Другие VPN-клиенты", OtherVpns(context)));
+        sections.Add(new("Другие VPN-клиенты", OtherVpns(settings, context)));
         sections.Add(new("Имена и hosts", Names(settings, context)));
         sections.Add(new("Браузеры и сертификаты", Browsers()));
         sections.Add(new("Супервизор", Supervisor()));
@@ -635,10 +636,13 @@ public static class Doctor
         }
 
         // Второй обход рядом — GoodbyeDPI, служба Zapret от Flowseal, чужой
-        // winws. Свой winws2 узнаём по номеру процесса из состояния надзора.
+        // winws. Объединяем свежие PID надзора и проверку папки установки, чтобы свой
+        // winws2 при перезапуске с новым PID не выглядел чужим (NZ-1A360B, 20.12).
         try
         {
-            var others = OtherBypassScan.Find(context.Ours);
+            var ours = new HashSet<int>(context.Ours);
+            ours.UnionWith(ReadKnownEnginePids());
+            var others = OtherBypassScan.Find(ours, Directory.GetCurrentDirectory());
 
             if (others.Count == 0)
             {
@@ -672,7 +676,7 @@ public static class Doctor
     /// по 12 с, трафик шёл то в туннель, то мимо. Различие поломки и оговорки —
     /// в <see cref="OtherVpnScan"/>.
     /// </remarks>
-    private static IReadOnlyList<DoctorCheck> OtherVpns(DoctorContext context)
+    private static IReadOnlyList<DoctorCheck> OtherVpns(AppSettings settings, DoctorContext context)
     {
         var lines = new List<DoctorCheck>();
 
@@ -714,7 +718,130 @@ public static class Doctor
             lines.Add(Warn("Не удалось проверить, нет ли другого VPN: " + ex.GetBaseException().Message));
         }
 
+        // Сторонний системный прокси Windows часто остаётся включённым после других VPN/прокси
+        // (например 127.0.0.1:9697 без слушателя — отчёт NZ-1A360B, 20.12) и ломает браузеры/приложения.
+        try
+        {
+            var (readable, enabled, server, _) = NetworkSnapshot.ReadSystemProxy();
+            if (readable && CheckSystemProxy(settings, enabled, server) is { } proxyWarning)
+                lines.Add(proxyWarning);
+        }
+        catch (Exception)
+        {
+        }
+
         return lines;
+    }
+
+    /// <summary>
+    /// Предупреждает о включённом стороннем системном прокси Windows (особенно если локальный порт
+    /// никто не слушает); свой активный локальный прокси NetZapret не помечает.
+    /// </summary>
+    internal static DoctorCheck? CheckSystemProxy(
+        AppSettings settings,
+        bool enabled,
+        string? server,
+        Func<int, bool>? isLoopbackPortListening = null)
+    {
+        if (!enabled || string.IsNullOrWhiteSpace(server))
+            return null;
+
+        var raw = server.Trim();
+        var endpoints = new List<(bool IsLoopback, int Port)>();
+
+        foreach (var part in raw.Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+        {
+            if (TryParseProxyEndpoint(part, out bool isLoopback, out int port))
+                endpoints.Add((isLoopback, port));
+        }
+
+        if (settings.LocalProxyActive
+            && endpoints.Count > 0
+            && endpoints.All(e => e.IsLoopback && e.Port == settings.LocalProxyPort))
+        {
+            return null;
+        }
+
+        var safeServer = NetworkSnapshot.StripProxyCredentials(raw);
+        var checkPort = isLoopbackPortListening ?? NetworkSnapshot.IsLocalPortListening;
+        int deadPort = endpoints
+            .Where(e => e.IsLoopback)
+            .Select(e => e.Port)
+            .Distinct()
+            .FirstOrDefault(p => !checkPort(p));
+
+        if (deadPort > 0)
+        {
+            return Warn(
+                $"Включён системный прокси Windows ({safeServer}), но на порту {deadPort} никто не слушает — "
+                + "сайты, браузеры и приложения Windows могут не открываться. "
+                + "Часто остаётся от другого VPN или прокси: отключите его в параметрах Windows.",
+                action: "Прокси Windows",
+                open: "ms-settings:network-proxy");
+        }
+
+        return Warn(
+            $"Включён сторонний системный прокси Windows ({safeServer}) — "
+            + "браузеры и часть программ могут ходить через него мимо правил NetZapret. "
+            + "Если он не нужен, отключите его в параметрах Windows.",
+            action: "Прокси Windows",
+            open: "ms-settings:network-proxy");
+    }
+
+    private static bool TryParseProxyEndpoint(string entry, out bool isLoopback, out int port)
+    {
+        isLoopback = false;
+        port = 0;
+
+        var s = entry.Trim();
+        if (s.Length == 0)
+            return false;
+
+        int schemeIdx = s.IndexOf("://", StringComparison.Ordinal);
+        int eqIdx = s.IndexOf('=');
+        if (eqIdx >= 0 && (schemeIdx < 0 || eqIdx < schemeIdx))
+            s = s[(eqIdx + 1)..].Trim();
+
+        schemeIdx = s.IndexOf("://", StringComparison.Ordinal);
+        if (schemeIdx >= 0)
+            s = s[(schemeIdx + 3)..];
+
+        int atIdx = s.LastIndexOf('@');
+        if (atIdx >= 0)
+            s = s[(atIdx + 1)..];
+
+        int slashIdx = s.IndexOf('/');
+        if (slashIdx >= 0)
+            s = s[..slashIdx];
+
+        string host;
+        string portPart;
+
+        if (s.StartsWith('['))
+        {
+            int close = s.IndexOf("]:", StringComparison.Ordinal);
+            if (close <= 1)
+                return false;
+
+            host = s[1..close];
+            portPart = s[(close + 2)..];
+        }
+        else
+        {
+            int colon = s.LastIndexOf(':');
+            if (colon <= 0 || colon >= s.Length - 1)
+                return false;
+
+            host = s[..colon];
+            portPart = s[(colon + 1)..];
+        }
+
+        if (!int.TryParse(portPart, out port) || port is <= 0 or > 65535)
+            return false;
+
+        isLoopback = host.Equals("localhost", StringComparison.OrdinalIgnoreCase)
+            || (IPAddress.TryParse(host, out var ip) && IPAddress.IsLoopback(ip));
+        return true;
     }
 
     private static IReadOnlyList<DoctorCheck> Rules(AppSettings settings, DoctorContext context)

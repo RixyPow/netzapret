@@ -680,8 +680,21 @@ public static class DnsSurvey
     /// рукопожатие, не найдя h2 в ALPN.
     /// </remarks>
     internal static HttpClient DohClient(string address, int? nic, TimeSpan? timeout = null) =>
-        new(new SocketsHttpHandler
+        new(CreateDohHandler(address, nic, timeout))
         {
+            Timeout = timeout ?? Timeout,
+            MaxResponseContentBufferSize = 64 * 1024,
+            DefaultRequestVersion = HttpVersion.Version20,
+            DefaultVersionPolicy = HttpVersionPolicy.RequestVersionOrLower,
+        };
+
+    internal static SocketsHttpHandler CreateDohHandler(string address, int? nic, TimeSpan? timeout = null) =>
+        new()
+        {
+            // Системный прокси Windows нельзя пускать в ConnectCallback: при UseProxy = true
+            // SocketsHttpHandler передаёт порт прокси (например, 127.0.0.1:9697), и прямой сокет
+            // бьёт на 1.1.1.2:9697 вместо 443 → вечный TIMEOUT сторожа DNS (отчёт NZ-1A360B, 20.12).
+            UseProxy = false,
             AllowAutoRedirect = false,
             ConnectTimeout = timeout ?? Timeout,
             PooledConnectionLifetime = TimeSpan.FromMinutes(2),
@@ -703,12 +716,6 @@ public static class DnsSurvey
                     throw;
                 }
             },
-        })
-        {
-            Timeout = timeout ?? Timeout,
-            MaxResponseContentBufferSize = 64 * 1024,
-            DefaultRequestVersion = HttpVersion.Version20,
-            DefaultVersionPolicy = HttpVersionPolicy.RequestVersionOrLower,
         };
 
     /// <summary>DoH: POST в проводном формате, лучшее из нескольких по одному клиенту.</summary>

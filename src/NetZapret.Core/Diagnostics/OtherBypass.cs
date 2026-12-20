@@ -45,7 +45,11 @@ public static class OtherBypassScan
         Known.ToDictionary(k => k.Process, k => k, StringComparer.OrdinalIgnoreCase);
 
     /// <param name="ours">Номера процессов нашего надзора — их не считаем.</param>
-    public static IReadOnlyList<OtherBypass> Find(IReadOnlySet<int> ours)
+    /// <param name="installRoot">
+    /// Папка установки NetZapret; если задана, свой <c>winws2</c> / <c>winws</c> внутри неё
+    /// не считается чужим обходом даже во время перезапуска с новым PID (отчёт NZ-1A360B, 20.12).
+    /// </param>
+    public static IReadOnlyList<OtherBypass> Find(IReadOnlySet<int> ours, string? installRoot = null)
     {
         var found = new List<OtherBypass>();
 
@@ -53,8 +57,16 @@ public static class OtherBypassScan
         {
             foreach (var p in ProcessSnapshot.List())
             {
-                if (!ours.Contains(p.Id) && KnownByProcess.TryGetValue(p.Name, out var info))
-                    found.Add(new(info.Name, $"процесс {info.Process}.exe, №{p.Id}", Running: true));
+                if (ours.Contains(p.Id) || !KnownByProcess.TryGetValue(p.Name, out var info))
+                    continue;
+
+                if (!string.IsNullOrWhiteSpace(installRoot)
+                    && IsOwnWinws(p.Name, ProcessSnapshot.TryGetExecutablePath(p.Id), installRoot))
+                {
+                    continue;
+                }
+
+                found.Add(new(info.Name, $"процесс {info.Process}.exe, №{p.Id}", Running: true));
             }
         }
         catch (Exception)
@@ -68,6 +80,34 @@ public static class OtherBypassScan
         }
 
         return found;
+    }
+
+    /// <summary>
+    /// Является ли процесс <c>winws2</c> / <c>winws</c> собственным экземпляром внутри папки установки
+    /// <paramref name="installRoot"/> (а не чужим обходом вроде Zapret от Flowseal / Zapret GUI).
+    /// </summary>
+    internal static bool IsOwnWinws(string processName, string? executablePath, string? installRoot)
+    {
+        if ((!processName.Equals("winws2", StringComparison.OrdinalIgnoreCase)
+                && !processName.Equals("winws", StringComparison.OrdinalIgnoreCase))
+            || string.IsNullOrWhiteSpace(executablePath)
+            || string.IsNullOrWhiteSpace(installRoot))
+        {
+            return false;
+        }
+
+        try
+        {
+            var fullExe = Path.GetFullPath(executablePath);
+            var fullRoot = Path.GetFullPath(installRoot)
+                .TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)
+                + Path.DirectorySeparatorChar;
+            return fullExe.StartsWith(fullRoot, StringComparison.OrdinalIgnoreCase);
+        }
+        catch (Exception)
+        {
+            return false;
+        }
     }
 
     /// <summary>Чей обход запускает служба — по её исполняемому файлу.</summary>

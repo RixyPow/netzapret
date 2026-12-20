@@ -30,6 +30,7 @@ public static class EchRecord
 
     private static readonly HttpClient SharedHttp = new(new SocketsHttpHandler
     {
+        UseProxy = false,
         PooledConnectionLifetime = TimeSpan.FromMinutes(2),
     });
 

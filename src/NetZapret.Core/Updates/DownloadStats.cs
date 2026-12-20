@@ -30,14 +30,10 @@ public static class DownloadStats
     {
         var handler = new SocketsHttpHandler
         {
+            UseProxy = proxy is not null,
+            Proxy = proxy,
             PooledConnectionLifetime = TimeSpan.FromMinutes(5),
         };
-
-        if (proxy is not null)
-        {
-            handler.Proxy = proxy;
-            handler.UseProxy = true;
-        }
 
         var http = new HttpClient(handler)
         {

@@ -908,6 +908,48 @@ public sealed class ReportDiagnosticsTests
         Assert.Equal(["1.1.1.1", "8.8.4.4", "cloudflare-dns.com"], visitedFallback);
     }
 
+    /// <summary>
+    /// Отчёт NZ-1A360B (20.12): «Диагностика» предупреждает о стороннем или мёртвом системном
+    /// прокси Windows (например 127.0.0.1:9697 без слушателя), но не ругается на наш включённый LocalProxy.
+    /// </summary>
+    [Fact]
+    public void Doctor_CheckSystemProxy_warns_on_dead_or_foreign_proxy_and_skips_own_local_proxy()
+    {
+        var baseSettings = new AppSettings { LocalProxyOn = false, LocalProxyPort = 2080 };
+        var ownProxySettings = new AppSettings { LocalProxyOn = true, LocalProxyPort = 2080 };
+
+        Assert.Null(Doctor.CheckSystemProxy(baseSettings, enabled: false, "127.0.0.1:9697", _ => false));
+        Assert.Null(Doctor.CheckSystemProxy(baseSettings, enabled: true, "   ", _ => false));
+        Assert.Null(Doctor.CheckSystemProxy(ownProxySettings, enabled: true, "127.0.0.1:2080", _ => false));
+        Assert.Null(Doctor.CheckSystemProxy(ownProxySettings, enabled: true, "http=127.0.0.1:2080;https=localhost:2080", _ => false));
+
+        var dead = Doctor.CheckSystemProxy(baseSettings, enabled: true, "127.0.0.1:9697", _ => false);
+        Assert.NotNull(dead);
+        Assert.Equal(DoctorLevel.Warn, dead.Level);
+        Assert.Contains("127.0.0.1:9697", dead.Text);
+        Assert.Contains("9697", dead.Text);
+        Assert.Contains("никто не слушает", dead.Text);
+        Assert.Equal("ms-settings:network-proxy", dead.Open);
+
+        var activeForeign = Doctor.CheckSystemProxy(
+            baseSettings,
+            enabled: true,
+            "http=user:topsecret@127.0.0.1:9697;https=user:topsecret@127.0.0.1:9697",
+            _ => true);
+        Assert.NotNull(activeForeign);
+        Assert.Equal(DoctorLevel.Warn, activeForeign.Level);
+        Assert.Contains("сторонний системный прокси", activeForeign.Text);
+        Assert.DoesNotContain("topsecret", activeForeign.Text);
+        Assert.Contains("<учётка скрыта>", activeForeign.Text);
+        Assert.Equal("ms-settings:network-proxy", activeForeign.Open);
+
+        var remote = Doctor.CheckSystemProxy(baseSettings, enabled: true, "10.0.0.1:3128", _ => false);
+        Assert.NotNull(remote);
+        Assert.Equal(DoctorLevel.Warn, remote.Level);
+        Assert.Contains("сторонний системный прокси", remote.Text);
+        Assert.DoesNotContain("никто не слушает", remote.Text);
+    }
+
     private static HttpResponseMessage JsonResponse(string json) => new(System.Net.HttpStatusCode.OK)
     {
         Content = new StringContent(json, System.Text.Encoding.UTF8, "application/dns-json"),

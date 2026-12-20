@@ -20,6 +20,7 @@ internal sealed class EphemeralSingBoxProxy : IAsyncDisposable
 {
     private static readonly HttpClient SharedDohHttp = new(new SocketsHttpHandler
     {
+        UseProxy = false,
         PooledConnectionLifetime = TimeSpan.FromMinutes(2),
     })
     {

@@ -62,7 +62,7 @@ public static class NetworkSnapshot
 
         Section(text, "Другие обходы (WinDivert)", () =>
         {
-            var others = OtherBypassScan.Find(ours);
+            var others = OtherBypassScan.Find(ours, installRoot);
 
             return others.Count == 0
                 ? ["не найдено"]
@@ -196,7 +196,12 @@ public static class NetworkSnapshot
 
     private static IEnumerable<string> Resolution()
     {
-        using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(4) };
+        // Игнорируем системный прокси Windows, чтобы мёртвый прокси вроде 127.0.0.1:9697
+        // не валил диагностический DoH (отчёт NZ-1A360B, 20.12).
+        using var http = new HttpClient(new SocketsHttpHandler { UseProxy = false }, disposeHandler: true)
+        {
+            Timeout = TimeSpan.FromSeconds(4),
+        };
 
         // Параллельный опрос всех имён с собственным CancellationToken:
         // общий предел падает с ~39 с до ~8 с, а http не закрывается до отмены задач DoH.
@@ -493,17 +498,31 @@ public static class NetworkSnapshot
         return result;
     }
 
-    /// <summary>Системный прокси Windows (только чтение реестра текущего пользователя).</summary>
-    private static IEnumerable<string> SystemProxy()
+    /// <summary>Читает системный прокси Windows из реестра текущего пользователя (только чтение).</summary>
+    internal static (bool Readable, bool Enabled, string? Server, string? Pac) ReadSystemProxy()
     {
+        if (!OperatingSystem.IsWindows())
+            return (false, false, null, null);
+
         using var key = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Internet Settings");
 
         if (key is null)
-            return ["не прочитался"];
+            return (false, false, null, null);
 
         bool enabled = key.GetValue("ProxyEnable") is int v && v != 0;
         var server = key.GetValue("ProxyServer") as string;
         var pac = key.GetValue("AutoConfigURL") as string;
+        return (true, enabled, server, pac);
+    }
+
+    /// <summary>Системный прокси Windows (только чтение реестра текущего пользователя).</summary>
+    private static IEnumerable<string> SystemProxy()
+    {
+        var (readable, enabled, server, pac) = ReadSystemProxy();
+
+        if (!readable)
+            return ["не прочитался"];
+
         var lines = new List<string>();
 
         if (enabled)
@@ -667,6 +686,26 @@ public static class NetworkSnapshot
                 var mine = ours.Contains(e.Pid) ? ", наш" : string.Empty;
                 return $"{e.Bind}:{e.Port} — {proc} (PID {e.Pid}{mine})";
             });
+    }
+
+    /// <summary>Слушает ли кто-нибудь указанный локальный TCP-порт (IPv4 или IPv6).</summary>
+    internal static bool IsLocalPortListening(int port)
+    {
+        if (!OperatingSystem.IsWindows() || port is <= 0 or > 65535)
+            return false;
+
+        try
+        {
+            var watch = new HashSet<int> { port };
+            var entries = new List<(int Port, string Bind, int Pid)>();
+            ReadTcpListeners(AfInet, watch, entries);
+            ReadTcpListeners(AfInet6, watch, entries);
+            return entries.Count > 0;
+        }
+        catch (Exception)
+        {
+            return false;
+        }
     }
 
     /// <summary>

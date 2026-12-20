@@ -62,6 +62,7 @@ public static class TgProxyTune
 
     private static readonly HttpClient SharedDohHttp = new(new SocketsHttpHandler
     {
+        UseProxy = false,
         PooledConnectionLifetime = TimeSpan.FromMinutes(2),
     })
     {
@@ -319,7 +320,10 @@ public static class TgProxyTune
     /// <summary>Общий список Flowseal; не скачался — домены прошлой проверки.</summary>
     private static async Task<IReadOnlyList<string>> DomainsAsync(CancellationToken cancellationToken)
     {
-        using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(10) };
+        using var http = new HttpClient(new SocketsHttpHandler { UseProxy = false }, disposeHandler: true)
+        {
+            Timeout = TimeSpan.FromSeconds(10),
+        };
         http.DefaultRequestHeaders.UserAgent.ParseAdd("NetZapret");
 
         foreach (var url in ListUrls)

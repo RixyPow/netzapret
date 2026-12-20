@@ -23,4 +23,21 @@ public sealed class OtherBypassTests
     {
         Assert.Null(OtherBypassScan.Classify(image));
     }
+
+    /// <summary>
+    /// Наш собственный winws2 внутри папки установки не должен попадать в «Другие обходы»
+    /// даже во время перезапуска с новым PID (отчёт NZ-1A360B, 20.12), а чужой winws2 рядом — должен.
+    /// </summary>
+    [Fact]
+    public void Own_winws_inside_install_root_is_distinguished_from_foreign()
+    {
+        const string root = @"C:\NetZapret";
+
+        Assert.True(OtherBypassScan.IsOwnWinws("winws2", @"C:\NetZapret\engines\zapret\exe\winws2.exe", root));
+        Assert.True(OtherBypassScan.IsOwnWinws("WINWS", @"c:\netzapret\engines\zapret\exe\winws.exe", root + @"\"));
+        Assert.False(OtherBypassScan.IsOwnWinws("winws2", @"C:\NetZapret2\engines\zapret\exe\winws2.exe", root));
+        Assert.False(OtherBypassScan.IsOwnWinws("winws2", @"C:\Zapret\bin\winws2.exe", root));
+        Assert.False(OtherBypassScan.IsOwnWinws("goodbyedpi", @"C:\NetZapret\goodbyedpi.exe", root));
+        Assert.False(OtherBypassScan.IsOwnWinws("winws2", null, root));
+    }
 }

@@ -4021,6 +4021,7 @@ public static class BlockCheck
     /// </remarks>
     private static readonly HttpClient SharedDohJsonHttp = new(new SocketsHttpHandler
     {
+        UseProxy = false,
         PooledConnectionLifetime = TimeSpan.FromMinutes(2),
     })
     {

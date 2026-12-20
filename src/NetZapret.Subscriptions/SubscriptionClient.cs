@@ -63,6 +63,7 @@ public sealed class SubscriptionClient : IDisposable
         _ownsClient = http is null;
         _http = http ?? new HttpClient(new SocketsHttpHandler
         {
+            UseProxy = false,
             AutomaticDecompression = DecompressionMethods.All,
             AllowAutoRedirect = false,
             PooledConnectionLifetime = TimeSpan.FromMinutes(2),

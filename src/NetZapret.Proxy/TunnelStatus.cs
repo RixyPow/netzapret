@@ -31,6 +31,7 @@ public static class TunnelStatus
 
     private static readonly HttpClient ExternalHttp = new(new SocketsHttpHandler
     {
+        UseProxy = false,
         PooledConnectionLifetime = TimeSpan.FromMinutes(2),
     })
     {

@@ -236,6 +236,18 @@ public sealed class DnsSurveyTests
         var tooLong = new string('a', 64);
         Assert.Throws<ArgumentException>(() => DnsWire.Query($"{tooLong}.com", DnsWire.TypeA));
     }
+
+    /// <summary>
+    /// Отчёт NZ-1A360B (20.12): при включённом системном прокси Windows (например 127.0.0.1:9697)
+    /// <c>SocketsHttpHandler</c> с <c>UseProxy = true</c> передавал порт прокси в <c>ConnectCallback</c>,
+    /// из-за чего сторож DNS бил на 1.1.1.2:9697 вместо 443 и бесконечно получал TIMEOUT.
+    /// </summary>
+    [Fact]
+    public void DohHandler_disables_windows_system_proxy()
+    {
+        using var handler = DnsSurvey.CreateDohHandler("1.1.1.2", nic: null);
+        Assert.False(handler.UseProxy);
+    }
 }
 
 /// <summary>
