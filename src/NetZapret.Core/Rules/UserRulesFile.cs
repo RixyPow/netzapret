@@ -175,17 +175,9 @@ public sealed class UserRulesFile
 
         // Если caller не передаёт dns (SiteFixer, перекладка, старые вызовы),
         // прежний выбор DNS для доменного правила сохраняется; явный сброс —
-        // clearDns: true либо dns: "" / "default". Для process/ip/ipset dns не действует.
-        string? normalizedDns = dns is not null && !string.Equals(dns.Trim(), "default", StringComparison.OrdinalIgnoreCase)
-            ? DnsProfiles.NormalizeId(dns)
-            : null;
-        string? nextDns = match is MatchKind.Domain or MatchKind.HostList
-            ? dns is not null
-                ? normalizedDns
-                : clearDns
-                    ? null
-                    : was is { Off: false } ? was.Dns : null
-            : null;
+        // clearDns: true либо любой токен сброса (DnsProfiles.IsResetToken: "", default, none и т.д.).
+        // Для process/ip/ipset dns не действует.
+        string? nextDns = ResolveNextDns(match, dns, clearDns, was);
 
         Put(new UserRuleEntry
         {
@@ -225,16 +217,7 @@ public sealed class UserRulesFile
 
         var was = _entries.FirstOrDefault(e => e.Match == match && e.Matches(value.Trim()));
         var mode = RouteSpecials.ModeOf(special);
-        string? normalizedDns = dns is not null && !string.Equals(dns.Trim(), "default", StringComparison.OrdinalIgnoreCase)
-            ? DnsProfiles.NormalizeId(dns)
-            : null;
-        string? nextDns = match is MatchKind.Domain or MatchKind.HostList
-            ? dns is not null
-                ? normalizedDns
-                : clearDns
-                    ? null
-                    : was is { Off: false } ? was.Dns : null
-            : null;
+        string? nextDns = ResolveNextDns(match, dns, clearDns, was);
 
         Put(new UserRuleEntry
         {
@@ -250,6 +233,20 @@ public sealed class UserRulesFile
                 ? UserRuleEntry.NoHosts
                 : hosts.ToDictionary(p => p.Key, p => p.Value, StringComparer.OrdinalIgnoreCase),
         }, before);
+    }
+
+    private static string? ResolveNextDns(MatchKind match, string? dns, bool clearDns, UserRuleEntry? was)
+    {
+        if (match is not (MatchKind.Domain or MatchKind.HostList))
+            return null;
+
+        if (dns is not null)
+            return DnsProfiles.IsResetToken(dns) ? null : DnsProfiles.NormalizeId(dns);
+
+        if (clearDns)
+            return null;
+
+        return was is { Off: false } ? was.Dns : null;
     }
 
     /// <summary>

@@ -867,7 +867,9 @@ internal sealed partial class ModAutomationHost
         ConnectionWatch watch;
         try
         {
-            watch = ConnectionWatch.Start(settings, ConnectionWatch.DefaultJournal, learner);
+            // Включаем снимок уже открытых TCP-соединений, чтобы capture_watch видел
+            // долгоживущие сокеты (например, YouTube SABR), открытые до старта окна захвата.
+            watch = ConnectionWatch.Start(settings, ConnectionWatch.DefaultJournal, learner, includeActiveConnections: true);
         }
         catch (Exception ex)
         {

@@ -1,4 +1,5 @@
 using NetZapret.Core.Rules;
+using NetZapret.Zapret;
 using Xunit;
 
 namespace NetZapret.Core.Tests;
@@ -48,4 +49,34 @@ public sealed class DomainInputTests
     [InlineData(null, "")]
     public void SearchNeedle_extracts_host_from_urls_without_breaking_plain_queries(string? text, string expected) =>
         Assert.Equal(expected, DomainInput.SearchNeedle(text));
+
+    [Theory]
+    [InlineData("президент.рф", "xn--d1abbgf6aiiy.xn--p1ai")]
+    [InlineData("https://Президент.РФ:8443/news?a=1", "xn--d1abbgf6aiiy.xn--p1ai")]
+    [InlineData("*.президент.рф", "xn--d1abbgf6aiiy.xn--p1ai")]
+    [InlineData("xn--d1abbgf6aiiy.xn--p1ai", "xn--d1abbgf6aiiy.xn--p1ai")]
+    public void Normalize_converts_idn_to_ascii_punycode(string text, string expected) =>
+        Assert.Equal(expected, DomainInput.Normalize(text));
+
+    [Fact]
+    public void ToAsciiPattern_and_loaders_normalize_idn_and_reject_invalid_labels()
+    {
+        Assert.Equal("*.xn--d1abbgf6aiiy.xn--p1ai", DomainInput.ToAsciiPattern("*.президент.рф"));
+        Assert.Null(DomainInput.ToAsciiHost("а..рф"));
+        Assert.Null(DomainInput.ToAsciiHost(new string('а', 70) + ".рф"));
+
+        // Дубликат в списке (кириллица + punycode) схлопывается в одну запись.
+        var parsed = HostListReader.Parse(["президент.рф", "xn--d1abbgf6aiiy.xn--p1ai", "example.com"]);
+        Assert.Equal(["xn--d1abbgf6aiiy.xn--p1ai", "example.com"], parsed);
+
+        // Ручное IDN-правило в YAML тоже приводится к punycode для sing-box и RuleEngine.
+        var loaded = RuleSetLoader.Load("""
+            mode: selective
+            rules:
+              - match: domain
+                value: "*.президент.рф"
+                mode: direct
+            """);
+        Assert.Equal("*.xn--d1abbgf6aiiy.xn--p1ai", loaded.RuleSet.Rules[0].Value);
+    }
 }

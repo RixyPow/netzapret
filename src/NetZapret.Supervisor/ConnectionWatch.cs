@@ -55,19 +55,29 @@ public sealed class ConnectionWatch : IAsyncDisposable
     /// <summary>Автопополнение маршрутов программ (13.10); <c>null</c> — не пополнять.</summary>
     private readonly ProgramRouteLearner? _learner;
 
+    private readonly bool _includeActiveConnections;
+
     /// <summary>
     /// Дописано в список программы. Зовётся из потока чтения — подписчик
     /// сам переходит в свой поток.
     /// </summary>
     public event Action<ProgramLearned>? Learned;
 
-    private ConnectionWatch(EtwConnectionSource source, RuleEngine engine, RollingLog? journal, string mode, WatchContext context, ProgramRouteLearner? learner)
+    private ConnectionWatch(
+        EtwConnectionSource source,
+        RuleEngine engine,
+        RollingLog? journal,
+        string mode,
+        WatchContext context,
+        ProgramRouteLearner? learner,
+        bool includeActiveConnections)
     {
         _learner = learner;
         _source = source;
         _engine = engine;
         _journal = journal;
         _context = context;
+        _includeActiveConnections = includeActiveConnections;
         Mode = mode;
     }
 
@@ -129,8 +139,16 @@ public sealed class ConnectionWatch : IAsyncDisposable
     /// </summary>
     /// <param name="journal">Куда писать; <c>null</c> — не писать.</param>
     /// <param name="learner">Автопополнение маршрутов программ; <c>null</c> — не пополнять.</param>
+    /// <param name="includeActiveConnections">
+    /// Включить разовый снимок уже открытых TCP-соединений ОС в начале чтения (для <c>capture_watch</c>,
+    /// чтобы видеть долгоживущие сокеты вроде YouTube SABR).
+    /// </param>
     /// <exception cref="Exception">Сессия ETW не создалась — обычно нет прав администратора.</exception>
-    public static ConnectionWatch Start(AppSettings settings, string? journal, ProgramRouteLearner? learner = null)
+    public static ConnectionWatch Start(
+        AppSettings settings,
+        string? journal,
+        ProgramRouteLearner? learner = null,
+        bool includeActiveConnections = false)
     {
         // Оба слоя правил, как у сборки конфига: наблюдатель показывает, какое
         // правило применилось бы, и читать он обязан ровно то же. Иначе он
@@ -152,7 +170,7 @@ public sealed class ConnectionWatch : IAsyncDisposable
             source.Start();
 
             log = journal is null ? null : new RollingLog(journal, JournalBytes, generations: 1);
-            var watch = new ConnectionWatch(source, engine, log, settings.DescribeMode(), Context(settings), learner);
+            var watch = new ConnectionWatch(source, engine, log, settings.DescribeMode(), Context(settings), learner, includeActiveConnections);
 
             log?.AppendLine(WatchEntry.Session(DateTimeOffset.Now,
                 $"{WatchEntry.Started}: режим «{watch.Mode}», правил {watch.RuleCount}"));
@@ -170,6 +188,21 @@ public sealed class ConnectionWatch : IAsyncDisposable
     /// <summary>Соединения по мере появления, с решением правил; каждое — в журнал.</summary>
     public async IAsyncEnumerable<WatchEntry> ReadAsync([EnumeratorCancellation] CancellationToken cancellationToken)
     {
+        HashSet<(int? ProcessId, System.Net.IPAddress? Remote, ushort Port)>? snapshotKeys = null;
+
+        if (_includeActiveConnections && !cancellationToken.IsCancellationRequested)
+        {
+            snapshotKeys = [];
+            foreach (var active in ActiveTcpConnections.Snapshot(_source.DnsNames, skipLoopback: true))
+            {
+                if (cancellationToken.IsCancellationRequested)
+                    yield break;
+
+                snapshotKeys.Add((active.ProcessId, active.RemoteAddress, active.RemotePort));
+                yield return EvaluateAndRecord(active, allowLearn: active.Hostname is not null);
+            }
+        }
+
         IAsyncEnumerator<ConnectionEvent> events = _source.ReadEventsAsync(cancellationToken).GetAsyncEnumerator(cancellationToken);
 
         try
@@ -187,34 +220,48 @@ public sealed class ConnectionWatch : IAsyncDisposable
                 }
 
                 var connection = events.Current;
+                // Если новое ETW-событие принесло доменное имя (которого не было в снимке),
+                // не подавляем его — иначе потеряется обучение маршрутов программ (QA #6).
+                if (snapshotKeys is not null
+                    && connection.Hostname is null
+                    && snapshotKeys.Remove((connection.ProcessId, connection.RemoteAddress, connection.RemotePort)))
+                {
+                    continue;
+                }
 
-                // Подставной адрес в «Туннеле» о пути не говорит — судят по имени.
-                // По адресу правила сочли бы подставной fc00:: домашней сетью
-                // (жёсткое исключение) и написали бы «напрямую» и имени через VPN.
-                var judged = _context.FakeForEveryName && connection.RemoteAddress is { } remote && _context.IsFake(remote)
-                    ? connection with { RemoteAddress = null }
-                    : connection;
-
-                var decision = _engine.Evaluate(judged);
-
-                Interlocked.Increment(ref _total);
-
-                if (decision.Rule is not null)
-                    Interlocked.Increment(ref _matched);
-
-                var entry = WatchEntry.From(connection, decision, _context);
-
-                _journal?.AppendLine(entry.ToLine());
-
-                Learn(connection, decision);
-
-                yield return entry;
+                yield return EvaluateAndRecord(connection, allowLearn: true);
             }
         }
         finally
         {
             await events.DisposeAsync();
         }
+    }
+
+    private WatchEntry EvaluateAndRecord(ConnectionEvent connection, bool allowLearn)
+    {
+        // Подставной адрес в «Туннеле» о пути не говорит — судят по имени.
+        // По адресу правила сочли бы подставной fc00:: домашней сетью
+        // (жёсткое исключение) и написали бы «напрямую» и имени через VPN.
+        var judged = _context.FakeForEveryName && connection.RemoteAddress is { } remote && _context.IsFake(remote)
+            ? connection with { RemoteAddress = null }
+            : connection;
+
+        var decision = _engine.Evaluate(judged);
+
+        Interlocked.Increment(ref _total);
+
+        if (decision.Rule is not null)
+            Interlocked.Increment(ref _matched);
+
+        var entry = WatchEntry.From(connection, decision, _context);
+
+        _journal?.AppendLine(entry.ToLine());
+
+        if (allowLearn)
+            Learn(connection, decision);
+
+        return entry;
     }
 
     /// <remarks>

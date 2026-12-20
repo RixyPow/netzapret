@@ -137,8 +137,21 @@ public static class HostListReader
         return candidates.Where(d => !excluded.Contains(d)).ToArray();
     }
 
-    private static string NormalizeDomain(string value) =>
-        value.Trim().TrimStart('^', '.').TrimEnd('.');
+    private static string NormalizeDomain(string value)
+    {
+        var cleaned = value.Trim().TrimStart('^', '.').TrimEnd('.');
+        if (cleaned.Length == 0)
+            return string.Empty;
+
+        // Быстрый путь для ASCII: списки на десятки тысяч строк не трогают IdnMapping.
+        foreach (var ch in cleaned)
+        {
+            if (ch > 127)
+                return Core.Rules.DomainInput.ToAsciiPattern(cleaned) ?? string.Empty;
+        }
+
+        return cleaned;
+    }
 
     /// <summary>
     /// Прочитанный файл: когда он был записан, сколько весил и что в нём.
