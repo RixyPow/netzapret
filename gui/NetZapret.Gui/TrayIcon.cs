@@ -793,6 +793,10 @@ internal sealed class TrayIcon : IDisposable
             var window = app.Windows.OfType<MainWindow>().FirstOrDefault() ?? new MainWindow();
             app.MainWindow = window;
 
+            // В режиме --tray обои темы не декодировались при старте Windows;
+            // догружаем их в фоне при первом открытии окна.
+            _ = Themes.EnsurePendingBackdropLoadedAsync(app.Dispatcher);
+
             window.Show();
 
             if (window.WindowState == WindowState.Minimized)

@@ -232,7 +232,16 @@ public sealed record SectionRow(string Title, string Body, Brush Color)
         get
         {
             if (Report is not null)
+            {
+                if (string.Equals(Report, Title, StringComparison.Ordinal)
+                    || Report.StartsWith(Title + "\n", StringComparison.Ordinal)
+                    || Report.StartsWith(Title + "\r\n", StringComparison.Ordinal))
+                {
+                    return Report;
+                }
+
                 return $"{Title}\n{Report}";
+            }
 
             var parts = new List<string> { Count.Length > 0 ? $"{Title}: {Count}" : Title };
             parts.AddRange(Pairs.Select(p => $"{p.Label}: {p.Value}"));

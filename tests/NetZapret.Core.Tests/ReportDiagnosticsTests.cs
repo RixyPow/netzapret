@@ -950,6 +950,55 @@ public sealed class ReportDiagnosticsTests
         Assert.DoesNotContain("никто не слушает", remote.Text);
     }
 
+    /// <summary>
+    /// Личный отчёт 20.12: при запуске <c>pnputil.exe</c> из GUI без консоли русская Windows
+    /// отдаёт вывод в CP1251, а не в OEM CP866 — декодер обязан узнавать обе кодировки и не терять Wintun/sing-tun.
+    /// </summary>
+    [Fact]
+    public void DecodePnpUtilOutput_recognises_cp1251_cp866_and_ascii_wintun_devices()
+    {
+        System.Text.Encoding.RegisterProvider(System.Text.CodePagesEncodingProvider.Instance);
+
+        const string russianSample =
+            "Служебная программа PnP (Майкрософт)\r\n\r\n" +
+            "ИД экземпляра:                SWD\\Wintun\\{11111111-2222-3333-4444-555555555555}\r\n" +
+            "Описание устройства:         sing-tun Tunnel\r\n" +
+            "Имя класса:                 Net\r\n" +
+            "Состояние:                     Запущено\r\n\r\n" +
+            "ИД экземпляра:                ROOT\\WINTUN\\0000\r\n" +
+            "Описание устройства:         Wintun Userspace Tunnel\r\n" +
+            "Состояние:                     Отключено\r\n";
+
+        var cp1251Bytes = System.Text.Encoding.GetEncoding(1251).GetBytes(russianSample);
+        var cp866Bytes = System.Text.Encoding.GetEncoding(866).GetBytes(russianSample);
+
+        var from1251 = NetworkSnapshot.ParsePnpTunDevices(NetworkSnapshot.DecodePnpUtilOutput(cp1251Bytes));
+        var from866 = NetworkSnapshot.ParsePnpTunDevices(NetworkSnapshot.DecodePnpUtilOutput(cp866Bytes));
+
+        Assert.Equal(2, from1251.Count);
+        Assert.Contains(from1251, l => l.Contains("sing-tun Tunnel") && l.Contains("Запущено"));
+        Assert.Contains(from1251, l => l.Contains("Wintun Userspace Tunnel") && l.Contains("Отключено"));
+        Assert.Equal(from1251, from866);
+    }
+
+    [Fact]
+    public void IsBuiltInWfpProvider_filters_russian_microsoft_corporation_and_keeps_third_party()
+    {
+        Assert.True(NetworkSnapshot.IsBuiltInWfpProvider("Корпорация Майкрософт", null));
+        Assert.True(NetworkSnapshot.IsBuiltInWfpProvider("Корпорация Майкрософт (IKEEXT)", "IKEEXT"));
+        Assert.False(NetworkSnapshot.IsBuiltInWfpProvider("WinDivert", null));
+        Assert.False(NetworkSnapshot.IsBuiltInWfpProvider("Kaspersky Endpoint", "AVP"));
+    }
+
+    [Theory]
+    [InlineData(0, "0 МБ")]
+    [InlineData(512 * 1024, "<1 МБ")]
+    [InlineData(1012 * 1024, "<1 МБ")]
+    [InlineData(1024 * 1024, "1 МБ")]
+    [InlineData(55L * 1024 * 1024, "55 МБ")]
+    public void FormatProcessMemory_shows_less_than_1mb_for_lightweight_processes(long bytes, string expected) =>
+        Assert.Equal(expected, SupportReport.FormatProcessMemory(bytes));
+
     private static HttpResponseMessage JsonResponse(string json) => new(System.Net.HttpStatusCode.OK)
     {
         Content = new StringContent(json, System.Text.Encoding.UTF8, "application/dns-json"),

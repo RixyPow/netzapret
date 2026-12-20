@@ -2,6 +2,7 @@ using System.IO;
 using System.Windows;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
+using System.Windows.Threading;
 using NetZapret.Core;
 using NetZapret.Core.Themes;
 
@@ -56,6 +57,13 @@ public static class Themes
     /// </summary>
     public static bool WideHome { get; internal set; }
 
+    private static int _applyGeneration;
+    private static (string WantedId, Theme Theme, Appearance Look, int Generation)? _pendingBackdrop;
+    private static bool _backdropLoading;
+
+    /// <summary>Есть ли отложенная загрузка фона/стекла темы после быстрого старта.</summary>
+    internal static bool HasPendingBackdrop => _pendingBackdrop is not null;
+
     /// <summary>
     /// Применяет тему по имени папки; при отказе — встроенную из XAML.
     /// </summary>
@@ -69,6 +77,10 @@ public static class Themes
     /// </remarks>
     public static void ApplyBuiltIn()
     {
+        _applyGeneration++;
+        _pendingBackdrop = null;
+        _backdropLoading = false;
+
         var builtIn = new ResourceDictionary { Source = new Uri(DarkPath, UriKind.Absolute) };
         builtIn["UiScaleTransform"] = Scale(1);
 
@@ -80,8 +92,174 @@ public static class Themes
         Changed?.Invoke();
     }
 
+    /// <summary>
+    /// Быстрое применение темы в <c>App.OnStartup</c>: сразу ставит палитру, шрифты,
+    /// цвета эмблемы трея и масштаб, но не декодирует файл обоев (и не запускает размытие стекла)
+    /// синхронно на UI-потоке (личный отчёт 20.12: 5,8 с / 4,06 с CPU в <c>Themes.Load</c> при входе в систему).
+    /// Полный фон подгружается через <see cref="EnsurePendingBackdropLoadedAsync"/> при показе окна.
+    /// </summary>
+    internal static ThemeApplied ApplyForStartup(string? id, AppSettings? settings = null)
+    {
+        var wanted = string.IsNullOrWhiteSpace(id) ? DefaultId : id.Trim();
+        var look = Appearance.From(settings ?? AppSettings.Load(AppSettings.DefaultPath));
+
+        ThemeLoad load;
+
+        try
+        {
+            load = ThemeLoader.Load(wanted);
+        }
+        catch (Exception ex)
+        {
+            load = new ThemeLoad(wanted, string.Empty, null, [ex.GetBaseException().Message]);
+        }
+
+        if (load.Theme is not { } theme || load.Problems.Count > 0 || theme.Background is null || !look.Background)
+            return Apply(id, settings);
+
+        int gen = ++_applyGeneration;
+        _pendingBackdrop = null;
+        _backdropLoading = false;
+
+        var problems = new List<string>();
+
+        try
+        {
+            var dictionary = Build(theme, problems, look, skipBackdrop: true);
+
+            if (problems.Count == 0)
+            {
+                Swap(dictionary, notify: false);
+                Glass.Set(null, System.Windows.Media.Stretch.UniformToFill);
+                BackdropVideo.Take(dictionary);
+                Current = wanted;
+                WideHome = theme.HomeWide;
+                _pendingBackdrop = (wanted, theme, look, gen);
+                Changed?.Invoke();
+                return new ThemeApplied(wanted, true, []);
+            }
+
+            BackdropVideo.Discard(dictionary);
+        }
+        catch (Exception ex)
+        {
+            problems.Add("не собралась: " + ex.GetBaseException().Message);
+        }
+
+        return ApplyFallback(wanted, theme, look, problems);
+    }
+
+    /// <summary>
+    /// Завершает отложенную после <see cref="ApplyForStartup"/> загрузку фона темы:
+    /// декодирует картинку на фоновом потоке (без фриза UI) и применяет полный словарь с фоном и стеклом.
+    /// </summary>
+    internal static async Task EnsurePendingBackdropLoadedAsync(Dispatcher dispatcher)
+    {
+        if (_pendingBackdrop is not { } pending || _backdropLoading)
+            return;
+
+        if (pending.Generation != _applyGeneration)
+        {
+            _pendingBackdrop = null;
+            return;
+        }
+
+        _backdropLoading = true;
+        BitmapImage? preloaded = null;
+        Exception? preloadError = null;
+
+        try
+        {
+            if (pending.Theme.Background is { IsVideo: false } bg)
+            {
+                (preloaded, preloadError) = await Task.Run(() => TryPreloadBitmap(bg.Image, decodeWidth: 2560))
+                    .ConfigureAwait(false);
+            }
+
+            if (dispatcher.HasShutdownStarted || dispatcher.HasShutdownFinished || pending.Generation != _applyGeneration)
+                return;
+
+            await dispatcher.InvokeAsync(
+                () => CompletePendingBackdrop(pending, preloaded, preloadError),
+                DispatcherPriority.Background);
+        }
+        catch (TaskCanceledException)
+        {
+        }
+        catch (OperationCanceledException)
+        {
+        }
+        catch (Exception)
+        {
+            // Ошибка фонового прогрева не должна валить приложение.
+            if (pending.Generation == _applyGeneration)
+                _backdropLoading = false;
+        }
+    }
+
+    private static (BitmapImage? Image, Exception? Error) TryPreloadBitmap(string path, int decodeWidth)
+    {
+        try
+        {
+            return (Load(path, decodeWidth), null);
+        }
+        catch (Exception ex)
+        {
+            return (null, ex);
+        }
+    }
+
+    private static void CompletePendingBackdrop(
+        (string WantedId, Theme Theme, Appearance Look, int Generation) pending,
+        BitmapImage? preloaded,
+        Exception? preloadError)
+    {
+        if (App.Exiting || pending.Generation != _applyGeneration)
+            return;
+
+        _pendingBackdrop = null;
+        _backdropLoading = false;
+
+        var problems = new List<string>();
+
+        if (preloadError is not null)
+        {
+            problems.Add("не собралась: " + preloadError.GetBaseException().Message);
+            ApplyFallback(pending.WantedId, pending.Theme, pending.Look, problems);
+            return;
+        }
+
+        try
+        {
+            var dictionary = Build(pending.Theme, problems, pending.Look, skipBackdrop: false, preloadedImage: preloaded);
+
+            if (problems.Count == 0)
+            {
+                Swap(dictionary, notify: false);
+                Glass.Set(dictionary["GlassImage"] as ImageSource, System.Windows.Media.Stretch.UniformToFill);
+                BackdropVideo.Take(dictionary);
+                Current = pending.WantedId;
+                WideHome = pending.Theme.HomeWide;
+                Changed?.Invoke();
+                return;
+            }
+
+            BackdropVideo.Discard(dictionary);
+        }
+        catch (Exception ex)
+        {
+            problems.Add("не собралась: " + ex.GetBaseException().Message);
+        }
+
+        ApplyFallback(pending.WantedId, pending.Theme, pending.Look, problems);
+    }
+
     public static ThemeApplied Apply(string? id, AppSettings? settings = null)
     {
+        _applyGeneration++;
+        _pendingBackdrop = null;
+        _backdropLoading = false;
+
         var wanted = string.IsNullOrWhiteSpace(id) ? DefaultId : id.Trim();
         var look = Appearance.From(settings ?? AppSettings.Load(AppSettings.DefaultPath));
 
@@ -126,9 +304,14 @@ public static class Themes
         if (problems.Count == 0)
             problems.Add("темы нет в папке themes");
 
+        return ApplyFallback(wanted, load.Theme, look, problems);
+    }
+
+    private static ThemeApplied ApplyFallback(string wanted, Theme? theme, Appearance look, List<string> problems)
+    {
         // Тема не применилась — остаётся встроенная, ближайшая по смыслу:
         // светлая, если просили её или подложка темы светлая, иначе тёмная.
-        var fallback = wanted == "light" || load.Theme?.Colors[ThemeSlots.Backdrop].Luminance > 0.5
+        var fallback = wanted == "light" || theme?.Colors[ThemeSlots.Backdrop].Luminance > 0.5
             ? LightPath
             : DarkPath;
 
@@ -194,6 +377,9 @@ public static class Themes
 
             if (problems.Count == 0)
             {
+                _applyGeneration++;
+                _pendingBackdrop = null;
+                _backdropLoading = false;
                 Swap(dictionary, notify: false);
                 Glass.Set(dictionary["GlassImage"] as ImageSource, System.Windows.Media.Stretch.UniformToFill);
                 BackdropVideo.Take(dictionary);
@@ -213,7 +399,12 @@ public static class Themes
     }
 
     /// <summary>Словарь с теми же ключами, что в Palette.xaml.</summary>
-    internal static ResourceDictionary Build(Theme theme, List<string> problems, Appearance? appearance = null)
+    internal static ResourceDictionary Build(
+        Theme theme,
+        List<string> problems,
+        Appearance? appearance = null,
+        bool skipBackdrop = false,
+        BitmapSource? preloadedImage = null)
     {
         var look = appearance ?? Appearance.Default;
         var dictionary = new ResourceDictionary();
@@ -272,7 +463,7 @@ public static class Themes
 
         dictionary["GlassImage"] = null;
 
-        if (theme.Background is { } background && look.Background)
+        if (!skipBackdrop && theme.Background is { } background && look.Background)
         {
             try
             {
@@ -283,7 +474,7 @@ public static class Themes
                 // Живой фон (07.10) картинки не имеет: он играет кистью, и стекла
                 // под ним нет — карточки полупрозрачные прямо поверх (владелец:
                 // «стекло не надо, пусть только прозрачность будет»).
-                BitmapSource? image = background.IsVideo ? null : Load(background.Image, decodeWidth: 2560);
+                BitmapSource? image = background.IsVideo ? null : (preloadedImage ?? Load(background.Image, decodeWidth: 2560));
 
                 // Контраст на картинке: заголовки и меню стоят прямо на ней.
                 // Меряется по уменьшенной копии — нужны края яркости, а не детали.

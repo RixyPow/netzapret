@@ -372,9 +372,6 @@ public static class NetworkSnapshot
         {
             try
             {
-                Encoding.RegisterProvider(CodePagesEncodingProvider.Instance);
-                var oem = Encoding.GetEncoding(CultureInfo.CurrentCulture.TextInfo.OEMCodePage);
-
                 var psi = new ProcessStartInfo
                 {
                     FileName = Path.Combine(Environment.SystemDirectory, "pnputil.exe"),
@@ -382,8 +379,6 @@ public static class NetworkSnapshot
                     CreateNoWindow = true,
                     RedirectStandardOutput = true,
                     RedirectStandardError = true,
-                    StandardOutputEncoding = oem,
-                    StandardErrorEncoding = oem,
                 };
                 psi.ArgumentList.Add("/enum-devices");
                 psi.ArgumentList.Add("/class");
@@ -392,13 +387,18 @@ public static class NetworkSnapshot
                 using var proc = Process.Start(psi);
                 if (proc is not null)
                 {
-                    var outTask = proc.StandardOutput.ReadToEndAsync();
+                    // Читаем сырые байты stdout: без консоли (CreateNoWindow из GUI) pnputil.exe
+                    // на русской Windows пишет в ANSI (CP1251), а при запуске из консоли — в OEM (CP866).
+                    // Жёсткий OEMCodePage превращал «Описание устройства:» в кракозябры и обнулял список (20.12).
+                    using var stdoutBytes = new MemoryStream();
+                    var outTask = proc.StandardOutput.BaseStream.CopyToAsync(stdoutBytes);
                     var errTask = proc.StandardError.ReadToEndAsync();
 
                     if (proc.WaitForExit(3000))
                     {
-                        var output = outTask.GetAwaiter().GetResult();
+                        outTask.GetAwaiter().GetResult();
                         _ = errTask.GetAwaiter().GetResult();
+                        var output = DecodePnpUtilOutput(stdoutBytes.ToArray());
                         var pnp = ParsePnpTunDevices(output);
                         if (pnp.Count == 0)
                             lines.Add("PnP-устройства Wintun/sing-tun: не найдены");
@@ -419,6 +419,76 @@ public static class NetworkSnapshot
         }
 
         return lines.Count == 0 ? ["не прочиталось"] : lines;
+    }
+
+    private static readonly string[] PnpUtilMarkers =
+    [
+        "Instance ID:",
+        "Device Description:",
+        "Status:",
+        "Microsoft PnP Utility",
+        "ИД экземпляра:",
+        "Описание устройства:",
+        "Состояние:",
+        "Служебная программа PnP",
+    ];
+
+    /// <summary>
+    /// Декодирует сырой stdout <c>pnputil.exe</c>: автоматически различает ANSI (CP1251 при запуске
+    /// из GUI без консоли), OEM (CP866 в консоли), UTF-8 и UTF-16 LE по известным меткам полей.
+    /// </summary>
+    internal static string DecodePnpUtilOutput(byte[] bytes)
+    {
+        if (bytes.Length == 0)
+            return string.Empty;
+
+        if (bytes.Length >= 3 && bytes[0] == 0xEF && bytes[1] == 0xBB && bytes[2] == 0xBF)
+            return Encoding.UTF8.GetString(bytes, 3, bytes.Length - 3);
+
+        if (bytes.Length >= 2 && bytes[0] == 0xFF && bytes[1] == 0xFE)
+            return Encoding.Unicode.GetString(bytes, 2, bytes.Length - 2);
+
+        Encoding.RegisterProvider(CodePagesEncodingProvider.Instance);
+        var seenPages = new HashSet<int>();
+        var candidates = new List<Encoding>(5);
+
+        void AddCodePage(int page)
+        {
+            if (page <= 0 || !seenPages.Add(page))
+                return;
+
+            try { candidates.Add(Encoding.GetEncoding(page)); } catch (Exception) { }
+        }
+
+        AddCodePage(CultureInfo.CurrentCulture.TextInfo.ANSICodePage);
+        AddCodePage(CultureInfo.CurrentCulture.TextInfo.OEMCodePage);
+        AddCodePage(1251);
+        AddCodePage(866);
+        if (seenPages.Add(Encoding.UTF8.CodePage))
+            candidates.Add(Encoding.UTF8);
+
+        string? bestText = null;
+        int bestScore = -1;
+
+        foreach (var encoding in candidates)
+        {
+            var decoded = encoding.GetString(bytes);
+            int score = 0;
+
+            foreach (var marker in PnpUtilMarkers)
+            {
+                if (decoded.Contains(marker, StringComparison.OrdinalIgnoreCase))
+                    score++;
+            }
+
+            if (score > bestScore)
+            {
+                bestScore = score;
+                bestText = decoded;
+            }
+        }
+
+        return bestText ?? Encoding.UTF8.GetString(bytes);
     }
 
     /// <summary>
@@ -1378,6 +1448,7 @@ public static class NetworkSnapshot
             || name.StartsWith("HNS", StringComparison.OrdinalIgnoreCase)
             || name.StartsWith("Встроенн", StringComparison.OrdinalIgnoreCase)
             || name.StartsWith("Брандмауэр Windows", StringComparison.OrdinalIgnoreCase)
+            || name.StartsWith("Корпорация Майкрософт", StringComparison.OrdinalIgnoreCase)
             || name.Equals("BFE", StringComparison.OrdinalIgnoreCase)
             || name.Equals("mpssvc", StringComparison.OrdinalIgnoreCase))
         {

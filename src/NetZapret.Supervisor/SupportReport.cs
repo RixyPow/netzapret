@@ -766,8 +766,7 @@ public static class SupportReport
             try
             {
                 using var proc = Process.GetProcessById(pid.Value);
-                long mb = proc.WorkingSet64 / (1024 * 1024);
-                items.Add($"{label} {mb} МБ");
+                items.Add($"{label} {FormatProcessMemory(proc.WorkingSet64)}");
             }
             catch (Exception)
             {
@@ -780,6 +779,20 @@ public static class SupportReport
         AddProc("окно/CLI", Environment.ProcessId);
 
         return string.Join(", ", items);
+    }
+
+    /// <summary>Форматирует рабочий набор процесса: для живых процессов меньше 1 МБ пишет «&lt;1 МБ» вместо «0 МБ».</summary>
+    internal static string FormatProcessMemory(long workingSetBytes)
+    {
+        if (workingSetBytes <= 0)
+            return "0 МБ";
+
+        const long oneMb = 1024 * 1024;
+        if (workingSetBytes < oneMb)
+            return "<1 МБ";
+
+        long mb = (workingSetBytes + oneMb / 2) / oneMb;
+        return $"{mb} МБ";
     }
 
     /// <summary>Краткая выжимка из <c>runtime/winws2-optimizer.txt</c> для <c>summary.txt</c>.</summary>

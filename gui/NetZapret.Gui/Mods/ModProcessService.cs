@@ -52,6 +52,9 @@ internal sealed class ModProcessService : SupervisedService
     /// <summary>Запускать эту службу до <c>sing-box</c> (для локальных транспортных прокси модов).</summary>
     public bool StartBeforeEngines => _spec.StartBeforeEngines;
 
+    /// <summary>Локальный TCP-порт готовности службы, если задан модом.</summary>
+    public int? ReadyTcpPort => _spec.ReadyTcpPort;
+
     /// <summary>Разрешать процессу прямой выход через фильтры WFP при включённом Kill Switch.</summary>
     public bool AllowThroughKillSwitch => _spec.AllowThroughKillSwitch;
 

@@ -1,5 +1,7 @@
 using System.Diagnostics;
 using System.IO;
+using System.Net;
+using System.Text.Json;
 using NetZapret.Core;
 using NetZapret.Proxy;
 using NetZapret.Subscriptions;
@@ -440,13 +442,19 @@ internal static class SupervisorHost
             AddWinws(options, services, modHost, startupSettings);
 
             // Внешние службы от включённых модов (ISupervisorMod + mods-services.json):
-            // транспортные прокси (StartBeforeEngines) поднимаются ДО sing-box.
+            // транспортные прокси (StartBeforeEngines или локальный порт, на который ссылается
+            // singbox.json в outbounds / dns.servers) поднимаются ДО sing-box и гасятся ПОСЛЕ него.
             var modServices = modHost.CreateServices(options.NoMods);
+            var singBoxLoopbackPorts = !options.NoProxy && modServices.Count > 0
+                ? ReadSingBoxLoopbackPorts(options.ProxyConfig)
+                : [];
 
             if (modServices.Count > 0)
             {
                 var summary = string.Join(", ", modServices.Select(s =>
-                    s is Mods.ModProcessService { StartBeforeEngines: true } ? $"{s.Name} (до sing-box)" : s.Name));
+                    s is Mods.ModProcessService modSvc && ShouldStartBeforeSingBox(modSvc, singBoxLoopbackPorts)
+                        ? $"{s.Name} (до sing-box)"
+                        : s.Name));
                 Console.WriteLine($"Службы модов: {summary}.");
             }
 
@@ -457,7 +465,7 @@ internal static class SupervisorHost
 
             foreach (var svc in modServices)
             {
-                if (svc is Mods.ModProcessService { StartBeforeEngines: true })
+                if (svc is Mods.ModProcessService modSvc && ShouldStartBeforeSingBox(modSvc, singBoxLoopbackPorts))
                     services.Add(svc);
             }
 
@@ -472,7 +480,7 @@ internal static class SupervisorHost
 
             foreach (var svc in modServices)
             {
-                if (svc is not Mods.ModProcessService { StartBeforeEngines: true })
+                if (svc is not Mods.ModProcessService modSvc || !ShouldStartBeforeSingBox(modSvc, singBoxLoopbackPorts))
                     services.Add(svc);
             }
 
@@ -638,6 +646,100 @@ internal static class SupervisorHost
 
         return null;
     }
+
+    /// <summary>
+    /// Нужно ли запускать службу мода до <c>sing-box</c> (и останавливать после него):
+    /// либо мод сам запросил <see cref="Mods.ModProcessService.StartBeforeEngines"/>,
+    /// либо <c>singbox.json</c> ходит на её локальный <see cref="Mods.ModProcessService.ReadyTcpPort"/>
+    /// (например, SOCKS5-выход мода Molt на <c>127.0.0.1:10818</c> — разбор личного отчёта 20.12).
+    /// </summary>
+    internal static bool ShouldStartBeforeSingBox(Mods.ModProcessService svc, IReadOnlySet<int> singBoxLoopbackPorts) =>
+        svc.StartBeforeEngines
+        || (svc.ReadyTcpPort is { } port and > 0 and <= 65535 && singBoxLoopbackPorts.Contains(port));
+
+    private static HashSet<int> ReadSingBoxLoopbackPorts(string? configPath)
+    {
+        if (string.IsNullOrWhiteSpace(configPath) || !File.Exists(configPath))
+            return [];
+
+        try
+        {
+            return ReadSingBoxLoopbackPortsFromJson(File.ReadAllText(configPath));
+        }
+        catch (Exception)
+        {
+            return [];
+        }
+    }
+
+    /// <summary>
+    /// Извлекает локальные порты петли (<c>127.0.0.1</c> / <c>localhost</c> / <c>::1</c>),
+    /// на которые ссылаются <c>outbounds</c> и <c>dns.servers</c> в конфиге <c>sing-box</c>.
+    /// </summary>
+    internal static HashSet<int> ReadSingBoxLoopbackPortsFromJson(string json)
+    {
+        var ports = new HashSet<int>();
+        if (string.IsNullOrWhiteSpace(json))
+            return ports;
+
+        try
+        {
+            using var doc = JsonDocument.Parse(json);
+            var root = doc.RootElement;
+
+            if (root.TryGetProperty("outbounds", out var outbounds) && outbounds.ValueKind == JsonValueKind.Array)
+            {
+                foreach (var entry in outbounds.EnumerateArray())
+                    CollectLoopbackPort(entry, ports);
+            }
+
+            if (root.TryGetProperty("dns", out var dns)
+                && dns.ValueKind == JsonValueKind.Object
+                && dns.TryGetProperty("servers", out var servers)
+                && servers.ValueKind == JsonValueKind.Array)
+            {
+                foreach (var entry in servers.EnumerateArray())
+                    CollectLoopbackPort(entry, ports);
+            }
+        }
+        catch (Exception)
+        {
+        }
+
+        return ports;
+    }
+
+    private static void CollectLoopbackPort(JsonElement entry, HashSet<int> ports)
+    {
+        if (entry.ValueKind != JsonValueKind.Object)
+            return;
+
+        if (entry.TryGetProperty("server", out var serverProp)
+            && serverProp.ValueKind == JsonValueKind.String
+            && IsLoopbackHost(serverProp.GetString())
+            && entry.TryGetProperty("server_port", out var portProp)
+            && portProp.ValueKind == JsonValueKind.Number
+            && portProp.TryGetInt32(out int port)
+            && port is > 0 and <= 65535)
+        {
+            ports.Add(port);
+        }
+
+        if (entry.TryGetProperty("address", out var addrProp)
+            && addrProp.ValueKind == JsonValueKind.String
+            && addrProp.GetString() is { Length: > 0 } address
+            && Uri.TryCreate(address.Contains("://", StringComparison.Ordinal) ? address : "tcp://" + address, UriKind.Absolute, out var uri)
+            && IsLoopbackHost(uri.Host)
+            && uri.Port is > 0 and <= 65535)
+        {
+            ports.Add(uri.Port);
+        }
+    }
+
+    private static bool IsLoopbackHost(string? host) =>
+        !string.IsNullOrWhiteSpace(host)
+        && (host.Equals("localhost", StringComparison.OrdinalIgnoreCase)
+            || (IPAddress.TryParse(host, out var ip) && IPAddress.IsLoopback(ip)));
 
     /// <summary>
     /// Жив ли супервизор — по файлу состояния, по замку и по запущенному окном процессу.

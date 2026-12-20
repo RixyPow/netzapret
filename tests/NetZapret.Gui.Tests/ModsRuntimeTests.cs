@@ -871,8 +871,47 @@ public sealed class ModsRuntimeTests
 
             Assert.True(svc.StartBeforeEngines);
             Assert.True(svc.AllowThroughKillSwitch);
+            Assert.Equal(10818, svc.ReadyTcpPort);
             Assert.Equal(Path.GetFullPath(fakeExe), svc.ExecutableFullPath);
             Assert.Null(svc.ValidatePrerequisites());
+
+            // Даже если мод забыл выставить StartBeforeEngines = true, ссылка на его локальный
+            // порт в outbounds / dns.servers конфига sing-box всё равно поднимает службу до sing-box (20.12).
+            const string singBoxJson = """
+                {
+                  "outbounds": [
+                    { "type": "socks", "tag": "mod-exit", "server": "127.0.0.1", "server_port": 10818 },
+                    { "type": "vless", "tag": "remote", "server": "203.0.113.1", "server_port": 443 }
+                  ],
+                  "dns": {
+                    "servers": [
+                      { "type": "udp", "tag": "mod-dns", "server": "127.0.0.1", "server_port": 53531 }
+                    ]
+                  }
+                }
+                """;
+            var loopbackPorts = SupervisorHost.ReadSingBoxLoopbackPortsFromJson(singBoxJson);
+            Assert.Contains(10818, loopbackPorts);
+            Assert.Contains(53531, loopbackPorts);
+            Assert.DoesNotContain(443, loopbackPorts);
+
+            var implicitTransport = new ModProcessService("molt", temp, new ModProcessServiceSpec
+            {
+                Name = "client",
+                ExecutablePath = "client.exe",
+                StartBeforeEngines = false,
+                ReadyTcpPort = 10818,
+            });
+            var unrelatedAux = new ModProcessService("aux", temp, new ModProcessServiceSpec
+            {
+                Name = "helper",
+                ExecutablePath = "client.exe",
+                StartBeforeEngines = false,
+                ReadyTcpPort = 21099,
+            });
+
+            Assert.True(SupervisorHost.ShouldStartBeforeSingBox(implicitTransport, loopbackPorts));
+            Assert.False(SupervisorHost.ShouldStartBeforeSingBox(unrelatedAux, loopbackPorts));
 
             Sta.Run(() =>
             {

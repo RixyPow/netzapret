@@ -325,7 +325,9 @@ public partial class App : Application
         // автозапуске (--tray) её не ставил никто: окно, открытое из трея,
         // выходило в палитре по умолчанию, какую бы тему человек ни выбрал.
         // Найдено 24.09, когда меню трея стало брать цвета темы.
-        Themes.Apply(readableStartupSettings?.Theme, readableStartupSettings);
+        // Картинка/размытие фона откладываются, чтобы не фризить старт и --tray
+        // синхронным декодированием обоев на UI-потоке (личный отчёт 20.12: 5,8 с).
+        Themes.ApplyForStartup(readableStartupSettings?.Theme, readableStartupSettings);
 
         _tray = new TrayIcon();
 
@@ -379,6 +381,10 @@ public partial class App : Application
                 StartBackgroundServices(readableStartupSettings, isTray: false));
         };
         main.ContentRendered += onRendered;
+
+        // Декодируем обои темы в фоне параллельно с показом окна, чтобы первый кадр
+        // не ждал BitmapImage.FinalizeCreation на UI-потоке.
+        _ = Themes.EnsurePendingBackdropLoadedAsync(Dispatcher);
 
         main.Show();
 

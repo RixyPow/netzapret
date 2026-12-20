@@ -400,9 +400,11 @@ public partial class StatusView : UserControl, IConfigRefreshable
             UpdateNotice.Changed -= OnUpdateChanged;
             UpdateRun.StateChanged -= OnUpdateChanged;
             ModRuntime.Current.Changed -= OnModsChanged;
+            Themes.Changed -= OnThemeChanged;
             UpdateNotice.Changed += OnUpdateChanged;
             UpdateRun.StateChanged += OnUpdateChanged;
             ModRuntime.Current.Changed += OnModsChanged;
+            Themes.Changed += OnThemeChanged;
             ShowUpdate(settings);
             ShowModHomeActions();
             PlaceArt();
@@ -413,6 +415,7 @@ public partial class StatusView : UserControl, IConfigRefreshable
             UpdateNotice.Changed -= OnUpdateChanged;
             UpdateRun.StateChanged -= OnUpdateChanged;
             ModRuntime.Current.Changed -= OnModsChanged;
+            Themes.Changed -= OnThemeChanged;
 
             // Живой видеофон держит Visual/DrawingBrush через общее событие
             // MediaPlayer: отцепляем кисть при уходе со вкладки, чтобы скрытая
@@ -423,6 +426,16 @@ public partial class StatusView : UserControl, IConfigRefreshable
             ArtGround.Fill = null;
             ArtShade.Fill = null;
         };
+    }
+
+    private void OnThemeChanged()
+    {
+        if (!Dispatcher.CheckAccess() || !IsLoaded)
+            return;
+
+        _artApplied = null;
+        ShowWidth(AppSettings.Load(AppSettings.DefaultPath));
+        PlaceArt();
     }
 
     private void OnModsChanged() => Dispatcher.InvokeAsync(() =>

@@ -417,4 +417,94 @@ public sealed class ThemesTests
             }
         });
     }
+
+    /// <summary>
+    /// Личный отчёт 20.12: быстрый старт темы пропускает синхронное декодирование обоев
+    /// (палитра готова сразу), а затем фоновый прогрев подкладывает картинку и стекло.
+    /// </summary>
+    [Fact]
+    public void ApplyForStartup_defers_picture_backdrop_and_loads_it_asynchronously()
+    {
+        if (Themes() is not { } repo)
+            return;
+
+        var root = Path.Combine(Path.GetTempPath(), $"netzapret-startup-theme-{Guid.NewGuid():N}");
+
+        try
+        {
+            Directory.CreateDirectory(Path.Combine(root, "dark"));
+            File.Copy(Path.Combine(repo, "dark", "theme.json"), Path.Combine(root, "dark", "theme.json"));
+            Directory.CreateDirectory(Path.Combine(root, "pic"));
+            File.WriteAllText(Path.Combine(root, "pic", "theme.json"), """
+                { "base": "dark",
+                  "background": { "image": "bg.png", "dim": 0.9, "blur": 8 } }
+                """);
+
+            Sta.Run(() =>
+            {
+                // Сохраняем тёмную 32×32 PNG-картинку как фон темы.
+                var pixels = new byte[32 * 32 * 4];
+                for (int i = 0; i < pixels.Length; i += 4)
+                {
+                    pixels[i] = 20;
+                    pixels[i + 1] = 20;
+                    pixels[i + 2] = 25;
+                    pixels[i + 3] = 255;
+                }
+                var bmp = BitmapSource.Create(32, 32, 96, 96, PixelFormats.Bgra32, null, pixels, 32 * 4);
+                var enc = new PngBitmapEncoder();
+                enc.Frames.Add(BitmapFrame.Create(bmp));
+                using (var fs = File.Create(Path.Combine(root, "pic", "bg.png")))
+                    enc.Save(fs);
+
+                var theme = ThemeLoader.Load("pic", root).Theme!;
+                var fastProblems = new List<string>();
+                var fastDict = NetZapret.Gui.Themes.Build(theme, fastProblems, new Appearance(true, true, 0), skipBackdrop: true);
+
+                Assert.Empty(fastProblems);
+                Assert.Null(fastDict["GlassImage"]);
+                Assert.IsType<SolidColorBrush>(fastDict["BackdropImage"]);
+
+                var preloaded = NetZapret.Gui.Themes.Load(theme.Background!.Image, decodeWidth: 2560);
+                Assert.True(preloaded.IsFrozen);
+
+                var fullProblems = new List<string>();
+                var fullDict = NetZapret.Gui.Themes.Build(theme, fullProblems, new Appearance(true, true, 0), skipBackdrop: false, preloadedImage: preloaded);
+
+                Assert.Empty(fullProblems);
+                Assert.IsType<ImageBrush>(fullDict["BackdropImage"]);
+                Assert.NotNull(fullDict["GlassImage"]);
+            });
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void SectionRow_ReportText_does_not_duplicate_title_when_report_starts_with_it()
+    {
+        Sta.Run(() =>
+        {
+            var brush = Brushes.White;
+            var exact = new NetZapret.Gui.Views.SectionRow("Telegram: прямой WS отвечает", "строка 1", brush)
+            {
+                Report = "Telegram: прямой WS отвечает\nлокальный порт (1443): отвечает",
+            };
+            Assert.Equal("Telegram: прямой WS отвечает\nлокальный порт (1443): отвечает", exact.ReportText);
+
+            var singleLine = new NetZapret.Gui.Views.SectionRow("Без изменений.", "", brush)
+            {
+                Report = "Без изменений.",
+            };
+            Assert.Equal("Без изменений.", singleLine.ReportText);
+
+            var separate = new NetZapret.Gui.Views.SectionRow("Заголовок", "", brush)
+            {
+                Report = "Детали отдельно",
+            };
+            Assert.Equal("Заголовок\nДетали отдельно", separate.ReportText);
+        });
+    }
 }
