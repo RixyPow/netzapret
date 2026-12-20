@@ -15,6 +15,7 @@
 - **Секреты не попадают в мод:** ссылки подписок, ключи VPN (`vless://`, пароли, UUID), секрет Clash API и прокси Telegram фильтруются хостом до `ModApi`.
 - Три независимых тумблера прав на вкладке **«MCP (ИИ)»**: чтение и диагностика / тесты сети и A/B/A / управление и правки.
 - **Защита автоотката:** при рискованных правках и перезапуске движков взводится таймер (по умолчанию 90 с) — если агент потеряет сеть и не подтвердит изменения, NetZapret сам вернёт прежние настройки.
+- **Отладочные трассы (выключены по умолчанию):** на вкладке «MCP (ИИ)» можно включить запись сессий и вызовов инструментов в `mods\mcp\data\traces\raw\*.jsonl` (с автовырезанием секретов/токенов/пути профиля, усечением больших ответов до 8 КБ и ротацией до 25 файлов по 2 МБ; в `netzapret-report-*.zip` не включается).
 
 ## Сборка `.nzmod`
 
@@ -23,4 +24,4 @@ dotnet build examples\mcp-mod\NetZapret.McpMod.csproj -c Release
 dotnet build examples\mcp-mod\bridge\NetZapret.McpBridge.csproj -c Release
 ```
 
-Сложите `mod.json`, `NetZapret.McpMod.dll`, `NetZapret.McpMod.deps.json` и `NetZapret.McpBridge.exe` (с его `.dll`/`.runtimeconfig.json`) в архив `mcp-1.2.0.nzmod` (или папку `mods\mcp\`). `NetZapret.ModApi.dll` в архив класть нельзя — её предоставляет сам `NetZapret.exe`.
+Сложите `mod.json`, `NetZapret.McpMod.dll`, `NetZapret.McpMod.deps.json` и `NetZapret.McpBridge.exe` (с его `.dll`/`.runtimeconfig.json`) в архив `mcp-1.3.0.nzmod` (или папку `mods\mcp\`). `NetZapret.ModApi.dll` в архив класть нельзя — её предоставляет сам `NetZapret.exe`.

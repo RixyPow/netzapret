@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.IO;
 using System.Text.Encodings.Web;
 using System.Text.Json;
@@ -19,6 +20,7 @@ public sealed class McpModEntry : IMod
     private IModContext? _context;
     private IModAutomation? _api;
     private McpSettings _settings = new();
+    private McpTraceRecorder? _traces;
     private McpProtocolHandler? _protocol;
     private McpHttpServer? _server;
 
@@ -36,7 +38,8 @@ public sealed class McpModEntry : IMod
 
         if (_api is not null)
         {
-            _protocol = new McpProtocolHandler(_api, () => _settings, context.HostVersion, RecordCall);
+            _traces = new McpTraceRecorder(context.Mod.DataDirectory, () => _settings, context.HostVersion, McpProtocolHandler.ModVersion, context.Log);
+            _protocol = new McpProtocolHandler(_api, () => _settings, context.HostVersion, RecordCall, _traces);
             _server = new McpHttpServer(_protocol, () => _settings, context.Log);
 
             if (_settings.Enabled)
@@ -269,7 +272,9 @@ public sealed class McpModEntry : IMod
         var pendingBtns = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 8, 0, 0) };
         pendingBtns.Children.Add(ModUi.PrimaryButton("Подтвердить изменения", () =>
         {
-            _api.ConfirmPendingChange();
+            var r = _api.ConfirmPendingChange();
+            if (r.Ok)
+                _traces?.RecordOutcome("confirm", "ui", r.Message);
             NotifyUi();
         }));
         var rollbackNowBtn = ModUi.DangerButton("Откатить сейчас", () =>
@@ -278,7 +283,9 @@ public sealed class McpModEntry : IMod
             {
                 try
                 {
-                    await _api.RollbackSnapshotAsync(null, restartEngines: true);
+                    var r = await _api.RollbackSnapshotAsync(null, restartEngines: true);
+                    if (r.Ok)
+                        _traces?.RecordOutcome("rollback", "ui", r.Message);
                 }
                 catch (Exception ex)
                 {
@@ -350,6 +357,8 @@ public sealed class McpModEntry : IMod
                 try
                 {
                     var r = await _api.RollbackSnapshotAsync(null, restartEngines: true);
+                    if (r.Ok)
+                        _traces?.RecordOutcome("rollback", "ui", r.Message);
                     _ = root.Dispatcher.BeginInvoke(() => copyStatus.Text = r.Message);
                 }
                 catch (Exception ex)
@@ -373,8 +382,34 @@ public sealed class McpModEntry : IMod
         connectCard.Margin = new Thickness(0, 0, 0, 14);
         root.Children.Add(connectCard);
 
-        // --- Журнал вызовов ИИ-агента ---
+        // --- Журнал вызовов ИИ-агента и опциональные отладочные трассы ---
         var logBody = new StackPanel();
+        var traceSwitch = ModUi.Switch(_settings.RecordTraces, on => SaveSettings(_settings with { RecordTraces = on }));
+        var traceRow = ModUi.Row(
+            "Записывать отладочные трассы (JSONL)",
+            traceSwitch,
+            "Выключено по умолчанию. Пишет сессии, вызовы инструментов и очищенные ответы (без ключей и подписок) в mods\\mcp\\data\\traces\\raw\\*.jsonl с ротацией до 25 файлов по 2 МБ.");
+        traceRow.Margin = new Thickness(0, 0, 0, 10);
+        logBody.Children.Add(traceRow);
+
+        var traceActions = new DockPanel { Margin = new Thickness(0, 0, 0, 14) };
+        var traceButtons = new StackPanel { Orientation = Orientation.Horizontal };
+        var openTracesBtn = ModUi.GhostButton("Папка трасс", () => OpenTracesFolder());
+        var clearTracesBtn = ModUi.GhostButton("Очистить трассы", () =>
+        {
+            _traces?.ClearAll();
+            NotifyUi();
+        });
+        clearTracesBtn.Margin = new Thickness(8, 0, 0, 0);
+        traceButtons.Children.Add(openTracesBtn);
+        traceButtons.Children.Add(clearTracesBtn);
+        DockPanel.SetDock(traceButtons, Dock.Right);
+        traceActions.Children.Add(traceButtons);
+        var traceStatsText = ModUi.Caption(string.Empty);
+        traceStatsText.VerticalAlignment = VerticalAlignment.Center;
+        traceActions.Children.Add(traceStatsText);
+        logBody.Children.Add(traceActions);
+
         var logHeader = new DockPanel { Margin = new Thickness(0, 0, 0, 8) };
         var clearLogBtn = ModUi.GhostButton("Очистить журнал", () =>
         {
@@ -405,8 +440,15 @@ public sealed class McpModEntry : IMod
             netSwitch.IsChecked = _settings.AllowNetworkTestsAndAba;
             ctrlSwitch.IsChecked = _settings.AllowControlAndEdits;
             guardSwitch.IsChecked = _settings.AutoRollbackGuard;
+            traceSwitch.IsChecked = _settings.RecordTraces;
             if (!portBox.IsKeyboardFocusWithin)
                 portBox.Text = _settings.Port.ToString();
+
+            var (traceFiles, traceBytes) = _traces?.GetStats() ?? (0, 0);
+            traceStatsText.Text = traceFiles == 0
+                ? (_settings.RecordTraces ? "Файлов трасс пока нет — запись начнётся с первого вызова." : "Запись трасс выключена.")
+                : $"Файлов трасс: {traceFiles} ({FormatSize(traceBytes)}).";
+            clearTracesBtn.IsEnabled = traceFiles > 0;
 
             bool running = _server?.IsRunning == true;
             statusBadgeHost.Content = running
@@ -531,6 +573,33 @@ public sealed class McpModEntry : IMod
         var settingsPath = McpSettings.SettingsPath(_context?.Mod.DataDirectory ?? ".");
         return $"codex mcp add netzapret -- \"{bridgePath}\" --settings \"{settingsPath}\"";
     }
+
+    private void OpenTracesFolder()
+    {
+        var dir = _traces?.RawDirectory;
+        if (string.IsNullOrWhiteSpace(dir))
+            return;
+
+        _ = Task.Run(() =>
+        {
+            try
+            {
+                Directory.CreateDirectory(dir);
+                Process.Start(new ProcessStartInfo("explorer.exe", $"\"{dir}\"") { UseShellExecute = true });
+            }
+            catch (Exception ex)
+            {
+                _context?.Log("не удалось открыть папку трасс: " + ex.GetBaseException().Message);
+            }
+        });
+    }
+
+    private static string FormatSize(long bytes) => bytes switch
+    {
+        < 1024 => $"{bytes} Б",
+        < 1024 * 1024 => $"{bytes / 1024.0:0.#} КБ",
+        _ => $"{bytes / (1024.0 * 1024.0):0.##} МБ",
+    };
 
     private static void CopyText(string text)
     {

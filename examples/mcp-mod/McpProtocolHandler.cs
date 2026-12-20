@@ -45,7 +45,7 @@ public sealed class McpProtocolHandler
     private static string ResolveModVersion()
     {
         var v = typeof(McpProtocolHandler).Assembly.GetName().Version;
-        return v is not null ? $"{v.Major}.{v.Minor}.{Math.Max(0, v.Build)}" : "1.2.6";
+        return v is not null ? $"{v.Major}.{v.Minor}.{Math.Max(0, v.Build)}" : "1.3.0";
     }
 
     private static readonly string AgentInstructions = $"""
@@ -71,25 +71,28 @@ public sealed class McpProtocolHandler
         8. Не дёргай check_server пачками по десятку серверов подряд, не меняй рабочие маршруты, не относящиеся к задаче, и пользуйся штатными инструментами для «Настроек туннеля» (manage_tunnel_settings), TG Proxy (get_tg_proxy_status / control_tg_proxy), своих DNS (manage_custom_dns), пакетов маршрутов (manage_route_bundles), обновлений (check_updates), локального архива (create_support_report) и модов (list_mods / set_mod_enabled / list_mod_actions / invoke_mod_action).
         9. Отправка отчёта разработчику (send_support_report): сначала собери факты (get_status, run_doctor, пробы проблемных хостов, get_logs при ошибках), затем самостоятельно составь структурированное техническое описание проблемы на русском языке в поле description (до 2000 символов: симптомы, режим/пресет, коды ошибок NZ-*, результаты замеров и что уже пробовали — строго без ссылок подписок, ключей VPN, паролей и токенов). Если пользователь уже прямо попросил отправить отчёт — отправляй сразу; иначе сначала покажи составленное описание и спроси подтверждение (и контакт, только если человек сам хочет получить ответ). Обязательно сообщи пользователю выданный ticketId.
         10. Split-DNS и точечный DNS по правилам: используй inspect_dns для разбора скомпилированной секции dns в singbox.json, авто-десинка прямого DoH (desync-doh.txt / winws2-args.txt) и статуса WFP Leak Guard; используй check_dns с testHosts, testActiveUpstreams и testLeakGuard для проверки реального разрешения доменов, FakeIP, живых DoH/DoT-апстримов и блокировки открытого UDP:53.
-            - Приоритет точечного DNS: если проблема касается отдельного сайта, сервиса, своего списка или программы — всегда сначала назначай точечный dns: (direct, tunnel, router, direct:<ip>, tunnel:<ip>, ИД профиля или "" / "default" для сброса) через set_user_rule, set_service_route, save_own_list, add_program_route или update_program_route. Глобальный DNS (update_settings: dnsMode, dnsServer, directDnsServer, tunnelDnsServer и др.) меняй только по прямому запросу пользователя или когда сломан сам глобальный DoH-резолвер.
+            - Приоритет точечного DNS: если проблема касается отдельного сайта, сервиса, своего списка или программы — всегда сначала назначай точечный dns: (direct, tunnel, router, direct:<ip>, tunnel:<ip>, ИД профиля или "" / "default" / "none" для сброса) через set_user_rule, set_service_route, save_own_list, add_program_route или update_program_route. Глобальный DNS (update_settings: dnsMode, dnsServer, directDnsServer, tunnelDnsServer и др.) меняй только по прямому запросу пользователя или когда сломан сам глобальный DoH-резолвер.
             - Если включён глобальный флаг ignoreRouteDns = true («DNS» → «Дополнительно» → «Игнорировать DNS в маршрутах»), НИКОГДА не выключай его самовольно через update_settings(ignoreRouteDns=false) без явного согласия пользователя — сообщи о флаге и спроси разрешение.
         """;
 
     private readonly IModAutomation _api;
     private readonly Func<McpSettings> _getSettings;
     private readonly Action<McpCallRecord>? _onCall;
+    private readonly McpTraceRecorder? _traces;
     private readonly string _hostVersion;
 
     public McpProtocolHandler(
         IModAutomation api,
         Func<McpSettings> getSettings,
         string hostVersion = "1.0",
-        Action<McpCallRecord>? onCall = null)
+        Action<McpCallRecord>? onCall = null,
+        McpTraceRecorder? traceRecorder = null)
     {
         _api = api;
         _getSettings = getSettings;
         _hostVersion = hostVersion;
         _onCall = onCall;
+        _traces = traceRecorder;
     }
 
     /// <summary>
@@ -152,7 +155,7 @@ public sealed class McpProtocolHandler
         {
             JsonNode? result = method switch
             {
-                "initialize" => HandleInitialize(),
+                "initialize" => HandleInitialize(paramsObj),
                 "ping" => new JsonObject(),
                 "tools/list" => HandleToolsList(),
                 "tools/call" => await HandleToolCallAsync(paramsObj, cancellationToken).ConfigureAwait(false),
@@ -205,23 +208,29 @@ public sealed class McpProtocolHandler
         }
     }
 
-    private JsonObject HandleInitialize() => new()
+    private JsonObject HandleInitialize(JsonObject? p)
     {
-        ["protocolVersion"] = ProtocolVersion,
-        ["capabilities"] = new JsonObject
+        var clientInfo = p?["clientInfo"] as JsonObject;
+        _traces?.StartSession(Str(clientInfo, "name"), Str(clientInfo, "version"));
+
+        return new()
         {
-            ["tools"] = new JsonObject { ["listChanged"] = false },
-            ["resources"] = new JsonObject { ["subscribe"] = false, ["listChanged"] = false },
-            ["prompts"] = new JsonObject { ["listChanged"] = false },
-        },
-        ["serverInfo"] = new JsonObject
-        {
-            ["name"] = "netzapret-mcp",
-            ["version"] = ModVersion,
-            ["title"] = $"NetZapret {_hostVersion} MCP",
-        },
-        ["instructions"] = AgentInstructions,
-    };
+            ["protocolVersion"] = ProtocolVersion,
+            ["capabilities"] = new JsonObject
+            {
+                ["tools"] = new JsonObject { ["listChanged"] = false },
+                ["resources"] = new JsonObject { ["subscribe"] = false, ["listChanged"] = false },
+                ["prompts"] = new JsonObject { ["listChanged"] = false },
+            },
+            ["serverInfo"] = new JsonObject
+            {
+                ["name"] = "netzapret-mcp",
+                ["version"] = ModVersion,
+                ["title"] = $"NetZapret {_hostVersion} MCP",
+            },
+            ["instructions"] = AgentInstructions,
+        };
+    }
 
     // -------------------------------------------------------------------------
     // Каталог инструментов
@@ -277,7 +286,7 @@ public sealed class McpProtocolHandler
                 ("pinnedIp", "string", "Необязательный фиксированный IPv4/IPv6 для пробы строго к этому узлу", false))),
             ToolDef("probe_batch", "Пакетная проверка до 20 сайтов с поиском общих почерков поломок.", SchemaArray("hosts", "Список доменов для проверки (1..20)", true, ("mode", "string", "auto, direct, desync или tunnel", false))),
             ToolDef("run_blockcheck", "Полный блокчек по каталогу сервисов NetZapret (как раздел «Проверка блокировок» в окне): сводка по сервисам, список проблемных сайтов и общие почерки поломок Signatures.", BuildBlockCheckSchema()),
-            ToolDef("capture_watch", "Запускает живое ETW-наблюдение за НОВЫМИ сетевыми соединениями на N секунд (3..60 с), собирает домены и IP программ (опционально с автопополнением маршрутов программ) и возвращает сводку. Уже открытые долгие потоки (например, YouTube SABR) в захват не попадают — для них нужен новый запрос или перезагрузка страницы.", Schema(
+            ToolDef("capture_watch", "Запускает живое ETW-наблюдение за сетевыми соединениями на N секунд (3..60 с), собирает домены и IP программ (опционально с автопополнением маршрутов программ) и возвращает сводку. При отдельном запуске (когда фоновое «Наблюдение» не идёт) также делает разовый снимок уже открытых TCP-соединений ОС, чтобы видеть долгоживущие потоки вроде YouTube SABR.", Schema(
                 ("durationSeconds", "integer", "Длительность захвата в секундах (3..60, по умолчанию 10)", false),
                 ("processFilter", "string", "Необязательный фильтр по имени программы", false),
                 ("hostFilter", "string", "Необязательный фильтр по домену или IP", false),
@@ -310,7 +319,7 @@ public sealed class McpProtocolHandler
                 ("recipe", "string", "Идентификатор рецепта десинка из каталога (только для desync)", false),
                 ("udpRecipe", "string", "UDP-/игровой рецепт для match=process при mode=desync: game-filter, game-udp-fake, game-udp-stun, udp-udplen, udp-quic, pass", false),
                 ("server", "string", "Тег сервера или пул pool:<id> (только для proxy)", false),
-                ("dns", "string", "Точечный DNS для маршрута: direct, tunnel, router, direct:<ip>, tunnel:<ip> (например direct:77.88.8.8), ИД профиля, или пустая строка / 'default' для сброса", false),
+                ("dns", "string", "Точечный DNS для маршрута: direct, tunnel, router, direct:<ip>, tunnel:<ip> (например direct:77.88.8.8), ИД профиля, или пустая строка / 'default' / 'none' для сброса", false),
                 ("before", "string", "Значение более широкого правила того же типа, перед которым встать", false),
                 ("special", "string", "Особый маршрут: service-pin, relay-pin или tg-proxy", false),
                 ("pin", "string", "Подпись источника пина или решения для особого маршрута", false))),
@@ -411,6 +420,7 @@ public sealed class McpProtocolHandler
         if (!IsScopeAllowed(scope, settings, out var denyMessage))
         {
             _onCall?.Invoke(new McpCallRecord(DateTime.Now, "tools/call", name, false, 0, "запрещено правами"));
+            _traces?.RecordToolCall(name, scope, args, null, ok: false, durationMs: 0, error: denyMessage);
             return ToolError(denyMessage);
         }
 
@@ -536,6 +546,14 @@ public sealed class McpProtocolHandler
             var (toolOk, summaryText) = EvaluatePayloadOutcome(payload);
             var jsonText = JsonSerializer.Serialize(payload, JsonOut);
             _onCall?.Invoke(new McpCallRecord(DateTime.Now, "tools/call", name, toolOk, sw.ElapsedMilliseconds, summaryText));
+            _traces?.RecordToolCall(name, scope, args, jsonText, toolOk, sw.ElapsedMilliseconds, toolOk ? null : summaryText);
+
+            if (toolOk && string.Equals(name, "manage_snapshots", StringComparison.Ordinal))
+            {
+                var snapAction = (Str(args, "action") ?? string.Empty).Trim().ToLowerInvariant();
+                if (snapAction is "confirm" or "rollback")
+                    _traces?.RecordOutcome(snapAction, "mcp", summaryText);
+            }
 
             return new JsonObject
             {
@@ -555,6 +573,7 @@ public sealed class McpProtocolHandler
             sw.Stop();
             const string upgradeMsg = "Этот инструмент или параметр требует более новой версии NetZapret. Обновите NetZapret (все базовые инструменты продолжают работать).";
             _onCall?.Invoke(new McpCallRecord(DateTime.Now, "tools/call", name, false, sw.ElapsedMilliseconds, "требуется обновление NetZapret"));
+            _traces?.RecordToolCall(name, scope, args, null, ok: false, durationMs: sw.ElapsedMilliseconds, error: upgradeMsg);
             return ToolError(upgradeMsg);
         }
         catch (Exception ex)
@@ -562,6 +581,7 @@ public sealed class McpProtocolHandler
             sw.Stop();
             var msg = ScrubSecretText(ex.GetBaseException().Message);
             _onCall?.Invoke(new McpCallRecord(DateTime.Now, "tools/call", name, false, sw.ElapsedMilliseconds, msg));
+            _traces?.RecordToolCall(name, scope, args, null, ok: false, durationMs: sw.ElapsedMilliseconds, error: msg);
             return ToolError(msg);
         }
     }

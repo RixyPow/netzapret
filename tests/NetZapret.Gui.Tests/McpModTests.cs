@@ -1191,7 +1191,7 @@ public sealed class McpModTests
     {
         var root = FindRepoRoot();
         var catalogPath = Path.Combine(root, "mods", "catalog.json");
-        var archivePath = Path.Combine(root, "docs", "mods", "mcp-1.2.7.nzmod");
+        var archivePath = Path.Combine(root, "docs", "mods", "mcp-1.3.0.nzmod");
 
         Assert.True(File.Exists(catalogPath));
         Assert.True(File.Exists(archivePath));
@@ -1199,7 +1199,7 @@ public sealed class McpModTests
         var mods = ModsCatalog.Parse(File.ReadAllText(catalogPath, Encoding.UTF8));
         var mcp = Assert.Single(mods, m => m.Id == "mcp");
 
-        Assert.Equal("1.2.7", mcp.Version);
+        Assert.Equal("1.3.0", mcp.Version);
         Assert.Equal(mcp.Version, McpProtocolHandler.ModVersion);
         Assert.Equal(ModTrust.Official, mcp.Trust);
         Assert.Equal(ModManifest.CurrentApiVersion, mcp.ApiVersion);
@@ -1504,6 +1504,128 @@ public sealed class McpModTests
         Assert.Equal("Сохранено.", ModAutomationHost.AppendIgnoreRouteDnsWarning("Сохранено.", "default", enabledSettings));
         Assert.Equal("Сохранено.", ModAutomationHost.AppendIgnoreRouteDnsWarning("Сохранено.", null, enabledSettings));
         Assert.Equal("Сохранено.", ModAutomationHost.AppendIgnoreRouteDnsWarning("Сохранено.", "direct:77.88.8.8", disabledSettings));
+    }
+
+    [Fact]
+    public async Task TraceRecorder_OffByDefault_RecordsSanitizedJsonlAndRotatesWhenEnabled()
+    {
+        var tempDir = Path.Combine(Path.GetTempPath(), "nz-mcp-traces-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tempDir);
+
+        try
+        {
+            var settings = new McpSettings
+            {
+                AuthToken = "super-secret-mcp-token-999999",
+                AllowReadAndDiagnostics = true,
+                AllowNetworkTestsAndAba = true,
+                AllowControlAndEdits = true,
+            };
+
+            Assert.False(settings.RecordTraces);
+            settings.Save(tempDir);
+            Assert.False(McpSettings.Load(tempDir).RecordTraces);
+
+            var fake = new FakeAutomation();
+            var recorder = new McpTraceRecorder(
+                tempDir,
+                () => settings,
+                hostVersion: "1.12.1",
+                modVersion: McpProtocolHandler.ModVersion,
+                maxPayloadChars: 300);
+
+            var handler = new McpProtocolHandler(fake, () => settings, "1.12.1", traceRecorder: recorder);
+
+            // 1. По умолчанию (RecordTraces = false) файлы трасс не создаются.
+            await handler.HandleJsonAsync(
+                """{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"clientInfo":{"name":"claude-code","version":"2.0"}}}""",
+                CancellationToken.None);
+            await handler.HandleJsonAsync(
+                """{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"get_status","arguments":{}}}""",
+                CancellationToken.None);
+
+            Assert.False(Directory.Exists(recorder.RawDirectory));
+            Assert.Equal((0, 0L), recorder.GetStats());
+
+            // 2. Включаем запись трасс и сохраняем/перечитываем настройку.
+            settings = settings with { RecordTraces = true };
+            settings.Save(tempDir);
+            Assert.True(McpSettings.Load(tempDir).RecordTraces);
+
+            await handler.HandleJsonAsync(
+                """{"jsonrpc":"2.0","id":3,"method":"initialize","params":{"clientInfo":{"name":"reagent","version":"0.1"}}}""",
+                CancellationToken.None);
+
+            // Вызов с секретами в аргументах (vless, Bearer, собственный AuthToken, путь Windows, URL-токен, dohPath).
+            await handler.HandleJsonAsync(
+                """{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"where","arguments":{"target":"example.com","note":"vless://11111111-2222-3333-4444-555555555555@1.2.3.4:443#srv Bearer secretBearer123 super-secret-mcp-token-999999 C:\\Users\\Alice\\secrets.txt https://sub.example/get?token=topsecret42","dohPath":"/private-nextdns-id","secret":"my-raw-secret"}}}""",
+                CancellationToken.None);
+
+            // Подтверждение изменений через MCP должно записать отдельное событие confirm.
+            await handler.HandleJsonAsync(
+                """{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"manage_snapshots","arguments":{"action":"confirm"}}}""",
+                CancellationToken.None);
+
+            // Ответ длиннее maxPayloadChars (300) должен усечься с флагом truncated=true.
+            await handler.HandleJsonAsync(
+                """{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"get_status","arguments":{}}}""",
+                CancellationToken.None);
+
+            var (fileCount, totalBytes) = recorder.GetStats();
+            Assert.Equal(1, fileCount);
+            Assert.True(totalBytes > 0);
+
+            var traceFile = Assert.Single(Directory.GetFiles(recorder.RawDirectory, "*.jsonl"));
+            var rawText = File.ReadAllText(traceFile, Encoding.UTF8);
+            var lines = rawText.Split('\n', StringSplitOptions.RemoveEmptyEntries);
+            Assert.Equal(5, lines.Length); // session_start + where + manage_snapshots + confirm + get_status
+
+            // Ни один секрет не попал на диск.
+            Assert.DoesNotContain("11111111-2222-3333-4444-555555555555", rawText);
+            Assert.DoesNotContain("secretBearer123", rawText);
+            Assert.DoesNotContain("super-secret-mcp-token-999999", rawText);
+            Assert.DoesNotContain("Alice", rawText);
+            Assert.DoesNotContain("topsecret42", rawText);
+            Assert.DoesNotContain("private-nextdns-id", rawText);
+            Assert.DoesNotContain("my-raw-secret", rawText);
+
+            // Каждая строка — валидный JSON с ожидаемыми событиями.
+            var parsed = lines.Select(l => JsonNode.Parse(l)!.AsObject()).ToList();
+            Assert.Equal("session_start", parsed[0]["event"]!.GetValue<string>());
+            Assert.Equal("reagent", parsed[0]["client"]!["name"]!.GetValue<string>());
+            Assert.Equal("tool_call", parsed[1]["event"]!.GetValue<string>());
+            Assert.Equal("where", parsed[1]["tool"]!.GetValue<string>());
+            Assert.Equal("confirm", parsed[3]["event"]!.GetValue<string>());
+            Assert.Equal("mcp", parsed[3]["source"]!.GetValue<string>());
+            Assert.True(parsed[4]["truncated"]!.GetValue<bool>());
+            Assert.True(parsed[4]["result"]!["_truncated"]!.GetValue<bool>());
+
+            // 3. Проверка ротации файлов при достижении maxFileBytes / maxFiles.
+            var rotatingDir = Path.Combine(tempDir, "rot");
+            var rotating = new McpTraceRecorder(
+                rotatingDir,
+                () => settings,
+                hostVersion: "1.12.1",
+                modVersion: McpProtocolHandler.ModVersion,
+                maxFileBytes: 4096,
+                maxFiles: 3,
+                maxPayloadChars: 2048);
+
+            var bigPayload = "{\"data\":\"" + new string('x', 1500) + "\"}";
+            for (int i = 0; i < 15; i++)
+                rotating.RecordToolCall("get_status", McpScope.Read, new JsonObject(), bigPayload, ok: true, durationMs: 5);
+
+            var (rotCount, _) = rotating.GetStats();
+            Assert.InRange(rotCount, 1, 3);
+
+            int cleared = rotating.ClearAll();
+            Assert.Equal(rotCount, cleared);
+            Assert.Equal((0, 0L), rotating.GetStats());
+        }
+        finally
+        {
+            try { Directory.Delete(tempDir, recursive: true); } catch { }
+        }
     }
 
     private static string FindRepoRoot()

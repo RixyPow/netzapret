@@ -40,6 +40,13 @@ public sealed record McpSettings
     /// <summary>Через сколько секунд без подтверждения откатывать рискованные изменения.</summary>
     public int AutoRollbackSeconds { get; init; } = 90;
 
+    /// <summary>
+    /// Записывать отладочные трассы вызовов MCP в <c>mods\mcp\data\traces\raw\*.jsonl</c>
+    /// (с автовырезанием секретов, усечением больших ответов и ротацией файлов).
+    /// По умолчанию выключено.
+    /// </summary>
+    public bool RecordTraces { get; init; }
+
     private static readonly JsonSerializerOptions JsonOptions = new()
     {
         WriteIndented = true,
