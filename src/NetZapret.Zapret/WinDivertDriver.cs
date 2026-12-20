@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Runtime.InteropServices;
 
 namespace NetZapret.Zapret;
 
@@ -116,7 +117,8 @@ public static class WinDivertDriver
         bool? fromDriver = null,
         bool afterDriverReset = false,
         IReadOnlyList<string>? runningForeignDrivers = null,
-        IReadOnlyList<string>? stoppingDrivers = null)
+        IReadOnlyList<string>? stoppingDrivers = null,
+        Architecture? osArchitecture = null)
     {
         // Малые коды Win32 (2, 5, 87) пересекаются с обычными кодами выхода CLI-программ:
         // если winws2 не печатал «windivert: … error», не приписываем отказ драйверу.
@@ -230,6 +232,18 @@ public static class WinDivertDriver
 
         if (exitCode == DriverBlocked)
         {
+            if ((osArchitecture ?? RuntimeInformation.OSArchitecture) == Architecture.Arm64)
+            {
+                return new WinDivertDiagnosis(
+                    "NZ-WD-1275",
+                    "WinDivert: драйвер x64 не поддерживается на Windows ARM64 (код 1275)",
+                    "в поставке NetZapret идёт драйвер перехвата Monkey64.sys только под архитектуру x64 — "
+                        + "на Windows ARM64 (Snapdragon или Apple Silicon в виртуальной машине) ядро Windows "
+                        + "блокирует его загрузку. Десинк winws2 на этой архитектуре не заработает — "
+                        + "переключите режим работы на «Туннель» (VPN)",
+                    Permanent: true);
+            }
+
             return new WinDivertDiagnosis(
                 "NZ-WD-1275",
                 "WinDivert: загрузка драйвера заблокирована Windows (код 1275)",

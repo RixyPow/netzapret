@@ -35,6 +35,9 @@ public static class Ping
     /// <summary>Google — тот же пустой ответ; адрес, которым меряет Happ.</summary>
     public const string Google = "http://www.gstatic.com/generate_204";
 
+    /// <summary>Microsoft — запасной лёгкий адрес проверки подключения Windows.</summary>
+    public const string Microsoft = "http://www.msftconnecttest.com/connecttest.txt";
+
     /// <summary>Адрес проверки из настроек; пустой или негодный — Cloudflare.</summary>
     public static string UrlOf(AppSettings settings) =>
         IsUrl(settings.PingUrl) ? settings.PingUrl!.Trim() : Cloudflare;

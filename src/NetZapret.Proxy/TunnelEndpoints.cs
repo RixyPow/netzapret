@@ -49,7 +49,8 @@ public static class TunnelEndpoints
         IReadOnlyList<string>? TunRoutes,
         IReadOnlyList<string> TunExcluded,
         IReadOnlyList<IPAddress> TunAddresses,
-        bool HasProxyExits);
+        bool HasProxyExits,
+        IReadOnlySet<string> ServerTags);
 
     private static readonly object SnapshotGate = new();
     private static string? _snapshotPath;
@@ -123,15 +124,39 @@ public static class TunnelEndpoints
                 .OfType<IPAddress>()
                 .ToList();
 
-            var outbounds = (root?["outbounds"] as JsonArray ?? []).OfType<JsonObject>();
-            var endpoints = (root?["endpoints"] as JsonArray ?? []).OfType<JsonObject>();
-            bool hasProxyExits = endpoints.Any()
+            var outbounds = (root?["outbounds"] as JsonArray ?? []).OfType<JsonObject>().ToList();
+            var endpoints = (root?["endpoints"] as JsonArray ?? []).OfType<JsonObject>().ToList();
+            var serverTags = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+            foreach (var endpoint in endpoints)
+            {
+                if ((string?)endpoint["tag"] is { Length: > 0 } epTag)
+                    serverTags.Add(epTag);
+            }
+
+            foreach (var outbound in outbounds)
+            {
+                if ((string?)outbound["type"] is not { Length: > 0 } t
+                    || string.Equals(t, "direct", StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(t, "block", StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(t, "dns", StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(t, "selector", StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(t, "urltest", StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+
+                if ((string?)outbound["tag"] is { Length: > 0 } outTag)
+                    serverTags.Add(outTag);
+            }
+
+            bool hasProxyExits = endpoints.Count > 0
                 || outbounds.Any(o => (string?)o["type"] is { Length: > 0 } t
                     && !string.Equals(t, "direct", StringComparison.OrdinalIgnoreCase)
                     && !string.Equals(t, "block", StringComparison.OrdinalIgnoreCase)
                     && !string.Equals(t, "dns", StringComparison.OrdinalIgnoreCase));
 
-            var snapshot = new ConfigSnapshot(fakeRange, fakeRanges, fakeForAll, routes, excluded, addresses, hasProxyExits);
+            var snapshot = new ConfigSnapshot(fakeRange, fakeRanges, fakeForAll, routes, excluded, addresses, hasProxyExits, serverTags);
 
             lock (SnapshotGate)
             {
@@ -164,6 +189,20 @@ public static class TunnelEndpoints
     /// <inheritdoc cref="TryHasProxyExits"/>
     public static bool HasProxyExits(string configPath) =>
         TryHasProxyExits(configPath) == true;
+
+    /// <summary>
+    /// Есть ли указанный тег VPN-сервера среди выходов собранного конфига sing-box;
+    /// <c>null</c> — конфиг не существует, не прочитался или в нём вовсе нет VPN-выходов.
+    /// </summary>
+    public static bool? TryHasServer(string configPath, string? serverTag)
+    {
+        if (string.IsNullOrWhiteSpace(serverTag))
+            return null;
+
+        return ReadSnapshot(configPath) is { HasProxyExits: true } snap
+            ? snap.ServerTags.Contains(serverTag.Trim())
+            : null;
+    }
 
     /// <summary>Адреса серверов из конфига sing-box; не прочитался — пусто.</summary>
     /// <param name="first">

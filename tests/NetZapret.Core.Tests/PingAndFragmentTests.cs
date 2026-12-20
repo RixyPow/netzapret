@@ -17,6 +17,7 @@ public sealed class PingAndFragmentTests
     {
         Assert.Equal(Ping.Cloudflare, Ping.UrlOf(new AppSettings()));
         Assert.Equal(Ping.Google, Ping.UrlOf(new AppSettings { PingUrl = Ping.Google }));
+        Assert.Equal(Ping.Microsoft, Ping.UrlOf(new AppSettings { PingUrl = Ping.Microsoft }));
         Assert.Equal("https://example.com/204", Ping.UrlOf(new AppSettings { PingUrl = " https://example.com/204 " }));
 
         // Негодный адрес в файле — не повод мерить в никуда.
@@ -138,5 +139,60 @@ public sealed class PingAndFragmentTests
         var json = new SingBoxConfigCompiler().CompileProbeConfig(Servers[0], 20808, null, "warn", fragment: TlsFragment.Packets);
 
         Assert.True(Outbound(json, "probe-out")["tls"]!["fragment"]!.GetValue<bool>());
+    }
+
+    [Fact]
+    public void MissingPreferredServerAndPoolPreferredAreReportedInCompileAndDoctor()
+    {
+        var engine = RuleSetLoader.Load("mode: selective\nrules:\n  - match: domain\n    value: example.com\n    mode: proxy\n    server: pool:eu\n");
+        var pool = new ServerPool("eu", "Европа", ["vless-tls", "trojan"], Preferred: "removed-pool-exit");
+
+        var result = new SingBoxConfigCompiler().Compile(engine.RuleSet, Servers, new SingBoxOptions
+        {
+            PreferredServerTag = "removed-main-exit",
+            Pools = [pool],
+        });
+
+        Assert.True(result.PreferredServerMissing);
+        var missingPool = Assert.Single(result.MissingPoolPreferred);
+        Assert.Equal("eu", missingPool.PoolId);
+        Assert.Equal("removed-pool-exit", missingPool.PreferredTag);
+
+        var okResult = new SingBoxConfigCompiler().Compile(engine.RuleSet, Servers, new SingBoxOptions
+        {
+            PreferredServerTag = "vless-tls",
+            Pools = [pool with { Preferred = "trojan" }],
+        });
+
+        Assert.False(okResult.PreferredServerMissing);
+        Assert.Empty(okResult.MissingPoolPreferred);
+
+        var cfgPath = Path.Combine(Path.GetTempPath(), $"nz-missing-pinned-{Guid.NewGuid():N}.json");
+        try
+        {
+            File.WriteAllText(cfgPath, result.Json);
+
+            Assert.Equal(false, TunnelEndpoints.TryHasServer(cfgPath, "removed-main-exit"));
+            Assert.Equal(true, TunnelEndpoints.TryHasServer(cfgPath, "vless-tls"));
+
+            var settings = new AppSettings
+            {
+                Mode = OperatingMode.Selective,
+                TunnelEnabled = true,
+                SubscriptionUrl = "https://example.invalid/sub",
+                ProxyConfigPath = cfgPath,
+                PreferredServer = "removed-main-exit",
+                SelectiveRouting = true,
+                Pools = [pool],
+            };
+
+            var checks = NetZapret.Supervisor.Doctor.Proxy(settings);
+            Assert.Contains(checks, c => c.Level == NetZapret.Supervisor.DoctorLevel.Warn && c.Text.Contains("removed-main-exit"));
+            Assert.Contains(checks, c => c.Level == NetZapret.Supervisor.DoctorLevel.Warn && c.Text.Contains("removed-pool-exit"));
+        }
+        finally
+        {
+            try { File.Delete(cfgPath); } catch { }
+        }
     }
 }

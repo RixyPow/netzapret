@@ -9,3 +9,6 @@ unrealengine.com
 epicgames.net
 epicgames.dev
 fn.gg
+# Дополнение 20.12: AWS Global Accelerator и S3-хранилище Fortnite (разбор ошибки #5; в игре не проверено).
+awsglobalaccelerator.com
+fortnite-storage-live.s3.amazonaws.com

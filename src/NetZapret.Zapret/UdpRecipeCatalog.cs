@@ -73,6 +73,10 @@ public static class UdpRecipeCatalog
     /// <summary>Имя образца QUIC для программного рецепта <c>udp-quic</c>.</summary>
     internal const string BlobQuic = "nz_prog_quic";
 
+    /// <summary>Имя и файл российского образца QUIC (lemana.pro) для мягкого игрового рецепта с TTL 5.</summary>
+    internal const string BlobRuQuic = "nz_prog_ru_quic";
+    internal const string BlobRuQuicFile = "@bin/nz-quic_initial_lemana_pro.bin";
+
     /// <summary>Дополнительный шаг подделки QUIC v2 (из <c>lua/nz-quic-upgrade.lua</c>).</summary>
     internal const string QuicUpgradeStep = "quic_upgrade";
 
@@ -112,6 +116,19 @@ public static class UdpRecipeCatalog
             Payload = "--payload=all",
             Steps = [$"fake:blob={GameFilter.BlobUdp}:repeats=10:payload=all"],
             RequiredBlobs = [new(GameFilter.BlobUdp, GameFilter.BlobUdpFile)],
+            NeedsWideUdp = true,
+        },
+        new()
+        {
+            Id = "game-udp-ru-quic-ttl",
+            Title = "Игровой UDP: 1 подделка RU-QUIC с TTL 5",
+            ShortTitle = "Игровой UDP (TTL 5)",
+            What = "Шлёт 1 поддельный пакет QUIC (lemana.pro) с фиксированным TTL 5 на первых двух пакетах игрового UDP (порты 1024–65535). Мягче, чем 10 повторов ACTIVE_GAME_UDP — подходит, когда ТСПУ режет игры после 25 пакетов (например, ошибка #5 в Fortnite).",
+            Ports = GameFilter.Ports,
+            OutRange = "--out-range=-n2",
+            Payload = "--payload=all",
+            Steps = [$"fake:blob={BlobRuQuic}:ip_ttl=5:ip6_ttl=5:repeats=1:payload=all"],
+            RequiredBlobs = [new(BlobRuQuic, BlobRuQuicFile)],
             NeedsWideUdp = true,
         },
         new()

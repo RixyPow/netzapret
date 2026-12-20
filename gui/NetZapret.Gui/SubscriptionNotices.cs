@@ -33,4 +33,37 @@ internal static class SubscriptionNotices
 
         Journal.Write("подписка", $"«{name}»: {warning}");
     }
+
+    private static readonly object PinnedGate = new();
+    private static string? _lastMissingPinned;
+
+    /// <summary>
+    /// Уведомляет в трее, если закреплённый сервер пропал после обновления подписки
+    /// (один раз на пропавший тег до возвращения сервера или смены выбора).
+    /// </summary>
+    public static void WarnMissingPinnedServer(string serverTag)
+    {
+        if (string.IsNullOrWhiteSpace(serverTag) || TrayIcon.Current is not { } tray)
+            return;
+
+        lock (PinnedGate)
+        {
+            if (string.Equals(_lastMissingPinned, serverTag, StringComparison.OrdinalIgnoreCase))
+                return;
+
+            _lastMissingPinned = serverTag;
+        }
+
+        tray.Notify(
+            "Закреплённый сервер пропал из подписки",
+            $"«{serverTag}» больше нет в списке — туннель временно переключился на автоподбор.",
+            link: null);
+    }
+
+    /// <summary>Сбрасывает память уведомления, когда закреплённый сервер снова на месте или выбран автоподбор.</summary>
+    public static void ClearMissingPinnedServer()
+    {
+        lock (PinnedGate)
+            _lastMissingPinned = null;
+    }
 }

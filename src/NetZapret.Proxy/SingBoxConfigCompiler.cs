@@ -838,13 +838,14 @@ public sealed class SingBoxConfigCompiler
         var route = BuildRoute(ruleSet, tags, options);
         DeduplicateLargeDomainLists(dns, route);
 
+        var poolsInUse = PoolsInUse(ruleSet, options);
         var root = new JsonObject
         {
             ["log"] = new JsonObject { ["level"] = options.LogLevel },
             ["certificate"] = Certificates(),
             ["dns"] = dns,
             ["inbounds"] = BuildInbounds(options, CollectProxyAddresses(ruleSet)),
-            ["outbounds"] = BuildOutbounds(usable, tags, options, PoolsInUse(ruleSet, options)),
+            ["outbounds"] = BuildOutbounds(usable, tags, options, poolsInUse),
             ["route"] = route,
             ["experimental"] = new JsonObject
             {
@@ -904,12 +905,30 @@ public sealed class SingBoxConfigCompiler
             ((JsonObject)root["experimental"]!)["cache_file"] = cacheFile;
         }
 
+        bool preferredMissing = usable.Count > 0
+            && !string.IsNullOrWhiteSpace(options.PreferredServerTag)
+            && !usable.Any(s => tags[s].Equals(options.PreferredServerTag, StringComparison.OrdinalIgnoreCase));
+
+        var missingPools = new List<MissingPoolPreferred>();
+        foreach (var pool in poolsInUse)
+        {
+            if (string.IsNullOrWhiteSpace(pool.Preferred))
+                continue;
+
+            var members = PoolMembers(pool, usable, tags);
+            bool matched = members.Any(s => tags[s] == pool.Preferred || s.Tag == pool.Preferred);
+            if (!matched)
+                missingPools.Add(new MissingPoolPreferred(pool.Id, pool.Name, pool.Preferred));
+        }
+
         return new CompilationResult
         {
             Json = root.ToJsonString(SerializerOptions),
             UsedServers = usable,
             SkippedServers = skipped,
             ServerTags = tags,
+            PreferredServerMissing = preferredMissing,
+            MissingPoolPreferred = missingPools,
         };
     }
 
@@ -5088,6 +5107,8 @@ public sealed class SingBoxConfigCompiler
     }
 }
 
+public sealed record MissingPoolPreferred(string PoolId, string PoolName, string PreferredTag);
+
 public sealed record CompilationResult
 {
     public required string Json { get; init; }
@@ -5098,4 +5119,10 @@ public sealed record CompilationResult
     public required IReadOnlyList<ProxyServer> SkippedServers { get; init; }
 
     public required IReadOnlyDictionary<ProxyServer, string> ServerTags { get; init; }
+
+    /// <summary>Закреплённый сервер из настроек не найден среди собранных серверов — селектор переведён на автоподбор.</summary>
+    public bool PreferredServerMissing { get; init; }
+
+    /// <summary>Активные пулы, чей закреплённый сервер пропал из подписки.</summary>
+    public IReadOnlyList<MissingPoolPreferred> MissingPoolPreferred { get; init; } = [];
 }

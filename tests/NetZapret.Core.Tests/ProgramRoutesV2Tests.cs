@@ -617,6 +617,7 @@ public sealed class ProgramRoutesV2Tests : IDisposable
             byUdpRecipe:
             [
                 (UdpRecipeCatalog.Find("game-udp-fake")!, false, ["TcpPassGame.exe"], false),
+                (UdpRecipeCatalog.Find("game-udp-ru-quic-ttl")!, false, ["FortniteClient-Win64-Shipping.exe"], false),
                 (UdpRecipeCatalog.Find("game-udp-stun")!, false, ["VoiceApp.exe"], false),
                 (UdpRecipeCatalog.Find("udp-udplen")!, false, ["LenGame.exe"], false),
                 (UdpRecipeCatalog.Find("udp-quic")!, false, ["BrowserApp.exe"], UdpRecipeCatalog.HasQuicUpgrade(preset)),
@@ -656,6 +657,9 @@ public sealed class ProgramRoutesV2Tests : IDisposable
         Assert.Contains("--lua-desync=udplen:increment=2:min=64", args);
         Assert.Contains("--lua-desync=fake:blob=nz_game_stun:repeats=6:payload=all", args);
         Assert.Contains("--lua-desync=fake:blob=nz_game_udp:repeats=10:payload=all", args);
+        Assert.Contains("--blob=nz_prog_ru_quic:@bin/nz-quic_initial_lemana_pro.bin", args);
+        Assert.Contains("--out-range=-n2", args);
+        Assert.Contains("--lua-desync=fake:blob=nz_prog_ru_quic:ip_ttl=5:ip6_ttl=5:repeats=1:payload=all", args);
 
         // --wf-udp-out расширен до 1024-65535, а --wf-tcp-out остался 80,443 (game-filter TCP не включался).
         Assert.Contains(args, a => a.StartsWith("--wf-udp-out=", StringComparison.Ordinal) && GameFilter.Covers(a["--wf-udp-out=".Length..]));

@@ -94,9 +94,9 @@ public sealed record ProbeOptions
     /// </remarks>
     public IReadOnlyList<string> ConnectivityUrls { get; init; } =
     [
-        "http://cp.cloudflare.com/generate_204",
-        "http://www.gstatic.com/generate_204",
-        "http://www.msftconnecttest.com/connecttest.txt",
+        Ping.Cloudflare,
+        Ping.Google,
+        Ping.Microsoft,
     ];
 
     /// <summary>Фрагментация рукопожатия с сервером — та же, что в конфиге туннеля.</summary>

@@ -244,10 +244,13 @@ public partial class TunnelSettingsWindow : Window
             TunnelIpv6Choice.SelectedItem = TunnelIpv6Choice.Items.OfType<System.Windows.Controls.ComboBoxItem>()
                 .FirstOrDefault(i => (string)i.Tag == settings.TunnelIpv6.ToString()) ?? TunnelIpv6Choice.Items[0];
 
-            // Адрес проверки: два известных — пунктами, прочее — «свой адрес»
+            // Адрес проверки: три известных — пунктами, прочее — «свой адрес»
             // с полем; пустой или негодный в файле — Cloudflare, как и считает Ping.
             var url = Ping.UrlOf(settings);
-            string tag = url == Ping.Cloudflare ? "cloudflare" : url == Ping.Google ? "google" : "own";
+            string tag = url == Ping.Cloudflare ? "cloudflare"
+                : url == Ping.Google ? "google"
+                : url == Ping.Microsoft ? "microsoft"
+                : "own";
 
             PingChoice.SelectedItem = PingChoice.Items.OfType<System.Windows.Controls.ComboBoxItem>()
                 .First(i => (string)i.Tag == tag);
@@ -523,7 +526,12 @@ public partial class TunnelSettingsWindow : Window
             return;
         }
 
-        var url = tag == "google" ? Ping.Google : Ping.Cloudflare;
+        var url = tag switch
+        {
+            "google" => Ping.Google,
+            "microsoft" => Ping.Microsoft,
+            _ => Ping.Cloudflare,
+        };
 
         Save(s => s with { PingUrl = url == Ping.Cloudflare ? null : url }, $"Адрес проверки — {url}.");
     }

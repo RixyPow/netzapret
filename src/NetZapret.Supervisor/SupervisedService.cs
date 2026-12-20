@@ -1533,6 +1533,11 @@ public sealed class SingBoxService : SupervisedService
             Note("не удалось поставить группу выбора на место — движок остался на том, "
                 + "что помнит в своём кэше.");
         }
+        else if (!string.IsNullOrWhiteSpace(_preferredExit) && !_pinnedPlaced)
+        {
+            Remark = MissingPinnedRemark;
+            Note($"закреплённый сервер «{_preferredExit}» пропал из подписки (отсутствует в конфиге) — запущен автоподбор.");
+        }
 
         // Прогрев: серверы автоподбора проверяются по одному, первый ответивший ставится,
         // и только потом сторож и проверка трафика начинают судить. 28.09
@@ -1542,7 +1547,8 @@ public sealed class SingBoxService : SupervisedService
         //
         // В фоне: надзор поднимает десинк только после этого метода, и ждать
         // пять секунд замера значило бы на столько же задержать десинк.
-        if (_preferredExit is null)
+        // Запускается и когда закреплённый сервер пропал из подписки (!_pinnedPlaced).
+        if (!_pinnedPlaced)
         {
             // Номер запуска и токен текущего запуска: при падении и перезапуске
             // sing-box прежний прогрев немедленно отменяется, чтобы не бить серверы
@@ -2755,7 +2761,9 @@ public sealed class SingBoxService : SupervisedService
         bool replaced = _pinnedPlaced && _watch.Replaced(exit);
 
         // Окну и nz: туннель здоров, но идёт не через то, что выбрано.
-        Remark = replaced ? StandInRemark : null;
+        Remark = replaced
+            ? StandInRemark
+            : (!string.IsNullOrWhiteSpace(_preferredExit) && !_pinnedPlaced ? MissingPinnedRemark : null);
 
         // Стоит замена — заодно спрашиваем закреплённый сервер. Только
         // на плановой проверке: перепроверка через 5 с — про замену, а два
@@ -2796,6 +2804,9 @@ public sealed class SingBoxService : SupervisedService
 
     /// <summary>Примечание, пока вместо закреплённого сервера стоит замена.</summary>
     private string StandInRemark => $"временная замена — выбранный «{_preferredExit}» не отвечал";
+
+    /// <summary>Примечание, когда закреплённый в настройках сервер пропал из подписки.</summary>
+    private string MissingPinnedRemark => $"выбранный «{_preferredExit}» пропал из подписки — работает автоподбор";
 
     /// <summary>Подбор замены в фоне; итог — в журнал.</summary>
     /// <param name="except">
@@ -3055,6 +3066,9 @@ public sealed class SingBoxService : SupervisedService
 
                 if (!pool.Present || pool.PinnedPlaced)
                     continue;
+
+                if (!string.IsNullOrWhiteSpace(pool.Pinned))
+                    Note($"пул «{pool.Pool.Name}»: закреплённый сервер «{pool.Pinned}» пропал из подписки — запущен автоподбор пула.");
 
                 if (await PickOneByOneAsync(api, cancellationToken, group: pool.Latency) is { Tag: { } best } && run == _run)
                     await SelectMirroredAsync(api, pool.Selector, best, cancellationToken);
@@ -3367,7 +3381,7 @@ public sealed class SingBoxService : SupervisedService
         AddUnique(urls, watchUrl);
         AddUnique(urls, Ping.Cloudflare);
         AddUnique(urls, Ping.Google);
-        AddUnique(urls, "http://www.msftconnecttest.com/connecttest.txt");
+        AddUnique(urls, Ping.Microsoft);
 
         return urls;
     }

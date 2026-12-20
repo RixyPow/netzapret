@@ -870,7 +870,7 @@ public static class Doctor
         return checks;
     }
 
-    private static IReadOnlyList<DoctorCheck> Proxy(AppSettings settings)
+    internal static IReadOnlyList<DoctorCheck> Proxy(AppSettings settings)
     {
         var lines = new List<DoctorCheck>();
 
@@ -902,9 +902,26 @@ public static class Doctor
             ? Ok($"Конфиг собран {File.GetLastWriteTime(path):dd.MM.yyyy} в {File.GetLastWriteTime(path):HH:mm}: {path}")
             : Warn($"{path} не собран — соберётся при первом запуске движков."));
 
-        lines.Add(TunnelStatus.EffectivePreferredExit(settings) is { } server
-            ? Ok($"Сервер выбран: {server}.")
-            : Ok("Сервер подбирается по задержке."));
+        if (TunnelStatus.EffectivePreferredExit(settings) is { } server)
+        {
+            lines.Add(TunnelEndpoints.TryHasServer(path, server) == false
+                ? Warn($"Закреплённый сервер «{server}» пропал из подписки — туннель работает на автоподборе. "
+                    + "Выберите другой сервер или переключитесь на автоподбор во вкладке «VPN».")
+                : Ok($"Сервер выбран: {server}."));
+        }
+        else
+        {
+            lines.Add(Ok("Сервер подбирается по задержке."));
+        }
+
+        foreach (var pool in settings.EnginePools)
+        {
+            if (!string.IsNullOrWhiteSpace(pool.Preferred)
+                && TunnelEndpoints.TryHasServer(path, pool.Preferred) == false)
+            {
+                lines.Add(Warn($"Пул «{pool.Name}»: закреплённый сервер «{pool.Preferred}» пропал из подписки — работает автоподбор пула."));
+            }
+        }
 
         return lines;
     }

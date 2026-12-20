@@ -141,6 +141,39 @@ local function nz_first2_group(ip)
 	return string.sub(ip, 1, 3)..string.char(bitand(string.byte(ip, 4), 240))
 end
 
+-- Предохранитель от шторма RST (20.12, по идее wssize-retry.lua Flowseal):
+-- не больше 8 принудительных RST за 10 с на одну группу узлов и порт,
+-- с жёстким потолком 256 ключей в таблице.
+local NZ_FIRST2_RST_WINDOW = 10
+local NZ_FIRST2_RST_MAX = 8
+local NZ_FIRST2_RST_MAX_KEYS = 256
+local nz_first2_rst_budget = {}
+
+local function nz_first2_allow_reset(ip, dport, now)
+	local key = ip..":"..tostring(dport or 0)
+	local entry = nz_first2_rst_budget[key]
+	if not entry or now - entry.start >= NZ_FIRST2_RST_WINDOW then
+		local count = 0
+		for k, v in pairs(nz_first2_rst_budget) do
+			if now - v.start >= NZ_FIRST2_RST_WINDOW then
+				nz_first2_rst_budget[k] = nil
+			else
+				count = count + 1
+			end
+		end
+		if count >= NZ_FIRST2_RST_MAX_KEYS and not nz_first2_rst_budget[key] then
+			return false
+		end
+		nz_first2_rst_budget[key] = { start = now, n = 1 }
+		return true
+	end
+	if entry.n >= NZ_FIRST2_RST_MAX then
+		return false
+	end
+	entry.n = entry.n + 1
+	return true
+end
+
 -- Быстрый отказ (arg reset, с 11.11): сброс зависшего первого соединения к клиенту, чтобы
 -- плеер повторил сразу, не дожидаясь своего таймаута. По таймеру через resetafter с после
 -- приветствия без ответа: группа помечается (повтор пойдёт с малым окном) и клиенту от имени
@@ -155,9 +188,14 @@ function nz_first2_reset_fire(name, data)
 		wait[data.id] = nil
 		if next(wait) == nil then nz_first2_asked[ip] = nil end
 	end
-	local cuts, spared = nz_first2_cut(ip, data.far, data.hold, data.hold2, os.time())
-	rawsend_dissect(data.dis, {ifout = data.ifin})
-	if b_debug then DLOG("nz_first2: сброс зависшего соединения к клиенту; срез "..cuts..(spared and ", прощён: группа далеко" or ", группа помечена")) end
+	local now = os.time()
+	local cuts, spared = nz_first2_cut(ip, data.far, data.hold, data.hold2, now)
+	if nz_first2_allow_reset(ip, data.dport, now) then
+		rawsend_dissect(data.dis, {ifout = data.ifin})
+		if b_debug then DLOG("nz_first2: сброс зависшего соединения к клиенту; срез "..cuts..(spared and ", прощён: группа далеко" or ", группа помечена")) end
+	else
+		if b_debug then DLOG("nz_first2: лимит RST ("..NZ_FIRST2_RST_MAX.."/"..NZ_FIRST2_RST_WINDOW.."с) — сброс пропущен; срез "..cuts..(spared and ", прощён: группа далеко" or ", группа помечена")) end
+	end
 end
 
 -- Сколько байт ответа сервера клиент подтвердил; 0 — ещё ни одного. Номер подтверждения
@@ -347,7 +385,7 @@ function nz_first2(ctx, desync)
 			rst.tcp.options = nil
 			local ms = math.floor((tonumber(desync.arg.resetafter) or 1) * 1000)
 			timer_set("nzr_"..desync_timer_name(desync), "nz_first2_reset_fire", ms, true, {
-				dis = rst, ifin = desync.ifin, st = st, ip = ip, id = st.nz_first2_id,
+				dis = rst, ifin = desync.ifin, st = st, ip = ip, dport = tcp.th_dport, id = st.nz_first2_id,
 				hold = tonumber(desync.arg.hold) or 60, hold2 = tonumber(desync.arg.hold2) or 3600,
 				far = tonumber(desync.arg.far),
 			})

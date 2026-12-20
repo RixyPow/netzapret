@@ -1098,4 +1098,31 @@ public sealed class EngineExitReasonTests
             try { Directory.Delete(dir, recursive: true); } catch { }
         }
     }
+
+    [Fact]
+    public void DriverBlocked1275DistinguishesArm64FromX64()
+    {
+        var arm64 = NetZapret.Zapret.WinDivertDriver.Diagnose(
+            NetZapret.Zapret.WinDivertDriver.DriverBlocked,
+            fromDriver: true,
+            osArchitecture: System.Runtime.InteropServices.Architecture.Arm64);
+
+        Assert.NotNull(arm64);
+        Assert.Equal("NZ-WD-1275", arm64!.Code);
+        Assert.True(arm64.Permanent);
+        Assert.Contains("ARM64", arm64.Title);
+        Assert.Contains("Туннель", arm64.Advice);
+        Assert.DoesNotContain("HVCI", arm64.Advice);
+
+        var x64 = NetZapret.Zapret.WinDivertDriver.Diagnose(
+            NetZapret.Zapret.WinDivertDriver.DriverBlocked,
+            fromDriver: true,
+            osArchitecture: System.Runtime.InteropServices.Architecture.X64);
+
+        Assert.NotNull(x64);
+        Assert.Equal("NZ-WD-1275", x64!.Code);
+        Assert.True(x64.Permanent);
+        Assert.Contains("HVCI", x64.Advice);
+        Assert.DoesNotContain("ARM64", x64.Title);
+    }
 }

@@ -555,6 +555,23 @@ internal static class TunnelConfig
             compileSw.Stop();
             RouterDnsBuildState.Save(settings.ProxyConfigPath, requestedDns, routerDns.Warning);
 
+            if (result.PreferredServerMissing && !settings.WarpEnabled && !string.IsNullOrWhiteSpace(preferredServerTag))
+            {
+                Journal.Write("Туннель",
+                    $"закреплённый сервер «{preferredServerTag}» пропал из подписки — туннель переключился на автоподбор");
+                SubscriptionNotices.WarnMissingPinnedServer(preferredServerTag);
+            }
+            else
+            {
+                SubscriptionNotices.ClearMissingPinnedServer();
+            }
+
+            foreach (var missing in result.MissingPoolPreferred)
+            {
+                Journal.Write("Туннель",
+                    $"пул «{missing.PoolName}»: закреплённый сервер «{missing.PreferredTag}» пропал из подписки — запущен автоподбор пула");
+            }
+
             LogDnsCompileSummary(settings, ruleSet, json, compileSw.ElapsedMilliseconds, localRouter?.Address, dnsOnly: false);
             if (hybridProcessDomains.Count > 0 || hybridProcessAddresses.Count > 0)
             {

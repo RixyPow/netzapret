@@ -844,6 +844,7 @@
                             <ComboBox Grid.Column="1" x:Name="PingChoice" Width="180" SelectionChanged="OnPingChoice">
                                 <ComboBoxItem Content="Cloudflare" Tag="cloudflare" />
                                 <ComboBoxItem Content="Google" Tag="google" />
+                                <ComboBoxItem Content="Microsoft" Tag="microsoft" />
                                 <ComboBoxItem Content="свой адрес" Tag="own" />
                             </ComboBox>
                         </Grid>

@@ -195,4 +195,122 @@ public sealed class SiteFixerTests
         Assert.Equal("instagram", pinRule.Pin);
         Assert.Equal("seqovl-4pda", pinRule.Recipe);
     }
+
+    private static TargetReport FakeReport(string host, BlockKind kind, bool opens = false, bool tcpOk = false) =>
+        new()
+        {
+            Host = host,
+            Kind = kind,
+            Addresses = ["198.51.100.10"],
+            Answered = "198.51.100.10",
+            Tcp = new() { Ok = tcpOk || opens, Detail = tcpOk || opens ? "ok" : "timeout" },
+            Tls = new() { Ok = opens, Detail = opens ? "ok" : "fail" },
+            Http = new() { Ok = opens, Detail = opens ? "200" : "fail" },
+            Data = new() { Ok = opens, Detail = opens ? "ok" : "fail" },
+        };
+
+    [Fact]
+    public async Task ConfirmIpBlockAsync_rechecks_ip_block_and_skips_recheck_for_non_ip_blocks()
+    {
+        var steps = new List<SiteFixStep>();
+        int calls = 0;
+
+        // Не IP-бан (TlsDpi) — перепроверка не запускается.
+        var dpi = FakeReport("example.com", BlockKind.TlsDpi, tcpOk: true);
+        var unchanged = await SiteFixer.ConfirmIpBlockAsync(
+            dpi,
+            _ => { calls++; return Task.FromResult(dpi); },
+            steps.Add,
+            progress: null,
+            "example.com",
+            "десинк",
+            CancellationToken.None,
+            delay: TimeSpan.Zero);
+
+        Assert.Equal(0, calls);
+        Assert.Empty(steps);
+        Assert.Equal(BlockKind.TlsDpi, unchanged.Kind);
+
+        // Первичный IP-бан (Full), но перепроверка показала TlsDpi — подменяет вердикт и даёт пойти в рецепты.
+        var full = FakeReport("example.com", BlockKind.Full);
+        var recovered = await SiteFixer.ConfirmIpBlockAsync(
+            full,
+            _ => { calls++; return Task.FromResult(dpi); },
+            steps.Add,
+            progress: null,
+            "example.com",
+            "десинк",
+            CancellationToken.None,
+            delay: TimeSpan.Zero);
+
+        Assert.Equal(1, calls);
+        Assert.Single(steps);
+        Assert.Equal(BlockKind.TlsDpi, recovered.Kind);
+        Assert.DoesNotContain("подтверждено", steps[0].Detail);
+
+        // Первичный IP-бан подтвердился повторно.
+        steps.Clear();
+        var confirmed = await SiteFixer.ConfirmIpBlockAsync(
+            full,
+            _ => { calls++; return Task.FromResult(FakeReport("example.com", BlockKind.TlsByAddress, tcpOk: true)); },
+            steps.Add,
+            progress: null,
+            "example.com",
+            "десинк",
+            CancellationToken.None,
+            delay: TimeSpan.Zero);
+
+        Assert.Equal(2, calls);
+        Assert.Single(steps);
+        Assert.Equal(BlockKind.TlsByAddress, confirmed.Kind);
+        Assert.Contains("подтверждено", steps[0].Detail);
+    }
+
+    [Fact]
+    public void BuildIpBlockRecipePickResult_prefers_working_or_desync_dns_before_vpn()
+    {
+        var settings = new AppSettings
+        {
+            Mode = OperatingMode.Selective,
+            DesyncEnabled = true,
+            TunnelEnabled = true,
+            SubscriptionUrl = "https://example.invalid/sub",
+        };
+        var banned = FakeReport("blocked.example", BlockKind.Full);
+
+        // 1) Другой DNS дал рабочий IP -> рекомендует DNS / Автоподбор, а не VPN.
+        var workingMatch = new DnsProbeMatch("direct:1.1.1.1", "Cloudflare", "203.0.113.5", FakeReport("blocked.example", BlockKind.None, opens: true));
+        var workingOutcome = new DnsProbeOutcome(workingMatch, CandidatesQueried: 3, NewAddressesTried: 1);
+        var workingSteps = new List<SiteFixStep>();
+        SiteFixer.RecordIpBlockDnsStep(workingOutcome, workingSteps.Add);
+        var workingResult = SiteFixer.BuildIpBlockRecipePickResult("blocked.example", banned, settings, workingOutcome, workingSteps);
+
+        Assert.Equal("direct:1.1.1.1", workingResult.Dns);
+        Assert.Equal("Cloudflare", workingResult.DnsLabel);
+        Assert.Contains("203.0.113.5", workingResult.Summary);
+        Assert.Contains("VPN не нужен", workingResult.Advice);
+        Assert.True(Assert.Single(workingSteps).Works);
+
+        // 2) Другой DNS дал TCP-живой IP (блокируется только TLS/SNI) -> рекомендует связку DNS + десинк.
+        var desyncCandidate = new DnsProbeMatch("direct:8.8.4.4", "Google", "203.0.113.6", FakeReport("blocked.example", BlockKind.TlsDpi, tcpOk: true));
+        var desyncOutcome = new DnsProbeOutcome(null, CandidatesQueried: 3, NewAddressesTried: 1, DesyncCandidates: [desyncCandidate]);
+        var desyncSteps = new List<SiteFixStep>();
+        SiteFixer.RecordIpBlockDnsStep(desyncOutcome, desyncSteps.Add);
+        var desyncResult = SiteFixer.BuildIpBlockRecipePickResult("blocked.example", banned, settings, desyncOutcome, desyncSteps);
+
+        Assert.Equal("direct:8.8.4.4", desyncResult.Dns);
+        Assert.Contains("связкой", desyncResult.Summary);
+        Assert.Contains("Автоподбор", desyncResult.Advice);
+
+        // 3) Другие DNS не дали рабочего адреса -> советует VPN без рецептов.
+        var noneOutcome = new DnsProbeOutcome(null, CandidatesQueried: 4, NewAddressesTried: 0);
+        var noneSteps = new List<SiteFixStep>();
+        SiteFixer.RecordIpBlockDnsStep(noneOutcome, noneSteps.Add);
+        var noneResult = SiteFixer.BuildIpBlockRecipePickResult("blocked.example", banned, settings, noneOutcome, noneSteps);
+
+        Assert.Null(noneResult.Dns);
+        Assert.Contains("другие DNS-резолверы не дали рабочего адреса", noneResult.Summary);
+        Assert.Contains("Через VPN", noneResult.Advice);
+        Assert.False(Assert.Single(noneSteps).Works);
+    }
 }

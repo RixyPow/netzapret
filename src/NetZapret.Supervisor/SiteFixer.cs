@@ -458,6 +458,17 @@ public static class SiteFixer
             }
         }
 
+        // Разовый обрыв/таймаут на первичной пробе может выглядеть как IP-бан и увести подбор
+        // мимо рецептов десинка. Подтверждаем блокировку по адресу одной повторной пробой.
+        now = await ConfirmIpBlockAsync(
+            now,
+            ct => BlockCheck.CheckAsync(host, null, ct, throughTunnel: route == RoutingMode.Proxy),
+            steps.Add,
+            progress,
+            host,
+            Word(route),
+            cancellationToken).ConfigureAwait(false);
+
         if (await OursAsync(host, now, route, state, settings, steps, progress, cancellationToken) is { } ours)
             return ours;
 
@@ -897,23 +908,7 @@ public static class SiteFixer
         if (aroundTunnel)
         {
             progress?.Report($"Проверяю {host} мимо VPN и без десинка…");
-            now = await BlockCheck.ProbeAroundTunnelAsync(host, null, desync: false, cancellationToken).ConfigureAwait(false);
-
-            // ProbeAroundTunnelAsync не запускает NamesAsync, поэтому при TlsDpi дополнительно
-            // отличаем блок по адресу / белый список / длинное приветствие, чтобы не гонять 8 рецептов впустую.
-            if (now.Kind == BlockKind.TlsDpi && System.Net.IPAddress.TryParse(now.Answered, out var probedIp))
-            {
-                var (refinedKind, refinedDetail) = await BlockCheck.ClassifyTlsAtAsync(probedIp, cancellationToken).ConfigureAwait(false);
-                if (refinedKind != BlockKind.TlsDpi)
-                {
-                    now = now with
-                    {
-                        Kind = refinedKind,
-                        Tls = now.Tls with { Detail = refinedDetail },
-                    };
-                }
-            }
-
+            now = await ProbeAroundTunnelWithClassifyAsync(host, cancellationToken).ConfigureAwait(false);
             steps.Add(new("без десинка (мимо VPN)", now.Opens, Said(now), Report: now));
         }
         else
@@ -928,6 +923,17 @@ public static class SiteFixer
             var stuck = PinAdvice(host, dead, failed: null);
             return new(host, steps, null, false, stuck, Advice: stuck);
         }
+
+        now = await ConfirmIpBlockAsync(
+            now,
+            ct => aroundTunnel
+                ? ProbeAroundTunnelWithClassifyAsync(host, ct)
+                : BlockCheck.CheckAsync(host, null, ct, throughTunnel: false),
+            steps.Add,
+            progress,
+            host,
+            aroundTunnel ? "мимо VPN" : Word(route),
+            cancellationToken).ConfigureAwait(false);
 
         if (!aroundTunnel && await OursAsync(host, now, route, state, settings, steps, progress, cancellationToken).ConfigureAwait(false) is { } ours)
             return ours;
@@ -966,11 +972,52 @@ public static class SiteFixer
                 Found: RoutingMode.Direct);
         }
 
-        if (now.Kind is BlockKind.TlsByAddress or BlockKind.Full or BlockKind.HttpsPort)
+        if (IsIpBlock(now.Kind))
         {
-            return new(host, steps, null, false,
-                $"{host} режут по адресу ({Said(now)}) — десинк это не снимет.",
-                Advice: "Выберите путь «Через VPN» или подберите запасной адрес / пин в «Маршрутах».");
+            DnsProbeOutcome? dnsOutcome = null;
+            List<string>? debug = null;
+
+            // При блокировке по адресу сначала проверяем, дают ли другие DNS другие IP:
+            // только если другие DNS не помогли, советуем VPN без перебора рецептов десинка.
+            if (settings.Mode != OperatingMode.ProxyStrict && !HasEnabledHostsPin(host))
+            {
+                progress?.Report($"Блокировка по адресу — проверяю, дают ли другие DNS другие IP для {host}…");
+
+                var deadIps = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                foreach (var addr in now.Addresses)
+                    deadIps.Add(addr);
+                if (!string.IsNullOrWhiteSpace(now.Answered))
+                    deadIps.Add(now.Answered);
+
+                if (!aroundTunnel)
+                {
+                    try
+                    {
+                        foreach (var addr in await System.Net.Dns.GetHostAddressesAsync(host, cancellationToken).ConfigureAwait(false))
+                            deadIps.Add(addr.ToString());
+                    }
+                    catch (Exception ex) when (ex is not OperationCanceledException)
+                    {
+                    }
+                }
+
+                dnsOutcome = await DnsRouteProbe.ProbeAsync(
+                    host,
+                    now.Kind,
+                    deadIps,
+                    settings,
+                    aroundTunnel ? RoutingMode.Desync : route,
+                    null,
+                    cancellationToken,
+                    decision.Rule?.Dns).ConfigureAwait(false);
+
+                if (dnsOutcome.Details is { Count: > 0 })
+                    debug = [.. dnsOutcome.Details];
+
+                RecordIpBlockDnsStep(dnsOutcome, steps.Add);
+            }
+
+            return BuildIpBlockRecipePickResult(host, now, settings, dnsOutcome, steps, debug);
         }
 
         if (now.Kind is BlockKind.GeoBlock or BlockKind.Forbidden)
@@ -1044,6 +1091,154 @@ public static class SiteFixer
         return new(host, steps, null, false,
             $"{host} не открылся ни с одним из опробованных рецептов десинка.",
             Advice: "Попробуйте путь «Через VPN» или подберите пин в «Маршрутах».");
+    }
+
+    /// <summary>Пауза перед подтверждающей перепроверкой первичной блокировки по адресу.</summary>
+    internal static readonly TimeSpan IpBlockRecheckDelay = TimeSpan.FromMilliseconds(1500);
+
+    /// <summary>Признак блокировки по IP-адресу или порту 443, при которой десинк на том же IP бессмыслен.</summary>
+    internal static bool IsIpBlock(BlockKind kind) =>
+        kind is BlockKind.TlsByAddress or BlockKind.Full or BlockKind.HttpsPort;
+
+    /// <summary>
+    /// Подтверждает первичный вердикт блокировки по IP одной повторной пробой после короткой паузы,
+    /// чтобы разовый сетевой таймаут не увёл подбор мимо рецептов десинка.
+    /// </summary>
+    internal static async Task<TargetReport> ConfirmIpBlockAsync(
+        TargetReport primary,
+        Func<CancellationToken, Task<TargetReport>> recheckAsync,
+        Action<SiteFixStep> addStep,
+        IProgress<string>? progress,
+        string host,
+        string label,
+        CancellationToken cancellationToken,
+        TimeSpan? delay = null)
+    {
+        if (primary.Opens || primary.BehindBotWall || !IsIpBlock(primary.Kind))
+            return primary;
+
+        progress?.Report($"Похоже на блокировку по адресу — перепроверяю {host}…");
+        var wait = delay ?? IpBlockRecheckDelay;
+        if (wait > TimeSpan.Zero)
+            await Task.Delay(wait, cancellationToken).ConfigureAwait(false);
+
+        var second = await recheckAsync(cancellationToken).ConfigureAwait(false);
+        var detail = IsIpBlock(second.Kind)
+            ? $"подтверждено: {Said(second)}"
+            : Said(second);
+        addStep(new($"перепроверка ({label})", second.Opens, detail, Report: second));
+        return second;
+    }
+
+    private static async Task<TargetReport> ProbeAroundTunnelWithClassifyAsync(string host, CancellationToken cancellationToken)
+    {
+        var report = await BlockCheck.ProbeAroundTunnelAsync(host, null, desync: false, cancellationToken).ConfigureAwait(false);
+
+        // ProbeAroundTunnelAsync не запускает NamesAsync, поэтому при TlsDpi дополнительно
+        // отличаем блок по адресу / белый список / длинное приветствие, чтобы не гонять 8 рецептов впустую.
+        if (report.Kind == BlockKind.TlsDpi && System.Net.IPAddress.TryParse(report.Answered, out var probedIp))
+        {
+            var (refinedKind, refinedDetail) = await BlockCheck.ClassifyTlsAtAsync(probedIp, cancellationToken).ConfigureAwait(false);
+            if (refinedKind != BlockKind.TlsDpi)
+            {
+                report = report with
+                {
+                    Kind = refinedKind,
+                    Tls = report.Tls with { Detail = refinedDetail },
+                };
+            }
+        }
+
+        return report;
+    }
+
+    private static bool HasEnabledHostsPin(string host)
+    {
+        try
+        {
+            return HostsEditor.Parse().Any(e => e.Enabled
+                && e.Names.Any(n => string.Equals(n, host, StringComparison.OrdinalIgnoreCase)));
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return false;
+        }
+    }
+
+    internal static void RecordIpBlockDnsStep(DnsProbeOutcome outcome, Action<SiteFixStep> addStep)
+    {
+        if (outcome.Match is { } match)
+        {
+            addStep(new($"DNS {match.Label}", true, $"даёт другой адрес {match.Address} — {Said(match.Report)}", RouteTry.Dns));
+            return;
+        }
+
+        if (outcome.DesyncCandidates is { Count: > 0 } candidates)
+        {
+            var first = candidates[0];
+            addStep(new($"DNS {first.Label}", true,
+                $"даёт другой адрес {first.Address} (отвечает по TCP — можно пробовать с десинком)", RouteTry.Dns));
+            return;
+        }
+
+        var reason = outcome.CandidatesQueried == 0
+            ? "нет других резолверов для проверки"
+            : outcome.NewAddressesTried == 0
+                ? $"опрошено {outcome.CandidatesQueried} — все дали те же адреса"
+                : $"проверено новых адресов: {outcome.NewAddressesTried} — ни один не открыл";
+        addStep(new("другой DNS", false, reason, RouteTry.Dns));
+    }
+
+    /// <summary>
+    /// Формирует итог подбора рецепта при подтверждённом IP-бане с учётом пробы других DNS:
+    /// если другой DNS дал рабочий или TCP-живой адрес, советует DNS / «Автоподбор», а не VPN;
+    /// если другие DNS не помогли — советует VPN без перебора рецептов.
+    /// </summary>
+    internal static SiteFixResult BuildIpBlockRecipePickResult(
+        string host,
+        TargetReport now,
+        AppSettings settings,
+        DnsProbeOutcome? dnsOutcome,
+        IReadOnlyList<SiteFixStep> steps,
+        IReadOnlyList<string>? debug = null)
+    {
+        if (dnsOutcome?.Match is { } match)
+        {
+            var advice = CanApplyRouteDns(settings)
+                ? $"Запустите «Автоподбор» для {host} или задайте точечный DNS «{match.Label}» — VPN не нужен."
+                : WhyNoRouteDns(settings, match.Label);
+
+            return new(host, steps, null, false,
+                $"{host} режут по текущему адресу ({Said(now)}), но другой DNS «{match.Label}» даёт другой адрес ({match.Address}), и на нём сайт открывается.",
+                Advice: advice,
+                Dns: match.RuleDns,
+                DnsLabel: match.Label,
+                DebugLines: debug);
+        }
+
+        if (dnsOutcome?.DesyncCandidates is { Count: > 0 } candidates)
+        {
+            var first = candidates[0];
+            var advice = CanApplyRouteDns(settings)
+                ? $"Запустите «Автоподбор» в «Маршрутах» или «Сайт не открывается?» — он проверит связку DNS «{first.Label}» + рецепт десинка без VPN."
+                : WhyNoRouteDns(settings, first.Label);
+
+            return new(host, steps, null, false,
+                $"{host} режут по текущему адресу ({Said(now)}), но другой DNS «{first.Label}» даёт другой адрес ({first.Address}), отвечающий по TCP — может открыться связкой с десинком.",
+                Advice: advice,
+                Dns: first.RuleDns,
+                DnsLabel: first.Label,
+                DebugLines: debug);
+        }
+
+        var summary = dnsOutcome is not null
+            ? $"{host} режут по адресу ({Said(now)}), а другие DNS-резолверы не дали рабочего адреса — десинк это не снимет."
+            : $"{host} режут по адресу ({Said(now)}) — десинк это не снимет.";
+
+        return new(host, steps, null, false,
+            summary,
+            Advice: "Выберите путь «Через VPN» (рецепты десинка на заблокированном IP не помогут) или подберите запасной адрес / пин в «Маршрутах».",
+            DebugLines: debug);
     }
 
     /// <summary>
