@@ -62,6 +62,17 @@ public sealed class RecipeTrial : IAsyncDisposable
         if (line is null)
             return (null, "у пресета свой фильтр перехвата файлом — сузить его до портов пробы нечем");
 
+        return await StartRawAsync(paths, line, cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// Поднимает пробный winws2 с готовой строкой аргументов (например, точечная проба рецепта для VPN-сервера).
+    /// </summary>
+    public static async Task<(RecipeTrial? Trial, string? Failure)> StartRawAsync(
+        ZapretPaths paths,
+        IReadOnlyList<string> line,
+        CancellationToken cancellationToken)
+    {
         if (!File.Exists(paths.ExecutablePath))
             return (null, "winws2 не найден рядом с программой");
 

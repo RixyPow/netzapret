@@ -5,6 +5,9 @@ using System.Windows.Media.Imaging;
 using NetZapret.Core;
 using NetZapret.Core.Rules;
 using NetZapret.Proxy;
+using NetZapret.Subscriptions;
+using NetZapret.Supervisor;
+using NetZapret.Zapret;
 
 namespace NetZapret.Gui.Views;
 
@@ -40,6 +43,7 @@ public partial class TunnelSettingsWindow : Window
 
     private int _memoryGen;
     private bool _closed;
+    private CancellationTokenSource? _tunnelDesyncPickCts;
     private System.Net.IPAddress? _lanAddress;
     private bool _lanLoaded;
     private bool _lanLoading;
@@ -52,7 +56,15 @@ public partial class TunnelSettingsWindow : Window
     {
         InitializeComponent();
 
-        Closed += (_, _) => _closed = true;
+        PopulateTunnelServerDesyncRecipes();
+
+        Closed += (_, _) =>
+        {
+            _closed = true;
+            _tunnelDesyncPickCts?.Cancel();
+            _tunnelDesyncPickCts?.Dispose();
+            _tunnelDesyncPickCts = null;
+        };
 
         // Не выше рабочей области экрана: при масштабе интерфейса 820 точек
         // окна выходили за край, и низ с кнопкой «Закрыть» уходил под панель
@@ -237,6 +249,17 @@ public partial class TunnelSettingsWindow : Window
 
             FragmentChoice.SelectedItem = FragmentChoice.Items.OfType<System.Windows.Controls.ComboBoxItem>()
                 .FirstOrDefault(i => (string)i.Tag == settings.TlsFragment.ToString()) ?? FragmentChoice.Items[0];
+
+            Word(TunnelServerDesyncWord, settings.TunnelServerDesync);
+            TunnelServerDesyncSwitch.IsChecked = settings.TunnelServerDesync;
+            var serverRecipeId = TunnelServerDesync.EffectiveRecipeId(settings.TunnelServerDesyncRecipe);
+            TunnelServerDesyncRecipeChoice.SelectedItem = TunnelServerDesyncRecipeChoice.Items
+                .OfType<System.Windows.Controls.ComboBoxItem>()
+                .FirstOrDefault(i => string.Equals(i.Tag as string, serverRecipeId, StringComparison.OrdinalIgnoreCase))
+                ?? TunnelServerDesyncRecipeChoice.Items.OfType<System.Windows.Controls.ComboBoxItem>().FirstOrDefault();
+            TunnelServerDesyncRow.Visibility = settings.TunnelServerDesync || _tunnelDesyncPickCts is not null
+                ? Visibility.Visible
+                : Visibility.Collapsed;
 
             TunStackChoice.SelectedItem = TunStackChoice.Items.OfType<System.Windows.Controls.ComboBoxItem>()
                 .FirstOrDefault(i => (string)i.Tag == settings.TunStack.ToString()) ?? TunStackChoice.Items[0];
@@ -474,6 +497,134 @@ public partial class TunnelSettingsWindow : Window
                 TlsFragment.Packets => "Приветствие TLS серверу пойдёт несколькими пакетами — подключение станет медленнее.",
                 _ => "Фрагментация выключена: рукопожатие с сервером как есть.",
             });
+    }
+
+    private void PopulateTunnelServerDesyncRecipes()
+    {
+        TunnelServerDesyncRecipeChoice.Items.Clear();
+
+        foreach (var recipe in TunnelServerDesync.Choices)
+        {
+            TunnelServerDesyncRecipeChoice.Items.Add(new System.Windows.Controls.ComboBoxItem
+            {
+                Content = recipe.Title,
+                Tag = recipe.Id,
+                ToolTip = recipe.What,
+            });
+        }
+    }
+
+    private void OnTunnelServerDesync(object sender, RoutedEventArgs e)
+    {
+        bool on = TunnelServerDesyncSwitch.IsChecked == true;
+        Word(TunnelServerDesyncWord, on);
+        TunnelServerDesyncRow.Visibility = on || _tunnelDesyncPickCts is not null ? Visibility.Visible : Visibility.Collapsed;
+
+        Save(s => s with { TunnelServerDesync = on },
+            on
+                ? $"Десинк для серверов VPN включён (рецепт: {TunnelServerDesync.RecipeTitle(AppSettings.Load(AppSettings.DefaultPath).TunnelServerDesyncRecipe)})."
+                : "Десинк для серверов VPN выключен: соединения с серверами подписки выведены из перехвата.");
+    }
+
+    private void OnTunnelServerDesyncRecipe(object sender, System.Windows.Controls.SelectionChangedEventArgs e)
+    {
+        if (_showingChecks || !IsLoaded
+            || TunnelServerDesyncRecipeChoice.SelectedItem is not System.Windows.Controls.ComboBoxItem { Tag: string id })
+        {
+            return;
+        }
+
+        var normalized = TunnelServerDesync.EffectiveRecipeId(id);
+        Save(s => s with { TunnelServerDesyncRecipe = normalized == TunnelServerDesync.DefaultRecipeId ? null : normalized },
+            $"Рецепт десинка для серверов VPN — «{TunnelServerDesync.RecipeTitle(normalized)}».");
+    }
+
+    private async void OnTunnelServerDesyncPick(object sender, RoutedEventArgs e)
+    {
+        if (_tunnelDesyncPickCts is { } running)
+        {
+            running.Cancel();
+            return;
+        }
+
+        var cts = new CancellationTokenSource();
+        _tunnelDesyncPickCts = cts;
+        TunnelServerDesyncPickButton.Content = "Отмена";
+        TunnelServerDesyncRecipeChoice.IsEnabled = false;
+        TunnelServerDesyncSwitch.IsEnabled = false;
+        Line(TunnelServerDesyncStatus, "Читаю список серверов…");
+
+        var progress = new Progress<string>(msg =>
+        {
+            if (!_closed)
+                Line(TunnelServerDesyncStatus, msg);
+        });
+
+        try
+        {
+            var settings = AppSettings.Load(AppSettings.DefaultPath);
+
+            var servers = await Task.Run(async () =>
+            {
+                var book = SubscriptionBook.Load();
+                var sources = book.Pool
+                    .Select(e => new PoolSource(e.Name, e.Url))
+                    .ToList();
+                if (sources.Count == 0 && !string.IsNullOrWhiteSpace(settings.SubscriptionUrl))
+                    sources.Add(new PoolSource("Основная", settings.SubscriptionUrl));
+
+                var keys = book.PoolKeys;
+                if (sources.Count == 0 && keys.Count == 0)
+                    return (IReadOnlyList<ProxyServer>)[];
+
+                var pool = await SubscriptionPool.BuildAsync(sources, cts.Token, keys: keys, deferPanels: true).ConfigureAwait(false);
+                return pool.Servers;
+            }, cts.Token);
+
+            var result = await Task.Run(
+                () => TunnelServerDesyncPicker.PickAsync(settings, servers, progress, cts.Token),
+                cts.Token);
+
+            if (_closed)
+                return;
+
+            Line(TunnelServerDesyncStatus, result.Summary);
+            Status.Text = result.Summary;
+
+            if (result.Found && !string.IsNullOrWhiteSpace(result.RecipeId))
+            {
+                var chosen = TunnelServerDesync.EffectiveRecipeId(result.RecipeId);
+                Save(s => s with
+                {
+                    TunnelServerDesync = true,
+                    TunnelServerDesyncRecipe = chosen == TunnelServerDesync.DefaultRecipeId ? null : chosen,
+                }, result.Summary);
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            if (!_closed)
+                Line(TunnelServerDesyncStatus, "Подбор рецепта остановлен.");
+        }
+        catch (Exception ex)
+        {
+            if (!_closed)
+                Line(TunnelServerDesyncStatus, "Не удалось подобрать рецепт: " + ex.GetBaseException().Message);
+        }
+        finally
+        {
+            if (ReferenceEquals(_tunnelDesyncPickCts, cts))
+                _tunnelDesyncPickCts = null;
+
+            cts.Dispose();
+
+            if (!_closed)
+            {
+                TunnelServerDesyncPickButton.Content = "Подобрать рецепт";
+                TunnelServerDesyncRecipeChoice.IsEnabled = true;
+                TunnelServerDesyncSwitch.IsEnabled = true;
+            }
+        }
     }
 
     private void OnTunStack(object sender, System.Windows.Controls.SelectionChangedEventArgs e)

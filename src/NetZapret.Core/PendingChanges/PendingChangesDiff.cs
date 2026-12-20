@@ -332,6 +332,17 @@ public static partial class PendingChangesDiff
                 FormatTlsFragment(b.TlsFragment)));
         }
 
+        if (a.TunnelServerDesync != b.TunnelServerDesync
+            || (b.TunnelServerDesync && !string.Equals(a.TunnelServerDesyncRecipe ?? string.Empty, b.TunnelServerDesyncRecipe ?? string.Empty, StringComparison.OrdinalIgnoreCase)))
+        {
+            items.Add(new PendingChange(
+                "vpn.server_desync",
+                CategoryVpn,
+                "Десинк для серверов VPN",
+                FormatTunnelServerDesync(a.TunnelServerDesync, a.TunnelServerDesyncRecipe),
+                FormatTunnelServerDesync(b.TunnelServerDesync, b.TunnelServerDesyncRecipe)));
+        }
+
         if (a.TunStack != b.TunStack)
         {
             items.Add(new PendingChange(
@@ -562,6 +573,7 @@ public static partial class PendingChangesDiff
             "vpn.ping_url" => b with { PingUrl = a.PingUrl },
             "vpn.ping_timeout" => b with { PingTimeoutSeconds = a.PingTimeoutSeconds },
             "vpn.tls_fragment" => b with { TlsFragment = a.TlsFragment },
+            "vpn.server_desync" => b with { TunnelServerDesync = a.TunnelServerDesync, TunnelServerDesyncRecipe = a.TunnelServerDesyncRecipe },
             "vpn.tun_stack" => b with { TunStack = a.TunStack },
             "vpn.ipv6" => b with { TunnelIpv6 = a.TunnelIpv6 },
             "vpn.fakeip_full" => b with { FakeIpInFullTunnel = a.FakeIpInFullTunnel },
@@ -656,6 +668,8 @@ public static partial class PendingChangesDiff
             PingUrl = a.PingUrl,
             PingTimeoutSeconds = a.PingTimeoutSeconds,
             TlsFragment = a.TlsFragment,
+            TunnelServerDesync = a.TunnelServerDesync,
+            TunnelServerDesyncRecipe = a.TunnelServerDesyncRecipe,
             TunStack = a.TunStack,
             TunnelIpv6 = a.TunnelIpv6,
             FakeIpInFullTunnel = a.FakeIpInFullTunnel,
@@ -738,6 +752,15 @@ public static partial class PendingChangesDiff
         TlsFragment.Packets => "пакеты TCP",
         _ => "Выкл",
     };
+
+    private static string FormatTunnelServerDesync(bool enabled, string? recipe)
+    {
+        if (!enabled)
+            return "Выкл";
+
+        var id = string.IsNullOrWhiteSpace(recipe) ? "multidisorder" : recipe.Trim();
+        return $"Вкл ({id})";
+    }
 
     private static string FormatIpv6(TunnelIpv6Mode mode) => mode switch
     {

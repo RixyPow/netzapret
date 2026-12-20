@@ -211,4 +211,39 @@ public sealed class TunnelSettingsTests
             }
         });
     }
+
+    [Fact]
+    public void Tunnel_server_desync_switch_and_recipe_reflect_settings()
+    {
+        Sta.Run(() =>
+        {
+            var window = new TunnelSettingsWindow();
+
+            try
+            {
+                window.ShowChecks(new AppSettings());
+                Assert.False(window.TunnelServerDesyncSwitch.IsChecked);
+                Assert.Equal(System.Windows.Visibility.Collapsed, window.TunnelServerDesyncRow.Visibility);
+                Assert.Equal(NetZapret.Zapret.TunnelServerDesync.Choices.Count, window.TunnelServerDesyncRecipeChoice.Items.Count);
+                Assert.Equal(
+                    NetZapret.Zapret.TunnelServerDesync.DefaultRecipeId,
+                    ((System.Windows.Controls.ComboBoxItem)window.TunnelServerDesyncRecipeChoice.SelectedItem).Tag);
+
+                window.ShowChecks(new AppSettings
+                {
+                    TunnelServerDesync = true,
+                    TunnelServerDesyncRecipe = "hostfakesplit",
+                });
+                Assert.True(window.TunnelServerDesyncSwitch.IsChecked);
+                Assert.Equal(System.Windows.Visibility.Visible, window.TunnelServerDesyncRow.Visibility);
+                Assert.Equal(
+                    "hostfakesplit",
+                    ((System.Windows.Controls.ComboBoxItem)window.TunnelServerDesyncRecipeChoice.SelectedItem).Tag);
+            }
+            finally
+            {
+                window.Close();
+            }
+        });
+    }
 }

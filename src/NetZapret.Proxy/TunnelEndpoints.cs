@@ -30,6 +30,9 @@ namespace NetZapret.Proxy;
 /// серверы заданы адресами, и проверить это было не на чем.
 /// </para>
 /// </remarks>
+/// <summary>TCP-серверы из конфига sing-box (разрешённые адреса и уникальные TCP-порты).</summary>
+public sealed record TunnelTcpTargets(IReadOnlyList<IPAddress> Addresses, IReadOnlyList<int> Ports);
+
 public static class TunnelEndpoints
 {
     private static readonly TimeSpan ResolveTimeout = TimeSpan.FromSeconds(3);
@@ -219,6 +222,38 @@ public static class TunnelEndpoints
         Read(configPath, first, systemResolve: null, fallbackResolve: null);
 
     /// <summary>
+    /// Разрешённые адреса и TCP-порты только TCP-серверов VPN (VLESS, VMess, Trojan, AnyTLS, Shadowsocks, HTTP/SOCKS)
+    /// из конфига sing-box — для опции десинка перед серверами VPN (UDP-протоколы Hysteria/TUIC/WireGuard сюда не попадают).
+    /// </summary>
+    public static TunnelTcpTargets ReadTcpTargets(string configPath, IReadOnlyList<string>? first = null) =>
+        ReadTcpTargets(configPath, first ?? [], systemResolve: null, fallbackResolve: null);
+
+    internal static TunnelTcpTargets ReadTcpTargets(
+        string configPath,
+        IReadOnlyList<string> first,
+        Func<string, CancellationToken, Task<IPAddress[]>>? systemResolve,
+        Func<string, CancellationToken, Task<IPAddress[]>>? fallbackResolve)
+    {
+        JsonNode? config;
+
+        try
+        {
+            config = JsonNode.Parse(File.ReadAllText(configPath));
+        }
+        catch (Exception)
+        {
+            return new TunnelTcpTargets([], []);
+        }
+
+        var (hosts, ports) = TcpHostsAndPorts(config, first);
+        if (hosts.Count == 0 || ports.Count == 0)
+            return new TunnelTcpTargets([], []);
+
+        var addresses = ResolveHosts(hosts, systemResolve, fallbackResolve);
+        return new TunnelTcpTargets(addresses, ports);
+    }
+
+    /// <summary>
     /// Разрешает серверы с запасным DoH/TCP-резолвом на случай отказа системного DNS
     /// (подмена UDP/53 на НСДИ, кэш fakeip или активный WFP на порт 53).
     /// </summary>
@@ -239,6 +274,14 @@ public static class TunnelEndpoints
             return [];
         }
 
+        return ResolveHosts(Hosts(config, first), systemResolve, fallbackResolve);
+    }
+
+    private static IReadOnlyList<IPAddress> ResolveHosts(
+        IReadOnlyList<string> hosts,
+        Func<string, CancellationToken, Task<IPAddress[]>>? systemResolve,
+        Func<string, CancellationToken, Task<IPAddress[]>>? fallbackResolve)
+    {
         // Не оборачиваем budget в using: зависшие фоновые задачи ResolveHostAsync
         // могут ещё обращаться к budget.Token после выхода из Task.WaitAll.
         // Освобождаем CTS только когда все задачи действительно завершатся.
@@ -252,7 +295,7 @@ public static class TunnelEndpoints
         var lookups = new List<Task<IPAddress[]>>();
         int dnsQueued = 0;
 
-        foreach (var host in Hosts(config, first))
+        foreach (var host in hosts)
         {
             if (IPAddress.TryParse(host, out var address))
             {
@@ -485,4 +528,66 @@ public static class TunnelEndpoints
 
         return hosts.Distinct(StringComparer.OrdinalIgnoreCase).ToList();
     }
+
+    internal static (IReadOnlyList<string> Hosts, IReadOnlyList<int> Ports) TcpHostsAndPorts(
+        JsonNode? config,
+        IReadOnlyList<string> first)
+    {
+        var ranks = new Dictionary<string, int>(StringComparer.Ordinal);
+        for (int i = 0; i < first.Count; i++)
+            ranks.TryAdd(first[i], i);
+
+        var front = new List<(int Rank, string Host)>();
+        var hosts = new List<string>();
+        var ports = new HashSet<int>();
+
+        foreach (var outbound in (config?["outbounds"] as JsonArray ?? []).OfType<JsonObject>())
+        {
+            var type = (string?)outbound["type"];
+            if (!IsTcpTunnelOutboundType(type))
+                continue;
+
+            var transportType = (string?)outbound["transport"]?["type"];
+            if (string.Equals(transportType, "mkcp", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(transportType, "quic", StringComparison.OrdinalIgnoreCase))
+                continue;
+
+            if ((string?)outbound["server"] is not { Length: > 0 } server)
+                continue;
+
+            int port = 0;
+            if (outbound["server_port"] is JsonValue portNode && portNode.TryGetValue<int>(out var parsedPort))
+                port = parsedPort;
+            if (port is <= 0 or > 65535)
+                continue;
+
+            // Локальные прокси транспортных модов (127.0.0.1 / ::1) не являются внешними VPN-серверами.
+            if (IPAddress.TryParse(server, out var literal) && IPAddress.IsLoopback(literal))
+                continue;
+
+            ports.Add(port);
+
+            int rank = (string?)outbound["tag"] is { } tag && ranks.TryGetValue(tag, out var r) ? r : -1;
+            if (rank >= 0)
+                front.Add((rank, server));
+            else
+                hosts.Add(server);
+        }
+
+        hosts.InsertRange(0, front.OrderBy(f => f.Rank).Select(f => f.Host));
+
+        return (
+            hosts.Distinct(StringComparer.OrdinalIgnoreCase).ToList(),
+            ports.OrderBy(p => p).ToList());
+    }
+
+    private static bool IsTcpTunnelOutboundType(string? type) =>
+        type is not null && (
+            type.Equals("vless", StringComparison.OrdinalIgnoreCase)
+            || type.Equals("vmess", StringComparison.OrdinalIgnoreCase)
+            || type.Equals("trojan", StringComparison.OrdinalIgnoreCase)
+            || type.Equals("anytls", StringComparison.OrdinalIgnoreCase)
+            || type.Equals("shadowsocks", StringComparison.OrdinalIgnoreCase)
+            || type.Equals("http", StringComparison.OrdinalIgnoreCase)
+            || type.Equals("socks", StringComparison.OrdinalIgnoreCase));
 }

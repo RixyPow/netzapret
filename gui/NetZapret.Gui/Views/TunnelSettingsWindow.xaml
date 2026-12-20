@@ -535,6 +535,57 @@
                 <Border Style="{StaticResource RowLine}" />
 
                 <!--
+                    Десинк перед заблокированным VPN-сервером (20.12, по умолчанию выкл):
+                    пропускает TCP-подключения туннеля к серверам VPN через winws2 с выбранным
+                    или автоматически подобранным рецептом.
+                -->
+                <StackPanel Margin="16,13">
+                    <Grid>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+
+                        <StackPanel Grid.Column="0" VerticalAlignment="Center" Margin="0,0,12,0">
+                            <StackPanel Orientation="Horizontal">
+                                <TextBlock Text="Десинк для серверов VPN" VerticalAlignment="Center" />
+
+                                <ContentControl Style="{StaticResource Info}" Margin="2,0,0,0"
+                                                Content="Пропускает TCP-подключения туннеля (VLESS, VMess, Trojan, AnyTLS, Shadowsocks) через десинк winws2, если провайдер режет само рукопожатие к VPN-серверу.&#x0a;&#x0a;По умолчанию выключено: на работающих серверах лишний перехват пакетов туннеля нагружает процессор и может снижать скорость. В «Гибриде» ставит отдельный профиль для sing-box.exe, в «Туннеле» поднимает лёгкий winws2 строго на IP и порты серверов VPN. На WARP и UDP-протоколы (Hysteria2, TUIC, WireGuard) не влияет. Применяется при следующем запуске движков." />
+                            </StackPanel>
+                        </StackPanel>
+
+                        <TextBlock Grid.Column="1" x:Name="TunnelServerDesyncWord" Style="{StaticResource Caption}"
+                                   VerticalAlignment="Center" Margin="0,0,10,0" />
+
+                        <ToggleButton Grid.Column="2" x:Name="TunnelServerDesyncSwitch" Style="{StaticResource Switch}"
+                                      Click="OnTunnelServerDesync" VerticalAlignment="Center" />
+                    </Grid>
+
+                    <StackPanel x:Name="TunnelServerDesyncRow" Margin="0,10,0,0" Visibility="Collapsed">
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+
+                            <ComboBox Grid.Column="0" x:Name="TunnelServerDesyncRecipeChoice"
+                                      SelectionChanged="OnTunnelServerDesyncRecipe" />
+
+                            <Button Grid.Column="1" x:Name="TunnelServerDesyncPickButton"
+                                    Style="{StaticResource Ghost}" Content="Подобрать рецепт"
+                                    Click="OnTunnelServerDesyncPick" Margin="8,0,0,0" />
+                        </Grid>
+
+                        <TextBlock x:Name="TunnelServerDesyncStatus" Style="{StaticResource Caption}"
+                                   Margin="0,6,0,0" TextWrapping="Wrap" Visibility="Collapsed" />
+                    </StackPanel>
+                </StackPanel>
+
+                <Border Style="{StaticResource RowLine}" />
+
+                <!--
                     Автовыбор постквантового REALITY (02.12). По умолчанию серверы
                     REALITY идут коротким приветствием (не ломает старые серверы и
                     не попадает под блок длинного ClientHello); при отказе REALITY

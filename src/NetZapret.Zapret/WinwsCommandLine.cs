@@ -113,9 +113,10 @@ public static class WinwsCommandLine
         string? keepList = null,
         IReadOnlyList<string>? lans = null,
         string? zapretRoot = null,
-        ProcessDesyncConfig? processDesync = null)
+        ProcessDesyncConfig? processDesync = null,
+        TunnelServerDesyncProfile? tunnelServerDesync = null)
     {
-        var arguments = BuildPreset(preset, excludeList, own, keepList, processDesync, zapretRoot);
+        var arguments = BuildPreset(preset, excludeList, own, keepList, processDesync, zapretRoot, tunnelServerDesync);
 
         // Пересчёт окна — во все секции TCP, и в щит, и в свои профили (ScaleRamp).
         ScaleRamp.Apply(arguments, zapretRoot);
@@ -136,6 +137,19 @@ public static class WinwsCommandLine
 
             if (extraTcpPorts.Count > 0)
                 GameFilter.EnsureTcpPorts(arguments, extraTcpPorts);
+        }
+
+        // Десинк TCP-серверов VPN: расширяем --wf-tcp-out на нестандартные порты серверов
+        // (например 8443/2053), чтобы WinDivert отдавал их даже при узком захвате «Только сайты».
+        if (tunnelServerDesync is { Ports.Count: > 0, Steps.Count: > 0 } && HasEntries(tunnelServerDesync.IpSetPath))
+        {
+            var serverExtraPorts = tunnelServerDesync.Ports
+                .Where(port => port is > 0 and <= 65535 && port != 80 && port != 443)
+                .Distinct()
+                .ToList();
+
+            if (serverExtraPorts.Count > 0)
+                GameFilter.EnsureTcpPorts(arguments, serverExtraPorts);
         }
 
         // Если у программ включён точечный Game Filter или игровой UDP-рецепт,
@@ -183,7 +197,8 @@ public static class WinwsCommandLine
         IReadOnlyList<OwnDesyncProfile>? own,
         string? keepList = null,
         ProcessDesyncConfig? processDesync = null,
-        string? zapretRoot = null)
+        string? zapretRoot = null,
+        TunnelServerDesyncProfile? tunnelServerDesync = null)
     {
         var arguments = new List<string>();
 
@@ -235,9 +250,15 @@ public static class WinwsCommandLine
         // глобальные ключи и его первый профиль; глобальные от места не зависят,
         // поэтому идут вперёд, а первый профиль — после щитов, своим --new.
         // Без щитов и --applist голова остаётся ровно как в файле.
+        bool hasTunnelServerDesync = tunnelServerDesync is { Steps.Count: > 0, Ports.Count: > 0 }
+            && HasEntries(tunnelServerDesync.IpSetPath);
+        bool tunnelServerAppList = hasTunnelServerDesync
+            && !HasConntrackDisabled(preset)
+            && HasEntries(tunnelServerDesync!.SingBoxAppListPath);
+
         bool shielded = HasEntries(excludeList);
-        bool rewriteHead = shielded || processDirect || processPass.Count > 0 || processActive.Count > 0
-            || processUdpPass.Count > 0 || processUdpActive.Count > 0;
+        bool rewriteHead = shielded || hasTunnelServerDesync || processDirect || processPass.Count > 0
+            || processActive.Count > 0 || processUdpPass.Count > 0 || processUdpActive.Count > 0;
         bool emittedProfile = !rewriteHead;
 
         if (rewriteHead)
@@ -245,6 +266,9 @@ public static class WinwsCommandLine
             var (globals, firstProfile) = SplitGlobals(preset.GlobalArguments);
 
             arguments.AddRange(globals);
+
+            if (tunnelServerAppList)
+                arguments.Add($"--applist={TunnelServerDesync.AppListName}:@{Forward(tunnelServerDesync!.SingBoxAppListPath!)}");
 
             if (processDirect)
                 arguments.Add($"--applist=nz_app_direct:@{Forward(processDesync!.DirectAppListPath!)}");
@@ -261,8 +285,20 @@ public static class WinwsCommandLine
             foreach (var (listName, profile) in processUdpActive)
                 arguments.Add($"--applist={listName}:@{Forward(profile.AppListPath)}");
 
+            // Десинк TCP-серверов VPN — самым первым профилем (выше щита, чтобы
+            // срабатывал даже на REALITY с российским SNI; при --filter-applist=sing-box.exe
+            // обычные программы на том же CDN/VPS не затрагиваются).
+            if (hasTunnelServerDesync)
+            {
+                arguments.AddRange(TunnelServerDesync.BuildProfile(tunnelServerDesync!, tunnelServerAppList, leadingNew: false));
+                emittedProfile = true;
+            }
+
             if (processDirect)
             {
+                if (emittedProfile)
+                    arguments.Add("--new");
+
                 arguments.Add("--name=NetZapret: программы напрямую");
                 arguments.Add("--filter-applist=nz_app_direct");
                 emittedProfile = true;

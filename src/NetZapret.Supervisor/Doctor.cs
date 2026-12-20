@@ -1050,6 +1050,13 @@ public static class Doctor
             }
         }
 
+        if (settings.TunnelServerDesync)
+        {
+            lines.Add(settings.WarpEnabled
+                ? Warn("Десинк для серверов VPN включён, но активен WARP (WARP уже проходит через десинк пресета — опция на него не влияет).")
+                : Ok($"Десинк для серверов VPN включён: рецепт «{NetZapret.Zapret.TunnelServerDesync.RecipeTitle(settings.TunnelServerDesyncRecipe)}»."));
+        }
+
         return lines;
     }
 

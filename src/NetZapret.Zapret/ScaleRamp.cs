@@ -177,10 +177,13 @@ public static class ScaleRamp
         if (section.Any(a => a.StartsWith(Syn, StringComparison.Ordinal)))
             return false;
 
-        // Профили по процессам (--filter-applist=) стоят выше секции SYN scale=1:
-        // пересчёт окна узлов видео им не нужен и тянул бы Lua на каждом пустом ACK программы.
-        if (section.Any(a => a.StartsWith("--filter-applist", StringComparison.OrdinalIgnoreCase)))
+        // Профили по процессам (--filter-applist=) и профиль серверов VPN стоят выше секции SYN scale=1:
+        // пересчёт окна узлов видео им не нужен и тянул бы Lua на каждом пустом ACK.
+        if (section.Any(a => a.StartsWith("--filter-applist", StringComparison.OrdinalIgnoreCase)
+            || a.StartsWith($"--name={TunnelServerDesync.ProfileNamePrefix}", StringComparison.OrdinalIgnoreCase)))
+        {
             return false;
+        }
 
         if (!scope.AllPorts && TryParseTcpPorts(section, out var sectionPorts) && !PortsOverlap(sectionPorts, scope.Ports))
             return false;

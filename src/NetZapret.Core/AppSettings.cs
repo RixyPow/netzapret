@@ -957,6 +957,18 @@ public sealed record AppSettings
     /// <summary>Фрагментация рукопожатия TLS с сервером (<see cref="Core.TlsFragment"/>).</summary>
     public TlsFragment TlsFragment { get; init; }
 
+    /// <summary>
+    /// Пропускать подключения туннеля к TCP-серверам VPN через десинк <c>winws2</c>
+    /// (выключено по умолчанию: на рабочих серверах лишний перехват пакетов туннеля нагружает CPU).
+    /// </summary>
+    public bool TunnelServerDesync { get; init; }
+
+    /// <summary>
+    /// Идентификатор рецепта десинка из каталога для <see cref="TunnelServerDesync"/>;
+    /// <c>null</c> — рецепт по умолчанию (<c>multidisorder</c>).
+    /// </summary>
+    public string? TunnelServerDesyncRecipe { get; init; }
+
     /// <summary>Стек TUN-адаптера sing-box: <c>gvisor</c> (по умолчанию), <c>mixed</c> или <c>system</c>.</summary>
     public TunStack TunStack { get; init; } = TunStack.Gvisor;
 

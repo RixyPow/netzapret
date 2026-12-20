@@ -1014,7 +1014,11 @@ internal static class SupervisorHost
     private static void AddWinws(Options options, List<SupervisedService> services, Mods.SupervisorModHost modHost, AppSettings settings)
     {
         if (options.Preset is null)
+        {
+            if (settings.TunnelServerDesync && !options.NoProxy && !options.DnsOnly && !settings.WarpEnabled)
+                AddTunnelServerOnlyWinws(options, services, settings);
             return;
+        }
 
         var paths = ZapretPaths.Discover();
 
@@ -1056,7 +1060,7 @@ internal static class SupervisorHost
         var discord = settings.Discord;
 
         IReadOnlyDictionary<string, string>? luaProviders = null;
-        if (youtube is { Active: true } || discord is { Active: true })
+        if (youtube is { Active: true } || discord is { Active: true } || settings.TunnelServerDesync)
         {
             try { luaProviders = LuaModules.Providers(LuaModules.Scan(paths.LuaDirectory)); }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
@@ -1102,10 +1106,46 @@ internal static class SupervisorHost
 
         // Соединения туннеля с его серверами десинку не нужны, а стоят дорого
         // (замер 30.09 — в TunnelEndpoints). Без туннеля выводить нечего.
-        IReadOnlyList<System.Net.IPAddress> servers = options.NoProxy
+        var priorityTags = ServerPools.CaptureFirst(Warp.PreferredExit(settings), settings.EnginePools);
+        IReadOnlyList<System.Net.IPAddress> allServers = options.NoProxy
             ? []
-            : TunnelEndpoints.Read(options.ProxyConfig,
-                ServerPools.CaptureFirst(Warp.PreferredExit(settings), settings.EnginePools));
+            : TunnelEndpoints.Read(options.ProxyConfig, priorityTags);
+
+        IReadOnlyList<System.Net.IPAddress> servers = allServers;
+        TunnelServerDesyncProfile? tunnelServerDesync = null;
+
+        if (settings.TunnelServerDesync && !options.NoProxy && !options.DnsOnly && !settings.WarpEnabled)
+        {
+            var tcpTargets = TunnelEndpoints.ReadTcpTargets(options.ProxyConfig, priorityTags);
+            if (tcpTargets.Addresses.Count > 0 && tcpTargets.Ports.Count > 0)
+            {
+                var (recipe, fellBack) = TunnelServerDesync.ResolveForPreset(settings.TunnelServerDesyncRecipe, preset, luaProviders);
+                var (ipSetPath, appListPath) = TunnelServerDesync.WriteLists(tcpTargets.Addresses);
+
+                tunnelServerDesync = new TunnelServerDesyncProfile
+                {
+                    RecipeId = recipe.Id,
+                    RecipeTitle = recipe.Title,
+                    Steps = recipe.Steps,
+                    Addresses = tcpTargets.Addresses,
+                    Ports = tcpTargets.Ports,
+                    IpSetPath = ipSetPath,
+                    SingBoxAppListPath = appListPath,
+                };
+
+                // Из перехвата выводим только серверы, не входящие в TCP-десинк (например, Hysteria2 / WireGuard).
+                var desynced = tcpTargets.Addresses.ToHashSet();
+                servers = allServers.Where(ip => !desynced.Contains(ip)).ToList();
+
+                Console.WriteLine($"Десинк для серверов VPN: рецепт «{recipe.Title}»"
+                    + (fellBack ? " (откат с несовместимого для пресета рецепта)" : string.Empty)
+                    + $", TCP-адресов — {tcpTargets.Addresses.Count}, порты — {string.Join(",", tcpTargets.Ports)}.");
+            }
+            else
+            {
+                Console.WriteLine("Десинк для серверов VPN включён, но в конфиге нет внешних TCP-серверов.");
+            }
+        }
 
         // И соединения, которые уходят в туннель по подменным адресам.
         var fakeRange = options.NoProxy ? null : TunnelEndpoints.FakeRange(options.ProxyConfig);
@@ -1123,7 +1163,7 @@ internal static class SupervisorHost
         // это расшифрованная игра на их адаптере (LocalNetworks.VirtualLans, 14.10).
         var lans = NetZapret.Core.Rules.LocalNetworks.VirtualLans;
 
-        var built = WinwsCommandLine.Build(preset, exclude, own, gameFilter, servers, fakeRange, udpOff, tun, settings.Capture, keep, lans, paths.Root, processDesync).ToList();
+        var built = WinwsCommandLine.Build(preset, exclude, own, gameFilter, servers, fakeRange, udpOff, tun, settings.Capture, keep, lans, paths.Root, processDesync, tunnelServerDesync).ToList();
 
         if (processDesync.HasAny)
         {
@@ -1159,7 +1199,11 @@ internal static class SupervisorHost
 
             try
             {
-                var dynamicLists = new[] { exclude, keep }.OfType<string>().Where(p => !string.IsNullOrWhiteSpace(p));
+                // Файл IP серверов VPN оставляем файлом (не инлайним в командную строку),
+                // чтобы адреса серверов подписки не светились в командной строке процесса.
+                var dynamicLists = new[] { exclude, keep, tunnelServerDesync?.IpSetPath }
+                    .OfType<string>()
+                    .Where(p => !string.IsNullOrWhiteSpace(p));
                 optimized = WinwsOptimizer.Apply(built, paths.Root, dynamicLists);
             }
             catch (Exception ex)
@@ -1258,13 +1302,77 @@ internal static class SupervisorHost
         Console.WriteLine($"Пресет: {preset.Name} ({arguments.Count} аргументов)");
 
         // Снимок аргументов без IP серверов подписки — для разбора отчётов по десинку.
-        WinwsCommandLine.WriteArgsSnapshot(preset.Name, arguments, servers);
+        WinwsCommandLine.WriteArgsSnapshot(preset.Name, arguments, allServers);
 
         // Пресет с --writable (Zapret GUI «white sni») требует родительскую
         // папку — у нас её нет, и без неё winws2 не поднимается (08.10).
         WinwsCommandLine.PrepareWritable(arguments, paths.Root);
 
         services.Add(new WinwsService(paths.ExecutablePath, arguments, paths.Root)
+        {
+            OutputLogPath = Path.Combine("runtime", "winws2.log"),
+        });
+    }
+
+    /// <summary>
+    /// Лёгкий winws2 строго на IP и TCP-порты серверов VPN — для режима «Туннель»,
+    /// где обычный десинк сайтов выключен, но включена опция «Десинк для серверов VPN».
+    /// </summary>
+    private static void AddTunnelServerOnlyWinws(Options options, List<SupervisedService> services, AppSettings settings)
+    {
+        var paths = ZapretPaths.Discover();
+        if (paths is null || !File.Exists(paths.ExecutablePath))
+        {
+            Console.Error.WriteLine("Десинк для серверов VPN: winws2.exe не найден, туннель поднимется без десинка серверов.");
+            return;
+        }
+
+        var presetPath = ZapretPaths.FindPreset(settings.PresetName ?? AppSettings.DefaultPresetName)
+            ?? ZapretPaths.FindPreset(AppSettings.DefaultPresetName);
+        if (presetPath is null)
+        {
+            Console.Error.WriteLine("Десинк для серверов VPN: не найден пресет с Lua-модулями и образцами пакетов.");
+            return;
+        }
+
+        var priorityTags = ServerPools.CaptureFirst(Warp.PreferredExit(settings), settings.EnginePools);
+        var tcpTargets = TunnelEndpoints.ReadTcpTargets(options.ProxyConfig, priorityTags);
+        if (tcpTargets.Addresses.Count == 0 || tcpTargets.Ports.Count == 0)
+        {
+            Console.WriteLine("Десинк для серверов VPN включён, но в конфиге нет внешних TCP-серверов.");
+            return;
+        }
+
+        var preset = new PresetReader().Load(presetPath);
+        IReadOnlyDictionary<string, string>? luaProviders = null;
+        try { luaProviders = LuaModules.Providers(LuaModules.Scan(paths.LuaDirectory)); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+
+        var (recipe, fellBack) = TunnelServerDesync.ResolveForPreset(settings.TunnelServerDesyncRecipe, preset, luaProviders);
+        var (ipSetPath, appListPath) = TunnelServerDesync.WriteLists(tcpTargets.Addresses);
+
+        var profile = new TunnelServerDesyncProfile
+        {
+            RecipeId = recipe.Id,
+            RecipeTitle = recipe.Title,
+            Steps = recipe.Steps,
+            Addresses = tcpTargets.Addresses,
+            Ports = tcpTargets.Ports,
+            IpSetPath = ipSetPath,
+            SingBoxAppListPath = appListPath,
+        };
+
+        var line = TunnelServerDesync.BuildTunnelOnlyLine(preset, profile);
+        if (line is null)
+            return;
+
+        Console.WriteLine($"Десинк для серверов VPN (только серверы туннеля): рецепт «{recipe.Title}»"
+            + (fellBack ? " (откат с несовместимого для пресета рецепта)" : string.Empty)
+            + $", TCP-адресов — {tcpTargets.Addresses.Count}, порты — {string.Join(",", tcpTargets.Ports)}.");
+
+        WinwsCommandLine.WriteArgsSnapshot("Серверы VPN (только туннель)", line, tcpTargets.Addresses);
+
+        services.Add(new WinwsService(paths.ExecutablePath, line, paths.Root)
         {
             OutputLogPath = Path.Combine("runtime", "winws2.log"),
         });
