@@ -183,8 +183,11 @@ public static class TunnelReach
 
         Directory.CreateDirectory(workDirectory);
 
-        var configPath = Path.Combine(workDirectory, $"reach-{listenPort}.json");
-        var logPath = Path.Combine(workDirectory, $"reach-{listenPort}.log");
+        using var portLease = ProbePortPool.Shared.Acquire(listenPort);
+        int actualPort = portLease.Port;
+
+        var configPath = Path.Combine(workDirectory, $"reach-{actualPort}.json");
+        var logPath = Path.Combine(workDirectory, $"reach-{actualPort}.log");
 
         // Имя сервера разрешается заранее и честным резолвером. При работающих
         // движках обычный запрос перехватывает наш же TUN, и проверка падала бы
@@ -195,7 +198,7 @@ public static class TunnelReach
             .ConfigureAwait(false);
 
         await using var proxy = EphemeralSingBoxProxy.Create(
-            new SingBoxConfigCompiler(), singBoxPath, server, listenPort,
+            new SingBoxConfigCompiler(), singBoxPath, server, actualPort,
             configPath, logPath, "warn", address, fragment, realityMlkem);
 
         bool ready;

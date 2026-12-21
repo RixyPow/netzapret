@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Net;
+using System.Text;
 using NetZapret.Subscriptions;
 using NetZapret.Core;
 
@@ -7,8 +8,16 @@ namespace NetZapret.Proxy;
 
 public sealed record ProbeOptions
 {
-    /// <summary>Локальный порт для инбаунда пробника.</summary>
-    public int ListenPort { get; init; } = 21080;
+    /// <summary>
+    /// Предпочтительный локальный порт для инбаунда пробника; <c>0</c> — свободный порт от ОС.
+    /// </summary>
+    /// <remarks>
+    /// До 22.12.2026 (отчёт NZ-F03E89) использовался фиксированный диапазон 21080..21088,
+    /// из-за чего два наложившихся замера попадали на чужие процессы <c>sing-box</c> и падали
+    /// с <c>socks5: authentication failed</c>. При <c>0</c> (и при занятости указанного порта)
+    /// каждая проба получает свободный порт от ОС через <see cref="ProbePortPool"/>.
+    /// </remarks>
+    public int ListenPort { get; init; }
 
     /// <summary>
     /// Сколько ждать, пока поднимется движок проверки.
@@ -216,9 +225,11 @@ public sealed class ProxyProbe
 
             try
             {
-                // Каждой проверке свой порт: процессы sing-box поднимаются
-                // одновременно и за один порт подрались бы.
-                var own = options with { ListenPort = PortForTesting(options.ListenPort, index) };
+                // Если задан явный базовый порт — разводим параллельные пробы по слотам;
+                // при 0 (по умолчанию) каждая проба выделит свободный порт у ОС в RunOnceAsync.
+                var own = options.ListenPort > 0
+                    ? options with { ListenPort = PortForTesting(options.ListenPort, index) }
+                    : options;
                 result = await RunAsync(server, own, cancellationToken).ConfigureAwait(false);
             }
             catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
@@ -288,7 +299,7 @@ public sealed class ProxyProbe
             && (options.RealityMlkem
                 || (options.RealityMlkemAuto && options.KnownRealityMlkem?.Contains(server.Tag) == true));
 
-        var first = await RunOnceAsync(server, options, initialMlkem, address, cancellationToken).ConfigureAwait(false);
+        var first = await RunOnceAsync(server, options, isReality, initialMlkem, address, cancellationToken).ConfigureAwait(false);
 
         if (first.Success)
             return isReality ? first with { RealityMlkemUsed = initialMlkem } : first;
@@ -296,16 +307,43 @@ public sealed class ProxyProbe
         if (!ShouldRetryMlkem(isReality, initialMlkem, options, first) || cancellationToken.IsCancellationRequested)
             return first;
 
-        var second = await RunOnceAsync(server, options, !initialMlkem, address, cancellationToken).ConfigureAwait(false);
+        var second = await RunOnceAsync(server, options, isReality, !initialMlkem, address, cancellationToken).ConfigureAwait(false);
 
-        return second.Success
-            ? second with { RealityMlkemUsed = !initialMlkem }
-            : first;
+        if (second.Success)
+        {
+            // Повтор с другим режимом ML-KEM удался — стираем журнал неудачной первой попытки,
+            // чтобы он не оставался в runtime/probe и не путал разбор отчёта.
+            if (!options.KeepArtifacts && !string.IsNullOrEmpty(first.LogPath))
+                EphemeralSingBoxProxy.DeleteQuietly(first.LogPath);
+
+            return second with { RealityMlkemUsed = !initialMlkem };
+        }
+
+        // Обе попытки не прошли: дописываем итог повтора в первый журнал и убираем второй файл,
+        // чтобы на один сервер оставался один лог в пределах лимита отчёта.
+        if (!string.IsNullOrEmpty(first.LogPath))
+        {
+            AppendRetrySummary(
+                first.LogPath,
+                second.Elapsed,
+                !initialMlkem,
+                second.Error ?? "трафик через сервер не пошёл");
+        }
+
+        if (!options.KeepArtifacts
+            && !string.IsNullOrEmpty(second.LogPath)
+            && !string.Equals(second.LogPath, first.LogPath, StringComparison.OrdinalIgnoreCase))
+        {
+            EphemeralSingBoxProxy.DeleteQuietly(second.LogPath);
+        }
+
+        return first;
     }
 
     private async Task<ProbeResult> RunOnceAsync(
         ProxyServer server,
         ProbeOptions options,
+        bool isReality,
         bool realityMlkem,
         string? address,
         CancellationToken cancellationToken)
@@ -317,11 +355,16 @@ public sealed class ProxyProbe
         budget.CancelAfter(options.TotalTimeout);
         cancellationToken = budget.Token;
 
+        // Удерживаем выделенный порт до полного завершения sing-box и записи журнала:
+        // параллельные пробы внутри процесса физически не смогут занять один порт или файл.
+        using var portLease = ProbePortPool.Shared.Acquire(options.ListenPort);
+        int port = portLease.Port;
+
         // Порт в имени файла разводит параллельные проверки серверов с одинаковыми
         // первыми 48 знаками тега — иначе один перезаписывал бы конфиг и лог другого.
         var safeTag = MakeFileSafe(server.Tag);
-        var configPath = Path.Combine(options.WorkDirectory, $"probe-{safeTag}-{options.ListenPort}.json");
-        var logPath = Path.Combine(options.WorkDirectory, $"probe-{safeTag}-{options.ListenPort}.log");
+        var configPath = Path.Combine(options.WorkDirectory, $"probe-{safeTag}-{port}.json");
+        var logPath = Path.Combine(options.WorkDirectory, $"probe-{safeTag}-{port}.log");
 
         // WireGuard о неудачном рукопожатии пишет только на уровне debug: на warn
         // журнал неудачной проверки был пуст, и в отчёте №40 (28.10) не было видно,
@@ -332,11 +375,13 @@ public sealed class ProxyProbe
         ProbeResult? succeeded = null;
         string? failureError = null;
 
-        await using (var proxy = EphemeralSingBoxProxy.Create(
-            _compiler, _singBoxPath, server, options.ListenPort,
-            configPath, logPath, level, address, options.Fragment, realityMlkem,
-            keepConfig: options.KeepArtifacts))
+        try
         {
+            await using var proxy = EphemeralSingBoxProxy.Create(
+                _compiler, _singBoxPath, server, port,
+                configPath, logPath, level, address, options.Fragment, realityMlkem,
+                keepConfig: options.KeepArtifacts);
+
             try
             {
                 bool ready;
@@ -396,6 +441,15 @@ public sealed class ProxyProbe
                 failureError = "превышен бюджет времени";
             }
         }
+        catch (OperationCanceledException) when (outer.IsCancellationRequested)
+        {
+            // Внешняя отмена (например, ручной замер прервал фоновый) — убираем
+            // оборванный журнал, чтобы он не выглядел отказом сервера в отчёте.
+            if (!options.KeepArtifacts)
+                EphemeralSingBoxProxy.DeleteQuietly(logPath);
+
+            throw;
+        }
 
         // Журнал читаем и удаляем только после остановки sing-box: пока процесс
         // жив, на Windows файл открыт им на запись, и File.ReadLines возвращал
@@ -408,7 +462,13 @@ public sealed class ProxyProbe
             return succeeded;
         }
 
-        return Failure(server, stopwatch.Elapsed, logPath, failureError ?? "трафик через сервер не пошёл");
+        // Хвост читаем ДО дописывания нашей итоговой строки, чтобы разбор отказов REALITY
+        // (RealityRefusal.LooksLikeMlkemRefusal) видел только подлинный вывод sing-box.
+        var logTail = ReadLogTail(logPath, 15);
+        var finalError = failureError ?? "трафик через сервер не пошёл";
+        AppendFailureSummary(logPath, stopwatch.Elapsed, port, options.Fragment, isReality, realityMlkem, finalError);
+
+        return Failure(server, stopwatch.Elapsed, logPath, finalError, logTail);
     }
 
     /// <summary>
@@ -489,15 +549,67 @@ public sealed class ProxyProbe
     private static string Short(string service) =>
         Uri.TryCreate(service, UriKind.Absolute, out var url) ? url.Host : service;
 
-    private static ProbeResult Failure(ProxyServer server, TimeSpan elapsed, string logPath, string error) => new()
+    private static readonly UTF8Encoding Utf8NoBom = new(encoderShouldEmitUTF8Identifier: false);
+
+    private static ProbeResult Failure(
+        ProxyServer server,
+        TimeSpan elapsed,
+        string logPath,
+        string error,
+        IReadOnlyList<string> logTail) => new()
     {
         ServerTag = server.Tag,
         Success = false,
         Elapsed = elapsed,
         Error = error,
         LogPath = logPath,
-        LogTail = ReadLogTail(logPath, 15),
+        LogTail = logTail,
     };
+
+    /// <summary>
+    /// Дописывает в журнал неудачной пробы её итог (время, параметры и причину отказа):
+    /// на уровне <c>warn</c> при таймауте и принудительной остановке <c>sing-box</c> часто
+    /// не успевает записать ни одной строки, и <c>probe-*.log</c> в отчёте оказывался пустым
+    /// (отчёт NZ-F03E89, 22.12.2026). Секретов здесь нет.
+    /// </summary>
+    internal static void AppendFailureSummary(
+        string logPath,
+        TimeSpan elapsed,
+        int port,
+        TlsFragment fragment,
+        bool isReality,
+        bool realityMlkem,
+        string error)
+    {
+        try
+        {
+            var mode = isReality
+                ? $"порт {port}, fragment={fragment}, mlkem={(realityMlkem ? "да" : "нет")}"
+                : $"порт {port}, fragment={fragment}";
+            var line = $"[пробник {DateTime.Now:yyyy-MM-dd HH:mm:ss}] отказ за {elapsed.TotalMilliseconds:0} мс ({mode}): {error}{Environment.NewLine}";
+            File.AppendAllText(logPath, line, Utf8NoBom);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            // Диагностическая строка не вправе уронить сам замер.
+        }
+    }
+
+    private static void AppendRetrySummary(
+        string logPath,
+        TimeSpan elapsed,
+        bool realityMlkem,
+        string error)
+    {
+        try
+        {
+            var line = $"[пробник {DateTime.Now:yyyy-MM-dd HH:mm:ss}] повтор (mlkem={(realityMlkem ? "да" : "нет")}) тоже не прошёл за {elapsed.TotalMilliseconds:0} мс: {error}{Environment.NewLine}";
+            File.AppendAllText(logPath, line, Utf8NoBom);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+        }
+    }
 
     internal static IReadOnlyList<string> ReadLogTail(string logPath, int lines)
     {

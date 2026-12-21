@@ -84,6 +84,9 @@ public static class SubscriptionDigest
         if (!string.IsNullOrWhiteSpace(server.Security) && !server.Security.Equals("none", StringComparison.OrdinalIgnoreCase))
             words.Add(server.Security.ToLowerInvariant());
 
+        if (server.AllowInsecure)
+            words.Add("insecure");
+
         if (!string.IsNullOrWhiteSpace(server.Transport))
             words.Add(server.Transport.ToLowerInvariant());
 

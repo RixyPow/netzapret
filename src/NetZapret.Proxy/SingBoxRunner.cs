@@ -137,22 +137,45 @@ public sealed class SingBoxRunner : IAsyncDisposable
         }
     }
 
-    private async Task<bool> WaitForPortAsync(Process process, int port, TimeSpan timeout, CancellationToken cancellationToken)
+    private Task<bool> WaitForPortAsync(Process process, int port, TimeSpan timeout, CancellationToken cancellationToken) =>
+        WaitForReadyAsync(
+            isAlive: () =>
+            {
+                lock (_sync)
+                    return !_disposed && ReferenceEquals(_process, process) && !process.HasExited;
+            },
+            isPortAccepting: ct => IsPortAcceptingAsync(port, TimeSpan.FromMilliseconds(500), ct),
+            timeout,
+            pollInterval: TimeSpan.FromMilliseconds(200),
+            cancellationToken);
+
+    /// <summary>
+    /// Ждёт, пока порт начнёт принимать соединения, перепроверяя живость процесса
+    /// и до, и после успешного TCP-подключения: если порт держал чужой процесс,
+    /// наш <c>sing-box</c> мог упасть с <c>address already in use</c> прямо во время опроса
+    /// (отчёт NZ-F03E89, 22.12.2026).
+    /// </summary>
+    internal static async Task<bool> WaitForReadyAsync(
+        Func<bool> isAlive,
+        Func<CancellationToken, Task<bool>> isPortAccepting,
+        TimeSpan timeout,
+        TimeSpan pollInterval,
+        CancellationToken cancellationToken)
     {
         var deadline = DateTime.UtcNow + timeout;
 
         while (DateTime.UtcNow < deadline)
         {
-            lock (_sync)
-            {
-                if (_disposed || !ReferenceEquals(_process, process) || process.HasExited)
-                    return false;
-            }
+            if (!isAlive())
+                return false;
 
-            if (await IsPortAcceptingAsync(port, TimeSpan.FromMilliseconds(500), cancellationToken).ConfigureAwait(false))
-                return true;
+            if (await isPortAccepting(cancellationToken).ConfigureAwait(false))
+                return isAlive();
 
-            await Task.Delay(200, cancellationToken).ConfigureAwait(false);
+            if (!isAlive())
+                return false;
+
+            await Task.Delay(pollInterval, cancellationToken).ConfigureAwait(false);
         }
 
         return false;

@@ -97,6 +97,20 @@ public sealed class ServerDescriptionTests
         Assert.All(lines, line => Assert.DoesNotContain(Uuid, line));
     }
 
+    [Fact]
+    public void Digest_shows_insecure_flag_when_server_allows_insecure_tls()
+    {
+        var body = string.Join('\n',
+            $"vless://{Uuid}@203.0.113.8:443?security=tls&type=xhttp&mode=stream-up&sni=example.com&insecure=1#Самоподписанный",
+            $"vless://{Uuid}@203.0.113.9:443?security=tls&type=xhttp&mode=stream-up&sni=example.com#Обычный");
+
+        var lines = SubscriptionParser.ParseBody(body).Servers.Select(SubscriptionDigest.Line).ToList();
+
+        Assert.Contains("tls insecure xhttp", lines[0]);
+        Assert.DoesNotContain("insecure", lines[1]);
+        Assert.All(lines, line => Assert.DoesNotContain(Uuid, line));
+    }
+
     [Theory]
     [InlineData("198.18.0.5", true)]
     [InlineData("198.19.255.1", true)]

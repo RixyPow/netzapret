@@ -173,7 +173,7 @@ public static class EnginePorts
         return current.ClashPort == port || current.HealthPort == port;
     }
 
-    private static SocketError? ProbeLoopback(int port)
+    internal static SocketError? ProbeLoopback(int port)
     {
         // На Windows TcpListener на 127.0.0.1 может не заметить чужого слушателя на
         // 0.0.0.0:port (замер 29.11), поэтому сначала смотрим таблицу активных портов.
@@ -211,7 +211,7 @@ public static class EnginePorts
         }
     }
 
-    private static int AllocateLoopbackPort()
+    internal static int AllocateLoopbackPort()
     {
         TcpListener? listener = null;
 

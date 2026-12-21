@@ -26,6 +26,12 @@ namespace NetZapret.Proxy;
 /// </remarks>
 public static class ServerSweep
 {
+    /// <summary>
+    /// Общий координатор ручного замера вкладки VPN и фонового замера при запуске
+    /// (<c>StartupSweep</c>): не даёт двум замерам идти параллельно.
+    /// </summary>
+    public static SweepCoordinator Coordinator { get; } = new();
+
     /// <summary>Проверок одного входа разом — у замера руками движка.</summary>
     /// <remarks>
     /// Было по одному; владелец 07.10: «на двух он стабильно работал, просто
@@ -307,4 +313,131 @@ public static class ServerSweep
     }
 
     private static string Entry(ProxyServer server) => $"{server.Host}:{server.Port}";
+}
+
+/// <summary>
+/// Координирует ручной замер вкладки VPN и фоновый замер при запуске (<c>StartupSweep</c>).
+/// </summary>
+/// <remarks>
+/// <para>
+/// Отчёт NZ-F03E89 (22.12.2026): без общей координации фоновый замер при запуске и ручной
+/// замер со вкладки VPN шли одновременно — били подписку двойным залпом и сталкивались на
+/// локальных портах и файлах пробника.
+/// </para>
+/// <para>
+/// Приоритет у человека: ручной замер немедленно отменяет активный фоновый и дожидается
+/// завершения его процессов <c>sing-box</c>; фоновый при уже идущем или ожидающем ручном
+/// (либо другом фоновом) просто пропускается, не вставая в очередь на повторный залп.
+/// </para>
+/// </remarks>
+public sealed class SweepCoordinator
+{
+    private readonly object _sync = new();
+    private readonly SemaphoreSlim _gate = new(1, 1);
+    private int _manualPendingOrActive;
+    private CancellationTokenSource? _backgroundCts;
+
+    /// <summary>
+    /// Захватывает слот для ручного замера: отменяет активный фоновый (если идёт)
+    /// и дожидается освобождения слота.
+    /// </summary>
+    public async Task<SweepLease> BeginManualAsync(CancellationToken cancellationToken)
+    {
+        CancellationTokenSource? bgToCancel;
+        lock (_sync)
+        {
+            _manualPendingOrActive++;
+            bgToCancel = _backgroundCts;
+        }
+
+        if (bgToCancel is not null)
+        {
+            try { bgToCancel.Cancel(); }
+            catch (ObjectDisposedException) { }
+        }
+
+        try
+        {
+            await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        }
+        catch
+        {
+            lock (_sync)
+                _manualPendingOrActive--;
+            throw;
+        }
+
+        return new SweepLease(this, isManual: true, linkedCts: null, cancellationToken);
+    }
+
+    /// <summary>
+    /// Пытается без ожидания захватить слот для фонового замера.
+    /// Возвращает <c>null</c>, если уже идёт (или ждёт) ручной замер либо другой фоновый.
+    /// </summary>
+    public SweepLease? TryBeginBackground(CancellationToken cancellationToken)
+    {
+        lock (_sync)
+        {
+            if (_manualPendingOrActive > 0 || _backgroundCts is not null || !_gate.Wait(0))
+                return null;
+
+            var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            _backgroundCts = linked;
+            return new SweepLease(this, isManual: false, linkedCts: linked, linked.Token);
+        }
+    }
+
+    internal void Release(bool isManual, CancellationTokenSource? linkedCts)
+    {
+        lock (_sync)
+        {
+            if (isManual)
+            {
+                _manualPendingOrActive--;
+            }
+            else if (ReferenceEquals(_backgroundCts, linkedCts))
+            {
+                _backgroundCts = null;
+            }
+        }
+
+        try
+        {
+            linkedCts?.Dispose();
+        }
+        catch (ObjectDisposedException)
+        {
+        }
+
+        _gate.Release();
+    }
+}
+
+/// <summary>Активный слот замера, выданный <see cref="SweepCoordinator"/>.</summary>
+public sealed class SweepLease : IDisposable
+{
+    private SweepCoordinator? _coordinator;
+    private readonly bool _isManual;
+    private readonly CancellationTokenSource? _linkedCts;
+
+    internal SweepLease(
+        SweepCoordinator coordinator,
+        bool isManual,
+        CancellationTokenSource? linkedCts,
+        CancellationToken token)
+    {
+        _coordinator = coordinator;
+        _isManual = isManual;
+        _linkedCts = linkedCts;
+        Token = token;
+    }
+
+    /// <summary>Токен отмены этого замера (у фонового отменяется также при старте ручного).</summary>
+    public CancellationToken Token { get; }
+
+    public void Dispose()
+    {
+        var coordinator = Interlocked.Exchange(ref _coordinator, null);
+        coordinator?.Release(_isManual, _linkedCts);
+    }
 }

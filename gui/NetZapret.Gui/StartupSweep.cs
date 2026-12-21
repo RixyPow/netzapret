@@ -107,6 +107,16 @@ internal static class StartupSweep
             if (!settings.MeasureOnStart)
                 return;
 
+            // Не идём параллельно с ручным замером на вкладке VPN — иначе оба пробника
+            // бьют подписку двойным залпом и мешают друг другу (отчёт NZ-F03E89, 22.12.2026).
+            using var sweep = ServerSweep.Coordinator.TryBeginBackground(cancellationToken);
+            if (sweep is null)
+            {
+                Journal.Write("замер", "при запуске: пропущен — уже идёт ручной замер");
+                return;
+            }
+
+            var sweepToken = sweep.Token;
             var health = ServerHealthCache.Load();
             bool engine = EngineRunning();
 
@@ -120,12 +130,12 @@ internal static class StartupSweep
                     return;
                 }
 
-                await ServerSweep.ThroughEngineAsync(Warp.Exits(), health, cancellationToken, settings);
+                await ServerSweep.ThroughEngineAsync(Warp.Exits(), health, sweepToken, settings);
                 Journal.Write("замер", "при запуске: WARP " + (health.Find(Warp.Exits()[0].Tag) is { Success: true } ? "отвечает" : "не отвечает"));
                 return;
             }
 
-            var servers = await PoolAsync(settings, cancellationToken);
+            var servers = await PoolAsync(settings, sweepToken);
 
             if (servers.Count == 0)
             {
@@ -139,7 +149,7 @@ internal static class StartupSweep
                 return;
             }
 
-            int alive = await ServerSweep.RunAsync(servers, singBox, engine, health, null, cancellationToken, settings);
+            int alive = await ServerSweep.RunAsync(servers, singBox, engine, health, null, sweepToken, settings);
 
             Journal.Write("замер", $"при запуске: отвечают {alive} из {servers.Count}"
                 + (engine ? " (через движок)" : " (пробником, движок не поднят)"));
@@ -147,6 +157,11 @@ internal static class StartupSweep
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
             // Выход из программы посреди замера.
+        }
+        catch (OperationCanceledException)
+        {
+            // Прерван началом ручного замера на вкладке VPN.
+            Journal.Write("замер", "при запуске: остановлен — начат ручной замер");
         }
         catch (Exception ex)
         {
