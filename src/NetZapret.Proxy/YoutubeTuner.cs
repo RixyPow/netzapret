@@ -102,7 +102,7 @@ public sealed record YoutubeDecision
     public IReadOnlyList<YoutubeChoice> Choices { get; init; } = [];
 
     /// <summary>
-    /// Узлы не открываются и с рецептом: десинку больше нечего предложить, остаётся VPN.
+    /// Десинку больше нечего предложить для сломанных частей YouTube (страницы или узлов видео): остаётся VPN.
     /// </summary>
     public bool NothingLeft { get; init; }
 
@@ -284,6 +284,9 @@ public static class YoutubeTuner
         var extraWindowCidrs = new List<string>();
         YoutubeServicePinPick? servicePin = null;
         bool suggestThumbnailsVpn = false;
+        int thumbsVpnChoiceIndex = -1;
+        bool siteUnfixed = false;
+        bool siteExhausted = false;
 
         var site = report.Parts.FirstOrDefault(p => p.Kind == YoutubePartKind.Site);
         var thumbs = report.Parts.FirstOrDefault(p => p.Kind == YoutubePartKind.Thumbnails);
@@ -338,6 +341,8 @@ public static class YoutubeTuner
             }
             else if (site.BlockedByIp)
             {
+                siteUnfixed = true;
+                siteExhausted = true;
                 Say(
                     "Страница YouTube",
                     "закрыта по IP — нужен VPN",
@@ -347,7 +352,16 @@ public static class YoutubeTuner
             }
             else
             {
-                Say("Страница YouTube", "не открылась", FormatFailedPartWhy(site, trials?.Site), false, YoutubeChoiceTone.Danger);
+                siteUnfixed = true;
+                siteExhausted = trials?.Site is { Found: false, SkippedReason: null };
+                Say(
+                    "Страница YouTube",
+                    siteExhausted ? "не открылась — нужен VPN" : "не открылась",
+                    siteExhausted
+                        ? $"{FormatFailedPartWhy(site, trials?.Site)}; перемерьте позже при временном сбое либо переведите YouTube в «Маршрутах» на «через VPN»"
+                        : FormatFailedPartWhy(site, trials?.Site),
+                    false,
+                    YoutubeChoiceTone.Danger);
             }
         }
 
@@ -399,9 +413,21 @@ public static class YoutubeTuner
                     true,
                     YoutubeChoiceTone.Accent);
             }
+            else if (siteUnfixed)
+            {
+                // Не советуем переводить в VPN «только превью, видео останется на десинке»,
+                // когда сама страница www.youtube.com тоже не открылась (21.12).
+                Say(
+                    "Превью роликов (i.ytimg.com)",
+                    "не открылись",
+                    FormatFailedPartWhy(thumbs, trials?.Thumbnails),
+                    false,
+                    YoutubeChoiceTone.Danger);
+            }
             else
             {
                 suggestThumbnailsVpn = true;
+                thumbsVpnChoiceIndex = choices.Count;
                 Say(
                     "Превью роликов (i.ytimg.com)",
                     "не открылись — нужен VPN",
@@ -558,13 +584,20 @@ public static class YoutubeTuner
 
             if (nodes && ctx.PresetHasRecipe)
             {
+                var videoTrialSuffix = videoRecipeId is null && trials?.Video is { Found: false } failedVideo
+                    ? FormatVideoTrialSuffix(failedVideo)
+                    : string.Empty;
+                var recipeTone = tcpShare < NothingLeftShare && videoRecipeId is null
+                    ? YoutubeChoiceTone.Warn
+                    : YoutubeChoiceTone.Muted;
+
                 Say(
                     "Рецепт узлов видео",
                     "уже в пресете",
                     $"под фильтром {filtered.Count} узлов из {measured.Count}, "
-                    + $"TCP через обход {report.Tcp} из {report.Tries}; окно и порог далёких задаёт сам пресет",
+                    + $"TCP через обход {report.Tcp} из {report.Tries}{videoTrialSuffix}; окно и порог далёких задаёт сам пресет",
                     false,
-                    YoutubeChoiceTone.Muted);
+                    recipeTone);
                 nodes = false;
 
                 // Поверх V14 / YT FIX: подстраиваем параметры nz_first2, когда есть реальные потери,
@@ -766,14 +799,14 @@ public static class YoutubeTuner
             // Последний шаг — только когда рецепт уже работал и не помог: узлы под фильтром
             // и через обход отвечают меньше чем в половине случаев, и ни один TCP-рецепт не выручил.
             int filteredTcp = filtered.Sum(n => n.Tcp), filteredTries = filtered.Sum(n => n.Tries);
-            nothingLeft = ctx.RecipeOn
+            bool videoNothingLeft = ctx.RecipeOn
                 && filteredTries > 0
                 && filteredTcp < filteredTries * NothingLeftShare
                 && string.IsNullOrEmpty(videoRecipeId)
                 && !alwaysSmallWindow
                 && (dropQuic || quicNodes.Count == 0 || quicNodes.Sum(n => n.Quic) < quicNodes.Sum(n => n.QuicTries) * QuicFloor);
 
-            if (nothingLeft)
+            if (videoNothingLeft)
             {
                 Say(
                     "Узлы под фильтром",
@@ -781,6 +814,20 @@ public static class YoutubeTuner
                     $"TCP {filteredTcp} из {filteredTries} — десинку больше нечего предложить; остаётся YouTube через VPN, и страница, и видео",
                     false,
                     YoutubeChoiceTone.Danger);
+            }
+
+            nothingLeft = videoNothingLeft;
+
+            // Если и узлы видео не пробились — не советуем переводить в VPN «только превью, само видео останется на десинке».
+            if (videoNothingLeft && suggestThumbnailsVpn && thumbs is not null)
+            {
+                suggestThumbnailsVpn = false;
+                if (thumbsVpnChoiceIndex >= 0 && thumbsVpnChoiceIndex < choices.Count)
+                {
+                    var plainWhy = FormatFailedPartWhy(thumbs, trials?.Thumbnails);
+                    choices[thumbsVpnChoiceIndex] = new YoutubeChoice("Превью роликов (i.ytimg.com)", "не открылись", plainWhy, false, YoutubeChoiceTone.Danger);
+                    reasons[thumbsVpnChoiceIndex] = $"превью роликов (i.ytimg.com) — не открылись: {plainWhy}";
+                }
             }
         }
         else if (allNodesTunnelled)
@@ -792,6 +839,9 @@ public static class YoutubeTuner
                 false,
                 YoutubeChoiceTone.Muted);
         }
+
+        if (siteExhausted)
+            nothingLeft = true;
 
         return new YoutubeDecision
         {
@@ -859,6 +909,17 @@ public static class YoutubeTuner
         return pick.TriedCount > 0
             ? $"{baseWhy}; проверено рецептов: {pick.TriedCount} — ни один не открыл"
             : $"{baseWhy}; {pick.Detail}";
+    }
+
+    private static string FormatVideoTrialSuffix(YoutubeRecipePick pick)
+    {
+        if (!string.IsNullOrEmpty(pick.SkippedReason))
+            return "; " + pick.SkippedReason;
+
+        if (pick.TriedCount > 0)
+            return $"; проверено TCP-рецептов: {pick.TriedCount} — ни один не открыл";
+
+        return !string.IsNullOrEmpty(pick.Detail) ? "; " + pick.Detail : string.Empty;
     }
 
     private static string Span(IReadOnlyList<int> pings) => pings.Count == 0

@@ -185,4 +185,84 @@ public sealed class YoutubeTuneWindowTests
             }
         });
     }
+
+    [Fact]
+    public void Decision_step_disables_primary_and_shows_partial_tcp_when_site_and_thumbs_fail()
+    {
+        Sta.Run(() =>
+        {
+            var window = new YoutubeTuneWindow();
+            var report = new VideoNodesReport
+            {
+                Nodes = Enumerable.Range(0, 10).Select(i => Node(22 + i * 2, tcp: 0, quic: 3, NodeFilter.Closed)).ToList(),
+                Parts =
+                [
+                    new YoutubePartResult { Kind = YoutubePartKind.Site, Label = "Страница YouTube", Host = "www.youtube.com", Address = "142.251.157.4", Tries = 2, TcpOk = 1, TlsOk = 0, QuicTries = 3, QuicOk = 3, Detail = "TLS таймаут" },
+                    new YoutubePartResult { Kind = YoutubePartKind.Thumbnails, Label = "Превью роликов", Host = "i.ytimg.com", Address = "142.251.145.6", Tries = 2, TcpOk = 1, TlsOk = 0, QuicTries = 3, QuicOk = 3, Detail = "TLS таймаут" },
+                ],
+                Desync = true,
+            };
+
+            var decision = YoutubeTuner.Decide(
+                report,
+                YoutubeSymptoms.PopularStall,
+                new YoutubeTrialResults
+                {
+                    Site = new YoutubeRecipePick(null, null, "ни один не открыл", 8),
+                    Thumbnails = new YoutubeRecipePick(null, null, "ни один не открыл", 8),
+                    Video = new YoutubeRecipePick(null, null, "ни один не открыл", 8),
+                },
+                new YoutubeTunerContext { RecipeOn = true, PresetHasRecipe = true, PresetHasQuicUpgrade = true });
+
+            window.ShowMeasureOutcome(report, decision, null);
+
+            var primary = (Button)window.FindName("PrimaryAction");
+            var status = (TextBlock)window.FindName("Status");
+            Assert.False(primary.IsEnabled);
+            Assert.Contains("страница не открылась", status.Text);
+            Assert.Contains("VPN", status.Text);
+            Assert.DoesNotContain("только «Превью видео»", status.Text);
+
+            // При TCP 1/2 не должно писать «TCP ок, TLS 0/2».
+            var body = (StackPanel)window.FindName("Body");
+            var texts = body.Children.OfType<Grid>()
+                .SelectMany(g => g.Children.OfType<TextBlock>())
+                .Select(t => t.Text)
+                .ToList();
+            Assert.Contains("TCP 1/2, TLS 0/2", texts);
+            Assert.DoesNotContain("TCP ок, TLS 0/2", texts);
+        });
+    }
+
+    [Fact]
+    public void Decision_step_disables_primary_when_only_thumbnails_need_vpn()
+    {
+        Sta.Run(() =>
+        {
+            var window = new YoutubeTuneWindow();
+            var report = new VideoNodesReport
+            {
+                Nodes = Enumerable.Range(0, 6).Select(i => Node(25 + i, tcp: 3, quic: 3)).ToList(),
+                Parts =
+                [
+                    new YoutubePartResult { Kind = YoutubePartKind.Site, Label = "Страница YouTube", Host = "www.youtube.com", Address = "142.251.157.4", Tries = 2, TcpOk = 2, TlsOk = 2, BestTlsMs = 60, QuicTries = 3, QuicOk = 3, Detail = "отвечает (60 мс)" },
+                    new YoutubePartResult { Kind = YoutubePartKind.Thumbnails, Label = "Превью роликов", Host = "i.ytimg.com", Address = "142.251.145.6", Tries = 2, TcpOk = 2, TlsOk = 0, QuicTries = 3, QuicOk = 0, Detail = "TLS таймаут" },
+                ],
+                Desync = true,
+            };
+
+            var decision = YoutubeTuner.Decide(
+                report,
+                YoutubeSymptoms.ThumbnailsBroken,
+                new YoutubeTrialResults { Thumbnails = new YoutubeRecipePick(null, null, "ни один не открыл", 8) },
+                new YoutubeTunerContext { RecipeOn = true, PresetHasRecipe = true, PresetHasQuicUpgrade = true });
+
+            window.ShowMeasureOutcome(report, decision, null);
+
+            var primary = (Button)window.FindName("PrimaryAction");
+            var status = (TextBlock)window.FindName("Status");
+            Assert.False(primary.IsEnabled);
+            Assert.Contains("Превью (i.ytimg.com)", status.Text);
+        });
+    }
 }

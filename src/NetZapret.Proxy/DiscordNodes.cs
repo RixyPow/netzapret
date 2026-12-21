@@ -997,6 +997,7 @@ public static class DiscordNodes
         int tcpOk = 0, tlsOk = 0;
         int? bestTcp = null, bestTls = null;
         string lastDetail = string.Empty;
+        string? lastTlsFailDetail = null;
 
         for (int i = 0; i < TcpTries; i++)
         {
@@ -1010,6 +1011,9 @@ public static class DiscordNodes
                 tcpOk++;
                 if (bestTcp is null || probe.TcpMs < bestTcp)
                     bestTcp = probe.TcpMs;
+
+                if (!probe.TlsOk)
+                    lastTlsFailDetail = probe.Detail;
             }
 
             if (probe.TlsOk)
@@ -1176,7 +1180,7 @@ public static class DiscordNodes
         }
         else
         {
-            coreDetail = lastDetail;
+            coreDetail = PickTcpTlsFailureDetail(lastTlsFailDetail, lastDetail, tcpOk);
         }
 
         return new DiscordTargetResult
@@ -1279,5 +1283,22 @@ public static class DiscordNodes
         }
 
         return false;
+    }
+
+    /// <summary>
+    /// Выбирает точную причину сбоя серии TCP/TLS-проб: если хотя бы одна попытка
+    /// соединилась по TCP и сорвалась на TLS, последующий «TCP таймаут» не затирает
+    /// причину сбоя TLS (иначе в таблице выходит «TCP 1/2, TLS 0/2» рядом с «TCP таймаут», 21.12).
+    /// </summary>
+    internal static string PickTcpTlsFailureDetail(string? lastTlsFailDetail, string lastDetail, int tcpOk)
+    {
+        if (tcpOk > 0 && !string.IsNullOrWhiteSpace(lastTlsFailDetail))
+        {
+            return string.Equals(lastTlsFailDetail, "ответа нет", StringComparison.Ordinal)
+                ? "TLS: ответа нет"
+                : lastTlsFailDetail;
+        }
+
+        return lastDetail;
     }
 }

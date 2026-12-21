@@ -754,4 +754,75 @@ public sealed class YoutubeTuneTests
             SiteRecipeId = "fake-fakedsplit",
         }, zapretRoot, providers), probe: false);
     }
+
+    /// <summary>
+    /// Случай 21.12 11:45: страница www.youtube.com, превью и TCP узлов видео не открылись (0/30),
+    /// QUIC 30/30 прошёл — нельзя советовать «переведите только Превью видео, само видео останется на десинке».
+    /// </summary>
+    [Fact]
+    public void SiteFailureWithDeadTcpDoesNotSuggestThumbnailsOnlyVpnAndSetsNothingLeft()
+    {
+        var nodes = Enumerable.Range(0, 10).Select(i => Node(22 + i * 2, tcp: 0, quic: 3, NodeFilter.Closed)).ToArray();
+        var report = Report(nodes) with
+        {
+            Parts =
+            [
+                new YoutubePartResult { Kind = YoutubePartKind.Site, Label = "Страница YouTube", Host = "www.youtube.com", Address = "142.251.157.4", Tries = 2, TcpOk = 1, TlsOk = 0, QuicTries = 3, QuicOk = 3, Detail = "TLS таймаут" },
+                new YoutubePartResult { Kind = YoutubePartKind.Thumbnails, Label = "Превью роликов", Host = "i.ytimg.com", Address = "142.251.145.6", Tries = 2, TcpOk = 1, TlsOk = 0, QuicTries = 3, QuicOk = 3, Detail = "TLS таймаут" },
+                new YoutubePartResult { Kind = YoutubePartKind.Avatars, Label = "Аватарки каналов", Host = "yt3.ggpht.com", Address = "142.251.153.13", Tries = 2, TcpOk = 1, TlsOk = 0, QuicTries = 3, QuicOk = 0, Detail = "TLS таймаут" },
+            ],
+        };
+
+        var trials = new YoutubeTrialResults
+        {
+            Site = new YoutubeRecipePick(null, null, "ни один не открыл", 8),
+            Thumbnails = new YoutubeRecipePick(null, null, "ни один не открыл", 8),
+            Video = new YoutubeRecipePick(null, null, "ни один не открыл", 8),
+        };
+
+        var decision = YoutubeTuner.Decide(
+            report,
+            YoutubeSymptoms.PopularStall,
+            trials,
+            new YoutubeTunerContext { RecipeOn = true, PresetHasRecipe = true, PresetHasQuicUpgrade = true });
+
+        Assert.True(decision.NothingLeft);
+        Assert.False(decision.SuggestThumbnailsVpn);
+        Assert.Contains(decision.Choices, c => c.What == "Страница YouTube" && c.Verdict.Contains("VPN", StringComparison.Ordinal) && c.EffectiveTone == YoutubeChoiceTone.Danger);
+        Assert.DoesNotContain(decision.Choices, c => c.Why.Contains("только часть «Превью видео»", StringComparison.Ordinal));
+        Assert.Contains(decision.Choices, c => c.What == "Рецепт узлов видео" && c.EffectiveTone == YoutubeChoiceTone.Warn && c.Why.Contains("проверено TCP-рецептов: 8", StringComparison.Ordinal));
+    }
+
+    /// <summary>
+    /// Совет «только Превью видео в VPN» уместен, только когда страница и видео работают;
+    /// при мёртвых узлах видео (NothingLeft) он снимается.
+    /// </summary>
+    [Fact]
+    public void ThumbnailsOnlyVpnDependsOnSiteAndVideoHealth()
+    {
+        var okSite = new YoutubePartResult { Kind = YoutubePartKind.Site, Label = "Страница YouTube", Host = "www.youtube.com", Address = "142.251.157.4", Tries = 2, TcpOk = 2, TlsOk = 2, BestTlsMs = 60, QuicTries = 3, QuicOk = 3, Detail = "отвечает (60 мс)" };
+        var deadThumbs = new YoutubePartResult { Kind = YoutubePartKind.Thumbnails, Label = "Превью роликов", Host = "i.ytimg.com", Address = "142.251.145.6", Tries = 2, TcpOk = 2, TlsOk = 0, QuicTries = 3, QuicOk = 0, Detail = "TLS таймаут" };
+        var trials = new YoutubeTrialResults { Thumbnails = new YoutubeRecipePick(null, null, "ни один не открыл", 8) };
+        var ctx = new YoutubeTunerContext { RecipeOn = true, PresetHasRecipe = true, PresetHasQuicUpgrade = true };
+
+        var okNodes = Enumerable.Range(0, 6).Select(i => Node(25 + i, tcp: 3, quic: 3)).ToArray();
+        var thumbsOnly = YoutubeTuner.Decide(Report(okNodes) with { Parts = [okSite, deadThumbs] }, YoutubeSymptoms.ThumbnailsBroken, trials, ctx);
+        Assert.True(thumbsOnly.SuggestThumbnailsVpn);
+        Assert.False(thumbsOnly.NothingLeft);
+
+        var deadNodes = Enumerable.Range(0, 6).Select(i => Node(45 + i, tcp: 0, quic: 0, NodeFilter.Closed)).ToArray();
+        var allDead = YoutubeTuner.Decide(Report(deadNodes) with { Parts = [okSite, deadThumbs] }, YoutubeSymptoms.ThumbnailsBroken, trials, ctx);
+        Assert.True(allDead.NothingLeft);
+        Assert.False(allDead.SuggestThumbnailsVpn);
+        Assert.DoesNotContain(allDead.Choices, c => c.Why.Contains("только часть «Превью видео»", StringComparison.Ordinal));
+    }
+
+    /// <summary>Если первая попытка встала по TCP и сорвалась по TLS, последующий TCP таймаут не затирает причину.</summary>
+    [Fact]
+    public void PickTcpTlsFailureDetailPreservesTlsFailureOverLaterTcpTimeout()
+    {
+        Assert.Equal("TLS таймаут", DiscordNodes.PickTcpTlsFailureDetail("TLS таймаут", "TCP таймаут", tcpOk: 1));
+        Assert.Equal("TLS: ответа нет", DiscordNodes.PickTcpTlsFailureDetail("ответа нет", "TCP таймаут", tcpOk: 1));
+        Assert.Equal("TCP таймаут", DiscordNodes.PickTcpTlsFailureDetail(null, "TCP таймаут", tcpOk: 0));
+    }
 }

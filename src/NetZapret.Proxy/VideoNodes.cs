@@ -870,6 +870,7 @@ public static class VideoNodes
         int tcpOk = 0, tlsOk = 0;
         int? bestTcp = null, bestTls = null;
         string lastDetail = string.Empty;
+        string? lastTlsFailDetail = null;
 
         for (int i = 0; i < PartTcpTries; i++)
         {
@@ -882,6 +883,9 @@ public static class VideoNodes
                 tcpOk++;
                 if (bestTcp is null || probe.TcpMs < bestTcp)
                     bestTcp = probe.TcpMs;
+
+                if (!probe.TlsOk)
+                    lastTlsFailDetail = probe.Detail;
             }
 
             if (probe.TlsOk)
@@ -928,7 +932,7 @@ public static class VideoNodes
         else if (asideTcpOk == false)
             detail = "TCP закрыт и мимо десинка (блок по адресу)";
         else
-            detail = lastDetail;
+            detail = DiscordNodes.PickTcpTlsFailureDetail(lastTlsFailDetail, lastDetail, tcpOk);
 
         return new YoutubePartResult
         {

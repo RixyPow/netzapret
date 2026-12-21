@@ -895,7 +895,7 @@ public partial class DiscordTuneWindow : Window
                     : t.TlsOk > 0
                         ? $"ок ({t.TlsOk}/{t.Tries}, {t.BestTlsMs} мс)"
                         : t.TcpOk > 0
-                            ? $"TCP ок, TLS 0/{t.Tries}"
+                            ? (t.TcpOk == t.Tries ? $"TCP ок, TLS 0/{t.Tries}" : $"TCP {t.TcpOk}/{t.Tries}, TLS 0/{t.Tries}")
                             : $"TCP 0/{t.Tries}";
 
             string? tcpBrush = t.HttpStalled

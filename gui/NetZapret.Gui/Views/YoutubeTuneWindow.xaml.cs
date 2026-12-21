@@ -437,18 +437,52 @@ public partial class YoutubeTuneWindow : Window
             sameAsCurrent = YoutubeAddon.SameLine(current.Youtube, tune, info.HasRecipe, info.HasQuicUpgrade);
         }
 
-        Status.Text = decision.NothingLeft && !hasChanges
-            ? "Десинк для YouTube сделал, что мог: узлы не открываются и с рецептом. Дальше — «Маршруты», YouTube через VPN."
-            : decision.SuggestThumbnailsVpn && !hasChanges
-                ? "Превью (i.ytimg.com) не пробились десинком — переведите только «Превью видео» YouTube в «Маршрутах» на «через VPN»."
-                : sameAsCurrent
-                    ? $"Текущая автонастройка уже работает ({DescribeAll(tune, decision)}) — менять в десинке нечего."
-                    : hasChanges
-                        ? $"Итог: {DescribeAll(tune, decision)}. «Применить» — запишет, перезапустит движки и перемерит."
-                        : "Все проверенные части YouTube уже работают. «Записать» отметит это — пресет останется как есть.";
+        bool effectiveChanges = hasChanges && !sameAsCurrent;
+        bool siteFailed = report.Parts.Any(p => p.Kind == YoutubePartKind.Site && p.Measured && !p.Healthy);
+        bool hasUnresolvedFailure = decision.Choices.Any(c => c.EffectiveTone == YoutubeChoiceTone.Danger)
+            || report.Parts.Any(p => p.Measured && !p.Healthy)
+            || report.ForeignHttpOk == false
+            || report.CacheHttpOk == false;
 
-        PrimaryAction.Content = sameAsCurrent ? "Обновить замер" : hasChanges ? "Применить" : "Записать";
-        PrimaryAction.IsEnabled = true;
+        if (effectiveChanges)
+        {
+            Status.Text = $"Итог: {DescribeAll(tune, decision)}. «Применить» — запишет, перезапустит движки и перемерит.";
+            PrimaryAction.Content = "Применить";
+            PrimaryAction.IsEnabled = true;
+        }
+        else if (decision.NothingLeft)
+        {
+            Status.Text = siteFailed
+                ? "Десинк не пробил блокировку YouTube: страница не открылась. Перемерьте позже (возможен временный сбой) либо переведите YouTube в «Маршрутах» на «через VPN»."
+                : "Десинк для YouTube сделал, что мог: узлы не открываются и с рецептом. Дальше — «Маршруты», YouTube через VPN.";
+            PrimaryAction.Content = "Применить";
+            PrimaryAction.IsEnabled = false;
+        }
+        else if (decision.SuggestThumbnailsVpn)
+        {
+            Status.Text = "Превью (i.ytimg.com) не пробились десинком — переведите только «Превью видео» YouTube в «Маршрутах» на «через VPN».";
+            PrimaryAction.Content = "Применить";
+            PrimaryAction.IsEnabled = false;
+        }
+        else if (hasUnresolvedFailure)
+        {
+            Status.Text = "Часть проверок YouTube не прошла, а в десинке менять нечего — см. таблицу выше и попробуйте «Перемерить».";
+            PrimaryAction.Content = "Применить";
+            PrimaryAction.IsEnabled = false;
+        }
+        else if (sameAsCurrent)
+        {
+            Status.Text = $"Текущая автонастройка уже работает ({DescribeAll(tune, decision)}) — менять в десинке нечего.";
+            PrimaryAction.Content = "Обновить замер";
+            PrimaryAction.IsEnabled = true;
+        }
+        else
+        {
+            Status.Text = "Все проверенные части YouTube уже работают. «Записать» отметит это — пресет останется как есть.";
+            PrimaryAction.Content = "Записать";
+            PrimaryAction.IsEnabled = true;
+        }
+
         BodyScroll.ScrollToTop();
     }
 
@@ -831,7 +865,7 @@ public partial class YoutubeTuneWindow : Window
                 : p.HttpStalled
                     ? "TLS ок, поток замер"
                     : p.TcpOk > 0
-                        ? $"TCP ок, TLS {p.TlsOk}/{p.Tries}"
+                        ? (p.TcpOk == p.Tries ? $"TCP ок, TLS {p.TlsOk}/{p.Tries}" : $"TCP {p.TcpOk}/{p.Tries}, TLS {p.TlsOk}/{p.Tries}")
                         : "TCP нет";
             var tcpBrush = p.Healthy ? "Accent" : p.HttpStalled || p.TcpOk > 0 ? "Warn" : "Danger";
 
