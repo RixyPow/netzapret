@@ -303,4 +303,49 @@ public sealed class YoutubeTuneWindowTests
             Assert.Contains("убрать чужие hosts (1)", status.Text);
         });
     }
+
+    [Fact]
+    public void Rollback_session_accumulates_multiple_steps_and_keeps_rollback_button_visible()
+    {
+        Sta.Run(() =>
+        {
+            var window = new YoutubeTuneWindow();
+            var initialTune = new YoutubeTune { Nodes = false };
+            var step1Cleanup = new NetZapret.Supervisor.TuneCleanupApplied(
+                [new RemovedForeignHost("142.250.74.78", "www.youtube.com", null)],
+                "hosts.bak",
+                [],
+                []);
+
+            window.RollbackSession.RecordStep(initialTune, null, false, [], false, step1Cleanup);
+            var rollbackBtn = (Button)window.FindName("Rollback");
+            window.ShowRollback(saved: null);
+            Assert.Equal(System.Windows.Visibility.Visible, rollbackBtn.Visibility);
+
+            var beforeStep2 = window.RollbackSession.CaptureSnapshot();
+            window.RollbackSession.RecordStep(
+                new YoutubeTune { SiteRecipeId = "fake-multidisorder" },
+                null,
+                false,
+                [],
+                false,
+                new NetZapret.Supervisor.TuneCleanupApplied([], null, [], [new FakeSwap("Universal V14", "youtube.com (QUIC)", 0, "fake_default_quic")]));
+
+            Assert.Equal(initialTune, window.RollbackSession.InitialTune);
+            Assert.Single(window.RollbackSession.Cleanup.RemovedForeignHosts);
+            Assert.Single(window.RollbackSession.Cleanup.RemovedFakeSwaps);
+
+            // Автооткат 2-го шага сохраняет 1-й шаг в истории, и кнопка «Откатить» остаётся видимой.
+            window.RollbackSession.Restore(beforeStep2);
+            window.ShowRollback(saved: null);
+            Assert.Equal(System.Windows.Visibility.Visible, rollbackBtn.Visibility);
+            Assert.Single(window.RollbackSession.Cleanup.RemovedForeignHosts);
+            Assert.Empty(window.RollbackSession.Cleanup.RemovedFakeSwaps);
+
+            // После ручного отката сессия сбрасывается и при отсутствии сохранённой настройки кнопка скрывается.
+            window.RollbackSession.Reset();
+            window.ShowRollback(saved: null);
+            Assert.Equal(System.Windows.Visibility.Collapsed, rollbackBtn.Visibility);
+        });
+    }
 }

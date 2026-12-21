@@ -507,6 +507,17 @@ public static class YoutubeTuner
                     true,
                     YoutubeChoiceTone.Accent);
             }
+            else if (removeForeignHosts.Any(f => f.Equals(thumbs.Host, StringComparison.OrdinalIgnoreCase)))
+            {
+                // Превью шли по чужой записи hosts, которую мы сейчас снимаем — не пугаем «нужен VPN»,
+                // пока не перемерим по настоящему DNS (по аналогии с веткой www.youtube.com).
+                Say(
+                    "Превью роликов (i.ytimg.com)",
+                    "перемерим после очистки hosts",
+                    $"сейчас {thumbs.Host} задано чужой строкой hosts — после её снятия проверим по настоящему DNS",
+                    false,
+                    YoutubeChoiceTone.Warn);
+            }
             else if (siteUnfixed)
             {
                 // Не советуем переводить в VPN «только превью, видео останется на десинке»,

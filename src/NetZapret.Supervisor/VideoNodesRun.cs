@@ -559,8 +559,7 @@ public static class VideoNodesRun
         var site = report.Parts.FirstOrDefault(p => p.Kind == YoutubePartKind.Site);
         var thumbs = report.Parts.FirstOrDefault(p => p.Kind == YoutubePartKind.Thumbnails);
 
-        bool needSite = site is { Measured: true, Healthy: false, BlockedByIp: false } && IPAddress.TryParse(site.Address, out _);
-        bool needThumbs = thumbs is { Measured: true, Healthy: false, BlockedByIp: false } && IPAddress.TryParse(thumbs.Address, out _);
+        var (needSite, needThumbs) = SelectPartsForRecipeTrial(report, Environment.IsPrivilegedProcess);
 
         var videoSamples = SelectBrokenVideoSamples(report);
         bool needVideo = videoSamples.Count > 0;
@@ -800,9 +799,7 @@ public static class VideoNodesRun
         //    проверяем готовый пин сервиса «YouTube» из pin-solutions.yaml под живым десинком
         //    (но не пинаем поверх чужой строки hosts для www.youtube.com, которую сейчас снимем).
         YoutubeServicePinPick? sitePin = null;
-        bool siteCoveredByRemovableForeign = Environment.IsPrivilegedProcess
-            && site is not null
-            && report.ForeignHosts.Any(f => f.Equals(site.Host, StringComparison.OrdinalIgnoreCase));
+        bool siteCoveredByRemovableForeign = IsPartCoveredByRemovableForeignHost(site, report.ForeignHosts, Environment.IsPrivilegedProcess);
         if (site is { Measured: true, Healthy: false } && sitePick is not { Found: true } && !siteCoveredByRemovableForeign)
         {
             sitePin = await TryYoutubeServicePinAsync(site, progress, cancellationToken).ConfigureAwait(false);
@@ -816,6 +813,36 @@ public static class VideoNodesRun
             ThumbnailsExtraCidr = thumbsExtraCidr,
             SitePin = sitePin,
         };
+    }
+
+    /// <summary>Покрыта ли часть YouTube чужой строкой <c>hosts</c>, которую автонастройка сейчас сама снимет.</summary>
+    internal static bool IsPartCoveredByRemovableForeignHost(
+        YoutubePartResult? part,
+        IReadOnlyList<string> foreignHosts,
+        bool canWriteHosts) =>
+        canWriteHosts
+        && part is not null
+        && foreignHosts.Any(f => f.Equals(part.Host, StringComparison.OrdinalIgnoreCase));
+
+    /// <summary>
+    /// Выбирает, для каких упавших частей YouTube запускать живой подбор TCP-рецептов (и <c>ExtraWindowCidrs</c>):
+    /// части на съёмных чужих записях <c>hosts</c> пропускаются, чтобы не гонять пробы против чужого IP.
+    /// </summary>
+    internal static (bool NeedSite, bool NeedThumbs) SelectPartsForRecipeTrial(
+        VideoNodesReport report,
+        bool canWriteHosts)
+    {
+        var site = report.Parts.FirstOrDefault(p => p.Kind == YoutubePartKind.Site);
+        var thumbs = report.Parts.FirstOrDefault(p => p.Kind == YoutubePartKind.Thumbnails);
+
+        bool needSite = !IsPartCoveredByRemovableForeignHost(site, report.ForeignHosts, canWriteHosts)
+            && site is { Measured: true, Healthy: false, BlockedByIp: false }
+            && IPAddress.TryParse(site.Address, out _);
+        bool needThumbs = !IsPartCoveredByRemovableForeignHost(thumbs, report.ForeignHosts, canWriteHosts)
+            && thumbs is { Measured: true, Healthy: false, BlockedByIp: false }
+            && IPAddress.TryParse(thumbs.Address, out _);
+
+        return (needSite, needThumbs);
     }
 
     private static List<VideoNode> SelectBrokenVideoSamples(VideoNodesReport report)

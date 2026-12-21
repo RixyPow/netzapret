@@ -1683,6 +1683,76 @@ public sealed class DiscordTuneTests
         Assert.Contains(decision.Choices, c => c.What == "Обновления" && c.Verdict.Contains("очистки hosts"));
     }
 
+    [Fact]
+    public void SelectFailedGroupsForRecipeTrial_skips_targets_covered_by_removable_foreign_hosts()
+    {
+        var failedUpdates = Target(DiscordPartKind.Updates, healthy: false, tcpOk: true, asideTcpOk: true);
+        var failedMain = Target(DiscordPartKind.Main, healthy: false, tcpOk: true, asideTcpOk: true);
+        var failedGateway = Target(DiscordPartKind.Gateway, healthy: false, tcpOk: true, asideTcpOk: true);
+
+        var report = HealthyReport(
+            foreignHosts: ["updates.discord.com", "discord.com"],
+            overrides: [failedUpdates, failedMain, failedGateway]);
+
+        var withAdmin = DiscordTuneRun.SelectFailedGroupsForRecipeTrial(
+            report,
+            DiscordSymptoms.StartupOrUpdates | DiscordSymptoms.ChatOrGateway,
+            canWriteHosts: true);
+
+        // updates.discord.com полностью покрыт съёмным hosts — группа не идёт в RecipeTrial.
+        Assert.False(withAdmin.ContainsKey("updates"));
+        // В группе main покрыт только discord.com — gateway.discord.gg остаётся для подбора.
+        Assert.True(withAdmin.TryGetValue("main", out var mainTargets));
+        Assert.Single(mainTargets!);
+        Assert.Equal(DiscordPartKind.Gateway, mainTargets![0].Kind);
+
+        // Без прав администратора hosts снять нельзя — обе группы идут в подбор.
+        var withoutAdmin = DiscordTuneRun.SelectFailedGroupsForRecipeTrial(
+            report,
+            DiscordSymptoms.StartupOrUpdates | DiscordSymptoms.ChatOrGateway,
+            canWriteHosts: false);
+
+        Assert.True(withoutAdmin.ContainsKey("updates"));
+        Assert.Equal(2, withoutAdmin["main"].Count);
+    }
+
+    [Fact]
+    public void SaveWithRemovedSwaps_preserves_existing_applied_service_pins_when_merging_step_pins()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), "nz-dc-pins-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        try
+        {
+            var settingsPath = Path.Combine(dir, "netzapret.json");
+            AppSettings.Fresh.Save(settingsPath);
+
+            var step1 = DiscordTuneRun.SaveWithRemovedSwaps(
+                new DiscordTune { VoiceFakeBlob = "stun.bin" },
+                path: settingsPath,
+                appliedServicePins: ["discord"]).Settings;
+            Assert.Equal(["discord"], step1.Discord?.AppliedServicePins);
+
+            // На 2-м шаге пины не ставились (appliedServicePins пуст), но ID с 1-го шага передан в tune.
+            var step2NoNewPin = DiscordTuneRun.SaveWithRemovedSwaps(
+                new DiscordTune { VoiceFakeBlob = "stun2.bin", AppliedServicePins = ["discord"] },
+                path: settingsPath,
+                appliedServicePins: []).Settings;
+            Assert.Equal(["discord"], step2NoNewPin.Discord?.AppliedServicePins);
+
+            // На 3-м шаге добавился второй пин — прежний ID сохраняется рядом без дублей.
+            var step3SecondPin = DiscordTuneRun.SaveWithRemovedSwaps(
+                new DiscordTune { VoiceFakeBlob = "stun2.bin", AppliedServicePins = ["discord"] },
+                path: settingsPath,
+                appliedServicePins: ["DISCORD", "discord-images"]).Settings;
+            Assert.Equal(["discord", "discord-images"], step3SecondPin.Discord?.AppliedServicePins);
+        }
+        finally
+        {
+            if (Directory.Exists(dir))
+                Directory.Delete(dir, recursive: true);
+        }
+    }
+
     private static int IndexOf(ZapretPreset preset, string name) =>
         preset.Sections.ToList().FindIndex(s => string.Equals(s.Name, name, StringComparison.Ordinal));
 

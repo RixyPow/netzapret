@@ -402,8 +402,16 @@ internal sealed partial class ModAutomationHost
 
         try
         {
+            IReadOnlyDictionary<string, string>? luaProviders = null;
+            if (settings.Youtube is { Active: true } || settings.Discord is { Active: true })
+            {
+                try { luaProviders = LuaModules.Providers(LuaModules.Scan(zapret.LuaDirectory)); }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+            }
+
             var preset = AddressSectionsOff.Strip(new PresetReader().Load(presetPath), AddressSectionsOff.Read(), out _);
-            preset = YoutubeAddon.Apply(preset, settings.Youtube);
+            preset = YoutubeAddon.Apply(preset, settings.Youtube, zapret.Root, luaProviders);
+            preset = DiscordAddon.Apply(preset, settings.Discord, zapret.Root, luaProviders);
 
             var exclude = File.Exists(WinwsCommandLine.DefaultExcludeListPath)
                 ? Path.GetFullPath(WinwsCommandLine.DefaultExcludeListPath)

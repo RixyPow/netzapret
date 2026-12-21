@@ -326,4 +326,51 @@ public sealed class DiscordTuneWindowTests
             Assert.Contains("сбросить подмены секций (1)", status.Text);
         });
     }
+
+    [Fact]
+    public void Rollback_session_accumulates_capture_and_cleanup_across_steps()
+    {
+        Sta.Run(() =>
+        {
+            var window = new DiscordTuneWindow();
+            var initialTune = new DiscordTune { VoiceFakeBlob = "stun.bin" };
+            var step1Cleanup = new NetZapret.Supervisor.TuneCleanupApplied(
+                [new RemovedForeignHost("162.159.135.232", "discord.com", null)],
+                "hosts.bak",
+                [],
+                []);
+
+            window.RollbackSession.RecordStep(initialTune, CaptureWidth.Sites, stepChangedCapture: true, [], false, step1Cleanup);
+            var rollbackBtn = (Button)window.FindName("Rollback");
+            window.ShowRollback(saved: null);
+            Assert.Equal(System.Windows.Visibility.Visible, rollbackBtn.Visibility);
+
+            var beforeStep2 = window.RollbackSession.CaptureSnapshot();
+            window.RollbackSession.RecordStep(
+                new DiscordTune { VoiceFakeBlob = "stun2.bin" },
+                CaptureWidth.Preset,
+                stepChangedCapture: false,
+                [],
+                false,
+                new NetZapret.Supervisor.TuneCleanupApplied([], null, [], [new FakeSwap("Universal V14", "updates.discord.com", 0, "fake_default_tls")]));
+
+            Assert.Equal(initialTune, window.RollbackSession.InitialTune);
+            Assert.Equal(CaptureWidth.Sites, window.RollbackSession.InitialCapture);
+            Assert.True(window.RollbackSession.CaptureChanged);
+            Assert.Single(window.RollbackSession.Cleanup.RemovedForeignHosts);
+            Assert.Single(window.RollbackSession.Cleanup.RemovedFakeSwaps);
+
+            window.RollbackSession.Restore(beforeStep2);
+            window.ShowRollback(saved: null);
+            Assert.Equal(System.Windows.Visibility.Visible, rollbackBtn.Visibility);
+            Assert.True(window.RollbackSession.CaptureChanged);
+            Assert.Equal(CaptureWidth.Sites, window.RollbackSession.InitialCapture);
+            Assert.Single(window.RollbackSession.Cleanup.RemovedForeignHosts);
+            Assert.Empty(window.RollbackSession.Cleanup.RemovedFakeSwaps);
+
+            window.RollbackSession.Reset();
+            window.ShowRollback(saved: null);
+            Assert.Equal(System.Windows.Visibility.Collapsed, rollbackBtn.Visibility);
+        });
+    }
 }

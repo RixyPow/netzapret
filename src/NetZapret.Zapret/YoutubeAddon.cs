@@ -222,12 +222,12 @@ public static class YoutubeAddon
 
         if (tune.DropQuic)
         {
-            sections.Insert(0, DropQuicSection(cacheDropIp));
+            sections.Insert(FirstNonPassIndex(sections), DropQuicSection(cacheDropIp));
         }
         else
         {
             if (cacheDropIp is not null)
-                sections.Insert(0, DropCacheQuicSection(cacheDropIp));
+                sections.Insert(FirstNonPassIndex(sections), DropCacheQuicSection(cacheDropIp));
 
             string? quicBlob = PresetAddonHelpers.ResolveBlobOrBuiltIn(tune.QuicFakeBlob, QuicBlobAlias, zapretRoot, out var quicBlobDecl);
             if (quicBlob is not null)

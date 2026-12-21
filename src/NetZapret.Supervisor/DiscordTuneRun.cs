@@ -328,9 +328,30 @@ public static class DiscordTuneRun
     {
         var file = path ?? AppSettings.DefaultPath;
         var before = AppSettings.Load(file);
-        var savedTune = tune is not null && appliedServicePins is { Count: > 0 }
-            ? tune with { AppliedServicePins = appliedServicePins.ToList() }
-            : tune;
+        // appliedServicePins содержит только пины, реально записанные на этом шаге (для журнала и
+        // признака перезапуска); в сохранённой настройке объединяем их с уже стоявшими на tune.
+        var savedTune = tune;
+        if (tune is not null && appliedServicePins is { Count: > 0 })
+        {
+            var mergedIds = new List<string>();
+            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            if (tune.AppliedServicePins is not null)
+            {
+                foreach (var id in tune.AppliedServicePins)
+                {
+                    if (!string.IsNullOrWhiteSpace(id) && seen.Add(id))
+                        mergedIds.Add(id);
+                }
+            }
+
+            foreach (var id in appliedServicePins)
+            {
+                if (!string.IsNullOrWhiteSpace(id) && seen.Add(id))
+                    mergedIds.Add(id);
+            }
+
+            savedTune = tune with { AppliedServicePins = mergedIds };
+        }
 
         var fakeSwaps = TuneCleanup.RemoveFakeSwaps(before.FakeSwaps, clearFakeSwaps, out var removedSwaps);
         if (restoreFakeSwaps is { Count: > 0 })
@@ -815,16 +836,20 @@ public static class DiscordTuneRun
         return (true, hadFlaky, beforeAvg, afterAvg, labels);
     }
 
-    private static async Task<DiscordTrialResults> TryRecipesForFailedGroupsAsync(
-        AppSettings settings,
+    /// <summary>
+    /// Собирает упавшие TCP-группы Discord для подбора рецептов в пробном <see cref="RecipeTrial"/>:
+    /// цели, чьи <c>DnsHost</c> или <c>Sni</c> покрыты съёмной чужой строкой <c>hosts</c>,
+    /// исключаются, чтобы не гонять холостой перебор рецептов по чужому IP.
+    /// </summary>
+    internal static Dictionary<string, List<DiscordTargetResult>> SelectFailedGroupsForRecipeTrial(
         DiscordProbeReport report,
         DiscordSymptoms symptoms,
-        DiscordTunerContext context,
-        IProgress<string>? progress,
-        string who,
-        CancellationToken cancellationToken)
+        bool canWriteHosts)
     {
-        // Собираем только те TCP-группы, в которых есть измеренная упавшая цель и не всё закрыто по IP.
+        var foreignSet = canWriteHosts && report.ForeignHosts.Count > 0
+            ? report.ForeignHosts.ToHashSet(StringComparer.OrdinalIgnoreCase)
+            : null;
+
         var groups = new Dictionary<string, List<DiscordTargetResult>>(StringComparer.Ordinal);
 
         void Consider(string key, params DiscordPartKind[] kinds)
@@ -832,7 +857,12 @@ public static class DiscordTuneRun
             var failed = kinds
                 .Select(k => report.Targets.FirstOrDefault(t => t.Kind == k))
                 .OfType<DiscordTargetResult>()
-                .Where(t => t.Measured && !t.Healthy && !t.BlockedByIp && IPAddress.TryParse(t.Address, out _))
+                .Where(t => t.Measured
+                    && !t.Healthy
+                    && !t.BlockedByIp
+                    && IPAddress.TryParse(t.Address, out _)
+                    && (foreignSet is null
+                        || (!foreignSet.Contains(t.DnsHost) && !foreignSet.Contains(t.Sni))))
                 .ToList();
 
             if (failed.Count > 0)
@@ -845,9 +875,30 @@ public static class DiscordTuneRun
         if (DiscordTuner.NeedsVoiceControlFix(report, symptoms))
             Consider("voice", DiscordPartKind.VoiceControl443, DiscordPartKind.VoiceControl2083);
 
+        return groups;
+    }
+
+    private static async Task<DiscordTrialResults> TryRecipesForFailedGroupsAsync(
+        AppSettings settings,
+        DiscordProbeReport report,
+        DiscordSymptoms symptoms,
+        DiscordTunerContext context,
+        IProgress<string>? progress,
+        string who,
+        CancellationToken cancellationToken)
+    {
+        var groups = SelectFailedGroupsForRecipeTrial(report, symptoms, Environment.IsPrivilegedProcess);
+
+        var removableForeign = Environment.IsPrivilegedProcess && report.ForeignHosts.Count > 0
+            ? report.ForeignHosts.ToHashSet(StringComparer.OrdinalIgnoreCase)
+            : null;
+
         var slowOrFlakyCf = settings.Discord?.IpFallback != DiscordIpFallbackMode.ExcludeDiscordCloudflare
             && !context.IpFallbackUserOff
                 ? SelectSlowOrFlakyCloudflareTargets(report, symptoms)
+                    .Where(t => removableForeign is null
+                        || (!removableForeign.Contains(t.DnsHost) && !removableForeign.Contains(t.Sni)))
+                    .ToList()
                 : [];
 
         if (groups.Count == 0 && slowOrFlakyCf.Count == 0)

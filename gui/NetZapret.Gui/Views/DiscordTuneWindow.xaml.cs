@@ -50,13 +50,7 @@ public partial class DiscordTuneWindow : Window
     private DiscordSymptoms _symptoms;
     private DiscordProbeReport? _before;
     private DiscordDecision? _decision;
-    private DiscordTune? _previous;
-    private CaptureWidth _previousCapture;
-    private bool _changedCapture;
-    private IReadOnlyList<AppliedServicePin> _appliedPins = [];
-    private bool _appliedHaveIpV6;
-    private TuneCleanupApplied _appliedCleanup = TuneCleanupApplied.Empty;
-    private bool _applied;
+    private readonly TuneRollbackSession<DiscordTune> _session = new();
     private bool _busy;
     private bool _onSymptomsStep = true;
     private CancellationTokenSource? _work;
@@ -66,6 +60,9 @@ public partial class DiscordTuneWindow : Window
 
     /// <summary>Текущие выбранные симптомы (для тестов и отладки).</summary>
     internal DiscordSymptoms SelectedSymptoms => _symptoms;
+
+    /// <summary>Накопленная история отката текущей открытой сессии окна (для тестов).</summary>
+    internal TuneRollbackSession<DiscordTune> RollbackSession => _session;
 
     public DiscordTuneWindow()
     {
@@ -479,17 +476,14 @@ public partial class DiscordTuneWindow : Window
         {
             var currentSettings = AppSettings.Load(AppSettings.DefaultPath);
             var (hasQuic, hasVoiceIp, _, _) = DiscordTuneRun.InspectPreset(currentSettings);
-            var previous = currentSettings.Discord;
-            var previousCapture = currentSettings.Capture;
+            var stepPrevious = currentSettings.Discord;
+            var stepPreviousCapture = currentSettings.Capture;
             CaptureWidth? newCapture = decision.SuggestCapturePreset ? CaptureWidth.Preset : null;
+            bool stepChangedCapture = newCapture is not null && newCapture != stepPreviousCapture;
 
-            _previous = previous;
-            _previousCapture = previousCapture;
-            _changedCapture = newCapture is not null && newCapture != previousCapture;
-            _appliedPins = [];
-            _appliedHaveIpV6 = false;
-            _appliedCleanup = TuneCleanupApplied.Empty;
-            _applied = true;
+            IReadOnlyList<AppliedServicePin> stepPins = [];
+            bool stepHaveIpV6 = false;
+            var stepCleanup = TuneCleanupApplied.Empty;
 
             if (decision.RemoveForeignHosts.Count > 0 || decision.RuleFixes.Count > 0)
             {
@@ -500,14 +494,13 @@ public partial class DiscordTuneWindow : Window
 
                 if (!cleanupResult.Ok)
                 {
-                    _applied = false;
                     DiscordTuneLog.Failed("не удалось убрать помехи: " + cleanupResult.Error, "окно");
                     if (IsLoaded)
                         Status.Text = "Не удалось убрать помехи: " + cleanupResult.Error;
                     return;
                 }
 
-                _appliedCleanup = cleanupResult.Applied;
+                stepCleanup = cleanupResult.Applied;
                 if (!IsLoaded || token.IsCancellationRequested)
                     return;
             }
@@ -523,42 +516,50 @@ public partial class DiscordTuneWindow : Window
 
                 if (!pinResult.Ok)
                 {
-                    if (_appliedCleanup.Any)
-                    {
-                        await Task.Run(() => TuneCleanup.RollbackForeignHostsAndRules(_appliedCleanup), CancellationToken.None);
-                        _appliedCleanup = TuneCleanupApplied.Empty;
-                    }
+                    if (stepCleanup.Any)
+                        await Task.Run(() => TuneCleanup.RollbackForeignHostsAndRules(stepCleanup), CancellationToken.None);
 
-                    _applied = false;
                     DiscordTuneLog.Failed("пины сервиса не записались: " + pinResult.Error, "окно");
                     Status.Text = "Не удалось записать пин сервиса: " + pinResult.Error;
                     return;
                 }
 
-                _appliedPins = pinResult.Applied;
-                _appliedHaveIpV6 = haveIpV6;
+                stepPins = pinResult.Applied;
+                stepHaveIpV6 = haveIpV6;
             }
 
-            var appliedPinIds = _appliedPins.Select(p => p.SolutionId).ToList();
+            // Не теряем ID пинов, уже записанных на более раннем шаге, чтобы кнопка «Снять» после
+            // закрытия окна сняла все пины этой настройки; но в appliedServicePins передаём только
+            // пины этого шага, чтобы журнал и флаг перезапуска не срабатывали повторно на старых пинах.
+            var mergedPinIds = TuneSessionMerge.MergePinIds(stepPrevious?.AppliedServicePins, stepPins);
+            var tuneToSave = mergedPinIds.Count > 0
+                ? tune with { AppliedServicePins = mergedPinIds.ToList() }
+                : tune;
+            var stepPinIds = stepPins.Select(p => p.SolutionId).ToList();
             var plannedSwaps = TuneCleanup.RemoveFakeSwaps(currentSettings.FakeSwaps, decision.ClearFakeSwaps, out var expectedRemovedSwaps);
             _ = plannedSwaps;
-            var cleanupSummary = (_appliedCleanup with { RemovedFakeSwaps = expectedRemovedSwaps }).Describe();
+            var cleanupSummary = (stepCleanup with { RemovedFakeSwaps = expectedRemovedSwaps }).Describe();
             var (_, removedSwaps) = DiscordTuneRun.SaveWithRemovedSwaps(
-                tune,
+                tuneToSave,
                 newCapture,
                 decision.NewVoiceSubnets,
                 who: "окно",
-                appliedServicePins: appliedPinIds,
+                appliedServicePins: stepPinIds,
                 clearFakeSwaps: decision.ClearFakeSwaps,
                 cleanupSummary: cleanupSummary);
-            _appliedCleanup = _appliedCleanup with { RemovedFakeSwaps = removedSwaps };
+            stepCleanup = stepCleanup with { RemovedFakeSwaps = removedSwaps };
+
+            // Запоминаем состояние сессии до этого шага: автооткат при неудачном перезамере
+            // вернёт только текущий шаг, а ручная кнопка «Откатить» — всю накопленную сессию.
+            var sessionBeforeStep = _session.CaptureSnapshot();
+            _session.RecordStep(stepPrevious, stepPreviousCapture, stepChangedCapture, stepPins, stepHaveIpV6, stepCleanup);
             Changed?.Invoke();
 
-            bool sameLine = !_changedCapture
+            bool sameLine = !stepChangedCapture
                 && decision.NewVoiceSubnets.Count == 0
-                && _appliedPins.Count == 0
-                && !_appliedCleanup.Any
-                && DiscordAddon.SameLine(previous, tune, hasQuic, hasVoiceIp);
+                && stepPins.Count == 0
+                && !stepCleanup.Any
+                && DiscordAddon.SameLine(stepPrevious, tune, hasQuic, hasVoiceIp);
 
             if (sameLine)
             {
@@ -624,7 +625,7 @@ public partial class DiscordTuneWindow : Window
             {
                 ShowSteps(4);
                 bool touchedVoice = tune.VoiceIpFallback || !string.IsNullOrWhiteSpace(tune.VoiceFakeBlob);
-                Status.Text = _appliedCleanup.Any && after.HealthyCount < after.MeasuredCount
+                Status.Text = stepCleanup.Any && after.HealthyCount < after.MeasuredCount
                     ? "Помехи сняты и настройка применена, но часть служб Discord ещё не ответила — нажмите «Перемерить», чтобы подобрать рецепт уже по чистой сети."
                     : touchedVoice && after.Udp is not { Responded: true }
                         ? "Готово: TCP-части не хуже, настройка остаётся. Проверьте заход в голосовой канал Discord (при необходимости перезапустите клиент Discord); если голос не завёлся — откройте автонастройку снова или нажмите «Откатить»."
@@ -633,37 +634,36 @@ public partial class DiscordTuneWindow : Window
                 return;
             }
 
-            var rollbackPins = _appliedPins;
-            if (rollbackPins.Count > 0)
+            // Автооткат снимает только правки текущего шага, не возвращая назад битые hosts/правила,
+            // успешно снятые на предыдущем проходе в этой же сессии окна.
+            if (stepPins.Count > 0)
             {
-                var pinErr = await Task.Run(() => DiscordTuneRun.RollbackServicePins(rollbackPins, _appliedHaveIpV6), CancellationToken.None);
-                _appliedPins = [];
+                var pinErr = await Task.Run(() => DiscordTuneRun.RollbackServicePins(stepPins, stepHaveIpV6), CancellationToken.None);
                 if (pinErr is not null)
                     DiscordTuneLog.Failed("не удалось снять пины сервиса при откате: " + pinErr, "окно");
             }
 
-            var rollbackCleanup = _appliedCleanup;
-            if (rollbackCleanup.Any)
+            if (stepCleanup.Any)
             {
-                var cleanErr = await Task.Run(() => TuneCleanup.RollbackForeignHostsAndRules(rollbackCleanup), CancellationToken.None);
-                _appliedCleanup = TuneCleanupApplied.Empty;
+                var cleanErr = await Task.Run(() => TuneCleanup.RollbackForeignHostsAndRules(stepCleanup), CancellationToken.None);
                 if (cleanErr is not null)
                     DiscordTuneLog.Failed("не удалось вернуть снятые помехи при откате: " + cleanErr, "окно");
             }
 
             DiscordTuneRun.Save(
-                previous,
-                _changedCapture ? previousCapture : null,
+                stepPrevious,
+                stepChangedCapture ? stepPreviousCapture : null,
                 who: "окно, откат после перезамера",
-                restoreFakeSwaps: rollbackCleanup.RemovedFakeSwaps);
-            if (rollbackPins.Count > 0 || rollbackCleanup.Any)
+                restoreFakeSwaps: stepCleanup.RemovedFakeSwaps);
+            if (stepPins.Count > 0 || stepCleanup.Any)
             {
                 DiscordTuneLog.RolledBack(
-                    previous,
+                    stepPrevious,
                     "окно, откат после перезамера",
-                    rollbackPins.Select(p => p.SolutionId).ToList(),
-                    rollbackCleanup.Any ? rollbackCleanup.Describe() : null);
+                    stepPins.Select(p => p.SolutionId).ToList(),
+                    stepCleanup.Any ? stepCleanup.Describe() : null);
             }
+            _session.Restore(sessionBeforeStep);
             Changed?.Invoke();
             Status.Text = "Стало хуже — возвращаю прежнее и перезапускаю движки…";
             var back = await EngineControl.RestartAsync("автонастройка Discord: откат", CancellationToken.None);
@@ -701,9 +701,14 @@ public partial class DiscordTuneWindow : Window
         {
         }
 
-        Rollback.Visibility = _applied
-            || _appliedPins.Count > 0
-            || _appliedCleanup.Any
+        ShowRollback(saved);
+    }
+
+    internal void ShowRollback(DiscordTune? saved)
+    {
+        Rollback.Visibility = _session.HasApplied
+            || _session.Pins.Count > 0
+            || _session.Cleanup.Any
             || saved is { Active: true }
             || saved?.AppliedServicePins is { Count: > 0 }
                 ? Visibility.Visible
@@ -768,11 +773,12 @@ public partial class DiscordTuneWindow : Window
         if (_busy)
             return;
 
-        var back = _applied ? _previous : null;
-        CaptureWidth? backCapture = _applied && _changedCapture ? _previousCapture : null;
-        var rollbackPins = _appliedPins;
-        var rollbackIpV6 = _appliedHaveIpV6;
-        var rollbackCleanup = _appliedCleanup;
+        var snapshot = _session.CaptureSnapshot();
+        var back = snapshot.HasApplied ? snapshot.InitialTune : null;
+        CaptureWidth? backCapture = snapshot.HasApplied && snapshot.CaptureChanged ? snapshot.InitialCapture : null;
+        var rollbackPins = snapshot.Pins;
+        var rollbackIpV6 = snapshot.HaveIpV6;
+        var rollbackCleanup = snapshot.Cleanup;
         bool wasDone = PrimaryAction.Visibility != Visibility.Visible;
         bool primaryWasEnabled = PrimaryAction.IsEnabled;
 
@@ -787,9 +793,8 @@ public partial class DiscordTuneWindow : Window
             {
                 pinErr = await Task.Run(() => DiscordTuneRun.RollbackServicePins(rollbackPins, rollbackIpV6));
                 removedPinIds = rollbackPins.Select(p => p.SolutionId).ToList();
-                _appliedPins = [];
             }
-            else if (!_applied && current.Discord?.AppliedServicePins is { Count: > 0 } storedPins)
+            else if (!snapshot.HasApplied && current.Discord?.AppliedServicePins is { Count: > 0 } storedPins)
             {
                 removedPinIds = storedPins;
                 pinErr = await Task.Run(() => DiscordTuneRun.RollbackStoredServicePins(storedPins));
@@ -797,10 +802,7 @@ public partial class DiscordTuneWindow : Window
 
             string? cleanErr = null;
             if (rollbackCleanup.Any)
-            {
                 cleanErr = await Task.Run(() => TuneCleanup.RollbackForeignHostsAndRules(rollbackCleanup));
-                _appliedCleanup = TuneCleanupApplied.Empty;
-            }
 
             var (hasQuic, hasVoiceIp, _, _) = DiscordTuneRun.InspectPreset(current);
             DiscordTuneRun.Save(
@@ -816,9 +818,8 @@ public partial class DiscordTuneWindow : Window
                     removedPinIds,
                     rollbackCleanup.Any ? rollbackCleanup.Describe() : null);
             }
+            _session.Reset();
             Changed?.Invoke();
-            _applied = false;
-            _changedCapture = false;
 
             var said = back is { Active: true }
                 ? $"возвращено прежнее: {DiscordAddon.Describe(back)}"

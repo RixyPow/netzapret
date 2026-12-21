@@ -1560,9 +1560,20 @@ public static class SiteFixer
             return null;
         }
 
+        IReadOnlyDictionary<string, string>? providers = null;
+
+        try
+        {
+            providers = LuaModules.Providers(LuaModules.Scan(paths.LuaDirectory));
+        }
+        catch (Exception)
+        {
+            // Не прочиталось — годность рецептов не проверить; winws2 скажет сам.
+        }
+
         var preset = AddressSectionsOff.Strip(new PresetReader().Load(presetPath), AddressSectionsOff.Read(), out _);
-        preset = YoutubeAddon.Apply(preset, settings.Youtube, paths.Root);
-        preset = DiscordAddon.Apply(preset, settings.Discord, paths.Root);
+        preset = YoutubeAddon.Apply(preset, settings.Youtube, paths.Root, providers);
+        preset = DiscordAddon.Apply(preset, settings.Discord, paths.Root, providers);
         var bare = StripWww(host);
 
         if (step.Kind == RouteTry.Preset)
@@ -1575,17 +1586,6 @@ public static class SiteFixer
             steps.Add(new(presetLabel, outcome.Works, outcome.Detail, RouteTry.Preset));
 
             return outcome.Works ? (null, "десинк пресета", outcome.Detail) : null;
-        }
-
-        IReadOnlyDictionary<string, string>? providers = null;
-
-        try
-        {
-            providers = LuaModules.Providers(LuaModules.Scan(paths.LuaDirectory));
-        }
-        catch (Exception)
-        {
-            // Не прочиталось — годность рецептов не проверить; winws2 скажет сам.
         }
 
         var runnable = SelectRecipesToTry(
@@ -2765,9 +2765,22 @@ public static class SiteFixer
                 return null;
             }
 
+            IReadOnlyDictionary<string, string>? providers = null;
+            try
+            {
+                providers = LuaModules.Providers(LuaModules.Scan(paths.LuaDirectory));
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                // Без карты Lua-модулей аддоны проверят только наличие блобов.
+            }
+
             var preset = YoutubeAddon.Apply(
-                AddressSectionsOff.Strip(new PresetReader().Load(presetPath), AddressSectionsOff.Read(), out _), settings.Youtube, paths.Root);
-            preset = DiscordAddon.Apply(preset, settings.Discord, paths.Root);
+                AddressSectionsOff.Strip(new PresetReader().Load(presetPath), AddressSectionsOff.Read(), out _),
+                settings.Youtube,
+                paths.Root,
+                providers);
+            preset = DiscordAddon.Apply(preset, settings.Discord, paths.Root, providers);
 
             return SynSections.Find(preset, paths.Root, ip, 443);
         }

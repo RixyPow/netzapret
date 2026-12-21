@@ -923,4 +923,197 @@ public sealed class YoutubeTuneTests
                 Directory.Delete(dir, recursive: true);
         }
     }
+
+    [Fact]
+    public void YoutubeTuner_thumbs_covered_by_removable_foreign_hosts_defers_vpn_and_cleans_hosts()
+    {
+        var nodes = Enumerable.Range(0, 6).Select(i => Node(25 + i, tcp: 3, quic: 3, NodeFilter.Open)).ToList();
+        var brokenThumbs = new YoutubePartResult
+        {
+            Kind = YoutubePartKind.Thumbnails,
+            Label = "Превью видео",
+            Host = "i.ytimg.com",
+            Address = "142.250.74.78",
+            Tries = 2,
+            TcpOk = 2,
+            TlsOk = 0,
+            Detail = "TLS не прошёл",
+        };
+        var report = new VideoNodesReport
+        {
+            Nodes = nodes,
+            Parts = [brokenThumbs],
+            ForeignHosts = ["i.ytimg.com"],
+            Desync = true,
+        };
+
+        var adminDecision = YoutubeTuner.Decide(
+            report,
+            YoutubeSymptoms.ThumbnailsBroken,
+            trials: null,
+            new YoutubeTunerContext
+            {
+                CanWriteHosts = true,
+                RecipeOn = true,
+                PresetHasRecipe = true,
+                PresetHasQuicUpgrade = true,
+            });
+
+        Assert.False(adminDecision.SuggestThumbnailsVpn);
+        Assert.False(adminDecision.NothingLeft);
+        Assert.Contains("i.ytimg.com", adminDecision.RemoveForeignHosts);
+        Assert.Contains(adminDecision.Choices, c =>
+            c.What.Contains("i.ytimg.com")
+            && c.Verdict.Contains("очистки hosts")
+            && c.EffectiveTone == YoutubeChoiceTone.Warn);
+
+        // Без прав администратора снять hosts нельзя — совет про VPN для превью остаётся.
+        var nonAdminDecision = YoutubeTuner.Decide(
+            report,
+            YoutubeSymptoms.ThumbnailsBroken,
+            trials: null,
+            new YoutubeTunerContext
+            {
+                CanWriteHosts = false,
+                RecipeOn = true,
+                PresetHasRecipe = true,
+                PresetHasQuicUpgrade = true,
+            });
+
+        Assert.Empty(nonAdminDecision.RemoveForeignHosts);
+        Assert.True(nonAdminDecision.SuggestThumbnailsVpn);
+    }
+
+    [Fact]
+    public void VideoNodesRun_SelectPartsForRecipeTrial_skips_parts_covered_by_removable_foreign_hosts()
+    {
+        var site = new YoutubePartResult
+        {
+            Kind = YoutubePartKind.Site,
+            Label = "Сайт",
+            Host = "www.youtube.com",
+            Address = "142.250.74.78",
+            Tries = 2,
+            TcpOk = 2,
+            TlsOk = 0,
+            Detail = "TLS не прошёл",
+        };
+        var thumbs = new YoutubePartResult
+        {
+            Kind = YoutubePartKind.Thumbnails,
+            Label = "Превью",
+            Host = "i.ytimg.com",
+            Address = "142.250.74.79",
+            Tries = 2,
+            TcpOk = 2,
+            TlsOk = 0,
+            Detail = "TLS не прошёл",
+        };
+        var report = new VideoNodesReport
+        {
+            Nodes = [],
+            Parts = [site, thumbs],
+            ForeignHosts = ["i.ytimg.com"],
+            Desync = true,
+        };
+
+        var withAdmin = Supervisor.VideoNodesRun.SelectPartsForRecipeTrial(report, canWriteHosts: true);
+        Assert.True(withAdmin.NeedSite);
+        Assert.False(withAdmin.NeedThumbs);
+
+        var bothForeign = report with { ForeignHosts = ["www.youtube.com", "i.ytimg.com"] };
+        var bothSkipped = Supervisor.VideoNodesRun.SelectPartsForRecipeTrial(bothForeign, canWriteHosts: true);
+        Assert.False(bothSkipped.NeedSite);
+        Assert.False(bothSkipped.NeedThumbs);
+
+        // Без прав администратора чужие hosts не снимаются — подбор рецептов не пропускается.
+        var withoutAdmin = Supervisor.VideoNodesRun.SelectPartsForRecipeTrial(bothForeign, canWriteHosts: false);
+        Assert.True(withoutAdmin.NeedSite);
+        Assert.True(withoutAdmin.NeedThumbs);
+    }
+
+    [Fact]
+    public void YoutubeAddon_DropQuic_and_DropCacheQuic_insert_after_leading_pass_through_sections()
+    {
+        var passSection = new ZapretSection
+        {
+            Name = "Исключения (pass)",
+            HostListPaths = ["lists/exclude.txt"],
+            InlineDomains = [],
+            IpSetPaths = [],
+            DesyncRecipes = ["pass"],
+            IsPassThrough = true,
+            RawArguments = ["--name=Исключения (pass)", "--filter-tcp=443", "--lua-desync=pass"],
+        };
+        var quicSection = new ZapretSection
+        {
+            Name = "youtube.com (QUIC)",
+            HostListPaths = ["lists/youtube.txt"],
+            InlineDomains = [],
+            IpSetPaths = [],
+            DesyncRecipes = ["fake:blob=quic_google"],
+            RawArguments = ["--name=youtube.com (QUIC)", "--filter-udp=443", "--lua-desync=fake:blob=quic_google"],
+        };
+        var preset = new ZapretPreset
+        {
+            Name = "PassFirst",
+            FilePath = "PassFirst.txt",
+            GlobalArguments = ["--blob=quic_google:@bin/quic_initial_www_google_com.bin"],
+            Sections = [passSection, quicSection],
+        };
+
+        var withDropQuic = YoutubeAddon.Apply(preset, new YoutubeTune { DropQuic = true });
+        Assert.Equal("Исключения (pass)", withDropQuic.Sections[0].Name);
+        Assert.Contains("QUIC к узлам видео", withDropQuic.Sections[1].Name);
+
+        var withCacheDrop = YoutubeAddon.Apply(preset, new YoutubeTune { DropCacheQuicIp = "185.221.46.44" });
+        Assert.Equal("Исключения (pass)", withCacheDrop.Sections[0].Name);
+        Assert.Contains("QUIC к кэшу провайдера", withCacheDrop.Sections[1].Name);
+    }
+
+    [Fact]
+    public void YoutubeAddon_and_DiscordAddon_skip_recipe_with_missing_lua_module_when_providers_passed()
+    {
+        var preset = new ZapretPreset
+        {
+            Name = "MinimalNo16kb",
+            FilePath = "MinimalNo16kb.txt",
+            GlobalArguments = ["--lua-init=@lua/zapret-antidpi.lua"],
+            Sections =
+            [
+                new ZapretSection
+                {
+                    Name = "youtube.com",
+                    HostListPaths = ["lists/youtube.txt"],
+                    InlineDomains = [],
+                    IpSetPaths = [],
+                    DesyncRecipes = ["multidisorder"],
+                    RawArguments = ["--name=youtube.com", "--filter-tcp=443", "--hostlist=lists/youtube.txt", "--lua-desync=multidisorder"],
+                },
+                new ZapretSection
+                {
+                    Name = "discord.com",
+                    HostListPaths = ["lists/discord.txt"],
+                    InlineDomains = [],
+                    IpSetPaths = [],
+                    DesyncRecipes = ["multidisorder"],
+                    RawArguments = ["--name=discord.com", "--filter-tcp=443", "--hostlist=lists/discord.txt", "--lua-desync=multidisorder"],
+                },
+            ],
+        };
+
+        // Имитируем карту Lua-модулей, в которой функция рецепта ttl-ladder живёт в неподключённом zapret-16kb.lua.
+        var ttlRecipe = RecipeCatalog.Find("ttl-ladder")!;
+        var stepFn = ttlRecipe.Steps[0].Split(':')[0];
+        var providers = new Dictionary<string, string>(StringComparer.Ordinal)
+        {
+            [stepFn] = "zapret-16kb.lua",
+        };
+
+        var ytWithProviders = YoutubeAddon.Apply(preset, new YoutubeTune { SiteRecipeId = "ttl-ladder" }, zapretRoot: null, providers);
+        Assert.DoesNotContain(ytWithProviders.Sections, s => s.Name.Contains("автонастройка (сайт)"));
+
+        var dcWithProviders = DiscordAddon.Apply(preset, new DiscordTune { MainRecipeId = "ttl-ladder" }, zapretRoot: null, providers);
+        Assert.DoesNotContain(dcWithProviders.Sections, s => s.Name.Contains("автонастройка (сайт и чат)"));
+    }
 }

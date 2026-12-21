@@ -848,14 +848,8 @@ internal static class TunnelConfig
                 return;
             }
 
-            // С надстройками YouTube и Discord: свой рецепт и карта секций видят актуальный пресет.
-            var preset = YoutubeAddon.Apply(new PresetReader().Load(presetPath), settings.Youtube, zapretRoot);
-            preset = DiscordAddon.Apply(preset, settings.Discord, zapretRoot);
-            var presetZones = PresetZones.Build(preset, zapretRoot);
-            var autoTuneCovered = AutoTuneOverrides.CoveredDomains(settings.Youtube, settings.Discord, zapretRoot);
-
             // Приёмы, которые умеет движок, — чтобы отличить рецепт,
-            // требующий неподключённого модуля, от исправного.
+            // требующий неподключённого модуля, от исправного (включая рецепты в аддонах).
             IReadOnlyDictionary<string, string>? providers = null;
 
             try
@@ -868,6 +862,12 @@ internal static class TunnelConfig
                 // Не прочиталось — проверять нечем, и объявлять нехватку,
                 // которую не проверяли, нельзя. Останется прежнее поведение.
             }
+
+            // С надстройками YouTube и Discord: свой рецепт и карта секций видят актуальный пресет.
+            var preset = YoutubeAddon.Apply(new PresetReader().Load(presetPath), settings.Youtube, zapretRoot, providers);
+            preset = DiscordAddon.Apply(preset, settings.Discord, zapretRoot, providers);
+            var presetZones = PresetZones.Build(preset, zapretRoot);
+            var autoTuneCovered = AutoTuneOverrides.CoveredDomains(settings.Youtube, settings.Discord, zapretRoot);
 
             // Авто-десинк SNI для прямого зарубежного DoH/DoT (runtime/desync-doh.txt).
             var dohProfile = DohDesync.WriteProfile(preset, dohTargets, settings.AutoDesyncDirectDoh, providers);
@@ -1047,18 +1047,12 @@ internal static class TunnelConfig
             var resolvedUdpGroups = new List<(UdpRecipe Recipe, bool IncludeGameFilterTcp, IReadOnlyList<string> Programs, bool WithQuicUpgrade)>();
 
             ZapretPreset? loadedPreset = null;
+            IReadOnlyDictionary<string, string>? providers = null;
             bool needPreset = byRecipe.Count > 0
                 || byUdpRecipe.Keys.Any(k => UdpRecipeCatalog.Find(k.UdpId)?.OptionalQuicUpgrade == true);
 
             if (needPreset && settings.PresetName is { } name && ZapretPaths.FindPreset(name) is { } presetPath)
             {
-                loadedPreset = YoutubeAddon.Apply(new PresetReader().Load(presetPath), settings.Youtube, zapretRoot);
-                loadedPreset = DiscordAddon.Apply(loadedPreset, settings.Discord, zapretRoot);
-            }
-
-            if (byRecipe.Count > 0 && loadedPreset is not null)
-            {
-                IReadOnlyDictionary<string, string>? providers = null;
                 try
                 {
                     if (ZapretPaths.Discover() is { } paths)
@@ -1068,6 +1062,12 @@ internal static class TunnelConfig
                 {
                 }
 
+                loadedPreset = YoutubeAddon.Apply(new PresetReader().Load(presetPath), settings.Youtube, zapretRoot, providers);
+                loadedPreset = DiscordAddon.Apply(loadedPreset, settings.Discord, zapretRoot, providers);
+            }
+
+            if (byRecipe.Count > 0 && loadedPreset is not null)
+            {
                 foreach (var (recipeName, programs) in byRecipe)
                 {
                     var recipe = RecipeResolver.Find(loadedPreset, recipeName, providers);

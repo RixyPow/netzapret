@@ -51,11 +51,7 @@ public partial class YoutubeTuneWindow : Window
     private YoutubeSymptoms _symptoms;
     private VideoNodesReport? _before;
     private YoutubeDecision? _decision;
-    private YoutubeTune? _previous;
-    private IReadOnlyList<AppliedServicePin> _appliedPins = [];
-    private bool _appliedHaveIpV6;
-    private TuneCleanupApplied _appliedCleanup = TuneCleanupApplied.Empty;
-    private bool _applied;
+    private readonly TuneRollbackSession<YoutubeTune> _session = new();
     private bool _busy;
     private bool _onSymptomsStep = true;
     private CancellationTokenSource? _work;
@@ -65,6 +61,9 @@ public partial class YoutubeTuneWindow : Window
 
     /// <summary>Текущие выбранные симптомы (для тестов и отладки).</summary>
     internal YoutubeSymptoms SelectedSymptoms => _symptoms;
+
+    /// <summary>Накопленная история отката текущей открытой сессии окна (для тестов).</summary>
+    internal TuneRollbackSession<YoutubeTune> RollbackSession => _session;
 
     public YoutubeTuneWindow()
     {
@@ -503,12 +502,10 @@ public partial class YoutubeTuneWindow : Window
         {
             var currentSettings = AppSettings.Load(AppSettings.DefaultPath);
             var info = VideoNodesRun.InspectPreset(currentSettings);
-            var previous = currentSettings.Youtube;
-            _previous = previous;
-            _appliedPins = [];
-            _appliedHaveIpV6 = false;
-            _appliedCleanup = TuneCleanupApplied.Empty;
-            _applied = true;
+            var stepPrevious = currentSettings.Youtube;
+            IReadOnlyList<AppliedServicePin> stepPins = [];
+            bool stepHaveIpV6 = false;
+            var stepCleanup = TuneCleanupApplied.Empty;
 
             if (decision.RemoveForeignHosts.Count > 0 || decision.RuleFixes.Count > 0)
             {
@@ -519,14 +516,13 @@ public partial class YoutubeTuneWindow : Window
 
                 if (!cleanupResult.Ok)
                 {
-                    _applied = false;
                     YoutubeTuneLog.Failed("не удалось убрать помехи: " + cleanupResult.Error, "окно");
                     if (IsLoaded)
                         Status.Text = "Не удалось убрать помехи: " + cleanupResult.Error;
                     return;
                 }
 
-                _appliedCleanup = cleanupResult.Applied;
+                stepCleanup = cleanupResult.Applied;
                 if (!IsLoaded || token.IsCancellationRequested)
                     return;
             }
@@ -542,38 +538,39 @@ public partial class YoutubeTuneWindow : Window
 
                 if (!pinResult.Ok)
                 {
-                    if (_appliedCleanup.Any)
-                    {
-                        await Task.Run(() => TuneCleanup.RollbackForeignHostsAndRules(_appliedCleanup), CancellationToken.None);
-                        _appliedCleanup = TuneCleanupApplied.Empty;
-                    }
+                    if (stepCleanup.Any)
+                        await Task.Run(() => TuneCleanup.RollbackForeignHostsAndRules(stepCleanup), CancellationToken.None);
 
-                    _applied = false;
                     YoutubeTuneLog.Failed("пин сервиса не записался: " + pinResult.Error, "окно");
                     Status.Text = "Не удалось записать пин сервиса: " + pinResult.Error;
                     return;
                 }
 
-                _appliedPins = pinResult.Applied;
-                _appliedHaveIpV6 = haveIpV6;
+                stepPins = pinResult.Applied;
+                stepHaveIpV6 = haveIpV6;
             }
 
-            var appliedPinId = _appliedPins.FirstOrDefault()?.SolutionId;
+            var appliedPinId = stepPins.FirstOrDefault()?.SolutionId;
             _ = TuneCleanup.RemoveFakeSwaps(currentSettings.FakeSwaps, decision.ClearFakeSwaps, out var expectedRemovedSwaps);
-            var cleanupSummary = (_appliedCleanup with { RemovedFakeSwaps = expectedRemovedSwaps }).Describe();
+            var cleanupSummary = (stepCleanup with { RemovedFakeSwaps = expectedRemovedSwaps }).Describe();
             var (_, removedSwaps) = VideoNodesRun.SaveWithRemovedSwaps(
                 tune,
                 who: "окно",
                 appliedPin: appliedPinId,
                 clearFakeSwaps: decision.ClearFakeSwaps,
                 cleanupSummary: cleanupSummary);
-            _appliedCleanup = _appliedCleanup with { RemovedFakeSwaps = removedSwaps };
+            stepCleanup = stepCleanup with { RemovedFakeSwaps = removedSwaps };
+
+            // Запоминаем состояние сессии до этого шага: автооткат при неудачном перезамере
+            // вернёт только текущий шаг, а ручная кнопка «Откатить» — всю накопленную сессию.
+            var sessionBeforeStep = _session.CaptureSnapshot();
+            _session.RecordStep(stepPrevious, stepPreviousCapture: null, stepChangedCapture: false, stepPins, stepHaveIpV6, stepCleanup);
             Changed?.Invoke();
 
             // Строка winws2 та же, пин не ставился и помехи не правились — движки не трогаем и не перемеряем.
-            if (_appliedPins.Count == 0
-                && !_appliedCleanup.Any
-                && YoutubeAddon.SameLine(previous, tune, info.HasRecipe, info.HasQuicUpgrade))
+            if (stepPins.Count == 0
+                && !stepCleanup.Any
+                && YoutubeAddon.SameLine(stepPrevious, tune, info.HasRecipe, info.HasQuicUpgrade))
             {
                 ShowSteps(4);
                 Status.Text = "Записано. В работе десинка ничего не меняется — движки не перезапускались.";
@@ -642,7 +639,7 @@ public partial class YoutubeTuneWindow : Window
             {
                 ShowSteps(4);
                 bool anyPartFailed = after.Parts.Any(p => p.Measured && !p.Healthy);
-                Status.Text = _appliedCleanup.Any && anyPartFailed
+                Status.Text = stepCleanup.Any && anyPartFailed
                     ? "Помехи сняты и настройка применена, но часть служб YouTube ещё не ответила — нажмите «Перемерить», чтобы подобрать рецепт уже по чистой сети."
                     : after.Tcp >= before.Tcp
                         ? "Готово: не хуже, чем было, — настройка остаётся."
@@ -652,36 +649,35 @@ public partial class YoutubeTuneWindow : Window
                 return;
             }
 
-            var rollbackPins = _appliedPins;
-            if (rollbackPins.Count > 0)
+            // Автооткат снимает только правки текущего шага, не возвращая назад битые hosts/правила,
+            // успешно снятые на предыдущем проходе в этой же сессии окна.
+            if (stepPins.Count > 0)
             {
-                var pinErr = await Task.Run(() => VideoNodesRun.RollbackServicePin(rollbackPins, _appliedHaveIpV6), CancellationToken.None);
-                _appliedPins = [];
+                var pinErr = await Task.Run(() => VideoNodesRun.RollbackServicePin(stepPins, stepHaveIpV6), CancellationToken.None);
                 if (pinErr is not null)
                     YoutubeTuneLog.Failed("не удалось снять пин сервиса при откате: " + pinErr, "окно");
             }
 
-            var rollbackCleanup = _appliedCleanup;
-            if (rollbackCleanup.Any)
+            if (stepCleanup.Any)
             {
-                var cleanErr = await Task.Run(() => TuneCleanup.RollbackForeignHostsAndRules(rollbackCleanup), CancellationToken.None);
-                _appliedCleanup = TuneCleanupApplied.Empty;
+                var cleanErr = await Task.Run(() => TuneCleanup.RollbackForeignHostsAndRules(stepCleanup), CancellationToken.None);
                 if (cleanErr is not null)
                     YoutubeTuneLog.Failed("не удалось вернуть снятые помехи при откате: " + cleanErr, "окно");
             }
 
             VideoNodesRun.Save(
-                previous,
+                stepPrevious,
                 who: "окно, откат после перезамера",
-                restoreFakeSwaps: rollbackCleanup.RemovedFakeSwaps);
-            if (rollbackPins.Count > 0 || rollbackCleanup.Any)
+                restoreFakeSwaps: stepCleanup.RemovedFakeSwaps);
+            if (stepPins.Count > 0 || stepCleanup.Any)
             {
                 YoutubeTuneLog.RolledBack(
-                    previous,
+                    stepPrevious,
                     "окно, откат после перезамера",
-                    rollbackPins.FirstOrDefault()?.SolutionId,
-                    rollbackCleanup.Any ? rollbackCleanup.Describe() : null);
+                    stepPins.FirstOrDefault()?.SolutionId,
+                    stepCleanup.Any ? stepCleanup.Describe() : null);
             }
+            _session.Restore(sessionBeforeStep);
             Changed?.Invoke();
             Status.Text = "Стало хуже — возвращаю прежнее и перезапускаю движки…";
             var back = await EngineControl.RestartAsync("автонастройка YouTube: откат", CancellationToken.None);
@@ -720,9 +716,14 @@ public partial class YoutubeTuneWindow : Window
         {
         }
 
-        Rollback.Visibility = _applied
-            || _appliedPins.Count > 0
-            || _appliedCleanup.Any
+        ShowRollback(saved);
+    }
+
+    internal void ShowRollback(YoutubeTune? saved)
+    {
+        Rollback.Visibility = _session.HasApplied
+            || _session.Pins.Count > 0
+            || _session.Cleanup.Any
             || saved is { Active: true }
             || !string.IsNullOrWhiteSpace(saved?.AppliedServicePin)
                 ? Visibility.Visible
@@ -748,10 +749,11 @@ public partial class YoutubeTuneWindow : Window
         if (_busy)
             return;
 
-        var back = _applied ? _previous : null;
-        var rollbackPins = _appliedPins;
-        var rollbackIpV6 = _appliedHaveIpV6;
-        var rollbackCleanup = _appliedCleanup;
+        var snapshot = _session.CaptureSnapshot();
+        var back = snapshot.HasApplied ? snapshot.InitialTune : null;
+        var rollbackPins = snapshot.Pins;
+        var rollbackIpV6 = snapshot.HaveIpV6;
+        var rollbackCleanup = snapshot.Cleanup;
         bool wasDone = PrimaryAction.Visibility != Visibility.Visible;
         bool primaryWasEnabled = PrimaryAction.IsEnabled;
 
@@ -767,9 +769,8 @@ public partial class YoutubeTuneWindow : Window
             {
                 pinErr = await Task.Run(() => VideoNodesRun.RollbackServicePin(rollbackPins, rollbackIpV6));
                 removedPinId = rollbackPins[0].SolutionId;
-                _appliedPins = [];
             }
-            else if (!_applied && !string.IsNullOrWhiteSpace(current.Youtube?.AppliedServicePin))
+            else if (!snapshot.HasApplied && !string.IsNullOrWhiteSpace(current.Youtube?.AppliedServicePin))
             {
                 removedPinId = current.Youtube.AppliedServicePin;
                 pinErr = await Task.Run(() => VideoNodesRun.RollbackStoredServicePin(removedPinId));
@@ -777,10 +778,7 @@ public partial class YoutubeTuneWindow : Window
 
             string? cleanErr = null;
             if (rollbackCleanup.Any)
-            {
                 cleanErr = await Task.Run(() => TuneCleanup.RollbackForeignHostsAndRules(rollbackCleanup));
-                _appliedCleanup = TuneCleanupApplied.Empty;
-            }
 
             var info = VideoNodesRun.InspectPreset(current);
             VideoNodesRun.Save(
@@ -795,8 +793,8 @@ public partial class YoutubeTuneWindow : Window
                     removedPinId,
                     rollbackCleanup.Any ? rollbackCleanup.Describe() : null);
             }
+            _session.Reset();
             Changed?.Invoke();
-            _applied = false;
 
             var said = back is { Active: true }
                 ? $"возвращено прежнее: {YoutubeAddon.Describe(back)}"
