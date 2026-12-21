@@ -1087,6 +1087,99 @@ public sealed class ReportDiagnosticsTests
     public void FormatProcessMemory_shows_less_than_1mb_for_lightweight_processes(long bytes, string expected) =>
         Assert.Equal(expected, SupportReport.FormatProcessMemory(bytes));
 
+    [Theory]
+    [InlineData("sing-box", @"""C:\Users\User Name\NetZapret\engines\sing-box\sing-box.exe"" run -c ""C:\Users\User Name\NetZapret\runtime\probe\probe-de-19001.json""", @"C:\Users\User Name\NetZapret", true)]
+    [InlineData("sing-box", @"C:\nz\engines\sing-box\sing-box.exe run -c C:\nz\runtime\probe\tunnel-server-desync\probe-1.json", @"C:\nz", true)]
+    [InlineData("sing-box", @"C:\nz\engines\sing-box\sing-box.exe run -c C:\nz\runtime\reach\reach-24081.json", @"C:\nz", true)]
+    [InlineData("sing-box", @"sing-box.exe run -c runtime/probe/probe-1.json", @"C:\nz", true)]
+    [InlineData("sing-box", @"sing-box.exe run --config=C:\nz\runtime\probe\probe-2.json", @"C:\nz", true)]
+    [InlineData("sing-box", @"C:\nz\engines\sing-box\sing-box.exe run -c C:\nz\runtime\singbox.json", @"C:\nz", false)]
+    [InlineData("sing-box", @"C:\nz\engines\sing-box\sing-box.exe run -c C:\nz\runtime\probe\..\singbox.json", @"C:\nz", false)]
+    [InlineData("sing-box", null, @"C:\nz", false)]
+    [InlineData("winws2", @"winws2.exe -c C:\nz\runtime\probe\probe-1.json", @"C:\nz", false)]
+    public void IsEphemeralProbeProcess_distinguishes_probe_and_reach_singbox_from_main_and_other_engines(
+        string name,
+        string? commandLine,
+        string installRoot,
+        bool expectedEphemeral) =>
+        Assert.Equal(expectedEphemeral, Doctor.IsEphemeralProbeProcess(name, commandLine, installRoot));
+
+    [Fact]
+    public void ProcessSupervisor_ShouldTreatAsOrphan_skips_ephemeral_registry_and_probe_commandline_but_keeps_main_singbox()
+    {
+        const string root = @"C:\nz";
+        const string ownExe = @"C:\nz\engines\sing-box\sing-box.exe";
+        const string foreignExe = @"D:\OtherApp\sing-box.exe";
+
+        // Зарегистрированный в текущем процессе временный sing-box не трогаем.
+        Assert.False(ProcessSupervisor.ShouldTreatAsOrphan(
+            "sing-box", 5001, ownExe, commandLine: null, root, pid => pid == 5001));
+
+        // Временный sing-box из другого процесса (SupervisorHost не видит EphemeralProcesses окна)
+        // защищён проверкой командной строки runtime/probe/ и runtime/reach/ (NZ-341F9D).
+        Assert.False(ProcessSupervisor.ShouldTreatAsOrphan(
+            "sing-box", 5002, ownExe, @"C:\nz\engines\sing-box\sing-box.exe run -c C:\nz\runtime\probe\probe-srv-19001.json", root, _ => false));
+        Assert.False(ProcessSupervisor.ShouldTreatAsOrphan(
+            "sing-box", 5003, ownExe, @"C:\nz\engines\sing-box\sing-box.exe run -c C:\nz\runtime\reach\reach-24081.json", root, _ => false));
+
+        // Чужой sing-box из другой папки тоже не трогаем.
+        Assert.False(ProcessSupervisor.ShouldTreatAsOrphan(
+            "sing-box", 5004, foreignExe, @"D:\OtherApp\sing-box.exe run -c D:\OtherApp\config.json", root, _ => false));
+
+        // Настоящий осиротевший основной sing-box с runtime/singbox.json обязан определяться как сирота.
+        Assert.True(ProcessSupervisor.ShouldTreatAsOrphan(
+            "sing-box", 5005, ownExe, @"C:\nz\engines\sing-box\sing-box.exe run -c C:\nz\runtime\singbox.json", root, _ => false));
+    }
+
+    [Fact]
+    public void FindOrphanProcesses_skips_cross_process_probe_singbox_by_command_line()
+    {
+        const string root = @"C:\nz";
+        const string ownExe = @"C:\nz\engines\sing-box\sing-box.exe";
+
+        var onlyProbe = Doctor.FindOrphanProcesses(
+            () => [new ProcessSnapshot.ProcessEntry(6001, "sing-box")],
+            () => new HashSet<int>(),
+            _ => ownExe,
+            _ => false,
+            root,
+            settleDelay: null,
+            out bool anySingBoxProbe,
+            getCommandLine: _ => @"C:\nz\engines\sing-box\sing-box.exe run -c C:\nz\runtime\probe\probe-1.json");
+
+        Assert.Empty(onlyProbe);
+        Assert.False(anySingBoxProbe);
+
+        var probeAndMain = Doctor.FindOrphanProcesses(
+            () =>
+            [
+                new ProcessSnapshot.ProcessEntry(6001, "sing-box"),
+                new ProcessSnapshot.ProcessEntry(6002, "sing-box"),
+            ],
+            () => new HashSet<int>(),
+            _ => ownExe,
+            _ => false,
+            root,
+            settleDelay: null,
+            out bool anySingBoxMixed,
+            getCommandLine: pid => pid == 6001
+                ? @"C:\nz\engines\sing-box\sing-box.exe run -c C:\nz\runtime\probe\probe-1.json"
+                : @"C:\nz\engines\sing-box\sing-box.exe run -c C:\nz\runtime\singbox.json");
+
+        Assert.Equal(["sing-box (PID 6002)"], probeAndMain);
+        Assert.True(anySingBoxMixed);
+    }
+
+    [Fact]
+    public void ProcessSnapshot_TryGetCommandLine_reads_current_process_command_line()
+    {
+        if (!OperatingSystem.IsWindows())
+            return;
+
+        var cmdLine = ProcessSnapshot.TryGetCommandLine(Environment.ProcessId);
+        Assert.False(string.IsNullOrWhiteSpace(cmdLine));
+    }
+
     private static HttpResponseMessage JsonResponse(string json) => new(System.Net.HttpStatusCode.OK)
     {
         Content = new StringContent(json, System.Text.Encoding.UTF8, "application/dns-json"),

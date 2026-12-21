@@ -1644,7 +1644,8 @@ public static class Doctor
                 EphemeralProcesses.IsRegistered,
                 installRoot,
                 static () => Thread.Sleep(250),
-                out bool anySingBox);
+                out bool anySingBox,
+                ProcessSnapshot.TryGetCommandLine);
 
             if (strays.Count == 0)
             {
@@ -1723,11 +1724,17 @@ public static class Doctor
         Func<int, bool> isEphemeral,
         string installRoot,
         Action? settleDelay,
-        out bool anySingBox)
+        out bool anySingBox,
+        Func<int, string?>? getCommandLine = null)
     {
         var watched = new HashSet<string>(
             ["sing-box", "winws2", "winws", "dnscrypt-proxy", "tg-ws-proxy"],
             StringComparer.OrdinalIgnoreCase);
+
+        bool IsTempProbe(ProcessSnapshot.ProcessEntry p) =>
+            isEphemeral(p.Id)
+            || (getCommandLine is not null
+                && IsEphemeralProbeProcess(p.Name, getCommandLine(p.Id), installRoot));
 
         // Сначала перечисляем процессы, затем читаем свежее состояние надзора:
         // движок, поднявшийся после снимка процессов, сюда не попадёт, а уже поднявшийся
@@ -1745,7 +1752,7 @@ public static class Doctor
 
             // Временные пробные sing-box (ProxyProbe / TunnelReach) работают без TUN-адаптера
             // и сами завершаются по окончании пробы — не считаем их осиротевшими движками (NZ-FB8EB5, 12.12).
-            if (isEphemeral(p.Id))
+            if (IsTempProbe(p))
                 continue;
 
             if (p.Name.Equals("sing-box", StringComparison.OrdinalIgnoreCase))
@@ -1776,7 +1783,7 @@ public static class Doctor
 
         foreach (var p in freshProcesses)
         {
-            if (!watched.Contains(p.Name) || isEphemeral(p.Id))
+            if (!watched.Contains(p.Name) || IsTempProbe(p))
                 continue;
 
             freshAlivePids.Add(p.Id);
@@ -1792,13 +1799,116 @@ public static class Doctor
             if (!freshAlivePids.Contains(candidate.Id))
                 continue;
 
-            if (isEphemeral(candidate.Id) || freshOurs.Contains(candidate.Id))
+            if (IsTempProbe(candidate) || freshOurs.Contains(candidate.Id))
                 continue;
 
             strays.Add($"{candidate.Name} (PID {candidate.Id})");
         }
 
         return strays;
+    }
+
+    /// <summary>
+    /// Распознаёт временный пробный <c>sing-box</c> (<c>EphemeralSingBoxProxy</c> для
+    /// <c>ProxyProbe</c> и <c>TunnelReach</c>) по командной строке — работает и из отдельного
+    /// процесса супервизора, где in-process реестр <see cref="EphemeralProcesses"/> пуст (отчёт NZ-341F9D).
+    /// </summary>
+    /// <remarks>
+    /// Разрешаем только конфиги <c>.json</c> строго внутри <c>runtime/probe/</c> или <c>runtime/reach/</c>
+    /// папки установки: основной осиротевший <c>sing-box</c> с <c>runtime/singbox.json</c> (или без
+    /// читаемой командной строки) сюда не попадает и по-прежнему будет снят.
+    /// </remarks>
+    internal static bool IsEphemeralProbeProcess(string processName, string? commandLine, string installRoot)
+    {
+        if (!processName.Equals("sing-box", StringComparison.OrdinalIgnoreCase)
+            || string.IsNullOrWhiteSpace(commandLine)
+            || string.IsNullOrWhiteSpace(installRoot))
+        {
+            return false;
+        }
+
+        var configArg = ExtractSingBoxConfigPath(commandLine);
+        if (string.IsNullOrWhiteSpace(configArg))
+            return false;
+
+        try
+        {
+            var fullConfig = Path.IsPathRooted(configArg)
+                ? Path.GetFullPath(configArg)
+                : Path.GetFullPath(Path.Combine(installRoot, configArg));
+
+            if (!fullConfig.EndsWith(".json", StringComparison.OrdinalIgnoreCase))
+                return false;
+
+            var probeDir = Path.Combine(installRoot, "runtime", "probe");
+            var reachDir = Path.Combine(installRoot, "runtime", "reach");
+            return IsInsideDirectory(fullConfig, probeDir) || IsInsideDirectory(fullConfig, reachDir);
+        }
+        catch (Exception)
+        {
+            return false;
+        }
+    }
+
+    private static string? ExtractSingBoxConfigPath(string commandLine)
+    {
+        var tokens = TokenizeCommandLine(commandLine);
+        for (int i = 0; i < tokens.Count; i++)
+        {
+            var token = tokens[i];
+            if ((token.Equals("-c", StringComparison.Ordinal) || token.Equals("--config", StringComparison.Ordinal))
+                && i + 1 < tokens.Count)
+            {
+                return tokens[i + 1];
+            }
+
+            if (token.StartsWith("-c=", StringComparison.Ordinal))
+                return token["-c=".Length..];
+
+            if (token.StartsWith("--config=", StringComparison.Ordinal))
+                return token["--config=".Length..];
+        }
+
+        return null;
+    }
+
+    private static List<string> TokenizeCommandLine(string commandLine)
+    {
+        var tokens = new List<string>();
+        var current = new System.Text.StringBuilder();
+        bool inQuotes = false;
+        bool hasToken = false;
+
+        for (int i = 0; i < commandLine.Length; i++)
+        {
+            char ch = commandLine[i];
+            if (ch == '"')
+            {
+                inQuotes = !inQuotes;
+                hasToken = true;
+                continue;
+            }
+
+            if (!inQuotes && char.IsWhiteSpace(ch))
+            {
+                if (hasToken)
+                {
+                    tokens.Add(current.ToString());
+                    current.Clear();
+                    hasToken = false;
+                }
+
+                continue;
+            }
+
+            current.Append(ch);
+            hasToken = true;
+        }
+
+        if (hasToken)
+            tokens.Add(current.ToString());
+
+        return tokens;
     }
 
     /// <summary>

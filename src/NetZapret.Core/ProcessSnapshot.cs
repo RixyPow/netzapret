@@ -14,7 +14,19 @@ public static class ProcessSnapshot
 
     private const uint Th32csSnapProcess = 0x00000002;
     private const uint ProcessQueryLimitedInformation = 0x1000;
+    private const int ProcessCommandLineInformation = 60;
+    private const int StatusInfoLengthMismatch = unchecked((int)0xC0000004);
+    private const int StatusBufferTooSmall = unchecked((int)0xC0000023);
+    private const int StatusBufferOverflow = unchecked((int)0x80000005);
     private static readonly IntPtr InvalidHandleValue = new(-1);
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct UnicodeString
+    {
+        public ushort Length;
+        public ushort MaximumLength;
+        public IntPtr Buffer;
+    }
 
     [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
     private struct ProcessEntry32W
@@ -54,6 +66,14 @@ public static class ProcessSnapshot
     [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool QueryFullProcessImageNameW(IntPtr hProcess, uint dwFlags, char[] lpExeName, ref uint lpdwSize);
 
+    [DllImport("ntdll.dll")]
+    private static extern int NtQueryInformationProcess(
+        IntPtr processHandle,
+        int processInformationClass,
+        IntPtr processInformation,
+        uint processInformationLength,
+        out uint returnLength);
+
     /// <summary>
     /// Возвращает полный путь к исполняемому файлу процесса по PID (Windows),
     /// либо <c>null</c>, если процесс недоступен или уже завершился.
@@ -77,6 +97,58 @@ public static class ProcessSnapshot
         }
         finally
         {
+            CloseHandle(handle);
+        }
+    }
+
+    /// <summary>
+    /// Возвращает командную строку процесса по PID через <c>NtQueryInformationProcess</c>
+    /// (<c>ProcessCommandLineInformation</c>, Windows 8.1+ — не требует <c>PROCESS_VM_READ</c>),
+    /// либо <c>null</c>, если процесс недоступен или уже завершился.
+    /// </summary>
+    public static string? TryGetCommandLine(int pid)
+    {
+        if (!OperatingSystem.IsWindows() || pid <= 0)
+            return null;
+
+        var handle = OpenProcess(ProcessQueryLimitedInformation, bInheritHandle: false, unchecked((uint)pid));
+        if (handle == IntPtr.Zero || handle == InvalidHandleValue)
+            return null;
+
+        IntPtr buffer = IntPtr.Zero;
+        try
+        {
+            uint size = 1024;
+            buffer = Marshal.AllocHGlobal((int)size);
+            int status = NtQueryInformationProcess(handle, ProcessCommandLineInformation, buffer, size, out uint needed);
+
+            if ((status == StatusInfoLengthMismatch || status == StatusBufferTooSmall || status == StatusBufferOverflow)
+                && needed > 0
+                && needed <= 1024 * 1024)
+            {
+                Marshal.FreeHGlobal(buffer);
+                buffer = Marshal.AllocHGlobal((int)needed);
+                size = needed;
+                status = NtQueryInformationProcess(handle, ProcessCommandLineInformation, buffer, size, out _);
+            }
+
+            if (status != 0)
+                return null;
+
+            var str = Marshal.PtrToStructure<UnicodeString>(buffer);
+            if (str.Length == 0 || str.Buffer == IntPtr.Zero)
+                return null;
+
+            return Marshal.PtrToStringUni(str.Buffer, str.Length / 2);
+        }
+        catch (Exception)
+        {
+            return null;
+        }
+        finally
+        {
+            if (buffer != IntPtr.Zero)
+                Marshal.FreeHGlobal(buffer);
             CloseHandle(handle);
         }
     }

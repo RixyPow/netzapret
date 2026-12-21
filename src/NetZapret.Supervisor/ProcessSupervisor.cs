@@ -176,7 +176,13 @@ public sealed class ProcessSupervisor
             {
                 foreach (var proc in Process.GetProcessesByName(name))
                 {
-                    if (Doctor.IsForeignEngineProcess(name, ProcessSnapshot.TryGetExecutablePath(proc.Id), installRoot))
+                    if (!ShouldTreatAsOrphan(
+                            name,
+                            proc.Id,
+                            ProcessSnapshot.TryGetExecutablePath(proc.Id),
+                            ProcessSnapshot.TryGetCommandLine(proc.Id),
+                            installRoot,
+                            NetZapret.Core.Diagnostics.EphemeralProcesses.IsRegistered))
                     {
                         proc.Dispose();
                         continue;
@@ -192,6 +198,32 @@ public sealed class ProcessSupervisor
         }
 
         return found;
+    }
+
+    /// <summary>
+    /// Решает, нужно ли считать найденный процесс осиротевшим движком NetZapret и снять его
+    /// перед стартом надзора: чужие установки вне папки программы и живые временные пробные
+    /// <c>sing-box</c> (<see cref="NetZapret.Core.Diagnostics.EphemeralProcesses"/> или конфиг
+    /// в <c>runtime/probe/</c> / <c>runtime/reach/</c>) не трогаем (отчёт NZ-341F9D).
+    /// </summary>
+    internal static bool ShouldTreatAsOrphan(
+        string processName,
+        int processId,
+        string? executablePath,
+        string? commandLine,
+        string installRoot,
+        Func<int, bool> isEphemeral)
+    {
+        if (isEphemeral(processId))
+            return false;
+
+        if (Doctor.IsForeignEngineProcess(processName, executablePath, installRoot))
+            return false;
+
+        if (Doctor.IsEphemeralProbeProcess(processName, commandLine, installRoot))
+            return false;
+
+        return true;
     }
 
     public async Task RunAsync(CancellationToken cancellationToken)
