@@ -273,4 +273,57 @@ public sealed class DiscordTuneWindowTests
             }
         });
     }
+
+    [Fact]
+    public void Decision_step_enables_apply_when_only_cleanup_fixes_are_proposed()
+    {
+        Sta.Run(() =>
+        {
+            var window = new DiscordTuneWindow();
+            var report = new DiscordProbeReport
+            {
+                Targets = DiscordNodes.Specs.Select(s => new DiscordTargetResult
+                {
+                    Kind = s.Kind,
+                    Label = s.Label,
+                    DnsHost = s.DnsHost,
+                    Sni = s.Sni,
+                    Port = s.Port,
+                    Address = "162.159.135.232",
+                    Tries = 2,
+                    TcpOk = 2,
+                    TlsOk = 2,
+                    BestTcpMs = 20,
+                    BestTlsMs = 60,
+                    Detail = "отвечает (60 мс)",
+                }).ToList(),
+                ForeignHosts = ["discord.com", "updates.discord.com"],
+                ForeignHostsFromFlowseal = true,
+                Log = new DiscordLogInsights(),
+                Desync = true,
+                Aside = true,
+            };
+
+            var decision = DiscordTuner.Decide(
+                report,
+                DiscordSymptoms.StartupOrUpdates,
+                context: new DiscordTunerContext
+                {
+                    CanWriteHosts = true,
+                    PresetFakeSwaps = [new FakeSwap("Universal V14 Lite", "updates.discord.com", 0, "fake_default_tls")],
+                });
+
+            Assert.False(decision.Tune!.Active);
+            Assert.True(decision.HasCleanupFixes);
+
+            window.ShowMeasureOutcome(report, decision, null);
+
+            var primary = (Button)window.FindName("PrimaryAction");
+            var status = (TextBlock)window.FindName("Status");
+            Assert.Equal("Применить", primary.Content);
+            Assert.True(primary.IsEnabled);
+            Assert.Contains("убрать чужие hosts (2)", status.Text);
+            Assert.Contains("сбросить подмены секций (1)", status.Text);
+        });
+    }
 }

@@ -177,4 +177,49 @@ public class HostsEditorTests : IDisposable
             Directory.GetFiles(Path.GetDirectoryName(_path)!, Path.GetFileName(_path) + ".netzapret-*.bak")
                 .Count(file => !file.EndsWith(".bakup", StringComparison.OrdinalIgnoreCase)));
     }
+
+    [Fact]
+    public void RemoveForeignNames_removes_only_matching_foreign_entries_and_restores_cleanly()
+    {
+        Write(
+            "# >>> netzapret begin >>>",
+            "# Записи ведёт NetZapret",
+            "162.159.137.232 discord.com # nz:desync",
+            "# <<< netzapret end <<<",
+            "127.0.0.1 localhost",
+            "127.0.0.1 discord.com",
+            "0.0.0.0 updates.discord.com",
+            "# 162.159.138.232 discord.com",
+            "162.159.138.232 discord.com example.com # flowseal",
+            "162.159.137.232 updates.discord.com",
+            "5.6.7.8 unrelated.example");
+
+        var result = HostsEditor.RemoveForeignNames(["discord.com", "updates.discord.com"], _path);
+
+        Assert.True(File.Exists(result.Backup));
+        Assert.Equal(2, result.Removed.Count);
+        Assert.Contains(result.Removed, r => r.Address == "162.159.138.232" && r.Name == "discord.com" && r.Note == "flowseal");
+        Assert.Contains(result.Removed, r => r.Address == "162.159.137.232" && r.Name == "updates.discord.com");
+
+        var afterRemove = File.ReadAllText(_path);
+        // Наш блок, loopback, 0.0.0.0, закомментированные и соседние имена в строке не тронуты.
+        Assert.Contains("162.159.137.232 discord.com # nz:desync", afterRemove);
+        Assert.Contains("127.0.0.1 discord.com", afterRemove);
+        Assert.Contains("0.0.0.0 updates.discord.com", afterRemove);
+        Assert.Contains("# 162.159.138.232 discord.com", afterRemove);
+        Assert.Contains("162.159.138.232 example.com # flowseal", afterRemove);
+        Assert.Contains("5.6.7.8 unrelated.example", afterRemove);
+        Assert.DoesNotContain("162.159.137.232 updates.discord.com", afterRemove);
+        Assert.DoesNotContain(HostsEditor.ForeignHostNames(_path), n => n is "discord.com" or "updates.discord.com");
+
+        // Откат возвращает точно снятые чужие записи без дублей.
+        var restoreBackup = HostsEditor.RestoreForeignEntries(result.Removed, _path);
+        Assert.True(File.Exists(restoreBackup));
+        var afterRestore = File.ReadAllText(_path);
+        Assert.Contains("162.159.138.232 discord.com # flowseal", afterRestore);
+        Assert.Contains("162.159.137.232 updates.discord.com", afterRestore);
+
+        // Повторный откат не плодит дубли.
+        Assert.Equal(string.Empty, HostsEditor.RestoreForeignEntries(result.Removed, _path));
+    }
 }

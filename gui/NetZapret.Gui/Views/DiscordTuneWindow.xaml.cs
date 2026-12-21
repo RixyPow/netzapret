@@ -55,6 +55,7 @@ public partial class DiscordTuneWindow : Window
     private bool _changedCapture;
     private IReadOnlyList<AppliedServicePin> _appliedPins = [];
     private bool _appliedHaveIpV6;
+    private TuneCleanupApplied _appliedCleanup = TuneCleanupApplied.Empty;
     private bool _applied;
     private bool _busy;
     private bool _onSymptomsStep = true;
@@ -433,12 +434,14 @@ public partial class DiscordTuneWindow : Window
         bool hasChanges = tune.Active
             || decision.SuggestCapturePreset
             || decision.NewVoiceSubnets.Count > 0
-            || decision.ServicePins.Count > 0;
+            || decision.ServicePins.Count > 0
+            || decision.HasCleanupFixes;
         bool sameAsCurrent = false;
         if (hasChanges
             && !decision.SuggestCapturePreset
             && decision.NewVoiceSubnets.Count == 0
-            && decision.ServicePins.Count == 0)
+            && decision.ServicePins.Count == 0
+            && !decision.HasCleanupFixes)
         {
             var current = AppSettings.Load(AppSettings.DefaultPath);
             var (hasQuic, hasVoiceIp, _, _) = DiscordTuneRun.InspectPreset(current);
@@ -485,7 +488,30 @@ public partial class DiscordTuneWindow : Window
             _changedCapture = newCapture is not null && newCapture != previousCapture;
             _appliedPins = [];
             _appliedHaveIpV6 = false;
+            _appliedCleanup = TuneCleanupApplied.Empty;
             _applied = true;
+
+            if (decision.RemoveForeignHosts.Count > 0 || decision.RuleFixes.Count > 0)
+            {
+                Status.Text = "Убираю чужие записи hosts и исправляю мешающие правила…";
+                var cleanupResult = await Task.Run(
+                    () => TuneCleanup.ApplyForeignHostsAndRules(decision.RemoveForeignHosts, decision.RuleFixes),
+                    token);
+
+                if (!cleanupResult.Ok)
+                {
+                    _applied = false;
+                    DiscordTuneLog.Failed("не удалось убрать помехи: " + cleanupResult.Error, "окно");
+                    if (IsLoaded)
+                        Status.Text = "Не удалось убрать помехи: " + cleanupResult.Error;
+                    return;
+                }
+
+                _appliedCleanup = cleanupResult.Applied;
+                if (!IsLoaded || token.IsCancellationRequested)
+                    return;
+            }
+
             if (decision.ServicePins.Count > 0)
             {
                 Status.Text = "Записываю пин сервиса в hosts и «Маршруты»…";
@@ -497,6 +523,12 @@ public partial class DiscordTuneWindow : Window
 
                 if (!pinResult.Ok)
                 {
+                    if (_appliedCleanup.Any)
+                    {
+                        await Task.Run(() => TuneCleanup.RollbackForeignHostsAndRules(_appliedCleanup), CancellationToken.None);
+                        _appliedCleanup = TuneCleanupApplied.Empty;
+                    }
+
                     _applied = false;
                     DiscordTuneLog.Failed("пины сервиса не записались: " + pinResult.Error, "окно");
                     Status.Text = "Не удалось записать пин сервиса: " + pinResult.Error;
@@ -508,12 +540,24 @@ public partial class DiscordTuneWindow : Window
             }
 
             var appliedPinIds = _appliedPins.Select(p => p.SolutionId).ToList();
-            DiscordTuneRun.Save(tune, newCapture, decision.NewVoiceSubnets, who: "окно", appliedServicePins: appliedPinIds);
+            var plannedSwaps = TuneCleanup.RemoveFakeSwaps(currentSettings.FakeSwaps, decision.ClearFakeSwaps, out var expectedRemovedSwaps);
+            _ = plannedSwaps;
+            var cleanupSummary = (_appliedCleanup with { RemovedFakeSwaps = expectedRemovedSwaps }).Describe();
+            var (_, removedSwaps) = DiscordTuneRun.SaveWithRemovedSwaps(
+                tune,
+                newCapture,
+                decision.NewVoiceSubnets,
+                who: "окно",
+                appliedServicePins: appliedPinIds,
+                clearFakeSwaps: decision.ClearFakeSwaps,
+                cleanupSummary: cleanupSummary);
+            _appliedCleanup = _appliedCleanup with { RemovedFakeSwaps = removedSwaps };
             Changed?.Invoke();
 
             bool sameLine = !_changedCapture
                 && decision.NewVoiceSubnets.Count == 0
                 && _appliedPins.Count == 0
+                && !_appliedCleanup.Any
                 && DiscordAddon.SameLine(previous, tune, hasQuic, hasVoiceIp);
 
             if (sameLine)
@@ -580,9 +624,11 @@ public partial class DiscordTuneWindow : Window
             {
                 ShowSteps(4);
                 bool touchedVoice = tune.VoiceIpFallback || !string.IsNullOrWhiteSpace(tune.VoiceFakeBlob);
-                Status.Text = touchedVoice && after.Udp is not { Responded: true }
-                    ? "Готово: TCP-части не хуже, настройка остаётся. Проверьте заход в голосовой канал Discord (при необходимости перезапустите клиент Discord); если голос не завёлся — откройте автонастройку снова или нажмите «Откатить»."
-                    : "Готово: стало не хуже — настройка остаётся.";
+                Status.Text = _appliedCleanup.Any && after.HealthyCount < after.MeasuredCount
+                    ? "Помехи сняты и настройка применена, но часть служб Discord ещё не ответила — нажмите «Перемерить», чтобы подобрать рецепт уже по чистой сети."
+                    : touchedVoice && after.Udp is not { Responded: true }
+                        ? "Готово: TCP-части не хуже, настройка остаётся. Проверьте заход в голосовой канал Discord (при необходимости перезапустите клиент Discord); если голос не завёлся — откройте автонастройку снова или нажмите «Откатить»."
+                        : "Готово: стало не хуже — настройка остаётся.";
                 SetDoneState(true);
                 return;
             }
@@ -596,9 +642,28 @@ public partial class DiscordTuneWindow : Window
                     DiscordTuneLog.Failed("не удалось снять пины сервиса при откате: " + pinErr, "окно");
             }
 
-            DiscordTuneRun.Save(previous, _changedCapture ? previousCapture : null, who: "окно, откат после перезамера");
-            if (rollbackPins.Count > 0)
-                DiscordTuneLog.RolledBack(previous, "окно, откат после перезамера", rollbackPins.Select(p => p.SolutionId).ToList());
+            var rollbackCleanup = _appliedCleanup;
+            if (rollbackCleanup.Any)
+            {
+                var cleanErr = await Task.Run(() => TuneCleanup.RollbackForeignHostsAndRules(rollbackCleanup), CancellationToken.None);
+                _appliedCleanup = TuneCleanupApplied.Empty;
+                if (cleanErr is not null)
+                    DiscordTuneLog.Failed("не удалось вернуть снятые помехи при откате: " + cleanErr, "окно");
+            }
+
+            DiscordTuneRun.Save(
+                previous,
+                _changedCapture ? previousCapture : null,
+                who: "окно, откат после перезамера",
+                restoreFakeSwaps: rollbackCleanup.RemovedFakeSwaps);
+            if (rollbackPins.Count > 0 || rollbackCleanup.Any)
+            {
+                DiscordTuneLog.RolledBack(
+                    previous,
+                    "окно, откат после перезамера",
+                    rollbackPins.Select(p => p.SolutionId).ToList(),
+                    rollbackCleanup.Any ? rollbackCleanup.Describe() : null);
+            }
             Changed?.Invoke();
             Status.Text = "Стало хуже — возвращаю прежнее и перезапускаю движки…";
             var back = await EngineControl.RestartAsync("автонастройка Discord: откат", CancellationToken.None);
@@ -638,6 +703,7 @@ public partial class DiscordTuneWindow : Window
 
         Rollback.Visibility = _applied
             || _appliedPins.Count > 0
+            || _appliedCleanup.Any
             || saved is { Active: true }
             || saved?.AppliedServicePins is { Count: > 0 }
                 ? Visibility.Visible
@@ -706,6 +772,7 @@ public partial class DiscordTuneWindow : Window
         CaptureWidth? backCapture = _applied && _changedCapture ? _previousCapture : null;
         var rollbackPins = _appliedPins;
         var rollbackIpV6 = _appliedHaveIpV6;
+        var rollbackCleanup = _appliedCleanup;
         bool wasDone = PrimaryAction.Visibility != Visibility.Visible;
         bool primaryWasEnabled = PrimaryAction.IsEnabled;
 
@@ -728,10 +795,27 @@ public partial class DiscordTuneWindow : Window
                 pinErr = await Task.Run(() => DiscordTuneRun.RollbackStoredServicePins(storedPins));
             }
 
+            string? cleanErr = null;
+            if (rollbackCleanup.Any)
+            {
+                cleanErr = await Task.Run(() => TuneCleanup.RollbackForeignHostsAndRules(rollbackCleanup));
+                _appliedCleanup = TuneCleanupApplied.Empty;
+            }
+
             var (hasQuic, hasVoiceIp, _, _) = DiscordTuneRun.InspectPreset(current);
-            DiscordTuneRun.Save(back, backCapture, who: "окно, кнопка «Откатить»");
-            if (removedPinIds.Count > 0)
-                DiscordTuneLog.RolledBack(back, "окно, кнопка «Откатить»", removedPinIds);
+            DiscordTuneRun.Save(
+                back,
+                backCapture,
+                who: "окно, кнопка «Откатить»",
+                restoreFakeSwaps: rollbackCleanup.RemovedFakeSwaps);
+            if (removedPinIds.Count > 0 || rollbackCleanup.Any)
+            {
+                DiscordTuneLog.RolledBack(
+                    back,
+                    "окно, кнопка «Откатить»",
+                    removedPinIds,
+                    rollbackCleanup.Any ? rollbackCleanup.Describe() : null);
+            }
             Changed?.Invoke();
             _applied = false;
             _changedCapture = false;
@@ -741,8 +825,13 @@ public partial class DiscordTuneWindow : Window
                 : "автонастройка снята — пресет как есть";
             if (removedPinIds.Count > 0)
                 said += pinErr is null ? "; пины сервиса сняты" : $"; часть пинов не снялась ({pinErr})";
+            if (rollbackCleanup.Any)
+                said += cleanErr is null ? "; прежние hosts/правила/подмены возвращены" : $"; часть помех не вернулась ({cleanErr})";
 
-            if (backCapture is null && removedPinIds.Count == 0 && DiscordAddon.SameLine(current.Discord, back, hasQuic, hasVoiceIp))
+            if (backCapture is null
+                && removedPinIds.Count == 0
+                && !rollbackCleanup.Any
+                && DiscordAddon.SameLine(current.Discord, back, hasQuic, hasVoiceIp))
             {
                 Status.Text = $"Откат: {said}. В работе десинка ничего не меняется — движки не перезапускались.";
                 return;
@@ -781,6 +870,12 @@ public partial class DiscordTuneWindow : Window
     private static string DescribeAll(DiscordTune tune, DiscordDecision decision)
     {
         var parts = new List<string>();
+        if (decision.RemoveForeignHosts.Count > 0)
+            parts.Add($"убрать чужие hosts ({decision.RemoveForeignHosts.Count})");
+        if (decision.RuleFixes.Count > 0)
+            parts.Add($"исправить правила ({decision.RuleFixes.Count})");
+        if (decision.ClearFakeSwaps.Count > 0)
+            parts.Add($"сбросить подмены секций ({decision.ClearFakeSwaps.Count})");
         if (tune.Active)
             parts.Add(DiscordAddon.Describe(tune));
         if (decision.SuggestCapturePreset)

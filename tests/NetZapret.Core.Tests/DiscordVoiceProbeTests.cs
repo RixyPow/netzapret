@@ -89,5 +89,61 @@ public sealed class DiscordVoiceProbeTests
             ip,
             [new VoiceControlResult(443, true, true, "TLS 1.3", 50, "ok")],
             new VoiceUdpResult("104.29.150.203:19295", false, true, 30, "порт закрыт")));
+
+        Assert.Contains("updates.discord.com режется на TLS", DiscordVoiceProbe.Diagnose(
+            ip,
+            [new VoiceControlResult(443, true, true, "TLS 1.3", 50, "ok")],
+            udp: null,
+            gateway: new VoiceControlResult(443, true, true, "TLS 1.3", 50, "ok"),
+            updates: new VoiceControlResult(443, true, false, null, 2500, "TLS таймаут")));
+
+        Assert.Contains("updates.discord.com закрыт по TCP", DiscordVoiceProbe.Diagnose(
+            ip,
+            [new VoiceControlResult(443, true, true, "TLS 1.3", 50, "ok")],
+            udp: null,
+            gateway: null,
+            updates: new VoiceControlResult(443, false, false, null, 2500, "TCP таймаут")));
+    }
+
+    [Fact]
+    public void Format_includes_updates_probe_and_voice_report_shows_update_failures_without_calls()
+    {
+        var probe = new DiscordVoiceProbeResult(
+            "162.159.128.235",
+            ControlViaTunnel: false,
+            [new VoiceControlResult(443, true, true, "TLS 1.3", 40, "TCP ок (15 мс), TLS 1.3 ок (40 мс)")],
+            Udp: null,
+            Verdict: "ok",
+            ResolvedGatewayIp: "162.159.135.234",
+            GatewayViaTunnel: false,
+            Gateway: new VoiceControlResult(443, true, true, "TLS 1.3", 55, "TCP ок (18 мс), TLS 1.3 ок (55 мс)"),
+            ResolvedUpdatesIp: "162.159.137.232",
+            UpdatesViaTunnel: false,
+            Updates: new VoiceControlResult(443, true, true, "TLS 1.3", 612, "TCP ок (20 мс), TLS 1.3 ок (612 мс)"));
+
+        var formatted = probe.Format();
+        Assert.Contains("updates.discord.com → 162.159.137.232", formatted);
+        Assert.Contains("обновления Discord (updates.discord.com:443): TCP ок (20 мс), TLS 1.3 ок (612 мс)", formatted);
+
+        var dir = Path.Combine(Path.GetTempPath(), "nz-vp-upd-" + Guid.NewGuid().ToString("N"));
+        var logsDir = Path.Combine(dir, "discord", "logs");
+        Directory.CreateDirectory(logsDir);
+        try
+        {
+            File.WriteAllLines(Path.Combine(logsDir, "renderer_js.log"),
+            [
+                "[2026-12-21 10:00:00.000] [info] update-failure #1",
+                "[2026-12-21 10:01:00.000] [info] update-failure #2",
+            ]);
+
+            var (reportText, found) = Core.Services.DiscordVoiceLearn.Report(appData: dir, root: dir);
+            Assert.True(found);
+            Assert.Contains("ошибок обновления (update-failure) в хвосте журнала: 2", reportText);
+        }
+        finally
+        {
+            if (Directory.Exists(dir))
+                Directory.Delete(dir, recursive: true);
+        }
     }
 }

@@ -116,8 +116,9 @@ public static class DiscordTuneRun
         }
         else
         {
-            trials = await TryRecipesForFailedGroupsAsync(settings, report, symptoms, progress, who, cancellationToken).ConfigureAwait(false);
-            trials = await TryServicePinsForUnsolvedGroupsAsync(report, symptoms, trials, progress, cancellationToken).ConfigureAwait(false);
+            trials = await TryRecipesForFailedGroupsAsync(settings, report, symptoms, context, progress, who, cancellationToken).ConfigureAwait(false);
+            var removingHosts = context.CanWriteHosts && report.ForeignHosts.Count > 0 ? report.ForeignHosts : null;
+            trials = await TryServicePinsForUnsolvedGroupsAsync(report, symptoms, trials, removingHosts, progress, cancellationToken).ConfigureAwait(false);
         }
 
         var decision = DiscordTuner.Decide(report, symptoms, trials, context);
@@ -161,24 +162,28 @@ public static class DiscordTuneRun
             && !string.IsNullOrWhiteSpace(e.Recipe));
         string? voiceControlManualRecipe = voiceMediaEntry?.Recipe?.Trim();
 
+        var presetFakeSwaps = string.IsNullOrWhiteSpace(settings.PresetName)
+            ? []
+            : settings.FakeSwaps
+                .Where(s => string.Equals(s.Preset, settings.PresetName, StringComparison.OrdinalIgnoreCase)
+                            && !string.IsNullOrWhiteSpace(s.Blob))
+                .ToList();
+
         // Учитываем ручную подмену в «Подделках секций» (FakeSwaps) для голосовой секции.
-        string? swappedVoiceBlob = null;
-        if (!string.IsNullOrWhiteSpace(settings.PresetName))
-        {
-            swappedVoiceBlob = settings.FakeSwaps
-                .FirstOrDefault(s =>
-                    string.Equals(s.Preset, settings.PresetName, StringComparison.OrdinalIgnoreCase)
-                    && (s.Section.Contains("Голосовые звонки", StringComparison.OrdinalIgnoreCase)
-                        || s.Section.Contains("Discord voice", StringComparison.OrdinalIgnoreCase)))
-                ?.Blob;
-        }
+        string? swappedVoiceBlob = presetFakeSwaps
+            .FirstOrDefault(s =>
+                s.Section.Contains("Голосовые звонки", StringComparison.OrdinalIgnoreCase)
+                || s.Section.Contains("Discord voice", StringComparison.OrdinalIgnoreCase))
+            ?.Blob;
 
         var baseRulesPath = string.IsNullOrEmpty(root)
             ? settings.RulesPath
             : Path.IsPathRooted(settings.RulesPath) ? settings.RulesPath : Path.Combine(root, settings.RulesPath);
 
-        var shieldBypassed = FindShieldBypassedDiscordDomains(
+        var (shieldBypassed, unfixableShield, shieldRuleFixes) = ShieldSync.AnalyzeBypassedDomains(
             settings,
+            ShieldCheckHosts,
+            TuneCleanup.IsOwnedDiscordRule,
             rulesPath,
             hostsPath: null,
             baseRulesPath: baseRulesPath,
@@ -202,9 +207,13 @@ public static class DiscordTuneRun
             VoiceRoutedToVpn = voiceViaVpn,
             IpFallbackUserOff = ipFallbackUserOff,
             ShieldBypassedDomains = shieldBypassed,
+            ShieldRuleFixes = shieldRuleFixes,
+            UnfixableShieldDomains = unfixableShield,
             GameFilterEnabled = settings.GameFilter,
             VoiceControlManualRecipe = voiceControlManualRecipe,
             VpnRoutedDomains = vpnRoutedDomains,
+            CanWriteHosts = Environment.IsPrivilegedProcess,
+            PresetFakeSwaps = presetFakeSwaps,
         };
     }
 
@@ -282,7 +291,7 @@ public static class DiscordTuneRun
 
     /// <summary>
     /// Записывает настройку Discord (и при необходимости переключает <c>CaptureWidth</c> с «Только сайты»
-    /// на «Как в пресете» и дописывает новые подсети голоса).
+    /// на «Как в пресете», дописывает новые подсети голоса и снимает/восстанавливает конфликтующие <see cref="FakeSwap"/>).
     /// </summary>
     public static AppSettings Save(
         DiscordTune? tune,
@@ -290,17 +299,48 @@ public static class DiscordTuneRun
         IReadOnlyList<string>? appendVoiceSubnets = null,
         string? path = null,
         string who = "окно",
-        IReadOnlyList<string>? appliedServicePins = null)
+        IReadOnlyList<string>? appliedServicePins = null,
+        IReadOnlyList<TuneFakeSwapFix>? clearFakeSwaps = null,
+        IReadOnlyList<FakeSwap>? restoreFakeSwaps = null,
+        string? cleanupSummary = null) =>
+        SaveWithRemovedSwaps(
+            tune,
+            newCapture,
+            appendVoiceSubnets,
+            path,
+            who,
+            appliedServicePins,
+            clearFakeSwaps,
+            restoreFakeSwaps,
+            cleanupSummary).Settings;
+
+    /// <summary>Вариант <see cref="Save"/>, возвращающий точный список снятых <see cref="FakeSwap"/> для отката.</summary>
+    public static (AppSettings Settings, IReadOnlyList<FakeSwap> RemovedFakeSwaps) SaveWithRemovedSwaps(
+        DiscordTune? tune,
+        CaptureWidth? newCapture = null,
+        IReadOnlyList<string>? appendVoiceSubnets = null,
+        string? path = null,
+        string who = "окно",
+        IReadOnlyList<string>? appliedServicePins = null,
+        IReadOnlyList<TuneFakeSwapFix>? clearFakeSwaps = null,
+        IReadOnlyList<FakeSwap>? restoreFakeSwaps = null,
+        string? cleanupSummary = null)
     {
         var file = path ?? AppSettings.DefaultPath;
         var before = AppSettings.Load(file);
         var savedTune = tune is not null && appliedServicePins is { Count: > 0 }
             ? tune with { AppliedServicePins = appliedServicePins.ToList() }
             : tune;
+
+        var fakeSwaps = TuneCleanup.RemoveFakeSwaps(before.FakeSwaps, clearFakeSwaps, out var removedSwaps);
+        if (restoreFakeSwaps is { Count: > 0 })
+            fakeSwaps = TuneCleanup.RestoreFakeSwaps(fakeSwaps, restoreFakeSwaps);
+
         var updated = before with
         {
             Discord = savedTune,
             Capture = newCapture ?? before.Capture,
+            FakeSwaps = fakeSwaps,
         };
         updated.Save(file);
 
@@ -311,14 +351,17 @@ public static class DiscordTuneRun
         {
             var (hasQuic, hasVoiceIp, _, _) = InspectPreset(updated);
             bool captureChanged = newCapture is not null && newCapture != before.Capture;
+            bool swapsChanged = removedSwaps.Count > 0 || !ReferenceEquals(fakeSwaps, before.FakeSwaps);
             bool restart = captureChanged
+                || swapsChanged
+                || !string.IsNullOrWhiteSpace(cleanupSummary)
                 || !DiscordAddon.SameLine(before.Discord, tune, hasQuic, hasVoiceIp)
                 || appendVoiceSubnets is { Count: > 0 }
                 || appliedServicePins is { Count: > 0 };
-            DiscordTuneLog.Saved(before.Discord, tune, restart, who, appliedServicePins);
+            DiscordTuneLog.Saved(before.Discord, tune, restart, who, appliedServicePins, cleanupSummary);
         }
 
-        return updated;
+        return (updated, removedSwaps);
     }
 
     /// <summary>
@@ -516,50 +559,9 @@ public static class DiscordTuneRun
                 continue;
 
             if (item.Previous is null)
-            {
                 file.Remove(item.Applied.Match, item.Applied.Value);
-            }
             else
-            {
-                int idx = -1;
-                for (int j = 0; j < file.Entries.Count; j++)
-                {
-                    if (file.Entries[j].Match == item.Applied.Match && file.Entries[j].Matches(item.Applied.Value))
-                    {
-                        idx = j;
-                        break;
-                    }
-                }
-
-                if (idx >= 0)
-                    file.ReplaceAt(idx, item.Previous);
-                else if (item.Previous.Off)
-                    file.SetOff(item.Previous.Match, item.Previous.Value);
-                else if (item.Previous.Special != RouteSpecial.None)
-                {
-                    file.SetSpecial(
-                        item.Previous.Match,
-                        item.Previous.Value,
-                        item.Previous.Special,
-                        item.Previous.Recipe,
-                        item.Previous.Pin,
-                        item.Previous.PinHosts,
-                        dns: item.Previous.Dns,
-                        clearDns: item.Previous.Dns is null);
-                }
-                else
-                {
-                    file.Set(
-                        item.Previous.Match,
-                        item.Previous.Value,
-                        item.Previous.Mode,
-                        item.Previous.Recipe,
-                        server: item.Previous.Server,
-                        udpRecipe: item.Previous.UdpRecipe,
-                        dns: item.Previous.Dns,
-                        clearDns: item.Previous.Dns is null);
-                }
-            }
+                TuneCleanup.RestoreUserRuleEntry(file, item.Previous);
         }
 
         if (file is not null)
@@ -725,10 +727,99 @@ public static class DiscordTuneRun
         return (worse, summary);
     }
 
+    /// <summary>Порог TLS на 162.159.128.0/17, начиная с которого проверяем ускорение без IP fallback, мс.</summary>
+    internal const int SlowCloudflareTlsMs = 450;
+
+    /// <summary>Более мягкий порог TLS на 162.159.128.0/17 при жалобе на долгий запуск/обновления, мс.</summary>
+    internal const int StartupSlowCloudflareTlsMs = 300;
+
+    /// <summary>Результат парного A/B-замера одной цели Cloudflare 162.159.x без IP fallback.</summary>
+    internal sealed record CloudflareSlowdownSample(
+        string Label,
+        int BeforeTries,
+        int BeforeTlsOk,
+        int? BeforeBestTlsMs,
+        int AfterTries,
+        int AfterTlsOk,
+        int? AfterBestTlsMs,
+        bool AfterHttpOk);
+
+    /// <summary>
+    /// Выбирает рабочие, но медленные или нестабильные (1/2) цели Discord на Cloudflare <c>162.159.128.0/17</c>
+    /// для быстрой A/B-проверки без <c>discord.com (IP fallback)</c> (отчёты NZ-B6C02A, NZ-C10CEF).
+    /// </summary>
+    internal static IReadOnlyList<DiscordTargetResult> SelectSlowOrFlakyCloudflareTargets(
+        DiscordProbeReport report,
+        DiscordSymptoms symptoms)
+    {
+        int thresholdMs = symptoms.HasFlag(DiscordSymptoms.StartupOrUpdates) || report.Log.UpdateFailures > 0
+            ? StartupSlowCloudflareTlsMs
+            : SlowCloudflareTlsMs;
+
+        static int Priority(DiscordPartKind kind) => kind switch
+        {
+            DiscordPartKind.Updates => 0,
+            DiscordPartKind.Main => 1,
+            DiscordPartKind.Gateway => 2,
+            DiscordPartKind.Cdn => 3,
+            DiscordPartKind.Media => 4,
+            DiscordPartKind.Images => 5,
+            DiscordPartKind.VoiceControl443 => 6,
+            DiscordPartKind.VoiceControl2083 => 7,
+            _ => 8,
+        };
+
+        return report.Targets
+            .Where(t => t.Measured
+                && t.Healthy
+                && DiscordNodes.IsDiscordCloudflareIp(t.Address)
+                && IPAddress.TryParse(t.Address, out _)
+                && (t.TlsOk < t.Tries || (t.BestTlsMs is { } ms && ms >= thresholdMs)))
+            .OrderByDescending(t => t.TlsOk < t.Tries)
+            .ThenBy(t => Priority(t.Kind))
+            .ThenByDescending(t => t.BestTlsMs ?? 0)
+            .Take(3)
+            .ToList();
+    }
+
+    /// <summary>
+    /// Проверяет по A/B-замерам, что снятие <c>discord.com (IP fallback)</c> на <c>162.159.128.0/17</c>
+    /// действительно убрало частичные обрывы или заметно ускорило TLS (≥150 мс и ≥35%) без регрессий.
+    /// </summary>
+    internal static (bool Slowed, bool HadFlaky, int? BeforeAvgMs, int? AfterAvgMs, IReadOnlyList<string> Labels) EvaluateIpFallbackSlowdown(
+        IReadOnlyList<CloudflareSlowdownSample> samples)
+    {
+        if (samples.Count == 0)
+            return (false, false, null, null, []);
+
+        // Любой сбой без IP fallback отменяет вывод: значит IP fallback здесь помогает или не мешает.
+        if (samples.Any(s => s.AfterTries == 0 || s.AfterTlsOk < s.AfterTries || !s.AfterHttpOk))
+            return (false, false, null, null, []);
+
+        bool hadFlaky = samples.Any(s => s.BeforeTlsOk < s.BeforeTries);
+        var timed = samples
+            .Where(s => s.BeforeBestTlsMs is > 0 && s.AfterBestTlsMs is > 0)
+            .ToList();
+
+        int? beforeAvg = timed.Count > 0 ? (int)Math.Round(timed.Average(s => s.BeforeBestTlsMs!.Value)) : null;
+        int? afterAvg = timed.Count > 0 ? (int)Math.Round(timed.Average(s => s.AfterBestTlsMs!.Value)) : null;
+
+        bool spedUp = beforeAvg is { } b && afterAvg is { } a
+            && (b - a) >= 150
+            && a <= b * 0.65;
+
+        if (!hadFlaky && !spedUp)
+            return (false, false, beforeAvg, afterAvg, []);
+
+        var labels = samples.Select(s => s.Label).Distinct(StringComparer.Ordinal).ToList();
+        return (true, hadFlaky, beforeAvg, afterAvg, labels);
+    }
+
     private static async Task<DiscordTrialResults> TryRecipesForFailedGroupsAsync(
         AppSettings settings,
         DiscordProbeReport report,
         DiscordSymptoms symptoms,
+        DiscordTunerContext context,
         IProgress<string>? progress,
         string who,
         CancellationToken cancellationToken)
@@ -754,15 +845,23 @@ public static class DiscordTuneRun
         if (DiscordTuner.NeedsVoiceControlFix(report, symptoms))
             Consider("voice", DiscordPartKind.VoiceControl443, DiscordPartKind.VoiceControl2083);
 
-        if (groups.Count == 0)
+        var slowOrFlakyCf = settings.Discord?.IpFallback != DiscordIpFallbackMode.ExcludeDiscordCloudflare
+            && !context.IpFallbackUserOff
+                ? SelectSlowOrFlakyCloudflareTargets(report, symptoms)
+                : [];
+
+        if (groups.Count == 0 && slowOrFlakyCf.Count == 0)
             return new DiscordTrialResults();
 
         var state = SupervisorState.Load(SupervisorState.DefaultPath);
         if (state is null)
-            return SkippedAll(groups, "подбор рецептов не запускался: нет состояния супервизора");
+            return groups.Count == 0 ? new DiscordTrialResults() : SkippedAll(groups, "подбор рецептов не запускался: нет состояния супервизора");
 
         if (SiteFixer.WhyNoTrial(state, Environment.IsPrivilegedProcess) is { } noTrial)
         {
+            if (groups.Count == 0)
+                return new DiscordTrialResults();
+
             if (!Environment.IsPrivilegedProcess && string.Equals(who, "окно", StringComparison.Ordinal))
                 noTrial = "не пробовал: пробному winws2 нужны права администратора — перезапустите NetZapret от имени администратора";
             return SkippedAll(groups, noTrial);
@@ -771,19 +870,21 @@ public static class DiscordTuneRun
         var paths = ZapretPaths.Discover();
         var presetPath = settings.PresetName is { Length: > 0 } presetName ? ZapretPaths.FindPreset(presetName) : null;
         if (paths is null || presetPath is null)
-            return SkippedAll(groups, "подбор рецептов не запускался: пресет или движок winws2 не найден");
+            return groups.Count == 0 ? new DiscordTrialResults() : SkippedAll(groups, "подбор рецептов не запускался: пресет или движок winws2 не найден");
 
+        ZapretPreset rawPreset;
         ZapretPreset basePreset;
         IReadOnlyDictionary<string, string>? providers = null;
         try
         {
-            basePreset = AddressSectionsOff.Strip(new PresetReader().Load(presetPath), AddressSectionsOff.Read(), out _);
+            rawPreset = new PresetReader().Load(presetPath);
+            basePreset = AddressSectionsOff.Strip(rawPreset, AddressSectionsOff.Read(), out _);
             providers = LuaModules.Providers(LuaModules.Scan(paths.LuaDirectory));
             basePreset = YoutubeAddon.Apply(basePreset, settings.Youtube, paths.Root, providers);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
-            return SkippedAll(groups, "не удалось прочитать пресет для подбора рецептов: " + ex.Message);
+            return groups.Count == 0 ? new DiscordTrialResults() : SkippedAll(groups, "не удалось прочитать пресет для подбора рецептов: " + ex.Message);
         }
 
         var candidates = CandidateRecipes
@@ -794,27 +895,87 @@ public static class DiscordTuneRun
                 : RecipeCatalog.Check(r, basePreset, providers).Runnable)
             .ToList();
 
-        if (candidates.Count == 0)
+        if (groups.Count > 0 && candidates.Count == 0)
             return SkippedAll(groups, "в текущем пресете нет совместимых рецептов каталога");
 
         var solved = new Dictionary<string, DiscordRecipePick>(StringComparer.Ordinal);
         var triedCount = new Dictionary<string, int>(StringComparer.Ordinal);
         var remaining = new HashSet<string>(groups.Keys, StringComparer.Ordinal);
         bool ipFallbackBrokeTls = false;
+        bool ipFallbackSlowedTls = false;
+        int? ipFallbackBeforeMs = null;
+        int? ipFallbackAfterMs = null;
+        bool ipFallbackHadFlaky = false;
+        bool ipFallbackRestoredVoice = false;
         var ipFallbackOpenedGroups = new List<string>();
         var ipFallbackOpenedLabels = new List<string>();
 
         await RecipeTrial.TrialGate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
-        // 1) Если часть упала из-за SYN-подделки IP fallback (№52) ИЛИ на 162.159.128.0/17 не проходит TLS
-        // при работающем TCP (отчёт Mathias Duke, MTS, 13.12: syndata в IP fallback портила TLS даже с
-        // рабочим ClientHello-рецептом) — сперва проверим пресет (+ текущие рецепты) без IP fallback на Discord.
+        // 0) Если упал управляющий канал голоса, а «Запасной путь по адресам» (ipset-discord.txt) был выключен
+        //    пользователем или снят прошлой автонастройкой — проверим, откроет ли возврат IP fallback голос
+        //    без поломки остальных частей Discord.
         bool hasSynBlocked = groups.Values.Any(list => list.Any(t => t.BlockedBySynDesync));
+        if (remaining.Contains("voice")
+            && !hasSynBlocked
+            && (context.IpFallbackUserOff || settings.Discord?.IpFallback == DiscordIpFallbackMode.ExcludeDiscordCloudflare))
+        {
+            progress?.Report("Проверяю управляющий канал голоса с включённым IP fallback…");
+            var withSynBase = context.IpFallbackUserOff
+                ? YoutubeAddon.Apply(
+                    AddressSectionsOff.Strip(
+                        rawPreset,
+                        AddressSectionsOff.Read().Where(l => !l.Equals("ipset-discord.txt", StringComparison.OrdinalIgnoreCase)).ToList(),
+                        out _),
+                    settings.Youtube,
+                    paths.Root,
+                    providers)
+                : basePreset;
+            var withSynTune = (settings.Discord ?? new DiscordTune()) with { IpFallback = DiscordIpFallbackMode.Keep };
+            var withSynPreset = DiscordAddon.Apply(withSynBase, withSynTune, paths.Root, providers);
+
+            var (withSynTrial, _) = await RecipeTrial.StartAsync(paths, withSynPreset, null, cancellationToken).ConfigureAwait(false);
+            if (withSynTrial is not null)
+            {
+                await using (withSynTrial)
+                {
+                    var probeMap = new Dictionary<string, List<DiscordTargetResult>>(StringComparer.Ordinal)
+                    {
+                        ["voice"] = groups["voice"],
+                    };
+                    var probeKeys = new HashSet<string>(StringComparer.Ordinal) { "voice" };
+
+                    var guardTarget = report.Targets.FirstOrDefault(t =>
+                        t.Kind is DiscordPartKind.Updates or DiscordPartKind.Main or DiscordPartKind.Gateway
+                        && t.Measured && t.Healthy
+                        && DiscordNodes.IsDiscordCloudflareIp(t.Address)
+                        && IPAddress.TryParse(t.Address, out _));
+                    if (guardTarget is not null)
+                    {
+                        probeMap["guard"] = [guardTarget];
+                        probeKeys.Add("guard");
+                    }
+
+                    var opened = await ProbeRemainingGroupsAsync(probeMap, probeKeys, cancellationToken).ConfigureAwait(false);
+                    bool guardOk = guardTarget is null || opened.Contains("guard");
+                    if (opened.Contains("voice") && guardOk)
+                    {
+                        ipFallbackRestoredVoice = true;
+                        remaining.Remove("voice");
+                    }
+                }
+            }
+        }
+
+        // 1) Если часть упала из-за SYN-подделки IP fallback (№52), на 162.159.128.0/17 не проходит TLS
+        //    (отчёт Mathias Duke, MTS, 13.12), ИЛИ цели 162.159.128.0/17 заметно тормозят / теряют попытки
+        //    (отчёты NZ-B6C02A, NZ-C10CEF, 21.12) — проверим пресет без IP fallback на 162.159.128.0/17.
         bool hasCloudflareTlsFail = settings.Discord?.IpFallback != DiscordIpFallbackMode.ExcludeDiscordCloudflare
+            && !context.IpFallbackUserOff
             && groups.Values.SelectMany(list => list).Any(t => t.TlsBlocked && DiscordNodes.IsDiscordCloudflareIp(t.Address));
 
-        if (hasSynBlocked || hasCloudflareTlsFail)
+        if (!ipFallbackRestoredVoice && (hasSynBlocked || hasCloudflareTlsFail || slowOrFlakyCf.Count > 0))
         {
             progress?.Report("Проверяю пресет без подделки SYN для 162.159.128.0/17…");
             var noSynTune = (settings.Discord ?? new DiscordTune()) with { IpFallback = DiscordIpFallbackMode.ExcludeDiscordCloudflare };
@@ -824,15 +985,32 @@ public static class DiscordTuneRun
             {
                 await using (presetTrial)
                 {
-                    var opened = await ProbeRemainingGroupsAsync(groups, remaining, cancellationToken).ConfigureAwait(false);
-                    foreach (var key in opened)
+                    if ((hasSynBlocked || hasCloudflareTlsFail) && remaining.Count > 0)
                     {
-                        remaining.Remove(key);
-                        if (!groups[key].All(t => t.BlockedBySynDesync))
+                        var opened = await ProbeRemainingGroupsAsync(groups, remaining, cancellationToken).ConfigureAwait(false);
+                        foreach (var key in opened)
                         {
-                            ipFallbackBrokeTls = true;
-                            ipFallbackOpenedGroups.Add(key);
-                            ipFallbackOpenedLabels.AddRange(groups[key].Select(t => t.Label));
+                            remaining.Remove(key);
+                            if (!groups[key].All(t => t.BlockedBySynDesync))
+                            {
+                                ipFallbackBrokeTls = true;
+                                ipFallbackOpenedGroups.Add(key);
+                                ipFallbackOpenedLabels.AddRange(groups[key].Select(t => t.Label));
+                            }
+                        }
+                    }
+
+                    if (!ipFallbackBrokeTls && !hasSynBlocked && slowOrFlakyCf.Count > 0)
+                    {
+                        var samples = await ProbeCloudflareSlowdownAsync(slowOrFlakyCf, cancellationToken).ConfigureAwait(false);
+                        var eval = EvaluateIpFallbackSlowdown(samples);
+                        if (eval.Slowed)
+                        {
+                            ipFallbackSlowedTls = true;
+                            ipFallbackHadFlaky = eval.HadFlaky;
+                            ipFallbackBeforeMs = eval.BeforeAvgMs;
+                            ipFallbackAfterMs = eval.AfterAvgMs;
+                            ipFallbackOpenedLabels.AddRange(eval.Labels);
                         }
                     }
                 }
@@ -949,7 +1127,64 @@ public static class DiscordTuneRun
             IpFallbackBrokeTls = ipFallbackBrokeTls,
             IpFallbackOpenedGroups = ipFallbackOpenedGroups,
             IpFallbackOpenedLabels = ipFallbackOpenedLabels.Distinct(StringComparer.Ordinal).ToList(),
+            IpFallbackSlowedTls = ipFallbackSlowedTls,
+            IpFallbackBeforeMs = ipFallbackBeforeMs,
+            IpFallbackAfterMs = ipFallbackAfterMs,
+            IpFallbackHadFlaky = ipFallbackHadFlaky,
+            IpFallbackRestoredVoice = ipFallbackRestoredVoice,
         };
+    }
+
+    private static async Task<IReadOnlyList<CloudflareSlowdownSample>> ProbeCloudflareSlowdownAsync(
+        IReadOnlyList<DiscordTargetResult> targets,
+        CancellationToken cancellationToken)
+    {
+        using var adapter = ProbePorts.Through(PhysicalNetwork.Interface());
+        using var ports = ProbePorts.Use();
+
+        return await Task.WhenAll(targets.Select(async target =>
+        {
+            var ip = IPAddress.Parse(target.Address!);
+            int tries = Math.Max(2, target.Tries);
+            int tlsOk = 0;
+            int? bestTls = null;
+
+            for (int i = 0; i < tries; i++)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                var res = await DiscordNodes.ProbeTcpTlsAsync(ip, target.Port, target.Sni, TrialTimeout, cancellationToken).ConfigureAwait(false);
+                if (res.TlsOk)
+                {
+                    tlsOk++;
+                    if (bestTls is null || res.TlsMs < bestTls)
+                        bestTls = res.TlsMs;
+                }
+            }
+
+            bool httpOk = true;
+            if (tlsOk == tries && !string.IsNullOrEmpty(target.HttpProbePath))
+            {
+                var http = await DiscordNodes.ProbeHttpsAsync(
+                    ip,
+                    target.Port,
+                    target.Sni,
+                    target.HttpProbePath,
+                    TrialTimeout,
+                    cancellationToken,
+                    rangeHeader: target.HttpProbeRange).ConfigureAwait(false);
+                httpOk = http.Ok;
+            }
+
+            return new CloudflareSlowdownSample(
+                target.Label,
+                target.Tries,
+                target.TlsOk,
+                target.BestTlsMs,
+                tries,
+                tlsOk,
+                bestTls,
+                httpOk);
+        })).ConfigureAwait(false);
     }
 
     private static async Task<List<string>> ProbeRemainingGroupsAsync(
@@ -1015,9 +1250,13 @@ public static class DiscordTuneRun
         DiscordProbeReport report,
         DiscordSymptoms symptoms,
         DiscordTrialResults trials,
-        IReadOnlyList<UserRuleEntry> userRules)
+        IReadOnlyList<UserRuleEntry> userRules,
+        IReadOnlyCollection<string>? removingForeignHosts = null)
     {
         DiscordTargetResult? Find(DiscordPartKind kind) => report.Targets.FirstOrDefault(t => t.Kind == kind);
+        var foreignSet = removingForeignHosts is { Count: > 0 }
+            ? removingForeignHosts.ToHashSet(StringComparer.OrdinalIgnoreCase)
+            : null;
 
         bool IsGroupUnsolved(string groupKey, IReadOnlyList<DiscordTargetResult> targets, DiscordRecipePick? pick)
         {
@@ -1025,9 +1264,19 @@ public static class DiscordTuneRun
             if (failed.Count == 0)
                 return false;
 
-            // Если группа уже открылась снятием IP fallback — пин сервиса не нужен.
+            // Если группа уже открылась снятием или возвратом IP fallback — пин сервиса не нужен.
             if (trials.IpFallbackOpenedGroups.Contains(groupKey, StringComparer.OrdinalIgnoreCase))
                 return false;
+            if (string.Equals(groupKey, "voice", StringComparison.OrdinalIgnoreCase) && trials.IpFallbackRestoredVoice)
+                return false;
+
+            // Если все упавшие цели сидели на чужой записи hosts, которую мы сейчас снимаем —
+            // не пинаем поверх них раньше проверки по настоящему DNS.
+            if (foreignSet is not null
+                && failed.All(t => foreignSet.Contains(t.DnsHost) || foreignSet.Contains(t.Sni)))
+            {
+                return false;
+            }
 
             if (!failed.All(t => t.BlockedByIp) && pick is { Found: true })
                 return false;
@@ -1117,6 +1366,7 @@ public static class DiscordTuneRun
         DiscordProbeReport report,
         DiscordSymptoms symptoms,
         DiscordTrialResults trials,
+        IReadOnlyCollection<string>? removingForeignHosts,
         IProgress<string>? progress,
         CancellationToken cancellationToken)
     {
@@ -1130,7 +1380,7 @@ public static class DiscordTuneRun
         {
         }
 
-        var candidates = SelectServicePinCandidates(report, symptoms, trials, userRules);
+        var candidates = SelectServicePinCandidates(report, symptoms, trials, userRules, removingForeignHosts);
         if (candidates.Count == 0)
             return trials;
 

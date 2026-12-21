@@ -82,11 +82,26 @@ public sealed record YoutubeTunerContext
     /// <summary>Домены YouTube, выведенные из-под десинка щитом («напрямую» / «через VPN» без туннеля).</summary>
     public IReadOnlyList<string> ShieldBypassedDomains { get; init; } = [];
 
+    /// <summary>Пользовательские правила щита YouTube, которые автонастройка может безопасно убрать сама.</summary>
+    public IReadOnlyList<TuneRuleFix> ShieldRuleFixes { get; init; } = [];
+
+    /// <summary>Заметки о щите, которые нельзя убрать автоматически (например, «через VPN» без туннеля).</summary>
+    public IReadOnlyList<string> UnfixableShieldDomains { get; init; } = [];
+
     /// <summary>Свои рецепты YouTube в <c>rules.user.yaml</c>, перекрывающие <c>nz_first2:reset</c>.</summary>
     public IReadOnlyList<string> CustomYoutubeRecipes { get; init; } = [];
 
+    /// <summary>Конкретные пользовательские рецепты YouTube для сброса на «Как в пресете».</summary>
+    public IReadOnlyList<TuneRuleFix> CustomYoutubeRecipeFixes { get; init; } = [];
+
     /// <summary>Браузеры со своим безопасным DNS (DoH), обходящим hosts и маршруты.</summary>
     public IReadOnlyList<string> BrowserDohBrowsers { get; init; } = [];
+
+    /// <summary>Есть ли права администратора на правку системного файла <c>hosts</c>.</summary>
+    public bool CanWriteHosts { get; init; } = true;
+
+    /// <summary>Ручные подмены подделок (<see cref="FakeSwap"/>) для текущего пресета.</summary>
+    public IReadOnlyList<FakeSwap> PresetFakeSwaps { get; init; } = [];
 }
 
 /// <summary>Что автонастройка решила и почему.</summary>
@@ -108,6 +123,19 @@ public sealed record YoutubeDecision
 
     /// <summary>Подобранный готовый пин сервиса (<c>youtube</c>) для записи в hosts и <c>rules.user.yaml</c>.</summary>
     public YoutubeServicePinPick? ServicePin { get; init; }
+
+    /// <summary>Чужие домены YouTube в системном <c>hosts</c>, которые автонастройка снимет с резервной копией.</summary>
+    public IReadOnlyList<string> RemoveForeignHosts { get; init; } = [];
+
+    /// <summary>Правки правил в <c>rules.user.yaml</c> (снять мешающие правила щита, сбросить ручные рецепты).</summary>
+    public IReadOnlyList<TuneRuleFix> RuleFixes { get; init; } = [];
+
+    /// <summary>Конфликтующие ручные подмены секций (<see cref="FakeSwap"/>), которые автонастройка сбросит на штатные пресета.</summary>
+    public IReadOnlyList<TuneFakeSwapFix> ClearFakeSwaps { get; init; } = [];
+
+    /// <summary>Есть ли автоматические правки помех (hosts, правила, подмены секций).</summary>
+    public bool HasCleanupFixes =>
+        RemoveForeignHosts.Count > 0 || RuleFixes.Count > 0 || ClearFakeSwaps.Count > 0;
 
     /// <summary>Превью (<c>i.ytimg.com</c>) не открылись десинком — совет перевести только их на VPN.</summary>
     public bool SuggestThumbnailsVpn { get; init; }
@@ -246,29 +274,86 @@ public static class YoutubeTuner
         }
 
         // 1. Внешние помехи: чужие строки hosts, щит десинка, свои рецепты поверх nz_first2, браузерный DoH.
+        var removeForeignHosts = new List<string>();
+        var ruleFixes = new List<TuneRuleFix>();
+        var clearFakeSwaps = new List<TuneFakeSwapFix>();
+
         if (report.ForeignHosts.Count > 0)
         {
             var sample = string.Join(", ", report.ForeignHosts.Take(4))
                 + (report.ForeignHosts.Count > 4 ? $" и ещё {report.ForeignHosts.Count - 4}" : string.Empty);
-            Say(
-                "Чужие строки hosts",
-                "мешают YouTube",
-                $"в системном hosts прописаны чужие адреса для {sample} — откройте «Файл hosts» и уберите лишние строки, иначе десинк и пины работают вхолостую",
-                false,
-                YoutubeChoiceTone.Warn);
+
+            if (ctx.CanWriteHosts)
+            {
+                removeForeignHosts.AddRange(report.ForeignHosts);
+                Say(
+                    "Чужие строки hosts",
+                    $"убрать ({report.ForeignHosts.Count})",
+                    $"в системном hosts прописаны чужие адреса для {sample} — уберём их (с резервной копией и возможностью отката) и сбросим DNS, чтобы не перебивали десинк и пины",
+                    true,
+                    YoutubeChoiceTone.Accent);
+            }
+            else
+            {
+                Say(
+                    "Чужие строки hosts",
+                    "мешают YouTube (нужны права адм.)",
+                    $"в системном hosts прописаны чужие адреса для {sample} — перезапустите NetZapret от имени администратора, чтобы автонастройка убрала их сама, либо откройте «Файл hosts»",
+                    false,
+                    YoutubeChoiceTone.Warn);
+            }
         }
 
-        if (ctx.ShieldBypassedDomains.Count > 0)
+        if (ctx.ShieldRuleFixes.Count > 0)
+        {
+            ruleFixes.AddRange(ctx.ShieldRuleFixes);
+            var verdict = ctx.ShieldRuleFixes.Count == 1
+                ? $"убрать «{ctx.ShieldRuleFixes[0].Label}»"
+                : $"убрать правила ({ctx.ShieldRuleFixes.Count})";
+            var details = string.Join("; ", ctx.ShieldRuleFixes.Select(f => $"«{f.Label}» ({f.Reason})"));
+            Say(
+                "Щит десинка",
+                verdict,
+                $"{details} — снимем из «Маршрутов» (с возможностью отката), чтобы вернуть десинк",
+                true,
+                YoutubeChoiceTone.Accent);
+        }
+
+        var unfixableShield = ctx.UnfixableShieldDomains.Count > 0
+            ? ctx.UnfixableShieldDomains
+            : (ctx.ShieldRuleFixes.Count == 0 ? ctx.ShieldBypassedDomains : []);
+        if (unfixableShield.Count > 0)
         {
             Say(
                 "Щит десинка",
                 "выводит YouTube мимо обхода",
-                $"{string.Join("; ", ctx.ShieldBypassedDomains)} — верните эти части в «Маршрутах» на «десинк»",
+                $"{string.Join("; ", unfixableShield)} — проверьте эти части в «Маршрутах»",
                 false,
                 YoutubeChoiceTone.Warn);
         }
 
-        if (ctx.CustomYoutubeRecipes.Count > 0)
+        bool hasYoutubeTrouble = hasBrokenParts
+            || symptoms != YoutubeSymptoms.None
+            || report.ForeignHttpOk == false
+            || report.CacheHttpOk == false
+            || (hasEnoughNodes && report.Tries > 0 && report.Tcp < report.Tries * VideoNodes.PassShare)
+            || (hasEnoughNodes && measured.Any(n => n.Filter is NodeFilter.GoogleOnly or NodeFilter.Closed));
+
+        if (ctx.CustomYoutubeRecipeFixes.Count > 0 && hasYoutubeTrouble)
+        {
+            ruleFixes.AddRange(ctx.CustomYoutubeRecipeFixes);
+            var verdict = ctx.CustomYoutubeRecipeFixes.Count == 1
+                ? $"сбросить «{ctx.CustomYoutubeRecipeFixes[0].Label}»"
+                : $"сбросить рецепты ({ctx.CustomYoutubeRecipeFixes.Count})";
+            var details = string.Join("; ", ctx.CustomYoutubeRecipeFixes.Select(f => $"«{f.Label}» ({f.Reason})"));
+            Say(
+                "Свой рецепт в «Маршрутах»",
+                verdict,
+                $"{details} — вернём «Как в пресете» (с возможностью отката), чтобы работал nz_first2:reset пресета",
+                true,
+                YoutubeChoiceTone.Accent);
+        }
+        else if (ctx.CustomYoutubeRecipes.Count > 0)
         {
             Say(
                 "Свой рецепт в «Маршрутах»",
@@ -338,6 +423,15 @@ public static class YoutubeTuner
             else if (trials?.SitePin is { SkippedReason: not null } skippedPin)
             {
                 Say("Страница YouTube (пин)", "нужны права администратора", skippedPin.SkippedReason, false, YoutubeChoiceTone.Warn);
+            }
+            else if (removeForeignHosts.Any(f => f.Equals(site.Host, StringComparison.OrdinalIgnoreCase)))
+            {
+                Say(
+                    "Страница YouTube",
+                    "перемерим после очистки hosts",
+                    $"сейчас {site.Host} задан чужой строкой hosts — после её снятия проверим по настоящему DNS",
+                    false,
+                    YoutubeChoiceTone.Warn);
             }
             else if (site.BlockedByIp)
             {
@@ -843,6 +937,62 @@ public static class YoutubeTuner
         if (siteExhausted)
             nothingLeft = true;
 
+        // Конфликтующие ручные подмены (FakeSwaps) применяются ПОСЛЕ YoutubeAddon — при проблемах
+        // или смене подделки QUIC сбрасываем их на штатные пресета с возможностью отката.
+        if (ctx.PresetFakeSwaps.Count > 0)
+        {
+            bool quicLossy = hasEnoughNodes && measured.Sum(n => n.QuicTries) > 0
+                && measured.Sum(n => n.Quic) < measured.Sum(n => n.QuicTries);
+            bool quicConflict = dropQuic
+                || quicUpgrade
+                || !string.IsNullOrWhiteSpace(quicFakeBlob)
+                || quicLossy
+                || symptoms.HasFlag(YoutubeSymptoms.PopularStall)
+                || symptoms.HasFlag(YoutubeSymptoms.StreamsFreeze)
+                || symptoms.HasFlag(YoutubeSymptoms.RareOrSlow);
+            bool videoConflict = !string.IsNullOrWhiteSpace(videoRecipeId)
+                || report.ForeignHttpOk == false
+                || report.CacheHttpOk == false
+                || (hasEnoughNodes && report.Tries > 0 && report.Tcp < report.Tries * VideoNodes.PassShare)
+                || symptoms.HasFlag(YoutubeSymptoms.RareOrSlow)
+                || symptoms.HasFlag(YoutubeSymptoms.PopularStall)
+                || symptoms.HasFlag(YoutubeSymptoms.StreamsFreeze);
+            bool siteConflict = !string.IsNullOrWhiteSpace(siteRecipeId)
+                || !string.IsNullOrWhiteSpace(thumbnailsRecipeId)
+                || site is { Measured: true, Healthy: false }
+                || thumbs is { Measured: true, Healthy: false }
+                || symptoms.HasFlag(YoutubeSymptoms.SiteBroken)
+                || symptoms.HasFlag(YoutubeSymptoms.ThumbnailsBroken);
+
+            foreach (var swap in ctx.PresetFakeSwaps)
+            {
+                var kind = TuneSwapClassifier.ClassifyYoutube(swap.Section);
+                string? conflictReason = kind switch
+                {
+                    TuneSwapClassifier.YoutubeSectionKind.Quic when quicConflict => "перебивает QUIC-подделку автонастройки или пресета",
+                    TuneSwapClassifier.YoutubeSectionKind.Video when videoConflict => "мешает секции узлов видео googlevideo.com",
+                    TuneSwapClassifier.YoutubeSectionKind.Site when siteConflict => "мешает секции интерфейса YouTube",
+                    _ => null,
+                };
+
+                if (conflictReason is not null)
+                    clearFakeSwaps.Add(new TuneFakeSwapFix(swap.Preset, swap.Section, swap.Slot, swap.Blob, conflictReason));
+            }
+
+            if (clearFakeSwaps.Count > 0)
+            {
+                var swapList = string.Join(", ", clearFakeSwaps
+                    .Select(s => $"{s.Section} → {Path.GetFileNameWithoutExtension(s.Blob)}")
+                    .Distinct());
+                Say(
+                    "Подделки секций",
+                    clearFakeSwaps.Count == 1 ? $"сбросить ({clearFakeSwaps[0].Section})" : $"сбросить ({clearFakeSwaps.Count})",
+                    $"ручная подмена ({swapList}) применяется поверх пресета и автонастройки — вернём штатную подделку пресета (с возможностью отката)",
+                    true,
+                    YoutubeChoiceTone.Accent);
+            }
+        }
+
         return new YoutubeDecision
         {
             Tune = new YoutubeTune
@@ -871,6 +1021,9 @@ public static class YoutubeTuner
             Choices = choices,
             NothingLeft = nothingLeft,
             ServicePin = servicePin,
+            RemoveForeignHosts = removeForeignHosts,
+            RuleFixes = ruleFixes,
+            ClearFakeSwaps = clearFakeSwaps,
             SuggestThumbnailsVpn = suggestThumbnailsVpn,
         };
     }

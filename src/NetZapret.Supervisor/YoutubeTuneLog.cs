@@ -44,16 +44,32 @@ public static class YoutubeTuneLog
 
             if (decision.ServicePin is { Found: true } pin)
                 lines.Add($"  пин сервиса: «{pin.SolutionName}» ({pin.WorkingAddress})");
+
+            if (decision.RemoveForeignHosts.Count > 0)
+                lines.Add($"  снять чужие hosts ({decision.RemoveForeignHosts.Count}): " + string.Join(", ", decision.RemoveForeignHosts.Take(8)));
+
+            if (decision.RuleFixes.Count > 0)
+                lines.Add("  правки правил: " + string.Join("; ", decision.RuleFixes.Select(f => $"{f.Kind}:{f.Label}")));
+
+            if (decision.ClearFakeSwaps.Count > 0)
+                lines.Add("  сброс подмен секций: " + string.Join(", ", decision.ClearFakeSwaps.Select(s => $"{s.Section} ({s.Blob})")));
         }
 
         Write(lines);
     }
 
     /// <summary>Записана настройка (или снята — <c>null</c>).</summary>
-    public static void Saved(YoutubeTune? previous, YoutubeTune? tune, bool restart, string who, string? appliedPin = null) => Write(
+    public static void Saved(
+        YoutubeTune? previous,
+        YoutubeTune? tune,
+        bool restart,
+        string who,
+        string? appliedPin = null,
+        string? cleanupSummary = null) => Write(
     [
         $"ЗАПИСАНО ({who}): было — {Describe(previous)}; стало — {Describe(tune)}"
             + (!string.IsNullOrWhiteSpace(appliedPin) ? $"; пин сервиса: {appliedPin}" : string.Empty)
+            + (!string.IsNullOrWhiteSpace(cleanupSummary) ? $"; чистка: {cleanupSummary}" : string.Empty)
             + (restart ? "; движки перезапускаются" : "; строка winws2 та же — без перезапуска"),
     ]);
 
@@ -66,10 +82,15 @@ public static class YoutubeTuneLog
     }
 
     /// <summary>Откат или снятие кнопкой.</summary>
-    public static void RolledBack(YoutubeTune? to, string who, string? removedPin = null) => Write(
+    public static void RolledBack(
+        YoutubeTune? to,
+        string who,
+        string? removedPin = null,
+        string? cleanupRollback = null) => Write(
     [
         $"ОТКАТ ({who}): теперь — {Describe(to)}"
-            + (!string.IsNullOrWhiteSpace(removedPin) ? $"; снят пин сервиса: {removedPin}" : string.Empty),
+            + (!string.IsNullOrWhiteSpace(removedPin) ? $"; снят пин сервиса: {removedPin}" : string.Empty)
+            + (!string.IsNullOrWhiteSpace(cleanupRollback) ? $"; возвращено: {cleanupRollback}" : string.Empty),
     ]);
 
     /// <summary>Служебная заметка (обновление живого щита, ход подбора).</summary>

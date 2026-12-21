@@ -87,6 +87,14 @@ public sealed record PinResult
           + "Пин на этой машине не живёт, пока файл hosts не внесён в доверенные.";
 }
 
+/// <summary>Снятая чужая запись из файла <c>hosts</c> — для точного отката автонастройки.</summary>
+public sealed record RemovedForeignHost(string Address, string Name, string? Note);
+
+/// <summary>Итог снятия чужих записей из файла <c>hosts</c>.</summary>
+public sealed record ForeignHostsRemoveResult(
+    string Backup,
+    IReadOnlyList<RemovedForeignHost> Removed);
+
 /// <summary>
 /// Правит файл hosts: включает, выключает и прибивает записи.
 /// </summary>
@@ -320,6 +328,167 @@ public static class HostsEditor
             Write(target, content);
             return (backup, removed);
         }
+    }
+
+    /// <summary>
+    /// Убирает из файла <c>hosts</c> только чужие действующие не-loopback записи для названных имён,
+    /// не трогая блок NetZapret, комментарии, заглушки (<c>127.0.0.1</c>/<c>0.0.0.0</c>) и соседние имена в строке.
+    /// </summary>
+    /// <remarks>
+    /// Используется автонастройкой Discord и YouTube (отчёт NZ-C10CEF, 21.12): снимает забытые
+    /// строки от Flowseal или сторонних наборов с обязательной резервной копией и списком снятого для отката.
+    /// </remarks>
+    public static ForeignHostsRemoveResult RemoveForeignNames(
+        IReadOnlyCollection<string> names,
+        string? path = null)
+    {
+        if (names.Count == 0)
+            return new(string.Empty, []);
+
+        var wanted = names
+            .Select(n => n.Trim().TrimEnd('.'))
+            .Where(n => n.Length > 0)
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+        if (wanted.Count == 0)
+            return new(string.Empty, []);
+
+        lock (FileLock)
+        {
+            var target = path ?? HostsFile.DefaultPath;
+            if (!File.Exists(target))
+                return new(string.Empty, []);
+
+            var content = File.ReadAllLines(target).ToList();
+            var (start, end) = FindBlock(content);
+            var nested = start >= 0 ? NestedLines(content, start, end) : [];
+            var entries = ParseLines(content);
+
+            var matched = new List<(HostsEntry Entry, List<string> Drop, List<string> Left)>();
+
+            foreach (var entry in entries)
+            {
+                if (!entry.Enabled)
+                    continue;
+
+                bool inOwnBlock = start >= 0 && entry.Line > start && entry.Line < end && !nested.Contains(entry.Line);
+                if (inOwnBlock)
+                    continue;
+
+                if (!IPAddress.TryParse(entry.Address, out var ip)
+                    || IPAddress.IsLoopback(ip)
+                    || ip.Equals(IPAddress.Any)
+                    || ip.Equals(IPAddress.IPv6Any))
+                {
+                    continue;
+                }
+
+                var drop = new List<string>();
+                var left = new List<string>();
+                foreach (var name in entry.Names)
+                {
+                    if (wanted.Contains(name.TrimEnd('.')))
+                        drop.Add(name);
+                    else
+                        left.Add(name);
+                }
+
+                if (drop.Count > 0)
+                    matched.Add((entry, drop, left));
+            }
+
+            if (matched.Count == 0)
+                return new(string.Empty, []);
+
+            var backup = Backup(target);
+            var removed = new List<RemovedForeignHost>();
+
+            foreach (var (entry, drop, _) in matched)
+            {
+                foreach (var name in drop)
+                    removed.Add(new RemovedForeignHost(entry.Address, name, entry.Note));
+            }
+
+            // Правим с конца файла, чтобы удаление строк не сдвигало номера предыдущих.
+            for (int i = matched.Count - 1; i >= 0; i--)
+            {
+                var (entry, _, left) = matched[i];
+                if (left.Count == 0)
+                    content.RemoveAt(entry.Line);
+                else
+                    content[entry.Line] = Format(entry.Enabled, entry.Address, left, entry.Note);
+            }
+
+            Write(target, content);
+            return new(backup, removed);
+        }
+    }
+
+    /// <summary>
+    /// Возвращает ранее снятые <see cref="RemoveForeignNames"/> чужие записи обратно в <c>hosts</c>
+    /// (при откате автонастройки после перезамера или по кнопке «Откатить»).
+    /// </summary>
+    public static string RestoreForeignEntries(
+        IReadOnlyList<RemovedForeignHost> removed,
+        string? path = null)
+    {
+        if (removed.Count == 0)
+            return string.Empty;
+
+        lock (FileLock)
+        {
+            var target = path ?? HostsFile.DefaultPath;
+            if (!File.Exists(target))
+                return string.Empty;
+
+            var content = File.ReadAllLines(target).ToList();
+            var (start, end) = FindBlock(content);
+            var nested = start >= 0 ? NestedLines(content, start, end) : [];
+
+            var existing = new HashSet<(string Address, string Name)>(new AddressNameComparer());
+            foreach (var entry in ParseLines(content))
+            {
+                if (!entry.Enabled)
+                    continue;
+
+                bool inOwnBlock = start >= 0 && entry.Line > start && entry.Line < end && !nested.Contains(entry.Line);
+                if (inOwnBlock)
+                    continue;
+
+                foreach (var name in entry.Names)
+                    existing.Add((entry.Address, name.TrimEnd('.')));
+            }
+
+            var toAdd = new List<string>();
+            foreach (var item in removed)
+            {
+                var key = (item.Address, item.Name.TrimEnd('.'));
+                if (!existing.Add(key))
+                    continue;
+
+                toAdd.Add(Format(enabled: true, item.Address, [item.Name], item.Note));
+            }
+
+            if (toAdd.Count == 0)
+                return string.Empty;
+
+            var backup = Backup(target);
+            content.AddRange(toAdd);
+            Write(target, content);
+            return backup;
+        }
+    }
+
+    private sealed class AddressNameComparer : IEqualityComparer<(string Address, string Name)>
+    {
+        public bool Equals((string Address, string Name) x, (string Address, string Name) y) =>
+            string.Equals(x.Address, y.Address, StringComparison.OrdinalIgnoreCase)
+            && string.Equals(x.Name, y.Name, StringComparison.OrdinalIgnoreCase);
+
+        public int GetHashCode((string Address, string Name) obj) =>
+            HashCode.Combine(
+                StringComparer.OrdinalIgnoreCase.GetHashCode(obj.Address),
+                StringComparer.OrdinalIgnoreCase.GetHashCode(obj.Name));
     }
 
     /// <summary>

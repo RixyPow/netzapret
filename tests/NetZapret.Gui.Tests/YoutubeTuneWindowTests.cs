@@ -265,4 +265,42 @@ public sealed class YoutubeTuneWindowTests
             Assert.Contains("Превью (i.ytimg.com)", status.Text);
         });
     }
+
+    [Fact]
+    public void Decision_step_enables_apply_when_only_cleanup_fixes_are_proposed()
+    {
+        Sta.Run(() =>
+        {
+            var window = new YoutubeTuneWindow();
+            var report = new VideoNodesReport
+            {
+                Nodes = Enumerable.Range(0, 6).Select(i => Node(25 + i, tcp: 3, quic: 3, NodeFilter.Open)).ToList(),
+                ForeignHosts = ["www.youtube.com"],
+                Desync = true,
+            };
+
+            var decision = YoutubeTuner.Decide(
+                report,
+                YoutubeSymptoms.SiteBroken,
+                trials: null,
+                new YoutubeTunerContext
+                {
+                    CanWriteHosts = true,
+                    RecipeOn = true,
+                    PresetHasRecipe = true,
+                    PresetHasQuicUpgrade = true,
+                });
+
+            Assert.False(decision.Tune!.Active);
+            Assert.True(decision.HasCleanupFixes);
+
+            window.ShowMeasureOutcome(report, decision, null);
+
+            var primary = (Button)window.FindName("PrimaryAction");
+            var status = (TextBlock)window.FindName("Status");
+            Assert.Equal("Применить", primary.Content);
+            Assert.True(primary.IsEnabled);
+            Assert.Contains("убрать чужие hosts (1)", status.Text);
+        });
+    }
 }

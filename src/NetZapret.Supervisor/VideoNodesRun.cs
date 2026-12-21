@@ -188,8 +188,10 @@ public static class VideoNodesRun
             ? settings.RulesPath
             : Path.IsPathRooted(settings.RulesPath) ? settings.RulesPath : Path.Combine(root, settings.RulesPath);
 
-        var shieldBypassed = FindShieldBypassedYoutubeDomains(
+        var (shieldBypassed, unfixableShield, shieldRuleFixes) = ShieldSync.AnalyzeBypassedDomains(
             settings,
+            YoutubeShieldCheckHosts,
+            TuneCleanup.IsOwnedYoutubeRule,
             rulesPath,
             hostsPath: null,
             baseRulesPath: baseRulesPath,
@@ -197,6 +199,14 @@ public static class VideoNodesRun
             keepPath: string.IsNullOrEmpty(root) ? null : Path.Combine(root, WinwsCommandLine.DefaultKeepListPath));
 
         var customRecipes = FindCustomYoutubeRecipes(rulesPath);
+        var customRecipeFixes = TuneCleanup.FindCustomYoutubeRecipeFixes(rulesPath);
+
+        var presetFakeSwaps = string.IsNullOrWhiteSpace(settings.PresetName)
+            ? []
+            : settings.FakeSwaps
+                .Where(s => string.Equals(s.Preset, settings.PresetName, StringComparison.OrdinalIgnoreCase)
+                            && !string.IsNullOrWhiteSpace(s.Blob))
+                .ToList();
 
         var dohBrowsers = new List<string>();
         try
@@ -219,8 +229,13 @@ public static class VideoNodesRun
             PresetQuicBlob = info.QuicBlob,
             AvailableQuicBlobs = info.AvailableQuicBlobs,
             ShieldBypassedDomains = shieldBypassed,
+            ShieldRuleFixes = shieldRuleFixes,
+            UnfixableShieldDomains = unfixableShield,
             CustomYoutubeRecipes = customRecipes,
+            CustomYoutubeRecipeFixes = customRecipeFixes,
             BrowserDohBrowsers = dohBrowsers,
+            CanWriteHosts = Environment.IsPrivilegedProcess,
+            PresetFakeSwaps = presetFakeSwaps,
         };
     }
 
@@ -284,22 +299,47 @@ public static class VideoNodesRun
     }
 
     /// <summary>Записывает настройку в файл настроек; <c>null</c> — снять, пресет как есть.</summary>
-    public static AppSettings Save(YoutubeTune? tune, string? path = null, string who = "окно", string? appliedPin = null)
+    public static AppSettings Save(
+        YoutubeTune? tune,
+        string? path = null,
+        string who = "окно",
+        string? appliedPin = null,
+        IReadOnlyList<TuneFakeSwapFix>? clearFakeSwaps = null,
+        IReadOnlyList<FakeSwap>? restoreFakeSwaps = null,
+        string? cleanupSummary = null) =>
+        SaveWithRemovedSwaps(tune, path, who, appliedPin, clearFakeSwaps, restoreFakeSwaps, cleanupSummary).Settings;
+
+    /// <summary>Вариант <see cref="Save"/>, возвращающий точный список снятых <see cref="FakeSwap"/> для отката.</summary>
+    public static (AppSettings Settings, IReadOnlyList<FakeSwap> RemovedFakeSwaps) SaveWithRemovedSwaps(
+        YoutubeTune? tune,
+        string? path = null,
+        string who = "окно",
+        string? appliedPin = null,
+        IReadOnlyList<TuneFakeSwapFix>? clearFakeSwaps = null,
+        IReadOnlyList<FakeSwap>? restoreFakeSwaps = null,
+        string? cleanupSummary = null)
     {
         var file = path ?? AppSettings.DefaultPath;
         var before = AppSettings.Load(file);
-        var settings = before with { Youtube = tune };
+        var fakeSwaps = TuneCleanup.RemoveFakeSwaps(before.FakeSwaps, clearFakeSwaps, out var removedSwaps);
+        if (restoreFakeSwaps is { Count: > 0 })
+            fakeSwaps = TuneCleanup.RestoreFakeSwaps(fakeSwaps, restoreFakeSwaps);
+
+        var settings = before with { Youtube = tune, FakeSwaps = fakeSwaps };
         settings.Save(file);
 
         if (path is null)
         {
             var info = InspectPreset(settings);
+            bool swapsChanged = removedSwaps.Count > 0 || !ReferenceEquals(fakeSwaps, before.FakeSwaps);
             bool restart = !string.IsNullOrWhiteSpace(appliedPin)
+                || swapsChanged
+                || !string.IsNullOrWhiteSpace(cleanupSummary)
                 || !YoutubeAddon.SameLine(before.Youtube, tune, info.HasRecipe, info.HasQuicUpgrade);
-            YoutubeTuneLog.Saved(before.Youtube, tune, restart, who, appliedPin);
+            YoutubeTuneLog.Saved(before.Youtube, tune, restart, who, appliedPin, cleanupSummary);
         }
 
-        return settings;
+        return (settings, removedSwaps);
     }
 
     /// <summary>Ставит подобранный пин сервиса (<c>youtube</c>) в hosts и <c>rules.user.yaml</c>.</summary>
@@ -757,9 +797,13 @@ public static class VideoNodesRun
         }
 
         // 4. Если страница www.youtube.com не открылась (закрыта по IP или не пробита рецептами) —
-        //    проверяем готовый пин сервиса «YouTube» из pin-solutions.yaml под живым десинком.
+        //    проверяем готовый пин сервиса «YouTube» из pin-solutions.yaml под живым десинком
+        //    (но не пинаем поверх чужой строки hosts для www.youtube.com, которую сейчас снимем).
         YoutubeServicePinPick? sitePin = null;
-        if (site is { Measured: true, Healthy: false } && sitePick is not { Found: true })
+        bool siteCoveredByRemovableForeign = Environment.IsPrivilegedProcess
+            && site is not null
+            && report.ForeignHosts.Any(f => f.Equals(site.Host, StringComparison.OrdinalIgnoreCase));
+        if (site is { Measured: true, Healthy: false } && sitePick is not { Found: true } && !siteCoveredByRemovableForeign)
         {
             sitePin = await TryYoutubeServicePinAsync(site, progress, cancellationToken).ConfigureAwait(false);
         }

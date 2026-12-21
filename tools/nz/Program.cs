@@ -796,9 +796,18 @@ async Task<int> YoutubeTune(List<string> options)
         return 1;
 
     Console.WriteLine();
-    var summaryText = NetZapret.Zapret.YoutubeAddon.Describe(tune)
-        + (decision.ServicePin is { Found: true } sp ? $"; пин: «{sp.SolutionName}» ({sp.WorkingAddress})" : string.Empty);
-    Console.WriteLine("итог: " + summaryText);
+    var ytSummaryParts = new List<string>();
+    if (decision.RemoveForeignHosts.Count > 0)
+        ytSummaryParts.Add($"убрать чужие hosts ({decision.RemoveForeignHosts.Count})");
+    if (decision.RuleFixes.Count > 0)
+        ytSummaryParts.Add($"исправить правила ({decision.RuleFixes.Count})");
+    if (decision.ClearFakeSwaps.Count > 0)
+        ytSummaryParts.Add($"сбросить подмены секций ({decision.ClearFakeSwaps.Count})");
+    if (tune.Active)
+        ytSummaryParts.Add(NetZapret.Zapret.YoutubeAddon.Describe(tune));
+    if (decision.ServicePin is { Found: true } sp)
+        ytSummaryParts.Add($"пин: «{sp.SolutionName}» ({sp.WorkingAddress})");
+    Console.WriteLine("итог: " + (ytSummaryParts.Count == 0 ? "ничего не меняется" : string.Join("; ", ytSummaryParts)));
 
     if (!options.Contains("apply"))
     {
@@ -808,8 +817,22 @@ async Task<int> YoutubeTune(List<string> options)
 
     var previous = settings.Youtube;
     var info = VideoNodesRun.InspectPreset(settings);
+    var appliedCleanup = TuneCleanupApplied.Empty;
     IReadOnlyList<AppliedServicePin> appliedPins = [];
     bool haveIpV6 = false;
+
+    if (decision.RemoveForeignHosts.Count > 0 || decision.RuleFixes.Count > 0)
+    {
+        var cleanupRes = TuneCleanup.ApplyForeignHostsAndRules(decision.RemoveForeignHosts, decision.RuleFixes);
+        if (!cleanupRes.Ok)
+        {
+            YoutubeTuneLog.Failed("не удалось убрать помехи: " + cleanupRes.Error, "nz");
+            Console.WriteLine("не удалось убрать помехи: " + cleanupRes.Error);
+            return 1;
+        }
+
+        appliedCleanup = cleanupRes.Applied;
+    }
 
     if (decision.ServicePin is { Found: true } pin)
     {
@@ -817,6 +840,8 @@ async Task<int> YoutubeTune(List<string> options)
         var pinRes = VideoNodesRun.ApplyServicePin(pin, haveIpV6);
         if (!pinRes.Ok)
         {
+            if (appliedCleanup.Any)
+                TuneCleanup.RollbackForeignHostsAndRules(appliedCleanup);
             Console.WriteLine("не удалось записать пин сервиса: " + pinRes.Error);
             return 1;
         }
@@ -824,9 +849,19 @@ async Task<int> YoutubeTune(List<string> options)
         appliedPins = pinRes.Applied;
     }
 
-    VideoNodesRun.Save(tune, who: "nz youtube tune apply", appliedPin: appliedPins.FirstOrDefault()?.SolutionId);
+    _ = TuneCleanup.RemoveFakeSwaps(settings.FakeSwaps, decision.ClearFakeSwaps, out var ytExpectedSwaps);
+    var ytCleanupSummary = (appliedCleanup with { RemovedFakeSwaps = ytExpectedSwaps }).Describe();
+    var (_, ytRemovedSwaps) = VideoNodesRun.SaveWithRemovedSwaps(
+        tune,
+        who: "nz youtube tune apply",
+        appliedPin: appliedPins.FirstOrDefault()?.SolutionId,
+        clearFakeSwaps: decision.ClearFakeSwaps,
+        cleanupSummary: ytCleanupSummary);
+    appliedCleanup = appliedCleanup with { RemovedFakeSwaps = ytRemovedSwaps };
 
-    if (appliedPins.Count == 0 && NetZapret.Zapret.YoutubeAddon.SameLine(previous, tune, info.HasRecipe, info.HasQuicUpgrade))
+    if (appliedPins.Count == 0
+        && !appliedCleanup.Any
+        && NetZapret.Zapret.YoutubeAddon.SameLine(previous, tune, info.HasRecipe, info.HasQuicUpgrade))
     {
         Console.WriteLine("записано; в работе десинка ничего не меняется — движки не перезапускаю");
         return 0;
@@ -863,7 +898,25 @@ async Task<int> YoutubeTune(List<string> options)
     if (appliedPins.Count > 0)
         VideoNodesRun.RollbackServicePin(appliedPins, haveIpV6);
 
-    VideoNodesRun.Save(previous, who: "nz, откат после перезамера");
+    if (appliedCleanup.Any)
+    {
+        var cleanErr = TuneCleanup.RollbackForeignHostsAndRules(appliedCleanup);
+        if (cleanErr is not null)
+            Console.WriteLine("предупреждение: часть помех не вернулась — " + cleanErr);
+    }
+
+    VideoNodesRun.Save(
+        previous,
+        who: "nz, откат после перезамера",
+        restoreFakeSwaps: appliedCleanup.RemovedFakeSwaps);
+    if (appliedPins.Count > 0 || appliedCleanup.Any)
+    {
+        YoutubeTuneLog.RolledBack(
+            previous,
+            "nz, откат после перезамера",
+            appliedPins.FirstOrDefault()?.SolutionId,
+            appliedCleanup.Any ? appliedCleanup.Describe() : null);
+    }
     Console.WriteLine("стало хуже — возвращаю прежнее и перезапускаю движки…");
     await Engines(EngineVerb.Restart, []);
     return 1;
@@ -931,6 +984,12 @@ async Task<int> DiscordTuneCmd(List<string> options)
 
     Console.WriteLine();
     var summaryParts = new List<string>();
+    if (decision.RemoveForeignHosts.Count > 0)
+        summaryParts.Add($"убрать чужие hosts ({decision.RemoveForeignHosts.Count})");
+    if (decision.RuleFixes.Count > 0)
+        summaryParts.Add($"исправить правила ({decision.RuleFixes.Count})");
+    if (decision.ClearFakeSwaps.Count > 0)
+        summaryParts.Add($"сбросить подмены секций ({decision.ClearFakeSwaps.Count})");
     if (tune.Active)
         summaryParts.Add(NetZapret.Zapret.DiscordAddon.Describe(tune));
     if (decision.SuggestCapturePreset)
@@ -951,6 +1010,20 @@ async Task<int> DiscordTuneCmd(List<string> options)
     var previousCapture = settings.Capture;
     CaptureWidth? newCapture = decision.SuggestCapturePreset ? CaptureWidth.Preset : null;
 
+    var appliedCleanup = TuneCleanupApplied.Empty;
+    if (decision.RemoveForeignHosts.Count > 0 || decision.RuleFixes.Count > 0)
+    {
+        var cleanupRes = TuneCleanup.ApplyForeignHostsAndRules(decision.RemoveForeignHosts, decision.RuleFixes);
+        if (!cleanupRes.Ok)
+        {
+            DiscordTuneLog.Failed("не удалось убрать помехи: " + cleanupRes.Error, "nz");
+            Console.WriteLine("не удалось убрать помехи: " + cleanupRes.Error);
+            return 1;
+        }
+
+        appliedCleanup = cleanupRes.Applied;
+    }
+
     IReadOnlyList<AppliedServicePin> appliedPins = [];
     bool haveIpV6 = false;
     if (decision.ServicePins.Count > 0)
@@ -959,6 +1032,8 @@ async Task<int> DiscordTuneCmd(List<string> options)
         var pinResult = DiscordTuneRun.ApplyServicePins(decision.ServicePins, haveIpV6);
         if (!pinResult.Ok)
         {
+            if (appliedCleanup.Any)
+                TuneCleanup.RollbackForeignHostsAndRules(appliedCleanup);
             DiscordTuneLog.Failed("пины сервиса не записались: " + pinResult.Error, "nz");
             Console.WriteLine("не удалось записать пин сервиса: " + pinResult.Error);
             return 1;
@@ -968,16 +1043,22 @@ async Task<int> DiscordTuneCmd(List<string> options)
     }
 
     var (hasQuic, hasVoiceIp, _, _) = DiscordTuneRun.InspectPreset(settings);
-    DiscordTuneRun.Save(
+    _ = TuneCleanup.RemoveFakeSwaps(settings.FakeSwaps, decision.ClearFakeSwaps, out var dsExpectedSwaps);
+    var dsCleanupSummary = (appliedCleanup with { RemovedFakeSwaps = dsExpectedSwaps }).Describe();
+    var (_, dsRemovedSwaps) = DiscordTuneRun.SaveWithRemovedSwaps(
         tune,
         newCapture,
         decision.NewVoiceSubnets,
         who: "nz discord tune apply",
-        appliedServicePins: appliedPins.Select(p => p.SolutionId).ToList());
+        appliedServicePins: appliedPins.Select(p => p.SolutionId).ToList(),
+        clearFakeSwaps: decision.ClearFakeSwaps,
+        cleanupSummary: dsCleanupSummary);
+    appliedCleanup = appliedCleanup with { RemovedFakeSwaps = dsRemovedSwaps };
 
     if (newCapture is null
         && decision.NewVoiceSubnets.Count == 0
         && appliedPins.Count == 0
+        && !appliedCleanup.Any
         && NetZapret.Zapret.DiscordAddon.SameLine(previous, tune, hasQuic, hasVoiceIp))
     {
         Console.WriteLine("записано; в работе десинка ничего не меняется — движки не перезапускаю");
@@ -1017,9 +1098,26 @@ async Task<int> DiscordTuneCmd(List<string> options)
             Console.WriteLine("предупреждение: часть пинов сервиса не снялась — " + pinErr);
     }
 
-    DiscordTuneRun.Save(previous, newCapture is not null ? previousCapture : null, who: "nz, откат после перезамера");
-    if (appliedPins.Count > 0)
-        DiscordTuneLog.RolledBack(previous, "nz, откат после перезамера", appliedPins.Select(p => p.SolutionId).ToList());
+    if (appliedCleanup.Any)
+    {
+        var cleanErr = TuneCleanup.RollbackForeignHostsAndRules(appliedCleanup);
+        if (cleanErr is not null)
+            Console.WriteLine("предупреждение: часть помех не вернулась — " + cleanErr);
+    }
+
+    DiscordTuneRun.Save(
+        previous,
+        newCapture is not null ? previousCapture : null,
+        who: "nz, откат после перезамера",
+        restoreFakeSwaps: appliedCleanup.RemovedFakeSwaps);
+    if (appliedPins.Count > 0 || appliedCleanup.Any)
+    {
+        DiscordTuneLog.RolledBack(
+            previous,
+            "nz, откат после перезамера",
+            appliedPins.Select(p => p.SolutionId).ToList(),
+            appliedCleanup.Any ? appliedCleanup.Describe() : null);
+    }
     Console.WriteLine("стало хуже — возвращаю прежнее и перезапускаю движки…");
     await Engines(EngineVerb.Restart, []);
     return 1;

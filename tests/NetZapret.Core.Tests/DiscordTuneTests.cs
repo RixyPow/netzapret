@@ -246,12 +246,17 @@ public sealed class DiscordTuneTests
     }
 
     [Fact]
-    public void ForeignHostsAreReportedAsWarning()
+    public void ForeignHostsAreAutoRemovedWhenPrivilegedAndWarnWithoutAdmin()
     {
         var report = HealthyReport(foreignHosts: ["discord.com", "cdn.discordapp.com"]);
-        var decision = DiscordTuner.Decide(report, DiscordSymptoms.None, context: V14Context());
 
-        Assert.Contains(decision.Choices, c => c.What == "Файл hosts" && c.Tone == DiscordChoiceTone.Warn);
+        var autoFix = DiscordTuner.Decide(report, DiscordSymptoms.None, context: V14Context());
+        Assert.Equal(["discord.com", "cdn.discordapp.com"], autoFix.RemoveForeignHosts);
+        Assert.Contains(autoFix.Choices, c => c.What == "Файл hosts" && c.On && c.Tone == DiscordChoiceTone.Accent);
+
+        var noAdmin = DiscordTuner.Decide(report, DiscordSymptoms.None, context: V14Context() with { CanWriteHosts = false });
+        Assert.Empty(noAdmin.RemoveForeignHosts);
+        Assert.Contains(noAdmin.Choices, c => c.What == "Файл hosts" && !c.On && c.Tone == DiscordChoiceTone.Warn);
     }
 
     [Fact]
@@ -801,7 +806,7 @@ public sealed class DiscordTuneTests
     }
 
     [Fact]
-    public void IpFallbackUserOffWarnsOnCloseErrorsEvenWhenTlsPasses()
+    public void IpFallbackUserOffAutoEnablesOnCloseErrorsEvenWhenTlsPasses()
     {
         var report = HealthyReport() with
         {
@@ -820,9 +825,12 @@ public sealed class DiscordTuneTests
             DiscordSymptoms.None,
             context: new DiscordTunerContext { IpFallbackUserOff = true });
 
-        var warn = Assert.Single(decision.Choices, c => c.What == "Запасной путь по адресам");
-        Assert.Equal(DiscordChoiceTone.Warn, warn.Tone);
-        Assert.Contains("1006/4801", warn.Why);
+        var choice = Assert.Single(decision.Choices, c => c.What == "Запасной путь по адресам");
+        Assert.True(choice.On);
+        Assert.Equal(DiscordChoiceTone.Accent, choice.Tone);
+        Assert.Contains("1006/4801", choice.Why);
+        var fix = Assert.Single(decision.RuleFixes, f => f.Kind == TuneRuleFixKind.EnableIpFallback);
+        Assert.Equal("config/lists/ipset-discord.txt", fix.Value);
     }
 
     [Fact]
@@ -1302,7 +1310,7 @@ public sealed class DiscordTuneTests
     }
 
     [Fact]
-    public void WarnsWhenVoiceMediaHasManualRecipeAndVoiceHasCloseErrors()
+    public void AutoClearsManualVoiceRecipeWhenVoiceHasCloseErrors()
     {
         // Отчёт NZ-7CC682 (20.12.2026): ручной рецепт «medium» на discord-media.txt встаёт выше
         // голосовой секции пресета и может рвать звонки/демки с кодом 1006.
@@ -1319,10 +1327,13 @@ public sealed class DiscordTuneTests
 
         var decision = DiscordTuner.Decide(report, DiscordSymptoms.None, context: ctx);
 
-        var warn = Assert.Single(decision.Choices, c => c.What.Contains("Рецепт «Голоса»", StringComparison.Ordinal));
-        Assert.Equal(DiscordChoiceTone.Warn, warn.Tone);
-        Assert.Contains("medium", warn.Verdict);
-        Assert.Contains("Как в пресете", warn.Why);
+        var choice = Assert.Single(decision.Choices, c => c.What.Contains("Рецепт «Голоса»", StringComparison.Ordinal));
+        Assert.True(choice.On);
+        Assert.Equal(DiscordChoiceTone.Accent, choice.Tone);
+        Assert.Contains("medium", choice.Verdict);
+        Assert.Contains("Как в пресете", choice.Why);
+        var fix = Assert.Single(decision.RuleFixes, f => f.Kind == TuneRuleFixKind.ClearManualRecipe);
+        Assert.Equal("config/lists/discord-media.txt", fix.Value);
     }
 
     [Fact]
@@ -1334,19 +1345,26 @@ public sealed class DiscordTuneTests
         var decision = DiscordTuner.Decide(report, DiscordSymptoms.None, context: ctx);
 
         Assert.DoesNotContain(decision.Choices, c => c.What.Contains("Рецепт «Голоса»", StringComparison.Ordinal));
+        Assert.Empty(decision.RuleFixes);
     }
 
     [Fact]
-    public void WarnsWhenForeignHostsBreaksVpnRoutedDiscordDomain()
+    public void ForeignHostsBreakingVpnRoutedDiscordDomainAutoCleansWhenAdminAndWarnsWithoutAdmin()
     {
         // Отчёт NZ-7CC682 (20.12.2026): discord.com стоит «через VPN», но чужая строка в hosts
         // отдаёт прямой IP вместо FakeIP, а щит NetZapret одновременно выключает для него десинк.
         var report = HealthyReport(foreignHosts: ["discord.com", "gateway.discord.gg"]);
         var ctx = V14Context() with { VpnRoutedDomains = ["discord.com"] };
 
-        var decision = DiscordTuner.Decide(report, DiscordSymptoms.None, context: ctx);
+        var autoClean = DiscordTuner.Decide(report, DiscordSymptoms.None, context: ctx);
+        var fixChoice = Assert.Single(autoClean.Choices, c => c.What.Contains("VPN для Discord и hosts", StringComparison.Ordinal));
+        Assert.True(fixChoice.On);
+        Assert.Equal(DiscordChoiceTone.Accent, fixChoice.Tone);
+        Assert.Contains("discord.com", fixChoice.Why);
+        Assert.Contains("discord.com", autoClean.RemoveForeignHosts);
 
-        var warn = Assert.Single(decision.Choices, c => c.What.Contains("VPN для Discord и hosts", StringComparison.Ordinal));
+        var noAdmin = DiscordTuner.Decide(report, DiscordSymptoms.None, context: ctx with { CanWriteHosts = false });
+        var warn = Assert.Single(noAdmin.Choices, c => c.What.Contains("VPN для Discord и hosts", StringComparison.Ordinal));
         Assert.Equal(DiscordChoiceTone.Warn, warn.Tone);
         Assert.Equal("hosts ломает VPN", warn.Verdict);
         Assert.Contains("discord.com", warn.Why);
@@ -1422,6 +1440,247 @@ public sealed class DiscordTuneTests
 
         // Если сервер проигнорировал Range и шлёт весь 890 КБ файл — достаточно прочитать 36 КБ.
         Assert.True(DiscordNodes.IsHttpResponseComplete(200, 889_983, chunked: false, bodyBytes: enough, emptyTail, 0, enough));
+    }
+
+    [Fact]
+    public void TuneCleanup_applies_and_rolls_back_hosts_rules_and_swaps_while_keeping_vpn_and_other_services()
+    {
+        var repo = Repository();
+        if (repo is null)
+            return;
+
+        var dir = Path.Combine(Path.GetTempPath(), "nz-dt-cleanup-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(Path.Combine(dir, "config"));
+        try
+        {
+            var hostsPath = Path.Combine(dir, "hosts");
+            var rulesPath = Path.Combine(dir, "config", "rules.user.yaml");
+            var settingsPath = Path.Combine(dir, "config", "netzapret.json");
+            var baseRulesPath = Path.Combine(repo, "config", "rules.yaml");
+
+            File.WriteAllText(hostsPath, """
+                # >>> netzapret begin >>>
+                # Записи ведёт NetZapret
+                104.18.40.165 chatgpt.com
+                # <<< netzapret end <<<
+                127.0.0.1 localhost
+                162.159.138.232 discord.com # flowseal
+                162.159.137.232 updates.discord.com
+                5.6.7.8 keep.example
+                """);
+
+            // Комбинация реальных поломок (NZ-3929CF + NZ-7CC682 + NZ-C10CEF) + рабочий VPN-маршрут.
+            var userRules = UserRulesFile.Load(rulesPath);
+            userRules.SetOff(MatchKind.IpSet, "config/lists/ipset-discord.txt");
+            userRules.Set(MatchKind.HostList, "config/lists/discord-media.txt", RoutingMode.Desync, recipe: "medium");
+            userRules.Set(MatchKind.HostList, "config/lists/discord-api.txt", RoutingMode.Proxy);
+            userRules.SetSpecial(
+                MatchKind.Domain,
+                "*.discord.com",
+                RouteSpecial.RelayPin,
+                pin: "автоподбор",
+                hosts: new Dictionary<string, IReadOnlyList<string>>(StringComparer.OrdinalIgnoreCase)
+                {
+                    ["updates.discord.com"] = ["162.159.128.233"],
+                });
+            userRules.Save();
+
+            var initialSettings = new AppSettings
+            {
+                Mode = OperatingMode.Selective,
+                DesyncEnabled = true,
+                TunnelEnabled = true,
+                WarpEnabled = true,
+                RulesPath = baseRulesPath,
+                PresetName = "Universal V14 Lite",
+                FakeSwaps =
+                [
+                    new FakeSwap("Universal V14 Lite", "discord.media (voice RTC)", 0, "fake_default_tls"),
+                    new FakeSwap("Universal V14 Lite", "Steam", 0, "fake_default_tls"),
+                ],
+            };
+            initialSettings.Save(settingsPath);
+
+            var (_, unfixable, shieldFixes) = ShieldSync.AnalyzeBypassedDomains(
+                initialSettings,
+                [("updates.discord.com", "updates.discord.com"), ("discord.com", "discord.com")],
+                TuneCleanup.IsOwnedDiscordRule,
+                rulesPath: rulesPath,
+                hostsPath: hostsPath,
+                baseRulesPath: baseRulesPath);
+
+            Assert.Empty(unfixable);
+            var shieldFix = Assert.Single(shieldFixes);
+            Assert.Equal("*.discord.com", shieldFix.Value);
+
+            var report = HealthyReport(
+                foreignHosts: ["discord.com", "updates.discord.com"],
+                overrides: [Target(DiscordPartKind.VoiceControl2083, healthy: false, tcpOk: true)]) with
+            {
+                ForeignHostsFromFlowseal = true,
+            };
+
+            var ctx = V14Context(ipFallbackOff: true) with
+            {
+                CanWriteHosts = true,
+                ShieldRuleFixes = shieldFixes,
+                VoiceControlManualRecipe = "medium",
+                PresetFakeSwaps = initialSettings.FakeSwaps,
+            };
+
+            var decision = DiscordTuner.Decide(report, DiscordSymptoms.VoiceConnect, context: ctx);
+            Assert.True(decision.HasCleanupFixes);
+            Assert.Equal(["discord.com", "updates.discord.com"], decision.RemoveForeignHosts);
+            Assert.Contains(decision.RuleFixes, f => f.Kind == TuneRuleFixKind.RemoveShieldRule && f.Value == "*.discord.com");
+            Assert.Contains(decision.RuleFixes, f => f.Kind == TuneRuleFixKind.EnableIpFallback && f.Value == "config/lists/ipset-discord.txt");
+            Assert.Contains(decision.RuleFixes, f => f.Kind == TuneRuleFixKind.ClearManualRecipe && f.Value == "config/lists/discord-media.txt");
+            // Снимается только подмена Discord, подмена Steam не трогается.
+            var swapFix = Assert.Single(decision.ClearFakeSwaps);
+            Assert.Equal("discord.media (voice RTC)", swapFix.Section);
+
+            // Применяем.
+            var applyRes = TuneCleanup.ApplyForeignHostsAndRules(decision.RemoveForeignHosts, decision.RuleFixes, rulesPath, hostsPath);
+            Assert.True(applyRes.Ok, applyRes.Error);
+            Assert.Equal(2, applyRes.Applied.RemovedForeignHosts.Count);
+            Assert.Equal(3, applyRes.Applied.AppliedRuleFixes.Count);
+
+            var (savedSettings, removedSwaps) = DiscordTuneRun.SaveWithRemovedSwaps(
+                decision.Tune,
+                path: settingsPath,
+                clearFakeSwaps: decision.ClearFakeSwaps);
+            Assert.Single(removedSwaps);
+            Assert.Single(savedSettings.FakeSwaps, s => s.Section == "Steam");
+            Assert.DoesNotContain(savedSettings.FakeSwaps, s => s.Section == "discord.media (voice RTC)");
+
+            var hostsAfterApply = File.ReadAllText(hostsPath);
+            Assert.DoesNotContain("162.159.138.232 discord.com", hostsAfterApply);
+            Assert.DoesNotContain("162.159.137.232 updates.discord.com", hostsAfterApply);
+            Assert.Contains("104.18.40.165 chatgpt.com", hostsAfterApply);
+            Assert.Contains("5.6.7.8 keep.example", hostsAfterApply);
+
+            var rulesAfterApply = RulesShare.Read(rulesPath);
+            Assert.DoesNotContain(rulesAfterApply, r => r.Matches("config/lists/ipset-discord.txt"));
+            Assert.DoesNotContain(rulesAfterApply, r => r.Matches("*.discord.com"));
+            Assert.DoesNotContain(rulesAfterApply, r => r.Matches("config/lists/discord-media.txt") && !string.IsNullOrWhiteSpace(r.Recipe));
+            // Маршрут VPN пользователя остался нетронутым!
+            Assert.Contains(rulesAfterApply, r => r.Matches("config/lists/discord-api.txt") && r.Mode == RoutingMode.Proxy);
+
+            // Откатываем всё.
+            var fullApplied = applyRes.Applied with { RemovedFakeSwaps = removedSwaps };
+            var rollbackErr = TuneCleanup.RollbackForeignHostsAndRules(fullApplied, rulesPath, hostsPath);
+            Assert.Null(rollbackErr);
+            var restoredSettings = DiscordTuneRun.Save(null, path: settingsPath, restoreFakeSwaps: fullApplied.RemovedFakeSwaps);
+
+            Assert.Equal(2, restoredSettings.FakeSwaps.Count);
+            Assert.Contains(restoredSettings.FakeSwaps, s => s.Section == "discord.media (voice RTC)" && s.Blob == "fake_default_tls");
+
+            var hostsAfterRollback = File.ReadAllText(hostsPath);
+            Assert.Contains("162.159.138.232 discord.com # flowseal", hostsAfterRollback);
+            Assert.Contains("162.159.137.232 updates.discord.com", hostsAfterRollback);
+
+            var rulesAfterRollback = RulesShare.Read(rulesPath);
+            Assert.Contains(rulesAfterRollback, r => r.Matches("config/lists/ipset-discord.txt") && r.Off);
+            Assert.Contains(rulesAfterRollback, r => r.Matches("*.discord.com") && r.Special == RouteSpecial.RelayPin);
+            Assert.Contains(rulesAfterRollback, r => r.Matches("config/lists/discord-media.txt") && r.Recipe == "medium");
+        }
+        finally
+        {
+            if (Directory.Exists(dir))
+                Directory.Delete(dir, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void SlowOrFlakyCloudflareIpFallbackEvaluatesAndExcludesCleanly()
+    {
+        // Сценарий NZ-B6C02A (600+ мс с IP fallback) и частичных обрывов 1/2.
+        var slowUpdates = Target(DiscordPartKind.Updates) with { BestTlsMs = 620 };
+        var slowMain = Target(DiscordPartKind.Main) with { BestTlsMs = 580 };
+        var fastGateway = Target(DiscordPartKind.Gateway) with { BestTlsMs = 90 };
+        var report = HealthyReport(overrides: [slowUpdates, slowMain, fastGateway]);
+
+        var selected = DiscordTuneRun.SelectSlowOrFlakyCloudflareTargets(report, DiscordSymptoms.None);
+        Assert.Equal(2, selected.Count);
+        Assert.Contains(selected, t => t.Kind == DiscordPartKind.Updates);
+        Assert.Contains(selected, t => t.Kind == DiscordPartKind.Main);
+
+        // Ускорение 600 → 95 мс без сбоев: снимаем IP fallback с 162.159.128.0/17.
+        var fastEval = DiscordTuneRun.EvaluateIpFallbackSlowdown(
+        [
+            new("Обновления", 2, 2, 620, 2, 2, 95, true),
+            new("Сайт и API", 2, 2, 580, 2, 2, 95, true),
+        ]);
+        Assert.True(fastEval.Slowed);
+        Assert.False(fastEval.HadFlaky);
+        Assert.Equal(600, fastEval.BeforeAvgMs);
+        Assert.Equal(95, fastEval.AfterAvgMs);
+
+        // Незначительная разница 500 → 440 мс: НЕ снимаем.
+        var minorEval = DiscordTuneRun.EvaluateIpFallbackSlowdown(
+        [
+            new("Обновления", 2, 2, 500, 2, 2, 440, true),
+        ]);
+        Assert.False(minorEval.Slowed);
+
+        // Частичный обрыв 1/2 → 2/2: снимаем.
+        var flakyEval = DiscordTuneRun.EvaluateIpFallbackSlowdown(
+        [
+            new("Обновления", 2, 1, 200, 2, 2, 180, true),
+        ]);
+        Assert.True(flakyEval.Slowed);
+        Assert.True(flakyEval.HadFlaky);
+
+        // Любой сбой без IP fallback отменяет снятие.
+        var brokenEval = DiscordTuneRun.EvaluateIpFallbackSlowdown(
+        [
+            new("Обновления", 2, 2, 620, 2, 1, 95, true),
+        ]);
+        Assert.False(brokenEval.Slowed);
+
+        // Решение DiscordTuner включает ExcludeDiscordCloudflare с числами замера.
+        var decision = DiscordTuner.Decide(
+            report,
+            DiscordSymptoms.StartupOrUpdates,
+            new DiscordTrialResults
+            {
+                IpFallbackSlowedTls = true,
+                IpFallbackBeforeMs = 600,
+                IpFallbackAfterMs = 95,
+                IpFallbackOpenedLabels = ["Обновления", "Сайт и API"],
+            },
+            V14Context());
+        Assert.Equal(DiscordIpFallbackMode.ExcludeDiscordCloudflare, decision.Tune!.IpFallback);
+        Assert.Contains(decision.Choices, c => c.What.Contains("IP fallback") && c.Why.Contains("600") && c.Why.Contains("95"));
+
+        // Если ранее снятый IP fallback снова нужен голосу — возвращаем Keep.
+        var restored = DiscordTuner.Decide(
+            HealthyReport(overrides: [Target(DiscordPartKind.VoiceControl2083, healthy: false, tcpOk: true)]),
+            DiscordSymptoms.VoiceConnect,
+            new DiscordTrialResults { IpFallbackRestoredVoice = true },
+            V14Context(current: new DiscordTune { IpFallback = DiscordIpFallbackMode.ExcludeDiscordCloudflare }));
+        Assert.Equal(DiscordIpFallbackMode.Keep, restored.Tune!.IpFallback);
+        Assert.False(restored.NothingLeft);
+        Assert.Contains(restored.Choices, c => c.What.Contains("IP fallback") && c.Verdict.Contains("вернуть"));
+    }
+
+    [Fact]
+    public void BrokenTargetsCoveredByRemovableForeignHostsDeferVpnAndServicePin()
+    {
+        var blockedUpdates = Target(DiscordPartKind.Updates, healthy: false, tcpOk: false, asideTcpOk: false);
+        var report = HealthyReport(foreignHosts: ["updates.discord.com"], overrides: [blockedUpdates]);
+
+        var pinCandidates = DiscordTuneRun.SelectServicePinCandidates(
+            report,
+            DiscordSymptoms.StartupOrUpdates,
+            new DiscordTrialResults(),
+            [],
+            removingForeignHosts: ["updates.discord.com"]);
+        Assert.Empty(pinCandidates);
+
+        var decision = DiscordTuner.Decide(report, DiscordSymptoms.StartupOrUpdates, context: V14Context());
+        Assert.False(decision.NothingLeft);
+        Assert.Contains("updates.discord.com", decision.RemoveForeignHosts);
+        Assert.Contains(decision.Choices, c => c.What == "Обновления" && c.Verdict.Contains("очистки hosts"));
     }
 
     private static int IndexOf(ZapretPreset preset, string name) =>

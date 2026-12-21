@@ -39,6 +39,15 @@ public static class DiscordTuneLog
 
             if (decision.ServicePins.Count > 0)
                 lines.Add("  пины сервиса: " + string.Join(", ", decision.ServicePins.Select(p => $"{p.SolutionId} ({p.WorkingAddress})")));
+
+            if (decision.RemoveForeignHosts.Count > 0)
+                lines.Add($"  снять чужие hosts ({decision.RemoveForeignHosts.Count}): " + string.Join(", ", decision.RemoveForeignHosts.Take(8)));
+
+            if (decision.RuleFixes.Count > 0)
+                lines.Add("  правки правил: " + string.Join("; ", decision.RuleFixes.Select(f => $"{f.Kind}:{f.Label}")));
+
+            if (decision.ClearFakeSwaps.Count > 0)
+                lines.Add("  сброс подмен секций: " + string.Join(", ", decision.ClearFakeSwaps.Select(s => $"{s.Section} ({s.Blob})")));
         }
 
         Write(lines);
@@ -50,10 +59,12 @@ public static class DiscordTuneLog
         DiscordTune? tune,
         bool restart,
         string who,
-        IReadOnlyList<string>? servicePins = null) => Write(
+        IReadOnlyList<string>? servicePins = null,
+        string? cleanupSummary = null) => Write(
     [
         $"ЗАПИСАНО ({who}): было — {Describe(previous)}; стало — {Describe(tune)}"
             + (servicePins is { Count: > 0 } ? $"; пины сервиса: {string.Join(", ", servicePins)}" : string.Empty)
+            + (!string.IsNullOrWhiteSpace(cleanupSummary) ? $"; чистка: {cleanupSummary}" : string.Empty)
             + (restart ? "; движки перезапускаются" : "; строка winws2 та же — без перезапуска"),
     ]);
 
@@ -66,9 +77,14 @@ public static class DiscordTuneLog
     }
 
     /// <summary>Откат или снятие кнопкой.</summary>
-    public static void RolledBack(DiscordTune? to, string who, IReadOnlyList<string>? removedPins = null) =>
+    public static void RolledBack(
+        DiscordTune? to,
+        string who,
+        IReadOnlyList<string>? removedPins = null,
+        string? cleanupRollback = null) =>
         Write([$"ОТКАТ ({who}): теперь — {Describe(to)}"
-            + (removedPins is { Count: > 0 } ? $"; сняты пины: {string.Join(", ", removedPins)}" : string.Empty)]);
+            + (removedPins is { Count: > 0 } ? $"; сняты пины: {string.Join(", ", removedPins)}" : string.Empty)
+            + (!string.IsNullOrWhiteSpace(cleanupRollback) ? $"; возвращено: {cleanupRollback}" : string.Empty)]);
 
     /// <summary>Что-то пошло не так.</summary>
     public static void Failed(string what, string who) => Write([$"СБОЙ ({who}): {what}"]);

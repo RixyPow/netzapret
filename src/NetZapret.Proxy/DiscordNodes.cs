@@ -766,7 +766,7 @@ public static class DiscordNodes
             .Distinct(StringComparer.OrdinalIgnoreCase)
             .ToList();
 
-    internal static bool IsDiscordHost(string host)
+    public static bool IsDiscordHost(string host)
     {
         var clean = host.Trim().TrimEnd('.');
         if (clean.Length == 0)

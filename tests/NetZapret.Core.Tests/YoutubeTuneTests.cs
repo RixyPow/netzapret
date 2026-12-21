@@ -437,17 +437,19 @@ public sealed class YoutubeTuneTests
     }
 
     [Fact]
-    public void ForeignHostsShieldAndCustomRecipesWarnAndGuardQuicDrop()
+    public void ForeignHostsShieldAndCustomRecipesAutoFixWhenAllowedAndWarnWithoutAdmin()
     {
         var nodes = Enumerable.Range(0, 6).Select(i => Node(40, 2, 0, NodeFilter.GoogleOnly)).ToArray();
         var report = Report(nodes) with { ForeignHosts = ["www.youtube.com", "rr1---sn.googlevideo.com"] };
 
-        var decision = YoutubeTuner.Decide(
+        // Без прав администратора и без структурированных правок — предупреждения и защита от ложного DropQuic.
+        var warnOnly = YoutubeTuner.Decide(
             report,
             YoutubeSymptoms.RareOrSlow,
             trials: null,
             new YoutubeTunerContext
             {
+                CanWriteHosts = false,
                 RecipeOn = true,
                 PresetHasRecipe = true,
                 PresetHasQuicUpgrade = true,
@@ -456,13 +458,46 @@ public sealed class YoutubeTuneTests
                 BrowserDohBrowsers = ["Chrome (Cloudflare)"],
             });
 
-        Assert.NotNull(decision.Tune);
-        Assert.False(decision.Tune!.DropQuic);
-        Assert.Contains(decision.Choices, c => c.What == "Чужие строки hosts" && c.EffectiveTone == YoutubeChoiceTone.Warn);
-        Assert.Contains(decision.Choices, c => c.What == "Щит десинка" && c.EffectiveTone == YoutubeChoiceTone.Warn);
-        Assert.Contains(decision.Choices, c => c.What == "Свой рецепт в «Маршрутах»" && c.EffectiveTone == YoutubeChoiceTone.Warn);
-        Assert.Contains(decision.Choices, c => c.What == "DNS в браузере (DoH)" && c.EffectiveTone == YoutubeChoiceTone.Warn);
-        Assert.Contains(decision.Choices, c => c.Verdict.Contains("hosts/щит", StringComparison.Ordinal));
+        Assert.NotNull(warnOnly.Tune);
+        Assert.False(warnOnly.Tune!.DropQuic);
+        Assert.Empty(warnOnly.RemoveForeignHosts);
+        Assert.Contains(warnOnly.Choices, c => c.What == "Чужие строки hosts" && c.EffectiveTone == YoutubeChoiceTone.Warn);
+        Assert.Contains(warnOnly.Choices, c => c.What == "Щит десинка" && c.EffectiveTone == YoutubeChoiceTone.Warn);
+        Assert.Contains(warnOnly.Choices, c => c.What == "Свой рецепт в «Маршрутах»" && c.EffectiveTone == YoutubeChoiceTone.Warn);
+        Assert.Contains(warnOnly.Choices, c => c.What == "DNS в браузере (DoH)" && c.EffectiveTone == YoutubeChoiceTone.Warn);
+        Assert.Contains(warnOnly.Choices, c => c.Verdict.Contains("hosts/щит", StringComparison.Ordinal));
+
+        // С правами администратора и конкретными правками — автонастройка чистит hosts, щит, ручной рецепт и подмену QUIC.
+        var autoFix = YoutubeTuner.Decide(
+            report,
+            YoutubeSymptoms.RareOrSlow,
+            trials: null,
+            new YoutubeTunerContext
+            {
+                CanWriteHosts = true,
+                RecipeOn = true,
+                PresetHasRecipe = true,
+                PresetHasQuicUpgrade = true,
+                ShieldBypassedDomains = ["www.youtube.com ← правило «youtube.com» (напрямую)"],
+                ShieldRuleFixes = [new TuneRuleFix(TuneRuleFixKind.RemoveShieldRule, Core.Rules.MatchKind.Domain, "www.youtube.com", "www.youtube.com", "правило «напрямую»")],
+                CustomYoutubeRecipeFixes = [new TuneRuleFix(TuneRuleFixKind.ClearManualRecipe, Core.Rules.MatchKind.HostList, "config/lists/googlevideo.txt", "YouTube — видео", "перекрывает nz_first2")],
+                PresetFakeSwaps =
+                [
+                    new FakeSwap("Universal V14", "youtube.com (QUIC по имени)", 0, "fake_default_quic"),
+                    new FakeSwap("Universal V14", "Steam", 0, "fake_default_tls"),
+                ],
+            });
+
+        Assert.True(autoFix.HasCleanupFixes);
+        Assert.False(autoFix.Tune!.DropQuic);
+        Assert.Equal(["www.youtube.com", "rr1---sn.googlevideo.com"], autoFix.RemoveForeignHosts);
+        Assert.Equal(2, autoFix.RuleFixes.Count);
+        var swap = Assert.Single(autoFix.ClearFakeSwaps);
+        Assert.Equal("youtube.com (QUIC по имени)", swap.Section);
+        Assert.Contains(autoFix.Choices, c => c.What == "Чужие строки hosts" && c.On && c.EffectiveTone == YoutubeChoiceTone.Accent);
+        Assert.Contains(autoFix.Choices, c => c.What == "Щит десинка" && c.On && c.EffectiveTone == YoutubeChoiceTone.Accent);
+        Assert.Contains(autoFix.Choices, c => c.What == "Свой рецепт в «Маршрутах»" && c.On && c.EffectiveTone == YoutubeChoiceTone.Accent);
+        Assert.Contains(autoFix.Choices, c => c.What == "Подделки секций" && c.On && c.EffectiveTone == YoutubeChoiceTone.Accent);
     }
 
     [Fact]
@@ -824,5 +859,68 @@ public sealed class YoutubeTuneTests
         Assert.Equal("TLS таймаут", DiscordNodes.PickTcpTlsFailureDetail("TLS таймаут", "TCP таймаут", tcpOk: 1));
         Assert.Equal("TLS: ответа нет", DiscordNodes.PickTcpTlsFailureDetail("ответа нет", "TCP таймаут", tcpOk: 1));
         Assert.Equal("TCP таймаут", DiscordNodes.PickTcpTlsFailureDetail(null, "TCP таймаут", tcpOk: 0));
+    }
+
+    [Fact]
+    public void YoutubeTuneCleanup_applies_and_rolls_back_hosts_rules_and_swaps()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), $"nz-yt-clean-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(dir);
+        try
+        {
+            var hostsPath = Path.Combine(dir, "hosts");
+            var rulesPath = Path.Combine(dir, "rules.user.yaml");
+            var settingsPath = Path.Combine(dir, "netzapret.json");
+
+            File.WriteAllText(hostsPath, "127.0.0.1 localhost\r\n142.250.74.78 www.youtube.com\r\n");
+
+            var rules = Core.Rules.UserRulesFile.Load(rulesPath);
+            rules.Set(Core.Rules.MatchKind.Domain, "www.youtube.com", Core.Rules.RoutingMode.Direct);
+            rules.Set(Core.Rules.MatchKind.HostList, "config/lists/googlevideo.txt", Core.Rules.RoutingMode.Desync, recipe: "multidisorder");
+            rules.Set(Core.Rules.MatchKind.HostList, "config/lists/i-ytimg.txt", Core.Rules.RoutingMode.Proxy);
+            rules.Save();
+
+            var settings = new AppSettings
+            {
+                PresetName = "Universal V14",
+                FakeSwaps = [new FakeSwap("Universal V14", "youtube.com (QUIC по имени)", 0, "fake_default_quic")],
+            };
+            settings.Save(settingsPath);
+
+            var recipeFixes = Supervisor.TuneCleanup.FindCustomYoutubeRecipeFixes(rulesPath);
+            Assert.Single(recipeFixes, f => f.Value == "config/lists/googlevideo.txt");
+
+            var allFixes = new List<TuneRuleFix>(recipeFixes)
+            {
+                new(TuneRuleFixKind.RemoveShieldRule, Core.Rules.MatchKind.Domain, "www.youtube.com", "www.youtube.com", "правило «напрямую»"),
+            };
+
+            var applied = Supervisor.TuneCleanup.ApplyForeignHostsAndRules(["www.youtube.com"], allFixes, rulesPath, hostsPath);
+            Assert.True(applied.Ok, applied.Error);
+
+            var clearSwaps = new[] { new TuneFakeSwapFix("Universal V14", "youtube.com (QUIC по имени)", 0, "fake_default_quic", "конфликт") };
+            var (saved, removedSwaps) = Supervisor.VideoNodesRun.SaveWithRemovedSwaps(new YoutubeTune(), settingsPath, clearFakeSwaps: clearSwaps);
+            Assert.Empty(saved.FakeSwaps);
+            Assert.Single(removedSwaps);
+            Assert.DoesNotContain("www.youtube.com", File.ReadAllText(hostsPath));
+            var afterRules = Core.Rules.RulesShare.Read(rulesPath);
+            Assert.Contains(afterRules, r => r.Matches("config/lists/i-ytimg.txt") && r.Mode == Core.Rules.RoutingMode.Proxy);
+            Assert.DoesNotContain(afterRules, r => r.Matches("www.youtube.com"));
+            Assert.DoesNotContain(afterRules, r => r.Matches("config/lists/googlevideo.txt") && !string.IsNullOrWhiteSpace(r.Recipe));
+
+            var err = Supervisor.TuneCleanup.RollbackForeignHostsAndRules(applied.Applied, rulesPath, hostsPath);
+            Assert.Null(err);
+            var restored = Supervisor.VideoNodesRun.Save(null, settingsPath, restoreFakeSwaps: removedSwaps);
+            Assert.Single(restored.FakeSwaps);
+            Assert.Contains("142.250.74.78 www.youtube.com", File.ReadAllText(hostsPath));
+            var backRules = Core.Rules.RulesShare.Read(rulesPath);
+            Assert.Contains(backRules, r => r.Matches("www.youtube.com") && r.Mode == Core.Rules.RoutingMode.Direct);
+            Assert.Contains(backRules, r => r.Matches("config/lists/googlevideo.txt") && r.Recipe == "multidisorder");
+        }
+        finally
+        {
+            if (Directory.Exists(dir))
+                Directory.Delete(dir, recursive: true);
+        }
     }
 }

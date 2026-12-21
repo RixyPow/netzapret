@@ -328,13 +328,29 @@ public static class ShieldSync
         string? hostsPath = null,
         string? baseRulesPath = null,
         string? excludePath = null,
+        string? keepPath = null) =>
+        AnalyzeBypassedDomains(settings, checkHosts, isOwnedRule: null, rulesPath, hostsPath, baseRulesPath, excludePath, keepPath).AllNotes;
+
+    /// <summary>
+    /// Подробный разбор доменов, выведенных щитом из-под десинка: возвращает все заметки,
+    /// отдельно те заметки, которые нельзя снять автоматически (например, «через VPN» без туннеля
+    /// или широкие/базовые правила), и список конкретных пользовательских правил для автоисправления.
+    /// </summary>
+    internal static (IReadOnlyList<string> AllNotes, IReadOnlyList<string> UnfixableNotes, IReadOnlyList<TuneRuleFix> FixableRules) AnalyzeBypassedDomains(
+        AppSettings settings,
+        IReadOnlyList<(string Host, string Label)> checkHosts,
+        Func<UserRuleEntry, bool>? isOwnedRule,
+        string? rulesPath = null,
+        string? hostsPath = null,
+        string? baseRulesPath = null,
+        string? excludePath = null,
         string? keepPath = null)
     {
         try
         {
             var effectiveBase = baseRulesPath ?? settings.RulesPath;
             if (string.IsNullOrWhiteSpace(effectiveBase) || !File.Exists(effectiveBase))
-                return [];
+                return ([], [], []);
 
             var effectiveSettings = string.Equals(effectiveBase, settings.RulesPath, StringComparison.OrdinalIgnoreCase)
                 ? settings
@@ -366,16 +382,20 @@ public static class ShieldSync
             var liveExcluded = ReadListFile(liveExPath).ToHashSet(StringComparer.OrdinalIgnoreCase);
             var liveKeep = ReadListFile(liveKpPath).ToHashSet(StringComparer.OrdinalIgnoreCase);
 
-            var grouped = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
+            var grouped = new Dictionary<string, (List<string> Labels, bool Fixable)>(StringComparer.OrdinalIgnoreCase);
+            var fixableByKey = new Dictionary<(MatchKind Match, string Value), (UserRuleEntry Entry, string Name, string Why, List<string> Labels)>();
             var now = DateTimeOffset.Now;
 
-            void AddNote(string ruleNote, string label)
+            void AddNote(string ruleNote, string label, bool fixable)
             {
-                if (!grouped.TryGetValue(ruleNote, out var list))
-                    grouped[ruleNote] = list = [];
+                if (!grouped.TryGetValue(ruleNote, out var entry))
+                    grouped[ruleNote] = entry = ([], fixable);
 
-                if (!list.Contains(label, StringComparer.OrdinalIgnoreCase))
-                    list.Add(label);
+                if (!entry.Labels.Contains(label, StringComparer.OrdinalIgnoreCase))
+                    entry.Labels.Add(label);
+
+                if (entry.Fixable && !fixable)
+                    grouped[ruleNote] = (entry.Labels, false);
             }
 
             foreach (var (host, label) in checkHosts)
@@ -392,6 +412,7 @@ public static class ShieldSync
                     });
 
                     string ruleNote;
+                    bool canFix = false;
                     if (decision.Rule is { } rule)
                     {
                         var name = RulesShare.NameOf(new UserRuleEntry
@@ -401,34 +422,75 @@ public static class ShieldSync
                             Mode = rule.Mode,
                         });
 
-                        var userEntry = userRules.FirstOrDefault(e => e.Enabled && !e.Off && e.Match == rule.Match && e.Matches(rule.Value));
-                        if (userEntry is { Special: RouteSpecial.RelayPin } && RoutePins.StateOf(userEntry, hostsPath).Pinned == 0)
+                        var userEntry = rule.Source == RuleSource.User
+                            ? userRules.FirstOrDefault(e => e.Enabled && !e.Off && e.Match == rule.Match && e.Matches(rule.Value))
+                            : null;
+                        bool deadRelayPin = userEntry is { Special: RouteSpecial.RelayPin }
+                            && RoutePins.StateOf(userEntry, hostsPath).Pinned == 0;
+
+                        if (deadRelayPin)
                             ruleNote = $"правило «{name}» (старый пин посредника без строк в hosts → напрямую)";
                         else if (why == DesyncBypass.VpnWithoutTunnel)
                             ruleNote = $"правило «{name}» (через VPN, но туннель не поднят)";
                         else
                             ruleNote = $"правило «{name}» (напрямую)";
+
+                        // Автоматически снимаем ТОЛЬКО собственные пользовательские правила «напрямую» или мёртвый relay-pin,
+                        // принадлежащие настраиваемому сервису. Маршруты «через VPN» (даже при выключенном туннеле) не удаляем.
+                        if (why == DesyncBypass.Direct
+                            && userEntry is not null
+                            && isOwnedRule is not null
+                            && isOwnedRule(userEntry)
+                            && (userEntry.Mode == RoutingMode.Direct || deadRelayPin))
+                        {
+                            canFix = true;
+                            var fixKey = (userEntry.Match, userEntry.Value.ToLowerInvariant());
+                            if (!fixableByKey.TryGetValue(fixKey, out var item))
+                            {
+                                var fixWhy = deadRelayPin
+                                    ? "старый пин посредника без строк в hosts"
+                                    : "правило «напрямую»";
+                                fixableByKey[fixKey] = item = (userEntry, name, fixWhy, []);
+                            }
+
+                            if (!item.Labels.Contains(label, StringComparer.OrdinalIgnoreCase))
+                                item.Labels.Add(label);
+                        }
                     }
                     else
                     {
                         ruleNote = why == DesyncBypass.VpnWithoutTunnel ? "через VPN без туннеля" : "напрямую";
                     }
 
-                    AddNote(ruleNote, label);
+                    AddNote(ruleNote, label, canFix);
                 }
                 else if (why == DesyncBypass.None && liveExcluded.Count > 0 && IsLiveShielded(host, liveExcluded, liveKeep))
                 {
-                    AddNote("устаревший файл щита desync-exclude.txt (перезапустите движки)", label);
+                    AddNote("устаревший файл щита desync-exclude.txt (перезапустите движки)", label, false);
                 }
             }
 
-            return grouped
-                .Select(p => $"{string.Join(", ", p.Value)} ← {p.Key}")
+            var allNotes = grouped
+                .Select(p => $"{string.Join(", ", p.Value.Labels)} ← {p.Key}")
                 .ToList();
+            var unfixableNotes = grouped
+                .Where(p => !p.Value.Fixable)
+                .Select(p => $"{string.Join(", ", p.Value.Labels)} ← {p.Key}")
+                .ToList();
+            var fixes = fixableByKey.Values
+                .Select(item => new TuneRuleFix(
+                    TuneRuleFixKind.RemoveShieldRule,
+                    item.Entry.Match,
+                    item.Entry.Value,
+                    item.Name,
+                    $"{item.Why} выводит из-под десинка {string.Join(", ", item.Labels)}"))
+                .ToList();
+
+            return (allNotes, unfixableNotes, fixes);
         }
         catch (Exception ex) when (ex is RuleConfigurationException or IOException or UnauthorizedAccessException)
         {
-            return [];
+            return ([], [], []);
         }
     }
 

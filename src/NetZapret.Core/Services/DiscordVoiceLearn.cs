@@ -438,6 +438,7 @@ public static class DiscordVoiceLearn
 
         var log = new StringBuilder();
         var recentLines = new Queue<string>(400);
+        int updateFailures = 0;
 
         foreach (var path in logs)
         {
@@ -448,10 +449,15 @@ public static class DiscordVoiceLearn
                 // Discord держит журнал открытым на запись — читаем построчно, отбирая
                 // только строки с соединениями и статусами звонка, чтобы не держать десятки МБ.
                 using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+                const long updateTailBytes = 512 * 1024;
+                long updateCutoff = Math.Max(0, stream.Length - updateTailBytes);
                 using var reader = new StreamReader(stream, Encoding.UTF8);
 
                 while (reader.ReadLine() is { } line)
                 {
+                    if (stream.Position >= updateCutoff && line.Contains("update-failure", StringComparison.OrdinalIgnoreCase))
+                        updateFailures++;
+
                     bool isConn = line.Contains("Creating connection to ", StringComparison.Ordinal);
                     if (isConn)
                         log.AppendLine(line);
@@ -504,6 +510,8 @@ public static class DiscordVoiceLearn
         if (mediaVpn != vpn)
             text.AppendLine("  внимание: маршруты «Голоса» и «Звука голоса (адреса)» расходятся (для стабильного VPN переведите обе части)");
         text.AppendLine($"  «Дописывать адреса голоса Discord»: {(learn ? "включено" : "выключено («Маршруты» → «Настройки»)")}");
+        if (updateFailures > 0)
+            text.AppendLine($"  ошибок обновления (update-failure) в хвосте журнала: {updateFailures}");
         text.AppendLine();
 
         var survey = Survey(log.ToString(), list);
