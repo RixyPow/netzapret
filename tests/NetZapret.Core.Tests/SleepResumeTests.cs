@@ -516,6 +516,7 @@ public sealed class SleepResumeTests : IDisposable
         // Живой цикл супервизора: смена сети offline -> Wi-Fi попадает в supervisor.log.
         var service = new ResumeFakeService();
         NetZapret.Core.PhysicalNetwork.PrimaryNetworkState? currentNet = eth;
+        int baselineReads = 0;
         var events = new List<string>();
         var options = new SupervisorOptions
         {
@@ -525,7 +526,12 @@ public sealed class SleepResumeTests : IDisposable
             RegisterPowerNotifications = false,
             LogNetworkChanges = true,
             NetworkChangeDebounce = TimeSpan.Zero,
-            ReadPrimaryNetwork = () => Volatile.Read(ref currentNet),
+            ReadPrimaryNetwork = () =>
+            {
+                var value = Volatile.Read(ref currentNet);
+                Interlocked.Increment(ref baselineReads);
+                return value;
+            },
             StatePath = Path.Combine(_dir, "state-net.json"),
             LogPath = Path.Combine(_dir, "sup-net.log"),
         };
@@ -536,6 +542,9 @@ public sealed class SleepResumeTests : IDisposable
         var run = supervisor.RunAsync(cts.Token);
 
         await WaitForStateAsync(options.StatePath, s => s.Health == ServiceHealth.Healthy, "служба поднялась");
+        // Ждём опорного снимка сети после SaveState(), иначе на медленном раннере смена currentNet
+        // может обогнать чтение базового состояния и переход eth -> null не сработает.
+        await WaitUntilAsync(() => Volatile.Read(ref baselineReads) >= 1, "опорный снимок сети");
 
         Volatile.Write(ref currentNet, null);
         await WaitUntilAsync(() => { lock (events) return events.Any(e => e.Contains("пропал выход в сеть")); }, "ожидали лог потери сети");
