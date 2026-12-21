@@ -251,7 +251,7 @@
                                     <ColumnDefinition Width="1.2*" />
                                     <ColumnDefinition Width="1.2*" />
                                     <ColumnDefinition Width="58" />
-                                    <ColumnDefinition Width="32" />
+                                    <ColumnDefinition Width="36" />
                                 </Grid.ColumnDefinitions>
 
                                 <CheckBox x:Name="AllBox" Focusable="False" VerticalAlignment="Center" Click="OnSelectAll"
@@ -298,7 +298,7 @@
                                                 <ColumnDefinition Width="1.2*" />
                                                 <ColumnDefinition Width="1.2*" />
                                                 <ColumnDefinition Width="58" />
-                                                <ColumnDefinition Width="32" />
+                                                <ColumnDefinition Width="36" />
                                             </Grid.ColumnDefinitions>
 
                                             <CheckBox Focusable="False" VerticalAlignment="Center"

@@ -192,6 +192,77 @@ public sealed class BorderThicknessTests
         Assert.Empty(found);
     }
 
+    /// <summary>
+    /// Регрессия для вкладки «Файл hosts» с заполненными строками: кнопка действий IconGhost
+    /// (MinWidth=36) обязана помещаться в колонку без обрезки рамки и на 125 %, и на 100 % DPI
+    /// (даже на машине/CI с пустым системным файлом hosts).
+    /// </summary>
+    [Fact]
+    public void HostsView_populated_rows_do_not_cut_action_button_borders()
+    {
+        var found = new List<string>();
+
+        Sta.Run(() =>
+        {
+            var view = new NetZapret.Gui.Views.HostsView
+            {
+                Width = 1290,
+                Height = 794,
+            };
+
+            var window = new Window
+            {
+                SizeToContent = SizeToContent.WidthAndHeight,
+                UseLayoutRounding = true,
+                Left = -6000,
+                Top = 0,
+                ShowInTaskbar = false,
+                WindowStyle = WindowStyle.None,
+                ResizeMode = ResizeMode.NoResize,
+                Content = view,
+            };
+
+            window.Show();
+            Dispatcher.CurrentDispatcher.Invoke(() => { }, DispatcherPriority.Background);
+
+            var rows = (ItemsControl)view.FindName("Rows");
+            rows.ItemsSource = new[]
+            {
+                new NetZapret.Gui.Views.HostsLine(new NetZapret.Proxy.HostsRow
+                {
+                    Line = 1,
+                    Name = "chatgpt.com",
+                    Address = "104.18.32.7",
+                    Enabled = true,
+                    Source = NetZapret.Proxy.HostsTable.OurSource,
+                    Ours = true,
+                    Kind = NetZapret.Proxy.HostsPinKind.Proxy,
+                    Note = "nz:via=comss.dns; проверка строки с плашкой и подписью",
+                }),
+                new NetZapret.Gui.Views.HostsLine(new NetZapret.Proxy.HostsRow
+                {
+                    Line = 2,
+                    Name = "discord.com",
+                    Address = "162.159.135.232",
+                    Enabled = true,
+                    Source = "Flowseal",
+                    Ours = false,
+                    Kind = NetZapret.Proxy.HostsPinKind.Service,
+                }),
+            };
+
+            window.UpdateLayout();
+            Dispatcher.CurrentDispatcher.Invoke(() => { }, DispatcherPriority.Background);
+
+            // Проверяем обрезку рамок напрямую (работает при любом DPI, включая 100 % и 125 %).
+            Cuts(view, view, "Файл hosts (строки)", found);
+
+            window.Hide();
+        });
+
+        Assert.Empty(found);
+    }
+
     private static void Cuts(DependencyObject node, FrameworkElement root, string view, List<string> found)
     {
         for (int i = 0; i < VisualTreeHelper.GetChildrenCount(node); i++)
