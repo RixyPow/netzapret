@@ -36,21 +36,11 @@ public static class WorkModes
     /// <summary>Название общего режима. Одно место — чтобы переименовать одной строкой.</summary>
     public const string RouteName = "Гибрид";
 
-    public static IReadOnlyList<WorkMode> All { get; } = [WorkMode.Desync, WorkMode.Tunnel, WorkMode.Route];
-
     public static string Name(WorkMode mode) => mode switch
     {
         WorkMode.Desync => "Десинк",
         WorkMode.Tunnel => "Туннель",
         _ => RouteName,
-    };
-
-    /// <summary>Что режим делает с трафиком — одной фразой для выбора.</summary>
-    public static string Explain(WorkMode mode) => mode switch
-    {
-        WorkMode.Desync => "Чинит блокировки по имени. Трафик напрямую, адрес домашний.",
-        WorkMode.Tunnel => "Весь трафик через VPN, кроме поставленного «напрямую».",
-        _ => "Что через VPN, а что напрямую с десинком, — решают маршруты.",
     };
 
     /// <summary>Какой режим сейчас; <c>null</c> — ничего не поднято.</summary>

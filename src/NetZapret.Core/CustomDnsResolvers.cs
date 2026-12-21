@@ -83,7 +83,7 @@ public sealed record CustomDnsResolver
 /// </summary>
 /// <remarks>
 /// Живёт в <c>NetZapret.Core</c>, чтобы <see cref="AppSettings.ModDnsActive"/>,
-/// <see cref="AppSettings.NeedsDnsEngine"/>, <see cref="DnsRoutes.Explain"/>,
+/// <see cref="AppSettings.NeedsDnsEngine"/>,
 /// компилятор <c>sing-box</c>, диагностика и вкладка «DNS» видели активный резолвер
 /// без циклических зависимостей на хост модов.
 /// </remarks>
@@ -225,20 +225,6 @@ public static class CustomDnsResolvers
         var trimmed = id.Trim();
         lock (Sync)
             Items.RemoveAll(x => string.Equals(x.Id, trimmed, StringComparison.OrdinalIgnoreCase));
-    }
-
-    /// <summary>Удаляет все DNS-резолверы, зарегистрированные указанным модом.</summary>
-    public static void UnregisterByMod(string modId)
-    {
-        if (string.IsNullOrWhiteSpace(modId))
-            return;
-
-        var trimmed = modId.Trim();
-        lock (Sync)
-        {
-            Items.RemoveAll(x => string.Equals(x.ModId, trimmed, StringComparison.OrdinalIgnoreCase));
-            DnsEngineMods.Remove(trimmed);
-        }
     }
 
     /// <summary>Ищет зарегистрированный резолвер по полному идентификатору <c>&lt;modId&gt;:&lt;localId&gt;</c>.</summary>

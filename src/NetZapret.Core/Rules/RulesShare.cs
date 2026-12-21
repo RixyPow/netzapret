@@ -40,9 +40,9 @@ public static class RulesShare
     /// его нельзя.
     /// </para>
     /// <para>
-    /// Правила по программе не загружаются: обход по программе на
-    /// переработке, и у себя мы их сняли (<see cref="ProgramRulesOff"/>).
-    /// Чужой файл вернул бы их в обход этого.
+    /// Правила по программе раньше снимались разовой миграцией; с переходом
+    /// на единые правила программ (<see cref="MatchKind.Process"/>) они
+    /// читаются штатно.
     /// </para>
     /// </remarks>
     public static IReadOnlyList<UserRuleEntry> Read(string path) =>

@@ -62,8 +62,6 @@ public sealed class CheckRow : INotifyPropertyChanged
     /// <summary>Чем имя выведено из-под десинка, какая секция его берёт; пусто — ничего.</summary>
     public required string Bypass { get; init; }
 
-    public required Visibility BypassShown { get; init; }
-
     /// <summary>Предупреждение для панели: имя вне десинка, подмена DNS, замер мимо туннеля.</summary>
     public required string Warning { get; init; }
 
@@ -1577,7 +1575,6 @@ public partial class CheckView : UserControl
             Why = why ?? string.Empty,
             WhyShown = report.Actionable && why is not null ? Visibility.Visible : Visibility.Collapsed,
             Bypass = note,
-            BypassShown = note.Length == 0 ? Visibility.Collapsed : Visibility.Visible,
             Warning = warning,
             Section = section,
             Remedy = report.Actionable ? report.Remedy().TrimEnd('.') + "." : string.Empty,
@@ -2713,22 +2710,6 @@ public partial class CheckView : UserControl
         {
             var decision = engine?.Evaluate(ConnectionEvent.Describe(host));
             return DnsPath.Analyze(host, snap.Settings, decision, snap.Hosts, snap.EngineConfig, snap.EngineAnswersDns, snap.SystemResolvers);
-        }
-        catch (Exception)
-        {
-            return null;
-        }
-    }
-
-    internal static DnsResolutionInfo? AnalyzeDnsFor(string host, AppSettings? settings = null, RuleEngine? engine = null)
-    {
-        if (string.IsNullOrWhiteSpace(host))
-            return null;
-
-        try
-        {
-            var snap = CapturePanelDnsSnapshot(settings ?? _settings);
-            return AnalyzeDnsWithSnapshot(host, snap, engine ?? _engine);
         }
         catch (Exception)
         {

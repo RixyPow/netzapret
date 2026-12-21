@@ -1,4 +1,4 @@
-using System.Text.RegularExpressions;
+using System.Xml.Linq;
 using NetZapret.Core.Themes;
 using Xunit;
 
@@ -72,19 +72,25 @@ public sealed class ThemeLoaderTests : IDisposable
         if (Repository() is not { } repo)
             return;
 
+        XNamespace wpf = "http://schemas.microsoft.com/winfx/2006/xaml/presentation";
+        XNamespace x = "http://schemas.microsoft.com/winfx/2006/xaml";
+
         foreach (var (id, xaml) in new[] { ("dark", "Palette.xaml"), ("light", "Light.xaml") })
         {
-            var text = File.ReadAllText(Path.Combine(repo, "gui", "NetZapret.Gui", "Theme", xaml));
+            var doc = XDocument.Load(Path.Combine(repo, "gui", "NetZapret.Gui", "Theme", xaml));
+            var colors = doc.Descendants(wpf + "Color")
+                .Where(e => e.Attribute(x + "Key") is not null)
+                .ToDictionary(e => e.Attribute(x + "Key")!.Value, e => e.Value.Trim(), StringComparer.Ordinal);
             var theme = ThemeLoader.Load(id, _root).Theme!;
 
             foreach (var slot in ThemeSlots.All.Concat(ThemeSlots.Logo))
             {
                 var key = ThemeSlots.ResourceKey(slot) + "Color";
-                var match = Regex.Match(text, $"<Color x:Key=\"{key}\">#FF([0-9A-Fa-f]{{6}})</Color>");
 
-                Assert.True(match.Success, $"{xaml}: нет {key}");
+                Assert.True(colors.TryGetValue(key, out var raw), $"{xaml}: нет {key}");
+                Assert.StartsWith("#FF", raw, StringComparison.OrdinalIgnoreCase);
                 var color = ThemeSlots.Logo.Contains(slot) ? theme.Logo(slot) : theme[slot];
-                Assert.Equal("#" + match.Groups[1].Value.ToUpperInvariant(), color.ToString());
+                Assert.Equal(color, ThemeColor.Parse(raw!));
             }
         }
     }

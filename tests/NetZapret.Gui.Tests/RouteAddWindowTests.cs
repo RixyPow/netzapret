@@ -626,7 +626,6 @@ public sealed class RouteAddWindowTests
                 Why = "нет ответа за 4 с",
                 WhyShown = Visibility.Visible,
                 Bypass = string.Empty,
-                BypassShown = Visibility.Collapsed,
                 Warning = string.Empty,
                 Section = string.Empty,
                 Remedy = "Десинк.",

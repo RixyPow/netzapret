@@ -54,7 +54,7 @@ public sealed class ProbeChainTests
     [Fact]
     public void Open_site_passes_all_five_main_stages()
     {
-        var stages = Base(BlockKind.None).Stages();
+        var stages = ProbeChain.Of(Base(BlockKind.None));
 
         Assert.Equal(["DNS", "TCP", "TLS", "Данные", "HTTP"], stages.Select(s => s.Name));
         Assert.All(stages, s => Assert.Equal(StageTone.Ok, s.Tone));
@@ -72,7 +72,7 @@ public sealed class ProbeChainTests
             tls: new() { Ok = false, Reset = true, Detail = "соединение сброшено" },
             data: Empty);
 
-        var stages = report.Stages();
+        var stages = ProbeChain.Of(report);
 
         Assert.Equal(
             [StageTone.Ok, StageTone.Ok, StageTone.Bad, StageTone.Skip, StageTone.Skip],
@@ -89,7 +89,7 @@ public sealed class ProbeChainTests
             data: Empty,
             ech: true);
 
-        var stages = report.Stages();
+        var stages = ProbeChain.Of(report);
 
         Assert.Equal(StageTone.Warn, stages[2].Tone);
         Assert.Equal("ECH", stages[2].Short);
@@ -105,7 +105,7 @@ public sealed class ProbeChainTests
             BlockKind.LongHello,
             tls: new() { Ok = true, Detail = "короткое проходит, длинное с ML-KEM молчит" });
 
-        var stages = report.Stages();
+        var stages = ProbeChain.Of(report);
 
         Assert.Equal(
             [StageTone.Ok, StageTone.Ok, StageTone.Bad, StageTone.Skip, StageTone.Skip],
@@ -120,7 +120,7 @@ public sealed class ProbeChainTests
             BlockKind.Stall,
             data: new() { Ok = false, Started = true, Received = 16384, Detail = "оборвано на 16384 Б" });
 
-        var stages = report.Stages();
+        var stages = ProbeChain.Of(report);
 
         Assert.Equal(
             [StageTone.Ok, StageTone.Ok, StageTone.Ok, StageTone.Bad, StageTone.Skip],
@@ -135,7 +135,7 @@ public sealed class ProbeChainTests
             BlockKind.GeoBlock,
             data: DataOk with { Refused = true, StatusCode = 451, Detail = "сайт ответил 451" });
 
-        var stages = report.Stages();
+        var stages = ProbeChain.Of(report);
 
         Assert.Equal(
             [StageTone.Ok, StageTone.Ok, StageTone.Ok, StageTone.Ok, StageTone.Bad],
@@ -146,16 +146,16 @@ public sealed class ProbeChainTests
     [Fact]
     public void Forbidden_and_bot_wall_mark_http_as_warning()
     {
-        var forbidden = Base(
+        var forbidden = ProbeChain.Of(Base(
             BlockKind.Forbidden,
-            data: DataOk with { Forbidden = true, StatusCode = 403 }).Stages();
+            data: DataOk with { Forbidden = true, StatusCode = 403 }));
 
         Assert.Equal(StageTone.Warn, forbidden[4].Tone);
         Assert.Equal("403", forbidden[4].Short);
 
-        var bot = Base(
+        var bot = ProbeChain.Of(Base(
             BlockKind.None,
-            data: DataOk with { BotWall = true }).Stages();
+            data: DataOk with { BotWall = true }));
 
         Assert.Equal(StageTone.Warn, bot[4].Tone);
         Assert.Equal("капча", bot[4].Short);
@@ -176,7 +176,7 @@ public sealed class ProbeChainTests
             tls: Empty,
             data: Empty);
 
-        var stages = report.Stages();
+        var stages = ProbeChain.Of(report);
 
         Assert.Equal(
             [StageTone.Bad, StageTone.Skip, StageTone.Skip, StageTone.Skip, StageTone.Skip],
@@ -190,7 +190,7 @@ public sealed class ProbeChainTests
         var spoof = new DnsSpoofResult { Verdict = DnsVerdict.ForeignCertificate, Detail = "чужой сертификат" };
         var report = Base(BlockKind.Dns, spoof: spoof);
 
-        var stages = report.Stages();
+        var stages = ProbeChain.Of(report);
 
         Assert.Equal(
             [StageTone.Bad, StageTone.Ok, StageTone.Bad, StageTone.Skip, StageTone.Skip],
@@ -202,12 +202,12 @@ public sealed class ProbeChainTests
     [Fact]
     public void Https_port_and_quic_appear_as_side_probes()
     {
-        var portBlocked = Base(
+        var portBlocked = ProbeChain.Of(Base(
             BlockKind.HttpsPort,
             tcp: new() { Ok = false, Detail = "нет ответа за 4 с" },
             tls: Empty,
             http: new() { Ok = true, Elapsed = TimeSpan.FromMilliseconds(31) },
-            data: Empty).Stages();
+            data: Empty));
 
         Assert.Equal(6, portBlocked.Count);
         Assert.Equal(StageTone.Bad, portBlocked[1].Tone);
@@ -215,9 +215,9 @@ public sealed class ProbeChainTests
         Assert.Equal("Порт 80", portBlocked[5].Name);
         Assert.Equal(StageTone.Ok, portBlocked[5].Tone);
 
-        var silentQuic = Base(
+        var silentQuic = ProbeChain.Of(Base(
             BlockKind.None,
-            quic: new() { Ok = false, Detail = "QUIC молчит" }).Stages();
+            quic: new() { Ok = false, Detail = "QUIC молчит" }));
 
         Assert.Equal(6, silentQuic.Count);
         Assert.True(silentQuic[5].Side);
@@ -229,12 +229,12 @@ public sealed class ProbeChainTests
     [Fact]
     public void Tunnelled_dns_shows_fakeip_and_every_block_kind_produces_five_main_stages()
     {
-        var viaTunnel = Base(BlockKind.None, tunnelled: true).Stages();
+        var viaTunnel = ProbeChain.Of(Base(BlockKind.None, tunnelled: true));
         Assert.Equal("fakeip", viaTunnel[0].Short);
 
         foreach (var kind in Enum.GetValues<BlockKind>())
         {
-            var stages = Base(kind).Stages();
+            var stages = ProbeChain.Of(Base(kind));
             var main = stages.Where(s => !s.Side).ToList();
             Assert.Equal(["DNS", "TCP", "TLS", "Данные", "HTTP"], main.Select(s => s.Name));
             Assert.All(main, s => Assert.False(string.IsNullOrWhiteSpace(s.Detail), $"{kind}/{s.Name}"));

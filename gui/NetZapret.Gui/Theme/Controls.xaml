@@ -758,41 +758,6 @@
     </Style>
 
     <!--
-        Заголовок папки. Нажимается строка целиком, а не значок: попасть
-        в строку легче, чем в треугольник в её начале, а другого действия
-        у заголовка нет — промахнуться не во что.
-    -->
-    <Style x:Key="Folder" TargetType="Button">
-        <Setter Property="Cursor" Value="Hand" />
-        <Setter Property="HorizontalContentAlignment" Value="Stretch" />
-        <Setter Property="Template">
-            <Setter.Value>
-                <ControlTemplate TargetType="Button">
-                    <Border x:Name="Shape"
-                            Background="{DynamicResource Surface}"
-                            BorderBrush="{DynamicResource Border}"
-                            BorderThickness="1.5"
-                            CornerRadius="14"
-                            Padding="14,10"
-                            MinHeight="64">
-                        <ContentPresenter HorizontalAlignment="Stretch" VerticalAlignment="Center" />
-                    </Border>
-                    <ControlTemplate.Triggers>
-                        <Trigger Property="IsMouseOver" Value="True">
-                            <Setter TargetName="Shape" Property="BorderBrush" Value="{DynamicResource Muted}" />
-                            <Setter TargetName="Shape" Property="Background" Value="{DynamicResource Raised}" />
-                        </Trigger>
-                        <Trigger Property="IsEnabled" Value="False">
-                            <Setter Property="Opacity" Value="0.45" />
-                            <Setter Property="Cursor" Value="Arrow" />
-                        </Trigger>
-                    </ControlTemplate.Triggers>
-                </ControlTemplate>
-            </Setter.Value>
-        </Setter>
-    </Style>
-
-    <!--
         Пункт бокового меню — по макету полировки 03.11 (владелец выбрал меню
         из него). Выбранный — подложкой Raised со скруглением и полосой цвета
         Muted у левого края, значок и подпись — цветом текста. Прежде (с 19.10)

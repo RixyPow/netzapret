@@ -225,7 +225,7 @@ public sealed record AppSettings
     /// трафик; назад — после двух ответов подряд (<c>DnsLadder</c>,
     /// <c>SupervisedService.ApplyDnsPathAsync</c>). До 19.10 «авто» уводило
     /// DNS в туннель, как только тот пропускал трафик, и сайты мимо VPN
-    /// получали адреса у выхода — замер 06.10 в <see cref="DnsRoutes.Explain"/>.
+    /// получали адреса у выхода — замер 06.10.
     /// Прежний выключатель «через туннель» (<c>DnsThroughTunnel</c>)
     /// не читается: у всех, кто обновился, стоит «авто».
     /// </para>
@@ -1728,7 +1728,7 @@ public sealed record AppSettings
     }
 
     /// <summary>
-    /// Сняты ли правила по программе разовым переводом (04.10, <see cref="Rules.ProgramRulesOff"/>); <c>null</c> — ещё нет.
+    /// Сняты ли правила по программе прежней разовой миграцией 04.10 (устарело, сбрасывается <see cref="Rules.ProgramRoutesMigration"/>); <c>null</c> — ещё нет.
     /// </summary>
     public bool? ProgramRulesRemoved { get; init; }
 

@@ -1396,19 +1396,6 @@ public static class SupportReport
         }
     }
 
-    /// <summary>Начало и конец текста, с пометкой, сколько пропущено между.</summary>
-    public static string Excerpt(string text, int head, int tail)
-    {
-        var lines = text.Split('\n');
-
-        if (lines.Length <= head + tail)
-            return text;
-
-        return string.Join('\n', lines.Take(head))
-            + $"\n\n… пропущено строк: {lines.Length - head - tail} …\n\n"
-            + string.Join('\n', lines.Skip(lines.Length - tail));
-    }
-
     /// <summary>
     /// Выдержка для длинного журнала: начало файла, старт последнего запуска и хвост.
     /// </summary>

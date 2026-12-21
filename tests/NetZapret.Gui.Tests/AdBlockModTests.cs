@@ -319,9 +319,10 @@ public sealed class AdBlockModTests
                     isDarkTheme: () => true,
                     stagedServicesPath: stagedServices);
 
-                runtime.Startup(noMods: false);
+                runtime.Prepare(noMods: false);
+                runtime.LoadEnabledMods();
 
-                var installed = runtime.InstallFromFile(archivePath);
+                var installed = AwaitOnSta(runtime.InstallFromFileAsync(archivePath));
                 Assert.True(installed.Ok, installed.Message);
 
                 var enabled = runtime.Enable("adblock", confirmedByUser: true);
@@ -610,8 +611,9 @@ public sealed class AdBlockModTests
                     isDarkTheme: () => true,
                     stagedServicesPath: stagedServices);
 
-                runtime.Startup(noMods: false);
-                Assert.True(runtime.InstallFromFile(archivePath).Ok);
+                runtime.Prepare(noMods: false);
+                runtime.LoadEnabledMods();
+                Assert.True(AwaitOnSta(runtime.InstallFromFileAsync(archivePath)).Ok);
 
                 // Подкладываем большой список кэша, чтобы RebuildAll занял заметное время,
                 // и убеждаемся, что компиляция идёт на фоновом потоке, а не на UI-потоке.
@@ -850,6 +852,18 @@ public sealed class AdBlockModTests
         var path = Path.Combine(Path.GetTempPath(), "nz-adblock-test-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(path);
         return path;
+    }
+
+    private static T AwaitOnSta<T>(Task<T> task)
+    {
+        if (SynchronizationContext.Current is System.Windows.Threading.DispatcherSynchronizationContext)
+        {
+            var frame = new System.Windows.Threading.DispatcherFrame();
+            task.ContinueWith(_ => frame.Continue = false, TaskScheduler.Default);
+            System.Windows.Threading.Dispatcher.PushFrame(frame);
+        }
+
+        return task.GetAwaiter().GetResult();
     }
 
     private static void TryDelete(string path)

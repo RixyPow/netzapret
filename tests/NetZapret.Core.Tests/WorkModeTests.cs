@@ -40,13 +40,10 @@ public sealed class WorkModeTests
     }
 
     [Fact]
-    public void Every_mode_has_a_name_and_an_explanation()
+    public void Every_mode_has_a_name()
     {
-        foreach (var mode in WorkModes.All)
-        {
+        foreach (var mode in Enum.GetValues<WorkMode>())
             Assert.False(string.IsNullOrWhiteSpace(WorkModes.Name(mode)));
-            Assert.False(string.IsNullOrWhiteSpace(WorkModes.Explain(mode)));
-        }
 
         Assert.Equal("Гибрид", WorkModes.Name(WorkMode.Route));
     }

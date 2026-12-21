@@ -492,23 +492,6 @@ internal sealed class ModRuntime
     }
 
     /// <summary>
-    /// Запускается на старте приложения: выполняет обе фазы (<see cref="Prepare"/> и <see cref="LoadEnabledMods"/>).
-    /// </summary>
-    public void Startup(bool noMods)
-    {
-        Prepare(noMods);
-        LoadEnabledMods();
-    }
-
-    /// <summary>Перечитывает папку модов на диске без перезагрузки уже работающих сборок.</summary>
-    public void Rescan()
-    {
-        RetryUnloadedPending();
-        RefreshSnapshots();
-        RaiseChanged();
-    }
-
-    /// <summary>
     /// Перечитывает папку модов на диске в фоне (чтение манифестов и SHA-256 сборок),
     /// а снимок состояния и событие применяет после возврата на вызывающий поток.
     /// </summary>
@@ -894,34 +877,6 @@ internal sealed class ModRuntime
         _log(result.Ok
             ? $"установка мода «{mod.Id}» v{mod.Version} из каталога: {result.Message}"
             : $"ошибка установки мода «{mod.Id}» из каталога: {result.Message}");
-
-        return result;
-    }
-
-    /// <summary>Устанавливает локальный архив мода (<c>.nzmod</c> / <c>.zip</c>).</summary>
-    public ModInstallResult InstallFromFile(string archivePath)
-    {
-        var preview = PeekArchiveId(archivePath);
-        bool loaded = preview is not null && IsLoadedInMemory(preview);
-
-        var result = ModInstaller.InstallFromArchive(
-            archivePath,
-            trust: ModTrust.Unverified,
-            isCurrentlyLoaded: loaded,
-            enableAfterInstall: false,
-            modsDirectory: _modsDirectory,
-            statePath: _statePath,
-            stagingRoot: _stagingRoot);
-
-        if (result.RestartRequired)
-            RestartRecommended = true;
-
-        SyncZapretAssetsQuiet();
-        SyncStagedSupervisorServices();
-        RefreshSnapshots();
-        RaiseChanged();
-
-        _log($"установка из архива {Path.GetFileName(archivePath)}: {(result.Ok ? "ок" : "отказ")} — {result.Message}");
 
         return result;
     }

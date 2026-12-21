@@ -305,12 +305,4 @@ public sealed class TgWsProxyTests
         // Выключенный ни разу не включённый секрета не заводит.
         Assert.Null(TgWsProxy.Switch(new AppSettings(), on: false).TelegramProxySecret);
     }
-
-    [Fact]
-    public void WithoutVpnTheProxyIsWhatMakesTelegramWork()
-    {
-        Assert.Contains("не подключится", TgWsProxy.Explain(Rules.WorkMode.Desync));
-        Assert.Contains("не обязателен", TgWsProxy.Explain(Rules.WorkMode.Route));
-        Assert.Contains("не обязателен", TgWsProxy.Explain(Rules.WorkMode.Tunnel));
-    }
 }

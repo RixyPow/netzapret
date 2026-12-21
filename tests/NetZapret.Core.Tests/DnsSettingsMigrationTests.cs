@@ -35,21 +35,6 @@ public sealed class DnsSettingsMigrationTests : IDisposable
     }
 
     [Fact]
-    public void Defaults_keep_original_NetZapret_resolver_and_disable_plaintext_tcp_fallback()
-    {
-        var fresh = AppSettings.Fresh;
-
-        Assert.Equal(AppSettings.GoogleDns, fresh.DnsServer);
-        Assert.Equal(AppSettings.GoogleDns, fresh.EffectiveDirectDnsServer);
-        Assert.Equal(AppSettings.GoogleDns, fresh.EffectiveTunnelDnsServer);
-        Assert.Equal(DnsMode.Split, fresh.EffectiveDnsMode);
-        Assert.Equal(DesyncDnsRoute.Direct, fresh.DesyncDnsVia);
-        Assert.False(fresh.AllowPlaintextTcpFallback);
-        Assert.True(fresh.AutoDesyncDirectDoh);
-        Assert.True(fresh.UseRouterForLocalZones);
-    }
-
-    [Fact]
     public void Explicit_DnsEngineInDesync_is_decoupled_from_DnsMode_and_controls_DnsLeakGuardActive()
     {
         var baseDesync = new AppSettings { PresetName = "Universal V14 Lite", DnsLeakGuard = true }

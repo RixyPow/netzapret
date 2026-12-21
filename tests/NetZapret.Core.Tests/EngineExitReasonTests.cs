@@ -66,9 +66,9 @@ public sealed class EngineExitReasonTests
     [Fact]
     public void Code433IsExplained()
     {
-        Assert.Contains("WinDivert", NetZapret.Zapret.WinDivertDriver.Explain(433));
-        Assert.Contains("GoodbyeDPI", NetZapret.Zapret.WinDivertDriver.Explain(433));
-        Assert.Null(NetZapret.Zapret.WinDivertDriver.Explain(1));
+        Assert.Contains("WinDivert", NetZapret.Zapret.WinDivertDriver.Diagnose(433)?.Advice);
+        Assert.Contains("GoodbyeDPI", NetZapret.Zapret.WinDivertDriver.Diagnose(433)?.Advice);
+        Assert.Null(NetZapret.Zapret.WinDivertDriver.Diagnose(1));
     }
 
     /// <summary>
@@ -82,7 +82,7 @@ public sealed class EngineExitReasonTests
 
         Assert.Equal(NetZapret.Zapret.WinDivertDriver.FilterInUse, shown);
 
-        var text = NetZapret.Zapret.WinDivertDriver.Explain(shown);
+        var text = NetZapret.Zapret.WinDivertDriver.Diagnose(shown)?.Advice;
 
         Assert.NotNull(text);
         Assert.Contains("WinDivert", text);
@@ -214,15 +214,15 @@ public sealed class EngineExitReasonTests
             new("GoodbyeDPI", "служба «GoodbyeDPI»", Running: false),
         ];
 
-        var text = NetZapret.Zapret.WinDivertDriver.Explain(433, nearby);
+        var text = NetZapret.Zapret.WinDivertDriver.Diagnose(433, nearby)?.Advice;
 
         Assert.StartsWith("драйвер перехвата WinDivert занят: рядом работает GoodbyeDPI (процесс goodbyedpi.exe, №5176)", text);
         Assert.Contains("служба «GoodbyeDPI»", text);
         Assert.DoesNotContain("Zapret)", text);
 
         // Только служба, процесса нет — драйвер держит не она: общее объяснение.
-        Assert.Equal(NetZapret.Zapret.WinDivertDriver.Explain(433), NetZapret.Zapret.WinDivertDriver.Explain(433, [nearby[1]]));
-        Assert.Null(NetZapret.Zapret.WinDivertDriver.Explain(1, nearby));
+        Assert.Equal(NetZapret.Zapret.WinDivertDriver.Diagnose(433)?.Advice, NetZapret.Zapret.WinDivertDriver.Diagnose(433, [nearby[1]])?.Advice);
+        Assert.Null(NetZapret.Zapret.WinDivertDriver.Diagnose(1, nearby));
     }
 
     /// <summary>
@@ -247,25 +247,25 @@ public sealed class EngineExitReasonTests
     [Fact]
     public void Code2DistinguishesMissingFileFromStuckDriverAndVanguard()
     {
-        var missing = NetZapret.Zapret.WinDivertDriver.Explain(2, driverFilePresent: false);
+        var missing = NetZapret.Zapret.WinDivertDriver.Diagnose(2, driverFilePresent: false)?.Advice;
         Assert.NotNull(missing);
         Assert.Contains("не найден", missing);
         Assert.Contains("Defender", missing);
 
-        var stuckNoVanguard = NetZapret.Zapret.WinDivertDriver.Explain(2, driverFilePresent: true, vanguard: null);
+        var stuckNoVanguard = NetZapret.Zapret.WinDivertDriver.Diagnose(2, driverFilePresent: true, vanguard: null)?.Advice;
         Assert.NotNull(stuckNoVanguard);
         Assert.Contains("перезагрузка", stuckNoVanguard);
         Assert.DoesNotContain("Vanguard", stuckNoVanguard);
 
         var vanguard = new Diagnostics.VanguardState(true, "VALORANT-Win64-Shipping", true, true);
-        var stuckVanguard = NetZapret.Zapret.WinDivertDriver.Explain(2, driverFilePresent: true, vanguard: vanguard);
+        var stuckVanguard = NetZapret.Zapret.WinDivertDriver.Diagnose(2, driverFilePresent: true, vanguard: vanguard)?.Advice;
         Assert.NotNull(stuckVanguard);
         Assert.Contains("Riot Vanguard", stuckVanguard);
         Assert.Contains("перезагрузка", stuckVanguard);
 
-        Assert.True(NetZapret.Zapret.WinDivertDriver.IsPermanentError(2, driverFilePresent: true));
-        Assert.False(NetZapret.Zapret.WinDivertDriver.IsPermanentError(2, driverFilePresent: false));
-        Assert.False(NetZapret.Zapret.WinDivertDriver.IsPermanentError(433, driverFilePresent: true));
+        Assert.True(NetZapret.Zapret.WinDivertDriver.Diagnose(2, driverFilePresent: true)?.Permanent == true);
+        Assert.False(NetZapret.Zapret.WinDivertDriver.Diagnose(2, driverFilePresent: false)?.Permanent == true);
+        Assert.False(NetZapret.Zapret.WinDivertDriver.Diagnose(433, driverFilePresent: true)?.Permanent == true);
     }
 
     /// <summary>Code 38 у sing-box (Wintun застрял в памяти) распознаётся и объясняется.</summary>

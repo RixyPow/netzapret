@@ -33,7 +33,6 @@ public sealed record ServerRow(
     string Address,
     string Latency,
     Brush Color,
-    string ChooseLabel,
     bool CanChoose,
 
     /// <summary>Можно ли замерить его отдельным пробником.</summary>
@@ -51,8 +50,6 @@ public sealed record ServerRow(
     /// <summary>Подсказка к проценту; null — без подсказки, иначе WPF показал бы пустую.</summary>
     string? ReliabilityTip = null,
 
-    Brush? ReliabilityColor = null,
-
     /// <summary>Хвост подписи: « · замер 3 мин назад», « · идёт замер» или пусто.</summary>
     string Measured = "",
 
@@ -61,9 +58,6 @@ public sealed record ServerRow(
 
     /// <summary>Через этот сервер трафик идёт сейчас — по движку.</summary>
     Visibility NowShown = Visibility.Collapsed,
-
-    /// <summary>Рамка карточки: у выбранного — цветом кнопки «Выбран».</summary>
-    Brush? Edge = null,
 
     /// <summary>Полоски надёжности, от низкой к высокой: залитая — цветом надёжности, пустая — цветом рамки.</summary>
     Brush? Bar1 = null,
@@ -85,10 +79,6 @@ public sealed record ServerRow(
     public string Sub => $"{Protocol}{Measured}";
 
     public Visibility ChipShown => Chip.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
-
-    public Visibility ChosenShown => CanChoose ? Visibility.Collapsed : Visibility.Visible;
-
-    public Visibility ChooseShown => CanChoose ? Visibility.Visible : Visibility.Collapsed;
 
     /// <summary>Описание от панели под именем: «Для WiFi (не тратит ГБ)» — из подписки.</summary>
     public string? Description { get; init; }
@@ -238,12 +228,6 @@ public sealed class SubRow : System.ComponentModel.INotifyPropertyChanged
     /// <summary>Срок кончается или кончился — строкой цвета предупреждения.</summary>
     public string? Warning { get; set; }
 
-    public Visibility SupportShown => SupportUrl is null ? Visibility.Collapsed : Visibility.Visible;
-
-    public Visibility WebPageShown => WebPageUrl is null ? Visibility.Collapsed : Visibility.Visible;
-
-    public Visibility AnnounceShown => Announce is null ? Visibility.Collapsed : Visibility.Visible;
-
     /// <summary>Значок объявления поставщика у свёрнутой папки (текст в подсказке).</summary>
     public Visibility AnnounceBadgeShown => !Open && Announce is not null ? Visibility.Visible : Visibility.Collapsed;
 
@@ -258,8 +242,6 @@ public sealed class SubRow : System.ComponentModel.INotifyPropertyChanged
     /// подписка не прочитана или это папка ключей: у них квоты нет.
     /// </summary>
     public UsageForecast? Usage { get; set; }
-
-    public Visibility UsageShown => Usage is null ? Visibility.Collapsed : Visibility.Visible;
 
     /// <summary>Полоску прогресса показываем только при конечном лимите трафика (без «/ ∞» на весь экран).</summary>
     public Visibility UsageBarShown => Usage?.Fraction is not null ? Visibility.Visible : Visibility.Collapsed;
@@ -294,8 +276,6 @@ public sealed class SubRow : System.ComponentModel.INotifyPropertyChanged
     public GridLength LeftStar => new(1 - (Usage?.Fraction ?? 0), GridUnitType.Star);
 
     public Brush UsageFill => (Brush)Application.Current.FindResource(Usage?.Warning is null ? "AccentFill" : "WarnFill");
-
-    public string? PaceWarning => Usage?.Warning;
 
     public Visibility PaceShown => Usage?.Warning is null ? Visibility.Collapsed : Visibility.Visible;
 
@@ -345,8 +325,6 @@ public sealed class SubRow : System.ComponentModel.INotifyPropertyChanged
     /// </summary>
     public bool CanCheck => !Busy && Servers.Count > 0;
 
-    public Visibility ServersShown => Open && Servers.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
-
     /// <summary>Прозрачность папки: при WARP подписки на паузе — бледнее.</summary>
     public double Fade { get; set; } = 1;
 
@@ -370,8 +348,6 @@ public sealed class SubRow : System.ComponentModel.INotifyPropertyChanged
     public Brush Edge => (Brush)Application.Current.FindResource(IsCurrentOwner ? "Accent" : "Border");
 
     public Visibility ActiveShown => Active ? Visibility.Visible : Visibility.Collapsed;
-
-    public Visibility ActivateShown => Active ? Visibility.Collapsed : Visibility.Visible;
 }
 
 /// <summary>
@@ -1446,7 +1422,6 @@ public partial class VpnView : UserControl, IConfigRefreshable
                     : $"{server.Host}:{server.Port}",
                 string.Empty,
                 Brushes.Transparent,
-                "выбрать",
                 true,
                 server.IsMeasurable,
                 Chip: chip) { Description = server.Description };
@@ -1490,20 +1465,17 @@ public partial class VpnView : UserControl, IConfigRefreshable
         {
             Color = (Brush)FindResource(known ? Key(server.Tag) : "Faint"),
             Latency = latency,
-            ChooseLabel = chosen ? "выбран" : "выбрать",
             CanChoose = !chosen,
             AutoPickLabel = excluded ? "Вернуть в автоподбор" : "Не брать в автоподбор",
             Measured = Measured(server.Tag),
             Reliability = reliability,
             ReliabilityTip = tip,
-            ReliabilityColor = color,
             Bar1 = Bar(1),
             Bar2 = Bar(2),
             Bar3 = Bar(3),
             Bar4 = Bar(4),
             Bar5 = Bar(5),
             NowShown = running && live == server.Tag ? Visibility.Visible : Visibility.Collapsed,
-            Edge = (Brush)FindResource(chosen ? "AccentFill" : "Border"),
             Fade = _paused ? 0.55 : 1,
             ExcludedShown = excluded ? Visibility.Visible : Visibility.Collapsed,
         };

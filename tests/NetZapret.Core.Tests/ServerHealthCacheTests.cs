@@ -236,12 +236,6 @@ public sealed class OperatingModeNeedsTests
     }
 
     [Fact]
-    public void WithoutAPresetThereIsNoDesync()
-    {
-        Assert.False(With(OperatingMode.DesyncOnly, preset: null).NeedsDesync);
-    }
-
-    [Fact]
     public void DesyncOnlyModeHasNothingToStartWithoutAPreset()
     {
         // Такой набор запускать нечего, и меню обязано сказать об этом,

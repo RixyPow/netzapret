@@ -256,7 +256,7 @@ public sealed class DiscordVoiceLearnTests : IDisposable
         Assert.Single(attempts);
         Assert.Equal("закрыто (1006)", attempts[0].Outcome);
 
-        var rtc = DiscordVoiceLearn.ParseLatestRtcServer(lines);
+        var rtc = DiscordVoiceLearn.TryParseRtcServer(lines[^1]);
         Assert.NotNull(rtc);
         Assert.Equal("weu.discord.media", rtc!.Host);
         Assert.Equal(443, rtc.Port);

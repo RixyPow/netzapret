@@ -935,7 +935,6 @@ public partial class StatusView : UserControl, IConfigRefreshable
 
             // Всё остановлено — так и сказано карточкой состояния; строки
             // движков под режимами нет (с 11.11).
-            _enginesTrouble = false;
             SetEngines(Planned(settings, "остановлен", "Faint"));
             SetDnsWarning(null);
 
@@ -983,7 +982,6 @@ public partial class StatusView : UserControl, IConfigRefreshable
         if (broken && Failures(services) is { Length: > 0 } failures)
             ShowProblem(failures);
 
-        _enginesTrouble = services.Any(s => s.Health != ServiceHealth.Healthy);
         SetEngines(services.Select(Row).ToList());
     }
 
@@ -1033,7 +1031,6 @@ public partial class StatusView : UserControl, IConfigRefreshable
         // и «запускается». Прежде список опустошался, и они пропадали ровно
         // на те десятки секунд, когда на них и смотрят: раздел отвечал «их
         // нет» на вопрос «поднимаются ли они».
-        _enginesTrouble = true;
         SetEngines(services.Count > 0
             ? services.Select(Row).ToList()
             : Planned(settings, "запускается", "Warn"));
@@ -1707,9 +1704,6 @@ public partial class StatusView : UserControl, IConfigRefreshable
     /// «предупреждение … прям на главной, а должно быть в диагностике».
     /// </remarks>
     private IReadOnlyList<EngineRow>? _engines;
-
-    /// <summary>Движок не работает, как надо: упал, поднимается, проверка не проходит.</summary>
-    private bool _enginesTrouble;
     private IReadOnlyList<WarningRow>? _warnings;
     private DateTimeOffset _warningsAt = DateTimeOffset.MinValue;
     private bool _warningsBusy;

@@ -15,8 +15,8 @@ public sealed record ProgramRoute(string Program, bool AutoFill = true);
 /// <para>
 /// Правило по процессу sing-box узнаёт только внутри TUN, а в «Гибриде»
 /// TUN забирает лишь адреса из правил: серверы игры по голым адресам шли
-/// мимо, и «через VPN» для программы не значило ничего (04.10, снято —
-/// <see cref="ProgramRulesOff"/>). Списки имён и адресов действуют при
+/// мимо, и «через VPN» для программы не значило ничего (04.10, прежние
+/// правила снимались разовой миграцией). Списки имён и адресов действуют при
 /// любом перехвате и у обоих движков — так же, как свой список сайта.
 /// </para>
 /// <para>
@@ -400,17 +400,6 @@ public static class ProgramRoutes
         for (int i = 0; i < rules.Entries.Count; i++)
         {
             if (rules.Entries[i].Match == MatchKind.HostList && rules.Entries[i].Matches(value))
-                return i;
-        }
-
-        return -1;
-    }
-
-    private static int IndexOfProcess(UserRulesFile rules, string program)
-    {
-        for (int i = 0; i < rules.Entries.Count; i++)
-        {
-            if (rules.Entries[i].Match == MatchKind.Process && Same(rules.Entries[i].Value, program))
                 return i;
         }
 

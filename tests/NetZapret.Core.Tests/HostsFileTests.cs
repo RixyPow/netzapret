@@ -54,7 +54,7 @@ public sealed class HostsFileTests : IDisposable
         // TUN и вредно: петлю машины понесло бы к sing-box.
         //
         // Прежде это проверялось на FindPinned, которую звала только
-        // консоль; окно собирает адреса CollectPinnedProxyAddresses, и её
+        // консоль; окно собирает адреса CollectPinnedProxy, и её
         // эта проверка не касалась вовсе.
         Write("""
             127.0.0.1 canva.com
@@ -72,7 +72,7 @@ public sealed class HostsFileTests : IDisposable
                 mode: proxy
             """);
 
-        Assert.Empty(HostsFile.CollectPinnedProxyAddresses(engine.RuleSet, out _, _path));
+        Assert.Empty(HostsFile.CollectPinnedProxy(engine.RuleSet, out _, _path).Addresses);
     }
 
     [Fact]
@@ -91,7 +91,7 @@ public sealed class HostsFileTests : IDisposable
                 mode: desync
             """);
 
-        var found = HostsFile.CollectPinnedProxyAddresses(engine.RuleSet, out var notes, _path);
+        var found = HostsFile.CollectPinnedProxy(engine.RuleSet, out var notes, _path).Addresses;
 
         Assert.Equal("72.56.93.144/32", Assert.Single(found));
         Assert.Contains("canva.com", Assert.Single(notes));
@@ -159,7 +159,7 @@ public sealed class HostsFileTests : IDisposable
         // напрямую, чтобы проверка не зависела от установленного Zapret.
         engine.RuleSet.Rules[0].LoadHostList(["chatgpt.com", "openai.com"]);
 
-        var found = HostsFile.CollectPinnedProxyAddresses(engine.RuleSet, out var notes, _path);
+        var found = HostsFile.CollectPinnedProxy(engine.RuleSet, out var notes, _path).Addresses;
 
         Assert.Equal("72.56.93.144/32", Assert.Single(found));
         Assert.Contains("chatgpt.com", Assert.Single(notes));
@@ -197,7 +197,7 @@ public sealed class HostsFileTests : IDisposable
                 mode: proxy
             """);
 
-        var found = HostsFile.CollectPinnedProxyAddresses(engine.RuleSet, out var notes, _path);
+        var found = HostsFile.CollectPinnedProxy(engine.RuleSet, out var notes, _path).Addresses;
 
         Assert.Empty(found);
         Assert.Empty(notes);
@@ -221,7 +221,7 @@ public sealed class HostsFileTests : IDisposable
                 mode: direct
             """);
 
-        var found = HostsFile.CollectPinnedProxyAddresses(engine.RuleSet, out _, _path);
+        var found = HostsFile.CollectPinnedProxy(engine.RuleSet, out _, _path).Addresses;
 
         Assert.Equal("87.228.47.204/32", Assert.Single(found));
     }
@@ -241,6 +241,6 @@ public sealed class HostsFileTests : IDisposable
                 mode: desync
             """);
 
-        Assert.Empty(HostsFile.CollectPinnedProxyAddresses(engine.RuleSet, out _, _path));
+        Assert.Empty(HostsFile.CollectPinnedProxy(engine.RuleSet, out _, _path).Addresses);
     }
 }

@@ -248,26 +248,8 @@ public sealed record DnsUpstream(string Type, string Server, string? Name, strin
         }
     }
 
-    /// <summary>Отвечает ли резолвер напрямую, мимо туннеля.</summary>
-    /// <remarks>
-    /// Тип, которого проверка не знает, считается отвечающим: тогда «авто» остаётся
-    /// «напрямую», как собран конфиг, — а не уходит в туннель по незнанию.
-    /// </remarks>
-    public async Task<bool> AnswersDirectlyAsync(CancellationToken cancellationToken) =>
-        (await ProbeDirectlyAsync(cancellationToken).ConfigureAwait(false)).Ok;
-
     /// <summary>Результат прямой пробы резолвера с короткой причиной отказа для журнала.</summary>
     public readonly record struct DirectProbeResult(bool Ok, bool BlockedByFirewall, string? Failure = null);
-
-    /// <summary>
-    /// Проверяет прямой путь к резолверу и отдельно отмечает блокировку исходящего сокета
-    /// (<see cref="DnsSurvey.FirewallBlocked"/>, WSAEACCES / 10013 — отчёт NZ-CB0469, 12.12).
-    /// </summary>
-    public async Task<(bool Ok, bool BlockedByFirewall)> ProbeDirectlyAsync(CancellationToken cancellationToken)
-    {
-        var result = await ProbeDetailedAsync(cancellationToken).ConfigureAwait(false);
-        return (result.Ok, result.BlockedByFirewall);
-    }
 
     /// <summary>
     /// Проверяет прямой путь к резолверу и возвращает короткую причину отказа

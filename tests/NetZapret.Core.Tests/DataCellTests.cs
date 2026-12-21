@@ -1,4 +1,3 @@
-using System.Text;
 using NetZapret.Proxy;
 using Xunit;
 
@@ -116,38 +115,16 @@ public sealed class DataCellTests
     /// килобайт на каждое — та самая теснота, из-за которой поток замирает,
     /// а сайт объявляется сломанным.
     /// </para>
-    /// <para>
-    /// Проверяется по исходнику: сам запрос уходит из закрытого метода
-    /// внутрь живого TLS-потока, и достать его оттуда нечем, не подняв
-    /// поддельный сайт с сертификатом. Строка запроса — не поведение,
-    /// а константа, и сверить её с исходником честнее, чем городить
-    /// вокруг неё стенд.
-    /// </para>
     /// </remarks>
     [Fact]
     public void The_probe_asks_for_compression_like_a_browser()
     {
-        var source = Source("BlockCheck.cs");
+        var pageRequest = BlockCheck.BuildGetRequest("example.com", "/", page: true);
+        var hostRequest = BlockCheck.BuildGetRequest("example.com", "/", page: false);
 
-        Assert.Contains("Accept-Encoding: gzip, deflate, br", source, StringComparison.Ordinal);
-        Assert.DoesNotContain("Accept-Encoding: identity", source, StringComparison.Ordinal);
-    }
-
-    /// <summary>Исходник рядом с тестами: путь ищется вверх по дереву.</summary>
-    private static string Source(string file)
-    {
-        var directory = new DirectoryInfo(AppContext.BaseDirectory);
-
-        while (directory is not null)
-        {
-            var candidate = Path.Combine(directory.FullName, "src", "NetZapret.Proxy", file);
-
-            if (File.Exists(candidate))
-                return File.ReadAllText(candidate, Encoding.UTF8);
-
-            directory = directory.Parent;
-        }
-
-        throw new FileNotFoundException($"не нашёлся {file}");
+        Assert.Contains("Accept-Encoding: gzip, deflate, br", pageRequest, StringComparison.Ordinal);
+        Assert.DoesNotContain("Accept-Encoding: identity", pageRequest, StringComparison.Ordinal);
+        Assert.Contains("Accept-Encoding: gzip, deflate, br", hostRequest, StringComparison.Ordinal);
+        Assert.DoesNotContain("Accept-Encoding: identity", hostRequest, StringComparison.Ordinal);
     }
 }

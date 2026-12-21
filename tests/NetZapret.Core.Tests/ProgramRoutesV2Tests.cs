@@ -83,7 +83,7 @@ public sealed class ProgramRoutesV2Tests : IDisposable
         rules.Set(MatchKind.HostList, ProgramRoutes.AddressesPath("GameMixed.exe"), RoutingMode.Direct);
         rules.Save();
 
-        var result = ProgramRoutesMigration.MigrateOnce(settingsPath, rulesPath, _dir);
+        var result = ProgramRoutesMigration.MigrateOnce(settingsPath, rulesPath);
 
         Assert.True(result.AnyChanged);
         Assert.Equal(["uTorrent.exe"], result.MigratedBypass);
@@ -125,7 +125,7 @@ public sealed class ProgramRoutesV2Tests : IDisposable
         Assert.True(ProgramRoutes.HasLegacyLists(updatedRules.Entries, "GameMixed.exe"));
 
         // Повторный запуск ничего не делает.
-        var second = ProgramRoutesMigration.MigrateOnce(settingsPath, rulesPath, _dir);
+        var second = ProgramRoutesMigration.MigrateOnce(settingsPath, rulesPath);
         Assert.False(second.AnyChanged);
         Assert.Empty(second.KeptMixed);
     }

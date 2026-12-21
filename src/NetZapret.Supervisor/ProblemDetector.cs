@@ -291,8 +291,6 @@ public static class ProblemDetector
         return false;
     }
 
-    internal static bool IsExternalConflictCode(string? code) => IsExternalConflict(code);
-
     /// <summary>
     /// Подтверждает, что <c>NZ-START-TIMEOUT</c> у <c>sing-box</c> сопровождался активным
     /// сторонним VPN-туннелем (<see cref="SingBoxService.ForeignTunnelConflictMarker"/> —

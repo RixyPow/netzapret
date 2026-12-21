@@ -180,7 +180,7 @@ public sealed class ClashApi : IDisposable
     /// не используется: движок бьёт по всем выходам разом. 28.09 я так
     /// замерил селектор из 42 выходов, 26 из них — один вход Trust с одним
     /// ключом, и владелец увидел, что Trust лёг. Меряем по одному, с потолком
-    /// на вход (<see cref="MeasureGentlyAsync"/>).
+    /// на вход (<see cref="MeasureGentlyDetailedAsync"/>).
     /// </remarks>
     public async Task<IReadOnlyList<string>?> MembersAsync(string group, CancellationToken cancellationToken)
     {
@@ -208,13 +208,12 @@ public sealed class ClashApi : IDisposable
     }
 
     /// <summary>
-    /// Меряет выходы руками движка, бережно к продавцам.
+    /// Меряет выходы руками движка, бережно к продавцам, передаёт полный <see cref="ClashMeasureResult"/>
+    /// и прекращает новые запросы, если локальный Clash API перестал отвечать.
     /// </summary>
     /// <remarks>
     /// Не больше <paramref name="perEntry"/> проверок разом на один вход
     /// (адрес и порт сервера) и не больше <paramref name="total"/> всего.
-    /// По умолчанию на вход — строго по одному (владелец 28.09: «поочерёдная
-    /// проверка была бы логичнее»); разные продавцы друг другу не мешают.
     /// У многих продавцов ограничено число одновременных подключений на ключ,
     /// а у Trust все страны сидят на одном входе с одним ключом — залп
     /// из двух десятков проверок для него выглядит как злоупотребление.
@@ -222,27 +221,6 @@ public sealed class ClashApi : IDisposable
     /// выигрыш во времени.
     /// </remarks>
     /// <param name="servers">Тег выхода и вход, к которому он подключается.</param>
-    public Task MeasureGentlyAsync(
-        IReadOnlyList<(string Tag, string Entry)> servers,
-        string url,
-        TimeSpan timeout,
-        Action<string, TimeSpan?> onResult,
-        CancellationToken cancellationToken,
-        int perEntry = 1,
-        int total = 8) =>
-        MeasureGentlyDetailedAsync(
-            servers,
-            url,
-            timeout,
-            (tag, result) => onResult(tag, result.Delay),
-            cancellationToken,
-            perEntry,
-            total);
-
-    /// <summary>
-    /// То же, что <see cref="MeasureGentlyAsync"/>, но передаёт полный <see cref="ClashMeasureResult"/>
-    /// и прекращает новые запросы, если локальный Clash API перестал отвечать.
-    /// </summary>
     public async Task MeasureGentlyDetailedAsync(
         IReadOnlyList<(string Tag, string Entry)> servers,
         string url,

@@ -23,10 +23,10 @@ namespace NetZapret.Gui.Tests;
 /// вес, разная высота над строкой.
 /// </para>
 /// <para>
-/// Проверок две, и обе нужны. Первая сторожит рисунок: знаки вернуться
-/// не должны — любые, потому что предсказать, какой из них окажется
-/// в шрифте следующей Windows, нельзя. Вторая сторожит единство: пять
-/// раскрывающихся карточек, каждая со своим мнением, уже разошлись.
+/// Проверок две: первая сторожит рисунок (шрифтовые треугольники вернуться
+/// не должны — предсказать, какой из них окажется в шрифте следующей Windows,
+/// нельзя), вторая — что поворот стрелки не правит замороженный общий стиль
+/// и повторно использует свой <see cref="RotateTransform"/>.
 /// </para>
 /// </remarks>
 public sealed class ChevronTests
@@ -74,33 +74,6 @@ public sealed class ChevronTests
     }
 
     [Fact]
-    public void Every_collapsible_card_uses_the_shared_shape()
-    {
-        var uses = Directory.GetFiles(Folder, "*.xaml")
-            .Sum(f => Count(File.ReadAllText(f), "{StaticResource Chevron}"));
-
-        // Четыре раскрывающиеся карточки: каталог рецептов, порядок
-        // вычисления, папка сервиса, карточка подписки. «Свой домен» отсюда
-        // выбыл 20.09 — он больше не сворачивается, «Чужие записи» hosts —
-        // 19.10: файл стал одной таблицей с отбором.
-        // Пятая — не карточка, а выпадающий список пресетов у «Изменить»
-        // на «Главной» (30.09): та же стрелка, повёрнутая вниз. Шестая —
-        // в шаблоне кнопки, стрелка «откроет меню» (ButtonGlyph.Menu, 10.10).
-        // Седьмая — папка пула серверов на вкладке VPN (19.10). Восьмая —
-        // вторая половина «Остановить ▾» на «Главной» (19.10, меню перезапуска).
-        // Ещё пять — «Диагностика» (19.10): плитка раздела, «Подробности
-        // проверок» и три стрелки между звеньями ответа «куда пойдёт».
-        // Четырнадцатая — «Подделки секций» в «Десинке» (03.11, обсуждение №51).
-        // 17.12: «Порядок вычисления» вынесен из низа «Маршрутов» в отдельное окно
-        // RouteOrderWindow (без сворачивания), поэтому стрелок стало 13;
-        // добавлены сворачиваемая карточка «Настройка вручную» в TgProxyView (+1)
-        // и четвёртая стрелка цепочки ответа «куда пойдёт» в «Диагностике» (звено DNS, +1) → 15.
-        // 20.12: кнопка «Изменить» пресета на «Главной» переведена с ручного Chevron на ButtonGlyph.Menu (−1) → 14;
-        // стрелка кнопки маршрута строки в RoutesView переведена на общий стиль Chevron (+1) → 15.
-        Assert.Equal(15, uses);
-    }
-
-    [Fact]
     public void Turning_the_arrow_leaves_the_shared_style_alone()
     {
         // Преобразование из стиля заморожено — стиль один на все стрелки
@@ -122,11 +95,12 @@ public sealed class ChevronTests
             Chevrons.Turn(arrow, open: true);
 
             var turn = Assert.IsType<RotateTransform>(arrow.RenderTransform);
-            Assert.Equal(90, turn.Angle);
+            Assert.Equal(Chevrons.Open, turn.Angle);
             Assert.False(turn.IsFrozen);
 
             Chevrons.Turn(arrow, open: false);
-            Assert.Equal(0, ((RotateTransform)arrow.RenderTransform).Angle);
+            Assert.Same(turn, arrow.RenderTransform);
+            Assert.Equal(Chevrons.Shut, turn.Angle);
         });
     }
 
@@ -135,17 +109,4 @@ public sealed class ChevronTests
         System.Text.RegularExpressions.Regex.Replace(
             xaml, "<!--.*?-->", string.Empty,
             System.Text.RegularExpressions.RegexOptions.Singleline);
-
-    private static int Count(string text, string needle)
-    {
-        int n = 0, at = 0;
-
-        while ((at = text.IndexOf(needle, at, StringComparison.Ordinal)) >= 0)
-        {
-            n++;
-            at += needle.Length;
-        }
-
-        return n;
-    }
 }

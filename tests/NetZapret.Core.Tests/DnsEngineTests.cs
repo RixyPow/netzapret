@@ -26,21 +26,6 @@ public sealed class DnsEngineTests
         }.With(new EngineChoice { Desync = true, Tunnel = false });
 
     [Fact]
-    public void Desync_alone_with_DNS_through_the_tunnel_raises_the_DNS_engine()
-    {
-        var settings = DesyncOnly(throughTunnel: true);
-
-        Assert.True(settings.NeedsDnsEngine);
-        Assert.False(settings.NeedsProxy);
-    }
-
-    [Fact]
-    public void Direct_DNS_keeps_Windows_answering_as_before()
-    {
-        Assert.False(DesyncOnly(throughTunnel: false).NeedsDnsEngine);
-    }
-
-    [Fact]
     public void With_the_tunnel_up_its_own_engine_answers_DNS()
     {
         var settings = new AppSettings

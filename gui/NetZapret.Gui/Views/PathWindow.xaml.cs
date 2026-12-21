@@ -162,7 +162,6 @@ public partial class PathWindow : Window
     private readonly PathProgramOptions? _program;
     private bool _programAutoFill;
 
-    private readonly string? _defaultLabel;
     private readonly bool _canRecipe;
     private string _desyncNote;
     private readonly IReadOnlyList<ServerPool> _pools;
@@ -235,7 +234,6 @@ public partial class PathWindow : Window
         Head.Text = $"Путь: {title}";
         Picked = current;
         Pool = ServerPools.Find(_pools, pool)?.Id;
-        _defaultLabel = defaultLabel;
         _canRecipe = canRecipe;
         _desyncNote = desyncNote;
         _probe = probe;
@@ -1406,27 +1404,6 @@ public partial class PathWindow : Window
         return items;
     }
 
-    internal static bool MatchesResolverQuery(DnsProvider provider, string? query)
-    {
-        if (string.IsNullOrWhiteSpace(query))
-            return true;
-
-        var tokens = query.Split(' ', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
-        foreach (var token in tokens)
-        {
-            bool hit = provider.Name.Contains(token, StringComparison.OrdinalIgnoreCase)
-                || (provider.TlsAddress is not null && provider.TlsAddress.Contains(token, StringComparison.OrdinalIgnoreCase))
-                || (provider.TlsName is not null && provider.TlsName.Contains(token, StringComparison.OrdinalIgnoreCase))
-                || provider.Udp.Any(u => u.Contains(token, StringComparison.OrdinalIgnoreCase))
-                || (provider.Note is not null && provider.Note.Contains(token, StringComparison.OrdinalIgnoreCase));
-
-            if (!hit)
-                return false;
-        }
-
-        return true;
-    }
-
     private void OnDnsResolverPicked(object? sender, string chosen)
     {
         if (_fillingDns)
@@ -1490,7 +1467,6 @@ public partial class PathWindow : Window
             _customResolverAddress = address;
             _shownResolverAddress = address;
 
-            DnsResolverPicker.EnableSelection();
             DnsResolverPicker.SetItems(BuildResolverPickerItems(address), address);
             DnsCustomRow.Visibility = Visibility.Visible;
             DnsCustomDirectRadio.IsChecked = !_customViaTunnel;
@@ -1504,7 +1480,6 @@ public partial class PathWindow : Window
             var (address, _) = ActiveResolverForMode(_selectedDnsMode);
             _shownResolverAddress = address;
 
-            DnsResolverPicker.EnableSelection();
             DnsResolverPicker.SetItems(BuildResolverPickerItems(address), address);
             DnsCustomRow.Visibility = Visibility.Collapsed;
 

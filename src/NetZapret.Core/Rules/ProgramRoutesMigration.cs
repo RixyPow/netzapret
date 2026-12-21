@@ -40,8 +40,7 @@ public static class ProgramRoutesMigration
 {
     public static ProgramMigrationResult MigrateOnce(
         string settingsPath,
-        string rulesPath,
-        string? root = null)
+        string rulesPath)
     {
         var settings = AppSettings.Load(settingsPath);
 

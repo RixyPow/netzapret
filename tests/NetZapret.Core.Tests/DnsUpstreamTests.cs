@@ -69,6 +69,6 @@ public sealed class DnsUpstreamTests
     [Fact]
     public async Task AnUnknownTypeIsTakenAsAnswering()
     {
-        Assert.True(await new DnsUpstream("quic", "192.0.2.1", null, null).AnswersDirectlyAsync(CancellationToken.None));
+        Assert.True((await new DnsUpstream("quic", "192.0.2.1", null, null).ProbeDetailedAsync(CancellationToken.None)).Ok);
     }
 }

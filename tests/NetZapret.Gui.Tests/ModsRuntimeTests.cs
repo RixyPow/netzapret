@@ -99,7 +99,8 @@ public sealed class ModsRuntimeTests
                     isDarkTheme: () => dark,
                     stagedServicesPath: stagedServices);
 
-                runtime.Startup(noMods: false);
+                runtime.Prepare(noMods: false);
+                runtime.LoadEnabledMods();
 
                 // 0. Пустой ModsView открывается сразу на вкладке «Установленные».
                 var emptyView = new ModsView(runtime);
@@ -108,7 +109,7 @@ public sealed class ModsRuntimeTests
                 Assert.Equal(Visibility.Collapsed, emptyView.CatalogPanel.Visibility);
 
                 // 1. Установка стороннего архива — ставится выключенным.
-                var installed = runtime.InstallFromFile(archivePath);
+                var installed = AwaitOnSta(runtime.InstallFromFileAsync(archivePath));
                 Assert.True(installed.Ok, installed.Message);
                 Assert.Single(runtime.Entries);
                 Assert.False(runtime.Entries[0].Enabled);
@@ -412,8 +413,9 @@ public sealed class ModsRuntimeTests
                 log: _ => { },
                 stagedServicesPath: Path.Combine(temp, "runtime", "mods-services.json"));
 
-            runtime.Startup(noMods: false);
-            var installed = runtime.InstallFromFile(zipPath);
+            runtime.Prepare(noMods: false);
+            runtime.LoadEnabledMods();
+            var installed = AwaitOnSta(runtime.InstallFromFileAsync(zipPath));
             Assert.True(installed.Ok, installed.Message);
 
             // Контентный мод без .dll включается сразу без предупреждения о коде.
@@ -451,7 +453,8 @@ public sealed class ModsRuntimeTests
                 stagingRoot: Path.Combine(temp, "runtime", "staging"),
                 log: _ => { });
 
-            runtime.Startup(noMods: false);
+            runtime.Prepare(noMods: false);
+            runtime.LoadEnabledMods();
 
             Assert.True(runtime.SafeMode);
             Assert.Equal("crashy-mod", runtime.CrashCulprit);
@@ -493,7 +496,8 @@ public sealed class ModsRuntimeTests
                 log: _ => { },
                 stagedServicesPath: Path.Combine(temp, "runtime", "mods-services.json"));
 
-            runtime.Startup(noMods: false);
+            runtime.Prepare(noMods: false);
+            runtime.LoadEnabledMods();
             var attempt = runtime.Enable("corrupted-dll", confirmedByUser: true);
             Assert.False(attempt.Ok);
 
@@ -543,7 +547,8 @@ public sealed class ModsRuntimeTests
                 log: logs.Add,
                 stagedServicesPath: Path.Combine(temp, "runtime", "mods-services.json"));
 
-            runtime.Startup(noMods: false);
+            runtime.Prepare(noMods: false);
+            runtime.LoadEnabledMods();
             var entry = Assert.Single(runtime.Entries);
             Assert.False(entry.Active);
             Assert.False(entry.HashTrusted);
@@ -585,7 +590,7 @@ public sealed class ModsRuntimeTests
             var runtime = new ModRuntime(modsDir, statePath, lockPath, staging, _ => { }, stagedServicesPath: stagedServices);
             runtime.Prepare(noMods: false);
             runtime.LoadEnabledMods();
-            Assert.True(runtime.InstallFromFile(archivePath).Ok);
+            Assert.True((await runtime.InstallFromFileAsync(archivePath)).Ok);
             Assert.True(runtime.Enable("sample-mod", confirmedByUser: true).Ok);
 
             using var cts = new CancellationTokenSource();
@@ -711,7 +716,8 @@ public sealed class ModsRuntimeTests
             Sta.Run(() =>
             {
                 var runtime = new ModRuntime(modsDir, statePath, lockPath, staging, _ => { }, stagedServicesPath: stagedServices);
-                runtime.Startup(noMods: false);
+                runtime.Prepare(noMods: false);
+                runtime.LoadEnabledMods();
                 Assert.True(runtime.IsLoadedInMemory("sample-mod"));
 
                 // Готовим отложенное официальное обновление (по умолчанию EnableAfterInstall = true).
@@ -765,8 +771,9 @@ public sealed class ModsRuntimeTests
             }
 
             var runtime = new ModRuntime(modsDir, statePath, lockPath, staging, _ => { }, stagedServicesPath: stagedServices);
-            runtime.Startup(noMods: false);
-            Assert.True(runtime.InstallFromFile(luaZip).Ok);
+            runtime.Prepare(noMods: false);
+            runtime.LoadEnabledMods();
+            Assert.True(AwaitOnSta(runtime.InstallFromFileAsync(luaZip)).Ok);
 
             // 1. Неодобренный Lua-мод НЕ включается без подтверждения.
             var withoutConfirm = runtime.Enable("lua-mod", confirmedByUser: false);
@@ -968,8 +975,9 @@ public sealed class ModsRuntimeTests
             var stagedServices = Path.Combine(temp, "runtime", "mods-services.json");
 
             var runtime = new ModRuntime(modsDir, statePath, lockPath, staging, _ => { }, stagedServicesPath: stagedServices);
-            runtime.Startup(noMods: false);
-            Assert.True(runtime.InstallFromFile(archivePath).Ok);
+            runtime.Prepare(noMods: false);
+            runtime.LoadEnabledMods();
+            Assert.True(AwaitOnSta(runtime.InstallFromFileAsync(archivePath)).Ok);
             Assert.True(runtime.Enable("sample-mod", confirmedByUser: true).Ok);
 
             // SampleMod регистрирует SingBoxHook, который модифицирует JsonObject;
@@ -1127,8 +1135,8 @@ public sealed class ModsRuntimeTests
             (state with { PendingDeletes = ["sample-mod"] }).Save(statePath);
 
             var runtime = new ModRuntime(modsDir, statePath, lockPath, staging, _ => { }, stagedServicesPath: stagedServices);
-            // Не вызываем Startup/ApplyPending — сразу проверяем Rescan() как нажатие «Обновить» после остановки движков.
-            runtime.Rescan();
+            // Не вызываем Prepare/ApplyPending — сразу проверяем RescanAsync() как нажатие «Обновить» после остановки движков.
+            AwaitOnSta(runtime.RescanAsync());
 
             Assert.False(Directory.Exists(modDir));
             Assert.Empty(ModsState.Load(statePath).PendingDeletes);
@@ -1230,7 +1238,9 @@ public sealed class ModsRuntimeTests
         }
         finally
         {
-            CustomDnsResolvers.UnregisterByMod(modId);
+            CustomDnsResolvers.Unregister($"{modId}:local");
+            CustomDnsResolvers.Unregister($"{modId}:remote-dot");
+            CustomDnsResolvers.SetDnsEngineRequired(modId, false);
             try { Directory.Delete(temp, recursive: true); } catch (Exception) { }
         }
     }
@@ -1314,9 +1324,10 @@ public sealed class ModsRuntimeTests
                     isDarkTheme: () => true,
                     stagedServicesPath: stagedServices);
 
-                runtime.Startup(noMods: false);
+                runtime.Prepare(noMods: false);
+                runtime.LoadEnabledMods();
 
-                var installed = runtime.InstallFromFile(archivePath);
+                var installed = AwaitOnSta(runtime.InstallFromFileAsync(archivePath));
                 Assert.True(installed.Ok, installed.Message);
 
                 // Проверяем, что ModLoadContext всегда отдаёт контракт хоста даже для старых
@@ -1395,5 +1406,29 @@ public sealed class ModsRuntimeTests
                 OnPrepareActive = active => LastRemoteActive = active,
             });
         }
+    }
+
+    private static T AwaitOnSta<T>(Task<T> task)
+    {
+        if (SynchronizationContext.Current is System.Windows.Threading.DispatcherSynchronizationContext)
+        {
+            var frame = new System.Windows.Threading.DispatcherFrame();
+            task.ContinueWith(_ => frame.Continue = false, TaskScheduler.Default);
+            System.Windows.Threading.Dispatcher.PushFrame(frame);
+        }
+
+        return task.GetAwaiter().GetResult();
+    }
+
+    private static void AwaitOnSta(Task task)
+    {
+        if (SynchronizationContext.Current is System.Windows.Threading.DispatcherSynchronizationContext)
+        {
+            var frame = new System.Windows.Threading.DispatcherFrame();
+            task.ContinueWith(_ => frame.Continue = false, TaskScheduler.Default);
+            System.Windows.Threading.Dispatcher.PushFrame(frame);
+        }
+
+        task.GetAwaiter().GetResult();
     }
 }

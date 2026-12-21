@@ -24,9 +24,6 @@ public partial class ResolverPicker : UserControl
         InitializeComponent();
     }
 
-    /// <summary>Выбранный тег резолвера (IP-адрес или пустая строка для пункта по умолчанию).</summary>
-    public string SelectedTag => _selectedTag;
-
     /// <summary>Количество доступных пунктов в списке.</summary>
     public int ItemCount => _items.Count;
 
@@ -62,22 +59,6 @@ public partial class ResolverPicker : UserControl
 
     /// <summary>Поднимается, когда пользователь выбрал другой пункт из списка.</summary>
     public event EventHandler<string>? SelectionChanged;
-
-    /// <summary>Закрывает выпадающий список и переводит кнопку в режим только отображения подписи.</summary>
-    public void SetDisplayOnly(string label)
-    {
-        PickerPopup.IsOpen = false;
-        PickerButton.IsChecked = false;
-        PickerButton.IsEnabled = false;
-        SelectedLabel.Text = label;
-        PickerButton.ToolTip = label;
-    }
-
-    /// <summary>Включает выбор из списка и отображает текущий выбранный пункт.</summary>
-    public void EnableSelection()
-    {
-        PickerButton.IsEnabled = true;
-    }
 
     /// <summary>Заполняет список пунктов и выставляет активный без поднятия <see cref="SelectionChanged"/>.</summary>
     public void SetItems(IReadOnlyList<ResolverPickerItem> items, string? selectedTag)

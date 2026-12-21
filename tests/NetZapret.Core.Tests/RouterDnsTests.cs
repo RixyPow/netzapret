@@ -115,5 +115,4 @@ public sealed class RouterDnsTests
         Assert.DoesNotContain(json["dns"]!["rules"]!.AsArray(), n => (string?)n!["server"] == "fake");
         Assert.Equal("udp", (string?)json["dns"]!["servers"]![0]!["type"]);
     }
-    [Fact] public void ExplanationMatchesMode() => Assert.Contains("UDP", DnsRoutes.Explain(RouterDnsSettings.Select(new(), "192.168.1.1")));
 }

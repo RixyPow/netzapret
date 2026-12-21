@@ -417,7 +417,8 @@ public sealed class AuditPost1112Tests : IDisposable
         }
         finally
         {
-            CustomDnsResolvers.UnregisterByMod("testaudit");
+            CustomDnsResolvers.Unregister(registered!.Id);
+            CustomDnsResolvers.SetDnsEngineRequired("testaudit", false);
         }
     }
 
@@ -585,7 +586,7 @@ public sealed class AuditPost1112Tests : IDisposable
         migRules.Set(MatchKind.HostList, ProgramRoutes.AddressesPath("poolapp.exe"), RoutingMode.Proxy);
         migRules.Save();
 
-        var migrated = ProgramRoutesMigration.MigrateOnce(settingsPath, rulesPath, migDir);
+        var migrated = ProgramRoutesMigration.MigrateOnce(settingsPath, rulesPath);
         Assert.Empty(migrated.MigratedFolders);
         Assert.Contains("dnsapp.exe", migrated.KeptMixed, StringComparer.OrdinalIgnoreCase);
         Assert.Contains("poolapp.exe", migrated.KeptMixed, StringComparer.OrdinalIgnoreCase);

@@ -107,7 +107,9 @@ public sealed class DnsSpareTests
         Assert.Null(DnsLadder.Notice(DnsLadder.Step.Direct, comss, google));
         Assert.Equal($"резолвер {comss} не отвечает — имена спрашиваются у запасного {google}",
             DnsLadder.Notice(DnsLadder.Step.Spare, comss, google));
-        Assert.Contains($"запасной {google} тоже", DnsLadder.Notice(DnsLadder.Step.None, comss, google));
+        var none = DnsLadder.Notice(DnsLadder.Step.None, comss, google);
+        Assert.Contains($"запасной {google} тоже", none);
+        Assert.DoesNotContain("TCP", none);
         Assert.DoesNotContain("запасной", DnsLadder.Notice(DnsLadder.Step.None, comss, null));
     }
 

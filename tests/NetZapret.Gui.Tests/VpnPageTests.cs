@@ -45,7 +45,7 @@ public sealed class VpnPageTests
 
     private static ServerRow Server(string tag) => new(
         tag, "Подписка", tag, "EE", Visibility.Collapsed, null, Visibility.Collapsed,
-        "Vless", "1.2.3.4:443", "100 мс", Brushes.Gray, "выбрать", true, true);
+        "Vless", "1.2.3.4:443", "100 мс", Brushes.Gray, true, true);
 
     [Fact]
     public void Folding_a_pool_folder_does_not_break_the_list()

@@ -609,12 +609,6 @@ public sealed record TargetReport
     /// <summary>Открыт по всем меркам, но видна только проверка на робота.</summary>
     public bool BehindBotWall => Kind == BlockKind.None && Data.BotWall;
 
-    /// <summary>
-    /// Цепочка прохождения соединения по шагам: DNS → TCP → TLS → Данные → HTTP
-    /// (плюс боковые пробы Порт 80 и QUIC, если они выполнялись).
-    /// </summary>
-    public IReadOnlyList<ProbeStage> Stages() => ProbeChain.Of(this);
-
     public string Describe() => Kind switch
     {
         BlockKind.None when Data.BotWall => "за проверкой на робота",
@@ -2149,83 +2143,6 @@ public static class BlockCheck
     }
 
     /// <summary>
-    /// Резолвер из списка вкладки DNS, который даёт имени рабочий адрес.
-    /// </summary>
-    /// <remarks>
-    /// <para>
-    /// При «резолвер даёт нерабочий адрес» подбор говорил «маршрут не поможет:
-    /// свой DNS» — а какой DNS, не говорил. 08.11 у человека из чата Google (8.8.4.4)
-    /// отдавал shared.akamai.steamstatic.com узел 2.21.173.161, который из его сети
-    /// не принимает соединение (curl: 0 байт за 21,7 с), и картинки Steam не
-    /// грузились; 1.1.1.1 давал 23.215.2.24, и тот отвечал. Помогла смена
-    /// резолвера движка на Zapret DNS. Сеть доставки выбирает узел по резолверу
-    /// (Google передаёт ей часть адреса клиента, Cloudflare — нет), так что
-    /// разные резолверы и дают разные узлы.
-    /// </para>
-    /// <para>
-    /// Вопросы — по DoH через физический адаптер, всем разом, по одному на сервер;
-    /// соединение на 443 — по порядку списка, первый ответивший и называется.
-    /// Резолвер движка и адреса, что уже молчат, пропускаются.
-    /// </para>
-    /// </remarks>
-    /// <param name="dead">Адреса, которые дал резолвер движка, — они молчат.</param>
-    /// <param name="current">Адрес DoH резолвера движка (<c>AppSettings.DnsServer</c>).</param>
-    public static async Task<(DnsProvider Provider, string Address)?> WorkingResolverAsync(
-        string host, IEnumerable<string> dead, string? current, CancellationToken cancellationToken)
-    {
-        var silent = dead.ToHashSet(StringComparer.Ordinal);
-        var candidates = DnsSurvey.All
-            .Where(p => p.Choosable && !string.Equals(p.TlsAddress, current, StringComparison.Ordinal))
-            .ToList();
-        int? nic = DnsSurvey.PhysicalInterface();
-
-        async Task<IReadOnlyList<string>> AskAsync(DnsProvider provider)
-        {
-            try
-            {
-                using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-                timeout.CancelAfter(Timeout);
-
-                var answer = await DnsSurvey.DohQueryAsync(
-                    provider.TlsAddress!, provider.TlsName!, provider.DohPath!, host, 1, nic, timeout.Token);
-
-                return answer is { Code: 0 }
-                    ? answer.Addresses.Where(a => a.AddressFamily == AddressFamily.InterNetwork)
-                        .Select(a => a.ToString()).ToList()
-                    : [];
-            }
-            catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
-            {
-                return [];
-            }
-        }
-
-        var answers = await Task.WhenAll(candidates.Select(AskAsync));
-        var checkedAddresses = new Dictionary<string, bool>(StringComparer.Ordinal);
-
-        for (int i = 0; i < candidates.Count; i++)
-        {
-            foreach (var address in answers[i].Where(a => !silent.Contains(a)))
-            {
-                // Подставной адрес и заглушки (0.0.0.0, частные) — не адрес сайта.
-                if (!IPAddress.TryParse(address, out var ip) || TunnelHealth.IsFakeIp(ip)
-                    || DnsSpoof.IsSinkhole(ip) || DnsSpoof.IsPrivate(ip))
-                {
-                    continue;
-                }
-
-                if (!checkedAddresses.TryGetValue(address, out bool works))
-                    checkedAddresses[address] = works = await AnswersAsync(address, cancellationToken);
-
-                if (works)
-                    return (candidates[i], address);
-            }
-        }
-
-        return null;
-    }
-
-    /// <summary>
     /// Ставит диагноз по совокупности проб.
     /// </summary>
     /// <remarks>
@@ -2478,20 +2395,6 @@ public static class BlockCheck
             Elapsed = stopwatch.Elapsed,
             Detail = last is null ? null : Explain(last, targets, port),
         });
-    }
-
-    private static async Task<ProbeOutcome> TcpAsync(
-        string host,
-        int port,
-        AddressFamily family,
-        CancellationToken cancellationToken,
-        IReadOnlyList<IPAddress>? dialled = null)
-    {
-        var (_, client, outcome) = await ConnectAnyAsync(host, port, family, dialled, cancellationToken);
-
-        client?.Dispose();
-
-        return outcome;
     }
 
     /// <summary>Что вышло из одного соединения, прожитого до конца.</summary>
@@ -2794,51 +2697,6 @@ public static class BlockCheck
         };
     }
 
-    /// <summary>
-    /// Рукопожатие само по себе — для замера того, что эта сеть вообще умеет.
-    /// </summary>
-    /// <remarks>
-    /// Отдельно от <see cref="WalkAsync"/> потому, что вопрос другой. Там
-    /// меряется имя, и ответ сайта — часть замера; здесь меряется сеть,
-    /// и качать что-либо с <c>google.com</c> ради этого незачем.
-    /// </remarks>
-    [System.Diagnostics.CodeAnalysis.SuppressMessage(
-        "Security",
-        "CA5359:Do not disable certificate validation",
-        Justification = "Измеряется доходимость рукопожатия, а не доверие.")]
-    private static async Task<ProbeOutcome> TlsAsync(
-        string host,
-        SslProtocols protocol,
-        CancellationToken cancellationToken)
-    {
-        var stopwatch = Stopwatch.StartNew();
-
-        try
-        {
-            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-            timeout.CancelAfter(Timeout);
-
-            using var client = new TcpClient(AddressFamily.InterNetwork);
-            await client.ConnectAsync(host, 443, timeout.Token);
-
-            using var ssl = new SslStream(client.GetStream(), leaveInnerStreamOpen: false, (_, _, _, _) => true);
-
-            await ssl.AuthenticateAsClientAsync(
-                new SslClientAuthenticationOptions
-                {
-                    TargetHost = host,
-                    EnabledSslProtocols = protocol,
-                },
-                timeout.Token);
-
-            return new ProbeOutcome { Ok = true, Elapsed = stopwatch.Elapsed };
-        }
-        catch (Exception ex)
-        {
-            return Refusal(ex, stopwatch.Elapsed, null);
-        }
-    }
-
     /// <summary>Как называется версия, на которой сошлись.</summary>
     private static string Name(SslProtocols protocol) => protocol switch
     {
@@ -2930,11 +2788,7 @@ public static class BlockCheck
             // сжатие не стоит нам ничего, а Content-Length описывает сжатое
             // тело, и сравнение «дошло ли обещанное» остаётся верным: обе
             // стороны сравнения в одних и тех же байтах.
-            var request = System.Text.Encoding.ASCII.GetBytes(
-                $"GET {path} HTTP/1.1\r\nHost: {host}\r\n" +
-                "User-Agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64)\r\n" +
-                $"Accept: {(page ? "text/html" : "*/*")}\r\nAccept-Encoding: gzip, deflate, br\r\n" +
-                "Connection: close\r\n\r\n");
+            var request = System.Text.Encoding.ASCII.GetBytes(BuildGetRequest(host, path, page));
 
             using (var writeLimit = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken))
             {
@@ -3370,7 +3224,7 @@ public static class BlockCheck
     internal static readonly byte[] LastChunk = "\r\n0\r\n\r\n"u8.ToArray();
 
     /// <summary>Обновляет кольцевой хвост последних <c>tailBuf.Length</c> байт без аллокаций.</summary>
-    private static void AppendTail(byte[] tailBuf, ref int tailLen, byte[] buffer, int read)
+    internal static void AppendTail(byte[] tailBuf, ref int tailLen, byte[] buffer, int read)
     {
         int keep = tailBuf.Length;
         if (read >= keep)
@@ -3394,30 +3248,12 @@ public static class BlockCheck
         tailLen = keep;
     }
 
-    /// <summary>Последние <paramref name="keep"/> байт потока после очередного чтения.</summary>
-    internal static byte[] Tail(byte[] previous, byte[] buffer, int read, int keep)
-    {
-        if (keep <= 0)
-            return [];
-
-        if (read >= keep)
-        {
-            var only = new byte[keep];
-            Buffer.BlockCopy(buffer, read - keep, only, 0, keep);
-            return only;
-        }
-
-        int takePrev = Math.Min(previous.Length, keep - read);
-        var result = new byte[takePrev + read];
-
-        if (takePrev > 0)
-            Buffer.BlockCopy(previous, previous.Length - takePrev, result, 0, takePrev);
-
-        if (read > 0)
-            Buffer.BlockCopy(buffer, 0, result, takePrev, read);
-
-        return result;
-    }
+    /// <summary>Собирает HTTP/1.1 GET-запрос пробы со сжатием, как у браузера.</summary>
+    internal static string BuildGetRequest(string host, string path, bool page) =>
+        $"GET {path} HTTP/1.1\r\nHost: {host}\r\n" +
+        "User-Agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64)\r\n" +
+        $"Accept: {(page ? "text/html" : "*/*")}\r\nAccept-Encoding: gzip, deflate, br\r\n" +
+        "Connection: close\r\n\r\n";
 
     /// <summary>
     /// Код состояния из начала ответа; <c>null</c>, если это не HTTP.

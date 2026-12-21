@@ -66,7 +66,6 @@ public sealed class ReportSenderTests : IDisposable
             endpoint: "http://127.0.0.1:9/report");
         Assert.False(badZip.Sent);
         Assert.Contains("ZIP", badZip.Message, StringComparison.OrdinalIgnoreCase);
-        Assert.True(ReportSender.IsConfigured());
         Assert.Equal(ReportSender.DefaultEndpoint, ReportSender.ResolveEndpoint());
     }
 

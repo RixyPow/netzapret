@@ -1,6 +1,5 @@
 using System.Windows;
 using System.Windows.Controls;
-using System.Windows.Input;
 using System.Windows.Media;
 using NetZapret.Gui.Views;
 using Xunit;
@@ -9,47 +8,12 @@ namespace NetZapret.Gui.Tests;
 
 /// <summary>
 /// Регрессионные проверки доработок интерфейса по разделу 5 аудита 16.12:
-/// общие стили контролов, Hint.Clearable, шаг 4 мастеров автонастройки,
+/// общие стили контролов, шаг 4 мастеров автонастройки,
 /// фильтр и пустое состояние VPN, контекстная панель hosts, заглушка наблюдения,
 /// сворачиваемая ручная настройка TG Proxy и адаптивная сетка тем мастера.
 /// </summary>
 public sealed class AuditSection5Tests
 {
-    [Fact]
-    public void Hint_clearable_updates_has_text_and_clears_via_command()
-    {
-        Sta.Run(() =>
-        {
-            var box = new TextBox { Text = "youtube.com" };
-            Hint.SetClearable(box, true);
-
-            Assert.True(Hint.GetHasText(box));
-
-            var window = new Window
-            {
-                Width = 320,
-                Height = 100,
-                Left = -4000,
-                Top = 0,
-                ShowInTaskbar = false,
-                WindowStyle = WindowStyle.None,
-                Content = box,
-            };
-
-            window.Show();
-            window.UpdateLayout();
-
-            Assert.True(Hint.ClearCommand.CanExecute(null, box));
-            Hint.ClearCommand.Execute(null, box);
-
-            Assert.Equal(string.Empty, box.Text);
-            Assert.False(Hint.GetHasText(box));
-            Assert.False(Hint.ClearCommand.CanExecute(null, box));
-
-            window.Hide();
-        });
-    }
-
     [Fact]
     public void Implicit_styles_for_progressbar_slider_and_listbox_instantiate_cleanly()
     {
@@ -143,7 +107,6 @@ public sealed class AuditSection5Tests
             Address: "185.10.20.30:443",
             Latency: "42 мс",
             Color: Brushes.Green,
-            ChooseLabel: "Выбрать",
             CanChoose: true,
             Measurable: true,
             Chip: "Reality TCP")

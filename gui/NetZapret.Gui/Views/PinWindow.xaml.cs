@@ -198,8 +198,6 @@ public partial class PinWindow : Window
     /// <summary>Записи <see cref="_mine"/>, пришедшие из снимка каталога, — по ссылке, а не по имени.</summary>
     private IReadOnlySet<OwnCatalogEntry> _fromSnapshot = new HashSet<OwnCatalogEntry>();
 
-    private string? _snapshotDate;
-
     /// <summary>Выбранный адрес; <c>null</c> — окно закрыли без выбора.</summary>
     public PinPick? Chosen { get; private set; }
 
@@ -443,7 +441,6 @@ public partial class PinWindow : Window
 
         _mine = mineEntries;
         _fromSnapshot = fromSnapshot;
-        _snapshotDate = snapshotDate;
         _catalog = catalog;
         _catalogServices = catalogServices;
 

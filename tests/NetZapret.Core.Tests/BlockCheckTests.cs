@@ -606,23 +606,6 @@ public class BlockCheckTests
     }
 
     /// <summary>
-    /// Fakeip — единственный признак туннеля, видный снаружи.
-    /// </summary>
-    /// <remarks>
-    /// Проба опирается на него, решая, через что прошёл замер. Настоящий
-    /// адрес означает прямой путь, какое бы правило на имя ни стояло.
-    /// </remarks>
-    [Theory]
-    [InlineData("198.18.0.1", true)]
-    [InlineData("198.19.255.254", true)]
-    [InlineData("142.250.74.14", false)]
-    [InlineData("127.0.0.1", false)]
-    public void Only_a_fakeip_address_means_the_tunnel(string address, bool expected)
-    {
-        Assert.Equal(expected, TunnelHealth.IsFakeIp(System.Net.IPAddress.Parse(address)));
-    }
-
-    /// <summary>
     /// Подменный адрес без туннеля на машине — от роутера, и совет — про роутер.
     /// </summary>
     /// <remarks>

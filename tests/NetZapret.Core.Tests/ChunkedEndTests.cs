@@ -20,15 +20,16 @@ public sealed class ChunkedEndTests
     /// <summary>Хвост потока, собранный по чтениям, — как в пробе.</summary>
     private static byte[] Feed(params string[] reads)
     {
-        var tail = Array.Empty<byte>();
+        var tail = new byte[BlockCheck.LastChunk.Length];
+        int tailLen = 0;
 
         foreach (var read in reads)
         {
             var buffer = Bytes(read);
-            tail = BlockCheck.Tail(tail, buffer, buffer.Length, BlockCheck.LastChunk.Length);
+            BlockCheck.AppendTail(tail, ref tailLen, buffer, buffer.Length);
         }
 
-        return tail;
+        return tail[..tailLen];
     }
 
     [Fact]

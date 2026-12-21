@@ -1,4 +1,5 @@
 using System.IO;
+using System.Xml.Linq;
 using NetZapret.Core.Updates;
 using NetZapret.Gui.Views;
 using Xunit;
@@ -81,25 +82,45 @@ public sealed class UpdateWindowTests
 
         Assert.NotNull(root);
 
-        var xaml = File.ReadAllText(Path.Combine(root!.FullName, "gui", "NetZapret.Gui", "MainWindow.xaml"));
-        var items = System.Text.RegularExpressions.Regex.Matches(
-            xaml, @"Style=""\{StaticResource RailItem\}"" Content=""([^""]+)"" Tag=""([^""]+)"" local:MenuIcon\.(?:Glyph=""&#x(?<code>[0-9A-Fa-f]+);""|Shape=""\{StaticResource (?<shape>\w+)\}"")");
+        var doc = XDocument.Load(Path.Combine(root!.FullName, "gui", "NetZapret.Gui", "MainWindow.xaml"));
+        XNamespace wpf = "http://schemas.microsoft.com/winfx/2006/xaml/presentation";
+        XNamespace local = "clr-namespace:NetZapret.Gui";
+
+        var items = doc.Descendants(wpf + "RadioButton")
+            .Where(e => (string?)e.Attribute("Style") == "{StaticResource RailItem}")
+            .ToList();
 
         Assert.True(items.Count >= 13, $"пунктов меню нашлось {items.Count}: разметка меню поменялась, тест её не узнаёт");
 
-        foreach (System.Text.RegularExpressions.Match item in items)
+        foreach (var item in items)
         {
-            var (name, key) = (item.Groups[1].Value, item.Groups[2].Value);
+            var name = (string?)item.Attribute("Content");
+            var key = (string?)item.Attribute("Tag");
+            Assert.False(string.IsNullOrEmpty(name));
+            Assert.False(string.IsNullOrEmpty(key));
+
             var category = NotesCategories.All.SingleOrDefault(c => c.Key == key);
 
             Assert.True(category is not null, $"у пункта меню «{name}» нет раздела чейнджлога");
             Assert.Equal(name, category!.Name);
 
             // Значок меню — знак шрифта или фигура (MenuIcon.Shape, самолётик Telegram с 22.10).
-            if (item.Groups["shape"].Success)
-                Assert.Equal(item.Groups["shape"].Value, UpdateWindow.Shapes[key]);
+            var shapeAttr = (string?)item.Attribute(local + "MenuIcon.Shape");
+            var glyphAttr = (string?)item.Attribute(local + "MenuIcon.Glyph");
+
+            if (shapeAttr is not null)
+            {
+                const string prefix = "{StaticResource ";
+                Assert.True(shapeAttr.StartsWith(prefix, StringComparison.Ordinal) && shapeAttr.EndsWith('}'),
+                    $"неожиданный MenuIcon.Shape у «{name}»: {shapeAttr}");
+                var shapeName = shapeAttr[prefix.Length..^1].Trim();
+                Assert.Equal(shapeName, UpdateWindow.Shapes[key!]);
+            }
             else
-                Assert.Equal(((char)Convert.ToInt32(item.Groups["code"].Value, 16)).ToString(), UpdateWindow.Glyphs[key]);
+            {
+                Assert.False(string.IsNullOrEmpty(glyphAttr), $"у пункта меню «{name}» нет ни Glyph, ни Shape");
+                Assert.Equal(glyphAttr, UpdateWindow.Glyphs[key!]);
+            }
         }
 
         Assert.All(NotesCategories.All, c => Assert.True(

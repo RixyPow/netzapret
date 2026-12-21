@@ -53,9 +53,6 @@ internal static class EngineControl
     private static long _manualGeneration;
     private static int _phase = (int)EnginePhase.Idle;
 
-    /// <summary>Текущая стадия операции с движками — общая для «Главной» и виджета изменений.</summary>
-    public static EnginePhase CurrentPhase => (EnginePhase)Volatile.Read(ref _phase);
-
     /// <summary>Человекочитаемая подпись текущей стадии для UI.</summary>
     public static string PhaseLabel(EnginePhase phase) => phase switch
     {

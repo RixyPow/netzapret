@@ -289,8 +289,6 @@ public partial class VpnView
         {
             PoolId = pool.Id,
             CanChoose = !pinned,
-            ChooseLabel = pinned ? "выбран" : "выбрать",
-            Edge = (Brush)FindResource(pinned ? "AccentFill" : "Border"),
 
             // «Сейчас» — про выход пула по умолчанию: в пуле он значил бы не то.
             NowShown = Visibility.Collapsed,

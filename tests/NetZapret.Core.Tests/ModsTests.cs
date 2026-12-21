@@ -1677,7 +1677,6 @@ public sealed class ModsTests : IDisposable
             }
 
             // 7. Диагностика, AdapterDns и DnsNow корректно описывают DNS мода.
-            Assert.Contains("SmartDNS локальный", DnsRoutes.Explain(desyncWithMod));
             Assert.Empty(AdapterDns.ResolverAddresses(desyncWithMod, out var refusal));
             Assert.NotNull(refusal);
 
@@ -1696,7 +1695,9 @@ public sealed class ModsTests : IDisposable
         }
         finally
         {
-            CustomDnsResolvers.UnregisterByMod(modId);
+            CustomDnsResolvers.Unregister($"{modId}:local-proxy");
+            CustomDnsResolvers.Unregister($"{modId}:remote-dot");
+            CustomDnsResolvers.SetDnsEngineRequired(modId, false);
         }
 
         // 8. После снятия регистрации мода настройки безопасно откатываются на обычный DNS.
@@ -1728,7 +1729,6 @@ public sealed class ModsTests : IDisposable
 
             Assert.True(CustomDnsResolvers.AnyModRequiresDnsEngine);
             Assert.True(desyncAuto.NeedsDnsEngine);
-            Assert.Contains("активного DNS-мода", DnsRoutes.Explain(desyncAuto));
         }
         finally
         {

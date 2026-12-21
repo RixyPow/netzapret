@@ -335,8 +335,6 @@ public sealed record RuleRow(
 
     public bool HasConflict => !string.IsNullOrEmpty(ConflictReason);
 
-    public bool IsCycleConflict { get; init; }
-
     public Visibility ConflictShown => HasConflict ? Visibility.Visible : Visibility.Collapsed;
 
     public Brush? ConflictBrush { get; init; }

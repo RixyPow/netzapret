@@ -20,14 +20,10 @@ namespace NetZapret.Core.Rules;
 public sealed class RuleEngine
 {
     private readonly RuleSet _ruleSet;
-    private readonly bool _hasDomainRules;
 
     public RuleEngine(RuleSet ruleSet)
     {
         _ruleSet = ruleSet;
-        _hasDomainRules = ruleSet.Rules.Any(r =>
-            r.Match == MatchKind.Domain
-            || (r.Match == MatchKind.HostList && r.HostListDomains.Count > 0));
     }
 
     public RuleSet RuleSet => _ruleSet;
@@ -224,9 +220,6 @@ public sealed class RuleEngine
 
         return RuleDecision.FromDefault(_ruleSet, sawUnevaluableDomain);
     }
-
-    /// <summary>Есть ли в наборе доменные правила — от этого зависит, нужен ли источник имён.</summary>
-    public bool RequiresHostnames => _hasDomainRules;
 
     /// <summary>Возвращает движок с заменённой секцией перехвата.</summary>
     internal RuleEngine WithCapture(IReadOnlyList<string> capture) =>

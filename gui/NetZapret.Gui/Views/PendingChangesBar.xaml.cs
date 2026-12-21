@@ -60,9 +60,6 @@ public partial class PendingChangesBar : UserControl
     /// <summary>Текущее состояние Hover-Hold (для тестов).</summary>
     internal bool IsHoverHoldActive => _hoverHoldActive;
 
-    /// <summary>Боковая панель свёрнута в узкий режим 66 px.</summary>
-    internal bool IsCompact => _compact;
-
     /// <summary>Открыт ли Popover сейчас.</summary>
     public bool IsPopoverOpen => ChangesPopup.IsOpen;
 

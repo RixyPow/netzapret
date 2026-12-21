@@ -44,7 +44,7 @@ public sealed class DesyncExclusionTests : IDisposable
                 mode: desync
             """);
 
-        var found = HostsFile.CollectDesyncExclusions(engine.RuleSet, _hosts);
+        var found = HostsFile.DescribeDesyncExclusions(engine.RuleSet, _hosts).Select(e => e.Name).ToList();
 
         Assert.Equal(["discord.media"], found);
     }
@@ -66,7 +66,7 @@ public sealed class DesyncExclusionTests : IDisposable
                 mode: direct
             """);
 
-        var found = HostsFile.CollectDesyncExclusions(engine.RuleSet, _hosts);
+        var found = HostsFile.DescribeDesyncExclusions(engine.RuleSet, _hosts).Select(e => e.Name).ToList();
 
         Assert.Equal(["canva.com", "discord.media"], found);
     }
@@ -97,7 +97,7 @@ public sealed class DesyncExclusionTests : IDisposable
                 mode: direct
             """);
 
-        Assert.Empty(HostsFile.CollectDesyncExclusions(engine.RuleSet, _hosts));
+        Assert.Empty(HostsFile.DescribeDesyncExclusions(engine.RuleSet, _hosts));
     }
 
     /// <summary>
@@ -145,7 +145,7 @@ public sealed class DesyncExclusionTests : IDisposable
                 mode: desync
             """);
 
-        Assert.Empty(HostsFile.CollectDesyncExclusions(engine.RuleSet, _hosts));
+        Assert.Empty(HostsFile.DescribeDesyncExclusions(engine.RuleSet, _hosts));
     }
 
     /// <summary>
@@ -165,7 +165,7 @@ public sealed class DesyncExclusionTests : IDisposable
                 mode: direct
             """);
 
-        Assert.Empty(HostsFile.CollectDesyncExclusions(engine.RuleSet, _hosts));
+        Assert.Empty(HostsFile.DescribeDesyncExclusions(engine.RuleSet, _hosts));
     }
 
     /// <summary>

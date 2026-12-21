@@ -1,5 +1,5 @@
 using System.IO;
-using System.Text.RegularExpressions;
+using System.Xml.Linq;
 using Xunit;
 
 namespace NetZapret.Gui.Tests;
@@ -7,6 +7,19 @@ namespace NetZapret.Gui.Tests;
 /// <summary>Задачи поиска «Что нужно сделать?» ведут в существующие разделы.</summary>
 public sealed class TaskCatalogTests
 {
+    private static List<string> MenuTags()
+    {
+        var doc = XDocument.Load(Path.Combine(AppContext.BaseDirectory, "Xaml", "MainWindow.xaml"));
+        XNamespace wpf = "http://schemas.microsoft.com/winfx/2006/xaml/presentation";
+
+        return doc.Descendants(wpf + "RadioButton")
+            .Where(e => (string?)e.Attribute("Style") == "{StaticResource RailItem}")
+            .Select(e => (string?)e.Attribute("Tag"))
+            .Where(tag => !string.IsNullOrWhiteSpace(tag))
+            .Select(tag => tag!)
+            .ToList();
+    }
+
     /// <summary>
     /// Раздел задачи — <c>Tag</c> пункта меню. Переименовали пункт, а задачу забыли —
     /// выбор в поиске молча никуда бы не вёл.
@@ -14,10 +27,7 @@ public sealed class TaskCatalogTests
     [Fact]
     public void Every_task_opens_a_section_of_the_menu()
     {
-        var xaml = File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "Xaml", "MainWindow.xaml"));
-        var tags = Regex.Matches(xaml, @"Style=""\{StaticResource RailItem\}""[^>]*?Tag=""(?<tag>\w+)""")
-            .Select(m => m.Groups["tag"].Value)
-            .ToHashSet();
+        var tags = MenuTags().ToHashSet(StringComparer.Ordinal);
 
         Assert.NotEmpty(tags);
 
@@ -29,9 +39,8 @@ public sealed class TaskCatalogTests
     [Fact]
     public void Every_section_has_a_task()
     {
-        var xaml = File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "Xaml", "MainWindow.xaml"));
-        var tags = Regex.Matches(xaml, @"Style=""\{StaticResource RailItem\}""[^>]*?Tag=""(?<tag>\w+)""")
-            .Select(m => m.Groups["tag"].Value);
+        var tags = MenuTags();
+        Assert.NotEmpty(tags);
 
         foreach (var tag in tags)
             Assert.Contains(TaskCatalog.All, t => t.Section == tag);

@@ -61,9 +61,6 @@ public static class Themes
     private static (string WantedId, Theme Theme, Appearance Look, int Generation)? _pendingBackdrop;
     private static bool _backdropLoading;
 
-    /// <summary>Есть ли отложенная загрузка фона/стекла темы после быстрого старта.</summary>
-    internal static bool HasPendingBackdrop => _pendingBackdrop is not null;
-
     /// <summary>
     /// Применяет тему по имени папки; при отказе — встроенную из XAML.
     /// </summary>

@@ -396,19 +396,6 @@ public sealed class SupportReportTests : IDisposable
     }
 
     [Fact]
-    public void ALongLogKeepsItsBeginningAndEnd()
-    {
-        // Первая ошибка — в начале: хвост из сотни одинаковых строк — это эхо.
-        var lines = Enumerable.Range(1, 5000).Select(i => $"строка {i}");
-        var excerpt = SupportReport.Excerpt(string.Join('\n', lines), 10, 20);
-
-        Assert.Contains("строка 1\n", excerpt);
-        Assert.Contains("строка 5000", excerpt);
-        Assert.DoesNotContain("строка 2500", excerpt);
-        Assert.Contains("пропущено строк: 4970", excerpt);
-    }
-
-    [Fact]
     public void ExcerptForLogKeepsHeadLatestLaunchAndTail()
     {
         var lines = Enumerable.Range(1, 2000).Select(i => $"строка {i}").ToArray();

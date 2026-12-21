@@ -160,22 +160,6 @@ public static class DiscordVoiceLearn
         return new RtcEndpoint(host, port, time);
     }
 
-    /// <summary>Возвращает последний встреченный в строках журнала управляющий RTC-сервер Discord.</summary>
-    public static RtcEndpoint? ParseLatestRtcServer(IEnumerable<string> lines)
-    {
-        RtcEndpoint? best = null;
-        foreach (var line in lines)
-        {
-            if (TryParseRtcServer(line) is not { } parsed)
-                continue;
-
-            if (best is null || string.CompareOrdinal(parsed.Time, best.Time) >= 0)
-                best = parsed;
-        }
-
-        return best;
-    }
-
     /// <summary>
     /// Разбирает последние попытки подключения к голосу из строк журнала Discord:
     /// к какому ip:port подключались и чем закончилось (RTC_CONNECTED, NO_ROUTE, DISCONNECTED, код закрытия).

@@ -23,7 +23,7 @@ public sealed class PresetFilesTests : IDisposable
         var name = PresetFiles.CopyName(_dir, "Universal V12 Lite");
         Assert.Equal("Копия Universal V12 Lite", name);
 
-        var file = PresetFiles.Duplicate(_dir, "Universal V12 Lite.txt", name);
+        var file = PresetFiles.DuplicateFromPath(Path.Combine(_dir, "Universal V12 Lite.txt"), _dir, name);
         var lines = File.ReadAllLines(Path.Combine(_dir, file));
 
         Assert.Equal("# Preset: Копия Universal V12 Lite", lines[0]);
@@ -40,7 +40,7 @@ public sealed class PresetFilesTests : IDisposable
     {
         Assert.Throws<InvalidOperationException>(() => PresetFiles.Rename(_dir, "Universal V12 Lite.txt", "Мой"));
 
-        PresetFiles.Duplicate(_dir, "Universal V12 Lite.txt", "мой пресет");
+        PresetFiles.DuplicateFromPath(Path.Combine(_dir, "Universal V12 Lite.txt"), _dir, "мой пресет");
         var renamed = PresetFiles.Rename(_dir, "мой пресет.txt", "Мой пресет");
 
         Assert.Equal("Мой пресет.txt", renamed);

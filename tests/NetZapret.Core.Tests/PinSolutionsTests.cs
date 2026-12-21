@@ -81,7 +81,7 @@ public sealed class PinSolutionsTests : IDisposable
             rules: []
             """);
 
-        var excluded = HostsFile.CollectDesyncExclusions(engine.RuleSet, _hosts);
+        var excluded = HostsFile.DescribeDesyncExclusions(engine.RuleSet, _hosts).Select(e => e.Name).ToList();
 
         // Пин посредника щит держит, пин на адрес сервиса — нет.
         Assert.Contains("chatgpt.com", excluded);
@@ -178,7 +178,7 @@ public sealed class PinSolutionsTests : IDisposable
             rules: []
             """);
 
-        Assert.Contains("game.mocogame.com", HostsFile.CollectDesyncExclusions(engine.RuleSet, _hosts));
+        Assert.Contains("game.mocogame.com", HostsFile.DescribeDesyncExclusions(engine.RuleSet, _hosts).Select(e => e.Name));
     }
 
     [Fact]

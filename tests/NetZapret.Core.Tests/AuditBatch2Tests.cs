@@ -124,13 +124,11 @@ public sealed class AuditBatch2Tests : IDisposable
     }
 
     [Fact]
-    public void RuleEngine_recognizes_hostlist_as_domain_rule_for_RequiresHostnames_and_unevaluable_flag()
+    public void RuleEngine_recognizes_hostlist_as_domain_rule_for_unevaluable_flag()
     {
         var rule = new RoutingRule { Match = MatchKind.HostList, Value = "lists/test.txt", Mode = RoutingMode.Proxy };
         rule.LoadHostList(["example.com"]);
         var engine = RuleEngine.Build([rule], RoutingMode.Direct);
-
-        Assert.True(engine.RequiresHostnames);
 
         var decision = engine.Evaluate(new ConnectionEvent
         {

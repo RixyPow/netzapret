@@ -258,24 +258,6 @@ public sealed class GuiOptimizationTests
     }
 
     [Fact]
-    public void Chevrons_Turn_reuses_transform_per_arrow_on_toggle()
-    {
-        Sta.Run(() =>
-        {
-            var arrow = new System.Windows.Shapes.Path();
-
-            Chevrons.Turn(arrow, open: true);
-            var first = Assert.IsType<System.Windows.Media.RotateTransform>(arrow.RenderTransform);
-            Assert.Equal(Chevrons.Open, first.Angle);
-            Assert.False(first.IsFrozen);
-
-            Chevrons.Turn(arrow, open: false);
-            Assert.Same(first, arrow.RenderTransform);
-            Assert.Equal(Chevrons.Shut, first.Angle);
-        });
-    }
-
-    [Fact]
     public void Themes_Load_does_not_upscale_smaller_wallpapers()
     {
         var file = Path.Combine(Path.GetTempPath(), $"nz-wall-{Guid.NewGuid():N}.png");
@@ -533,14 +515,6 @@ public sealed class GuiOptimizationTests
 
             Assert.Equal(Emblem.TrayIconSizes.OrderBy(s => s), decoder.Frames.Select(f => f.PixelWidth).OrderBy(s => s));
             Assert.DoesNotContain(256, decoder.Frames.Select(f => f.PixelWidth));
-
-            var full = Emblem.Ico(top, band, bottom);
-            var fullDecoder = new System.Windows.Media.Imaging.IconBitmapDecoder(
-                new MemoryStream(full),
-                System.Windows.Media.Imaging.BitmapCreateOptions.None,
-                System.Windows.Media.Imaging.BitmapCacheOption.OnLoad);
-
-            Assert.Equal(Emblem.IconSizes.OrderBy(s => s), fullDecoder.Frames.Select(f => f.PixelWidth).OrderBy(s => s));
         });
     }
 

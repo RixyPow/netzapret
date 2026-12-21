@@ -28,16 +28,6 @@ public sealed class DefenderExclusionTests
     }
 
     [Fact]
-    public void Contains_exclusion_path_matches_cyrillic_case_insensitively_and_ignores_trailing_slash()
-    {
-        const string output = "C:\\Program Files\\Other\r\nC:\\Users\\Иван\\Рабочий стол\\NetZapret\\\r\nD:\\Игры\\Tool\r\n";
-
-        Assert.True(MoreView.ContainsExclusionPath(output, @"C:\Users\Иван\Рабочий стол\NetZapret"));
-        Assert.True(MoreView.ContainsExclusionPath(output, @"c:\users\иван\рабочий стол\netzapret\"));
-        Assert.False(MoreView.ContainsExclusionPath(output, @"C:\Users\Пётр\Рабочий стол\NetZapret"));
-    }
-
-    [Fact]
     public void Powershell_with_utf8_console_encoding_preserves_cyrillic_path()
     {
         const string target = @"C:\Users\Иван\Рабочий стол\NetZapret";

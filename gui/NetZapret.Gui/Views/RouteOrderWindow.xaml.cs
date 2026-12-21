@@ -152,7 +152,6 @@ public partial class RouteOrderWindow : Window
                 Dns = rule.Match is MatchKind.Domain or MatchKind.HostList ? dnsLabel : "—",
                 DnsColor = customDns ? accentBrush : mutedBrush,
                 ConflictReason = reason,
-                IsCycleConflict = isCycle,
                 ConflictBrush = isCycle ? dangerBrush : hasConflict ? warnBrush : defaultBorder,
             });
         }

@@ -221,12 +221,15 @@ public sealed class DnsPlusUiTests
             Assert.Equal(Visibility.Collapsed, clearBtn.Visibility);
 
             box.Text = "cloudflare";
+            Assert.True(Hint.GetHasText(box));
             Assert.Equal(Visibility.Visible, clearBtn.Visibility);
 
             // Команда кнопки очистки очищает поле.
             Assert.True(Hint.ClearCommand.CanExecute(null, box));
             Hint.ClearCommand.Execute(null, box);
             Assert.Equal(string.Empty, box.Text);
+            Assert.False(Hint.GetHasText(box));
+            Assert.False(Hint.ClearCommand.CanExecute(null, box));
             Assert.Equal(Visibility.Collapsed, clearBtn.Visibility);
 
             // Esc при непустом тексте очищает ввод и ставит e.Handled = true (не закрывает диалог).
@@ -618,7 +621,6 @@ public sealed class DnsPlusUiTests
                 Why = string.Empty,
                 WhyShown = Visibility.Collapsed,
                 Bypass = string.Empty,
-                BypassShown = Visibility.Collapsed,
                 Warning = string.Empty,
                 Section = string.Empty,
                 Remedy = string.Empty,

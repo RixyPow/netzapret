@@ -472,21 +472,6 @@ public static class WinDivertDriver
             Permanent: false);
     }
 
-    /// <summary>
-    /// Отказ драйвера, который повторными перезапусками процесса не чинится.
-    /// </summary>
-    public static bool IsPermanentError(int exitCode, bool driverFilePresent, bool? fromDriver = null) =>
-        Diagnose(exitCode, driverFilePresent: driverFilePresent, fromDriver: fromDriver)?.Permanent == true;
-
-    /// <summary>Что значит код выхода winws2 и что делать; <c>null</c> — объяснения нет.</summary>
-    public static string? Explain(
-        int exitCode,
-        IReadOnlyList<Core.Diagnostics.OtherBypass>? nearby = null,
-        bool driverFilePresent = false,
-        Core.Diagnostics.VanguardState? vanguard = null,
-        bool? fromDriver = null) =>
-        Diagnose(exitCode, nearby, driverFilePresent, vanguard, fromDriver)?.Advice;
-
     /// <summary>Процессы, которые держат драйвер: наш движок и движок Zapret GUI.</summary>
     public static IReadOnlyList<string> Users { get; } = ["winws2", "winws"];
 

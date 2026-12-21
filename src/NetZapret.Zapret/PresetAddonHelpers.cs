@@ -150,44 +150,4 @@ internal static class PresetAddonHelpers
         var name = Path.GetFileName(path.Replace('\\', '/'));
         return name.StartsWith("nz-", StringComparison.OrdinalIgnoreCase) ? name[3..] : name;
     }
-
-    public static ZapretSection TcpHostlistSection(
-        string name,
-        string hostlistArg,
-        IReadOnlyList<string> steps,
-        string outRange)
-    {
-        var raw = new List<string>
-        {
-            $"--name={name}",
-            "--filter-tcp=443",
-            hostlistArg,
-            $"--out-range={outRange}",
-            "--payload=tls_client_hello",
-        };
-
-        var recipes = new List<string>(steps.Count);
-        foreach (var step in steps)
-        {
-            raw.Add(step);
-            recipes.Add(Bare(step));
-        }
-
-        var hostListPaths = hostlistArg.StartsWith("--hostlist=", StringComparison.Ordinal)
-            ? new[] { hostlistArg["--hostlist=".Length..] }
-            : Array.Empty<string>();
-        var inlineDomains = hostlistArg.StartsWith("--hostlist-domains=", StringComparison.Ordinal)
-            ? hostlistArg["--hostlist-domains=".Length..].Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
-            : Array.Empty<string>();
-
-        return new ZapretSection
-        {
-            Name = name,
-            HostListPaths = hostListPaths,
-            InlineDomains = inlineDomains,
-            IpSetPaths = [],
-            RawArguments = raw,
-            DesyncRecipes = recipes,
-        };
-    }
 }

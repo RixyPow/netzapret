@@ -58,8 +58,6 @@ public static class UpdateCheck
 
     public const string MirrorRepository = "RixyPow/netzapret";
 
-    public static string MirrorBaseUrl => $"https://{MirrorHost}/{MirrorRepository}";
-
     public static string BuildGitHubArchiveUrl(string tag, string archiveName) =>
         $"https://github.com/{Repository}/releases/download/{Uri.EscapeDataString(tag)}/{Uri.EscapeDataString(archiveName)}";
 

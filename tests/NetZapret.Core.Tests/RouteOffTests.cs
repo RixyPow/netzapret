@@ -85,20 +85,6 @@ public sealed class RouteOffTests : IDisposable
     }
 
     [Fact]
-    public void DisabledEntryStillLeavesTheFactoryRule()
-    {
-        // Различие, ради которого «выключено» заведено отдельно.
-        var file = UserRulesFile.Load(_userPath);
-        file.Set(MatchKind.Domain, "*.youtube.com", RoutingMode.Proxy);
-        file.Toggle(0);
-        file.Save();
-
-        var engine = RuleSetLoader.LoadLayered(_basePath, _userPath);
-
-        Assert.Equal(RoutingMode.Direct, engine.Evaluate(Connection("www.youtube.com")).Mode);
-    }
-
-    [Fact]
     public void OffSurvivesSaveAndLoad()
     {
         var file = UserRulesFile.Load(_userPath);

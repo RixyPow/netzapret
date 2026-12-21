@@ -69,9 +69,6 @@ public static partial class ReportSender
                 : null;
     }
 
-    /// <summary>Задан ли рабочий адрес приёмника отчётов.</summary>
-    public static bool IsConfigured(string? explicitEndpoint = null) => ResolveEndpoint(explicitEndpoint) is not null;
-
     /// <summary>
     /// Читает версию, режим, оператора и найденные коды <c>NZ-*</c> из готового архива отчёта.
     /// </summary>
