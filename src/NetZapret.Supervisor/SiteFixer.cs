@@ -1,8 +1,13 @@
 using System.Diagnostics;
 using System.Net.Http;
+using System.Net.Security;
+using System.Net.Sockets;
+using System.Security.Cryptography.X509Certificates;
+using System.Text;
 using NetZapret.Core;
 using NetZapret.Core.Connections;
 using NetZapret.Core.Rules;
+using NetZapret.Core.Services;
 using NetZapret.Proxy;
 using NetZapret.Zapret;
 
@@ -426,14 +431,25 @@ public static class SiteFixer
             route = RoutingMode.Direct;
         }
 
+        // Синтетическая проба каталога (например, probe.discord.media): собственной DNS-записи нет,
+        // поэтому берём живой адрес родительской зоны (discord.media) и шлём probe-имя в TLS SNI,
+        // как делает окно выбора рецепта (RecipeWindow.AddressForAsync). Обычные несуществующие имена
+        // сюда не попадают и по-прежнему честно получают BlockKind.NoAddress.
+        bool syntheticProbe = ServiceCatalog.IsSyntheticProbe(host);
+        var syntheticIp = syntheticProbe
+            ? await ResolveSyntheticProbeIpAsync(host, cancellationToken).ConfigureAwait(false)
+            : null;
+
         // Как есть — она же и называет симптом.
         progress?.Report($"Проверяю {host} как есть…");
-        var now = await BlockCheck.CheckAsync(host, null, cancellationToken, throughTunnel: route == RoutingMode.Proxy);
+        var now = syntheticIp is not null
+            ? await CheckSyntheticAsync(host, syntheticIp, throughTunnel: route == RoutingMode.Proxy, cancellationToken).ConfigureAwait(false)
+            : await BlockCheck.CheckAsync(host, null, cancellationToken, throughTunnel: route == RoutingMode.Proxy);
         steps.Add(new($"как есть ({Word(route)})", now.Opens, Said(now), Report: now));
 
         // Мёртвый пин в hosts — снять и мерить заново: пока он стоит, ни рецепт,
         // ни VPN до имени не доходят (см. DeadPin).
-        if (!now.Opens && now.Kind != BlockKind.None && !now.BehindBotWall && DeadPin(host) is { } dead)
+        if (!syntheticProbe && !now.Opens && now.Kind != BlockKind.None && !now.BehindBotWall && DeadPin(host) is { } dead)
         {
             // Подбор без записи (окно пути) hosts не трогает — только советует.
             var failed = write ? await UnpinAsync(host, dead, cancellationToken) : null;
@@ -462,14 +478,16 @@ public static class SiteFixer
         // мимо рецептов десинка. Подтверждаем блокировку по адресу одной повторной пробой.
         now = await ConfirmIpBlockAsync(
             now,
-            ct => BlockCheck.CheckAsync(host, null, ct, throughTunnel: route == RoutingMode.Proxy),
+            ct => syntheticIp is not null
+                ? CheckSyntheticAsync(host, syntheticIp, throughTunnel: route == RoutingMode.Proxy, ct)
+                : BlockCheck.CheckAsync(host, null, ct, throughTunnel: route == RoutingMode.Proxy),
             steps.Add,
             progress,
             host,
             Word(route),
             cancellationToken).ConfigureAwait(false);
 
-        if (await OursAsync(host, now, route, state, settings, steps, progress, cancellationToken) is { } ours)
+        if (await OursAsync(host, now, route, state, settings, steps, progress, cancellationToken, syntheticIp, syntheticProbe) is { } ours)
             return ours;
 
         bool cloudflare = CloudflareNet.Contains(now.Answered ?? now.Addresses.FirstOrDefault());
@@ -480,16 +498,20 @@ public static class SiteFixer
         var zapretRoot = ZapretPaths.Discover()?.Root;
         string? solutionList = list;
         PinSolution? solution = list is null ? null : RouteSpecialPaths.SolutionFor(list, zapretRoot);
-        if (solution is null && write && list is null && recipes
+        if (solution is null && write && list is null && recipes && !syntheticProbe
             && RouteSpecialPaths.SolutionForHost(host, zapretRoot) is { } hostSolution)
         {
             solutionList = hostSolution.List;
             solution = hostSolution.Solution;
         }
 
-        var plan = RoutePlan.For(now, route, settings.NeedsDesync, settings.TunnelCarriesRoutes, cloudflare,
-            servicePin: solution is not null, relay: settings.Mode != OperatingMode.ProxyStrict,
-            dns: settings.Mode != OperatingMode.ProxyStrict);
+        // Для синтетической пробы (probe.discord.media) DNS/пины в hosts бессмысленны:
+        // реальные голосовые серверы выдаются под звонок, а у самой пробы нет DNS-записи.
+        var plan = RoutePlan.For(now, route, settings.NeedsDesync, settings.TunnelCarriesRoutes,
+            cloudflare: !syntheticProbe && cloudflare,
+            servicePin: !syntheticProbe && solution is not null,
+            relay: !syntheticProbe && settings.Mode != OperatingMode.ProxyStrict,
+            dns: !syntheticProbe && settings.Mode != OperatingMode.ProxyStrict);
 
         // Сайт отвечает проверкой на робота, а скриптов своей зоны у неё нет
         // или они малы для заморозки: судить не по чему. Другие пути увидели бы ту же
@@ -512,7 +534,7 @@ public static class SiteFixer
             // В «Сайт не открывается?» человек часто вводит сайт, у которого
             // главная отвечает 200, но картинки, стили или капча лежат на другом
             // домене: проверяем 1-й уровень HTML автоматически.
-            if (checkResources)
+            if (checkResources && !syntheticProbe)
             {
                 progress?.Report($"Главная {host} открывается — проверяю сторонние ресурсы страницы…");
 
@@ -608,7 +630,7 @@ public static class SiteFixer
                 {
                     progress?.Report($"Пробую {host} напрямую, без десинка…");
 
-                    var direct = await TryShieldedAsync(host, keep: write, cancellationToken);
+                    var direct = await TryShieldedAsync(host, keep: write, cancellationToken, syntheticIp, syntheticProbe);
                     steps.Add(direct.Step);
 
                     if (!direct.Step.Works)
@@ -635,8 +657,11 @@ public static class SiteFixer
                 case RouteTry.Preset or RouteTry.Recipes:
                 {
                     var skipRecipe = route == RoutingMode.Desync ? decision.Rule?.Recipe : null;
-                    if (await TryDesyncAsync(host, step, state, settings, steps, progress, cancellationToken, skipRecipe: skipRecipe) is not { } desync)
+                    if (await TryDesyncAsync(host, step, state, settings, steps, progress, cancellationToken,
+                        skipRecipe: skipRecipe, targetIp: syntheticIp, syntheticProbe: syntheticProbe) is not { } desync)
+                    {
                         break;
+                    }
 
                     var opens = $"{host} открывается {(desync.Id is null ? "с десинком пресета" : $"с рецептом «{desync.Title}»")}"
                         + $" ({desync.Detail}).";
@@ -781,7 +806,7 @@ public static class SiteFixer
                 {
                     progress?.Report($"Пробую {host} через VPN…");
 
-                    var vpn = await ThroughTunnelAsync(host, now.Kind, cancellationToken);
+                    var vpn = await ThroughTunnelAsync(host, now.Kind, cancellationToken, syntheticIp, syntheticProbe);
                     steps.Add(vpn);
 
                     if (!vpn.Works)
@@ -900,6 +925,11 @@ public static class SiteFixer
             route = RoutingMode.Direct;
         }
 
+        bool syntheticProbe = ServiceCatalog.IsSyntheticProbe(host);
+        var syntheticIp = syntheticProbe
+            ? await ResolveSyntheticProbeIpAsync(host, cancellationToken).ConfigureAwait(false)
+            : null;
+
         // Если сайт сейчас идёт через VPN, обычная проба уйдёт в туннель и ничего не скажет
         // о блокировке провайдера — проверяем напрямую мимо туннеля и без десинка.
         bool aroundTunnel = route == RoutingMode.Proxy;
@@ -908,17 +938,21 @@ public static class SiteFixer
         if (aroundTunnel)
         {
             progress?.Report($"Проверяю {host} мимо VPN и без десинка…");
-            now = await ProbeAroundTunnelWithClassifyAsync(host, cancellationToken).ConfigureAwait(false);
+            now = syntheticIp is not null
+                ? await ProbeSyntheticAroundTunnelWithClassifyAsync(host, syntheticIp, cancellationToken).ConfigureAwait(false)
+                : await ProbeAroundTunnelWithClassifyAsync(host, cancellationToken).ConfigureAwait(false);
             steps.Add(new("без десинка (мимо VPN)", now.Opens, Said(now), Report: now));
         }
         else
         {
             progress?.Report($"Проверяю {host} как есть…");
-            now = await BlockCheck.CheckAsync(host, null, cancellationToken, throughTunnel: false).ConfigureAwait(false);
+            now = syntheticIp is not null
+                ? await CheckSyntheticAsync(host, syntheticIp, throughTunnel: false, cancellationToken).ConfigureAwait(false)
+                : await BlockCheck.CheckAsync(host, null, cancellationToken, throughTunnel: false).ConfigureAwait(false);
             steps.Add(new($"как есть ({Word(route)})", now.Opens, Said(now), Report: now));
         }
 
-        if (!now.Opens && now.Kind != BlockKind.None && !now.BehindBotWall && DeadPin(host) is { } dead)
+        if (!syntheticProbe && !now.Opens && now.Kind != BlockKind.None && !now.BehindBotWall && DeadPin(host) is { } dead)
         {
             var stuck = PinAdvice(host, dead, failed: null);
             return new(host, steps, null, false, stuck, Advice: stuck);
@@ -926,16 +960,20 @@ public static class SiteFixer
 
         now = await ConfirmIpBlockAsync(
             now,
-            ct => aroundTunnel
-                ? ProbeAroundTunnelWithClassifyAsync(host, ct)
-                : BlockCheck.CheckAsync(host, null, ct, throughTunnel: false),
+            ct => syntheticIp is not null
+                ? (aroundTunnel
+                    ? ProbeSyntheticAroundTunnelWithClassifyAsync(host, syntheticIp, ct)
+                    : CheckSyntheticAsync(host, syntheticIp, throughTunnel: false, ct))
+                : (aroundTunnel
+                    ? ProbeAroundTunnelWithClassifyAsync(host, ct)
+                    : BlockCheck.CheckAsync(host, null, ct, throughTunnel: false)),
             steps.Add,
             progress,
             host,
             aroundTunnel ? "мимо VPN" : Word(route),
             cancellationToken).ConfigureAwait(false);
 
-        if (!aroundTunnel && await OursAsync(host, now, route, state, settings, steps, progress, cancellationToken).ConfigureAwait(false) is { } ours)
+        if (!aroundTunnel && await OursAsync(host, now, route, state, settings, steps, progress, cancellationToken, syntheticIp, syntheticProbe).ConfigureAwait(false) is { } ours)
             return ours;
 
         if (now.BehindBotWall)
@@ -979,7 +1017,7 @@ public static class SiteFixer
 
             // При блокировке по адресу сначала проверяем, дают ли другие DNS другие IP:
             // только если другие DNS не помогли, советуем VPN без перебора рецептов десинка.
-            if (settings.Mode != OperatingMode.ProxyStrict && !HasEnabledHostsPin(host))
+            if (!syntheticProbe && settings.Mode != OperatingMode.ProxyStrict && !HasEnabledHostsPin(host))
             {
                 progress?.Report($"Блокировка по адресу — проверяю, дают ли другие DNS другие IP для {host}…");
 
@@ -1040,7 +1078,7 @@ public static class SiteFixer
         if (!aroundTunnel && route == RoutingMode.Desync && now.Kind is BlockKind.TlsDpi or BlockKind.Stall)
         {
             progress?.Report($"Пробую {host} напрямую, без десинка…");
-            var direct = await TryShieldedAsync(host, keep: false, cancellationToken).ConfigureAwait(false);
+            var direct = await TryShieldedAsync(host, keep: false, cancellationToken, syntheticIp, syntheticProbe).ConfigureAwait(false);
             steps.Add(direct.Step);
 
             if (direct.Step.Works)
@@ -1056,7 +1094,8 @@ public static class SiteFixer
         if (aroundTunnel || route != RoutingMode.Desync)
         {
             var presetStep = new RoutePlanStep(RouteTry.Preset, [], "десинк пресета");
-            if (await TryDesyncAsync(host, presetStep, state, settings, steps, progress, cancellationToken, aroundTunnel).ConfigureAwait(false) is { } presetOk)
+            if (await TryDesyncAsync(host, presetStep, state, settings, steps, progress, cancellationToken, aroundTunnel,
+                targetIp: syntheticIp, syntheticProbe: syntheticProbe).ConfigureAwait(false) is { } presetOk)
             {
                 return new(host, steps, null, true,
                     $"{host} открывается с десинком пресета ({presetOk.Detail}) — отдельный рецепт не нужен.",
@@ -1079,7 +1118,8 @@ public static class SiteFixer
         var recipesStep = new RoutePlanStep(RouteTry.Recipes, recipeOrder, "подбор рецепта десинка");
         var skipRecipe = !aroundTunnel && route == RoutingMode.Desync ? decision.Rule?.Recipe : null;
 
-        if (await TryDesyncAsync(host, recipesStep, state, settings, steps, progress, cancellationToken, aroundTunnel, skipRecipe).ConfigureAwait(false) is { } found)
+        if (await TryDesyncAsync(host, recipesStep, state, settings, steps, progress, cancellationToken, aroundTunnel, skipRecipe,
+            targetIp: syntheticIp, syntheticProbe: syntheticProbe).ConfigureAwait(false) is { } found)
         {
             return new(host, steps, null, true,
                 $"{host} открывается с рецептом «{found.Title}» ({found.Detail}).",
@@ -1128,6 +1168,227 @@ public static class SiteFixer
             : Said(second);
         addStep(new($"перепроверка ({label})", second.Opens, detail, Report: second));
         return second;
+    }
+
+    private static readonly HttpClient SyntheticDohHttp = new() { Timeout = TimeSpan.FromSeconds(4) };
+
+    /// <summary>
+    /// Разрешает живой IP ближайшей родительской зоны для синтетической пробы каталога
+    /// (например, <c>discord.media</c> для <c>probe.discord.media</c>); для обычных имён возвращает <c>null</c>.
+    /// </summary>
+    internal static async Task<System.Net.IPAddress?> ResolveSyntheticProbeIpAsync(
+        string host,
+        CancellationToken cancellationToken,
+        Func<string, CancellationToken, Task<System.Net.IPAddress[]>>? dnsResolve = null,
+        Func<string, CancellationToken, Task<string?>>? dohResolve = null)
+    {
+        if (!ServiceCatalog.IsSyntheticProbe(host))
+            return null;
+
+        foreach (var parentZone in HostNames.ZoneChain(host).Skip(1))
+        {
+            System.Net.IPAddress? address = null;
+
+            try
+            {
+                var found = dnsResolve is not null
+                    ? await dnsResolve(parentZone, cancellationToken).ConfigureAwait(false)
+                    : await System.Net.Dns.GetHostAddressesAsync(parentZone, cancellationToken).ConfigureAwait(false);
+
+                address = found.FirstOrDefault(a => a.AddressFamily == AddressFamily.InterNetwork)
+                    ?? found.FirstOrDefault();
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+            }
+
+            if (address is null || TunnelHealth.IsFakeIp(address))
+            {
+                try
+                {
+                    var honest = dohResolve is not null
+                        ? await dohResolve(parentZone, cancellationToken).ConfigureAwait(false)
+                        : await DohResolver.ResolveAsync(parentZone, SyntheticDohHttp, cancellationToken).ConfigureAwait(false);
+
+                    address = honest is not null && System.Net.IPAddress.TryParse(honest, out var parsed)
+                        ? parsed
+                        : null;
+                }
+                catch (Exception ex) when (ex is not OperationCanceledException)
+                {
+                    address = null;
+                }
+            }
+
+            if (address is not null && !TunnelHealth.IsFakeIp(address))
+                return address;
+        }
+
+        return null;
+    }
+
+    /// <summary>
+    /// Для синтетической пробы вроде <c>probe.discord.media</c> ответ HTTP 403 или страница проверки
+    /// от Cloudflare поверх валидного TLS (<c>*.discord.media</c>) без геоотказа означает, что DPI пройден:
+    /// на выдуманном поддомене реальной веб-страницы нет (замер 20.12: 162.159.137.234 → 403 Attention Required).
+    /// </summary>
+    internal static TargetReport NormalizeSyntheticProbeReport(TargetReport report)
+    {
+        if (report.Kind == BlockKind.Forbidden && report.Data.Ok && !report.Data.Refused)
+        {
+            return report with
+            {
+                Kind = BlockKind.None,
+                Data = report.Data with
+                {
+                    Forbidden = false,
+                    Detail = $"TLS и HTTP прошли (ответ {report.Data.StatusCode}, {report.Data.Received} Б)",
+                },
+            };
+        }
+
+        if (report.BehindBotWall && report.Data.Ok && !report.Data.Refused)
+        {
+            return report with
+            {
+                Data = report.Data with
+                {
+                    BotWall = false,
+                    Detail = $"TLS и HTTP прошли (ответ {report.Data.StatusCode}, {report.Data.Received} Б)",
+                },
+            };
+        }
+
+        return report;
+    }
+
+    private static async Task<TargetReport> CheckSyntheticAsync(
+        string host,
+        System.Net.IPAddress targetIp,
+        bool throughTunnel,
+        CancellationToken cancellationToken)
+    {
+        if (throughTunnel)
+            return await ProbeSyntheticThroughTunnelAsync(host, targetIp, cancellationToken).ConfigureAwait(false);
+
+        var report = NormalizeSyntheticProbeReport(
+            await BlockCheck.CheckAtAsync(host, targetIp, cancellationToken).ConfigureAwait(false));
+
+        return await RefineSyntheticTlsAsync(report, targetIp, cancellationToken).ConfigureAwait(false);
+    }
+
+    private static async Task<TargetReport> ProbeSyntheticAroundTunnelWithClassifyAsync(
+        string host,
+        System.Net.IPAddress targetIp,
+        CancellationToken cancellationToken)
+    {
+        var report = NormalizeSyntheticProbeReport(
+            await BlockCheck.TrialAtAsync(host, targetIp, cancellationToken).ConfigureAwait(false));
+
+        return await RefineSyntheticTlsAsync(report, targetIp, cancellationToken).ConfigureAwait(false);
+    }
+
+    private static async Task<TargetReport> RefineSyntheticTlsAsync(
+        TargetReport report,
+        System.Net.IPAddress targetIp,
+        CancellationToken cancellationToken)
+    {
+        if (report.Kind != BlockKind.TlsDpi)
+            return report;
+
+        var (refinedKind, refinedDetail) = await BlockCheck.ClassifyTlsAtAsync(targetIp, cancellationToken).ConfigureAwait(false);
+        if (refinedKind == BlockKind.TlsDpi)
+            return report;
+
+        return report with
+        {
+            Kind = refinedKind,
+            Tls = report.Tls with { Detail = refinedDetail },
+        };
+    }
+
+    private static async Task<TargetReport> ProbeSyntheticThroughTunnelAsync(
+        string host,
+        System.Net.IPAddress targetIp,
+        CancellationToken cancellationToken)
+    {
+        var probe = await ProbeViaHealthProxyAtIpAsync(host, targetIp, cancellationToken).ConfigureAwait(false);
+        var ipText = targetIp.ToString();
+
+        if (!probe.Connected)
+        {
+            return new TargetReport
+            {
+                Host = host,
+                Tcp = new ProbeOutcome { Ok = false, Elapsed = probe.Elapsed, Detail = probe.Error ?? "туннель не подключился" },
+                Tls = new ProbeOutcome { Ok = false },
+                Http = new ProbeOutcome { Ok = false },
+                Data = new ProbeOutcome { Ok = false },
+                Kind = BlockKind.TunnelFailed,
+                Addresses = [ipText],
+                Tunnelled = true,
+                ExpectedTunnel = true,
+            };
+        }
+
+        if (!probe.TlsOk)
+        {
+            return new TargetReport
+            {
+                Host = host,
+                Tcp = new ProbeOutcome { Ok = true, Elapsed = probe.Elapsed },
+                Tls = new ProbeOutcome { Ok = false, Elapsed = probe.Elapsed, Detail = probe.Error ?? "ошибка TLS через туннель" },
+                Http = new ProbeOutcome { Ok = false },
+                Data = new ProbeOutcome { Ok = false },
+                Kind = BlockKind.TunnelFailed,
+                Addresses = [ipText],
+                Answered = ipText,
+                Tunnelled = true,
+                ExpectedTunnel = true,
+            };
+        }
+
+        if (probe.StatusCode <= 0)
+        {
+            return new TargetReport
+            {
+                Host = host,
+                Tcp = new ProbeOutcome { Ok = true, Elapsed = probe.Elapsed },
+                Tls = new ProbeOutcome { Ok = true, Elapsed = probe.Elapsed },
+                Http = new ProbeOutcome { Ok = false },
+                Data = new ProbeOutcome { Ok = false, Started = probe.Bytes > 0, Elapsed = probe.Elapsed, Detail = probe.Error ?? "нет HTTP-ответа через туннель" },
+                Kind = BlockKind.TunnelFailed,
+                Addresses = [ipText],
+                Answered = ipText,
+                Tunnelled = true,
+                ExpectedTunnel = true,
+            };
+        }
+
+        var geoRefusal = BlockCheck.DetectGeoRefusal(probe.StatusCode, probe.Location, probe.BodyPrefix);
+        bool opens = probe.StatusCode < 500 && probe.StatusCode != 451 && geoRefusal is null;
+
+        return new TargetReport
+        {
+            Host = host,
+            Tcp = new ProbeOutcome { Ok = true, Elapsed = probe.Elapsed },
+            Tls = new ProbeOutcome { Ok = true, Elapsed = probe.Elapsed },
+            Http = new ProbeOutcome { Ok = false },
+            Data = new ProbeOutcome
+            {
+                Ok = opens,
+                Refused = geoRefusal is not null || probe.StatusCode == 451,
+                Elapsed = probe.Elapsed,
+                StatusCode = probe.StatusCode,
+                Received = probe.Bytes,
+                Detail = geoRefusal ?? $"TLS и HTTP через туннель (ответ {probe.StatusCode}, {probe.Bytes} Б)",
+            },
+            Kind = opens ? BlockKind.None : (geoRefusal is not null || probe.StatusCode == 451 ? BlockKind.GeoBlock : BlockKind.TunnelFailed),
+            Addresses = [ipText],
+            Answered = ipText,
+            Tunnelled = true,
+            ExpectedTunnel = true,
+        };
     }
 
     private static async Task<TargetReport> ProbeAroundTunnelWithClassifyAsync(string host, CancellationToken cancellationToken)
@@ -1276,7 +1537,8 @@ public static class SiteFixer
         string? skipRecipe = null,
         System.Net.IPAddress? targetIp = null,
         string? targetLabel = null,
-        int budget = RecipeBudget)
+        int budget = RecipeBudget,
+        bool syntheticProbe = false)
     {
         string presetLabel = targetLabel is null ? "десинк пресета" : $"{targetLabel} + десинк пресета";
         string label = step.Kind == RouteTry.Preset
@@ -1309,7 +1571,7 @@ public static class SiteFixer
                 ? $"Пробую {host} с десинком пресета «{preset.Name}»…"
                 : $"Пробую {host} через {targetLabel} с десинком пресета «{preset.Name}»…");
 
-            var outcome = await TrialAsync(paths, preset, null, host, cancellationToken, aroundTunnel, targetIp);
+            var outcome = await TrialAsync(paths, preset, null, host, cancellationToken, aroundTunnel, targetIp, syntheticProbe);
             steps.Add(new(presetLabel, outcome.Works, outcome.Detail, RouteTry.Preset));
 
             return outcome.Works ? (null, "десинк пресета", outcome.Detail) : null;
@@ -1352,7 +1614,7 @@ public static class SiteFixer
                 Ports = ports,
             };
 
-            var outcome = await TrialAsync(paths, preset, profile, host, cancellationToken, aroundTunnel, targetIp);
+            var outcome = await TrialAsync(paths, preset, profile, host, cancellationToken, aroundTunnel, targetIp, syntheticProbe);
             var stepPath = targetLabel is null ? $"рецепт «{recipe.Title}»" : $"{targetLabel} + рецепт «{recipe.Title}»";
             steps.Add(new(stepPath, outcome.Works, outcome.Detail, RouteTry.Recipes, recipe.Title));
 
@@ -1375,7 +1637,8 @@ public static class SiteFixer
         string host,
         CancellationToken cancellationToken,
         bool aroundTunnel = false,
-        System.Net.IPAddress? targetIp = null)
+        System.Net.IPAddress? targetIp = null,
+        bool syntheticProbe = false)
     {
         var bare = StripWww(host);
 
@@ -1397,6 +1660,9 @@ public static class SiteFixer
                     : aroundTunnel
                         ? await BlockCheck.ProbeAroundTunnelAsync(host, null, desync: false, cancellationToken)
                         : await BlockCheck.TrialAsync(host, cancellationToken);
+
+                if (syntheticProbe)
+                    report = NormalizeSyntheticProbeReport(report);
 
                 return (report.Opens, Said(report), false);
             }
@@ -1444,7 +1710,9 @@ public static class SiteFixer
     private static async Task<(SiteFixStep Step, bool Kept, bool NeedsRestart)> TryShieldedAsync(
         string host,
         bool keep,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        System.Net.IPAddress? targetIp = null,
+        bool syntheticProbe = false)
     {
         var excludePath = NetZapret.Zapret.WinwsCommandLine.DefaultExcludeListPath;
         var keepPath = NetZapret.Zapret.WinwsCommandLine.DefaultKeepListPath;
@@ -1482,7 +1750,11 @@ public static class SiteFixer
 
                 await Task.Delay(ShieldReload, cancellationToken);
 
-                report = await BlockCheck.CheckAsync(host, null, cancellationToken);
+                report = targetIp is not null
+                    ? await BlockCheck.CheckAtAsync(host, targetIp, cancellationToken)
+                    : await BlockCheck.CheckAsync(host, null, cancellationToken);
+                if (syntheticProbe)
+                    report = NormalizeSyntheticProbeReport(report);
                 works = report.Opens;
             }
             finally
@@ -1701,8 +1973,16 @@ public static class SiteFixer
     /// <summary>Запрос через вход проверки движка: он ведёт в туннель.</summary>
     /// <remarks>Ответ сайта — путь рабочий: соединение через туннель прошло (<see cref="TunnelOpens"/>),
     /// а явный отказ по стране (451, редирект на region-refusal или 403 со словами о регионе) отсеивается.</remarks>
-    private static async Task<SiteFixStep> ThroughTunnelAsync(string host, BlockKind here, CancellationToken cancellationToken)
+    private static async Task<SiteFixStep> ThroughTunnelAsync(
+        string host,
+        BlockKind here,
+        CancellationToken cancellationToken,
+        System.Net.IPAddress? targetIp = null,
+        bool syntheticProbe = false)
     {
+        if (targetIp is not null)
+            return await ThroughTunnelAtIpAsync(host, targetIp, here, syntheticProbe, cancellationToken).ConfigureAwait(false);
+
         try
         {
             using var handler = new HttpClientHandler
@@ -1759,6 +2039,193 @@ public static class SiteFixer
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
             return new("через VPN", false, ex.GetBaseException().Message, RouteTry.Vpn);
+        }
+    }
+
+    private static async Task<SiteFixStep> ThroughTunnelAtIpAsync(
+        string host,
+        System.Net.IPAddress targetIp,
+        BlockKind here,
+        bool syntheticProbe,
+        CancellationToken cancellationToken)
+    {
+        var probe = await ProbeViaHealthProxyAtIpAsync(host, targetIp, cancellationToken).ConfigureAwait(false);
+        if (!probe.Connected || !probe.TlsOk || probe.StatusCode <= 0)
+            return new("через VPN", false, probe.Error ?? "нет ответа через туннель", RouteTry.Vpn);
+
+        int code = probe.StatusCode;
+        bool works = syntheticProbe ? (code < 500 && code != 451) : TunnelOpens(code, here);
+
+        if (works && BlockCheck.DetectGeoRefusal(code, probe.Location, probe.BodyPrefix) is { } geoRefusal)
+            return new("через VPN", false, $"выход VPN тоже получает отказ по стране: {geoRefusal}", RouteTry.Vpn);
+
+        return new("через VPN", works,
+            !works && code == 403 ? "ответ 403 — тот же отказ, что и мимо туннеля" : $"ответ {code}", RouteTry.Vpn);
+    }
+
+    private sealed record TunnelIpProbe(
+        bool Connected,
+        bool TlsOk,
+        int StatusCode,
+        int Bytes,
+        Uri? Location,
+        string? BodyPrefix,
+        string? Error,
+        TimeSpan Elapsed);
+
+    /// <summary>
+    /// Открывает соединение до <paramref name="targetIp"/> через служебный вход <c>health-in</c>
+    /// и проводит TLS-рукопожатие с SNI <paramref name="host"/> — нужно для синтетических проб
+    /// без DNS-записи (<c>probe.discord.media</c>), где CONNECT по имени дал бы NXDOMAIN на выходе VPN.
+    /// </summary>
+    private static async Task<TunnelIpProbe> ProbeViaHealthProxyAtIpAsync(
+        string host,
+        System.Net.IPAddress targetIp,
+        CancellationToken cancellationToken)
+    {
+        var sw = Stopwatch.StartNew();
+        bool connected = false;
+        bool tlsOk = false;
+
+        try
+        {
+            var connectHost = targetIp.AddressFamily == AddressFamily.InterNetworkV6
+                ? $"[{targetIp}]"
+                : targetIp.ToString();
+            using var client = await TunnelProbe.ConnectAsync(
+                EnginePorts.CurrentHealthPort(),
+                connectHost,
+                443,
+                TimeSpan.FromSeconds(10),
+                cancellationToken).ConfigureAwait(false);
+            connected = true;
+
+            using var ssl = new SslStream(client.GetStream(), leaveInnerStreamOpen: false);
+            using (var tlsLimit = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken))
+            {
+                tlsLimit.CancelAfter(TimeSpan.FromSeconds(10));
+                await ssl.AuthenticateAsClientAsync(new SslClientAuthenticationOptions
+                {
+                    TargetHost = host,
+                    CertificateRevocationCheckMode = X509RevocationMode.NoCheck,
+                }, tlsLimit.Token).ConfigureAwait(false);
+            }
+            tlsOk = true;
+
+            var path = BlockCheck.DefaultProbePath(host);
+            var reqBytes = Encoding.ASCII.GetBytes(
+                $"GET {path} HTTP/1.1\r\n"
+                + $"Host: {host}\r\n"
+                + "User-Agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64)\r\n"
+                + "Accept: text/html\r\n"
+                + "Accept-Encoding: identity\r\n"
+                + "Connection: close\r\n\r\n");
+
+            using (var writeLimit = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken))
+            {
+                writeLimit.CancelAfter(TimeSpan.FromSeconds(5));
+                await ssl.WriteAsync(reqBytes, writeLimit.Token).ConfigureAwait(false);
+            }
+
+            const int maxRead = 32 * 1024;
+            var acc = new MemoryStream(4096);
+            var buf = new byte[8 * 1024];
+            int headerEnd = -1;
+            int statusCode = 0;
+            Uri? location = null;
+            long? contentLength = null;
+
+            while (acc.Length < maxRead)
+            {
+                using var readLimit = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+                readLimit.CancelAfter(TimeSpan.FromSeconds(3));
+                int read;
+                try
+                {
+                    read = await ssl.ReadAsync(buf, readLimit.Token).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+                {
+                    if (headerEnd > 0 && statusCode > 0)
+                        break;
+                    return new TunnelIpProbe(true, true, 0, (int)acc.Length, null, null, "нет ответа за 10 с", sw.Elapsed);
+                }
+
+                if (read == 0)
+                    break;
+
+                int keep = Math.Min(read, maxRead - (int)acc.Length);
+                if (keep > 0)
+                    acc.Write(buf, 0, keep);
+
+                if (headerEnd < 0)
+                {
+                    var raw = acc.GetBuffer();
+                    int len = (int)acc.Length;
+                    for (int i = 0; i <= len - 4; i++)
+                    {
+                        if (raw[i] == '\r' && raw[i + 1] == '\n' && raw[i + 2] == '\r' && raw[i + 3] == '\n')
+                        {
+                            headerEnd = i + 4;
+                            break;
+                        }
+                    }
+
+                    if (headerEnd > 0)
+                    {
+                        var headText = Encoding.ASCII.GetString(raw, 0, headerEnd);
+                        var lines = headText.Split("\r\n", StringSplitOptions.RemoveEmptyEntries);
+                        if (lines.Length > 0)
+                        {
+                            var parts = lines[0].Split(' ', StringSplitOptions.RemoveEmptyEntries);
+                            if (parts.Length >= 2 && parts[0].StartsWith("HTTP/", StringComparison.OrdinalIgnoreCase))
+                                int.TryParse(parts[1], out statusCode);
+                        }
+
+                        for (int i = 1; i < lines.Length; i++)
+                        {
+                            int colon = lines[i].IndexOf(':');
+                            if (colon <= 0)
+                                continue;
+                            var k = lines[i][..colon].Trim();
+                            var v = lines[i][(colon + 1)..].Trim();
+                            if (k.Equals("Location", StringComparison.OrdinalIgnoreCase))
+                            {
+                                if (Uri.TryCreate(v, UriKind.Absolute, out var abs))
+                                    location = abs;
+                                else if (Uri.TryCreate(new Uri($"https://{host}{path}"), v, out var rel))
+                                    location = rel;
+                            }
+                            else if (k.Equals("Content-Length", StringComparison.OrdinalIgnoreCase) && long.TryParse(v, out var cl) && cl >= 0)
+                            {
+                                contentLength = cl;
+                            }
+                        }
+
+                        if (statusCode is 204 or 304 or (>= 300 and < 400))
+                            break;
+                    }
+                }
+
+                if (headerEnd > 0 && contentLength is { } expected && acc.Length - headerEnd >= expected)
+                    break;
+            }
+
+            if (headerEnd < 0 || statusCode <= 0)
+                return new TunnelIpProbe(true, true, 0, (int)acc.Length, null, null, "некорректный HTTP-ответ через туннель", sw.Elapsed);
+
+            string? bodyPrefix = acc.Length > headerEnd
+                ? Encoding.UTF8.GetString(acc.GetBuffer(), headerEnd, (int)acc.Length - headerEnd)
+                : null;
+            return new TunnelIpProbe(true, true, statusCode, (int)acc.Length, location, bodyPrefix, null, sw.Elapsed);
+        }
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+        {
+            return new TunnelIpProbe(connected, tlsOk, 0, 0, null, null, "нет ответа за 10 с", sw.Elapsed);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            return new TunnelIpProbe(connected, tlsOk, 0, 0, null, null, ex.GetBaseException().Message, sw.Elapsed);
         }
     }
 
@@ -2228,7 +2695,9 @@ public static class SiteFixer
         AppSettings settings,
         StepLog steps,
         IProgress<string>? progress,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        System.Net.IPAddress? targetIp = null,
+        bool syntheticProbe = false)
     {
         if (route == RoutingMode.Proxy || !settings.NeedsDesync
             || now.Kind is not (BlockKind.Full or BlockKind.HttpsPort or BlockKind.TlsByAddress)
@@ -2239,7 +2708,11 @@ public static class SiteFixer
 
         progress?.Report($"Пробую {host} мимо десинка…");
 
-        var around = await BlockCheck.ProbeAroundTunnelAsync(host, null, desync: false, cancellationToken);
+        var around = targetIp is not null
+            ? await BlockCheck.TrialAtAsync(host, targetIp, cancellationToken)
+            : await BlockCheck.ProbeAroundTunnelAsync(host, null, desync: false, cancellationToken);
+        if (syntheticProbe)
+            around = NormalizeSyntheticProbeReport(around);
 
         // Сравнивается та стадия, на которой закрыто «как есть». Не встал TCP —
         // смотрим TCP: имя, которое провайдер режет по имени, мимо десинка рукопожатие

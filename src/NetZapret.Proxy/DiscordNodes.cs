@@ -260,14 +260,25 @@ public static class DiscordNodes
     /// <summary>Хост раздачи файлов обновлений Discord (Google Edge Cache, указан внутри манифеста).</summary>
     public const string UpdateDownloadHost = "stable.dl2.discordapp.net";
 
-    /// <summary>Диапазон байт для пробы скачивания файла обновления (24 КБ — выше порога 5–16 КБ заморозки ТСПУ).</summary>
-    public const string UpdateDownloadRange = "bytes=0-24575";
+    /// <summary>Диапазон байт для пробы скачивания файла обновления (36 КБ — выше порога 16–32 КБ заморозки ТСПУ).</summary>
+    public const string UpdateDownloadRange = "bytes=0-36863";
+
+    /// <summary>
+    /// Путь официального ассета Discord (~890 КБ, ссылка со страницы <c>discord.com/login</c>) для проверки
+    /// реальной загрузки > 32 КБ на <c>cdn.discordapp.com</c> и <c>media.discordapp.net</c> (замер 20.12:
+    /// оба отдают <c>206 Partial Content</c>, 36 864 Б за 110–145 мс). Ловит заморозку ТСПУ на 16–27 КБ
+    /// после успешного TLS-рукопожатия (отчёт NZ-185557, МТС AS8359, 20.12).
+    /// </summary>
+    public const string CdnProbePath = "/assets/og_img_discord_home.png";
+
+    /// <summary>Диапазон байт для пробы CDN и медиа (36 КБ — выше порога заморозки 16–32 КБ).</summary>
+    public const string CdnProbeRange = "bytes=0-36863";
 
     private static readonly TimeSpan ConnectTimeout = TimeSpan.FromSeconds(3);
     private static readonly TimeSpan QuicTimeout = TimeSpan.FromSeconds(3);
     private static readonly TimeSpan HttpStallWindow = TimeSpan.FromSeconds(3);
     private const int HttpEnoughBodyBytes = 16 * 1024;
-    private const int HttpMaxReadBytes = 24 * 1024;
+    private const int HttpMaxReadBytes = 40 * 1024;
 
     public sealed record TargetSpec(
         DiscordPartKind Kind,
@@ -278,7 +289,8 @@ public static class DiscordNodes
         bool MeasureQuic = false,
         string? FallbackDnsHost = null,
         bool FromLog = false,
-        string? HttpPath = null);
+        string? HttpPath = null,
+        string? HttpRange = null);
 
     public static IReadOnlyList<TargetSpec> Specs { get; } =
     [
@@ -286,8 +298,8 @@ public static class DiscordNodes
         new(DiscordPartKind.UpdateDownload, "Файлы обновлений", UpdateDownloadHost, UpdateDownloadHost, 443, HttpPath: "/"),
         new(DiscordPartKind.Main, "Сайт и API", "discord.com", "discord.com", 443, HttpPath: "/login"),
         new(DiscordPartKind.Gateway, "Шлюз переписки", "gateway.discord.gg", "gateway.discord.gg", 443),
-        new(DiscordPartKind.Cdn, "CDN (аватарки, ассеты)", "cdn.discordapp.com", "cdn.discordapp.com", 443, MeasureQuic: true),
-        new(DiscordPartKind.Media, "Медиа и вложения", "media.discordapp.net", "media.discordapp.net", 443, MeasureQuic: true),
+        new(DiscordPartKind.Cdn, "CDN (аватарки, ассеты)", "cdn.discordapp.com", "cdn.discordapp.com", 443, MeasureQuic: true, HttpPath: CdnProbePath, HttpRange: CdnProbeRange),
+        new(DiscordPartKind.Media, "Медиа и вложения", "media.discordapp.net", "media.discordapp.net", 443, MeasureQuic: true, HttpPath: CdnProbePath, HttpRange: CdnProbeRange),
         new(DiscordPartKind.Images, "Прокси картинок", "images-ext-1.discordapp.net", "images-ext-1.discordapp.net", 443, MeasureQuic: true),
         new(DiscordPartKind.VoiceControl443, "Управление голосом (443)", DiscordVoiceProbe.ControlHost, DiscordVoiceProbe.ControlSni, 443),
         new(DiscordPartKind.VoiceControl2083, "Управление голосом (2083)", DiscordVoiceProbe.ControlHost, DiscordVoiceProbe.ControlSni, 2083),
@@ -483,6 +495,10 @@ public static class DiscordNodes
             var tail = new byte[5];
             int tailLen = 0;
 
+            int enoughBodyBytes = !string.IsNullOrWhiteSpace(rangeHeader)
+                ? Math.Min(maxBytes, TryParseRangeLength(rangeHeader) ?? maxBytes)
+                : Math.Min(maxBytes, HttpEnoughBodyBytes);
+
             while (bodyBytes < maxBytes)
             {
                 using var readLimit = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
@@ -563,7 +579,7 @@ public static class DiscordNodes
                     }
                 }
 
-                if (headersParsed && IsHttpResponseComplete(status, contentLength, chunked, bodyBytes, tail, tailLen))
+                if (headersParsed && IsHttpResponseComplete(status, contentLength, chunked, bodyBytes, tail, tailLen, enoughBodyBytes))
                 {
                     var text = DecodeCapturedBody(bodyAcc, chunked);
                     return (true, total, text, $"HTTP {status}, {total} Б");
@@ -572,7 +588,7 @@ public static class DiscordNodes
 
             if (headersParsed && status is >= 200 and < 600)
             {
-                bool completeOnEof = contentLength is null || bodyBytes >= contentLength.Value || bodyBytes >= HttpEnoughBodyBytes;
+                bool completeOnEof = contentLength is null || bodyBytes >= contentLength.Value || bodyBytes >= enoughBodyBytes;
                 if (completeOnEof)
                 {
                     var text = DecodeCapturedBody(bodyAcc, chunked);
@@ -690,7 +706,39 @@ public static class DiscordNodes
         tailLen = keepOld + chunk.Length;
     }
 
-    private static bool IsHttpResponseComplete(int status, long? contentLength, bool chunked, int bodyBytes, byte[] tail, int tailLen)
+    /// <summary>Вычисляет запрошенный размер в байтах из заголовка вида <c>bytes=0-36863</c>.</summary>
+    internal static int? TryParseRangeLength(string? rangeHeader)
+    {
+        if (string.IsNullOrWhiteSpace(rangeHeader))
+            return null;
+
+        var trimmed = rangeHeader.Trim();
+        if (!trimmed.StartsWith("bytes=", StringComparison.OrdinalIgnoreCase))
+            return null;
+
+        var span = trimmed["bytes=".Length..].Trim();
+        int dash = span.IndexOf('-');
+        if (dash <= 0 || dash >= span.Length - 1)
+            return null;
+
+        if (!long.TryParse(span[..dash], out long from) || !long.TryParse(span[(dash + 1)..], out long to)
+            || from < 0 || to < from)
+        {
+            return null;
+        }
+
+        long len = to - from + 1;
+        return len is > 0 and <= int.MaxValue ? (int)len : null;
+    }
+
+    internal static bool IsHttpResponseComplete(
+        int status,
+        long? contentLength,
+        bool chunked,
+        int bodyBytes,
+        byte[] tail,
+        int tailLen,
+        int enoughBodyBytes = HttpEnoughBodyBytes)
     {
         if (status is < 200 or >= 600)
             return false;
@@ -701,7 +749,7 @@ public static class DiscordNodes
         if (contentLength is { } len && bodyBytes >= len)
             return true;
 
-        if (bodyBytes >= HttpEnoughBodyBytes)
+        if (bodyBytes >= enoughBodyBytes)
             return true;
 
         if (chunked && tailLen == 5
@@ -981,11 +1029,11 @@ public static class DiscordNodes
             asideTcpOk = await ProbeTcpConnectAsideAsync(primary, spec.Port, cancellationToken).ConfigureAwait(false);
         }
 
-        // 1. Проверка HTTPS-ответа после TLS: ловит заморозку потока на 5–16 КБ (NZ-2DCFFF, 13.12).
+        // 1. Проверка HTTPS-ответа после TLS: ловит заморозку потока на 5–32 КБ (NZ-2DCFFF, 13.12; NZ-185557, 20.12).
         bool httpStalled = false;
         string? httpDetail = null;
         string? usedHttpPath = spec.HttpPath;
-        string? usedHttpRange = null;
+        string? usedHttpRange = spec.HttpRange;
 
         if (tlsOk > 0 && !string.IsNullOrEmpty(spec.HttpPath))
         {

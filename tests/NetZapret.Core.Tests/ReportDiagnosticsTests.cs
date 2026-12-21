@@ -501,6 +501,94 @@ public sealed class ReportDiagnosticsTests
     }
 
     [Fact]
+    public void Doctor_CheckForeignHosts_warns_when_foreign_hosts_override_vpn_routed_domains_in_hybrid()
+    {
+        // Сценарий NZ-6A71C6 (20.12.2026): в «Гибриде» discord.com стоит «через VPN» (discord-api.txt),
+        // а updates.discord.com — «десинк». Чужие строки hosts подменяют FakeIP прямым IP и ломают VPN.
+        var ruleSet = new NetZapret.Core.Rules.RuleSet
+        {
+            Operating = NetZapret.Core.Rules.OperatingMode.Selective,
+            DefaultMode = NetZapret.Core.Rules.RoutingMode.Desync,
+            Rules =
+            [
+                new NetZapret.Core.Rules.RoutingRule
+                {
+                    Match = NetZapret.Core.Rules.MatchKind.Domain,
+                    Value = "updates.discord.com",
+                    Mode = NetZapret.Core.Rules.RoutingMode.Desync,
+                    Source = NetZapret.Core.Rules.RuleSource.Base,
+                },
+                new NetZapret.Core.Rules.RoutingRule
+                {
+                    Match = NetZapret.Core.Rules.MatchKind.Domain,
+                    Value = "discord.com",
+                    Mode = NetZapret.Core.Rules.RoutingMode.Proxy,
+                    Source = NetZapret.Core.Rules.RuleSource.User,
+                },
+            ],
+        };
+        foreach (var r in ruleSet.Rules)
+            r.Compile();
+        var engine = new NetZapret.Core.Rules.RuleEngine(ruleSet);
+        var hybrid = new AppSettings
+        {
+            Mode = NetZapret.Core.Rules.OperatingMode.Selective,
+            DesyncEnabled = true,
+            TunnelEnabled = true,
+            WarpEnabled = true,
+        };
+
+        // 1) Только VPN-домен в чужом hosts.
+        var vpnOnly = Doctor.CheckForeignHosts(
+            hybrid,
+            engine,
+            ["discord.com"],
+            new HashSet<string>(StringComparer.OrdinalIgnoreCase),
+            fromFlowseal: true);
+
+        Assert.NotNull(vpnOnly);
+        Assert.Equal(DoctorLevel.Warn, vpnOnly.Level);
+        Assert.Contains("через VPN", vpnOnly.Text);
+        Assert.Contains("discord.com", vpnOnly.Text);
+        Assert.Contains("мимо VPN", vpnOnly.Text);
+        Assert.Contains("Flowseal", vpnOnly.Text);
+
+        // 2) Одновременно VPN-домен и десинк-домен (точный кейс NZ-6A71C6).
+        var both = Doctor.CheckForeignHosts(
+            hybrid,
+            engine,
+            ["discord.com", "updates.discord.com"],
+            new HashSet<string>(StringComparer.OrdinalIgnoreCase),
+            fromFlowseal: true);
+
+        Assert.NotNull(both);
+        Assert.Contains("правил VPN (discord.com)", both.Text);
+        Assert.Contains("десинка (updates.discord.com)", both.Text);
+        Assert.Contains("мимо VPN", both.Text);
+
+        // 3) Если туннель без выхода (TunnelCarriesRoutes == false), правило Proxy идёт напрямую (Direct):
+        //    для одного discord.com ложной оговорки про VPN нет, а updates.discord.com ловится как десинк.
+        var noTunnelSettings = hybrid with { WarpEnabled = false, SubscriptionUrl = null };
+        Assert.Null(Doctor.CheckForeignHosts(
+            noTunnelSettings,
+            engine,
+            ["discord.com"],
+            new HashSet<string>(StringComparer.OrdinalIgnoreCase)));
+
+        var noTunnelDesync = Doctor.CheckForeignHosts(
+            noTunnelSettings,
+            engine,
+            ["discord.com", "updates.discord.com"],
+            new HashSet<string>(StringComparer.OrdinalIgnoreCase));
+
+        Assert.NotNull(noTunnelDesync);
+        Assert.DoesNotContain("мимо VPN", noTunnelDesync.Text);
+        Assert.DoesNotContain("discord.com,", noTunnelDesync.Text);
+        Assert.Contains("updates.discord.com", noTunnelDesync.Text);
+        Assert.Contains("правил десинка", noTunnelDesync.Text);
+    }
+
+    [Fact]
     public void Doctor_CheckDeadSpecialPins_flags_orphaned_relay_pin_as_bad_and_service_pin_as_warn()
     {
         // Сценарий NZ-306BA7 (15.12): осиротевшее правило *.discord.com (special: relay-pin, mode: direct)

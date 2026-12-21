@@ -1393,6 +1393,37 @@ public sealed class DiscordTuneTests
         }
     }
 
+    [Fact]
+    public void CdnAndMediaSpecsProbeOver32KbAndRequireFullRangeToComplete()
+    {
+        var cdn = Assert.Single(DiscordNodes.Specs, s => s.Kind == DiscordPartKind.Cdn);
+        var media = Assert.Single(DiscordNodes.Specs, s => s.Kind == DiscordPartKind.Media);
+
+        Assert.Equal(DiscordNodes.CdnProbePath, cdn.HttpPath);
+        Assert.Equal(DiscordNodes.CdnProbeRange, cdn.HttpRange);
+        Assert.Equal(DiscordNodes.CdnProbePath, media.HttpPath);
+        Assert.Equal(DiscordNodes.CdnProbeRange, media.HttpRange);
+
+        int? cdnRangeBytes = DiscordNodes.TryParseRangeLength(DiscordNodes.CdnProbeRange);
+        Assert.NotNull(cdnRangeBytes);
+        Assert.True(cdnRangeBytes > 32 * 1024);
+        Assert.True(DiscordNodes.TryParseRangeLength(DiscordNodes.UpdateDownloadRange) > 32 * 1024);
+
+        var emptyTail = new byte[5];
+        int enough = cdnRangeBytes!.Value;
+
+        // Заморозка на 16 КБ или 27 380 Б при запросе Range 36 КБ НЕ считается завершением ответа.
+        Assert.False(DiscordNodes.IsHttpResponseComplete(206, enough, chunked: false, bodyBytes: 16 * 1024, emptyTail, 0, enough));
+        Assert.False(DiscordNodes.IsHttpResponseComplete(206, enough, chunked: false, bodyBytes: 27_380, emptyTail, 0, enough));
+        Assert.True(DiscordNodes.IsHttpResponseComplete(206, enough, chunked: false, bodyBytes: enough, emptyTail, 0, enough));
+
+        // Если файл когда-нибудь удалят и CDN ответит коротким 404 — проба не даёт ложную заморозку.
+        Assert.True(DiscordNodes.IsHttpResponseComplete(404, 120, chunked: false, bodyBytes: 120, emptyTail, 0, enough));
+
+        // Если сервер проигнорировал Range и шлёт весь 890 КБ файл — достаточно прочитать 36 КБ.
+        Assert.True(DiscordNodes.IsHttpResponseComplete(200, 889_983, chunked: false, bodyBytes: enough, emptyTail, 0, enough));
+    }
+
     private static int IndexOf(ZapretPreset preset, string name) =>
         preset.Sections.ToList().FindIndex(s => string.Equals(s.Name, name, StringComparison.Ordinal));
 

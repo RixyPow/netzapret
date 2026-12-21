@@ -1303,9 +1303,11 @@ public static class Doctor
     }
 
     /// <summary>
-    /// Предупреждает, если в hosts вне блока NetZapret прибиты домены из активных правил десинка
-    /// или доменных секций выбранного пресета (отчёты NZ-2247AF 11.12, NZ-511935 14.12): такие
-    /// имена автоматически попадают в <c>desync-exclude.txt</c> и молча идут мимо десинка.
+    /// Предупреждает, если в hosts вне блока NetZapret прибиты домены из активных правил VPN
+    /// (в «Гибриде» чужой hosts подменяет FakeIP прямым адресом и пускает трафик мимо туннеля —
+    /// отчёт NZ-6A71C6, 20.12) либо из правил десинка / доменных секций выбранного пресета
+    /// (отчёты NZ-2247AF 11.12, NZ-511935 14.12): такие имена автоматически попадают в
+    /// <c>desync-exclude.txt</c> и молча идут мимо десинка.
     /// </summary>
     internal static DoctorCheck? CheckForeignHosts(
         AppSettings settings,
@@ -1315,10 +1317,17 @@ public static class Doctor
         bool fromFlowseal = false,
         PresetZones? presetZones = null)
     {
-        if (!settings.NeedsDesync || engine is null || foreignNames.Count == 0)
+        bool checkDesync = settings.NeedsDesync;
+        // В «Гибриде» (Selective) туннель заводит домены с mode: proxy по подставному адресу (FakeIP 198.18.x.x).
+        // Чужая запись в hosts отдаёт Windows прямой IP вместо FakeIP — трафик идёт мимо VPN (а щит одновременно
+        // выводит имя и из-под десинка). В «Туннеле» (ProxyAll/ProxyStrict) трафик заходит в TUN по 0.0.0.0/0.
+        bool checkVpn = settings.Mode == OperatingMode.Selective && settings.TunnelCarriesRoutes;
+
+        if ((!checkDesync && !checkVpn) || engine is null || foreignNames.Count == 0)
             return null;
 
-        var matched = new List<string>();
+        var vpnMatched = new List<string>();
+        var desyncMatched = new List<string>();
         var now = DateTimeOffset.UtcNow;
 
         foreach (var name in foreignNames)
@@ -1334,7 +1343,15 @@ public static class Doctor
                 RemotePort = 443,
             });
 
-            if (decision.Mode != RoutingMode.Desync)
+            var effectiveMode = settings.Engines.Effective(decision.Mode, settings.TunnelCarriesRoutes);
+
+            if (checkVpn && effectiveMode == RoutingMode.Proxy)
+            {
+                vpnMatched.Add(name);
+                continue;
+            }
+
+            if (!checkDesync || effectiveMode != RoutingMode.Desync)
                 continue;
 
             // Правила с явным рецептом pass (например, github.txt) и так не используют десинк —
@@ -1353,33 +1370,73 @@ public static class Doctor
                 || presetZones?.MatchFor(name) is { IsPassThrough: false };
 
             if (coveredByDesync)
-                matched.Add(name);
+                desyncMatched.Add(name);
         }
 
-        if (matched.Count == 0)
+        if (vpnMatched.Count == 0 && desyncMatched.Count == 0)
             return null;
 
         // Ключевые заблокированные сервисы показываем первыми, чтобы они не скрывались в хвосте «и ещё N».
-        var ordered = matched
-            .Select((name, index) => (name, index, priority: ForeignHostDisplayPriority(name)))
-            .OrderBy(x => x.priority)
-            .ThenBy(x => x.index)
-            .Select(x => x.name)
-            .ToList();
+        static string FormatSample(List<string> list)
+        {
+            const int show = 5;
+            var ordered = list
+                .Select((name, index) => (name, index, priority: ForeignHostDisplayPriority(name)))
+                .OrderBy(x => x.priority)
+                .ThenBy(x => x.index)
+                .Select(x => x.name)
+                .ToList();
+            var sample = string.Join(", ", ordered.Take(show));
+            var more = ordered.Count > show ? $" и ещё {ordered.Count - show}" : string.Empty;
+            return sample + more;
+        }
 
-        const int show = 5;
-        var sample = string.Join(", ", ordered.Take(show));
-        var more = ordered.Count > show ? $" и ещё {ordered.Count - show}" : string.Empty;
+        if (vpnMatched.Count > 0 && desyncMatched.Count > 0)
+        {
+            var vpnText = FormatSample(vpnMatched);
+            var desyncText = FormatSample(desyncMatched);
+            if (fromFlowseal)
+            {
+                return Warn($"В hosts вне блока NetZapret прибиты имена из правил VPN ({vpnText}) и десинка ({desyncText}). "
+                    + "По адресам 162.159.128–138.x это похоже на записи из сборки Flowseal (.service/hosts). "
+                    + "Для имён «через VPN» Windows берёт прямой адрес из hosts вместо подставного адреса туннеля — "
+                    + "трафик идёт мимо VPN (а щит выводит их и из-под десинка); для остальных чужих записей отключается десинк — "
+                    + "лучше удалить чужие записи из hosts и перезапустить движки.");
+            }
+
+            return Warn($"В hosts вне блока NetZapret прибиты имена из правил VPN ({vpnText}) и десинка ({desyncText}). "
+                + "Для имён «через VPN» Windows берёт прямой адрес из hosts вместо подставного адреса туннеля, поэтому трафик идёт мимо VPN "
+                + "(а щит выводит их и из-под десинка); имена из правил десинка NetZapret выводит из-под десинка — "
+                + "удалите чужие записи из hosts и перезапустите движки.");
+        }
+
+        if (vpnMatched.Count > 0)
+        {
+            var vpnText = FormatSample(vpnMatched);
+            if (fromFlowseal)
+            {
+                return Warn($"В hosts вне блока NetZapret прибиты имена с маршрутом «через VPN» ({vpnText}). "
+                    + "По адресам 162.159.128–138.x это похоже на записи из сборки Flowseal (.service/hosts). "
+                    + "Windows берёт прямой адрес из hosts вместо подставного адреса туннеля, поэтому трафик идёт мимо VPN "
+                    + "(а щит одновременно выводит их и из-под десинка) — удалите чужие записи из hosts и перезапустите движки.");
+            }
+
+            return Warn($"В hosts вне блока NetZapret прибиты имена с маршрутом «через VPN» ({vpnText}). "
+                + "Windows берёт прямой адрес из hosts вместо подставного адреса туннеля, поэтому трафик идёт мимо VPN "
+                + "(а щит одновременно выводит их и из-под десинка) — удалите чужие записи из hosts и перезапустите движки.");
+        }
+
+        var desyncOnly = FormatSample(desyncMatched);
 
         if (fromFlowseal)
         {
-            return Warn($"В hosts вне блока NetZapret прибиты имена из правил десинка ({sample}{more}). "
+            return Warn($"В hosts вне блока NetZapret прибиты имена из правил десинка ({desyncOnly}). "
                 + "По адресам 162.159.128–138.x это похоже на записи из сборки Flowseal (.service/hosts). "
                 + "Для родных адресов Discord 162.159.128–138.x NetZapret оставляет десинк, но остальные чужие записи выводит из-под десинка, "
                 + "а жёсткие адреса в hosts мешают DNS и VPN — лучше удалить чужие записи из hosts и перезапустить движки.");
         }
 
-        return Warn($"В hosts вне блока NetZapret прибиты имена из правил десинка ({sample}{more}). "
+        return Warn($"В hosts вне блока NetZapret прибиты имена из правил десинка ({desyncOnly}). "
             + "NetZapret выводит прибитые в hosts имена из-под десинка — если эти сайты или медиа не грузятся, "
             + "удалите чужие записи из hosts и перезапустите движки.");
     }

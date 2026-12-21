@@ -313,4 +313,101 @@ public sealed class SiteFixerTests
         Assert.Contains("Через VPN", noneResult.Advice);
         Assert.False(Assert.Single(noneSteps).Works);
     }
+
+    [Fact]
+    public async Task ResolveSyntheticProbeIpAsync_resolves_parent_zone_and_skips_fakeip_only_for_catalog_probes()
+    {
+        Assert.True(NetZapret.Core.Services.ServiceCatalog.IsSyntheticProbe("probe.discord.media"));
+        Assert.False(NetZapret.Core.Services.ServiceCatalog.IsSyntheticProbe("typo.github.com"));
+        Assert.False(NetZapret.Core.Services.ServiceCatalog.IsSyntheticProbe("redirector.googlevideo.com"));
+
+        // 1) Для синтетической пробы берёт IP ближайшей родительской зоны (discord.media).
+        var queried = new List<string>();
+        var ip = await SiteFixer.ResolveSyntheticProbeIpAsync(
+            "probe.discord.media",
+            CancellationToken.None,
+            dnsResolve: (zone, _) =>
+            {
+                queried.Add(zone);
+                return Task.FromResult(new[] { System.Net.IPAddress.Parse("162.159.137.234") });
+            },
+            dohResolve: (_, _) => Task.FromResult<string?>(null));
+
+        Assert.Equal("162.159.137.234", ip?.ToString());
+        Assert.Equal(["discord.media"], queried);
+
+        // 2) Если системный DNS вернул FakeIP (198.18.x.x), добирает настоящий IP через DoH.
+        var dohQueried = new List<string>();
+        var realIp = await SiteFixer.ResolveSyntheticProbeIpAsync(
+            "probe.discord.media",
+            CancellationToken.None,
+            dnsResolve: (_, _) => Task.FromResult(new[] { System.Net.IPAddress.Parse("198.18.0.42") }),
+            dohResolve: (zone, _) =>
+            {
+                dohQueried.Add(zone);
+                return Task.FromResult<string?>("162.159.129.235");
+            });
+
+        Assert.Equal("162.159.129.235", realIp?.ToString());
+        Assert.Equal(["discord.media"], dohQueried);
+
+        // 3) Обычное несуществующее имя НЕ подменяется родительской зоной.
+        bool called = false;
+        var regular = await SiteFixer.ResolveSyntheticProbeIpAsync(
+            "typo.github.com",
+            CancellationToken.None,
+            dnsResolve: (_, _) => { called = true; return Task.FromResult(Array.Empty<System.Net.IPAddress>()); },
+            dohResolve: (_, _) => { called = true; return Task.FromResult<string?>(null); });
+
+        Assert.Null(regular);
+        Assert.False(called);
+    }
+
+    [Fact]
+    public void NormalizeSyntheticProbeReport_treats_cloudflare_403_and_botwall_as_open_but_keeps_blocks()
+    {
+        var cf403 = new TargetReport
+        {
+            Host = "probe.discord.media",
+            Tcp = new ProbeOutcome { Ok = true },
+            Tls = new ProbeOutcome { Ok = true },
+            Http = new ProbeOutcome { Ok = false },
+            Data = new ProbeOutcome { Ok = true, Forbidden = true, StatusCode = 403, Received = 4546 },
+            Kind = BlockKind.Forbidden,
+            Answered = "162.159.137.234",
+        };
+        var normalized403 = SiteFixer.NormalizeSyntheticProbeReport(cf403);
+        Assert.Equal(BlockKind.None, normalized403.Kind);
+        Assert.True(normalized403.Opens);
+        Assert.False(normalized403.Data.Forbidden);
+
+        var botWall = new TargetReport
+        {
+            Host = "probe.discord.media",
+            Tcp = new ProbeOutcome { Ok = true },
+            Tls = new ProbeOutcome { Ok = true },
+            Http = new ProbeOutcome { Ok = false },
+            Data = new ProbeOutcome { Ok = true, BotWall = true, StatusCode = 200, Received = 5000 },
+            Kind = BlockKind.None,
+            Answered = "162.159.137.234",
+        };
+        var normalizedWall = SiteFixer.NormalizeSyntheticProbeReport(botWall);
+        Assert.True(normalizedWall.Opens);
+        Assert.False(normalizedWall.BehindBotWall);
+
+        // Настоящие блокировки (TLS DPI, Stall, GeoBlock) не считаются открытием.
+        var tlsDpi = FakeReport("probe.discord.media", BlockKind.TlsDpi, tcpOk: true);
+        Assert.False(SiteFixer.NormalizeSyntheticProbeReport(tlsDpi).Opens);
+
+        var geo = new TargetReport
+        {
+            Host = "probe.discord.media",
+            Tcp = new ProbeOutcome { Ok = true },
+            Tls = new ProbeOutcome { Ok = true },
+            Http = new ProbeOutcome { Ok = false },
+            Data = new ProbeOutcome { Ok = true, Refused = true, StatusCode = 451, Received = 500 },
+            Kind = BlockKind.GeoBlock,
+        };
+        Assert.False(SiteFixer.NormalizeSyntheticProbeReport(geo).Opens);
+    }
 }

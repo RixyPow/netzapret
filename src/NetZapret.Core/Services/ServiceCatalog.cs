@@ -76,6 +76,12 @@ public sealed record ServicePart
     /// </remarks>
     public string? Probe { get; init; }
 
+    /// <summary>
+    /// Имя в <see cref="Probe"/> выдуманное и не имеет собственной DNS-записи (например,
+    /// <c>probe.discord.media</c>): адрес берётся у ближайшей родительской зоны, а в SNI идёт <see cref="Probe"/>.
+    /// </summary>
+    public bool SyntheticProbe { get; init; }
+
     /// <summary>Пояснение, зачем эту часть трогать.</summary>
     public string? Note { get; init; }
 
@@ -254,6 +260,21 @@ public static class ServiceCatalog
 
     private static HashSet<string>? _bulk;
 
+    /// <summary>
+    /// Является ли имя синтетической пробой каталога (<see cref="ServicePart.SyntheticProbe"/>):
+    /// у такого имени нет собственной DNS-записи, поэтому подбор маршрута берёт адрес ближайшей
+    /// родительской зоны (<see cref="HostNames.ZoneChain"/>) и шлёт это имя в TLS SNI.
+    /// </summary>
+    public static bool IsSyntheticProbe(string? host) =>
+        !string.IsNullOrWhiteSpace(host)
+        && (_syntheticProbes ??= All.SelectMany(s => s.Parts)
+            .Where(p => p.SyntheticProbe && !string.IsNullOrWhiteSpace(p.Probe))
+            .Select(p => p.Probe!.Trim().TrimEnd('.'))
+            .ToHashSet(StringComparer.OrdinalIgnoreCase))
+            .Contains(host.Trim().TrimEnd('.'));
+
+    private static HashSet<string>? _syntheticProbes;
+
     /// <summary>Дополнительные цели проверки блокировок (<see cref="ServicePart.ExtraCheckHosts"/>) по пути списка.</summary>
     public static IReadOnlyList<string> ExtraCheckHostsFor(string? list)
     {
@@ -313,6 +334,7 @@ public static class ServiceCatalog
                     // Апекс зоны из блокировки выпадает, поддомены закрыты —
                     // см. ServicePart.Probe. Проверять надо поддомен, любой.
                     Probe = "probe.discord.media",
+                    SyntheticProbe = true,
                     Note = "голосовые серверы; ломается отдельно от переписки",
                 },
 
