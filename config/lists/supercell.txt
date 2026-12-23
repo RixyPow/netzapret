@@ -1,0 +1,9 @@
+# Supercell: Supercell ID, Brawl Stars, Clash Royale, Clash of Clans.
+#
+# Выключена по умолчанию (DefaultOff, 24.12): в играх вживую не проверялось.
+supercell.com
+supercellid.com
+brawlstars.com
+clashroyale.com
+clashofclans.com
+clash.com

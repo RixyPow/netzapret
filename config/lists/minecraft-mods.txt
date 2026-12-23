@@ -1,0 +1,9 @@
+# Minecraft: каталоги и загрузчики модов (Modrinth, CurseForge, NeoForge, Fabric, Forge).
+#
+# Выключена по умолчанию (DefaultOff, 24.12): вживую не проверялось.
+modrinth.com
+curseforge.com
+forgecdn.net
+neoforged.net
+fabricmc.net
+minecraftforge.net

@@ -1,0 +1,5 @@
+# Patreon.
+#
+# Выключена по умолчанию (DefaultOff, 24.12): вживую не проверялось.
+patreon.com
+patreonusercontent.com

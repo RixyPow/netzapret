@@ -1,0 +1,5 @@
+# Anti-Cheat Expert (Tencent): Arknights: Endfield, Delta Force, Arena Breakout и др.
+#
+# Выключена по умолчанию (DefaultOff, 24.12): в играх вживую не проверялось.
+# Античиты плохо переносят и десинк, и VPN — включать только при проблемах.
+anticheatexpert.com

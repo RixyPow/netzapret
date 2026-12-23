@@ -1,0 +1,10 @@
+# Warface: голосовой чат (Tencent GME).
+#
+# Выключена по умолчанию (DefaultOff, 24.12): в игре вживую не проверялось.
+# По сообщениям пользователей (Flowseal PR #11565), десинк ломает голосовой чат —
+# помогает перевод этой части на «напрямую».
+tcloud.tim.qq.com
+gmeconf.qcloud.com
+yun.tim.qq.com
+gmeosconf.qcloud.com
+sg.global.gme.qcloud.com

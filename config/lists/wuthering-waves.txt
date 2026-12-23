@@ -1,0 +1,6 @@
+# Wuthering Waves (Kuro Games).
+#
+# Выключена по умолчанию (DefaultOff, 24.12): в игре вживую не проверялось.
+kurogames.com
+kurogame.com
+aki-game.net

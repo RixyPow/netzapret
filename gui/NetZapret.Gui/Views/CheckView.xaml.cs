@@ -1219,10 +1219,11 @@ public partial class CheckView : UserControl
     /// пустую строку, набирали бы другую.
     /// </para>
     /// </remarks>
-    private static IReadOnlyList<(string Host, string Service)> Targets(
+    internal static IReadOnlyList<(string Host, string Service)> Targets(
         string? zapretRoot,
         CheckTarget? target,
-        bool deep)
+        bool deep,
+        UserRulesFile? userRules = null)
     {
         // Своё имя проверяется как есть: справочник о нём ничего не знает,
         // раскладывать его по частям не на что, а спросили именно про него.
@@ -1279,6 +1280,20 @@ public partial class CheckView : UserControl
         // и проверяется врозь.
         int perPart = deep ? 2 : 1;
 
+        var loadedRules = userRules;
+        if (loadedRules is null)
+        {
+            try
+            {
+                loadedRules = UserRulesFile.Load();
+            }
+            catch (Exception)
+            {
+                // Свои правила не прочитались — проверка каталога от этого
+                // не теряет смысла.
+            }
+        }
+
         var targets = new List<(string, string)>();
         var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
@@ -1293,7 +1308,9 @@ public partial class CheckView : UserControl
                 // в подсеть наугад — не проверка. Большой перечень (реестр
                 // блокировок, 15.10) — тоже мимо: его первые записи — мёртвые
                 // домены вроде a1b1.ru, в отчёте от них был бы только шум.
-                if (part.ByAddress || part.Bulk)
+                // Выключенные по умолчанию части (DefaultOff, 24.12) в общий
+                // прогон идут, только если человек сам выбрал им путь.
+                if (part.ByAddress || part.Bulk || !ServiceRouting.IsActiveForGlobalCheck(part, loadedRules))
                     continue;
 
                 int taken = 0;
@@ -1336,18 +1353,21 @@ public partial class CheckView : UserControl
         // Своё — в общей проверке. Владелец 26.09: всё, что добавлено в маршруты,
         // обязано быть в проверке; прежде она знала только каталог, и свой
         // список в отчёт не попадал.
-        try
+        if (loadedRules is not null)
         {
-            foreach (var (host, label) in OwnLists.CheckTargets(UserRulesFile.Load(), perPart))
+            try
             {
-                if (!NotWorthChecking.Contains(host) && seen.Add(host))
-                    targets.Add((host, label));
+                foreach (var (host, label) in OwnLists.CheckTargets(loadedRules, perPart))
+                {
+                    if (!NotWorthChecking.Contains(host) && seen.Add(host))
+                        targets.Add((host, label));
+                }
             }
-        }
-        catch (Exception)
-        {
-            // Свои правила не прочитались — проверка каталога от этого
-            // не теряет смысла.
+            catch (Exception)
+            {
+                // Свои списки не прочитались — проверка каталога от этого
+                // не теряет смысла.
+            }
         }
 
         // Узлы, на которые на этой машине недавно ходили (кэш DNS Windows):

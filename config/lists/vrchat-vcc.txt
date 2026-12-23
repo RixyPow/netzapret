@@ -1,0 +1,9 @@
+# VRChat Creator Companion: репозитории пакетов.
+#
+# Выключена по умолчанию (DefaultOff, 24.12): вживую не проверялось.
+vrcfury.com
+nadena.dev
+anatawa12.com
+vrlabs.dev
+onevr.dev
+audiolink.dev

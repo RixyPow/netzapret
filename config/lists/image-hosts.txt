@@ -1,0 +1,8 @@
+# Хостинги картинок для форумов и трекеров (скриншоты, обложки на RuTracker).
+#
+# Выключена по умолчанию (DefaultOff, 24.12): вживую не проверялось.
+postimg.cc
+postimages.org
+fastpic.org
+imgur.com
+ibb.co

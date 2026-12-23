@@ -554,20 +554,39 @@ internal sealed partial class ModAutomationHost
             ? services.Where(s => !string.IsNullOrWhiteSpace(s)).Select(s => s.Trim()).ToList()
             : null;
 
+        UserRulesFile? userRules = null;
+        if (serviceFilter is null)
+        {
+            try
+            {
+                userRules = UserRulesFile.Load();
+            }
+            catch (Exception)
+            {
+                // Свои правила не прочитались — прогон каталога продолжается.
+            }
+        }
+
         var targets = new List<(string Service, string Host)>();
         var seenHosts = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
         foreach (var service in ServiceCatalog.All)
         {
-            if (serviceFilter is not null
-                && !serviceFilter.Any(f => service.Name.Contains(f, StringComparison.OrdinalIgnoreCase)))
-            {
-                continue;
-            }
+            bool serviceMatches = serviceFilter is null
+                || serviceFilter.Any(f => service.Name.Contains(f, StringComparison.OrdinalIgnoreCase));
 
             foreach (var part in service.Parts)
             {
                 if (part.ByAddress || part.Bulk)
+                    continue;
+
+                if (!serviceMatches
+                    && !serviceFilter!.Any(f => part.Name.Contains(f, StringComparison.OrdinalIgnoreCase)))
+                {
+                    continue;
+                }
+
+                if (serviceFilter is null && !ServiceRouting.IsActiveForGlobalCheck(part, userRules))
                     continue;
 
                 var host = part.Probe;

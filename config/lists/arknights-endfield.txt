@@ -1,0 +1,8 @@
+# Arknights: Endfield (Gryphline / Hypergryph).
+#
+# Выключена по умолчанию (DefaultOff, 24.12): в игре вживую не проверялось.
+# Античит (anticheatexpert.com) вынесен отдельно.
+gryphline.com
+hg-cdn.com
+listdl.com
+wetest.net

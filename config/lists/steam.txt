@@ -21,3 +21,8 @@ steamdeck.com
 playartifact.com
 underlords.com
 valvesoftware.com
+# Дополнение 24.12: узкие хосты Steam на Akamai (вживую не проверялось).
+# Общие зоны akamaihd.net / akamaized.net по-прежнему не включаются.
+steampipe.akamaized.net
+steamcommunity-a.akamaihd.net
+steamcdn-a.akamaihd.net

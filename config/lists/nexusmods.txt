@@ -1,0 +1,5 @@
+# Nexus Mods: каталог и загрузка модов.
+#
+# Выключена по умолчанию (DefaultOff, 24.12): вживую не проверялось.
+nexusmods.com
+nexus-cdn.com

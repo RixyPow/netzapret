@@ -13,3 +13,5 @@ soundcloudstatus.com
 soundcloudforartists.com
 soundclouddesign.com
 soundcloudpress.com
+# Дополнение 24.12: стриминг и статика (playback.media-streaming / assets.web; вживую не проверялось).
+soundcloud.cloud

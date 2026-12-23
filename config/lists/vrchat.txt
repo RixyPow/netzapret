@@ -1,0 +1,13 @@
+# VRChat: сайт, вход, API, миры, аватары и CDN.
+#
+# Выключена по умолчанию (DefaultOff, 24.12): в игре вживую не проверялось.
+# Для входа на инстансы (Photon UDP 27000–27002) дополнительно нужны
+# папка «Photon» или UDP-рецепт для VRChat.exe.
+vrchat.com
+vrchat.community
+vrchat.net
+vrchatassets.com
+vrchat.cloud
+vrcdn.cloud
+vrcdn.live
+vrcdn.video

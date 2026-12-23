@@ -1,0 +1,12 @@
+# Fluxer (открытый аналог Discord).
+#
+# Выключена по умолчанию (DefaultOff, 24.12): вживую не проверялось.
+fluxer.com
+fluxer.app
+fluxer.dev
+fluxer.gg
+fluxer.media
+fluxerapp.com
+fluxerstatic.com
+fluxerstatus.com
+fluxerusercontent.com

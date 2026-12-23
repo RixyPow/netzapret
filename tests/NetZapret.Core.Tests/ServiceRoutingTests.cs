@@ -534,6 +534,32 @@ public sealed class ServiceRoutingTests : IDisposable
         Assert.Equal(RoutingMode.Proxy, parts.Single(p => p.Part.List == "config/lists/discord-api.txt").Mode);
     }
 
+    [Fact]
+    public void IsActiveForGlobalCheck_skips_inactive_default_off_parts_until_enabled()
+    {
+        var activePart = new ServicePart { Name = "Discord", List = "config/lists/discord.txt" };
+        var offPart = new ServicePart { Name = "VRChat", List = "config/lists/vrchat.txt", DefaultOff = true };
+
+        Assert.True(ServiceRouting.IsActiveForGlobalCheck(activePart, null));
+        Assert.False(ServiceRouting.IsActiveForGlobalCheck(offPart, null));
+
+        var userPath = Path.Combine(_root, "rules-global-check.user.yaml");
+        var user = UserRulesFile.Load(userPath);
+        Assert.False(ServiceRouting.IsActiveForGlobalCheck(offPart, user));
+
+        user.SetOff(MatchKind.HostList, offPart.List);
+        Assert.False(ServiceRouting.IsActiveForGlobalCheck(offPart, user));
+
+        user.Set(MatchKind.HostList, offPart.List, RoutingMode.Desync);
+        Assert.True(ServiceRouting.IsActiveForGlobalCheck(offPart, user));
+
+        user.Set(MatchKind.HostList, offPart.List, RoutingMode.Proxy);
+        Assert.True(ServiceRouting.IsActiveForGlobalCheck(offPart, user));
+
+        user.SetOff(MatchKind.HostList, offPart.List);
+        Assert.False(ServiceRouting.IsActiveForGlobalCheck(offPart, user));
+    }
+
     private static UserRulesFile EmptyUserRules() =>
         UserRulesFile.Load(Path.Combine(Path.GetTempPath(), $"netzapret-none-{Guid.NewGuid():N}.yaml"));
 }

@@ -1,0 +1,9 @@
+# Расширения Twitch (7TV, BTTV, FFZ) и гифки Discord (Klipy).
+#
+# Выключена по умолчанию (DefaultOff, 24.12): вживую не проверялось.
+7tv.app
+7tv.io
+betterttv.net
+frankerfacez.com
+ffzap.com
+klipy.com

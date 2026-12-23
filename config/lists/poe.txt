@@ -1,0 +1,6 @@
+# Path of Exile и Path of Exile 2 (Grinding Gear Games).
+#
+# Выключена по умолчанию (DefaultOff, 24.12): в игре вживую не проверялось.
+pathofexile.com
+pathofexile2.com
+poecdn.com

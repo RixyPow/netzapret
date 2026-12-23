@@ -89,6 +89,31 @@ public static class ServiceRouting
     }
 
     /// <summary>
+    /// Участвует ли часть каталога в общей проверке блокировок («Проверить всё»).
+    /// </summary>
+    /// <remarks>
+    /// Части, выключенные по умолчанию (<see cref="ServicePart.DefaultOff"/>),
+    /// в общую проверку попадают, только когда человек сам задал им активный
+    /// путь (не <see cref="RoutingRule.Off"/>): иначе десятки необязательных игр
+    /// и сервисов замедляют проверку и дают шум по сервисам, которыми человек
+    /// не пользуется. В точечной проверке цели они по-прежнему доступны.
+    /// </remarks>
+    public static bool IsActiveForGlobalCheck(ServicePart part, UserRulesFile? userRules)
+    {
+        if (!part.DefaultOff)
+            return true;
+
+        if (userRules is null)
+            return false;
+
+        var kind = part.ByAddress ? MatchKind.IpSet : MatchKind.HostList;
+        var own = userRules.Entries.FirstOrDefault(e =>
+            e.Match == kind && e.Enabled && e.Matches(part.List));
+
+        return own is { Off: false };
+    }
+
+    /// <summary>
     /// Определяет, куда сейчас идёт каждая часть сервиса.
     /// </summary>
     public static IReadOnlyList<PartStatus> Describe(

@@ -1,0 +1,5 @@
+# Chess.com.
+#
+# Выключена по умолчанию (DefaultOff, 24.12): вживую не проверялось.
+chess.com
+chesscomfiles.com

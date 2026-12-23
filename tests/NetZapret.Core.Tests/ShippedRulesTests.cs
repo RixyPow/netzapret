@@ -315,20 +315,40 @@ public sealed class ShippedRulesTests
             return;
 
         var root = Path.GetDirectoryName(config)!;
-        var games = Assert.Single(ServiceCatalog.All, s => s.Name == "Игры");
+        var gamesCatalog = Assert.Single(ServiceCatalog.All, s => s.Name == "Каталог игр");
+        Assert.False(gamesCatalog.Grouping);
+        Assert.All(gamesCatalog.Parts, p => Assert.True(p.DefaultOff, $"{p.Name} обязан быть выключен по умолчанию"));
+
+        var extraServices = Assert.Single(ServiceCatalog.All, s => s.Name == "Дополнительные сервисы");
+        Assert.False(extraServices.Grouping);
+        Assert.All(extraServices.Parts, p => Assert.True(p.DefaultOff, $"{p.Name} обязан быть выключен по умолчанию"));
 
         foreach (var list in new[]
         {
             "config/lists/aion-plaync.txt",
             "config/lists/easyanticheat.txt",
+            "config/lists/anticheatexpert.txt",
             "config/lists/dbd.txt",
             "config/lists/goose-goose-duck.txt",
             "config/lists/nexon.txt",
             "config/lists/arknights.txt",
+            "config/lists/arknights-endfield.txt",
             "config/lists/mtg-arena.txt",
+            "config/lists/vrchat.txt",
+            "config/lists/vrchat-vcc.txt",
+            "config/lists/poe.txt",
+            "config/lists/minecraft-mods.txt",
+            "config/lists/faceit.txt",
+            "config/lists/nexusmods.txt",
+            "config/lists/warface-voice.txt",
+            "config/lists/arma-reforger.txt",
+            "config/lists/supercell.txt",
+            "config/lists/wuthering-waves.txt",
+            "config/lists/warframe.txt",
+            "config/lists/osu.txt",
         })
         {
-            var part = Assert.Single(games.Parts, p => p.List == list);
+            var part = Assert.Single(gamesCatalog.Parts, p => p.List == list);
             Assert.True(part.DefaultOff, $"{part.Name} обязан быть выключен по умолчанию");
 
             var full = Path.Combine(root, list);
@@ -336,6 +356,35 @@ public sealed class ShippedRulesTests
             var entries = File.ReadAllLines(full).Select(l => l.Trim()).Where(l => l.Length > 0 && !l.StartsWith('#')).ToList();
             Assert.NotEmpty(entries);
         }
+
+        foreach (var list in new[]
+        {
+            "config/lists/stream-addons.txt",
+            "config/lists/fluxer.txt",
+            "config/lists/image-hosts.txt",
+            "config/lists/canva.txt",
+            "config/lists/patreon.txt",
+            "config/lists/chess.txt",
+            "config/lists/lastfm.txt",
+            "config/lists/art-portfolios.txt",
+        })
+        {
+            var part = Assert.Single(extraServices.Parts, p => p.List == list);
+            Assert.True(part.DefaultOff, $"{part.Name} обязан быть выключен по умолчанию");
+
+            var full = Path.Combine(root, list);
+            Assert.True(File.Exists(full), $"нет {list}");
+            var entries = File.ReadAllLines(full).Select(l => l.Trim()).Where(l => l.Length > 0 && !l.StartsWith('#')).ToList();
+            Assert.NotEmpty(entries);
+        }
+
+        var sc = File.ReadAllLines(Path.Combine(root, "config/lists/soundcloud.txt")).Select(l => l.Trim()).ToList();
+        Assert.Contains("soundcloud.cloud", sc);
+
+        var steam = File.ReadAllLines(Path.Combine(root, "config/lists/steam.txt")).Select(l => l.Trim()).ToList();
+        Assert.Contains("steampipe.akamaized.net", steam);
+        Assert.Contains("steamcommunity-a.akamaihd.net", steam);
+        Assert.Contains("steamcdn-a.akamaihd.net", steam);
 
         // При явном выборе пути «EA и Origin» правило бьёт базовое *.akamaihd.net и берёт tnt-ea.com.
         var user = Path.Combine(Path.GetTempPath(), $"rules-ea-{Guid.NewGuid():N}.yaml");

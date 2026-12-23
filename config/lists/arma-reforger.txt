@@ -1,0 +1,6 @@
+# Arma Reforger и сервисы Bohemia Interactive (вход, мастерская модов).
+#
+# Выключена по умолчанию (DefaultOff, 24.12): в игре вживую не проверялось.
+armaplatform.com
+bistudio.com
+bohemia.net

@@ -1,4 +1,6 @@
+using System.IO;
 using NetZapret.Core.Rules;
+using NetZapret.Core.Services;
 using NetZapret.Gui.Views;
 using Xunit;
 
@@ -125,5 +127,57 @@ public sealed class OwnDomainRowTests
         Assert.True(RouteKeys.TakesRecipe(RouteKeys.HostList));
         Assert.True(RouteKeys.TakesRecipe(RouteKeys.IpSet));
         Assert.False(RouteKeys.TakesRecipe(RouteKeys.Subnet));
+    }
+
+    [Fact]
+    public void Optional_catalog_folders_place_parts_into_collapsed_groups_and_skip_global_check_until_enabled()
+    {
+        Assert.Equal("Каталог игр", RouteFolders.HomeOf(MatchKind.HostList, "config/lists/vrchat.txt"));
+        Assert.Equal("Каталог игр", RouteFolders.HomeOf(MatchKind.HostList, "config/lists/arknights.txt"));
+        Assert.Equal("Дополнительные сервисы", RouteFolders.HomeOf(MatchKind.HostList, "config/lists/fluxer.txt"));
+        Assert.Equal("Дополнительные сервисы", RouteFolders.HomeOf(MatchKind.HostList, "config/lists/canva.txt"));
+
+        var root = RepoRoot();
+        var userPath = Path.Combine(Path.GetTempPath(), $"netzapret-check-targets-{Guid.NewGuid():N}.yaml");
+
+        try
+        {
+            var empty = UserRulesFile.Load(userPath);
+            var globalOff = CheckView.Targets(root, target: null, deep: false, userRules: empty);
+
+            Assert.Contains(globalOff, t => t.Host.Equals("discord.com", StringComparison.OrdinalIgnoreCase));
+            Assert.DoesNotContain(globalOff, t => t.Host.Equals("vrchat.com", StringComparison.OrdinalIgnoreCase));
+            Assert.DoesNotContain(globalOff, t => t.Host.Equals("fluxer.com", StringComparison.OrdinalIgnoreCase));
+            Assert.DoesNotContain(globalOff, t => t.Host.Equals("canva.com", StringComparison.OrdinalIgnoreCase));
+
+            // После явного включения пользователем часть попадает в общую проверку.
+            empty.Set(MatchKind.HostList, "config/lists/vrchat.txt", RoutingMode.Desync);
+            var globalOn = CheckView.Targets(root, target: null, deep: false, userRules: empty);
+            Assert.Contains(globalOn, t => t.Host.Equals("vrchat.com", StringComparison.OrdinalIgnoreCase));
+            Assert.DoesNotContain(globalOn, t => t.Host.Equals("fluxer.com", StringComparison.OrdinalIgnoreCase));
+
+            // В точечной проверке выключенная по умолчанию часть по-прежнему проверяется.
+            var targeted = CheckView.Targets(
+                root,
+                new CheckTarget("Fluxer", [(RouteKeys.Make(RouteKeys.HostList, "config/lists/fluxer.txt"), "Дополнительные сервисы · Fluxer")], Host: null),
+                deep: false,
+                userRules: empty);
+            Assert.Contains(targeted, t => t.Host.Equals("fluxer.com", StringComparison.OrdinalIgnoreCase));
+        }
+        finally
+        {
+            if (File.Exists(userPath))
+                File.Delete(userPath);
+        }
+    }
+
+    private static string RepoRoot()
+    {
+        var dir = new DirectoryInfo(AppContext.BaseDirectory);
+
+        while (dir is not null && !File.Exists(Path.Combine(dir.FullName, "NetZapret.sln")))
+            dir = dir.Parent;
+
+        return dir?.FullName ?? throw new InvalidOperationException("корень репозитория не найден");
     }
 }

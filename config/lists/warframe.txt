@@ -1,0 +1,5 @@
+# Warframe (Digital Extremes).
+#
+# Выключена по умолчанию (DefaultOff, 24.12): в игре вживую не проверялось.
+warframe.com
+digitalextremes.com

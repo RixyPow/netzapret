@@ -1007,9 +1007,116 @@ public static class ServiceCatalog
                     Note = "без mojang.com игра запускается только в оффлайне — похоже на слетевшую учётку",
                 },
                 new ServicePart { Name = "HoYoverse: Genshin и Honkai", List = "config/lists/hoyoverse.txt" },
+            ],
+        },
 
-                // Новые игровые сервисы (08.12): выключены до выбора человека,
-                // чтобы ничего не ломать по умолчанию — в играх не проверялись.
+        // Необязательные игры и античиты (24.12): собраны в одну свёрнутую папку
+        // (Grouping = false), чтобы не раздувать основной список «Маршрутов» —
+        // поиском по названию или домену папка раскрывается сама. Все части
+        // выключены до выбора человека (DefaultOff = true), в общую проверку
+        // блокировок не попадают, пока не включены, и в играх не проверялись.
+        new ServiceDefinition
+        {
+            Name = "Каталог игр",
+            Parts =
+            [
+                new ServicePart
+                {
+                    Name = "VRChat",
+                    List = "config/lists/vrchat.txt",
+                    Note = "сайт, вход, миры, аватары и CDN; для инстансов (Photon UDP 27000–27002) используйте также папку «Photon» или UDP-рецепт для VRChat.exe",
+                    DefaultOff = true,
+                },
+                new ServicePart
+                {
+                    Name = "VRChat Creator Companion (пакеты)",
+                    List = "config/lists/vrchat-vcc.txt",
+                    Note = "репозитории пакетов VRChat Creator Companion",
+                    DefaultOff = true,
+                },
+                new ServicePart
+                {
+                    Name = "Path of Exile и PoE 2",
+                    List = "config/lists/poe.txt",
+                    Note = "сайт, вход, патчи и CDN Grinding Gear Games",
+                    DefaultOff = true,
+                },
+                new ServicePart
+                {
+                    Name = "Minecraft: моды (CurseForge, Modrinth, NeoForge)",
+                    List = "config/lists/minecraft-mods.txt",
+                    Note = "каталоги и загрузчики модов отдельно от основного маршрута Minecraft",
+                    DefaultOff = true,
+                },
+                new ServicePart
+                {
+                    Name = "FACEIT",
+                    List = "config/lists/faceit.txt",
+                    Note = "сайт, клиент, античит и CDN FACEIT",
+                    DefaultOff = true,
+                },
+                new ServicePart
+                {
+                    Name = "Nexus Mods",
+                    List = "config/lists/nexusmods.txt",
+                    Note = "каталог и загрузка модов (сайт и CDN)",
+                    DefaultOff = true,
+                },
+                new ServicePart
+                {
+                    Name = "Warface — голосовой чат (Tencent GME)",
+                    List = "config/lists/warface-voice.txt",
+                    Note = "домены голосового чата Warface; если десинк ломает войс — выберите «напрямую»",
+                    DefaultOff = true,
+                },
+                new ServicePart
+                {
+                    Name = "Arma Reforger",
+                    List = "config/lists/arma-reforger.txt",
+                    Note = "мастерская модов, вход и сервисы Bohemia Interactive",
+                    DefaultOff = true,
+                },
+                new ServicePart
+                {
+                    Name = "Supercell",
+                    List = "config/lists/supercell.txt",
+                    Note = "Supercell ID, Brawl Stars, Clash Royale, Clash of Clans",
+                    DefaultOff = true,
+                },
+                new ServicePart
+                {
+                    Name = "Wuthering Waves",
+                    List = "config/lists/wuthering-waves.txt",
+                    Note = "сайт, лаунчер и серверы Kuro Games",
+                    DefaultOff = true,
+                },
+                new ServicePart
+                {
+                    Name = "Warframe",
+                    List = "config/lists/warframe.txt",
+                    Note = "сайт, обновления и серверы Digital Extremes",
+                    DefaultOff = true,
+                },
+                new ServicePart
+                {
+                    Name = "osu!",
+                    List = "config/lists/osu.txt",
+                    Note = "сайт, карты и серверы osu! (ppy.sh)",
+                    DefaultOff = true,
+                },
+                new ServicePart
+                {
+                    Name = "Arknights: Endfield",
+                    List = "config/lists/arknights-endfield.txt",
+                    Note = "лаунчер, вход и CDN Gryphline; античит — отдельно в Anti-Cheat Expert (Tencent); при блокировке IP Cloudflare нужен VPN",
+                    DefaultOff = true,
+                },
+                new ServicePart
+                {
+                    Name = "Arknights и Yostar",
+                    List = "config/lists/arknights.txt",
+                    DefaultOff = true,
+                },
                 new ServicePart
                 {
                     Name = "Aion 2 и NCSoft Purple",
@@ -1022,6 +1129,13 @@ public static class ServiceCatalog
                     Name = "Easy Anti-Cheat",
                     List = "config/lists/easyanticheat.txt",
                     Note = "античит Apex Legends, Fortnite, Dead by Daylight и др.; трогать с осторожностью — античиты плохо переносят десинк и VPN",
+                    DefaultOff = true,
+                },
+                new ServicePart
+                {
+                    Name = "Anti-Cheat Expert (Tencent)",
+                    List = "config/lists/anticheatexpert.txt",
+                    Note = "античит Arknights: Endfield, Delta Force, Arena Breakout и др.; трогать с осторожностью — античиты плохо переносят десинк и VPN",
                     DefaultOff = true,
                 },
                 new ServicePart
@@ -1041,12 +1155,6 @@ public static class ServiceCatalog
                 {
                     Name = "Nexon и Blue Archive",
                     List = "config/lists/nexon.txt",
-                    DefaultOff = true,
-                },
-                new ServicePart
-                {
-                    Name = "Arknights и Yostar",
-                    List = "config/lists/arknights.txt",
                     DefaultOff = true,
                 },
                 new ServicePart
@@ -1278,6 +1386,73 @@ public static class ServiceCatalog
                     Name = "GeeTest",
                     List = "config/lists/captcha-geetest.txt",
                     Note = "вход HoYoverse и китайских сервисов",
+                },
+            ],
+        },
+
+        // Дополнительные сервисы и расширения (24.12): свёрнутая папка
+        // (Grouping = false), все части выключены до выбора человека (DefaultOff = true)
+        // и не тормозят общую проверку блокировок, пока не включены.
+        new ServiceDefinition
+        {
+            Name = "Дополнительные сервисы",
+            Parts =
+            [
+                new ServicePart
+                {
+                    Name = "Расширения Twitch и гифки Discord (7TV, BTTV, FFZ, Klipy)",
+                    List = "config/lists/stream-addons.txt",
+                    Note = "смайлы 7TV / BetterTTV / FFZ для Twitch и гифки Klipy для Discord",
+                    DefaultOff = true,
+                },
+                new ServicePart
+                {
+                    Name = "Fluxer",
+                    List = "config/lists/fluxer.txt",
+                    Note = "открытый мессенджер (аналог Discord)",
+                    DefaultOff = true,
+                },
+                new ServicePart
+                {
+                    Name = "Хостинги картинок (трекеры и форумы)",
+                    List = "config/lists/image-hosts.txt",
+                    Note = "скриншоты и обложки на RuTracker и форумах (postimg, fastpic, imgur, imgbb)",
+                    DefaultOff = true,
+                },
+                new ServicePart
+                {
+                    Name = "Canva",
+                    List = "config/lists/canva.txt",
+                    Note = "онлайн-редактор Canva (часто отказывает по стране — нужен VPN или пин посредника)",
+                    DefaultOff = true,
+                },
+                new ServicePart
+                {
+                    Name = "Patreon",
+                    List = "config/lists/patreon.txt",
+                    Note = "сайт и вложения Patreon",
+                    DefaultOff = true,
+                },
+                new ServicePart
+                {
+                    Name = "Chess.com",
+                    List = "config/lists/chess.txt",
+                    Note = "сайт и статика Chess.com",
+                    DefaultOff = true,
+                },
+                new ServicePart
+                {
+                    Name = "Last.fm",
+                    List = "config/lists/lastfm.txt",
+                    Note = "скробблинг и сайт Last.fm",
+                    DefaultOff = true,
+                },
+                new ServicePart
+                {
+                    Name = "ArtStation и Behance",
+                    List = "config/lists/art-portfolios.txt",
+                    Note = "портфолио и галереи ArtStation и Behance",
+                    DefaultOff = true,
                 },
             ],
         },
