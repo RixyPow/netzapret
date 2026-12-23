@@ -20,7 +20,56 @@ namespace NetZapret.Core.Services;
 /// </remarks>
 public static class NotWorthChecking
 {
-    public static bool Contains(string host) => Names.Contains(host);
+    public static bool Contains(string host)
+    {
+        var normalized = Normalize(host);
+        return normalized.Length > 0 && (Names.Contains(normalized) || IsNonWebZone(normalized));
+    }
+
+    /// <summary>
+    /// Входит ли имя в зону не-веб / игровых узлов (UDP-серверы, античиты), которые не отвечают
+    /// по HTTPS на порту 443 ни на апексе, ни на поддоменах.
+    /// </summary>
+    public static bool IsNonWebHost(string host)
+    {
+        var normalized = Normalize(host);
+        return normalized.Length > 0 && IsNonWebZone(normalized);
+    }
+
+    private static string Normalize(string? host) =>
+        string.IsNullOrWhiteSpace(host) ? string.Empty : host.Trim().TrimStart('*', '.').TrimEnd('.');
+
+    private static bool IsNonWebZone(string host)
+    {
+        foreach (var zone in NonWebZones)
+        {
+            if (host.Equals(zone, StringComparison.OrdinalIgnoreCase)
+                || (host.Length > zone.Length
+                    && host.EndsWith(zone, StringComparison.OrdinalIgnoreCase)
+                    && host[host.Length - zone.Length - 1] == '.'))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /// <summary>
+    /// Игровые и служебные зоны, которые не держат веб-сервер на порту 443 ни на апексе, ни на поддоменах.
+    /// Отсекаются и из списков, и из кэша DNS Windows (<c>RecentNodes</c>), чтобы проверка блокировок
+    /// не рисовала ложный красный вердикт «закрыт полностью» на UDP-серверах игр (issue #114, 23.12).
+    /// </summary>
+    private static readonly string[] NonWebZones =
+    [
+        // Albion Online: игровые и логин-серверы Photon на UDP 5055 (live03-loginserver.ams.albion.zone).
+        // Замер 23.12 через рабочий туннель (health-in): апекс без A-записи, поддомен на 443 молчит (5 с).
+        "albion.zone",
+
+        // BattlEye: античит на UDP/своём протоколе (albion1.battleye.com на OVH).
+        // Замер 23.12: напрямую ConnectionRefused на 443 и 80, через рабочий туннель — мгновенный обрыв.
+        "battleye.com",
+    ];
 
     private static readonly HashSet<string> Names = new(StringComparer.OrdinalIgnoreCase)
     {
@@ -102,5 +151,21 @@ public static class NotWorthChecking
         "rbxcdn.com",
         "steamstatic.com",
         "githubusercontent.com",
+
+        // Голые игровые и API-зоны без записи A (замер 23.12): работают только их поддомены
+        // (ns.photonengine.io, api.minecraftservices.com, live.wardogs… и т. п.) либо голос RTCP.
+        // Внесены точным именем, а не суффиксом, чтобы поддомены с реальным HTTPS оставались в проверке.
+        "rtcp.on.epicgames.com",
+        "es-pio.net",
+        "photonengine.io",
+        "photonengine.net",
+        "eac-cdn.com",
+        "tnt-ea.com",
+        "wardogs.bulkhead.pragmaengine.com",
+        "bhvrdbd.com",
+        "minecraftservices.com",
+        "minecraft-services.net",
+        "xboxservices.com",
+        "rblx.com",
     };
 }

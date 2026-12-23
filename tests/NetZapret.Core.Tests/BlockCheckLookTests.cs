@@ -1,5 +1,8 @@
+using System.Net;
 using System.Net.Sockets;
+using System.Text;
 using NetZapret.Proxy;
+using NetZapret.Supervisor;
 using NetZapret.Zapret;
 using Xunit;
 
@@ -40,6 +43,7 @@ public sealed class BlockCheckLookTests
     [InlineData(BlockKind.TunnelFailed, Reach.Closed)]
     [InlineData(BlockKind.NoAddress, Reach.Unknown)]
     [InlineData(BlockKind.Handshake, Reach.Unknown)]
+    [InlineData(BlockKind.NotHttps, Reach.Unknown)]
     public void Reach_follows_whether_a_browser_gets_the_page(BlockKind kind, Reach reach) =>
         Assert.Equal(reach, Report(kind).Reach);
 

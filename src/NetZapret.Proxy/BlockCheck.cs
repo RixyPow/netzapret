@@ -185,6 +185,17 @@ public enum BlockKind
     Handshake,
 
     /// <summary>
+    /// Порт 443 не отвечает ни напрямую, ни через рабочий туннель — сервер не говорит по HTTPS.
+    /// </summary>
+    /// <remarks>
+    /// Игровые и служебные UDP-серверы (например, Photon <c>*.albion.zone:5055</c> или античит
+    /// <c>albion1.battleye.com</c>, issue #114, 23.12) не слушают веб-порты 443 и 80.
+    /// Когда рабочий туннель подтверждённо жив, но 443 молчит или рвётся и через него,
+    /// проблема не в блокировке провайдера — HTTPS-проверка для такого узла неприменима.
+    /// </remarks>
+    NotHttps,
+
+    /// <summary>
     /// Имя разрешилось в подменный адрес, а нашего туннеля нет.
     /// </summary>
     /// <remarks>
@@ -635,6 +646,7 @@ public sealed record TargetReport
         // приветствие Chrome принимается там же, где наше отвергают.
         // Значит дело в нашем приветствии, а не в TLS у стороны.
         BlockKind.Handshake => "наше приветствие TLS отвергнуто",
+        BlockKind.NotHttps => "нет HTTPS на порту 443 (не веб-сервер)",
         BlockKind.TlsWhiteOnly => "пропускают только разрешённые имена",
         BlockKind.TlsByAddress => "рукопожатие режут по адресу",
         BlockKind.Forbidden => "сайт отказал, причину не назвал",
@@ -663,7 +675,7 @@ public sealed record TargetReport
     {
         BlockKind.None when Data.BotWall => Reach.Unknown,
         BlockKind.None => Quic is { Ok: false } ? Reach.Limited : Reach.Open,
-        BlockKind.NoAddress or BlockKind.Handshake => Reach.Unknown,
+        BlockKind.NoAddress or BlockKind.Handshake or BlockKind.NotHttps => Reach.Unknown,
         BlockKind.Stall or BlockKind.Forbidden => Reach.Limited,
         BlockKind.TlsDpi when EchHelloAccepted => Reach.Limited,
         _ => Reach.Closed,
@@ -695,6 +707,7 @@ public sealed record TargetReport
             BlockKind.GeoBlock => "отказ по стране",
             BlockKind.BrokenCname => "оборван CNAME",
             BlockKind.Handshake => "не наш TLS",
+            BlockKind.NotHttps => "нет HTTPS",
             BlockKind.TlsWhiteOnly => "белый список",
             BlockKind.TlsByAddress => "режут по адресу",
             BlockKind.Forbidden => "отказ пробе",
@@ -707,7 +720,7 @@ public sealed record TargetReport
     /// Имя без адреса — свойство списка, а не сети: советовать по нему
     /// нечего, и в перечне закрытого оно только сбивает.
     /// </remarks>
-    public bool Actionable => Kind is not (BlockKind.None or BlockKind.NoAddress or BlockKind.Handshake);
+    public bool Actionable => Kind is not (BlockKind.None or BlockKind.NoAddress or BlockKind.Handshake or BlockKind.NotHttps);
 
     /// <summary>
     /// Отчего именно вердикт таков — словами той пробы, что его решила.
@@ -736,7 +749,7 @@ public sealed record TargetReport
                 BlockKind.GeoBlock or BlockKind.Forbidden or BlockKind.Stall => Data,
                 BlockKind.TlsDpi or BlockKind.Handshake or BlockKind.TlsWhiteOnly or BlockKind.TlsByAddress
                     or BlockKind.LongHello => Tls,
-                BlockKind.HttpsPort or BlockKind.Full or BlockKind.Dns
+                BlockKind.HttpsPort or BlockKind.Full or BlockKind.Dns or BlockKind.NotHttps
                     or BlockKind.Sinkhole or BlockKind.BrokenCname => Tcp,
                 BlockKind.TunnelFailed or BlockKind.ForeignFakeIp or BlockKind.RouterFakeIp
                     => Data.Detail is not null ? Data : Tls,
@@ -794,6 +807,7 @@ public sealed record TargetReport
         // по составу — с GREASE, с расширениями, которых SChannel не шлёт
         // вовсе. Замерено 2026-09-16 на speedtest.net и i.scdn.co.
         BlockKind.Handshake => "ничего не нужно — в браузере откроется",
+        BlockKind.NotHttps => "проверка проверяет только HTTPS (порт 443) — похоже, это игровой/UDP-узел или сервер без веб-интерфейса",
         BlockKind.TlsWhiteOnly => "рецепт с подделкой разрешённого имени (наложение 4pda), иначе VPN",
         BlockKind.TlsByAddress => "другой адрес того же CDN или VPN — десинк по имени не поможет",
         BlockKind.Forbidden => "открыть в браузере: открывается — ничего не нужно, отказ и там — VPN",
@@ -824,6 +838,7 @@ public sealed record TargetReport
         BlockKind.GeoBlock => "VPN с выходом не в России",
         BlockKind.BrokenCname => "подставить адрес",
         BlockKind.Handshake => "ничего — в браузере откроется",
+        BlockKind.NotHttps => "не веб-сервер (443 не слушает)",
         BlockKind.TlsWhiteOnly => "рецепт с разрешённым именем или VPN",
         BlockKind.TlsByAddress => "другой адрес того же CDN или VPN",
         BlockKind.Forbidden => "открыть в браузере, отказ и там — VPN",
@@ -925,10 +940,16 @@ public static class BlockCheck
     /// (<c>example.com</c> / <c>4pda.to</c>) и короткого приветствия по IP-адресу,
     /// чтобы 15 закрытых доменов на одном узле Cloudflare не били его чужими именами 15 раз.
     /// </summary>
-    public sealed class Session(CancellationToken runToken = default)
+    public sealed class Session(CancellationToken runToken = default, int? healthPort = null)
     {
         private readonly ConcurrentDictionary<IPAddress, Lazy<Task<(BlockKind Kind, string Said)>>> _names = new();
         private readonly ConcurrentDictionary<IPAddress, Lazy<Task<bool>>> _shortHello = new();
+        private readonly Lazy<Task<bool>>? _tunnelAlive = healthPort is { } p and > 0
+            ? new Lazy<Task<bool>>(() => VerifyTunnelHttpsAsync(p, "1.1.1.1", "cloudflare-dns.com", runToken))
+            : null;
+
+        /// <summary>Порт служебного входа <c>health-in</c> для контрольной сверки не-HTTPS узлов; <c>null</c> — туннель не используется.</summary>
+        public int? HealthPort => healthPort is > 0 ? healthPort : null;
 
         internal Task<(BlockKind Kind, string Said)> NamesForAsync(
             IPAddress address,
@@ -947,6 +968,11 @@ public static class BlockCheck
             var lazy = _shortHello.GetOrAdd(address, _ => new Lazy<Task<bool>>(() => probe(runToken)));
             return lazy.Value.WaitAsync(cancellationToken);
         }
+
+        internal Task<bool> IsTunnelAliveAsync(CancellationToken cancellationToken) =>
+            _tunnelAlive is null
+                ? Task.FromResult(false)
+                : _tunnelAlive.Value.WaitAsync(cancellationToken);
     }
 
     public static async Task<TargetReport> CheckAsync(
@@ -962,6 +988,9 @@ public static class BlockCheck
         if (report.Kind != BlockKind.None)
             report = await NamesAsync(report, cancellationToken, session);
 
+        if (report.Kind == BlockKind.Full && !report.Tunnelled && session?.HealthPort is not null)
+            report = await ConfirmNotHttpsViaTunnelAsync(report, session, cancellationToken);
+
         if (checkWithoutDesync && !report.Tunnelled
             && report.Kind is BlockKind.Full or BlockKind.HttpsPort or BlockKind.TlsDpi
                 or BlockKind.TlsByAddress or BlockKind.TlsWhiteOnly)
@@ -970,6 +999,95 @@ public static class BlockCheck
         }
 
         return report;
+    }
+
+    /// <summary>
+    /// Если порт 443 и 80 не ответили напрямую (<see cref="BlockKind.Full"/>), а рабочий туннель поднят,
+    /// проверяет тот же хост на порту 443 через <c>health-in</c>: игровой/UDP-сервер вроде
+    /// <c>live03-loginserver.ams.albion.zone</c> или <c>albion1.battleye.com</c> не отвечает по TLS
+    /// даже через зарубежный VPN — тогда вместо ложного «закрыт полностью» ставится <see cref="BlockKind.NotHttps"/>.
+    /// </summary>
+    internal static async Task<TargetReport> ConfirmNotHttpsViaTunnelAsync(
+        TargetReport report,
+        Session session,
+        CancellationToken cancellationToken)
+    {
+        if (report.Kind != BlockKind.Full || report.Tunnelled || session.HealthPort is not { } port)
+            return report;
+
+        bool tunnelAlive;
+        try
+        {
+            tunnelAlive = await session.IsTunnelAliveAsync(cancellationToken).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+        {
+            return report;
+        }
+
+        if (!tunnelAlive)
+            return report;
+
+        bool speaksHttps;
+        try
+        {
+            speaksHttps = await VerifyTunnelHttpsAsync(port, report.Host, report.Host, cancellationToken)
+                .ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+        {
+            speaksHttps = false;
+        }
+
+        if (speaksHttps)
+            return report;
+
+        var detail = "порт 443 не отвечает и через рабочий туннель — похоже, это не веб-сервер (игровой или UDP-узел)";
+        if (report.Tcp.Detail is { Length: > 0 } prev)
+            detail += $"; напрямую: {prev}";
+
+        return report with
+        {
+            Kind = BlockKind.NotHttps,
+            Tcp = report.Tcp with { Ok = false, Detail = detail },
+        };
+    }
+
+    /// <summary>
+    /// Проверяет через <c>health-in</c>, отвечает ли узел хоть какой-то TLS-записью (ServerHello или Alert)
+    /// на компактный ClientHello: в <c>sing-box</c> HTTP CONNECT отдаёт <c>200</c> заранее до удалённого dial,
+    /// поэтому факт реального HTTPS-сервера проверяется обменом байтами, а не одним ответом <c>200</c>.
+    /// </summary>
+    internal static async Task<bool> VerifyTunnelHttpsAsync(
+        int healthPort,
+        string connectHost,
+        string sniHost,
+        CancellationToken cancellationToken)
+    {
+        using var cts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        cts.CancelAfter(TimeSpan.FromMilliseconds(3500));
+
+        try
+        {
+            using var client = await TunnelProbe.ConnectAsync(
+                healthPort, connectHost, 443, TimeSpan.FromMilliseconds(3500), cts.Token).ConfigureAwait(false);
+
+            var stream = client.GetStream();
+            var hello = BrowserHello.Build(sniHost, compact: true);
+            await stream.WriteAsync(hello, cts.Token).ConfigureAwait(false);
+
+            var sw = Stopwatch.StartNew();
+            var answer = await BrowserHello.ReadAnswerAsync(stream, sw, cts.Token).ConfigureAwait(false);
+            return answer.Answer is HelloAnswer.Accepted or HelloAnswer.Refused;
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception)
+        {
+            return false;
+        }
     }
 
     /// <summary>

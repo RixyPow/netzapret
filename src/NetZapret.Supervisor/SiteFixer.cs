@@ -441,10 +441,16 @@ public static class SiteFixer
             : null;
 
         // Как есть — она же и называет симптом.
+        int? healthPort = settings.TunnelCarriesRoutes
+            && state.Services.Any(s => s.Name == "sing-box" && s.Health == ServiceHealth.Healthy)
+            ? EnginePorts.CurrentHealthPort()
+            : null;
+        var checkSession = healthPort is not null ? new BlockCheck.Session(cancellationToken, healthPort) : null;
+
         progress?.Report($"Проверяю {host} как есть…");
         var now = syntheticIp is not null
             ? await CheckSyntheticAsync(host, syntheticIp, throughTunnel: route == RoutingMode.Proxy, cancellationToken).ConfigureAwait(false)
-            : await BlockCheck.CheckAsync(host, null, cancellationToken, throughTunnel: route == RoutingMode.Proxy);
+            : await BlockCheck.CheckAsync(host, null, cancellationToken, throughTunnel: route == RoutingMode.Proxy, session: checkSession);
         steps.Add(new($"как есть ({Word(route)})", now.Opens, Said(now), Report: now));
 
         // Мёртвый пин в hosts — снять и мерить заново: пока он стоит, ни рецепт,
@@ -945,10 +951,16 @@ public static class SiteFixer
         }
         else
         {
+            int? healthPort = settings.TunnelCarriesRoutes
+                && state.Services.Any(s => s.Name == "sing-box" && s.Health == ServiceHealth.Healthy)
+                ? EnginePorts.CurrentHealthPort()
+                : null;
+            var checkSession = healthPort is not null ? new BlockCheck.Session(cancellationToken, healthPort) : null;
+
             progress?.Report($"Проверяю {host} как есть…");
             now = syntheticIp is not null
                 ? await CheckSyntheticAsync(host, syntheticIp, throughTunnel: false, cancellationToken).ConfigureAwait(false)
-                : await BlockCheck.CheckAsync(host, null, cancellationToken, throughTunnel: false).ConfigureAwait(false);
+                : await BlockCheck.CheckAsync(host, null, cancellationToken, throughTunnel: false, session: checkSession).ConfigureAwait(false);
             steps.Add(new($"как есть ({Word(route)})", now.Opens, Said(now), Report: now));
         }
 

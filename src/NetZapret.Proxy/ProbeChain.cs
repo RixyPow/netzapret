@@ -165,6 +165,12 @@ public static class ProbeChain
         }
 
         passed = false;
+        if (report.Kind == BlockKind.NotHttps)
+        {
+            var detail = report.Tcp.Detail is { Length: > 0 } nd ? nd : "порт 443 не отвечает даже через рабочий туннель";
+            return new("TCP", StageTone.Warn, "не HTTPS", detail);
+        }
+
         var label = report.Tcp.Reset ? "RST" : "нет";
         var failDetail = report.Tcp.Detail is { Length: > 0 } d ? d : "порт 443 не ответил";
         return new("TCP", StageTone.Bad, label, failDetail);

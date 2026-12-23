@@ -583,7 +583,7 @@ public partial class RouteAddWindow : Window
 
         var lastReport = result.Steps.LastOrDefault(s => s.Report is not null)?.Report;
         bool vpnNotIndicated = lastReport is { BehindBotWall: true }
-            || lastReport is { Kind: BlockKind.NoAddress or BlockKind.Handshake }
+            || lastReport is { Kind: BlockKind.NoAddress or BlockKind.Handshake or BlockKind.NotHttps }
             || result.Steps.Any(s => s.Path.Contains("пин", StringComparison.OrdinalIgnoreCase) && !s.Works);
 
         if (vpnNotIndicated)

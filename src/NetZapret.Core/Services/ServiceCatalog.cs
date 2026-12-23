@@ -953,6 +953,7 @@ public static class ServiceCatalog
                     Name = "Вход и лаунчер",
                     List = "config/lists/albion.txt",
                     Probe = "live.albiononline.com",
+                    ExtraCheckHosts = ["live.albiononline.com"],
                     Note = "вход, статус серверов, лаунчер и BattlEye; для игры через VPN укажите тот же путь и для адресов ниже",
                     DefaultOff = true,
                 },

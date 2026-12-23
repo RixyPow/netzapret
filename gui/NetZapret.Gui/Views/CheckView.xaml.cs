@@ -1262,7 +1262,8 @@ public partial class CheckView : UserControl
                 }
             }
 
-            picked.AddRange(RecentNodes.Pick(RecentNodes.FromDnsCache(), routeZones, taken));
+            picked.AddRange(RecentNodes.Pick(
+                RecentNodes.FromDnsCache().Where(h => !NotWorthChecking.Contains(h)), routeZones, taken));
 
             return picked;
         }
@@ -1369,7 +1370,10 @@ public partial class CheckView : UserControl
         bool desyncActive = false)
     {
         using var slots = new SemaphoreSlim(Parallelism);
-        var session = new BlockCheck.Session(cancellationToken);
+        int? healthPort = _tunnel == TunnelState.Alive
+            ? await Task.Run(() => EnginePorts.CurrentHealthPort(), cancellationToken)
+            : null;
+        var session = new BlockCheck.Session(cancellationToken, healthPort);
 
         // Имена, выведенные из-под десинка, и дыры в щите — в фоне: вызов читает
         // hosts и проходит реестр блокировок (десятки тысяч зон).

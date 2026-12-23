@@ -1439,6 +1439,27 @@ public partial class WatchView : UserControl
         Interlocked.Exchange(ref _probe, probe)?.Cancel();
         var token = probe.Token;
 
+        // Проверка блокировок умеет проверять только веб-порты (TCP 443/80 и QUIC UDP 443):
+        // игровые UDP-порты (например Photon 5055) и нестандартные TCP-порты по 443 не проверишь.
+        int remotePort = RemotePortOf(entry.Address);
+        bool isUdp = string.Equals(entry.Protocol, "udp", StringComparison.OrdinalIgnoreCase);
+        if (remotePort > 0 && ((isUdp && remotePort != 443) || (!isUdp && remotePort is not (80 or 443))))
+        {
+            ShowDetails(title,
+                $"Соединение шло по {(isUdp ? "UDP" : "TCP")} на порт {remotePort}.\n"
+                + "Проверка блокировок проверяет только сайты по HTTPS/HTTP (порты 443 и 80) — "
+                + "игровой или нестандартный порт проверить ею нельзя.");
+            return;
+        }
+
+        if (entry.Host is { Length: > 0 } hostName && NetZapret.Core.Services.NotWorthChecking.IsNonWebHost(hostName))
+        {
+            ShowDetails(title,
+                $"{hostName} относится к игровым/служебным узлам без веб-сервера на порту 443 — "
+                + "HTTPS-проверка блокировок для него неприменима.");
+            return;
+        }
+
         ShowDetails(title, "Проверяю — до полуминуты, если имя молчит…");
 
         try
@@ -1468,6 +1489,15 @@ public partial class WatchView : UserControl
         {
             Interlocked.CompareExchange(ref _probe, null, probe);
         }
+    }
+
+    private static int RemotePortOf(string address)
+    {
+        if (string.IsNullOrWhiteSpace(address))
+            return 0;
+
+        int colon = address.LastIndexOf(':');
+        return colon >= 0 && int.TryParse(address[(colon + 1)..], out int port) ? port : 0;
     }
 
     private void OnJournal(object sender, RoutedEventArgs e)

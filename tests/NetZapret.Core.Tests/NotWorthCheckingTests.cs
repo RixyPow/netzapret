@@ -78,4 +78,31 @@ public sealed class NotWorthCheckingTests
         Assert.Contains("shared.akamai.steamstatic.com", extras);
         Assert.All(extras, host => Assert.False(NotWorthChecking.Contains(host)));
     }
+
+    /// <summary>
+    /// Игровые UDP-зоны и античиты без HTTPS на порту 443 отсекаются целиком с поддоменами
+    /// (в том числе из кэша DNS Windows в <c>RecentNodes</c>, issue #114), тогда как реальные
+    /// HTTPS-хосты Albion Online (<c>albiononline.com</c>, <c>live.albiononline.com</c>) и
+    /// поддомены API-зон (<c>ns.photonengine.io</c>, <c>api.minecraftservices.com</c>) проверяются.
+    /// </summary>
+    [Fact]
+    public void Non_web_game_zones_drop_subdomains_while_real_https_hosts_stay()
+    {
+        Assert.True(NotWorthChecking.Contains("albion.zone"));
+        Assert.True(NotWorthChecking.Contains("live03-loginserver.ams.albion.zone"));
+        Assert.True(NotWorthChecking.IsNonWebHost("live03-loginserver.ams.albion.zone"));
+        Assert.True(NotWorthChecking.Contains("battleye.com"));
+        Assert.True(NotWorthChecking.Contains("albion1.battleye.com"));
+        Assert.True(NotWorthChecking.IsNonWebHost("albion1.battleye.com"));
+
+        // Голые апексы без записи A пропущены, но их поддомены с HTTPS проверяются.
+        Assert.True(NotWorthChecking.Contains("photonengine.io"));
+        Assert.False(NotWorthChecking.Contains("ns.photonengine.io"));
+        Assert.True(NotWorthChecking.Contains("minecraftservices.com"));
+        Assert.False(NotWorthChecking.Contains("api.minecraftservices.com"));
+
+        Assert.False(NotWorthChecking.Contains("albiononline.com"));
+        Assert.False(NotWorthChecking.Contains("live.albiononline.com"));
+        Assert.Contains("live.albiononline.com", ServiceCatalog.ExtraCheckHostsFor("config/lists/albion.txt"));
+    }
 }
