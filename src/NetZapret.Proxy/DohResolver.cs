@@ -35,6 +35,7 @@ public static class DohResolver
         "https://dns.quad9.net:5053/dns-query",
         "https://1.1.1.1/dns-query",
         "https://8.8.4.4/resolve",
+        "https://94.140.14.14/resolve",
     ];
 
     private static readonly TimeSpan PerEndpointTimeout = TimeSpan.FromSeconds(2);
@@ -102,16 +103,24 @@ public static class DohResolver
         return (await TcpAddressesAsync(host, cancellationToken).ConfigureAwait(false)).FirstOrDefault();
     }
 
+    // 24.12: добавлены AdGuard (94.140.14.14) и резервный IP Cloudflare (1.0.0.1) на случай
+    // одновременной блокировки 1.1.1.1 и 8.8.4.4 у оператора (сообщение с мобильного Билайна 23.12).
+    // Живой замер 24.12: оба возвращают HTTP 200 application/dns-json за 0,08–0,14 с с валидным
+    // IP-сертификатом (9.9.9.9:5053 дал таймаут, а 9.9.9.9:443 принимает только бинарный RFC 8484).
     private static readonly string[] IpEndpoints =
     [
         "https://1.1.1.1/dns-query",
         "https://8.8.4.4/resolve",
+        "https://94.140.14.14/resolve",
+        "https://1.0.0.1/dns-query",
     ];
 
     private static readonly string[] IpFirstEndpoints =
     [
         "https://1.1.1.1/dns-query",
         "https://8.8.4.4/resolve",
+        "https://94.140.14.14/resolve",
+        "https://1.0.0.1/dns-query",
         "https://cloudflare-dns.com/dns-query",
         "https://dns.quad9.net:5053/dns-query",
     ];

@@ -977,13 +977,53 @@ public sealed class ReportDiagnosticsTests
         Assert.Equal(["142.250.185.46"], first);
         Assert.Equal(["1.1.1.1", "8.8.4.4"], visited);
 
-        // Если оба IP-эндпоинта недоступны, срабатывает запасной переход на доменный DoH.
+        // Если 1.1.1.1 и 8.8.4.4 оба недоступны, срабатывает резервный IP-резолвер AdGuard (94.140.14.14)
+        // без обращения к системному DNS.
+        var visitedAdGuard = new List<string>();
+        using var handlerAdGuard = new StubHttpHandler(req =>
+        {
+            var host = req.RequestUri!.Host;
+            visitedAdGuard.Add(host);
+            if (host is "1.1.1.1" or "8.8.4.4")
+                throw new HttpRequestException("simulated block of 1.1.1.1 and 8.8.4.4");
+            if (host == "94.140.14.14")
+                return JsonResponse("""{"Status":0,"Answer":[{"type":1,"data":"93.184.216.34"}]}""");
+            throw new InvalidOperationException("После ответа 94.140.14.14 дальнейшие узлы не должны опрашиваться");
+        });
+        using var httpAdGuard = new HttpClient(handlerAdGuard);
+
+        var viaAdGuard = await NetZapret.Proxy.DohResolver.CandidatesIpFirstAsync(
+            "example.com", httpAdGuard, includeTcpFallback: false, CancellationToken.None);
+
+        Assert.Equal(["93.184.216.34"], viaAdGuard);
+        Assert.Equal(["1.1.1.1", "8.8.4.4", "94.140.14.14"], visitedAdGuard);
+
+        var visitedResolveByIp = new List<string>();
+        using var handlerResolveByIp = new StubHttpHandler(req =>
+        {
+            var host = req.RequestUri!.Host;
+            visitedResolveByIp.Add(host);
+            if (host is "1.1.1.1" or "8.8.4.4" or "94.140.14.14")
+                throw new HttpRequestException("simulated timeout");
+            if (host == "1.0.0.1")
+                return JsonResponse("""{"Status":0,"Answer":[{"type":1,"data":"203.0.113.55"}]}""");
+            throw new InvalidOperationException("Неожиданный узел в ResolveByIpAsync: " + host);
+        });
+        using var httpResolveByIp = new HttpClient(handlerResolveByIp);
+
+        var resolvedByIp = await NetZapret.Proxy.DohResolver.ResolveByIpAsync(
+            "example.com", httpResolveByIp, CancellationToken.None);
+
+        Assert.Equal("203.0.113.55", resolvedByIp);
+        Assert.Equal(["1.1.1.1", "8.8.4.4", "94.140.14.14", "1.0.0.1"], visitedResolveByIp);
+
+        // Если все IP-эндпоинты недоступны, срабатывает запасной переход на доменный DoH.
         var visitedFallback = new List<string>();
         using var handler2 = new StubHttpHandler(req =>
         {
             var host = req.RequestUri!.Host;
             visitedFallback.Add(host);
-            if (host is "1.1.1.1" or "8.8.4.4")
+            if (host is "1.1.1.1" or "8.8.4.4" or "94.140.14.14" or "1.0.0.1")
                 throw new HttpRequestException("simulated timeout");
             return JsonResponse("""{"Status":0,"Answer":[{"type":1,"data":"93.184.216.34"}]}""");
         });
@@ -993,7 +1033,7 @@ public sealed class ReportDiagnosticsTests
             "example.com", http2, includeTcpFallback: false, CancellationToken.None);
 
         Assert.Equal(["93.184.216.34"], second);
-        Assert.Equal(["1.1.1.1", "8.8.4.4", "cloudflare-dns.com"], visitedFallback);
+        Assert.Equal(["1.1.1.1", "8.8.4.4", "94.140.14.14", "1.0.0.1", "cloudflare-dns.com"], visitedFallback);
     }
 
     /// <summary>

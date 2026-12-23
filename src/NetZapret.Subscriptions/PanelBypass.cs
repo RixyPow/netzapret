@@ -38,12 +38,17 @@ internal static class PanelBypass
 
     /// <summary>
     /// Цепочка DoH-резолверов по IP для обхода туннеля: если Cloudflare (1.1.1.1)
-    /// закрыт у провайдера, пробуем Google (8.8.4.4) и Quad9 (9.9.9.9).
+    /// и Google (8.8.4.4) закрыты у провайдера, пробуем AdGuard (94.140.14.14),
+    /// резервный Cloudflare (1.0.0.1) и Quad9 (9.9.9.9:5053).
+    /// Живой замер 24.12: 94.140.14.14 и 1.0.0.1 отвечают application/dns-json на 443
+    /// за 0,08–0,14 с, тогда как 9.9.9.9:5053 давал таймаут.
     /// </summary>
     internal static readonly (string Address, int Port, string Path)[] DohServers =
     [
         ("1.1.1.1", 443, "/dns-query"),
         ("8.8.4.4", 443, "/resolve"),
+        ("94.140.14.14", 443, "/resolve"),
+        ("1.0.0.1", 443, "/dns-query"),
         ("9.9.9.9", 5053, "/dns-query"),
     ];
 

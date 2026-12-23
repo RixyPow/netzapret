@@ -126,7 +126,12 @@ public sealed class ServerDescriptionTests
     [Fact]
     public void Panel_bypass_has_multiple_ip_doh_resolvers()
     {
-        Assert.True(PanelBypass.DohServers.Length >= 2);
+        Assert.True(PanelBypass.DohServers.Length >= 4);
+        Assert.Contains(PanelBypass.DohServers, s => s.Address == "94.140.14.14" && s.Port == 443 && s.Path == "/resolve");
+        Assert.Contains(PanelBypass.DohServers, s => s.Address == "1.0.0.1" && s.Port == 443 && s.Path == "/dns-query");
+        int adGuardIdx = Array.FindIndex(PanelBypass.DohServers, s => s.Address == "94.140.14.14");
+        int quad9Idx = Array.FindIndex(PanelBypass.DohServers, s => s.Address == "9.9.9.9");
+        Assert.True(adGuardIdx >= 0 && (quad9Idx < 0 || adGuardIdx < quad9Idx));
         Assert.All(PanelBypass.DohServers, s =>
         {
             Assert.True(IPAddress.TryParse(s.Address, out _));
