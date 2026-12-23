@@ -1222,7 +1222,7 @@ public sealed class McpModTests
     {
         var root = FindRepoRoot();
         var catalogPath = Path.Combine(root, "mods", "catalog.json");
-        var archivePath = Path.Combine(root, "docs", "mods", "mcp-1.3.2.nzmod");
+        var archivePath = Path.Combine(root, "docs", "mods", "mcp-1.3.3.nzmod");
 
         Assert.True(File.Exists(catalogPath));
         Assert.True(File.Exists(archivePath));
@@ -1230,7 +1230,7 @@ public sealed class McpModTests
         var mods = ModsCatalog.Parse(File.ReadAllText(catalogPath, Encoding.UTF8));
         var mcp = Assert.Single(mods, m => m.Id == "mcp");
 
-        Assert.Equal("1.3.2", mcp.Version);
+        Assert.Equal("1.3.3", mcp.Version);
         Assert.Equal(mcp.Version, McpProtocolHandler.ModVersion);
         Assert.Equal(ModTrust.Official, mcp.Trust);
         Assert.Equal(ModManifest.CurrentApiVersion, mcp.ApiVersion);
@@ -1701,6 +1701,30 @@ public sealed class McpModTests
             """{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"add_program_route","arguments":{"program":"game.exe","domainsMode":"desync","position":"bottom"}}}""",
             CancellationToken.None);
         Assert.Equal(("game.exe", "desync", null, "bottom"), api.LastProgramWithPosition);
+    }
+
+    [Fact]
+    public async Task Protocol_RejectsOversizedBatch_And_ScrubsExtraSecretSchemes()
+    {
+        var api = new FakeAutomation();
+        var settings = new McpSettings { AllowReadAndDiagnostics = true };
+        var handler = new McpProtocolHandler(api, () => settings, "1.13.2");
+
+        var batch = new JsonArray();
+        for (int i = 0; i < McpProtocolHandler.MaxBatchSize + 1; i++)
+            batch.Add(new JsonObject { ["jsonrpc"] = "2.0", ["id"] = i, ["method"] = "ping" });
+
+        var resp = await handler.HandleJsonAsync(batch.ToJsonString(), CancellationToken.None);
+        Assert.NotNull(resp);
+        var parsed = JsonNode.Parse(resp!)!;
+        Assert.Equal(-32600, parsed["error"]!["code"]!.GetValue<int>());
+
+        var scrubbed = McpProtocolHandler.ScrubSecretText(
+            "fail shadowsocks://abc@1.2.3.4:443 juicity://uuid:pw@1.2.3.4:443 passphrase=topsecret secret_key=mykey123");
+        Assert.DoesNotContain("shadowsocks://", scrubbed);
+        Assert.DoesNotContain("juicity://", scrubbed);
+        Assert.DoesNotContain("topsecret", scrubbed);
+        Assert.DoesNotContain("mykey123", scrubbed);
     }
 
     private static string FindRepoRoot()

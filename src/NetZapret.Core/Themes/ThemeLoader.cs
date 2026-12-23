@@ -127,8 +127,17 @@ public static class ThemeLoader
     public static string? FindFolder(string id, string? root = null) =>
         FindFolder(id, root, includeMods: root is null, modsDirectory: null, modsStatePath: null);
 
+    internal static bool IsSafeThemeId(string? id) =>
+        !string.IsNullOrWhiteSpace(id)
+        && id.IndexOfAny(['\\', '/', ':']) < 0
+        && id.Trim('.').Length > 0
+        && id[^1] is not (' ' or '.');
+
     internal static string? FindFolder(string id, string? root, bool includeMods, string? modsDirectory, string? modsStatePath)
     {
+        if (!IsSafeThemeId(id))
+            return null;
+
         var baseDir = root ?? DefaultRoot;
         var primary = Path.Combine(baseDir, id);
 
@@ -155,6 +164,9 @@ public static class ThemeLoader
 
     internal static bool IsFromMod(string id, string? root, string? modsDirectory, string? modsStatePath)
     {
+        if (!IsSafeThemeId(id))
+            return false;
+
         var baseDir = root ?? DefaultRoot;
         if (File.Exists(Path.Combine(baseDir, id, FileName)))
             return false;
@@ -174,9 +186,7 @@ public static class ThemeLoader
     {
         var baseDir = root ?? DefaultRoot;
 
-        if (string.IsNullOrWhiteSpace(id)
-            || id.IndexOfAny(['\\', '/', ':']) >= 0
-            || id.Trim('.').Length == 0)
+        if (!IsSafeThemeId(id))
         {
             return new ThemeLoad(id ?? string.Empty, baseDir, null, ["недопустимое имя папки темы"]);
         }
@@ -212,6 +222,9 @@ public static class ThemeLoader
             using var document = JsonDocument.Parse(File.ReadAllText(themeFile),
                 new JsonDocumentOptions { CommentHandling = JsonCommentHandling.Skip, AllowTrailingCommas = true });
             json = document.RootElement.Clone();
+
+            if (json.ValueKind != JsonValueKind.Object)
+                return new ThemeLoad(id, folder, null, [$"{FileName}: корень файла должен быть JSON-объектом"]);
         }
         catch (Exception ex)
         {
@@ -329,8 +342,23 @@ public static class ThemeLoader
             if (Text(bg, "fit") is { } fitText && !Enum.TryParse(fitText, ignoreCase: true, out fit))
                 problems.Add($"укладка фона «{fitText}» — бывает cover, contain или tile");
 
-            double dim = Number(bg, "dim") ?? 0.5;
-            double blur = Number(bg, "blur") ?? 24;
+            double dim = 0.5;
+            if (bg.TryGetProperty("dim", out _))
+            {
+                if (Number(bg, "dim") is { } parsedDim)
+                    dim = parsedDim;
+                else
+                    problems.Add("затемнение фона — нужно конечное число от 0 до 1");
+            }
+
+            double blur = 24;
+            if (bg.TryGetProperty("blur", out _))
+            {
+                if (Number(bg, "blur") is { } parsedBlur)
+                    blur = parsedBlur;
+                else
+                    problems.Add("размытие фона — нужно конечное число от 0 до 80");
+            }
 
             if (dim is < 0 or > 1)
                 problems.Add($"затемнение фона {dim} — нужно число от 0 до 1");
@@ -410,7 +438,7 @@ public static class ThemeLoader
             return null;
         }
 
-        if (name.Contains("://", StringComparison.Ordinal) || Path.IsPathRooted(name))
+        if (name.Contains("://", StringComparison.Ordinal) || name.Contains(':') || Path.IsPathRooted(name))
         {
             problems.Add($"{what} «{name}»: только файл в папке темы, не ссылка и не путь");
             return null;
@@ -485,5 +513,10 @@ public static class ThemeLoader
             : null;
 
     private static double? Number(JsonElement json, string name) =>
-        json.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.Number ? value.GetDouble() : null;
+        json.TryGetProperty(name, out var value)
+        && value.ValueKind == JsonValueKind.Number
+        && value.TryGetDouble(out var number)
+        && double.IsFinite(number)
+            ? number
+            : null;
 }

@@ -262,9 +262,9 @@ internal static class AdBlockListParser
         if (!string.IsNullOrEmpty(modifiers) && !AreModifiersDnsSafe(modifiers))
             return false;
 
-        // Если указан путь после домена (например, ||example.com/ads.js^), блокировать
-        // весь домен на уровне DNS нельзя — сломаем сам сайт.
-        if (hostPart.Contains('/') || hostPart.Contains('?') || hostPart.Contains('*'))
+        // Если указан путь, запрос, подстановка или порт (например, ||example.com/ads.js^ или ||example.com:8080^),
+        // блокировать весь домен на уровне DNS нельзя — сломаем сам сайт.
+        if (hostPart.Contains('/') || hostPart.Contains('?') || hostPart.Contains('*') || hostPart.Contains(':'))
             return false;
 
         // Убираем завершающий разделитель ^ или | (в AdGuard DNS: ||ads.example.com^).

@@ -207,7 +207,10 @@ namespace NetZapret.Installer
         {
             if (_busy)
             {
-                _workCts?.Cancel();
+                ActionButton.IsEnabled = false;
+                ActionButton.Content = "Отмена…";
+                try { _workCts?.Cancel(); }
+                catch (ObjectDisposedException) { }
                 return;
             }
 
@@ -228,6 +231,17 @@ namespace NetZapret.Installer
             if (string.IsNullOrWhiteSpace(targetDir))
             {
                 ShowError("Не указана папка установки", "Укажите локальную папку, например %LOCALAPPDATA%\\NetZapret.");
+                return;
+            }
+
+            // Проверяем синтаксис пути ДО скачивания ~124 МБ архива.
+            try
+            {
+                _ = Path.GetFullPath(targetDir);
+            }
+            catch (Exception ex)
+            {
+                ShowError("Некорректный путь папки установки", ex.Message);
                 return;
             }
 
@@ -279,8 +293,12 @@ namespace NetZapret.Installer
                         : "Запуск многопоточной загрузки (4 потока)";
                     ShowProgress($"Скачивание NetZapret v{_release.Version}{sourceNote}…", string.Empty, 0, startDetail);
 
+                    bool downloadActive = true;
                     var dlProgress = new Progress<DownloadProgress>(p =>
                     {
+                        if (!downloadActive || ct.IsCancellationRequested)
+                            return;
+
                         if (p.Phase == DownloadPhase.Verifying)
                         {
                             Progress.IsIndeterminate = true;
@@ -310,48 +328,58 @@ namespace NetZapret.Installer
                     {
                         foreach (var fb in _release.FallbackArchiveUrls)
                         {
-                            if (ReleaseResolver.IsHttpsUrl(fb) && !urlsToTry.Contains(fb))
+                            if (ReleaseResolver.IsHttpsUrl(fb)
+                                && !urlsToTry.Exists(u => string.Equals(u, fb, StringComparison.OrdinalIgnoreCase)))
+                            {
                                 urlsToTry.Add(fb);
+                            }
                         }
                     }
 
                     Exception? lastDownloadError = null;
                     bool downloaded = false;
-                    for (int i = 0; i < urlsToTry.Count; i++)
+                    try
                     {
-                        var candidateUrl = urlsToTry[i];
-                        if (i > 0)
+                        for (int i = 0; i < urlsToTry.Count; i++)
                         {
-                            sourceNote = candidateUrl.IndexOf(ReleaseResolver.MirrorHost, StringComparison.OrdinalIgnoreCase) >= 0
-                                ? " с зеркала Codeberg"
-                                : " с запасного адреса";
-                            ShowProgress(
-                                $"Скачивание NetZapret v{_release.Version}{sourceNote}…",
-                                string.Empty,
-                                0,
-                                "Основной адрес не ответил — переход на зеркало");
-                        }
+                            var candidateUrl = urlsToTry[i];
+                            if (i > 0)
+                            {
+                                sourceNote = candidateUrl.IndexOf(ReleaseResolver.MirrorHost, StringComparison.OrdinalIgnoreCase) >= 0
+                                    ? " с зеркала Codeberg"
+                                    : " с запасного адреса";
+                                ShowProgress(
+                                    $"Скачивание NetZapret v{_release.Version}{sourceNote}…",
+                                    string.Empty,
+                                    0,
+                                    "Основной адрес не ответил — переход на зеркало");
+                            }
 
-                        try
-                        {
-                            await ChunkedDownloader.DownloadAndVerifyAsync(
-                                candidateUrl,
-                                tempZip,
-                                _release.ArchiveSize,
-                                _release.Sha256,
-                                dlProgress,
-                                ct);
-                            downloaded = true;
-                            break;
+                            try
+                            {
+                                await ChunkedDownloader.DownloadAndVerifyAsync(
+                                    candidateUrl,
+                                    tempZip,
+                                    _release.ArchiveSize,
+                                    _release.Sha256,
+                                    dlProgress,
+                                    ct);
+                                downloaded = true;
+                                break;
+                            }
+                            catch (OperationCanceledException) when (ct.IsCancellationRequested)
+                            {
+                                throw;
+                            }
+                            catch (Exception ex) when (i < urlsToTry.Count - 1)
+                            {
+                                lastDownloadError = ex;
+                            }
                         }
-                        catch (OperationCanceledException) when (ct.IsCancellationRequested)
-                        {
-                            throw;
-                        }
-                        catch (Exception ex) when (i < urlsToTry.Count - 1)
-                        {
-                            lastDownloadError = ex;
-                        }
+                    }
+                    finally
+                    {
+                        downloadActive = false;
                     }
 
                     if (!downloaded && lastDownloadError != null)
@@ -363,21 +391,43 @@ namespace NetZapret.Installer
                 Progress.IsIndeterminate = false;
                 ShowProgress("Распаковка файлов…", "0 %", 0, targetDir);
 
+                bool extractActive = true;
                 var extProgress = new Progress<ExtractProgress>(p =>
                 {
+                    if (!extractActive || ct.IsCancellationRequested)
+                        return;
+
                     double pct = p.Total > 0 ? p.Done * 100.0 / p.Total : 0;
                     Progress.Value = pct;
                     StatusRight.Text = $"{Math.Round(pct):0} %";
                     StatusDetail.Text = $"{p.Done} / {p.Total}: {p.CurrentFile}";
                 });
 
-                var result = await ArchiveExtractor.ExtractAsync(zipToExtract, targetDir, extProgress, ct);
+                ExtractResult result;
+                try
+                {
+                    result = await ArchiveExtractor.ExtractAsync(zipToExtract, targetDir, extProgress, ct);
+                }
+                finally
+                {
+                    extractActive = false;
+                }
                 _installedExePath = result.ExecutablePath;
 
-                if (DesktopShortcutCheck.IsChecked == true)
-                    ShortcutCreator.CreateDesktopShortcut(result.ExecutablePath);
-                if (StartMenuShortcutCheck.IsChecked == true)
-                    ShortcutCreator.CreateStartMenuShortcut(result.ExecutablePath);
+                string? shortcutWarn = null;
+                try
+                {
+                    if (DesktopShortcutCheck.IsChecked == true)
+                        ShortcutCreator.CreateDesktopShortcut(result.ExecutablePath);
+                    if (StartMenuShortcutCheck.IsChecked == true)
+                        ShortcutCreator.CreateStartMenuShortcut(result.ExecutablePath);
+                }
+                catch (Exception ex)
+                {
+                    // Программа уже полностью распакована: сбой создания ярлыка (например, защита папок Defender)
+                    // не должен превращать завершённую установку в ошибку.
+                    shortcutWarn = $" (ярлык не создан: {ex.Message})";
+                }
 
                 _finished = true;
                 Progress.IsIndeterminate = false;
@@ -386,9 +436,9 @@ namespace NetZapret.Installer
                 StatusTitle.Text = "NetZapret установлен";
                 StatusTitle.Foreground = (Brush)FindResource("AccentBrush");
                 StatusRight.Text = "100 %";
-                StatusDetail.Text = result.PreservedFiles > 0
+                StatusDetail.Text = (result.PreservedFiles > 0
                     ? $"Обновлено файлов: {result.ExtractedFiles}, сохранено личных: {result.PreservedFiles}. Папка: {targetDir}"
-                    : $"Распаковано файлов: {result.ExtractedFiles}. Папка: {targetDir}";
+                    : $"Распаковано файлов: {result.ExtractedFiles}. Папка: {targetDir}") + (shortcutWarn ?? string.Empty);
 
                 if (LaunchAfterCheck.IsChecked == true)
                 {
@@ -447,6 +497,7 @@ namespace NetZapret.Installer
             StartMenuShortcutCheck.IsEnabled = !busy;
             LaunchAfterCheck.IsEnabled = !busy;
             LocalZipButton.IsEnabled = !busy;
+            ActionButton.IsEnabled = true;
             ActionButton.Content = busy ? "Отмена" : (_finished ? "Запустить" : "Установить");
         }
 

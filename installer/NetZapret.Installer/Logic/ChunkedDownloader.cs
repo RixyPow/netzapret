@@ -145,6 +145,15 @@ namespace NetZapret.Installer.Logic
             IProgress<DownloadProgress>? progress,
             CancellationToken cancellationToken)
         {
+            if (string.IsNullOrWhiteSpace(url) || !Uri.TryCreate(url.Trim(), UriKind.Absolute, out var initialUri)
+                || (initialUri.Scheme != Uri.UriSchemeHttps && !(initialUri.Scheme == Uri.UriSchemeHttp && initialUri.IsLoopback)))
+            {
+                throw new InvalidDataException("Скачивание архива допускается только по HTTPS.");
+            }
+
+            if (!initialUri.IsLoopback && !ReleaseResolver.IsPublicHost(initialUri))
+                throw new InvalidDataException("Скачивание архива с локального или частного адреса запрещено.");
+
             var dir = Path.GetDirectoryName(destinationFile);
             if (!string.IsNullOrEmpty(dir))
                 Directory.CreateDirectory(dir!);
@@ -201,12 +210,19 @@ namespace NetZapret.Installer.Logic
                     }
                 }
 
+                var actualSize = new FileInfo(partFile).Length;
+                if (expectedSize > 0 && actualSize != expectedSize)
+                {
+                    throw new InvalidDataException(
+                        $"Размер скачанного архива не совпал с ожидаемым ({actualSize} Б вместо {expectedSize} Б).");
+                }
+
                 progress?.Report(new DownloadProgress
                 {
                     Phase = DownloadPhase.Verifying,
                     Fraction = 1.0,
-                    DownloadedBytes = new FileInfo(partFile).Length,
-                    TotalBytes = new FileInfo(partFile).Length,
+                    DownloadedBytes = actualSize,
+                    TotalBytes = actualSize,
                     BytesPerSecond = 0,
                 });
 
@@ -275,12 +291,14 @@ namespace NetZapret.Installer.Logic
                     throw new HttpRequestException($"HTTP {(int)resp.StatusCode}");
                 }
 
-                long len = resp.Content.Headers.ContentLength ?? 0;
+                long len = resp.StatusCode == HttpStatusCode.OK
+                    ? (resp.Content.Headers.ContentLength ?? 0)
+                    : 0;
                 return new ProbeInfo
                 {
                     SupportsRange = false,
                     TotalSize = len,
-                    FinalUrl = finalUrl,
+                    FinalUrl = resp.IsSuccessStatusCode ? finalUrl : null,
                 };
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
@@ -369,7 +387,9 @@ namespace NetZapret.Installer.Logic
                                     headerTimeout.Token).ConfigureAwait(false);
 
                                 // Подписанная ссылка GitHub Azure/S3 могла протухнуть — обновляем через исходный URL.
-                                if ((resp.StatusCode == HttpStatusCode.Forbidden || resp.StatusCode == HttpStatusCode.Gone)
+                                if ((resp.StatusCode == HttpStatusCode.Unauthorized
+                                        || resp.StatusCode == HttpStatusCode.Forbidden
+                                        || resp.StatusCode == HttpStatusCode.Gone)
                                     && !string.Equals(targetUrl, originalUrl, StringComparison.Ordinal))
                                 {
                                     Volatile.Write(ref currentUrl, originalUrl);
@@ -379,8 +399,12 @@ namespace NetZapret.Installer.Logic
                                 if (resp.StatusCode != HttpStatusCode.PartialContent)
                                     throw new HttpRequestException($"Сервер вернул HTTP {(int)resp.StatusCode} вместо 206 Partial Content.");
 
-                                if (resp.Content.Headers.ContentRange?.From is not long rangeFrom || rangeFrom != chunk.Current)
-                                    throw new IOException($"Сервер вернул неожиданный диапазон начиная с {resp.Content.Headers.ContentRange?.From} вместо {chunk.Current}.");
+                                var contentRange = resp.Content.Headers.ContentRange;
+                                if (contentRange?.From is not long rangeFrom || rangeFrom != chunk.Current)
+                                    throw new IOException($"Сервер вернул неожиданный диапазон начиная с {contentRange?.From} вместо {chunk.Current}.");
+
+                                if (contentRange.HasLength && contentRange.Length != totalSize)
+                                    throw new IOException($"Размер файла на сервере изменился во время загрузки ({contentRange.Length} вместо {totalSize}).");
 
                                 var resolved = resp.RequestMessage?.RequestUri?.AbsoluteUri;
                                 if (!string.IsNullOrEmpty(resolved))
@@ -493,6 +517,13 @@ namespace NetZapret.Installer.Logic
         {
             var buffer = new byte[ReadBufferSize];
             var speed = new SpeedMeter();
+            long downloaded = 0;
+            long total = expectedSize;
+            bool supportsRange = true;
+            var reportWatch = Stopwatch.StartNew();
+            long lastReportMs = 0;
+
+            using var fs = new FileStream(partFile, FileMode.Create, FileAccess.Write, FileShare.None, ReadBufferSize, useAsync: true);
 
             for (int attempt = 1; attempt <= MaxRetries + 1; attempt++)
             {
@@ -500,24 +531,59 @@ namespace NetZapret.Installer.Logic
                 HttpResponseMessage? resp = null;
                 try
                 {
+                    var range = supportsRange && downloaded > 0 ? new RangeHeaderValue(downloaded, null) : null;
                     using var headerTimeout = CreateStallRegistration(null, cancellationToken);
                     resp = await SendPreservingSchemeAsync(
                         http,
                         url,
-                        range: null,
+                        range: range,
                         headerTimeout.Token).ConfigureAwait(false);
 
-                    resp.EnsureSuccessStatusCode();
-                    long total = resp.Content.Headers.ContentLength ?? expectedSize;
+                    if (range != null)
+                    {
+                        if (resp.StatusCode == HttpStatusCode.OK)
+                        {
+                            // Сервер не поддержал докачку по Range — начинаем с нуля.
+                            downloaded = 0;
+                            supportsRange = false;
+                            fs.SetLength(0);
+                            fs.Seek(0, SeekOrigin.Begin);
+                        }
+                        else if (resp.StatusCode != HttpStatusCode.PartialContent)
+                        {
+                            throw new HttpRequestException(
+                                $"Сервер вернул неожиданный код {(int)resp.StatusCode} при докачке фрагмента.");
+                        }
+                    }
+                    else if (resp.StatusCode != HttpStatusCode.OK)
+                    {
+                        throw new HttpRequestException(
+                            $"Сервер вернул неожиданный код {(int)resp.StatusCode} при загрузке архива.");
+                    }
+
+                    if (resp.StatusCode == HttpStatusCode.PartialContent)
+                    {
+                        var cr = resp.Content.Headers.ContentRange;
+                        if (cr == null || !cr.HasRange || cr.From != downloaded)
+                            throw new IOException($"Сервер вернул фрагмент со смещения {cr?.From} вместо {downloaded}.");
+
+                        if (cr.HasLength)
+                        {
+                            if (total > 0 && cr.Length!.Value != total)
+                                throw new IOException($"Размер файла на сервере изменился во время загрузки ({cr.Length} вместо {total}).");
+
+                            total = cr.Length!.Value;
+                        }
+                    }
+                    else if (resp.StatusCode == HttpStatusCode.OK && resp.Content.Headers.ContentLength is long cl)
+                    {
+                        total = cl;
+                    }
+
                     if (total > MaxArchiveBytes)
                         throw new InvalidDataException($"Размер архива ({total} Б) превышает допустимый предел.");
 
-                    long downloaded = 0;
-                    var reportWatch = Stopwatch.StartNew();
-                    long lastReportMs = 0;
-
                     using var stream = await resp.Content.ReadAsStreamAsync().ConfigureAwait(false);
-                    using var fs = new FileStream(partFile, FileMode.Create, FileAccess.Write, FileShare.None, ReadBufferSize, useAsync: true);
 
                     while (true)
                     {
@@ -531,11 +597,11 @@ namespace NetZapret.Installer.Logic
                         if (read <= 0)
                             break;
 
-                        downloaded += read;
-                        if (downloaded > MaxArchiveBytes)
+                        if (downloaded + read > MaxArchiveBytes)
                             throw new InvalidDataException("Размер скачиваемого архива превышает допустимый предел.");
 
                         await fs.WriteAsync(buffer, 0, read, cancellationToken).ConfigureAwait(false);
+                        downloaded += read;
 
                         long nowMs = reportWatch.ElapsedMilliseconds;
                         if (nowMs - lastReportMs >= 100)
@@ -577,6 +643,19 @@ namespace NetZapret.Installer.Logic
                 {
                     if (attempt > MaxRetries)
                         throw;
+
+                    if (!supportsRange)
+                    {
+                        downloaded = 0;
+                        fs.SetLength(0);
+                        fs.Seek(0, SeekOrigin.Begin);
+                    }
+                    else
+                    {
+                        downloaded = fs.Position;
+                        fs.SetLength(downloaded);
+                    }
+
                     await Task.Delay(TimeSpan.FromMilliseconds(500 * attempt), cancellationToken).ConfigureAwait(false);
                 }
                 finally
@@ -644,7 +723,8 @@ namespace NetZapret.Installer.Logic
             RangeHeaderValue? range,
             CancellationToken cancellationToken)
         {
-            var current = new Uri(url, UriKind.Absolute);
+            var initial = new Uri(url, UriKind.Absolute);
+            var current = initial;
             bool requireHttps = current.Scheme == Uri.UriSchemeHttps;
 
             for (int hop = 0; ; hop++)
@@ -679,6 +759,9 @@ namespace NetZapret.Installer.Logic
 
                     if (next.Scheme != Uri.UriSchemeHttps && next.Scheme != Uri.UriSchemeHttp)
                         throw new InvalidDataException("Перенаправление на небезопасную схему запрещено.");
+
+                    if (!initial.IsLoopback && !ReleaseResolver.IsPublicHost(next))
+                        throw new InvalidDataException("Перенаправление на локальный или частный адрес запрещено.");
 
                     if (next.Scheme == Uri.UriSchemeHttps)
                         requireHttps = true;

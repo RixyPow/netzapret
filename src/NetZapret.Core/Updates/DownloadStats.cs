@@ -33,6 +33,7 @@ public static class DownloadStats
             UseProxy = proxy is not null,
             Proxy = proxy,
             PooledConnectionLifetime = TimeSpan.FromMinutes(5),
+            AllowAutoRedirect = false,
         };
 
         var http = new HttpClient(handler)
@@ -95,7 +96,8 @@ public static class DownloadStats
             // Постранично: выпусков уже за сорок, а страница — до ста.
             for (int page = 1; page <= 20; page++)
             {
-                var json = await http.GetStringAsync(
+                var json = await UpdateCheck.GetStringSafeHttpsAsync(
+                    http,
                     $"https://api.github.com/repos/{UpdateCheck.Repository}/releases?per_page=100&page={page}",
                     cancellationToken).ConfigureAwait(false);
 
@@ -128,20 +130,31 @@ public static class DownloadStats
     {
         using var document = JsonDocument.Parse(json);
 
+        if (document.RootElement.ValueKind != JsonValueKind.Array)
+            return (0, 0);
+
         long sum = 0;
         int releases = 0;
 
         foreach (var release in document.RootElement.EnumerateArray())
         {
+            if (release.ValueKind != JsonValueKind.Object)
+                continue;
+
             releases++;
 
-            if (!release.TryGetProperty("assets", out var assets))
+            if (!release.TryGetProperty("assets", out var assets) || assets.ValueKind != JsonValueKind.Array)
                 continue;
 
             foreach (var asset in assets.EnumerateArray())
             {
-                if (asset.TryGetProperty("download_count", out var count) && count.TryGetInt64(out var n))
+                if (asset.ValueKind == JsonValueKind.Object
+                    && asset.TryGetProperty("download_count", out var count)
+                    && count.TryGetInt64(out var n)
+                    && n > 0)
+                {
                     sum += n;
+                }
             }
         }
 

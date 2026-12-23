@@ -1,5 +1,6 @@
 using System.IO.Compression;
 using System.Net;
+using System.Net.Sockets;
 using System.Security.Cryptography;
 using System.Text;
 using NetZapret.Core.Updates;
@@ -87,6 +88,11 @@ public static class ModInstaller
         return Convert.ToHexString(hash).ToLowerInvariant();
     }
 
+    /// <summary>Таймаут тишины на ответ и каждое чтение тела при загрузке мода.</summary>
+    internal static TimeSpan ReadStallTimeout { get; set; } = TimeSpan.FromSeconds(30);
+
+    private const int MaxRedirects = 8;
+
     private static readonly HttpClient SharedHttp = CreateHttpClient(proxy: null);
 
     private static HttpClient CreateHttpClient(IWebProxy? proxy)
@@ -95,13 +101,190 @@ public static class ModInstaller
         {
             UseProxy = proxy is not null,
             Proxy = proxy,
+            AllowAutoRedirect = false,
+            ConnectTimeout = TimeSpan.FromSeconds(15),
             PooledConnectionLifetime = TimeSpan.FromMinutes(5),
+            ConnectCallback = proxy is null ? SafeDirectConnectAsync : null,
         };
 
         return new HttpClient(handler)
         {
             Timeout = TimeSpan.FromMinutes(3),
         };
+    }
+
+    internal static async ValueTask<Stream> SafeDirectConnectAsync(
+        SocketsHttpConnectionContext context,
+        CancellationToken cancellationToken)
+    {
+        var host = context.DnsEndPoint.Host;
+        var addresses = IPAddress.TryParse(host, out var literal)
+            ? [literal]
+            : await Dns.GetHostAddressesAsync(host, cancellationToken).ConfigureAwait(false);
+
+        if (addresses.Length == 0)
+            throw new HttpRequestException($"Не удалось разрешить адрес {host}.");
+
+        foreach (var addr in addresses)
+        {
+            if (UpdateDownloader.IsLocalOrPrivateAddress(addr) && !IsSingBoxFakeIp(addr))
+                throw new HttpRequestException($"Подключение к локальному или частному адресу {addr} запрещено.");
+        }
+
+        var ordered = addresses
+            .OrderBy(a => a.AddressFamily == AddressFamily.InterNetwork ? 0 : 1)
+            .ToArray();
+
+        Exception? last = null;
+        foreach (var addr in ordered)
+        {
+            var socket = new Socket(addr.AddressFamily, SocketType.Stream, ProtocolType.Tcp)
+            {
+                NoDelay = true,
+            };
+
+            try
+            {
+                await socket.ConnectAsync(new IPEndPoint(addr, context.DnsEndPoint.Port), cancellationToken).ConfigureAwait(false);
+                return new NetworkStream(socket, ownsSocket: true);
+            }
+            catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
+            {
+                socket.Dispose();
+                last = ex;
+            }
+            catch
+            {
+                socket.Dispose();
+                throw;
+            }
+        }
+
+        throw last ?? new HttpRequestException($"Не удалось подключиться к {host}.");
+    }
+
+    internal static bool IsSingBoxFakeIp(IPAddress ip)
+    {
+        if (ip.IsIPv4MappedToIPv6)
+            ip = ip.MapToIPv4();
+
+        var b = ip.GetAddressBytes();
+        if (ip.AddressFamily == AddressFamily.InterNetwork)
+            return b[0] == 198 && (b[1] & 0xFE) == 18; // 198.18.0.0/15
+
+        if (ip.AddressFamily == AddressFamily.InterNetworkV6)
+            return b[0] == 0xFC && (b[1] & 0xC0) == 0; // fc00::/18
+
+        return false;
+    }
+
+    /// <summary>Проверяет, что адрес является внешним HTTPS-адресом (без HTTP, localhost и частных IP).</summary>
+    internal static bool IsSafeRemoteHttpsUri(Uri uri) =>
+        string.Equals(uri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase)
+        && UpdateDownloader.IsPublicRedirectHost(uri);
+
+    /// <summary>
+    /// Выполняет GET-запрос с ручной обработкой редиректов (до <see cref="MaxRedirects"/>):
+    /// схема HTTPS и запрет локальных/частных адресов проверяются ДО отправки каждого шага,
+    /// чтобы при редиректе HTTPS → HTTP или на 127.0.0.1 запрос вообще не уходил в сеть.
+    /// </summary>
+    internal static async Task<HttpResponseMessage> SendWithSafeRedirectsAsync(
+        HttpClient client,
+        string url,
+        HttpCompletionOption completionOption,
+        bool enforceHttpsAndPublic,
+        TimeSpan? stallTimeout,
+        CancellationToken cancellationToken)
+    {
+        if (!Uri.TryCreate(url, UriKind.Absolute, out var current))
+            throw new InvalidOperationException("Некорректный адрес загрузки мода.");
+
+        if (enforceHttpsAndPublic && !IsSafeRemoteHttpsUri(current))
+            throw new InvalidOperationException("Допускаются только внешние адреса HTTPS (без HTTP, localhost и частных IP).");
+
+        for (int hop = 0; hop <= MaxRedirects; hop++)
+        {
+            using var request = new HttpRequestMessage(HttpMethod.Get, current);
+            request.Headers.TryAddWithoutValidation("User-Agent", "NetZapret");
+
+            HttpResponseMessage response;
+            if (stallTimeout is { } limit)
+            {
+                using var stallCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+                stallCts.CancelAfter(limit);
+                try
+                {
+                    response = await client.SendAsync(request, completionOption, stallCts.Token).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+                {
+                    throw new TimeoutException("Сервер не ответил вовремя.");
+                }
+            }
+            else
+            {
+                response = await client.SendAsync(request, completionOption, cancellationToken).ConfigureAwait(false);
+            }
+
+            if (response.StatusCode is HttpStatusCode.MovedPermanently or HttpStatusCode.Found
+                    or HttpStatusCode.SeeOther or HttpStatusCode.TemporaryRedirect or HttpStatusCode.PermanentRedirect
+                && response.Headers.Location is { } location)
+            {
+                if (hop == MaxRedirects)
+                {
+                    response.Dispose();
+                    throw new HttpRequestException("Слишком много перенаправлений при загрузке мода.");
+                }
+
+                var next = location.IsAbsoluteUri
+                    ? location
+                    : Uri.TryCreate(current, location, out var resolved) ? resolved : null;
+
+                response.Dispose();
+
+                if (next is null)
+                    throw new InvalidOperationException("Некорректное перенаправление при загрузке мода.");
+
+                if (enforceHttpsAndPublic && !IsSafeRemoteHttpsUri(next))
+                    throw new InvalidOperationException("Сервер перенаправил скачивание на незащищённый или локальный адрес (не внешний HTTPS).");
+
+                if (!string.Equals(next.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase)
+                    && !string.Equals(next.Scheme, Uri.UriSchemeHttp, StringComparison.OrdinalIgnoreCase))
+                {
+                    throw new InvalidOperationException("Недопустимая схема адреса при перенаправлении.");
+                }
+
+                current = next;
+                continue;
+            }
+
+            // Подстраховка на случай, если caller передал внешний HttpClient с включённым AllowAutoRedirect.
+            if (enforceHttpsAndPublic
+                && response.RequestMessage?.RequestUri is { } finalUri
+                && !IsSafeRemoteHttpsUri(finalUri))
+            {
+                response.Dispose();
+                throw new InvalidOperationException("Сервер перенаправил скачивание на незащищённый или локальный адрес (не внешний HTTPS).");
+            }
+
+            return response;
+        }
+
+        throw new HttpRequestException("Слишком много перенаправлений при загрузке мода.");
+    }
+
+    private static async Task<int> ReadWithStallTimeoutAsync(Stream stream, byte[] buffer, CancellationToken outerToken)
+    {
+        using var stallCts = CancellationTokenSource.CreateLinkedTokenSource(outerToken);
+        stallCts.CancelAfter(ReadStallTimeout);
+        try
+        {
+            return await stream.ReadAsync(buffer, stallCts.Token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (!outerToken.IsCancellationRequested)
+        {
+            throw new TimeoutException("Соединение перестало отдавать данные.");
+        }
     }
 
     /// <summary>
@@ -147,8 +330,8 @@ public static class ModInstaller
     {
         var safeUrl = ModManifest.SafeHttpsUrl(mod.DownloadUrl);
 
-        if (safeUrl is null)
-            return ModInstallResult.Fail("Ссылка скачивания мода должна использовать HTTPS.");
+        if (safeUrl is null || (enforceHttpsRedirect && !IsSafeRemoteHttpsUri(new Uri(safeUrl))))
+            return ModInstallResult.Fail("Ссылка скачивания мода должна быть внешним адресом HTTPS.");
 
         if (!ModManifest.IsValidId(mod.Id))
             return ModInstallResult.Fail("Некорректный идентификатор мода в каталоге.");
@@ -300,21 +483,14 @@ public static class ModInstaller
             {
                 try
                 {
-                    using var request = new HttpRequestMessage(HttpMethod.Get, candidateUrl);
-                    request.Headers.TryAddWithoutValidation("User-Agent", "NetZapret");
-
-                    using var response = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken)
-                        .ConfigureAwait(false);
+                    using var response = await SendWithSafeRedirectsAsync(
+                        client,
+                        candidateUrl,
+                        HttpCompletionOption.ResponseHeadersRead,
+                        enforceHttpsAndPublic: enforceHttpsRedirect,
+                        stallTimeout: ReadStallTimeout,
+                        cancellationToken).ConfigureAwait(false);
                     response.EnsureSuccessStatusCode();
-
-                    // Защита от редиректа HTTPS -> HTTP на незащищённый канал.
-                    if (enforceHttpsRedirect
-                        && response.RequestMessage?.RequestUri is { } finalUri
-                        && !string.Equals(finalUri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase))
-                    {
-                        lastError = "Сервер перенаправил скачивание на незащищённый адрес (не HTTPS).";
-                        continue;
-                    }
 
                     var contentLength = response.Content.Headers.ContentLength ?? (mod.Size > 0 ? mod.Size : -1);
 
@@ -336,7 +512,7 @@ public static class ModInstaller
 
                         while (true)
                         {
-                            int read = await source.ReadAsync(buffer, cancellationToken).ConfigureAwait(false);
+                            int read = await ReadWithStallTimeoutAsync(source, buffer, cancellationToken).ConfigureAwait(false);
 
                             if (read == 0)
                                 break;
@@ -463,8 +639,15 @@ public static class ModInstaller
 
                 ModInstallResult StageAsPending(bool lockedByEngines)
                 {
-                    var pendingDir = Path.Combine(stageBase, manifest.Id);
-                    TryDeleteDirectorySafe(pendingDir);
+                    // Уникальная папка отложенной установки исключает конфликт, если старый
+                    // staged-каталог кратковременно держит антивирус.
+                    if (state.PendingInstalls.TryGetValue(manifest.Id, out var previousPending)
+                        && IsSafeStagedPath(previousPending.StagedDirectory, stageBase))
+                    {
+                        TryDeleteDirectorySafe(previousPending.StagedDirectory);
+                    }
+
+                    var pendingDir = Path.Combine(stageBase, $"{manifest.Id}-{Guid.NewGuid():N}");
                     Directory.Move(tempExtract, pendingDir);
 
                     // Неодобренный код (.dll, Lua, пресеты, маршруты) нельзя автоматически
@@ -546,7 +729,7 @@ public static class ModInstaller
         }
         finally
         {
-            TryDeleteDirectory(tempExtract);
+            TryDeleteDirectorySafe(tempExtract);
         }
     }
 
@@ -803,6 +986,9 @@ public static class ModInstaller
 
         foreach (var entry in zip.Entries)
         {
+            if (entry.FullName.StartsWith('/') || entry.FullName.StartsWith('\\'))
+                return "Архив содержит небезопасный путь.";
+
             var normalized = NormalizeZipPath(entry.FullName);
 
             if (string.IsNullOrEmpty(normalized) || normalized.EndsWith('/'))
@@ -951,6 +1137,8 @@ public static class ModInstaller
             }
 
             // 2. Копируем новые файлы и подпапки мода из распакованного архива (кроме data\).
+            //    Регистрируем destPath в copiedItems ДО копирования, чтобы при сбое на середине
+            //    папки или файла откат обязательно убрал недописанное и смог вернуть старые файлы.
             foreach (var entry in Directory.EnumerateFileSystemEntries(sourceDir))
             {
                 var name = Path.GetFileName(entry);
@@ -962,16 +1150,16 @@ public static class ModInstaller
 
                 if (isDir)
                 {
-                    CopyDirectory(entry, destPath);
                     copiedItems.Add((destPath, true));
+                    CopyDirectory(entry, destPath);
                 }
                 else
                 {
                     if (ModDiscovery.IsReparsePoint(entry))
                         throw new InvalidOperationException("В файлах мода обнаружена символическая ссылка.");
 
-                    File.Copy(entry, destPath, overwrite: true);
                     copiedItems.Add((destPath, false));
+                    File.Copy(entry, destPath, overwrite: true);
                 }
             }
 
@@ -990,6 +1178,7 @@ public static class ModInstaller
                     TryDeleteFile(path);
             }
 
+            bool allRestored = true;
             for (int i = movedItems.Count - 1; i >= 0; i--)
             {
                 var (originalPath, backupPath, isDir) = movedItems[i];
@@ -997,21 +1186,33 @@ public static class ModInstaller
                 {
                     if (isDir)
                     {
-                        if (Directory.Exists(backupPath) && !Directory.Exists(originalPath))
-                            Directory.Move(backupPath, originalPath);
+                        if (Directory.Exists(backupPath))
+                        {
+                            if (!Directory.Exists(originalPath))
+                                Directory.Move(backupPath, originalPath);
+                            else
+                                allRestored = false;
+                        }
                     }
                     else
                     {
-                        if (File.Exists(backupPath) && !File.Exists(originalPath))
-                            File.Move(backupPath, originalPath);
+                        if (File.Exists(backupPath))
+                        {
+                            if (!File.Exists(originalPath))
+                                File.Move(backupPath, originalPath);
+                            else
+                                allRestored = false;
+                        }
                     }
                 }
                 catch (Exception)
                 {
+                    allRestored = false;
                 }
             }
 
-            TryDeleteDirectorySafe(backupDir);
+            if (allRestored)
+                TryDeleteDirectorySafe(backupDir);
             throw;
         }
     }
@@ -1094,8 +1295,8 @@ public static class ModInstaller
             return true;
         }
 
-        // CON, NUL, COM1.txt и т. п. — зарезервированные имена устройств Windows.
-        var stem = segment.Split('.')[0];
+        // CON, NUL, COM1.txt, «CON .txt» и т. п. — зарезервированные имена устройств Windows.
+        var stem = segment.Split('.')[0].TrimEnd(' ');
         return ReservedWindowsNames.Contains(stem);
     }
 
@@ -1106,15 +1307,33 @@ public static class ModInstaller
 
         try
         {
-            var root = Path.GetFullPath(stagingRoot)
-                .TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)
-                + Path.DirectorySeparatorChar;
-            var full = Path.GetFullPath(candidate);
+            var rootClean = Path.GetFullPath(stagingRoot)
+                .TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+            var root = rootClean + Path.DirectorySeparatorChar;
+            var full = Path.GetFullPath(candidate)
+                .TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
 
             if (!full.StartsWith(root, StringComparison.OrdinalIgnoreCase))
                 return false;
 
-            return !ModDiscovery.IsReparsePoint(full);
+            // Проверяем отсутствие символических ссылок/junction на каждом промежуточном каталоге.
+            var current = full;
+            while (!string.IsNullOrEmpty(current))
+            {
+                if (ModDiscovery.IsReparsePoint(current))
+                    return false;
+
+                if (string.Equals(current, rootClean, StringComparison.OrdinalIgnoreCase))
+                    break;
+
+                var parent = Path.GetDirectoryName(current);
+                if (parent is null || string.Equals(parent, current, StringComparison.OrdinalIgnoreCase))
+                    break;
+
+                current = parent;
+            }
+
+            return true;
         }
         catch (Exception)
         {

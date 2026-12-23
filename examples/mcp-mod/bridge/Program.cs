@@ -18,9 +18,14 @@ string settingsPath = ResolveSettingsPath(args);
 using var handler = new SocketsHttpHandler
 {
     UseProxy = false,
+    AllowAutoRedirect = false,
     PooledConnectionLifetime = TimeSpan.FromMinutes(2),
 };
-using var http = new HttpClient(handler) { Timeout = TimeSpan.FromMinutes(10) };
+using var http = new HttpClient(handler)
+{
+    Timeout = TimeSpan.FromMinutes(10),
+    MaxResponseContentBufferSize = 16 * 1024 * 1024,
+};
 
 var writeLock = new SemaphoreSlim(1, 1);
 var inFlight = new ConcurrentDictionary<string, CancellationTokenSource>(StringComparer.Ordinal);
@@ -42,6 +47,10 @@ while ((line = await Console.In.ReadLineAsync()) is not null)
     if (requestKey is not null)
     {
         requestCts = new CancellationTokenSource();
+        if (inFlight.TryGetValue(requestKey, out var previousCts))
+        {
+            try { previousCts.Cancel(); } catch (ObjectDisposedException) { }
+        }
         inFlight[requestKey] = requestCts;
     }
 
@@ -209,40 +218,47 @@ static bool TryReadEndpoint(string path, out string url, out string token, out s
         return false;
     }
 
-    try
+    for (int attempt = 0; ; attempt++)
     {
-        using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
-        using var doc = JsonDocument.Parse(stream);
-        var root = doc.RootElement;
-        bool enabled = root.TryGetProperty("Enabled", out var en) && en.ValueKind == JsonValueKind.True;
-        int port = root.TryGetProperty("Port", out var p) && p.TryGetInt32(out var pv) ? pv : 21095;
-        token = root.TryGetProperty("AuthToken", out var t) && t.ValueKind == JsonValueKind.String ? (t.GetString() ?? string.Empty) : string.Empty;
-
-        if (!enabled)
+        try
         {
-            error = "MCP-сервер выключен в NetZapret. Включите его на вкладке «MCP (ИИ)».";
+            using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            using var doc = JsonDocument.Parse(stream);
+            var root = doc.RootElement;
+            bool enabled = root.TryGetProperty("Enabled", out var en) && en.ValueKind == JsonValueKind.True;
+            int port = root.TryGetProperty("Port", out var p) && p.TryGetInt32(out var pv) ? pv : 21095;
+            token = root.TryGetProperty("AuthToken", out var t) && t.ValueKind == JsonValueKind.String ? (t.GetString() ?? string.Empty) : string.Empty;
+
+            if (!enabled)
+            {
+                error = "MCP-сервер выключен в NetZapret. Включите его на вкладке «MCP (ИИ)».";
+                return false;
+            }
+
+            if (port is < 1024 or > 65535)
+            {
+                error = $"Некорректный порт MCP ({port}) в настройках.";
+                return false;
+            }
+
+            if (string.IsNullOrWhiteSpace(token))
+            {
+                error = "В настройках MCP отсутствует AuthToken.";
+                return false;
+            }
+
+            url = $"http://127.0.0.1:{port}/mcp";
+            return true;
+        }
+        catch (Exception ex) when (attempt < 4 && ex is IOException or UnauthorizedAccessException)
+        {
+            Thread.Sleep(30 * (attempt + 1));
+        }
+        catch (Exception ex)
+        {
+            error = "Не удалось прочитать настройки MCP: " + ex.GetBaseException().Message;
             return false;
         }
-
-        if (port is < 1024 or > 65535)
-        {
-            error = $"Некорректный порт MCP ({port}) в настройках.";
-            return false;
-        }
-
-        if (string.IsNullOrWhiteSpace(token))
-        {
-            error = "В настройках MCP отсутствует AuthToken.";
-            return false;
-        }
-
-        url = $"http://127.0.0.1:{port}/mcp";
-        return true;
-    }
-    catch (Exception ex)
-    {
-        error = "Не удалось прочитать настройки MCP: " + ex.GetBaseException().Message;
-        return false;
     }
 }
 

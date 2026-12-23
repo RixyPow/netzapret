@@ -627,7 +627,8 @@ public sealed class AdBlockModEntry : IMod
         {
             await WaitWorkGateOnPoolAsync(token).ConfigureAwait(false);
             entered = true;
-            if (_disposed || token.IsCancellationRequested)
+            var http = Volatile.Read(ref _http);
+            if (_disposed || token.IsCancellationRequested || http is null)
                 return;
 
             _isUpdating = true;
@@ -635,7 +636,7 @@ public sealed class AdBlockModEntry : IMod
             NotifyUi();
 
             var (fetchedSettings, _, _, summary, preParsed) = await _compiler
-                .FetchSourcesAsync(_context.Mod.DataDirectory, _settings, _http, _context.Log, token, TryGetTunnelProxy)
+                .FetchSourcesAsync(_context.Mod.DataDirectory, _settings, http, _context.Log, token, TryGetTunnelProxy)
                 .ConfigureAwait(false);
 
             if (_disposed || token.IsCancellationRequested)
@@ -818,7 +819,9 @@ public sealed class AdBlockModEntry : IMod
             var built = _compiler.RebuildAllowlistOnly(_context.Mod.DataDirectory, next, log: _context.Log);
             _settings = next;
             _settings.Save(_context.Mod.DataDirectory);
-            _lastStatusNote = "Все пользовательские исключения очищены (применено горячо).";
+            _lastStatusNote = built.Ok
+                ? "Все пользовательские исключения очищены (применено горячо)."
+                : $"Ошибка пересборки исключений: {built.Error}";
 
             if (built.Ok)
                 FlushDnsCacheQuietInBackground();
@@ -946,7 +949,9 @@ public sealed class AdBlockModEntry : IMod
             };
             _settings.Save(_context.Mod.DataDirectory);
 
-            _lastStatusNote = $"Домен «{AdBlockListParser.FormatForDisplay(domain)}» удалён из чёрного списка (применено горячо).";
+            _lastStatusNote = built.Ok
+                ? $"Домен «{AdBlockListParser.FormatForDisplay(domain)}» удалён из чёрного списка (применено горячо)."
+                : $"Ошибка пересборки списков: {built.Error}";
 
             if (built.Ok)
                 FlushDnsCacheQuietInBackground();

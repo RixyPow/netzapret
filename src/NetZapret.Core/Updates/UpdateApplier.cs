@@ -277,13 +277,14 @@ public sealed class UpdateApplier
 
                     // Копия прежнего — один раз до записи нового, чтобы повтор не затёр её новым.
                     // В _backedUp / _created записываем только после успешной замены (или частичного
-                    // создания нового файла), чтобы CanRollBack не врал при отказе на первом же файле.
+                    // изменения целевого файла), чтобы CanRollBack не врал при отказе на первом же файле.
                     if (existed && !_backedUp.Contains(file) && !File.Exists(saved))
                     {
                         Directory.CreateDirectory(Path.GetDirectoryName(saved)!);
                         File.Copy(to, saved, overwrite: true);
                     }
 
+                    ClearReadOnly(to);
                     File.Copy(from, to, overwrite: true);
 
                     if (existed)
@@ -298,6 +299,8 @@ public sealed class UpdateApplier
                 {
                     if (!existed && File.Exists(to))
                         _created.Add(file);
+                    else if (existed && File.Exists(saved) && (!File.Exists(to) || !SameContent(to, saved)))
+                        _backedUp.Add(file);
 
                     last = ex;
 
@@ -331,32 +334,74 @@ public sealed class UpdateApplier
         int failed = 0;
         Log($"откат: вернуть {_backedUp.Count}, убрать {_created.Count}");
 
-        foreach (var file in _backedUp)
+        // Убираем из _backedUp/_created/_done только то, что реально откатилось:
+        // при частичном сбое (failed > 0) оставшиеся файлы сохраняют CanRollBack == true
+        // и повторный вызов RollBack() доделывает только их.
+        foreach (var file in _backedUp.ToList())
         {
-            if (!Retry(() => File.Copy(Path.Combine(_backup, file), Path.Combine(_target, file), overwrite: true)))
+            var targetPath = Path.Combine(_target, file);
+            var backupPath = Path.Combine(_backup, file);
+
+            if (Retry(() =>
+            {
+                var dir = Path.GetDirectoryName(targetPath);
+                if (!string.IsNullOrEmpty(dir))
+                    Directory.CreateDirectory(dir);
+                ClearReadOnly(targetPath);
+                File.Copy(backupPath, targetPath, overwrite: true);
+            }))
+            {
+                _backedUp.Remove(file);
+                _done.Remove(file);
+            }
+            else
             {
                 failed++;
                 Log($"ERROR откат: не вернулся {file}");
             }
         }
 
-        foreach (var file in _created)
+        foreach (var file in _created.ToList())
         {
             var path = Path.Combine(_target, file);
 
-            if (File.Exists(path) && !Retry(() => File.Delete(path)))
+            if (!File.Exists(path) || Retry(() =>
+            {
+                ClearReadOnly(path);
+                File.Delete(path);
+            }))
+            {
+                _created.Remove(file);
+                _done.Remove(file);
+            }
+            else
             {
                 failed++;
                 Log($"ERROR откат: не убран {file}");
             }
         }
 
-        _done.Clear();
-        _backedUp.Clear();
-        _created.Clear();
+        if (failed == 0)
+            _done.Clear();
 
         Log(failed == 0 ? "откат закончен" : $"откат закончен, не вышло с {failed} файлами");
         return failed;
+    }
+
+    private static void ClearReadOnly(string path)
+    {
+        try
+        {
+            if (!File.Exists(path))
+                return;
+
+            var attrs = File.GetAttributes(path);
+            if ((attrs & FileAttributes.ReadOnly) != 0)
+                File.SetAttributes(path, attrs & ~FileAttributes.ReadOnly);
+        }
+        catch (Exception)
+        {
+        }
     }
 
     private static bool Retry(Action action)
@@ -396,6 +441,11 @@ public sealed class UpdateApplier
             var imagePath = raw.Trim().Trim('"');
             if (imagePath.StartsWith(@"\??\", StringComparison.Ordinal))
                 imagePath = imagePath[4..];
+
+            // Относительные пути служб Windows (например, System32\drivers\...) резолвятся
+            // от %SystemRoot%, а не от текущего рабочего каталога процесса.
+            if (!Path.IsPathRooted(imagePath) || (imagePath.Length >= 2 && imagePath[1] == ':' && (imagePath.Length < 3 || imagePath[2] is not ('\\' or '/'))))
+                return false;
 
             var prefix = Path.GetFullPath(targetRoot).TrimEnd('\\') + "\\";
             return Path.GetFullPath(imagePath).StartsWith(prefix, StringComparison.OrdinalIgnoreCase);

@@ -38,6 +38,14 @@ public static class Letterbox
         if (width <= 0 || height <= 0)
             return (0, 0, Math.Max(0, width), Math.Max(0, height));
 
+        long rowBytes = (long)width * 4;
+        if (stride < rowBytes)
+            return (0, 0, width, height);
+
+        long requiredBytes = (long)(height - 1) * stride + rowBytes;
+        if (requiredBytes > bgra.Length)
+            return (0, 0, width, height);
+
         bool IsDark(ReadOnlySpan<byte> pixels, int x, int y)
         {
             int i = y * stride + x * 4;

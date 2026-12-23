@@ -56,10 +56,16 @@ namespace NetZapret.Installer.Logic
             @"/releases/tag/([^/?#\s]+)",
             RegexOptions.Compiled | RegexOptions.IgnoreCase);
 
+        private static readonly Regex SafeVersionPattern = new Regex(
+            @"^\d+\.\d+(?:\.\d+)?(?:\.\d+)?(?:-[0-9A-Za-z.-]+)?$",
+            RegexOptions.Compiled);
+
+        private const int MaxRedirects = 5;
+
         /// <summary>Запрашивает последний стабильный релиз и ссылку на архив.</summary>
         public static async Task<LatestRelease> ResolveAsync(CancellationToken cancellationToken)
         {
-            using var apiHttp = CreateHttpClient(allowAutoRedirect: true, timeoutSeconds: 15);
+            using var apiHttp = CreateHttpClient(allowAutoRedirect: false, timeoutSeconds: 15);
             using var noRedirect = CreateHttpClient(allowAutoRedirect: false, timeoutSeconds: 15);
             return await ResolveCoreAsync(apiHttp, noRedirect, cancellationToken).ConfigureAwait(false);
         }
@@ -124,9 +130,8 @@ namespace NetZapret.Installer.Logic
         {
             try
             {
-                using var req = new HttpRequestMessage(HttpMethod.Get, url);
-                req.Headers.TryAddWithoutValidation("Accept", acceptHeader);
-                using var response = await http.SendAsync(req, cancellationToken).ConfigureAwait(false);
+                using var response = await SendSafeHttpsAsync(http, url, acceptHeader, cancellationToken)
+                    .ConfigureAwait(false);
 
                 if (response.IsSuccessStatusCode)
                 {
@@ -148,6 +153,123 @@ namespace NetZapret.Installer.Logic
             return null;
         }
 
+        private static async Task<HttpResponseMessage> SendSafeHttpsAsync(
+            HttpClient http,
+            string url,
+            string? acceptHeader,
+            CancellationToken cancellationToken)
+        {
+            var current = new Uri(url, UriKind.Absolute);
+            if (!IsSafeExternalHttpsUri(current))
+                throw new InvalidDataException("Допускаются только внешние адреса HTTPS.");
+
+            var expectedHost = current.IdnHost;
+
+            for (int hop = 0; hop <= MaxRedirects; hop++)
+            {
+                using var req = new HttpRequestMessage(HttpMethod.Get, current);
+                if (!string.IsNullOrEmpty(acceptHeader))
+                    req.Headers.TryAddWithoutValidation("Accept", acceptHeader);
+
+                var resp = await http.SendAsync(req, HttpCompletionOption.ResponseContentRead, cancellationToken)
+                    .ConfigureAwait(false);
+
+                int code = (int)resp.StatusCode;
+                if ((code == 301 || code == 302 || code == 303 || code == 307 || code == 308)
+                    && resp.Headers.Location != null)
+                {
+                    if (hop == MaxRedirects)
+                    {
+                        resp.Dispose();
+                        throw new HttpRequestException("Слишком много перенаправлений.");
+                    }
+
+                    var next = resp.Headers.Location.IsAbsoluteUri
+                        ? resp.Headers.Location
+                        : new Uri(current, resp.Headers.Location);
+                    resp.Dispose();
+
+                    // Запросы API и страницы тега релизов не имеют права уходить на сторонний домен.
+                    if (!IsSafeExternalHttpsUri(next)
+                        || !string.Equals(next.IdnHost, expectedHost, StringComparison.OrdinalIgnoreCase))
+                    {
+                        throw new InvalidDataException("Перенаправление на небезопасный или сторонний адрес запрещено.");
+                    }
+
+                    current = next;
+                    continue;
+                }
+
+                if (resp.RequestMessage?.RequestUri is { } finalUri
+                    && (!IsSafeExternalHttpsUri(finalUri)
+                        || !string.Equals(finalUri.IdnHost, expectedHost, StringComparison.OrdinalIgnoreCase)))
+                {
+                    resp.Dispose();
+                    throw new InvalidDataException("Перенаправление на небезопасный или сторонний адрес запрещено.");
+                }
+
+                return resp;
+            }
+
+            throw new HttpRequestException("Слишком много перенаправлений.");
+        }
+
+        internal static bool IsSafeExternalHttpsUri(Uri uri)
+        {
+            if (uri.Scheme != Uri.UriSchemeHttps)
+                return false;
+
+            return IsPublicHost(uri);
+        }
+
+        internal static bool IsPublicHost(Uri uri)
+        {
+            var host = uri.IdnHost;
+            if (string.IsNullOrWhiteSpace(host))
+                return false;
+
+            if (string.Equals(host, "localhost", StringComparison.OrdinalIgnoreCase)
+                || host.EndsWith(".localhost", StringComparison.OrdinalIgnoreCase))
+            {
+                return false;
+            }
+
+            if (IPAddress.TryParse(host, out var ip))
+            {
+                if (ip.IsIPv4MappedToIPv6)
+                    ip = ip.MapToIPv4();
+
+                if (IPAddress.IsLoopback(ip) || ip.Equals(IPAddress.Any) || ip.Equals(IPAddress.IPv6Any))
+                    return false;
+
+                if (ip.AddressFamily == System.Net.Sockets.AddressFamily.InterNetwork)
+                {
+                    var b = ip.GetAddressBytes();
+                    if (b[0] == 0 || b[0] == 10 || b[0] == 127
+                        || (b[0] == 100 && (b[1] & 0xC0) == 64)
+                        || (b[0] == 169 && b[1] == 254)
+                        || (b[0] == 172 && b[1] >= 16 && b[1] <= 31)
+                        || (b[0] == 192 && b[1] == 168)
+                        || b[0] >= 224)
+                    {
+                        return false;
+                    }
+                }
+                else if (ip.AddressFamily == System.Net.Sockets.AddressFamily.InterNetworkV6)
+                {
+                    var b = ip.GetAddressBytes();
+                    if (ip.IsIPv6LinkLocal || ip.IsIPv6SiteLocal || ip.IsIPv6Multicast || (b[0] & 0xFE) == 0xFC)
+                        return false;
+                }
+                else
+                {
+                    return false;
+                }
+            }
+
+            return true;
+        }
+
         /// <summary>
         /// Резервный способ без обращения к REST API: узнаёт тег по 302/303-редиректу
         /// страницы <c>/releases/latest</c> и пробует вытащить SHA-256 со страницы тега.
@@ -163,16 +285,26 @@ namespace NetZapret.Installer.Logic
             string? tag = null;
             try
             {
+                var latestUri = new Uri($"https://{host}/{repo}/releases/latest", UriKind.Absolute);
                 using var resp = await noRedirect.GetAsync(
-                    $"https://{host}/{repo}/releases/latest",
+                    latestUri,
                     cancellationToken).ConfigureAwait(false);
 
-                var location = resp.Headers.Location?.ToString();
-                if (!string.IsNullOrWhiteSpace(location))
+                var location = resp.Headers.Location;
+                if (location != null)
                 {
-                    var m = TagFromUrl.Match(location);
-                    if (m.Success)
-                        tag = Uri.UnescapeDataString(m.Groups[1].Value);
+                    var resolved = location.IsAbsoluteUri
+                        ? location
+                        : new Uri(latestUri, location);
+
+                    if (resolved.Scheme == Uri.UriSchemeHttps
+                        && string.Equals(resolved.Host, host, StringComparison.OrdinalIgnoreCase)
+                        && resolved.AbsolutePath.StartsWith($"/{repo}/releases/tag/", StringComparison.OrdinalIgnoreCase))
+                    {
+                        var m = TagFromUrl.Match(resolved.AbsolutePath);
+                        if (m.Success)
+                            tag = Uri.UnescapeDataString(m.Groups[1].Value);
+                    }
                 }
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
@@ -188,6 +320,9 @@ namespace NetZapret.Installer.Logic
                 return null;
 
             var version = tag!.TrimStart('v', 'V');
+            if (!SafeVersionPattern.IsMatch(version))
+                return null;
+
             var archiveName = $"NetZapret-{version}.zip";
             var archiveUrl = $"https://{host}/{repo}/releases/download/{Uri.EscapeDataString(tag)}/{Uri.EscapeDataString(archiveName)}";
             var htmlUrl = $"https://{host}/{repo}/releases/tag/{Uri.EscapeDataString(tag)}";
@@ -195,9 +330,8 @@ namespace NetZapret.Installer.Logic
             string? sha256 = null;
             try
             {
-                // На net48 GetStringAsync не принимает CancellationToken — используем GetAsync,
-                // чтобы отмена установки или закрытие окна не ждали таймаута HTML-страницы тега.
-                using var pageResp = await pageHttp.GetAsync(htmlUrl, cancellationToken).ConfigureAwait(false);
+                using var pageResp = await SendSafeHttpsAsync(pageHttp, htmlUrl, acceptHeader: null, cancellationToken)
+                    .ConfigureAwait(false);
                 if (pageResp.IsSuccessStatusCode)
                 {
                     var html = await pageResp.Content.ReadAsStringAsync().ConfigureAwait(false);
@@ -406,6 +540,7 @@ namespace NetZapret.Installer.Logic
             var http = new HttpClient(handler)
             {
                 Timeout = TimeSpan.FromSeconds(timeoutSeconds),
+                MaxResponseContentBufferSize = 4 * 1024 * 1024,
             };
 
             http.DefaultRequestHeaders.TryAddWithoutValidation("User-Agent", UserAgent);

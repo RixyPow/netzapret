@@ -208,7 +208,16 @@ public static class UpdateInstaller
                 "Скачанный архив не совпал с отпечатком выпуска на GitHub (SHA-256): он испорчен в дороге или подменён. Обновление отменено.");
         }
 
-        var root = await UnpackAsync(archive, staging, cancellationToken).ConfigureAwait(false);
+        string root;
+        try
+        {
+            root = await UnpackAsync(archive, staging, cancellationToken).ConfigureAwait(false);
+        }
+        catch
+        {
+            TryDeleteArchive(archive);
+            throw;
+        }
 
         // Дописанное человеком в наши списки — в списки новой версии, пока
         // подмена их не перезаписала (ListCarry). При откате перенос пропускается:
@@ -466,6 +475,19 @@ public static class UpdateInstaller
 
                 await Task.Delay(TimeSpan.FromMilliseconds(500), cancellationToken).ConfigureAwait(false);
             }
+            catch
+            {
+                try
+                {
+                    if (Directory.Exists(unpacked))
+                        Directory.Delete(unpacked, recursive: true);
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                }
+
+                throw;
+            }
         }
 
         if (deleteArchive)
@@ -593,7 +615,7 @@ public static class UpdateInstaller
             }
 
             var dot = segment.IndexOf('.');
-            var stem = dot >= 0 ? segment[..dot] : segment;
+            var stem = (dot >= 0 ? segment[..dot] : segment).TrimEnd(' ');
             if (ReservedDeviceNames.Contains(stem))
                 return false;
         }

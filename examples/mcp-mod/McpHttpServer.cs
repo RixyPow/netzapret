@@ -71,6 +71,9 @@ public sealed class McpHttpServer : IDisposable
     /// <summary>Таймаут чтения тела HTTP-запроса (не распространяется на выполнение самого инструмента).</summary>
     internal TimeSpan BodyReadTimeout { get; init; } = TimeSpan.FromSeconds(30);
 
+    /// <summary>Таймаут записи HTTP-ответа (защищает слоты _concurrency от зависших клиентов).</summary>
+    internal TimeSpan BodyWriteTimeout { get; init; } = TimeSpan.FromSeconds(30);
+
     public bool Start(int port, out string? error)
     {
         HttpListener? prevListener;
@@ -206,12 +209,19 @@ public sealed class McpHttpServer : IDisposable
             }
 
             // 2. Защита от запросов с веб-страниц (CSRF / Origin check).
-            var origin = req.Headers["Origin"];
-            if (!string.IsNullOrEmpty(origin) && !IsAllowedOrigin(origin))
+            // Проверяем каждый заголовок Origin (если клиент прислал несколько).
+            var origins = req.Headers.GetValues("Origin");
+            if (origins is not null)
             {
-                await WriteTextAsync(res, 403, "Forbidden origin.").ConfigureAwait(false);
-                closed = true;
-                return;
+                foreach (var origin in origins)
+                {
+                    if (!string.IsNullOrEmpty(origin) && !IsAllowedOrigin(origin))
+                    {
+                        await WriteTextAsync(res, 403, "Forbidden origin.").ConfigureAwait(false);
+                        closed = true;
+                        return;
+                    }
+                }
             }
 
             // 3. Проверка пути.
@@ -317,7 +327,7 @@ public sealed class McpHttpServer : IDisposable
             res.StatusCode = 200;
             res.ContentType = "application/json; charset=utf-8";
             res.ContentLength64 = bytes.Length;
-            await res.OutputStream.WriteAsync(bytes, cancellationToken).ConfigureAwait(false);
+            await WriteBytesWithTimeoutAsync(res, bytes, BodyWriteTimeout, cancellationToken).ConfigureAwait(false);
             res.Close();
             closed = true;
         }
@@ -444,14 +454,30 @@ public sealed class McpHttpServer : IDisposable
         return Encoding.UTF8.GetString(ms.ToArray());
     }
 
-    private static async Task WriteTextAsync(HttpListenerResponse res, int statusCode, string text)
+    private async Task WriteTextAsync(HttpListenerResponse res, int statusCode, string text)
     {
         var bytes = Encoding.UTF8.GetBytes(text);
         res.StatusCode = statusCode;
         res.ContentType = "text/plain; charset=utf-8";
         res.ContentLength64 = bytes.Length;
-        await res.OutputStream.WriteAsync(bytes).ConfigureAwait(false);
+        await WriteBytesWithTimeoutAsync(res, bytes, BodyWriteTimeout, CancellationToken.None).ConfigureAwait(false);
         res.Close();
+    }
+
+    private static async Task WriteBytesWithTimeoutAsync(
+        HttpListenerResponse res,
+        byte[] bytes,
+        TimeSpan timeout,
+        CancellationToken outerToken)
+    {
+        using var writeCts = CancellationTokenSource.CreateLinkedTokenSource(outerToken);
+        writeCts.CancelAfter(timeout);
+        using var abortReg = writeCts.Token.Register(() =>
+        {
+            try { res.Abort(); } catch (Exception) { }
+        });
+
+        await res.OutputStream.WriteAsync(bytes, writeCts.Token).ConfigureAwait(false);
     }
 
     public void Dispose() => Stop();

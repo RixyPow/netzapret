@@ -83,7 +83,10 @@ public static class ModsCatalog
         {
             UseProxy = proxy is not null,
             Proxy = proxy,
+            AllowAutoRedirect = false,
+            ConnectTimeout = TimeSpan.FromSeconds(10),
             PooledConnectionLifetime = TimeSpan.FromMinutes(5),
+            ConnectCallback = proxy is null ? ModInstaller.SafeDirectConnectAsync : null,
         };
 
         return new HttpClient(handler)
@@ -298,22 +301,18 @@ public static class ModsCatalog
             {
                 try
                 {
-                    using var request = new HttpRequestMessage(HttpMethod.Get, candidateUrl);
-                    request.Headers.TryAddWithoutValidation("User-Agent", "NetZapret");
-
-                    using var response = await client.SendAsync(request, cancellationToken).ConfigureAwait(false);
+                    using var response = await ModInstaller.SendWithSafeRedirectsAsync(
+                        client,
+                        candidateUrl,
+                        HttpCompletionOption.ResponseContentRead,
+                        enforceHttpsAndPublic: true,
+                        stallTimeout: null,
+                        cancellationToken).ConfigureAwait(false);
                     response.EnsureSuccessStatusCode();
 
-                    if (Uri.TryCreate(candidateUrl, UriKind.Absolute, out var origUri)
-                        && string.Equals(origUri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase)
-                        && response.RequestMessage?.RequestUri is { } finalUri
-                        && !string.Equals(finalUri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase))
-                    {
-                        throw new InvalidOperationException("Перенаправление каталога модов на небезопасный HTTP отклонено.");
-                    }
-
                     var json = await response.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
-                    var parsed = Parse(json);
+                    if (!TryParse(json, out var parsed))
+                        throw new InvalidDataException("Ответ сервера не содержит корректный каталог модов (format=1).");
 
                     TryWriteCache(cache, json);
                     return (new ModsCatalogResult(parsed, ModCatalogSource.Online), null);
@@ -353,12 +352,16 @@ public static class ModsCatalog
     /// Разбирает JSON каталога. Неполные, неподписанные SHA-256 или небезопасные
     /// записи отбрасываются молча — одна битая строка не ломает весь каталог.
     /// </summary>
-    public static IReadOnlyList<CatalogMod> Parse(string json)
+    public static IReadOnlyList<CatalogMod> Parse(string json) =>
+        TryParse(json, out var mods) ? mods : [];
+
+    internal static bool TryParse(string json, out IReadOnlyList<CatalogMod> mods)
     {
+        mods = [];
         var doc = JsonSerializer.Deserialize<CatalogDocument>(json, ModManifest.JsonOptions);
 
         if (doc is null || doc.Format != 1 || doc.Mods is null)
-            return [];
+            return false;
 
         var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var list = new List<CatalogMod>();
@@ -418,10 +421,11 @@ public static class ModsCatalog
         }
 
         // Авторские моды всегда выше одобренных, внутри группы — по названию.
-        return list
+        mods = list
             .OrderByDescending(m => m.Trust)
             .ThenBy(m => m.Name, StringComparer.OrdinalIgnoreCase)
             .ToList();
+        return true;
     }
 
     /// <summary>Проверяет 64-значный шестнадцатеричный SHA-256 и приводит к нижнему регистру.</summary>

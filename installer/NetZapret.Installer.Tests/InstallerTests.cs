@@ -654,6 +654,203 @@ namespace NetZapret.Installer.Tests
         }
 
         [Fact]
+        public void ArchiveExtractor_rejects_win32_device_with_space_blocks_junction_and_overwrites_readonly()
+        {
+            // 1. Зарезервированное имя устройства Win32 с пробелом перед точкой («CON .txt»).
+            var devZip = Path.Combine(_tempDir, "device-space.zip");
+            using (var zip = ZipFile.Open(devZip, ZipArchiveMode.Create))
+            {
+                WriteEntry(zip, "NetZapret.exe", "exe");
+                WriteEntry(zip, "config/CON .txt", "bad");
+            }
+            Assert.Throws<InvalidDataException>(() =>
+                ArchiveExtractor.Extract(devZip, Path.Combine(_tempDir, "dev-dst"), null, CancellationToken.None));
+
+            // 2. Существующий read-only файл (не из списка сохранённых) успешно перезаписывается.
+            var roZip = Path.Combine(_tempDir, "ro-update.zip");
+            using (var zip = ZipFile.Open(roZip, ZipArchiveMode.Create))
+            {
+                WriteEntry(zip, "NetZapret.exe", "new-exe");
+                WriteEntry(zip, "presets/p.txt", "new-preset");
+            }
+            var roTarget = Path.Combine(_tempDir, "ro-dst");
+            Directory.CreateDirectory(Path.Combine(roTarget, "presets"));
+            var roFile = Path.Combine(roTarget, "presets", "p.txt");
+            File.WriteAllText(roFile, "old-preset");
+            File.SetAttributes(roFile, FileAttributes.ReadOnly);
+
+            var roRes = ArchiveExtractor.Extract(roZip, roTarget, null, CancellationToken.None);
+            Assert.Equal(2, roRes.ExtractedFiles);
+            Assert.Equal("new-preset", File.ReadAllText(roFile));
+
+            // 3. NTFS junction внутри целевой папки блокирует перезапись файлов за пределами папки установки.
+            var juncTarget = Path.Combine(_tempDir, "junc-dst");
+            var outside = Path.Combine(_tempDir, "outside-victim");
+            Directory.CreateDirectory(juncTarget);
+            Directory.CreateDirectory(outside);
+            var victimFile = Path.Combine(outside, "p.txt");
+            File.WriteAllText(victimFile, "victim-original");
+
+            using (var mk = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(
+                "cmd.exe", $"/c mklink /J \"{Path.Combine(juncTarget, "presets")}\" \"{outside}\"")
+            {
+                CreateNoWindow = true,
+                UseShellExecute = false,
+            })!)
+            {
+                mk.WaitForExit();
+                Assert.Equal(0, mk.ExitCode);
+            }
+
+            Assert.Throws<InvalidDataException>(() =>
+                ArchiveExtractor.Extract(roZip, juncTarget, null, CancellationToken.None));
+            Assert.Equal("victim-original", File.ReadAllText(victimFile));
+        }
+
+        [Fact]
+        public async Task ReleaseResolver_blocks_https_downgrade_and_cross_host_redirect_without_sending()
+        {
+            var sentUrls = new System.Collections.Generic.List<string>();
+            using var handler = new StubHttpHandler(req =>
+            {
+                var url = req.RequestUri!.AbsoluteUri;
+                sentUrls.Add(url);
+
+                if (url.IndexOf("api.github.com", StringComparison.OrdinalIgnoreCase) >= 0)
+                {
+                    var downgrade = new HttpResponseMessage(HttpStatusCode.Found);
+                    downgrade.Headers.Location = new Uri("http://evil.example/api");
+                    return downgrade;
+                }
+
+                if (url.EndsWith("/releases/latest", StringComparison.OrdinalIgnoreCase))
+                {
+                    var crossHost = new HttpResponseMessage(HttpStatusCode.Found);
+                    crossHost.Headers.Location = new Uri("https://evil.example/RixyPow/netzapret/releases/tag/v9.9.9");
+                    return crossHost;
+                }
+
+                return new HttpResponseMessage(HttpStatusCode.NotFound);
+            });
+
+            using var client = new HttpClient(handler);
+            await Assert.ThrowsAsync<InvalidOperationException>(() =>
+                ReleaseResolver.ResolveCoreAsync(client, client, CancellationToken.None));
+
+            Assert.DoesNotContain(sentUrls, u => u.StartsWith("http://", StringComparison.OrdinalIgnoreCase));
+            Assert.DoesNotContain(sentUrls, u => u.IndexOf("evil.example", StringComparison.OrdinalIgnoreCase) >= 0);
+        }
+
+        [Fact]
+        public async Task ChunkedDownloader_single_stream_resumes_on_drop_and_enforces_expected_size_and_https()
+        {
+            // 1. Внешний HTTP (не loopback) отклоняется сразу.
+            await Assert.ThrowsAsync<InvalidDataException>(() =>
+                ChunkedDownloader.DownloadAndVerifyAsync(
+                    "http://example.invalid/NetZapret.zip",
+                    Path.Combine(_tempDir, "bad-http.zip"),
+                    expectedSize: 10,
+                    expectedSha256: null,
+                    progress: null,
+                    CancellationToken.None));
+
+            // 2. Однопоточный режим при обрыве посреди потока докачивает с точного смещения по Range.
+            var payload = new byte[200_000];
+            new Random(99).NextBytes(payload);
+            var expectedHash = Sha256Hex(payload);
+            int split = payload.Length / 2;
+            int attempt = 0;
+            long? resumedFrom = null;
+
+            int port = GetFreePort();
+            var listener = new TcpListener(IPAddress.Loopback, port);
+            listener.Start();
+
+            using var serverCts = new CancellationTokenSource();
+            var serverTask = Task.Run(async () =>
+            {
+                while (!serverCts.IsCancellationRequested)
+                {
+                    TcpClient client;
+                    try { client = await listener.AcceptTcpClientAsync(); }
+                    catch { break; }
+
+                    using (client)
+                    using (var stream = client.GetStream())
+                    {
+                        var buf = new byte[4096];
+                        int n = await stream.ReadAsync(buf, 0, buf.Length);
+                        var reqText = Encoding.ASCII.GetString(buf, 0, n);
+                        int cur = Interlocked.Increment(ref attempt);
+
+                        if (cur == 1)
+                        {
+                            var hdr = $"HTTP/1.1 200 OK\r\nContent-Length: {payload.Length}\r\nConnection: close\r\n\r\n";
+                            var hdrBytes = Encoding.ASCII.GetBytes(hdr);
+                            await stream.WriteAsync(hdrBytes, 0, hdrBytes.Length);
+                            await stream.WriteAsync(payload, 0, split);
+                            await stream.FlushAsync();
+                        }
+                        else if (cur == 2)
+                        {
+                            // Неожиданный 204 на Range-запросе должен отклоняться и вести к повтору,
+                            // не портя смещение уже скачанного файла.
+                            var hdrBytes = Encoding.ASCII.GetBytes("HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n");
+                            await stream.WriteAsync(hdrBytes, 0, hdrBytes.Length);
+                            await stream.FlushAsync();
+                        }
+                        else
+                        {
+                            long start = 0;
+                            foreach (var line in reqText.Split(new[] { "\r\n" }, StringSplitOptions.RemoveEmptyEntries))
+                            {
+                                if (line.StartsWith("Range: bytes=", StringComparison.OrdinalIgnoreCase))
+                                {
+                                    var spec = line.Substring("Range: bytes=".Length).Trim();
+                                    start = long.Parse(spec.Split('-')[0]);
+                                }
+                            }
+
+                            resumedFrom = start;
+                            int rem = payload.Length - (int)start;
+                            var hdr = $"HTTP/1.1 206 Partial Content\r\nContent-Range: bytes {start}-{payload.Length - 1}/{payload.Length}\r\nContent-Length: {rem}\r\nConnection: close\r\n\r\n";
+                            var hdrBytes = Encoding.ASCII.GetBytes(hdr);
+                            await stream.WriteAsync(hdrBytes, 0, hdrBytes.Length);
+                            await stream.WriteAsync(payload, (int)start, rem);
+                            await stream.FlushAsync();
+                        }
+                    }
+                }
+            });
+
+            bool prevForce = ChunkedDownloader.ForceSingleStreamForTest;
+            try
+            {
+                ChunkedDownloader.ForceSingleStreamForTest = true;
+                var dest = Path.Combine(_tempDir, "single-resumed.zip");
+                var actualHash = await ChunkedDownloader.DownloadAndVerifyAsync(
+                    $"http://127.0.0.1:{port}/NetZapret.zip",
+                    dest,
+                    payload.Length,
+                    expectedHash,
+                    progress: null,
+                    CancellationToken.None);
+
+                Assert.Equal(expectedHash, actualHash);
+                Assert.Equal(3, attempt);
+                Assert.Equal(split, resumedFrom);
+                Assert.Equal(payload, File.ReadAllBytes(dest));
+            }
+            finally
+            {
+                ChunkedDownloader.ForceSingleStreamForTest = prevForce;
+                serverCts.Cancel();
+                listener.Stop();
+                try { await serverTask; } catch { }
+            }
+        }
+
+        [Fact]
         public void MainWindow_creates_and_renders_cleanly()
         {
             Exception? error = null;

@@ -62,6 +62,9 @@ public static class SideArtLayout
         double centre,
         double aspect)
     {
+        if (aspect <= 0 || !double.IsFinite(aspect))
+            aspect = 1;
+
         double width = pageHeight * aspect, height = pageHeight;
 
         // Уже страницы — растягиваем до её ширины: пустая полоса справа хуже обрезки.
@@ -94,7 +97,9 @@ public static class SideArtLayout
         double pageWidth,
         double pageHeight,
         (double Left, double Top, double Width, double Height) placed) =>
-        ((placed.Left + placed.Width / 2) / pageWidth,
-         (placed.Top + placed.Height / 2) / pageHeight,
-         placed.Height / pageHeight);
+        pageWidth <= 0 || pageHeight <= 0
+            ? (0.5, 0.5, 1)
+            : ((placed.Left + placed.Width / 2) / pageWidth,
+               (placed.Top + placed.Height / 2) / pageHeight,
+               placed.Height / pageHeight);
 }

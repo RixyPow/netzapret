@@ -51,6 +51,9 @@ internal sealed class AdBlockCompiler
 
     private const int MaxListBytes = 32 * 1024 * 1024;
 
+    /// <summary>Таймаут тишины на каждое чтение тела списка фильтров (после ResponseHeadersRead).</summary>
+    internal static TimeSpan ReadStallTimeout { get; set; } = TimeSpan.FromSeconds(30);
+
     private readonly object _indexSync = new();
     private readonly object _hookFileSync = new();
     private HashSet<string> _blockedFromLists = new(StringComparer.Ordinal);
@@ -1070,8 +1073,10 @@ internal sealed class AdBlockCompiler
                     if (hop == MaxRedirects)
                         return (null, "Слишком много перенаправлений при загрузке списка.");
 
-                    var nextUri = loc.IsAbsoluteUri ? loc : new Uri(current, loc);
-                    if (!IsSafeRemoteHttpsUri(nextUri))
+                    var nextUri = loc.IsAbsoluteUri
+                        ? loc
+                        : Uri.TryCreate(current, loc, out var resolved) ? resolved : null;
+                    if (nextUri is null || !IsSafeRemoteHttpsUri(nextUri))
                         return (null, "Сервер перенаправил загрузку на небезопасный адрес (не внешний HTTPS).");
 
                     current = nextUri;
@@ -1112,7 +1117,19 @@ internal sealed class AdBlockCompiler
 
         while (true)
         {
-            int read = await stream.ReadAsync(buffer, ct).ConfigureAwait(false);
+            using var stallCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            stallCts.CancelAfter(ReadStallTimeout);
+
+            int read;
+            try
+            {
+                read = await stream.ReadAsync(buffer, stallCts.Token).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+            {
+                throw new TimeoutException("Сервер списка фильтров перестал отдавать данные.");
+            }
+
             if (read == 0)
                 break;
 

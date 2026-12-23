@@ -78,9 +78,16 @@ public sealed record ModManifest
     public static bool IsValidId([NotNullWhen(true)] string? id) =>
         !string.IsNullOrWhiteSpace(id) && ValidId.IsMatch(id);
 
+    private static readonly HashSet<string> ReservedDeviceNames = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "CON", "PRN", "AUX", "NUL",
+        "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9",
+        "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
+    };
+
     /// <summary>
-    /// Проверяет относительный путь к входной сборке: без выхода из папки мода
-    /// и только файл <c>.dll</c>.
+    /// Проверяет относительный путь к входной сборке: без выхода из папки мода,
+    /// без Win32-устройств/хвостовых точек и только файл <c>.dll</c>.
     /// </summary>
     public static bool IsSafeEntry([NotNullWhen(true)] string? entry)
     {
@@ -92,13 +99,36 @@ public sealed record ModManifest
         if (Path.IsPathRooted(trimmed)
             || trimmed.StartsWith('\\')
             || trimmed.StartsWith('/')
+            || trimmed.Contains(':')
             || !trimmed.EndsWith(".dll", StringComparison.OrdinalIgnoreCase))
         {
             return false;
         }
 
-        var parts = trimmed.Split(['\\', '/'], StringSplitOptions.RemoveEmptyEntries);
-        return parts.Length > 0 && parts.All(p => p != "." && p != ".." && p.IndexOfAny(Path.GetInvalidFileNameChars()) < 0);
+        var parts = trimmed.Split(['\\', '/']);
+        if (parts.Length == 0)
+            return false;
+
+        foreach (var part in parts)
+        {
+            if (part.Length == 0 || part is "." or "..")
+                return false;
+
+            if (part[^1] is ' ' or '.' || part.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0)
+                return false;
+
+            foreach (var ch in part)
+            {
+                if (ch < 0x20)
+                    return false;
+            }
+
+            var stem = part.Split('.')[0].TrimEnd(' ');
+            if (ReservedDeviceNames.Contains(stem))
+                return false;
+        }
+
+        return true;
     }
 
     /// <summary>Проверяет ссылку домашней страницы: допускается только HTTPS.</summary>
@@ -156,12 +186,12 @@ public sealed record ModManifest
             error = manifest.Validate();
             return manifest with
             {
-                Id = manifest.Id.Trim(),
-                Name = manifest.Name.Trim(),
-                Version = manifest.Version.Trim(),
-                Author = manifest.Author.Trim(),
+                Id = (manifest.Id ?? string.Empty).Trim(),
+                Name = (manifest.Name ?? string.Empty).Trim(),
+                Version = (manifest.Version ?? string.Empty).Trim(),
+                Author = (manifest.Author ?? string.Empty).Trim(),
                 Description = manifest.Description?.Trim(),
-                Entry = manifest.Entry.Trim(),
+                Entry = (manifest.Entry ?? string.Empty).Trim(),
                 Homepage = SafeHttpsUrl(manifest.Homepage),
             };
         }
@@ -354,9 +384,12 @@ public static class ModDiscovery
                     if (arg.Length == 0)
                         continue;
 
-                    // Названия секций (--name=...) могут содержать пробелы (и не попадают в argv winws2);
-                    // все остальные аргументы дополнительно режем по любому пробельному символу (\s+, включая \u000B/\u00A0).
-                    var tokens = arg.StartsWith("--name=", StringComparison.OrdinalIgnoreCase)
+                    // Названия секций (--name=...) и встроенный фильтр WinDivert (--wf-raw-filter=...)
+                    // могут содержать пробелы; все остальные аргументы дополнительно режем по \s+ (включая \u000B/\u00A0).
+                    bool allowSpaces = arg.StartsWith("--name=", StringComparison.OrdinalIgnoreCase)
+                        || (arg.StartsWith("--wf-raw-filter=", StringComparison.OrdinalIgnoreCase)
+                            && !arg["--wf-raw-filter=".Length..].TrimStart().StartsWith('@'));
+                    var tokens = allowSpaces
                         ? [arg]
                         : WhitespaceSplitter.Split(arg);
 
@@ -364,6 +397,9 @@ public static class ModDiscovery
                     {
                         if (token.Length == 0)
                             continue;
+
+                        if (token.Any(char.IsControl))
+                            return "<control-char>";
 
                         if (token.StartsWith('@') || token.StartsWith('$'))
                             return token[..1] + "<file>";
@@ -385,8 +421,43 @@ public static class ModDiscovery
                         // Встроенный Lua-код (--lua-init=<code> без @файла) и пути вне lua/ запрещены.
                         if (string.Equals(key, "--lua-init", StringComparison.OrdinalIgnoreCase))
                         {
-                            if (parts.Length < 2 || !IsSafeModLuaInitTarget(parts[1]))
+                            if (parts.Length < 2 || !IsSafeModFileRef(parts[1], requireAt: true, allowedPrefix: "lua/"))
                                 return "--lua-init";
+                        }
+
+                        // --blob=имя:@файл читает произвольный файл с диска и может отправить его в сеть
+                        // в виде фейкового пакета — допускаем только hex/значение или @bin/<относительный путь>.
+                        if (string.Equals(key, "--blob", StringComparison.OrdinalIgnoreCase))
+                        {
+                            if (parts.Length < 2 || !IsSafeModBlobSpec(parts[1]))
+                                return "--blob";
+                        }
+
+                        // Списки хостов/адресов — только относительные пути внутри lists/ без обхода.
+                        if (string.Equals(key, "--hostlist", StringComparison.OrdinalIgnoreCase)
+                            || string.Equals(key, "--hostlist-exclude", StringComparison.OrdinalIgnoreCase)
+                            || string.Equals(key, "--ipset", StringComparison.OrdinalIgnoreCase)
+                            || string.Equals(key, "--ipset-exclude", StringComparison.OrdinalIgnoreCase))
+                        {
+                            if (parts.Length < 2 || !IsSafeModFileRef(parts[1], requireAt: false, allowedPrefix: "lists/"))
+                                return key;
+                        }
+
+                        // Файлы частей фильтра WinDivert — только внутри windivert.filter/.
+                        if (string.Equals(key, "--wf-raw-part", StringComparison.OrdinalIgnoreCase))
+                        {
+                            if (parts.Length < 2 || !IsSafeModFileRef(parts[1], requireAt: true, allowedPrefix: "windivert.filter/"))
+                                return "--wf-raw-part";
+                        }
+
+                        if (string.Equals(key, "--wf-raw-filter", StringComparison.OrdinalIgnoreCase))
+                        {
+                            if (parts.Length < 2 || string.IsNullOrWhiteSpace(parts[1]))
+                                return "--wf-raw-filter";
+
+                            var val = parts[1].Trim();
+                            if (val.Contains('@') && !IsSafeModFileRef(val, requireAt: true, allowedPrefix: "windivert.filter/"))
+                                return "--wf-raw-filter";
                         }
 
                         // Встроенный оркестратор winws2 (с v1.0.9-native-1+) открывает произвольные
@@ -418,21 +489,63 @@ public static class ModDiscovery
         return null;
     }
 
-    private static bool IsSafeModLuaInitTarget(string rawValue)
+    private static bool IsSafeModBlobSpec(string rawValue)
     {
-        if (string.IsNullOrEmpty(rawValue) || rawValue[0] != '@')
+        int colon = rawValue.IndexOf(':');
+        if (colon <= 0 || colon == rawValue.Length - 1)
             return false;
 
-        var path = rawValue[1..];
+        var blobName = rawValue[..colon];
+        if (!blobName.All(c => char.IsAsciiLetterOrDigit(c) || c is '_' or '-' or '.'))
+            return false;
+
+        var spec = rawValue[(colon + 1)..];
+        int at = spec.IndexOf('@');
+        if (at < 0)
+        {
+            // Встроенное шестнадцатеричное значение (0x...) без чтения файла с диска.
+            return !spec.Contains("..", StringComparison.Ordinal) && spec.IndexOfAny(['\\', '/', '"', '\'']) < 0;
+        }
+
+        // До «@» может стоять только опциональное смещение +offset (например, +4@bin/file.bin).
+        var prefix = spec[..at];
+        if (prefix.Length > 0)
+        {
+            if (prefix[0] != '+' || prefix.Length < 2 || !prefix[1..].All(char.IsAsciiHexDigit))
+                return false;
+        }
+
+        return IsSafeModFileRef(spec[at..], requireAt: true, allowedPrefix: "bin/");
+    }
+
+    private static bool IsSafeModFileRef(string rawValue, bool requireAt, string allowedPrefix)
+    {
+        if (string.IsNullOrEmpty(rawValue))
+            return false;
+
+        string path;
+        if (requireAt)
+        {
+            if (rawValue[0] != '@')
+                return false;
+            path = rawValue[1..];
+        }
+        else
+        {
+            if (rawValue[0] == '@')
+                return false;
+            path = rawValue;
+        }
+
         if (path.Length == 0 || path.IndexOfAny(['\\', ':', '"', '\'']) >= 0)
             return false;
 
-        if (!path.StartsWith("lua/", StringComparison.OrdinalIgnoreCase))
+        if (!path.StartsWith(allowedPrefix, StringComparison.OrdinalIgnoreCase))
             return false;
 
         foreach (var seg in path.Split('/'))
         {
-            if (seg.Length == 0 || seg is "." or ".." || seg.Any(c => char.IsControl(c) || char.IsWhiteSpace(c)))
+            if (seg.Length == 0 || seg is "." or ".." || seg[^1] is ' ' or '.' || seg.Any(c => char.IsControl(c) || char.IsWhiteSpace(c)))
                 return false;
         }
 

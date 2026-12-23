@@ -42,10 +42,12 @@ public sealed class McpProtocolHandler
 
     public static readonly string ModVersion = ResolveModVersion();
 
+    public const int MaxBatchSize = 64;
+
     private static string ResolveModVersion()
     {
         var v = typeof(McpProtocolHandler).Assembly.GetName().Version;
-        return v is not null ? $"{v.Major}.{v.Minor}.{Math.Max(0, v.Build)}" : "1.3.2";
+        return v is not null ? $"{v.Major}.{v.Minor}.{Math.Max(0, v.Build)}" : "1.3.3";
     }
 
     private static readonly string AgentInstructions = $"""
@@ -114,6 +116,9 @@ public sealed class McpProtocolHandler
 
         if (root is JsonArray batch)
         {
+            if (batch.Count > MaxBatchSize)
+                return ErrorResponse(null, -32600, $"Слишком большой пакет JSON-RPC ({batch.Count}, предел {MaxBatchSize}).").ToJsonString(JsonOut);
+
             var responses = new JsonArray();
             foreach (var item in batch)
             {
@@ -631,7 +636,7 @@ public sealed class McpProtocolHandler
 
         var cleaned = System.Text.RegularExpressions.Regex.Replace(
             text,
-            @"(?:vless|vmess|trojan|ss|ssr|hysteria|hysteria2|hy2|tuic|wireguard|wg|vpn|anytls|socks5h?|socks4a?)://\S+",
+            @"(?:vless|vmess|trojan|shadowsocks|ss|ssr|hysteria|hysteria2|hy2|tuic|juicity|wireguard|wg|vpn|anytls|socks5h?|socks4a?)://\S+",
             "[ключ скрыт]",
             System.Text.RegularExpressions.RegexOptions.IgnoreCase,
             TimeSpan.FromMilliseconds(150));
@@ -659,7 +664,7 @@ public sealed class McpProtocolHandler
 
         cleaned = System.Text.RegularExpressions.Regex.Replace(
             cleaned,
-            @"(\bsecret=)[0-9a-fA-F]{16,}",
+            @"(\b(?:secret|secret_key|passphrase)=)[^\s&;""'<>]+",
             "$1[скрыто]",
             System.Text.RegularExpressions.RegexOptions.IgnoreCase,
             TimeSpan.FromMilliseconds(150));

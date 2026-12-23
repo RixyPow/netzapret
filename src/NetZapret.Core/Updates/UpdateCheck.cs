@@ -81,7 +81,7 @@ public static class UpdateCheck
         @"\b([0-9a-fA-F]{64})\b",
         RegexOptions.Compiled);
 
-    private static readonly HttpClient SharedHttp = CreateHttpClient(proxy: null, allowAutoRedirect: true);
+    private static readonly HttpClient SharedHttp = CreateHttpClient(proxy: null, allowAutoRedirect: false);
     private static readonly HttpClient SharedNoRedirectHttp = CreateHttpClient(proxy: null, allowAutoRedirect: false);
 
     private static HttpClient CreateHttpClient(IWebProxy? proxy, bool allowAutoRedirect, TimeSpan? timeout = null)
@@ -91,19 +91,136 @@ public static class UpdateCheck
             UseProxy = proxy is not null,
             Proxy = proxy,
             PooledConnectionLifetime = TimeSpan.FromMinutes(5),
-            AllowAutoRedirect = allowAutoRedirect,
+            // Редиректы обрабатываются вручную с запретом понижения HTTPS -> HTTP и SSRF.
+            AllowAutoRedirect = false,
         };
 
         var http = new HttpClient(handler)
         {
             Timeout = timeout ?? TimeSpan.FromSeconds(proxy is null ? 10 : 15),
-            MaxResponseContentBufferSize = 4 * 1024 * 1024,
+            MaxResponseContentBufferSize = MaxResponseBytes,
         };
 
         // GitHub отклоняет запросы без User-Agent.
         http.DefaultRequestHeaders.Add("User-Agent", "NetZapret");
         http.DefaultRequestHeaders.Add("Accept", "application/vnd.github+json");
         return http;
+    }
+
+    private const int MaxRedirects = 5;
+    internal const int MaxResponseBytes = 4 * 1024 * 1024;
+
+    internal static async Task<string> GetStringSafeHttpsAsync(
+        HttpClient http,
+        string url,
+        CancellationToken cancellationToken,
+        string? acceptHeader = null)
+    {
+        if (!Uri.TryCreate(url, UriKind.Absolute, out var current)
+            || !string.Equals(current.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase)
+            || !UpdateDownloader.IsPublicRedirectHost(current))
+        {
+            throw new InvalidOperationException("Запрос обновлений допускается только по внешнему HTTPS.");
+        }
+
+        var expectedHost = current.IdnHost;
+
+        for (int hop = 0; hop <= MaxRedirects; hop++)
+        {
+            using var request = new HttpRequestMessage(HttpMethod.Get, current);
+            if (!string.IsNullOrEmpty(acceptHeader))
+                request.Headers.TryAddWithoutValidation("Accept", acceptHeader);
+
+            using var response = await http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken)
+                .ConfigureAwait(false);
+
+            if (response.StatusCode is HttpStatusCode.MovedPermanently or HttpStatusCode.Found
+                    or HttpStatusCode.SeeOther or HttpStatusCode.TemporaryRedirect or HttpStatusCode.PermanentRedirect
+                && response.Headers.Location is { } location)
+            {
+                if (hop == MaxRedirects)
+                    throw new HttpRequestException("Слишком много перенаправлений при проверке обновлений.");
+
+                var next = location.IsAbsoluteUri
+                    ? location
+                    : Uri.TryCreate(current, location, out var resolved) ? resolved : null;
+
+                // Метаданные релизов и страница тега не имеют права перенаправлять на сторонний домен.
+                if (next is null
+                    || !string.Equals(next.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase)
+                    || !UpdateDownloader.IsPublicRedirectHost(next)
+                    || !string.Equals(next.IdnHost, expectedHost, StringComparison.OrdinalIgnoreCase))
+                {
+                    throw new InvalidOperationException("Перенаправление проверки обновлений на небезопасный или сторонний адрес отклонено.");
+                }
+
+                current = next;
+                continue;
+            }
+
+            response.EnsureSuccessStatusCode();
+
+            if (response.RequestMessage?.RequestUri is { } finalUri
+                && (!string.Equals(finalUri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase)
+                    || !UpdateDownloader.IsPublicRedirectHost(finalUri)
+                    || !string.Equals(finalUri.IdnHost, expectedHost, StringComparison.OrdinalIgnoreCase)))
+            {
+                throw new InvalidOperationException("Перенаправление проверки обновлений на небезопасный или сторонний адрес отклонено.");
+            }
+
+            return await ReadLimitedStringAsync(response.Content, MaxResponseBytes, cancellationToken)
+                .ConfigureAwait(false);
+        }
+
+        throw new HttpRequestException("Слишком много перенаправлений при проверке обновлений.");
+    }
+
+    private static async Task<string> ReadLimitedStringAsync(
+        HttpContent content,
+        int maxBytes,
+        CancellationToken cancellationToken)
+    {
+        if (content.Headers.ContentLength is long contentLength && contentLength > maxBytes)
+            throw new InvalidDataException($"Ответ сервера обновлений ({contentLength} Б) превышает лимит {maxBytes} Б.");
+
+        await using var stream = await content.ReadAsStreamAsync(cancellationToken).ConfigureAwait(false);
+        using var bufferStream = new MemoryStream();
+        var chunk = new byte[16384];
+        int total = 0;
+
+        while (true)
+        {
+            int read = await stream.ReadAsync(chunk, cancellationToken).ConfigureAwait(false);
+            if (read <= 0)
+                break;
+
+            total += read;
+            if (total > maxBytes)
+                throw new InvalidDataException($"Ответ сервера обновлений превышает лимит {maxBytes} Б.");
+
+            bufferStream.Write(chunk, 0, read);
+        }
+
+        bufferStream.Position = 0;
+        var encoding = ResolveEncoding(content.Headers.ContentType?.CharSet);
+        using var reader = new StreamReader(bufferStream, encoding, detectEncodingFromByteOrderMarks: true);
+        return await reader.ReadToEndAsync(cancellationToken).ConfigureAwait(false);
+    }
+
+    private static System.Text.Encoding ResolveEncoding(string? charset)
+    {
+        if (!string.IsNullOrWhiteSpace(charset))
+        {
+            try
+            {
+                return System.Text.Encoding.GetEncoding(charset.Trim().Trim('"'));
+            }
+            catch (ArgumentException)
+            {
+            }
+        }
+
+        return System.Text.Encoding.UTF8;
     }
 
     /// <summary>
@@ -157,14 +274,18 @@ public static class UpdateCheck
             // 1. Основной путь — GitHub REST API: даёт полный чейнджлог, размер и digest.
             try
             {
-                var json = await http.GetStringAsync(
+                var json = await GetStringSafeHttpsAsync(
+                    http,
                     $"https://api.github.com/repos/{Repository}/releases/latest",
                     cancellationToken).ConfigureAwait(false);
 
                 using var document = JsonDocument.Parse(json);
 
-                if (Read(document.RootElement, source: "GitHub") is { ArchiveUrl.Length: > 0 } release)
+                if (!IsDraftOrPrerelease(document.RootElement)
+                    && Read(document.RootElement, source: "GitHub") is { ArchiveUrl.Length: > 0 } release)
+                {
                     return release;
+                }
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
             {
@@ -223,14 +344,8 @@ public static class UpdateCheck
         }
     }
 
-    private static async Task<string> GetJsonAsync(HttpClient http, string url, CancellationToken cancellationToken)
-    {
-        using var request = new HttpRequestMessage(HttpMethod.Get, url);
-        request.Headers.TryAddWithoutValidation("Accept", "application/json");
-        using var response = await http.SendAsync(request, cancellationToken).ConfigureAwait(false);
-        response.EnsureSuccessStatusCode();
-        return await response.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
-    }
+    private static Task<string> GetJsonAsync(HttpClient http, string url, CancellationToken cancellationToken) =>
+        GetStringSafeHttpsAsync(http, url, cancellationToken, acceptHeader: "application/json");
 
     private static async Task<ReleaseInfo?> TryFetchLatestViaRedirectAsync(
         HttpClient http,
@@ -242,16 +357,30 @@ public static class UpdateCheck
     {
         try
         {
+            var latestUri = new Uri($"https://{host}/{repo}/releases/latest");
             using var response = await noRedirect.GetAsync(
-                $"https://{host}/{repo}/releases/latest",
+                latestUri,
                 HttpCompletionOption.ResponseHeadersRead,
                 cancellationToken).ConfigureAwait(false);
 
-            var location = response.Headers.Location?.ToString();
-            if (string.IsNullOrWhiteSpace(location))
+            var location = response.Headers.Location;
+            if (location is null)
                 return null;
 
-            var match = TagFromUrl.Match(location);
+            var resolved = location.IsAbsoluteUri
+                ? location
+                : Uri.TryCreate(latestUri, location, out var combined) ? combined : null;
+
+            // Редирект обязан оставаться на том же HTTPS-хосте и в том же репозитории.
+            if (resolved is null
+                || !string.Equals(resolved.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase)
+                || !string.Equals(resolved.Host, host, StringComparison.OrdinalIgnoreCase)
+                || !resolved.AbsolutePath.StartsWith($"/{repo}/releases/tag/", StringComparison.OrdinalIgnoreCase))
+            {
+                return null;
+            }
+
+            var match = TagFromUrl.Match(resolved.AbsolutePath);
             if (!match.Success)
                 return null;
 
@@ -268,7 +397,7 @@ public static class UpdateCheck
             string? sha256 = null;
             try
             {
-                var html = await http.GetStringAsync(htmlUrl, cancellationToken).ConfigureAwait(false);
+                var html = await GetStringSafeHttpsAsync(http, htmlUrl, cancellationToken).ConfigureAwait(false);
                 sha256 = ExtractSha256FromText(html, archiveName);
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
@@ -387,7 +516,8 @@ public static class UpdateCheck
             // 1. Основной путь — GitHub REST API.
             try
             {
-                var json = await http.GetStringAsync(
+                var json = await GetStringSafeHttpsAsync(
+                    http,
                     $"https://api.github.com/repos/{Repository}/releases?per_page=30",
                     cancellationToken).ConfigureAwait(false);
 
@@ -674,7 +804,12 @@ public static class UpdateCheck
             digits--;
 
         var label = suffix[..digits].TrimEnd('.', '-').ToLowerInvariant();
-        int step = digits < suffix.Length && int.TryParse(suffix[digits..], out var n) ? n : 0;
+        int step = 0;
+        if (digits < suffix.Length)
+        {
+            if (!int.TryParse(suffix[digits..], System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out step))
+                return null;
+        }
 
         return (parsed, label, step);
     }
@@ -702,10 +837,10 @@ public static class UpdateCheck
     private static string Normalise(string value)
     {
         var trimmed = value.Trim().TrimStart('v', 'V');
-        var parts = trimmed.Split('.', StringSplitOptions.RemoveEmptyEntries);
+        var parts = trimmed.Split('.');
 
-        if (parts.Length == 0)
-            return trimmed;
+        if (parts.Length is 0 or > 4 || parts.Any(p => p.Length == 0))
+            return string.Empty;
 
         // В .NET Version(1, 8) имеет Build=-1, Revision=-1 и считается МЕНЬШЕ Version(1, 8, 0).
         // Добиваем нулями до 4 компонент, чтобы «1.8» и «1.8.0» сравнивались как равные.

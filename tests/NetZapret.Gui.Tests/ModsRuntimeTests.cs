@@ -1302,7 +1302,7 @@ public sealed class ModsRuntimeTests
         try
         {
             var root = FindRepoRoot();
-            var archivePath = Path.Combine(root, "docs", "mods", "mcp-1.3.2.nzmod");
+            var archivePath = Path.Combine(root, "docs", "mods", "mcp-1.3.3.nzmod");
             Assert.True(File.Exists(archivePath), $"Не найден архив мода: {archivePath}");
 
             var modsDir = Path.Combine(temp, "mods");

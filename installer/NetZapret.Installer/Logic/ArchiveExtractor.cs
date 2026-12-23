@@ -84,6 +84,10 @@ namespace NetZapret.Installer.Logic
 
             using var archive = ZipFile.OpenRead(zipPath);
 
+            // Защита от архива с сотнями тысяч пустых записей-каталогов.
+            if (archive.Entries.Count > MaxEntries * 2)
+                throw new InvalidDataException($"Слишком много записей в архиве ({archive.Entries.Count}).");
+
             // Определяем корень внутри архива: NetZapret.exe либо в корне, либо внутри одной общей папки.
             string? stripPrefix = FindRootPrefix(archive);
             if (stripPrefix == null)
@@ -126,6 +130,8 @@ namespace NetZapret.Installer.Logic
                 throw new InvalidDataException($"Слишком много файлов в архиве ({fileEntries.Count}).");
 
             Directory.CreateDirectory(fullTarget);
+            if (IsReparsePoint(fullTarget))
+                throw new InvalidDataException("Целевая папка установки является символической ссылкой.");
 
             int done = 0;
             int total = fileEntries.Count;
@@ -164,6 +170,11 @@ namespace NetZapret.Installer.Logic
                 var parentDir = Path.GetDirectoryName(destPath);
                 if (!string.IsNullOrEmpty(parentDir))
                     Directory.CreateDirectory(parentDir!);
+
+                if (HasReparsePointBetween(fullTarget, destPath))
+                    throw new InvalidDataException($"Обнаружена символическая ссылка на пути распаковки: {osRelPath}");
+
+                ClearReadOnly(destPath);
 
                 bool wroteIncomplete = false;
                 try
@@ -204,6 +215,7 @@ namespace NetZapret.Installer.Logic
                 }
                 catch (UnauthorizedAccessException ex)
                 {
+                    TryDeletePartial(destPath, wroteIncomplete);
                     throw new UnauthorizedAccessException(
                         $"Нет прав на запись «{osRelPath}». Выберите другую папку (например, %LOCALAPPDATA%\\NetZapret) или закройте запущенный NetZapret.",
                         ex);
@@ -265,6 +277,10 @@ namespace NetZapret.Installer.Logic
                 int slash = norm.IndexOf('/');
                 if (slash > 0)
                 {
+                    var folder = norm.Substring(0, slash);
+                    if (folder == "." || folder == ".." || !IsSafeArchiveEntryPath(folder))
+                        continue;
+
                     var rest = norm.Substring(slash + 1);
                     if (string.Equals(rest, ExecutableName, StringComparison.OrdinalIgnoreCase))
                         return norm.Substring(0, slash + 1);
@@ -317,12 +333,67 @@ namespace NetZapret.Installer.Logic
                 }
 
                 var dot = segment.IndexOf('.');
-                var stem = dot >= 0 ? segment.Substring(0, dot) : segment;
+                var stem = (dot >= 0 ? segment.Substring(0, dot) : segment).TrimEnd(' ');
                 if (ReservedDeviceNames.Contains(stem))
                     return false;
             }
 
             return true;
+        }
+
+        private static bool IsReparsePoint(string path)
+        {
+            try
+            {
+                if (!File.Exists(path) && !Directory.Exists(path))
+                    return false;
+
+                return (File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0;
+            }
+            catch
+            {
+                return true;
+            }
+        }
+
+        private static bool HasReparsePointBetween(string rootFolder, string targetPath)
+        {
+            var rootClean = Path.GetFullPath(rootFolder)
+                .TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+            var current = Path.GetFullPath(targetPath);
+
+            while (!string.IsNullOrEmpty(current))
+            {
+                if (IsReparsePoint(current))
+                    return true;
+
+                if (string.Equals(current, rootClean, StringComparison.OrdinalIgnoreCase))
+                    break;
+
+                var parent = Path.GetDirectoryName(current);
+                if (string.IsNullOrEmpty(parent) || string.Equals(parent, current, StringComparison.OrdinalIgnoreCase))
+                    break;
+
+                current = parent!;
+            }
+
+            return false;
+        }
+
+        private static void ClearReadOnly(string path)
+        {
+            try
+            {
+                if (!File.Exists(path))
+                    return;
+
+                var attrs = File.GetAttributes(path);
+                if ((attrs & FileAttributes.ReadOnly) != 0)
+                    File.SetAttributes(path, attrs & ~FileAttributes.ReadOnly);
+            }
+            catch
+            {
+            }
         }
 
         private static void TryDeletePartial(string path, bool wroteIncomplete)

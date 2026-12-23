@@ -22,10 +22,10 @@ public static class UpdateNotice
     /// <summary>Новее установленной; <c>null</c> — не искали или ставить нечего.</summary>
     public static ReleaseInfo? Available
     {
-        get => _available;
+        get => Volatile.Read(ref _available);
         private set
         {
-            _available = value;
+            Volatile.Write(ref _available, value);
             Changed?.Invoke();
         }
     }
@@ -131,6 +131,8 @@ public static class UpdateNotice
         !string.IsNullOrWhiteSpace(release.PageUrl)
         && Uri.TryCreate(release.PageUrl, UriKind.Absolute, out var uri)
         && string.Equals(uri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase)
+        && (string.Equals(uri.Host, "github.com", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(uri.Host, UpdateCheck.MirrorHost, StringComparison.OrdinalIgnoreCase))
             ? release.PageUrl
-            : $"https://github.com/{UpdateCheck.Repository}/releases/tag/{release.Tag}";
+            : $"https://github.com/{UpdateCheck.Repository}/releases/tag/{Uri.EscapeDataString(release.Tag)}";
 }

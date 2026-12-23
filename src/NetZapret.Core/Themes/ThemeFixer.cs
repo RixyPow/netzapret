@@ -41,7 +41,7 @@ public static class ThemeFixer
         foreach (var (fg, bgs, required) in Rules)
         {
             var backgrounds = bgs.Select(b => fixedColors[b].Over(backdrop)).ToList();
-            var color = fixedColors[fg];
+            var color = fixedColors[fg].Over(backdrop);
 
             if (Worst(color, backgrounds) >= required)
                 continue;
@@ -70,7 +70,7 @@ public static class ThemeFixer
         {
             foreach (var bg in bgs)
             {
-                double ratio = ThemeContrast.Ratio(colors[fg].Luminance, colors[bg].Over(backdrop).Luminance);
+                double ratio = ThemeContrast.Ratio(colors[fg].Over(backdrop).Luminance, colors[bg].Over(backdrop).Luminance);
 
                 if (ratio < required && !result.ContainsKey(fg))
                     result[fg] = $"не читается на «{bg}»: {ratio:0.00} из {required:0.#}";

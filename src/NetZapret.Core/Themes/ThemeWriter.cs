@@ -3,6 +3,7 @@ using System.Text;
 using System.Text.Encodings.Web;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using NetZapret.Core.Mods;
 
 namespace NetZapret.Core.Themes;
 
@@ -88,11 +89,20 @@ public static class ThemeWriter
     private static bool IsShipped(string id) =>
         ThemeLoader.Shipped.Contains(id, StringComparer.OrdinalIgnoreCase);
 
-    private static bool IsSafeFolderId(string? id) =>
-        !string.IsNullOrWhiteSpace(id)
-        && id.IndexOfAny(['\\', '/', ':']) < 0
-        && id.Trim('.').Length > 0
-        && !ReservedNames.Contains(id.Trim().TrimEnd('.'));
+    private static bool IsSafeFolderId(string? id)
+    {
+        if (string.IsNullOrWhiteSpace(id)
+            || id.IndexOfAny(['\\', '/', ':']) >= 0
+            || id.Trim('.').Length == 0
+            || id[^1] is ' ' or '.')
+        {
+            return false;
+        }
+
+        var dot = id.IndexOf('.');
+        var stem = (dot >= 0 ? id[..dot] : id).TrimEnd(' ');
+        return !ReservedNames.Contains(stem);
+    }
 
     /// <summary>
     /// Записывает тему; <paramref name="id"/> — папка правимой темы, <c>null</c> — новая.
@@ -145,11 +155,16 @@ public static class ThemeWriter
             // её саму в себя незачем, а File.Copy на тот же путь упал бы.
             if (!string.Equals(Path.GetFullPath(source), Path.GetFullPath(copy), StringComparison.OrdinalIgnoreCase))
             {
-                // Прежняя картинка другого формата осталась бы лежать мёртвым грузом.
-                foreach (var old in Directory.GetFiles(folder, "background.*"))
-                    File.Delete(old);
-
+                // Сначала копируем новый файл, и только после успеха убираем старые background.*:
+                // при сбое копирования прежний фон не пропадёт.
                 File.Copy(source, copy, overwrite: true);
+
+                var copyFull = Path.GetFullPath(copy);
+                foreach (var old in Directory.GetFiles(folder, "background.*"))
+                {
+                    if (!string.Equals(Path.GetFullPath(old), copyFull, StringComparison.OrdinalIgnoreCase))
+                        File.Delete(old);
+                }
             }
 
             var background = new JsonObject
@@ -185,8 +200,14 @@ public static class ThemeWriter
 
     internal static void Export(string id, string zipPath, string? root, bool includeMods, string? modsDirectory, string? modsStatePath)
     {
+        if (!IsSafeFolderId(id))
+            throw new ArgumentException($"«{id}» — не имя папки темы", nameof(id));
+
         var folder = ThemeLoader.FindFolder(id, root, includeMods, modsDirectory, modsStatePath)
             ?? Path.Combine(root ?? ThemeLoader.DefaultRoot, id);
+
+        if (ModDiscovery.IsReparsePoint(folder))
+            throw new InvalidOperationException("Папка темы является символической ссылкой — экспорт запрещён.");
 
         if (File.Exists(zipPath))
             File.Delete(zipPath);
@@ -230,7 +251,8 @@ public static class ThemeWriter
                 using var document = JsonDocument.Parse(File.ReadAllText(themeJsonPath),
                     new JsonDocumentOptions { CommentHandling = JsonCommentHandling.Skip, AllowTrailingCommas = true });
 
-                if (document.RootElement.TryGetProperty("name", out var n)
+                if (document.RootElement.ValueKind == JsonValueKind.Object
+                    && document.RootElement.TryGetProperty("name", out var n)
                     && n.ValueKind == JsonValueKind.String
                     && n.GetString() is { Length: > 0 } title)
                 {
@@ -278,7 +300,10 @@ public static class ThemeWriter
 
         foreach (var entry in zip.Entries)
         {
-            var rel = entry.FullName.Replace('\\', '/').TrimStart('/');
+            if (entry.FullName.StartsWith('/') || entry.FullName.StartsWith('\\'))
+                throw new InvalidDataException("Архив темы содержит недопустимый путь.");
+
+            var rel = entry.FullName.Replace('\\', '/');
 
             if (rel.Length == 0)
                 continue;
@@ -343,7 +368,7 @@ public static class ThemeWriter
             }
 
             int dot = segment.IndexOf('.');
-            var stem = dot >= 0 ? segment[..dot] : segment;
+            var stem = (dot >= 0 ? segment[..dot] : segment).TrimEnd(' ');
             if (ReservedNames.Contains(stem))
                 return false;
         }
@@ -396,11 +421,16 @@ public static class ThemeWriter
         var cleaned = new string(name.Trim().Select(c => bad.Contains(c) || char.IsWhiteSpace(c) ? '-' : char.ToLowerInvariant(c)).ToArray());
 
         cleaned = cleaned.Trim('-', '.');
+        if (cleaned.Length > 40)
+            cleaned = cleaned[..40].TrimEnd('-', '.');
 
-        if (cleaned.Length == 0 || ReservedNames.Contains(cleaned))
+        int dot = cleaned.IndexOf('.');
+        var stem = (dot >= 0 ? cleaned[..dot] : cleaned).TrimEnd(' ');
+
+        if (cleaned.Length == 0 || ReservedNames.Contains(stem))
             return "theme";
 
-        return cleaned.Length > 40 ? cleaned[..40] : cleaned;
+        return cleaned;
     }
 
     /// <summary>
@@ -426,6 +456,13 @@ public static class ThemeWriter
 
         if (!Directory.Exists(folder))
             return;
+
+        // Если папка темы оказалась символической ссылкой / NTFS junction, снимаем только саму ссылку.
+        if (ModDiscovery.IsReparsePoint(folder))
+        {
+            Directory.Delete(folder, recursive: false);
+            return;
+        }
 
         if (recycle)
         {

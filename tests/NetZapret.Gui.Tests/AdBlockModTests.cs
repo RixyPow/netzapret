@@ -297,7 +297,7 @@ public sealed class AdBlockModTests
         try
         {
             var root = FindRepoRoot();
-            var archivePath = Path.Combine(root, "docs", "mods", "adblock-1.1.0.nzmod");
+            var archivePath = Path.Combine(root, "docs", "mods", "adblock-1.1.1.nzmod");
             Assert.True(File.Exists(archivePath), $"Не найден архив мода: {archivePath}");
 
             var modsDir = Path.Combine(temp, "mods");
@@ -416,7 +416,7 @@ public sealed class AdBlockModTests
     {
         var root = FindRepoRoot();
         var catalogPath = Path.Combine(root, "mods", "catalog.json");
-        var archivePath = Path.Combine(root, "docs", "mods", "adblock-1.1.0.nzmod");
+        var archivePath = Path.Combine(root, "docs", "mods", "adblock-1.1.1.nzmod");
 
         Assert.True(File.Exists(catalogPath));
         Assert.True(File.Exists(archivePath));
@@ -424,7 +424,7 @@ public sealed class AdBlockModTests
         var mods = ModsCatalog.Parse(File.ReadAllText(catalogPath, Encoding.UTF8));
         var adblock = Assert.Single(mods, m => m.Id == "adblock");
 
-        Assert.Equal("1.1.0", adblock.Version);
+        Assert.Equal("1.1.1", adblock.Version);
         Assert.Equal(ModTrust.Official, adblock.Trust);
         Assert.Equal(ModManifest.CurrentApiVersion, adblock.ApiVersion);
         Assert.Equal("\uEA18", adblock.Icon);
@@ -588,7 +588,7 @@ public sealed class AdBlockModTests
         try
         {
             var root = FindRepoRoot();
-            var archivePath = Path.Combine(root, "docs", "mods", "adblock-1.1.0.nzmod");
+            var archivePath = Path.Combine(root, "docs", "mods", "adblock-1.1.1.nzmod");
             Assert.True(File.Exists(archivePath), $"Не найден архив мода: {archivePath}");
 
             var modsDir = Path.Combine(temp, "mods");
@@ -812,6 +812,69 @@ public sealed class AdBlockModTests
         {
             TryDelete(temp);
         }
+    }
+
+    [Fact]
+    public async Task Parser_SkipsPortSpecificAdGuardRule_And_FetchSourcesTimesOutStalledStream()
+    {
+        // Портовые правила ||site.example:8080^ не должны превращаться в полный DNS-бан домена.
+        var parsed = AdBlockListParser.ParseFilterText("||site.example:8080^\n||ads.example^\n");
+        Assert.DoesNotContain("site.example", parsed.Blocked);
+        Assert.Contains("ads.example", parsed.Blocked);
+
+        var temp = CreateTempDir();
+        var prevStall = AdBlockCompiler.ReadStallTimeout;
+        try
+        {
+            AdBlockCompiler.ReadStallTimeout = TimeSpan.FromMilliseconds(200);
+            var settings = new AdBlockSettings
+            {
+                Enabled = true,
+                Sources =
+                [
+                    new AdBlockSource { Id = "stall", Name = "Stall", Url = "https://lists.example.test/stall.txt", Enabled = true },
+                ],
+            };
+
+            using var http = new HttpClient(new StubHttpHandler(_ => new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StreamContent(new HangingBodyStream()),
+            }));
+
+            var compiler = new AdBlockCompiler();
+            var sw = Stopwatch.StartNew();
+            var (updated, succeeded, failed, _, _) = await compiler.FetchSourcesAsync(temp, settings, http);
+            sw.Stop();
+
+            Assert.Equal(0, succeeded);
+            Assert.Equal(1, failed);
+            Assert.NotNull(updated.Sources[0].LastError);
+            Assert.True(sw.Elapsed < TimeSpan.FromSeconds(5), $"Зависший поток ждал слишком долго: {sw.Elapsed}");
+        }
+        finally
+        {
+            AdBlockCompiler.ReadStallTimeout = prevStall;
+            TryDelete(temp);
+        }
+    }
+
+    private sealed class HangingBodyStream : Stream
+    {
+        public override bool CanRead => true;
+        public override bool CanSeek => false;
+        public override bool CanWrite => false;
+        public override long Length => throw new NotSupportedException();
+        public override long Position { get => throw new NotSupportedException(); set => throw new NotSupportedException(); }
+        public override void Flush() { }
+        public override int Read(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+        public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
+        {
+            await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken);
+            return 0;
+        }
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+        public override void SetLength(long value) => throw new NotSupportedException();
+        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
     }
 
     private sealed class StubHttpHandler(Func<HttpRequestMessage, HttpResponseMessage> respond) : HttpMessageHandler

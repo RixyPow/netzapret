@@ -462,7 +462,7 @@ internal static class UpdateDownloader
 
             throw new InvalidOperationException("Нет адреса для скачивания архива обновления.");
         }
-        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        catch
         {
             session.ResetFile();
             TryDeleteQuietly(destination);
@@ -473,30 +473,33 @@ internal static class UpdateDownloader
     private static List<string> BuildDownloadUrls(ReleaseInfo release)
     {
         var list = new List<string>();
-        if (!string.IsNullOrWhiteSpace(release.ArchiveUrl))
-            list.Add(release.ArchiveUrl.Trim());
+
+        static void TryAdd(List<string> target, string? raw)
+        {
+            if (string.IsNullOrWhiteSpace(raw))
+                return;
+
+            var trimmed = raw.Trim();
+            if (!Uri.TryCreate(trimmed, UriKind.Absolute, out var uri))
+                return;
+
+            // Разрешаем HTTPS (и loopback HTTP только для модульных тестов).
+            if (!string.Equals(uri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase)
+                && !(string.Equals(uri.Scheme, Uri.UriSchemeHttp, StringComparison.OrdinalIgnoreCase) && uri.IsLoopback))
+            {
+                return;
+            }
+
+            if (!target.Contains(trimmed, StringComparer.OrdinalIgnoreCase))
+                target.Add(trimmed);
+        }
+
+        TryAdd(list, release.ArchiveUrl);
 
         if (release.FallbackArchiveUrls is not null)
         {
             foreach (var raw in release.FallbackArchiveUrls)
-            {
-                if (string.IsNullOrWhiteSpace(raw))
-                    continue;
-
-                var trimmed = raw.Trim();
-                if (!Uri.TryCreate(trimmed, UriKind.Absolute, out var uri))
-                    continue;
-
-                // Разрешаем HTTPS (и loopback HTTP только для модульных тестов).
-                if (!string.Equals(uri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase)
-                    && !(string.Equals(uri.Scheme, Uri.UriSchemeHttp, StringComparison.OrdinalIgnoreCase) && uri.IsLoopback))
-                {
-                    continue;
-                }
-
-                if (!list.Contains(trimmed, StringComparer.OrdinalIgnoreCase))
-                    list.Add(trimmed);
-            }
+                TryAdd(list, raw);
         }
 
         return list;
@@ -889,6 +892,13 @@ internal static class UpdateDownloader
                         int delayMs = Math.Min(1500, 250 * chunk.Attempts);
                         await Task.Delay(delayMs, workersToken).ConfigureAwait(false);
                     }
+                    catch
+                    {
+                        // Неповторяемая ошибка (например, отклонённый редирект или превышение лимита):
+                        // сразу останавливаем остальных воркеров.
+                        workersCts.Cancel();
+                        throw;
+                    }
                 }
             }
         }
@@ -951,8 +961,11 @@ internal static class UpdateDownloader
             response.EnsureSuccessStatusCode();
 
         var range = response.Content.Headers.ContentRange;
-        if (range is { HasRange: true } && range.From != chunk.Current)
-            throw new IOException($"Сервер вернул фрагмент со смещения {range.From} вместо {chunk.Current}.");
+        if (range is not { HasRange: true } || range.From != chunk.Current)
+            throw new IOException($"Сервер вернул фрагмент со смещения {range?.From} вместо {chunk.Current}.");
+
+        if (range.HasLength && range.Length != plan.TotalSize)
+            throw new IOException($"Размер файла на сервере изменился во время загрузки ({range.Length} вместо {plan.TotalSize}).");
 
         await using var stream = await response.Content.ReadAsStreamAsync(workersToken).ConfigureAwait(false);
 
@@ -1045,11 +1058,16 @@ internal static class UpdateDownloader
                 if (response.StatusCode == HttpStatusCode.PartialContent)
                 {
                     var cr = response.Content.Headers.ContentRange;
-                    if (from is not null && (cr is not { HasRange: true } || cr.From != written))
+                    if (cr is not { HasRange: true } || cr.From != written)
                         throw new IOException($"Сервер вернул фрагмент со смещения {cr?.From} вместо {written}.");
 
                     if (cr is { HasLength: true })
+                    {
+                        if (total > 0 && cr.Length!.Value != total)
+                            throw new IOException($"Размер файла на сервере изменился во время загрузки ({cr.Length} вместо {total}).");
+
                         total = cr.Length!.Value;
+                    }
                 }
                 else if (response.StatusCode == HttpStatusCode.OK
                     && response.Content.Headers.ContentLength is { } cl)
@@ -1157,14 +1175,15 @@ internal static class UpdateDownloader
         Func<HttpRequestMessage> buildRequest,
         CancellationToken outerToken)
     {
-        using var initial = buildRequest();
-        var initialUri = initial.RequestUri ?? throw new InvalidOperationException("Запрос обновления без адреса.");
-        var range = initial.Headers.Range;
+        HttpRequestMessage? firstRequest = buildRequest();
+        var initialUri = firstRequest.RequestUri ?? throw new InvalidOperationException("Запрос обновления без адреса.");
+        var range = firstRequest.Headers.Range;
         var currentUri = initialUri;
 
         for (int hop = 0; hop <= MaxRedirects; hop++)
         {
-            using var request = hop == 0 ? initial : CreateGetRequest(currentUri, rangeFrom: null, rangeTo: null);
+            using var request = hop == 0 ? firstRequest! : CreateGetRequest(currentUri, rangeFrom: null, rangeTo: null);
+            firstRequest = null;
             if (hop > 0 && range is not null)
                 request.Headers.Range = range;
 
@@ -1206,6 +1225,7 @@ internal static class UpdateDownloader
 
                 EnsureNoHttpsDowngrade(initialUri, next);
                 EnsureNoHttpsDowngrade(currentUri, next);
+                EnsureSafeRedirectHost(initialUri, next);
                 currentUri = next;
                 continue;
             }
@@ -1215,6 +1235,62 @@ internal static class UpdateDownloader
         }
 
         throw new HttpRequestException("Слишком много перенаправлений при загрузке обновления.");
+    }
+
+    /// <summary>Запрещает внешнему адресу обновления перенаправлять запрос на localhost или частные IP (SSRF).</summary>
+    internal static void EnsureSafeRedirectHost(Uri initialUri, Uri nextUri)
+    {
+        if (initialUri.IsLoopback)
+            return;
+
+        if (!IsPublicRedirectHost(nextUri))
+            throw new InvalidOperationException("Перенаправление загрузки обновления на локальный или частный адрес отклонено.");
+    }
+
+    internal static bool IsPublicRedirectHost(Uri uri)
+    {
+        var host = uri.IdnHost;
+        if (string.IsNullOrWhiteSpace(host))
+            return false;
+
+        if (string.Equals(host, "localhost", StringComparison.OrdinalIgnoreCase)
+            || host.EndsWith(".localhost", StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+
+        if (IPAddress.TryParse(host, out var ip))
+            return !IsLocalOrPrivateAddress(ip);
+
+        return true;
+    }
+
+    internal static bool IsLocalOrPrivateAddress(IPAddress ip)
+    {
+        if (ip.IsIPv4MappedToIPv6)
+            ip = ip.MapToIPv4();
+
+        if (IPAddress.IsLoopback(ip) || ip.Equals(IPAddress.Any) || ip.Equals(IPAddress.IPv6Any))
+            return true;
+
+        if (ip.AddressFamily == System.Net.Sockets.AddressFamily.InterNetwork)
+        {
+            var b = ip.GetAddressBytes();
+            return b[0] is 0 or 10 or 127
+                || (b[0] == 100 && (b[1] & 0xC0) == 64)
+                || (b[0] == 169 && b[1] == 254)
+                || (b[0] == 172 && b[1] is >= 16 and <= 31)
+                || (b[0] == 192 && b[1] == 168)
+                || b[0] >= 224;
+        }
+
+        if (ip.AddressFamily == System.Net.Sockets.AddressFamily.InterNetworkV6)
+        {
+            var b = ip.GetAddressBytes();
+            return ip.IsIPv6LinkLocal || ip.IsIPv6SiteLocal || ip.IsIPv6Multicast || (b[0] & 0xFE) == 0xFC;
+        }
+
+        return true;
     }
 
     /// <summary>Верхний предел размера скачиваемого архива обновления (защита от подменённого Content-Range / OOM).</summary>
