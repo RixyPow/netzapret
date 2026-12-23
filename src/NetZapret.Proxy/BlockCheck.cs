@@ -896,6 +896,20 @@ public static class BlockCheck
     /// </remarks>
     private const int EnoughBytes = 256 * 1024;
 
+    /// <summary>
+    /// Минимальный объём данных в одном TCP-соединении, выше которого заморозка ТСПУ
+    /// уже успела бы сработать (12–28 КБ с запасом на заголовки и TLS).
+    /// </summary>
+    /// <remarks>
+    /// Замер 23.12 на <c>reporank.net</c> (<c>104.21.16.1</c> / <c>104.21.32.1</c>):
+    /// сжатый <c>/en/</c> весит 23 625 Б, CSS — 19 640 Б, JS — 17 614 Б, поэтому
+    /// в отдельных сокетах все три проходили ниже порога, а в одном keep-alive
+    /// соединении (как в Chrome по HTTP/2) поток замирал ровно на ~24 КБ.
+    /// Порог 36 КБ совпадает с пробой Discord CDN (<c>DiscordNodes</c>) и перекрывает
+    /// и раннюю (12–20 КБ), и позднюю (20–28 КБ) заморозку.
+    /// </remarks>
+    internal const int FreezeProbeFloor = 36 * 1024;
+
     /// <summary>Нейтральное чужое имя — для пробы «режут имя или адрес».</summary>
     /// <remarks>
     /// Ни у кого не заблокировано и в белые списки облаков не входит: у 7tv
@@ -2678,6 +2692,26 @@ public static class BlockCheck
             ? new System.Security.Cryptography.X509Certificates.X509Certificate2(raw)
             : null;
 
+        bool allowRepeat = through is null && !real.Any(ip => TunnelHealth.IsFakeIp(ip));
+        var streamResult = await ProbeStreamAsync(
+            ssl, host, talked, DefaultProbePath(host),
+            allowSameHostRedirect: true,
+            allowRepeatOnKeepAlive: allowRepeat,
+            cancellationToken).ConfigureAwait(false);
+
+        var data = streamResult.Data;
+
+        // Сервер отдал same-host переадресацию (например / → /en/), но закрыл keep-alive
+        // соединение до второго запроса: идём за целевым путём одним новым сокетом к тому же адресу.
+        if (streamResult.FallbackRedirectPath is { } fallbackPath)
+        {
+            var followed = await FetchPathOnFreshSocketAsync(
+                host, talked, fallbackPath, through, allowRepeat, cancellationToken).ConfigureAwait(false);
+
+            if (followed is not null)
+                data = followed with { OffersHttp3 = data.OffersHttp3 || followed.OffersHttp3 };
+        }
+
         return new Walk
         {
             Answered = answered,
@@ -2685,8 +2719,72 @@ public static class BlockCheck
             Tls = new ProbeOutcome { Ok = true, Elapsed = handshake.Elapsed },
             Version = Name(ssl.SslProtocol),
             Spoof = DnsSpoof.Judge(host, real, shown),
-            Data = await ReadBodyAsync(ssl, host, talked, cancellationToken, DefaultProbePath(host)),
+            Data = data,
         };
+    }
+
+    [System.Diagnostics.CodeAnalysis.SuppressMessage(
+        "Security",
+        "CA5359:Do not disable certificate validation",
+        Justification = "Измеряется доходимость, а не доверие — как в WalkAsync.")]
+    private static async Task<ProbeOutcome?> FetchPathOnFreshSocketAsync(
+        string host,
+        IReadOnlyList<IPAddress> talked,
+        string path,
+        int? through,
+        bool allowRepeat,
+        CancellationToken cancellationToken)
+    {
+        TcpClient? client;
+
+        if (through is { } inbound)
+        {
+            try
+            {
+                client = await TunnelProbe.ConnectAsync(inbound, host, 443, Timeout, cancellationToken).ConfigureAwait(false);
+            }
+            catch (Exception)
+            {
+                return null;
+            }
+        }
+        else
+        {
+            (_, client, _) = await ConnectAnyAsync(host, 443, AddressFamily.InterNetwork, talked, cancellationToken).ConfigureAwait(false);
+        }
+
+        if (client is null)
+            return null;
+
+        using var live = client;
+        using var ssl = new SslStream(live.GetStream(), leaveInnerStreamOpen: false, (_, _, _, _) => true);
+
+        try
+        {
+            using var limit = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            limit.CancelAfter(Timeout);
+
+            await ssl.AuthenticateAsClientAsync(
+                new SslClientAuthenticationOptions
+                {
+                    TargetHost = host,
+                    EnabledSslProtocols = SslProtocols.Tls12 | SslProtocols.Tls13,
+                    ApplicationProtocols = [SslApplicationProtocol.Http11],
+                },
+                limit.Token).ConfigureAwait(false);
+        }
+        catch (Exception)
+        {
+            return null;
+        }
+
+        var res = await ProbeStreamAsync(
+            ssl, host, talked, path,
+            allowSameHostRedirect: false,
+            allowRepeatOnKeepAlive: allowRepeat,
+            cancellationToken).ConfigureAwait(false);
+
+        return res.Data;
     }
 
     /// <summary>
@@ -2871,16 +2969,224 @@ public static class BlockCheck
     /// Что просить: «/» у страницы, путь скрипта или стиля у подресурса.
     /// Подресурсы ищутся только у страницы — у подресурса их нет.
     /// </param>
+    /// <summary>Результат чтения одного HTTP-ответа на потоке.</summary>
+    private readonly record struct BodyReadResult(
+        ProbeOutcome Outcome,
+        string? SameHostPath,
+        bool CanReuse,
+        bool TimedOut,
+        bool CleanEof);
+
+    /// <summary>Результат пробы страницы и сопутствующих запросов на одном keep-alive потоке.</summary>
+    internal readonly record struct StreamProbeResult(
+        ProbeOutcome Data,
+        string? FallbackRedirectPath);
+
+    /// <summary>
+    /// Проводит пробу по уже установленному потоку: главная страница, переадресация на том же
+    /// хосте (например <c>/</c> → <c>/en/</c>) и докачка подресурсов (либо один повторный запрос
+    /// при ответе 12–36 КБ без подресурсов) в том же keep-alive соединении, как делает браузер.
+    /// </summary>
+    internal static async Task<StreamProbeResult> ProbeStreamAsync(
+        Stream stream,
+        string host,
+        IReadOnlyList<IPAddress>? dialled,
+        string startPath,
+        bool allowSameHostRedirect,
+        bool allowRepeatOnKeepAlive,
+        CancellationToken cancellationToken,
+        TimeSpan? stallWindow = null)
+    {
+        var window = stallWindow ?? StallWindow;
+        var first = await ReadBodyCoreAsync(
+            stream, host, dialled, cancellationToken, startPath,
+            page: true, keepAlive: true, window).ConfigureAwait(false);
+
+        var data = first.Outcome;
+        int wireBytes = data.Received ?? 0;
+        bool canReuse = first.CanReuse;
+        string currentPath = startPath;
+        bool offersHttp3 = data.OffersHttp3;
+
+        // 1. Переадресация на том же хосте (/ → /en/): браузер идёт по Location в том же
+        // соединении; остановка на 1,5-килобайтном 301 скрывала заморозку целевой страницы (reporank.net, 23.12).
+        if (allowSameHostRedirect && data.Ok && !data.Refused && data.Moved is null
+            && first.SameHostPath is { } redirectPath)
+        {
+            if (!canReuse)
+                return new StreamProbeResult(data, redirectPath);
+
+            var next = await ReadBodyCoreAsync(
+                stream, host, dialled, cancellationToken, redirectPath,
+                page: true, keepAlive: true, window).ConfigureAwait(false);
+
+            // Сервер штатно закрыл keep-alive между запросами — допроверяем целевой путь на свежем сокете.
+            if (next.CleanEof || (!next.Outcome.Ok && !next.TimedOut && !next.Outcome.Started))
+                return new StreamProbeResult(data, redirectPath);
+
+            if (!next.Outcome.Ok)
+            {
+                int cumulative = wireBytes + (next.Outcome.Received ?? 0);
+                var stalled = next.Outcome with
+                {
+                    Ok = false,
+                    Started = true,
+                    Received = cumulative,
+                    Detail = $"переадресация {Shorten(redirectPath)}: {next.Outcome.Detail}",
+                    Assets = [],
+                    OffersHttp3 = offersHttp3 || next.Outcome.OffersHttp3,
+                };
+                return new StreamProbeResult(stalled, null);
+            }
+
+            wireBytes += next.Outcome.Received ?? 0;
+            currentPath = redirectPath;
+            canReuse = next.CanReuse;
+            offersHttp3 |= next.Outcome.OffersHttp3;
+            data = next.Outcome with { OffersHttp3 = offersHttp3 };
+        }
+
+        // 2. Суммарный объём в соединении ещё ниже порога заморозки (36 КБ): качаем подресурсы
+        // своей зоны прямо в том же keep-alive соединении, не сбрасывая счётчик байт ТСПУ.
+        if (canReuse && data.Ok && !data.Refused && !data.Forbidden && data.Moved is null
+            && data.StatusCode is 200 && wireBytes < FreezeProbeFloor && data.Assets.Count > 0)
+        {
+            var remaining = new List<string>(data.Assets);
+            int tried = 0;
+
+            foreach (var assetPath in data.Assets.Take(PageAssets.Tries))
+            {
+                if (!canReuse || wireBytes >= FreezeProbeFloor)
+                    break;
+
+                cancellationToken.ThrowIfCancellationRequested();
+                tried++;
+
+                var asset = await ReadBodyCoreAsync(
+                    stream, host, dialled, cancellationToken, assetPath,
+                    page: false, keepAlive: true, window).ConfigureAwait(false);
+
+                // Штатный разрыв keep-alive сервером на границе запроса — остаток подресурсов
+                // подхватит WeighAssetsAsync на новых сокетах.
+                if (asset.CleanEof || (!asset.Outcome.Ok && !asset.TimedOut && !asset.Outcome.Started))
+                {
+                    canReuse = false;
+                    break;
+                }
+
+                if (!asset.Outcome.Ok)
+                {
+                    int cumulative = wireBytes + (asset.Outcome.Received ?? 0);
+                    var stalled = asset.Outcome with
+                    {
+                        Ok = false,
+                        Started = true,
+                        Received = cumulative,
+                        Detail = $"страница {data.Received} Б прошла, {Shorten(assetPath)}: {asset.Outcome.Detail}",
+                        Assets = [],
+                        OffersHttp3 = offersHttp3,
+                    };
+                    return new StreamProbeResult(stalled, null);
+                }
+
+                remaining.Remove(assetPath);
+                wireBytes += asset.Outcome.Received ?? 0;
+                canReuse = asset.CanReuse;
+
+                if (wireBytes >= FreezeProbeFloor && !asset.Outcome.Refused && !asset.Outcome.Forbidden)
+                {
+                    data = data with
+                    {
+                        Received = wireBytes,
+                        Detail = data.BotWall
+                            ? $"проверка на робота {data.Received} Б; {Shorten(assetPath)} {asset.Outcome.Received} Б"
+                            : $"{data.Detail}; {Shorten(assetPath)} {asset.Outcome.Received} Б",
+                        Assets = [],
+                        BotWall = false,
+                    };
+                    remaining.Clear();
+                    break;
+                }
+            }
+
+            if (tried > 0 && remaining.Count != data.Assets.Count)
+                data = data with { Assets = remaining };
+        }
+
+        // 3. Страница 12–36 КБ без внешних подресурсов (или с крошечными) всё ещё ниже 36 КБ
+        // в открытом keep-alive соединении: один повторный GET того же пути перешагивает 24–28 КБ
+        // без лишнего рукопожатия. Штатное закрытие сокета сервером не считается поломкой.
+        if (allowRepeatOnKeepAlive && canReuse && data.Ok && !data.Refused && !data.Forbidden
+            && data.Moved is null && data.StatusCode is 200
+            && wireBytes >= Signatures.FreezeFrom && wireBytes < FreezeProbeFloor)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+
+            var repeat = await ReadBodyCoreAsync(
+                stream, host, dialled, cancellationToken, currentPath,
+                page: false, keepAlive: false, window).ConfigureAwait(false);
+
+            if (!repeat.CleanEof && !repeat.Outcome.Ok && (repeat.TimedOut || repeat.Outcome.Started))
+            {
+                int cumulative = wireBytes + (repeat.Outcome.Received ?? 0);
+                var stalled = repeat.Outcome with
+                {
+                    Ok = false,
+                    Started = true,
+                    Received = cumulative,
+                    Detail = $"повторный запрос в том же соединении после {wireBytes} Б: {repeat.Outcome.Detail}",
+                    Assets = [],
+                    OffersHttp3 = offersHttp3,
+                };
+                return new StreamProbeResult(stalled, null);
+            }
+
+            if (repeat.Outcome.Ok)
+            {
+                wireBytes += repeat.Outcome.Received ?? 0;
+                if (wireBytes >= FreezeProbeFloor)
+                {
+                    data = data with
+                    {
+                        Received = wireBytes,
+                        Assets = [],
+                        BotWall = false,
+                    };
+                }
+            }
+        }
+
+        if (data.Ok && wireBytes >= FreezeProbeFloor && data.Assets.Count > 0)
+            data = data with { Received = wireBytes, Assets = [] };
+
+        return new StreamProbeResult(data, null);
+    }
+
     private static async Task<ProbeOutcome> ReadBodyAsync(
-        SslStream ssl,
+        Stream stream,
         string host,
         IReadOnlyList<IPAddress>? dialled,
         CancellationToken cancellationToken,
         string path = "/")
     {
+        var result = await ReadBodyCoreAsync(
+            stream, host, dialled, cancellationToken, path,
+            page: path == "/", keepAlive: false, StallWindow).ConfigureAwait(false);
+        return result.Outcome;
+    }
+
+    private static async Task<BodyReadResult> ReadBodyCoreAsync(
+        Stream stream,
+        string host,
+        IReadOnlyList<IPAddress>? dialled,
+        CancellationToken cancellationToken,
+        string path,
+        bool page,
+        bool keepAlive,
+        TimeSpan stallWindow)
+    {
         var stopwatch = Stopwatch.StartNew();
         int total = 0;
-        bool page = path == "/";
 
         try
         {
@@ -2906,12 +3212,12 @@ public static class BlockCheck
             // сжатие не стоит нам ничего, а Content-Length описывает сжатое
             // тело, и сравнение «дошло ли обещанное» остаётся верным: обе
             // стороны сравнения в одних и тех же байтах.
-            var request = System.Text.Encoding.ASCII.GetBytes(BuildGetRequest(host, path, page));
+            var request = System.Text.Encoding.ASCII.GetBytes(BuildGetRequest(host, path, page, keepAlive));
 
             using (var writeLimit = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken))
             {
-                writeLimit.CancelAfter(StallWindow);
-                await ssl.WriteAsync(request, writeLimit.Token).ConfigureAwait(false);
+                writeLimit.CancelAfter(stallWindow);
+                await stream.WriteAsync(request, writeLimit.Token).ConfigureAwait(false);
             }
 
             var buffer = new byte[16 * 1024];
@@ -2921,9 +3227,13 @@ public static class BlockCheck
             bool regionRefusal = false;
             bool offersHttp3 = false;
             bool chunked = false;
+            bool serverClose = false;
             string? moved = null;
+            string? sameHostPath = null;
             string? contentEncoding = null;
             bool headersParsed = false;
+            bool framedComplete = false;
+            bool cleanEof = false;
 
             // Буфер накопления заголовков: сервер вправе разбить строку статуса
             // и заголовки на несколько TLS-записей.
@@ -2951,6 +3261,8 @@ public static class BlockCheck
                 header = HeaderLength(src, len);
                 challenged = IsBotChallenge(src, len);
                 offersHttp3 = OffersHttp3(HeaderValue(src, len, "alt-svc"));
+                serverClose = HeaderValue(src, len, "Connection")?
+                    .Contains("close", StringComparison.OrdinalIgnoreCase) == true;
 
                 // Отказ по стране бывает и переадресацией (в т. ч. относительной,
                 // вида Location: /app-unavailable-in-region): claude.ai по настоящему
@@ -2970,7 +3282,11 @@ public static class BlockCheck
                 contentEncoding = HeaderValue(src, len, "Content-Encoding");
 
                 if (status is >= 300 and < 400 && !regionRefusal)
+                {
                     moved = SameSiteRedirect(host, rawLocation);
+                    if (moved is null)
+                        sameHostPath = SameHostRedirectPath(host, path, rawLocation);
+                }
             }
 
             const int KeptCap = 64 * 1024;
@@ -2978,13 +3294,13 @@ public static class BlockCheck
             while (total < EnoughBytes)
             {
                 using var silence = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-                silence.CancelAfter(StallWindow);
+                silence.CancelAfter(stallWindow);
 
                 int read;
 
                 try
                 {
-                    read = await ssl.ReadAsync(buffer, silence.Token).ConfigureAwait(false);
+                    read = await stream.ReadAsync(buffer, silence.Token).ConfigureAwait(false);
                 }
                 catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
                 {
@@ -2992,25 +3308,34 @@ public static class BlockCheck
                     // Пара «пришло из обещанного» опознаёт класс с одного
                     // взгляда: обрыв на десятой доле — это убитый поток,
                     // а на девяти десятых — просто медленная страница.
-                    return new ProbeOutcome
-                    {
-                        Ok = false,
+                    return new BodyReadResult(
+                        new ProbeOutcome
+                        {
+                            Ok = false,
 
-                        // Тишина застала нас уже в разговоре — иначе читать
-                        // было бы нечего. Это обрыв, а не несостоявшийся замер.
-                        Started = total > 0,
-                        Elapsed = stopwatch.Elapsed,
-                        Detail = promised is { } expected
-                            ? $"поток замер на {total} из {expected} Б, тишина {StallWindow.TotalSeconds:0} с"
-                            : $"поток замер на {total} Б, тишина {StallWindow.TotalSeconds:0} с",
-                        Received = total,
-                    };
+                            // Тишина застала нас уже в разговоре — иначе читать
+                            // было бы нечего. Это обрыв, а не несостоявшийся замер.
+                            Started = total > 0,
+                            Elapsed = stopwatch.Elapsed,
+                            Detail = promised is { } expected
+                                ? $"поток замер на {total} из {expected} Б, тишина {stallWindow.TotalSeconds:0} с"
+                                : $"поток замер на {total} Б, тишина {stallWindow.TotalSeconds:0} с",
+                            Received = total,
+                            StatusCode = status,
+                        },
+                        SameHostPath: null,
+                        CanReuse: false,
+                        TimedOut: true,
+                        CleanEof: false);
                 }
 
                 // Конец ответа: сервер сказал всё, что хотел. Для короткой
                 // страницы это штатный и самый частый исход.
                 if (read == 0)
+                {
+                    cleanEof = total == 0;
                     break;
+                }
 
                 if (!headersParsed)
                 {
@@ -3048,7 +3373,10 @@ public static class BlockCheck
                 // сервером к этому отношения не имеет и зависит от его
                 // настроек, а не от нашей связи.
                 if (promised is { } body && header > 0 && total - header >= body)
+                {
+                    framedComplete = total - header == body;
                     break;
+                }
 
                 // Ответ кусками закончен последним, пустым куском — длины у него
                 // нет, и прежде проба читала до закрытия соединения. На закрытии
@@ -3059,21 +3387,31 @@ public static class BlockCheck
                 // знающий конец кусков, получал страницу шесть раз из шести.
                 // Вердикт выходил «туннель не доставил» у работающего сайта.
                 if (chunked && tailLen == LastChunk.Length && tailBuf.AsSpan().SequenceEqual(LastChunk))
+                {
+                    framedComplete = true;
                     break;
+                }
 
-                // Ответ, которому тело не положено, закончен на заголовках.
-                // Перенаправление несёт всё нужное в Location, у 204 и 304
-                // содержимого нет по определению — и Content-Length такие
-                // ответы обычно не шлют вовсе, так что проверка выше
-                // не срабатывает и читать приходится «до упора».
-                //
-                // Упор оказывался закрытием сессии, и стоило это строки
-                // в отчёте: whatsapp.net отвечает «302 Found» в 403 байтах,
-                // а проба звала это «Получено непредвиденное сообщение или
-                // оно имеет неправильный формат» — то есть объявляла
-                // мессенджер сломанным при работающем мессенджере.
-                if (header > 0 && status is >= 300 and < 400 or 204 or 304)
+                // Ответ, которому тело не положено (204/304), закончен на заголовках.
+                if (header > 0 && status is 204 or 304)
+                {
+                    framedComplete = true;
                     break;
+                }
+
+                // Для 3xx без перехода по тому же хосту (например whatsapp.net → 302 без Content-Length)
+                // заканчиваем сразу на заголовках. Для same-host редиректа (например reporank.net / → /en/)
+                // дочитываем мелкое тело с известной границей, чтобы не ломать выравнивание keep-alive потока.
+                if (header > 0 && status is >= 300 and < 400)
+                {
+                    bool drainForKeepAlive = keepAlive && !serverClose && sameHostPath is not null
+                        && (chunked || promised is > 0 and <= 16 * 1024);
+                    if (!drainForKeepAlive)
+                    {
+                        framedComplete = promised == 0;
+                        break;
+                    }
+                }
             }
 
             if (!headersParsed && headerAcc.Length > 0)
@@ -3106,7 +3444,7 @@ public static class BlockCheck
 
             // Маленькая страница, пришедшая целиком, заморозки показать
             // не могла — в разметке ищутся скрипты и стили той же зоны,
-            // и проба докачает их отдельно (WeighAssetsAsync).
+            // и проба докачает их отдельно (WeighAssetsAsync) или в том же соединении.
             IReadOnlyList<string> assets = [];
             bool wall = false;
 
@@ -3121,7 +3459,7 @@ public static class BlockCheck
                 wall = LooksLikeBotCheck(VisibleText(html));
             }
 
-            return new ProbeOutcome
+            var outcome = new ProbeOutcome
             {
                 Ok = true,
                 Refused = refused,
@@ -3145,6 +3483,9 @@ public static class BlockCheck
                 BotWall = wall,
                 OffersHttp3 = offersHttp3,
             };
+
+            bool canReuse = keepAlive && framedComplete && !serverClose && total < EnoughBytes;
+            return new BodyReadResult(outcome, sameHostPath, canReuse, TimedOut: false, CleanEof: cleanEof);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
@@ -3152,17 +3493,22 @@ public static class BlockCheck
         }
         catch (Exception ex)
         {
-            return new ProbeOutcome
-            {
-                Ok = false,
-                Reset = IsReset(ex),
-                Started = total > 0,
-                Elapsed = stopwatch.Elapsed,
-                Detail = total > 0
-                    ? $"оборвано на {total} Б: {Explain(ex, dialled, 443)}"
-                    : Explain(ex, dialled, 443),
-                Received = total,
-            };
+            return new BodyReadResult(
+                new ProbeOutcome
+                {
+                    Ok = false,
+                    Reset = IsReset(ex),
+                    Started = total > 0,
+                    Elapsed = stopwatch.Elapsed,
+                    Detail = total > 0
+                        ? $"оборвано на {total} Б: {Explain(ex, dialled, 443)}"
+                        : Explain(ex, dialled, 443),
+                    Received = total,
+                },
+                SameHostPath: null,
+                CanReuse: false,
+                TimedOut: false,
+                CleanEof: false);
         }
     }
 
@@ -3171,14 +3517,14 @@ public static class BlockCheck
     /// </summary>
     /// <remarks>
     /// Только у ответа 200: отказ и переадресация уже сказали своё, а страница
-    /// от <see cref="Signatures.FreezeTo"/> и больше заморозку показала бы сама.
+    /// от <see cref="FreezeProbeFloor"/> (36 КБ) и больше заморозку показала бы сама.
     /// Порог по полученному целиком, с заголовками: ТСПУ считает байты
     /// соединения, а не тела. Проверка на робота с ответом 200 — тоже: её
     /// скрипт браузер качает первым, и на нём заморозка видна (lolz.team 05.11,
     /// <see cref="ProbeOutcome.BotWall"/>). До 05.11 проверку на робота пропускали.
     /// </remarks>
     internal static bool NeedsAsset(int? status, bool refused, string? moved, int total) =>
-        status is 200 && !refused && moved is null && total < Signatures.FreezeTo;
+        status is 200 && !refused && moved is null && total < FreezeProbeFloor;
 
     /// <summary>
     /// Докачивает подресурсы маленькой страницы и возвращает исход передачи
@@ -3237,7 +3583,7 @@ public static class BlockCheck
 
             // Большой подресурс пришёл целиком — путь проверен и без страницы,
             // так что и за проверкой на робота судить уже есть по чему.
-            if (asset.Ok && !asset.Refused && !asset.Forbidden && asset.Received >= Signatures.FreezeTo)
+            if (asset.Ok && !asset.Refused && !asset.Forbidden && asset.Received >= FreezeProbeFloor)
             {
                 return data with
                 {
@@ -3367,11 +3713,11 @@ public static class BlockCheck
     }
 
     /// <summary>Собирает HTTP/1.1 GET-запрос пробы со сжатием, как у браузера.</summary>
-    internal static string BuildGetRequest(string host, string path, bool page) =>
+    internal static string BuildGetRequest(string host, string path, bool page, bool keepAlive = false) =>
         $"GET {path} HTTP/1.1\r\nHost: {host}\r\n" +
         "User-Agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64)\r\n" +
         $"Accept: {(page ? "text/html" : "*/*")}\r\nAccept-Encoding: gzip, deflate, br\r\n" +
-        "Connection: close\r\n\r\n";
+        $"Connection: {(keepAlive ? "keep-alive" : "close")}\r\n\r\n";
 
     /// <summary>
     /// Код состояния из начала ответа; <c>null</c>, если это не HTTP.
@@ -3568,6 +3914,67 @@ public static class BlockCheck
             || b.EndsWith("." + a, StringComparison.OrdinalIgnoreCase)
             ? a.ToLowerInvariant()
             : null;
+    }
+
+    /// <summary>
+    /// Путь переадресации на том же хосте (абсолютный <c>https://host/en/</c> или
+    /// относительный <c>/en/</c>), если он отличается от <paramref name="currentPath"/>;
+    /// иначе <c>null</c>.
+    /// </summary>
+    /// <remarks>
+    /// Сайты вроде <c>reporank.net</c> (замер 23.12) отвечают на <c>/</c> коротким
+    /// <c>301</c> в 1,5 КБ на <c>/en/</c>, а сама страница <c>/en/</c> на том же адресе
+    /// замерзает на ~24 КБ. Без перехода по пути проба считала 1,5 КБ успехом.
+    /// </remarks>
+    internal static string? SameHostRedirectPath(string host, string currentPath, string? location)
+    {
+        if (string.IsNullOrWhiteSpace(location))
+            return null;
+
+        var raw = location.Trim();
+        if (raw.StartsWith('#')
+            || raw.StartsWith("http://", StringComparison.OrdinalIgnoreCase)
+            || raw.IndexOfAny(['\r', '\n']) >= 0)
+        {
+            return null;
+        }
+
+        var normalizedHost = host.Trim().TrimEnd('.');
+        var normalizedCurrent = string.IsNullOrWhiteSpace(currentPath) ? "/" : currentPath.Trim();
+        if (!normalizedCurrent.StartsWith('/'))
+            normalizedCurrent = "/" + normalizedCurrent;
+
+        Uri? target;
+        if (Uri.TryCreate(raw, UriKind.Absolute, out var abs))
+        {
+            target = abs;
+        }
+        else if (Uri.TryCreate($"https://{normalizedHost}{normalizedCurrent}", UriKind.Absolute, out var baseUri)
+                 && Uri.TryCreate(baseUri, raw, out var rel))
+        {
+            target = rel;
+        }
+        else
+        {
+            return null;
+        }
+
+        if (target.Scheme != Uri.UriSchemeHttps
+            || !target.IsDefaultPort
+            || !target.Host.TrimEnd('.').Equals(normalizedHost, StringComparison.OrdinalIgnoreCase))
+        {
+            return null;
+        }
+
+        var pathAndQuery = target.PathAndQuery;
+        if (string.IsNullOrWhiteSpace(pathAndQuery)
+            || pathAndQuery.IndexOfAny(['\r', '\n']) >= 0
+            || string.Equals(pathAndQuery, normalizedCurrent, StringComparison.Ordinal))
+        {
+            return null;
+        }
+
+        return pathAndQuery;
     }
 
     internal static string? HeaderValue(byte[] buffer, int length, string name)
